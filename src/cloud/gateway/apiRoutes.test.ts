@@ -10,6 +10,7 @@ import {
   testConfig,
   type FakeSupervisor,
 } from '../testing/serviceFakes';
+import { INERT_GITHUB } from '../config';
 import { apiRoutes, NO_BACKUPS_NOTICE, splitFullName } from './apiRoutes';
 import { createOperationStore } from './operations';
 import { createWorkspaceManager } from './workspaces';
@@ -57,11 +58,11 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
 }
 
 describe('the gateway API routes (spec §13.2)', () => {
-  it('serves every CLOUD_ROUTES entry except identity (logout, sessions) and admin', () => {
+  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in) and admin', () => {
     const { routes } = setup();
     const have = new Set(routes.map((r) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`));
     const owned = Object.entries(CLOUD_ROUTES)
-      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions'].includes(k) && !k.startsWith('admin'))
+      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn'].includes(k) && !k.startsWith('admin'))
       .map(([, v]) => v);
     expect([...have].sort()).toEqual([...owned].sort());
     for (const r of routes) {
@@ -254,6 +255,58 @@ describe.skipIf(skipWin)('projects — cloud mode is Linux-only (spec §13)', ()
     expect(r.json.project.previewBaseUrl).toBe(`https://${id}.preview.test/preview/`);
     expect(t.supervisor.starts.map((s) => s.o.previewBaseUrl)).toEqual(['https://abcdefghijklmnop.preview.test/preview/', `https://${id}.preview.test/preview/`]);
     expect(t.deps.audit.entries.some((a) => a.event === 'preview-rotated')).toBe(true);
+  });
+});
+
+describe.skipIf(skipWin)('auth: password — no GitHub (spec §13.3 Password sign-in) — cloud mode is Linux-only (spec §13)', () => {
+  const pw = () => testConfig({ auth: 'password', github: { ...INERT_GITHUB } });
+
+  it('GitHub repositories, push targets and import answer 409 not-available — even with a token in the vault', async () => {
+    const t = setup({ config: pw() });
+    t.deps.tokens.set(session(1).publicId, 'gho_a', 0);
+    let asked = 0;
+    t.deps.github.pushableRepos = async () => {
+      asked++;
+      return [{ id: 77, installationId: 9, owner: 'alice', repo: 'other', private: true, htmlUrl: '' }];
+    };
+    for (const [m, p, b] of [
+      ['GET', '/api/github/repos', undefined],
+      ['PUT', '/api/projects/synth/target', { repoId: 77 }],
+      ['PUT', '/api/projects/synth/target', { repoId: null }],
+      ['POST', '/api/projects', { slug: 'imported', fromRepoId: 77 }],
+    ] as const) {
+      const r = await t.call(m, p, b);
+      expect([m, p, r.status]).toEqual([m, p, 409]);
+      expect(r.json).toMatchObject({ error: 'GitHub is not connected on this server', code: 'not-available' });
+    }
+    expect(asked).toBe(0);
+    expect(t.deps.wsd.jobs).toHaveLength(0);
+    expect(t.deps.audit.entries).toEqual([]);
+    expect((await t.user(1)).projects.aaaaaaaaaaaa.target).toEqual({ installationId: 5, repoId: 50, fullName: 'alice/synth' });
+  });
+
+  it('a project without fromRepoId is created as usual', async () => {
+    const t = setup({ config: pw() });
+    const r = await t.call('POST', '/api/projects', { slug: 'fresh', fromRepoId: null });
+    expect(r.status).toBe(202);
+    expect((await t.opDone(r.json.operation.id)).state).toBe('done');
+  });
+
+  it('/_/api/me says auth: password and shows nothing of GitHub (no install link, no targets, never authorized)', async () => {
+    const t = setup({ config: pw() });
+    t.deps.tokens.set(session(1).publicId, 'gho_a', 0);
+    const r = await t.call('GET', '/api/me');
+    expect(r.status).toBe(200);
+    expect(r.json.auth).toBe('password');
+    expect(r.json.githubAuthorized).toBe(false);
+    expect(r.json.githubInstallUrl).toBe('');
+    expect(r.json.projects[0].target).toBeUndefined();
+    expect(JSON.stringify(r.json)).not.toMatch(/github\.invalid|installations/);
+  });
+
+  it('with auth: github, /_/api/me says so', async () => {
+    const r = await setup().call('GET', '/api/me');
+    expect(r.json.auth).toBe('github');
   });
 });
 

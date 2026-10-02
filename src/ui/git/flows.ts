@@ -5,6 +5,9 @@
  * - one operation at a time; git missing, no repository or no commit → say why, send nothing;
  * - in the cloud: no GitHub target → the dashboard's target picker (new tab); no usable GitHub authorization →
  *   a link to authorize; locally: no remote → ask for its address (`POST /api/git/remote`), then push;
+ * - *(auth: password)* in the cloud without a GitHub App (`pushInWorkspace()`): the local flows, Push run inside the
+ *   workspace with the user's own credentials — the address dialog says how to set up a sign-in in a terminal tab
+ *   ({@link REMOTE_SIGN_IN_TEXT}); `no-target` / `auth-required` never open the picker or an authorization link;
  * - unsaved edits → "Save and push" / "Push saved commits"; uncommitted files on disk are named; a project nested
  *   in a bigger repository warns once that the whole repository is pushed;
  * - a progress toast follows the operation (`waitForOperation`), then becomes the result; a rejected push offers
@@ -17,7 +20,7 @@
  */
 import type { GitOperation, GitPullResult, GitPushResult, GitRemoteInfo } from '../../shared/api';
 import { ApiRequestError } from '../api/client';
-import { dashboardHref } from '../cloud/hosted';
+import { dashboardHref, pushInWorkspace } from '../cloud/hosted';
 import { refuseAfterSessionEnd } from '../cloud/session';
 import { runCommand } from '../commands/registry';
 import { safeHttpUrl } from '../state/safeUrl';
@@ -63,14 +66,27 @@ async function saveFirst(): Promise<boolean> {
   return ok && !useStore.getState().isDirty();
 }
 
-/** Ask for a remote's address and add it (local mode). Resolves the new info, or null. */
+/**
+ * The last paragraph of *Where should Push send this project?*: whose git sign-in Push uses — locally the user's
+ * own (credential manager, SSH key); *(auth: password)* in a cloud workspace one the user sets up there, in a
+ * terminal tab (spec §13.8). docs/user/cloud.md quotes the workspace words.
+ */
+export const REMOTE_SIGN_IN_TEXT = {
+  local: 'Push uses your own git sign-in (credential manager or SSH key).',
+  workspace:
+    'Push runs in your workspace with your own git sign-in. Set it up once in a terminal tab (Ctrl+Shift+`): ' +
+    'a token — `git config --global credential.helper store`, then one `git push` there with a personal access token as the password — ' +
+    'or an SSH key — `ssh-keygen -t ed25519`, add `~/.ssh/id_ed25519.pub` to your account, then `ssh -T git@github.com` once.',
+} as const;
+
+/** Ask for a remote's address and add it (local mode, and a cloud workspace without GitHub App). Resolves the new info, or null. */
 async function askForRemote(): Promise<GitRemoteInfo | null> {
   const res = await showDialog({
     title: 'Where should Push send this project?',
     markdown:
       'This project has no git remote yet. Create an empty repository (on GitHub, GitLab, your own server …) and paste its address — ' +
       'for example `https://github.com/you/my-project.git` or `git@github.com:you/my-project.git`.\n\n' +
-      'Push uses your own git sign-in (credential manager or SSH key).',
+      (pushInWorkspace() ? REMOTE_SIGN_IN_TEXT.workspace : REMOTE_SIGN_IN_TEXT.local),
     actions: ['Cancel', 'Add and push'],
     input: { placeholder: 'https://github.com/you/my-project.git' },
   });
@@ -229,10 +245,12 @@ async function pushRefused(toast: string | null, e: unknown, uncommitted: string
       return;
     }
     case 'no-target':
+      if (pushInWorkspace()) break; // (auth: password) no target picker: the server words
       if (toast) dismiss(toast);
       openTargetPicker();
       return;
     case 'auth-required':
+      if (pushInWorkspace()) break; // (auth: password) no GitHub authorization: the server words
       authorizeToast(toast, info, e instanceof Error ? e.message : undefined);
       return;
     case 'nothing-to-push': {
@@ -317,7 +335,8 @@ export async function pullFlow(opts: { offerPush?: boolean } = {}): Promise<void
 }
 
 function pullFailed(toast: string | null, e: unknown): void {
-  const code = codeOf(e);
+  // (auth: password) Push in the workspace: no target picker, no GitHub authorization — the server words
+  const code = pushInWorkspace() && (codeOf(e) === 'auth-required' || codeOf(e) === 'no-target') ? undefined : codeOf(e);
   if (code === 'auth-required') {
     authorizeToast(toast, useGit.getState().info, e instanceof Error ? e.message : undefined);
     return;

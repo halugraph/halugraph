@@ -9,6 +9,15 @@
  * that sends requests as that user (exact Origin, JSON, Fetch Metadata for mutating calls); `request` sends raw
  * ones; `writeAcl` rewrites the ACL file; `seedRepo` puts a commit into a bare repository of the fake GitHub.
  *
+ * `auth: 'password'` (spec §13.3 Password sign-in): no fake GitHub at all (`github` is null, the configuration's
+ * `github:` block is the inert one, the secrets hold only the session key, wsd has no GitHub App); the ACL is a
+ * password file (`passwordAclYaml`: each user's `password` hashed with scrypt at N = 2^14, the cheapest cost the ACL
+ * accepts — tests sign in often; a user without one gets an entry without a hash, which never signs in), and
+ * `signIn(login, password?)` goes the way the dashboard's sign-in screen does: `GET /_/auth/login` → 302
+ * `/_/signin?return=…` → `POST /_/auth/password` (JSON, exact Origin) → the session cookie; `tryPassword` sends one
+ * attempt and returns the raw answer. `seedRepo` / `gitRoot` still make bare repositories in the harness's folder —
+ * the targets a workspace pushes to with its own git (spec §13.8 password mode).
+ *
  * Test-only (and `halugraph-cloud dev`): never imported by product code.
  */
 import { execFileSync } from 'node:child_process';
@@ -22,21 +31,30 @@ import path from 'node:path';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import type { Clock, CloudConfig, GatewaySecrets, WsdApi } from '../contracts';
+import { hashPassword } from '../auth/passwords';
 import { startGateway } from '../gateway/server';
 import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
-import { devReleaseName } from '../config';
+import { devReleaseName, INERT_GITHUB } from '../config';
 import { createFakeGitHttp } from './fakeGitHttp';
 import { startFakeGithub, type FakeGithub, type FakeInstallation } from './fakeGithub';
 
 export interface HarnessUser {
+  /** The (fake) GitHub id; ignored with `auth: 'password'` (password users get ids from 2^50 + n at their first sign-in). */
   id: number;
   login: string;
   name?: string;
+  /** `auth: 'password'`: the user's password (none: an entry without a hash, which never signs in). */
+  password?: string;
 }
+
+/** The scrypt cost of the harness's password hashes: the cheapest the ACL accepts (spec §13.3: N 2^14 … 2^20). */
+export const HARNESS_PASSWORD_N = 2 ** 14;
 
 export interface CloudHarnessOptions {
   users: HarnessUser[];
+  /** How users sign in (spec §13.3): `github` (default; the fake GitHub) or `password` (no GitHub at all). */
+  auth?: 'github' | 'password';
   /** Logins with `role: admin` (pinned by id in the ACL). */
   admins?: string[];
   /** Overrides of the generated configuration (top-level keys replace; nested objects are merged one level). */
@@ -83,6 +101,8 @@ export interface HarnessSession {
   cookie: string;
   request(o: Omit<RequestOptions, 'cookie'>): Promise<HarnessResponse>;
   get(p: string, headers?: Record<string, string>): Promise<HarnessResponse>;
+  /** Where the sign-in sent the browser (the callback's Location, or `POST /_/auth/password`'s `redirect`). */
+  redirect: string;
   /** A mutating JSON request with the exact Origin and same-origin Fetch Metadata. */
   post(p: string, body?: unknown, headers?: Record<string, string>): Promise<HarnessResponse>;
   put(p: string, body?: unknown, headers?: Record<string, string>): Promise<HarnessResponse>;
@@ -91,7 +111,7 @@ export interface HarnessSession {
 
 type Gateway = Awaited<ReturnType<typeof startGateway>>;
 
-export interface CloudHarness {
+export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
   /** "http://hlg.localhost:<port>" (no trailing slash). */
   url: string;
   port: number;
@@ -99,7 +119,8 @@ export interface CloudHarness {
   host: string;
   config: CloudConfig;
   gateway: Gateway;
-  github: FakeGithub;
+  /** The fake GitHub; null with `auth: 'password'` (there is none). */
+  github: G;
   dataDir: string;
   aclPath: string;
   /** Root of the fake GitHub's bare repositories (`<root>/<owner>/<repo>.git`). */
@@ -108,7 +129,10 @@ export interface CloudHarness {
   gitEnv: NodeJS.ProcessEnv;
   previewHost(previewId: string): string;
   request(o: RequestOptions): Promise<HarnessResponse>;
-  signIn(login: string): Promise<HarnessSession>;
+  /** The real sign-in (GitHub: through the fake GitHub; password: the user's password unless `password` is given). */
+  signIn(login: string, password?: string): Promise<HarnessSession>;
+  /** `auth: 'password'`: one `POST /_/auth/password` as the sign-in screen sends it → the raw answer. */
+  tryPassword(login: string, password: string, o?: { return?: string; ip?: string }): Promise<HarnessResponse>;
   writeAcl(yaml: string): Promise<void>;
   /** Commit `files` on `branch` into the bare repository `owner/repo` (created when missing) → the commit sha. */
   seedRepo(fullName: string, files: Record<string, string>, branch?: string): Promise<string>;
@@ -127,6 +151,18 @@ export function freePort(): Promise<number> {
       s.close(() => resolve(port));
     });
   });
+}
+
+/** The ACL of `auth: 'password'` (spec §13.3): `login`, the scrypt hash of each user's password, admins marked. */
+export async function passwordAclYaml(users: HarnessUser[], admins: string[]): Promise<string> {
+  const lines = ['version: 1', 'users:'];
+  for (const u of users) {
+    lines.push(`  - login: ${u.login}`);
+    if (u.password !== undefined) lines.push(`    password: ${await hashPassword(u.password, { n: HARNESS_PASSWORD_N })}`);
+    if (admins.includes(u.login)) lines.push('    role: admin');
+  }
+  if (users.length === 0) lines[1] = 'users: []';
+  return lines.join('\n') + '\n';
 }
 
 export function defaultAclYaml(users: HarnessUser[], admins: string[]): string {
@@ -159,6 +195,7 @@ export function harnessConfig(o: { port: number; dataDir: string; aclPath: strin
     dataDir: o.dataDir,
     aclPath: o.aclPath,
     insecureDev: true,
+    auth: 'github',
     github: { appId: 4242, appSlug: 'halugraph-dev', clientId: 'Iv1.harness', apiUrl: o.githubUrl, webUrl: o.githubUrl, gitUrl: o.githubUrl },
     backend: 'process',
     docker: {
@@ -251,8 +288,13 @@ async function removeTree(dir: string): Promise<void> {
   }
 }
 
-export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHarness> {
+// (the GitHub signature is the last one: `ReturnType<typeof startCloudHarness>` is the harness with a fake GitHub)
+export function startCloudHarness(o: CloudHarnessOptions & { auth: 'password' }): Promise<CloudHarness<null>>;
+export function startCloudHarness(o: CloudHarnessOptions & { auth: 'github' | 'password' }): Promise<CloudHarness<FakeGithub | null>>;
+export function startCloudHarness(o: CloudHarnessOptions & { auth?: 'github' }): Promise<CloudHarness>;
+export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHarness<FakeGithub | null>> {
   const log = o.log ?? (() => {});
+  const passwordMode = o.auth === 'password';
   const ownTemp = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg cloud é-'));
   const dataDir = o.config?.dataDir ?? path.join(ownTemp, 'data');
   await fsp.mkdir(dataDir, { recursive: true });
@@ -274,39 +316,46 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
   const admins = o.admins ?? [];
-  await fsp.writeFile(aclPath, o.aclYaml ?? defaultAclYaml(o.users, admins), { mode: 0o600 });
+  await fsp.writeFile(aclPath, o.aclYaml ?? (passwordMode ? await passwordAclYaml(o.users, admins) : defaultAclYaml(o.users, admins)), { mode: 0o600 });
+  const passwords = new Map(o.users.filter((u) => u.password !== undefined).map((u) => [u.login, u.password!]));
 
   // the test GitHub App: wsd (here the local stand-in) signs JWTs with the private key, the fake GitHub checks them
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const appPrivatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-  const appPublicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  const clientSecret = randomBytes(20).toString('hex');
+  // (auth: password has none of it: no fake GitHub, no App, no client secret)
   const appId = o.config?.github?.appId ?? 4242;
   const clientId = o.config?.github?.clientId ?? 'Iv1.harness';
-
-  let github: FakeGithub | null = null;
-  const gitHandler = createFakeGitHttp({ root: gitRoot, tokenRepo: (token) => github?.tokenRepo(token) ?? null });
-  github = await startFakeGithub({
-    users: o.users.map((u) => ({ id: u.id, login: u.login, ...(u.name !== undefined ? { name: u.name } : {}) })),
-    clientId,
-    clientSecret,
-    appId,
-    appSlug: o.config?.github?.appSlug ?? 'halugraph-dev',
-    appPublicKeyPem: appPublicPem,
-    installations: o.installations ?? [],
-    gitHandler,
-    ...(o.clock ? { clock: o.clock } : {}),
-  });
-  const gh = github;
-  for (const inst of o.installations ?? []) {
-    for (const r of inst.repos) {
-      const bare = path.join(gitRoot, inst.account, `${r.name}.git`);
-      await fsp.mkdir(path.dirname(bare), { recursive: true });
-      git(path.dirname(bare), ['init', '--bare', '-q', `--initial-branch=${r.defaultBranch ?? 'main'}`, bare]);
+  let appPrivatePem = '';
+  let clientSecret: string | null = null;
+  let gh: FakeGithub | null = null;
+  if (!passwordMode) {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    appPrivatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const appPublicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    clientSecret = randomBytes(20).toString('hex');
+    let github: FakeGithub | null = null;
+    const gitHandler = createFakeGitHttp({ root: gitRoot, tokenRepo: (token) => github?.tokenRepo(token) ?? null });
+    github = await startFakeGithub({
+      users: o.users.map((u) => ({ id: u.id, login: u.login, ...(u.name !== undefined ? { name: u.name } : {}) })),
+      clientId,
+      clientSecret,
+      appId,
+      appSlug: o.config?.github?.appSlug ?? 'halugraph-dev',
+      appPublicKeyPem: appPublicPem,
+      installations: o.installations ?? [],
+      gitHandler,
+      ...(o.clock ? { clock: o.clock } : {}),
+    });
+    gh = github;
+    for (const inst of o.installations ?? []) {
+      for (const r of inst.repos) {
+        const bare = path.join(gitRoot, inst.account, `${r.name}.git`);
+        await fsp.mkdir(path.dirname(bare), { recursive: true });
+        git(path.dirname(bare), ['init', '--bare', '-q', `--initial-branch=${r.defaultBranch ?? 'main'}`, bare]);
+      }
     }
   }
 
-  const secrets: GatewaySecrets = { githubClientSecret: clientSecret, sessionKey: new Uint8Array(randomBytes(32)) };
+  const sessionKey = new Uint8Array(randomBytes(32));
+  const secrets: GatewaySecrets = clientSecret !== null ? { githubClientSecret: clientSecret, sessionKey } : { sessionKey };
   const clock: Clock = o.clock ?? { now: () => Date.now() };
 
   let gateway: Gateway | null = null;
@@ -316,10 +365,15 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   const fixedPort = o.config?.listen?.kind === 'tcp' && o.config.listen.port > 0 ? o.config.listen.port : null;
   for (let attempt = 0; attempt < 5 && !gateway; attempt++) {
     const port = fixedPort ?? (await freePort());
-    config = harnessConfig({ port, dataDir, aclPath, githubUrl: gh.url, overrides: o.config });
-    config.github = { ...config.github, apiUrl: gh.url, webUrl: gh.url, gitUrl: gh.url, appId, clientId };
-    const githubApp = createGithubApp({ appId, privateKeyPem: appPrivatePem, apiUrl: gh.url, clock });
-    const wsd = createLocalWsd({ config, clock, log, githubApp });
+    if (gh) {
+      config = harnessConfig({ port, dataDir, aclPath, githubUrl: gh.url, overrides: o.config });
+      config.github = { ...config.github, apiUrl: gh.url, webUrl: gh.url, gitUrl: gh.url, appId, clientId };
+    } else {
+      config = harnessConfig({ port, dataDir, aclPath, githubUrl: INERT_GITHUB.apiUrl, overrides: { ...o.config, auth: 'password' } });
+      config.github = { ...INERT_GITHUB };
+    }
+    const githubApp = gh ? createGithubApp({ appId, privateKeyPem: appPrivatePem, apiUrl: gh.url, clock }) : undefined;
+    const wsd = createLocalWsd({ config, clock, log, ...(githubApp ? { githubApp } : {}) });
     localWsd = wsd;
     try {
       gateway = await startGateway({
@@ -340,7 +394,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     }
   }
   if (!gateway || !config) {
-    await gh.close();
+    await gh?.close();
     await removeTree(ownTemp);
     throw lastError instanceof Error ? lastError : new Error('the gateway did not start');
   }
@@ -352,7 +406,78 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
 
   const request = (r: RequestOptions) => rawRequest(port, r.host ?? host, r);
 
-  async function signIn(login: string): Promise<HarnessSession> {
+  /** A session as the browser holds it after a sign-in: requests as that user (exact Origin, JSON, Fetch Metadata). */
+  function sessionFor(login: string, cookie: string, redirectTo: string): HarnessSession {
+    const send = (method: string, p: string, body: unknown, headers: Record<string, string> = {}) =>
+      request({
+        method,
+        path: p,
+        cookie,
+        headers: { origin: url, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...headers },
+        body: body === undefined ? '{}' : JSON.stringify(body),
+      });
+    return {
+      login,
+      cookie,
+      redirect: redirectTo,
+      request: (r) => request({ ...r, cookie }),
+      get: (p, headers = {}) => request({ path: p, cookie, headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...headers } }),
+      post: (p, body, headers) => send('POST', p, body, headers),
+      put: (p, body, headers) => send('PUT', p, body, headers),
+      del: (p, body, headers) => send('DELETE', p, body, headers),
+    };
+  }
+
+  const sessionCookieOf = (h: http.IncomingHttpHeaders): string | null => {
+    const jar = parseSetCookies(h);
+    const name = [...jar.keys()].find((k) => k === 'hlg_session' || k === '__Host-halugraph');
+    return name ? `${name}=${jar.get(name)}` : null;
+  };
+
+  function tryPassword(login: string, password: string, t: { return?: string; ip?: string } = {}): Promise<HarnessResponse> {
+    return request({
+      method: 'POST',
+      path: '/_/auth/password',
+      headers: {
+        origin: url,
+        'content-type': 'application/json',
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-dest': 'empty',
+        ...(t.ip !== undefined ? { 'x-halugraph-client-ip': t.ip } : {}),
+      },
+      body: JSON.stringify({ login, password, ...(t.return !== undefined ? { return: t.return } : {}) }),
+    });
+  }
+
+  // every password sign-in of the harness comes from its own address (198.18.0.0/15, RFC 2544), so the per-address
+  // sign-in limit of spec §13.3 never decides a test that did not ask for it (`tryPassword` takes an explicit one)
+  let signIns = 0;
+  const nextIp = () => {
+    const n = ++signIns;
+    return `198.18.${(n >> 8) & 255}.${n & 255}`;
+  };
+
+  /** auth: password — the way the sign-in screen goes: /_/auth/login → /_/signin → POST /_/auth/password. */
+  async function passwordSignIn(login: string, password: string | undefined): Promise<HarnessSession> {
+    const pw = password ?? passwords.get(login);
+    if (pw === undefined) throw new Error(`no password for ${login} (give one, or a password in the harness users)`);
+    const back = `/${login}/`;
+    const ip = nextIp();
+    const start = await request({ path: `/_/auth/login?return=${encodeURIComponent(back)}`, headers: { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'x-halugraph-client-ip': ip } });
+    const location = typeof start.headers.location === 'string' ? new URL(start.headers.location, url) : null;
+    if (start.status !== 302 || !location || location.origin !== url || location.pathname !== '/_/signin') throw new Error(`login start answered ${start.status} ${String(start.headers.location)}: ${start.text.slice(0, 300)}`);
+    const screen = await request({ path: location.pathname + location.search, headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+    if (screen.status !== 200) throw new Error(`the sign-in screen answered ${screen.status}: ${screen.text.slice(0, 300)}`);
+    const done = await tryPassword(login, pw, { return: location.searchParams.get('return') ?? back, ip });
+    const cookie = sessionCookieOf(done.headers);
+    if (done.status !== 200 || !cookie) throw new Error(`sign-in of ${login} was refused (${done.status}): ${done.text.slice(0, 300)}`);
+    return sessionFor(login, cookie, String((done.json() as { redirect?: unknown }).redirect));
+  }
+
+  async function signIn(login: string, password?: string): Promise<HarnessSession> {
+    if (passwordMode) return passwordSignIn(login, password);
+    if (!gh) throw new Error('no fake GitHub');
     const start = await request({ path: `/_/auth/login?return=${encodeURIComponent(`/${login}/`)}`, headers: { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
     if (start.status !== 302 || typeof start.headers.location !== 'string') throw new Error(`login start answered ${start.status}: ${start.text.slice(0, 300)}`);
     const jar = parseSetCookies(start.headers);
@@ -367,27 +492,9 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
       cookie: cookieHeader,
       headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
     });
-    const sessionJar = parseSetCookies(done.headers);
-    const name = [...sessionJar.keys()].find((k) => k === 'hlg_session' || k === '__Host-halugraph');
-    if (done.status !== 302 || !name) throw new Error(`login of ${login} was refused (${done.status}): ${done.text.slice(0, 300)}`);
-    const cookie = `${name}=${sessionJar.get(name)}`;
-    const send = (method: string, p: string, body: unknown, headers: Record<string, string> = {}) =>
-      request({
-        method,
-        path: p,
-        cookie,
-        headers: { origin: url, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...headers },
-        body: body === undefined ? '{}' : JSON.stringify(body),
-      });
-    return {
-      login,
-      cookie,
-      request: (r) => request({ ...r, cookie }),
-      get: (p, headers = {}) => request({ path: p, cookie, headers: { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...headers } }),
-      post: (p, body, headers) => send('POST', p, body, headers),
-      put: (p, body, headers) => send('PUT', p, body, headers),
-      del: (p, body, headers) => send('DELETE', p, body, headers),
-    };
+    const cookie = sessionCookieOf(done.headers);
+    if (done.status !== 302 || !cookie) throw new Error(`login of ${login} was refused (${done.status}): ${done.text.slice(0, 300)}`);
+    return sessionFor(login, cookie, String(done.headers.location ?? ''));
   }
 
   async function seedRepo(fullName: string, files: Record<string, string>, branch = 'main'): Promise<string> {
@@ -427,6 +534,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     previewHost: (id) => `${id}.${PREVIEW_DOMAIN}:${port}`,
     request,
     signIn,
+    tryPassword,
     writeAcl: (yaml) => fsp.writeFile(aclPath, yaml, { mode: 0o600 }),
     seedRepo,
     async close() {
@@ -435,7 +543,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
       } finally {
         // the gateway closes the wsd it was given; this makes sure no workspace outlives the harness
         await localWsd?.shutdown().catch(() => undefined);
-        await gh.close();
+        await gh?.close();
         // a --data-dir given by the caller (halugraph-cloud dev) is kept
         await removeTree(ownTemp);
       }

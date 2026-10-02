@@ -17,6 +17,8 @@ export interface Page {
 
 export interface PageContext {
   publicUrl: string;
+  /** How this deployment signs in (spec §13.3); absent = `github`. Password mode never mentions GitHub. */
+  auth?: 'github' | 'password';
 }
 
 function template(title: string, body: string, refreshSec?: number): string {
@@ -57,14 +59,14 @@ export function sendPage(res: ServerResponse, p: Page, headOnly = false): void {
   res.end(headOnly ? undefined : p.body);
 }
 
-/** `/` for a signed-out visitor. */
+/** `/` for a signed-out visitor ("Sign in with GitHub", or "Sign in" with `auth: password`). */
 export function landingPage(ctx: PageContext): Page {
   return page(
     ctx,
     200,
     'halugraph',
     `<p>Patch nodes, let an AI agent be the compiler — in your own workspace in the cloud.</p>
-<p><a class="button" href="/_/auth/login?return=%2F">Sign in with GitHub</a></p>
+<p><a class="button" href="/_/auth/login?return=%2F">${ctx.auth === 'password' ? 'Sign in' : 'Sign in with GitHub'}</a></p>
 <p class="muted">For invited users only. Your projects live in an isolated workspace; the host's operator (root) can technically
 read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.</p>`,
   );
@@ -136,5 +138,6 @@ export function errorPage(ctx: PageContext, status: number, title: string, messa
 
 /** The ACL no longer lets this account in (an invalid ACL never reaches here: existing sessions keep the last valid one). */
 export function accessRemovedPage(ctx: PageContext): Page {
-  return page(ctx, 403, 'Your access was removed', '<p>This GitHub account is no longer invited to this halugraph. Ask the administrator.</p>');
+  const who = ctx.auth === 'password' ? 'This account' : 'This GitHub account';
+  return page(ctx, 403, 'Your access was removed', `<p>${who} is no longer invited to this halugraph. Ask the administrator.</p>`);
 }

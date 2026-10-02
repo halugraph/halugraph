@@ -56,6 +56,9 @@ export interface CloudConfig {
   aclPath: string;
   /** Required for `backend: process`; also allows http URLs and a non-root ACL owner. */
   insecureDev: boolean;
+  /** How users sign in (spec §13.3): `github` (the GitHub App; the default) or `password` (the ACL is a password file, for demos). */
+  auth: 'github' | 'password';
+  /** With `auth: password` the block may be absent in cloud.yaml; parseCloudConfig then fills it with inert defaults. */
   github: { appId: number; appSlug: string; clientId: string; apiUrl: string; webUrl: string; gitUrl: string };
   backend: 'docker' | 'process';
   docker: {
@@ -81,7 +84,8 @@ export interface CloudConfig {
 
 /** Secrets from `$CREDENTIALS_DIRECTORY` (or `HALUGRAPH_DEV_*` with the process backend). */
 export interface GatewaySecrets {
-  githubClientSecret: string;
+  /** `auth: github` only (absent with `auth: password`). */
+  githubClientSecret?: string;
   /** 32 bytes; keys the audit chain and signed records. */
   sessionKey: Uint8Array;
 }
@@ -98,8 +102,11 @@ export interface GithubIdentity {
 }
 
 export interface AclEntry {
-  /** The login as written (matched case-insensitively when `id` is absent). */
-  github: string;
+  /** `auth: github`: the GitHub login as written (matched case-insensitively when `id` is absent). */
+  github?: string;
+  /** `auth: password`: the login (LOGIN_RE, unique case-insensitively) and its scrypt hash (spec §13.3 Password sign-in). */
+  login?: string;
+  password?: string;
   id?: number;
   role: CloudRole;
   overrides: LimitsOverride;
@@ -165,6 +172,8 @@ export interface UserProfile {
   lastLoginAt: string;
   /** By project id. */
   projects: Record<string, ProjectRecord>;
+  /** How this user signs in; absent = `github`. Password users have ids from 2^50 + n (spec §13.3). */
+  source?: 'github' | 'password';
 }
 
 export interface UserStore {
@@ -173,6 +182,11 @@ export interface UserStore {
   byPreviewId(previewId: string): Promise<{ user: UserProfile; project: ProjectRecord } | null>;
   /** First login assigns `seq`; later logins update login / name / avatar; a login bound to another id is refused. */
   upsertOnLogin(identity: GithubIdentity): Promise<{ ok: true; profile: UserProfile; created: boolean } | { ok: false; code: 'cloud-login-rebound'; boundTo: number }>;
+  /**
+   * `auth: password`: the profile of a password login, created at its first sign-in with the next id of the password
+   * range (2^50 + n, never reused) and `source: 'password'`; refused when the login is bound to a GitHub profile.
+   */
+  upsertPasswordLogin?(login: string): Promise<{ ok: true; profile: UserProfile; created: boolean } | { ok: false; code: 'cloud-login-rebound' | 'cloud-profile-damaged'; boundTo?: number }>;
   /** Atomic read-modify-write (write to a temp file, rename). */
   update(id: number, fn: (p: UserProfile) => UserProfile): Promise<UserProfile>;
   list(): Promise<UserProfile[]>;
@@ -370,6 +384,8 @@ export interface SupervisorStartOptions {
   codexSandbox: 'none' | 'native';
   /** The user's limit of running project servers (ACL override, 1…64); else the supervisor's flag. */
   maxRunningProjects?: number;
+  /** Where Push runs: `gateway` (GitHub App jobs, `auth: github`) or `workspace` (the user's own credentials, `auth: password`). */
+  push?: 'gateway' | 'workspace';
 }
 
 export interface SupervisorClient {

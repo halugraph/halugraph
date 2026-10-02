@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../../server/testSpawn';
-import { identityFromEnv, parseIdentity, seedHome } from './home';
+import { emailHostOf, identityFromEnv, parseHostName, parseIdentity, seedGitConfig, seedHome, workspaceEmail } from './home';
 
 let dir: string;
 beforeEach(async () => {
@@ -40,6 +40,82 @@ describe('seedHome (spec §13.4 first start)', () => {
     const again = await seedHome({ home, identity: { id: 1, login: 'renamed' }, skelDir: null });
     expect(again.seeded).toBe(false);
     expect(gitConfig(path.join(home, '.gitconfig'), 'user.name')).toBe('Mine');
+  });
+  it('a password user (id 2^50 + n, auth: password) gets <login>@<public host>, never a GitHub noreply address', async () => {
+    const home = path.join(dir, 'home');
+    await fsp.mkdir(home);
+    const alice = { id: 2 ** 50 + 1, login: 'alice', name: 'Alice A' };
+    const r = await seedHome({ home, identity: alice, skelDir: null, emailHost: 'halugraph.com' });
+    expect(r).toEqual({ seeded: true });
+    const cfg = path.join(home, '.gitconfig');
+    expect(gitConfig(cfg, 'user.name')).toBe('Alice A');
+    expect(gitConfig(cfg, 'user.email')).toBe('alice@halugraph.com');
+    expect(fs.readFileSync(cfg, 'utf8')).not.toMatch(/noreply/);
+    expect(fs.readdirSync(home).sort()).toEqual(['.gitconfig', 'projects']); // no temporary file left
+  });
+  it('seedGitConfig: concurrent callers write one .gitconfig, and never over one the user made', async () => {
+    const home = path.join(dir, 'home');
+    await fsp.mkdir(home);
+    const carol = { id: 2 ** 50 + 3, login: 'carol' };
+    const wrote = await Promise.all(Array.from({ length: 6 }, () => seedGitConfig({ home, identity: carol, emailHost: 'halugraph.com' })));
+    expect(wrote.filter(Boolean).length).toBe(1);
+    expect(gitConfig(path.join(home, '.gitconfig'), 'user.email')).toBe('carol@halugraph.com');
+    expect(fs.readdirSync(home)).toEqual(['.gitconfig']);
+    // a .gitconfig made while git writes the temporary file wins
+    const other = path.join(dir, 'other home');
+    await fsp.mkdir(other);
+    const mine = '[user]\n\temail = carol@mine.example\n';
+    const seeding = seedGitConfig({ home: other, identity: carol, emailHost: 'halugraph.com' });
+    await fsp.writeFile(path.join(other, '.gitconfig'), mine);
+    expect(await seeding).toBe(false);
+    expect(fs.readFileSync(path.join(other, '.gitconfig'), 'utf8')).toBe(mine);
+    expect(fs.readdirSync(other)).toEqual(['.gitconfig']);
+  });
+  it('a password user without a known public host: no .gitconfig yet (it comes with the first project start)', async () => {
+    const home = path.join(dir, 'home');
+    await fsp.mkdir(home);
+    const r = await seedHome({ home, identity: { id: 2 ** 50 + 7, login: 'bob' }, skelDir: null });
+    expect(r).toEqual({ seeded: false, needsEmailHost: true });
+    expect(fs.existsSync(path.join(home, '.gitconfig'))).toBe(false);
+    expect(fs.statSync(path.join(home, 'projects')).isDirectory()).toBe(true);
+    // the first project start knows the host
+    expect(await seedGitConfig({ home, identity: { id: 2 ** 50 + 7, login: 'bob' }, emailHost: 'hlg.example.org' })).toBe(true);
+    expect(gitConfig(path.join(home, '.gitconfig'), 'user.email')).toBe('bob@hlg.example.org');
+    expect(gitConfig(path.join(home, '.gitconfig'), 'user.name')).toBe('bob');
+    // never twice: the user's own edits stay
+    await fsp.writeFile(path.join(home, '.gitconfig'), '[user]\n\temail = bob@mine.example\n');
+    expect(await seedGitConfig({ home, identity: { id: 2 ** 50 + 7, login: 'bob' }, emailHost: 'other.example' })).toBe(false);
+    expect(gitConfig(path.join(home, '.gitconfig'), 'user.email')).toBe('bob@mine.example');
+  });
+  it('a GitHub user keeps the noreply form whatever the public host', async () => {
+    const home = path.join(dir, 'home');
+    await fsp.mkdir(home);
+    expect(await seedHome({ home, identity: { id: 2 ** 50 - 1, login: 'big-id' }, skelDir: null, emailHost: 'halugraph.com' })).toEqual({ seeded: true });
+    expect(gitConfig(path.join(home, '.gitconfig'), 'user.email')).toBe(`${2 ** 50 - 1}+big-id@users.noreply.github.com`);
+  });
+  it('workspaceEmail / emailHostOf: the address of each kind of user', () => {
+    expect(workspaceEmail({ id: 42, login: 'skmp' }, null)).toBe('42+skmp@users.noreply.github.com');
+    expect(workspaceEmail({ id: 42, login: 'skmp' }, 'halugraph.com')).toBe('42+skmp@users.noreply.github.com');
+    expect(workspaceEmail({ id: 2 ** 50 + 3, login: 'carol' }, 'halugraph.com')).toBe('carol@halugraph.com');
+    expect(workspaceEmail({ id: 2 ** 50 + 3, login: 'carol' }, null)).toBeNull();
+    expect(emailHostOf('https://halugraph.com')).toBe('halugraph.com');
+    expect(emailHostOf('https://HALUGRAPH.com:8443')).toBe('halugraph.com');
+    expect(emailHostOf('http://hlg.localhost:37701')).toBe('hlg.localhost');
+    expect(emailHostOf('https://halugraph.com.')).toBe('halugraph.com');
+    expect(emailHostOf('https://bücher.example')).toBe('xn--bcher-kva.example');
+    expect(emailHostOf('http://127.0.0.1:8080')).toBe('127.0.0.1');
+    expect(emailHostOf('http://[::1]:8080')).toBe('[::1]');
+    for (const bad of ['', 'not a url', 'file:///etc', 'https://', 'mailto:x@y']) expect(emailHostOf(bad), bad).toBeNull();
+    // the URL parser accepts an underscore, an e-mail domain does not: such a public_url is refused with auth: password
+    // (src/cloud/config.ts cloudConfigProblem), so no workspace ever starts without its host
+    for (const bad of ['http://my_host.example', 'https://demo_1.halugraph.com:8443']) {
+      expect(new URL(bad).hostname, bad).toContain('_');
+      expect(emailHostOf(bad), bad).toBeNull();
+    }
+    expect(parseHostName('Halugraph.COM.')).toBe('halugraph.com');
+    expect(parseHostName('[::1]')).toBe('[::1]');
+    expect(parseHostName('a'.repeat(63))).toBe('a'.repeat(63));
+    for (const bad of ['', '.', '..', 'a..b', '-', 'a b', 'a@b', 'a/b', 'a:80', 'a\nb', 'bücher.example', '[::1', 'x'.repeat(254)]) expect(parseHostName(bad), JSON.stringify(bad)).toBeNull();
   });
   it('without an identity writes no .gitconfig but still makes ~/projects', async () => {
     const home = path.join(dir, 'home');

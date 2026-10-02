@@ -3,15 +3,16 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { CloudWorkspace, WorkspaceStatus } from '../../shared/cloudApi';
-import type { AclSource, AuditLog, CloudConfig, GithubIdentity, SessionEndReason, UserProfile, WorkspaceManager } from '../contracts';
+import type { AclEntry, AclLoad, AclSource, AuditLog, CloudConfig, GithubIdentity, SessionEndReason, UserProfile, WorkspaceManager } from '../contracts';
 import { createWorkspaceManager } from '../gateway/workspaces';
 import { fakeSupervisor, fakeWsd } from '../testing/serviceFakes';
-import { createAclSource } from './acl';
+import { aclEntryFingerprint, createAclSource } from './acl';
 import { createAuditLog } from './audit';
 import { beginHostAudit, hostAuditDir } from './hostAudit';
-import { readRevocation, requestRevocation, REVOCATION_STOP_WAIT_MS, revocationBlocksLogin, startRevocation } from './revoke';
+import { readRevocation, requestRevocation, REVOCATION_STOP_WAIT_MS, revocationBlocksLogin, revocationsDir, startRevocation } from './revoke';
 import { createSessionStore } from './sessions';
 import { testConfig } from './testConfig';
+import { hashPasswordSync } from './passwords';
 import { manualTimers } from './testTimers';
 import { createUserStore } from './users';
 
@@ -101,18 +102,34 @@ function raceWorkspaces(acl: Pick<AclSource, 'decide'>, who: GithubIdentity, ini
   };
 }
 
+/** A valid load of `users` (GitHub entries by default). */
+const loadOf = (users: AclEntry[], sha = 'sha-a'): AclLoad => ({ ok: true, acl: { version: 1, users }, sha256: sha, loadedAt: 0 });
+const BOB = { id: 7, login: 'bob' };
+
 describe.skipIf(LINUX_ONLY)('revocation markers (users revoke / rebind) — cloud mode is Linux-only (spec §13)', () => {
-  it('a pending revoke blocks logins; once handled it blocks until the ACL changes', async () => {
+  it('a pending revoke blocks logins; once handled it blocks until the user’s own entry changes', async () => {
     const timers = manualTimers();
     await requestRevocation(dataDir, { id: 7, login: 'bob', kind: 'revoke' }, timers.clock);
     expect(await readRevocation(dataDir, 7)).toMatchObject({ id: 7, login: 'bob', kind: 'revoke', requestedAt: expect.any(String) });
-    expect(await revocationBlocksLogin(dataDir, 7, 'sha-a')).toBe(true);
-    expect(await revocationBlocksLogin(dataDir, 8, 'sha-a')).toBe(false);
+    const bobEntry: AclEntry = { github: 'bob', role: 'user', overrides: {} };
+    const load = loadOf([bobEntry]);
+    expect(await revocationBlocksLogin(dataDir, BOB, load)).toBe(true);
+    expect(await revocationBlocksLogin(dataDir, { id: 8, login: 'carol' }, load)).toBe(false);
+    // handled against bob's entry: another user's entry, a new file — still blocked; bob's own entry changed — free
+    const marker = (await readRevocation(dataDir, 7))!;
+    const handled = { ...marker, handledAt: marker.requestedAt, aclSha256: 'sha-a', aclEntry: aclEntryFingerprint(load.ok ? load.acl : { version: 1, users: [] }, BOB) };
+    fs.writeFileSync(path.join(revocationsDir(dataDir), '7.json'), JSON.stringify(handled));
+    expect(await revocationBlocksLogin(dataDir, BOB, loadOf([bobEntry, { github: 'carol', role: 'admin', id: 8, overrides: {} }], 'sha-b'))).toBe(true);
+    expect(await revocationBlocksLogin(dataDir, BOB, { ok: false, error: 'invalid', sha256: 'sha-c', loadedAt: 0 })).toBe(true);
+    expect(await readRevocation(dataDir, 7)).not.toBeNull();
+    expect(await revocationBlocksLogin(dataDir, BOB, loadOf([{ ...bobEntry, overrides: { quotaGb: 5 } }], 'sha-a'))).toBe(false);
+    // a marker that no longer stands is removed
+    expect(await readRevocation(dataDir, 7)).toBeNull();
   });
 
   it('a rebind never blocks a login', async () => {
     await requestRevocation(dataDir, { id: 7, login: 'bob', kind: 'rebind' }, manualTimers().clock);
-    expect(await revocationBlocksLogin(dataDir, 7, 'sha')).toBe(false);
+    expect(await revocationBlocksLogin(dataDir, BOB, loadOf([]))).toBe(false);
   });
 
   it('refuses ids that are not GitHub ids', async () => {
@@ -126,7 +143,7 @@ describe.skipIf(LINUX_ONLY)('revocation markers (users revoke / rebind) — clou
     await requestRevocation(dataDir, { id: 7, login: 'carol', kind: 'rebind' }, clock);
     expect(await readRevocation(dataDir, 7)).toMatchObject({ kind: 'revoke' });
     expect(await readRevocation(dataDir, 7, 'rebind')).toMatchObject({ kind: 'rebind' });
-    expect(await revocationBlocksLogin(dataDir, 7, 'sha')).toBe(true);
+    expect(await revocationBlocksLogin(dataDir, { id: 7, login: 'carol' }, loadOf([]))).toBe(true);
   });
 });
 
@@ -228,11 +245,28 @@ describe.skipIf(LINUX_ONLY)('startRevocation — cloud mode is Linux-only (spec 
     expect(w.ended).toEqual([{ userId: 7, why: 'revoked' }]);
     const marker = await readRevocation(dataDir, 7);
     expect(marker?.handledAt).toBeTruthy();
-    // still blocked against the same ACL file …
-    expect(await revocationBlocksLogin(dataDir, 7, w.acl.current().sha256)).toBe(true);
-    // … and free again once the operator changed it
-    expect(await revocationBlocksLogin(dataDir, 7, 'another-sha')).toBe(false);
+    // no valid ACL yet: the entry is not recorded, and the marker stands
+    expect(marker?.aclEntry).toBeUndefined();
+    const alice = { id: 7, login: 'alice' };
+    expect(await revocationBlocksLogin(dataDir, alice, w.acl.current())).toBe(true);
+    // the operator fixes the ACL: the sweep records alice's entry, and she stays blocked …
+    w.editAcl('version: 1\nusers:\n  - github: alice\n  - github: bob\n');
+    await w.timers.advance(10_000);
+    await stop.idle();
+    expect((await readRevocation(dataDir, 7))?.aclEntry).toMatch(/^[0-9a-f]{64}$/);
+    expect(await revocationBlocksLogin(dataDir, alice, w.acl.current())).toBe(true);
+    expect(w.acl.decide(alice).allowed).toBe(false);
+    // … through edits of other entries, until her own entry changes
+    w.editAcl('version: 1\nusers:\n  - github: alice\n  - github: bob\n    quota_gb: 5\n');
+    await w.timers.advance(10_000);
+    await stop.idle();
+    expect(await revocationBlocksLogin(dataDir, alice, w.acl.current())).toBe(true);
+    w.editAcl('version: 1\nusers:\n  - github: alice\n    quota_gb: 5\n  - github: bob\n    quota_gb: 5\n');
+    await w.timers.advance(10_000);
+    await stop.idle();
     expect(await readRevocation(dataDir, 7)).toBeNull();
+    expect(await revocationBlocksLogin(dataDir, alice, w.acl.current())).toBe(false);
+    expect(w.acl.decide(alice).allowed).toBe(true);
     const { entries } = await w.audit.read();
     expect(entries.find((e) => e.event === 'revoked')).toMatchObject({ target: 'alice (7)', reason: expect.stringContaining('users revoke') });
     stop();
@@ -286,7 +320,7 @@ describe.skipIf(LINUX_ONLY)('startRevocation — cloud mode is Linux-only (spec 
     expect(await w.sessions.get(s.cookieValue)).toBeNull();
     expect(stops).toEqual([{ id: 7, reason: 'acl' }]);
     expect((await readRevocation(dataDir, 7))?.handledAt).toBeTruthy();
-    expect(await revocationBlocksLogin(dataDir, 7, w.acl.current().sha256)).toBe(true);
+    expect(await revocationBlocksLogin(dataDir, { id: 7, login: 'alice' }, w.acl.current())).toBe(true);
     expect(log.some((l) => /audit failed \(EIO\); the action went ahead/.test(l))).toBe(true);
     stop();
   });
@@ -624,12 +658,12 @@ describe.skipIf(LINUX_ONLY)('startRevocation — cloud mode is Linux-only (spec 
     await w.timers.advance(5_000);
     await stop.idle();
     expect(await readRevocation(dataDir, 7, 'rebind')).toBeNull();
-    expect(await revocationBlocksLogin(dataDir, 7, w.acl.current().sha256)).toBe(true);
+    expect(await revocationBlocksLogin(dataDir, { id: 7, login: 'alice' }, w.acl.current())).toBe(true);
     expect(w.acl.decide({ id: 7, login: 'alice' }).allowed).toBe(false);
     stop();
   });
 
-  it('a marker the ACL has outlived is removed by the sweep and denies no more', async () => {
+  it('a marker stands through every edit of other entries; once the user’s own entry changed the sweep removes it (spec §13.3)', async () => {
     const w = await world(ACL);
     await w.users.upsertOnLogin({ id: 7, login: 'alice' });
     const { ws } = fakeWorkspaces([]);
@@ -638,12 +672,226 @@ describe.skipIf(LINUX_ONLY)('startRevocation — cloud mode is Linux-only (spec 
     await w.timers.advance(5_000);
     await stop.idle();
     expect(w.acl.decide({ id: 7, login: 'alice' }).allowed).toBe(false);
-    w.editAcl(ACL + '  - github: carol\n');
+    expect((await readRevocation(dataDir, 7))?.aclEntry).toMatch(/^[0-9a-f]{64}$/);
+    for (const edit of [ACL + '  - github: carol\n', ACL.replace('    id: 8\n', '    id: 8\n    quota_gb: 3\n'), '# a comment\n' + ACL]) {
+      w.editAcl(edit);
+      await w.timers.advance(10_000);
+      await stop.idle();
+      expect(await readRevocation(dataDir, 7), edit).not.toBeNull();
+      expect(w.acl.decide({ id: 7, login: 'alice' }).allowed, edit).toBe(false);
+    }
+    w.editAcl(ACL.replace('  - github: alice\n', '  - github: alice\n    role: admin\n    id: 7\n'));
     await w.timers.advance(10_000);
     await stop.idle();
     expect(await readRevocation(dataDir, 7)).toBeNull();
     expect(w.acl.decide({ id: 7, login: 'alice' }).allowed).toBe(true);
     stop();
+  });
+
+  it('removed and added back: the marker goes with the removal (the ACL denies meanwhile), and access comes back with the entry', async () => {
+    const w = await world(ACL);
+    await w.users.upsertOnLogin({ id: 7, login: 'alice' });
+    const { ws } = fakeWorkspaces([]);
+    const stop = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+    await requestRevocation(dataDir, { id: 7, login: 'alice', kind: 'revoke' }, w.clock);
+    await w.timers.advance(5_000);
+    await stop.idle();
+    w.editAcl('version: 1\nusers:\n  - github: bob\n    id: 8\n');
+    await w.timers.advance(10_000);
+    await stop.idle();
+    expect(await readRevocation(dataDir, 7)).toBeNull();
+    expect(w.acl.decide({ id: 7, login: 'alice' }).allowed).toBe(false);
+    w.editAcl(ACL);
+    await w.timers.advance(10_000);
+    await stop.idle();
+    expect(w.acl.decide({ id: 7, login: 'alice' }).allowed).toBe(true);
+    stop();
+  });
+
+  it('a marker handled before the entry was recorded (an older gateway) stands, and the next sweep records the entry', async () => {
+    const w = await world(ACL);
+    await w.users.upsertOnLogin({ id: 7, login: 'alice' });
+    await requestRevocation(dataDir, { id: 7, login: 'alice', kind: 'revoke' }, w.clock);
+    const m = (await readRevocation(dataDir, 7))!;
+    fs.writeFileSync(path.join(revocationsDir(dataDir), '7.json'), JSON.stringify({ ...m, handledAt: m.requestedAt, aclSha256: 'an older file' }));
+    const { ws } = fakeWorkspaces([]);
+    const stop = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+    await stop.idle();
+    expect((await readRevocation(dataDir, 7))?.aclEntry).toMatch(/^[0-9a-f]{64}$/);
+    expect(w.acl.decide({ id: 7, login: 'alice' }).allowed).toBe(false);
+    w.editAcl(ACL + '  - github: carol\n');
+    await w.timers.advance(10_000);
+    await stop.idle();
+    expect(w.acl.decide({ id: 7, login: 'alice' }).allowed).toBe(false);
+    stop();
+  });
+
+  describe('a changed password ends the user’s sessions (auth: password, spec §13.3)', () => {
+    const hash = (pw: string) => hashPasswordSync(pw, { n: 16384 });
+    const A1 = hash('alice-one-pw');
+    const A2 = hash('alice-two-pw');
+    const B1 = hash('bob-one-pw');
+    const pwAcl = (a: string | null, extra = '') => `version: 1\nusers:\n  - login: alice\n${a ? `    password: ${a}\n` : ''}    role: admin\n  - login: bob\n    password: ${B1}\n${extra}`;
+    async function pwWorld(text: string) {
+      const w = await world(text, { auth: 'password' });
+      const bind = async (login: string) => {
+        const r = await w.users.upsertPasswordLogin(login);
+        if (!r.ok) throw new Error(r.code);
+        return r.profile;
+      };
+      return { ...w, alice: await bind('alice'), bob: await bind('bob') };
+    }
+    const sessionEnded = async (w: { audit: AuditLog }) => (await w.audit.read()).entries.filter((e) => e.event === 'session-ended');
+
+    it('within 15 s, without a login: that user’s sessions end (session-ended, reason password-changed), nobody else’s; the workspace keeps running', async () => {
+      const w = await pwWorld(pwAcl(A1));
+      const a1 = await w.sessions.create(w.alice.id, {});
+      const a2 = await w.sessions.create(w.alice.id, {});
+      const b1 = await w.sessions.create(w.bob.id, {});
+      const { ws, stops } = fakeWorkspaces([w.alice.id]);
+      const stop = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+      await stop.idle();
+      // edits that leave alice's hash alone end nothing
+      w.editAcl(pwAcl(A1, '  - login: carol\n').replace('    role: admin\n', '    role: user\n'));
+      await w.timers.advance(10_000);
+      await stop.idle();
+      expect(w.ended).toEqual([]);
+      // a new password for alice
+      w.clock.set(w.clock.now() + 1);
+      w.editAcl(pwAcl(A2));
+      await w.timers.advance(10_000);
+      await stop.idle();
+      expect(await w.sessions.get(a1.cookieValue)).toBeNull();
+      expect(await w.sessions.get(a2.cookieValue)).toBeNull();
+      expect(await w.sessions.get(b1.cookieValue)).not.toBeNull();
+      expect(w.ended).toEqual([
+        { userId: w.alice.id, why: 'revoked' },
+        { userId: w.alice.id, why: 'revoked' },
+      ]);
+      expect(stops).toEqual([]);
+      expect(await sessionEnded(w)).toEqual([expect.objectContaining({ actor: null, target: `alice (${w.alice.id})`, result: 'ok', reason: 'password-changed: 2 session(s) ended' })]);
+      // her sign-in with the new password stays; later sweeps change nothing
+      const fresh = await w.sessions.create(w.alice.id, {});
+      for (let i = 0; i < 4; i++) await w.timers.advance(5_000);
+      await stop.idle();
+      expect(await w.sessions.get(fresh.cookieValue)).not.toBeNull();
+      expect(await sessionEnded(w)).toHaveLength(1);
+      // a password taken away (the entry left without a hash) ends them too
+      w.clock.set(w.clock.now() + 1);
+      w.editAcl(pwAcl(null));
+      await w.timers.advance(10_000);
+      await stop.idle();
+      expect(await w.sessions.get(fresh.cookieValue)).toBeNull();
+      // the sweep never writes a hash anywhere
+      const seen = fs.readFileSync(path.join(dataDir, 'gateway', 'password-seen.json'), 'utf8');
+      for (const h of [A1, A2, B1]) for (const part of h.split('$').slice(4)) expect(seen).not.toContain(part);
+      stop();
+    });
+
+    it('only sessions made before the load that brought the new password end: a sign-in with the new one right after it stays', async () => {
+      const w = await pwWorld(pwAcl(A1));
+      const old = await w.sessions.create(w.alice.id, {});
+      const { ws } = fakeWorkspaces([]);
+      const stop = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+      await stop.idle();
+      w.clock.set(w.clock.now() + 1);
+      w.editAcl(pwAcl(A2));
+      // a sign-in reads the ACL (the change is noticed now) and makes its session at once, before any sweep ran
+      await w.acl.reload();
+      const fresh = await w.sessions.create(w.alice.id, {});
+      await stop.idle();
+      await w.timers.advance(5_000);
+      await stop.idle();
+      expect(await w.sessions.get(old.cookieValue)).toBeNull();
+      expect(await w.sessions.get(fresh.cookieValue)).not.toBeNull();
+      stop();
+    });
+
+    it('a login removed and added back with a new password between two sweeps is a password change (both loads 0–5 ms apart, seen by one sweep); the same hash back is not', async () => {
+      const w = await pwWorld(pwAcl(A1));
+      // hold the sweeps the ACL changes start (they audit the load first), so one sweep sees both loads
+      let hold: Promise<void> | null = null;
+      let open = () => undefined as void;
+      const audit: AuditLog = {
+        ...w.audit,
+        write: async (e) => {
+          if (hold) await hold;
+          return w.audit.write(e);
+        },
+      };
+      const { ws, stops } = fakeWorkspaces([w.alice.id]);
+      const stop = startRevocation({ ...w, audit, workspaces: ws, timers: w.timers });
+      await stop.idle();
+      const withoutAlice = `version: 1\nusers:\n  - login: bob\n    password: ${B1}\n`;
+      const removedAndBack = async (back: string, gapMs: number) => {
+        hold = new Promise<void>((r) => (open = r));
+        w.clock.set(w.clock.now() + 1);
+        w.editAcl(withoutAlice);
+        await w.acl.reload();
+        w.clock.set(w.clock.now() + gapMs);
+        w.editAcl(back);
+        await w.acl.reload();
+        hold = null;
+        open();
+        await stop.idle();
+      };
+      let current = A1;
+      for (const [i, gap] of [0, 1, 5].entries()) {
+        const s = await w.sessions.create(w.alice.id, {});
+        current = hash(`alice-pw-${i}-again`);
+        await removedAndBack(pwAcl(current), gap);
+        expect(await w.sessions.get(s.cookieValue), `${gap} ms apart`).toBeNull();
+      }
+      expect((await sessionEnded(w)).map((e) => e.reason)).toEqual(new Array(3).fill('password-changed: 1 session(s) ended'));
+      // the same hash back (commented out and in again) changes no password: the session stays
+      const kept = await w.sessions.create(w.alice.id, {});
+      await removedAndBack(pwAcl(current), 0);
+      expect(await w.sessions.get(kept.cookieValue)).not.toBeNull();
+      expect(await sessionEnded(w)).toHaveLength(3);
+      expect(stops).toEqual([]);
+      // what a sweep saw of a login that went is kept (also across a restart): removed in one sweep, back with a new
+      // password in the next — the sessions made before that load end
+      w.editAcl(withoutAlice);
+      await w.acl.reload();
+      await stop.idle();
+      expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'gateway', 'password-seen.json'), 'utf8')).logins).toHaveProperty('alice');
+      stop();
+    });
+
+    it('a password changed while the gateway was down ends the older sessions at its next start; a damaged record of what it saw ends nothing (logged)', async () => {
+      const w = await pwWorld(pwAcl(A1));
+      const { ws } = fakeWorkspaces([]);
+      const first = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+      await first.idle();
+      first();
+      const s1 = await w.sessions.create(w.alice.id, {});
+      w.clock.set(w.clock.now() + 1);
+      w.editAcl(pwAcl(A2));
+      await w.acl.reload();
+      const second = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+      await second.idle();
+      expect(await w.sessions.get(s1.cookieValue)).toBeNull();
+      expect(await sessionEnded(w)).toEqual([expect.objectContaining({ reason: 'password-changed: 1 session(s) ended' })]);
+      second();
+      // damaged: start over from what the ACL says now (nothing ended)
+      fs.writeFileSync(path.join(dataDir, 'gateway', 'password-seen.json'), '{not json');
+      const s2 = await w.sessions.create(w.alice.id, {});
+      const third = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+      await third.idle();
+      expect(await w.sessions.get(s2.cookieValue)).not.toBeNull();
+      expect(w.logs.some((l) => /password-seen\.json.*cannot be used/.test(l))).toBe(true);
+      third();
+    });
+
+    it('with auth: github nothing is compared (no password entries, no file)', async () => {
+      const w = await world(ACL);
+      await w.users.upsertOnLogin({ id: 7, login: 'alice' });
+      const { ws } = fakeWorkspaces([]);
+      const stop = startRevocation({ ...w, workspaces: ws, timers: w.timers });
+      await stop.idle();
+      expect(fs.existsSync(path.join(dataDir, 'gateway', 'password-seen.json'))).toBe(false);
+      stop();
+    });
   });
 
   it('ends expired sessions of everyone about once an hour, audited through onEnded (finding #36)', async () => {

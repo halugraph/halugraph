@@ -1,10 +1,18 @@
 /**
  * Host commands of the identity area (spec §13.1, §13.3, §13.10), run by the operator on the host:
  *
- *   halugraph-cloud acl check [file] [--json]    the parsed list, or the error with line:column (exit 1)
+ *   halugraph-cloud acl check [file] [--json]    the kind (auth: github | password), the parsed list (never a hash),
+ *                                                 or the error with line:column (exit 1)
+ *   halugraph-cloud acl passwd <login> [--role admin|user] [--file <acl.yaml>]
+ *                                                 auth: password: add the user or set the password (asked twice
+ *                                                 without echo on a terminal, else one line of stdin, said on
+ *                                                 stderr; ≥ 8 characters); keeps the file's comments, owner and
+ *                                                 mode (never wider than 0640: said when tightened); atomic
+ *   halugraph-cloud acl hash                     print a hash of a password read the same way (no cloud.yaml needed)
  *   halugraph-cloud users list [--json]          profiles: id, login, number, ACL standing
  *   halugraph-cloud users revoke <login>         end sessions + stop the workspace within 15 s; logins stay refused
- *                                                 until the ACL file changes (works while the ACL is invalid)
+ *                                                 until their own ACL entry changes — never by an edit of another
+ *                                                 entry (works while the ACL is invalid)
  *   halugraph-cloud users revoke --id <n>        the same by GitHub id (a profile that cannot be read)
  *   halugraph-cloud users rebind <login>         release a login bound to another GitHub id (cloud-login-rebound)
  *   halugraph-cloud users retire <login>         wsd's `retire`: stop the workspace, move the image to retired/
@@ -12,7 +20,11 @@
  *   halugraph-cloud audit verify [--key-file f]  check the audit chain
  *
  * Every command takes `--config <cloud.yaml>` (default /etc/halugraph/cloud.yaml). `acl check <file>` checks a draft
- * (the schema only; owner and mode are checked for the installed file). The CLI never touches sessions or the audit
+ * (the schema only; owner and mode are checked for the installed file). The ACL's kind follows `auth:` of cloud.yaml
+ * (spec §13.3). `acl passwd` never edits an ACL that is invalid now (or of the other kind), never the installed ACL
+ * of `auth: github` (`--file` edits a draft), and asks for the password only once the edit is known to work; a file
+ * changed meanwhile is not overwritten. A missing file is created 0640 with cloud.yaml's owner. The password and its
+ * hash are never printed by `passwd` (only `acl hash` prints the hash). The CLI never touches sessions or the audit
  * log: it leaves markers that the running gateway applies (`revoke.ts`) and audit records it writes into the log
  * (`hostAudit.ts`). `users retire` writes its record before it asks wsd (no record → no retire) and the outcome
  * after; it talks to wsd's host-only socket `admin.sock` next to `docker.wsd_socket` (spec §13.1), never the
@@ -27,14 +39,19 @@ import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
-import type { Clock, CloudConfig, GatewaySecrets, UserProfile, WsdApi } from '../contracts';
+import { normalizeLogin } from '../../shared/cloudNames';
+import type { CloudRole } from '../../shared/cloudApi';
+import type { AclEntry, Clock, CloudConfig, GatewaySecrets, UserProfile, WsdApi } from '../contracts';
 import { readLine } from '../job/protocol';
 import { adminSocketPath, isWsdErrorCode, MAX_RESPONSE_LINE_BYTES, WsdError } from '../wsd/protocol';
-import { decideAcl, parseAcl, readAclFile, type AclParse } from './acl';
+import { aclEntryFingerprint, decideAcl, entryLogin, parseAcl, readAclFile, revocationStands, type AclParse } from './acl';
+import { aclFileKey, setAclPassword, writeAclKeeping } from './aclPasswd';
 import { createAuditLog } from './audit';
-import { dropToDataOwner, ownerOf, processPrivileges, type Owner, type PrivilegeOps } from './files';
+import { dropToDataOwner, errCode, ownerOf, processPrivileges, type Owner, type PrivilegeOps } from './files';
+import { processSecretInput, readNewPassword, type SecretInput } from './passwordInput';
+import { formatPasswordHash, hashPassword } from './passwords';
 import { beginHostAudit, type HostAuditTicket } from './hostAudit';
-import { requestRevocation, readRevocation } from './revoke';
+import { requestRevocation, readRevocation, standingOf } from './revoke';
 import { createUserStore, ProfileError } from './users';
 
 export const DEFAULT_CONFIG = '/etc/halugraph/cloud.yaml';
@@ -50,6 +67,8 @@ export interface CliIo {
   wsd?: (config: CloudConfig) => Promise<WsdApi>;
   /** The process calls of the privilege drop (default: the process's; null: never drop). */
   privileges?: PrivilegeOps | null;
+  /** Where `acl passwd` / `acl hash` read the password (default: the process's stdin, prompts on stderr). */
+  secrets?: SecretInput;
 }
 
 const systemClock: Clock = { now: () => Date.now() };
@@ -65,25 +84,33 @@ interface Parsed {
   help: boolean;
   keyFile?: string;
   id?: string;
+  /** acl passwd */
+  role?: string;
+  file?: string;
   bad?: string;
 }
 
 function parseArgs(argv: readonly string[], command: string): Parsed {
   const args = argv[0] === command ? argv.slice(1) : [...argv];
   const p: Parsed = { positional: [], config: DEFAULT_CONFIG, json: false, help: false };
+  const takes = (a: string) => a === '--config' || a === '--key-file' || (a === '--id' && command === 'users') || ((a === '--role' || a === '--file') && command === 'acl');
+  const set = (a: string, v: string) => {
+    if (a === '--config') p.config = v;
+    else if (a === '--id') p.id = v;
+    else if (a === '--role') p.role = v;
+    else if (a === '--file') p.file = v;
+    else p.keyFile = v;
+  };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    const eq = a.indexOf('=');
     if (a === '--json') p.json = true;
     else if (a === '-h' || a === '--help') p.help = true;
-    else if (a === '--config' || a === '--key-file' || (a === '--id' && command === 'users')) {
+    else if (takes(a)) {
       const v = args[++i];
       if (v === undefined) p.bad = `${a} needs a value`;
-      else if (a === '--config') p.config = v;
-      else if (a === '--id') p.id = v;
-      else p.keyFile = v;
-    } else if (a.startsWith('--config=')) p.config = a.slice('--config='.length);
-    else if (a.startsWith('--key-file=')) p.keyFile = a.slice('--key-file='.length);
-    else if (a.startsWith('--id=') && command === 'users') p.id = a.slice('--id='.length);
+      else set(a, v);
+    } else if (a.startsWith('--') && eq > 0 && takes(a.slice(0, eq))) set(a.slice(0, eq), a.slice(eq + 1));
     else if (a.startsWith('-')) p.bad = `unknown option ${a}`;
     else p.positional.push(a);
   }
@@ -109,23 +136,34 @@ async function withConfig(io: CliIo, p: Parsed, fn: (config: CloudConfig) => Pro
 
 const pad = (s: string, n: number) => (s.length >= n ? s + ' ' : s + ' '.repeat(n - s.length));
 
-function printAcl(io: CliIo, where: string, parsed: AclParse & { ok: true }, sha256: string | undefined, json: boolean, note?: string): void {
+/** An entry as `acl check` shows it: a password entry says whether it has a hash — never the hash. */
+function shownEntry(u: AclEntry): Record<string, unknown> {
+  if (u.github !== undefined) return { ...u };
+  const { password, ...rest } = u;
+  return { login: rest.login, password: password !== undefined, role: rest.role, overrides: rest.overrides };
+}
+
+function printAcl(io: CliIo, where: string, auth: CloudConfig['auth'], parsed: AclParse & { ok: true }, sha256: string | undefined, json: boolean, note?: string): void {
   if (json) {
-    io.stdout(JSON.stringify({ ok: true, path: where, sha256, users: parsed.acl.users }, null, 2) + '\n');
+    io.stdout(JSON.stringify({ ok: true, path: where, auth, sha256, users: parsed.acl.users.map(shownEntry) }, null, 2) + '\n');
     return;
   }
-  io.stdout(`${where}: valid (${parsed.acl.users.length} users${sha256 ? `, sha256 ${sha256}` : ''})\n`);
+  io.stdout(`${where}: valid (auth: ${auth}, ${parsed.acl.users.length} users${sha256 ? `, sha256 ${sha256}` : ''})\n`);
   if (note) io.stdout(`  (${note})\n`);
-  const width = Math.max(8, ...parsed.acl.users.map((u) => u.github.length + 2));
+  const width = Math.max(8, ...parsed.acl.users.map((u) => entryLogin(u).length + 2));
   for (const u of parsed.acl.users) {
     const limits = Object.entries(u.overrides)
       .map(([k, v]) => `${k.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}=${v}`)
       .join(' ');
-    io.stdout(`  ${pad(u.github, width)}${pad(u.id !== undefined ? `id ${u.id}` : 'no id', 13)}${pad(u.role, 7)}${limits}`.trimEnd() + '\n');
+    const second = u.github !== undefined ? (u.id !== undefined ? `id ${u.id}` : 'no id') : u.password !== undefined ? 'password set' : 'no password';
+    io.stdout(`  ${pad(entryLogin(u), width)}${pad(second, 13)}${pad(u.role, 7)}${limits}`.trimEnd() + '\n');
   }
 }
 
-const ACL_HELP = 'usage: halugraph-cloud acl check [file] [--json] [--config <cloud.yaml>]\n';
+const ACL_HELP =
+  'usage: halugraph-cloud acl check [file] [--json] [--config <cloud.yaml>]\n' +
+  '       halugraph-cloud acl passwd <login> [--role admin|user] [--file <acl.yaml>] [--config <cloud.yaml>]\n' +
+  '       halugraph-cloud acl hash\n';
 const USERS_HELP = 'usage: halugraph-cloud users {list [--json] | revoke <login> | revoke --id <github id> | rebind <login> | retire <login>} [--config <cloud.yaml>]\n';
 const AUDIT_HELP = 'usage: halugraph-cloud audit verify [--key-file <file>] [--config <cloud.yaml>]\n';
 
@@ -135,10 +173,22 @@ export async function runAclCli(argv: readonly string[], io: CliIo = defaultIo()
     io.stdout(ACL_HELP);
     return 0;
   }
-  if (p.bad || p.positional[0] !== 'check' || p.positional.length > 2) {
-    io.stderr(`halugraph-cloud: ${p.bad ?? 'unknown acl command'}\n${ACL_HELP}`);
+  const sub = p.positional[0];
+  const usage = (why: string) => {
+    io.stderr(`halugraph-cloud: ${why}\n${ACL_HELP}`);
     return 2;
+  };
+  if (p.bad) return usage(p.bad);
+  if (sub === 'hash') {
+    if (p.positional.length !== 1 || p.role !== undefined || p.file !== undefined) return usage('acl hash takes no arguments');
+    return aclHash(io);
   }
+  if (sub === 'passwd') {
+    if (p.positional.length !== 2) return usage('acl passwd needs one login');
+    if (p.role !== undefined && p.role !== 'admin' && p.role !== 'user') return usage('--role is admin or user');
+    return withConfig(io, p, (config) => aclPasswd(io, p, config, p.positional[1], p.role as CloudRole | undefined));
+  }
+  if (sub !== 'check' || p.positional.length > 2 || p.role !== undefined || p.file !== undefined) return usage('unknown acl command');
   return withConfig(io, p, async (config) => {
     const draft = p.positional[1];
     let text: string;
@@ -152,7 +202,7 @@ export async function runAclCli(argv: readonly string[], io: CliIo = defaultIo()
         return 1;
       }
     } else {
-      const file = await readAclFile(config.aclPath, config.insecureDev);
+      const file = await readAclFile(config.aclPath, config.insecureDev, config.auth ?? 'github');
       if (!file.ok) {
         io.stderr(`${file.error}\n`);
         return 1;
@@ -160,15 +210,81 @@ export async function runAclCli(argv: readonly string[], io: CliIo = defaultIo()
       text = new TextDecoder('utf-8').decode(file.bytes);
       sha256 = createHash('sha256').update(file.bytes).digest('hex');
     }
-    const parsed = parseAcl(text, config.limitsMax);
+    const auth = config.auth ?? 'github';
+    const parsed = parseAcl(text, config.limitsMax, auth);
     if (!parsed.ok) {
-      if (p.json) io.stdout(JSON.stringify({ ok: false, path: where, error: parsed.error, line: parsed.line, column: parsed.column }, null, 2) + '\n');
+      if (p.json) io.stdout(JSON.stringify({ ok: false, path: where, auth, error: parsed.error, line: parsed.line, column: parsed.column }, null, 2) + '\n');
       io.stderr(parsed.line === undefined ? `${where}: ${parsed.error}\n` : `${where}:${parsed.error}\n`);
       return 1;
     }
-    printAcl(io, where, parsed, sha256, p.json, draft !== undefined ? 'a draft: its owner and mode are not checked; run "acl check" without a file for the installed ACL' : undefined);
+    printAcl(io, where, auth, parsed, sha256, p.json, draft !== undefined ? 'a draft: its owner and mode are not checked; run "acl check" without a file for the installed ACL' : undefined);
     return 0;
   });
+}
+
+/** The one line `acl passwd` / `acl hash` print on stderr before they read a password from a pipe. */
+const stdinNotice = (io: CliIo) => (line: string) => io.stderr(`halugraph-cloud: ${line}\n`);
+
+/** `acl hash`: a hash of a password read from stdin (twice without echo on a terminal). */
+async function aclHash(io: CliIo): Promise<number> {
+  try {
+    const password = await readNewPassword(io.secrets ?? processSecretInput(), null, stdinNotice(io));
+    io.stdout(`${await hashPassword(password)}\n`);
+    return 0;
+  } catch (e) {
+    io.stderr(`halugraph-cloud: ${(e as Error).message}\n`);
+    return 1;
+  }
+}
+
+/** A hash that parses (for trying the edit before the password is asked). */
+const PROBE_HASH = formatPasswordHash({ n: 32768, r: 8, p: 1, salt: Buffer.alloc(16), hash: Buffer.alloc(32) });
+
+/** `acl passwd <login>`: add the user or set the password (see the module header). */
+async function aclPasswd(io: CliIo, p: Parsed, config: CloudConfig, rawLogin: string, role: CloudRole | undefined): Promise<number> {
+  const fail = (msg: string) => {
+    io.stderr(`halugraph-cloud: ${msg}\n`);
+    return 1;
+  };
+  const file = p.file ?? config.aclPath;
+  if ((config.auth ?? 'github') !== 'password' && p.file === undefined)
+    return fail(`${config.aclPath} is the ACL of auth: github (cloud.yaml); acl passwd edits a password file — set auth: password first, or edit a draft with --file <acl.yaml>`);
+  const login = normalizeLogin(rawLogin);
+  if (login === null) return fail(`${JSON.stringify(rawLogin)} is not a valid login (lower-case letters, digits and hyphens, at most 39; it becomes a URL)`);
+  try {
+    const key = await aclFileKey(file);
+    let text = '';
+    if (key !== 'missing') {
+      const st = await fsp.lstat(file);
+      if (st.isSymbolicLink()) return fail(`${file}: is a symbolic link; the ACL must be a regular file`);
+      if (!st.isFile()) return fail(`${file}: not a regular file`);
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(await fsp.readFile(file));
+      } catch (e) {
+        return fail(errCode(e) ? `${file}: cannot be read (${errCode(e)})` : `${file}: is not UTF-8 text`);
+      }
+    }
+    // the edit must work before anyone types a password
+    const probe = setAclPassword(text, { login, hash: PROBE_HASH, role, limitsMax: config.limitsMax });
+    if (!probe.ok) return fail(/^\d+:\d+: /.test(probe.error) ? `${file}:${probe.error}` : `${file}: ${probe.error}`);
+    const password = await readNewPassword(io.secrets ?? processSecretInput(), login, stdinNotice(io));
+    const hash = await hashPassword(password);
+    const edit = setAclPassword(text, { login, hash, role, limitsMax: config.limitsMax });
+    if (!edit.ok) return fail(`${file}: ${edit.error}`);
+    const { created, modeFixed } = await writeAclKeeping(file, edit.text, { expectKey: key, createOwner: await ownerOf(p.config).catch(() => null) });
+    const roleNote = role !== undefined ? ` (role ${role})` : '';
+    io.stdout(edit.added ? `added ${login} to ${file}${roleNote}.\n` : `set the password of ${login} in ${file}${roleNote}.\n`);
+    if (created) io.stdout(`created ${file} (0640, the owner of ${p.config} when it exists): the gateway reads it through its group (root:halugraph).\n`);
+    if (modeFixed) {
+      const octal = (m: number) => `0${m.toString(8).padStart(3, '0')}`;
+      io.stdout(`mode ${octal(modeFixed.from)} → ${octal(modeFixed.to)}: a password file must not be readable by others (the gateway refuses it); the owner is unchanged.\n`);
+    }
+    if (p.file === undefined) io.stdout('The gateway reads the file at the next sign-in; nothing needs a restart.\n');
+    else if ((config.auth ?? 'github') !== 'password') io.stdout(`note: ${p.config} has auth: github; this file is for auth: password.\n`);
+    return 0;
+  } catch (e) {
+    return fail((e as Error).message);
+  }
 }
 
 export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo()): Promise<number> {
@@ -198,19 +314,19 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
     let wsd: WsdApi | null = null;
     try {
       // what needs root: the ACL (root-owned) and wsd's admin socket (root:root 0600) …
-      const aclFile = cmd === 'list' || cmd === 'retire' ? await readAclFile(config.aclPath, config.insecureDev) : null;
+      const aclFile = cmd === 'list' || cmd === 'retire' ? await readAclFile(config.aclPath, config.insecureDev, config.auth ?? 'github') : null;
       if (cmd === 'retire' && config.backend === 'docker') wsd = await (io.wsd ?? defaultWsd)(config);
       // … then the data folder's owner, for good, before anything in data_dir is touched
       await dropToDataOwner(config.dataDir, io.privileges === undefined ? processPrivileges : io.privileges);
       const owner = await ownerOf(config.dataDir);
       const users = createUserStore({ dataDir: config.dataDir, clock, owner, log: () => undefined });
       if (cmd === 'list') {
-        const parsed = aclFile?.ok ? parseAcl(new TextDecoder('utf-8').decode(aclFile.bytes), config.limitsMax) : null;
+        const parsed = aclFile?.ok ? parseAcl(new TextDecoder('utf-8').decode(aclFile.bytes), config.limitsMax, config.auth ?? 'github') : null;
         const { profiles, problems } = await users.scan();
         const rows = [];
         for (const u of profiles) {
           const d = parsed?.ok ? decideAcl(parsed.acl, { id: u.id, login: u.login }, config) : null;
-          const marker = await readRevocation(config.dataDir, u.id);
+          const marker = await standingMarker(config, u, parsed);
           rows.push({
             id: u.id,
             login: u.login,
@@ -347,11 +463,21 @@ function defaultWsd(config: CloudConfig): Promise<WsdApi> {
 
 type AclFileRead = Awaited<ReturnType<typeof readAclFile>>;
 
+/**
+ * The user's `users revoke` marker while it stands against the installed ACL (`parsed`; one that is not valid cannot
+ * tell, so a marker stands), else null — one whose user's entry changed since is lifted (the gateway removes it).
+ */
+async function standingMarker(config: CloudConfig, profile: { id: number; login: string }, parsed: AclParse | null) {
+  const marker = await readRevocation(config.dataDir, profile.id);
+  if (!marker) return null;
+  const entryNow = parsed?.ok ? aclEntryFingerprint(parsed.acl, { id: profile.id, login: profile.login }) : undefined;
+  return revocationStands(standingOf(marker), entryNow) ? marker : null;
+}
+
 /** Whether `profile` may still sign in: `null` when they may not, else why retiring them is refused. */
 async function stillSignsIn(config: CloudConfig, profile: UserProfile, file: AclFileRead | null): Promise<string | null> {
-  const marker = await readRevocation(config.dataDir, profile.id);
-  if (marker) return null;
-  const parsed = file?.ok ? parseAcl(new TextDecoder('utf-8').decode(file.bytes), config.limitsMax) : null;
+  const parsed = file?.ok ? parseAcl(new TextDecoder('utf-8').decode(file.bytes), config.limitsMax, config.auth ?? 'github') : null;
+  if (await standingMarker(config, profile, parsed)) return null;
   const who = `${profile.login} (GitHub id ${profile.id})`;
   const how = `remove them from ${config.aclPath} or run halugraph-cloud users revoke ${profile.login} first`;
   if (!parsed?.ok) return `the ACL ${config.aclPath} is invalid, so halugraph cannot tell whether ${profile.login} may still sign in; run halugraph-cloud users revoke ${profile.login} first`;

@@ -84,7 +84,10 @@ Read [`README.md`](README.md) (running, the `hlg` fixture, how to write tests) a
     test. Never another host, Docker, a real GitHub or a real agent. Cloud mode is Linux-only: each spec skips on
     Windows with that reason (`cloudPlatformProblem` is the counterpart, tested on every OS). Keep `cloud.ts` free
     of Playwright imports — it is also the gateway process's entry (types are structural; a spec that needs the
-    real type of `newContext()` extends with `CloudFixtures<BrowserContext>`).
+    real type of `newContext()` extends with `CloudFixtures<BrowserContext>`). Password sign-in (the demo setup,
+    `cloudOptions: { auth: 'password' }`) has no fake GitHub at all: sign in through the dashboard's sign-in screen
+    (`cloud.signIn` fills *Login* / *Password*), never by writing a session file or a cookie; a raw attempt is
+    `cloud.passwordSignIn`. Push in that mode goes to a bare repository inside `cloud.world`, never anywhere else.
 20. *(M7)* **The cloud fixtures own the browser set-up and the agents.** Another person's browser is
     `newContext()`, never `browser.newContext()` (it gets the fixtures' init scripts and is closed before the gateway
     stops). The first-visit tutorial invitation is dismissed per user (`halugraph.tutorial.v1@<userId>`) on project

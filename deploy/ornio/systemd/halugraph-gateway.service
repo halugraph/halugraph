@@ -14,6 +14,9 @@ Type=simple
 User=halugraph
 Group=halugraph
 ExecStart=/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js gateway --config /etc/halugraph/cloud.yaml
+# libuv's thread pool: 8 threads, so up to 4 password checks (scrypt, auth: password) never hold every thread and
+# stall the gateway's file I/O (sessions, audit, the UI's files); the launcher asks for the same. No secret here.
+Environment=UV_THREADPOOL_SIZE=8
 # Secrets are systemd credentials ($CREDENTIALS_DIRECTORY), never environment variables or cloud.yaml.
 LoadCredential=github-client-secret:/etc/halugraph/credentials/github-client-secret
 LoadCredential=session-key:/etc/halugraph/credentials/session-key

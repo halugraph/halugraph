@@ -27,6 +27,14 @@
  * * **Numbers of bad profiles**: a bad profile's readable `seq` counts for the next number; with `.seq` lost (or not
  *   a number) and a bad profile whose number cannot be read, no number is handed out (`ProfileError`) — it could be
  *   that profile's, and with it its home image.
+ * * **Password users** (`auth: password`, spec §13.3): `upsertPasswordLogin(login)` binds a login to a profile with
+ *   `source: 'password'` and the id `PASSWORD_ID_BASE + n` (2^50 + its sequence number — never reused, far above any
+ *   GitHub id) at its first sign-in; later sign-ins find it by login, so a user removed from the ACL and added again
+ *   gets their workspace back. A login a GitHub profile holds is refused (`cloud-login-rebound`), and a GitHub login
+ *   of a login a password profile holds too; a bad profile this sign-in may concern answers `cloud-profile-damaged`
+ *   (with the reason in `message`). `parseProfile` keeps source and range together (a password profile has an id
+ *   above 2^50, a GitHub one — `source` absent or `github` — below it), so `update`, which keeps the id, cannot change
+ *   the source; a GitHub identity in the password range is refused.
  */
 import type { Stats } from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -34,6 +42,7 @@ import path from 'node:path';
 import { isValidPreviewId, normalizeLogin } from '../../shared/cloudNames';
 import type { Clock, GithubIdentity, ProjectRecord, UserProfile, UserStore } from '../contracts';
 import { cleanText, ensurePrivateDir, errCode, readIfExists, withFileLock, writeFileAtomic, type Owner } from './files';
+import { isPasswordUserId, PASSWORD_ID_BASE } from './passwords';
 
 export const PROFILE_SCHEMA = 1;
 const UNBOUND_PREFIX = '_unbound-';
@@ -77,7 +86,13 @@ export interface UserStoreOptions {
   log?: (line: string) => void;
 }
 
+/** `upsertPasswordLogin`'s answer: the contract's, with the reason of a `cloud-profile-damaged` (for the journal). */
+export type PasswordLoginResult =
+  | { ok: true; profile: UserProfile; created: boolean }
+  | { ok: false; code: 'cloud-login-rebound' | 'cloud-profile-damaged'; boundTo?: number; message?: string };
+
 export interface LocalUserStore extends UserStore {
+  upsertPasswordLogin(login: string): Promise<PasswordLoginResult>;
   /** `halugraph-cloud users rebind <login>`: park the login of the profile that holds it; null when none does. */
   releaseLogin(login: string): Promise<UserProfile | null>;
   /** Every profile this gateway cannot use (empty: all good). The gateway refuses to start on any (spec §13.9). */
@@ -114,6 +129,9 @@ export function parseProfile(raw: unknown, file: string, expectId?: number): Use
   if (expectId !== undefined && p.id !== expectId) throw bad(`holds the id ${p.id}, but its folder is ${expectId}`);
   if (typeof p.login !== 'string' || (normalizeLogin(p.login) !== p.login && p.login !== `${UNBOUND_PREFIX}${p.id}`)) throw bad('no valid login');
   if (!isId(p.seq)) throw bad('no valid seq');
+  if (p.source !== undefined && p.source !== 'github' && p.source !== 'password') throw bad('source must be github or password');
+  if ((p.source === 'password') !== isPasswordUserId(p.id))
+    throw bad(p.source === 'password' ? 'source is password, but the id is not of the password range (2^50 + n)' : 'the id is of the password range, but source is not password');
   if (typeof p.createdAt !== 'string' || typeof p.lastLoginAt !== 'string') throw bad('no createdAt / lastLoginAt');
   if (!p.projects || typeof p.projects !== 'object' || Array.isArray(p.projects)) throw bad('projects is not an object');
   for (const [k, v] of Object.entries(p.projects as Record<string, unknown>)) {
@@ -332,7 +350,7 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
     },
 
     upsertOnLogin(identity: GithubIdentity) {
-      if (!isId(identity.id)) return Promise.reject(new Error(`invalid GitHub id ${identity.id}`));
+      if (!isId(identity.id) || identity.id >= PASSWORD_ID_BASE) return Promise.reject(new Error(`invalid GitHub id ${identity.id}`));
       const login = normalizeLogin(identity.login);
       if (login === null) return Promise.reject(new Error(`invalid GitHub login ${JSON.stringify(identity.login)}`));
       return locked(async () => {
@@ -376,6 +394,44 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
       });
     },
 
+    upsertPasswordLogin(raw: string): Promise<PasswordLoginResult> {
+      const login = typeof raw === 'string' ? normalizeLogin(raw) : null;
+      if (login === null) return Promise.reject(new Error(`invalid login ${JSON.stringify(raw)}`));
+      const damaged = (e: ProfileError): PasswordLoginResult => ({
+        ok: false,
+        code: 'cloud-profile-damaged',
+        ...(e.id !== undefined ? { boundTo: e.id } : {}),
+        message: e.message,
+      });
+      return locked(async (): Promise<PasswordLoginResult> => {
+        try {
+          const { profiles: all, problems } = await scanAll();
+          const maybe = problems.find((p) => mayHold(p, login));
+          if (maybe) refuseFor(maybe);
+          const holder = all.find((p) => p.login === login);
+          if (holder && holder.source !== 'password') return { ok: false, code: 'cloud-login-rebound', boundTo: holder.id };
+          const now = iso();
+          if (holder) {
+            const next: UserProfile = { ...holder, lastLoginAt: now };
+            await write(next);
+            return { ok: true, profile: next, created: false };
+          }
+          // a first sign-in binds the login anew: never while a bad profile may hold it unseen
+          const blind = problems.find((p) => p.login === undefined);
+          if (blind) pauseFor(blind);
+          const seq = await nextSeq(all, problems);
+          const id = PASSWORD_ID_BASE + seq;
+          if (!Number.isSafeInteger(id) || all.some((p) => p.id === id) || problems.some((p) => p.id === id)) throw new Error(`the password id ${id} is taken`);
+          const profile: UserProfile = { schema: 1, id, login, seq, createdAt: now, lastLoginAt: now, projects: {}, source: 'password' };
+          await write(profile);
+          return { ok: true, profile, created: true };
+        } catch (e) {
+          if (e instanceof ProfileError) return damaged(e);
+          throw e;
+        }
+      });
+    },
+
     update(id, fn) {
       return locked(async () => {
         const cur = await read(id);
@@ -384,6 +440,7 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
         if (next.id !== cur.id) throw new Error('update may not change the id');
         if (next.seq !== cur.seq) throw new Error('update may not change the seq');
         if (next.schema !== PROFILE_SCHEMA) throw new Error('update may not change the schema');
+        // the source cannot change either: parseProfile ties it to the id's range, and the id stays
         parseProfile(next, fileOf(id), id);
         await write(next);
         return structuredClone(next);

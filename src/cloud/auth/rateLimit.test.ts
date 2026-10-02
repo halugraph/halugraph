@@ -2,7 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cpuMs, makeRng } from '../../shared/testHelpers';
 import type { RateBucket } from '../contracts';
-import { createRateLimiter, ipHierarchy, ipRateKey, LOGIN_PREFIX_RULES, RATE_RULES, takeLevels } from './rateLimit';
+import {
+  createFailureLimiter,
+  createRateLimiter,
+  createSuccessLimiter,
+  failureNetwork,
+  ipHierarchy,
+  ipRateKey,
+  LOGIN_PREFIX_RULES,
+  PASSWORD_FAILURE_LOGIN_RULE,
+  PASSWORD_FAILURE_RULE,
+  PASSWORD_SUCCESS_RULE,
+  RATE_RULES,
+  refundLevels,
+  takeLevels,
+} from './rateLimit';
 import { fakeClock } from './testTimers';
 
 describe('rate limits (spec §13.3)', () => {
@@ -292,5 +306,204 @@ describe('a callback with a valid login record takes only its own token (round 5
     for (let i = 0; i < 20; i++) takeLevels(rl, 'login', '192.0.2.9', 'own');
     expect(takeLevels(rl, 'login', '192.0.2.9', 'own').ok).toBe(false);
     expect(takeLevels(rl, 'login', '192.0.2.10', 'own').ok).toBe(true);
+  });
+});
+
+describe('refundLevels: a successful password sign-in gives its login tokens back (a workshop behind one NAT)', () => {
+  it('gives back one token at every level taken, never above the capacity', () => {
+    const rl = createRateLimiter(fakeClock());
+    // 100 sign-ins from one address, each given back: never limited
+    for (let i = 0; i < 100; i++) {
+      expect(rl.take('login', '192.0.2.1').ok, `sign-in ${i}`).toBe(true);
+      refundLevels(rl, 'login', '192.0.2.1', 'all');
+    }
+    // … nor the /24: 400 from 40 addresses of it
+    for (let i = 0; i < 400; i++) {
+      expect(rl.take('login', `192.0.2.${i % 40}`).ok, `sign-in ${i}`).toBe(true);
+      refundLevels(rl, 'login', `192.0.2.${i % 40}`, 'all');
+    }
+    // refunds without takes never add more than the capacity
+    for (let i = 0; i < 50; i++) refundLevels(rl, 'login', '192.0.2.2', 'all');
+    for (let i = 0; i < 20; i++) expect(rl.take('login', '192.0.2.2').ok).toBe(true);
+    expect(rl.take('login', '192.0.2.2').ok).toBe(false);
+    // IPv6: the /64, /56 and /48
+    for (let i = 0; i < 1500; i++) {
+      expect(rl.take('login', `2001:db8:7:${(i % 300).toString(16)}::1`).ok, `v6 sign-in ${i}`).toBe(true);
+      refundLevels(rl, 'login', `2001:db8:7:${(i % 300).toString(16)}::1`, 'all');
+    }
+  });
+
+  it('only the levels named; a limiter without levels (a test fake) gets nothing back', () => {
+    const rl = createRateLimiter(fakeClock());
+    for (let i = 0; i < 20; i++) rl.take('login', '198.51.100.1');
+    refundLevels(rl, 'login', '198.51.100.1', 'networks');
+    expect(rl.take('login', '198.51.100.1').ok).toBe(false);
+    refundLevels(rl, 'login', '198.51.100.1', 'own');
+    expect(rl.take('login', '198.51.100.1').ok).toBe(true);
+    const plain = { take: () => ({ ok: true as const }) };
+    expect(() => refundLevels(plain, 'login', '198.51.100.1', 'all')).not.toThrow();
+  });
+});
+
+describe('failed password sign-ins: 10 per login and network, 100 per login, per 10 minutes (spec §13.3 Password sign-in)', () => {
+  const A = '192.0.2.10';
+  it('has the numbers of the spec; the network is an IPv6 /56 or an IPv4 /24', () => {
+    expect(PASSWORD_FAILURE_RULE.capacity).toBe(10);
+    expect(PASSWORD_FAILURE_RULE.refillPerSec * 600).toBeCloseTo(10);
+    expect(PASSWORD_FAILURE_LOGIN_RULE.capacity).toBe(100);
+    expect(PASSWORD_FAILURE_LOGIN_RULE.refillPerSec * 600).toBeCloseTo(100);
+    expect(failureNetwork('192.0.2.77')).toBe('192.0.2.0/24');
+    expect(failureNetwork('::ffff:192.0.2.77')).toBe('192.0.2.0/24');
+    expect(failureNetwork('2001:db8:1:2a5::1')).toBe('2001:db8:1:200::/56');
+    expect(failureNetwork('2001:db8:1:2ff:abcd::9')).toBe('2001:db8:1:200::/56');
+    expect(failureNetwork('unknown')).toBe('unknown');
+  });
+
+  it('an attempt reserves one failure of the login from its network; a success gives it back; the 11th failure from one network is refused with Retry-After', () => {
+    const clock = fakeClock();
+    const f = createFailureLimiter(clock);
+    for (let i = 0; i < 10; i++) expect(f.reserve('alice', `192.0.2.${i}`).ok, `attempt ${i + 1}`).toBe(true);
+    expect(f.reserve('alice', '192.0.2.200')).toEqual({ ok: false, retryAfterSec: 60, scope: 'network' });
+    // other logins are not affected, nor the same login from another network
+    expect(f.reserve('bob', A).ok).toBe(true);
+    expect(f.reserve('alice', '198.51.100.1').ok).toBe(true);
+    clock.advance(60_000);
+    const one = f.reserve('alice', A);
+    expect(one.ok).toBe(true);
+    expect(f.reserve('alice', A).ok).toBe(false);
+    // a success gives its reservation back
+    if (one.ok) one.refund();
+    const two = f.reserve('alice', A);
+    expect(two.ok).toBe(true);
+    if (two.ok) {
+      two.refund();
+      two.refund(); // a second refund of the same reservation changes nothing
+    }
+    expect(f.reserve('alice', A).ok).toBe(true);
+    expect(f.reserve('alice', A).ok).toBe(false);
+  });
+
+  it('one address can lock a login only for its own network (IPv6: its /56): the user elsewhere still signs in', () => {
+    const f = createFailureLimiter(fakeClock());
+    // an attacker spreads over the /64s of one /56: one network
+    for (let i = 0; i < 10; i++) expect(f.reserve('alice', `2001:db8:1:2${i.toString(16).padStart(2, '0')}::1`).ok).toBe(true);
+    expect(f.reserve('alice', '2001:db8:1:2ff::1')).toMatchObject({ ok: false, scope: 'network' });
+    // the next /56 and any IPv4 network are not locked
+    expect(f.reserve('alice', '2001:db8:1:300::1').ok).toBe(true);
+    expect(f.reserve('alice', '203.0.113.5').ok).toBe(true);
+  });
+
+  it('at most 100 failures of one login from all networks together: then refused everywhere (scope login)', () => {
+    const clock = fakeClock();
+    const f = createFailureLimiter(clock);
+    for (let n = 0; n < 10; n++) for (let i = 0; i < 10; i++) expect(f.reserve('alice', `10.0.${n}.${i}`).ok).toBe(true);
+    expect(f.reserve('alice', '198.51.100.1')).toEqual({ ok: false, retryAfterSec: 6, scope: 'login' });
+    // a refused reservation takes nothing: 198.51.100.0/24 keeps its 10 for when the login has room again
+    clock.advance(6_000);
+    expect(f.reserve('alice', '198.51.100.1').ok).toBe(true);
+    expect(f.reserve('alice', '198.51.100.1').ok).toBe(false);
+    // a refusal at the network level takes nothing from the login's 100 either
+    const g = createFailureLimiter(fakeClock());
+    for (let i = 0; i < 10; i++) g.reserve('bob', A);
+    for (let i = 0; i < 500; i++) expect(g.reserve('bob', A).ok).toBe(false);
+    for (let n = 0; n < 9; n++) for (let i = 0; i < 10; i++) expect(g.reserve('bob', `10.1.${n}.1`).ok).toBe(true);
+    expect(g.reserve('bob', '10.2.0.1')).toMatchObject({ ok: false, scope: 'login' });
+  });
+
+  it('concurrent attempts cannot get past the limit: each one reserves before its (slow) check', () => {
+    const f = createFailureLimiter(fakeClock());
+    const held = Array.from({ length: 32 }, () => f.reserve('carol', A));
+    expect(held.filter((r) => r.ok)).toHaveLength(10);
+  });
+
+  it('refunds give back both levels, never more than the capacity, and a clock that goes back adds nothing', () => {
+    const clock = fakeClock();
+    const f = createFailureLimiter(clock);
+    const rs = Array.from({ length: 10 }, () => f.reserve('dave', A));
+    for (const r of rs) if (r.ok) r.refund();
+    for (const r of rs) if (r.ok) r.refund();
+    for (let i = 0; i < 10; i++) expect(f.reserve('dave', A).ok).toBe(true);
+    expect(f.reserve('dave', A).ok).toBe(false);
+    clock.advance(-3_600_000);
+    expect(f.reserve('dave', A).ok).toBe(false);
+    // the login level gets its token back too: 100 successes in a row from many networks never lock the login
+    const g = createFailureLimiter(fakeClock());
+    for (let i = 0; i < 300; i++) {
+      const r = g.reserve('erin', `10.3.${i % 200}.1`);
+      expect(r.ok, `success ${i}`).toBe(true);
+      if (r.ok) r.refund();
+    }
+  });
+
+  it('keys are case-insensitive by the caller’s choice, cut to 128 characters, and bounded in number (least recently used goes)', () => {
+    const clock = fakeClock();
+    const f = createFailureLimiter(clock, { maxKeys: 3 });
+    for (let i = 0; i < 10; i++) f.reserve('x'.repeat(200), A);
+    expect(f.reserve('x'.repeat(128) + 'different tail', A).ok).toBe(false);
+    for (const k of ['a', 'b', 'c', 'd']) f.reserve(k, A);
+    expect(f.size()).toBeLessThanOrEqual(6);
+  });
+
+  it('a reservation is O(1): 100 000 over 50 000 keys and 65 536 networks stay fast (cpuMs, ~4x headroom: ~22 ms measured)', () => {
+    const f = createFailureLimiter(fakeClock());
+    let i = 0;
+    const { ms } = cpuMs(() => {
+      for (let j = 0; j < 10_000; j++) f.reserve(`login-${i++ % 50_000}`, `10.${(i >> 8) & 0xff}.${i & 0xff}.1`);
+    }, { runs: 3 });
+    expect(ms, `${ms} ms per 10 000 reservations`).toBeLessThan(90);
+  });
+});
+
+describe('successful password sign-ins: 20 per login per 10 minutes (spec §13.3 Limits — the address refund stays bounded)', () => {
+  it('has the numbers of the spec', () => {
+    expect(PASSWORD_SUCCESS_RULE.capacity).toBe(20);
+    expect(PASSWORD_SUCCESS_RULE.refillPerSec * 600).toBeCloseTo(20);
+  });
+
+  it('an attempt reserves one sign-in of the login before its check; a failure gives it back; the 21st success in 10 minutes is refused with Retry-After', () => {
+    const clock = fakeClock();
+    const s = createSuccessLimiter(clock);
+    for (let i = 0; i < 20; i++) expect(s.reserve('alice').ok, `sign-in ${i + 1}`).toBe(true);
+    expect(s.reserve('alice')).toEqual({ ok: false, retryAfterSec: 30 });
+    // another login is its own
+    expect(s.reserve('bob').ok).toBe(true);
+    // half a minute later: one more
+    clock.advance(30_000);
+    const one = s.reserve('alice');
+    expect(one.ok).toBe(true);
+    expect(s.reserve('alice').ok).toBe(false);
+    // a failed check gives its reservation back (once)
+    if (one.ok) {
+      one.refund();
+      one.refund();
+    }
+    expect(s.reserve('alice').ok).toBe(true);
+    expect(s.reserve('alice').ok).toBe(false);
+    // a refused reservation takes nothing; a clock that goes back adds nothing
+    for (let i = 0; i < 100; i++) expect(s.reserve('alice').ok).toBe(false);
+    clock.advance(30_000);
+    expect(s.reserve('alice').ok).toBe(true);
+    clock.advance(-3_600_000);
+    expect(s.reserve('alice').ok).toBe(false);
+  });
+
+  it('wrong passwords never use it up: 300 failed checks in a row leave all 20', () => {
+    const s = createSuccessLimiter(fakeClock());
+    for (let i = 0; i < 300; i++) {
+      const r = s.reserve('carol');
+      expect(r.ok, `attempt ${i}`).toBe(true);
+      if (r.ok) r.refund();
+    }
+    for (let i = 0; i < 20; i++) expect(s.reserve('carol').ok).toBe(true);
+    expect(s.reserve('carol').ok).toBe(false);
+  });
+
+  it('concurrent attempts cannot get past it (each reserves before its slow check); keys are cut to 128 characters and bounded in number', () => {
+    const s = createSuccessLimiter(fakeClock(), { maxKeys: 3 });
+    expect(Array.from({ length: 34 }, () => s.reserve('dave')).filter((r) => r.ok)).toHaveLength(20);
+    for (let i = 0; i < 20; i++) s.reserve('x'.repeat(200));
+    expect(s.reserve('x'.repeat(128) + 'other tail').ok).toBe(false);
+    for (const k of ['a', 'b', 'c', 'd']) s.reserve(k);
+    expect(s.size()).toBeLessThanOrEqual(3);
   });
 });

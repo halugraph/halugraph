@@ -95,7 +95,8 @@ interface Harness {
 }
 
 interface HarnessOptions {
-  hosted?: boolean;
+  /** true: hosted with the gateway pushing (`auth: github`); 'workspace': hosted, Push in the workspace (`auth: password`). */
+  hosted?: boolean | 'workspace';
   timeoutMs?: number;
   now?: () => number;
   nested?: boolean;
@@ -142,7 +143,7 @@ async function harness(opts: HarnessOptions = {}): Promise<Harness> {
     root,
     store,
     git: { env: runEnv, ...(opts.binary ? { binary: opts.binary } : {}) },
-    hosted: opts.hosted ? HOSTED : undefined,
+    hosted: opts.hosted === 'workspace' ? { ...HOSTED, push: 'workspace' } : opts.hosted ? HOSTED : undefined,
     timeoutMs: opts.timeoutMs,
     now: opts.now,
     onChange: () => void head.refresh(),
@@ -1308,6 +1309,78 @@ describe('hosted mode', () => {
       expect(res.status).toBe(409);
       expect(res.body.code).toBe('no-target');
     }
+  });
+});
+
+/**
+ * *(M7, auth: password, spec §13.8)* Hosted with `HostedInfo.push = 'workspace'`: no GitHub App, the gateway passes
+ * `/api/git/*` through, and the project server pushes and pulls exactly as in local mode — with the user's own
+ * credentials inside the workspace. No `no-target` refusal anywhere; the auth hint says how to set up a sign-in in a
+ * terminal tab.
+ */
+describe('(auth: password) hosted mode with Push in the workspace', () => {
+  it('POST /api/git/remote adds the remote as locally; push and pull and merge work with it', async () => {
+    const h = await harness({ hosted: 'workspace' });
+    const added = await h.api.post('/api/git/remote').send({ url: h.remote });
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    expect(added.body).toMatchObject({ remote: 'origin', url: h.remote }); // as git stores it, like local mode (native separators on Windows)
+    const op = await push(h);
+    expect(op.state, JSON.stringify(op.error)).toBe('done');
+    expect(op.result).toMatchObject({ pushed: true, remote: 'origin', branch: 'main', to: h.head() });
+    expect(g(h.remote, 'rev-parse', 'refs/heads/main').trim()).toBe(h.head());
+    const theirs = await otherPushes(h, 'from a friend ✨.txt', 'hi\n');
+    const pulled = await pull(h);
+    expect(pulled.state, JSON.stringify(pulled.error)).toBe('done');
+    expect(h.head()).toBe(theirs);
+    expect(fs.readFileSync(path.join(h.root, 'from a friend ✨.txt'), 'utf8')).toBe('hi\n');
+    expect(await h.info()).toMatchObject({ remote: 'origin', upstream: 'origin/main', ahead: 0, behind: 0 });
+  });
+
+  it('a github remote-tracking ref (left from GitHub mode) is no pseudo remote: no remote → 409 no-remote (the UI asks for an address), never no-target', async () => {
+    const h = await harness({ hosted: 'workspace' });
+    g(h.root, 'update-ref', 'refs/remotes/github/main', 'HEAD');
+    expect(await h.info()).toMatchObject({ remote: null, upstream: null, url: null });
+    for (const route of ['/api/git/push', '/api/git/pull']) {
+      const res = await h.api.post(route).send({});
+      expect(res.status, route).toBe(409);
+      expect(res.body.code, route).toBe('no-remote');
+    }
+  });
+
+  it('a credential failure: auth-failed with the workspace hint (a token with credential.helper store, or an SSH key)', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="x"', 'Content-Type': 'text/plain' });
+      res.end('login');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    closers.push(() => new Promise<void>((r) => server.close(() => r())));
+    const h = await harness({ hosted: 'workspace' });
+    await addOrigin(h, `http://127.0.0.1:${(server.address() as { port: number }).port}/ada/x.git`);
+    for (const op of [await push(h), await pull(h)]) {
+      expect(op.state).toBe('failed');
+      expect(op.error?.code).toBe('auth-failed');
+      expect(op.error?.hint).toContain('git config --global credential.helper store');
+      expect(op.error?.hint).toContain('ssh -T git@github.com');
+    }
+    // and GitHub mode (local mode's words) never says so
+    const local = await harness();
+    await addOrigin(local, `http://127.0.0.1:${(server.address() as { port: number }).port}/ada/x.git`);
+    expect((await push(local)).error?.hint).not.toContain('credential.helper store');
+  });
+
+  it('a bundle pull from the supervisor (loopback) still works; from elsewhere 403', async () => {
+    const h = await harness({ hosted: 'workspace' });
+    const src = path.join(h.base, 'bundle src ws');
+    g(h.base, 'clone', '--quiet', '--no-local', h.root, src);
+    await fsp.writeFile(path.join(src, 'b.txt'), 'b\n');
+    g(src, 'add', '-A');
+    g(src, 'commit', '--quiet', '-m', 'b');
+    const bundle = path.join(h.base, 'ws.bundle');
+    g(src, 'bundle', 'create', bundle, 'refs/heads/main');
+    await expect(h.service.pull({ bundle, branch: 'main' }, { loopback: false })).rejects.toMatchObject({ status: 403 });
+    const op = await pull(h, { bundle, branch: 'main' });
+    expect(op.state, JSON.stringify(op.error)).toBe('done');
+    expect(fs.readFileSync(path.join(h.root, 'b.txt'), 'utf8')).toBe('b\n');
   });
 });
 

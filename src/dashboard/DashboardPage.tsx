@@ -2,6 +2,8 @@
  * The user's dashboard at `/<login>/` (spec §13.2): projects (open, create, import, rename, stop, preview link,
  * push target, trash), storage, the workspace, sessions, sign out. All data comes from `GET /_/api/me` and
  * `GET /_/api/sessions`, refreshed while the page is visible; long actions are operations the page polls.
+ * *(auth: password, `me.auth`)* No GitHub App: **New project from GitHub**, push targets (the column, **Push
+ * target…**, `?target=<slug>`) and the GitHub authorization are hidden, and GitHub is never asked.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
@@ -54,6 +56,8 @@ export function DashboardPage({ login }: { login: string }) {
   const abort = useRef<AbortController>(new AbortController());
   const deepLinked = useRef(false);
   const loaded = me !== null;
+  /** GitHub is connected (`auth: github`, the default): import, push targets, authorization (spec §13.3). */
+  const github = me?.auth !== 'password';
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -104,6 +108,7 @@ export function DashboardPage({ login }: { login: string }) {
   useEffect(() => {
     if (!me || deepLinked.current) return;
     deepLinked.current = true;
+    if (me.auth === 'password') return; // (auth: password) no push targets
     const slug = targetFromSearch(env.location.search);
     if (!slug) return;
     if (me.projects.some((p) => p.slug === slug)) setDialog({ kind: 'target', slug, choose: true });
@@ -257,7 +262,7 @@ export function DashboardPage({ login }: { login: string }) {
               ) : null}
             </Stack>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, gap: 2, alignItems: 'start' }}>
-              <ProjectsCard projects={me.projects} maxProjects={me.user.limits.maxProjects} ops={ops} actions={actions} />
+              <ProjectsCard projects={me.projects} maxProjects={me.user.limits.maxProjects} ops={ops} actions={actions} github={github} />
               <Stack spacing={2}>
                 <WorkspaceCard
                   workspace={me.workspace}
@@ -308,7 +313,7 @@ export function DashboardPage({ login }: { login: string }) {
                     }
                   }}
                 />
-                <AboutCard host={hostName(env.location.host)} />
+                <AboutCard host={hostName(env.location.host)} github={github} />
               </Stack>
             </Box>
           </>
@@ -318,7 +323,7 @@ export function DashboardPage({ login }: { login: string }) {
         <>
           <NewProjectDialog open={dialog?.kind === 'new'} taken={slugs} login={me.user.login} onClose={() => setDialog(null)} onStarted={(op, slug) => trackOp(op, `Creating ${slug}`)} />
           <ImportDialog
-            open={dialog?.kind === 'import'}
+            open={github && dialog?.kind === 'import'}
             login={me.user.login}
             githubAuthorized={me.githubAuthorized}
             installUrl={me.githubInstallUrl}
@@ -353,7 +358,7 @@ export function DashboardPage({ login }: { login: string }) {
             }}
           />
           <TargetDialog
-            project={dialog?.kind === 'target' ? dialogProject : null}
+            project={github && dialog?.kind === 'target' ? dialogProject : null}
             choose={dialog?.kind === 'target' && dialog.choose === true}
             login={me.user.login}
             githubAuthorized={me.githubAuthorized}

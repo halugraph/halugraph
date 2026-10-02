@@ -162,17 +162,30 @@ export function SessionsCard({
   );
 }
 
-export function AboutCard({ host }: { host: string }) {
+/**
+ * What the operator can see, and that Push is the backup. *(auth: password)* `github` false: Push goes to a remote the
+ * user adds, with a git sign-in set up in the workspace — which the operator can read too (spec §13.8).
+ */
+export function AboutCard({ host, github = true }: { host: string; github?: boolean }) {
   return (
     <Section title={DASH_LABELS.aboutData} testId="about">
       <Stack spacing={1}>
         <Typography sx={{ fontSize: 12.5 }}>
-          <strong>{host} keeps no backups — Push is your backup.</strong> Connect each project to a GitHub repository and push often.
+          <strong>{host} keeps no backups — Push is your backup.</strong>{' '}
+          {github ? 'Connect each project to a GitHub repository and push often.' : 'Push asks each project for a git remote the first time — push often.'}
         </Typography>
-        <Typography sx={{ fontSize: 12.5 }} color="text.secondary">
-          Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of
-          Claude Code and Codex (<code>~/.claude</code>, <code>~/.codex</code>). halugraph never gives your workspace a GitHub token.
-        </Typography>
+        {github ? (
+          <Typography sx={{ fontSize: 12.5 }} color="text.secondary">
+            Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of
+            Claude Code and Codex (<code>~/.claude</code>, <code>~/.codex</code>). halugraph never gives your workspace a GitHub token.
+          </Typography>
+        ) : (
+          <Typography sx={{ fontSize: 12.5 }} color="text.secondary">
+            Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of
+            Claude Code and Codex (<code>~/.claude</code>, <code>~/.codex</code>) and the git sign-in you set up for Push (<code>~/.git-credentials</code>,{' '}
+            <code>~/.ssh</code>). Use a token that can reach only the repositories you push to.
+          </Typography>
+        )}
       </Stack>
     </Section>
   );

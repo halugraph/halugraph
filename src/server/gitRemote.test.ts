@@ -369,6 +369,51 @@ describe('classifyGitFailure', () => {
     expect(r.hint).toMatch(/SSH/);
     expect(r.hint).toContain('origin');
   });
+
+  // *(M7, auth: password, spec §13.8)* Push from a cloud workspace runs with the user's own credentials there
+  const LOCAL_AUTH_HINT =
+    'git could not sign in to origin. HTTPS: set up a credential manager (Git Credential Manager, or `gh auth setup-git` for GitHub) or push once from a terminal, which stores your login. SSH: add your SSH key to the ssh-agent and to your account. halugraph never asks for a password itself.';
+  const LOCAL_HOST_KEY_HINT = 'ssh does not know the host of origin yet. Connect once from a terminal (e.g. `ssh -T git@github.com`) and accept its key, then push again.';
+
+  it('(auth: password) the local hints stay word for word (default and "local")', () => {
+    expect(classifyGitFailure('fatal: Authentication failed', 'origin').hint).toBe(LOCAL_AUTH_HINT);
+    expect(classifyGitFailure('fatal: Authentication failed', 'origin', 'local').hint).toBe(LOCAL_AUTH_HINT);
+    expect(classifyGitFailure('Host key verification failed.', 'origin').hint).toBe(LOCAL_HOST_KEY_HINT);
+    expect(classifyGitFailure('Host key verification failed.', 'origin', 'local').hint).toBe(LOCAL_HOST_KEY_HINT);
+  });
+
+  it.each([
+    "fatal: Authentication failed for 'https://github.com/a/b.git/'",
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+    'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.',
+  ])('(auth: password) in a cloud workspace an auth failure says how to set up a sign-in in a terminal tab: %j', (stderr) => {
+    const r = classifyGitFailure(stderr, 'origin', 'workspace');
+    expect(r.code).toBe('auth-failed');
+    expect(r.hint).toContain('terminal tab');
+    expect(r.hint).toContain('git config --global credential.helper store');
+    expect(r.hint).toContain('git push origin HEAD');
+    expect(r.hint).toMatch(/token/);
+    expect(r.hint).toContain('ssh-keygen');
+    expect(r.hint).toContain('ssh -T git@github.com');
+    expect(r.hint).toContain('halugraph never asks for a password itself');
+    expect(r.hint).not.toContain('Git Credential Manager'); // nothing to install in a workspace
+  });
+
+  it('(auth: password) the workspace hints: an unknown host key, and no remote name to put into the push line', () => {
+    const hostKey = classifyGitFailure('Host key verification failed.\nfatal: Could not read from remote repository.', 'origin', 'workspace');
+    expect(hostKey.code).toBe('auth-failed');
+    expect(hostKey.hint).toContain('terminal tab');
+    expect(hostKey.hint).toContain('ssh -T git@github.com');
+    expect(classifyGitFailure('fatal: Authentication failed', undefined, 'workspace').hint).toContain('`git push`');
+    // a name that is not a plain remote name is never put into a command line
+    const odd = classifyGitFailure('fatal: Authentication failed', 'a; rm -rf ~', 'workspace').hint;
+    expect(odd).toContain('`git push`');
+    expect(odd).not.toContain('git push a;');
+    // the other failures read the same in both places
+    for (const stderr of ['No space left on device', 'ERROR: Repository not found.', 'something else']) {
+      expect(classifyGitFailure(stderr, 'origin', 'workspace')).toEqual(classifyGitFailure(stderr, 'origin'));
+    }
+  });
 });
 
 /**

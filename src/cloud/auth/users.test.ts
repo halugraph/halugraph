@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeRng } from '../../shared/testHelpers';
 import type { UserProfile } from '../contracts';
+import { PASSWORD_ID_BASE } from './passwords';
 import { createUserStore, isUnboundLogin, ProfileError } from './users';
 import { fakeClock } from './testTimers';
 
@@ -342,5 +343,135 @@ describe.skipIf(WIN)('user store (spec §13.3: identity is the numeric GitHub id
     const s = store();
     expect(await s.list()).toEqual([]);
     expect(await s.byLogin('a')).toBeNull();
+  });
+});
+
+describe.skipIf(WIN)('password users (spec §13.3 Password sign-in: ids 2^50 + n) — cloud mode is Linux-only (spec §13)', () => {
+  it('the first sign-in creates a profile with source password and the id 2^50 + n (n its sequence number)', async () => {
+    const clock = fakeClock(Date.UTC(2026, 9, 2, 9));
+    const s = store(clock);
+    ok(await s.upsertOnLogin({ id: 1234567, login: 'skmp' }));
+    const a = ok(await s.upsertPasswordLogin('Alice'));
+    expect(a.created).toBe(true);
+    expect(a.profile).toEqual({
+      schema: 1,
+      id: PASSWORD_ID_BASE + 2,
+      login: 'alice',
+      seq: 2,
+      createdAt: '2026-10-02T09:00:00.000Z',
+      lastLoginAt: '2026-10-02T09:00:00.000Z',
+      projects: {},
+      source: 'password',
+    });
+    expect(String(a.profile.id)).toBe('1125899906842626');
+    expect(JSON.parse(fs.readFileSync(profileFile(a.profile.id), 'utf8'))).toEqual(a.profile);
+    expect(fs.statSync(profileFile(a.profile.id)).mode & 0o777).toBe(0o600);
+    expect(await s.get(a.profile.id)).toEqual(a.profile);
+    expect((await s.byLogin('ALICE'))?.id).toBe(a.profile.id);
+    expect((await s.list()).map((p) => p.login)).toEqual(['skmp', 'alice']);
+  });
+
+  it('a later sign-in finds the same profile (updates lastLoginAt only); the login is bound to that id', async () => {
+    const clock = fakeClock();
+    const s = store(clock);
+    const first = ok(await s.upsertPasswordLogin('bob'));
+    clock.advance(60_000);
+    const again = ok(await s.upsertPasswordLogin('BOB'));
+    expect(again.created).toBe(false);
+    expect(again.profile).toEqual({ ...first.profile, lastLoginAt: new Date(clock.now()).toISOString() });
+  });
+
+  it('removing a user from the ACL and adding the same login later gives them their workspace back (same id)', async () => {
+    const s = store();
+    const first = ok(await s.upsertPasswordLogin('carol'));
+    ok(await s.upsertPasswordLogin('dave'));
+    // (the ACL is the operator's: the profile stays whatever the file says)
+    expect(ok(await s.upsertPasswordLogin('carol')).profile.id).toBe(first.profile.id);
+  });
+
+  it('ids are never reused: a removed profile’s number (and so its id) is never handed out again', async () => {
+    const s = store();
+    const a = ok(await s.upsertPasswordLogin('a1'));
+    const b = ok(await s.upsertPasswordLogin('b1'));
+    fs.rmSync(path.join(dataDir, 'users', String(b.profile.id)), { recursive: true });
+    const c = ok(await s.upsertPasswordLogin('c1'));
+    expect(new Set([a.profile.id, b.profile.id, c.profile.id]).size).toBe(3);
+    expect(c.profile.id).toBe(PASSWORD_ID_BASE + 3);
+    // and a GitHub login after them takes the next number, its own id
+    const g = ok(await s.upsertOnLogin({ id: 99, login: 'gh-user' }));
+    expect(g.profile).toMatchObject({ id: 99, seq: 4 });
+    expect(g.profile.source).toBeUndefined();
+  });
+
+  it('a login bound to a GitHub profile is refused (cloud-login-rebound), and a GitHub sign-in of a password login too', async () => {
+    const s = store();
+    ok(await s.upsertOnLogin({ id: 7, login: 'skmp' }));
+    expect(await s.upsertPasswordLogin('SKMP')).toEqual({ ok: false, code: 'cloud-login-rebound', boundTo: 7 });
+    const pw = ok(await s.upsertPasswordLogin('erin'));
+    expect(await s.upsertOnLogin({ id: 8, login: 'erin' })).toEqual({ ok: false, code: 'cloud-login-rebound', boundTo: pw.profile.id });
+    // users rebind parks the GitHub profile's login; then the password user can have it
+    await s.releaseLogin('skmp');
+    expect(ok(await s.upsertPasswordLogin('skmp')).created).toBe(true);
+  });
+
+  it('allocates unique ids under concurrency, also across store instances (seeded)', async () => {
+    const seed = 50;
+    const rng = makeRng(seed);
+    const a = store();
+    const b = store();
+    const logins = Array.from({ length: 20 }, (_, i) => `p${i}`);
+    const results = (await Promise.all(logins.flatMap((l) => [l, l.toUpperCase()]).map((l) => (rng.chance(0.5) ? a : b).upsertPasswordLogin(l)))).map(ok);
+    expect(results.filter((r) => r.created), `seed ${seed}`).toHaveLength(20);
+    const ids = new Set((await a.list()).map((p) => p.id));
+    expect(ids.size).toBe(20);
+    for (const id of ids) expect(id).toBeGreaterThan(PASSWORD_ID_BASE);
+  });
+
+  it('a damaged profile this sign-in may concern answers cloud-profile-damaged (never a guess)', async () => {
+    const s = store();
+    const f = ok(await s.upsertPasswordLogin('frank'));
+    fs.writeFileSync(profileFile(f.profile.id), JSON.stringify({ ...f.profile, schema: 2 }));
+    expect(await s.upsertPasswordLogin('frank')).toMatchObject({ ok: false, code: 'cloud-profile-damaged', boundTo: f.profile.id });
+    // a bad profile whose login cannot be read pauses new bindings; known logins still sign in
+    fs.writeFileSync(profileFile(f.profile.id), JSON.stringify(f.profile));
+    const g = ok(await s.upsertPasswordLogin('grace'));
+    fs.writeFileSync(profileFile(g.profile.id), '');
+    expect(await s.upsertPasswordLogin('heidi')).toMatchObject({ ok: false, code: 'cloud-profile-damaged', message: expect.stringMatching(/paused/) });
+    expect(ok(await s.upsertPasswordLogin('frank')).created).toBe(false);
+    // with .seq lost and that bad profile's number unknown: no number is handed out
+    fs.rmSync(path.join(dataDir, 'users', '.seq'));
+    expect(await s.upsertPasswordLogin('heidi')).toMatchObject({ ok: false, code: 'cloud-profile-damaged' });
+  });
+
+  it('refuses a login that is not a valid login', async () => {
+    const s = store();
+    for (const l of ['../etc', '', '_unbound-5', 'a b', 'x'.repeat(40)]) await expect(s.upsertPasswordLogin(l), l).rejects.toThrow(/login/);
+  });
+
+  it('profile.json keeps source and range together: a password profile below 2^50, a GitHub one above, or another source is damaged', async () => {
+    const s = store();
+    const p = ok(await s.upsertPasswordLogin('ivan'));
+    const good = p.profile;
+    fs.writeFileSync(profileFile(good.id), JSON.stringify({ ...good, source: 'github' }));
+    await expect(s.get(good.id)).rejects.toThrow(/source/);
+    fs.writeFileSync(profileFile(good.id), JSON.stringify({ ...good, source: 'ldap' }));
+    await expect(s.get(good.id)).rejects.toThrow(/source/);
+    fs.writeFileSync(profileFile(good.id), JSON.stringify({ ...good, source: undefined }));
+    await expect(s.get(good.id)).rejects.toThrow(/source/);
+    fs.writeFileSync(profileFile(good.id), JSON.stringify(good));
+    const judy = ok(await s.upsertOnLogin({ id: 5, login: 'judy' })).profile;
+    fs.writeFileSync(profileFile(5), JSON.stringify({ ...judy, source: 'password' }));
+    await expect(s.get(5)).rejects.toThrow(/source/);
+    fs.writeFileSync(profileFile(5), JSON.stringify({ ...judy, source: 'github' }));
+    await expect(s.get(5)).resolves.toMatchObject({ source: 'github' });
+  });
+
+  it('update cannot change the source; a GitHub id in the password range is refused at sign-in', async () => {
+    const s = store();
+    const p = ok(await s.upsertPasswordLogin('kim'));
+    await expect(s.update(p.profile.id, (x) => ({ ...x, source: 'github' }))).rejects.toThrow(/source/);
+    await expect(s.update(p.profile.id, (x) => ({ ...x, login: 'kim2' }))).resolves.toMatchObject({ login: 'kim2', source: 'password' });
+    await expect(s.upsertOnLogin({ id: PASSWORD_ID_BASE + 9, login: 'mallory' })).rejects.toThrow(/GitHub id/);
+    await expect(s.upsertOnLogin({ id: PASSWORD_ID_BASE, login: 'mallory' })).rejects.toThrow(/GitHub id/);
   });
 });

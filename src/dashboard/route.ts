@@ -4,18 +4,23 @@
  *   /<login>/                 the user's dashboard (the gateway serves it to the owner only)
  *   /<login>/?target=<slug>   the same, with the push target picker of <slug> open (GitRemoteInfo.github.targetUrl)
  *   /_/admin/                 the admin page (admins only; the gateway answers 404 to everyone else)
+ *   /_/signin?return=<path>   *(auth: password)* the sign-in page (GET /_/auth/login sends the browser here;
+ *                             it posts to POST /_/auth/password and then goes to `safeRedirect(answer.redirect)`)
  */
 import { isValidSlug, normalizeLogin } from '../shared/cloudNames';
 
-export type DashRoute = { kind: 'dashboard'; login: string } | { kind: 'admin' } | { kind: 'unknown' };
+export type DashRoute = { kind: 'dashboard'; login: string } | { kind: 'admin' } | { kind: 'signin' } | { kind: 'unknown' };
 
 export const ADMIN_PATH = '/_/admin/';
 export const SIGN_IN_PATH = '/_/auth/login';
+/** *(auth: password)* The sign-in page (the dashboard build, served by the gateway; spec §13.3 Password sign-in). */
+export const SIGN_IN_PAGE_PATH = '/_/signin';
 /** The query parameter that opens a project's push target picker. */
 export const TARGET_PARAM = 'target';
 
 export function routeOf(pathname: string): DashRoute {
   if (pathname === '/_/admin' || pathname.startsWith(ADMIN_PATH)) return { kind: 'admin' };
+  if (pathname === SIGN_IN_PAGE_PATH || pathname === `${SIGN_IN_PAGE_PATH}/`) return { kind: 'signin' };
   const m = /^\/([^/]+)\/?$/.exec(pathname);
   if (!m || m[1] === '_') return { kind: 'unknown' };
   const login = normalizeLogin(m[1]);
@@ -36,6 +41,39 @@ function safeReturn(path: string): string {
     if (c < 0x20 || c === 0x7f) return '/';
   }
   return path;
+}
+
+/**
+ * *(auth: password)* Where the browser may go after signing in: a path on this site (the gateway's own return rule,
+ * `safeReturnPath`: no other origin, no `//`, no backslash, no control character, ≤ 2048 characters, never back to
+ * `/_/auth/…`) — and never back to the sign-in page itself. Anything else → `/`.
+ */
+export function safeRedirect(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return '/';
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/';
+  for (const ch of raw) {
+    const c = ch.codePointAt(0)!;
+    if (c < 0x20 || c === 0x7f) return '/';
+  }
+  let u: URL;
+  try {
+    u = new URL(raw, 'https://return.invalid');
+  } catch {
+    return '/';
+  }
+  if (u.origin !== 'https://return.invalid') return '/';
+  const out = u.pathname + u.search;
+  if (!out.startsWith('/') || out.startsWith('//') || out.includes('\\')) return '/';
+  if (/^\/_\/(?:auth|signin)(?:\/|$)/i.test(u.pathname)) return '/';
+  return out;
+}
+
+/** *(auth: password)* The `return` of the sign-in page's query when it is a safe path (`safeRedirect`), else null. */
+export function returnFromSearch(search: string): string | null {
+  const raw = new URLSearchParams(search).get('return');
+  if (raw === null || raw === '') return null;
+  const safe = safeRedirect(raw);
+  return safe === '/' && raw !== '/' ? null : safe;
 }
 
 /** The sign-in page that comes back to `returnPath`. */

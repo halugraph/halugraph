@@ -34,6 +34,13 @@ describe('halugraph-cloud (spec §13.1)', () => {
       expect(await run(a, t.o)).toBe(0);
       expect(t.out.join('\n')).toMatch(/gateway/);
       expect(t.out.join('\n')).toMatch(/project-server/);
+      // password sign-in (spec §13.3): the ACL's password commands and the dev setup's --auth password
+      expect(t.out.join('\n')).toMatch(/acl passwd <login>/);
+      expect(t.out.join('\n')).toMatch(/acl hash/);
+      expect(t.out.join('\n')).toMatch(/--auth password/);
+      // dev: a fake GitHub, or passwords — never "a fake GitHub" for both
+      const dev = t.out.join('\n').split('\n').find((l) => /^\s+dev\s/.test(l));
+      expect(dev).toMatch(/fake GitHub, or .*--auth password/);
     }
     const t = io();
     expect(await run([], t.o)).toBe(2);

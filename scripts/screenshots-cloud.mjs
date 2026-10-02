@@ -12,8 +12,10 @@
  * - The dashboard is built fresh with Vite into a temp folder (vite.dashboard.config.ts), unless `--dash-dir`
  *   names a build (e.g. dist/dashboard after `npm run build`).
  * - A small mock gateway (node:http, 127.0.0.1, an ephemeral port) serves the build at /_/dash/, the page at
- *   /alice/ and /_/admin/ with the headers of src/cloud/gateway/csp.ts (`pageCsp` + `uiPageHeaders`), and
- *   answers /_/api/* from an in-memory fixture (mutations change it, so dialogs and operations behave).
+ *   /alice/, /_/admin/ and *(auth: password)* /_/signin with the headers of src/cloud/gateway/csp.ts (`pageCsp` +
+ *   `uiPageHeaders`), and answers /_/api/* from an in-memory fixture (mutations change it, so dialogs and operations
+ *   behave) and POST /_/auth/password (alice / alice-demo signs in; `locked` → 429, `paused` → 503 cloud-acl-invalid,
+ *   anything else → 401). The `password` variants are a deployment with `auth: password` (no GitHub).
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -163,6 +165,17 @@ function fixture(variant) {
     me.workspace = { status: 'stopped', since: iso(60_000) };
   }
   if (variant === 'unauthorized') me.githubAuthorized = false;
+  if (variant === 'password' || variant === 'password-empty') {
+    // auth: password (spec §13.3): no GitHub App, no push targets; projects push to remotes of their own
+    me.auth = 'password';
+    me.githubAuthorized = false;
+    me.githubInstallUrl = '';
+    for (const p of me.projects) delete p.target;
+    if (variant === 'password-empty') {
+      me.projects = [];
+      me.user.role = 'user';
+    }
+  }
   if (variant === 'acl-invalid') {
     overview.acl = { ok: false, error: 'line 7:5: unknown key "quota" (did you mean quota_gb?)', path: '/etc/halugraph/acl.yaml', loadedAt: iso(30_000), sha256: 'c0ffee'.padEnd(64, '0'), users: 0 };
   }
@@ -205,6 +218,16 @@ function startMock(dashDir) {
     const body = ['POST', 'PUT', 'DELETE'].includes(method) ? await readBody(req) : null;
     if (body !== null && req.headers['content-type'] !== 'application/json') return json(res, 415, { error: 'JSON only' });
     let m;
+    if (method === 'POST' && path === '/_/auth/password') {
+      // (auth: password) the sign-in page's call; the real gateway also sets the session cookie
+      if (body.login === 'alice' && body.password === 'alice-demo') return json(res, 200, { redirect: typeof body.return === 'string' ? body.return : '/alice/' });
+      if (body.login === 'locked') {
+        res.setHeader('retry-after', '300');
+        return json(res, 429, { error: 'too many failed sign-ins', code: 'cloud-rate-limited' });
+      }
+      if (body.login === 'paused') return json(res, 503, { error: 'Sign-in is paused', hint: 'The list of users cannot be read right now — the administrator has been told. Try again later.', code: 'cloud-acl-invalid' });
+      return json(res, 401, { error: 'Wrong login or password', code: 'cloud-password-wrong' });
+    }
     if (method === 'GET' && path === '/_/api/me') return json(res, 200, s.me);
     if (method === 'GET' && path === '/_/api/sessions') return json(res, 200, { sessions: s.sessions });
     if (method === 'GET' && path === '/_/api/github/repos') return s.me.githubAuthorized ? json(res, 200, { repos: s.repos }) : json(res, 409, { error: 'halugraph needs your GitHub authorization again', code: 'auth-required' });
@@ -255,7 +278,7 @@ function startMock(dashDir) {
         state = fixture(url.searchParams.get('variant') ?? 'default');
         return json(res, 200, { ok: true });
       }
-      if (path.startsWith('/_/api/')) return await api(req, res, path);
+      if (path.startsWith('/_/api/') || path === '/_/auth/password') return await api(req, res, path);
       if (path.startsWith('/_/dash/')) {
         const rel = normalize(decodeURIComponent(path.slice('/_/dash/'.length)));
         const file = join(dashDir, rel);
@@ -266,7 +289,7 @@ function startMock(dashDir) {
         res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'cache-control': 'public, max-age=31536000, immutable' });
         return res.end(readFileSync(file));
       }
-      if (path === '/alice/' || path === '/_/admin/') return page(res);
+      if (path === '/alice/' || path === '/_/admin/' || path === '/_/signin') return page(res);
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
     } catch (e) {
@@ -285,7 +308,10 @@ function startMock(dashDir) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Each scene: [name, variant, path, action(page) → screenshots]. */
+/**
+ * Each scene: [name, variant, path, action(page) → screenshots, options?]. `options.statuses`: HTTP statuses the scene
+ * provokes on purpose (a wrong password's 401 …) — Chromium logs each as a console error, which is then not a problem.
+ */
 const SCENES = [
   ['dashboard', 'default', '/alice/', async (p, shot) => shot({ fullPage: true })],
   ['dashboard-warn-outdated', 'warn', '/alice/', async (p, shot) => shot({ fullPage: true })],
@@ -412,6 +438,84 @@ const SCENES = [
       await shot();
     },
   ],
+  // (auth: password, spec §13.3) the sign-in page and the dashboard without GitHub
+  [
+    'signin',
+    'default',
+    '/_/signin?return=%2Falice%2Fneon-synth%2F',
+    async (p, shot) => {
+      await p.getByRole('heading', { name: 'Sign in to halugraph' }).waitFor();
+      await shot();
+      await p.getByRole('textbox', { name: 'Login' }).fill('alice');
+      await p.getByLabel('Password').fill('alice-demo');
+      await shot({ suffix: 'filled' });
+    },
+  ],
+  [
+    'signin-wrong',
+    'default',
+    '/_/signin',
+    async (p, shot) => {
+      await p.getByRole('textbox', { name: 'Login' }).fill('alice');
+      await p.getByLabel('Password').fill('not-it');
+      await p.getByRole('button', { name: 'Sign in' }).click();
+      await p.getByRole('alert').waitFor();
+      await shot();
+    },
+    { statuses: [401] },
+  ],
+  [
+    'signin-rate-limited',
+    'default',
+    '/_/signin',
+    async (p, shot) => {
+      await p.getByRole('textbox', { name: 'Login' }).fill('locked');
+      await p.getByLabel('Password').fill('x');
+      await p.getByLabel('Password').press('Enter');
+      await p.getByRole('alert').waitFor();
+      await shot();
+    },
+    { statuses: [429] },
+  ],
+  [
+    'signin-paused',
+    'default',
+    '/_/signin',
+    async (p, shot) => {
+      await p.getByRole('textbox', { name: 'Login' }).fill('paused');
+      await p.getByLabel('Password').fill('x');
+      await p.getByRole('button', { name: 'Sign in' }).click();
+      await p.getByRole('alert').waitFor();
+      await shot();
+    },
+    { statuses: [503] },
+  ],
+  [
+    // the whole way under the CSP: sign in, then the dashboard of a deployment without GitHub
+    'signin-to-dashboard',
+    'password',
+    '/_/signin?return=%2Falice%2F',
+    async (p, shot) => {
+      await p.getByRole('textbox', { name: 'Login' }).fill('alice');
+      await p.getByLabel('Password').fill('alice-demo');
+      await p.getByRole('button', { name: 'Sign in' }).click();
+      await p.waitForURL('**/alice/');
+      await p.getByTestId('workspace').waitFor({ timeout: 15_000 });
+      await shot({ fullPage: true });
+    },
+  ],
+  [
+    'dashboard-password',
+    'password',
+    '/alice/',
+    async (p, shot) => {
+      await shot({ fullPage: true });
+      await p.getByRole('button', { name: 'More actions for drum-machine' }).click();
+      await p.getByRole('menuitem', { name: 'Rename…' }).waitFor();
+      await shot({ suffix: 'menu' });
+    },
+  ],
+  ['dashboard-password-empty', 'password-empty', '/alice/', async (p, shot) => shot({ fullPage: true })],
   [
     'admin',
     'default',
@@ -470,7 +574,7 @@ async function main() {
         const dir = join(o.outDir, `${theme}-${size}`);
         mkdirSync(dir, { recursive: true });
         let n = 0;
-        for (const [name, variant, path, act] of SCENES) {
+        for (const [name, variant, path, act, sceneOpts = {}] of SCENES) {
           n++;
           if (o.only && !o.only.test(name)) continue;
           await fetch(`http://127.0.0.1:${mock.port}/__mock/reset?variant=${variant}`);
@@ -484,8 +588,9 @@ async function main() {
             document.addEventListener('securitypolicyviolation', (e) => console.error(`CSP violation: ${e.violatedDirective} ${e.blockedURI}`));
           }, theme);
           const page = await context.newPage();
+          const expected = new RegExp(`^Failed to load resource: the server responded with a status of (${(sceneOpts.statuses ?? []).join('|') || 'none'}) `);
           page.on('console', (m) => {
-            if (m.type() === 'error') problems.push(`${theme}-${size} ${name}: console: ${m.text()}`);
+            if (m.type() === 'error' && !expected.test(m.text())) problems.push(`${theme}-${size} ${name}: console: ${m.text()}`);
           });
           page.on('pageerror', (e) => problems.push(`${theme}-${size} ${name}: page error: ${e.message}`));
           const shot = async (opts = {}) => {

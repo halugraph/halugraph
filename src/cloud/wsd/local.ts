@@ -4,11 +4,14 @@
  * `insecure_dev: true` (src/cloud/config.ts).
  *
  *  - `ensureWorkspace` starts the supervisor as a child, `halugraph-cloud workspace --listen 127.0.0.1:0
- *    --key-file <f> …` (`cloudCommand`), with HOME = `data_dir/homes/<id>/` (a `plain-dir` volume) and a fresh
+ *    --key-file <f> …` (`cloudCommand`; with `auth: password` also `--public-host <host of public_url>`, a password
+ *    user's `user.email` host, spec §13.4), with HOME = `data_dir/homes/<id>/` (a `plain-dir` volume) and a fresh
  *    0600 key file per start in `data_dir/run/<id>/`, and reads its `{"ready":{"port":N}}` line. Concurrent calls
  *    for one user share one start.
  *  - Children get an allow-listed environment (PATH, locale, TZ …; HOME, HALUGRAPH_HOME, the identity): never
- *    the gateway's own variables, so no `HALUGRAPH_DEV_*` secret reaches a workspace (spec §13 invariant 2).
+ *    the gateway's own variables, so no `HALUGRAPH_DEV_*` secret reaches a workspace (spec §13 invariant 2), and
+ *    neither does the `UV_THREADPOOL_SIZE` the launcher sets for `halugraph-cloud dev` / `gateway` (spec §13.3: never
+ *    for what runs in a workspace — every Node program in its terminals would make that many pool threads).
  *    A workspace also gets `HALUGRAPH_AGENT_PATH` and the variables of e2e/fake-agents
  *    (`WORKSPACE_ENV_PASSTHROUGH`), so e2e runs give it the fake agent CLIs; a job never does.
  *  - Children end when the gateway ends: the supervisor watches its stdin pipe (`--exit-with-stdin`) and
@@ -20,7 +23,9 @@
  *    --work-dir <temp>` with the `JobWireRequest` line (+ `sourceBranch` for "Push as a new branch", + the bundle)
  *    on stdin (src/cloud/job/protocol.ts) and reads the result line (+ the bundle) from stdout; the outcome is
  *    `jobOutcomeOf` (an import of branch '' names the default branch the job found); the token is revoked and the
- *    folder removed afterwards.
+ *    folder removed afterwards. With `auth: password` (spec §13.3: no GitHub App) every job throws `WsdError`
+ *    `not-configured`, as the real wsd does without a `github-app-key`: no App is built, the key variable is never
+ *    read, nothing is started (Push runs inside the workspace there, spec §13.8).
  *  - `grow` is a no-op; `firewallCheck` is ok (there is no firewall).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -35,10 +40,12 @@ import type { CloudConfig, Clock, EnsureWorkspaceRequest, JobOutcome, JobRequest
 import { cloudCommand } from '../entry';
 import { isValidRepo, jobOutcomeOf, readJobOutput, writeJobInput, type JobWireRequest } from '../job/protocol';
 import { killTree, readJsonLine, treeOf, waitForExit } from '../workspace/children';
+import { supervisorPublicHost } from '../workspace/home';
 import { MAX_RUNNING_PROJECTS_CAP, safeGitName, USAGE_MAX_AGE_MS } from '../workspace/protocol';
 import type { CommandFor } from '../workspace/runner';
 import { CachedMeasure, walkUsage } from '../workspace/usage';
 import { createGithubApp, type GithubApp } from './githubApp';
+import { WsdError } from './protocol';
 
 /** The environment variable holding the GitHub App's PEM key for the process backend (spec §13.9). */
 export const DEV_APP_KEY_ENV = 'HALUGRAPH_DEV_GITHUB_APP_KEY';
@@ -155,6 +162,7 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
     await fsp.rm(ws.keyFile, { force: true });
     await fsp.writeFile(ws.keyFile, `${key}\n`, { mode: 0o600, flag: 'wx' });
     const name = r.name ? safeGitName(r.name) : '';
+    const publicHost = supervisorPublicHost(config);
     const cmd = command([
       'workspace',
       '--listen',
@@ -170,6 +178,8 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
       '--login',
       r.login,
       ...(name ? ['--name', name] : []),
+      // auth: password — a password user's user.email host (spec §13.4): the .gitconfig is there at the first start
+      ...(publicHost ? ['--public-host', publicHost] : []),
       '--no-skel',
       '--exit-with-stdin',
     ]);
@@ -237,6 +247,10 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
   const fail = (code: JobOutcome['code'], error: string): { outcome: JobOutcome } => ({ outcome: { ok: false, code, error } });
 
   async function runJob(r: JobRequest, input: Readable | null, signal?: AbortSignal): Promise<{ outcome: JobOutcome; bundle?: Readable }> {
+    if (config.auth === 'password') {
+      input?.destroy();
+      throw new WsdError('not-configured', 'there is no GitHub App with auth: password (Push runs in the workspace)');
+    }
     if (!positiveInt(r.user) || !positiveInt(r.installationId) || !positiveInt(r.repoId)) return fail('failed', 'invalid job request');
     if (r.kind !== 'push' && r.kind !== 'pull' && r.kind !== 'import') return fail('failed', 'invalid job kind');
     if (!(isValidBranchName(r.branch) || (r.kind === 'import' && r.branch === ''))) return fail('failed', 'invalid branch name');

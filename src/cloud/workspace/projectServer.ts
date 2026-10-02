@@ -2,7 +2,7 @@
  * `halugraph-cloud project-server <spec.json> [--exit-with-stdin]` (internal; spec §13.1): the §5 server for one
  * project in hosted mode, started by the supervisor (runner.ts). It reads the spec file (`ProjectServerSpec`),
  * calls `startServer({ root, host: '127.0.0.1', port: 0, previewPort: 0, open: false, uiDir: null,
- * allowOrigins: [publicOrigin], maxAttachmentMb, hosted: { info, previewBaseUrl, codexSandbox } })` and prints
+ * allowOrigins: [publicOrigin], maxAttachmentMb, hosted: { info, previewBaseUrl, codexSandbox, push? } })` and prints
  * one line on stdout once listening:
  *
  *   {"ready":{"port":N,"previewPort":M,"terminalToken":"…"}}
@@ -27,13 +27,17 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
   const slug = typeof hosted?.project === 'string' ? hosted.project : '';
   const checked = asStartOptions(s, slug);
   if (!checked.ok) return checked.error;
-  const { hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox } = checked.value;
-  return { root: s.root, hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox };
+  const { hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox, push } = checked.value;
+  const out: ProjectServerSpec = { root: s.root, hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox };
+  if (push !== undefined) out.push = push;
+  return out;
 }
 
 /** The StartOptions of a hosted project server (spec §13.1). */
 export function hostedStartOptions(spec: ProjectServerSpec, log: (line: string) => void): StartOptions {
   const hosted: HostedStartOptions = { info: spec.hosted, previewBaseUrl: spec.previewBaseUrl, codexSandbox: spec.codexSandbox };
+  // auth: password: Push runs in the workspace — the server serves remote / push / pull itself (spec §13.8)
+  if (spec.push !== undefined) hosted.push = spec.push;
   return {
     root: spec.root,
     host: '127.0.0.1',

@@ -22,6 +22,19 @@ describe('server-rendered pages (no script)', () => {
     expect(p.body).toMatch(/Push is your backup/);
     expect(p.headers['strict-transport-security']).toBeDefined();
   });
+  it('landing with auth: password: "Sign in", no GitHub anywhere; the access-removed page says "This account"', () => {
+    const pw = { ...ctx, auth: 'password' as const };
+    const p = landingPage(pw);
+    expectScriptless(p);
+    expect(p.body).toContain('<a class="button" href="/_/auth/login?return=%2F">Sign in</a>');
+    expect(p.body).not.toMatch(/GitHub/);
+    expect(landingPage(ctx).body).toContain('>Sign in with GitHub</a>');
+    const removed = accessRemovedPage(pw);
+    expectScriptless(removed);
+    expect(removed.body).toContain('This account is no longer invited');
+    expect(removed.body).not.toMatch(/GitHub/);
+    expect(accessRemovedPage(ctx).body).toContain('This GitHub account');
+  });
   it('starting: 200 with a 2 s refresh', () => {
     const p = startingPage(ctx);
     expectScriptless(p);

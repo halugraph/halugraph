@@ -188,7 +188,7 @@ export const SESSION_END_TEXT: Record<SessionEnd, { title: string; body: string;
   },
   'access-removed': {
     title: 'Your access was removed',
-    body: 'This GitHub account can no longer use halugraph.com. Your projects are kept. If you think this is a mistake, ask the administrator.',
+    body: 'This account can no longer use halugraph.com. Your projects are kept. If you think this is a mistake, ask the administrator.',
     short: 'Access removed',
   },
   'workspace-stopped': {

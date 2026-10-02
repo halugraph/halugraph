@@ -3,13 +3,24 @@
  * the `process` backend on http://hlg.localhost:<port>/ (previews on http://<id>.hlgpv.localhost:<port>), with
  * two fake users: alice (admin) and bob. Never a real GitHub, no Docker, no root, no isolation.
  *
- *   halugraph-cloud dev [--port <n>] [--data-dir <dir>]
+ *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password]
+ *
+ * `--auth password` (spec §13.3 Password sign-in): no fake GitHub at all; alice / `alice-demo` (admin) and bob /
+ * `bob-demo` sign in with passwords (printed at the start), and Push goes to a git remote the user names — e.g. a
+ * bare repository on this machine (spec §13.8 password mode).
+ *
+ * `--data-dir <dir>` keeps the state; the folder stays with the `--auth` of its first use (`<dir>/dev-auth`, written
+ * once the gateway started; a folder from before it is told by its profiles' ids): GitHub's alice is not the
+ * password alice, and a profile of one kind holding the login refuses the other (`cloud-login-rebound`, which dev has
+ * no cloud.yaml to `users rebind` with), so the other kind is refused before anything starts.
  *
  * The gateway serves the project UI and the dashboard from this installation's `dist/ui` and `dist/dashboard`
  * (`npm run build`). Ctrl+C stops everything it started (workspaces, project servers).
  */
 import { existsSync } from 'node:fs';
+import fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { isPasswordUserId } from './auth/passwords';
 import type { CloudConfig } from './contracts';
 import { appRoot as defaultAppRoot } from './entry';
 import { cloudPlatformProblem } from '../shared/cloudNames';
@@ -20,6 +31,12 @@ export const DEV_USERS: readonly { id: number; login: string; name: string }[] =
   { id: 1002, login: 'bob', name: 'Bob' },
 ];
 export const DEV_ADMINS: readonly string[] = ['alice'];
+
+/** `--auth password`: the same two users with demo passwords (spec §13.11). */
+export const DEV_PASSWORD_USERS: readonly { id: number; login: string; name: string; password: string }[] = [
+  { id: 1001, login: 'alice', name: 'Alice', password: 'alice-demo' },
+  { id: 1002, login: 'bob', name: 'Bob', password: 'bob-demo' },
+];
 
 /** The halugraph App installed on a few fake repositories, so push targets and import work out of the box. */
 export const DEV_INSTALLATIONS: readonly DevInstallation[] = [
@@ -44,7 +61,9 @@ export interface DevInstallation {
 
 /** What runDev passes to `startCloudHarness` (src/cloud/testing/harness.ts). */
 export interface DevHarnessOptions {
-  users: { id: number; login: string; name: string }[];
+  /** `password`: sign in with passwords, no fake GitHub (src/cloud/testing/harness.ts `auth`). */
+  auth?: 'password';
+  users: { id: number; login: string; name: string; password?: string }[];
   admins: string[];
   installations: DevInstallation[];
   config?: Partial<CloudConfig>;
@@ -58,6 +77,55 @@ export interface DevHarness {
   close(): Promise<void>;
 }
 
+type AuthKind = 'github' | 'password';
+
+/** The file in a `--data-dir` folder that records the `--auth` of its first use (`github` or `password`). */
+export const DEV_AUTH_FILE = 'dev-auth';
+
+/** What `--auth` a dev data folder was first used with. */
+export interface DataDirAuth {
+  /** The kind, or null: a new folder (or one that does not say, and whose profiles do not tell). */
+  read(dataDir: string): Promise<AuthKind | null>;
+  /** Records the kind at the folder's first use (never changes one already recorded). */
+  record(dataDir: string, kind: AuthKind): Promise<void>;
+}
+
+const errCode = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code;
+
+/**
+ * `DataDirAuth` in the folder itself: `<dir>/dev-auth` (0600, created once, never replaced). A folder without it (used
+ * before it existed, or with a damaged one) is told by its profiles' folders, `users/<id>`: ids above 2^50 are password
+ * users (spec §13.3), the others GitHub ones; none, or both kinds, tell nothing.
+ */
+export function fileDataDirAuth(): DataDirAuth {
+  return {
+    async read(dataDir) {
+      try {
+        const text = (await fsp.readFile(join(dataDir, DEV_AUTH_FILE), 'utf8')).trim();
+        if (text === 'github' || text === 'password') return text;
+      } catch (e) {
+        if (errCode(e) !== 'ENOENT') throw e;
+      }
+      let names: string[];
+      try {
+        names = await fsp.readdir(join(dataDir, 'users'));
+      } catch (e) {
+        if (errCode(e) === 'ENOENT' || errCode(e) === 'ENOTDIR') return null;
+        throw e;
+      }
+      const kinds = new Set(names.filter((n) => /^[1-9][0-9]{0,15}$/.test(n)).map((n) => (isPasswordUserId(Number(n)) ? 'password' : 'github')));
+      return kinds.size === 1 ? [...kinds][0] : null;
+    },
+    async record(dataDir, kind) {
+      try {
+        await fsp.writeFile(join(dataDir, DEV_AUTH_FILE), `${kind}\n`, { flag: 'wx', mode: 0o600 });
+      } catch (e) {
+        if (errCode(e) !== 'EEXIST') throw e;
+      }
+    },
+  };
+}
+
 export interface DevDeps {
   startHarness?: (o: DevHarnessOptions) => Promise<DevHarness>;
   out?: (line: string) => void;
@@ -68,22 +136,28 @@ export interface DevDeps {
   exists?: (path: string) => boolean;
   /** Resolves when the dev setup should stop (default: SIGINT or SIGTERM). */
   waitForStop?: () => Promise<void>;
+  /** The `--auth` a `--data-dir` folder was first used with (default: `fileDataDirAuth()`). */
+  dataDirAuth?: DataDirAuth;
 }
 
-export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>]
+export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password]
 
-Cloud mode on this machine for trying it out: a fake GitHub and a gateway with the
-process backend on http://hlg.localhost:<port>/ — development only (no isolation).
+Cloud mode on this machine for trying it out: a gateway with the process backend on
+http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
+sign-in) — development only (no isolation).
 
   --port <n>        the gateway's port (default: a free one); previews use the same port
-  --data-dir <dir>  keep users, sessions and workspaces in <dir> (default: a temporary folder)
+  --data-dir <dir>  keep users, sessions and workspaces in <dir> (default: a temporary folder);
+                    the folder stays with the --auth of its first use
+  --auth password   sign in with passwords instead (alice / alice-demo, bob / bob-demo; no fake GitHub)
   -h, --help        this text`;
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null };
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
   let dataDir: string | null = null;
+  let auth: AuthKind = 'github';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -95,10 +169,14 @@ function parseArgs(argv: readonly string[]): Parsed | string {
       const v = argv[++i];
       if (v === undefined || v === '') return '--data-dir wants a folder';
       dataDir = resolve(v);
+    } else if (a === '--auth') {
+      const v = argv[++i];
+      if (v !== 'github' && v !== 'password') return `--auth wants github or password (got ${v === undefined ? 'nothing' : JSON.stringify(v)})`;
+      auth = v;
     } else if (a.startsWith('-')) return `unknown option ${a}`;
     else return `unexpected argument ${a}`;
   }
-  return { help: false, port, dataDir };
+  return { help: false, port, dataDir, auth };
 }
 
 function waitForSignal(): Promise<void> {
@@ -139,6 +217,25 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     out(DEV_USAGE);
     return 0;
   }
+  // a data folder stays with the --auth of its first use: the other kind's alice and bob could not sign in there
+  const dataDirAuth = deps.dataDirAuth ?? fileDataDirAuth();
+  if (parsed.dataDir !== null) {
+    let first: AuthKind | null;
+    try {
+      first = await dataDirAuth.read(parsed.dataDir);
+    } catch (e) {
+      err(`halugraph-cloud dev: cannot read ${parsed.dataDir}: ${e instanceof Error ? e.message : String(e)}`);
+      return 1;
+    }
+    if (first !== null && first !== parsed.auth) {
+      const who = first === 'password' ? 'password users' : 'fake GitHub accounts';
+      err(
+        `halugraph-cloud dev: ${parsed.dataDir} was first used with --auth ${first}: its alice and bob are ${who}, ` +
+          `which --auth ${parsed.auth} cannot sign in as (their logins are taken) — run with --auth ${first}, or give another --data-dir`,
+      );
+      return 1;
+    }
+  }
   const root = deps.appRoot ?? defaultAppRoot();
   const exists = deps.exists ?? existsSync;
   const uiDir = join(root, 'dist', 'ui');
@@ -155,10 +252,13 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     config.previewPort = parsed.port;
   }
   if (parsed.dataDir !== null) config.dataDir = parsed.dataDir;
+  const passwordMode = parsed.auth === 'password';
   const options: DevHarnessOptions = {
-    users: DEV_USERS.map((u) => ({ ...u })),
+    ...(passwordMode ? { auth: 'password' as const } : {}),
+    users: passwordMode ? DEV_PASSWORD_USERS.map((u) => ({ ...u })) : DEV_USERS.map((u) => ({ ...u })),
     admins: [...DEV_ADMINS],
-    installations: DEV_INSTALLATIONS.map((i) => ({ ...i, repos: i.repos.map((r) => ({ ...r })), users: i.users.map((u) => ({ ...u })) })),
+    // password mode has no GitHub: no fake App installations either
+    installations: passwordMode ? [] : DEV_INSTALLATIONS.map((i) => ({ ...i, repos: i.repos.map((r) => ({ ...r })), users: i.users.map((u) => ({ ...u })) })),
     ...(Object.keys(config).length > 0 ? { config } : {}),
     uiDir,
     dashboardDir,
@@ -174,13 +274,27 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     if ((e as { code?: string }).code === 'EADDRINUSE') err('halugraph-cloud dev: hint: the port is taken — pick another with --port, or leave it out for a free one');
     return 1;
   }
+  // the harness made the folder: its first use is recorded now (a start that failed records nothing)
+  if (parsed.dataDir !== null) {
+    await dataDirAuth.record(parsed.dataDir, parsed.auth).catch((e: unknown) => err(`halugraph-cloud dev: warning: could not record --auth ${parsed.auth} in ${parsed.dataDir} (${e instanceof Error ? e.message : String(e)})`));
+  }
   const base = harness.url.replace(/\/+$/, '');
   out('');
-  out('halugraph cloud mode — development only (process backend, fake GitHub, no isolation)');
-  out('');
-  out(`  Open:     ${base}/`);
-  out(`  Sign in:  as alice (admin) or bob — the fake GitHub shows a button for each`);
-  out('  GitHub:   fake repositories alice/synth-sketches, alice/drum-machine, bob/first-app (push targets)');
+  if (passwordMode) {
+    const [alice, bob] = DEV_PASSWORD_USERS;
+    out('halugraph cloud mode — development only (process backend, password sign-in, no isolation)');
+    out('');
+    out(`  Open:     ${base}/`);
+    out(`  Sign in:  ${alice.login} / ${alice.password} (admin) or ${bob.login} / ${bob.password}`);
+    out('  Push:     to a git remote you name when Push asks — e.g. a bare repository on this machine:');
+    out('            git init --bare ~/hlg-demo.git, then give Push its full path');
+  } else {
+    out('halugraph cloud mode — development only (process backend, fake GitHub, no isolation)');
+    out('');
+    out(`  Open:     ${base}/`);
+    out(`  Sign in:  as alice (admin) or bob — the fake GitHub shows a button for each`);
+    out('  GitHub:   fake repositories alice/synth-sketches, alice/drum-machine, bob/first-app (push targets)');
+  }
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   if (parsed.dataDir !== null) out(`  Data:     ${parsed.dataDir}`);
   out('  Stop:     Ctrl+C (stops the workspaces and project servers it started)');

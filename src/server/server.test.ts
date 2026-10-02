@@ -1096,6 +1096,43 @@ describe('(M7) hosted mode', () => {
     await expect(start(await project(), { hosted: { info: HOSTED, previewBaseUrl: 'javascript:alert(1)', codexSandbox: 'none' } })).rejects.toBeInstanceOf(StartupError);
     await expect(start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'maybe' as never } })).rejects.toBeInstanceOf(StartupError);
   });
+
+  // *(M7, auth: password, spec §13.8)* Push in the workspace: the hosted server serves the git routes as locally
+  it("(auth: password) push: 'workspace' publishes hosted.push and adds a remote, pushes and pulls as in local mode", async () => {
+    const remote = path.join(await tmp('hlg srv ws remote ✨ '), 'remote ✨.git');
+    execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', remote], { env });
+    const s = await start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none', push: 'workspace' } });
+    expect((await getJson(`${s.url}api/project`)).hosted).toEqual({ ...HOSTED, push: 'workspace' });
+    const post = (p: string, body: unknown) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const added = await post('api/git/remote', { url: remote });
+    expect(added.status).toBe(200);
+    expect((await added.json()).remote).toBe('origin');
+    const op = await (await post('api/git/push', {})).json();
+    let cur = op;
+    await waitFor(async () => (cur = await getJson(`${s.url}api/git/operations/${op.id}`)).state !== 'running');
+    expect(cur.state, JSON.stringify(cur.error)).toBe('done');
+    expect(execFileSync('git', ['rev-parse', 'refs/heads/main'], { cwd: remote, env, encoding: 'utf8' }).trim()).toBe(cur.result.to);
+  });
+
+  it("(auth: password) HostedInfo.push 'workspace' alone counts too; push 'gateway' (the default) keeps the published info as given", async () => {
+    const ws = await start(await project(), { hosted: { info: { ...HOSTED, push: 'workspace' }, previewBaseUrl: PREVIEW, codexSandbox: 'none' } });
+    expect((await getJson(`${ws.url}api/project`)).hosted.push).toBe('workspace');
+    const post = (base: string, body: unknown) => fetch(`${base}api/git/remote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await post(ws.url, { url: 'https://github.com/ada/my-synth.git' })).status).toBe(200);
+    for (const hosted of [{ info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' as const }, { info: { ...HOSTED, push: 'gateway' as const }, previewBaseUrl: PREVIEW, codexSandbox: 'none' as const, push: 'gateway' as const }]) {
+      const gw = await start(await project(), { hosted });
+      expect((await getJson(`${gw.url}api/project`)).hosted).toEqual(HOSTED);
+      const res = await post(gw.url, { url: 'https://github.com/ada/my-synth.git' });
+      expect(res.status).toBe(409);
+      expect((await res.json()).code).toBe('no-target');
+    }
+  });
+
+  it('(auth: password) an unknown or contradicting push mode is a StartupError', async () => {
+    await expect(start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none', push: 'github' as never } })).rejects.toBeInstanceOf(StartupError);
+    await expect(start(await project(), { hosted: { info: { ...HOSTED, push: 'yes' as never }, previewBaseUrl: PREVIEW, codexSandbox: 'none' } })).rejects.toBeInstanceOf(StartupError);
+    await expect(start(await project(), { hosted: { info: { ...HOSTED, push: 'gateway' }, previewBaseUrl: PREVIEW, codexSandbox: 'none', push: 'workspace' } })).rejects.toThrow(/push/);
+  });
 });
 
 describe('(M7) GET /api/activity on a running server', () => {

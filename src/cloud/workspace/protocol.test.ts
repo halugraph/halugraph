@@ -174,6 +174,34 @@ describe('untrusted answers are shape-checked', () => {
       if (!r.ok) expect(r.error).toContain(field);
     }
   });
+  it('asStartOptions forwards the push mode, top level and in hosted, to the project server (auth: password, spec §13.8)', () => {
+    const asWorkspace = { ...START, hosted: { ...HOSTED, push: 'workspace' }, push: 'workspace' };
+    // the gateway sends both (gateway/workspaces.ts); either alone is enough, and both land in the result
+    expect(asStartOptions(asWorkspace, 'my-synth')).toEqual({ ok: true, value: asWorkspace });
+    expect(asStartOptions({ ...START, push: 'workspace' }, 'my-synth')).toEqual({ ok: true, value: asWorkspace });
+    expect(asStartOptions({ ...START, hosted: { ...HOSTED, push: 'workspace' } }, 'my-synth')).toEqual({ ok: true, value: asWorkspace });
+    const asGateway = { ...START, hosted: { ...HOSTED, push: 'gateway' }, push: 'gateway' };
+    expect(asStartOptions({ ...START, push: 'gateway' }, 'my-synth')).toEqual({ ok: true, value: asGateway });
+    // absent: no push field anywhere (the project server's default is the gateway)
+    const plain = asStartOptions(START, 'my-synth');
+    expect(plain.ok && 'push' in plain.value).toBe(false);
+    expect(plain.ok && 'push' in plain.value.hosted).toBe(false);
+    const bad: [unknown, string][] = [
+      [{ ...START, push: 'cloud' }, 'push'],
+      [{ ...START, push: null }, 'push'],
+      [{ ...START, push: 1 }, 'push'],
+      [{ ...START, push: 'Workspace' }, 'push'],
+      [{ ...START, hosted: { ...HOSTED, push: 'local' } }, 'hosted.push'],
+      [{ ...START, hosted: { ...HOSTED, push: ['workspace'] } }, 'hosted.push'],
+      [{ ...START, hosted: { ...HOSTED, push: 'gateway' }, push: 'workspace' }, 'push'],
+      [{ ...START, hosted: { ...HOSTED, push: 'workspace' }, push: 'gateway' }, 'push'],
+    ];
+    for (const [value, field] of bad) {
+      const r = asStartOptions(value, 'my-synth');
+      expect(r.ok, JSON.stringify(value)).toBe(false);
+      if (!r.ok) expect(r.error).toContain(field);
+    }
+  });
   it('never throws on random JSON (seed 7)', () => {
     const rng = makeRng(7);
     const values: unknown[] = [null, true, 0, -1, 1e308, '', 'x', [], {}, { slug: 'a' }, ...TRICKY_STRINGS];

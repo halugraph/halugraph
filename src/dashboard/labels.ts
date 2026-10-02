@@ -7,6 +7,10 @@
 export const DASH_LABELS = {
   // header
   signOut: 'Sign out',
+  // (auth: password) the sign-in page
+  login: 'Login',
+  password: 'Password',
+  signIn: 'Sign in',
   // the Projects card
   projects: 'Projects',
   newProject: 'New project',

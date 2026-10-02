@@ -14,11 +14,19 @@
  *   - `listen` is `systemd`, `unix:<absolute path>` or `<host>:<port>`;
  *   - a `preview_domain` on the public host's site needs `preview_same_site: true` (§13.7);
  *   - port 0 (`public_url: http://hlg.localhost:0`, `preview_port: 0`) only with `insecure_dev` and a TCP listen on
- *     port 0: `resolveListenPort` fills in the real port once the gateway listens (tests, `halugraph-cloud dev`).
+ *     port 0: `resolveListenPort` fills in the real port once the gateway listens (tests, `halugraph-cloud dev`);
+ *   - `auth` (spec §13.3): `github` (the default; the `github:` block is required) or `password` (demos: the ACL is a
+ *     password file, no GitHub App). With `password` the `github:` block may be left out: it is then `INERT_GITHUB`,
+ *     whose URLs are on `.invalid` (RFC 2606: never resolves), so a stray GitHub call fails closed; the process
+ *     backend's loopback rule applies to every other `github:` block, also one given next to `auth: password`. With
+ *     `password` the public host must also work as an e-mail domain (`emailHostOf` of src/cloud/workspace/home.ts: a
+ *     password user's `user.email` is `<login>@<public host>`, spec §13.4) — an underscore, which the URL parser
+ *     accepts, is refused (`cloudConfigProblem`, also for a configuration built in code), not at every workspace start.
  *
- * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`);
- * the `HALUGRAPH_DEV_*` variables only with `insecure_dev` — any of them set without it is a startup error, also next to
- * systemd credentials. Secrets are never echoed in errors.
+ * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`;
+ * with `auth: password` only `session-key` — the client secret is neither needed nor loaded); the `HALUGRAPH_DEV_*`
+ * variables only with `insecure_dev` — any of them set without it is a startup error, also next to systemd
+ * credentials. Secrets are never echoed in errors.
  *
  * `releaseName` (spec §13.9): the gateway's `version` — the container label, the image tag wsd starts,
  * `data_dir/ui/<name>/`, "outdated" — is the release name `<version>-<sha7>` (or `-nogit`) from `dist/build-info.json`
@@ -32,6 +40,7 @@ import { previewHostId } from '../shared/cloudNames';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
+import { emailHostOf } from './workspace/home';
 
 export class CloudConfigError extends Error {
   constructor(message: string) {
@@ -165,8 +174,30 @@ export function isLoopbackHost(raw: string): boolean {
   return host === 'localhost' || (host.endsWith('.localhost') && host.split('.').every((l) => LABEL_RE.test(l)));
 }
 
+/**
+ * The `github:` block of `auth: password` when cloud.yaml has none (spec §13.3 Password sign-in): nothing in password
+ * mode talks to GitHub, and should anything try, `.invalid` never resolves (RFC 2606).
+ */
+export const INERT_GITHUB: Readonly<CloudConfig['github']> = Object.freeze({
+  appId: 0,
+  appSlug: 'none',
+  clientId: 'none',
+  apiUrl: 'https://github.invalid',
+  webUrl: 'https://github.invalid',
+  gitUrl: 'https://github.invalid',
+});
+
+/** The `INERT_GITHUB` block (by value): exempt from the process backend's loopback rule. */
+export function isInertGithub(g: CloudConfig['github']): boolean {
+  return (Object.keys(INERT_GITHUB) as (keyof CloudConfig['github'])[]).every((k) => g[k] === INERT_GITHUB[k]);
+}
+
+export const AUTH_KINDS = ['github', 'password'] as const;
+
 /** Why a process-backend GitHub URL is refused (it must point at the fake GitHub on this machine), or null. */
-function processGithubProblem(github: CloudConfig['github']): string | null {
+function processGithubProblem(github: CloudConfig['github'], auth: CloudConfig['auth']): string | null {
+  // auth: password without a github: block: the inert one, which nothing calls (and which cannot resolve)
+  if (auth === 'password' && isInertGithub(github)) return null;
   for (const [key, raw] of [
     ['api_url', github.apiUrl],
     ['web_url', github.webUrl],
@@ -210,6 +241,7 @@ const TOP_KEYS = [
   'data_dir',
   'acl',
   'insecure_dev',
+  'auth',
   'github',
   'backend',
   'docker',
@@ -259,25 +291,34 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
 
   const listen = parseListen(str(root, 'listen', 'listen', 'systemd'));
 
+  const authRaw = root.auth;
+  if (authRaw !== undefined && authRaw !== null && (typeof authRaw !== 'string' || !(AUTH_KINDS as readonly string[]).includes(authRaw))) fail(`"auth" must be one of ${AUTH_KINDS.join(', ')}`);
+  const auth: CloudConfig['auth'] = authRaw === 'password' ? 'password' : 'github';
   const gh = section(root, 'github', 'github', ['app_id', 'app_slug', 'client_id', 'api_url', 'web_url', 'git_url']);
-  const appSlug = str(gh, 'app_slug', 'github.app_slug');
-  if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(appSlug)) fail('"github.app_slug" must be the App\'s URL name (lower-case letters, digits, hyphens)');
-  const clientId = str(gh, 'client_id', 'github.client_id');
-  if (!/^[A-Za-z0-9._-]{1,200}$/.test(clientId)) fail('"github.client_id" must be the App\'s client id (no spaces)');
-  const github = {
-    appId: num(gh, 'app_id', 'github.app_id', undefined, { min: 1, max: Number.MAX_SAFE_INTEGER, int: true }),
-    appSlug,
-    clientId,
-    apiUrl: httpUrl(str(gh, 'api_url', 'github.api_url', 'https://api.github.com'), 'github.api_url', { pathAllowed: true, insecureDev }),
-    webUrl: httpUrl(str(gh, 'web_url', 'github.web_url', 'https://github.com'), 'github.web_url', { pathAllowed: true, insecureDev }),
-    gitUrl: httpUrl(str(gh, 'git_url', 'github.git_url', 'https://github.com'), 'github.git_url', { pathAllowed: true, insecureDev }),
-  };
+  // auth: password needs no GitHub App: without a github: block it gets the inert one (spec §13.3, §13.9)
+  const githubGiven = root.github !== undefined && root.github !== null;
+  let github: CloudConfig['github'];
+  if (auth === 'password' && !githubGiven) github = { ...INERT_GITHUB };
+  else {
+    const appSlug = str(gh, 'app_slug', 'github.app_slug');
+    if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(appSlug)) fail('"github.app_slug" must be the App\'s URL name (lower-case letters, digits, hyphens)');
+    const clientId = str(gh, 'client_id', 'github.client_id');
+    if (!/^[A-Za-z0-9._-]{1,200}$/.test(clientId)) fail('"github.client_id" must be the App\'s client id (no spaces)');
+    github = {
+      appId: num(gh, 'app_id', 'github.app_id', undefined, { min: 1, max: Number.MAX_SAFE_INTEGER, int: true }),
+      appSlug,
+      clientId,
+      apiUrl: httpUrl(str(gh, 'api_url', 'github.api_url', 'https://api.github.com'), 'github.api_url', { pathAllowed: true, insecureDev }),
+      webUrl: httpUrl(str(gh, 'web_url', 'github.web_url', 'https://github.com'), 'github.web_url', { pathAllowed: true, insecureDev }),
+      gitUrl: httpUrl(str(gh, 'git_url', 'github.git_url', 'https://github.com'), 'github.git_url', { pathAllowed: true, insecureDev }),
+    };
+  }
 
   const backend = oneOf(root, 'backend', 'backend', 'docker', ['docker', 'process'] as const);
   if (backend === 'process') {
     if (!insecureDev) fail('"backend: process" (no isolation) needs insecure_dev: true — development and tests only');
     if (listen.kind !== 'tcp' || !isLoopbackHost(listen.host)) fail('"backend: process" needs a loopback listen (127.0.0.1:<port>)');
-    const gh = processGithubProblem(github);
+    const gh = processGithubProblem(github, auth);
     if (gh) fail(gh);
   } else if (insecureDev) {
     fail('"insecure_dev: true" is for the process backend only (development and tests); with backend: docker it would relax the ACL owner rule, allow http URLs and HALUGRAPH_DEV_* secrets — remove it');
@@ -381,6 +422,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     dataDir: absPath(root, 'data_dir', 'data_dir', '/var/lib/halugraph'),
     aclPath: absPath(root, 'acl', 'acl', '/etc/halugraph/acl.yaml'),
     insecureDev,
+    auth,
     github,
     backend,
     docker,
@@ -411,7 +453,24 @@ const LIMIT_NAMES: Record<keyof CloudConfig['limitsMax'], string> = {
  * The cross-field rules of §13.1 / §13.9 on a `CloudConfig` however it was made (a parsed file passes them;
  * `startGateway` re-checks a configuration built in code before it listens). null when fine.
  */
+/**
+ * With `auth: password` a password user's `user.email` is `<login>@<public host>` (spec §13.4, `emailHostOf`): a
+ * public_url whose host cannot be an e-mail domain (the URL parser accepts an underscore, an e-mail domain does not)
+ * is refused at startup, never left to every workspace start.
+ */
+function passwordEmailHostProblem(auth: CloudConfig['auth'], publicUrl: string): string | null {
+  if (auth !== 'password' || emailHostOf(publicUrl) !== null) return null;
+  let host = publicUrl;
+  try {
+    host = new URL(publicUrl).hostname;
+  } catch {
+    // named as given
+  }
+  return `"public_url" ${host} cannot be the host of the password users' e-mail addresses (<login>@<host>: letters, digits, hyphens and dots); with auth: password use such a host name`;
+}
+
 export function cloudConfigProblem(c: CloudConfig): string | null {
+  if (!(AUTH_KINDS as readonly string[]).includes(c.auth)) return `"auth" must be one of ${AUTH_KINDS.join(', ')}`;
   if (!(c.limits.maxAttachmentMb > 0) || c.limits.maxAttachmentMb > MAX_ATTACHMENT_MB) return `"limits.max_attachment_mb" must be at most ${MAX_ATTACHMENT_MB}`;
   for (const k of Object.keys(LIMIT_NAMES) as (keyof CloudConfig['limitsMax'])[]) {
     if (c.limits[k] > c.limitsMax[k]) return `"limits.${LIMIT_NAMES[k]}" (${c.limits[k]}) is above limits_max.${LIMIT_NAMES[k]} (${c.limitsMax[k]})`;
@@ -425,11 +484,11 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
   if (c.backend === 'process') {
     if (!c.insecureDev) return '"backend: process" (no isolation) needs insecure_dev: true — development and tests only';
     if (c.listen.kind !== 'tcp' || !isLoopbackHost(c.listen.host)) return '"backend: process" needs a loopback listen (127.0.0.1:<port>)';
-    const gh = processGithubProblem(c.github);
+    const gh = processGithubProblem(c.github, c.auth);
     if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
-  return null;
+  return passwordEmailHostProblem(c.auth, c.publicUrl);
 }
 
 /** The release name when running from the sources: `<version>-dev`. */
@@ -526,7 +585,8 @@ async function readCredential(dir: string, name: string): Promise<Buffer> {
 
 /**
  * The gateway's secrets (spec §13.9): systemd credentials, or (insecure_dev only) `HALUGRAPH_DEV_GITHUB_CLIENT_SECRET`
- * and `HALUGRAPH_DEV_SESSION_KEY`.
+ * and `HALUGRAPH_DEV_SESSION_KEY`. With `auth: password` (spec §13.3) only the session key: a GitHub client secret is
+ * neither required nor loaded (a left-over credential file or variable is ignored).
  */
 export async function loadGatewaySecrets(config: CloudConfig, env: Record<string, string | undefined>): Promise<GatewaySecrets> {
   const devSecret = env.HALUGRAPH_DEV_GITHUB_CLIENT_SECRET;
@@ -539,20 +599,25 @@ export async function loadGatewaySecrets(config: CloudConfig, env: Record<string
   if (devVars.length > 0 && !config.insecureDev) {
     fail(`${devVars.join(', ')} ${devVars.length === 1 ? 'is' : 'are'} set, but HALUGRAPH_DEV_* secrets are read only with insecure_dev: true (development) — unset them and use systemd credentials`);
   }
+  const password = config.auth === 'password';
   if (credDir) {
+    const key = async () => decodeKey(await readCredential(credDir, 'session-key'), 'the credential session-key');
+    if (password) return { sessionKey: await key() };
     const secret = (await readCredential(credDir, 'github-client-secret')).toString('utf8').trim();
     if (secret === '' || hasControl(secret)) fail('the credential github-client-secret is empty or contains control characters');
-    const key = decodeKey(await readCredential(credDir, 'session-key'), 'the credential session-key');
-    return { githubClientSecret: secret, sessionKey: key };
+    return { githubClientSecret: secret, sessionKey: await key() };
   }
-  if (devSecret !== undefined || devKey !== undefined) {
-    if (!devSecret) fail('HALUGRAPH_DEV_GITHUB_CLIENT_SECRET is missing');
+  if (password ? devKey !== undefined || devSecret !== undefined : devSecret !== undefined || devKey !== undefined) {
     if (!devKey) fail('HALUGRAPH_DEV_SESSION_KEY is missing');
+    if (password) return { sessionKey: decodeKey(Buffer.from(devKey, 'latin1'), 'HALUGRAPH_DEV_SESSION_KEY') };
+    if (!devSecret) fail('HALUGRAPH_DEV_GITHUB_CLIENT_SECRET is missing');
     return { githubClientSecret: devSecret, sessionKey: decodeKey(Buffer.from(devKey, 'latin1'), 'HALUGRAPH_DEV_SESSION_KEY') };
   }
   fail(
     config.insecureDev
-      ? 'no secrets: set CREDENTIALS_DIRECTORY (systemd) or HALUGRAPH_DEV_GITHUB_CLIENT_SECRET and HALUGRAPH_DEV_SESSION_KEY'
+      ? password
+        ? 'no secrets: set CREDENTIALS_DIRECTORY (systemd) or HALUGRAPH_DEV_SESSION_KEY'
+        : 'no secrets: set CREDENTIALS_DIRECTORY (systemd) or HALUGRAPH_DEV_GITHUB_CLIENT_SECRET and HALUGRAPH_DEV_SESSION_KEY'
       : 'no secrets: CREDENTIALS_DIRECTORY is not set (run the gateway from halugraph-gateway.service with LoadCredential=)',
   );
 }

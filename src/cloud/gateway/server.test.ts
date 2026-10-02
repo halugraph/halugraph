@@ -8,9 +8,10 @@ import path from 'node:path';
 import { WorkspaceUnavailable, type GatewayModule } from '../contracts';
 import { sendJson } from './respond';
 import { PARENT_WATCH_URL, forceKill } from '../../server/testSpawn';
-import { runGateway, startGateway } from './server';
+import { routeModulesFor, runGateway, startGateway } from './server';
 import { manualClock, memoryUserStore } from '../testing/serviceFakes';
 import { DASH_HTML, INDEX_HTML, TOKEN, cloudConfig, closedWith, openWs, request, startKit, type Kit } from './serverTestKit';
+import { INERT_GITHUB } from '../config';
 import { makeRng } from '../../shared/testHelpers';
 
 const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
@@ -348,6 +349,10 @@ describe.skipIf(process.platform === 'win32')('gateway pipeline — cloud mode i
       expect((await request(k, { path: '/_/admin/' })).status).toBe(302);
       expect(DASH_HTML).toContain('dashboard');
     });
+    it('/_/signin is only for auth: password (here, with GitHub sign-in: the 404 page)', async () => {
+      expect((await request(k, { path: '/_/signin' })).status).toBe(404);
+      expect((await request(k, { path: '/_/signin', cookie: 'anna-cookie' })).status).toBe(404);
+    });
   });
 
   describe('WebSocket checks', () => {
@@ -359,6 +364,153 @@ describe.skipIf(process.platform === 'win32')('gateway pipeline — cloud mode i
       await expect(openWs(k, { path: '/skmp/synth/ws', cookie: 'skmp-cookie', host: 'evil.example' })).rejects.toMatchObject({ status: 421 });
       expect(k.ws.calls).toEqual([]);
     });
+  });
+});
+
+/** auth: password — what identity's POST /_/auth/password would be (the core only routes it). */
+const pwSeen: { route: string; body?: unknown; user?: number | null }[] = [];
+const passwordModule: GatewayModule = () => [
+  { method: 'POST', path: '/auth/password', scope: 'gateway', auth: 'none', handle: async (c) => (pwSeen.push({ route: 'password', body: c.body, user: c.user?.id ?? null }), sendJson(c.res, 200, { redirect: '/skmp/' })) },
+];
+
+describe.skipIf(process.platform === 'win32')('auth: password in the core (spec §13.3 Password sign-in) — cloud mode is Linux-only (spec §13)', () => {
+  let k: Kit;
+  const navigate = { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+  const fetchJson = (origin: string) => ({ origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' });
+  beforeAll(async () => {
+    k = await startKit({ config: { auth: 'password', github: { ...INERT_GITHUB } }, modules: [passwordModule], defaultDeps: ['github'] });
+  });
+  afterAll(async () => {
+    await k.close();
+  });
+  beforeEach(() => {
+    pwSeen.length = 0;
+    k.ws.calls.length = 0;
+    k.sup.seen.length = 0;
+    k.rateRefuse.clear();
+  });
+
+  it('the landing page says "Sign in" (no GitHub) and links the sign-in', async () => {
+    const l = await request(k, { path: '/', headers: navigate });
+    expect(l.status).toBe(200);
+    expect(l.text).toContain('>Sign in</a>');
+    expect(l.text).not.toMatch(/GitHub/);
+    expect(l.text).toContain('href="/_/auth/login?return=%2F"');
+  });
+
+  it('GET /_/signin is the dashboard build under the dashboard CSP, signed out too (no-store, no workspace)', async () => {
+    for (const p of ['/_/signin', '/_/signin?return=%2Fskmp%2Fsynth%2F']) {
+      const r = await request(k, { path: p, headers: navigate });
+      expect(r.status, p).toBe(200);
+      expect(r.headers['content-type']).toMatch(/^text\/html/);
+      expect(r.text).toContain('src="/_/dash/assets/dash.js"');
+      expect(r.headers['content-security-policy']).toContain(`script-src https://halugraph.test/_/dash/ ${sha('window.dash = 1;')};`);
+      expect(r.headers['content-security-policy']).toContain("frame-ancestors 'self'");
+      expect(r.headers['cache-control']).toBe('no-store');
+      expect(r.headers['x-frame-options']).toBe('SAMEORIGIN');
+    }
+    expect((await request(k, { method: 'HEAD', path: '/_/signin' })).status).toBe(200);
+    // signed in (a shared computer: someone else may sign in here) — still the page
+    expect((await request(k, { path: '/_/signin', cookie: 'anna-cookie', headers: navigate })).status).toBe(200);
+    expect(k.ws.calls).toEqual([]);
+    expect(k.sup.seen).toEqual([]);
+  });
+
+  it('only /_/signin itself: a deeper path or a file → 404; another method → 404 (never a form target)', async () => {
+    for (const p of ['/_/signin/x', '/_/signin/', '/_/signin.html', '/_/signinx']) expect((await request(k, { path: p })).status, p).toBe(404);
+    const post = await request(k, { method: 'POST', path: '/_/signin', headers: fetchJson(k.origin), body: '{}' });
+    expect(post.status).toBe(404);
+  });
+
+  it('POST /_/auth/password is reachable signed out with the exact Origin, JSON and same-origin Fetch Metadata', async () => {
+    const r = await request(k, { method: 'POST', path: '/_/auth/password', headers: fetchJson(k.origin), body: '{"login":"skmp","password":"pässword ✨"}' });
+    expect(r.status).toBe(200);
+    expect(pwSeen).toEqual([{ route: 'password', body: { login: 'skmp', password: 'pässword ✨' }, user: null }]);
+  });
+
+  it.each([
+    ['no Origin', 403, { 'content-type': 'application/json' }],
+    ['another Origin', 403, { origin: 'https://evil.example', 'content-type': 'application/json' }],
+    ['a preview Origin', 403, { origin: 'https://abcdefghijklmnop.preview.test', 'content-type': 'application/json' }],
+    ['the Origin with a trailing slash', 403, { origin: 'https://halugraph.test/', 'content-type': 'application/json' }],
+    ['a form post', 415, { origin: 'https://halugraph.test', 'content-type': 'application/x-www-form-urlencoded' }],
+    ['text/plain (a CORS-safelisted type)', 415, { origin: 'https://halugraph.test', 'content-type': 'text/plain' }],
+    ['multipart', 415, { origin: 'https://halugraph.test', 'content-type': 'multipart/form-data; boundary=x' }],
+    ['no Content-Type', 415, { origin: 'https://halugraph.test' }],
+    ['Sec-Fetch-Site: cross-site', 403, { ...fetchJson('https://halugraph.test'), 'sec-fetch-site': 'cross-site' }],
+    ['Sec-Fetch-Site: same-site (a preview page)', 403, { ...fetchJson('https://halugraph.test'), 'sec-fetch-site': 'same-site' }],
+    ['a cross-site top-level navigation', 403, { ...fetchJson('https://halugraph.test'), 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }],
+  ])('POST /_/auth/password with %s → %i JSON, never reaching the route', async (_name, status, headers) => {
+    const r = await request(k, { method: 'POST', path: '/_/auth/password', headers: headers as Record<string, string>, body: '{"login":"skmp","password":"x"}' });
+    expect(r.status).toBe(status);
+    expect(r.headers['content-type']).toMatch(/^application\/json/);
+    expect(pwSeen).toEqual([]);
+  });
+
+  it('POST /_/auth/password: invalid JSON → 400, over 10 MB → 413, OPTIONS → 405 without CORS', async () => {
+    expect((await request(k, { method: 'POST', path: '/_/auth/password', headers: fetchJson(k.origin), body: '{nope' })).status).toBe(400);
+    expect((await request(k, { method: 'POST', path: '/_/auth/password', headers: fetchJson(k.origin), body: Buffer.alloc(10 * 1024 * 1024 + 1, 32) })).status).toBe(413);
+    const o = await request(k, { method: 'OPTIONS', path: '/_/auth/password', headers: { origin: 'https://evil.example', 'access-control-request-method': 'POST' } });
+    expect(o.status).toBe(405);
+    expect(Object.keys(o.headers).filter((h) => h.startsWith('access-control'))).toEqual([]);
+    expect(pwSeen).toEqual([]);
+  });
+
+  it("a project's api/git/… goes to the project server (Push runs in the workspace, spec §13.8), with the usual proxy checks", async () => {
+    const json = { origin: k.origin, 'content-type': 'application/json' };
+    const push = await request(k, { method: 'POST', path: '/skmp/synth/api/git/push', cookie: 'skmp-cookie', headers: json, body: '{"asNewBranch":true}' });
+    expect(push.status).toBe(200);
+    expect(push.json()).toEqual({ ok: true, url: '/p/synth/api/git/push', method: 'POST' });
+    const remote = await request(k, { method: 'POST', path: '/skmp/synth/api/git/remote', cookie: 'skmp-cookie', headers: json, body: '{"url":"/srv/bare.git"}' });
+    expect(remote.json()).toMatchObject({ url: '/p/synth/api/git/remote' });
+    const info = await request(k, { path: '/skmp/synth/api/git/remote?x=1', cookie: 'skmp-cookie' });
+    expect(info.json()).toMatchObject({ url: '/p/synth/api/git/remote?x=1', method: 'GET' });
+    expect(k.sup.seen.map((r) => `${r.method} ${r.url}`)).toEqual(['POST /p/synth/api/git/push', 'POST /p/synth/api/git/remote', 'GET /p/synth/api/git/remote?x=1']);
+    // the gateway's checks still apply: no Origin → 403, another user → 404, signed out → 401; never forwarded
+    k.sup.seen.length = 0;
+    expect((await request(k, { method: 'POST', path: '/skmp/synth/api/git/push', cookie: 'skmp-cookie', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(403);
+    expect((await request(k, { method: 'POST', path: '/skmp/synth/api/git/push', cookie: 'anna-cookie', headers: json, body: '{}' })).status).toBe(404);
+    expect((await request(k, { method: 'POST', path: '/skmp/synth/api/git/push', headers: json, body: '{}' })).status).toBe(401);
+    expect((await request(k, { path: '/skmp/synth/api/git/%2e%2e/%2e%2e/control/projects', cookie: 'skmp-cookie' })).status).toBe(400);
+    expect(k.sup.seen).toEqual([]);
+    // the response policy too: a workspace's 3xx or non-JSON answer never reaches the browser
+    k.sup.handlers.set('/p/synth/api/git/remote', (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'x=y' });
+      res.end('<script>alert(1)</script>');
+    });
+    try {
+      const bad = await request(k, { path: '/skmp/synth/api/git/remote', cookie: 'skmp-cookie' });
+      expect(bad.status).toBe(502);
+      expect(bad.headers['set-cookie']).toBeUndefined();
+    } finally {
+      k.sup.handlers.delete('/p/synth/api/git/remote');
+    }
+  });
+
+  it('a session the ACL no longer admits: "This account" (no GitHub wording)', async () => {
+    const r = await request(k, { path: '/eve/', cookie: 'eve-cookie' });
+    expect(r.status).toBe(403);
+    expect(r.text).not.toMatch(/GitHub/);
+    expect(r.text).toMatch(/This account is no longer invited/);
+  });
+
+  it('the GitHub user API is not built: every call answers 409 not-available (nothing talks to GitHub)', async () => {
+    const gh = k.gw.deps.github;
+    expect(() => gh.authorizeUrl({ state: 's', codeChallenge: 'c', redirectUri: 'r' })).toThrow(/GitHub is not connected/);
+    for (const call of [() => gh.exchangeCode({ code: 'c', codeVerifier: 'v', redirectUri: 'r' }), () => gh.user('t'), () => gh.pushableRepos('t')]) {
+      await expect(call()).rejects.toMatchObject({ status: 409, code: 'not-available', message: 'GitHub is not connected on this server' });
+    }
+  });
+});
+
+describe('routeModulesFor (the default route modules per auth)', () => {
+  it('auth: github has the gateway\'s git routes; auth: password does not (api/git/… goes to the project server)', async () => {
+    const { gitRoutes } = await import('./gitRoutes');
+    const { apiRoutes } = await import('./apiRoutes');
+    const { adminRoutes } = await import('./adminRoutes');
+    const { authRoutes } = await import('../auth/routes');
+    expect(await routeModulesFor('github')).toEqual([authRoutes, apiRoutes, gitRoutes, adminRoutes]);
+    expect(await routeModulesFor('password')).toEqual([authRoutes, apiRoutes, adminRoutes]);
   });
 });
 
@@ -423,6 +575,72 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
       expect(login.location).toMatch(/^http:\/\/127\.0\.0\.1:9\/login\/oauth\/authorize\?/);
       expect((await get('/_/api/me')).status).toBe(401);
       expect((await get('/', 'zzzzzzzzzzzzzzzz.hlgpv.localhost:' + port)).status).toBe(404);
+      stop();
+      expect(await done).toBe(0);
+    } finally {
+      stop();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('runGateway with auth: password — cloud mode is Linux-only (spec §13)', () => {
+  it('starts from a cloud.yaml without a github: block and only the session key, and never mentions GitHub', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg run gw pw ü-'));
+    const ui = path.join(dir, 'ui build');
+    const dash = path.join(dir, 'dash build');
+    for (const [d, html] of [
+      [ui, INDEX_HTML],
+      [dash, DASH_HTML],
+    ] as const) {
+      await fs.mkdir(d, { recursive: true });
+      await fs.writeFile(path.join(d, 'index.html'), html);
+    }
+    await fs.writeFile(path.join(dir, 'acl.yaml'), 'version: 1\nusers: []\n', { mode: 0o600 });
+    const yaml = [
+      'public_url: http://hlg.localhost:0',
+      'preview_domain: hlgpv.localhost',
+      'preview_port: 0',
+      'listen: 127.0.0.1:0',
+      'insecure_dev: true',
+      'backend: process',
+      'auth: password',
+      `data_dir: ${JSON.stringify(path.join(dir, 'data'))}`,
+      `acl: ${JSON.stringify(path.join(dir, 'acl.yaml'))}`,
+    ].join('\n');
+    await fs.writeFile(path.join(dir, 'cloud.yaml'), yaml);
+    const out: string[] = [];
+    let stop!: () => void;
+    const stopSignal = new Promise<void>((r) => (stop = r));
+    // no client secret: auth: password has no GitHub App (spec §13.3)
+    const env: Record<string, string> = { HALUGRAPH_DEV_SESSION_KEY: Buffer.alloc(32, 5).toString('base64') };
+    try {
+      const done = runGateway(['--config', path.join(dir, 'cloud.yaml'), '--ui-dir', ui, '--dashboard-dir', dash], { stdout: (l) => out.push(l), stderr: (l) => out.push(l), env, stopSignal });
+      await expect.poll(() => out.find((l) => l.includes('listening on') || l.startsWith('halugraph-cloud gateway: ')), { timeout: 30_000 }).toBeTruthy();
+      const line = out.find((l) => l.includes('listening on'));
+      expect(line, out.join('\n')).toBeTruthy();
+      const url = /— (http:\/\/hlg\.localhost:\d+)/.exec(line!)![1];
+      const port = Number(new URL(url).port);
+      const get = (p: string) =>
+        new Promise<{ status: number; body: string; location?: string }>((resolve, reject) => {
+          http.get({ host: '127.0.0.1', port, path: p, headers: { host: `hlg.localhost:${port}` } }, (res) => {
+            let body = '';
+            res.on('data', (c) => (body += c));
+            res.on('end', () => resolve({ status: res.statusCode!, body, location: res.headers.location }));
+          }).on('error', reject);
+        });
+      expect(JSON.parse((await get('/_/health')).body)).toMatchObject({ ok: true });
+      const landing = await get('/');
+      expect(landing.body).toContain('>Sign in</a>');
+      expect(landing.body).not.toMatch(/GitHub/);
+      const signin = await get('/_/signin?return=%2F');
+      expect(signin.status).toBe(200);
+      expect(signin.body).toContain('/_/dash/assets/dash.js');
+      const login = await get('/_/auth/login?return=%2Falice%2F');
+      expect(login.status).toBe(302);
+      expect(login.location).toBe('/_/signin?return=%2Falice%2F');
+      expect((await get('/_/auth/callback?code=x&state=y')).status).toBe(404);
+      expect((await get('/_/api/me')).status).toBe(401);
       stop();
       expect(await done).toBe(0);
     } finally {

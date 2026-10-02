@@ -21,27 +21,45 @@
  *   denied by id — sessions ended, workspace stopped — and the problem is logged once.
  * * The host CLI never touches sessions (the gateway is their only writer); it leaves markers in
  *   `data_dir/gateway/revocations/` that the next sweep applies (also at the next gateway start):
- *   * `<id>.json` (`revoke`): a **standing denial** until the ACL file changes (its SHA-256 differs from the one when
- *     the marker was applied; an ACL that cannot be read changes nothing) — works while the ACL is invalid, too.
- *     Every sweep hands the standing markers to the ACL source (`setRevocations`), so every decision of the gateway
- *     (logins, requests, WebSocket rechecks, the workspace manager's limits and starts) denies the id, and every
- *     sweep ends the id's sessions and stops its workspace again — a restart or a login that was in flight when the
- *     marker was written cannot bring access back. The sweep removes a marker the ACL has outlived.
+ *   * `<id>.json` (`revoke`): a **standing denial** until **that user's own ACL entry** changes — the sweep records
+ *     `aclEntryFingerprint` of their entry (what it says: login, id, hash, role, limits; `'none'` without one) when
+ *     it applies the marker, and the marker stands while the entry says the same; an edit of anyone else's entry
+ *     (another user's `acl passwd`, a new user, comments) never lifts it, in either `auth:` mode. Removing the entry
+ *     lifts it (the ACL denies them anyway) and adding it back brings them back. An ACL that cannot be read or is
+ *     invalid changes nothing; a marker applied while there was none (or by an older gateway) stands until a sweep
+ *     with a valid ACL records the entry. Works while the ACL is invalid, too. Every sweep hands the standing markers
+ *     to the ACL source (`setRevocations`), so every decision of the gateway (logins, requests, WebSocket rechecks,
+ *     the workspace manager's limits and starts) denies the id, and every sweep ends the id's sessions and stops its
+ *     workspace again — a restart or a login that was in flight when the marker was written cannot bring access
+ *     back. The sweep removes a marker that no longer stands.
  *   * `<id>.rebind.json` (`users rebind <login>`): ends the old owner's sessions once (their login was parked),
  *     never blocks; a separate file, so a rebind never replaces a revoke of the same id.
+ * * **A changed password ends the user's sessions** (`auth: password`, spec §13.3): the sweep compares each password
+ *   entry's hash (as a SHA-256 of it, never the hash) with the last one seen — every valid load the ACL source
+ *   reports (`onChange`), and what it saw before a restart (`data_dir/gateway/password-seen.json`, 0600; damaged →
+ *   logged, started over) — and ends the sessions of a login whose hash changed (or went) that were made **before
+ *   the load that brought the change** (`AclLoad.loadedAt`, taken when the read finished): sessions made with the old
+ *   password end within the 15 s of revocation, a sign-in with the new one right after the change stays (the sign-in
+ *   route looks at the ACL again once its session exists, so one checked against the old hash meanwhile never
+ *   lives). A login that leaves the file keeps the SHA-256 of its last hash (also in the saved record), so one removed
+ *   and added back with another hash is a change too — even when both loads come between two sweeps, so that no sweep
+ *   decided against the load without it; added back with the same hash it is not. Audited `session-ended`, reason
+ *   `password-changed: N session(s) ended`; WebSockets close (4403) through `onEnded`; the workspace keeps running (the
+ *   user still has access).
  * * About once an hour the sweep also ends expired sessions (`SessionStore.sweepExpired`; audited as
  *   `session-ended: expired` through `onEnded`), so an abandoned session's file does not stay forever.
  * * The same sweep writes the host CLI's audit records (`hostAudit.ts`: `users retire`) into the audit log, so the
  *   HMAC chain keeps one writer.
  * * Audit (spec §13.10): `revoked` (an ACL removal, reason `<code>: …`; a `users revoke`, reason
- *   `halugraph-cloud users revoke: …`), `session-ended` (reason `rebind: …`), and the ACL loads themselves
+ *   `halugraph-cloud users revoke: …`), `session-ended` (reason `rebind: …`, `password-changed: …`), and the ACL loads themselves
  *   (`acl-loaded` with SHA-256 and entry count, `acl-invalid` with the error).
  */
+import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { CloudWorkspace } from '../../shared/cloudApi';
-import type { AclLoad, AclSource, Clock, GatewayDeps, SessionStore, UserProfile, UserStore } from '../contracts';
-import { decideAcl, revocationStands, type StandingRevocation } from './acl';
+import type { AclLoad, AclSource, Clock, GatewayDeps, GithubIdentity, SessionStore, UserProfile, UserStore } from '../contracts';
+import { aclEntryFingerprint, decideAcl, entryFingerprintIn, revocationStands, type StandingRevocation } from './acl';
 import type { IdentityAuditEntry } from './audit';
 import { ensurePrivateDir, errCode, readIfExists, removeIfExists, writeFileAtomic, type Owner } from './files';
 import { drainHostAudit } from './hostAudit';
@@ -59,8 +77,14 @@ export interface RevocationMarker {
   kind: 'revoke' | 'rebind';
   requestedAt: string;
   handledAt?: string;
-  /** SHA-256 of the ACL file when the gateway applied the marker (null: none could be read). */
+  /** SHA-256 of the ACL file when the gateway applied the marker (null: none could be read) — for the record. */
   aclSha256?: string | null;
+  /**
+   * `aclEntryFingerprint` of the user's own entry when the gateway applied the marker (`'none'`: no entry); the marker
+   * stands until that entry changes. Absent while no valid ACL could be read since (then it stands, and the next
+   * sweep with a valid ACL records it).
+   */
+  aclEntry?: string;
 }
 
 type MarkerKind = RevocationMarker['kind'];
@@ -100,19 +124,27 @@ export async function readRevocation(dataDir: string, id: number, kind: MarkerKi
   return m && m.kind === kind && m.id === id ? m : null;
 }
 
-const standingOf = (m: RevocationMarker): StandingRevocation => ({ handled: m.handledAt !== undefined, aclSha256: m.aclSha256 ?? null });
+/** A marker as the ACL source sees it (`revocationStands`). */
+export const standingOf = (m: RevocationMarker): StandingRevocation => ({
+  handled: m.handledAt !== undefined,
+  aclSha256: m.aclSha256 ?? null,
+  ...(m.aclEntry !== undefined ? { entry: m.aclEntry } : {}),
+});
 
 /**
- * Whether a revoke marker blocks a login of `id` against the ACL file with `aclSha256` (undefined: it cannot be read,
- * which changes nothing). A marker the ACL has outlived (another SHA-256) is removed.
+ * Whether a revoke marker blocks a sign-in of `identity` against `load` (the fresh ACL of that sign-in; one that is not
+ * valid changes nothing). A marker whose user's entry changed since it was applied no longer stands and is removed.
  */
-export async function revocationBlocksLogin(dataDir: string, id: number, aclSha256: string | undefined): Promise<boolean> {
-  const m = await readRevocation(dataDir, id);
+export async function revocationBlocksLogin(dataDir: string, identity: GithubIdentity, load: AclLoad | null): Promise<boolean> {
+  const m = await readRevocation(dataDir, identity.id);
   if (!m) return false;
-  if (revocationStands(standingOf(m), aclSha256)) return true;
-  await removeIfExists(markerFile(dataDir, id, 'revoke'));
+  if (revocationStands(standingOf(m), entryFingerprintIn(load, identity))) return true;
+  await removeIfExists(markerFile(dataDir, identity.id, 'revoke'));
   return false;
 }
+
+/** What the revocation sweep remembers of the password file (auth: password): a SHA-256 of each login's hash. */
+export const passwordSeenFile = (dataDir: string) => path.join(dataDir, 'gateway', 'password-seen.json');
 
 interface MarkerAt {
   marker: RevocationMarker;
@@ -330,14 +362,28 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
 
   /** `users revoke` markers: standing denials (see the module header); → the ids they cover and their targets. */
   async function revokeTargets(revokes: MarkerAt[]): Promise<{ ids: Set<number>; targets: Target[] }> {
-    const curSha = deps.acl.current().sha256;
+    const current = deps.acl.current();
+    const curSha = current.sha256;
+    // the ACL in force: the current one, or the last valid one while the file is invalid (what sessions use)
+    const inForce = current.ok ? current : deps.acl.lastValid();
     const standing = new Map<number, StandingRevocation>();
     const live: MarkerAt[] = [];
     for (const r of revokes) {
-      if (revocationStands(standingOf(r.marker), curSha)) {
-        standing.set(r.marker.id, standingOf(r.marker));
-        live.push(r);
-      } else await removeIfExists(r.file).catch((e: unknown) => deps.log(`revocation: cannot remove ${r.file}: ${(e as Error).message}`));
+      const who = { id: r.marker.id, login: r.marker.login };
+      if (!revocationStands(standingOf(r.marker), entryFingerprintIn(current, who))) {
+        await removeIfExists(r.file).catch((e: unknown) => deps.log(`revocation: cannot remove ${r.file}: ${(e as Error).message}`));
+        continue;
+      }
+      let marker = r.marker;
+      if (marker.handledAt !== undefined && marker.aclEntry === undefined && inForce) {
+        // applied while no ACL could be read (or by an older gateway): from now on it stands until this entry changes
+        marker = { ...marker, aclEntry: aclEntryFingerprint(inForce.acl, who) };
+        await writeFileAtomic(r.file, JSON.stringify(marker) + '\n', { owner: deps.owner }).catch((e: unknown) =>
+          deps.log(`revocation: cannot record the entry of ${r.file}, retrying: ${(e as Error).message}`),
+        );
+      }
+      standing.set(marker.id, standingOf(marker));
+      live.push({ marker, file: r.file });
     }
     // first: from now on every decision denies these ids (a start or a login in flight is refused)
     acl.setRevocations?.(standing);
@@ -346,7 +392,12 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
       who: `${m.login} (${m.id})`,
       async report(n, ws) {
         if (!m.handledAt) {
-          const handled: RevocationMarker = { ...m, handledAt: new Date(deps.clock.now()).toISOString(), aclSha256: curSha ?? null };
+          const handled: RevocationMarker = {
+            ...m,
+            handledAt: new Date(deps.clock.now()).toISOString(),
+            aclSha256: curSha ?? null,
+            ...(inForce ? { aclEntry: aclEntryFingerprint(inForce.acl, { id: m.id, login: m.login }) } : {}),
+          };
           await writeFileAtomic(file, JSON.stringify(handled) + '\n', { owner: deps.owner });
           await audit({ event: 'revoked', actor: null, target: `${m.login} (${m.id})`, result: 'ok', reason: `halugraph-cloud users revoke: ${n} session(s) ended${ws ?? ''}` });
         } else if (n > 0 || ws !== null)
@@ -408,6 +459,105 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
     return targets;
   }
 
+  // ------------------------------------------------------------- a changed password ends the user's sessions
+  const passwordMode = deps.config.auth === 'password';
+  /** login → SHA-256 of its hash ('' without one), as last seen; null until the first sweep read what was saved. */
+  let seen: Map<string, string> | null = null;
+  let seenRead = false;
+  let savedJson: string | null = null;
+  /** Valid loads heard by onChange (in order), compared by the next sweep. */
+  const observed: AclLoad[] = [];
+  /** Changed logins: their sessions made before `before` end; `was` is what to save until that is done. */
+  const changed = new Map<string, { before: number; was: string }>();
+  /** The last failure logged per changed login (a damaged profile is retried every sweep, logged once). */
+  const changeFailing = new Map<string, string>();
+
+  const fingerprint = (hash: string | undefined) => (hash === undefined ? '' : createHash('sha256').update(hash).digest('hex'));
+
+  async function readSeen(): Promise<Map<string, string> | null> {
+    const file = passwordSeenFile(dataDir);
+    try {
+      const buf = await readIfExists(file);
+      if (!buf) return null;
+      const raw = JSON.parse(buf.toString('utf8')) as { schema?: unknown; logins?: unknown };
+      if (raw?.schema !== 1 || !raw.logins || typeof raw.logins !== 'object' || Array.isArray(raw.logins)) throw new Error('not a record of schema 1');
+      const m = new Map<string, string>();
+      for (const [k, v] of Object.entries(raw.logins)) {
+        if (typeof v !== 'string' || !/^([0-9a-f]{64})?$/.test(v)) throw new Error(`a bad entry for ${JSON.stringify(k)}`);
+        m.set(k, v);
+      }
+      savedJson = buf.toString('utf8');
+      return m;
+    } catch (e) {
+      deps.log(`revocation: ${file} cannot be used (${(e as Error).message}); starting from the password file as it is now`);
+      return null;
+    }
+  }
+
+  /** The last load compared (every sweep looks at `lastValid()`; the same load twice changes nothing). */
+  let lastObserved: AclLoad | null = null;
+
+  /** Compare a valid load with what was seen: a login whose hash changed is due (its sessions made before the load). */
+  function observe(load: AclLoad): void {
+    if (!load.ok || load === lastObserved) return;
+    lastObserved = load;
+    const now = new Map<string, string>();
+    for (const e of load.acl.users) if (e.login !== undefined && e.github === undefined) now.set(e.login.toLowerCase(), fingerprint(e.password));
+    if (seen)
+      for (const [login, fp] of now) {
+        const before = seen.get(login);
+        if (before === undefined || before === fp) continue;
+        const due = changed.get(login);
+        changed.set(login, { before: Math.max(due?.before ?? Number.NEGATIVE_INFINITY, load.loadedAt), was: due?.was ?? before });
+      }
+    // a login that went keeps what was last seen of it: removed and added back with another hash — between two sweeps,
+    // where no sweep decided against the load without it — is a changed password too
+    if (seen) for (const [login, fp] of seen) if (!now.has(login)) now.set(login, fp);
+    seen = now;
+  }
+
+  async function endChangedPasswords(): Promise<void> {
+    if (!passwordMode) return;
+    if (!seenRead) {
+      seenRead = true;
+      seen = await readSeen();
+    }
+    for (const load of observed.splice(0)) observe(load);
+    const lv = deps.acl.lastValid();
+    if (lv) observe(lv);
+    for (const [login, due] of [...changed]) {
+      try {
+        const profile = await deps.users.byLogin(login);
+        let n = 0;
+        if (profile && profile.source === 'password') {
+          for (const r of await deps.sessions.list(profile.id))
+            if (r.createdAt < due.before) {
+              await deps.sessions.end(r.publicId, 'revoked');
+              n++;
+            }
+        }
+        changed.delete(login);
+        changeFailing.delete(login);
+        if (n > 0 && profile)
+          await audit({ event: 'session-ended', actor: null, target: `${profile.login} (${profile.id})`, result: 'ok', reason: `password-changed: ${n} session(s) ended` });
+      } catch (e) {
+        const message = (e as Error).message;
+        if (changeFailing.get(login) !== message)
+          deps.log(`revocation: the sessions of ${login} (password changed) could not be ended, retrying: ${message}`);
+        changeFailing.set(login, message);
+      }
+    }
+    if (!seen) return;
+    // what is saved: what was seen, except a change not yet applied (a restart applies it again)
+    const logins: Record<string, string> = {};
+    for (const [login, fp] of [...seen].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) logins[login] = changed.get(login)?.was ?? fp;
+    const json = JSON.stringify({ schema: 1, logins }) + '\n';
+    if (json === savedJson) return;
+    await ensurePrivateDir(path.dirname(passwordSeenFile(dataDir)), deps.owner);
+    await writeFileAtomic(passwordSeenFile(dataDir), json, { owner: deps.owner });
+    savedJson = json;
+  }
+
   async function sweepOnce(): Promise<void> {
     const step = async (what: string, fn: () => Promise<void>) => {
       try {
@@ -432,6 +582,7 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
     await step('acl', async () => {
       targets.push(...(await aclTargets(skip)));
     });
+    await step('passwords', endChangedPasswords);
     await step('cut off', () => cutOffAll(targets, active));
     const now = deps.clock.now();
     if (sessions.sweepExpired && now - lastExpirySweep >= SESSION_EXPIRY_SWEEP_MS) {
@@ -473,6 +624,8 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
     void p.finally(() => pending.delete(p));
   };
   const unsubscribe = deps.acl.onChange((load) => {
+    // the load that brought a change, with its time: the sweep ends a changed password's sessions made before it
+    if (passwordMode && load.ok) observed.push(load);
     track(auditLoad(load, 'changed').then(() => sweepNow()));
   });
   track(auditLoad(deps.acl.current(), 'at start').then(() => sweepNow()));

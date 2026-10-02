@@ -238,6 +238,28 @@ describe.skipIf(!POSIX)('supervisor with real project servers (cloud mode is Lin
     expect(git(root, 'rev-parse', `refs/remotes/github/${branch}`)).toBe(remoteHead);
   });
 
+  it('auth: password — push "workspace" reaches the project server: hosted.push is published and the user names the remote (spec §13.8)', async () => {
+    await call('POST', '/control/projects', { json: { slug: 'own-push' } });
+    const opts = START('own-push');
+    const started = await call('POST', '/control/projects/own-push/start', { json: { ...opts, hosted: { ...opts.hosted, push: 'workspace' }, push: 'workspace' } });
+    expect(started.status, JSON.stringify(started.json)).toBe(200);
+    const info = await call('GET', '/p/own-push/api/project', { headers: { origin: ORIGIN } });
+    expect(info.json.hosted).toEqual({ ...opts.hosted, push: 'workspace' });
+    // in gateway mode this is 409 no-target ("remotes are added in local mode only"); here the project server adds it
+    const bare = path.join(dir, 'own remote.git');
+    git(dir, 'init', '--bare', '--quiet', bare);
+    const added = await call('POST', '/p/own-push/api/git/remote', { json: { url: bare }, headers: { origin: ORIGIN } });
+    expect(added.status, JSON.stringify(added.json)).toBe(200);
+    expect(added.json).toMatchObject({ remote: 'origin' });
+    // auth: github (no push field): the gateway's mode, as before
+    await call('POST', '/control/projects', { json: { slug: 'app-push' } });
+    expect((await call('POST', '/control/projects/app-push/start', { json: START('app-push') })).status).toBe(200);
+    expect((await call('GET', '/p/app-push/api/project', { headers: { origin: ORIGIN } })).json.hosted).toEqual(START('app-push').hosted);
+    const refused = await call('POST', '/p/app-push/api/git/remote', { json: { url: bare }, headers: { origin: ORIGIN } });
+    expect(refused.status).toBe(409);
+    expect(refused.json.code).toBe('no-target');
+  });
+
   it('409 for a project already running from a terminal, naming its pid', async () => {
     await call('POST', '/control/projects', { json: { slug: 'busy' } });
     const root = path.join(home, 'projects', 'busy');

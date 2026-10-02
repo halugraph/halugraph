@@ -790,8 +790,14 @@ broadcast. `createApp` without `ctx.activity` keeps a tracker of its own (0 UI c
   `refs/remotes/<remote>/<branch>`), `rev-list --left-right --count HEAD...<ref>`, `status --porcelain=v1 -z
   --untracked-files=all` (whole repository), `remote get-url` → `stripCredentials`. Read-only calls run with
   `GIT_OPTIONAL_LOCKS=0`. Hosted: no remote + `refs/remotes/github/<branch>` → the pseudo remote `github`.
+* *(auth: password)* **Hosted with `HostedInfo.push = 'workspace'`** (no GitHub App; the gateway passes `/api/git/*`
+  through): everything is local mode's — `POST /api/git/remote` adds remotes, push / pull use them with the user's
+  own credentials in the workspace, no pseudo remote, no `no-target`. Only the sign-in hints differ:
+  `classifyGitFailure(stderr, remote, 'workspace')` says how to set one up in a terminal tab (a token with
+  `git config --global credential.helper store`, or an SSH key and `ssh -T git@github.com` once); the local hints
+  are unchanged. The supervisor's bundle pull stays.
 * **Refusals before the 202** (StoreError 409 with `code`): `no-git`, `detached-head`, `nothing-to-push`, `no-remote`,
-  `no-target` (hosted without a git remote of its own), `busy` (the slot is taken synchronously before the first
+  `no-target` (hosted with the gateway pushing, without a git remote of its own), `busy` (the slot is taken synchronously before the first
   await, so two requests can never both start), `dirty` (pull: `--untracked-files=no` — unreferenced uploads stay
   untracked by design and must not block a pull).
 * **Push**: `git push --porcelain --progress [-u] <remote> HEAD:refs/heads/<branch>` (`-u` only without an
@@ -971,6 +977,9 @@ root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
   404 / index pages link to `info.publicUrl`; the launcher gets `codexArgs` = `CODEX_HOSTED_SANDBOX_ARGS` for
   `none` and `codexLoginHint`; the git service gets `hosted` (bundle pulls, the `github` pseudo remote, no
   `POST /api/git/remote`). `url`, instance.json, the agent socket, terminals and MCP are unchanged.
+  *(auth: password)* `hosted.push: 'gateway' | 'workspace'` (or `info.push`; both given must agree, an unknown value
+  is a StartupError; `hostedPushMode`): `workspace` publishes `ProjectInfo.hosted.push = 'workspace'` and gives the git
+  service local mode's routes (above); `gateway` (the default) publishes `info` without `push`.
 * **Activity and push / pull** *(M7)*: one `AgentActivity` (HTTP middleware + MCP sessions), `uiClients` from
   the WebSocket hub, one `GitRemoteService` (`onChange` → HEAD refresh, `log` → the bridge's log); `close()`
   also runs `gitRemote.close()` (a running git's tree ends within the budget).

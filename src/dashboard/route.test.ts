@@ -1,6 +1,6 @@
 import { safeReturnPath } from '../cloud/auth/loginRecords';
 import { targetPickerUrl } from '../cloud/gateway/gitRoutes';
-import { authorizeUrl, newRepoUrl, routeOf, signInUrl, targetFromSearch } from './route';
+import { authorizeUrl, newRepoUrl, returnFromSearch, routeOf, safeRedirect, signInUrl, SIGN_IN_PAGE_PATH, targetFromSearch } from './route';
 
 describe('routeOf (spec §13.2: the dashboard is /<login>/, the admin page /_/admin/)', () => {
   it('reads the dashboard login from /<login>/', () => {
@@ -99,5 +99,39 @@ describe('the push target deep link survives the gateway (spec §13.8 "Target")'
   it('a sign-in that started on the deep link (a 401) comes back to it as well', () => {
     const signIn = new URL(signInUrl('/skmp/?target=my-synth'), 'https://halugraph.com');
     expect(safeReturnPath(signIn.searchParams.get('return'))).toBe('/skmp/?target=my-synth');
+  });
+});
+
+/** *(M7, auth: password, spec §13.3)* The sign-in page `/_/signin?return=<path>` and where it may send the browser. */
+describe('the password sign-in page', () => {
+  it('routeOf knows /_/signin (with and without the trailing slash) and nothing deeper', () => {
+    expect(SIGN_IN_PAGE_PATH).toBe('/_/signin');
+    expect(routeOf('/_/signin')).toEqual({ kind: 'signin' });
+    expect(routeOf('/_/signin/')).toEqual({ kind: 'signin' });
+    for (const p of ['/_/signin/x', '/_/signinx', '/_/sign-in', '/_/SIGNIN']) expect(routeOf(p), p).toEqual({ kind: 'unknown' });
+  });
+
+  it('returnFromSearch reads a same-site return path, else null', () => {
+    expect(returnFromSearch('?return=%2Falice%2Fmy-synth%2F')).toBe('/alice/my-synth/');
+    expect(returnFromSearch('?return=%2Falice%2F%3Ftarget%3Dideas')).toBe('/alice/?target=ideas');
+    for (const q of ['', '?return=', '?return=%2F%2Fevil.example%2F', '?return=https%3A%2F%2Fevil.example%2F', '?return=%2F%5Cevil', '?return=%2Fa%0Ab', '?return=%2F_%2Fauth%2Flogin', '?return=%2F_%2Fsignin']) {
+      expect(returnFromSearch(q), q).toBeNull();
+    }
+  });
+
+  it("safeRedirect keeps a same-site path and sends anything else to / (and never back to a sign-in)", () => {
+    for (const ok of ['/', '/alice/', '/alice/my-synth/', '/alice/?target=ideas', '/_/admin/']) expect(safeRedirect(ok), ok).toBe(ok);
+    for (const bad of ['//evil.example/', 'https://evil.example/', '/\\evil.example', 'javascript:alert(1)', '/a\nb', '/a\u007fb', '', '/_/auth/login', '/_/AUTH/callback', '/_/signin', '/_/signin/', 'x'.repeat(10)]) {
+      expect(safeRedirect(bad), JSON.stringify(bad)).toBe('/');
+    }
+    expect(safeRedirect(undefined)).toBe('/');
+    expect(safeRedirect(42)).toBe('/');
+  });
+
+  it("agrees with the gateway's own return check on what it keeps", () => {
+    for (const raw of ['/alice/', '/alice/my-synth/', '/alice/?target=ideas', '/_/admin/', '//evil.example/', '/\\x', 'https://evil.example/', '/_/auth/login']) {
+      const gateway = safeReturnPath(raw);
+      expect(safeRedirect(raw), raw).toBe(gateway);
+    }
   });
 });

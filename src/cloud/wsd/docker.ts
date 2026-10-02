@@ -12,6 +12,7 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { PassThrough, Readable } from 'node:stream';
 import { LOGIN_RE } from '../../shared/cloudNames';
+import { parseHostName } from '../workspace/home';
 import { cleanDisplayName, HOME_IN_CONTAINER, KEY_FILE_IN_CONTAINER, RUN_MOUNT } from './passwd';
 
 export const DOCKER_API_VERSION = '1.44';
@@ -143,6 +144,11 @@ export interface WorkspaceContainerInput {
   login: string;
   /** GitHub display name (cleaned). */
   name?: string;
+  /**
+   * `--public-host`: a password user's `user.email` host (`auth: password`, `supervisorPublicHost`; spec §13.4),
+   * validated with the supervisor's own `parseHostName`. Absent / null: none (GitHub users).
+   */
+  publicHost?: string | null;
   uid: number;
   maxRunningProjects: number;
   version: string;
@@ -165,6 +171,12 @@ export function workspaceContainerSpec(i: WorkspaceContainerInput): ContainerSpe
   if (!VERSION_RE.test(i.version)) throw new Error(`not a version: ${i.version}`);
   if (!LOGIN_RE.test(i.login)) throw new Error(`not a login: ${JSON.stringify(i.login)}`);
   const name = cleanDisplayName(i.name);
+  let publicHost: string | null = null;
+  if (i.publicHost !== undefined && i.publicHost !== null) {
+    // the supervisor refuses what parseHostName refuses (it would never start): refused here, before docker is asked
+    publicHost = parseHostName(i.publicHost);
+    if (publicHost === null) throw new Error(`not a public host name: ${JSON.stringify(i.publicHost)}`);
+  }
   return {
     Image: workspaceImage(i.version),
     Cmd: [
@@ -181,6 +193,7 @@ export function workspaceContainerSpec(i: WorkspaceContainerInput): ContainerSpe
       '--login',
       i.login,
       ...(name ? ['--name', name] : []),
+      ...(publicHost ? ['--public-host', publicHost] : []),
     ],
     User: `${i.uid}:${i.uid}`,
     Hostname: 'workspace',

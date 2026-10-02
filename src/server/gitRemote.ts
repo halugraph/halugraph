@@ -15,8 +15,11 @@
  *  - `chooseRemote(upstreamRemote, remotes)`: the current branch's upstream remote, else `origin`, else none.
  *  - Parsing: `git push --porcelain` lines, `rev-list --left-right --count`, `status --porcelain -z` entries
  *    (renames / copies carry a second path), the last progress line of git's stderr.
- *  - `classifyGitFailure(stderr)` → a `GitErrorCode` (`auth-failed`, `full`, `failed`) with a hint a person can
- *    act on (credential manager, SSH key, the network, free disk space).
+ *  - `classifyGitFailure(stderr, remote, where)` → a `GitErrorCode` (`auth-failed`, `full`, `failed`) with a hint a
+ *    person can act on (credential manager, SSH key, the network, free disk space). *(M7, auth: password)* `where`
+ *    `workspace` (a hosted project server that pushes itself, `HostedInfo.push`): the sign-in hints say how to set
+ *    one up in a terminal tab of the workspace (a token with `credential.helper store`, or an SSH key and
+ *    `ssh -T git@github.com` once); `local` (the default) keeps the local words.
  *  - *(round 5)* `mergeRefusal(run)`: the paths git named when it refused a merge before writing anything, read
  *    from git's own words at the very start of a complete stderr only (a fetched file's name never starts it), or
  *    null — a killed, timed-out or errored run, or one whose stderr was cut, is never a refusal.
@@ -375,13 +378,37 @@ const AUTH = [
 ];
 const FULL = /no space left on device|disk quota exceeded/i;
 
-/** The `GitErrorCode` and a hint for a failed push / pull, from git's stderr. `remote` is named in hints. */
-export function classifyGitFailure(stderr: string, remote = 'the remote'): { code: Extract<GitErrorCode, 'auth-failed' | 'full' | 'failed'>; hint: string } {
+/** A remote name plain enough to put into the command line of a hint (else the hint says just `git push`). */
+const PLAIN_REMOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * *(M7, auth: password, spec §13.8)* How to set up a git sign-in inside a cloud workspace: there is no credential
+ * manager to install, so the token goes into git's plain store (the user's own secret in the user's own workspace),
+ * or an SSH key whose host key is accepted once.
+ */
+function workspaceAuthHint(remote: string): string {
+  const pushLine = PLAIN_REMOTE_RE.test(remote) ? `git push ${remote} HEAD` : 'git push';
+  return (
+    `git could not sign in to ${remote}. Set up your git sign-in once in a terminal tab of this workspace (Ctrl+Shift+\`). ` +
+    `HTTPS: run \`git config --global credential.helper store\`, then \`${pushLine}\` there and sign in with your user name and a personal access token (GitHub: Settings → Developer settings) as the password — git keeps it in ~/.git-credentials. ` +
+    'SSH: run `ssh-keygen -t ed25519`, add `~/.ssh/id_ed25519.pub` to your account (GitHub: Settings → SSH and GPG keys), then `ssh -T git@github.com` once to accept its host key. ' +
+    'halugraph never asks for a password itself.'
+  );
+}
+
+/**
+ * The `GitErrorCode` and a hint for a failed push / pull, from git's stderr. `remote` is named in hints. `where`:
+ * `local` (the user's own computer) or `workspace` (a cloud workspace that pushes with the user's own credentials,
+ * `auth: password`) — only the sign-in hints differ.
+ */
+export function classifyGitFailure(stderr: string, remote = 'the remote', where: 'local' | 'workspace' = 'local'): { code: Extract<GitErrorCode, 'auth-failed' | 'full' | 'failed'>; hint: string } {
   if (FULL.test(stderr)) return { code: 'full', hint: DISK_FULL_HINT };
   if (/host key verification failed/i.test(stderr)) {
-    return { code: 'auth-failed', hint: `ssh does not know the host of ${remote} yet. Connect once from a terminal (e.g. \`ssh -T git@github.com\`) and accept its key, then push again.` };
+    const from = where === 'workspace' ? 'a terminal tab of this workspace' : 'a terminal';
+    return { code: 'auth-failed', hint: `ssh does not know the host of ${remote} yet. Connect once from ${from} (e.g. \`ssh -T git@github.com\`) and accept its key, then push again.` };
   }
   if (AUTH.some((re) => re.test(stderr))) {
+    if (where === 'workspace') return { code: 'auth-failed', hint: workspaceAuthHint(remote) };
     return {
       code: 'auth-failed',
       hint: `git could not sign in to ${remote}. HTTPS: set up a credential manager (Git Credential Manager, or \`gh auth setup-git\` for GitHub) or push once from a terminal, which stores your login. SSH: add your SSH key to the ssh-agent and to your account. halugraph never asks for a password itself.`,

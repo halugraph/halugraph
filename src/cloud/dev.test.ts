@@ -4,16 +4,31 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../server/testSpawn';
-import { DEV_USERS, runDev, type DevDeps, type DevHarnessOptions } from './dev';
+import { DEV_AUTH_FILE, DEV_PASSWORD_USERS, DEV_USERS, fileDataDirAuth, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const HARNESS = path.join(HERE, 'testing', 'harness.ts');
 const GATEWAY = path.join(HERE, 'gateway', 'server.ts');
 
+/** The kind each data folder was first used with, in memory (`fileDataDirAuth` keeps it in the folder). */
+function memoryDataDirAuth(initial: Record<string, 'github' | 'password'> = {}) {
+  const kinds = new Map(Object.entries(initial));
+  const events: string[] = [];
+  const auth: DataDirAuth = {
+    read: async (dir) => (events.push(`read ${dir}`), kinds.get(dir) ?? null),
+    record: async (dir, kind) => {
+      events.push(`record ${dir} ${kind}`);
+      if (!kinds.has(dir)) kinds.set(dir, kind);
+    },
+  };
+  return { auth, kinds, events };
+}
+
 function fakeDeps(extra: Partial<DevDeps> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const started: DevHarnessOptions[] = [];
+  const dataDirs = memoryDataDirAuth();
   let closed = 0;
   let stop!: () => void;
   const stopped = new Promise<void>((r) => (stop = r));
@@ -24,7 +39,9 @@ function fakeDeps(extra: Partial<DevDeps> = {}) {
     appRoot: '/opt/halugraph',
     exists: () => true,
     waitForStop: () => stopped,
+    dataDirAuth: dataDirs.auth,
     startHarness: async (o) => {
+      dataDirs.events.push('start');
       started.push(o);
       return {
         url: 'http://hlg.localhost:43123',
@@ -35,7 +52,7 @@ function fakeDeps(extra: Partial<DevDeps> = {}) {
     },
     ...extra,
   };
-  return { deps, out, err, started, stop, closed: () => closed };
+  return { deps, out, err, started, stop, closed: () => closed, dataDirs };
 }
 
 describe('halugraph-cloud dev (spec §13.11)', () => {
@@ -101,8 +118,117 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     await run;
   });
 
+  it('--auth password: alice / alice-demo (admin) and bob / bob-demo, no fake GitHub, both passwords in the banner (spec §13.11)', async () => {
+    const f = fakeDeps();
+    const run = runDev(['--auth', 'password'], f.deps);
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain('http://hlg.localhost:43123/'));
+    expect(f.started).toHaveLength(1);
+    const o = f.started[0];
+    expect(o.auth).toBe('password');
+    expect(o.users.map((u) => [u.login, u.password])).toEqual([
+      ['alice', 'alice-demo'],
+      ['bob', 'bob-demo'],
+    ]);
+    expect(o.users).toEqual(DEV_PASSWORD_USERS);
+    expect(o.admins).toEqual(['alice']);
+    // no fake GitHub: no installations, no GitHub configuration
+    expect(o.installations).toEqual([]);
+    expect(o.config?.github).toBeUndefined();
+    const text = f.out.join('\n');
+    expect(text).toMatch(/alice \/ alice-demo \(admin\)/);
+    expect(text).toMatch(/bob \/ bob-demo/);
+    expect(text).toMatch(/password sign-in/);
+    expect(text).not.toMatch(/fake GitHub|synth-sketches/);
+    // Push goes to a remote the user names, e.g. a bare repository on this machine
+    expect(text).toMatch(/git init --bare/);
+    expect(text).toContain('http://hlg.localhost:43123/_/admin/');
+    f.stop();
+    expect(await run).toBe(0);
+  });
+
+  it('--auth github is the default spelled out; --auth password combines with --port and --data-dir', async () => {
+    const g = fakeDeps();
+    const run = runDev(['--auth', 'github'], g.deps);
+    await vi.waitFor(() => expect(g.started).toHaveLength(1));
+    expect(g.started[0].auth ?? 'github').toBe('github');
+    expect(g.started[0].users).toEqual(DEV_USERS);
+    g.stop();
+    await run;
+    const f = fakeDeps();
+    const run2 = runDev(['--port', '4791', '--auth', 'password', '--data-dir', 'pw data ✨'], f.deps);
+    await vi.waitFor(() => expect(f.started).toHaveLength(1));
+    expect(f.started[0]).toMatchObject({ auth: 'password', config: { listen: { port: 4791 }, previewPort: 4791, dataDir: path.resolve('pw data ✨') } });
+    f.stop();
+    await run2;
+  });
+
+  it('--data-dir stays with the --auth of its first use: the other kind is refused before anything starts (alice and bob would be locked out)', async () => {
+    const dirA = path.resolve('first github ✨');
+    const dirB = path.resolve('first password ✨');
+    for (const [dir, first, now] of [
+      [dirA, 'github', 'password'],
+      [dirB, 'password', 'github'],
+    ] as const) {
+      const f = fakeDeps();
+      f.dataDirs.kinds.set(dir, first);
+      expect(await runDev(['--data-dir', dir, ...(now === 'password' ? ['--auth', 'password'] : [])], f.deps)).toBe(1);
+      const text = f.err.join('\n');
+      expect(text).toContain(dir);
+      expect(text).toContain(`first used with --auth ${first}`);
+      expect(text).toMatch(new RegExp(`run with --auth ${first}, or give another --data-dir`));
+      expect(text).not.toMatch(/usage:/);
+      expect(f.started).toHaveLength(0);
+      expect(f.dataDirs.kinds.get(dir)).toBe(first);
+      // the same kind starts as before
+      const g = fakeDeps();
+      g.dataDirs.kinds.set(dir, first);
+      const run = runDev(['--data-dir', dir, '--auth', first], g.deps);
+      await vi.waitFor(() => expect(g.started).toHaveLength(1));
+      g.stop();
+      expect(await run).toBe(0);
+    }
+  });
+
+  it('a new --data-dir records its kind once the harness made it (not before, not when the start fails); no --data-dir records nothing', async () => {
+    const dir = path.resolve('new dev data ✨');
+    const f = fakeDeps();
+    const run = runDev(['--auth', 'password', '--data-dir', dir], f.deps);
+    await vi.waitFor(() => expect(f.dataDirs.events).toContain(`record ${dir} password`));
+    expect(f.dataDirs.events).toEqual([`read ${dir}`, 'start', `record ${dir} password`]);
+    f.stop();
+    expect(await run).toBe(0);
+    const failed = fakeDeps({
+      startHarness: async () => {
+        throw new Error('listen EADDRINUSE');
+      },
+    });
+    expect(await runDev(['--data-dir', dir], failed.deps)).toBe(1);
+    expect(failed.dataDirs.events).toEqual([`read ${dir}`]);
+    const temp = fakeDeps();
+    const run2 = runDev(['--auth', 'password'], temp.deps);
+    await vi.waitFor(() => expect(temp.started).toHaveLength(1));
+    temp.stop();
+    await run2;
+    expect(temp.dataDirs.events).toEqual(['start']);
+  });
+
+  it('a kind that cannot be recorded is a warning, not a failure', async () => {
+    const f = fakeDeps({
+      dataDirAuth: {
+        read: async () => null,
+        record: async () => {
+          throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        },
+      },
+    });
+    const run = runDev(['--data-dir', 'x'], f.deps);
+    await vi.waitFor(() => expect(f.err.join('\n')).toMatch(/warning: .*EACCES/));
+    f.stop();
+    expect(await run).toBe(0);
+  });
+
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {
-    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir']]) {
+    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', '']]) {
       const f = fakeDeps();
       expect(await runDev(argv, f.deps), argv.join(' ')).toBe(2);
       expect(f.err.join('\n'), argv.join(' ')).toMatch(/usage: halugraph-cloud dev/);
@@ -114,6 +240,9 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     const f = fakeDeps();
     expect(await runDev(['--help'], f.deps)).toBe(0);
     expect(f.out.join('\n')).toMatch(/usage: halugraph-cloud dev/);
+    expect(f.out.join('\n')).toMatch(/--auth password/);
+    // a data folder stays with the --auth of its first use
+    expect(f.out.join('\n')).toMatch(/--data-dir <dir>[\s\S]*first use/);
     expect(f.started).toHaveLength(0);
   });
 
@@ -158,6 +287,43 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     f.stop();
     expect(await run).toBe(1);
     expect(f.err.join('\n')).toMatch(/would not stop/);
+  });
+});
+
+describe('fileDataDirAuth: the kind a dev data folder was first used with, kept in the folder', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg dev kind ü-')));
+  });
+  afterEach(async () => {
+    await removeTree(dir);
+  });
+
+  it('a missing or empty folder has none; record writes it once (0600), a later record never changes it', async () => {
+    const a = fileDataDirAuth();
+    expect(await a.read(path.join(dir, 'not yet'))).toBeNull();
+    expect(await a.read(dir)).toBeNull();
+    await a.record(dir, 'password');
+    expect(await a.read(dir)).toBe('password');
+    expect(fs.readFileSync(path.join(dir, DEV_AUTH_FILE), 'utf8')).toBe('password\n');
+    if (process.platform !== 'win32') expect(fs.statSync(path.join(dir, DEV_AUTH_FILE)).mode & 0o777).toBe(0o600);
+    await a.record(dir, 'github');
+    expect(await a.read(dir)).toBe('password');
+  });
+
+  it('a folder from before the record (or with a damaged one): its profiles tell — GitHub ids below 2^50, password ids above', async () => {
+    const a = fileDataDirAuth();
+    await fsp.mkdir(path.join(dir, 'users', '1001'), { recursive: true });
+    await fsp.writeFile(path.join(dir, 'users', '.seq'), '2\n');
+    expect(await a.read(dir)).toBe('github');
+    await fsp.writeFile(path.join(dir, DEV_AUTH_FILE), 'ldap\n');
+    expect(await a.read(dir)).toBe('github');
+    const pw = path.join(dir, 'pw');
+    await fsp.mkdir(path.join(pw, 'users', String(2 ** 50 + 1)), { recursive: true });
+    expect(await a.read(pw)).toBe('password');
+    // both kinds: nothing to go by
+    await fsp.mkdir(path.join(pw, 'users', '1002'));
+    expect(await a.read(pw)).toBeNull();
   });
 });
 
@@ -206,6 +372,62 @@ describe.runIf(fs.existsSync(HARNESS) && fs.existsSync(GATEWAY) && process.platf
       expect(landing.type).toMatch(/text\/html/);
       // signed out, the dashboard sends the browser to the sign-in
       expect((await get('/alice/')).status).toBe(302);
+      stop();
+      expect(await run).toBe(0);
+      // the folder is now a GitHub one: --auth password on it is refused before anything starts
+      const again: string[] = [];
+      expect(await runDev(['--auth', 'password', '--data-dir', path.join(home, 'data')], { out: (l) => again.push(l), err: (l) => again.push(l), waitForStop: () => Promise.resolve() })).toBe(1);
+      expect(again.join('\n')).toMatch(/first used with --auth github/);
+    } finally {
+      if (prevHome === undefined) delete process.env.HALUGRAPH_HOME;
+      else process.env.HALUGRAPH_HOME = prevHome;
+      await removeTree(home);
+    }
+  }, 120_000);
+
+  it('--auth password: signs alice in with alice-demo (a wrong password is refused), then stops cleanly', async () => {
+    const home = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-dev-pw-')));
+    const prevHome = process.env.HALUGRAPH_HOME;
+    process.env.HALUGRAPH_HOME = path.join(home, 'hlghome');
+    try {
+      const out: string[] = [];
+      let stop!: () => void;
+      const stopped = new Promise<void>((r) => (stop = r));
+      let exited: number | null = null;
+      const run = runDev(['--auth', 'password', '--data-dir', path.join(home, 'data')], { out: (l) => out.push(l), err: (l) => out.push(l), waitForStop: () => stopped });
+      void run.then((code) => (exited = code));
+      const url = await vi.waitFor(
+        () => {
+          if (exited !== null) return `exited ${exited}`;
+          const m = /(http:\/\/hlg\.localhost:\d+)\//.exec(out.join('\n'));
+          if (!m) throw new Error(`not ready:\n${out.join('\n')}`);
+          return m[1];
+        },
+        { timeout: 60_000, interval: 100 },
+      );
+      expect(url, out.join('\n')).toMatch(/^http:/);
+      const port = Number(new URL(url).port);
+      const send = (method: string, p: string, body?: string) =>
+        new Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+          const headers: Record<string, string> = { host: `hlg.localhost:${port}` };
+          if (body !== undefined) Object.assign(headers, { origin: url, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'content-length': String(Buffer.byteLength(body)) });
+          const req = http.request({ host: '127.0.0.1', port, method, path: p, headers }, (res) => {
+            let text = '';
+            res.setEncoding('utf8').on('data', (d: string) => (text += d));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text, headers: res.headers }));
+          });
+          req.on('error', reject);
+          req.end(body);
+        });
+      const landing = await send('GET', '/');
+      expect(landing.status).toBe(200);
+      expect(landing.body).not.toMatch(/GitHub/);
+      const wrong = await send('POST', '/_/auth/password', JSON.stringify({ login: 'alice', password: 'bob-demo' }));
+      expect(wrong.status).toBe(401);
+      const ok = await send('POST', '/_/auth/password', JSON.stringify({ login: 'alice', password: 'alice-demo' }));
+      expect(ok.status, ok.body).toBe(200);
+      expect(JSON.parse(ok.body)).toEqual({ redirect: '/alice/' });
+      expect(String(ok.headers['set-cookie'])).toMatch(/hlg_session=/);
       stop();
       expect(await run).toBe(0);
     } finally {

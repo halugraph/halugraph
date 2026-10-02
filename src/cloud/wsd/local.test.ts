@@ -4,6 +4,7 @@
  * Linux-only (spec §13); `cloudPlatformProblem` is tested on every OS.
  */
 
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -17,7 +18,9 @@ import type { CloudConfig, EnsureWorkspaceRequest, JobRequest } from '../contrac
 import { readJsonLine } from '../workspace/children';
 import { WORKSPACE_KEY_HEADER } from '../workspace/protocol';
 import type { CommandFor } from '../workspace/runner';
-import { childEnv, createLocalWsd, WORKSPACE_ENV_PASSTHROUGH, type LocalWsd } from './local';
+import { INERT_GITHUB } from '../config';
+import { childEnv, createLocalWsd, DEV_APP_KEY_ENV, WORKSPACE_ENV_PASSTHROUGH, type LocalWsd } from './local';
+import { WsdError } from './protocol';
 
 const POSIX = process.platform !== 'win32';
 const LINUX = process.platform === 'linux';
@@ -41,6 +44,7 @@ function config(over: Partial<CloudConfig> = {}): CloudConfig {
     dataDir: path.join(dir, 'data dir ä'),
     aclPath: path.join(dir, 'acl.yaml'),
     insecureDev: true,
+    auth: 'github',
     github: { appId: 1, appSlug: 'halugraph', clientId: 'Iv1', apiUrl: 'http://127.0.0.1:9', webUrl: 'http://127.0.0.1:9', gitUrl: 'http://127.0.0.1:9' },
     backend: 'process',
     docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: [], slice: 'x.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/nonexistent' },
@@ -144,6 +148,27 @@ function get(port: number, urlPath: string, key: string | null): Promise<{ statu
         });
       })
       .on('error', reject);
+  });
+}
+
+function post(port: number, urlPath: string, key: string, body: unknown): Promise<{ status: number; json: unknown }> {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request({ host: '127.0.0.1', port, path: urlPath, method: 'POST', headers: { [WORKSPACE_KEY_HEADER]: key, 'content-type': 'application/json', 'content-length': String(data.length) }, agent: false }, (res) => {
+      const c: Buffer[] = [];
+      res.on('data', (d: Buffer) => c.push(d));
+      res.on('end', () => {
+        let json: unknown = null;
+        try {
+          json = JSON.parse(Buffer.concat(c).toString());
+        } catch {
+          // not JSON
+        }
+        resolve({ status: res.statusCode ?? 0, json });
+      });
+    });
+    req.on('error', reject);
+    req.end(data);
   });
 }
 
@@ -302,6 +327,41 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
     expect(await w.status()).toEqual([]);
   });
 
+  it('auth: password: the supervisor gets --public-host, so a password user\'s ~/.gitconfig (<login>@<public host>, spec §13.4) is there at its start — before any project is made', async () => {
+    const w = await make({ config: config({ auth: 'password', github: INERT_GITHUB, publicUrl: 'http://Hlg.Localhost:37701' }), githubApp: undefined });
+    const PW_USER = 2 ** 50 + 7;
+    const ep = await w.ensureWorkspace({ ...ensureReq(PW_USER, 'alice'), seq: 7 });
+    const home = path.join(dir, 'data dir ä', 'homes', String(PW_USER));
+    // written by the supervisor's start, before any project start told it the public origin
+    const gitconfig = fs.readFileSync(path.join(home, '.gitconfig'), 'utf8');
+    expect(gitconfig).toMatch(/email = alice@hlg\.localhost$/m);
+    expect(gitconfig).not.toMatch(/noreply|halugraph@localhost/);
+    // so the first project, made from the dashboard (never started yet), already commits as alice
+    const made = await post(ep.port, '/control/projects', ep.key, { slug: 'first-song' });
+    expect(made.status, JSON.stringify(made.json)).toBe(200);
+    const head = execFileSync('git', ['log', '-1', '--format=%an <%ae>|%cn <%ce>'], { cwd: path.join(home, 'projects', 'first-song'), encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: home, GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+    expect(head).toBe('An Artist <alice@hlg.localhost>|An Artist <alice@hlg.localhost>');
+    if (LINUX) {
+      const [pid] = pidsMentioning(path.join(dir, 'data dir ä', 'run', String(PW_USER), 'workspace.key'));
+      const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+      expect(argv.slice(argv.indexOf('--public-host'), argv.indexOf('--public-host') + 2)).toEqual(['--public-host', 'hlg.localhost']);
+    }
+  });
+
+  it.skipIf(!LINUX)('Linux: auth: github passes no --public-host (a GitHub user\'s email is the noreply address)', async () => {
+    const w = await make();
+    await w.ensureWorkspace(ensureReq());
+    const [pid] = pidsMentioning(path.join(dir, 'data dir ä', 'run', '7', 'workspace.key'));
+    expect(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')).not.toContain('--public-host');
+  });
+
+  it.skipIf(!LINUX)('Linux: a UV_THREADPOOL_SIZE of the gateway (halugraph-cloud dev sets 8) never reaches a workspace (its terminals would make 8 pool threads per Node program)', async () => {
+    const w = await make({ env: { ...process.env, UV_THREADPOOL_SIZE: '8' } });
+    await w.ensureWorkspace(ensureReq());
+    const [pid] = pidsMentioning(path.join(dir, 'data dir ä', 'run', '7', 'workspace.key'));
+    expect(fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter((e) => e.startsWith('UV_THREADPOOL_SIZE='))).toEqual([]);
+  });
+
   it('refuses invalid requests', async () => {
     const w = await make();
     await expect(w.ensureWorkspace({ ...ensureReq(), login: '../evil' })).rejects.toThrow(/invalid/);
@@ -412,6 +472,33 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
       expect((await w.job(job({ kind: 'pull' }), null)).outcome).toMatchObject({ ok: false, code: 'busy' });
       expect(w.app.calls.filter((c) => c.startsWith('verify'))).toHaveLength(1);
       void first;
+    });
+    it('auth: password: no GitHub App — every job answers not-configured; the App key is never read, nothing is started', async () => {
+      // a GitHub App given anyway is not used either (password mode has no jobs, spec §13.3, §13.8)
+      for (const githubApp of [undefined, fakeApp()]) {
+        let keyReads = 0;
+        const env = new Proxy({ ...process.env, [DEV_APP_KEY_ENV]: 'secret-pem' } as NodeJS.ProcessEnv, {
+          get(t, k) {
+            if (k === DEV_APP_KEY_ENV) keyReads++;
+            return t[k as string];
+          },
+        });
+        const w = await make({ config: config({ auth: 'password', github: { ...INERT_GITHUB } }), githubApp, env });
+        let destroyed = false;
+        const input = new Readable({ read() {} });
+        input.on('close', () => (destroyed = true));
+        for (const [r, i] of [[job(), input], [job({ kind: 'pull' }), null], [job({ kind: 'import', branch: '' }), null]] as const) {
+          const err = await w.job(r, i).catch((e: Error) => e);
+          expect(err).toBeInstanceOf(WsdError);
+          expect(err).toMatchObject({ code: 'not-configured', message: expect.stringMatching(/password/) });
+        }
+        expect(await waitFor(() => destroyed)).toBe(true);
+        expect(jobRecords()).toEqual([]);
+        expect(githubApp?.calls ?? []).toEqual([]);
+        expect(keyReads).toBe(0);
+        await w.shutdown();
+        wsd = null;
+      }
     });
     it('an abort signal kills a running job', async () => {
       const w = await make();

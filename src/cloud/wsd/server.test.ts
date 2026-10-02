@@ -11,7 +11,7 @@ import { createWsdCore, type WsdCore } from './core';
 import { createDockerClient } from './docker';
 import { createFirewall } from './firewall';
 import { adminSocketPath, WsdError, type MaintenanceRow, type WsdEndpoint } from './protocol';
-import { groupId, installCrashGuards, runWsd, serveWsd, startWsd, stopSignals, type RunningWsd } from './server';
+import { githubAppKey, groupId, installCrashGuards, runWsd, serveWsd, startWsd, stopSignals, type RunningWsd } from './server';
 import { fakeHost, fakeNetfilter } from './testHost';
 import { createVolumeManager, MIB } from './volumes';
 
@@ -689,6 +689,55 @@ describe('wsd entry point', () => {
       const other = stopSignals(() => undefined, { on: (ev: string, h: (e?: unknown) => void) => void (ev === 'SIGTERM' && h()) });
       expect(other.exitCode()).toBe(0);
       return other.until;
+    });
+  });
+
+  describe('the GitHub App key of its jobs (spec §13.3 Password sign-in: wsd ignores a loaded github-app-key)', () => {
+    let dir: string;
+    beforeEach(async () => {
+      dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg wsd creds ü-'));
+    });
+    afterEach(async () => {
+      await fsp.rm(dir, { recursive: true, force: true });
+    });
+    const PEM = '-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n';
+
+    it('auth: github with the credential → its PEM (jobs run); without it → none, said once', async () => {
+      await fsp.writeFile(path.join(dir, 'github-app-key'), PEM);
+      const lines: string[] = [];
+      expect(await githubAppKey({ auth: 'github' }, dir, (l) => lines.push(l))).toBe(PEM);
+      expect(lines).toEqual([]);
+      const none: string[] = [];
+      expect(await githubAppKey({ auth: 'github' }, path.join(dir, 'nothing here'), (l) => none.push(l))).toBeNull();
+      expect(await githubAppKey({ auth: 'github' }, undefined, (l) => none.push(l))).toBeNull();
+      expect(none).toHaveLength(2);
+      for (const l of none) expect(l).toMatch(/no github-app-key credential: push, pull and import are unavailable/);
+    });
+
+    it('auth: password with a left-over github-app-key → ignored with one log line, never read (the inert github: block has no App: wsd must still start)', async () => {
+      // a directory in the credential's place: reading it would throw (EISDIR), as createGithubApp would for app_id 0
+      await fsp.mkdir(path.join(dir, 'github-app-key'));
+      const lines: string[] = [];
+      expect(await githubAppKey({ auth: 'password' }, dir, (l) => lines.push(l))).toBeNull();
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/auth: password/);
+      expect(lines[0]).toMatch(/github-app-key.*ignored/);
+      expect(lines[0]).toMatch(/not-configured|Push runs in the workspace/);
+      // a real key file is just as ignored
+      await fsp.rm(path.join(dir, 'github-app-key'), { recursive: true });
+      await fsp.writeFile(path.join(dir, 'github-app-key'), PEM);
+      expect(await githubAppKey({ auth: 'password' }, dir, () => undefined)).toBeNull();
+    });
+
+    it('auth: password without the credential (the drop-in) → none, one quiet line (no "unavailable" warning)', async () => {
+      const lines: string[] = [];
+      expect(await githubAppKey({ auth: 'password' }, undefined, (l) => lines.push(l))).toBeNull();
+      expect(await githubAppKey({ auth: 'password' }, dir, (l) => lines.push(l))).toBeNull();
+      expect(lines).toHaveLength(2);
+      for (const l of lines) {
+        expect(l).toMatch(/auth: password/);
+        expect(l).not.toMatch(/unavailable|ignored/);
+      }
     });
   });
 

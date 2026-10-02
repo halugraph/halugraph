@@ -28,6 +28,26 @@
  * `takeLevels(limiter, …)` falls back to a limiter without levels (a test fake): `own` → its `take`, `networks` →
  * nothing.
  *
+ * **Refunds** (`refundLevels`): a successful password sign-in gives back the `login` tokens it took at every level, so
+ * a room of people behind one NAT (a workshop on the venue's Wi-Fi) is limited by its failures, not by its sign-ins.
+ * A limiter without levels (a test fake) gets nothing back.
+ *
+ * **Successful password sign-ins** (`createSuccessLimiter`, spec §13.3 Limits): at most 20 per login per 10 min
+ * (`PASSWORD_SUCCESS_RULE`), so the refund above never makes right-password sign-ins unlimited — one user with a valid
+ * password looping sign-ins would hold the password checker (~100 ms of CPU each) and write two audit lines a time.
+ * An attempt **reserves** one before its check (concurrent sign-ins cannot exceed it; a refused reservation takes
+ * nothing) and a failed check — or one that never ran — gives it back (`refund`, once), so wrong passwords never use
+ * it up: only right passwords, and attempts still in flight, count. Keyed like the failures, by the login as typed.
+ *
+ * **Failed password sign-ins** (`auth: password`, spec §13.3): `createFailureLimiter` allows at most 10 failed
+ * attempts per login **and network** (`failureNetwork`: the client's IPv6 /56 or IPv4 /24; `PASSWORD_FAILURE_RULE`)
+ * and 100 per login from all networks together (`PASSWORD_FAILURE_LOGIN_RULE`), per 10 min. So one address — or one
+ * customer's whole /56 — can lock a login only for itself: the user elsewhere still signs in, and only guessing from
+ * ten networks at once locks the login for everyone. An attempt **reserves** one at both levels before its check (so
+ * 32 concurrent guesses cannot all pass a check-then-count; a refused reservation takes nothing from either) and a
+ * success gives both back (`refund`, once), so only failures — and attempts still in flight — count. It is keyed by
+ * whatever login was typed, known or not (a lockout that only known logins reach would tell which logins exist).
+ *
  * Memory stays bounded: keys are cut to 128 characters, and past `maxKeys` per bucket and level the least recently
  * used bucket is dropped (O(1): a `Map` kept in use order). An evicted spent bucket comes back full, but the levels
  * above it stay hot (every request of the network uses them), so cycling through fresh /64s gains nothing. A clock
@@ -136,6 +156,8 @@ export type RateResult = ReturnType<RateLimiter['take']>;
 /** A rate limiter that can take one part of a key's levels (`createRateLimiter`). */
 export interface LevelledRateLimiter extends RateLimiter {
   takeLevels(bucket: RateBucket, key: string, levels: RateLevels): RateResult;
+  /** Give back one token at `levels` of `key` (a take that turned out not to count), never above the capacity. */
+  refundLevels(bucket: RateBucket, key: string, levels: RateLevels): void;
 }
 
 /**
@@ -146,6 +168,12 @@ export function takeLevels(limiter: RateLimiter, bucket: RateBucket, key: string
   const levelled = (limiter as Partial<LevelledRateLimiter>).takeLevels;
   if (typeof levelled === 'function') return levelled.call(limiter, bucket, key, levels);
   return levels === 'networks' ? { ok: true } : limiter.take(bucket, key);
+}
+
+/** Give back what `takeLevels(limiter, bucket, key, levels)` took; a limiter without levels (a test fake): nothing. */
+export function refundLevels(limiter: RateLimiter, bucket: RateBucket, key: string, levels: RateLevels): void {
+  const refund = (limiter as Partial<LevelledRateLimiter>).refundLevels;
+  if (typeof refund === 'function') refund.call(limiter, bucket, key, levels);
 }
 
 export interface RateLimiterOptions {
@@ -185,11 +213,11 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
     return b;
   }
 
-  function takeAt(bucket: RateBucket, rawKey: string, which: RateLevels): RateResult {
+  /** The (map, key, rule) of each level of `rawKey` that `which` names. */
+  function levelsOf(bucket: RateBucket, rawKey: string, which: RateLevels): { map: string; key: string; rule: RateRule }[] {
     const rule = rules[bucket];
     if (!rule) throw new Error(`unknown rate bucket ${bucket}`);
-    const now = clock.now();
-    const levels: { b: Bucket; rule: RateRule; tokens: number }[] = [];
+    const out: { map: string; key: string; rule: RateRule }[] = [];
     if (IP_BUCKETS.has(bucket)) {
       const hierarchy = ipHierarchy(rawKey);
       const aggregates = prefixRules[bucket];
@@ -198,13 +226,18 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
         if ((which === 'own' && !narrowest) || (which === 'networks' && narrowest)) continue;
         const r = narrowest ? rule : aggregates?.[p.level];
         if (!r) continue;
-        const b = bucketOf(narrowest ? bucket : `${bucket} ${p.level}`, p.key.slice(0, MAX_KEY_LENGTH), r, now);
-        levels.push({ b, rule: r, tokens: refill(b, r, now) });
+        out.push({ map: narrowest ? bucket : `${bucket} ${p.level}`, key: p.key.slice(0, MAX_KEY_LENGTH), rule: r });
       }
-    } else if (which !== 'networks') {
-      const b = bucketOf(bucket, rawKey.slice(0, MAX_KEY_LENGTH), rule, now);
-      levels.push({ b, rule, tokens: refill(b, rule, now) });
-    }
+    } else if (which !== 'networks') out.push({ map: bucket, key: rawKey.slice(0, MAX_KEY_LENGTH), rule });
+    return out;
+  }
+
+  function takeAt(bucket: RateBucket, rawKey: string, which: RateLevels): RateResult {
+    const now = clock.now();
+    const levels = levelsOf(bucket, rawKey, which).map((l) => {
+      const b = bucketOf(l.map, l.key, l.rule, now);
+      return { b, rule: l.rule, tokens: refill(b, l.rule, now) };
+    });
     const ok = levels.every((l) => l.tokens >= 1);
     let wait = 0;
     for (const l of levels) {
@@ -216,13 +249,144 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
     return ok ? { ok: true } : { ok: false, retryAfterSec: Math.max(1, wait) };
   }
 
+  /** One token back at each level that still has its bucket (an evicted one comes back full anyway). */
+  function refundAt(bucket: RateBucket, rawKey: string, which: RateLevels): void {
+    const now = clock.now();
+    for (const l of levelsOf(bucket, rawKey, which)) {
+      const b = maps.get(l.map)?.get(l.key);
+      if (!b) continue;
+      b.tokens = Math.min(l.rule.capacity, refill(b, l.rule, now) + 1);
+      b.at = Math.max(b.at, now);
+    }
+  }
+
   return {
     take: (bucket, rawKey) => takeAt(bucket, rawKey, 'all'),
     takeLevels: (bucket, rawKey, which) => takeAt(bucket, rawKey, which),
+    refundLevels: (bucket, rawKey, which) => refundAt(bucket, rawKey, which),
     size() {
       let n = 0;
       for (const m of maps.values()) n += m.size;
       return n;
     },
+  };
+}
+
+/** Failed password sign-ins per login and network: 10 per 10 min (spec §13.3 Password sign-in). */
+export const PASSWORD_FAILURE_RULE: Readonly<RateRule> = { capacity: 10, refillPerSec: 10 / 600 };
+/** Failed password sign-ins per login from all networks together: 100 per 10 min. */
+export const PASSWORD_FAILURE_LOGIN_RULE: Readonly<RateRule> = { capacity: 100, refillPerSec: 100 / 600 };
+
+/** The network a failed sign-in counts against: an IPv6 client's /56, an IPv4 client's /24, else the key itself. */
+export function failureNetwork(ip: string): string {
+  const levels = ipHierarchy(ip);
+  return (levels.find((l) => l.level === 'v6/56' || l.level === 'v4/24') ?? levels[levels.length - 1]).key;
+}
+
+export type FailureReservation =
+  | { ok: true; refund(): void }
+  /** `scope`: which limit is spent — the login from this network, or the login from all networks. */
+  | { ok: false; retryAfterSec: number; scope: 'network' | 'login' };
+
+export interface FailureLimiter {
+  /** Reserve one failure of `login` from the client's network before a check (a refused reservation takes nothing). */
+  reserve(login: string, clientIp: string): FailureReservation;
+  /** Keys kept, both levels (tests). */
+  size(): number;
+}
+
+/**
+ * The bucket of `key` in `map` (kept in use order: moved to the most recently used end; past `maxKeys` the least
+ * recently used goes), refilled up to `now` — a clock that goes back adds nothing.
+ */
+function refilledBucket(map: Map<string, Bucket>, rule: RateRule, key: string, now: number, maxKeys: number): Bucket {
+  let b = map.get(key);
+  if (b) {
+    map.delete(key);
+    map.set(key, b);
+  } else {
+    while (map.size >= maxKeys) map.delete(map.keys().next().value as string);
+    b = { tokens: rule.capacity, at: now };
+    map.set(key, b);
+  }
+  b.tokens = Math.min(rule.capacity, b.tokens + (Math.max(0, now - b.at) / 1000) * rule.refillPerSec);
+  b.at = Math.max(b.at, now);
+  return b;
+}
+const waitFor = (b: Bucket, rule: RateRule) => Math.max(1, Math.ceil((1 - b.tokens) / rule.refillPerSec - 1e-9));
+
+/** See the module header ("Failed password sign-ins"). */
+export function createFailureLimiter(clock: Clock, o: { rule?: RateRule; loginRule?: RateRule; maxKeys?: number } = {}): FailureLimiter {
+  const networkRule = o.rule ?? PASSWORD_FAILURE_RULE;
+  const loginRule = o.loginRule ?? PASSWORD_FAILURE_LOGIN_RULE;
+  const maxKeys = o.maxKeys ?? 50_000;
+  const perNetwork = new Map<string, Bucket>();
+  const perLogin = new Map<string, Bucket>();
+
+  return {
+    reserve(rawLogin, clientIp) {
+      const login = rawLogin.slice(0, MAX_KEY_LENGTH);
+      const netKey = `${failureNetwork(clientIp).slice(0, MAX_KEY_LENGTH)} ${login}`;
+      const now = clock.now();
+      const n = refilledBucket(perNetwork, networkRule, netKey, now, maxKeys);
+      const l = refilledBucket(perLogin, loginRule, login, now, maxKeys);
+      if (n.tokens < 1) return { ok: false, retryAfterSec: waitFor(n, networkRule), scope: 'network' };
+      if (l.tokens < 1) return { ok: false, retryAfterSec: waitFor(l, loginRule), scope: 'login' };
+      n.tokens -= 1;
+      l.tokens -= 1;
+      let refunded = false;
+      return {
+        ok: true,
+        refund() {
+          if (refunded) return;
+          refunded = true;
+          // a bucket may have been evicted meanwhile: then it comes back full anyway
+          const cn = perNetwork.get(netKey);
+          if (cn) cn.tokens = Math.min(networkRule.capacity, cn.tokens + 1);
+          const cl = perLogin.get(login);
+          if (cl) cl.tokens = Math.min(loginRule.capacity, cl.tokens + 1);
+        },
+      };
+    },
+    size: () => perNetwork.size + perLogin.size,
+  };
+}
+
+/** Successful password sign-ins per login: 20 per 10 min (spec §13.3 Limits). */
+export const PASSWORD_SUCCESS_RULE: Readonly<RateRule> = { capacity: 20, refillPerSec: 20 / 600 };
+
+export type SuccessReservation = { ok: true; refund(): void } | { ok: false; retryAfterSec: number };
+
+export interface SuccessLimiter {
+  /** Reserve one sign-in of `login` before its check (a refused reservation takes nothing). */
+  reserve(login: string): SuccessReservation;
+  /** Keys kept (tests). */
+  size(): number;
+}
+
+/** See the module header ("Successful password sign-ins"). */
+export function createSuccessLimiter(clock: Clock, o: { rule?: RateRule; maxKeys?: number } = {}): SuccessLimiter {
+  const rule = o.rule ?? PASSWORD_SUCCESS_RULE;
+  const maxKeys = o.maxKeys ?? 50_000;
+  const perLogin = new Map<string, Bucket>();
+  return {
+    reserve(rawLogin) {
+      const login = rawLogin.slice(0, MAX_KEY_LENGTH);
+      const b = refilledBucket(perLogin, rule, login, clock.now(), maxKeys);
+      if (b.tokens < 1) return { ok: false, retryAfterSec: waitFor(b, rule) };
+      b.tokens -= 1;
+      let refunded = false;
+      return {
+        ok: true,
+        refund() {
+          if (refunded) return;
+          refunded = true;
+          // evicted meanwhile: it comes back full anyway
+          const c = perLogin.get(login);
+          if (c) c.tokens = Math.min(rule.capacity, c.tokens + 1);
+        },
+      };
+    },
+    size: () => perLogin.size,
   };
 }

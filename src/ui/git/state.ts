@@ -4,11 +4,13 @@
  * reads the info when the project is loaded, after every save, when HEAD moves and when the tab regains focus (the
  * push / pull flows read it again right before they decide, too); `waitForOperation` polls
  * `GET <base>/api/git/operations/<id>` (the UI never long-polls: every request answers at once — spec §13.6).
- * Every loop stops when the cloud session ends.
+ * Every loop stops when the cloud session ends. *(auth: password)* When Push runs in the workspace
+ * (`pushInWorkspace()`: no GitHub App), the workspace answers `GET /api/git/remote` and a `github` part of it is dropped.
  */
 import { create } from 'zustand';
 import type { GitOperation, GitRemoteInfo } from '../../shared/api';
 import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
+import { pushInWorkspace } from '../cloud/hosted';
 import { sessionEnded } from '../cloud/session';
 import { onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
@@ -66,8 +68,14 @@ export async function refreshGitInfo(): Promise<GitRemoteInfo | null> {
   if (sessionEnded()) return useGit.getState().info;
   const seq = ++refreshSeq;
   try {
-    const v: unknown = await deps.api.gitRemote();
-    if (!isGitRemoteInfo(v)) throw new Error('unexpected answer from GET /api/git/remote');
+    const answer: unknown = await deps.api.gitRemote();
+    if (!isGitRemoteInfo(answer)) throw new Error('unexpected answer from GET /api/git/remote');
+    let v: GitRemoteInfo = answer;
+    // (auth: password) no GitHub App: the workspace answered — a target or an authorization link of it is no one's
+    if (v.github !== undefined && pushInWorkspace()) {
+      const { github: _ignored, ...local } = v;
+      v = local;
+    }
     if (seq === refreshSeq) useGit.setState({ info: v, error: null });
     return v;
   } catch (e) {

@@ -13,6 +13,9 @@ the DNS records, the Origin CA certificates and the Authenticated Origin Pulls c
 |---|---|---|
 | `cloud.yaml` | `/etc/halugraph/cloud.yaml` (root:halugraph 0640) | the configuration — exactly the block of spec §13.9; `app_id`, `app_slug` and `client_id` are filled in at install |
 | `acl.yaml` | `/etc/halugraph/acl.yaml` (root:halugraph 0640) | who may sign in — the example of spec §13.3; replace with the real users |
+| `acl-password.yaml` | not installed | the password file of the demo setup (`auth: password`) as the example of spec §13.3 "Password sign-in" shows it — what `halugraph-cloud acl passwd` writes into `/etc/halugraph/acl.yaml` ("Demo setup without GitHub" below); its hashes are placeholders, which make a file invalid |
+| `auth-password/halugraph-gateway.service.d/auth-password.conf` | `/etc/systemd/system/halugraph-gateway.service.d/` (`auth: password` only) | drop-in: the gateway loads the session key only (no `github-client-secret`) |
+| `auth-password/halugraph-wsd.service.d/auth-password.conf` | `/etc/systemd/system/halugraph-wsd.service.d/` (`auth: password` only) | drop-in: wsd loads no credential (no `github-app-key`) |
 | `apache/halugraph.conf` | `/etc/apache2/sites-available/halugraph.conf` | the vhost of `halugraph.com` — exactly the block of spec §13.9 |
 | `apache/halugraph-preview.conf` | `/etc/apache2/sites-available/halugraph-preview.conf` | the preview vhost: the same with `preview.halugraph-preview.com`, `*.halugraph-preview.com` and its own certificate |
 | `systemd/halugraph-gateway.socket` | `/etc/systemd/system/` | `/run/halugraph/gateway.sock` (halugraph:www-data 0660): Apache → gateway |
@@ -22,9 +25,14 @@ the DNS records, the Origin CA certificates and the Authenticated Origin Pulls c
 | `systemd/halugraph-ws.slice` | `/etc/systemd/system/` | the cgroup of every workspace and job: `MemoryMax=22G`, `MemoryHigh=20G`, `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` |
 | `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` |
 
-`scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml` and the Apache vhost equal
-the spec's blocks, the units carry the spec's values, every root block here is marked, and `release.sh` works
-against stubs.
+`scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml`, `acl-password.yaml` and the
+Apache vhost equal the spec's blocks, the units carry the spec's values, the password-mode drop-ins leave no GitHub
+credential to load (opt-in `HALUGRAPH_TEST_SYSTEMD_USER=1`: also under a real systemd), every root block here is
+marked, and `release.sh` works against stubs.
+
+**A demo without GitHub?** Sign-in with passwords (`auth: password`) needs no GitHub App, no GitHub account and no
+GitHub credential: follow the steps below with the changes of "Demo setup without GitHub (`auth: password`)" at the
+end.
 
 Conventions: the build is copied to `~/halugraph-build` on the host (step 5); every other path is the spec's
 (§13.9 "Files on the host").
@@ -444,13 +452,142 @@ afterwards.
 
 ---
 
+## Demo setup without GitHub (`auth: password`)
+
+For a demo, halugraph signs users in with a login and a password instead of the GitHub App (spec §13.3 "Password
+sign-in"): no GitHub App, no GitHub account, no client secret, no App key. The ACL file is also the password file:
+each user is a `login` and a scrypt hash, made with `halugraph-cloud acl passwd`. What changes for users: the landing
+page says "Sign in" and asks for the login and the password (a wrong one, or an unknown login, reads "Wrong login or
+password"); "New project from GitHub" and push targets are not there; **Push runs inside the user's workspace with
+their own git credentials** (spec §13.8): Push asks for a remote URL the first time, and the user sets up credentials
+once in a terminal of the workspace — a token (`git config --global credential.helper store`, then one `git push`
+from the terminal, which asks for it) or an SSH key (`ssh-keygen`, the public key added to GitHub, `ssh -T
+git@github.com` once to accept the host key). Password sign-in is meant for demos: `halugraph-cloud doctor` says so in
+a warning. Someone guessing a known login from one network locks only that network out of it for minutes (10 failed
+attempts in 10 minutes per login from one IPv4 /24 or IPv6 /56); guesses from many networks together (100 failed
+attempts in 10 minutes) lock the login for everyone for a while. A room behind one public address (a workshop) is not
+locked out by its own sign-ins: each attempt takes one of the address's sign-in tokens (20 per 10 minutes), and a
+successful sign-in gives it back — successful sign-ins are limited per login instead (20 in 10 minutes). A new
+password signs that user out everywhere (below).
+
+The steps above, with these changes:
+
+| step | with `auth: password` |
+|---|---|
+| 0, 1, 3, 5, 7, 8, 9 | the same |
+| 2. The GitHub App | skipped: no App |
+| 4. Credentials | the session key only (below) |
+| 6. Configuration, units … | `auth: password` in `cloud.yaml`, no ACL yet, and the two drop-ins (below) |
+| after 7 | the users, with `acl passwd`, which creates the ACL (below) |
+| 10. Verify | `doctor` exits 2 with the demo warning and skips the GitHub App checks; the checklist below |
+
+**Instead of step 4: the session key.** **Needs the host owner's approval.** 32 random bytes; it keys the audit chain
+(spec §13.10).
+
+```sh
+sudo sh -c 'umask 077; head -c 32 /dev/urandom > /etc/halugraph/credentials/session-key'
+sudo chmod 0400 /etc/halugraph/credentials/session-key
+sudo ls -l /etc/halugraph/credentials
+```
+
+**Units without GitHub credentials.** The units load the GitHub credentials (`halugraph-gateway.service`:
+`github-client-secret`, `halugraph-wsd.service`: `github-app-key`, step 4), and a credential file that is missing
+stops the unit that loads it (systemd: status 243/CREDENTIALS). So password mode adds a drop-in to each: an empty
+`LoadCredential=` empties the unit's list, and the gateway's drop-in loads the session key again on its own; wsd then
+loads no credential and runs no push, pull or import jobs (nothing needs them). The units themselves stay as shipped,
+and a release never touches a drop-in.
+
+| drop-in | installed as | the credentials then |
+|---|---|---|
+| `auth-password/halugraph-gateway.service.d/auth-password.conf` | `/etc/systemd/system/halugraph-gateway.service.d/auth-password.conf` | `session-key` only |
+| `auth-password/halugraph-wsd.service.d/auth-password.conf` | `/etc/systemd/system/halugraph-wsd.service.d/auth-password.conf` | none |
+
+**Instead of step 6: configuration and units.** **Needs the host owner's approval.** As step 6, except: in
+`cloud.yaml` set `auth: password` and delete the `github:` block (its two lines — nothing is left to fill in); no
+ACL is installed yet (`acl passwd` creates it after the first release; until then every sign-in is refused); and the
+two drop-ins go in before the units start. The host of `public_url` is also the domain of each password user's git
+e-mail address in their workspace (`alice@halugraph.com`), so with `auth: password` it must be letters, digits,
+hyphens and dots (no `_`; the gateway refuses to start otherwise).
+
+```sh
+sudo install -m 0640 -o root -g halugraph ~/halugraph-build/deploy/ornio/cloud.yaml /etc/halugraph/cloud.yaml
+sudoedit /etc/halugraph/cloud.yaml                # auth: password; delete the github: block
+sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/systemd/halugraph-ws.slice ~/halugraph-build/deploy/ornio/systemd/halugraph-gateway.socket ~/halugraph-build/deploy/ornio/systemd/halugraph-gateway.service ~/halugraph-build/deploy/ornio/systemd/halugraph-wsd.service ~/halugraph-build/deploy/ornio/systemd/halugraph-workspaces.service /etc/systemd/system/
+sudo install -D -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/auth-password/halugraph-gateway.service.d/auth-password.conf /etc/systemd/system/halugraph-gateway.service.d/auth-password.conf
+sudo install -D -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/auth-password/halugraph-wsd.service.d/auth-password.conf /etc/systemd/system/halugraph-wsd.service.d/auth-password.conf
+sudo systemctl daemon-reload
+systemctl cat halugraph-gateway.service halugraph-wsd.service | grep -E '^# /etc|^LoadCredential'
+sudo systemctl enable halugraph-gateway.socket halugraph-gateway.service halugraph-wsd.service halugraph-workspaces.service
+sudo ln -sfn /opt/halugraph/current/bin/halugraph-cloud.js /usr/local/bin/halugraph-cloud
+```
+
+`systemctl cat` must show each drop-in after its unit, the gateway's ending in `LoadCredential=` and
+`LoadCredential=session-key:…`, wsd's in `LoadCredential=`. Docker's `live-restore` is the same as in step 6.
+
+**After step 7: the users.** **Needs the host owner's approval.** `halugraph-cloud` exists once the first release
+switched `/opt/halugraph/current`. `acl passwd` adds the user or sets the password: it asks twice without echo,
+refuses fewer than 8 characters, keeps the file's comments and owner, writes it 0640 (narrowing a wider mode, which the gateway refuses for a
+password file) and atomically; the first one
+creates `/etc/halugraph/acl.yaml` (0640, owned like `cloud.yaml`: root:halugraph); `--role admin` makes an admin.
+Logins are lower-case letters, digits and hyphens (they become URLs). The gateway re-reads the file at every sign-in
+(no restart). Give each user their password by a way other than the demo itself. The file then looks like
+`acl-password.yaml`; `sudoedit` it for limits (`quota_gb` …) or comments — `acl passwd` refuses to edit a file that
+is invalid, so the placeholder hashes of `acl-password.yaml` are never copied in.
+
+```sh
+sudo halugraph-cloud acl passwd alice --role admin
+sudo halugraph-cloud acl passwd bob
+sudo halugraph-cloud acl check
+```
+
+`acl check` prints the users (never a hash) or the error with line:column. Later:
+
+- **A new password** (forgotten, or leaked): `sudo halugraph-cloud acl passwd <login>` again. The new password ends
+  that user's sessions within 15 s (audited as `session-ended`, reason `password-changed`), so a browser signed in with
+  the old one is out; nothing else needs doing. If the old one leaked, also look at what runs in their workspace
+  (`sudo halugraph-cloud workspaces stop <login>` stops it; their data stays).
+- **A new user**: `sudo halugraph-cloud acl passwd <login>` with a new login.
+- **Keep someone out**: remove (or comment out) their entry with `sudoedit /etc/halugraph/acl.yaml`. Within 15 s their
+  sessions end and their workspace stops; their data stays, and the same login added again later gets it back.
+  `sudo halugraph-cloud users revoke <login>` does the same without editing the file, and it stands until that user's
+  own entry changes (a new password for them, or the entry removed and added back): another user's `acl passwd` — a
+  new user, someone else's reset — never lifts it. To let a revoked user back in, give them a new password.
+
+**Checklist** (instead of step 10's GitHub items), in a browser:
+
+- [ ] `https://halugraph.com/` → "Sign in" → the login and a wrong password: "Wrong login or password"; the right one:
+      the dashboard. There is no "New project from GitHub" and no push target.
+- [ ] Create a project, open it; Push asks where to push: a repository URL (`https://github.com/<you>/<repo>.git` or
+      `git@github.com:<you>/<repo>.git`) → it fails with a hint to set up the credentials in a terminal of the workspace
+      (above) → after that, Push lands on GitHub.
+- [ ] A second user cannot see the first one's dashboard or projects (404).
+
+**Switching to GitHub later.** **Needs the host owner's approval.** Do steps 2 and 4 (the App and its credentials),
+remove the drop-ins, set `auth: github` and the `github:` block in `cloud.yaml` (as shipped, step 6), replace the ACL
+with GitHub entries (`acl.yaml`), and restart. The password users' sessions end and their workspaces stop (a GitHub
+entry never matches a password user); their data stays under their own numbers. A GitHub account whose login a
+password user had is refused (`cloud-login-rebound`) until `sudo halugraph-cloud users rebind <login>`.
+
+```sh
+sudo rm /etc/systemd/system/halugraph-gateway.service.d/auth-password.conf /etc/systemd/system/halugraph-wsd.service.d/auth-password.conf
+sudo systemctl daemon-reload
+sudoedit /etc/halugraph/cloud.yaml                # auth: github and the github: block of step 6
+sudo install -m 0640 -o root -g halugraph ~/halugraph-build/deploy/ornio/acl.yaml /etc/halugraph/acl.yaml
+sudoedit /etc/halugraph/acl.yaml
+sudo halugraph-cloud acl check
+sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
+```
+
+---
+
 ## Operating
 
 | task | command (root ones need the host owner's approval) |
 |---|---|
 | who is running | `sudo halugraph-cloud workspaces list` |
 | stop one user's workspace | `sudo halugraph-cloud workspaces stop <login>` |
-| revoke a user now | edit `acl.yaml`, or `sudo halugraph-cloud users revoke <login>` |
+| revoke a user now | edit `acl.yaml`, or `sudo halugraph-cloud users revoke <login>` (it stands until that user's own entry changes) |
+| a new password (`auth: password`) | `sudo halugraph-cloud acl passwd <login>` (ends that user's sessions) |
 | a renamed and reclaimed login | `sudo halugraph-cloud users rebind <login>` |
 | retire a user (image to `retired/`) | `sudo halugraph-cloud users retire <login>` |
 | grow a quota | raise `quota_gb` in `acl.yaml` (within `limits_max`); applies at the next workspace start |

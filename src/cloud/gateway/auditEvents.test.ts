@@ -187,17 +187,30 @@ describe('audit event names (spec §13.10)', () => {
       for (const f of fs.readdirSync(dir)) {
         if (!f.endsWith('.ts') || f.endsWith('.test.ts') || f === 'serverTestKit.ts' || /^test[A-Z]/.test(f)) continue;
         const text = fs.readFileSync(path.join(dir, f), 'utf8');
-        const add = (raw: string, how: string) => {
+        const add = (raw: string, how: string, at = 0) => {
           if (/^[A-Za-z_]\w*$/.test(raw)) {
-            // an identifier (`reason: why`): the literals the file compares it with before writing
+            // an identifier (`reason: why`): the literals the file compares it with before writing — or, when it is
+            // a string parameter of the function that writes the line (`auditStranger(c, reason)`), the literal and
+            // template arguments of that function's calls
             const literals = [...text.matchAll(new RegExp(`\\b${raw} === '([a-z-]+)'`, 'g'))].map((m) => m[1]);
-            expect(literals.length, `${f}: the values of ${raw}`).toBeGreaterThan(0);
+            const fns = [...text.slice(0, at).matchAll(/function (\w+)\(([^)]*)\)/g)];
+            const fn = fns[fns.length - 1];
+            const index = fn ? fn[2].split(',').findIndex((p) => new RegExp(`^\\s*${raw}\\s*:\\s*string\\s*$`).test(p)) : -1;
+            const args: string[] = [];
+            if (fn && index >= 0) {
+              const arg = `('[^']*'|\`[^\`]*\`)`;
+              const call = new RegExp(`\\b${fn[1]}\\(${'[^,()]+, '.repeat(index)}${arg}[,)]`, 'g');
+              for (const m of text.matchAll(call)) args.push(m[1].slice(1, -1).replace(/\$\{[^}]*\}/g, 'X'));
+            }
+            expect(literals.length + args.length, `${f}: the values of ${raw}`).toBeGreaterThan(0);
             for (const l of literals) found.set(l, `${f} (${how} ${raw})`);
+            for (const a of args) found.set(a, `${f} (${how} ${raw}, the calls of ${fn![1]})`);
           } else found.set(raw.slice(1, -1).replace(/\$\{[^}]*\}/g, 'X'), `${f} (${how})`);
         };
         const ev = event.replace(/-/g, '\\-');
-        // { event: '<event>', …, reason: <expr> } within the same object (before the next event:)
-        for (const m of text.matchAll(new RegExp(`event: '${ev}'((?:(?!event:)[\\s\\S]){0,600}?)reason: ('[^']*'|\`[^\`]*\`|[A-Za-z_]\\w*)`, 'g'))) add(m[2], 'literal');
+        // { event: '<event>', …, reason: <expr> } within the same object (before the next event: or the statement's
+        // end), also the shorthand `reason` (an identifier of that name)
+        for (const m of text.matchAll(new RegExp(`event: '${ev}'((?:(?!event:|;)[\\s\\S]){0,600}?)\\breason(?:: ('[^']*'|\`[^\`]*\`|[A-Za-z_]\\w*)|(?=\\s*[,}]))`, 'g'))) add(m[2] ?? 'reason', 'literal', m.index);
         // auditEnd(c, '<event>', target, reason)
         for (const m of text.matchAll(new RegExp(`auditEnd\\(c, '${ev}', [^,]+, ('[^']*'|\`[^\`]*\`)\\)`, 'g'))) add(m[1], 'auditEnd');
       }
@@ -226,6 +239,8 @@ describe('audit event names (spec §13.10)', () => {
     written.delete('X: X');
     for (const c of LOGIN_REFUSALS) written.set(`${c}: X`, 'routes.ts (refuseIdentity)');
     expect([...written.keys()].filter((r) => r.startsWith('cloud-login-state:') || r.startsWith('github:')).length).toBeGreaterThanOrEqual(2);
+    // the password sign-in's refusals of strangers go through a helper (`auditStranger(c, reason)`): its calls are read
+    expect([...written.keys()].filter((r) => /^cloud-(password-wrong|rate-limited|acl-invalid): /.test(r)).length, JSON.stringify([...written.keys()])).toBeGreaterThanOrEqual(3);
     const unknown = [...written.entries()].filter(([r]) => !rule.allows(r)).map(([r, where]) => `${r} — ${where}`);
     expect(unknown, rule.describe).toEqual([]);
   });

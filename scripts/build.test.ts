@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HALUGRAPH_VERSION } from '../src/shared/version';
-import { removeTree } from '../src/server/testSpawn';
+import { removeTree, spawnNodeWatched } from '../src/server/testSpawn';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLOUD_ENTRY = path.join(REPO, 'src', 'cloud', 'cli.ts');
@@ -220,4 +220,86 @@ describe.runIf(fs.existsSync(CLOUD_ENTRY))('scripts/build.mjs — the cloud bund
     expect(r.code, r.out).not.toBe(0);
     expect(r.out).not.toMatch(/incomplete|not built/);
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// libuv's thread pool per subcommand (spec §13.3 Password sign-in: "the launcher sets it for gateway and dev only,
+// never for what runs in a workspace")
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * A preload that reports, once the launcher is done (`beforeExit`), the UV_THREADPOOL_SIZE the process ran with and —
+ * Linux, from /proc — how many `libuv-worker` threads it really has. It makes one call on the pool first, so the pool
+ * exists by then (created at its first use, with whatever the variable said at that moment).
+ */
+const POOL_PROBE = `import { readdirSync, readFileSync, stat } from 'node:fs';
+let done = false;
+process.on('beforeExit', () => {
+  if (done) return;
+  done = true;
+  stat('.', () => {
+    let threads = -1;
+    try {
+      threads = readdirSync('/proc/self/task').filter((t) => {
+        try { return readFileSync('/proc/self/task/' + t + '/comm', 'utf8').trim() === 'libuv-worker'; } catch { return false; }
+      }).length;
+    } catch {}
+    process.stderr.write('HLG_POOL ' + JSON.stringify({ env: process.env.UV_THREADPOOL_SIZE ?? null, threads }) + '\\n');
+  });
+});
+`;
+
+describe("bin/halugraph-cloud.js — libuv's thread pool: 8 for the gateway and dev only, never for what runs in a workspace (spec §13.3)", () => {
+  let dir: string;
+  beforeAll(async () => {
+    dir = await tmp('hlg pool ü-');
+    await fsp.writeFile(path.join(dir, 'pool-probe.mjs'), POOL_PROBE);
+  });
+
+  /** `halugraph-cloud <sub> --definitely-bogus` from the sources (every subcommand refuses the option and returns). */
+  function launch(sub: string, env: Record<string, string> = {}): Promise<{ env: string | null; threads: number }> {
+    return new Promise((resolve, reject) => {
+      const child = spawnNodeWatched(['--import', pathToFileURL(path.join(dir, 'pool-probe.mjs')).href, path.join(REPO, 'bin', 'halugraph-cloud.js'), sub, '--definitely-bogus'], {
+        cwd: dir,
+        // nothing of the runner's environment decides it (a UV_THREADPOOL_SIZE of the shell would)
+        env: { PATH: process.env.PATH ?? '', HOME: dir, HALUGRAPH_HOME: path.join(dir, 'home'), HALUGRAPH_FROM_SOURCE: '1', ...env },
+      });
+      let out = '';
+      child.stdout!.setEncoding('utf8').on('data', (d: string) => (out += d));
+      child.stderr!.setEncoding('utf8').on('data', (d: string) => (out += d));
+      const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        const m = /^HLG_POOL (.*)$/m.exec(out);
+        if (!m) reject(new Error(`${sub}: exit ${code}, no pool report:\n${out}`));
+        else resolve(JSON.parse(m[1]) as { env: string | null; threads: number });
+      });
+    });
+  }
+
+  const IN_WORKSPACE_OR_HOST = ['workspace', 'project-server', 'job', 'wsd', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'volume'];
+
+  it('gateway and dev get UV_THREADPOOL_SIZE=8 (an empty value counts as unset); a value the environment gives is kept', async () => {
+    const [gateway, dev, empty, given] = await Promise.all([launch('gateway'), launch('dev'), launch('gateway', { UV_THREADPOOL_SIZE: '' }), launch('dev', { UV_THREADPOOL_SIZE: '3' })]);
+    expect(gateway.env).toBe('8');
+    expect(dev.env).toBe('8');
+    expect(empty.env).toBe('8');
+    expect(given.env).toBe('3');
+  }, 120_000);
+
+  it('every other subcommand runs with the environment as given: the supervisor, project servers and jobs (whose children are the user\'s terminals and agents) and the host tools get no 8', async () => {
+    const { CLOUD_SUBCOMMANDS } = await import('../src/cloud/cli');
+    expect([...CLOUD_SUBCOMMANDS].filter((s) => s !== 'gateway' && s !== 'dev').sort()).toEqual([...IN_WORKSPACE_OR_HOST].sort());
+    const seen = await Promise.all([...IN_WORKSPACE_OR_HOST, 'definitely-not-a-subcommand'].map(async (sub) => [sub, (await launch(sub)).env] as const));
+    expect(Object.fromEntries(seen)).toEqual(Object.fromEntries([...IN_WORKSPACE_OR_HOST, 'definitely-not-a-subcommand'].map((s) => [s, null])));
+    // a value the operator gives still reaches them (only the launcher's own 8 is the gateway's)
+    expect((await launch('workspace', { UV_THREADPOOL_SIZE: '3' })).env).toBe('3');
+  }, 180_000);
+
+  // /proc names libuv's threads on Linux only (cloud mode runs on Linux, spec §13); the env checks above run everywhere
+  it.runIf(process.platform === 'linux')('…before anything used the pool: the gateway really has 8 libuv threads, a workspace supervisor libuv\'s default 4 (Linux: /proc/self/task)', async () => {
+    const [gateway, workspace] = await Promise.all([launch('gateway'), launch('workspace')]);
+    expect(gateway.threads).toBe(8);
+    expect(workspace.threads).toBe(4);
+  }, 120_000);
 });

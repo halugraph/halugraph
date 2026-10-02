@@ -17,6 +17,11 @@
  * port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0, NoNewPrivs 1, Seccomp 2, its
  * own uid, a read-only /usr, and a failing mount / unshare -U.
  *
+ * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: its checks and its credentials
+ * (`github-client-secret`, `github-app-key`) are skipped, every ACL entry must hold a usable password hash (one without
+ * warns — that user cannot sign in; a malformed one fails; a hash is never printed), and a warning says that password
+ * sign-in is meant for demos.
+ *
  * Everything that touches the host is an injected probe (`DoctorDeps`), so the checks are tested without root,
  * Docker or the network. `doctor --json` prints most facts of spec §13.12.
  */
@@ -62,8 +67,11 @@ export interface FileInfo {
 
 export interface DoctorDeps {
   loadConfig(file: string): Promise<CloudConfig>;
-  /** ACL file check + schema; null error = valid. */
-  checkAcl(config: CloudConfig): Promise<{ error: string | null; users?: number }>;
+  /**
+   * ACL file check + schema; null error = valid. With `auth: password` also `passwords`: the logins without a hash
+   * (they cannot sign in) and those whose hash does not parse (the error names the problem, never the hash).
+   */
+  checkAcl(config: CloudConfig): Promise<{ error: string | null; users?: number; passwords?: { missing: string[]; invalid: { login: string; error: string }[] } }>;
   /** Throws when the gateway's secrets do not load from `credDir`. */
   loadGatewaySecrets(config: CloudConfig, credDir: string): Promise<void>;
   fileInfo(file: string): Promise<FileInfo | null>;
@@ -269,15 +277,37 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   if (config.previewSameSite) warn('preview-domain', 'preview domain', `${config.previewDomain} is same-site with ${config.publicUrl}`, 'use a separate registrable domain for previews (spec §13.7)');
   else pass('preview-domain', 'preview domain is a separate site');
 
+  const passwordMode = config.auth === 'password';
+  const noApp = 'auth: password — no GitHub App (spec §13.3 Password sign-in)';
+  if (passwordMode) {
+    warn('auth', 'password sign-in (auth: password)', 'password sign-in is meant for demos: the ACL holds password hashes, there is no GitHub account behind a login, and Push needs each user’s own git credentials in their workspace', 'for real users create the GitHub App and set auth: github with github: in cloud.yaml (spec §13.3, deploy/ornio/README.md)');
+  }
+
   // ACL
   await guard('acl', 'ACL', async () => {
     const r = await deps.checkAcl(config);
     if (r.error) fail('acl', `ACL ${config.aclPath}`, r.error, `fix the file (halugraph-cloud acl check ${config.aclPath}); it must be root:halugraph 0640`);
-    else pass('acl', `ACL ${config.aclPath}`, `${r.users ?? 0} users`);
+    else {
+      pass('acl', `ACL ${config.aclPath}`, `${r.users ?? 0} users`);
+      if (passwordMode) {
+        const pw = r.passwords ?? { missing: [], invalid: [] };
+        if (pw.invalid.length > 0) {
+          fail('acl-passwords', 'ACL password hashes', pw.invalid.map((i) => `${i.login}: ${i.error}`).join('; '), `set a new password: ${pw.invalid.map((i) => `halugraph-cloud acl passwd ${i.login}`).join('; ')}`);
+        }
+        if (pw.missing.length > 0) {
+          warn('acl-passwords', 'ACL password hashes', `${pw.missing.join(', ')} ${pw.missing.length === 1 ? 'has' : 'have'} no password and cannot sign in`, `set one: ${pw.missing.map((l) => `halugraph-cloud acl passwd ${l}`).join('; ')} (or remove the entry)`);
+        }
+        if (pw.invalid.length === 0 && pw.missing.length === 0) pass('acl-passwords', 'ACL password hashes', 'every user has a usable hash');
+      }
+    }
   });
 
-  // credentials
+  // credentials (auth: password needs only the session key)
   for (const name of ['github-client-secret', 'session-key', 'github-app-key']) {
+    if (passwordMode && name !== 'session-key') {
+      skip(`cred:${name}`, `credential ${name}`, `not needed: ${noApp}`);
+      continue;
+    }
     const file = path.join(CREDENTIALS_DIR, name);
     const info = await deps.fileInfo(file);
     if (!info || !info.isFile) fail(`cred:${name}`, `credential ${name}`, `${file} is missing`, `create it (deploy/ornio/README.md) as root 0400`);
@@ -290,8 +320,9 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   });
 
   // GitHub App
-  const keyPem = await deps.readText(path.join(CREDENTIALS_DIR, 'github-app-key'));
-  if (keyPem) {
+  const keyPem = passwordMode ? null : await deps.readText(path.join(CREDENTIALS_DIR, 'github-app-key'));
+  if (passwordMode) skip('github-app', 'GitHub App', noApp);
+  else if (keyPem) {
     await guard('github-app', 'GitHub App', async () => {
       const app = deps.githubApp(config, keyPem);
       const info = await app.appInfo();
@@ -301,8 +332,9 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
       else pass('github-app', 'GitHub App (JWT call to GET /app)', `${info.slug} (${info.id})`);
     });
   } else skip('github-app', 'GitHub App', 'no github-app-key to sign a JWT with');
-  const secret = await deps.readText(path.join(CREDENTIALS_DIR, 'github-client-secret'));
-  if (secret) {
+  const secret = passwordMode ? null : await deps.readText(path.join(CREDENTIALS_DIR, 'github-client-secret'));
+  if (passwordMode) skip('github-oauth', 'GitHub client id and secret', noApp);
+  else if (secret) {
     await guard('github-oauth', 'GitHub client id and secret', async () => {
       const res = await deps.fetch(`${config.github.webUrl.replace(/\/+$/, '')}/login/oauth/access_token`, {
         method: 'POST',
@@ -316,7 +348,8 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
       else warn('github-oauth', 'GitHub client id and secret', `unexpected answer (${res.status} ${j.error ?? ''})`, 'check the App settings by hand');
     });
   }
-  skip('github-callback', 'GitHub App callback URL', `check by hand: the App's only callback URL is ${config.publicUrl}/_/auth/callback, "Expire user authorization tokens" on, webhook inactive`);
+  if (passwordMode) skip('github-callback', 'GitHub App callback URL', noApp);
+  else skip('github-callback', 'GitHub App callback URL', `check by hand: the App's only callback URL is ${config.publicUrl}/_/auth/callback, "Expire user authorization tokens" on, webhook inactive`);
 
   // Docker
   const docker = deps.docker();
@@ -610,10 +643,26 @@ export function realDoctorDeps(): DoctorDeps {
     loadConfig: async (f) => (await import('./config')).loadCloudConfig(f),
     async checkAcl(config) {
       const acl = await import('./auth/acl');
-      const file = await acl.readAclFile(config.aclPath, config.insecureDev);
+      // with its kind, as the gateway reads it: a password file must not be readable by others (spec §13.3)
+      const file = await acl.readAclFile(config.aclPath, config.insecureDev, config.auth ?? 'github');
       if (!file.ok) return { error: file.error };
-      const parsed = acl.parseAcl(file.bytes.toString('utf8'), config.limitsMax);
-      return parsed.ok ? { error: null, users: parsed.acl.users.length } : { error: `${parsed.error}${parsed.line ? ` (line ${parsed.line}:${parsed.column ?? 0})` : ''}` };
+      const parsed = acl.parseAcl(file.bytes.toString('utf8'), config.limitsMax, config.auth);
+      if (!parsed.ok) return { error: `${parsed.error}${parsed.line ? ` (line ${parsed.line}:${parsed.column ?? 0})` : ''}` };
+      if (config.auth !== 'password') return { error: null, users: parsed.acl.users.length };
+      // auth: password — every entry needs a usable hash (the parser already refuses a malformed one; checked again
+      // here so doctor never depends on it). Errors name the problem, never the hash.
+      const { parsePasswordHash } = await import('./auth/passwords');
+      const missing: string[] = [];
+      const invalid: { login: string; error: string }[] = [];
+      for (const u of parsed.acl.users) {
+        const login = u.login ?? u.github ?? '';
+        if (u.password === undefined) missing.push(login);
+        else {
+          const h = parsePasswordHash(u.password);
+          if (!h.ok) invalid.push({ login, error: h.error });
+        }
+      }
+      return { error: null, users: parsed.acl.users.length, passwords: { missing, invalid } };
     },
     async loadGatewaySecrets(config, credDir) {
       await (await import('./config')).loadGatewaySecrets(config, { CREDENTIALS_DIRECTORY: credDir });

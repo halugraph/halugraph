@@ -2,8 +2,9 @@ import { renderHook } from '@testing-library/react';
 import { STORAGE_SCOPE_META } from '../../shared/api';
 import type { HostedInfo } from '../../shared/types';
 import { useStore } from '../state/store';
-import { makeHosted, makeProject, makeServerState } from '../test/fixtures';
-import { dashboardHref, hostedOf, sameOriginHref, signInHref, useHostedPage } from './hosted';
+import { makeCloudMe, makeHosted, makeProject, makeServerState } from '../test/fixtures';
+import { dashboardHref, hostedOf, pushInWorkspace, sameOriginHref, signInHref, useHostedPage } from './hosted';
+import { useCloudMe } from './usage';
 
 const PAGE = { origin: 'https://halugraph.com', pathname: '/skmp/my-synth/' };
 
@@ -73,5 +74,38 @@ describe('useHostedPage (finding 15)', () => {
   it('is true with hosted info alone', () => {
     useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted() }) }) });
     expect(hostedPage()).toBe(true);
+  });
+});
+
+/**
+ * *(M7, auth: password, spec §13.8)* Push runs in the workspace (no GitHub App): the project's `hosted.push`, or —
+ * from the gateway itself, which the workspace cannot change — `GET /_/api/me` `auth: password`.
+ */
+describe('pushInWorkspace', () => {
+  afterEach(() => {
+    useStore.setState({ server: null });
+    useCloudMe.setState({ me: null, error: null });
+  });
+  const hosted = (patch: Parameters<typeof makeHosted>[0] = {}) => useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted(patch) }) }) });
+
+  it('is false locally and with the gateway pushing (auth: github, push absent or "gateway")', () => {
+    expect(pushInWorkspace()).toBe(false);
+    hosted();
+    expect(pushInWorkspace()).toBe(false);
+    hosted({ push: 'gateway' });
+    expect(pushInWorkspace()).toBe(false);
+    useCloudMe.setState({ me: makeCloudMe({ auth: 'github' }) });
+    expect(pushInWorkspace()).toBe(false);
+  });
+
+  it("is true with hosted.push 'workspace'", () => {
+    hosted({ push: 'workspace' });
+    expect(pushInWorkspace()).toBe(true);
+  });
+
+  it("is true when the gateway says auth: password, whatever the workspace says (it may leave push out)", () => {
+    hosted({ push: 'gateway' });
+    useCloudMe.setState({ me: makeCloudMe({ auth: 'password' }) });
+    expect(pushInWorkspace()).toBe(true);
   });
 });

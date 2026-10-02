@@ -1,7 +1,7 @@
 # halugraph cloud dashboard (`src/dashboard`)
 
-The pages of cloud mode that are not a project (spec §13.2, §13.3): the user's **dashboard** at `/<login>/` and
-the **admin page** at `/_/admin/`. A separate Vite entry (`vite.dashboard.config.ts`, base `/_/dash/`) built into
+The pages of cloud mode that are not a project (spec §13.2, §13.3): the user's **dashboard** at `/<login>/`,
+the **admin page** at `/_/admin/` and *(auth: password)* the **sign-in page** at `/_/signin`. A separate Vite entry (`vite.dashboard.config.ts`, base `/_/dash/`) built into
 `dist/dashboard` by `scripts/build.mjs`; the gateway serves the files at `/_/dash/…` (immutable) and `index.html`
 for both pages, under its CSP: scripts only from `/_/dash/`, **no inline script** (App.test.tsx and
 scripts/build.test.ts check the source and the build). React 19 + MUI with the project UI's theme
@@ -16,6 +16,7 @@ browser sends `Origin` itself, the identity is the session cookie. It never reac
 |---|---|
 | `/<login>/` | projects (open, create, **New project from GitHub**, rename, stop, preview link with copy and rotate, push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out |
 | `/<login>/?target=<slug>` | the same with the push target picker of `<slug>` open on its repository list — where Push sends a project without a target (`GitRemoteInfo.github.targetUrl`, the gateway's `targetPickerUrl`) and where the GitHub re-authorization comes back to (`route.test.ts` runs both links through the gateway's own functions); a slug that is not a project (renamed, in the trash) says so in a toast |
+| `/_/signin?return=<path>` | *(auth: password, spec §13.3 Password sign-in)* **Login**, **Password**, **Sign in** → `POST /_/auth/password` `{login, password, return?}` (`return` only when it is a same-site path, `returnFromSearch`), then the answer's `redirect` — through `safeRedirect` (a path on this site, never back to `/_/auth` or `/_/signin`; else `/`). 401 "Wrong login or password" (the login stays, the password is cleared and focused; never "signed out"), 429 / 503 say when to try again (`Retry-After`), 503 `cloud-acl-invalid` shows the gateway's words and hint; one attempt at a time. `GET /_/auth/login` sends the browser here in password mode |
 | `/_/admin/` | host (disk, memory, load, running workspaces, storage allocated vs budget), the ACL as loaded (valid / the error), users (role, in the ACL, workspace, usage, projects, last sign-in; **Stop** and **End sessions**), the audit log with paging. No link into anyone's dashboard or projects |
 
 Errors: a **401** sends the browser to `/_/auth/login?return=<this page>` (once, however many calls fail); a
@@ -25,15 +26,21 @@ GitHub lists need the session's in-memory user token: without it (`githubAuthori
 that comes back to the picker).
 Long actions (create, import, restart) answer 202 with an operation the page polls (`operations.ts`).
 
+*(auth: password)* With `me.auth === 'password'` there is no GitHub App: **New project from GitHub**, the push target
+column, **Push target…**, the `?target=<slug>` deep link and the GitHub authorization are hidden and GitHub is never
+asked; the empty list says to clone a project in a terminal tab into `~/projects/<name>`, and **About your data**
+says Push goes to a remote each project asks for, with a git sign-in kept in the workspace (spec §13.8).
+
 ## Files
 
 | file | what |
 |---|---|
 | `index.html`, `main.tsx` | the page (no inline script; a stylesheet paints the background) and the entry |
 | `App.tsx` | picks the page from the location (`route.ts`) inside the theme, environment and toasts |
-| `route.ts` | `routeOf(pathname)`, `targetFromSearch`, `signInUrl` (only same-site return paths), `authorizeUrl`, `newRepoUrl` — pure |
+| `route.ts` | `routeOf(pathname)` (dashboard, admin, *(auth: password)* `signin`), `targetFromSearch`, `signInUrl` (only same-site return paths), `authorizeUrl`, `newRepoUrl`; *(auth: password)* `safeRedirect`, `returnFromSearch` — pure |
+| `SignInPage.tsx` | *(auth: password)* the sign-in page (`SIGN_IN_TEXT`) |
 | `labels.ts` | `DASH_LABELS` (buttons, menu items, card titles), `TARGET_STEPS` (the push target picker's steps), `ONLY_SELECT` — the words `docs/user/cloud.md` quotes; `src/ui/panels/docs/cloud.test.ts` checks the guide quotes each one in bold — pure |
-| `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest` |
+| `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest`; *(auth: password)* `passwordSignIn` (its 401 is `WRONG_PASSWORD_TEXT`, never "signed out"), `waitText` |
 | `operations.ts` | `pollOperation` (rides out transient failures, honours Retry-After, 404 → "no longer known", abortable) |
 | `env.tsx` | `DashEnv` (api, navigate, location, clock, clipboard, intervals): `createEnv` / `browserEnv`, injected so tests need no browser |
 | `format.ts` | bytes (GB = GiB), usage summary, relative times, workspace status words, `slugFromRepo` / `uniqueSlug` — pure |
@@ -48,6 +55,7 @@ Long actions (create, import, restart) answer 202 with an operation the page pol
 npx vitest run src/dashboard                       # jsdom: pages against the fake gateway, the API client, pure helpers
 npx vitest run scripts/build.test.ts               # the real Vite build: one module script from /_/dash/, no inline script
 node scripts/screenshots-cloud.mjs <private dir>   # dark + light pictures under the gateway's real CSP (fails on a violation)
+node scripts/screenshots-cloud.mjs <dir> --only '^(signin|dashboard-password)'   # (auth: password) sign-in + no-GitHub dashboard
 npm run build:dashboard                            # dist/dashboard only
 npm run dev:cloud                                  # the real thing: halugraph-cloud dev (fake GitHub, alice = admin, bob)
 ```

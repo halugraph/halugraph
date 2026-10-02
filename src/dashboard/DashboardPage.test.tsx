@@ -500,3 +500,76 @@ describe('DashboardPage — workspace, storage, sessions', () => {
     }
   });
 });
+
+/**
+ * *(M7, auth: password, spec §13.3 "What changes without GitHub")* No GitHub App: "New project from GitHub", push
+ * targets and the GitHub authorization are hidden; Push works from the project page with the user's own git sign-in.
+ */
+describe('DashboardPage — password sign-in (auth: password)', () => {
+  const passwordMe = (extra: Parameters<typeof makeMe>[0] = {}) =>
+    makeMe({ auth: 'password', githubAuthorized: false, githubInstallUrl: '', projects: [makeProject('my-synth', { running: true }), makeProject('ideas')], ...extra });
+
+  it('hides New project from GitHub, the push target column and Push target… — and never asks GitHub', async () => {
+    const fake = makeFakeCloud({ me: passwordMe() });
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    expect(screen.getByRole('button', { name: 'New project' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New project from GitHub' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect a repository' })).toBeNull();
+    await user.click(within(row('ideas')).getByRole('button', { name: 'More actions for ideas' }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).queryByRole('menuitem', { name: 'Push target…' })).toBeNull();
+    expect(within(menu).getByRole('menuitem', { name: 'Rename…' })).toBeInTheDocument();
+    expect(fake.api.githubRepos).not.toHaveBeenCalled();
+  });
+
+  it('a target the gateway still lists (from GitHub mode) is not shown either', async () => {
+    const fake = makeFakeCloud({ me: passwordMe({ projects: [makeProject('my-synth', { target: { owner: 'alice', repo: 'my-synth', htmlUrl: 'https://github.com/alice/my-synth' } })] }) });
+    renderPage(fake);
+    await loaded();
+    expect(within(row('my-synth')).queryByRole('link', { name: 'alice/my-synth' })).toBeNull();
+  });
+
+  it.each(['ideas', 'gone-project'])('?target=%s opens nothing, says nothing and calls nothing', async (slug) => {
+    const fake = makeFakeCloud({ me: passwordMe() });
+    renderPage(fake, { location: { pathname: '/alice/', search: `?target=${slug}`, host: 'halugraph.com' } });
+    await loaded();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByTestId('toast')).toBeNull();
+    expect(fake.api.githubRepos).not.toHaveBeenCalled();
+  });
+
+  it('the empty list says how to bring a project (clone it in a terminal), not GitHub', async () => {
+    const fake = makeFakeCloud({ me: passwordMe({ projects: [] }) });
+    renderPage(fake);
+    expect(await screen.findByText(/No projects yet/)).toBeInTheDocument();
+    expect(screen.getByText(/~\/projects\//)).toBeInTheDocument();
+    expect(screen.queryByText(/from GitHub/)).toBeNull();
+  });
+
+  it('About your data: Push goes where you set it up, with your own git sign-in kept in the workspace', async () => {
+    const fake = makeFakeCloud({ me: passwordMe() });
+    renderPage(fake);
+    await loaded();
+    const about = screen.getByTestId('about');
+    expect(about).toHaveTextContent(/keeps no backups/);
+    expect(about).toHaveTextContent(/Push is your backup/);
+    expect(about).toHaveTextContent(/git sign-in/);
+    expect(about).not.toHaveTextContent(/GitHub token/);
+    expect(about).not.toHaveTextContent(/Connect each project to a GitHub repository/);
+  });
+
+  it('GitHub mode (auth absent or github) keeps everything', async () => {
+    for (const auth of [undefined, 'github' as const]) {
+      const fake = makeFakeCloud({ me: makeMe(auth ? { auth } : {}) });
+      const { unmount } = renderPage(fake);
+      await loaded();
+      expect(screen.getByRole('button', { name: 'New project from GitHub' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Connect a repository' })).toBeInTheDocument();
+      expect(screen.getByTestId('about')).toHaveTextContent(/GitHub token/);
+      unmount();
+    }
+  });
+});

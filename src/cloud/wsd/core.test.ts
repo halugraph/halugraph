@@ -42,13 +42,14 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
   let logs: string[];
   let denied: { value: boolean };
 
-  const make = (over: Partial<Parameters<typeof createWsdCore>[0]> = {}) => {
-    const config: Pick<CloudConfig, 'docker' | 'store' | 'limits' | 'limitsMax' | 'version'> = {
+  const make = (over: Partial<Parameters<typeof createWsdCore>[0]> = {}, configOver: Partial<Pick<CloudConfig, 'auth' | 'publicUrl'>> = {}) => {
+    const config: Pick<CloudConfig, 'docker' | 'store' | 'limits' | 'limitsMax' | 'version'> & Partial<Pick<CloudConfig, 'auth' | 'publicUrl'>> = {
       docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1', '9.9.9.9'], slice: 'halugraph-ws.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/unused' },
       store,
       limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 },
       limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 },
       version: '0.7.0',
+      ...configOver,
     };
     const volumes = createVolumeManager({ store, uidBase: 2000000, runner: host.runner, probe: host.probe, expectedOwner: process.getuid!(), clock: { now: () => 0 }, sleep: async () => undefined });
     const runner = nf.runner;
@@ -102,6 +103,22 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     const st = JSON.parse(await fsp.readFile(path.join(dir, 'store', 'wsd-state.json'), 'utf8'));
     expect(st.users['1001'].seq).toBe(7);
     expect((await fsp.stat(path.join(dir, 'store', 'wsd-state.json'))).mode & 0o777).toBe(0o600);
+  });
+
+  it('auth: password: the supervisor gets --public-host <host of public_url> (a password user\'s user.email host, spec §13.4); auth: github none', async () => {
+    const cmdOf = () => (fake.find('POST', /^\/containers\/create$/).at(-1)!.body as { Cmd: string[] }).Cmd;
+    await core.ensureWorkspace(REQ);
+    expect(cmdOf()).not.toContain('--public-host');
+    await core.stopWorkspace(REQ.user, 'test');
+    // the gateway's config (auth, public_url) reaches wsd's core
+    core = make({}, { auth: 'github', publicUrl: 'https://halugraph.com' });
+    await core.ensureWorkspace(REQ);
+    expect(cmdOf()).not.toContain('--public-host');
+    await core.stopWorkspace(REQ.user, 'test');
+    core = make({}, { auth: 'password', publicUrl: 'https://Demo.Halugraph.com:8443' });
+    const PW = { ...REQ, user: 2 ** 50 + 1, seq: 8, login: 'alice', name: undefined };
+    await core.ensureWorkspace(PW);
+    expect(cmdOf().slice(-4)).toEqual(['--login', 'alice', '--public-host', 'demo.halugraph.com']);
   });
 
   it('a running workspace of the same version is reused; another version is replaced with a new key', async () => {

@@ -15,14 +15,15 @@
  * get SIGTERM.
  *
  * `startWsd` serves any `WsdCore` on one socket (tests drive it with fakes); `serveWsd` is the daemon's sequence
- * over its parts; `runWsd` builds the real parts from cloud.yaml and the `github-app-key` credential.
+ * over its parts; `runWsd` builds the real parts from cloud.yaml and the `github-app-key` credential (`githubAppKey`:
+ * with `auth: password` a loaded one is ignored — there is no App — and wsd runs no jobs).
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { cloudPlatformProblem } from '../../shared/cloudNames';
-import type { Clock } from '../contracts';
+import type { Clock, CloudConfig } from '../contracts';
 import { MAX_BUNDLE_BYTES, readLine } from '../job/protocol';
 import { createWsdCore, type WsdCore } from './core';
 import { createDockerClient, DOCKER_SOCKET } from './docker';
@@ -347,6 +348,27 @@ export async function serveWsd(o: ServeWsdOptions): Promise<void> {
   log('wsd: stopped (workspaces keep running)');
 }
 
+/**
+ * The GitHub App key wsd signs its jobs with (the `github-app-key` credential in `credDir`), or null: then wsd runs no
+ * push, pull or import jobs (they answer `not-configured`). With `auth: password` (spec §13.3 Password sign-in) there
+ * is no App — cloud.yaml's `github:` block is the inert one, which `createGithubApp` refuses (app_id 0) — so a
+ * credential still loaded (a deployment switched from GitHub, a missing drop-in) is ignored with one log line and never
+ * read, and wsd starts as usual: Push runs in the user's workspace.
+ */
+export async function githubAppKey(config: Pick<CloudConfig, 'auth'>, credDir: string | undefined, log: (line: string) => void): Promise<string | null> {
+  const keyFile = credDir ? path.join(credDir, 'github-app-key') : null;
+  const loaded = keyFile !== null && fs.existsSync(keyFile);
+  if (config.auth === 'password') {
+    log(loaded ? 'wsd: auth: password — the github-app-key credential is ignored (no GitHub App: jobs answer not-configured; Push runs in the workspace)' : 'wsd: auth: password — no GitHub App jobs (Push runs in the workspace)');
+    return null;
+  }
+  if (!loaded) {
+    log('wsd: no github-app-key credential: push, pull and import are unavailable');
+    return null;
+  }
+  return await fsp.readFile(keyFile, 'utf8');
+}
+
 const USAGE = 'usage: halugraph-cloud wsd [--config <cloud.yaml>]';
 
 /** `halugraph-cloud wsd` → exit code (runs until SIGTERM / SIGINT). */
@@ -378,13 +400,13 @@ export async function runWsd(argv: string[], env: NodeJS.ProcessEnv = process.en
     const gid = groupId(await fsp.readFile('/etc/group', 'utf8'), 'halugraph');
     if (gid === null) throw new Error('the system group "halugraph" does not exist (see deploy/ornio/README.md)');
     let jobs: JobRunner | null = null;
-    const credDir = env.CREDENTIALS_DIRECTORY;
-    const keyFile = credDir ? path.join(credDir, 'github-app-key') : null;
     const docker = createDockerClient(DOCKER_SOCKET);
     if (!(await docker.ping())) throw new Error(`Docker does not answer on ${DOCKER_SOCKET}`);
     const runner = execRunner();
-    if (keyFile && fs.existsSync(keyFile)) {
-      const githubApp = createGithubApp({ appId: config.github.appId, privateKeyPem: await fsp.readFile(keyFile, 'utf8'), apiUrl: config.github.apiUrl, clock });
+    // auth: password: no App (a left-over github-app-key is ignored, never handed to createGithubApp with app_id 0)
+    const appKey = await githubAppKey(config, env.CREDENTIALS_DIRECTORY, log);
+    if (appKey !== null) {
+      const githubApp = createGithubApp({ appId: config.github.appId, privateKeyPem: appKey, apiUrl: config.github.apiUrl, clock });
       jobs = createJobRunner({
         gitUrl: config.github.gitUrl,
         githubApp,
@@ -393,8 +415,6 @@ export async function runWsd(argv: string[], env: NodeJS.ProcessEnv = process.en
         clock,
         log,
       });
-    } else {
-      log('wsd: no github-app-key credential: push, pull and import are unavailable');
     }
     const volumes = createVolumeManager({ store: config.store, uidBase: config.docker.uidBase, runner, clock });
     const firewall = createFirewall({ runner, extraBlocked: config.firewall.extraBlocked, log });

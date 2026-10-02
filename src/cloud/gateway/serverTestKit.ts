@@ -54,6 +54,7 @@ export function cloudConfig(dataDir: string, over: Partial<CloudConfig> = {}): C
     dataDir,
     aclPath: path.join(dataDir, 'acl.yaml'),
     insecureDev: true,
+    auth: 'github',
     // the process backend talks only to a loopback GitHub (spec §13.1)
     github: { appId: 1, appSlug: 'halugraph', clientId: 'Iv1.test', apiUrl: 'http://127.0.0.1:1', webUrl: 'http://127.0.0.1:1', gitUrl: 'http://127.0.0.1:1' },
     backend: 'process',
@@ -299,6 +300,8 @@ export interface KitOptions {
   unix?: boolean;
   /** The gateway's clock (default the system's). */
   clock?: Clock;
+  /** Leave these dependencies to startGateway's factories (e.g. `github`: the GitHub user API of the configured auth). */
+  defaultDeps?: (keyof GatewayDeps)[];
 }
 
 /** skmp (id 1, admin) with projects synth + drums; anna (id 2) with project synth; eve (3) is denied by the ACL. */
@@ -351,6 +354,7 @@ export async function startKit(o: KitOptions = {}): Promise<Kit> {
     workspaces: ws,
     operations: {} as GatewayDeps['operations'],
   };
+  for (const name of o.defaultDeps ?? []) delete deps[name];
   const gw = await startGateway({
     config,
     secrets: { githubClientSecret: 's', sessionKey: new Uint8Array(32) },

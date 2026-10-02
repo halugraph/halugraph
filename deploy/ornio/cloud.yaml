@@ -4,6 +4,7 @@ preview_same_site: false
 listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
 data_dir: /var/lib/halugraph
 acl: /etc/halugraph/acl.yaml
+auth: github                            # or password (demos: §13.3 Password sign-in; no github: block needed)
 github: { app_id: 123456, app_slug: halugraph, client_id: Iv23…, api_url: https://api.github.com,
           web_url: https://github.com, git_url: https://github.com }
 backend: docker

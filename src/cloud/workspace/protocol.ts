@@ -92,7 +92,7 @@ export function maxIso(values: readonly (string | null | undefined)[]): string |
   return best;
 }
 
-/** `user.email` of a workspace: GitHub's noreply address (spec §13.4). */
+/** `user.email` of a GitHub user's workspace: GitHub's noreply address (spec §13.4; a password user: `home.ts` `workspaceEmail`). */
 export function noreplyEmail(id: number, login: string): string {
   return `${id}+${login}@users.noreply.github.com`;
 }
@@ -293,6 +293,11 @@ function isOrigin(v: unknown): v is string {
 // eslint-disable-next-line no-control-regex
 const hasControl = (s: string): boolean => /[\u0000-\u001f\u007f]/.test(s);
 
+/** Where Push runs (`SupervisorStartOptions.push`, `HostedInfo.push`): exactly `gateway` or `workspace`. */
+function isPushMode(v: unknown): v is 'gateway' | 'workspace' {
+  return v === 'gateway' || v === 'workspace';
+}
+
 /** Check the body of `POST /control/projects/<slug>/start`. */
 export function asStartOptions(v: unknown, slug: string): { ok: true; value: StartOptionsIn } | { ok: false; error: string } {
   const bad = (field: string): { ok: false; error: string } => ({ ok: false, error: `invalid start options: ${field}` });
@@ -309,6 +314,12 @@ export function asStartOptions(v: unknown, slug: string): { ok: true; value: Sta
   if (!isOrigin(v.publicOrigin)) return bad('publicOrigin');
   if (typeof v.maxAttachmentMb !== 'number' || !(v.maxAttachmentMb > 0 && v.maxAttachmentMb <= 95)) return bad('maxAttachmentMb');
   if (v.codexSandbox !== 'none' && v.codexSandbox !== 'native') return bad('codexSandbox');
+  // auth: password (spec §13.8): where Push runs — the gateway sends it top level and in `hosted`; either is enough,
+  // both must agree, and the result carries it in both places (absent: the project server's default, `gateway`)
+  if (h.push !== undefined && !isPushMode(h.push)) return bad('hosted.push');
+  if (v.push !== undefined && !isPushMode(v.push)) return bad('push');
+  if (h.push !== undefined && v.push !== undefined && h.push !== v.push) return bad('push (contradicts hosted.push)');
+  const push = v.push ?? h.push;
   const hosted: HostedInfo = {
     publicUrl: h.publicUrl as string,
     basePath: h.basePath,
@@ -319,7 +330,9 @@ export function asStartOptions(v: unknown, slug: string): { ok: true; value: Sta
     signInUrl: h.signInUrl as string,
     version: h.version,
   };
+  if (push !== undefined) hosted.push = push;
   const value: StartOptionsIn = { hosted, previewBaseUrl: v.previewBaseUrl, publicOrigin: v.publicOrigin, maxAttachmentMb: v.maxAttachmentMb, codexSandbox: v.codexSandbox };
+  if (push !== undefined) value.push = push;
   if (v.maxRunningProjects !== undefined) {
     if (typeof v.maxRunningProjects !== 'number' || !Number.isInteger(v.maxRunningProjects) || v.maxRunningProjects < 1 || v.maxRunningProjects > MAX_RUNNING_PROJECTS_CAP) return bad('maxRunningProjects');
     value.maxRunningProjects = v.maxRunningProjects;

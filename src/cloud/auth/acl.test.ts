@@ -7,7 +7,8 @@ import path from 'node:path';
 import { makeRng } from '../../shared/testHelpers';
 import type { AclLoad } from '../contracts';
 import { parseWsdRequest } from '../wsd/protocol';
-import { ACL_LIMIT_MIN, createAclSource, decideAcl, effectiveLimits, parseAcl } from './acl';
+import { ACL_LIMIT_MIN, aclEntryFingerprint, createAclSource, decideAcl, effectiveLimits, parseAcl, readAclFile, yamlProblemText } from './acl';
+import { hashPasswordSync, PASSWORD_ID_BASE } from './passwords';
 import { testConfig } from './testConfig';
 import { manualTimers } from './testTimers';
 
@@ -205,6 +206,298 @@ describe('decideAcl (spec §13.3)', () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// auth: password — the ACL is also the password file (spec §13.3 Password sign-in)
+
+/** Cheap hashes for the tests (N 2^14; real ones use 2^15). */
+const H1 = hashPasswordSync('alice-demo', { n: 16384 });
+const H2 = hashPasswordSync('bob-demo', { n: 16384 });
+const PW_EXAMPLE = `# /etc/halugraph/acl.yaml — root:halugraph 0640 (auth: password)
+version: 1
+users:
+  - login: alice
+    password: ${H1}
+    role: admin
+  - login: bob
+    password: ${H2}
+    quota_gb: 20
+`;
+
+function badPw(text: string) {
+  const r = parseAcl(text, MAX, 'password');
+  if (r.ok) throw new Error(`expected invalid: ${text}`);
+  return r;
+}
+
+describe('parseAcl with auth: password (spec §13.3 Password sign-in)', () => {
+  it('parses the example of the spec (with real hashes): login, password hash, role and limits; admins need no id', () => {
+    expect(parseAcl(PW_EXAMPLE, MAX, 'password')).toEqual({
+      ok: true,
+      acl: {
+        version: 1,
+        users: [
+          { login: 'alice', password: H1, role: 'admin', overrides: {} },
+          { login: 'bob', password: H2, role: 'user', overrides: { quotaGb: 20 } },
+        ],
+      },
+    });
+  });
+
+  it('the spec example as printed (placeholder hashes) is invalid, like any text that is not a hash', () => {
+    const r = badPw('version: 1\nusers:\n  - login: alice\n    password: scrypt$32768$8$1$<salt base64>$<hash base64>\n');
+    expect(r.error).toMatch(/^4:15: password: the salt must be 16 bytes/);
+  });
+
+  it('an entry without a password is valid (that user cannot sign in until acl passwd sets one)', () => {
+    expect(parseAcl('version: 1\nusers:\n  - login: carol\n', MAX, 'password')).toEqual({ ok: true, acl: { version: 1, users: [{ login: 'carol', role: 'user', overrides: {} }] } });
+  });
+
+  it('the kind follows auth: a GitHub entry in a password file is invalid, with line:column and what to do', () => {
+    const r = badPw(`version: 1\nusers:\n  - login: alice\n    password: ${H1}\n  - github: skmp\n    id: 1234567\n`);
+    expect([r.line, r.column]).toEqual([5, 5]);
+    expect(r.error).toMatch(/^5:5: github: is for auth: github.*auth: password.*login: and password:/);
+    expect(badPw('version: 1\nusers:\n  - login: alice\n    id: 5\n').error).toMatch(/^4:5: id: is for GitHub users/);
+  });
+
+  it('…and a password entry in a GitHub ACL is invalid', () => {
+    const r = bad(`version: 1\nusers:\n  - github: skmp\n    id: 1\n  - login: alice\n    password: ${H1}\n`);
+    expect([r.line, r.column]).toEqual([5, 5]);
+    expect(r.error).toMatch(/^5:5: login: and password: are for auth: password.*cloud\.yaml.*github: <login>/);
+    expect(bad(`version: 1\nusers:\n  - github: skmp\n    password: ${H1}\n`).error).toMatch(/^4:5: login: and password: are for auth: password/);
+    // the default kind is github
+    expect(parseAcl(PW_EXAMPLE, MAX).ok).toBe(false);
+    expect(parseAcl(SPEC_EXAMPLE, MAX, 'github').ok).toBe(true);
+    expect(parseAcl(SPEC_EXAMPLE, MAX, 'password').ok).toBe(false);
+  });
+
+  it('logins follow LOGIN_RE (they become URLs) and are unique ignoring case', () => {
+    for (const login of ['-bad', 'sköll', '"a b"', '""', 'x'.repeat(40), '_x', 'a/b', '"alice\\n"', '..'])
+      expect(badPw(`version: 1\nusers:\n  - login: ${login}\n`).error, login).toMatch(/^3:\d+: .*(not a valid login|login must be)/);
+    expect(badPw('version: 1\nusers:\n  - login: 123\n').error).toMatch(/login must be a string.*quote/);
+    expect(parseAcl('version: 1\nusers:\n  - login: "123"\n  - login: a_b1\n  - login: x-y\n', MAX, 'password').ok).toBe(true);
+    expect(badPw('version: 1\nusers:\n  - login: alice\n  - login: ALICE\n').error).toMatch(/^4:5: .*"ALICE".*twice/);
+    expect(badPw(`version: 1\nusers:\n  - password: ${H1}\n`).error).toMatch(/^3:5: a user needs login:/);
+    expect(badPw('version: 1\nusers:\n  - role: admin\n').error).toMatch(/^3:5: a user needs login:/);
+  });
+
+  it('checks every hash at load: format and bounds, with line:column — never echoing the hash', () => {
+    const secretish = 'scrypt$32768$8$1$U0VDUkVULVNBTFQtMTIzNA==$notbase64!!';
+    const r = badPw(`version: 1\nusers:\n  - login: alice\n    password: ${secretish}\n`);
+    expect(r.error).toMatch(/^4:15: password: the hash must be 32 bytes/);
+    expect(r.error).not.toContain('U0VDUkVULVNBTFQtMTIzNA');
+    expect(badPw(`version: 1\nusers:\n  - login: alice\n    password: ${H1.replace('$16384$', '$1024$')}\n`).error).toMatch(/^4:15: password: N must be a power of two/);
+    expect(badPw(`version: 1\nusers:\n  - login: alice\n    password: ${H1.replace('$8$1$', '$8$9$')}\n`).error).toMatch(/p must be/);
+    expect(badPw('version: 1\nusers:\n  - login: alice\n    password: hunter2hunter2\n').error).not.toContain('hunter2');
+    // a YAML error on the hash's line never quotes the line either
+    const unterminated = badPw(`version: 1\nusers:\n  - login: alice\n    password: "${H1}\n`).error;
+    expect(unterminated).not.toContain(H1.split('$')[5]);
+    expect(unterminated).not.toContain(H1.split('$')[4]);
+    for (const v of ['42', 'null', '""', '[a]', '{a: 1}']) expect(badPw(`version: 1\nusers:\n  - login: alice\n    password: ${v}\n`).error, v).toMatch(/password must be a hash/);
+  });
+
+  it('never quotes any part of a password line — a plaintext password pasted by mistake (a YAML tag, a block header, a bad escape, flow style …) stays out of every error', () => {
+    const S = 'Hunter2Secret';
+    const cases = [
+      `password: !${S}`, `password: !!${S}`, `password: ${S}: x`, `password: "${S}`, `password: '${S}`, `password: [${S}`, `password: {${S}`,
+      `password: @${S}`, `password: \`${S}`, `password: %${S}`, `password: &${S} x`, `password: *${S}`, `password: ${S}\n    ${S}2: y`,
+      `password: - ${S}`, `password: ? ${S}`, `password: ${S} # c`, `password: "${S}\\q"`, `password: !<${S}> x`, `password: ${S}\t`,
+      `password: |\n      ${S}`, `password: ${S}, x`, `password: >-\n  ${S}`, `password: "\\x${S}"`, `password: ${S}]`, `password: ${S}}`, `password: !${S} x`,
+      `${S}: x`, `password:\n      ${S}: y`, `password: ${S}\n  - z`, `password: "${S}" x`, `password: '${S}' x`, `password: ${S}\n${S}`,
+      `password: "ab\n      c\\q${S}"`, `password: |${S}\n      x`, `password: >${S}`, `password: "\\u${S}"`, `password: ${S} : x`, `password: ${S}"`,
+      `password: [a, ${S}: b: c]`, `password: {a: ${S}`, `password: "a" ${S}`, `password ${S}`, `password: !!str ${S}`, `password: !!binary ${S}`,
+      `password: ${S}\n    password: ${S}`, `password: &a ${S}\n    role: *a`, `password: ${S}\n    ${S}`, `PASSWORD: ${S}`, `"password": !${S}`,
+    ];
+    const parts = Array.from({ length: S.length - 3 }, (_, i) => S.slice(i, i + 4));
+    for (const c of cases)
+      for (const text of [`version: 1\nusers:\n  - login: alice\n    ${c}\n`, `version: 1\nusers:\n  - {login: alice, ${c.replace(/\n/g, ' ')}}\n`]) {
+        const r = parseAcl(text, MAX, 'password');
+        expect(r.ok, text).toBe(false);
+        if (!r.ok) for (const part of parts) expect(r.error, `${JSON.stringify(text)} → ${r.error}`).not.toContain(part);
+      }
+    // what they say instead (still with line:column)
+    expect(badPw(`version: 1\nusers:\n  - login: alice\n    password: !${S}\n`).error).toBe('4:15: tags (!name) are not allowed in the ACL');
+    expect(badPw(`version: 1\nusers:\n  - login: alice\n    password: |${S}\n`).error).toMatch(/^4:\d+: password: not valid YAML here \(the value is not shown\)/);
+    expect(badPw(`version: 1\nusers:\n  - login: alice\n    ${S}: x\n`).error).toMatch(/^4:5: unknown key \(not shown: keys here are plain words; allowed: login, password/);
+    // on a password line (flow style) what a schema error would quote is left out, the rest stays
+    expect(badPw(`version: 1\nusers:\n  - {login: alice, password: ${H1}}\n  - {login: ALICE, password: ${H2}}\n`).error).toBe(
+      '4:5: the user (not shown) is listed twice (logins are compared ignoring case)',
+    );
+    // tags are refused everywhere, and a key that is a plain word is still named
+    expect(badPw('version: 1\nusers:\n  - login: alice\n    role: !admin user\n').error).toBe('4:11: tags (!name) are not allowed in the ACL');
+    expect(badPw('version: 1\nusers:\n  - login: alice\n    Role: admin\n').error).toMatch(/^4:5: unknown key "Role"/);
+  });
+
+  it('YAML library messages that quote the source never reach an error — on any line (a password under a misspelled key, a directive line): fixed texts, line:column kept', () => {
+    const S = 'Qz7Hunter2Secret';
+    const parts = Array.from({ length: S.length - 3 }, (_, i) => S.slice(i, i + 4));
+    const user = (line: string) => `version: 1\nusers:\n  - login: alice\n    ${line}\n`;
+    const cases = [
+      // block scalar headers with extra characters, under keys that are not "password"
+      ...['passwd', 'pasword', 'pw', 'secret', 'pass'].flatMap((k) => ['|', '>', '|-', '>+', '|2'].map((h) => user(`${k}: ${h}${S}`))),
+      user(`pw: |-${S}\n      x`),
+      `secret: >${S}\nversion: 1\nusers: []\n`,
+      `version: 1\nusers:\n  - {login: alice, passwd: |${S}}\n`,
+      // directives: an unknown one, a YAML version that is no version, a pasted line that starts with %
+      `%${S}\n---\nversion: 1\nusers: []\n`,
+      `%${S} more words\n---\nversion: 1\nusers: []\n`,
+      `%YAML ${S}\n---\nversion: 1\nusers: []\n`,
+      `%YAML 1.1 ${S}\n---\nversion: 1\nusers: []\n`,
+      `%TAG ${S}\n---\nversion: 1\nusers: []\n`,
+      // escapes that quote what follows them
+      ...['\\U', '\\u', '\\x', '\\q', '\\'].map((e) => user(`passwd: "${e}${S}"`)),
+      // what the lexer cannot read ("Not a YAML token: …"), and the parser's errors that add the token's text
+      user(`passwd: |\t${S}[*`),
+      `version: 1\nusers: | ,${S}/~\n  - login: alice\n`,
+      user(`passwd: ]${S}`),
+      user(`passwd: ${S}\u0001`),
+      `${S}\u0001\nversion: 1\nusers: []\n`,
+    ];
+    for (const text of cases)
+      for (const kind of ['password', 'github'] as const) {
+        const r = parseAcl(text, MAX, kind);
+        expect(r.ok, text).toBe(false);
+        if (!r.ok) {
+          for (const part of parts) expect(r.error, `${kind} ${JSON.stringify(text)} → ${r.error}`).not.toContain(part);
+          expect(r.error, text).toMatch(/^\d+:\d+: /);
+        }
+      }
+    // a password pasted after the login (a list of "user password" lines) is not shown; a one-word typo still is
+    for (const kind of ['password', 'github'] as const) {
+      const key = kind === 'password' ? 'login' : 'github';
+      const r = parseAcl(`version: 1\nusers:\n  - ${key}: alice ${S}\n`, MAX, kind);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.error).toMatch(/^3:\d+: the value \(not shown: a login is one word\) is not a (valid|GitHub) login/);
+        for (const part of parts) expect(r.error).not.toContain(part);
+      }
+      expect((parseAcl(`version: 1\nusers:\n  - ${key}: alice.x\n`, MAX, kind) as { error: string }).error).toMatch(/^3:\d+: "alice.x" is not a/);
+    }
+    // every library message that carries source text is replaced, whatever the input that brings it (yamlProblemText)
+    for (const [code, message] of [
+      ['UNEXPECTED_TOKEN', `Block scalar header includes extra characters: |${S}`],
+      ['BAD_DIRECTIVE', `Unknown directive %${S}`],
+      ['BAD_DIRECTIVE', `Unsupported YAML version ${S}`],
+      ['BAD_DQ_ESCAPE', `Invalid escape sequence \\U${S.slice(0, 8)}`],
+      ['UNEXPECTED_TOKEN', `Not a YAML token: ${S}`],
+      ['UNEXPECTED_TOKEN', `Not a YAML token: ${S}: "${S}"`],
+      ['UNEXPECTED_TOKEN', `Unexpected scalar token in YAML stream: "${S}"`],
+      ['UNEXPECTED_TOKEN', `Unexpected flow-seq-end token in YAML document: "]${S}"`],
+      ['UNEXPECTED_TOKEN', `Unexpected ${S} in collection`],
+      ['BAD_PROP_ORDER', `Anchors and tags must be after the ${S} indicator`],
+      ['RESOURCE_EXHAUSTION', `Maximum call stack size exceeded ${S}`],
+      ['NEW_CODE', `Something new: ${S}`],
+      ['not a code', S],
+    ]) {
+      const text = yamlProblemText(code, message);
+      for (const part of parts) expect(text, `${code} ${message} → ${text}`).not.toContain(part);
+      expect(text).toMatch(/not shown/);
+    }
+    expect(yamlProblemText('UNEXPECTED_TOKEN', 'Unexpected flow-seq-end token in YAML stream: "]"')).toBe('Unexpected flow-seq-end token in YAML stream: "]"');
+    expect(yamlProblemText('MISSING_CHAR', 'Missing , or : between flow map items')).toBe('Missing , or : between flow map items');
+    expect(yamlProblemText('RESOURCE_EXHAUSTION', 'x')).toBe('not valid YAML here (resource exhaustion; the text is not shown)');
+    // the verifier's examples, word for word
+    expect(badPw(user(`passwd: |${S}`)).error).toBe('4:14: a block scalar header (| or >) with extra characters (not shown)');
+    expect(badPw(`%${S}\n---\nversion: 1\nusers: []\n`).error).toBe('1:1: a directive the ACL does not take (not shown): it allows only %YAML 1.2');
+    expect(badPw(`%YAML 2.0\n---\nversion: 1\nusers: []\n`).error).toBe('1:7: a directive the ACL does not take (not shown): it allows only %YAML 1.2');
+    expect(badPw(user(`passwd: "\\U${S}"`)).error).toBe('4:14: an escape sequence (\\…) that is not valid in a double-quoted string (not shown)');
+    // library messages that quote nothing still say what is wrong
+    expect(bad('version: 1\nusers:\n  - github: a\n    github: b\n').error).toBe('4:5: Map keys must be unique');
+    expect(bad('version: 1\nusers:\n  - github: "a\n').error).toBe('4:1: Missing closing "quote');
+    expect(bad('version: 1\nusers:\n  - {github: a} x\n').error).toBe('3:17: Unexpected scalar at node end');
+    expect(bad('version: 1\nusers: []\n]\n').error).toBe('3:1: Unexpected flow-seq-end token in YAML stream: "]"');
+    expect(badPw(user(`passwd: |\t${S}[*`)).error).toMatch(/^4:\d+: (not valid YAML here \(unexpected token; the text is not shown\)|a block scalar header \(\| or >\) with extra characters \(not shown\))$/);
+    expect(bad('version: 1\nusers:\n  - github: a\n   x\n').error).toMatch(/^4:\d+: [A-Z][a-z]/);
+    expect(bad('version: 1\nusers: [a\n').error).toMatch(/^\d+:\d+: Flow sequence (must end|in block collection must be sufficiently indented and end) with a \]$/);
+  });
+
+  it('limits and roles are checked as for GitHub entries', () => {
+    expect(badPw('version: 1\nusers:\n  - login: a\n    quota_gb: 201\n').error).toMatch(/^4:15: quota_gb must be/);
+    expect(badPw('version: 1\nusers:\n  - login: a\n    role: root\n').error).toMatch(/role must be admin or user/);
+    expect(badPw('version: 1\nusers:\n  - login: a\n    pasword: x\n').error).toMatch(/^4:5: unknown key "pasword" \(allowed: login, password, role/);
+  });
+
+  it('never throws on random input (seeded)', () => {
+    const seed = 8128;
+    const rng = makeRng(seed);
+    const alphabet = ['version', 'users', 'login', 'password', 'github', 'id', 'role', ':', ' ', '\n', '- ', '  ', '{', '}', '1', 'admin', '"', H1, 'scrypt$', '$'];
+    for (let i = 0; i < 2000; i++) {
+      let s = '';
+      const n = rng.int(40);
+      for (let j = 0; j < n; j++) s += rng.pick(alphabet);
+      expect(() => parseAcl(s, MAX, 'password'), `seed ${seed} input ${JSON.stringify(s)}`).not.toThrow();
+    }
+  });
+});
+
+describe('aclEntryFingerprint: the entry that decides a user, for standing revocations (spec §13.3)', () => {
+  const gh = (t: string) => {
+    const r = parseAcl(t, MAX);
+    if (!r.ok) throw new Error(r.error);
+    return r.acl;
+  };
+  const pw = (t: string) => {
+    const r = parseAcl(t, MAX, 'password');
+    if (!r.ok) throw new Error(r.error);
+    return r.acl;
+  };
+  it('finds the entry decideAcl uses: by id (also after a rename), else by login ignoring case; none → "none"', () => {
+    const acl = gh('version: 1\nusers:\n  - github: skmp\n    id: 7\n  - github: Artist\n');
+    const pinned = aclEntryFingerprint(acl, { id: 7, login: 'skmp' });
+    expect(pinned).toMatch(/^[0-9a-f]{64}$/);
+    expect(aclEntryFingerprint(acl, { id: 7, login: 'renamed' })).toBe(pinned);
+    expect(aclEntryFingerprint(acl, { id: 99, login: 'artist' })).toBe(aclEntryFingerprint(acl, { id: 98, login: 'ARTIST' }));
+    expect(aclEntryFingerprint(acl, { id: 99, login: 'artist' })).not.toBe(pinned);
+    expect(aclEntryFingerprint(acl, { id: 5, login: 'nobody' })).toBe('none');
+    // a GitHub entry never stands for a password user, nor the other way round
+    expect(aclEntryFingerprint(acl, { id: PASSWORD_ID_BASE + 1, login: 'artist' })).toBe('none');
+    const p = pw(`version: 1\nusers:\n  - login: artist\n    password: ${H1}\n`);
+    expect(aclEntryFingerprint(p, { id: 99, login: 'artist' })).toBe('none');
+    expect(aclEntryFingerprint(p, { id: PASSWORD_ID_BASE + 1, login: 'Artist' })).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('changes with what the entry says (role, limits, id, password), not with comments, key order or the login’s case', () => {
+    const base = pw(`version: 1\nusers:\n  - login: alice\n    password: ${H1}\n    role: admin\n    quota_gb: 5\n`);
+    const who = { id: PASSWORD_ID_BASE + 1, login: 'alice' };
+    const f = aclEntryFingerprint(base, who);
+    expect(aclEntryFingerprint(pw(`# c\nversion: 1\nusers:\n  - quota_gb: 5 # five\n    role: admin\n    password: ${H1}\n    login: ALICE\n`), who)).toBe(f);
+    expect(aclEntryFingerprint(pw(`version: 1\nusers:\n  - login: bob\n  - login: alice\n    password: ${H1}\n    role: admin\n    quota_gb: 5\n`), who)).toBe(f);
+    for (const t of [
+      `version: 1\nusers:\n  - login: alice\n    password: ${H2}\n    role: admin\n    quota_gb: 5\n`,
+      `version: 1\nusers:\n  - login: alice\n    password: ${H1}\n    quota_gb: 5\n`,
+      `version: 1\nusers:\n  - login: alice\n    password: ${H1}\n    role: admin\n    quota_gb: 6\n`,
+      `version: 1\nusers:\n  - login: alice\n    role: admin\n    quota_gb: 5\n`,
+    ])
+      expect(aclEntryFingerprint(pw(t), who), t).not.toBe(f);
+    const ghBase = aclEntryFingerprint(gh('version: 1\nusers:\n  - github: skmp\n'), { id: 7, login: 'skmp' });
+    expect(aclEntryFingerprint(gh('version: 1\nusers:\n  - github: skmp\n    id: 7\n'), { id: 7, login: 'skmp' })).not.toBe(ghBase);
+  });
+});
+
+describe('decideAcl with password entries (spec §13.3)', () => {
+  const acl = (parseAcl(PW_EXAMPLE, MAX, 'password') as { ok: true; acl: import('../contracts').Acl }).acl;
+  const pw = (n: number) => PASSWORD_ID_BASE + n;
+
+  it('a password user (an id of the password range) matches by login ignoring case, with role and limits', () => {
+    expect(decideAcl(acl, { id: pw(1), login: 'Alice' }, config)).toEqual({ allowed: true, role: 'admin', limits: effectiveLimits(config, {}) });
+    expect(decideAcl(acl, { id: pw(2), login: 'bob' }, config)).toMatchObject({ allowed: true, role: 'user', limits: { quotaBytes: 20 * GIB } });
+    expect(decideAcl(acl, { id: pw(3), login: 'carol' }, config)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+  });
+
+  it('a password entry never matches a GitHub profile of the same login (a switch from auth: github keeps old sessions out)', () => {
+    expect(decideAcl(acl, { id: 1234567, login: 'alice' }, config)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+    expect(decideAcl(acl, { id: PASSWORD_ID_BASE, login: 'alice' }, config)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+  });
+
+  it('a GitHub entry never matches a password profile of the same login (a switch to auth: github)', () => {
+    const gh = (parseAcl('version: 1\nusers:\n  - github: alice\n  - github: skmp\n    id: 1234567\n', MAX) as { ok: true; acl: import('../contracts').Acl }).acl;
+    expect(decideAcl(gh, { id: 77, login: 'alice' }, config)).toMatchObject({ allowed: true });
+    expect(decideAcl(gh, { id: pw(1), login: 'alice' }, config)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+    expect(decideAcl(gh, { id: pw(1), login: 'skmp' }, config)).toMatchObject({ allowed: false });
+    // 2^50 itself is no GitHub id either (and no password user's: n ≥ 1)
+    expect(decideAcl(gh, { id: PASSWORD_ID_BASE, login: 'alice' }, config)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 
 const POSIX = process.platform !== 'win32';
 const ME = process.getuid?.() ?? -1;
@@ -226,8 +519,38 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, file);
   };
-  const source = (over: { insecureDev?: boolean } = {}, timers = manualTimers()) =>
-    createAclSource({ path: file, config: testConfig({ aclPath: file, insecureDev: over.insecureDev ?? true }), clock: timers.clock, log: () => undefined, timers });
+  const source = (over: { insecureDev?: boolean; auth?: 'github' | 'password' } = {}, timers = manualTimers()) =>
+    createAclSource({
+      path: file,
+      config: testConfig({ aclPath: file, insecureDev: over.insecureDev ?? true, auth: over.auth ?? 'github' }),
+      clock: timers.clock,
+      log: () => undefined,
+      timers,
+    });
+
+  it('auth: password reads the file as a password file; a GitHub ACL there is invalid (and the other way round)', async () => {
+    write(PW_EXAMPLE);
+    const pwSource = source({ auth: 'password' });
+    const load = await pwSource.reload();
+    expect(load).toMatchObject({ ok: true, acl: { users: [{ login: 'alice', role: 'admin' }, { login: 'bob' }] } });
+    expect(pwSource.decide({ id: PASSWORD_ID_BASE + 1, login: 'alice' })).toMatchObject({ allowed: true, role: 'admin' });
+    expect(pwSource.decide({ id: 1234567, login: 'alice' })).toMatchObject({ allowed: false });
+    const ghSource = source({ auth: 'github' });
+    expect(await ghSource.reload()).toMatchObject({ ok: false, error: expect.stringMatching(/acl file\.yaml:4:5: login: and password: are for auth: password/) });
+    write(SPEC_EXAMPLE);
+    expect(await pwSource.reload()).toMatchObject({ ok: false, error: expect.stringMatching(/:4:5: github: is for auth: github/) });
+    // the error and the log never carry a hash
+    write(PW_EXAMPLE.replace('role: admin', 'role: root'));
+    const lines: string[] = [];
+    const logged = createAclSource({ path: file, config: testConfig({ aclPath: file, auth: 'password' }), clock: manualTimers().clock, log: (l) => lines.push(l), timers: manualTimers() });
+    const bad = await logged.reload();
+    expect(bad.ok).toBe(false);
+    for (const l of [...lines, bad.ok ? '' : bad.error]) {
+      expect(l).not.toContain(H1.split('$')[5]);
+      expect(l).not.toContain(H2.split('$')[4]);
+    }
+    for (const s of [pwSource, ghSource, logged]) s.close();
+  });
 
   it('loads a valid file owned by the current user with insecure_dev, with its SHA-256', async () => {
     write(SPEC_EXAMPLE);
@@ -257,6 +580,25 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
       expect(!load.ok && load.error, mode.toString(8)).toMatch(/writable by group or others/);
       s.close();
     }
+  });
+
+  it('auth: password: a file readable by others is invalid (its hashes could be guessed offline by any local account); auth: github does not mind', async () => {
+    const pw = source({ auth: 'password' });
+    for (const mode of [0o644, 0o604, 0o444]) {
+      write(PW_EXAMPLE, mode);
+      expect(await pw.reload(), mode.toString(8)).toMatchObject({ ok: false, error: expect.stringMatching(/readable by others; a password file must not be \(chmod 0640\)/) });
+      expect(await readAclFile(file, true, 'password'), mode.toString(8)).toMatchObject({ ok: false, error: expect.stringMatching(/readable by others/) });
+    }
+    for (const mode of [0o640, 0o600, 0o400]) {
+      write(PW_EXAMPLE, mode);
+      expect((await pw.reload()).ok, mode.toString(8)).toBe(true);
+    }
+    write(SPEC_EXAMPLE, 0o644);
+    const gh = source({ auth: 'github' });
+    expect((await gh.reload()).ok).toBe(true);
+    expect((await readAclFile(file, true)).ok).toBe(true);
+    pw.close();
+    gh.close();
   });
 
   it('refuses a missing file, a folder, a symbolic link, a FIFO and a file over 1 MiB', async () => {
@@ -312,7 +654,7 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     s.close();
   });
 
-  it('a users revoke marker is a standing denial wherever the ACL is decided, until the ACL file changes (D5, finding #12)', async () => {
+  it('a users revoke marker is a standing denial wherever the ACL is decided, until that user’s own entry changes — never by an edit of anyone else’s (D5, finding #12)', async () => {
     write(SPEC_EXAMPLE);
     const s = source();
     const first = await s.reload();
@@ -323,21 +665,59 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     expect(s.decide(skmp)).toMatchObject({ allowed: false, code: 'cloud-acl-denied', reason: expect.stringContaining('users revoke') });
     expect(s.decide(skmp, first)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
     expect(s.decide(artist)).toMatchObject({ allowed: true });
-    // applied against this file: still denied while the file is the same …
-    s.setRevocations(new Map([[skmp.id, { handled: true, aclSha256: first.sha256! }]]));
+    // applied against skmp's entry: denied while that entry stays the same …
+    const entry = aclEntryFingerprint(first.ok ? first.acl : { version: 1, users: [] }, skmp);
+    s.setRevocations(new Map([[skmp.id, { handled: true, aclSha256: first.sha256!, entry }]]));
     expect(s.decide(skmp)).toMatchObject({ allowed: false });
-    // … also while the file cannot be read (no SHA-256 to compare)
+    // … also while the file cannot be read, or is invalid (no entry to compare)
     fs.rmSync(file);
     await s.reload();
     expect(s.decide(skmp)).toMatchObject({ allowed: false });
-    // … and lifted by a changed file
-    write(SPEC_EXAMPLE + '  - github: newcomer\n');
+    write('version: 1\nusers: [\n');
+    await s.reload();
+    expect(s.decide(skmp)).toMatchObject({ allowed: false });
+    // … whatever else changes: a new user, someone else's limits, comments, the order of keys
+    for (const other of [
+      SPEC_EXAMPLE + '  - github: newcomer\n',
+      SPEC_EXAMPLE.replace('memory_gb: 8', 'memory_gb: 4'),
+      '# reviewed\n' + SPEC_EXAMPLE.replace('    id: 1234567          # numeric GitHub id; required for admins, recommended for everyone\n    role: admin          # admin | user (default user)', '    role: admin\n    id: 1234567'),
+    ]) {
+      write(other);
+      const l = await s.reload();
+      expect(l.ok).toBe(true);
+      expect(s.decide(skmp), other).toMatchObject({ allowed: false });
+      expect(s.decide(skmp, l), other).toMatchObject({ allowed: false });
+    }
+    // a handled marker without the entry (applied before an ACL could be read) stands until the sweep records it
+    s.setRevocations(new Map([[skmp.id, { handled: true, aclSha256: 'something else' }]]));
+    expect(s.decide(skmp)).toMatchObject({ allowed: false });
+    s.setRevocations(new Map([[skmp.id, { handled: true, aclSha256: first.sha256!, entry }]]));
+    // … and lifted by a change of skmp's own entry
+    write(SPEC_EXAMPLE.replace('    role: admin          # admin | user (default user)', '    role: admin\n    quota_gb: 50'));
     const changed = await s.reload();
     expect(s.decide(skmp)).toMatchObject({ allowed: true, role: 'admin' });
     expect(s.decide(skmp, changed)).toMatchObject({ allowed: true });
     expect(s.decide(skmp, first)).toMatchObject({ allowed: false });
     s.setRevocations(new Map());
     expect(s.decide(skmp, first)).toMatchObject({ allowed: true });
+    s.close();
+  });
+
+  it('a revoke of a password user stands through another user’s acl passwd, and goes with a change of their own entry', async () => {
+    write(PW_EXAMPLE);
+    const s = source({ auth: 'password' });
+    const first = await s.reload();
+    const alice = { id: PASSWORD_ID_BASE + 1, login: 'alice' };
+    s.setRevocations(new Map([[alice.id, { handled: true, aclSha256: first.sha256!, entry: aclEntryFingerprint(first.ok ? first.acl : { version: 1, users: [] }, alice) }]]));
+    expect(s.decide(alice)).toMatchObject({ allowed: false });
+    write(PW_EXAMPLE.replace(H2, hashPasswordSync('bob-new-password', { n: 16384 })) + '  - login: carol\n');
+    await s.reload();
+    expect(s.decide(alice)).toMatchObject({ allowed: false });
+    expect(s.decide({ id: PASSWORD_ID_BASE + 2, login: 'bob' })).toMatchObject({ allowed: true });
+    // a new password for alice is her own entry changing
+    write(PW_EXAMPLE.replace(H1, hashPasswordSync('alice-new-password', { n: 16384 })));
+    await s.reload();
+    expect(s.decide(alice)).toMatchObject({ allowed: true });
     s.close();
   });
 
@@ -387,6 +767,67 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     expect(s.current().ok).toBe(false);
     s.close();
     expect(timers.active()).toBe(0);
+  });
+
+  it('coalesces concurrent reloads: one read at a time, and every caller that came during it shares the next read, made after its call (a burst costs ≤ 2 reads)', async () => {
+    write(SPEC_EXAMPLE);
+    let reads = 0;
+    const held: (() => void)[] = [];
+    let hold = true;
+    const timers = manualTimers();
+    const s = createAclSource({
+      path: file,
+      config: testConfig({ aclPath: file, insecureDev: true }),
+      clock: timers.clock,
+      log: () => undefined,
+      timers,
+      readFile: async (p, dev) => {
+        reads++;
+        if (hold) await new Promise<void>((r) => held.push(r));
+        return readAclFile(p, dev);
+      },
+    });
+    const first = s.reload();
+    for (let i = 0; i < 100 && held.length === 0; i++) await new Promise((r) => setImmediate(r));
+    expect(held).toHaveLength(1);
+    // while that read runs: an edit, then a burst of 1000 sign-in attempts
+    write('version: 1\nusers: []\n');
+    const burst = Array.from({ length: 1000 }, () => s.reload());
+    await new Promise((r) => setImmediate(r));
+    expect(reads).toBe(1);
+    hold = false;
+    held.shift()!();
+    const loads = await Promise.all(burst);
+    await first;
+    expect(reads).toBe(2);
+    // every caller of the burst sees the edit (a read that started after its call), all the same load
+    expect(new Set(loads).size).toBe(1);
+    expect(loads[0]).toMatchObject({ ok: true, acl: { users: [] } });
+    expect(s.current()).toBe(loads[0]);
+    // a later call reads again
+    await s.reload();
+    expect(reads).toBe(3);
+    s.close();
+  });
+
+  it('loadedAt is when the read finished: a session made at or after it was made knowing this load (revoke.ts: a changed password)', async () => {
+    write(PW_EXAMPLE);
+    const timers = manualTimers();
+    const s = createAclSource({
+      path: file,
+      config: testConfig({ aclPath: file, insecureDev: true, auth: 'password' }),
+      clock: timers.clock,
+      log: () => undefined,
+      timers,
+      readFile: async (p, dev, kind) => {
+        const r = await readAclFile(p, dev, kind);
+        timers.clock.set(timers.clock.now() + 250);
+        return r;
+      },
+    });
+    const before = timers.clock.now();
+    expect((await s.reload()).loadedAt).toBe(before + 250);
+    s.close();
   });
 
   it('serializes concurrent reloads: the last one reflects the file', async () => {

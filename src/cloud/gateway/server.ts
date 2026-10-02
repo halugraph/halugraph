@@ -34,6 +34,13 @@
  *   7. User activity (§13.4): a proxied request other than GET / HEAD, a client data frame on a terminal socket, a
  *      load of the project page; `noteWebSocket` counts proxied sockets.
  *
+ * With `auth: password` (spec §13.3 Password sign-in, §13.8): `GET /_/signin` is the dashboard build (its sign-in
+ * screen, no session needed, the dashboard CSP — like `/_/admin/`); its `POST /_/auth/password` (identity's route)
+ * gets the usual checks of step 2 (exact Origin, JSON, Fetch Metadata) and needs no session; the landing page says
+ * "Sign in"; the GitHub user API is not built (every call answers 409 `not-available`); the default modules leave out
+ * the gateway's git routes, so a project's `api/git/…` is proxied to its project server like any API call (Push runs
+ * in the workspace with the user's own credentials).
+ *
  * WebSockets are closed with 4401 when their session ends (logout, expiry, admin), 4403 when it is revoked, 4503 when
  * the workspace stops (`onStatus` of the default manager, else the upstream's close); every socket re-checks its session
  * every 60 s, and a side that answers none of two pings is cut (ws.ts). An upgrade still on its way (waiting for the
@@ -62,6 +69,7 @@ import {
   type GatewayModule,
   type GatewayRoute,
   type GatewaySecrets,
+  type GithubUserApi,
   type ProjectRecord,
   type SessionRecord,
   type UserProfile,
@@ -74,7 +82,7 @@ import { accessRemovedPage, errorPage, landingPage, notFoundPage, sendPage, work
 import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
 import { handlePreviewRequest } from './previewHost';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
-import { HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
+import { githubNotAvailable, HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
 import { createRefusalAudit, REFUSAL_CLOSE_WAIT_MS, type RefusalAuditStats } from './refusalAudit';
 import { RouteTable } from './router';
 import { createStaticFiles, installUiBuilds, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
@@ -139,14 +147,31 @@ export interface GatewayHandle {
   close(): Promise<void>;
 }
 
-async function defaultModules(): Promise<GatewayModule[]> {
+/**
+ * The default route modules: auth, the dashboard API, the gateway's git routes (`auth: github` only — with
+ * `auth: password` a project's `api/git/…` goes to its project server, spec §13.8) and admin.
+ */
+export async function routeModulesFor(auth: CloudConfig['auth']): Promise<GatewayModule[]> {
   const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }] = await Promise.all([
     import('../auth/routes'),
     import('./apiRoutes'),
     import('./gitRoutes'),
     import('./adminRoutes'),
   ]);
-  return [authRoutes, apiRoutes, gitRoutes, adminRoutes];
+  return auth === 'password' ? [authRoutes, apiRoutes, adminRoutes] : [authRoutes, apiRoutes, gitRoutes, adminRoutes];
+}
+
+/** `auth: password` has no GitHub App: every call of the GitHub user API answers 409 `not-available`. */
+export function unavailableGithubUserApi(): GithubUserApi {
+  const refuse = (): never => {
+    throw githubNotAvailable();
+  };
+  return {
+    authorizeUrl: refuse,
+    exchangeCode: async () => refuse(),
+    user: async () => refuse(),
+    pushableRepos: async () => refuse(),
+  };
 }
 
 interface BuiltDeps {
@@ -177,7 +202,8 @@ async function buildDeps(
   const users = given.users ?? (await import('../auth/users')).createUserStore({ dataDir: config.dataDir, clock });
   const sessions = given.sessions ?? (await import('../auth/sessions')).createSessionStore({ dataDir: config.dataDir, clock, config, log });
   const tokens = given.tokens ?? (await import('../auth/tokens')).createTokenVault(clock);
-  const github = given.github ?? (await import('../auth/github')).createGithubUserApi({ config, secrets });
+  // auth: password: no GitHub App, no client secret — nothing is built that could call GitHub (spec §13.3)
+  const github = given.github ?? (config.auth === 'password' ? unavailableGithubUserApi() : (await import('../auth/github')).createGithubUserApi({ config, secrets }));
   const audit =
     given.audit ??
     (await (async () => {
@@ -357,7 +383,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const config = port ? resolveListenPort(o.config, port) : o.config;
   const publicUrl = config.publicUrl;
   const publicHost = new URL(publicUrl).host.toLowerCase();
-  const pageCtx = { publicUrl };
+  const pageCtx = { publicUrl, auth: config.auth };
 
   // a failure from here on closes the listener and whatever was created (no timer may keep the process alive)
   const undo: (() => unknown)[] = [
@@ -406,7 +432,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     return dashTemplate;
   };
 
-  const modules = o.modules ?? (await defaultModules().catch(failStart));
+  const modules = o.modules ?? (await routeModulesFor(config.auth).catch(failStart));
   let routes: RouteTable;
   try {
     routes = new RouteTable(modules.flatMap((m) => m(deps)));
@@ -606,6 +632,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       if (rest === '/admin') return redirect(res, 301, '/_/admin/');
       return sendDashboard(req, res);
     }
+    // auth: password — the dashboard's sign-in screen (no session needed; it posts to POST /_/auth/password)
+    if (rest === '/signin' && config.auth === 'password' && (method === 'GET' || method === 'HEAD')) return sendDashboard(req, res);
     const m = routes.match('gateway', method, rest);
     if (m && 'route' in m) return invoke(req, res, m.route, m.params, { ...ctx, json });
     if (m && 'allowed' in m) return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: m.allowed.join(', ') });
@@ -632,6 +660,9 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     if (m && 'allowed' in m) return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: m.allowed.join(', ') });
     switch (kind) {
       case 'git':
+        // auth: password — Push runs in the workspace (spec §13.8): proxied like any API call
+        if (config.auth === 'password') break;
+        return sendError(res, 404, 'not found');
       case 'blocked':
         return sendError(res, 404, 'not found');
       case 'not-found':

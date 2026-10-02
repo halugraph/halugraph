@@ -4,7 +4,8 @@
 browser, with nothing to install. You sign in with GitHub and get your own **workspace** — a small
 private Linux computer that keeps your projects, runs your terminals and your AI agent, and builds your
 apps. halugraph.com is for **invited users**: the person who runs it keeps a list of GitHub accounts
-that may sign in.
+that may sign in. (A halugraph site set up for a demo or a workshop may sign you in with a login and a
+password instead: see [Password sign-in (demos)](#password-sign-in-demos).)
 
 ```
  your browser                       halugraph.com
@@ -40,6 +41,31 @@ Everything in the other pages of this guide works here too. This page is about w
 * The page asks halugraph.com itself before it says **You were signed out** or **Your access was
   removed**, and **Sign in again** and **File → Dashboard** always go to halugraph.com's own sign-in
   page and your dashboard — whatever runs in your workspace cannot change where they lead.
+
+## Password sign-in (demos)
+
+Some halugraph sites — a demo, a workshop, a trial on a small server — are not connected to GitHub. The
+person who runs one gives you a login and a password instead.
+
+* Open the site and choose **Sign in**. The page *Sign in to halugraph* asks for your **Login** and
+  **Password**; press **Sign in** and you land on your dashboard (or back on the page you came from).
+* A typo says *Wrong login or password* — the same words whether the login or the password was wrong.
+  After 10 failed attempts at your login from one network (a home, an office, a workshop room) within
+  10 minutes, that network cannot try your login for a while (others still can); after 100 failed
+  attempts from everywhere together, nobody can for a while. The page says when to try again (*Too many
+  sign-in attempts — try again in 5 min.*). More than 20 sign-ins to one login within 10 minutes are
+  refused the same way.
+* When the person who runs the site gives you a new password, it signs you out everywhere: every browser
+  you were signed in with is signed out (within 15 seconds) — sign in again with the new one.
+* Everything else works as with GitHub: your workspace, the dashboard at `https://<site>/<your login>/`,
+  sessions, **Sign out**, previews, limits.
+* Without GitHub there is no **New project from GitHub** and there are no push targets: Push sends a project
+  to a remote you choose, with a git sign-in of your own
+  ([Pushing from your workspace](#pushing-from-your-workspace-password-sign-in)). To bring a project you
+  pushed before, clone it in a terminal tab into `~/projects/<name>` (for example
+  `git clone https://github.com/you/night-synth.git ~/projects/night-synth`); it shows up on the dashboard.
+* Password sign-in is meant for demos. Forgot your password? Ask the person who runs the site — halugraph
+  cannot send you a new one.
 
 ## The dashboard
 
@@ -150,6 +176,33 @@ branch**; never a force push.
   short-lived helper that gets a token for that one repository, uses it and throws it away.
 * Removed the app from the repository, or lost your write access? Push asks you to reconnect the
   repository on the dashboard.
+
+## Pushing from your workspace (password sign-in)
+
+On a site with [password sign-in](#password-sign-in-demos) there is no halugraph GitHub App. **Push** then
+works as on your own computer ([Git and history › Push](git-and-history.md#push)), inside your workspace,
+with a git sign-in you set up there once:
+
+1. The first **Push** of a project asks *Where should Push send this project?*. Create an empty repository
+   (on GitHub, GitLab, your own server …), paste its address — `https://github.com/you/night-synth.git` or
+   `git@github.com:you/night-synth.git` — and press **Add and push**.
+2. Set up your git sign-in once, in a terminal tab (`` Ctrl+Shift+` ``) — one of:
+   * **A token**, for an `https://` address: create a personal access token on GitHub (Settings →
+     Developer settings; best a fine-grained one for just the repositories you push to), run
+     `git config --global credential.helper store`, then push once from the terminal
+     (`git push origin HEAD` in the project's folder) and give your GitHub user name, and the token as the
+     password. git keeps it in `~/.git-credentials`.
+   * **An SSH key**, for a `git@github.com:…` address: run `ssh-keygen -t ed25519` (leave the passphrase
+     empty — Push cannot type one), add the contents of `~/.ssh/id_ed25519.pub` to your GitHub account
+     (Settings → SSH and GPG keys), then run `ssh -T git@github.com` once and answer `yes` to accept
+     GitHub's host key.
+3. Press **Push** again. As long as git cannot sign in, Push fails with a hint that says the same.
+
+**Pull and merge**, **Push as a new branch**, **↑N** and the History panel's mark work as on your
+computer. halugraph never asks for your password or token and never sees it; it stays in your workspace —
+where, like everything there, the person who runs the site can technically read it
+([Privacy and backups](#privacy-and-backups)). Use a token that reaches only the repositories you push to,
+and revoke it when the demo is over.
 
 ## Limits and usage
 

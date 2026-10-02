@@ -5,7 +5,16 @@
  *   files byte for byte; the preview vhost is the main one with only its names and certificate changed.
  * - The shipped cloud.yaml is accepted by the gateway's own parser once the operator filled in the App's client id.
  * - The systemd units carry the values of §13.4 / §13.9 (and wsd none of the mount-namespace options).
+ * - libuv's thread pool (§13.3 Password sign-in): the gateway unit sets UV_THREADPOOL_SIZE=8, and bin/halugraph-cloud.js
+ *   asks for 8 before anything uses the pool (unless the environment says otherwise) — checked through the process's
+ *   own `libuv-worker` threads in /proc on Linux.
+ * - The runbook's password path says what a password reset and a `users revoke` do.
  * - The runbook marks every root block "Needs the host owner's approval." and keeps the preflight read-only.
+ * - auth: password (the demo setup without GitHub, spec §13.3 "Password sign-in"): the drop-ins of
+ *   deploy/ornio/auth-password/ reset each unit's LoadCredential= so no GitHub credential is loaded (a missing one
+ *   fails a unit); the demo cloud.yaml the runbook describes parses; the runbook's users block runs as written against
+ *   the real `acl passwd` / `acl check`. Opt-in `HALUGRAPH_TEST_SYSTEMD_USER=1`: the drop-ins under a real systemd
+ *   (probe units in the user manager: without the drop-in 243/CREDENTIALS, with it the session key only).
  * - release.sh runs against stubs of docker / systemctl / curl in a temp folder (Linux only), and against a fake
  *   wsd on its admin socket for the volume-maintenance gate (it asks with the real node, as on the host).
  */
@@ -15,11 +24,14 @@ import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseAcl } from '../src/cloud/auth/acl';
+import { runAclCli, type CliIo } from '../src/cloud/auth/cli';
+import { verifyPasswordSync } from '../src/cloud/auth/passwords';
 import { parseCloudConfig } from '../src/cloud/config';
 import type { WsdCore } from '../src/cloud/wsd/core';
 import { startWsd, type RunningWsd } from '../src/cloud/wsd/server';
-import { removeTree } from '../src/server/testSpawn';
+import { removeTree, spawnNodeWatched } from '../src/server/testSpawn';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEPLOY = path.join(REPO, 'deploy', 'ornio');
@@ -65,10 +77,11 @@ describe('deploy/ornio equals the blocks of the spec (§13.9, §13.3)', () => {
     expect(read('apache', 'halugraph.conf')).toBe(blocks[0]);
   });
 
-  it('acl.yaml is the §13.3 example', () => {
+  it('acl.yaml is the §13.3 example, acl-password.yaml the password sign-in one', () => {
     const blocks = codeBlocks(specSection('13.3'), 'yaml');
-    expect(blocks).toHaveLength(1);
+    expect(blocks).toHaveLength(2);
     expect(read('acl.yaml')).toBe(blocks[0]);
+    expect(read('acl-password.yaml')).toBe(blocks[1]);
   });
 
   it('the preview vhost is the main one with preview names and its own certificate (and nothing else)', () => {
@@ -195,7 +208,8 @@ describe('systemd units (spec §13.4, §13.9)', () => {
     for (const [k, v] of Object.entries(expected)) expect(one(u, 'Service', k), k).toBe(v);
     expect(u.Service.LoadCredential.map((c) => c.split(':')[0]).sort()).toEqual(['github-client-secret', 'session-key']);
     for (const c of u.Service.LoadCredential) expect(c).toMatch(/^[a-z-]+:\/etc\/halugraph\/credentials\/[a-z-]+$/);
-    expect(u.Service.Environment).toBeUndefined(); // secrets never in the environment
+    // secrets never in the environment: its only variable is libuv's thread pool (see "libuv's thread pool" below)
+    expect(u.Service.Environment).toEqual(['UV_THREADPOOL_SIZE=8']);
     expect(u.Service.SupplementaryGroups ?? []).not.toContain('docker');
     expect(one(u, 'Unit', 'Requires')).toBe('halugraph-gateway.socket');
     expect(one(u, 'Service', 'ExecStart')).toBe('/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js gateway --config /etc/halugraph/cloud.yaml');
@@ -274,6 +288,393 @@ describe('systemd units (spec §13.4, §13.9)', () => {
     expect(u.Slice).toEqual({ MemoryMax: ['22G'], MemoryHigh: ['20G'], CPUQuota: ['1000%'], TasksMax: ['16384'], IOWeight: ['50'] });
     // the same numbers the spec quotes
     for (const v of ['MemoryMax=22G', 'MemoryHigh=20G', 'CPUQuota=1000%', 'TasksMax=16384', 'IOWeight=50']) expect(specSection('13.4')).toContain(v);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// libuv's thread pool (spec §13.3 Password sign-in: "The gateway runs with UV_THREADPOOL_SIZE=8")
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * A preload that reports, once the launcher is done (`beforeExit`), the pool size the process asked for and — Linux,
+ * from /proc — how many `libuv-worker` threads it really has. It first makes one call on the pool, so the pool exists
+ * by then (created at its first use, with whatever UV_THREADPOOL_SIZE said at that moment).
+ */
+const POOL_PROBE = `import { readdirSync, readFileSync, stat } from 'node:fs';
+let done = false;
+process.on('beforeExit', () => {
+  if (done) return;
+  done = true;
+  stat('.', () => {
+    let threads = -1;
+    try {
+      threads = readdirSync('/proc/self/task').filter((t) => {
+        try { return readFileSync('/proc/self/task/' + t + '/comm', 'utf8').trim() === 'libuv-worker'; } catch { return false; }
+      }).length;
+    } catch {}
+    process.stderr.write('HLG_POOL ' + JSON.stringify({ env: process.env.UV_THREADPOOL_SIZE ?? null, threads }) + '\\n');
+  });
+});
+`;
+
+describe("libuv's thread pool: password checks never hold up the gateway's file I/O (spec §13.3 Password sign-in)", () => {
+  let dir: string;
+  beforeAll(async () => {
+    dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg pool ü-'));
+    await fsp.writeFile(path.join(dir, 'pool-probe.mjs'), POOL_PROBE);
+  });
+  afterAll(async () => {
+    await removeTree(dir);
+  });
+
+  /**
+   * bin/halugraph-cloud.js `gateway` with `env`, as the probe saw it — the launcher sets the pool for `gateway` and `dev`
+   * only (spec §13.3); a bogus flag makes the gateway exit 2 before it listens. The other subcommands are covered by
+   * scripts/build.test.ts.
+   */
+  async function launch(env: Record<string, string>): Promise<{ env: string | null; threads: number }> {
+    const child = spawnNodeWatched(['--import', pathToFileURL(path.join(dir, 'pool-probe.mjs')).href, path.join(REPO, 'bin', 'halugraph-cloud.js'), 'gateway', '--definitely-bogus'], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? '', HOME: dir, HALUGRAPH_HOME: path.join(dir, 'home'), HALUGRAPH_FROM_SOURCE: '1', ...env },
+    });
+    let out = '';
+    child.stdout!.on('data', (d) => (out += d));
+    child.stderr!.on('data', (d) => (out += d));
+    const code = await new Promise<number | null>((r) => child.once('exit', (c) => r(c)));
+    const m = /^HLG_POOL (.*)$/m.exec(out);
+    expect(m, `exit ${code}:\n${out}`).not.toBeNull();
+    return JSON.parse(m![1]) as { env: string | null; threads: number };
+  }
+
+  it('the gateway unit sets UV_THREADPOOL_SIZE=8 (4 scrypt checks would otherwise hold all 4 default threads)', () => {
+    expect(unit('halugraph-gateway.service').Service.Environment).toEqual(['UV_THREADPOOL_SIZE=8']);
+    // the drop-in of auth: password keeps it (it resets LoadCredential= only)
+    expect(dropIn('halugraph-gateway.service').Service.Environment).toBeUndefined();
+  });
+
+  it('the launcher asks for 8 threads when nothing says otherwise (also `halugraph-cloud dev`), and keeps a value it is given', async () => {
+    expect((await launch({})).env).toBe('8');
+    expect((await launch({ UV_THREADPOOL_SIZE: '' })).env).toBe('8'); // empty is libuv's 1 thread: treated as unset
+    expect((await launch({ UV_THREADPOOL_SIZE: '3' })).env).toBe('3');
+    expect((await launch({ UV_THREADPOOL_SIZE: '16' })).env).toBe('16');
+  }, 60_000);
+
+  // /proc names libuv's threads on Linux only (cloud mode runs on Linux, spec §13); the env check above runs everywhere
+  it.runIf(process.platform === 'linux')('…before anything used the pool: the process really has that many libuv threads (Linux: /proc/self/task)', async () => {
+    expect((await launch({})).threads).toBe(8);
+    expect((await launch({ UV_THREADPOOL_SIZE: '3' })).threads).toBe(3);
+  }, 60_000);
+
+  it('the launcher sets it before its first await (the pool is created at its first use and never resized)', () => {
+    const text = fs.readFileSync(path.join(REPO, 'bin', 'halugraph-cloud.js'), 'utf8');
+    const set = text.indexOf("process.env.UV_THREADPOOL_SIZE = '8'");
+    expect(set).toBeGreaterThan(0);
+    expect(set).toBeLessThan(text.indexOf('await '));
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// auth: password — the demo setup without GitHub (spec §13.3 "Password sign-in", §13.9)
+// ---------------------------------------------------------------------------------------------------------------
+
+const PASSWORD_DIR = path.join(DEPLOY, 'auth-password');
+const DROP_IN = 'auth-password.conf';
+/** The drop-ins of deploy/ornio/auth-password/, as `<unit>.d/auth-password.conf` (where they go under /etc/systemd/system/). */
+const dropIns = (): string[] =>
+  (fs.readdirSync(PASSWORD_DIR, { recursive: true }) as string[])
+    .map((f) => f.split(path.sep).join('/'))
+    .filter((f) => fs.statSync(path.join(PASSWORD_DIR, f)).isFile())
+    .sort();
+const dropIn = (unitName: string) => parseUnit(fs.readFileSync(path.join(PASSWORD_DIR, `${unitName}.d`, DROP_IN), 'utf8'));
+/**
+ * The values of a list setting once systemd applied the unit and then its drop-in (systemd.unit(5)): the drop-in's lines
+ * come after the unit's, and an empty assignment (`LoadCredential=`) empties the list so far.
+ */
+function effectiveList(...lists: (string[] | undefined)[]): string[] {
+  const out: string[] = [];
+  for (const v of lists.flatMap((l) => l ?? [])) {
+    if (v === '') out.length = 0;
+    else out.push(v);
+  }
+  return out;
+}
+const credentialName = (line: string) => line.split(':')[0];
+
+/** The shipped cloud.yaml as the demo path of the runbook edits it: `auth: password`, the `github:` block deleted. */
+function passwordModeCloudYaml(text: string): string {
+  const out: string[] = [];
+  let inGithub = false;
+  for (const line of text.split('\n')) {
+    if (inGithub && /^\s+\S/.test(line)) continue; // the block's continuation lines
+    inGithub = false;
+    if (line.startsWith('github:')) {
+      inGithub = true;
+      continue;
+    }
+    out.push(line.startsWith('auth:') ? 'auth: password' : line);
+  }
+  return out.join('\n');
+}
+
+/** The runbook's demo section (its blocks and its text). */
+const DEMO_SECTION = 'Demo setup without GitHub (`auth: password`)';
+function demoText(): string {
+  const text = read('README.md');
+  const start = text.indexOf(`\n## ${DEMO_SECTION}\n`);
+  expect(start, `a section "## ${DEMO_SECTION}"`).toBeGreaterThan(0);
+  const end = text.indexOf('\n## ', start + 4);
+  return end < 0 ? text.slice(start) : text.slice(start, end);
+}
+
+describe('auth: password needs no GitHub credential (spec §13.3 Password sign-in, §13.9)', () => {
+  it('ships one drop-in for each unit that loads a GitHub credential, and nothing else', () => {
+    const withGithub = fs
+      .readdirSync(path.join(DEPLOY, 'systemd'))
+      .filter((name) => (unit(name).Service?.LoadCredential ?? []).some((c) => credentialName(c).startsWith('github-')))
+      .sort();
+    expect(withGithub).toEqual(['halugraph-gateway.service', 'halugraph-wsd.service']);
+    expect(dropIns()).toEqual(withGithub.map((name) => `${name}.d/${DROP_IN}`));
+  });
+
+  it('each drop-in resets LoadCredential= first: no GitHub credential is loaded (a missing credential file fails a unit), the gateway keeps its session key', () => {
+    for (const name of ['halugraph-gateway.service', 'halugraph-wsd.service']) {
+      const d = dropIn(name);
+      // the drop-in changes the credentials and nothing else: the hardening stays the unit's
+      expect(Object.keys(d), name).toEqual(['Service']);
+      expect(Object.keys(d.Service), name).toEqual(['LoadCredential']);
+      expect(d.Service.LoadCredential[0], `${name}: the reset comes first`).toBe('');
+      const loaded = effectiveList(unit(name).Service.LoadCredential, d.Service.LoadCredential);
+      expect(loaded.filter((c) => credentialName(c).startsWith('github-')), name).toEqual([]);
+      // what stays is the unit's own line, word for word
+      for (const c of loaded) expect(unit(name).Service.LoadCredential, name).toContain(c);
+    }
+    expect(effectiveList(unit('halugraph-gateway.service').Service.LoadCredential, dropIn('halugraph-gateway.service').Service.LoadCredential)).toEqual([
+      'session-key:/etc/halugraph/credentials/session-key',
+    ]);
+    expect(effectiveList(unit('halugraph-wsd.service').Service.LoadCredential, dropIn('halugraph-wsd.service').Service.LoadCredential)).toEqual([]);
+  });
+
+  it('the effective list follows systemd: an empty assignment empties what came before', () => {
+    expect(effectiveList(['a:/x', 'b:/y'], ['', 'b:/y'])).toEqual(['b:/y']);
+    expect(effectiveList(['a:/x'], [''])).toEqual([]);
+    expect(effectiveList(['a:/x'], ['b:/y'])).toEqual(['a:/x', 'b:/y']); // without the reset a drop-in only adds
+    expect(effectiveList(undefined, undefined)).toEqual([]);
+  });
+
+  it('the shipped cloud.yaml says auth: github; the demo edit (auth: password, the github: block deleted) is accepted with nothing left to fill in', () => {
+    const shipped = parseCloudConfig(read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789'), { version: '0.1.0' });
+    expect(shipped.auth).toBe('github');
+    const demo = passwordModeCloudYaml(read('cloud.yaml'));
+    expect(demo).not.toMatch(/github|Iv23|app_id/);
+    expect(demo).toMatch(/^auth: password$/m);
+    const cfg = parseCloudConfig(demo, { version: '0.1.0' });
+    expect(cfg.auth).toBe('password');
+    expect(cfg.publicUrl).toBe('https://halugraph.com');
+    expect(cfg.backend).toBe('docker');
+    expect(cfg.aclPath).toBe('/etc/halugraph/acl.yaml');
+  });
+
+  it('the runbook has the demo path: no GitHub App, the session key only, auth: password, the drop-ins installed where systemd reads them', () => {
+    const demo = demoText();
+    const blocks = runbookBlocks().filter((b) => b.section === DEMO_SECTION);
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    const body = blocks.map((b) => b.body).join('\n');
+    // no GitHub secret is made, installed or loaded on this path; the session key is
+    expect(body).not.toMatch(/github-client-secret|github-app-key|private-key\.pem/);
+    expect(body).toContain("sudo sh -c 'umask 077; head -c 32 /dev/urandom > /etc/halugraph/credentials/session-key'");
+    // cloud.yaml: auth: password and the github: block deleted (what passwordModeCloudYaml does)
+    expect(demo).toMatch(/`auth: password`/);
+    expect(demo).toMatch(/delete\s+the\s+`github:`\s+block/);
+    // each drop-in to /etc/systemd/system/<unit>.d/, then daemon-reload
+    for (const f of dropIns()) {
+      expect(body, f).toContain(`sudo install -D -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/auth-password/${f} /etc/systemd/system/${f}`);
+    }
+    const config = blocks.find((b) => b.body.includes(`sudo install -D -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/auth-password/`))!.body;
+    expect(config.indexOf('sudo systemctl daemon-reload')).toBeGreaterThan(config.lastIndexOf('/etc/systemd/system/halugraph-wsd.service.d/'));
+    expect(config.indexOf('sudo systemctl enable')).toBeGreaterThan(config.indexOf('sudo systemctl daemon-reload'));
+    // why: a credential file that is missing stops the unit
+    expect(demo).toMatch(/243\/CREDENTIALS/);
+    expect(demo).toMatch(/empty\s+`LoadCredential=`/);
+    // the GitHub App step is skipped, the rest is the same
+    expect(demo).toMatch(/2\. The GitHub App.*skip/i);
+  });
+
+  it('the runbook makes the users with acl passwd (an admin with --role admin) after the first release, and checks the file', () => {
+    const blocks = runbookBlocks().filter((b) => b.section === DEMO_SECTION);
+    const body = blocks.map((b) => b.body).join('\n');
+    // the example's placeholder hashes make a file invalid, and acl passwd never edits an invalid file: never installed
+    expect(body).not.toContain('acl-password.yaml');
+    expect(demoText()).toMatch(/the first one\s+creates `\/etc\/halugraph\/acl\.yaml`/);
+    const users = blocks.find((b) => /acl passwd/.test(b.body));
+    expect(users, 'a block that runs acl passwd').toBeDefined();
+    expect(users!.body).toMatch(/^sudo halugraph-cloud acl passwd \S+ --role admin$/m);
+    expect(users!.body).toMatch(/^sudo halugraph-cloud acl passwd \S+$/m);
+    expect(users!.body).toContain('sudo halugraph-cloud acl check');
+    // halugraph-cloud exists once /opt/halugraph/current does (the first release, step 7): the users come after it,
+    // the drop-ins before it (release.sh starts the units)
+    expect(users!.before).toMatch(/\*\*After step 7: the users\.\*\*/);
+    const config = blocks.findIndex((b) => b.body.includes('/etc/systemd/system/halugraph-gateway.service.d/auth-password.conf'));
+    expect(config).toBeGreaterThanOrEqual(0);
+    expect(config).toBeLessThan(blocks.indexOf(users!));
+    expect(blocks[config].before).toMatch(/\*\*Instead of step 6: configuration and units\.\*\*/);
+  });
+
+  it('the users block works as written: acl passwd creates the password file (0640) and adds each user, acl check passes; the shipped example is refused', async () => {
+    const root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-demo-acl-')));
+    tmpDirs.push(root);
+    const cloudYaml = path.join(root, 'cloud.yaml');
+    await fsp.writeFile(cloudYaml, passwordModeCloudYaml(read('cloud.yaml')), { mode: 0o640 });
+    const aclPath = path.join(root, 'etc halugraph ✨', 'acl.yaml');
+    await fsp.mkdir(path.dirname(aclPath));
+    // the demo cloud.yaml with its ACL moved into the temp folder; insecure_dev only so that `acl check` accepts the
+    // test's user as the owner of the installed file (on the host it is root's)
+    const config = { ...parseCloudConfig(fs.readFileSync(cloudYaml, 'utf8'), { version: '0.1.0' }), aclPath, insecureDev: true };
+    const password = (login: string) => `${login} has a demo password ✨`;
+    const run = async (argv: string[], typed: string) => {
+      let out = '';
+      const io: CliIo = {
+        stdout: (s) => void (out += s),
+        stderr: (s) => void (out += s),
+        loadConfig: async () => config,
+        // not a terminal: one line of stdin (sudo … < file, or a pipe)
+        secrets: { isTTY: false, hidden: () => Promise.reject(new Error('no terminal')), line: async () => typed },
+      };
+      return { code: await runAclCli([...argv, '--config', cloudYaml], io), out };
+    };
+    // the block's lines, as the operator runs them (sudo aside)
+    const block = runbookBlocks().find((b) => b.section === DEMO_SECTION && /acl passwd/.test(b.body))!;
+    const lines = block.body
+      .split('\n')
+      .filter((l) => l.startsWith('sudo halugraph-cloud acl '))
+      .map((l) => l.replace(/^sudo halugraph-cloud /, '').trim().split(/\s+/));
+    expect(lines.map((l) => l.slice(0, 2).join(' '))).toEqual(['acl passwd', 'acl passwd', 'acl check']);
+    for (const argv of lines) {
+      const r = await run(argv, argv[1] === 'passwd' ? password(argv[2]) : '');
+      expect(r.code, `${argv.join(' ')}: ${r.out}`).toBe(0);
+      expect(r.out).not.toContain('scrypt$'); // never a hash on the screen
+      expect(r.out).not.toContain('demo password');
+    }
+    expect(fs.statSync(aclPath).mode & 0o777).toBe(0o640);
+    const parsed = parseAcl(fs.readFileSync(aclPath, 'utf8'), config.limitsMax, 'password');
+    expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
+    const users = (parsed as { ok: true; acl: { users: { login?: string; password?: string; role: string }[] } }).acl.users;
+    const [admin, user] = lines.filter((l) => l[1] === 'passwd').map((l) => l[2]);
+    expect(users.map((u) => [u.login, u.role])).toEqual([
+      [admin, 'admin'],
+      [user, 'user'],
+    ]);
+    for (const u of users) expect(verifyPasswordSync(u.password!, password(u.login!)), u.login).toBe(true);
+
+    // the example as shipped: its placeholder hashes make it invalid, and acl passwd never edits an invalid file
+    const copy = path.join(root, 'acl-password.yaml');
+    await fsp.writeFile(copy, read('acl-password.yaml'));
+    const refused = await run(['acl', 'passwd', 'alice', '--role', 'admin', '--file', copy], password('alice'));
+    expect(refused.code, refused.out).toBe(1);
+    expect(refused.out).toMatch(/salt/);
+    expect(fs.readFileSync(copy, 'utf8')).toBe(read('acl-password.yaml'));
+  });
+
+  it('the runbook says what changes for users and for the operator (Push in the workspace, the demo warning, switching back)', () => {
+    const demo = demoText();
+    for (const s of [
+      'Wrong login or password',
+      'git config --global credential.helper store',
+      'ssh-keygen',
+      'New project from GitHub',
+      'halugraph-cloud doctor',
+      'meant for demos',
+      'auth: github',
+    ]) {
+      expect(demo, s).toContain(s);
+    }
+    // switching to GitHub later removes the drop-ins again
+    expect(demo).toContain('sudo rm /etc/systemd/system/halugraph-gateway.service.d/auth-password.conf /etc/systemd/system/halugraph-wsd.service.d/auth-password.conf');
+  });
+
+  it('the runbook says what a password reset and a revoke do (spec §13.3: a new password ends the sessions; a revoke stands until that user\'s own entry changes)', () => {
+    const demo = demoText().replace(/\s+/g, ' ');
+    // a reset of a leaked password needs nothing else: the sessions signed in with the old one end
+    expect(demo).toMatch(/new password ends (all of )?that user's sessions/);
+    expect(demo).toMatch(/password-changed/);
+    // a revoke keeps someone out while other users are added or get new passwords; their own entry changing lifts it
+    expect(demo).toMatch(/users revoke <login>/);
+    expect(demo).toMatch(/another user's `acl passwd`[^.]*never lifts it/);
+    expect(demo).toMatch(/until that user's own entry changes/);
+    // the old text (any edit of the file lifts every revoke) is gone
+    expect(demo).not.toMatch(/until the ACL file's SHA-256 changes/);
+  });
+});
+
+const SYSTEMD_USER = process.env.HALUGRAPH_TEST_SYSTEMD_USER === '1';
+
+/**
+ * Opt-in (`HALUGRAPH_TEST_SYSTEMD_USER=1`, Linux with a systemd user manager): the drop-ins under a real systemd. A probe
+ * unit per halugraph unit carries that unit's LoadCredential= lines (the credentials folder moved into a temp folder
+ * that holds a session key only — no GitHub credential, as on a demo host) and runs a shell that lists
+ * $CREDENTIALS_DIRECTORY. It lives in `$XDG_RUNTIME_DIR/systemd/user/` for the test only and is removed afterwards.
+ */
+describe.skipIf(!SYSTEMD_USER || LINUX_ONLY)('the drop-ins under a real systemd (opt-in HALUGRAPH_TEST_SYSTEMD_USER=1: probe units in the user manager; Linux only)', () => {
+  const runtime = process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.()}`;
+  const unitDir = path.join(runtime, 'systemd', 'user');
+  const made: string[] = [];
+  const probes: string[] = [];
+  const systemctl = (args: string[]) =>
+    new Promise<{ code: number | null; out: string }>((resolve) => {
+      const child = spawn('systemctl', ['--user', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      child.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+      child.stderr.setEncoding('utf8').on('data', (d: string) => (out += d));
+      child.on('close', (code) => resolve({ code, out }));
+    });
+  afterAll(async () => {
+    for (const p of made) await removeTree(p);
+    await systemctl(['daemon-reload']);
+    // a probe that failed stays listed ("not-found failed") until this
+    if (probes.length) await systemctl(['reset-failed', ...probes]);
+  });
+
+  it('a unit whose GitHub credential file is missing does not start (243/CREDENTIALS); with its drop-in it starts with the session key only (the gateway) or none (wsd)', async () => {
+    const root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-dropin-')));
+    tmpDirs.push(root);
+    const creds = path.join(root, 'credentials');
+    await fsp.mkdir(creds, { mode: 0o700 });
+    await fsp.writeFile(path.join(creds, 'session-key'), Buffer.alloc(32, 7), { mode: 0o400 });
+    const moved = (line: string) => line.replace('/etc/halugraph/credentials/', `${creds}/`);
+    const tag = `hlg-test-dropin-${process.pid}-${Date.now().toString(36)}`;
+    await fsp.mkdir(unitDir, { recursive: true });
+    for (const name of ['halugraph-gateway.service', 'halugraph-wsd.service']) {
+      const probe = `${tag}-${name}`;
+      const out = path.join(root, `${name}.out`);
+      const lines = unit(name).Service.LoadCredential.map((c) => `LoadCredential=${moved(c)}`);
+      const unitFile = path.join(unitDir, probe);
+      made.push(unitFile, `${unitFile}.d`);
+      probes.push(probe);
+      await fsp.writeFile(
+        unitFile,
+        // `$$` is systemd's escape for `$`: the shell, not systemd, expands the variable
+        ['[Service]', 'Type=oneshot', `ExecStart=/bin/sh -c 'echo "dir=$\${CREDENTIALS_DIRECTORY:-none}" > "${out}"; [ -n "$$CREDENTIALS_DIRECTORY" ] && ls "$$CREDENTIALS_DIRECTORY" >> "${out}"; exit 0'`, ...lines, ''].join('\n'),
+      );
+      await systemctl(['daemon-reload']);
+      const without = await systemctl(['start', probe]);
+      expect(without.code, `${name} without the drop-in: ${without.out}`).not.toBe(0);
+      expect((await systemctl(['show', '-p', 'ExecMainStatus', probe])).out.trim()).toBe('ExecMainStatus=243'); // EXIT_CREDENTIALS
+      expect(fs.existsSync(out)).toBe(false);
+      await systemctl(['reset-failed', probe]);
+
+      await fsp.mkdir(`${unitFile}.d`);
+      const dropInText = fs.readFileSync(path.join(PASSWORD_DIR, `${name}.d`, DROP_IN), 'utf8');
+      await fsp.writeFile(path.join(`${unitFile}.d`, DROP_IN), moved(dropInText));
+      await systemctl(['daemon-reload']);
+      const withDropIn = await systemctl(['start', probe]);
+      expect(withDropIn.code, `${name} with the drop-in: ${withDropIn.out}`).toBe(0);
+      const seen = fs.readFileSync(out, 'utf8').trim().split('\n');
+      if (name === 'halugraph-gateway.service') {
+        expect(seen[0]).toMatch(/^dir=\//);
+        expect(seen.slice(1)).toEqual(['session-key']);
+      } else {
+        expect(seen).toEqual(['dir=none']); // no credential at all: systemd sets no $CREDENTIALS_DIRECTORY
+      }
+    }
   });
 });
 

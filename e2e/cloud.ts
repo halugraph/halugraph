@@ -24,6 +24,16 @@
  * with the first-visit tutorial invitation dismissed for the user of each project page (`tutorialInvitation: true`
  * opts out), and the workspaces see only the fake `claude` / `codex` (e2e/fake-agents), never the machine's real ones.
  *
+ * `startCloud({ auth: 'password' })` (spec §13.3 Password sign-in, the demo setup): no fake GitHub at all; the ACL is a
+ * password file (each invited user's `password`, default `<login>-demo` as `halugraph-cloud dev --auth password`,
+ * hashed at the cheapest cost the ACL accepts); `cloud.signIn` goes through the dashboard's sign-in screen
+ * (`/_/auth/login` → `/_/signin` → Login, Password, "Sign in"), `cloud.api` through `POST /_/auth/password`, and
+ * `cloud.passwordSignIn` sends one attempt as the screen does. Push then runs in the workspace (spec §13.8): a bare
+ * repository anywhere in the test's world is a remote the workspace's own git reaches.
+ *
+ * The gateway process runs with `UV_THREADPOOL_SIZE=8`, as in production (spec §13.3: password checks never hold up
+ * its file I/O); `startCloud` checks the ready line says so. Workspaces never get it.
+ *
  * Nothing leaks (e2e/AGENTS.md rule 9): the gateway is launched through `launchServer` (stdin pipe + the
  * `parent-watch.mjs` preload, recorded in the run's leftover ledger with the test's title) inside a temp world
  * (`hlg-e2e-cloud-*`) that holds its data folder — so every workspace supervisor and project server (HOME =
@@ -37,8 +47,10 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hashPasswordSync } from '../src/cloud/auth/passwords';
 import type { CloudConfig } from '../src/cloud/contracts';
-import type { FakeInstallation } from '../src/cloud/testing/fakeGithub';
+import type { FakeGithub, FakeInstallation } from '../src/cloud/testing/fakeGithub';
+import type { CloudHarness } from '../src/cloud/testing/harness';
 import { removeTreeSync } from '../src/server/testSpawn';
 import { STORAGE_SCOPE_META } from '../src/shared/api';
 import { TUTORIAL_STORAGE_KEY, installFakeAgents, launchServer, requestStop, waitForExit, type FakeAgents, type FakeAgentsOptions, type LaunchRecord } from './project';
@@ -51,6 +63,8 @@ const STOP_TIMEOUT_MS = 25_000;
 /** The line the gateway process prints (before "listening on") with what the test side needs to know. */
 const READY_PREFIX = 'halugraph-cloud e2e ready: ';
 export const PREVIEW_DOMAIN = 'hlgpv.localhost';
+/** libuv's pool of the gateway process, as bin/halugraph-cloud.js sets it for `gateway` and `dev` (spec §13.3). */
+const GATEWAY_THREADPOOL_SIZE = '8';
 
 /**
  * Chromium flags of every cloud spec, after `BROWSER_ARGS` (`test.use({ launchOptions: { args: [...BROWSER_ARGS,
@@ -60,7 +74,7 @@ export const PREVIEW_DOMAIN = 'hlgpv.localhost';
 export const CLOUD_BROWSER_ARGS: readonly string[] = ['--host-resolver-rules=MAP *.localhost 127.0.0.1'];
 
 export interface CloudUserSpec {
-  /** Numeric GitHub id (the identity). */
+  /** Numeric GitHub id (the identity). With `auth: 'password'` unused: a password user's id is 2^50 + n (`me().user.id`). */
   id: number;
   login: string;
   name?: string;
@@ -68,7 +82,24 @@ export interface CloudUserSpec {
   admin?: boolean;
   /** In the ACL (default true). false: a GitHub account the fake GitHub knows that is not invited. */
   invited?: boolean;
+  /**
+   * `auth: 'password'`: the user's password (default `demoPassword(login)`, `<login>-demo`, as `halugraph-cloud dev
+   * --auth password`); null: an entry without a hash, which never signs in.
+   */
+  password?: string | null;
 }
+
+/** How a cloud signs users in (spec §13.3): the GitHub App (the fake GitHub) or a password file. */
+export type CloudAuth = 'github' | 'password';
+
+/** A password user's default password, as `halugraph-cloud dev --auth password` (alice / alice-demo). */
+export const demoPassword = (login: string): string => `${login}-demo`;
+
+/** The scrypt cost of the fixture's hashes: the cheapest the ACL accepts (N 2^14; production makes 2^15). */
+export const CLOUD_PASSWORD_N = 2 ** 14;
+
+/** The password of a user spec with `auth: 'password'` (null: none). */
+export const passwordOf = (u: CloudUserSpec): string | null => (u.password === undefined ? demoPassword(u.login) : u.password);
 
 /** alice (1001, admin) and bob (1002), as `halugraph-cloud dev`. */
 export const DEFAULT_CLOUD_USERS: readonly CloudUserSpec[] = [
@@ -77,6 +108,11 @@ export const DEFAULT_CLOUD_USERS: readonly CloudUserSpec[] = [
 ];
 
 export interface StartCloudOptions {
+  /**
+   * How users sign in (default `github`: the fake GitHub). `password`: no fake GitHub; the ACL is a password file of the
+   * invited `users` (each with `password`, default `<login>-demo`), Push runs in the workspace (spec §13.8).
+   */
+  auth?: CloudAuth;
   /** The fake GitHub's accounts; the ACL lists the invited ones (default `DEFAULT_CLOUD_USERS`). */
   users?: readonly CloudUserSpec[];
   /** The whole ACL file instead of the one generated from `users`. */
@@ -122,7 +158,10 @@ export interface CloudResponse {
   json(): any;
 }
 
-/** A node-side session of one user (the real login through the fake GitHub's `?login=`): setup, not under test. */
+/**
+ * A node-side session of one user (the real login through the fake GitHub's `?login=`, or with `auth: 'password'`
+ * through `POST /_/auth/password`): setup, not under test.
+ */
 export interface CloudApiSession {
   login: string;
   /** `hlg_session=<value>` */
@@ -151,6 +190,8 @@ export interface PageLike {
   url(): string;
   waitForURL(url: string | RegExp | ((url: URL) => boolean), options?: { timeout?: number; waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit' }): Promise<void>;
   getByRole(role: 'button', options: { name: string; exact?: boolean }): { click(options?: { timeout?: number }): Promise<void> };
+  /** (auth: password) the sign-in screen's fields. */
+  getByLabel(text: string, options?: { exact?: boolean }): { fill(value: string, options?: { timeout?: number }): Promise<void> };
 }
 
 export interface Cloud {
@@ -161,13 +202,15 @@ export interface Cloud {
   port: number;
   /** `hlg.localhost:<port>` */
   host: string;
-  /** The fake GitHub (web and API base), e.g. `http://127.0.0.1:41234`. */
+  /** How this cloud signs users in (`startCloud({ auth })`). */
+  auth: CloudAuth;
+  /** The fake GitHub (web and API base), e.g. `http://127.0.0.1:41234`; `''` with `auth: 'password'` (there is none). */
   githubUrl: string;
   /** The temp world (data folder, ACL, the gateway's HOME). */
   world: string;
   dataDir: string;
   aclPath: string;
-  /** The fake GitHub's bare repositories, `<gitRoot>/<owner>/<repo>.git`. */
+  /** The fake GitHub's bare repositories, `<gitRoot>/<owner>/<repo>.git` (with `auth: 'password'` a folder of the harness's). */
   gitRoot: string;
   users: readonly CloudUserSpec[];
   /** `<id>.hlgpv.localhost:<port>` */
@@ -178,14 +221,23 @@ export interface Cloud {
   homeOf(userId: number): string;
   /** A project's folder inside a user's home. */
   projectDir(userId: number, slug: string): string;
-  /** The ACL generated from `users` (or the given ones). */
+  /** The ACL generated from `users` (or the given ones), of this cloud's kind (`auth: 'password'`: a password file). */
   aclYaml(users?: readonly CloudUserSpec[]): string;
   /** Replace the ACL file atomically (the gateway notices within 10 s; logins re-read it at once). */
   writeAcl(yaml: string): void;
-  /** The real sign-in in the browser: `/_/auth/login?return=…` → the fake GitHub's consent page → "Authorize as <login>" → `returnPath` (default `/<login>/`). */
-  signIn(page: PageLike, login: string, opts?: { returnPath?: string; timeoutMs?: number }): Promise<void>;
-  /** A node-side session of `login` (setup and checks that are not under test). */
-  api(login: string): Promise<CloudApiSession>;
+  /**
+   * The real sign-in in the browser: `/_/auth/login?return=…` → the fake GitHub's consent page → "Authorize as <login>"
+   * → `returnPath` (default `/<login>/`). With `auth: 'password'`: → the sign-in screen (`/_/signin`) → Login, Password
+   * (`password`, default the user's) → "Sign in" → `returnPath`.
+   */
+  signIn(page: PageLike, login: string, opts?: { returnPath?: string; timeoutMs?: number; password?: string }): Promise<void>;
+  /** A node-side session of `login` (setup and checks that are not under test); `password` for `auth: 'password'` (default the user's). */
+  api(login: string, password?: string): Promise<CloudApiSession>;
+  /**
+   * `auth: 'password'`: one `POST /_/auth/password` as the sign-in screen sends it (JSON, the exact Origin, same-origin
+   * Fetch Metadata) → the raw answer (200 `{redirect}` + the session cookie, or 401 / 429 / 503).
+   */
+  passwordSignIn(login: string, password: string, opts?: { return?: string }): Promise<CloudResponse>;
   /** One raw request to the gateway (any Host: `previewHost(id)` for previews). */
   request(o: { method?: string; path: string; host?: string; headers?: Record<string, string>; body?: string; cookie?: string }): Promise<CloudResponse>;
   /**
@@ -208,6 +260,7 @@ export interface Cloud {
 
 /** What the gateway process reads from `<world>/spec.json`. */
 interface ServeSpec {
+  auth: CloudAuth;
   users: { id: number; login: string; name?: string }[];
   admins: string[];
   aclYaml: string;
@@ -226,14 +279,26 @@ interface ServeInfo {
   gitRoot: string;
   dataDir: string;
   aclPath: string;
+  /** The gateway process's UV_THREADPOOL_SIZE (null: libuv's default of 4). */
+  threadpoolSize: string | null;
 }
 
-export function cloudAclYaml(users: readonly CloudUserSpec[]): string {
+/**
+ * The ACL of the invited `users`: GitHub entries pinned by id, or with `auth: 'password'` a password file (spec §13.3
+ * Password sign-in: `login`, the scrypt hash of `passwordOf(u)` at `CLOUD_PASSWORD_N`, none for `password: null`).
+ */
+export function cloudAclYaml(users: readonly CloudUserSpec[], auth: CloudAuth = 'github'): string {
   const invited = users.filter((u) => u.invited !== false);
   if (invited.length === 0) return 'version: 1\nusers: []\n';
   const lines = ['version: 1', 'users:'];
   for (const u of invited) {
-    lines.push(`  - github: ${u.login}`, `    id: ${u.id}`);
+    if (auth === 'password') {
+      lines.push(`  - login: ${u.login}`);
+      const password = passwordOf(u);
+      if (password !== null) lines.push(`    password: ${hashPasswordSync(password, { n: CLOUD_PASSWORD_N })}`);
+    } else {
+      lines.push(`  - github: ${u.login}`, `    id: ${u.id}`);
+    }
     if (u.admin) lines.push('    role: admin');
   }
   return `${lines.join('\n')}\n`;
@@ -363,6 +428,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
   if (!uiDir) throw new Error('HALUGRAPH_E2E_UI_DIR is not set — the cloud specs need the global setup (e2e/global-setup.ts)');
   const dashboardDir = opts.dashboardDir ?? (await dashboardBuild());
   const users = opts.users ?? DEFAULT_CLOUD_USERS;
+  const auth: CloudAuth = opts.auth ?? 'github';
   const world = realpathSync(mkdtempSync(join(opts.tmpRoot ?? tmpdir(), 'hlg-e2e-cloud-')));
   const dataDir = join(world, 'data');
   const aclPath = join(world, 'acl.yaml');
@@ -381,13 +447,19 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     writeFileSync(gitconfig, '');
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()) };
     for (const k of Object.keys(env)) if (/^HALUGRAPH_(?!E2E_)/.test(k) || k === 'GIT_DIR' || k === 'GIT_WORK_TREE' || k === 'BROWSER') delete env[k];
+    // the gateway runs with libuv's pool of 8, as halugraph-gateway.service and bin/halugraph-cloud.js give it (spec
+    // §13.3 Password sign-in): this process is the gateway without the launcher, and libuv sizes the pool once, at its
+    // first use — so it is set before the process starts, never inside it (whatever the runner's environment says).
+    // The process backend never passes it on to a workspace (src/cloud/wsd/local.ts childEnv).
+    env.UV_THREADPOOL_SIZE = GATEWAY_THREADPOOL_SIZE;
     const fake = installFakeAgents(fakeAgentsDir, opts.fakeAgents ?? {}, env);
     Object.assign(env, fake.env);
     fakeAgents = fake.agents;
     const spec: ServeSpec = {
+      auth,
       users: users.map((u) => ({ id: u.id, login: u.login, ...(u.name !== undefined ? { name: u.name } : {}) })),
       admins: users.filter((u) => u.admin && u.invited !== false).map((u) => u.login),
-      aclYaml: opts.aclYaml ?? cloudAclYaml(users),
+      aclYaml: opts.aclYaml ?? cloudAclYaml(users, auth),
       installations: opts.installations ?? [],
       config: { ...(opts.config ?? {}), dataDir, aclPath },
       uiDir,
@@ -416,6 +488,13 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     throw new Error(`the cloud gateway printed no ready line:\n${launched.output()}`);
   }
   const info = JSON.parse(line.slice(READY_PREFIX.length)) as ServeInfo;
+  // the gateway under test runs as in production (spec §13.3): password checks never hold up its file I/O
+  if (info.threadpoolSize !== GATEWAY_THREADPOOL_SIZE) {
+    requestStop(launched.child, launched.url);
+    await waitForExit(launched.child, STOP_TIMEOUT_MS);
+    removeTreeSync(world);
+    throw new Error(`the cloud gateway runs with UV_THREADPOOL_SIZE=${info.threadpoolSize ?? '(unset: 4)'}; the gateway needs ${GATEWAY_THREADPOOL_SIZE} (spec §13.3)`);
+  }
   const port = info.port;
   const host = `hlg.localhost:${port}`;
   const origin = `http://${host}`;
@@ -439,8 +518,45 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
 
   const request: Cloud['request'] = (o) => rawRequest(port, o.host ?? host, o);
 
-  async function api(login: string): Promise<CloudApiSession> {
-    const start = await request({ path: `/_/auth/login?return=${encodeURIComponent(`/${login.toLowerCase()}/`)}`, headers: { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
+  const sessionCookieOf = (h: http.IncomingHttpHeaders): string | null => {
+    const jar = setCookies(h);
+    const name = [...jar.keys()].find((k) => k === 'hlg_session' || k === '__Host-halugraph');
+    return name ? `${name}=${jar.get(name)}` : null;
+  };
+
+  /** One `POST /_/auth/password` as the sign-in screen sends it (`ip`: the client address Apache would pass on). */
+  const passwordSignIn = (login: string, password: string, o: { return?: string; ip?: string } = {}) =>
+    request({
+      method: 'POST',
+      path: '/_/auth/password',
+      headers: { origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', ...(o.ip !== undefined ? { 'x-halugraph-client-ip': o.ip } : {}) },
+      body: JSON.stringify({ login, password, ...(o.return !== undefined ? { return: o.return } : {}) }),
+    });
+
+  // node-side password sign-ins (setup) each come from their own address (198.18.0.0/15, RFC 2544), so the per-address
+  // sign-in limit of spec §13.3 counts only what the browser of the test does
+  let setupSignIns = 0;
+  const nextSetupIp = () => {
+    const n = ++setupSignIns;
+    return `198.18.${(n >> 8) & 255}.${n & 255}`;
+  };
+
+  /** The session cookie of `login`: through the fake GitHub's `?login=`, or (auth: password) the sign-in screen's POST. */
+  async function signInCookie(login: string, password: string | undefined): Promise<string> {
+    const back = `/${login.toLowerCase()}/`;
+    if (auth === 'password') {
+      const pw = password ?? passwordOf(users.find((u) => u.login.toLowerCase() === login.toLowerCase()) ?? { id: 0, login });
+      if (pw === null) throw new Error(`${login} has no password (password: null)`);
+      const ip = nextSetupIp();
+      const start = await request({ path: `/_/auth/login?return=${encodeURIComponent(back)}`, headers: { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', 'x-halugraph-client-ip': ip } });
+      const screen = typeof start.headers.location === 'string' ? new URL(start.headers.location, origin) : null;
+      if (start.status !== 302 || !screen || screen.origin !== origin || screen.pathname !== '/_/signin') throw new Error(`login start answered ${start.status} ${String(start.headers.location)}: ${start.text.slice(0, 300)}`);
+      const done = await passwordSignIn(login, pw, { return: screen.searchParams.get('return') ?? back, ip });
+      const cookie = sessionCookieOf(done.headers);
+      if (done.status !== 200 || !cookie) throw new Error(`the sign-in of ${login} was refused (${done.status}): ${done.text.slice(0, 300)}`);
+      return cookie;
+    }
+    const start = await request({ path: `/_/auth/login?return=${encodeURIComponent(back)}`, headers: { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
     if (start.status !== 302 || typeof start.headers.location !== 'string') throw new Error(`login start answered ${start.status}: ${start.text.slice(0, 300)}`);
     const jar = setCookies(start.headers);
     const authorize = new URL(start.headers.location);
@@ -453,10 +569,13 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       cookie: [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; '),
       headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
     });
-    const sessionJar = setCookies(done.headers);
-    const name = [...sessionJar.keys()].find((k) => k === 'hlg_session' || k === '__Host-halugraph');
-    if (done.status !== 302 || !name) throw new Error(`the login of ${login} was refused (${done.status}): ${done.text.slice(0, 300)}`);
-    const cookie = `${name}=${sessionJar.get(name)}`;
+    const cookie = sessionCookieOf(done.headers);
+    if (done.status !== 302 || !cookie) throw new Error(`the login of ${login} was refused (${done.status}): ${done.text.slice(0, 300)}`);
+    return cookie;
+  }
+
+  async function api(login: string, password?: string): Promise<CloudApiSession> {
+    const cookie = await signInCookie(login, password);
     const send = (method: string, p: string, body: unknown, headers: Record<string, string> = {}) =>
       request({
         method,
@@ -521,6 +640,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     origin,
     port,
     host,
+    auth,
     githubUrl: info.githubUrl,
     world,
     dataDir: info.dataDir,
@@ -531,7 +651,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     previewOrigin: (id) => `http://${id}.${PREVIEW_DOMAIN}:${port}`,
     homeOf: (userId) => join(info.dataDir, 'homes', String(userId)),
     projectDir: (userId, slug) => join(info.dataDir, 'homes', String(userId), 'projects', slug),
-    aclYaml: (u = users) => cloudAclYaml(u),
+    aclYaml: (u = users) => cloudAclYaml(u, auth),
     writeAcl(yaml) {
       const tmp = `${info.aclPath}.${process.pid}.tmp`;
       writeFileSync(tmp, yaml, { mode: 0o600 });
@@ -541,13 +661,24 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       const returnPath = o.returnPath ?? `/${login.toLowerCase()}/`;
       const timeout = o.timeoutMs ?? 30_000;
       await page.goto(`${origin}/_/auth/login?return=${encodeURIComponent(returnPath)}`);
-      // the fake GitHub's consent page: one button per account
-      await page.getByRole('button', { name: `Authorize as ${login}`, exact: true }).click({ timeout });
-      await page.waitForURL((u) => u.origin === origin && !u.pathname.startsWith('/_/auth/'), { timeout, waitUntil: 'commit' });
+      if (auth === 'password') {
+        // the dashboard's sign-in screen (/_/signin): Login, Password, "Sign in"
+        const password = o.password ?? passwordOf(users.find((u) => u.login.toLowerCase() === login.toLowerCase()) ?? { id: 0, login });
+        if (password === null) throw new Error(`${login} has no password (password: null)`);
+        await page.waitForURL((u) => u.origin === origin && u.pathname === '/_/signin', { timeout, waitUntil: 'commit' });
+        await page.getByLabel('Login', { exact: true }).fill(login, { timeout });
+        await page.getByLabel('Password', { exact: true }).fill(password, { timeout });
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click({ timeout });
+      } else {
+        // the fake GitHub's consent page: one button per account
+        await page.getByRole('button', { name: `Authorize as ${login}`, exact: true }).click({ timeout });
+      }
+      await page.waitForURL((u) => u.origin === origin && !u.pathname.startsWith('/_/auth/') && u.pathname !== '/_/signin', { timeout, waitUntil: 'commit' });
       const at = new URL(page.url());
       if (at.pathname + at.search !== returnPath) throw new Error(`signing in as ${login} ended at ${page.url()}, not ${origin}${returnPath}`);
     },
     api,
+    passwordSignIn: (login, password, o = {}) => passwordSignIn(login, password, o.return !== undefined ? { return: o.return } : {}),
     request,
     seedRepo(fullName, files, branch = 'main') {
       const [owner, repo] = fullName.split('/');
@@ -767,9 +898,9 @@ async function serve(specFile: string): Promise<void> {
   };
   const spec = JSON.parse(readFileSync(specFile, 'utf8')) as ServeSpec;
   const { startCloudHarness } = await import('../src/cloud/testing/harness');
-  let harness: Awaited<ReturnType<typeof startCloudHarness>>;
+  let harness: CloudHarness<FakeGithub | null>;
   try {
-    harness = await startCloudHarness({
+    const common = {
       users: spec.users,
       admins: spec.admins,
       aclYaml: spec.aclYaml,
@@ -779,7 +910,9 @@ async function serve(specFile: string): Promise<void> {
       dashboardDir: spec.dashboardDir,
       ...(spec.idleIntervalMs !== undefined ? { idleIntervalMs: spec.idleIntervalMs } : {}),
       log,
-    });
+    };
+    // (two calls: the harness's type says whether there is a fake GitHub)
+    harness = spec.auth === 'password' ? await startCloudHarness({ ...common, auth: 'password' }) : await startCloudHarness(common);
   } catch (e) {
     for (const l of early) console.error(l);
     console.error(`halugraph-cloud e2e: the gateway did not start: ${(e as Error).stack ?? String(e)}`);
@@ -803,7 +936,7 @@ async function serve(specFile: string): Promise<void> {
       .catch((e) => console.error(`halugraph-cloud e2e: stopping failed: ${(e as Error).message}`))
       .finally(() => process.exit(0));
   };
-  const info: ServeInfo = { url: h.url, port: h.port, githubUrl: h.github.url, gitRoot: h.gitRoot, dataDir: h.dataDir, aclPath: h.aclPath };
+  const info: ServeInfo = { url: h.url, port: h.port, githubUrl: h.github?.url ?? '', gitRoot: h.gitRoot, dataDir: h.dataDir, aclPath: h.aclPath, threadpoolSize: process.env.UV_THREADPOOL_SIZE || null };
   console.log(`${READY_PREFIX}${JSON.stringify(info)}`);
   console.log(`halugraph-cloud e2e: listening on ${h.url}/`);
   ready = true;

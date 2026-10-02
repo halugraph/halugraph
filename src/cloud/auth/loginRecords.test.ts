@@ -50,6 +50,12 @@ describe('safeReturnPath (spec §13.3: only a path; never //, /\\, control chara
     expect(safeReturnPath('/_/auth/login?return=/x')).toBe('/');
     expect(safeReturnPath('/_/auth/callback?code=1')).toBe('/');
     expect(safeReturnPath('/_/AUTH/login')).toBe('/');
+    // the password sign-in page (auth: password) and its route
+    expect(safeReturnPath('/_/signin')).toBe('/');
+    expect(safeReturnPath('/_/signin?return=/x')).toBe('/');
+    expect(safeReturnPath('/_/SignIn/')).toBe('/');
+    expect(safeReturnPath('/_/auth/password')).toBe('/');
+    expect(safeReturnPath('/_/signing-off/')).toBe('/_/signing-off/');
   });
   it('resolves dot segments before the checks', () => {
     expect(safeReturnPath('/skmp/a/../b/')).toBe('/skmp/b/');

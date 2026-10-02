@@ -37,12 +37,12 @@ const DESCRIPTIONS: Record<CloudSubcommand, string> = {
   'project-server': 'one hosted project server (internal)',
   job: 'one push / pull / import job (internal)',
   doctor: 'check the host, the configuration and the deployment [--json] [--slow]',
-  acl: 'acl check [file]: validate the ACL',
+  acl: 'acl check [file]: validate the ACL; acl passwd <login> [--role admin]: add a user or set a password, acl hash: a password hash (auth: password)',
   users: 'users {list,revoke,rebind,retire}',
   audit: 'audit verify: check the audit chain',
   workspaces: 'workspaces {list,stop,stop-all}',
   volume: 'volume {check,shrink}',
-  dev: 'a development gateway with a fake GitHub and two fake users on hlg.localhost',
+  dev: 'a development gateway on hlg.localhost with two fake users: a fake GitHub, or passwords with --auth password',
 };
 
 export function cloudUsage(): string {

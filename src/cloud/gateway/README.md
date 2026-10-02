@@ -24,10 +24,10 @@ Every file of the folder is listed below (sources, their sibling `*.test.ts`, an
 | `ws.ts` | `proxyWebSocket`: checks the workspace's 101 (accept key, no extension, an offered subprotocol), `FrameRelay` parses frame boundaries only (no re-framing): 64 MiB frame limit (1009), pings every 30 s on both sides (their pongs swallowed), `Liveness`: a side that answers none of two pings (and sends nothing else) is cut — a dead browser does not hold a workspace socket, close codes 4401 / 4403 / 4503 (the range 4000–4999 is the gateway's: a workspace's close with such a code reaches the browser as 1011; a workspace's 401 to the handshake → 502), session re-check every 60 s, client data frames → activity |
 | `previewHost.ts` | `<preview-id>.<preview_domain>` (§13.7): GET / HEAD, 600 / min / IP, unknown id 404, asleep 503 + `Retry-After: 60` — never starts anything (`peekProject`); tested through `server.test.ts` / `serverProxy.test.ts` |
 | `uiStatic.ts` | `installUiBuilds` (copy `dist/ui` → `data_dir/ui/<version>/` — `<version>` is the release name `<version>-<sha7>`, and a folder once written is never rewritten: its files are cached as immutable —, keep 5 versions, `versions.json`; a `-dev` release (`isDevRelease`: from the sources) is rewritten when its build changed and served with `no-cache`), the UI page (relative URLs → `/_/ui/<version>/…`, terminal-token and storage-scope metas, escaped), `createStaticFiles` (regular files only, no dot files, never `.html`, immutable caching unless told otherwise) |
-| `pages.ts` | server-rendered pages without script: landing, starting (refresh 2 s), busy, full, 404, preview 404, asleep, too many projects, access removed, errors |
+| `pages.ts` | server-rendered pages without script: landing, starting (refresh 2 s), busy, full, 404, preview 404, asleep, too many projects, access removed, errors; `PageContext.auth` — with `password` the landing page says "Sign in" and nothing names GitHub |
 | `clientIp.ts` | `X-Halugraph-Client-IP` only from a unix-socket listener or a loopback peer, else `unknown` (rate limits and audit only) |
-| `respond.ts` | (contract) JSON answers, `HttpError`, `readJsonBody` |
-| `serverTestKit.ts` | test-only: fakes of `GatewayDeps` (cookie sessions with `onEnded`, a workspace manager with `onStatus`), a fake supervisor that checks the key, raw HTTP / WebSocket helpers with any Host, an optional clock |
+| `respond.ts` | (contract) JSON answers, `HttpError`, `readJsonBody`; `githubNotAvailable()` — the one 409 `not-available` ("GitHub is not connected on this server") of `auth: password` |
+| `serverTestKit.ts` | test-only: fakes of `GatewayDeps` (cookie sessions with `onEnded`, a workspace manager with `onStatus`), a fake supervisor that checks the key, raw HTTP / WebSocket helpers with any Host, an optional clock, `defaultDeps` (leave chosen deps to `startGateway`'s factories, e.g. the GitHub user API of the configured `auth`) |
 
 Core tests: `server.test.ts` (the pipeline, hosts, request checks, access, pages, the core's audit lines),
 `serverProxy.test.ts` (proxying, the 507 gate with the services' wording, upload limits, WebSockets, the bounded-memory
@@ -43,13 +43,13 @@ stuck writes released during `close()`, the slot kept for the global line), `aud
 
 | file | what |
 |---|---|
-| `workspaces.ts` | `createWorkspaceManager` (the `WorkspaceManager` + `WorkspaceManagerExt`): starts through wsd after admission, the supervisor client of each workspace, project records ↔ the supervisor's list, project servers (running limit, least recently used; restarted after a GitHub rename so their hosted info names the new login), the idle / usage / reconcile loop (`tick`, `pollIntervalMs`; usage can also have its own `usageIntervalMs`), `hostLowOnDisk`, re-attaching after a restart; `operationScope`: a stop (the user's, idle, admin, a revocation) — or a workspace that went away (`gone`: stopped from the host CLI, crashed) — first cancels the user's running create / import / push / pull; a stop wsd could not do stays `failed` / `stop-failed` and the next stop retries it — so does a failed start whose clean-up stop failed (a start that failed after wsd may have started the container — the supervisor never answered, or wsd's answer was lost — is cleaned up with a stop; wsd's refusals start nothing and are not); wsd's `maintenance` on a start = "under maintenance" (a host volume verb holds the lock): busy page, retried after 60 s, audit reason `maintenance`; any other wsd `busy` (no free network, too many connections, a stuck mount) = the busy page ("halugraph is busy"), audit reason `capacity: wsd is busy`; audit `workspace-started` / `-stopped` / `-refused` (capacity, store, firewall, maintenance; `REFUSED_AUDIT_REASON`) / `-failed`, `volume-created` / `volume-grown` (wsd's `{volume}` in the start answer), `volume-check-failed`, `usage-threshold` |
+| `workspaces.ts` | `createWorkspaceManager` (the `WorkspaceManager` + `WorkspaceManagerExt`); `hostedInfoFor` / `startOptionsFor` (with `auth: password`: `push: 'workspace'` in both, §13.8): starts through wsd after admission, the supervisor client of each workspace, project records ↔ the supervisor's list, project servers (running limit, least recently used; restarted after a GitHub rename so their hosted info names the new login), the idle / usage / reconcile loop (`tick`, `pollIntervalMs`; usage can also have its own `usageIntervalMs`), `hostLowOnDisk`, re-attaching after a restart; `operationScope`: a stop (the user's, idle, admin, a revocation) — or a workspace that went away (`gone`: stopped from the host CLI, crashed) — first cancels the user's running create / import / push / pull; a stop wsd could not do stays `failed` / `stop-failed` and the next stop retries it — so does a failed start whose clean-up stop failed (a start that failed after wsd may have started the container — the supervisor never answered, or wsd's answer was lost — is cleaned up with a stop; wsd's refusals start nothing and are not); wsd's `maintenance` on a start = "under maintenance" (a host volume verb holds the lock): busy page, retried after 60 s, audit reason `maintenance`; any other wsd `busy` (no free network, too many connections, a stuck mount) = the busy page ("halugraph is busy"), audit reason `capacity: wsd is busy`; audit `workspace-started` / `-stopped` / `-refused` (capacity, store, firewall, maintenance; `REFUSED_AUDIT_REASON`) / `-failed`, `volume-created` / `volume-grown` (wsd's `{volume}` in the start answer), `volume-check-failed`, `usage-threshold` |
 | `admission.ts` | `decideAdmission` (pure): running workspaces, committed memory, MemAvailable, free disk, 2 starts at a time, one per user per 10 s |
 | `idle.ts` | `idleDecision` (pure): `idle` / `unattended`; `chooseProjectToStop` (least recently used quiet project); the supervisor's activity answers parsed defensively |
 | `usage.ts` | `toCloudUsage` (statfs → `CloudUsage`, levels), `usageGate` / `fullError` / `hostLowError`: the one wording of every 507 (core and services), `createHostProbe` (MemAvailable, statfs of the store, load) |
 | `operations.ts` | `createOperationStore` (owner-only, kept 1 h), `createJobSlots` (one transfer per user, `max_concurrent_jobs`), `servicesState` (slots, busy projects, last pushes) |
-| `apiRoutes.ts` | `/_/api/…` of the dashboard (`CLOUD_ROUTES` except identity and admin): me, projects (create / import as operations: the start audited before — a failed write refuses with 503 — the result when it ends; import sends branch `''` and uses `JobOutcome.branch`), rename, trash, stop, preview rotation, targets, trash, workspace stop / restart, operations, GitHub repositories; the audit helpers `auditOrRefuse`, `auditLater`, `auditEndingAccess` |
-| `gitRoutes.ts` | `/<login>/<slug>/api/git/…` (§13.8): remote info (`github.targetUrl` = `<public_url>/<login>/?target=<slug>`), push and pull through wsd jobs (start audited before, result after; cancelled by a stop; a pull's `dirty` is the project server's — untracked files do not count, §5.4), operations |
+| `apiRoutes.ts` | `/_/api/…` of the dashboard (`CLOUD_ROUTES` except identity — logout, sessions, password sign-in — and admin; with `auth: password` GitHub repositories, targets and import answer 409 `not-available` before anything is read or audited, and `me` says `auth: 'password'` without install link, targets or `githubAuthorized`): me, projects (create / import as operations: the start audited before — a failed write refuses with 503 — the result when it ends; import sends branch `''` and uses `JobOutcome.branch`), rename, trash, stop, preview rotation, targets, trash, workspace stop / restart, operations, GitHub repositories; the audit helpers `auditOrRefuse`, `auditLater`, `auditEndingAccess` |
+| `gitRoutes.ts` | `/<login>/<slug>/api/git/…` (§13.8; `auth: github` only — not registered with `auth: password`, where these paths go to the project server): remote info (`github.targetUrl` = `<public_url>/<login>/?target=<slug>`), push and pull through wsd jobs (start audited before, result after; cancelled by a stop; a pull's `dirty` is the project server's — untracked files do not count, §5.4), operations |
 | `adminRoutes.ts` | `/_/api/admin/…`: overview (host numbers it could not read are `null`), audit tail, stop a workspace, end sessions (audited first; ending access never fails on an audit write) |
 | `workspacesCli.ts` | `halugraph-cloud workspaces list / stop / stop --outdated / stop-all` over wsd's socket; as root it drops to the data folder's owner (D6, `auth/files.ts` `dropToDataOwner`) before it touches data_dir; every stop leaves a host audit record (`workspace-stopped`, reason `admin` / `outdated` / `shutdown`; written before the stop, its outcome after) — a stop ends access, so it goes ahead when the record cannot be written |
 
@@ -74,10 +74,12 @@ Services tests: `workspaces.test.ts`, `admission.test.ts`, `idle.test.ts`, `usag
    gets the same 404 page for every path; signed out: pages 302 `/_/auth/login?return=<path>`, API 401
    `{error:'signed out'}`, upgrades 401; an account the ACL no longer admits: 403.
 5. **Routes.**
-   * `/_/health`, `/_/ui/<version>/…`, `/_/dash/…`, `/_/admin/` (admins), the modules' gateway routes (`/_/auth/…`,
-     `/_/api/…`), else 404 (JSON under `/_/api/`).
+   * `/_/health`, `/_/ui/<version>/…`, `/_/dash/…`, `/_/admin/` (admins), `/_/signin` (`auth: password` only: the
+     dashboard build — its sign-in screen — for GET / HEAD, no session needed), the modules' gateway routes
+     (`/_/auth/…`, `/_/api/…`), else 404 (JSON under `/_/api/`).
    * `/<login>/`: the dashboard (`dist/dashboard/index.html` with its CSP).
-   * `/<login>/<slug>/…`: the modules' project routes (`api/git/…`, never forwarded); `api/shutdown`, `mcp` → 404;
+   * `/<login>/<slug>/…`: the modules' project routes (`api/git/…` with `auth: github`, never forwarded; with
+     `auth: password` there are none and `api/git/…` is proxied); `api/shutdown`, `mcp` → 404;
      `preview…` → 302 to the project's preview host; the UI page for `/` (`ensureProject` → the starting / busy /
      full / too-many-projects pages; terminal token checked against `^[A-Za-z0-9_-]{43}$`); a deeper path without an
      extension → 302 to `/<login>/<slug>/` with the query (the §5.4 rule: the UI's base path is the page's
@@ -104,6 +106,26 @@ journal).
 gateway created itself (never injected ones). It never stops a workspace with the `docker` backend (wsd's client only
 closes its socket); with the `process` backend the supervisors are the gateway's own child processes, and the local
 wsd stops them so nothing outlives a development gateway or a test.
+
+## Password sign-in (`auth: password`, spec §13.3, §13.8)
+
+* `routeModulesFor(auth)` — the default modules: auth, the dashboard API, admin, and the git routes only with
+  `auth: github`. So with `password` a project's `api/git/…` is classified `git` but proxied to the project server
+  like any API call (all of step 6 applies: Origin, JSON, the rate limit, the response policy), and the project server
+  pushes with the user's own credentials inside the workspace (`HostedInfo.push = 'workspace'`).
+* `GET /_/signin` serves the dashboard build under the dashboard CSP (like `/_/admin/`, but for anyone): the sign-in
+  screen. `GET /_/auth/login` (identity) sends a signed-out browser there with the validated return path.
+* `POST /_/auth/password` (identity's route, `auth: 'none'`) gets the request checks of step 2 like every mutating
+  request: the exact Origin, `Content-Type: application/json`, `Sec-Fetch-Site` same-origin (never a navigation) — so
+  no other site, preview or form can post it; refusals are JSON.
+* No GitHub user API is built (`unavailableGithubUserApi`: every call throws 409 `not-available`), no client secret
+  is loaded (`config.ts`), and the configuration's `github:` block is the inert one unless cloud.yaml gives one.
+* The landing page says "Sign in"; the access-removed page says "This account".
+* libuv's thread pool: password checks run scrypt on it, and so does every asynchronous file operation of the
+  gateway (each request's session read, the audit log, the UI's files). `bin/halugraph-cloud.js` asks for 8 threads
+  (`UV_THREADPOOL_SIZE`, unless the environment sets it — before anything uses the pool, which is sized once) and
+  `halugraph-gateway.service` sets the same, so the checker's few concurrent checks never hold every thread
+  (`scripts/deploy-blocks.test.ts` counts the process's `libuv-worker` threads).
 
 ## Audit (spec §13.10)
 

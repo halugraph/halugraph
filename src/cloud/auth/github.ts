@@ -119,9 +119,12 @@ export function createGithubUserApi(o: GithubUserApiOptions): GithubUserApi {
     },
 
     async exchangeCode({ code, codeVerifier, redirectUri }) {
+      // auth: password has no GitHub App and no client secret (spec §13.3): nothing is sent
+      const secret = o.secrets.githubClientSecret;
+      if (!secret) throw new GithubError('oauth', 'GitHub sign-in is not configured here (no client secret; auth: password)');
       const body = new URLSearchParams({
         client_id: o.config.github.clientId,
-        client_secret: o.secrets.githubClientSecret,
+        client_secret: secret,
         code,
         redirect_uri: redirectUri,
         code_verifier: codeVerifier,

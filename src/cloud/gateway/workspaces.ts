@@ -133,10 +133,15 @@ export function signInPath(returnPath: string): string {
   return `/_/auth/login?return=${encodeURIComponent(returnPath)}`;
 }
 
+/**
+ * The project server's hosted info. With `auth: password` (spec §13.8) `push: 'workspace'`: Push runs inside the
+ * workspace as in local mode (the gateway passes `api/git/*` through); absent (the GitHub App, the gateway's jobs) else.
+ */
 export function hostedInfoFor(config: CloudConfig, user: Pick<UserProfile, 'id' | 'login'>, project: Pick<ProjectRecord, 'id' | 'slug'>, version: string): HostedInfo {
   const base = trimSlash(config.publicUrl);
   const basePath = `/${user.login}/${project.slug}`;
   return {
+    ...(config.auth === 'password' ? { push: 'workspace' as const } : {}),
     publicUrl: `${base}${basePath}/`,
     basePath,
     storageScope: `${user.id}.${project.id}`,
@@ -163,6 +168,8 @@ export function startOptionsFor(
     codexSandbox: config.docker.codexSandbox,
     // the supervisor enforces the same per-user limit (requested contract field, see README)
     maxRunningProjects: Math.min(64, Math.max(1, limits.maxRunningProjects)),
+    // auth: password: Push in the workspace with the user's own credentials (spec §13.8); absent = the gateway's jobs
+    ...(config.auth === 'password' ? { push: 'workspace' as const } : {}),
   };
 }
 

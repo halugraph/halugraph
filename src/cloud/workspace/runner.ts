@@ -31,6 +31,8 @@ export interface ProjectServerSpec {
   hosted: HostedInfo;
   previewBaseUrl: string;
   codexSandbox: 'none' | 'native';
+  /** *(auth: password)* Where Push runs (`SupervisorStartOptions.push`; also in `hosted.push`); absent = `gateway`. */
+  push?: 'gateway' | 'workspace';
 }
 
 export interface RunningProject {

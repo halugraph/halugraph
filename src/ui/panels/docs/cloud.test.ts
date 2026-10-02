@@ -8,7 +8,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PASSWORD_FAILURE_LOGIN_RULE, PASSWORD_FAILURE_RULE, PASSWORD_SUCCESS_RULE } from '../../../cloud/auth/rateLimit';
+import { WRONG_PASSWORD_TEXT } from '../../../dashboard/api';
 import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from '../../../dashboard/labels';
+import { EMPTY_PROJECTS_TEXT } from '../../../dashboard/ProjectsCard';
+import { SIGN_IN_TEXT } from '../../../dashboard/SignInPage';
 import { newBranchName, usageLevel } from '../../../shared/cloudNames';
 import { HOSTED_NETWORK_HINT } from '../../api/client';
 import { OUTDATED_TEXT } from '../../cloud/CloudBanner';
@@ -16,6 +20,7 @@ import { HOSTED_CODEX_LINE } from '../../cloud/hosted';
 import { RESTART_TIMEOUT_TEXT } from '../../cloud/restart';
 import { SESSION_END_TEXT } from '../../cloud/session';
 import { hostedTerminalStep } from '../../components/AgentConnectCard';
+import { REMOTE_SIGN_IN_TEXT } from '../../git/flows';
 import { aheadItem, pushResultText, remoteUrlProblem, uncommittedNote } from '../../git/model';
 import { makeGitRemoteInfo } from '../../test/fixtures';
 import { PAGE_ORDER } from './pages';
@@ -72,6 +77,36 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
       at = next;
     });
     expect(doc).toContain(ONLY_SELECT);
+  });
+
+  // *(M7, auth: password, spec §13.3, §13.8)* the demo sign-in and Push with your own git sign-in in the workspace
+  it('password sign-in (demos): the sign-in page as it is', () => {
+    expect(doc).toContain(SIGN_IN_TEXT.title);
+    expect(doc).toContain(WRONG_PASSWORD_TEXT);
+    expect(doc).toContain('Too many sign-in attempts');
+    // the empty project list's way to bring a project without GitHub: clone it into ~/projects/<name>
+    expect(EMPTY_PROJECTS_TEXT.password).toContain('~/projects/<name>');
+    expect(doc).toContain('`~/projects/<name>`');
+  });
+
+  it('password sign-in (demos): the lockout and the success limit as the gateway counts them, and a new password signs you out everywhere (spec §13.3 Limits)', () => {
+    const minutes = (r: { capacity: number; refillPerSec: number }) => Math.round(r.capacity / r.refillPerSec / 60);
+    for (const r of [PASSWORD_FAILURE_RULE, PASSWORD_FAILURE_LOGIN_RULE, PASSWORD_SUCCESS_RULE]) expect(minutes(r)).toBe(10);
+    // per login and network (one network locks only itself out), and per login from everywhere
+    expect(doc).toContain(`After ${PASSWORD_FAILURE_RULE.capacity} failed attempts at your login from one network`);
+    expect(doc).toMatch(/that network cannot try your login for a while \(others still can\)/);
+    expect(doc).toContain(`after ${PASSWORD_FAILURE_LOGIN_RULE.capacity} failed attempts from everywhere together, nobody can for a while`);
+    expect(doc).toContain(`More than ${PASSWORD_SUCCESS_RULE.capacity} sign-ins to one login within 10 minutes`);
+    expect(doc).toContain('a new password, it signs you out everywhere');
+    // the old wording (any 10 failures lock the login for everyone) is gone
+    expect(doc).not.toMatch(/your login is locked/);
+  });
+
+  it('Push from the workspace (password sign-in): the dialog and the git sign-in it asks for', () => {
+    for (const q of ['credential.helper store', 'ssh-keygen -t ed25519', 'ssh -T git@github.com']) expect(REMOTE_SIGN_IN_TEXT.workspace).toContain(q);
+    for (const q of ['`git config --global credential.helper store`', '`ssh-keygen -t ed25519`', '`~/.ssh/id_ed25519.pub`', '`ssh -T git@github.com`', 'Where should Push send this project?', 'Add and push']) {
+      expect(doc, q).toContain(q);
+    }
   });
 
   it('push in the cloud', () => {

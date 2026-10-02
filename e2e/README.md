@@ -216,11 +216,23 @@ to a failed test as *gateway output*), the options `cloudOptions` and `tutorialI
 (another browser context with the same init scripts as `context`, closed before the gateway stops — never
 `browser.newContext()` in a cloud spec), and `context` (closed before the gateway stops).
 
-`cloudOptions` (`startCloud(opts)`): `users` (default alice 1001 admin, bob 1002; `{ id, login, name?, admin?,
-invited? }` — `invited: false` is a GitHub account the ACL does not list), `aclYaml`, `installations` (the fake
+`cloudOptions` (`startCloud(opts)`): `auth` (`github`, the default, or `password` — below), `users` (default alice 1001
+admin, bob 1002; `{ id, login, name?, admin?, invited?, password? }` — `invited: false` is a GitHub account the ACL
+does not list), `aclYaml`, `installations` (the fake
 GitHub App's; each repository is a bare repository on its smart HTTP), `config` (cloud.yaml overrides), `idleIntervalMs`
 (how often the gateway's idle / usage loop runs, production 60 s: with a short `config.idle.stopAfterMin` a silent
 workspace stops in seconds), `fakeAgents`, `uiDir`, `dashboardDir`.
+
+**Password sign-in** *(spec §13.3 "Password sign-in", the demo setup without GitHub)*: `test.use({ cloudOptions: {
+auth: 'password' } })` starts no fake GitHub at all (`cloud.githubUrl` is `''`); the ACL is a password file
+(`cloudAclYaml(users, 'password')`: each invited user's `password` — default `demoPassword(login)`, `<login>-demo`, as
+`halugraph-cloud dev --auth password`; `null` an entry without a hash — hashed at `CLOUD_PASSWORD_N`, 2^14, the cheapest
+cost the ACL accepts). `cloud.signIn(page, login, { password? })` goes the screen's way (`/_/auth/login` → `/_/signin` →
+*Login*, *Password*, *Sign in*), `cloud.api(login, password?)` posts `/_/auth/password` from its own client address
+(198.18.x.y, so setup never counts against the browser's per-address sign-in limit), and `cloud.passwordSignIn(login,
+password, { return? })` is one raw attempt as the screen sends it. A password user's id is 2^50 + n:
+`(await (await cloud.api('alice')).me()).user.id` for `projectDir`. Push then runs in the workspace (spec §13.8): any bare
+repository in `cloud.world` is a remote its own git reaches.
 
 **Workspaces never see the machine's real `claude` / `codex`.** The fake CLIs of [`fake-agents/`](fake-agents/README.md)
 are always installed (`fakeAgents`, default `{}`: both, default versions; `{ claude: false }` leaves Claude Code
@@ -243,11 +255,13 @@ themselves. A test about the invitation opts out: `test.use({ tutorialInvitation
 | member | what |
 |---|---|
 | `url`, `origin`, `host`, `port` | `http://hlg.localhost:<port>/` (the gateway listens on 127.0.0.1) |
-| `signIn(page, login, { returnPath? })` | `/_/auth/login?return=<path>` → the fake GitHub's consent page → *Authorize as &lt;login&gt;* → `returnPath` (default `/<login>/`) |
-| `api(login)` | a node-side session through the real login (`?login=`): `get` / `post` / `put` / `del` with the exact Origin and same-origin Fetch Metadata, `me()`, `createProject(slug, { name?, description?, fromRepoId? })` (`fromRepoId`: an import), `openProject(slug)` (until the UI page, not *Starting…*), `finished(operationPath)`, `cookie` |
+| `auth` | `github` or `password` (`cloudOptions.auth`) |
+| `signIn(page, login, { returnPath?, password? })` | `/_/auth/login?return=<path>` → the fake GitHub's consent page → *Authorize as &lt;login&gt;* → `returnPath` (default `/<login>/`); with `auth: 'password'` → the sign-in screen `/_/signin` → *Login*, *Password* (default the user's), *Sign in* → `returnPath` |
+| `api(login, password?)` | a node-side session through the real login (`?login=`, or `POST /_/auth/password`): `get` / `post` / `put` / `del` with the exact Origin and same-origin Fetch Metadata, `me()`, `createProject(slug, { name?, description?, fromRepoId? })` (`fromRepoId`: an import), `openProject(slug)` (until the UI page, not *Starting…*), `finished(operationPath)`, `cookie` |
+| `passwordSignIn(login, password, { return? })` | *(auth: password)* one `POST /_/auth/password` as the sign-in screen sends it → the raw answer (200 `{redirect}` + the cookie, 401 `cloud-password-wrong`, 429, 503) |
 | `request({ path, host?, cookie?, headers?, method?, body? })` | one raw request to the gateway (`host: cloud.previewHost(id)` for previews) |
 | `previewHost(id)`, `previewOrigin(id)` | a project's preview origin |
-| `writeAcl(yaml)`, `aclYaml(users?)` | replace the ACL atomically (the gateway notices within 10 s; a login re-reads it at once) |
+| `writeAcl(yaml)`, `aclYaml(users?)` | replace the ACL atomically (the gateway notices within 10 s; a login re-reads it at once); `aclYaml` writes this cloud's kind (a password file with `auth: 'password'`) |
 | `seedRepo(fullName, files, branch?)` | commit `files` into the fake GitHub's bare repository → the sha: on a branch that exists, **on top of its tip** (a clone of that branch: "A commit from GitHub", a fast-forward — someone else pushed; never forced), else a first commit (`seed`); the repository is created when missing |
 | `gitRoot`, `git(cwd, args)` | the fake GitHub's bare repositories (`<gitRoot>/<owner>/<repo>.git`); git with a clean configuration and an identity |
 | `homeOf(id)`, `projectDir(id, slug)`, `dataDir`, `aclPath`, `world` | where things are on disk (`plain-dir` homes under the world's data folder) |
@@ -353,7 +367,7 @@ Harness:
 | `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL. *(M5)* Only the **main thread** watches (`isMainThread`): worker threads inherit `--import`, and node-pty reads ConPTY output in a worker on Windows — a watching worker exited and left every Windows terminal blank |
 | `fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (`fake-agent.mjs` + sh and `.cmd` wrappers) for the `fakeAgents` option — see [`fake-agents/README.md`](fake-agents/README.md); tested by `client/tests/fake-agents.test.ts`. *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts` (`startMcpAgent`): a scripted agent that talks MCP through the project's relay with the official MCP client; tested by `mcp-fake-agent.spec.ts` |
 | `transient.ts` | *(M6)* `recordTexts(page, selector)`: every text an element shows from now on, recorded in the page — for messages that stand only a moment (a tutorial step's done text: 0.9 s), which polling can miss under load (Writing tests) |
-| `cloud.ts` | *(M7)* the cloud harness (above): `startCloud`, `cloudFixtures` / `CloudFixtures` (`cloud`, `cloudOptions`, `tutorialInvitation`, `newContext`), `CLOUD_BROWSER_ARGS`, `dashboardBuild`, the init scripts `dismissCloudTutorialInvitation` and `recordWebSocketCloses`, the fake agent CLIs for workspaces (always, `installFakeAgents`: first on PATH and `HALUGRAPH_AGENT_PATH`), and the gateway process's entry (`serve`); no Playwright import |
+| `cloud.ts` | *(M7)* the cloud harness (above): `startCloud` (also `auth: 'password'`: `cloudAclYaml(users, 'password')`, `demoPassword`, `passwordSignIn`), `cloudFixtures` / `CloudFixtures` (`cloud`, `cloudOptions`, `tutorialInvitation`, `newContext`), `CLOUD_BROWSER_ARGS`, `dashboardBuild`, the init scripts `dismissCloudTutorialInvitation` and `recordWebSocketCloses`, the fake agent CLIs for workspaces (always, `installFakeAgents`: first on PATH and `HALUGRAPH_AGENT_PATH`), and the gateway process's entry (`serve`); no Playwright import |
 | `harness.spec.ts` | the fixture in a real browser: no invitation by default, the key only on the UI origin, stored progress kept across reloads and pages, `tutorialInvitation: true` shows it; media starts at once with a sound server that never answers (the fake sound output of `BROWSER_ARGS`; Linux) |
 
 Server, agent loop and security:
@@ -427,6 +441,7 @@ the reason, `cloudPlatformProblem` is the counterpart tested on every OS)*:
 | `cloud/cloud-project.spec.ts` | a project in the cloud, every test under the gateway's real CSP (no violation allowed, every page and frame): create from the dashboard → the UI under `/alice/<slug>/` (every API call and socket under that base path, scripts from `/_/ui/<version>/`, the hosted headers, the storage-scope and terminal-token metas, `ProjectInfo.hosted`) → edit in the Inspector and save → a commit; no tutorial invitation (the fixture's default: the key `halugraph.tutorial.v1@<userId>` only); layouts kept apart per project (storage scopes); an attachment upload through the gateway; a terminal in `~/projects/<slug>`; the first-visit invitation is per user (`tutorialInvitation: true`: alice's *Not now* is hers, bob at the same browser is invited); the launcher starts the fake Claude Code (the shell finds the fake first) and the Agent panel turns connected; with neither fake CLI both are *missing* although the machine may have real ones (`HALUGRAPH_AGENT_PATH`); a compile over MCP with the fake MCP agent through the project's relay → the build in the Preview on the project's own preview origin, whose sandboxed frame cannot navigate the tab and cannot reach the API or the main origin's WebSockets |
 | `cloud/cloud-push.spec.ts` | push / pull / import against the fake GitHub's App installations and smart HTTP (spec §13.8): Push without a target opens the dashboard's target picker (`/<login>/?target=<slug>`, a new tab) → bind → Push (a new branch on GitHub, History's PUSHED mark) → *Already up to date* → GitHub moved ahead and a save here (`↑1`) → *Push rejected* → **Push as a new branch** (`halugraph/<yyyymmdd-hhmm>`) → **Pull and merge** (a merge commit) → Push (a fast-forward, never forced; no GitHub token anywhere in the workspace); *New project from GitHub* imports a repository with `.hlg` (it becomes the target; Push: up to date), one without `.hlg` is refused and leaves nothing behind; a commit from GitHub on top of an existing branch (`seedRepo` on a branch that exists) → **Pull and merge** from the command palette fast-forwards the project → a change saved on top → Push moves GitHub's branch forward |
 | `cloud/cloud-idle.spec.ts` | `idle.stop_after_min` 0.25 with the idle loop every second (`idleIntervalMs`; production: every 60 s): a silent open project is stopped (status `stopped`, reason `idle`) not before 15 s after its page loaded and within 20 s more → *Your workspace stopped — reload to start it* (close 4503), the UI socket stays down → **Reload** → *Starting your workspace…* (200, `no-store`, refresh 2 s) → the project again, with its files |
+| `cloud/cloud-password.spec.ts` | password sign-in, the demo setup without GitHub (`auth: 'password'`, spec §13.3, §13.8): no fake GitHub; the landing page says *Sign in* (no GitHub anywhere) → the sign-in screen `/_/signin` → a wrong password and an unknown login get the same 401 `cloud-password-wrong`, *Wrong login or password* (the password cleared and focused, no cookie) → the right one → the dashboard (`hlg_session` HttpOnly / Lax), `me.auth` `password`, an id of the password range; a deep link signed out → the sign-in screen with the return path; a new password in the file counts at the next sign-in, the old one 401, no restart; the dashboard without GitHub: *New project* works, no *New project from GitHub*, no *Connect a repository* / *Push target…*, `?target=` opens nothing, `GET /_/api/github/repos`, `PUT …/target` and an import → 409 `not-available`; Push in the workspace (`hosted.push` `workspace`, `/api/git/*` passed through): no remote → *Where should Push send this project?* (the workspace sign-in words) → a bare repository in the world (a space and unicode in its path) → *Pushed the new branch main to origin.* (the project's HEAD on the remote, no dashboard tab) → *Already up to date* |
 
 Journeys (the whole thing with the real mouse and keyboard; `window.__halugraph` only for assertions):
 

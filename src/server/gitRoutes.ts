@@ -11,6 +11,11 @@
  *    the remote is `github` and the upstream `github/<branch>` (the gateway pushes; the URL stays null).
  *  - `POST /api/git/remote {url, name?}` (local mode only; hosted → 409 `no-target`): `checkRemoteUrl` (400),
  *    a valid name (default `origin`; 400), an existing name → 409, then `git remote add`.
+ *  - *(M7, auth: password)* Hosted with `HostedInfo.push = 'workspace'` (no GitHub App: the gateway passes
+ *    `/api/git/*` through) is local mode in all of the above: remotes are added, push / pull use them with the
+ *    user's own credentials in the workspace, there is no `github` pseudo remote and no `no-target`; only the
+ *    sign-in hints differ (`classifyGitFailure(…, 'workspace')`: set one up in a terminal tab). The bundle pull of
+ *    the supervisor (below) stays as in hosted mode.
  *  - `POST /api/git/push {asNewBranch?}` → 202 `GitOperation`: `git push --porcelain --progress [-u] <remote>
  *    HEAD:refs/heads/<branch>` (`-u` only without an upstream, never with `asNewBranch`; never `+` or
  *    `--force`). `asNewBranch` pushes to `newBranchName(clock)` (`halugraph/<yyyymmdd-hhmm>`). A `!` line →
@@ -103,7 +108,10 @@ export interface GitRemoteServiceOptions {
   store: Pick<ProjectStore, 'withSaveLock'>;
   /** git binary and environment (as for `Git`). */
   git?: GitOptions;
-  /** Hosted mode (spec §13.1): the `github` tracking ref, bundle pulls, no `POST /api/git/remote`. */
+  /**
+   * Hosted mode (spec §13.1): the `github` tracking ref, bundle pulls, no `POST /api/git/remote` — *(M7, auth:
+   * password)* unless `push` is `workspace`: then push / pull / remotes are local mode's (bundle pulls stay).
+   */
   hosted?: HostedInfo;
   /** Clock for operation times, their expiry and `asNewBranch` (default Date.now). */
   now?: () => number;
@@ -285,6 +293,16 @@ export class GitRemoteService {
     this.now = opts.now ?? Date.now;
   }
 
+  /** Hosted with the gateway pushing (`auth: github`): the `github` pseudo remote, no remotes of our own (`no-target`). */
+  private get gatewayPushes(): boolean {
+    return !!this.opts.hosted && this.opts.hosted.push !== 'workspace';
+  }
+
+  /** *(M7, auth: password)* Where a sign-in hint sends the user: a terminal tab of the cloud workspace, or a terminal. */
+  private get hintPlace(): 'local' | 'workspace' {
+    return this.opts.hosted?.push === 'workspace' ? 'workspace' : 'local';
+  }
+
   // ---- reading ----------------------------------------------------------------
 
   /** A local git call in the project (exit code, stdout); never rejects. */
@@ -327,7 +345,7 @@ export class GitRemoteService {
       if (hasUpstream && upstreamRef!.startsWith('refs/remotes/') && (await this.refExists(upstreamRef!))) trackingRef = upstreamRef;
       else if (await this.refExists(`refs/remotes/${remote}/${branch}`)) trackingRef = `refs/remotes/${remote}/${branch}`;
     }
-    if (!remote && this.opts.hosted && branch && (await this.refExists(`refs/remotes/${GITHUB_REMOTE}/${branch}`))) {
+    if (!remote && this.gatewayPushes && branch && (await this.refExists(`refs/remotes/${GITHUB_REMOTE}/${branch}`))) {
       remote = GITHUB_REMOTE;
       pseudo = true;
       trackingRef = `refs/remotes/${GITHUB_REMOTE}/${branch}`;
@@ -375,8 +393,8 @@ export class GitRemoteService {
   /** `POST /api/git/remote {url, name?}` (local mode only). */
   async addRemote(body: unknown): Promise<GitRemoteInfo> {
     const b = bodyObject(body, '{"url": "https://github.com/<you>/<repo>.git"}');
-    if (this.opts.hosted) {
-      throw refusal(409, 'no-target', 'remotes are added in local mode only', `In the cloud, Push goes to the GitHub repository bound to this project — bind one on your dashboard: ${this.opts.hosted.dashboardUrl}`);
+    if (this.gatewayPushes) {
+      throw refusal(409, 'no-target', 'remotes are added in local mode only', `In the cloud, Push goes to the GitHub repository bound to this project — bind one on your dashboard: ${this.opts.hosted!.dashboardUrl}`);
     }
     if (typeof b.url !== 'string') throw new StoreError(400, '"url" must be a string', 'Send {"url": "https://github.com/<you>/<repo>.git"} (or an ssh / git@host:path URL).');
     const check = checkRemoteUrl(b.url, this.opts.platform);
@@ -517,7 +535,7 @@ export class GitRemoteService {
   }
 
   private failure(r: GitRunResult, what: string, remote: string): NonNullable<GitOperation['error']> {
-    const c = classifyGitFailure(r.stderr, remote);
+    const c = classifyGitFailure(r.stderr, remote, this.hintPlace);
     const text = redactCredentials(r.stderr.trim()).split(/\r?\n/).filter((l) => l.trim() !== '').slice(-6).join('\n');
     return { code: c.code, message: `the ${what} failed${text ? `: ${text}` : ` (git exit ${r.code})`}`, hint: c.hint };
   }

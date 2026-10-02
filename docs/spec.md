@@ -4028,7 +4028,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * on SIGTERM stops every project server (`POST /api/shutdown`, ≤ 3 s each, in parallel) and exits.
 
   Flags: `--listen <host:port>`, `--key-file` (default `/run/halugraph/workspace.key`), `--home`,
-  `--max-running-projects <n>`, `--user-id` / `--login` / `--name` (for the first-start `~/.gitconfig`; wsd
+  `--max-running-projects <n>`, `--user-id` / `--login` / `--name` / `--public-host` (for the first-start
+  `~/.gitconfig`; wsd
   never writes into a volume), `--skel <dir>` / `--no-skel` (default `/etc/skel`), and `--exit-with-stdin`
   (process backend only). Control answers are JSON (`GET /control/projects` → `{projects: […]}`); refusals
   carry `code`: `too-many-projects` (with `running`), `running-elsewhere` (with `pid`), `not-running`,
@@ -4110,6 +4111,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 | `https://halugraph.com/` | landing page ("Sign in with GitHub"); signed in → 302 `/<login>/` |
 | `GET /_/auth/login?return=<path>` | starts the GitHub login (§13.3) |
 | `GET /_/auth/callback` | the GitHub callback |
+| `GET /_/signin?return=<path>` | *(`auth: password`)* the sign-in page (the dashboard build) |
+| `POST /_/auth/password` | *(`auth: password`)* JSON `{login, password, return?}` → a new session (§13.3 Password sign-in) |
 | `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
 | `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only |
 | `/_/ui/<version>/…` | the project UI's static files, served by the gateway from its own install; immutable |
@@ -4141,6 +4144,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 
 ### 13.3 Login, ACL and sessions
 
+* **Two ways to sign in**, chosen by `auth:` in cloud.yaml: `github` (the default; the GitHub App below) or
+  `password` (a password file, for demos — "Password sign-in" below). One at a time: the ACL's entries are
+  of that kind only.
 * **One GitHub App** (created by the operator; it does login and push):
   * callback URL `<public_url>/_/auth/callback` (exactly one); "Expire user authorization tokens" on;
     "Request user authorization during installation" off; webhook inactive; Device Flow off;
@@ -4195,12 +4201,113 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   An entry with `id` matches only that id (a different login for that id is refused,
   `cloud-acl-id-mismatch`); an entry without `id` matches the login case-insensitively. Overridable limits:
   `quota_gb`, `cpus`, `memory_gb`, `pids`, `max_projects`, `max_running_projects`.
+* **Password sign-in** (`auth: password`, meant for demos: no GitHub App, no GitHub account needed).
+  * **The password file is the ACL.** Its entries name a `login` and an optional `password` hash instead of
+    `github` / `id` (an entry of the other kind makes the file invalid, with line:column and what to write
+    instead); logins follow `LOGIN_RE` (they become URLs) and are unique case-insensitively. An entry without
+    a hash is valid, but that user cannot sign in until `acl passwd` sets one. With `auth: password` the file
+    must also not be readable by others (`mode & 0o004` → invalid). It is re-read on every sign-in attempt.
+    No ACL error quotes source text that may be a password: the YAML library's messages pass only when they
+    quote nothing (others get fixed texts that keep line:column: a block scalar header with extra characters,
+    a `%` directive, a bad escape, text the lexer cannot read), and a login or github value that is not one
+    plain word is not shown.
+
+    ```yaml
+    # /etc/halugraph/acl.yaml — root:halugraph 0640 (auth: password)
+    version: 1
+    users:
+      - login: alice
+        password: scrypt$32768$8$1$<salt base64>$<hash base64>
+        role: admin
+      - login: bob
+        password: scrypt$32768$8$1$<salt base64>$<hash base64>
+        quota_gb: 20
+    ```
+
+    (`deploy/ornio/acl-password.yaml` shows the format; its placeholders make a file invalid, so it is never
+    installed as is.)
+  * **Hashes** are scrypt (`node:crypto`): `scrypt$<N>$<r>$<p>$<salt>$<hash>` = scrypt(NFC(password) as UTF-8,
+    salt, 32, {N, r, p}), a 16-byte salt and a 32-byte hash in standard base64; made with N = 32768, r = 8,
+    p = 1; accepted when N is a power of two from 2^14 to 2^20, r 8–16, p 1 and at most 256 MiB of scrypt
+    memory per check (128 · N · r), else the file is invalid.
+  * **`halugraph-cloud acl passwd <login> [--role admin] [--file <acl.yaml>]`** adds the user or sets the
+    password: it asks twice without echo on a terminal (otherwise it says so on stderr and reads one line from
+    stdin), refuses passwords under 8 characters, over 1024 bytes or with control characters, never edits an
+    ACL that is invalid now or of the other kind (and never the installed ACL under `auth: github`; `--file`
+    edits a draft), asks for the password only once the edit is known to work, keeps the file's comments and
+    owner, writes 0640 (narrowing a wider mode) atomically, refuses a symbolic link and a file changed
+    meanwhile, and creates a missing file 0640. It needs a loadable cloud.yaml; `halugraph-cloud acl hash`
+    (a hash for a password read the same way) does not. `acl check` prints the kind and never a hash.
+  * **Signing in.** With `auth: password`, `GET /_/auth/login?return=<path>` answers 302 to
+    `/_/signin?return=<path>` (without the parameter when the path is `/`; no record, no cookie); `/_/signin`
+    (GET / HEAD, no session needed, only with `auth: password`) serves the dashboard build under its CSP,
+    whose sign-in screen posts JSON `{login, password, return?}` to `POST /_/auth/password` — the JSON-only
+    rule, exact Origin and Fetch Metadata apply, so no other site can post it. With `auth: password`
+    `GET /_/auth/callback` does not exist (404); with `auth: github` neither does `POST /_/auth/password`.
+    The body: strings only, login ≤ 100 characters, password ≤ 1024 bytes (else 400). Success → a **new**
+    session (§13.3 Sessions; a session of another user at that browser ends first), 200 `{redirect}` (the
+    validated `return`, else `/<login>/`; `return` never points under `/_/auth` or `/_/signin`). Failures are
+    JSON `ApiError`s: an unknown login, a wrong password and an entry without a hash all answer the same 401
+    `cloud-password-wrong` "Wrong login or password" after the same work (an unknown login is checked against
+    a dummy hash with the ACL's usual parameters), so logins cannot be probed; 429 `cloud-rate-limited`; 503
+    `busy` (Retry-After 2); 503 `cloud-acl-invalid`; 403 `cloud-acl-denied` (a standing `users revoke`); 403
+    `cloud-login-rebound` (the login belongs to a GitHub profile); 503 `cloud-profile-damaged`, 503
+    `cloud-store-full`; 503 "Sign-in is unavailable" when `login-succeeded` cannot be audited (the session is
+    ended again). The dashboard shows a 401 always as "Wrong login or password".
+  * **Limits.** Every attempt takes a token from the login limits of §13.3 per address and network (refused:
+    429, not audited); a successful sign-in gives them back, so a workshop behind one address is not locked
+    out by its own sign-ins. Failed attempts are limited per login *and* network (10 per 10 min per login from
+    one IPv6 /56 or IPv4 /24) and per login overall (100 per 10 min): one address can lock itself out of a
+    login, never the login for everyone. Each attempt reserves its failure token before the check (concurrent
+    guesses cannot exceed the limit); a success or an invalid ACL gives it back (a busy refusal takes none).
+    Successful sign-ins are limited too: 20 per 10 min per login (reserved just before the check, given back
+    when the check fails or never runs; spent: 429 `cloud-rate-limited`, Retry-After 30 s, audited without an
+    actor as "too many sign-ins for <login | an unknown login>"). This is the one answer that tells a login
+    apart from an unknown one — only for a login that already signed in 20 times in 10 min, accepted for
+    demos. With it the address refund cannot make right-password sign-ins unlimited. Attempts are
+    admitted to the checker — at most 2 at a time and 32 waiting, else 503 `busy` — before anything else
+    (the ACL reload included; concurrent reloads are one), because each check costs ~100 ms of CPU and 32 MiB
+    of memory. The gateway runs with `UV_THREADPOOL_SIZE=8` (the launcher sets it for `gateway` and `dev` only, never for
+    what runs in a workspace; and the unit), so checks
+    never hold up its file I/O. Passwords and hashes are never logged or audited.
+  * **Identity.** A password user's profile has `source: 'password'` and the id 2^50 + n (n = the user's
+    sequence number, the counter everyone's `seq` comes from: never reused), bound to the login at the first
+    sign-in: removing a user and adding the same login later gives them their workspace back (the operator
+    decides who a login is). `source: 'password'` ⇔ an id above 2^50, else the profile is damaged; a GitHub
+    identity with an id ≥ 2^50 is refused. A password entry matches only password-range profiles and a GitHub
+    entry only GitHub profiles, so switching `auth:` never lets old sessions of the other kind keep access; a
+    sign-in of a login the other kind holds is `cloud-login-rebound`. Admins (`role: admin`), limits,
+    revocation and sessions work as with GitHub. **Changing a password ends the user's sessions** (within the
+    15 s of revocation; `session-ended`, reason `password-changed`). A `users revoke` marker stands until that
+    user's own entry changes (or is removed and added back) — another user's `acl passwd` never lifts it, in
+    either mode. A login that leaves the password file keeps the SHA-256 of its last hash (in the sweep's memory
+    and `data_dir/gateway/password-seen.json`, 0600): added back with another hash it counts as a password
+    change, even when both loads come between two sweeps; added back with the same hash it does not.
+  * **What changes without GitHub.** Push uses the user's own git credentials inside their workspace
+    (§13.8); with `auth: password` the gateway registers no git routes of its own: `/<login>/<slug>/api/git/*`
+    is proxied to the project server like any API route, with every request and response check. `GET
+    /_/api/github/repos`, `PUT /_/api/projects/<slug>/target` and `POST /_/api/projects` with `fromRepoId`
+    answer 409 `not-available` "GitHub is not connected on this server" before anything else; `/_/api/me` has
+    `auth: 'password'`, `githubAuthorized: false`, `githubInstallUrl: ''` and no targets; the dashboard hides
+    "New project from GitHub" and push targets — a project is cloned in a terminal into `~/projects/<slug>`
+    instead (it shows up in the dashboard). A password user's first-start `~/.gitconfig` email is
+    `<login>@<public host>`. With `auth: password` the `github:` block of cloud.yaml may be left out (it becomes
+    an inert block on `github.invalid`; a block given is still checked); the gateway loads only `session-key`
+    (a client secret, in a file or in `HALUGRAPH_DEV_*`, is ignored); wsd ignores a loaded `github-app-key`
+    with one log line and answers jobs `not-configured` (the process backend's local wsd too, without reading
+    `HALUGRAPH_DEV_GITHUB_APP_KEY`); systemd drop-ins (`deploy/ornio/auth-password/<unit>.d/auth-password.conf`,
+    an empty `LoadCredential=` that clears the unit's list — a missing credential file stops a unit, status
+    243/CREDENTIALS — then the gateway's `session-key` again) let the units start without the GitHub
+    credentials; `doctor` skips the GitHub App, OAuth and credential checks ("auth: password"), warns about an
+    entry without a hash (naming `acl passwd`), fails on a malformed hash, and warns that password sign-in is
+    meant for demos.
 * **Revocation.** When a reload (or `users revoke`) removes a user, within **15 s** their sessions are
   ended, their WebSockets are closed with 4403, their running operations are cancelled, and **their
   workspace is stopped**, so no background process outlives the revocation. Their data stays.
   `users revoke <login>` writes a marker `data_dir/gateway/revocations/<id>.json`, which the gateway applies
-  within 5 s (also while the ACL file is invalid). A marker is a **standing denial** until the ACL file's
-  SHA-256 changes after it: every place the ACL is decided (login, every request, WebSocket rechecks, the
+  within 5 s (also while the ACL file is invalid). A marker is a **standing denial** until that user's own
+  ACL entry changes after it (its fingerprint of login, id, hash, role and limits; removed and added back
+  counts; another user's change never lifts it): every place the ACL is decided (login, every request, WebSocket rechecks, the
   5 s sweep, workspace starts) denies that id, and every sweep ends its sessions again and stops its
   workspace — a stop that failed or is still stopping is retried, and the audit says "stop failed,
   retrying" until wsd confirms. **Profiles**: the gateway refuses to start while any `profile.json` is
@@ -4306,6 +4413,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     --env HOME=/home/artist --env NVIDIA_VISIBLE_DEVICES=void
     halugraph-workspace:<version> halugraph-cloud workspace --listen 0.0.0.0:7070
       --key-file /run/halugraph/workspace.key --max-running-projects <n> --user-id <id> --login <login> [--name <name>]
+      [--public-host <host>]                            # auth: password: the host of public_url (a password user's git e-mail)
   ```
 
   The run folder's `workspace.key` is `root:<uid> 0640`, `passwd` and `group` are `0644`; the group of 65534
@@ -4330,7 +4438,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     PATH=/home/artist/.local/bin:…`, so `npm i -g` works into the user's home and a CLI the user installs wins.
     Built natively on the host (arm64 on ornio), never pulled from a registry.
   * The first start seeds an empty home: `/etc/skel` and `~/.gitconfig` with `user.name` (GitHub name or
-    login) and `user.email` (`<id>+<login>@users.noreply.github.com`).
+    login) and `user.email`: `<id>+<login>@users.noreply.github.com` for a GitHub user, `<login>@<public
+    host>` for a password user (the supervisor's `--public-host`, which wsd passes with `auth: password`, else
+    the host name of the first project start's public origin — then written at that first start, before the
+    project server runs); it is written only while there is none, never replacing the user's own.
 * **Network.** Each workspace gets its own bridge network, created at start and removed at stop:
   `hlg-net-<n>`, bridge name `hlg<n>`, a /28 from `docker.subnet_pool` (default `10.213.0.0/16`),
   `enable_icc=false`, IPv4 only. `wsd` installs and checks these rules (idempotent) at its start, before
@@ -4457,7 +4568,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   or `e2fsck -f -y` (`--repair`) through wsd's admin socket, with the workspace stopped (`--stop` lets wsd stop
   it first); each long command is bounded by 24 h (`--timeout`, 1–168 h). The volume CLI takes the login's
   GitHub id from acl.yaml when it names one (a data_dir profile that disagrees is refused), else from data_dir
-  (it says so) — another reason for `id:` in every ACL entry. wsd narrows an older install's wider `mnt/` mode
+  (it says so) — another reason for `id:` in every ACL entry. The CLI reads and parses the ACL with `auth:` (a
+  password file readable by others gives a "could not read the ACL" note); under `auth: password`, a profile id
+  below 2^50 gets a note that it is a GitHub profile (`users rebind` gives the login to the password user). wsd narrows an older install's wider `mnt/` mode
   at its start.
 * **Allocation.** With `store.preallocate: true` (default) the sum of all users' `quota_gb` stays within
   `store.budget_gb` (600 on ornio); a first login that would exceed it is refused ("halugraph.com is full —
@@ -4657,7 +4770,20 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 
 ### 13.8 Push, pull and import
 
-Every project gets a **Push** button, locally and in the cloud.
+Every project gets a **Push** button, locally and in the cloud. With `auth: password` (§13.3) the cloud has
+no GitHub App: Push then works as in local mode, inside the workspace, with the user's own credentials
+(`HostedInfo.push` = `workspace`; the gateway passes `/api/git/*` through to the project server). The user
+adds a remote when Push asks for one and sets up credentials once in a terminal — a token
+(`git config --global credential.helper store`, then one push from the terminal) or an SSH key (`ssh-keygen`,
+the public key added to GitHub, `ssh -T git@github.com` once to accept the host key); the `auth-failed` hint
+says so. These are the user's own secrets in the user's own workspace (§13 invariant 2 holds). Pull and merge
+works as locally. The project server takes the mode from `HostedStartOptions.push` (else `HostedInfo.push`; both
+given must agree; another value is a startup error) and publishes `ProjectInfo.hosted.push = 'workspace'`; in
+that mode there is no `github` pseudo remote (no remote means `no-remote`, never `no-target`). The UI treats Push
+as running in the workspace when `hosted.push === 'workspace'` or `GET /_/api/me` says `auth: 'password'`: it then
+drops any `github` part of `GitRemoteInfo` (it comes from the untrusted workspace), uses the local flows, never
+opens a target picker or an authorization link, and words the "Where should Push send this project?" dialog for
+the workspace (a token or an SSH key).
 
 * **API** (types in `src/shared/api.ts`; the same in both modes):
 
@@ -4841,6 +4967,7 @@ preview_same_site: false
 listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
 data_dir: /var/lib/halugraph
 acl: /etc/halugraph/acl.yaml
+auth: github                            # or password (demos: §13.3 Password sign-in; no github: block needed)
 github: { app_id: 123456, app_slug: halugraph, client_id: Iv23…, api_url: https://api.github.com,
           web_url: https://github.com, git_url: https://github.com }
 backend: docker
@@ -4881,7 +5008,7 @@ they are a startup error).
 | `/etc/halugraph/cloud.yaml`, `acl.yaml` | root:halugraph 0640 | configuration, the ACL |
 | `/etc/halugraph/credentials/*` | root 0400 | secrets (above) |
 | `/opt/halugraph/releases/<version>-<sha7>/`, `/opt/halugraph/current` | root 0755 | releases (`bin/`, `dist/`, `deploy/`, `package.json`); `current` is a symlink |
-| `/var/lib/halugraph/gateway/` | halugraph 0700 | `sessions/`, `login/`, `audit/`, `operations/`, `revocations/` |
+| `/var/lib/halugraph/gateway/` | halugraph 0700 | `sessions/`, `login/`, `audit/`, `operations/`, `revocations/`, `password-seen.json` (auth: password) |
 | `/var/lib/halugraph/users/<id>/profile.json` | halugraph 0600 | id ↔ login, `n`, projects (id, slug, preview id, target) |
 | `/var/lib/halugraph/ui/<version>/` | halugraph | the UI builds served by the gateway |
 | `/var/lib/halugraph-store/images/<n>.img`, `retired/` | root 0600 | home images |
@@ -4997,7 +5124,10 @@ commands.** The owner also creates the GitHub App, the DNS records, the Origin C
 Authenticated Origin Pulls certificate. A test checks that the blocks quoted in this section equal the files
 in `deploy/ornio/`.
 
-* **More configuration rules.** `insecure_dev: true` with `backend: docker` is a startup error. The process
+* **More configuration rules.** `insecure_dev: true` with `backend: docker` is a startup error. With
+  `auth: password` the host of `public_url` must be usable as an e-mail domain (ASCII labels of letters, digits
+  and hyphens, an IDN as punycode, or an IP literal), else a startup error. `doctor` reads the ACL with its kind,
+  so a password file readable by others fails its ACL check. The process
   backend needs `github.api_url`, `web_url` and `git_url` all on loopback hosts (`localhost`, `*.localhost`,
   127.0.0.0/8, ::1) — an allow list, so only the fake GitHub. Any `HALUGRAPH_DEV_*` variable set without
   `insecure_dev` is a startup error, also when `CREDENTIALS_DIRECTORY` is set; with `insecure_dev` the systemd
@@ -5015,8 +5145,8 @@ in `deploy/ornio/`.
 * Events (kebab-case names): `login-started` (above 5 lines a minute per network — IPv6 /48, IPv4 /24 — one
   summary line per minute: `ip` the network, reason `aggregated: N more login start(s) from <network> in the
   minute from <time>`; above 60 lines a minute in all, or while more than 64 lines wait to be written, the rest
-  in one line: no `ip`, reason `aggregated: N more login start(s) since <time>`), `login-succeeded`, `login-refused` (reason `<code>: …` with a code of Appendix A.5, or `github: …` when GitHub answered an error or could not be reached; the lines without an actor — `cloud-login-state: …` and `github: …` — at most 3 a minute per IPv6 /56, 5 per /48 or IPv4 /24 and 60 a minute in all, each kind on its own, the rest counted into summary lines that keep the kind (`ip` the network, reason `cloud-login-state: aggregated: N more callback(s) from <network> in the minute from <time>`; no `ip`, reason `cloud-login-state: aggregated: N more callback(s) since <time>`)); `logout`;
-  `session-ended` (expired, revoked, end-all, admin, cap, `logout: …` — ended from the session list, or replaced by a new sign-in at this browser — `rebind: …`); `acl-loaded` (SHA-256, entry count) /
+  in one line: no `ip`, reason `aggregated: N more login start(s) since <time>`), `login-succeeded`, `login-refused` (reason `<code>: …` with a code of Appendix A.5, or `github: …` when GitHub answered an error or could not be reached; the lines without an actor — `cloud-login-state: …`, `github: …` and, with `auth: password`, `cloud-password-wrong: …` (the login, or "an unknown login": an unknown login is never named, it may be a password typed into the login field), `cloud-rate-limited: …` and `cloud-acl-invalid: …` — at most 3 a minute per IPv6 /56, 5 per /48 or IPv4 /24 and 60 a minute in all, each kind on its own, the rest counted into summary lines that keep the kind (`ip` the network, reason `cloud-login-state: aggregated: N more callback(s) from <network> in the minute from <time>`; no `ip`, reason `cloud-login-state: aggregated: N more callback(s) since <time>`)); `logout`;
+  `session-ended` (expired, revoked, end-all, admin, cap, `logout: …` — ended from the session list, or replaced by a new sign-in at this browser — `rebind: …`, `password-changed: …`); `acl-loaded` (SHA-256, entry count) /
   `acl-invalid`; `revoked`; `workspace-started` (duration) / `workspace-stopped` (reason: idle, unattended,
   admin, acl, shutdown, outdated, user, restart) / `workspace-refused` (capacity, firewall, store, maintenance) /
   `workspace-failed`; `volume-created` / `volume-grown` (reported by wsd in its `ensure_workspace` answer) /
@@ -5107,10 +5237,18 @@ date → remote moved ahead → pull and merge, and push as a new branch; import
 session → signed-out dialog; ACL removal → 4403; logout clears storage), `cloud-idle` (a short idle setting →
 stopped → "Starting…" → back), and `local-push` (local mode).
 
-**`halugraph-cloud dev [--port <n>] [--data-dir <dir>]`** starts the fake GitHub and a `process` gateway on
+**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password]`** starts the fake GitHub and a `process` gateway on
 `hlg.localhost` (the port is also the preview port; a given data folder is kept) with two fake users, alice
 (1001, admin) and bob (1002), and the fake App installations alice/synth-sketches, alice/drum-machine and
-bob/first-app — for trying cloud mode on a development machine (the wip build's instructions use it).
+bob/first-app — for trying cloud mode on a development machine (the wip build's instructions use it). With
+`--auth password` it signs in with passwords instead (alice / `alice-demo`, bob / `bob-demo`, printed at the
+start; no fake GitHub; the banner suggests `git init --bare ~/hlg-demo.git` for Push), and Push goes to a bare
+repository on the machine the user names (§13.8 password mode). A data folder first used with the other kind is
+refused. The harness (`startCloudHarness({auth: 'password'})`: hashes at N = 2^14, sign-in through `/_/signin`)
+and e2e (`startCloud({auth: 'password'})`, `e2e/cloud/cloud-password.spec.ts`: the same 401 for a wrong
+password and an unknown login, a new password without a restart, the dashboard without GitHub and 409
+`not-available`, Push in the workspace to a bare repository) cover password mode; `scripts/deploy-blocks.test.ts`
+has an opt-in `HALUGRAPH_TEST_SYSTEMD_USER=1` that runs the drop-ins under the user's systemd manager.
 
 **On ornio only** (opt-in; run by the operator with the owner's approval, as a member of the docker group, or
 as root for the loop suite). Every container, network, image and uid a test creates is labelled
@@ -5281,7 +5419,7 @@ decisive but has no description — the agent goes by the action).
 | code | meaning |
 |---|---|
 | `cloud-acl-invalid` | the ACL file is missing, not a root-owned regular file, too large, or fails the strict schema — every login is denied (§13.3) |
-| `cloud-acl-denied` | the GitHub account is not in the ACL |
+| `cloud-acl-denied` | the account (a GitHub account or a password login) is not in the ACL, or a `users revoke` stands |
 | `cloud-acl-id-mismatch` | an ACL entry pins an id and the login now belongs to a different id |
 | `cloud-login-rebound` | the login is bound to another GitHub id in `profile.json` (a renamed and reclaimed login) |
 | `cloud-login-state` | the login record is missing, expired, used, or its `state` does not match |
@@ -5290,4 +5428,5 @@ decisive but has no description — the agent goes by the action).
 | `cloud-store-full` | a new image would exceed `store.budget_gb`, or the host is below `host_min_free_gb` (§13.5) |
 | `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |
+| `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in) |
 | `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired |

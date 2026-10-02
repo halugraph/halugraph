@@ -88,10 +88,25 @@ export interface CloudMeResponse {
   trashBytes?: number;
   /** Whether the session holds a usable GitHub user token (else push targets need a re-authorization). */
   githubAuthorized: boolean;
+  /** How this deployment signs in (spec §13.3); absent = `github`. With `password` the GitHub features are hidden. */
+  auth?: 'github' | 'password';
   /** The App's install page, e.g. "https://github.com/apps/halugraph/installations/new". */
   githubInstallUrl: string;
   /** Host-wide notices for this user ("halugraph.com is full", "no backups — Push is your backup"). */
   notices: string[];
+}
+
+/** `POST /_/auth/password` (auth: password; JSON only, spec §13.3 Password sign-in). */
+export interface PasswordSignInRequest {
+  login: string;
+  password: string;
+  /** A path on this site to return to (validated like the GitHub login's `return`). */
+  return?: string;
+}
+
+/** 200: the session cookie is set; go to `redirect`. Failures: 401 "Wrong login or password", 429, 503. */
+export interface PasswordSignInResponse {
+  redirect: string;
 }
 
 /** `POST /_/api/projects` → 202 `CloudOperationResponse` (kind `create`, or `import` with `fromRepoId`). */
@@ -216,6 +231,7 @@ export interface AdminAuditResponse {
  */
 export const CLOUD_ROUTES = {
   me: 'GET /_/api/me',
+  passwordSignIn: 'POST /_/auth/password',
   logout: 'POST /_/api/logout',
   sessions: 'GET /_/api/sessions',
   endSession: 'DELETE /_/api/sessions/<id>',

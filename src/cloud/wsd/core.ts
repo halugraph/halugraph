@@ -26,6 +26,7 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { LOGIN_RE } from '../../shared/cloudNames';
 import type { Clock, CloudConfig, EnsureWorkspaceRequest, JobOutcome, JobRequest, VolumeUsage, WorkspaceEndpoint, WsdApi, WsdStatusRow } from '../contracts';
+import { supervisorPublicHost } from '../workspace/home';
 import {
   allocateSubnet,
   DockerError,
@@ -84,7 +85,8 @@ export interface WsdCore extends WsdApi {
 }
 
 export interface WsdCoreOptions {
-  config: Pick<CloudConfig, 'docker' | 'store' | 'limits' | 'limitsMax' | 'version'>;
+  /** With `auth` and `publicUrl` (wsd has the whole cloud.yaml): `auth: password` gives supervisors `--public-host`. */
+  config: Pick<CloudConfig, 'docker' | 'store' | 'limits' | 'limitsMax' | 'version'> & Partial<Pick<CloudConfig, 'auth' | 'publicUrl'>>;
   clock: Clock;
   docker: DockerClient;
   volumes: VolumeManager;
@@ -413,6 +415,8 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
         user: r.user,
         login: r.login,
         name: r.name,
+        // auth: password — a password user's user.email host (spec §13.4): the .gitconfig is there at the first start
+        publicHost: supervisorPublicHost(config),
         uid,
         maxRunningProjects: r.limits.maxRunningProjects,
         version: r.version,

@@ -34,7 +34,7 @@ import type { Clock, SupervisorActivity, SupervisorProject } from '../contracts'
 import { cloudCommand } from '../entry';
 import { HttpError, readJsonBody, sendError, sendJson } from '../gateway/respond';
 import { branchCommit, cloneBundle, openBundle, setTracking } from './gitOps';
-import { identityFromEnv, parseIdentity, seedHome, type WorkspaceIdentity } from './home';
+import { emailHostOf, identityFromEnv, parseHostName, parseIdentity, seedGitConfig, seedHome, type WorkspaceIdentity } from './home';
 import { ProjectDirs, ProjectError } from './projects';
 import {
   BUNDLE_CONTENT_TYPE,
@@ -59,7 +59,7 @@ import {
   type SupervisorUsage,
 } from './protocol';
 import { proxyHttp, proxyUpgrade, writeRawResponse } from './proxy';
-import { ProjectRunner, type CommandFor, type RunningProject } from './runner';
+import { ProjectRunner, type CommandFor, type ProjectServerSpec, type RunningProject } from './runner';
 import { CachedMeasure, walkUsage } from './usage';
 import { isInside } from '../../server/paths';
 
@@ -75,6 +75,11 @@ export interface SupervisorOptions {
   maxRunningProjects?: number;
   /** For the first-start `.gitconfig` (spec §13.4). */
   identity?: WorkspaceIdentity | null;
+  /**
+   * `--public-host`: a password user's `user.email` host (`<login>@<host>`, `parseHostName`); unknown (default) →
+   * taken from the first project start's `publicOrigin`.
+   */
+  publicHost?: string | null;
   /** The skeleton copied into an empty home (default none; the CLI defaults to /etc/skel on Linux). */
   skelDir?: string | null;
   /** Base environment of project servers and git (default process.env); HOME is always the home. */
@@ -281,8 +286,29 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const defaultLimit = Math.min(MAX_RUNNING_PROJECTS_CAP, Math.max(1, o.maxRunningProjects ?? DEFAULT_MAX_RUNNING_PROJECTS));
   const pollMs = o.pollMs ?? 200;
 
-  const seeded = await seedHome({ home, identity: o.identity ?? null, skelDir: o.skelDir ?? null, now: clock.now() });
+  const seeded = await seedHome({ home, identity: o.identity ?? null, skelDir: o.skelDir ?? null, emailHost: o.publicHost ?? null, now: clock.now() });
   if (seeded.movedAside) log(`supervisor: ~/projects was no folder inside the home (a file or a link); moved aside to ~/${seeded.movedAside}, a new ~/projects made`);
+  // a password user's ~/.gitconfig needs the public host (user.email <login>@<host>, spec §13.4): without
+  // --public-host it comes with the first project start, before that project server (and any terminal) runs. One at
+  // a time; a failure is logged, never fatal to the start, and tried again at the next one.
+  let gitconfigPending = seeded.needsEmailHost === true && o.identity ? o.identity : null;
+  let gitconfigChain: Promise<void> = Promise.resolve();
+  const seedGitconfigAtStart = (publicOrigin: string): Promise<void> => {
+    if (!gitconfigPending) return Promise.resolve();
+    gitconfigChain = gitconfigChain.then(async () => {
+      const identity = gitconfigPending;
+      if (!identity) return;
+      const host = emailHostOf(publicOrigin);
+      if (!host) return void log(`supervisor: no host name in the public origin ${JSON.stringify(publicOrigin)}; ~/.gitconfig not written`);
+      try {
+        if (await seedGitConfig({ home, identity, emailHost: host })) log(`supervisor: ~/.gitconfig written (user.email ${identity.login}@${host})`);
+        gitconfigPending = null;
+      } catch (err) {
+        log(`supervisor: ~/.gitconfig could not be written (tried again at the next project start): ${(err as Error).message}`);
+      }
+    });
+    return gitconfigChain;
+  };
   const dirs = new ProjectDirs({ home, clock, env });
   const runner = new ProjectRunner({ clock, log, env, command: o.command ?? ((sub) => cloudCommand(sub)), readyTimeoutMs: o.readyTimeoutMs, stopGraceMs: o.stopGraceMs });
   const locks = new KeyedLocks();
@@ -459,7 +485,10 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     const opts = parsed.value;
     const r = await locks.run([slug], async () => {
       const root = await mustResolve(slug);
-      return runner.start(slug, { root, publicOrigin: opts.publicOrigin, maxAttachmentMb: opts.maxAttachmentMb, hosted: opts.hosted, previewBaseUrl: opts.previewBaseUrl, codexSandbox: opts.codexSandbox }, opts.maxRunningProjects ?? defaultLimit);
+      await seedGitconfigAtStart(opts.publicOrigin);
+      const spec: ProjectServerSpec = { root, publicOrigin: opts.publicOrigin, maxAttachmentMb: opts.maxAttachmentMb, hosted: opts.hosted, previewBaseUrl: opts.previewBaseUrl, codexSandbox: opts.codexSandbox };
+      if (opts.push !== undefined) spec.push = opts.push; // auth: password — Push in the workspace (spec §13.8)
+      return runner.start(slug, spec, opts.maxRunningProjects ?? defaultLimit);
     });
     sendJson(res, 200, toProject(slug, await dirs.readName(r.root), r));
   });
@@ -727,10 +756,13 @@ export interface SupervisorArgs {
   identity: WorkspaceIdentity | null;
   skelDir: string | null;
   exitWithStdin: boolean;
+  /** `--public-host` (a password user's e-mail host), when given. */
+  publicHost?: string;
 }
 
 const USAGE = `usage: halugraph-cloud workspace [--listen <host:port>] [--key-file <file>] [--home <dir>]
-  [--max-running-projects <n>] [--user-id <id> --login <login> [--name <name>]] [--skel <dir> | --no-skel] [--exit-with-stdin]`;
+  [--max-running-projects <n>] [--user-id <id> --login <login> [--name <name>]] [--public-host <host>]
+  [--skel <dir> | --no-skel] [--exit-with-stdin]`;
 
 /** Parse the flags of `halugraph-cloud workspace`; a string is the error. */
 export function parseSupervisorArgs(argv: readonly string[], env: NodeJS.ProcessEnv): SupervisorArgs | string {
@@ -742,7 +774,7 @@ export function parseSupervisorArgs(argv: readonly string[], env: NodeJS.Process
       bool.add(a);
       continue;
     }
-    if (!['--listen', '--key-file', '--home', '--max-running-projects', '--user-id', '--login', '--name', '--skel'].includes(a)) return `unknown argument: ${a}\n${USAGE}`;
+    if (!['--listen', '--key-file', '--home', '--max-running-projects', '--user-id', '--login', '--name', '--public-host', '--skel'].includes(a)) return `unknown argument: ${a}\n${USAGE}`;
     const v = argv[i + 1];
     if (v === undefined) return `${a} needs a value\n${USAGE}`;
     flags.set(a, v);
@@ -762,7 +794,14 @@ export function parseSupervisorArgs(argv: readonly string[], env: NodeJS.Process
   }
   const home = path.resolve(flags.get('--home') ?? (env.HOME || os.homedir()));
   const skelDir = bool.has('--no-skel') ? null : (flags.get('--skel') ?? (process.platform === 'linux' ? '/etc/skel' : null));
-  return { listen, keyFile: flags.get('--key-file') ?? DEFAULT_KEY_FILE, home, maxRunningProjects: max, identity, skelDir, exitWithStdin: bool.has('--exit-with-stdin') };
+  const out: SupervisorArgs = { listen, keyFile: flags.get('--key-file') ?? DEFAULT_KEY_FILE, home, maxRunningProjects: max, identity, skelDir, exitWithStdin: bool.has('--exit-with-stdin') };
+  const hostRaw = flags.get('--public-host');
+  if (hostRaw !== undefined) {
+    const host = parseHostName(hostRaw);
+    if (!host) return `invalid --public-host (a host name such as halugraph.com: no scheme, port or path)\n${USAGE}`;
+    out.publicHost = host;
+  }
+  return out;
 }
 
 /** Read the workspace key: a regular file of at most 1 KiB holding a base64url key. */
@@ -793,7 +832,7 @@ export async function runSupervisor(argv: readonly string[]): Promise<number> {
   let shutdownRequested!: () => void;
   const shutdown = new Promise<void>((r) => (shutdownRequested = r));
   try {
-    sup = await startSupervisor({ home: args.home, host: args.listen.host, port: args.listen.port, key, log, maxRunningProjects: args.maxRunningProjects, identity: args.identity, skelDir: args.skelDir, onShutdown: () => shutdownRequested() });
+    sup = await startSupervisor({ home: args.home, host: args.listen.host, port: args.listen.port, key, log, maxRunningProjects: args.maxRunningProjects, identity: args.identity, publicHost: args.publicHost ?? null, skelDir: args.skelDir, onShutdown: () => shutdownRequested() });
   } catch (err) {
     process.stderr.write(`halugraph-cloud workspace: ${(err as Error).message}\n`);
     return 1;

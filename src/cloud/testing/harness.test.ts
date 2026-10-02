@@ -1,7 +1,8 @@
 import net from 'node:net';
 import { parseAcl } from '../auth/acl';
 import { HALUGRAPH_VERSION } from '../../shared/version';
-import { defaultAclYaml, descendantProcesses, freePort, harnessConfig, retainedArrayBuffers, startCloudHarness, startPauseRelay, waitForStall } from './harness';
+import { verifyPassword } from '../auth/passwords';
+import { defaultAclYaml, descendantProcesses, freePort, HARNESS_PASSWORD_N, harnessConfig, passwordAclYaml, retainedArrayBuffers, startCloudHarness, startPauseRelay, waitForStall } from './harness';
 
 const linuxOnly = process.platform === 'win32';
 
@@ -23,6 +24,36 @@ describe('harness configuration', () => {
       ]);
     }
     expect(parseAcl(defaultAclYaml([], []), { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 }).ok).toBe(true);
+  });
+
+  it('auth: password — writes a password file the identity area accepts: login, a scrypt hash, admins marked; no hash without a password', async () => {
+    const limitsMax = { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 };
+    const yaml = await passwordAclYaml(
+      [
+        { id: 1, login: 'alice', password: 'alice pässword ✨' },
+        { id: 2, login: 'bob', password: 'bob-password' },
+        { id: 3, login: 'carol' },
+      ],
+      ['alice'],
+    );
+    const parsed = parseAcl(yaml, limitsMax, 'password');
+    expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.acl.users.map((u) => [u.login, u.role, u.github, u.id])).toEqual([
+      ['alice', 'admin', undefined, undefined],
+      ['bob', 'user', undefined, undefined],
+      ['carol', 'user', undefined, undefined],
+    ]);
+    const [alice, bob, carol] = parsed.acl.users;
+    expect(alice.password).toMatch(new RegExp(`^scrypt\\$${HARNESS_PASSWORD_N}\\$8\\$1\\$`));
+    expect(await verifyPassword(alice.password!, 'alice pässword ✨')).toBe(true);
+    expect(await verifyPassword(alice.password!, 'bob-password')).toBe(false);
+    expect(await verifyPassword(bob.password!, 'bob-password')).toBe(true);
+    expect(carol.password).toBeUndefined();
+    // a GitHub ACL is not a password file (and the other way round)
+    expect(parseAcl(defaultAclYaml([{ id: 1, login: 'alice' }], []), limitsMax, 'password').ok).toBe(false);
+    expect(parseAcl(yaml, limitsMax, 'github').ok).toBe(false);
+    expect(parseAcl(await passwordAclYaml([], []), limitsMax, 'password').ok).toBe(true);
   });
 
   it('builds a process-backend config on hlg.localhost with previews on hlgpv.localhost (same port)', () => {
@@ -61,6 +92,29 @@ describe.skipIf(linuxOnly)('the harness — cloud mode is Linux-only (spec §13)
       expect(me.status).toBe(200);
       expect(me.json()).toMatchObject({ user: { id: 1001, login: 'alice', role: 'admin' }, workspace: { status: 'stopped' } });
       await expect(h.signIn('mallory')).rejects.toThrow();
+    } finally {
+      await h.close();
+    }
+    expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
+  }, 60_000);
+});
+
+describe.skipIf(linuxOnly)('the harness with auth: password — cloud mode is Linux-only (spec §13)', () => {
+  it('has no GitHub at all, signs a user in with the password through the sign-in screen, and leaves nothing running', async () => {
+    const h = await startCloudHarness({ auth: 'password', users: [{ id: 1, login: 'alice', password: 'alice-password' }, { id: 2, login: 'bob' }], admins: ['alice'] });
+    try {
+      expect(h.github).toBeNull();
+      expect(h.config).toMatchObject({ auth: 'password', github: { apiUrl: 'https://github.invalid' } });
+      expect(h.gateway.deps.secrets.githubClientSecret).toBeUndefined();
+      const alice = await h.signIn('alice');
+      expect(alice.cookie).toMatch(/^hlg_session=/);
+      expect(alice.redirect).toBe('/alice/');
+      const me = await alice.get('/_/api/me');
+      expect(me.json()).toMatchObject({ auth: 'password', user: { login: 'alice', role: 'admin' }, workspace: { status: 'stopped' } });
+      await expect(h.signIn('alice', 'wrong-password')).rejects.toThrow(/refused \(401\)/);
+      await expect(h.signIn('bob')).rejects.toThrow(/no password for bob/);
+      await expect(h.signIn('bob', 'anything-at-all')).rejects.toThrow(/refused \(401\)/);
+      expect((await h.tryPassword('alice', 'alice-password', { ip: '192.0.2.1' })).status).toBe(200);
     } finally {
       await h.close();
     }

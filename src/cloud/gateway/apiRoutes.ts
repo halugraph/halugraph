@@ -14,6 +14,11 @@
  *   GET  /_/api/operations/<id>                 the owner's operation
  *   GET  /_/api/github/repos                    409 auth-required without a token
  *
+ * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: `GET /_/api/github/repos`,
+ * `PUT …/target` and an import (`fromRepoId`) answer 409 `not-available` ("GitHub is not connected on this server")
+ * before anything is read, audited or asked of GitHub; `/_/api/me` says `auth: 'password'` and shows no install link,
+ * no push targets and never `githubAuthorized`.
+ *
  * Identity comes from the session only (`c.user`, `c.session`). A dashboard action that needs the workspace starts
  * it and waits (bounded); long ones answer 202 with an operation. Everything the supervisor answers is untrusted.
  * A synchronous mutation is audited before it happens: a failed audit write refuses it (spec §13.10). A long one
@@ -34,7 +39,7 @@ import {
   type UserProfile,
 } from '../contracts';
 import { servicesState } from './operations';
-import { HttpError, sendJson } from './respond';
+import { githubNotAvailable, HttpError, sendJson } from './respond';
 import { fullError, hostLowError, toCloudUsage, usageGate } from './usage';
 import {
   failureOf,
@@ -187,7 +192,8 @@ export function splitFullName(fullName: string): { owner: string; repo: string }
 }
 
 export function targetView(deps: GatewayDeps, r: ProjectRecord): CloudProject['target'] | undefined {
-  if (!r.target) return undefined;
+  // auth: password: no GitHub — a target left from auth: github is kept in the record but never shown or used
+  if (!r.target || deps.config.auth === 'password') return undefined;
   const parts = splitFullName(r.target.fullName);
   if (!parts) return undefined;
   return { owner: parts.owner, repo: parts.repo, htmlUrl: `${deps.config.github.webUrl.replace(/\/+$/, '')}/${parts.owner}/${parts.repo}` };
@@ -267,6 +273,11 @@ export const apiRoutes: GatewayModule = (deps) => {
   const { config } = deps;
   const ext = (): WorkspaceManagerExt => workspacesExt(deps.workspaces);
   const dashboardPath = (u: UserProfile) => `/${u.login}/`;
+  const passwordMode = config.auth === 'password';
+  /** auth: password — the GitHub-only routes answer 409 not-available before anything else. */
+  const needGithub = (): void => {
+    if (passwordMode) throw githubNotAvailable();
+  };
 
   function projectOr404(user: UserProfile, slug: string): ProjectRecord {
     const r = recordBySlug(user, slug);
@@ -330,8 +341,9 @@ export const apiRoutes: GatewayModule = (deps) => {
       workspace,
       usage,
       projects,
-      githubAuthorized: deps.tokens.get(sessionId) !== null,
-      githubInstallUrl: `${config.github.webUrl.replace(/\/+$/, '')}/apps/${encodeURIComponent(config.github.appSlug)}/installations/new`,
+      githubAuthorized: !passwordMode && deps.tokens.get(sessionId) !== null,
+      auth: config.auth,
+      githubInstallUrl: passwordMode ? '' : `${config.github.webUrl.replace(/\/+$/, '')}/apps/${encodeURIComponent(config.github.appSlug)}/installations/new`,
       notices,
     };
     if (sizes.trashBytes !== undefined) body.trashBytes = sizes.trashBytes;
@@ -350,6 +362,7 @@ export const apiRoutes: GatewayModule = (deps) => {
     let fromRepoId: number | undefined;
     if (b.fromRepoId !== undefined && b.fromRepoId !== null) {
       if (typeof b.fromRepoId !== 'number' || !Number.isSafeInteger(b.fromRepoId) || b.fromRepoId <= 0) throw new HttpError(400, 'fromRepoId must be a repository id');
+      needGithub();
       fromRepoId = b.fromRepoId;
     }
     const gate = usageGate(deps.workspaces.usage(user.id), deps.workspaces.hostLowOnDisk());
@@ -572,6 +585,7 @@ export const apiRoutes: GatewayModule = (deps) => {
 
   async function setTarget(c: RouteContext) {
     const { user } = requireUser(c);
+    needGithub();
     const r = projectOr404(user, c.params.slug);
     const b = objectBody(c);
     if (!('repoId' in b)) throw new HttpError(400, 'repoId is required (null unbinds)');
@@ -647,6 +661,7 @@ export const apiRoutes: GatewayModule = (deps) => {
 
   async function githubRepos(c: RouteContext) {
     const { user } = requireUser(c);
+    needGithub();
     const token = userTokenOr409(deps, c, dashboardPath(user));
     const repos = await pushableRepos(deps, c, token, dashboardPath(user));
     const out: GithubReposResponse['repos'] = [];

@@ -90,6 +90,27 @@ describe('the project-server spec (spec §13.1)', () => {
       log,
     });
   });
+  it('passes the push mode on to startServer (auth: password: Push runs in the workspace, spec §13.8)', () => {
+    const base = spec();
+    for (const s of [spec({ push: 'workspace' }), spec({ hosted: { ...base.hosted, push: 'workspace' } }), spec({ push: 'workspace', hosted: { ...base.hosted, push: 'workspace' } })]) {
+      const parsed = parseProjectServerSpec(s);
+      if (typeof parsed === 'string') throw new Error(parsed);
+      expect(parsed.push).toBe('workspace');
+      expect(parsed.hosted.push).toBe('workspace');
+      const hosted = hostedStartOptions(parsed, () => undefined).hosted!;
+      expect(hosted.push).toBe('workspace');
+      expect(hosted.info.push).toBe('workspace');
+    }
+    // absent (auth: github): nothing is added, the server's default (gateway) holds
+    const plain = parseProjectServerSpec(spec());
+    if (typeof plain === 'string') throw new Error(plain);
+    expect('push' in plain).toBe(false);
+    expect('push' in hostedStartOptions(plain, () => undefined).hosted!).toBe(false);
+    // a value other than gateway / workspace, or two that disagree, is refused
+    expect(parseProjectServerSpec(spec({ push: 'origin' }))).toMatch(/push/);
+    expect(parseProjectServerSpec(spec({ hosted: { ...base.hosted, push: 'x' } }))).toMatch(/hosted\.push/);
+    expect(parseProjectServerSpec(spec({ push: 'gateway', hosted: { ...base.hosted, push: 'workspace' } }))).toMatch(/push/);
+  });
 });
 
 describe('runProjectServer', () => {

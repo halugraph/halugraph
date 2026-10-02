@@ -17,7 +17,12 @@
  * process drops to data_dir's owner (setgroups / setgid / setuid) before it reads data_dir to resolve the login to a
  * GitHub id (`users/*\/profile.json`); wsd resolves the id to the workspace number from its own binding. data_dir is
  * the gateway's to write, so where `acl.yaml` (root's file) names the login's `id`, that id wins: a profile that says
- * another one is refused before wsd is asked. Exit 0 done, 1 failed, 2 usage.
+ * another one is refused before wsd is asked. With `auth: password` (spec §13.3 Password sign-in) the ACL is read and
+ * parsed as the password file (`config.auth`: one readable by others is refused, as the gateway refuses it); its
+ * `login:` entries never name an id, so the profile's id (2^50 + n) is used without a note — but a profile of the
+ * GitHub range (id below 2^50, kept from before a switch to `auth: password`) gets one: a password entry never matches
+ * it, so that volume is the GitHub account's (`users rebind` gives the login to the password user). Exit 0 done, 1
+ * failed, 2 usage.
  */
 import fsp from 'node:fs/promises';
 import type net from 'node:net';
@@ -59,7 +64,7 @@ export interface VolumeCliIo {
   connect?: (socketPath: string) => Promise<net.Socket>;
   /** Drop to data_dir's owner before data_dir is read. */
   dropPrivileges?: (dataDir: string) => Promise<unknown>;
-  /** The GitHub id of a login (data_dir/users), null when it never signed in. */
+  /** The id of a login (data_dir/users: a GitHub id, or a password user's 2^50 + n), null when it never signed in. */
   userOf?: (config: CloudConfig, login: string) => Promise<{ id: number; login: string } | null>;
   /** acl.yaml (root's own file), read as root; throws when it cannot be read or parsed. */
   loadAcl?: (config: CloudConfig) => Promise<Acl>;
@@ -67,9 +72,11 @@ export interface VolumeCliIo {
 
 async function defaultLoadAcl(config: CloudConfig): Promise<Acl> {
   const { readAclFile, parseAcl } = await import('../auth/acl');
-  const f = await readAclFile(config.aclPath, config.insecureDev);
+  // with its kind, as the gateway reads it: a password file must not be readable by others (spec §13.3)
+  const f = await readAclFile(config.aclPath, config.insecureDev, config.auth ?? 'github');
   if (!f.ok) throw new Error(f.error);
-  const p = parseAcl(f.bytes.toString('utf8'), config.limitsMax);
+  // the kind cloud.yaml says: with auth: password the ACL is the password file (login: entries)
+  const p = parseAcl(f.bytes.toString('utf8'), config.limitsMax, config.auth);
   if (!p.ok) throw new Error(`${config.aclPath}: ${p.error}`);
   return p.acl;
 }
@@ -118,7 +125,7 @@ export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promis
   }
   const login = normalizeLogin(rawLogin);
   if (!login) {
-    err(`halugraph-cloud volume: ${JSON.stringify(rawLogin)} is not a GitHub login\n`);
+    err(`halugraph-cloud volume: ${JSON.stringify(rawLogin)} is not a login\n`);
     return 2;
   }
   let gb = 0;
@@ -155,13 +162,16 @@ export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promis
   }
   try {
     // 1b. root: the ACL's id for the login, if it names one (the gateway cannot write acl.yaml)
+    const password = config.auth === 'password';
     let aclId: number | null = null;
     let aclNote = '';
     try {
       const acl = await (io.loadAcl ?? defaultLoadAcl)(config);
-      const entry = acl.users.find((u) => u.github.toLowerCase() === login);
+      const { entryLogin } = await import('../auth/acl');
+      const entry = acl.users.find((u) => entryLogin(u).toLowerCase() === login);
       if (entry?.id !== undefined) aclId = entry.id;
-      else aclNote = entry ? `acl.yaml names no id for ${login}` : `${login} is not in acl.yaml`;
+      // a password entry never names an id (spec §13.3 Password sign-in): the profile's is the normal case, no note
+      else if (!(entry && password)) aclNote = entry ? `acl.yaml names no id for ${login}` : `${login} is not in acl.yaml`;
     } catch (e) {
       aclNote = `could not read the ACL (${(e as Error).message})`;
     }
@@ -172,7 +182,7 @@ export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promis
       err(`halugraph-cloud volume: could not drop to the owner of ${config.dataDir}: ${(e as Error).message}\n`);
       return 1;
     }
-    // 3. the login's GitHub id (the ACL's when it names one); wsd knows its number
+    // 3. the login's id (the ACL's when it names one); wsd knows its number
     const profile = await (io.userOf ?? defaultUserOf)(config, login);
     if (aclId !== null && profile && profile.id !== aclId) {
       err(`halugraph-cloud volume: acl.yaml names GitHub id ${aclId} for ${login}, but data_dir's profile says ${profile.id} — refusing (halugraph-cloud users list; a renamed login: users rebind)\n`);
@@ -183,8 +193,13 @@ export async function runVolumeCli(argv: string[], io: VolumeCliIo = {}): Promis
       err(`halugraph-cloud volume: ${login} has never signed in (no profile)\n`);
       return 1;
     }
-    // without an id in acl.yaml it comes from data_dir alone: say so (pin it with id: in acl.yaml)
-    if (aclId === null) err(`halugraph-cloud volume: note: ${aclNote}: GitHub id ${user.id} comes from data_dir (add its id: to acl.yaml to pin it)\n`);
+    // without an id in acl.yaml it comes from data_dir alone: say so (pin it with id: in acl.yaml — GitHub entries only)
+    if (aclId === null && aclNote !== '') err(`halugraph-cloud volume: note: ${aclNote}: ${password ? `id ${user.id}` : `GitHub id ${user.id}`} comes from data_dir${password ? '' : ' (add its id: to acl.yaml to pin it)'}\n`);
+    // auth: password, but data_dir binds the login to a GitHub profile (kept from before a switch): a password entry
+    // never matches it (spec §13.3), so this is that GitHub account's volume, not the password user's
+    if (password && !(await import('../auth/passwords')).isPasswordUserId(user.id)) {
+      err(`halugraph-cloud volume: note: ${login} in data_dir is a GitHub profile (id ${user.id}), not the password user — this is that account's volume (halugraph-cloud users rebind ${login} gives the login to the password user)\n`);
+    }
     const wsd = createWsdClient(socketPath, { connection: conn });
     const bound = `bounded by ${hours ?? DEFAULT_MAINTENANCE_HOURS} h${hours === undefined ? ', --timeout to change' : ''}`;
     if (cmd === 'check') {

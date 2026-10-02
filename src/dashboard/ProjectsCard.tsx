@@ -1,4 +1,8 @@
-/** The project list of the dashboard: open, rename, stop, preview link, push target, trash; create and import. */
+/**
+ * The project list of the dashboard: open, rename, stop, preview link, push target, trash; create and import.
+ * *(auth: password)* `github` false (no GitHub App): no import, no push target column, no **Push target…** — a project
+ * pushes to the remote its page asks for, with the user's own git sign-in (spec §13.8).
+ */
 import { useState } from 'react';
 import { Box, Button, Chip, IconButton, LinearProgress, Link, ListItemText, Menu, MenuItem, Stack, Tooltip, Typography } from '@mui/material';
 import Add from '@mui/icons-material/Add';
@@ -33,7 +37,13 @@ function sizeText(p: CloudProject): string | null {
   return `${formatBytes(p.sizeBytes)}${compiles}`;
 }
 
-function ProjectRow({ project: p, actions }: { project: CloudProject; actions: ProjectActions }) {
+/** The empty list's invitation: create, or bring one back (from GitHub, or — without GitHub — cloned in a terminal). */
+export const EMPTY_PROJECTS_TEXT = {
+  github: 'Create one, or bring one you pushed before from GitHub.',
+  password: 'Create one, or clone one in a terminal tab of your workspace into ~/projects/<name>.',
+} as const;
+
+function ProjectRow({ project: p, actions, github }: { project: CloudProject; actions: ProjectActions; github: boolean }) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const size = sizeText(p);
   const run = (fn: (p: CloudProject) => void) => () => {
@@ -46,7 +56,7 @@ function ProjectRow({ project: p, actions }: { project: CloudProject; actions: P
       data-slug={p.slug}
       sx={{
         display: 'grid',
-        gridTemplateColumns: { xs: '1fr auto', md: 'minmax(0, 1.4fr) minmax(0, 1fr) auto' },
+        gridTemplateColumns: github ? { xs: '1fr auto', md: 'minmax(0, 1.4fr) minmax(0, 1fr) auto' } : '1fr auto',
         alignItems: 'center',
         gap: 1.5,
         py: 1.25,
@@ -74,20 +84,22 @@ function ProjectRow({ project: p, actions }: { project: CloudProject; actions: P
           {size ? ` · ${size}` : ''}
         </Typography>
       </Box>
-      <Box sx={{ minWidth: 0, display: { xs: 'none', md: 'block' } }}>
-        {p.target ? (
-          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-            <GitHubIcon sx={{ fontSize: 15, opacity: 0.8 }} />
-            <Link href={p.target.htmlUrl} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {p.target.owner}/{p.target.repo}
-            </Link>
-          </Stack>
-        ) : (
-          <Button size="small" startIcon={<GitHubIcon sx={{ fontSize: 15 }} />} onClick={() => actions.onTarget(p)} color="inherit" sx={{ opacity: 0.85 }}>
-            {DASH_LABELS.connectRepository}
-          </Button>
-        )}
-      </Box>
+      {github ? (
+        <Box sx={{ minWidth: 0, display: { xs: 'none', md: 'block' } }}>
+          {p.target ? (
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+              <GitHubIcon sx={{ fontSize: 15, opacity: 0.8 }} />
+              <Link href={p.target.htmlUrl} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {p.target.owner}/{p.target.repo}
+              </Link>
+            </Stack>
+          ) : (
+            <Button size="small" startIcon={<GitHubIcon sx={{ fontSize: 15 }} />} onClick={() => actions.onTarget(p)} color="inherit" sx={{ opacity: 0.85 }}>
+              {DASH_LABELS.connectRepository}
+            </Button>
+          )}
+        </Box>
+      ) : null}
       <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
         <Tooltip title="Preview link">
           <IconButton aria-label={`Preview link of ${p.slug}`} onClick={() => actions.onPreview(p)}>
@@ -104,7 +116,7 @@ function ProjectRow({ project: p, actions }: { project: CloudProject; actions: P
           <MenuItem onClick={run(actions.onRename)}>{DASH_LABELS.rename}</MenuItem>
           {p.running ? <MenuItem onClick={run(actions.onStop)}>{DASH_LABELS.stopProject}</MenuItem> : null}
           <MenuItem onClick={run(actions.onPreview)}>{DASH_LABELS.previewLink}</MenuItem>
-          <MenuItem onClick={run(actions.onTarget)}>{DASH_LABELS.pushTarget}</MenuItem>
+          {github ? <MenuItem onClick={run(actions.onTarget)}>{DASH_LABELS.pushTarget}</MenuItem> : null}
           <MenuItem onClick={run(actions.onTrash)} sx={{ color: 'error.main' }}>
             <ListItemText>{DASH_LABELS.moveToTrash}</ListItemText>
           </MenuItem>
@@ -114,7 +126,20 @@ function ProjectRow({ project: p, actions }: { project: CloudProject; actions: P
   );
 }
 
-export function ProjectsCard({ projects, maxProjects, ops, actions }: { projects: CloudProject[]; maxProjects: number; ops: RunningOp[]; actions: ProjectActions }) {
+export function ProjectsCard({
+  projects,
+  maxProjects,
+  ops,
+  actions,
+  github = true,
+}: {
+  projects: CloudProject[];
+  maxProjects: number;
+  ops: RunningOp[];
+  actions: ProjectActions;
+  /** GitHub is connected (`auth: github`): import and push targets. */
+  github?: boolean;
+}) {
   const atLimit = projects.length >= maxProjects;
   return (
     <Section
@@ -123,9 +148,11 @@ export function ProjectsCard({ projects, maxProjects, ops, actions }: { projects
       testId="projects"
       actions={
         <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', rowGap: 0.5 }}>
-          <Button size="small" startIcon={<CloudDownload fontSize="small" />} onClick={actions.onImport} disabled={atLimit}>
-            {DASH_LABELS.importProject}
-          </Button>
+          {github ? (
+            <Button size="small" startIcon={<CloudDownload fontSize="small" />} onClick={actions.onImport} disabled={atLimit}>
+              {DASH_LABELS.importProject}
+            </Button>
+          ) : null}
           <Button size="small" variant="contained" startIcon={<Add fontSize="small" />} onClick={actions.onNew} disabled={atLimit}>
             {DASH_LABELS.newProject}
           </Button>
@@ -150,13 +177,13 @@ export function ProjectsCard({ projects, maxProjects, ops, actions }: { projects
         <Box sx={{ py: 3, textAlign: 'center' }}>
           <Typography sx={{ fontSize: 14, fontWeight: 600 }}>No projects yet</Typography>
           <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.5 }}>
-            Create one, or bring one you pushed before from GitHub.
+            {github ? EMPTY_PROJECTS_TEXT.github : EMPTY_PROJECTS_TEXT.password}
           </Typography>
         </Box>
       ) : (
         <Box>
           {projects.map((p) => (
-            <ProjectRow key={p.id} project={p} actions={actions} />
+            <ProjectRow key={p.id} project={p} actions={actions} github={github} />
           ))}
         </Box>
       )}

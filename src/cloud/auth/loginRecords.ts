@@ -151,7 +151,8 @@ export function safeReturnPath(raw: string | null | undefined): string {
   if (u.origin !== 'https://return.invalid') return '/';
   const out = u.pathname + u.search;
   if (!out.startsWith('/') || out.startsWith('//') || out.includes('\\')) return '/';
-  if (/^\/_\/auth(?:\/|$)/i.test(u.pathname)) return '/';
+  // never back into the sign-in itself (no loops): the GitHub login and callback, the password sign-in page and route
+  if (/^\/_\/(?:auth|signin)(?:\/|$)/i.test(u.pathname)) return '/';
   return out;
 }
 

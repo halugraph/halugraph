@@ -8,13 +8,17 @@
  *   (`/_/auth/login?return=<appBase>/`) and {@link dashboardHref} (`/<login>/`, `?target=<slug>` for the push target
  *   picker) — `hosted.signInUrl` / `hosted.dashboardUrl` are never followed;
  * - whether the page runs behind the gateway is {@link useHostedPage}: the gateway-injected storage-scope meta OR
- *   `hosted` (the preview sandbox, spec §13.6 item 4, is on when either says so).
+ *   `hosted` (the preview sandbox, spec §13.6 item 4, is on when either says so);
+ * - *(auth: password)* whether Push runs in the workspace (no GitHub App) is {@link pushInWorkspace}: `hosted.push`
+ *   OR the gateway's own `GET /_/api/me` `auth: password` — then a `github` part of `GitRemoteInfo` (which the
+ *   workspace answers there) is never followed.
  */
 import type { HostedInfo, ProjectInfo } from '../../shared/types';
 import { CLOUD_PREFIX } from '../../shared/cloudApi';
 import { appBase } from '../api/base';
 import { isHostedPage } from '../api/client';
 import { useStore } from '../state/store';
+import { useCloudMe } from './usage';
 
 /**
  * *(spec §13.4)* Codex started by hand in a workspace: the line the hosted launcher types (`--sandbox
@@ -51,6 +55,16 @@ export function currentHosted(): HostedInfo | null {
 export function useHostedPage(): boolean {
   const hosted = useHosted() !== null;
   return hosted || isHostedPage();
+}
+
+/**
+ * *(M7, auth: password, spec §13.8)* Push runs inside the workspace with the user's own credentials (no GitHub App):
+ * the project says `hosted.push: 'workspace'`, or the gateway itself says `auth: password` (`GET /_/api/me`, which the
+ * workspace cannot change). Then the push flows are local mode's, worded for the workspace, and a `github` part of
+ * `GitRemoteInfo` — answered by the workspace there — is dropped.
+ */
+export function pushInWorkspace(): boolean {
+  return currentHosted()?.push === 'workspace' || useCloudMe.getState().me?.auth === 'password';
 }
 
 /** The subset of `window.location` the link helpers need. */

@@ -128,6 +128,98 @@ d('halugraph-cloud volume (cloud mode is Linux-only (spec §13))', () => {
     expect(s.calls).toEqual([]);
   });
 
+  it('auth: password: the password file is parsed as one (config.auth), an entry names no id by design — no note, the profile decides (spec §13.3 Password sign-in)', async () => {
+    const s = stubCore();
+    await serve(s.core);
+    const PW_ID = 2 ** 50 + 7;
+    const aclPath = path.join(dir, 'acl.yaml');
+    // a login with a hash and one without (both valid in password mode; neither has an id)
+    const { hashPasswordSync } = await import('../auth/passwords');
+    const hash = hashPasswordSync('a demo password', { n: 16384 });
+    await fsp.writeFile(aclPath, `version: 1\nusers:\n  - login: skmp\n    password: ${hash}\n  - login: bob\n`, { mode: 0o640 });
+    const pw = { ...config, auth: 'password', aclPath, insecureDev: true, limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 } } as CloudConfig;
+    const { loadAcl: _skip, ...rest } = io({ loadConfig: async () => pw, userOf: async (_c, login) => (login === 'skmp' || login === 'bob' ? { id: PW_ID, login } : null) });
+    void _skip;
+    expect(await runVolumeCli(['check', 'SKMP'], rest)).toBe(0);
+    expect(err).not.toMatch(/could not read the ACL/);
+    expect(err).not.toMatch(/names no id/);
+    expect(err).not.toMatch(/GitHub/);
+    expect(await runVolumeCli(['check', 'bob'], rest)).toBe(0);
+    expect(err).toBe('');
+    expect(s.calls).toEqual([
+      ['volumeCheck', PW_ID, false, false],
+      ['volumeCheck', PW_ID, false, false],
+    ]);
+    // a login that is not in the password file still says so (its id then comes from data_dir alone)
+    expect(await runVolumeCli(['check', 'carol'], { ...rest, userOf: async () => ({ id: PW_ID + 1, login: 'carol' }) })).toBe(0);
+    expect(err).toMatch(/carol is not in acl\.yaml/);
+    expect(err).not.toMatch(/GitHub id/);
+  });
+
+  it('auth: password: the password file is read with its kind — one readable by others is refused as the gateway refuses it (the note says so)', async () => {
+    const s = stubCore();
+    await serve(s.core);
+    const PW_ID = 2 ** 50 + 7;
+    const aclPath = path.join(dir, 'acl.yaml');
+    await fsp.writeFile(aclPath, 'version: 1\nusers:\n  - login: skmp\n');
+    await fsp.chmod(aclPath, 0o644);
+    const pw = { ...config, auth: 'password', aclPath, insecureDev: true, limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 } } as CloudConfig;
+    const { loadAcl: _skip, ...rest } = io({ loadConfig: async () => pw, userOf: async (_c, login) => ({ id: PW_ID, login }) });
+    void _skip;
+    expect(await runVolumeCli(['check', 'skmp'], rest)).toBe(0);
+    expect(err).toMatch(/could not read the ACL \(.*readable by others.*chmod 0640\)/);
+    // with auth: github the same 0644 file is a GitHub ACL's usual mode: read without complaint about its mode
+    err = '';
+    await fsp.writeFile(aclPath, 'version: 1\nusers:\n  - github: skmp\n    id: 1001\n');
+    expect(await runVolumeCli(['check', 'skmp'], { ...rest, loadConfig: async () => ({ ...pw, auth: 'github' }) as CloudConfig, userOf: async () => ({ id: 1001, login: 'skmp' }) })).toBe(0);
+    expect(err).toBe('');
+    expect(s.calls).toEqual([
+      ['volumeCheck', PW_ID, false, false],
+      ['volumeCheck', 1001, false, false],
+    ]);
+  });
+
+  it('auth: password: a login whose profile in data_dir is a GitHub one (id below 2^50) gets a note — it is not the password user (users rebind)', async () => {
+    const s = stubCore();
+    await serve(s.core);
+    const aclPath = path.join(dir, 'acl.yaml');
+    await fsp.writeFile(aclPath, 'version: 1\nusers:\n  - login: alice\n', { mode: 0o640 });
+    const pw = { ...config, auth: 'password', aclPath, insecureDev: true, limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 } } as CloudConfig;
+    // data_dir still has the GitHub alice of before the switch (id 1001); the password entry never matches her
+    const { loadAcl: _skip, ...rest } = io({ loadConfig: async () => pw, userOf: async (_c, login) => ({ id: 1001, login }) });
+    void _skip;
+    expect(await runVolumeCli(['check', 'alice'], rest)).toBe(0);
+    expect(err).toMatch(/note: alice in data_dir is a GitHub profile \(id 1001\), not the password user.*users rebind/);
+    expect(s.calls).toEqual([['volumeCheck', 1001, false, false]]);
+    // a password-range profile: no note
+    err = '';
+    expect(await runVolumeCli(['check', 'alice'], { ...rest, userOf: async (_c, login) => ({ id: 2 ** 50 + 3, login }) })).toBe(0);
+    expect(err).toBe('');
+    // not in the password file and a GitHub profile: both are said
+    err = '';
+    expect(await runVolumeCli(['check', 'carol'], rest)).toBe(0);
+    expect(err).toMatch(/carol is not in acl\.yaml/);
+    expect(err).toMatch(/carol in data_dir is a GitHub profile \(id 1001\)/);
+    // auth: github never says it (a GitHub profile is the normal case there)
+    err = '';
+    await fsp.writeFile(aclPath, 'version: 1\nusers:\n  - github: alice\n    id: 1001\n');
+    expect(await runVolumeCli(['check', 'alice'], { ...rest, loadConfig: async () => ({ ...pw, auth: 'github' }) as CloudConfig })).toBe(0);
+    expect(err).toBe('');
+  });
+
+  it('auth: github still parses the ACL as a GitHub one: a password file is reported as unreadable (and the note says so)', async () => {
+    const s = stubCore();
+    await serve(s.core);
+    const aclPath = path.join(dir, 'acl.yaml');
+    await fsp.writeFile(aclPath, 'version: 1\nusers:\n  - login: skmp\n', { mode: 0o640 });
+    const gh = { ...config, auth: 'github', aclPath, insecureDev: true, limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 } } as CloudConfig;
+    const { loadAcl: _skip, ...rest } = io({ loadConfig: async () => gh });
+    void _skip;
+    expect(await runVolumeCli(['check', 'skmp'], rest)).toBe(0);
+    expect(err).toMatch(/could not read the ACL/);
+    expect(s.calls).toEqual([['volumeCheck', 1001, false, false]]);
+  });
+
   it('check: errors found → exit 1 with the next step', async () => {
     await serve(stubCore({ check: () => ({ seq: 7, outcome: 'failed', output: 'Inode 12 has illegal blocks' }) }).core);
     expect(await runVolumeCli(['check', 'skmp'], io())).toBe(1);

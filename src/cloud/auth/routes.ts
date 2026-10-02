@@ -1,8 +1,16 @@
 /**
- * The identity routes of the gateway (spec §13.2, §13.3), a `GatewayModule`:
+ * The identity routes of the gateway (spec §13.2, §13.3), a `GatewayModule`. With `auth: github` (the default):
  *
  *   GET    /_/auth/login[?return=<path>]   a login record (state, PKCE S256, return), the login cookie, 302 to GitHub
  *   GET    /_/auth/callback                 checks, code exchange, /user, ACL, profile, a NEW session, 302 back
+ *
+ * With `auth: password` (spec §13.3 Password sign-in; the GitHub routes do not exist — 404):
+ *
+ *   GET    /_/auth/login[?return=<path>]   302 to /_/signin[?return=<validated path>] (the dashboard's sign-in page)
+ *   POST   /_/auth/password                 JSON {login, password, return?} → 200 {redirect} and a NEW session
+ *
+ * And in both:
+ *
  *   POST   /_/api/logout                    ends the session; Clear-Site-Data: "cache", "storage"
  *   GET    /_/api/sessions                  CloudSessionsResponse (the user's sessions, `current` marked)
  *   DELETE /_/api/sessions/:id              ends one of the user's sessions
@@ -41,23 +49,59 @@
  *
  * Pages run no script (`plainPageHeaders`); the callback's answers carry `Referrer-Policy: no-referrer`, so the
  * `code` and `state` in its URL never leave in a Referer.
+ *
+ * **Password sign-in** (`POST /_/auth/password`; the core's request checks — exact Origin, JSON only, Fetch Metadata —
+ * apply as to every mutating request, so no other site can post it). The body is `{login, password, return?}`:
+ * strings, a login of at most 100 characters and a password of at most 1024 bytes (else 400). Then, in order: the
+ * `login` rate limits per address and network (429, not audited, like a callback's); a **place in the checker**
+ * (`admit()`: 2 checking, 32 waiting; full → 503 `busy` with `Retry-After` at once — before the ACL is read or a
+ * failure counted, so a burst is turned away at the door instead of queueing without a bound); the ACL is re-read
+ * (single flight: callers during a read share the next one); one failure of the login from the client's network is
+ * reserved (`createFailureLimiter`: 10 per login and IPv6 /56 or IPv4 /24, 100 per login in all, per 10 min; keyed
+ * by the login as typed, known or not; spent → 429 `cloud-rate-limited`, so one address can lock a login only for
+ * its own network); an invalid ACL → 503 `cloud-acl-invalid`; one sign-in of the login is reserved
+ * (`createSuccessLimiter`: 20 per login per 10 min; spent → 429 `cloud-rate-limited`, audited without an actor "too many
+ * sign-ins for …", before the check — given back when the check fails, so wrong passwords never use it up and the
+ * address refund below never makes right-password sign-ins unlimited); the password is checked — against a
+ * dummy hash with the ACL's usual parameters when the login is unknown or its entry has no hash, so **every failure
+ * is the same 401 "Wrong login or password" (`cloud-password-wrong`) after the same work**, and their audit lines take
+ * the same path (no actor, bounded per network by `loginStartAudit.ts`; an unknown login is not named, so a password
+ * typed into the login field never reaches the log). A success gives the failure reservation back (it keeps its sign-in,
+ * whatever comes next), then: a known password
+ * profile is decided first (a standing `users revoke` → 403 `cloud-acl-denied`, the profile untouched), a first
+ * sign-in must fit the store budget (`cloud-store-full`), the profile is bound (`users.upsertPasswordLogin`: 2^50 + n;
+ * a GitHub profile holding the login → 403 `cloud-login-rebound`, a damaged one → 503 `cloud-profile-damaged`), the
+ * ACL decides the profile (with its id: standing revocations), and a NEW session starts as after the callback (the
+ * browser's session ends first) → `{redirect}`: the validated `return`, else `/<login>/`; the `login` tokens of the
+ * address and its networks go back (a successful sign-in is not a guess: a workshop behind one NAT is limited by its
+ * failures only). Refusals of a known user are audited with the actor and rate limited per id like the callback's.
+ * Passwords and hashes are never logged or audited.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
-import type { CloudSessionInfo, CloudSessionsResponse } from '../../shared/cloudApi';
-import type { AclRefusal, GatewayDeps, GatewayModule, GatewayRoute, GithubIdentity, RateBucket, RouteContext, SessionRecord, UserProfile } from '../contracts';
+import type { CloudSessionInfo, CloudSessionsResponse, PasswordSignInResponse } from '../../shared/cloudApi';
+import type { AclEntry, AclLoad, AclRefusal, GatewayDeps, GatewayModule, GatewayRoute, GithubIdentity, RateBucket, RouteContext, SessionRecord, UserProfile } from '../contracts';
 import { plainPageHeaders } from '../gateway/csp';
-import { HttpError, sendJson } from '../gateway/respond';
+import { HttpError, sendError, sendJson } from '../gateway/respond';
 import { clearCookie, cookieAttrs, loginCookieName, readCookie, serializeCookie, sessionCookieName } from './cookies';
 import { firstLoginFits } from './allocation';
 import type { IdentityAuditEntry } from './audit';
 import { callbackUrl, GithubError } from './github';
-import { createLoginRecordStore, LOGIN_TTL_MS, stateMatches } from './loginRecords';
-import { takeLevels, type RateLevels } from './rateLimit';
+import { effectiveLimits, entryLogin } from './acl';
+import { createLoginRecordStore, LOGIN_TTL_MS, safeReturnPath, stateMatches } from './loginRecords';
+import { createPasswordChecker, PASSWORD_MAX_BYTES, typicalParams, type PasswordChecker, type PasswordParams } from './passwords';
+import { createFailureLimiter, createSuccessLimiter, refundLevels, takeLevels, type FailureReservation, type RateLevels } from './rateLimit';
 import { revocationBlocksLogin } from './revoke';
 import { USER_TOKEN_MAX_MS } from './tokens';
 
-export type LoginRefusal = AclRefusal | 'cloud-login-rebound' | 'cloud-login-state' | 'cloud-profile-damaged' | 'cloud-rate-limited' | 'cloud-store-full';
+export type LoginRefusal =
+  | AclRefusal
+  | 'cloud-login-rebound'
+  | 'cloud-login-state'
+  | 'cloud-password-wrong'
+  | 'cloud-profile-damaged'
+  | 'cloud-rate-limited'
+  | 'cloud-store-full';
 
 /** Every `LoginRefusal` (spec Appendix A.5; the audit's `login-refused` reasons start with one — auditEvents.test.ts). */
 export const LOGIN_REFUSALS = [
@@ -66,6 +110,7 @@ export const LOGIN_REFUSALS = [
   'cloud-acl-id-mismatch',
   'cloud-login-rebound',
   'cloud-login-state',
+  'cloud-password-wrong',
   'cloud-profile-damaged',
   'cloud-rate-limited',
   'cloud-store-full',
@@ -75,6 +120,11 @@ const allLoginRefusals: [Exclude<LoginRefusal, (typeof LOGIN_REFUSALS)[number]>]
 void allLoginRefusals;
 
 const PUBLIC_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** The longest login the password sign-in reads (a login is at most 39 + a suffix; spec §13.3). */
+export const PASSWORD_LOGIN_MAX_CHARS = 100;
+/** `Retry-After` of a busy password checker (seconds). */
+const BUSY_RETRY_SEC = 2;
+const WRONG_PASSWORD = 'Wrong login or password';
 const CLEAR_SITE_DATA = '"cache", "storage"';
 
 function page(deps: GatewayDeps, res: ServerResponse, status: number, title: string, bodyHtml: string, headers: Record<string, string | string[]> = {}): void {
@@ -145,6 +195,36 @@ function refusalHtml(code: LoginRefusal, login: string | null, retryAfterSec?: n
         title: 'Too many sign-in attempts',
         body: `<p>Try again in ${Math.max(1, Math.ceil((retryAfterSec ?? 60) / 60))} minute(s).</p>`,
       };
+    case 'cloud-password-wrong':
+      return { status: 401, title: WRONG_PASSWORD, body: `<p>${WRONG_PASSWORD}.</p>${signInAgain}` };
+  }
+}
+
+/** The JSON refusals of the password sign-in (the dashboard's sign-in screen shows `error` and `hint`). */
+function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec?: number, host = 'halugraph'): { status: number; error: string; hint?: string } {
+  const who = login ?? 'This login';
+  switch (code) {
+    case 'cloud-password-wrong':
+      return { status: 401, error: WRONG_PASSWORD };
+    case 'cloud-rate-limited':
+      return { status: 429, error: 'Too many sign-in attempts', hint: `Try again in ${Math.max(1, Math.ceil((retryAfterSec ?? 60) / 60))} minute(s).` };
+    case 'cloud-acl-invalid':
+      return { status: 503, error: 'Sign-in is paused', hint: 'The administrator’s user list has an error, so nobody can sign in right now. Try again later.' };
+    case 'cloud-acl-denied':
+    case 'cloud-acl-id-mismatch':
+      return { status: 403, error: 'Sign-in refused', hint: `${who} may not sign in here right now. Ask the administrator.` };
+    case 'cloud-login-rebound':
+      return {
+        status: 403,
+        error: 'Sign-in refused',
+        hint: `The name ${who} belongs to a GitHub account here. Ask the administrator to run halugraph-cloud users rebind ${login ?? '<login>'}.`,
+      };
+    case 'cloud-profile-damaged':
+      return { status: 503, error: 'Sign-in is paused', hint: 'A user profile on this halugraph needs a repair by the administrator. Try again later.' };
+    case 'cloud-store-full':
+      return { status: 503, error: `${host} is full`, hint: `${host} has no room for a new workspace right now — the administrator has been told.` };
+    case 'cloud-login-state':
+      return { status: 400, error: 'Sign-in failed', hint: 'Reload the page and sign in again.' };
   }
 }
 
@@ -153,7 +233,14 @@ function header(req: IncomingMessage, name: string): string | undefined {
   return Array.isArray(v) ? v[0] : v;
 }
 
-export const authRoutes: GatewayModule = (deps) => {
+export interface AuthRoutesOptions {
+  /** The password checks (auth: password; default `createPasswordChecker()`: 2 at a time, 32 waiting). */
+  passwordChecker?: PasswordChecker;
+}
+
+/** The identity routes, with what tests inject (`authRoutes` is the default). */
+export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (deps) => {
+  const passwordMode = deps.config.auth === 'password';
   const logins = createLoginRecordStore({ dataDir: deps.config.dataDir, clock: deps.clock });
   const loginCookie = loginCookieName(deps.config);
   const sessionCookie = sessionCookieName(deps.config);
@@ -220,6 +307,63 @@ export const authRoutes: GatewayModule = (deps) => {
     }
     await audit(c, { event: 'login-refused', actor: { id: identity.id, login: identity.login }, result: 'refused', reason: `${code}: ${reason}` });
     refuse(c, code, identity, undefined, { 'set-cookie': clearLogin });
+  }
+
+  /**
+   * The new session of a sign-in (spec §13.3). A browser that held another user's session (a shared computer) leaves
+   * it behind; the same user's session is replaced by the new one (a re-authorization never leaves the old one
+   * alive). Audited `login-succeeded`; when that write fails the session is ended again → null (the caller answers
+   * 503). `stale` (the password sign-in) is asked once the session exists: true → the session is ended again, not
+   * audited as a success → 'stale'.
+   */
+  async function startSession(
+    c: RouteContext,
+    profile: UserProfile,
+    reason: string,
+    stale?: () => boolean,
+  ): Promise<{ cookieValue: string; record: SessionRecord } | null | 'stale'> {
+    if (c.session && c.session.userId !== profile.id) {
+      const previous = c.session;
+      await deps.sessions.end(previous.publicId, 'logout').catch(() => undefined);
+      await audit(c, {
+        event: 'logout',
+        actor: c.user && c.user.id === previous.userId ? { id: c.user.id, login: c.user.login } : null,
+        target: `session ${previous.publicId}`,
+        result: 'ok',
+        reason: `another account signed in at this browser (${profile.login})`,
+      });
+    } else if (c.session) {
+      const previous = c.session;
+      await deps.sessions.end(previous.publicId, 'logout').catch(() => undefined);
+      await audit(c, {
+        event: 'session-ended',
+        actor: { id: profile.id, login: profile.login },
+        target: `session ${previous.publicId}`,
+        result: 'ok',
+        reason: 'logout: replaced by a new sign-in at this browser',
+      });
+    }
+    const { cookieValue, record } = await deps.sessions.create(profile.id, {
+      ip: c.clientIp,
+      country: header(c.req, 'cf-ipcountry'),
+      userAgent: header(c.req, 'user-agent'),
+    });
+    if (stale?.()) {
+      await deps.sessions.end(record.publicId, 'revoked').catch(() => undefined);
+      return 'stale';
+    }
+    const ok = await audit(c, {
+      event: 'login-succeeded',
+      actor: { id: profile.id, login: profile.login },
+      target: `session ${record.publicId}`,
+      result: 'ok',
+      reason,
+    });
+    if (!ok) {
+      await deps.sessions.end(record.publicId, 'logout').catch(() => undefined);
+      return null;
+    }
+    return { cookieValue, record };
   }
 
   const login: GatewayRoute = {
@@ -306,8 +450,8 @@ export const authRoutes: GatewayModule = (deps) => {
         const reason = load.ok ? decision.reason : `the ACL is invalid (sha256 ${load.sha256 ?? 'none'}): ${load.error}`;
         return refuseIdentity(c, identity, decision.code, reason);
       }
-      if (await revocationBlocksLogin(deps.config.dataDir, identity.id, load.sha256)) {
-        return refuseIdentity(c, identity, 'cloud-acl-denied', 'revoked with halugraph-cloud users revoke (until the ACL changes)');
+      if (await revocationBlocksLogin(deps.config.dataDir, identity, load)) {
+        return refuseIdentity(c, identity, 'cloud-acl-denied', 'revoked with halugraph-cloud users revoke (until their ACL entry changes)');
       }
       let bound: Awaited<ReturnType<typeof deps.users.upsertOnLogin>>;
       try {
@@ -325,47 +469,13 @@ export const authRoutes: GatewayModule = (deps) => {
       if (!bound.ok) return refuseIdentity(c, identity, 'cloud-login-rebound', `the login is bound to the GitHub id ${bound.boundTo}`);
       const profile = bound.profile;
 
-      // A browser that held another user's session (a shared computer) leaves it behind; the same user's session is
-      // replaced by the new one (a re-authorization never leaves the old one alive).
-      if (c.session && c.session.userId !== profile.id) {
-        const previous = c.session;
-        await deps.sessions.end(previous.publicId, 'logout').catch(() => undefined);
-        await audit(c, {
-          event: 'logout',
-          actor: c.user && c.user.id === previous.userId ? { id: c.user.id, login: c.user.login } : null,
-          target: `session ${previous.publicId}`,
-          result: 'ok',
-          reason: `another account signed in at this browser (${profile.login})`,
-        });
-      } else if (c.session) {
-        const previous = c.session;
-        await deps.sessions.end(previous.publicId, 'logout').catch(() => undefined);
-        await audit(c, {
-          event: 'session-ended',
-          actor: { id: profile.id, login: profile.login },
-          target: `session ${previous.publicId}`,
-          result: 'ok',
-          reason: 'logout: replaced by a new sign-in at this browser',
-        });
-      }
-      const { cookieValue, record } = await deps.sessions.create(profile.id, {
-        ip: c.clientIp,
-        country: header(c.req, 'cf-ipcountry'),
-        userAgent: header(c.req, 'user-agent'),
-      });
-      const ok = await audit(c, {
-        event: 'login-succeeded',
-        actor: { id: profile.id, login: profile.login },
-        target: `session ${record.publicId}`,
-        result: 'ok',
-        reason: `${decision.role}${bound.created ? ', first login' : ''}`,
-      });
-      if (!ok) {
-        await deps.sessions.end(record.publicId, 'logout').catch(() => undefined);
+      const started = await startSession(c, profile, `${decision.role}${bound.created ? ', first login' : ''}`);
+      if (!started || started === 'stale') {
         return page(deps, c.res, 503, 'Sign-in is unavailable', '<p>halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.</p>', {
           'set-cookie': clearLogin,
         });
       }
+      const { cookieValue, record } = started;
       const lifetime = Math.min((token.expiresInSec ?? USER_TOKEN_MAX_MS / 1000) * 1000, USER_TOKEN_MAX_MS);
       deps.tokens.set(record.publicId, token.accessToken, deps.clock.now() + lifetime);
       const maxAge = deps.config.sessions.absoluteDays * 24 * 3600;
@@ -377,6 +487,214 @@ export const authRoutes: GatewayModule = (deps) => {
         'x-content-type-options': 'nosniff',
       });
       c.res.end();
+    },
+  };
+
+  // ------------------------------------------------------------------ auth: password (spec §13.3 Password sign-in)
+  const checker = o.passwordChecker ?? createPasswordChecker();
+  const failures = createFailureLimiter(deps.clock);
+  const successes = createSuccessLimiter(deps.clock);
+  /** The dummy hash's parameters for one ACL load (the ones most of its hashes use). */
+  let typical: { sha: string | undefined; params: PasswordParams } | null = null;
+  const dummyParams = (load: AclLoad & { ok: true }): PasswordParams => {
+    if (!typical || typical.sha !== load.sha256) typical = { sha: load.sha256, params: typicalParams(load.acl.users.map((u) => u.password)) };
+    return typical.params;
+  };
+  const noStore = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
+
+  function passwordAnswer(c: RouteContext, code: LoginRefusal | 'busy', login: string | null, retryAfterSec?: number): void {
+    const retry: Record<string, string> = retryAfterSec !== undefined ? { 'retry-after': String(retryAfterSec) } : {};
+    if (code === 'busy') return sendError(c.res, 503, 'Sign-in is busy', 'Too many sign-ins right now; try again in a moment.', 'busy', { ...noStore, ...retry });
+    const r = passwordRefusal(code, login, retryAfterSec, new URL(deps.config.publicUrl).hostname);
+    sendError(c.res, r.status, r.error, r.hint, code, { ...noStore, ...retry });
+  }
+
+  /**
+   * A refused sign-in without an actor (a wrong login or password, a locked login, an invalid ACL): one audit line,
+   * bounded per network by the gateway's audit (`loginStartAudit.ts`); the same path for every stranger.
+   */
+  async function auditStranger(c: RouteContext, reason: string): Promise<void> {
+    await audit(c, { event: 'login-refused', actor: null, result: 'refused', reason });
+  }
+
+  /**
+   * A refused sign-in with the right password: rate limited per user (5 per 10 min, like refused GitHub logins) and
+   * audited — with the actor when the user has a password profile, else naming the login as the target.
+   */
+  async function refusePasswordUser(c: RouteContext, who: { id?: number; login: string }, code: LoginRefusal, reason: string): Promise<void> {
+    const wait = limited('login-refused', who.id !== undefined ? String(who.id) : `password:${who.login}`);
+    if (wait !== null) {
+      deps.log(`auth: refused sign-ins of ${who.login} are rate limited`);
+      return passwordAnswer(c, 'cloud-rate-limited', who.login, wait);
+    }
+    await audit(c, {
+      event: 'login-refused',
+      actor: who.id !== undefined ? { id: who.id, login: who.login } : null,
+      ...(who.id === undefined ? { target: `login ${who.login}` } : {}),
+      result: 'refused',
+      reason: `${code}: ${reason}`,
+    });
+    passwordAnswer(c, code, who.login);
+  }
+
+  const signinPage: GatewayRoute = {
+    method: 'GET',
+    path: '/auth/login',
+    scope: 'gateway',
+    auth: 'none',
+    body: 'none',
+    async handle(c) {
+      const ret = safeReturnPath(c.url.searchParams.get('return'));
+      c.res.writeHead(302, {
+        location: ret === '/' ? '/_/signin' : `/_/signin?return=${encodeURIComponent(ret)}`,
+        'content-length': '0',
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      });
+      c.res.end();
+    },
+  };
+
+  const passwordSignIn: GatewayRoute = {
+    method: 'POST',
+    path: '/auth/password',
+    scope: 'gateway',
+    auth: 'none',
+    body: 'json',
+    async handle(c) {
+      const b = c.body;
+      if (!b || typeof b !== 'object' || Array.isArray(b)) throw new HttpError(400, 'login and password are needed', 'Send {"login": …, "password": …}.');
+      const { login: typed, password, return: ret } = b as Record<string, unknown>;
+      if (typeof typed !== 'string' || typeof password !== 'string') throw new HttpError(400, 'login and password must be strings');
+      if (ret !== undefined && typeof ret !== 'string') throw new HttpError(400, 'return must be a path');
+      if (typed.length > PASSWORD_LOGIN_MAX_CHARS) throw new HttpError(400, 'the login is too long', `At most ${PASSWORD_LOGIN_MAX_CHARS} characters.`);
+      if (Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_BYTES) throw new HttpError(400, 'the password is too long', `At most ${PASSWORD_MAX_BYTES} bytes.`);
+
+      // the login rate limits of §13.3, per address and network (like a callback that fails its checks: not audited)
+      const wait = loginLimit(c.clientIp);
+      if (wait !== null) return passwordAnswer(c, 'cloud-rate-limited', null, wait);
+
+      // a place in the checker before anything else (the ACL read, the failure count): a burst is turned away here at
+      // once, instead of queueing without a bound in front of the checker
+      const admission = checker.admit();
+      if (!admission) {
+        const { running, waiting } = checker.stats();
+        deps.log(`auth: password checks are busy (${running} running, ${waiting} waiting); a sign-in was answered 503`);
+        return passwordAnswer(c, 'busy', null, BUSY_RETRY_SEC);
+      }
+      let right: boolean;
+      let entry: AclEntry | undefined;
+      let load: AclLoad;
+      let slot: FailureReservation & { ok: true };
+      try {
+        const key = typed.toLowerCase();
+        load = await deps.acl.reload();
+        entry = load.ok ? load.acl.users.find((u) => u.login !== undefined && u.login.toLowerCase() === key) : undefined;
+        // an unknown login is never named (it may be a password typed into the wrong field)
+        const named = entry ? entryLogin(entry).toLowerCase() : 'an unknown login';
+        const reserved = failures.reserve(key, c.clientIp);
+        if (!reserved.ok) {
+          await auditStranger(c, `cloud-rate-limited: too many failed sign-ins for ${named} from ${reserved.scope === 'network' ? 'this network' : 'all networks'}`);
+          return passwordAnswer(c, 'cloud-rate-limited', null, reserved.retryAfterSec);
+        }
+        slot = reserved;
+        if (!load.ok) {
+          slot.refund();
+          deps.log(`auth: a password sign-in was refused: the ACL is invalid (sha256 ${load.sha256 ?? 'none'})`);
+          await auditStranger(c, `cloud-acl-invalid: the ACL is invalid (sha256 ${load.sha256 ?? 'none'})`);
+          return passwordAnswer(c, 'cloud-acl-invalid', null);
+        }
+        // successful sign-ins of the login (20 per 10 min): reserved before the check and given back when it fails, so
+        // the address refund below never makes right-password sign-ins unlimited (spec §13.3 Limits)
+        const signIn = successes.reserve(key);
+        if (!signIn.ok) {
+          slot.refund();
+          await auditStranger(c, `cloud-rate-limited: too many sign-ins for ${named}`);
+          return passwordAnswer(c, 'cloud-rate-limited', null, signIn.retryAfterSec);
+        }
+        try {
+          right = await admission.check(entry?.password ?? null, password, dummyParams(load));
+        } catch (e) {
+          slot.refund();
+          signIn.refund();
+          throw e;
+        }
+        if (!right || !entry) {
+          signIn.refund();
+          await auditStranger(c, `cloud-password-wrong: ${named}`);
+          return passwordAnswer(c, 'cloud-password-wrong', null);
+        }
+      } finally {
+        admission.release();
+      }
+      slot.refund();
+      const who = entryLogin(entry).toLowerCase();
+
+      // a known password user is decided before anything changes (a standing revoke leaves the profile untouched)
+      const paused = (message: string) => {
+        deps.log(`auth: sign-in of ${who} is paused: ${message}`);
+        return refusePasswordUser(c, { login: who }, 'cloud-profile-damaged', message);
+      };
+      let prior: UserProfile | null;
+      let profiles: { id: number; login: string }[] = [];
+      try {
+        prior = await deps.users.byLogin(who);
+        if (!prior) profiles = await everyProfile();
+      } catch (e) {
+        // a profile that cannot be used (users.ts) and may concern this sign-in: paused, never a guess
+        if ((e as Error)?.name !== 'ProfileError') throw e;
+        return paused((e as Error).message);
+      }
+      const own = prior && prior.source === 'password' ? prior : null;
+      if (own) {
+        const d = deps.acl.decide({ id: own.id, login: own.login }, load);
+        if (!d.allowed) return refusePasswordUser(c, own, d.code, d.reason);
+        if (await revocationBlocksLogin(deps.config.dataDir, own, load))
+          return refusePasswordUser(c, own, 'cloud-acl-denied', 'revoked with halugraph-cloud users revoke (until their ACL entry changes)');
+      }
+      if (!prior) {
+        const want = effectiveLimits(deps.config, entry.overrides).quotaBytes;
+        if (!firstLoginFits(deps.config, load.acl, profiles, want)) {
+          deps.log(`auth: the store is full; the first sign-in of ${who} was refused`);
+          return refusePasswordUser(c, { login: who }, 'cloud-store-full', `a new ${Math.round(want / 1024 ** 3)} GiB volume would exceed store.budget_gb`);
+        }
+      }
+      const bind = deps.users.upsertPasswordLogin;
+      if (!bind) throw new Error('this user store cannot bind password logins (auth: password)');
+      const bound = await bind.call(deps.users, who);
+      if (!bound.ok) {
+        const message = (bound as { message?: string }).message ?? 'a profile cannot be used';
+        if (bound.code === 'cloud-profile-damaged') return paused(message);
+        return refusePasswordUser(c, own ?? { login: who }, bound.code, `the login is bound to the GitHub id ${bound.boundTo}`);
+      }
+      const profile = bound.profile;
+      // the profile's own decision (its id: standing revocations; a new profile could not have one before)
+      const decision = deps.acl.decide({ id: profile.id, login: profile.login }, load);
+      if (!decision.allowed) return refusePasswordUser(c, profile, decision.code, decision.reason);
+      if (!prior && (await revocationBlocksLogin(deps.config.dataDir, profile, load)))
+        return refusePasswordUser(c, profile, 'cloud-acl-denied', 'revoked with halugraph-cloud users revoke (until their ACL entry changes)');
+
+      // the password may have changed while it was checked: once the session exists, the newest valid ACL must still
+      // hold the hash that was checked — a session made with an old password before the load that brought the new
+      // one is ended by the revocation sweep, one made after it never lives (revoke.ts)
+      const checked = entry.password;
+      const stale = () => {
+        const latest = deps.acl.lastValid();
+        if (!latest) return false;
+        return latest.acl.users.find((u) => u.login !== undefined && u.login.toLowerCase() === who)?.password !== checked;
+      };
+      const started = await startSession(c, profile, `${decision.role}${bound.created ? ', first login' : ''}, password`, stale);
+      if (started === 'stale') return refusePasswordUser(c, profile, 'cloud-password-wrong', 'the password changed while it was being checked');
+      if (!started) return sendError(c.res, 503, 'Sign-in is unavailable', 'halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.', undefined, noStore);
+      // a sign-in, not a guess: its address and network tokens go back (a workshop behind one NAT)
+      refundLevels(deps.rate, 'login', c.clientIp, 'all');
+      const back = safeReturnPath(ret);
+      const answer: PasswordSignInResponse = { redirect: back === '/' ? `/${profile.login}/` : back };
+      sendJson(c.res, 200, answer, {
+        ...noStore,
+        'set-cookie': serializeCookie(sessionCookie, started.cookieValue, cookieAttrs(deps.config, deps.config.sessions.absoluteDays * 24 * 3600)),
+      });
     },
   };
 
@@ -463,5 +781,8 @@ export const authRoutes: GatewayModule = (deps) => {
     },
   };
 
-  return [login, callback, logout, listSessions, endSession, endAll];
+  // one way to sign in at a time (spec §13.3): the other kind's routes do not exist (the core's 404)
+  return passwordMode ? [signinPage, passwordSignIn, logout, listSessions, endSession, endAll] : [login, callback, logout, listSessions, endSession, endAll];
 };
+
+export const authRoutes: GatewayModule = createAuthRoutes();

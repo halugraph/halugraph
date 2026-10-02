@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### M7 addendum — Password sign-in for demos
+
+Cloud mode can now sign people in with **passwords** instead of the GitHub App (`auth: password` in
+cloud.yaml), so a demo needs no GitHub App, no client secret and no App key. Requested because creating the
+App is a hurdle for now; GitHub sign-in stays the default. Four builders, two adversarial reviewers (1 high —
+Push in password mode was broken by the supervisor dropping the push mode —, 5 medium, 10 low), and three fix
+rounds, each followed by a separate verifier, built it test-first. Spec §13.3 "Password sign-in" describes it.
+Test status at the end (Linux): typecheck clean; vitest 10974 passed, 58 skipped; python 335; build ok
+(`cloud.mjs` 3006 KB); Playwright 288 passed (new: `e2e/cloud/cloud-password.spec.ts`). Real Windows, the
+touched local-mode and pure code (git routes, static guard, tree links, passwords, config): 409 passed, 7 skipped
+after one test expectation was corrected (a remote path is reported as git stores it, as in local mode).
+
+- **The ACL is the password file**: entries with `login` + an scrypt `password` hash (and the usual role and
+  limits). `sudo halugraph-cloud acl passwd <login> [--role admin]` adds a user or sets a password (asked twice
+  without echo; the file keeps its comments, owner and 0640); `acl hash` prints a hash. The file must not be
+  readable by others; entries of the GitHub kind make it invalid.
+- **Signing in**: `/_/signin` (the dashboard's sign-in screen) posts JSON to `POST /_/auth/password`; an
+  unknown login and a wrong password get the same 401 after the same work. Limits per address and network,
+  10 failures per login per network and 100 per login in 10 min, 20 successful sign-ins per login, at most 2
+  password checks at a time (32 waiting); the gateway raises libuv's pool to 8. Changing a password signs the
+  user out everywhere; a `users revoke` stands until that user's own entry changes.
+- **Without GitHub**: Push runs inside the workspace with the user's own credentials (a token or an SSH key set
+  up once in a terminal; the hint says how); "New project from GitHub" and push targets are hidden (clone in a
+  terminal instead); the GitHub-only API answers 409 `not-available`. Password users get ids from 2^50 + n and
+  a `<login>@<public host>` git e-mail.
+- **Deployment**: systemd drop-ins (`deploy/ornio/auth-password/`) let the units start without the GitHub
+  credentials; the runbook has a demo path; `doctor` skips the GitHub checks and warns that password sign-in is
+  meant for demos. `halugraph-cloud dev --auth password` (alice / alice-demo, bob / bob-demo) tries it locally.
+
 ### M7 — Cloud mode (and Push)
 
 halugraph can now run as **one service for many artists** — `halugraph.com` on ornio behind Cloudflare — and

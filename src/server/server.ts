@@ -36,6 +36,9 @@
  * `hosted.publicUrl`, bundle pulls from a loopback peer, and the Codex launch line with
  * `--sandbox danger-full-access` unless `codexSandbox: 'native'` (plus the device-auth hint while Codex has no
  * login). Everything else — `url`, instance.json, the agent socket, terminals, MCP — stays as locally.
+ * *(auth: password)* `hosted.push: 'workspace'` (or `info.push`; `hostedPushMode`): no GitHub App — the git routes
+ * are local mode's (add a remote, push / pull with the user's own credentials in the workspace, the sign-in hint
+ * names a terminal tab) and `ProjectInfo.hosted.push` says `workspace`.
  *
  * `close()` (idempotent, < 3 s): shutdown events to blocked waiters (HTTP and *(M6)* MCP — the MCP sessions
  * answer what is in flight, then their sockets end, ≤ 2 s), stop the watcher, the WebSocket
@@ -96,6 +99,26 @@ export interface HostedStartOptions {
   previewBaseUrl: string;
   /** `none`: the Codex launch line adds `--sandbox danger-full-access` (the container is the sandbox, §13.4). */
   codexSandbox: 'none' | 'native';
+  /**
+   * *(M7, auth: password, spec §13.8)* Where Push runs: `gateway` (the default; the GitHub App, the gateway serves
+   * `/api/git/*`) or `workspace` (no GitHub App: this server serves remote / push / pull as in local mode with the
+   * user's own credentials). Also read from `info.push`; the two must agree. Published as `hosted.push` = `workspace`
+   * (absent for `gateway`).
+   */
+  push?: 'gateway' | 'workspace';
+}
+
+const PUSH_MODES: readonly unknown[] = ['gateway', 'workspace'];
+
+/** *(M7, auth: password)* The push mode of hosted options: `push`, else `info.push`, else `gateway` (checked by `checkHosted`). */
+export function hostedPushMode(h: HostedStartOptions): 'gateway' | 'workspace' {
+  return h.push ?? h.info.push ?? 'gateway';
+}
+
+/** *(M7)* `ProjectInfo.hosted` of hosted options: the info as given, `push` = `workspace` only in that mode. */
+function publishedHostedInfo(h: HostedStartOptions): HostedInfo {
+  const { push: _given, ...info } = h.info;
+  return hostedPushMode(h) === 'workspace' ? { ...info, push: 'workspace' } : info;
 }
 
 export interface StartOptions {
@@ -507,6 +530,14 @@ function checkHosted(h: HostedStartOptions): void {
     throw new StartupError(`hosted: codexSandbox must be "none" or "native" (got ${JSON.stringify(h.codexSandbox)})`, 'Set docker.codex_sandbox in cloud.yaml to none or native.');
   }
   if (!h.info || typeof h.info.publicUrl !== 'string') throw new StartupError('hosted: info.publicUrl is missing', 'The cloud supervisor passes the HostedInfo of the project.');
+  for (const [where, value] of [['push', h.push], ['info.push', h.info.push]] as const) {
+    if (value !== undefined && !PUSH_MODES.includes(value)) {
+      throw new StartupError(`hosted: ${where} must be "gateway" or "workspace" (got ${JSON.stringify(value)})`, 'The cloud supervisor passes workspace with auth: password, else gateway (spec §13.8).');
+    }
+  }
+  if (h.push !== undefined && h.info.push !== undefined && h.push !== h.info.push) {
+    throw new StartupError(`hosted: push "${h.push}" contradicts info.push "${h.info.push}"`, 'The cloud supervisor passes one push mode (spec §13.8).');
+  }
 }
 
 /** Start the halugraph server for a project. See the module header for the steps. */
@@ -561,6 +592,8 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   const terminals = new TerminalManager({ root, url: () => url, backend: prepared.backend, availability: prepared.availability, maxSessions: opts.maxTerminals, reaper: true });
   const terminalAccess: TerminalAccess = { manager: terminals, token: createTerminalToken() };
   const hosted = opts.hosted;
+  // *(M7, auth: password)* the published hosted info carries the push mode (`workspace`: git routes as locally)
+  const hostedInfo = hosted ? publishedHostedInfo(hosted) : undefined;
   const info = (): ProjectInfo => ({
     root,
     hlg,
@@ -573,7 +606,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     pid: process.pid,
     platform: process.platform,
     terminal: terminals.availability,
-    ...(hosted ? { hosted: { ...hosted.info } } : {}),
+    ...(hostedInfo ? { hosted: { ...hostedInfo } } : {}),
   });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
@@ -586,7 +619,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     root,
     store,
     git: opts.git,
-    hosted: hosted?.info,
+    hosted: hostedInfo,
     onChange: () => void head.refresh(),
     log: (text, level) => bridge.log({ source: 'server', level, text }),
   });

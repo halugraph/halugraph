@@ -2,7 +2,8 @@ import { ApiRequestError } from '../api/client';
 import { reportSessionEnd, resetCloudSessionForTests } from '../cloud/session';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
-import { makeFakeApi, makeGitOperation, makeGitRemoteInfo, makeServerState } from '../test/fixtures';
+import { useCloudMe } from '../cloud/usage';
+import { makeCloudMe, makeFakeApi, makeGitOperation, makeGitRemoteInfo, makeHosted, makeProject, makeServerState } from '../test/fixtures';
 import { installGitTracking, refreshGitInfo, resetGitForTests, setGitDepsForTests, useGit, waitForOperation } from './state';
 
 const initial = useStore.getState();
@@ -48,6 +49,25 @@ describe('refreshGitInfo', () => {
     await refreshGitInfo();
     expect(useGit.getState().info).toBe(info);
     expect(useGit.getState().error?.status).toBe(0);
+  });
+
+  it('(auth: password) Push in the workspace: a `github` part of the answer is dropped (the workspace answers; there is no GitHub App)', async () => {
+    const github = { target: null, authorized: false, authorizeUrl: 'https://evil.example/login', targetUrl: 'https://evil.example/' };
+    const answer = () => makeGitRemoteInfo({ github });
+    setGitDepsForTests({ api: makeFakeApi({ gitRemote: async () => answer() }) });
+    // hosted.push 'workspace'
+    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted({ push: 'workspace' }) }) }) });
+    const info = await refreshGitInfo();
+    expect(info).toEqual(makeGitRemoteInfo());
+    expect(useGit.getState().info?.github).toBeUndefined();
+    // the gateway's auth: password, though the workspace leaves push out
+    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted() }) }) });
+    useCloudMe.setState({ me: makeCloudMe({ auth: 'password' }) });
+    expect((await refreshGitInfo())?.github).toBeUndefined();
+    // GitHub mode keeps it (the gateway answers there)
+    useCloudMe.setState({ me: makeCloudMe() });
+    expect((await refreshGitInfo())?.github).toEqual(github);
+    useCloudMe.setState({ me: null, error: null });
   });
 
   it('refuses a malformed answer', async () => {

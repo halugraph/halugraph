@@ -340,6 +340,106 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(noLocate.findings.find((f) => f.id === 'updatedb')?.status).toBe('pass');
   });
 
+  describe('auth: password (spec §13.3 Password sign-in: no GitHub App)', () => {
+    const pwConfig = { ...config, auth: 'password', github: { appId: 0, appSlug: 'none', clientId: 'none', apiUrl: 'https://github.invalid', webUrl: 'https://github.invalid', gitUrl: 'https://github.invalid' } } as unknown as CloudConfig;
+    const noGithub = () => ({
+      loadConfig: async () => pwConfig,
+      // the GitHub App's credentials are not needed (and not there)
+      files: { '/etc/halugraph/credentials/github-client-secret': null, '/etc/halugraph/credentials/github-app-key': null },
+      texts: { '/etc/halugraph/credentials/github-app-key': null, '/etc/halugraph/credentials/github-client-secret': null },
+      // nothing may ask GitHub: the App is never built, the OAuth pair never probed
+      githubApp: (() => {
+        throw new Error('the GitHub App must not be used with auth: password');
+      }) as never,
+      responses: { 'https://github.example/login/oauth/access_token': () => Promise.reject(new Error('GitHub must not be asked')) as never },
+    });
+
+    it('skips the GitHub App and its credentials, and warns that password sign-in is for demos (exit 2)', async () => {
+      const r = await doctor(deps({ ...noGithub(), checkAcl: async () => ({ error: null, users: 2, passwords: { missing: [], invalid: [] } }) }), { configPath: '/x', probe: false });
+      const by = Object.fromEntries(r.findings.map((f) => [f.id, f]));
+      for (const id of ['github-app', 'github-oauth', 'github-callback', 'cred:github-client-secret', 'cred:github-app-key']) {
+        expect(by[id]?.status, id).toBe('skip');
+        expect(by[id]?.detail, id).toMatch(/auth: password/);
+      }
+      expect(by['cred:session-key'].status).toBe('pass');
+      expect(by.secrets.status).toBe('pass');
+      expect(by.acl).toMatchObject({ status: 'pass', detail: '2 users' });
+      expect(by['acl-passwords'].status).toBe('pass');
+      expect(by.auth).toMatchObject({ status: 'warn', title: expect.stringMatching(/password sign-in/), detail: expect.stringMatching(/demos/), fix: expect.stringMatching(/auth: github/) });
+      const bad = r.findings.filter((f) => f.status === 'fail' || (f.status === 'warn' && f.id !== 'auth'));
+      expect(bad, JSON.stringify(bad)).toEqual([]);
+      expect(r.exitCode).toBe(2);
+    });
+
+    it('every user needs a usable hash: one without warns (it cannot sign in), a malformed one fails — never printing a hash', async () => {
+      const r = await doctor(
+        deps({
+          ...noGithub(),
+          checkAcl: async () => ({ error: null, users: 3, passwords: { missing: ['bob', 'carol'], invalid: [{ login: 'dave', error: 'password: N must be a power of two from 16384 to 1048576' }] } }),
+        }),
+        { configPath: '/x', probe: false },
+      );
+      const f = r.findings.filter((x) => x.id === 'acl-passwords');
+      expect(f).toHaveLength(2);
+      const missing = f.find((x) => x.status === 'warn')!;
+      expect(missing.detail).toMatch(/bob, carol/);
+      expect(missing.fix).toMatch(/halugraph-cloud acl passwd bob/);
+      const invalid = f.find((x) => x.status === 'fail')!;
+      expect(invalid.detail).toMatch(/dave: password: N must be/);
+      expect(invalid.fix).toMatch(/halugraph-cloud acl passwd dave/);
+      expect(JSON.stringify(r.findings)).not.toMatch(/scrypt\$/);
+      expect(r.exitCode).toBe(1);
+    });
+
+    it('the real checkAcl reads the password file: users without a hash are named, a malformed hash makes it invalid (never quoted)', async () => {
+      const { hashPassword } = await import('./auth/passwords');
+      const file = path.join(dir, 'acl pw ü.yaml');
+      const hash = await hashPassword('alice-password', { n: 2 ** 14 });
+      const real = { ...pwConfig, aclPath: file, insecureDev: true } as CloudConfig;
+      await fsp.writeFile(file, `version: 1\nusers:\n  - login: alice\n    password: ${hash}\n    role: admin\n  - login: bob\n  - login: carol\n`, { mode: 0o600 });
+      expect(await realDoctorDeps().checkAcl(real)).toEqual({ error: null, users: 3, passwords: { missing: ['bob', 'carol'], invalid: [] } });
+      const broken = hash.replace('scrypt$16384$', 'scrypt$1000$');
+      await fsp.writeFile(file, `version: 1\nusers:\n  - login: alice\n    password: ${broken}\n`, { mode: 0o600 });
+      const r = await realDoctorDeps().checkAcl(real);
+      expect(r.error).toMatch(/N must be a power of two/);
+      expect(JSON.stringify(r)).not.toContain(broken.split('$')[4]);
+      // a GitHub entry in a password file is the wrong kind: invalid
+      await fsp.writeFile(file, 'version: 1\nusers:\n  - github: alice\n    id: 5\n', { mode: 0o600 });
+      expect((await realDoctorDeps().checkAcl(real)).error).toMatch(/auth: password/);
+      // and with auth: github the same file is read as GitHub entries (no password check)
+      expect(await realDoctorDeps().checkAcl({ ...real, auth: 'github' } as CloudConfig)).toEqual({ error: null, users: 1 });
+    });
+
+    it('the real checkAcl reads the file with its kind: a password file readable by others fails as the gateway refuses it (a GitHub ACL may be 0644)', async () => {
+      const { hashPassword } = await import('./auth/passwords');
+      const file = path.join(dir, 'acl pw 0644 ü.yaml');
+      const hash = await hashPassword('alice-password', { n: 2 ** 14 });
+      const real = { ...pwConfig, aclPath: file, insecureDev: true } as CloudConfig;
+      // e.g. the GitHub-mode ACL's 0644 kept after switching to auth: password, then filled with password entries
+      await fsp.writeFile(file, `version: 1\nusers:\n  - login: alice\n    password: ${hash}\n`);
+      await fsp.chmod(file, 0o644);
+      const r = await realDoctorDeps().checkAcl(real);
+      expect(r.error).toMatch(/readable by others.*chmod 0640/);
+      expect(JSON.stringify(r)).not.toContain(hash.split('$')[5]);
+      // doctor reports it as the ACL's failure, with the fix
+      const report = await doctor(deps({ ...noGithub(), checkAcl: realDoctorDeps().checkAcl, loadConfig: async () => real }), { configPath: '/x', probe: false });
+      expect(report.findings.find((f) => f.id === 'acl')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/readable by others.*chmod 0640/) });
+      expect(report.exitCode).toBe(1);
+      // 0640 passes; a GitHub ACL at 0644 still passes with auth: github (only a password file must not be readable by others)
+      await fsp.chmod(file, 0o640);
+      expect((await realDoctorDeps().checkAcl(real)).error).toBeNull();
+      await fsp.writeFile(file, 'version: 1\nusers:\n  - github: alice\n    id: 5\n');
+      await fsp.chmod(file, 0o644);
+      expect(await realDoctorDeps().checkAcl({ ...real, auth: 'github' } as CloudConfig)).toEqual({ error: null, users: 1 });
+    });
+
+    it('auth: github never runs the password check and does not warn about demos', async () => {
+      const r = await doctor(deps({ checkAcl: async () => ({ error: null, users: 2 }) }), { configPath: '/x', probe: false });
+      expect(r.findings.find((f) => f.id === 'acl-passwords')).toBeUndefined();
+      expect(r.findings.find((f) => f.id === 'auth')).toBeUndefined();
+    });
+  });
+
   it('an invalid configuration stops early with exit 1', async () => {
     const r = await doctor(deps({ loadConfig: async () => Promise.reject(new Error('max_attachment_mb must be ≤ 95')) }), { configPath: '/x' });
     expect(r.findings).toEqual([{ id: 'config', status: 'fail', title: 'configuration /x', detail: 'max_attachment_mb must be ≤ 95', fix: expect.any(String) }]);

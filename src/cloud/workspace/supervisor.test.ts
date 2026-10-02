@@ -211,6 +211,15 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(parseSupervisorArgs(['--max-running-projects', '0'], {})).toMatch(/max-running/);
       expect(parseSupervisorArgs(['--user-id', 'x', '--login', 'a'], {})).toMatch(/user-id/);
     });
+    it('--public-host: the host of a password user\'s user.email at the first start (auth: password)', () => {
+      expect(parseSupervisorArgs(['--public-host', 'Halugraph.COM.'], {})).toMatchObject({ publicHost: 'halugraph.com' });
+      expect(parseSupervisorArgs(['--public-host', 'hlg.localhost'], {})).toMatchObject({ publicHost: 'hlg.localhost' });
+      expect(parseSupervisorArgs(['--public-host', '[::1]'], {})).toMatchObject({ publicHost: '[::1]' });
+      expect('publicHost' in (parseSupervisorArgs([], {}) as object)).toBe(false);
+      for (const bad of ['', 'a b', 'halugraph.com:443', 'https://halugraph.com', 'x/y', 'a@b', 'a\nb', '-', '..', 'a..b']) {
+        expect(parseSupervisorArgs(['--public-host', bad], {}), JSON.stringify(bad)).toMatch(/--public-host/);
+      }
+    });
   });
 
   describe('first start (spec §13.4)', () => {
@@ -220,6 +229,49 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(execFileSync('git', ['config', '--file', cfg, 'user.email'], { encoding: 'utf8' }).trim()).toBe('42+artist@users.noreply.github.com');
       expect(execFileSync('git', ['config', '--file', cfg, 'user.name'], { encoding: 'utf8' }).trim()).toBe('An Artist');
       expect(fs.statSync(path.join(home, 'projects')).isDirectory()).toBe(true);
+    });
+    it('a password user with --public-host: ~/.gitconfig with <login>@<public host> at the supervisor\'s start', async () => {
+      await start({ identity: { id: 2 ** 50 + 4, login: 'dave' }, publicHost: 'halugraph.com' });
+      const cfg = path.join(home, '.gitconfig');
+      expect(execFileSync('git', ['config', '--file', cfg, 'user.email'], { encoding: 'utf8' }).trim()).toBe('dave@halugraph.com');
+      // a project start (another origin in the options) changes nothing
+      await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: START('p1') })).status).toBe(200);
+      expect(execFileSync('git', ['config', '--file', cfg, 'user.email'], { encoding: 'utf8' }).trim()).toBe('dave@halugraph.com');
+    });
+    it('a password user (auth: password): ~/.gitconfig with <login>@<public host> at the first project start, once', async () => {
+      await start({ identity: { id: 2 ** 50 + 1, login: 'alice', name: 'Alice A' } });
+      const cfg = path.join(home, '.gitconfig');
+      expect(fs.existsSync(cfg)).toBe(false); // the supervisor does not know the public host yet
+      await Promise.all(['p1', 'p2', 'p3'].map((s) => fakeProject(s)));
+      // concurrent first starts: one .gitconfig, every start succeeds
+      const all = await Promise.all(['p1', 'p2', 'p3'].map((s) => call('POST', `/control/projects/${s}/start`, { json: START(s) })));
+      expect(all.map((r) => r.status)).toEqual([200, 200, 200]);
+      const read = (key: string): string => execFileSync('git', ['config', '--file', cfg, key], { encoding: 'utf8' }).trim();
+      expect(read('user.email')).toBe('alice@hlg.localhost'); // START's publicOrigin is http://hlg.localhost:8080
+      expect(read('user.name')).toBe('Alice A');
+      expect(fs.readFileSync(cfg, 'utf8')).not.toMatch(/noreply/);
+      // the user's own identity is never overwritten by a later start
+      await fsp.writeFile(cfg, '[user]\n\temail = alice@mine.example\n');
+      await call('POST', '/control/projects/p1/stop');
+      expect((await call('POST', '/control/projects/p1/start', { json: START('p1') })).status).toBe(200);
+      expect(read('user.email')).toBe('alice@mine.example');
+    });
+    // not as root: root writes into a read-only folder, so the failure cannot be provoked
+    it.skipIf(process.getuid?.() === 0)('a password user: a .gitconfig that cannot be written never stops a project start (logged, tried again next start)', async () => {
+      await start({ identity: { id: 2 ** 50 + 2, login: 'bob' } });
+      await fakeProject('p1');
+      await fakeProject('p2');
+      await fsp.chmod(home, 0o555); // nothing can be created in the home itself
+      try {
+        expect((await call('POST', '/control/projects/p1/start', { json: START('p1') })).status).toBe(200);
+      } finally {
+        await fsp.chmod(home, 0o755);
+      }
+      expect(fs.existsSync(path.join(home, '.gitconfig'))).toBe(false);
+      expect(logs.some((l) => /\.gitconfig could not be written/.test(l))).toBe(true);
+      expect((await call('POST', '/control/projects/p2/start', { json: START('p2') })).status).toBe(200);
+      expect(execFileSync('git', ['config', '--file', path.join(home, '.gitconfig'), 'user.email'], { encoding: 'utf8' }).trim()).toBe('bob@hlg.localhost');
     });
   });
 
@@ -278,6 +330,7 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(spec.argv).toEqual(['project-server', expect.stringMatching(/spec\.json$/), '--exit-with-stdin']);
       // the spec file is gone once the server is ready
       expect(fs.existsSync(spec.argv[1])).toBe(false);
+      expect(spec.push).toBeUndefined(); // auth: github — no push mode, the project server's default (gateway)
       const again = await call('POST', '/control/projects/p1/start', { json: START('p1') });
       expect(again.json.port).toBe(r.json.port);
       expect((await call('GET', '/control/projects/p1')).json).toMatchObject({ running: true, port: r.json.port });
@@ -286,6 +339,28 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(pidAlive(pid)).toBe(false);
       expect((await call('GET', '/control/projects/p1')).json).toEqual({ slug: 'p1', name: 'p1 name', running: false });
       expect((await call('POST', '/control/projects/p1/stop')).status).toBe(200); // idempotent
+    });
+    it('auth: password — the push mode reaches the project server\'s spec, top level and in hosted (spec §13.8)', async () => {
+      await start();
+      const root = await fakeProject('own');
+      const opts = START('own');
+      const r = await call('POST', '/control/projects/own/start', { json: { ...opts, hosted: { ...opts.hosted, push: 'workspace' }, push: 'workspace' } });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      const spec = JSON.parse(fs.readFileSync(path.join(root, 'fake-spec.json'), 'utf8'));
+      expect(spec.push).toBe('workspace');
+      expect(spec.hosted).toEqual({ ...opts.hosted, push: 'workspace' });
+      // a top-level push alone is enough (SupervisorStartOptions.push)
+      const root2 = await fakeProject('own2');
+      expect((await call('POST', '/control/projects/own2/start', { json: { ...START('own2'), push: 'workspace' } })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(path.join(root2, 'fake-spec.json'), 'utf8'))).toMatchObject({ push: 'workspace', hosted: { push: 'workspace' } });
+      // anything else is a bad request, nothing starts
+      const root3 = await fakeProject('own3');
+      for (const json of [{ ...START('own3'), push: 'origin' }, { ...START('own3'), hosted: { ...START('own3').hosted, push: 'gateway' }, push: 'workspace' }]) {
+        const bad = await call('POST', '/control/projects/own3/start', { json });
+        expect(bad.status).toBe(400);
+        expect(bad.json.code).toBe('bad-request');
+      }
+      expect(fs.existsSync(path.join(root3, 'fake-spec.json'))).toBe(false);
     });
     it('refuses bad start options and unknown projects', async () => {
       await start();

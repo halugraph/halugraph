@@ -8,12 +8,15 @@ import { WsdError } from '../wsd/protocol';
 import { createAuditLog } from './audit';
 import { runAclCli, runAuditCli, runUsersCli, wsdAdminSocket, type CliIo } from './cli';
 import { drainHostAudit, hostAuditDir } from './hostAudit';
-import { readRevocation, requestRevocation } from './revoke';
+import { aclEntryFingerprint, parseAcl } from './acl';
+import { readRevocation, requestRevocation, revocationsDir } from './revoke';
 import { createSessionStore } from './sessions';
 import { testConfig } from './testConfig';
 import { fakePrivileges } from './testPrivileges';
 import { fakeClock } from './testTimers';
 import { createUserStore } from './users';
+import { hashPasswordSync, parsePasswordHash, PASSWORD_ID_BASE, verifyPasswordSync } from './passwords';
+import type { SecretInput } from './passwordInput';
 
 const LINUX_ONLY = process.platform === 'win32';
 /** Root reads and writes 0000 files and folders: the "root-only before / owner-only after the drop" checks need a normal user. */
@@ -52,7 +55,7 @@ describe.skipIf(LINUX_ONLY)('halugraph-cloud acl check — cloud mode is Linux-o
   it('prints the parsed list of the installed ACL', async () => {
     fs.writeFileSync(config.aclPath, 'version: 1\nusers:\n  - github: skmp\n    id: 1234567\n    role: admin\n  - github: some-artist\n    quota_gb: 100\n', { mode: 0o640 });
     expect(await runAclCli(['check'], io)).toBe(0);
-    expect(text()).toMatch(/acl\.yaml: valid \(2 users, sha256 [0-9a-f]{64}\)/);
+    expect(text()).toMatch(/acl\.yaml: valid \(auth: github, 2 users, sha256 [0-9a-f]{64}\)/);
     expect(text()).toMatch(/skmp\s+id 1234567\s+admin/);
     expect(text()).toMatch(/some-artist\s+no id\s+user\s+quota_gb=100/);
     // also with the subcommand name in front, as the dispatcher may pass it
@@ -88,6 +91,209 @@ describe.skipIf(LINUX_ONLY)('halugraph-cloud acl check — cloud mode is Linux-o
     expect(errText()).toContain('cannot read /nope.yaml');
     expect(await runAclCli(['frobnicate'], io)).toBe(2);
     expect(await runAclCli(['--help'], io)).toBe(0);
+  });
+});
+
+/** A stand-in for stdin: a terminal (asked twice) or a pipe (one line); records what was asked. */
+function secrets(o: { tty: boolean; answers: string[] }): SecretInput & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    isTTY: o.tty,
+    asked,
+    async hidden(prompt) {
+      asked.push(prompt);
+      return o.answers.shift() ?? '';
+    },
+    async line() {
+      asked.push('(line)');
+      return o.answers.shift() ?? '';
+    },
+  };
+}
+
+describe.skipIf(LINUX_ONLY)('halugraph-cloud acl passwd / acl hash, and acl check with auth: password (spec §13.3) — cloud mode is Linux-only (spec §13)', () => {
+  const H = hashPasswordSync('alice-demo', { n: 16384 });
+  const PW_ACL = `# the demo users
+version: 1
+users:
+  - login: alice
+    password: ${H}   # alice-demo
+    role: admin
+  - login: bob       # no password yet
+    quota_gb: 20
+`;
+  beforeEach(() => {
+    config = { ...config, auth: 'password' };
+  });
+  const installed = () => fs.readFileSync(config.aclPath, 'utf8');
+  const hashOf = (yamlText: string, login: string) => new RegExp(`- login: ${login}[^\\n]*\\n(?:\\s+[a-z_]+: .*\\n)*?\\s+password: (scrypt\\S+)`).exec(yamlText)?.[1];
+
+  it('acl hash prints a hash of the password from stdin — no configuration needed — and never the password', async () => {
+    io.loadConfig = async () => {
+      throw new Error('no cloud.yaml here');
+    };
+    io.secrets = secrets({ tty: false, answers: ['correct horse battery'] });
+    expect(await runAclCli(['hash'], io)).toBe(0);
+    const h = text().trim();
+    expect(parsePasswordHash(h)).toMatchObject({ ok: true, hash: { n: 32768, r: 8, p: 1 } });
+    expect(verifyPasswordSync(h, 'correct horse battery')).toBe(true);
+    expect(text() + errText()).not.toContain('correct horse');
+  });
+
+  it('acl hash asks twice on a terminal and refuses a mismatch or a short password (exit 1)', async () => {
+    io.secrets = secrets({ tty: true, answers: ['correct horse', 'correct horsE'] });
+    expect(await runAclCli(['hash'], io)).toBe(1);
+    expect(errText()).toMatch(/do not match/);
+    err = [];
+    io.secrets = secrets({ tty: false, answers: ['short'] });
+    expect(await runAclCli(['hash'], io)).toBe(1);
+    expect(errText()).toMatch(/at least 8 characters/);
+    expect(text()).toBe('');
+    expect(await runAclCli(['hash', 'extra'], io)).toBe(2);
+  });
+
+  it('acl passwd sets the password of a user in the installed ACL, keeping comments, mode and the rest', async () => {
+    fs.writeFileSync(config.aclPath, PW_ACL, { mode: 0o640 });
+    fs.chmodSync(config.aclPath, 0o640);
+    const sec = secrets({ tty: true, answers: ['bobs-new-password', 'bobs-new-password'] });
+    io.secrets = sec;
+    expect(await runAclCli(['passwd', 'bob'], io)).toBe(0);
+    expect(sec.asked).toEqual(['New password for bob: ', 'Again: ']);
+    const after = installed();
+    expect(after).toContain('# the demo users');
+    expect(after).toContain('# no password yet');
+    expect(after).toContain(`password: ${H}   # alice-demo`);
+    expect(verifyPasswordSync(hashOf(after, 'bob')!, 'bobs-new-password')).toBe(true);
+    expect(fs.statSync(config.aclPath).mode & 0o777).toBe(0o640);
+    expect(fs.readdirSync(path.dirname(config.aclPath)).filter((n) => n.includes('acl'))).toEqual(['acl.yaml']);
+    expect(text()).toMatch(/set the password of bob in .*acl\.yaml/);
+    expect(text() + errText()).not.toContain('bobs-new-password');
+    // the result is a valid password ACL
+    out = [];
+    expect(await runAclCli(['check'], io)).toBe(0);
+    expect(text()).toMatch(/valid \(auth: password, 2 users, sha256/);
+  });
+
+  it('without a terminal, acl hash and acl passwd say on stderr (one line) that the password is read from stdin — not on a terminal', async () => {
+    const NOTE = /^halugraph-cloud: reading the password from standard input \(not a terminal: it is not hidden, and asked once\)\n$/m;
+    io.secrets = secrets({ tty: false, answers: ['correct horse battery'] });
+    expect(await runAclCli(['hash'], io)).toBe(0);
+    expect(errText()).toMatch(NOTE);
+    expect(errText().split('\n').filter(Boolean)).toHaveLength(1);
+    err = [];
+    fs.writeFileSync(config.aclPath, PW_ACL, { mode: 0o640 });
+    io.secrets = secrets({ tty: false, answers: ['carols-password'] });
+    expect(await runAclCli(['passwd', 'carol'], io)).toBe(0);
+    expect(errText()).toMatch(NOTE);
+    expect(errText().split('\n').filter(Boolean)).toHaveLength(1);
+    err = [];
+    io.secrets = secrets({ tty: true, answers: ['correct horse battery', 'correct horse battery'] });
+    expect(await runAclCli(['hash'], io)).toBe(0);
+    expect(errText()).toBe('');
+  });
+
+  it('acl passwd tightens a password file readable by others to 0640 (keeping the owner) and says so; acl check refuses such a file', async () => {
+    fs.writeFileSync(config.aclPath, PW_ACL);
+    fs.chmodSync(config.aclPath, 0o644);
+    expect(await runAclCli(['check'], io)).toBe(1);
+    expect(errText()).toMatch(/acl\.yaml: readable by others; a password file must not be \(chmod 0640\)/);
+    io.secrets = secrets({ tty: false, answers: ['bobs-new-password'] });
+    expect(await runAclCli(['passwd', 'bob'], io)).toBe(0);
+    expect(fs.statSync(config.aclPath).mode & 0o777).toBe(0o640);
+    expect(text()).toMatch(/mode 0644 → 0640: a password file must not be readable by others/);
+    out = [];
+    expect(await runAclCli(['check'], io)).toBe(0);
+  });
+
+  it('acl passwd adds a new user (with --role admin), from one line of stdin when it is not a terminal', async () => {
+    fs.writeFileSync(config.aclPath, PW_ACL, { mode: 0o640 });
+    io.secrets = secrets({ tty: false, answers: ['carols-password'] });
+    expect(await runAclCli(['passwd', 'Carol', '--role', 'admin'], io)).toBe(0);
+    expect(installed()).toMatch(/ {2}- login: carol\n {4}password: scrypt\S+\n {4}role: admin\n$/);
+    expect(verifyPasswordSync(hashOf(installed(), 'carol')!, 'carols-password')).toBe(true);
+    expect(text()).toMatch(/added carol to .*acl\.yaml \(role admin\)/);
+  });
+
+  it('acl passwd --file edits a draft (created 0640 when missing); --role=user', async () => {
+    const draft = path.join(dataDir, 'draft acl.yaml');
+    io.secrets = secrets({ tty: false, answers: ['erins-password'] });
+    expect(await runAclCli(['passwd', 'erin', `--file=${draft}`, '--role=user'], io)).toBe(0);
+    expect(fs.statSync(draft).mode & 0o777).toBe(0o640);
+    expect(fs.readFileSync(draft, 'utf8')).toMatch(/^version: 1\nusers:\n {2}- login: erin\n {4}password: scrypt\S+\n {4}role: user\n$/);
+    expect(text()).toMatch(/created/);
+  });
+
+  it('acl passwd never edits an invalid ACL, a GitHub ACL, or the installed ACL of auth: github — and asks for no password then', async () => {
+    fs.writeFileSync(config.aclPath, 'version: 1\nusers:\n  - login: a\n    quota_gb: 999\n', { mode: 0o640 });
+    const sec = secrets({ tty: false, answers: ['some-password'] });
+    io.secrets = sec;
+    expect(await runAclCli(['passwd', 'alice'], io)).toBe(1);
+    expect(errText()).toMatch(/acl\.yaml:4:15: quota_gb/);
+    fs.writeFileSync(config.aclPath, 'version: 1\nusers:\n  - github: skmp\n    id: 1\n', { mode: 0o640 });
+    expect(await runAclCli(['passwd', 'alice'], io)).toBe(1);
+    expect(errText()).toMatch(/3:5: github: is for auth: github/);
+    config = { ...config, auth: 'github' };
+    expect(await runAclCli(['passwd', 'alice'], io)).toBe(1);
+    expect(errText()).toMatch(/auth: github.*--file/);
+    expect(sec.asked).toEqual([]);
+    expect(installed()).toBe('version: 1\nusers:\n  - github: skmp\n    id: 1\n');
+  });
+
+  it('acl passwd refuses a short password or a mismatch (the file unchanged), a login that is no login, and bad options', async () => {
+    fs.writeFileSync(config.aclPath, PW_ACL, { mode: 0o640 });
+    io.secrets = secrets({ tty: false, answers: ['short'] });
+    expect(await runAclCli(['passwd', 'alice'], io)).toBe(1);
+    expect(errText()).toMatch(/at least 8 characters/);
+    io.secrets = secrets({ tty: true, answers: ['long enough', 'long enougH'] });
+    expect(await runAclCli(['passwd', 'alice'], io)).toBe(1);
+    expect(installed()).toBe(PW_ACL);
+    io.secrets = secrets({ tty: false, answers: ['long enough'] });
+    expect(await runAclCli(['passwd', '../etc'], io)).toBe(1);
+    expect(errText()).toMatch(/not a valid login/);
+    for (const argv of [['passwd'], ['passwd', 'a', 'b'], ['passwd', 'a', '--role', 'root'], ['passwd', 'a', '--role'], ['passwd', 'a', '--file'], ['check', '--role', 'admin'], ['hash', '--file', 'x']])
+      expect(await runAclCli(argv, io), argv.join(' ')).toBe(2);
+    expect(installed()).toBe(PW_ACL);
+  });
+
+  it('acl passwd refuses a symbolic link (the ACL must be a regular file)', async () => {
+    const real = path.join(dataDir, 'real.yaml');
+    fs.writeFileSync(real, PW_ACL, { mode: 0o640 });
+    fs.symlinkSync(real, config.aclPath);
+    io.secrets = secrets({ tty: false, answers: ['long enough'] });
+    expect(await runAclCli(['passwd', 'alice'], io)).toBe(1);
+    expect(errText()).toMatch(/symbolic link/);
+    expect(fs.readFileSync(real, 'utf8')).toBe(PW_ACL);
+  });
+
+  it('acl check prints the kind and the users without their hashes (also --json)', async () => {
+    fs.writeFileSync(config.aclPath, PW_ACL, { mode: 0o640 });
+    expect(await runAclCli(['check'], io)).toBe(0);
+    expect(text()).toMatch(/valid \(auth: password, 2 users, sha256 [0-9a-f]{64}\)/);
+    expect(text()).toMatch(/alice\s+password set\s+admin/);
+    expect(text()).toMatch(/bob\s+no password\s+user\s+quota_gb=20/);
+    expect(text()).not.toContain(H.split('$')[5]);
+    out = [];
+    expect(await runAclCli(['check', '--json'], io)).toBe(0);
+    const j = JSON.parse(text()) as { auth: string; users: Record<string, unknown>[] };
+    expect(j.auth).toBe('password');
+    expect(j.users).toEqual([
+      { login: 'alice', password: true, role: 'admin', overrides: {} },
+      { login: 'bob', password: false, role: 'user', overrides: { quotaGb: 20 } },
+    ]);
+    // a password file checked under auth: github is invalid, with the reason
+    config = { ...config, auth: 'github' };
+    expect(await runAclCli(['check'], io)).toBe(1);
+    expect(errText()).toMatch(/acl\.yaml:4:5: login: and password: are for auth: password/);
+  });
+
+  it('users list shows password users by login with their ACL standing', async () => {
+    fs.writeFileSync(config.aclPath, PW_ACL, { mode: 0o640 });
+    const users = createUserStore({ dataDir, clock: io.clock! });
+    await users.upsertPasswordLogin('alice');
+    await users.upsertPasswordLogin('zed');
+    expect(await runUsersCli(['list'], { ...io, privileges: null })).toBe(0);
+    expect(text()).toMatch(new RegExp(`${PASSWORD_ID_BASE + 1}\\s+alice\\s+1\\s+admin`));
+    expect(text()).toMatch(/zed\s+2\s+not in the ACL/);
   });
 });
 
@@ -276,6 +482,12 @@ describe.skipIf(LINUX_ONLY)('halugraph-cloud users retire — cloud mode is Linu
     return { factory, calls, opens: () => opened, closes: () => closed };
   }
 
+  function parseOk(text: string) {
+    const r = parseAcl(text, config.limitsMax);
+    if (!r.ok) throw new Error(r.error);
+    return r.acl;
+  }
+
   async function auditedEntries() {
     const audit = createAuditLog({ dataDir, key: KEY, clock: io.clock! });
     await drainHostAudit({ dataDir, audit, clock: io.clock!, log: () => undefined });
@@ -317,6 +529,28 @@ describe.skipIf(LINUX_ONLY)('halugraph-cloud users retire — cloud mode is Linu
     await requestRevocation(dataDir, { id: 1, login: 'skmp', kind: 'revoke' }, io.clock!);
     expect(await runUsersCli(['retire', 'skmp'], { ...io, wsd: wsd.factory })).toBe(0);
     expect(wsd.calls).toEqual([1]);
+  });
+
+  it('a revoke whose user’s own ACL entry changed since it was applied no longer counts: retire is refused again, users list shows the ACL standing', async () => {
+    await seed();
+    await requestRevocation(dataDir, { id: 1, login: 'skmp', kind: 'revoke' }, io.clock!);
+    const m = (await readRevocation(dataDir, 1))!;
+    const entry = aclEntryFingerprint(parseOk('version: 1\nusers:\n  - github: skmp\n    id: 1\n    role: admin\n'), { id: 1, login: 'skmp' });
+    fs.writeFileSync(path.join(revocationsDir(dataDir), '1.json'), JSON.stringify({ ...m, handledAt: m.requestedAt, aclSha256: 'x', aclEntry: entry }));
+    // another entry changed: still revoked
+    fs.writeFileSync(config.aclPath, 'version: 1\nusers:\n  - github: skmp\n    id: 1\n    role: admin\n  - github: newcomer\n');
+    out = [];
+    expect(await runUsersCli(['list', '--json'], io)).toBe(0);
+    expect((JSON.parse(text()) as { users: { login: string; revoked: boolean }[] }).users.find((u) => u.login === 'skmp')).toMatchObject({ revoked: true });
+    // skmp's own entry changed: the marker no longer stands (the gateway removes it at its next sweep)
+    fs.writeFileSync(config.aclPath, 'version: 1\nusers:\n  - github: skmp\n    id: 1\n    role: admin\n    quota_gb: 5\n');
+    out = [];
+    expect(await runUsersCli(['list', '--json'], io)).toBe(0);
+    expect((JSON.parse(text()) as { users: { login: string; revoked: boolean }[] }).users.find((u) => u.login === 'skmp')).toMatchObject({ revoked: false });
+    const wsd = fakeWsd();
+    expect(await runUsersCli(['retire', 'skmp'], { ...io, wsd: wsd.factory })).toBe(1);
+    expect(errText()).toContain('skmp (GitHub id 1) may still sign in');
+    expect(wsd.calls).toEqual([]);
   });
 
   it('an invalid ACL cannot tell who may sign in: refused unless the user was revoked', async () => {

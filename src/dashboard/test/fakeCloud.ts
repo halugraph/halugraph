@@ -112,6 +112,8 @@ export interface FakeCloud {
     overview: AdminOverviewResponse;
     audit: AuditEntry[];
     auditPageSize: number;
+    /** *(auth: password)* login → password of `passwordSignIn`. */
+    passwords: Record<string, string>;
   };
   failNext(method: Methods, error: Error): void;
   /** Polls before an operation is done. */
@@ -128,6 +130,7 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     overview: makeOverview(),
     audit: makeAudit(7),
     auditPageSize: 3,
+    passwords: { alice: 'alice-demo', bob: 'bob-demo' },
   };
   const failures = new Map<Methods, Error>();
   const ops = new Map<string, { op: CloudOperation; polls: number; finish: () => CloudOperation }>();
@@ -146,6 +149,11 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
   };
 
   const impl: CloudApi = {
+    passwordSignIn: async (r) => {
+      const login = r.login.toLowerCase();
+      if (Object.hasOwn(state.passwords, login) && state.passwords[login] === r.password) return { redirect: r.return ?? `/${login}/` };
+      throw new CloudApiError(401, 'Wrong login or password', undefined, 'cloud-password-wrong');
+    },
     me: async () => clone(state.me),
     logout: async () => {},
     sessions: async () => ({ sessions: clone(state.sessions) }),

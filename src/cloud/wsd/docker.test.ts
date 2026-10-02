@@ -149,6 +149,18 @@ describe('workspace container (spec §13.4)', () => {
     for (const login of ['SKMP', '', '--evil', 'a b']) expect(() => workspaceContainerSpec({ ...WS, login })).toThrow(/login/);
   });
 
+  it('auth: password: --public-host <host> (a password user\'s user.email host, spec §13.4) after the identity; none without one; a bad host is refused', () => {
+    const pw = { ...WS, user: 2 ** 50 + 7, publicHost: 'halugraph.com' };
+    expect(workspaceContainerSpec(pw).Cmd.slice(-4)).toEqual(['--name', 'Stefanos K', '--public-host', 'halugraph.com']);
+    expect(workspaceContainerSpec({ ...pw, name: undefined }).Cmd.slice(-4)).toEqual(['--login', 'skmp', '--public-host', 'halugraph.com']);
+    expect(workspaceContainerSpec({ ...pw, publicHost: null }).Cmd).not.toContain('--public-host');
+    expect(workspaceContainerSpec(WS).Cmd).not.toContain('--public-host');
+    // the supervisor would refuse it (parseHostName) and never start: refused here, before docker is asked
+    for (const publicHost of ['my_host.example', '--evil', 'a b', 'halugraph.com:443', 'https://halugraph.com', '']) {
+      expect(() => workspaceContainerSpec({ ...pw, publicHost }), publicHost).toThrow(/public host/);
+    }
+  });
+
   it('refuses a version that is not a plain tag', () => {
     for (const v of ['', 'latest@sha256:x', '0.7.0 --privileged', '../x', 'a/b', ':x']) expect(() => workspaceContainerSpec({ ...WS, version: v })).toThrow(/version/);
   });

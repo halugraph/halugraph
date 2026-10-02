@@ -18,7 +18,7 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
 
 ## harness.ts
 
-* **`startCloudHarness({ users, admins?, installations?, aclYaml?, config?, uiDir?, dashboardDir?, clock?, log?, wrapWsd?, idleIntervalMs?, usageIntervalMs? })`**
+* **`startCloudHarness({ users, admins?, auth?, installations?, aclYaml?, config?, uiDir?, dashboardDir?, clock?, log?, wrapWsd?, idleIntervalMs?, usageIntervalMs? })`**
   — a temporary data dir and ACL file, the fake GitHub with smart HTTP git and a test GitHub App key pair, and a real
   gateway (`startGateway`) with the `process` backend on `http://hlg.localhost:<port>` (previews on
   `http://<id>.hlgpv.localhost:<port>`, a different site, like production), all on 127.0.0.1 and free ports; its
@@ -26,10 +26,23 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
   `wrapWsd` wraps the local wsd (fake usage numbers, a hostile or relayed workspace endpoint …); `idleIntervalMs` /
   `usageIntervalMs` run the workspace manager's idle loop and usage poll that often (e2e's idle test: 1 s). `close()` stops the
   gateway, every workspace of the local wsd and the fake GitHub, and removes the temp folders.
-* **`h.signIn(login)`** — the real login (gateway → fake GitHub `?login=` → callback) → a session whose `get` / `post` /
-  `put` / `del` send the exact Origin, JSON and same-origin Fetch Metadata; `request` sends raw ones.
-* **`h.seedRepo(fullName, files, branch?)`** — commits files into a bare repository of the fake GitHub → the sha.
-* **`h.writeAcl(yaml)`**, `defaultAclYaml(users, admins)`, `harnessConfig(…)`, `freePort()`, `rawRequest(…)`.
+* **`auth: 'password'`** (spec §13.3 Password sign-in) — no GitHub at all: no fake GitHub (`h.github` is `null`;
+  the overloads type it), the configuration's `github:` block is `INERT_GITHUB` (`.invalid` URLs), the secrets hold only
+  the session key and the local wsd has no GitHub App (its jobs answer `not-configured`). The ACL is a password file
+  (`passwordAclYaml(users, admins)`: each user's `password` hashed with scrypt at `HARNESS_PASSWORD_N` = 2^14, the
+  cheapest cost the ACL accepts — tests sign in often; a user without one gets an entry without a hash, which never
+  signs in); a user's `id` is ignored (password users get 2^50 + n at their first sign-in).
+* **`h.signIn(login, password?)`** — the real login → a session whose `get` / `post` / `put` / `del` send the exact
+  Origin, JSON and same-origin Fetch Metadata (`redirect`: where the sign-in sent the browser); `request` sends raw
+  ones. GitHub: gateway → fake GitHub `?login=` → callback. Password: the way the dashboard's sign-in screen goes —
+  `GET /_/auth/login` → 302 `/_/signin?return=…` → the screen → `POST /_/auth/password` — each sign-in from its own
+  address in 198.18.0.0/15 (`X-Halugraph-Client-IP`, believed from a loopback peer), so the per-address limit never
+  decides a test that did not ask for it. **`h.tryPassword(login, password, { return?, ip? })`** sends one attempt and
+  returns the raw answer (401 / 429 / 503 tests).
+* **`h.seedRepo(fullName, files, branch?)`** — commits files into a bare repository of the fake GitHub (with
+  `auth: 'password'` a bare repository under `h.gitRoot`, a remote a workspace can push to with its own git) → the sha.
+* **`h.writeAcl(yaml)`**, `defaultAclYaml(users, admins)`, `passwordAclYaml(users, admins)`, `harnessConfig(…)`,
+  `freePort()`, `rawRequest(…)`.
 * **`descendantProcesses()`** — the processes below the test process (`ps`), for "nothing is left running" checks.
 * **`makeFakeBuilds(dir)`** — a minimal UI and dashboard build (an `index.html` with a relative module script).
 * Flow helpers: `eventually`, `finishedOperation`, `createProject`, `openProject`, `loopbackLookup` (resolves

@@ -70,6 +70,7 @@ export function testConfig(over: Partial<CloudConfig> = {}): CloudConfig {
     dataDir: '/nonexistent/halugraph-data',
     aclPath: '/nonexistent/acl.yaml',
     insecureDev: true,
+    auth: 'github',
     github: {
       appId: 1,
       appSlug: 'halugraph',

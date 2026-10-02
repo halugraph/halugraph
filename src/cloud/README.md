@@ -1,7 +1,7 @@
 # src/cloud — cloud mode (M7)
 
-One halugraph deployment for many artists: GitHub sign-in, one isolated workspace per user, the same web UI as
-locally. The binding specification is [`docs/spec.md` §13](../../docs/spec.md); the seams between the build areas are
+One halugraph deployment for many artists: GitHub sign-in (or, for demos, password sign-in: `auth: password`), one
+isolated workspace per user, the same web UI as locally. The binding specification is [`docs/spec.md` §13](../../docs/spec.md); the seams between the build areas are
 [`contracts.ts`](contracts.ts) (server side) and [`../shared/cloudApi.ts`](../shared/cloudApi.ts) /
 [`../shared/cloudNames.ts`](../shared/cloudNames.ts) (shared with the browser). Local mode (§5) does not use any of this.
 
@@ -16,8 +16,9 @@ their title.
 | `../../bin/halugraph-cloud.js` | the launcher: `dist/server/cloud.mjs` when built, else these sources through tsx |
 | `cli.ts` | `run(argv)`: `--help`, the platform check, dispatch by dynamic import (`DEFAULT_LOADERS`); unknown subcommand → exit 2 |
 | `entry.ts` | `cloudCommand(sub)`: how cloud mode starts its own children (`node bin/halugraph-cloud.js <sub…>`); `appRoot`, `runningFromSource` |
-| `config.ts` | `cloud.yaml` (§13.9): `parseCloudConfig` (pure, strict; `backend: process` only with `insecure_dev`, a loopback listen and a loopback GitHub — api, web and git URL; `insecure_dev` never with `backend: docker`), `loadCloudConfig` (its `version` is `releaseName()`: `<version>-<sha7>` from `dist/build-info.json` in the bundle, `<version>-dev` from the sources — the container label, the image tag wsd starts, `data_dir/ui/<name>/`, "outdated"), `resolveListenPort` (development port 0), `loadGatewaySecrets` (systemd credentials; `HALUGRAPH_DEV_*` only with `insecure_dev` — any of them set without it is a startup error), `isLoopbackHost` |
-| `dev.ts` | `halugraph-cloud dev`: the fake GitHub and a `process` gateway on `hlg.localhost` |
+| `config.ts` | `cloud.yaml` (§13.9): `parseCloudConfig` (pure, strict; `backend: process` only with `insecure_dev`, a loopback listen and a loopback GitHub — api, web and git URL; `insecure_dev` never with `backend: docker`), `loadCloudConfig` (its `version` is `releaseName()`: `<version>-<sha7>` from `dist/build-info.json` in the bundle, `<version>-dev` from the sources — the container label, the image tag wsd starts, `data_dir/ui/<name>/`, "outdated"), `resolveListenPort` (development port 0), `loadGatewaySecrets` (systemd credentials; `HALUGRAPH_DEV_*` only with `insecure_dev` — any of them set without it is a startup error), `isLoopbackHost`; `auth` (§13.3: `github`, the default, or `password` — then the `github:` block may be left out and is `INERT_GITHUB` on `.invalid`, exempt from the process backend's loopback rule, and the secrets are the session key only) |
+| `dev.ts` | `halugraph-cloud dev`: the fake GitHub and a `process` gateway on `hlg.localhost`; `--auth password`: no fake GitHub, alice / `alice-demo` (admin) and bob / `bob-demo` (printed in the banner), Push to a remote the user names (e.g. a bare repository on the machine) |
+| `doctor.ts` | `halugraph-cloud doctor` (§13.9); with `auth: password` it skips the GitHub App and its credentials, needs a usable hash for every ACL entry (none: a warning, malformed: a failure; never printed) and warns that password sign-in is meant for demos |
 
 | subcommand | module | runs as |
 |---|---|---|
@@ -42,6 +43,17 @@ their title.
 | `wsd/`, `job/` | wsd | the privileged daemon (Docker Engine API, loop images, firewall, GitHub App key) and push / pull / import jobs |
 | [`testing/`](testing/README.md) | all (owner per file) | fakes: GitHub, git smart HTTP, Docker Engine, the gateway's dependencies; the in-process harness and its load-robust measurements |
 | [`integration/`](integration/README.md) | services | the gateway in process with the `process` backend and the fake GitHub |
+
+## Password sign-in (`auth: password`, spec §13.3)
+
+For demos without a GitHub App: the ACL is a password file (`login` + scrypt `password`, `auth/passwords.ts`), the
+dashboard's sign-in screen (`GET /_/signin`) posts to `POST /_/auth/password` (identity, `auth/routes.ts`), password
+users get ids from 2^50 + n. Nothing talks to GitHub: the `github:` block is inert, the gateway builds no GitHub user
+API (every call 409 `not-available`), the GitHub-only routes answer 409 `not-available`, the local wsd's jobs answer
+`not-configured`, and the gateway registers no git routes of its own — a project's `api/git/*` is proxied to its
+project server, which pushes with the user's own credentials inside the workspace (`HostedInfo.push = 'workspace'`,
+`SupervisorStartOptions.push = 'workspace'`, §13.8). `halugraph-cloud dev --auth password` tries it on a development
+machine; `integration/password.test.ts` covers it end to end.
 
 ## Rules
 

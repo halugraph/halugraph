@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { HALUGRAPH_VERSION } from '../shared/version';
-import { CloudConfigError, cloudConfigProblem, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, releaseName, resolveListenPort, sameSite } from './config';
+import { CloudConfigError, cloudConfigProblem, INERT_GITHUB, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, releaseName, resolveListenPort, sameSite } from './config';
 import type { CloudConfig } from './contracts';
 
 const MIN = `
@@ -49,6 +49,7 @@ describe('parseCloudConfig (spec §13.9)', () => {
       dataDir: '/var/lib/halugraph',
       aclPath: '/etc/halugraph/acl.yaml',
       insecureDev: false,
+      auth: 'github',
       github: { appId: 123456, appSlug: 'halugraph', clientId: 'Iv23abc', apiUrl: 'https://api.github.com', webUrl: 'https://github.com', gitUrl: 'https://github.com' },
       backend: 'docker',
       docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1', '9.9.9.9'], slice: 'halugraph-ws.slice', uidBase: 2000000, codexSandbox: 'none', wsdSocket: '/run/halugraph-wsd/wsd.sock' },
@@ -197,6 +198,96 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
   });
 });
 
+const PW = `
+public_url: https://halugraph.com
+preview_domain: halugraph-preview.com
+auth: password
+`;
+
+const PW_DEV = `
+public_url: http://hlg.localhost:0
+preview_domain: hlgpv.localhost
+preview_port: 0
+listen: 127.0.0.1:0
+insecure_dev: true
+backend: process
+auth: password
+`;
+
+describe('auth: password (spec §13.3 Password sign-in, §13.9)', () => {
+  it('auth defaults to github, which needs the github: block', () => {
+    expect(parse(MIN).auth).toBe('github');
+    expect(parse(`${MIN}\nauth: github`).auth).toBe('github');
+    expect(refusal('public_url: https://halugraph.com\npreview_domain: halugraph-preview.com\n')).toMatch(/github\.app_slug.*required/);
+  });
+
+  it('auth: password needs no github: block; it is filled with inert defaults on .invalid (never resolves, RFC 2606)', () => {
+    const c = parse(PW);
+    expect(c.auth).toBe('password');
+    expect(c.github).toEqual(INERT_GITHUB);
+    for (const u of [c.github.apiUrl, c.github.webUrl, c.github.gitUrl]) expect(new URL(u).hostname).toMatch(/\.invalid$/);
+    expect(cloudConfigProblem(c)).toBeNull();
+  });
+
+  it('auth: password with the process backend needs no fake GitHub (nothing talks to GitHub)', () => {
+    const c = parse(PW_DEV);
+    expect(c).toMatchObject({ auth: 'password', backend: 'process', insecureDev: true, github: INERT_GITHUB });
+    expect(cloudConfigProblem(c)).toBeNull();
+  });
+
+  it('a github: block next to auth: password is still read and checked (switching back needs no edit)', () => {
+    const c = parse(`${PW}\ngithub: { app_id: 123456, app_slug: halugraph, client_id: Iv23abc }`);
+    expect(c.github).toMatchObject({ appId: 123456, appSlug: 'halugraph', clientId: 'Iv23abc' });
+    expect(refusal(`${PW}\ngithub: { app_id: 1, app_slug: "../x", client_id: c }`)).toMatch(/github\.app_slug/);
+    expect(refusal(`${PW}\ngithub: { app_id: 1, app_slug: x, client_id: c, bogus: 1 }`)).toMatch(/unknown key "github\.bogus"/);
+  });
+
+  it('the process backend still refuses a given github: block that names a real GitHub (only the inert one is exempt)', () => {
+    expect(refusal(`${PW_DEV}\ngithub: { app_id: 1, app_slug: x, client_id: c, api_url: https://api.github.com, web_url: 'http://127.0.0.1:9', git_url: 'http://127.0.0.1:9' }`)).toMatch(
+      /process.*github\.api_url.*loopback/,
+    );
+    const c = parse(PW_DEV);
+    expect(cloudConfigProblem({ ...c, github: { ...c.github, apiUrl: 'https://api.github.com' } })).toMatch(/github\.api_url.*loopback/);
+    // a block that is only partly the inert one is a given block: every URL must be loopback
+    expect(cloudConfigProblem({ ...c, github: { ...c.github, gitUrl: 'https://github.com' } })).toMatch(/process.*loopback/);
+  });
+
+  it.each([
+    ['auth: passwd', /"auth" must be one of github, password/],
+    ['auth: ""', /"auth"/],
+    ['auth: [password]', /"auth"/],
+    ['auth: Password', /"auth" must be one of github, password/],
+  ])('refuses %j', (line, message) => {
+    expect(refusal(`${MIN}\n${line}`)).toMatch(message);
+  });
+
+  it('cloudConfigProblem refuses an auth that is neither (a configuration built in code)', () => {
+    expect(cloudConfigProblem({ ...parse(PW), auth: 'ldap' as never })).toMatch(/"auth"/);
+  });
+
+  // a password user's user.email is <login>@<public host> (spec §13.4): a host the workspace cannot use for it (the URL
+  // parser accepts an underscore, an e-mail domain does not) would leave every password user without a ~/.gitconfig
+  it('auth: password refuses a public_url whose host name cannot be an e-mail domain (emailHostOf); auth: github does not mind', () => {
+    for (const host of ['my_host.example', 'demo_1.halugraph.com']) {
+      const text = PW.replace('https://halugraph.com', `https://${host}`);
+      expect(refusal(text), host).toMatch(new RegExp(`"public_url" ${host.replace('.', '\\.')}.*e-mail.*<login>@<host>`));
+      // the same host is fine with auth: github (GitHub users get GitHub's noreply address)
+      expect(parse(`${MIN.replace('https://halugraph.com', `https://${host}`)}`).publicUrl).toBe(`https://${host}`);
+      // a configuration built in code is re-checked the same way
+      expect(cloudConfigProblem({ ...parse(PW), publicUrl: `https://${host}` }), host).toMatch(/"public_url".*e-mail/);
+      expect(cloudConfigProblem({ ...parse(MIN), publicUrl: `https://${host}` }), host).toBeNull();
+    }
+    // the hosts a deployment uses are fine: a name (an IDN as punycode), localhost names, IP literals, any port
+    for (const url of ['https://halugraph.com', 'https://xn--bcher-kva.example', 'https://bücher.example', 'https://demo.halugraph.com:8443']) {
+      expect(parse(PW.replace('https://halugraph.com', url)).auth, url).toBe('password');
+    }
+    for (const url of ['http://hlg.localhost:0', 'http://127.0.0.1:8080', 'http://[::1]:8080']) {
+      expect(parse(PW_DEV.replace('http://hlg.localhost:0', url)).auth, url).toBe('password');
+      expect(cloudConfigProblem({ ...parse(PW_DEV), publicUrl: url }), url).toBeNull();
+    }
+  });
+});
+
 describe('cloudConfigProblem (a CloudConfig built in code, re-checked by startGateway)', () => {
   it('a parsed configuration has none', () => {
     expect(cloudConfigProblem(parse(MIN))).toBeNull();
@@ -329,6 +420,49 @@ describe('loadGatewaySecrets (spec §13.9)', () => {
     expect(Buffer.from(hex.sessionKey).equals(key)).toBe(true);
     await expect(loadGatewaySecrets(parse(MIN), env)).rejects.toThrow(/HALUGRAPH_DEV_.*insecure_dev/);
     await expect(loadGatewaySecrets(parse(DEV), { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'x' })).rejects.toThrow(/HALUGRAPH_DEV_SESSION_KEY/);
+  });
+});
+
+describe('loadGatewaySecrets with auth: password (spec §13.3: no GitHub App, so no client secret)', () => {
+  let dir: string;
+  const key = Buffer.alloc(32, 9);
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg-creds pw ü-'));
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it('systemd credentials: only session-key is read; github-client-secret is neither needed nor loaded', async () => {
+    await fs.writeFile(path.join(dir, 'session-key'), key);
+    const s = await loadGatewaySecrets(parse(PW), { CREDENTIALS_DIRECTORY: dir });
+    expect(Buffer.from(s.sessionKey).equals(key)).toBe(true);
+    expect(s.githubClientSecret).toBeUndefined();
+    expect('githubClientSecret' in s).toBe(false);
+    // a client secret left over from auth: github is not loaded either
+    await fs.writeFile(path.join(dir, 'github-client-secret'), 'left-over\n');
+    const s2 = await loadGatewaySecrets(parse(PW), { CREDENTIALS_DIRECTORY: dir });
+    expect(s2.githubClientSecret).toBeUndefined();
+    // the session key is still required
+    await fs.rm(path.join(dir, 'session-key'));
+    await expect(loadGatewaySecrets(parse(PW), { CREDENTIALS_DIRECTORY: dir })).rejects.toThrow(/session-key/);
+  });
+
+  it('development: HALUGRAPH_DEV_SESSION_KEY alone is enough; a dev client secret is ignored, never kept', async () => {
+    const s = await loadGatewaySecrets(parse(PW_DEV), { HALUGRAPH_DEV_SESSION_KEY: key.toString('hex') });
+    expect(Buffer.from(s.sessionKey).equals(key)).toBe(true);
+    expect(s.githubClientSecret).toBeUndefined();
+    const s2 = await loadGatewaySecrets(parse(PW_DEV), { HALUGRAPH_DEV_SESSION_KEY: key.toString('hex'), HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'dev-secret' });
+    expect(s2.githubClientSecret).toBeUndefined();
+    await expect(loadGatewaySecrets(parse(PW_DEV), { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'dev-secret' })).rejects.toThrow(/HALUGRAPH_DEV_SESSION_KEY/);
+    const none = await loadGatewaySecrets(parse(PW_DEV), {}).catch((e: Error) => e);
+    expect(String(none)).toMatch(/HALUGRAPH_DEV_SESSION_KEY/);
+    expect(String(none)).not.toMatch(/GITHUB_CLIENT_SECRET/);
+  });
+
+  it('HALUGRAPH_DEV_* without insecure_dev is still a startup error', async () => {
+    await fs.writeFile(path.join(dir, 'session-key'), key);
+    await expect(loadGatewaySecrets(parse(PW), { CREDENTIALS_DIRECTORY: dir, HALUGRAPH_DEV_SESSION_KEY: key.toString('hex') })).rejects.toThrow(/HALUGRAPH_DEV_SESSION_KEY.*insecure_dev/);
   });
 });
 

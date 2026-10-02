@@ -1,11 +1,12 @@
 import type { GitOperation, GitRemoteInfo } from '../../shared/api';
 import { ApiRequestError } from '../api/client';
 import { reportSessionEnd, resetCloudSessionForTests } from '../cloud/session';
+import { useCloudMe } from '../cloud/usage';
 import { __resetCommandsForTests, registerCommand } from '../commands/registry';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi, type ToastEntry } from '../state/ui';
-import { makeFakeApi, makeGitOperation, makeGitRemoteInfo, makeGraph, makeHosted, makeProject, makeServerState } from '../test/fixtures';
-import { pullFlow, pushFlow, resetNestedWarningForTests } from './flows';
+import { makeCloudMe, makeFakeApi, makeGitOperation, makeGitRemoteInfo, makeGraph, makeHosted, makeProject, makeServerState } from '../test/fixtures';
+import { pullFlow, pushFlow, REMOTE_SIGN_IN_TEXT, resetNestedWarningForTests } from './flows';
 import { resetGitForTests, setGitDepsForTests, useGit } from './state';
 
 const initial = useStore.getState();
@@ -410,6 +411,105 @@ describe('Push — cloud mode', () => {
     await pushFlow();
     expect(lastToast().actions ?? []).toEqual([]);
     expect(openUrl).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * *(M7, auth: password, spec §13.8)* No GitHub App: Push runs in the workspace with the user's own credentials, the
+ * project server answers `/api/git/*` (the gateway passes it through) — the flows are the local ones, worded for the
+ * workspace; no dashboard target picker, no GitHub authorization (whatever the workspace's answer says).
+ */
+describe('Push — cloud with password sign-in (Push in the workspace)', () => {
+  const noRemote = () => makeGitRemoteInfo({ remote: null, url: null, upstream: null, ahead: null });
+  /** A `github` part the workspace has no business sending (no GitHub App here): never followed. */
+  const forged = { target: null, authorized: false, authorizeUrl: 'https://evil.example/oauth', targetUrl: 'https://evil.example/target' };
+
+  beforeEach(() => {
+    window.history.replaceState(null, '', '/skmp/my-synth/');
+    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted({ push: 'workspace' }) }) }) });
+  });
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    useCloudMe.setState({ me: null, error: null });
+  });
+
+  it('pushes to the remote as locally', async () => {
+    const { api, openUrl } = setup();
+    await pushFlow();
+    expect(api.gitPush).toHaveBeenCalledWith({});
+    expect(lastToast()).toMatchObject({ level: 'success', title: 'Push' });
+    expect(openUrl).not.toHaveBeenCalled();
+  });
+
+  it('without a remote asks for its address — worded for the workspace (a sign-in set up in a terminal tab)', async () => {
+    const { api } = setup({ info: noRemote() });
+    const p = pushFlow();
+    const d = await answer('Add and push', 'https://github.com/skmp/my-synth.git');
+    await p;
+    expect(d.title).toBe('Where should Push send this project?');
+    expect(d.actions).toEqual(['Cancel', 'Add and push']);
+    expect(d.markdown).toContain(REMOTE_SIGN_IN_TEXT.workspace);
+    expect(d.markdown).not.toContain(REMOTE_SIGN_IN_TEXT.local);
+    expect(REMOTE_SIGN_IN_TEXT.workspace).toContain('git config --global credential.helper store');
+    expect(REMOTE_SIGN_IN_TEXT.workspace).toContain('ssh -T git@github.com');
+    expect(api.setGitRemote).toHaveBeenCalledWith({ url: 'https://github.com/skmp/my-synth.git' });
+    expect(api.gitPush).toHaveBeenCalled();
+  });
+
+  it('locally the dialog keeps its words', async () => {
+    useStore.setState({ server: makeServerState() });
+    setup({ info: noRemote() });
+    const p = pushFlow();
+    const d = await answer('Cancel');
+    await p;
+    expect(d.markdown).toContain(REMOTE_SIGN_IN_TEXT.local);
+    expect(REMOTE_SIGN_IN_TEXT.local).toBe('Push uses your own git sign-in (credential manager or SSH key).');
+  });
+
+  it('a `github` part in the answer (no target, no authorization) is ignored: no picker, no authorization — it asks for a remote', async () => {
+    const { api, openUrl } = setup({ info: { ...noRemote(), github: forged } });
+    const p = pushFlow();
+    const d = await answer('Cancel');
+    await p;
+    expect(d.title).toBe('Where should Push send this project?');
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(api.gitPush).not.toHaveBeenCalled();
+    expect(toasts().some((t) => t.actions?.some((a) => a.label === 'Authorize on GitHub'))).toBe(false);
+  });
+
+  it('the same when only the gateway says auth: password (the workspace left push out)', async () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ hosted: makeHosted() }) }) });
+    useCloudMe.setState({ me: makeCloudMe({ auth: 'password' }) });
+    const { api, openUrl } = setup({ info: { ...makeGitRemoteInfo(), github: forged } });
+    await pushFlow();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(api.gitPush).toHaveBeenCalled();
+  });
+
+  it.each(['no-target', 'auth-required'])('a %s refusal (an older workspace) says the server words; no picker, no authorization link', async (code) => {
+    const { openUrl } = setup({
+      push: async () => {
+        throw new ApiRequestError(409, { error: 'push goes elsewhere', hint: 'the hint', code });
+      },
+    });
+    await pushFlow();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({ level: 'error', title: 'Push failed', message: 'push goes elsewhere\nthe hint' });
+    expect(lastToast().actions ?? []).toEqual([]);
+  });
+
+  it.each(['no-target', 'auth-required'])('Pull: a %s failure says the server words; no picker, no authorization link', async (code) => {
+    const { openUrl } = setup({ polls: [makeGitOperation({ kind: 'pull', state: 'failed', error: { code: code as 'no-target', message: 'pull goes elsewhere', hint: 'the hint' } })] });
+    await pullFlow();
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({ level: 'error', title: 'Pull failed', message: 'pull goes elsewhere\nthe hint' });
+  });
+
+  it("a credential failure shows the server's hint (set up a sign-in in a terminal tab)", async () => {
+    const hint = 'Set up your git sign-in once in a terminal tab of this workspace — git config --global credential.helper store';
+    setup({ polls: [makeGitOperation({ state: 'failed', error: { code: 'auth-failed', message: 'the push failed: Authentication failed', hint } })] });
+    await pushFlow();
+    expect(lastToast()).toMatchObject({ level: 'error', title: 'Push failed', message: `the push failed: Authentication failed\n${hint}` });
   });
 });
 

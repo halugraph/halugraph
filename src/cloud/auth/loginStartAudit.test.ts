@@ -2,7 +2,7 @@ import type { AuditEntry } from '../../shared/cloudApi';
 import { cpuMs } from '../../shared/testHelpers';
 import type { AuditLog } from '../contracts';
 import { AuditBusyError, auditBacklog } from './audit';
-import { aggregateLoginStarts, LOGIN_START_LINES_PER_MINUTE, LOGIN_STARTS_PER_MINUTE } from './loginStartAudit';
+import { aggregateLoginStarts, LOGIN_START_LINES_PER_MINUTE, LOGIN_STARTS_PER_MINUTE, PASSWORD_REFUSAL_KINDS } from './loginStartAudit';
 import { fakeClock } from './testTimers';
 
 type Written = Omit<AuditEntry, 'prev' | 'ts'>;
@@ -339,7 +339,7 @@ describe('login-started lines have a global ceiling, and strangers\' callbacks a
     expect(m.lines.filter((l) => l.event === 'login-started')).toEqual([expect.objectContaining({ ip: '198.51.100.7', requestId: 'user' })]);
   });
 
-  it('a counted start or stranger\'s callback costs O(1) (a flood is cheap to count)', async () => {
+  it('a counted start or stranger\'s callback costs O(1) (a flood is cheap to count; cpuMs, ~4x headroom: ~5 ms measured)', async () => {
     const m = controlled();
     const a = aggregateLoginStarts(m.audit, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
     for (let i = 0; i < 100; i++) {
@@ -359,7 +359,7 @@ describe('login-started lines have a global ceiling, and strangers\' callbacks a
     });
     await settle();
     expect(m.lines.length).toBe(before);
-    expect(ms, `${ms} ms per 500 counted starts and 500 counted callbacks`).toBeLessThan(10);
+    expect(ms, `${ms} ms per 500 counted starts and 500 counted callbacks`).toBeLessThan(20);
   });
 
   it('close() writes the callbacks\' summaries too, and later lines are written one each', async () => {
@@ -376,5 +376,37 @@ describe('login-started lines have a global ceiling, and strangers\' callbacks a
     ]);
     await a.write({ event: 'login-refused', actor: null, ip: '192.0.2.77', result: 'refused', reason: 'cloud-login-state: no login cookie' });
     expect(m.lines.at(-1)).toMatchObject({ ip: '192.0.2.77', reason: 'cloud-login-state: no login cookie' });
+  });
+});
+
+describe('strangers\' password sign-ins (auth: password, spec §13.3): bounded like strangers\' callbacks, each kind on its own', () => {
+  const settle = () => new Promise((r) => setImmediate(r));
+
+  it('cloud-password-wrong, cloud-rate-limited and cloud-acl-invalid lines without an actor: 5 per /24 a minute, then one summary that keeps the kind', async () => {
+    expect([...PASSWORD_REFUSAL_KINDS]).toEqual(['cloud-password-wrong: ', 'cloud-rate-limited: ', 'cloud-acl-invalid: ']);
+    const m = memory();
+    const a = aggregateLoginStarts(m.audit, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
+    for (let i = 0; i < 9; i++) {
+      await a.write({ event: 'login-refused', actor: null, ip: `192.0.2.${i}`, result: 'refused', reason: 'cloud-password-wrong: alice' });
+      await a.write({ event: 'login-refused', actor: null, ip: `192.0.2.${i}`, result: 'refused', reason: 'cloud-rate-limited: too many failed sign-ins for alice' });
+      await settle();
+    }
+    await a.write({ event: 'login-refused', actor: null, ip: '198.51.100.1', result: 'refused', reason: 'cloud-acl-invalid: the ACL is invalid' });
+    await settle();
+    await a.close();
+    const reasons = m.lines.map((l) => l.reason);
+    expect(reasons.filter((r) => r === 'cloud-password-wrong: alice')).toHaveLength(5);
+    expect(reasons.filter((r) => r === 'cloud-rate-limited: too many failed sign-ins for alice')).toHaveLength(5);
+    expect(reasons).toContain('cloud-password-wrong: aggregated: 4 more sign-in attempt(s) from 192.0.2.0/24 in the minute from 2026-10-01T12:00:00.000Z');
+    expect(reasons).toContain('cloud-rate-limited: aggregated: 4 more sign-in attempt(s) from 192.0.2.0/24 in the minute from 2026-10-01T12:00:00.000Z');
+    expect(reasons).toContain('cloud-acl-invalid: the ACL is invalid');
+  });
+
+  it('a password refusal with an actor (a known user) is written as it is', async () => {
+    const m = memory();
+    const a = aggregateLoginStarts(m.audit, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
+    for (let i = 0; i < 9; i++) await a.write({ event: 'login-refused', actor: { id: 2 ** 50 + 1, login: 'alice' }, ip: '192.0.2.1', result: 'refused', reason: 'cloud-acl-denied: revoked' });
+    expect(m.lines).toHaveLength(9);
+    await a.close();
   });
 });

@@ -41,7 +41,9 @@ describe('routeRequest (CLOUD_ROUTES → method + path)', () => {
     for (const key of Object.keys(CLOUD_ROUTES) as (keyof typeof CLOUD_ROUTES)[]) {
       const params = { slug: 's', id: '1' };
       const r = routeRequest(key, params);
-      expect(r.path.startsWith('/_/api/'), key).toBe(true);
+      // (auth: password) the password sign-in is the one route outside /_/api/ (spec §13.2)
+      if (key === 'passwordSignIn') expect(r).toEqual({ method: 'POST', path: '/_/auth/password' });
+      else expect(r.path.startsWith('/_/api/'), key).toBe(true);
       expect(r.path, key).not.toMatch(/[<>]/);
     }
   });
@@ -202,9 +204,10 @@ describe('createCloudApi', () => {
     const f = fakeFetch((r) => {
       seen.add(`${r.method} ${r.url.split('?')[0]}`);
       if (r.url.endsWith('/me')) return json(200, { user: { login: 'a' }, projects: [], workspace: { status: 'stopped' } });
-      return json(200, { operation: { id: 'o', state: 'done' }, project: {}, repos: [], sessions: [], entries: [] });
+      return json(200, { operation: { id: 'o', state: 'done' }, project: {}, repos: [], sessions: [], entries: [], redirect: '/a/' });
     });
     const api = createCloudApi({ fetch: f.fn });
+    await api.passwordSignIn({ login: 'a', password: 'p' });
     await api.me();
     await api.logout();
     await api.sessions();
@@ -230,5 +233,67 @@ describe('createCloudApi', () => {
       return `${r.method} ${r.path}`;
     });
     expect([...seen].sort()).toEqual(expected.sort());
+  });
+});
+
+/** *(M7, auth: password, spec §13.3)* `POST /_/auth/password` — the sign-in page's one call. */
+describe('passwordSignIn', () => {
+  it('POSTs the JSON {login, password, return} to /_/auth/password and resolves the redirect', async () => {
+    const f = fakeFetch(() => json(200, { redirect: '/alice/my-synth/' }));
+    const api = createCloudApi({ fetch: f.fn });
+    await expect(api.passwordSignIn({ login: 'alice', password: 'pä ss wörd', return: '/alice/my-synth/' })).resolves.toEqual({ redirect: '/alice/my-synth/' });
+    const c = f.calls[0];
+    expect([c.method, c.url, c.headers['content-type'], c.credentials, c.cache]).toEqual(['POST', '/_/auth/password', 'application/json', 'same-origin', 'no-store']);
+    expect(JSON.parse(c.body!)).toEqual({ login: 'alice', password: 'pä ss wörd', return: '/alice/my-synth/' });
+  });
+
+  it('sends no return when there is none', async () => {
+    const f = fakeFetch(() => json(200, { redirect: '/alice/' }));
+    await createCloudApi({ fetch: f.fn }).passwordSignIn({ login: 'alice', password: 'x' });
+    expect(JSON.parse(f.calls[0].body!)).toEqual({ login: 'alice', password: 'x' });
+  });
+
+  it('a 401 is a wrong login or password — not "signed out": no trip to the sign-in page', async () => {
+    const onSignedOut = vi.fn();
+    const f = fakeFetch(() => json(401, { error: 'Wrong login or password', code: 'cloud-password-wrong' }));
+    const err = await createCloudApi({ fetch: f.fn, onSignedOut }).passwordSignIn({ login: 'alice', password: 'nope' }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CloudApiError);
+    expect(err).toMatchObject({ status: 401, message: 'Wrong login or password', code: 'cloud-password-wrong', signedOut: false });
+    expect(onSignedOut).not.toHaveBeenCalled();
+    // a 401 without a body says the same
+    const bare = await createCloudApi({ fetch: fakeFetch(() => new Response('', { status: 401 })).fn, onSignedOut }).passwordSignIn({ login: 'a', password: 'b' }).catch((e: unknown) => e);
+    expect(bare).toMatchObject({ status: 401, message: 'Wrong login or password', code: 'cloud-password-wrong', signedOut: false });
+    expect(onSignedOut).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [30, 'Too many sign-in attempts — try again in 30 s.'],
+    [300, 'Too many sign-in attempts — try again in 5 min.'],
+    [61, 'Too many sign-in attempts — try again in 2 min.'],
+  ])('a 429 (Retry-After %i) says when to try again', async (after, message) => {
+    const f = fakeFetch(() => json(429, { error: 'too many requests', code: 'cloud-rate-limited' }, { 'retry-after': String(after) }));
+    const err = await createCloudApi({ fetch: f.fn }).passwordSignIn({ login: 'a', password: 'b' }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 429, message, code: 'cloud-rate-limited', retryAfterSec: after });
+  });
+
+  it('a 503 busy (the password checks are queued full) says to try again in a moment, with Retry-After', async () => {
+    const f = fakeFetch(() => json(503, { error: 'Too many sign-ins at once', code: 'busy' }, { 'retry-after': '5' }));
+    const err = await createCloudApi({ fetch: f.fn }).passwordSignIn({ login: 'a', password: 'b' }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 503, message: 'Too many sign-ins at once — try again in 5 s.', code: 'busy', retryAfterSec: 5 });
+  });
+
+  it("a 503 cloud-acl-invalid shows the gateway's words and hint", async () => {
+    const f = fakeFetch(() => json(503, { error: 'Sign-in is paused', hint: 'The administrator is fixing the user list.', code: 'cloud-acl-invalid' }));
+    const err = await createCloudApi({ fetch: f.fn }).passwordSignIn({ login: 'a', password: 'b' }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 503, message: 'Sign-in is paused', hint: 'The administrator is fixing the user list.', code: 'cloud-acl-invalid' });
+  });
+
+  it('no connection, and an answer without a redirect, are errors of their own', async () => {
+    const down = fakeFetch(() => {
+      throw new TypeError('Failed to fetch');
+    });
+    await expect(createCloudApi({ fetch: down.fn }).passwordSignIn({ login: 'a', password: 'b' })).rejects.toMatchObject({ status: 0, message: /Could not reach halugraph/ });
+    const odd = fakeFetch(() => json(200, { ok: true }));
+    await expect(createCloudApi({ fetch: odd.fn }).passwordSignIn({ login: 'a', password: 'b' })).rejects.toMatchObject({ status: 200, message: /unexpected answer/ });
   });
 });

@@ -691,6 +691,11 @@ export interface HostedInfo {
   signInUrl: string;
   /** The halugraph version of this workspace. */
   version: string;
+  /**
+   * *(M7, auth: password)* Where Push runs: `gateway` (absent: the GitHub App, a bound target) or `workspace` (as in local
+   * mode, with the user's own git credentials inside the workspace; spec §13.8).
+   */
+  push?: 'gateway' | 'workspace';
 }
 
 /** *(M7)* Disk usage of one user's volume, from statfs on the host (spec §13.5). */

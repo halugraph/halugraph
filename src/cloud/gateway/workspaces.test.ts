@@ -113,6 +113,18 @@ describe('ids and URLs (spec §13.7)', () => {
     expect(previewBaseUrlFor(dev, project.previewId)).toBe('http://abcdefghijklmnop.hlgpv.localhost:4321/preview/');
     const o = startOptionsFor(dev, user, project, '0.7.1', { ...fakeAcl(dev).decide({ id: 7, login: 'skmp' }), maxAttachmentBytes: 95 * 1024 * 1024 } as never);
     expect(o).toMatchObject({ publicOrigin: 'http://hlg.localhost:4321', maxAttachmentMb: 95, codexSandbox: 'none' });
+    // auth: github — Push is the gateway's (GitHub App jobs): the default, so nothing is added
+    expect(o.push).toBeUndefined();
+    expect(o.hosted.push).toBeUndefined();
+  });
+  it('auth: password: Push runs in the workspace — push and hosted.push say workspace (spec §13.8)', () => {
+    const config = testConfig({ publicUrl: 'https://halugraph.com', previewDomain: 'halugraph-preview.com', auth: 'password' });
+    const user = { id: 2 ** 50 + 1, login: 'alice' };
+    const project = { id: 'abcdef012345', slug: 'my-synth', previewId: 'abcdefghijklmnop' };
+    expect(hostedInfoFor(config, user, project, '0.7.1')).toMatchObject({ push: 'workspace', storageScope: `${2 ** 50 + 1}.abcdef012345`, signInUrl: 'https://halugraph.com/_/auth/login?return=%2Falice%2Fmy-synth%2F' });
+    const o = startOptionsFor(config, user, project, '0.7.1', { ...fakeAcl(config).decide({ id: 7, login: 'skmp' }), maxAttachmentBytes: 95 * 1024 * 1024 } as never);
+    expect(o.push).toBe('workspace');
+    expect(o.hosted.push).toBe('workspace');
   });
 });
 

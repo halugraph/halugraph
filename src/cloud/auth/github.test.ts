@@ -172,6 +172,19 @@ describe('GitHub user API (spec §13.3)', () => {
     expect(seen.every((i) => i.redirect === 'error')).toBe(true);
   });
 
+  it('without a client secret (auth: password) the code exchange fails before anything is sent', async () => {
+    let calls = 0;
+    const stub = (async () => {
+      calls++;
+      return Response.json({});
+    }) as unknown as typeof fetch;
+    const api = createGithubUserApi({ config: testConfig({ auth: 'password' }), secrets: {}, fetch: stub });
+    const err = (await api.exchangeCode({ code: 'c', codeVerifier: 'v', redirectUri: 'r' }).catch((e: unknown) => e)) as GithubError;
+    expect(err).toBeInstanceOf(GithubError);
+    expect(err.message).toMatch(/not configured/);
+    expect(calls).toBe(0);
+  });
+
   it('refuses a token that could inject a header before sending anything', async () => {
     let calls = 0;
     const stub = (async () => {

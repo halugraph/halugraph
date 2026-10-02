@@ -6,6 +6,10 @@
  * Errors are `CloudApiError` (status, the gateway's `error` / `hint` / `code`, `Retry-After`). A 401 means the
  * session ended: `onSignedOut` runs (the app sends the browser to the sign-in) and the call rejects with
  * `signedOut: true`.
+ *
+ * *(auth: password)* `passwordSignIn` (`POST /_/auth/password`, the sign-in page's one call) is the exception: its
+ * 401 is "Wrong login or password" (`cloud-password-wrong`), never "signed out"; a 429 / 503 says when to try again
+ * (`Retry-After`), a 503 `cloud-acl-invalid` keeps the gateway's words and hint.
  */
 import type { ApiError } from '../shared/api';
 import type {
@@ -17,6 +21,8 @@ import type {
   CloudProjectCreateRequest,
   CloudSessionsResponse,
   GithubReposResponse,
+  PasswordSignInRequest,
+  PasswordSignInResponse,
 } from '../shared/cloudApi';
 import { CLOUD_ROUTES } from '../shared/cloudApi';
 
@@ -51,6 +57,8 @@ export function routeRequest(key: CloudRouteKey, params: Record<string, string |
 }
 
 export interface CloudApi {
+  /** *(auth: password)* Sign in (sets the session cookie); resolves where to go next. */
+  passwordSignIn(r: PasswordSignInRequest): Promise<PasswordSignInResponse>;
   me(): Promise<CloudMeResponse>;
   logout(): Promise<void>;
   sessions(): Promise<CloudSessionsResponse>;
@@ -83,6 +91,14 @@ export interface CloudApiOptions {
 
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 
+/** The sign-in's 401, whatever the body says (spec §13.3: every failure reads the same). */
+export const WRONG_PASSWORD_TEXT = 'Wrong login or password';
+
+/** "30 s", "5 min" (rounded up). */
+export function waitText(sec: number): string {
+  return sec < 60 ? `${sec} s` : `${Math.ceil(sec / 60)} min`;
+}
+
 function retryAfter(res: Response): number | undefined {
   const raw = res.headers.get('retry-after');
   if (raw === null) return undefined;
@@ -107,7 +123,8 @@ function projectOf(body: unknown): CloudProject | null {
 export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
   const doFetch = o.fetch ?? ((input, init) => fetch(input, init));
 
-  async function call(key: CloudRouteKey, params: Record<string, string | number> = {}, body?: unknown, query?: Record<string, string | undefined>): Promise<unknown> {
+  /** `signIn`: the password sign-in (a 401 is a wrong password, not a session that ended). */
+  async function call(key: CloudRouteKey, params: Record<string, string | number> = {}, body?: unknown, query?: Record<string, string | undefined>, signIn = false): Promise<unknown> {
     const { method, path } = routeRequest(key, params);
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined) q.set(k, v);
@@ -132,6 +149,17 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     }
     const err = (parsed ?? {}) as Partial<ApiError>;
     const after = retryAfter(res);
+    if (signIn) {
+      if (res.status === 401) throw new CloudApiError(401, WRONG_PASSWORD_TEXT, undefined, 'cloud-password-wrong');
+      if (res.status === 429) {
+        const wait = after ?? 60;
+        throw new CloudApiError(429, `Too many sign-in attempts — try again in ${waitText(wait)}.`, typeof err.hint === 'string' ? err.hint : undefined, err.code ?? 'cloud-rate-limited', wait);
+      }
+      if (res.status === 503 && after !== undefined && err.code !== 'cloud-acl-invalid') {
+        const what = typeof err.error === 'string' && err.error !== '' ? err.error : 'halugraph is busy';
+        throw new CloudApiError(503, `${what} — try again in ${waitText(after)}.`, typeof err.hint === 'string' ? err.hint : undefined, typeof err.code === 'string' ? err.code : undefined, after);
+      }
+    }
     if (res.status === 401) {
       o.onSignedOut?.();
       throw new CloudApiError(401, err.error ?? 'You are signed out.', err.hint, err.code, after, true);
@@ -149,6 +177,12 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
   };
 
   return {
+    async passwordSignIn(r) {
+      const body: PasswordSignInRequest = { login: r.login, password: r.password, ...(r.return !== undefined ? { return: r.return } : {}) };
+      const answer = (await call('passwordSignIn', {}, body, undefined, true)) as Partial<PasswordSignInResponse> | undefined;
+      if (!answer || typeof answer.redirect !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no redirect)');
+      return { redirect: answer.redirect };
+    },
     async me() {
       const body = (await call('me')) as Partial<CloudMeResponse> | undefined;
       if (!body || typeof body.user !== 'object' || body.user === null || !Array.isArray(body.projects)) {
