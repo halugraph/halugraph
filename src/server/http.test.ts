@@ -71,7 +71,12 @@ afterAll(async () => {
   await Promise.all(tmpDirs.map((d) => fsp.rm(d, { recursive: true, force: true })));
 });
 
-async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean; host?: string; seedCopy?: SeedCopyHooks; extra?: Partial<AppContext>; hosted?: { info: HostedInfo; previewBaseUrl: string } } = {}): Promise<Harness> {
+/**
+ * `hosted`: a hosted project server's ProjectInfo (spec §13.1) — the public `previewBaseUrl` and `hosted.info`, plus
+ * *(M7, Preview access)* `hosted.localPreviewBaseUrl` = this harness's preview listener as server.ts publishes it
+ * (`local: false`: without it, as an older hosted server).
+ */
+async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean; host?: string; seedCopy?: SeedCopyHooks; extra?: Partial<AppContext>; hosted?: { info: HostedInfo; previewBaseUrl: string; local?: boolean } } = {}): Promise<Harness> {
   const base = await tmp('hlg http ü-');
   const root = path.join(base, 'my project ✨');
   await initProject(root, { name: 'Test Project ✨', git: { env } });
@@ -92,7 +97,7 @@ async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean;
     previewBaseUrl: opts.hosted ? opts.hosted.previewBaseUrl : `http://127.0.0.1:${opts.samePreviewOrigin ? port : previewPort}/preview/`,
     socket: null,
     pid: process.pid,
-    ...(opts.hosted ? { hosted: opts.hosted.info } : {}),
+    ...(opts.hosted ? { hosted: { ...opts.hosted.info, ...(opts.hosted.local === false ? {} : { localPreviewBaseUrl: `http://127.0.0.1:${previewPort}/preview/` }) } } : {}),
   });
   const onShutdown = vi.fn();
   const ctx: AppContext = { root, store, git, compiles, bridge, info, uiDir: opts.uiDir ?? null, onShutdown, head, security: { host: opts.host ?? '127.0.0.1', port: () => port }, ...opts.extra };
@@ -1500,7 +1505,7 @@ describe('(M7) errors: code and 507 for a full disk', () => {
   });
 });
 
-describe('(M7) hosted mode: /preview on the API origin goes to the public preview origin', () => {
+describe('(M7) hosted mode: /preview on the API origin goes to the preview listener inside the workspace (spec §13.7 Preview access)', () => {
   const hosted: HostedInfo = {
     publicUrl: 'https://halugraph.example/ada/my-synth/',
     basePath: '/ada/my-synth',
@@ -1511,18 +1516,72 @@ describe('(M7) hosted mode: /preview on the API origin goes to the public previe
     signInUrl: 'https://halugraph.example/_/auth/login?return=%2Fada%2Fmy-synth%2F',
     version: HALUGRAPH_VERSION,
   };
+  const PUBLIC = 'https://abcdefghijklmnop.hlgpv.example/preview/';
 
-  it('302 to https://<id>.<preview_domain> with the same path and query', async () => {
-    const h = await setup({ hosted: { info: hosted, previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/' } });
-    const res = await h.api.get('/preview/latest/index.html?x=1');
-    expect(res.status).toBe(302);
-    expect(res.headers.location).toBe('https://abcdefghijklmnop.hlgpv.example/preview/latest/index.html?x=1');
+  it.each([
+    ['0.0.0.0', 'localhost:<port>'],
+    ['0.0.0.0', '127.0.0.1:<port>'],
+    ['0.0.0.0', '[::1]:<port>'],
+    ['0.0.0.0', '192.168.1.23:<port>'],
+    ['example.test', 'example.test'],
+    ['example.test', 'example.test:<port>'],
+  ])('--host %s, Host %s: GET and HEAD → 302 to http://127.0.0.1:<previewPort> with the same path and query', async (host, header) => {
+    const h = await setup({ host, hosted: { info: hosted, previewBaseUrl: PUBLIC } });
+    const hostHeader = (port: number): string => header.replace('<port>', String(port));
+    const expected = `http://127.0.0.1:${h.previewPort}/preview/latest/?x=1`;
+    const get = await h.api.get('/preview/latest/?x=1').set('host', hostHeader(h.port)).redirects(0);
+    expect(get.status, hostHeader(h.port)).toBe(302);
+    expect(get.headers.location).toBe(expected);
+    const head = await h.api.head('/preview/latest/?x=1').set('host', hostHeader(h.port)).redirects(0);
+    expect(head.status).toBe(302);
+    expect(head.headers.location).toBe(expected);
+    // every /preview path, as locally
+    expect((await h.api.get(`/preview/${'20260101-000000'}/assets/app.js?v=1&x=%20y`).set('host', hostHeader(h.port)).redirects(0)).headers.location).toBe(`http://127.0.0.1:${h.previewPort}/preview/20260101-000000/assets/app.js?v=1&x=%20y`);
+    expect((await h.api.get('/preview').set('host', hostHeader(h.port)).redirects(0)).headers.location).toBe(`http://127.0.0.1:${h.previewPort}/preview`);
+    // never the public preview origin: only the artist's signed-in browser opens that
+    expect(get.headers.location).not.toContain('hlgpv.example');
   });
 
-  it('compile events name the public preview URL', async () => {
-    const h = await setup({ hosted: { info: hosted, previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/' } });
-    await post(h, '/api/compile', {});
+  it('following the redirect serves the build from the local preview listener', async () => {
+    const h = await setup({ hosted: { info: hosted, previewBaseUrl: PUBLIC } });
+    await writeBuild(h, 'latest', { 'index.html': '<h1>hosted build ✨</h1>' });
+    const res = await fetch(`${h.url}preview/latest/`);
+    expect(res.status).toBe(200);
+    expect(res.url).toBe(`http://127.0.0.1:${h.previewPort}/preview/latest/`);
+    expect(await res.text()).toBe('<h1>hosted build ✨</h1>');
+  });
+
+  it('a hosted ProjectInfo without the local address (no preview listener known) → the 404 page, never the public origin', async () => {
+    const h = await setup({ hosted: { info: hosted, previewBaseUrl: PUBLIC, local: false } });
+    const res = await h.api.get('/preview/latest/').redirects(0);
+    expect(res.status).toBe(404);
+    expect(res.headers.location).toBeUndefined();
+    expect(res.text).toContain('No preview server');
+  });
+
+  it('compile events: previewUrl stays the path; the cli and mcp texts name the local address for testing and the public one as the artist’s', async () => {
+    const h = await setup({ hosted: { info: hosted, previewBaseUrl: PUBLIC } });
+    const { compile } = (await post(h, '/api/compile', {})).body as { compile: { id: string } };
     const events = (await h.api.get('/api/agent/events')).body.events as CompileEvent[];
-    expect(events[0].instructions).toContain('https://abcdefghijklmnop.hlgpv.example/preview/');
+    const event = events.find((e) => e.type === 'compile' && e.compileId === compile.id)!;
+    expect(event.previewUrl).toBe(`/preview/${compile.id}/`);
+    const local = `http://127.0.0.1:${h.previewPort}/preview/`;
+    const step9 = `9. The build will be served inside this workspace at ${local}${compile.id}/ (and as the latest build at ${local}latest/) — test it there with curl or Playwright, where your sandbox allows local connections; halugraph copies it to agents/compiles/build/latest/ itself. The artist sees it in the Preview panel at ${PUBLIC}${compile.id}/; that address opens only in their signed-in browser, never from this workspace.`;
+    const mcp = h.bridge.inDialect(event, 'mcp') as CompileEvent;
+    for (const text of [event.instructions, mcp.instructions]) {
+      expect(text.split('\n').filter((l) => l.startsWith('9. '))).toEqual([step9]);
+    }
+    expect(mcp.instructions).not.toBe(event.instructions); // the dialects differ elsewhere
+    expect(mcp.previewUrl).toBe(`/preview/${compile.id}/`);
+  });
+
+  it('the hello answer: project.hosted.localPreviewBaseUrl and the hosted line, over HTTP', async () => {
+    const h = await setup({ hosted: { info: hosted, previewBaseUrl: PUBLIC } });
+    const res = await post(h, '/api/agent/hello', { name: 'Claude Code' }).set('x-halugraph-client', 'agent');
+    expect(res.body.project.hosted.localPreviewBaseUrl).toBe(`http://127.0.0.1:${h.previewPort}/preview/`);
+    expect(res.body.project.previewBaseUrl).toBe(PUBLIC);
+    expect((res.body.instructions as string).split('\n')[1]).toBe(
+      `Builds are served inside this workspace at http://127.0.0.1:${h.previewPort}/preview/ (hosted.localPreviewBaseUrl) — test them there. The artist's preview address (previewBaseUrl, ${PUBLIC}) opens only in their signed-in browser, never from this workspace.`,
+    );
   });
 });

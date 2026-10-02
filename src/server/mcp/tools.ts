@@ -691,7 +691,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
     tool({
       name: 'project_info',
       title: 'Project info',
-      description: 'The project: its folder, name, main graph, the UI and preview URLs, the halugraph version.',
+      description: 'The project: its folder, name, main graph, the UI and preview URLs, the halugraph version (in a hosted workspace, hosted.localPreviewBaseUrl is the preview address you can open).',
       inputSchema: input({}),
       outputSchema: output({ root: STR, hlg: OBJ, version: STR, url: STR, previewBaseUrl: STR }, ['root', 'hlg', 'version', 'url']),
       annotations: READ,

@@ -12,12 +12,19 @@
  *   - `forwardRequestHeaders` / `filterResponseHeaders`: the header allowlists;
  *   - `proxiedResponse`: the response policy (any 3xx → invalid, API answers must be JSON, assets get the asset CSP
  *     and lose scripting types, forced headers);
- *   - `previewResponseHeaders`: what a preview keeps and gets; `isOwnPreviewOrigin`: a preview page's own Origin.
+ *   - `previewResponseHeaders`: what a preview keeps and gets — the build's own headers but cookies, the
+ *     service-worker scope and Clear-Site-Data, plus the response policy of preview hosts (`private, no-store` and
+ *     `Cross-Origin-Resource-Policy: same-origin` replacing the build's, no-referrer, noindex, `frame-ancestors
+ *     <public_url>`, HSTS over https; spec §13.7 Preview access); `isOwnPreviewOrigin`: a preview page's own Origin.
+ *
+ * The one frame navigation another site may make (spec §13.3, §13.7 Preview access): `GET /_/preview-handoff`
+ * (`RequestFacts.previewHandoff`) with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest` `document`, `iframe` or `frame`,
+ * whatever `Sec-Fetch-Site` says — the hand-off of the Preview frame, whose redirect chain passed through a preview host.
  */
 import type { IncomingHttpHeaders } from 'node:http';
 import { TERMINAL_TOKEN_HEADER } from '../../shared/api';
 import { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
-import { assetCsp, hstsHeaders, mimeEssence, previewFrameAncestors } from './csp';
+import { assetCsp, hstsHeaders, mimeEssence, previewFrameAncestors, previewPolicyHeaders } from './csp';
 
 export const MUTATING_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -216,23 +223,29 @@ const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'up
  */
 const PREVIEW_DROPPED = new Set(['set-cookie', 'service-worker-allowed', 'clear-site-data']);
 
-/** A preview's headers (spec §13.7): its own, minus cookies, service-worker scope and Clear-Site-Data, plus the preview headers. */
+/** Replaced on every preview answer by the response policy of preview hosts (`previewPolicyHeaders`). */
+const PREVIEW_REPLACED = new Set(['content-security-policy', 'cache-control', 'referrer-policy', 'x-robots-tag', 'x-content-type-options', 'cross-origin-resource-policy', 'strict-transport-security']);
+
+/**
+ * A preview's headers (spec §13.7): its own, minus cookies, service-worker scope and Clear-Site-Data, plus the response
+ * policy of preview hosts — `Cache-Control: private, no-store` (access control rests on it: no shared cache may keep
+ * one owner's build) and `Cross-Origin-Resource-Policy: same-origin` replace the build's own; its CSP is kept besides
+ * `frame-ancestors <public_url>`.
+ */
 export function previewResponseHeaders(headers: IncomingHttpHeaders, publicUrl: string): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const [rawName, value] of Object.entries(headers)) {
     const name = rawName.toLowerCase();
-    if (value === undefined || HOP_BY_HOP.has(name) || PREVIEW_DROPPED.has(name)) continue;
-    if (name === 'content-security-policy' || name === 'cache-control' || name === 'referrer-policy' || name === 'x-robots-tag') continue;
+    if (value === undefined || HOP_BY_HOP.has(name) || PREVIEW_DROPPED.has(name) || PREVIEW_REPLACED.has(name)) continue;
     out[name] = value;
   }
-  const upstreamCsp = headers['content-security-policy'];
-  const csps = upstreamCsp === undefined ? [] : Array.isArray(upstreamCsp) ? upstreamCsp : [upstreamCsp];
-  out['content-security-policy'] = [...csps, previewFrameAncestors(publicUrl)];
-  if (csps.length === 0) out['content-security-policy'] = previewFrameAncestors(publicUrl);
-  out['referrer-policy'] = 'no-referrer';
-  out['x-robots-tag'] = 'noindex, nofollow';
-  out['cache-control'] = 'no-store';
-  out['x-content-type-options'] = 'nosniff';
+  const csps: string[] = [];
+  for (const [rawName, value] of Object.entries(headers)) {
+    if (rawName.toLowerCase() !== 'content-security-policy' || value === undefined) continue;
+    csps.push(...(Array.isArray(value) ? value : [value]));
+  }
+  out['content-security-policy'] = csps.length === 0 ? previewFrameAncestors(publicUrl) : [...csps, previewFrameAncestors(publicUrl)];
+  Object.assign(out, previewPolicyHeaders(publicUrl));
   return out;
 }
 
@@ -254,7 +267,7 @@ export function proxyPathProblem(raw: string): string | null {
 }
 
 /** Decode percent-escapes of unreserved characters (`%61` → `a`), the only ones a router may treat as literal. */
-function decodeUnreserved(s: string): string {
+export function decodeUnreserved(s: string): string {
   return s.replace(/%([0-9A-Fa-f]{2})/g, (m, hex: string) => {
     const c = String.fromCharCode(parseInt(hex, 16));
     return /[A-Za-z0-9\-._~]/.test(c) ? c : m.toUpperCase();
@@ -307,6 +320,8 @@ export interface RequestFacts {
   isPage: boolean;
   /** A WebSocket upgrade. */
   upgrade: boolean;
+  /** Exactly `/_/preview-handoff` (spec §13.7): a frame navigation from any site may reach it. */
+  previewHandoff?: boolean;
 }
 
 export interface RequestRefusal {
@@ -346,15 +361,13 @@ export function checkPublicRequest(f: RequestFacts): RequestRefusal | null {
   }
   const site = single(h['sec-fetch-site'])?.trim().toLowerCase();
   if (site !== undefined && site !== 'same-origin') {
-    const navigation =
-      (f.method === 'GET' || f.method === 'HEAD') &&
-      single(h['sec-fetch-mode'])?.trim().toLowerCase() === 'navigate' &&
-      single(h['sec-fetch-dest'])?.trim().toLowerCase() === 'document' &&
-      f.isPage &&
-      !f.isApi &&
-      !f.upgrade;
+    const mode = single(h['sec-fetch-mode'])?.trim().toLowerCase();
+    const dest = single(h['sec-fetch-dest'])?.trim().toLowerCase();
+    const navigation = (f.method === 'GET' || f.method === 'HEAD') && mode === 'navigate' && dest === 'document' && f.isPage && !f.isApi && !f.upgrade;
+    // the Preview frame's hand-off: its chain passed through a preview host (spec §13.7 Preview access)
+    const handoffFrame = f.previewHandoff === true && f.method === 'GET' && mode === 'navigate' && (dest === 'iframe' || dest === 'frame') && !f.isApi && !f.upgrade;
     // the audit reason names only the values Fetch Metadata defines (the header is the client's)
-    if (!navigation) return { status: 403, error: 'cross-site requests are not allowed', audit: `fetch-site-${FETCH_SITES.has(site) ? site : 'other'}` };
+    if (!navigation && !handoffFrame) return { status: 403, error: 'cross-site requests are not allowed', audit: `fetch-site-${FETCH_SITES.has(site) ? site : 'other'}` };
   }
   return null;
 }

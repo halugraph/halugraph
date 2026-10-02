@@ -12,6 +12,10 @@
  * * **Cross-process**: the gateway and the host CLI both write here; every allocation and every
  *   read-modify-write holds `data_dir/users/.lock` (`withFileLock`). Reads use a cache checked against the
  *   file's (ino, size, mtime, ctime), so another process's edit (or chmod) is seen at once.
+ * * **`ownPreview(userId, previewId)`** (spec §13.7 Preview access, on every authenticated preview request): the slug
+ *   of that user's project with that preview id and the user's login, else null (another user's id, a rotated or
+ *   trashed project, a bad profile). One `stat` of that user's profile on a warm cache; nothing is cloned, and no other
+ *   profile is read.
  * * **Bad profiles** (unreadable, damaged, or written with a newer schema) throw `ProfileError` from `get` (the one
  *   asked for). `checkProfiles()` lists them — the gateway refuses to start while there is one (§13.9: a rollback
  *   after a newer release wrote schema 2). At run time every listing (`list`, `scan`, `byPreviewId`, `byLogin`,
@@ -159,6 +163,15 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
 
   /** The profile; a bad one throws `ProfileError` carrying its text (for `mayHold`). */
   async function readWithText(id: number): Promise<UserProfile | null> {
+    const p = await cached(id);
+    return p ? structuredClone(p) : null;
+  }
+
+  /**
+   * The cached parse of a profile, re-read only when its file changed (one `stat` on a hit). The object is the cache's
+   * own: it never leaves this store (`readWithText` clones it; `ownPreview` reads two fields).
+   */
+  async function cached(id: number): Promise<UserProfile | null> {
     if (!isId(id)) return null;
     const file = fileOf(id);
     let st: Stats;
@@ -173,7 +186,7 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
     }
     const key = cacheKey(st);
     const hit = cache.get(id);
-    if (hit && hit.key === key) return structuredClone(hit.profile);
+    if (hit && hit.key === key) return hit.profile;
     let buf: Buffer | null;
     try {
       buf = await readIfExists(file);
@@ -193,7 +206,7 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
     } catch (e) {
       throw Object.assign(e as Error, { text: buf.toString('utf8') });
     }
-    cache.set(id, { key, profile: structuredClone(profile) });
+    cache.set(id, { key, profile });
     return profile;
   }
 
@@ -346,6 +359,21 @@ export function createUserStore(o: UserStoreOptions): LocalUserStore {
         const project = Object.values(user.projects).find((r) => r.previewId === previewId);
         if (project) return { user, project };
       }
+      return null;
+    },
+
+    async ownPreview(userId, previewId) {
+      if (!isValidPreviewId(previewId)) return null;
+      let p: UserProfile | null;
+      try {
+        p = await cached(userId);
+      } catch (e) {
+        // a profile this gateway cannot read opens no preview (and is reported by the listings)
+        if (e instanceof ProfileError) return null;
+        throw e;
+      }
+      if (!p) return null;
+      for (const r of Object.values(p.projects)) if (r.previewId === previewId) return { slug: r.slug, login: p.login };
       return null;
     },
 

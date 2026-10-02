@@ -1,6 +1,8 @@
 public_url: https://halugraph.com
-preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7)
-preview_same_site: false
+preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7); ornio's demo runs previews on halugraph.com itself
+preview_same_site: false                # true when preview_domain shares public_url's site (ornio: halugraph.com + true). Checked
+                                        # at start and by doctor; nothing at runtime depends on it: previews open only for their
+                                        # owner, with the same cookies in both setups (§13.7 Preview access). No CDN may cache them.
 listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
 data_dir: /var/lib/halugraph
 acl: /etc/halugraph/acl.yaml

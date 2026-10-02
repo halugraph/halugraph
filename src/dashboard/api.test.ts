@@ -199,7 +199,7 @@ describe('createCloudApi', () => {
     expect(f.calls[1]).toMatchObject({ method: 'POST', url: '/_/api/logout', body: '{}' });
   });
 
-  it('covers every route of CLOUD_ROUTES (the dashboard and admin page use the whole API)', async () => {
+  it('covers every route of CLOUD_ROUTES but the Preview panel\'s (the dashboard and admin page use the whole API)', async () => {
     const seen = new Set<string>();
     const f = fakeFetch((r) => {
       seen.add(`${r.method} ${r.url.split('?')[0]}`);
@@ -228,7 +228,9 @@ describe('createCloudApi', () => {
     await api.adminAudit();
     await api.adminStopWorkspace(1);
     await api.adminEndSessions(1);
-    const expected = Object.keys(CLOUD_ROUTES).map((k) => {
+    // previewHandoff (spec §13.7 Preview access): the project UI's Preview panel completes a hand-off for its own
+    // frame (src/ui/cloud/client.ts); the dashboard never does
+    const expected = Object.keys(CLOUD_ROUTES).filter((k) => k !== 'previewHandoff').map((k) => {
       const r = routeRequest(k as keyof typeof CLOUD_ROUTES, { slug: 's', id: '1' });
       return `${r.method} ${r.path}`;
     });

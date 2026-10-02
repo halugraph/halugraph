@@ -17,6 +17,12 @@
  * polling a command Codex reports as still running (AGENTS.md §12) — a 10-minute tool call is not how Codex
  * works. An agent with another (or no) name gets both rules, each named for its agent (hello), or is told
  * to wait the same way as before (timeout events).
+ *
+ * *(M7, spec §13.7 Preview access)* In a hosted workspace the public preview URL (`previewBaseUrl`) opens only in the
+ * artist's signed-in browser; the agent, curl and Playwright test builds at the project server's own preview listener,
+ * `ProjectInfo.hosted.localPreviewBaseUrl`. With that address (`InstructionContext.localPreviewBaseUrl` for compile
+ * texts, the project's `hosted` for hello) compile step 9 and one hello line say so — the same sentence in both dialects.
+ * Without it (local mode, an older hosted server) every text stays byte for byte what it was.
  */
 import type { CompileEvent, Diagnostic, MessageEvent, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import { compilePaths } from './compiles';
@@ -39,6 +45,12 @@ export interface InstructionContext {
   url?: string;
   /** ProjectInfo.previewBaseUrl — previews have their own origin, e.g. `http://127.0.0.1:4748/preview/`. */
   previewBaseUrl?: string;
+  /**
+   * *(M7, spec §13.7 Preview access)* `ProjectInfo.hosted.localPreviewBaseUrl`: the preview listener inside the
+   * workspace, where the agent tests builds (`previewBaseUrl` is then the artist's public address). Omitted → the
+   * texts of local mode.
+   */
+  localPreviewBaseUrl?: string;
   /** *(M3)* Attachments of the compiled graph's closure by role (compile instructions mention them when there are any). */
   attachments?: { reference: number; embed: number };
 }
@@ -222,6 +234,10 @@ export function compileInstructions(
   const previewBase = ctx.previewBaseUrl || ctx.url;
   const preview = absoluteUrl(e.previewUrl, previewBase);
   const latest = absoluteUrl(`/preview/latest/`, previewBase);
+  // *(M7)* hosted: built and tested inside the workspace; the public address is only the artist's (spec §13.7)
+  const step9 = ctx.localPreviewBaseUrl
+    ? `9. The build will be served inside this workspace at ${absoluteUrl(e.previewUrl, ctx.localPreviewBaseUrl)} (and as the latest build at ${absoluteUrl('/preview/latest/', ctx.localPreviewBaseUrl)}) — test it there with curl or Playwright, where your sandbox allows local connections; halugraph copies it to ${paths.latest}/ itself. The artist sees it in the Preview panel at ${preview}; that address opens only in their signed-in browser, never from this workspace.`
+    : `9. The build will be served at ${preview} (and as the latest build at ${latest}); halugraph copies it to ${paths.latest}/ itself.`;
   const lines: string[] = [
     `The user asked you to compile graph "${graph}" (compile ${id}). Follow process/compile.md step by step; the essentials:`,
     ...(ctx.dialect === 'mcp' ? [MCP_PROCESS_NOTE] : []),
@@ -263,7 +279,7 @@ export function compileInstructions(
     `   Then build it with the shared toolchain in agents/compiles/ into ${paths.build}/ (vite build --base ./), writing the output to ${paths.log}. Fix type and build errors.`,
     `8. Check that ${paths.build}/index.html exists, then finish: ${w.compileDone(id)}`,
     `   If you cannot produce a working build: ${w.compileFailed(id)}`,
-    `9. The build will be served at ${preview} (and as the latest build at ${latest}); halugraph copies it to ${paths.latest}/ itself.`,
+    step9,
     `10. Update agents/memory.md, run ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
     `If ${w.events} shows a cancel event for ${id}, stop immediately and do not call ${w.compileDoneName}.`,
   );
@@ -366,8 +382,15 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
   const { project } = p;
   const w = words(p.dialect);
   const mcp = p.dialect === 'mcp';
+  const local = project.hosted?.localPreviewBaseUrl;
   const lines = [
     `Connected to halugraph ${project.version} for project "${project.hlg.name}" (${project.root}); the user's UI is at ${project.url}.`,
+    // *(M7)* hosted: where builds are tested (spec §13.7 Preview access) — the same line in both dialects
+    ...(local
+      ? [
+          `Builds are served inside this workspace at ${local} (hosted.localPreviewBaseUrl) — test them there. The artist's preview address (previewBaseUrl, ${project.previewBaseUrl}) opens only in their signed-in browser, never from this workspace.`,
+        ]
+      : []),
     mcp
       ? `You are this project's compiler. Run the loop from AGENTS.md §2 with the halugraph tools and never leave it unless a shutdown event arrives:`
       : `You are this project's compiler. Run the loop from AGENTS.md §2 and never leave it unless a shutdown event arrives:`,

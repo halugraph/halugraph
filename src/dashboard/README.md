@@ -14,7 +14,7 @@ browser sends `Origin` itself, the identity is the session cookie. It never reac
 
 | page | contents |
 |---|---|
-| `/<login>/` | projects (open, create — **Empty project** or a **Template**, spec §13.8 — **New project from GitHub**, rename, stop, preview link with copy and rotate, push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out |
+| `/<login>/` | projects (open, create — **Empty project** or a **Template**, spec §13.8 — **New project from GitHub**, rename, stop, preview link with copy and rotate (*only you* can open it, signed in — spec §13.7 Preview access), push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out |
 | `/<login>/?target=<slug>` | the same with the push target picker of `<slug>` open on its repository list — where Push sends a project without a target (`GitRemoteInfo.github.targetUrl`, the gateway's `targetPickerUrl`) and where the GitHub re-authorization comes back to (`route.test.ts` runs both links through the gateway's own functions); a slug that is not a project (renamed, in the trash) says so in a toast |
 | `/_/signin?return=<path>` | *(auth: password, spec §13.3 Password sign-in)* **Login**, **Password**, **Sign in** → `POST /_/auth/password` `{login, password, return?}` (`return` only when it is a same-site path, `returnFromSearch`), then the answer's `redirect` — through `safeRedirect` (a path on this site, never back to `/_/auth` or `/_/signin`; else `/`). 401 "Wrong login or password" (the login stays, the password is cleared and focused; never "signed out"), 429 / 503 say when to try again (`Retry-After`), 503 `cloud-acl-invalid` shows the gateway's words and hint; one attempt at a time. `GET /_/auth/login` sends the browser here in password mode |
 | `/_/admin/` | host (disk, memory, load, running workspaces, storage allocated vs budget), the ACL as loaded (valid / the error), users (role, in the ACL, workspace, usage, projects, last sign-in; **Stop** and **End sessions**), the audit log with paging. No link into anyone's dashboard or projects |
@@ -44,6 +44,15 @@ the template's history and has no remote, and the description's help says an emp
 
 A chosen template that leaves the list (the page reloaded `/me`) falls back to **Empty project**: what is checked is
 what is sent. Leaving the page stops the polling.
+
+**Preview link…** (spec §13.7 Preview access; `PreviewDialog`, tested in `ProjectDialogs.test.tsx` and
+`DashboardPage.test.tsx`): a preview opens only for its owner, so the dialog says `PREVIEW_LINK_TEXT` — "Only you can
+open this link — in a browser where you are signed in to halugraph (on a phone, sign in there first) …" — and never
+"anyone with the link". Copy and **Open** use the project's `previewBaseUrl`; **Rotate link…** confirms with
+`ROTATE_PREVIEW_TEXT` (the old link stops at once, open tabs too; a running project restarts). There is no "publish
+it" sentence while the site has no publish domain (Publish adds it). A signed-out visitor of a preview comes back to
+the hand-off after signing in: `safeRedirect` keeps the longest hand-off path (1887 characters) unchanged
+(`route.test.ts`).
 
 *(auth: password)* With `me.auth === 'password'` there is no GitHub App: **New project from GitHub**, the push target
 column, **Push target…**, the `?target=<slug>` deep link and the GitHub authorization are hidden and GitHub is never

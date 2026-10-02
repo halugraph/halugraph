@@ -106,7 +106,13 @@ export interface ProjectTemplateConfig {
 export interface GatewaySecrets {
   /** `auth: github` only (absent with `auth: password`). */
   githubClientSecret?: string;
-  /** 32 bytes; keys the audit chain and signed records. */
+  /**
+   * 32 bytes; keys the audit chain and signed records, and — through keys derived from it once at start
+   * (HMAC-SHA-256(sessionKey, "halugraph preview token v1" / "… cookie v1" / "… state v1")) — the preview hand-off
+   * tokens, the preview access cookies and the preview state cookies (spec §13.7 Preview access, §13.9). The derived
+   * keys keep the kinds apart: a MAC of one kind never verifies as another, nor as an audit-chain MAC. Rotating it ends
+   * every preview cookie (one silent hand-off each).
+   */
   sessionKey: Uint8Array;
 }
 
@@ -200,6 +206,14 @@ export interface UserStore {
   get(id: number): Promise<UserProfile | null>;
   byLogin(login: string): Promise<UserProfile | null>;
   byPreviewId(previewId: string): Promise<{ user: UserProfile; project: ProjectRecord } | null>;
+  /**
+   * Preview access (spec §13.7): the slug of user `userId`'s project whose `previewId` is `previewId` and the user's
+   * login (for `AclSource.decide`), else null (another user's id, an unknown user, a rotated or trashed project, a
+   * profile that cannot be read). On every authenticated preview request, so it costs one `stat` of that user's
+   * profile on a warm cache (the parse is cached and re-read only when the file changed) and clones nothing; it never
+   * reads another user's profile.
+   */
+  ownPreview?(userId: number, previewId: string): Promise<{ slug: string; login: string } | null>;
   /** First login assigns `seq`; later logins update login / name / avatar; a login bound to another id is refused. */
   upsertOnLogin(identity: GithubIdentity): Promise<{ ok: true; profile: UserProfile; created: boolean } | { ok: false; code: 'cloud-login-rebound'; boundTo: number }>;
   /**
@@ -233,6 +247,13 @@ export interface SessionStore {
   create(userId: number, meta: { ip?: string; country?: string; userAgent?: string }): Promise<{ cookieValue: string; record: SessionRecord }>;
   /** Checks expiry and touches `lastUsedAt` (written at most every 5 min); null when unknown or ended. */
   get(cookieValue: string): Promise<SessionRecord | null>;
+  /**
+   * Preview access liveness (spec §13.7): the live session with this public id, read **without touching it** (never
+   * `lastUsedAt`, never the file's mtime); null when unknown, ended or expired — an expired one is ended (`onEnded`
+   * with `expired`, once). Costs one in-memory index look-up and at most one file read (an id the index has not seen
+   * since a gateway start lists the sessions folder once, as `end` does).
+   */
+  peek?(publicId: string): Promise<SessionRecord | null>;
   end(publicId: string, reason: SessionEndReason): Promise<void>;
   endAllFor(userId: number, reason: SessionEndReason): Promise<number>;
   list(userId: number): Promise<SessionRecord[]>;
@@ -266,7 +287,8 @@ export interface AuditLog {
   verify(): Promise<{ ok: true; lines: number } | { ok: false; file: string; line: number }>;
 }
 
-export type RateBucket = 'login' | 'login-global' | 'login-refused' | 'api' | 'ws' | 'not-found' | 'preview';
+/** `preview-handoff`: preview hand-offs and completions per session, 30 a minute, burst 30 (spec §13.3, §13.7). */
+export type RateBucket = 'login' | 'login-global' | 'login-refused' | 'api' | 'ws' | 'not-found' | 'preview' | 'preview-handoff';
 
 export interface RateLimiter {
   take(bucket: RateBucket, key: string): { ok: true } | { ok: false; retryAfterSec: number };

@@ -1,7 +1,8 @@
 /**
  * *(M7)* The cloud and push parts of the user documentation quote the product word for word:
- * `docs/user/cloud.md` (halugraph.com) and `git-and-history.md` › Push. The sentences, button labels and limits
- * below come from the modules that show them; reword one there and this test fails until the docs follow.
+ * `docs/user/cloud.md` (halugraph.com), `git-and-history.md` › Push and `troubleshooting.md` › A preview does not
+ * open (halugraph.com). The sentences, button labels and limits below come from the modules that show them; reword
+ * one there and this test fails until the docs follow.
  *
  * Test-only (reads the repository with node:fs).
  */
@@ -9,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PASSWORD_FAILURE_LOGIN_RULE, PASSWORD_FAILURE_RULE, PASSWORD_SUCCESS_RULE } from '../../../cloud/auth/rateLimit';
+import { PREVIEW_PAGE_TEXT } from '../../../cloud/gateway/pages';
 import { WRONG_PASSWORD_TEXT } from '../../../dashboard/api';
 import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from '../../../dashboard/labels';
 import { EMPTY_PROJECTS_TEXT } from '../../../dashboard/ProjectsCard';
@@ -23,6 +25,8 @@ import { hostedTerminalStep } from '../../components/AgentConnectCard';
 import { REMOTE_SIGN_IN_TEXT } from '../../git/flows';
 import { aheadItem, pushResultText, remoteUrlProblem, uncommittedNote } from '../../git/model';
 import { makeGitRemoteInfo } from '../../test/fixtures';
+import { COPY_TIP } from '../PreviewPanel';
+import { HOSTED_FRAME_TEXT } from '../preview/hostedFrame';
 import { PAGE_ORDER } from './pages';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -31,6 +35,15 @@ const read = (page: string) => fs.readFileSync(path.join(REPO, 'docs/user', `${p
 const flat = (md: string) => md.replace(/\*\*|(?<![`\w])\*(?!\*)|(?<!\w)_(?!\w)/g, '').replace(/\s*\n\s*/g, ' ');
 /** Markdown without line breaks (emphasis kept), so a bold quote may wrap. */
 const oneLine = (md: string) => md.replace(/\s*\n\s*/g, ' ');
+/** The project's field for the workspace-local preview address, spelled at runtime (src/ui never names it: hostedFrame.test.ts). */
+const LOCAL_FIELD = ['hosted.local', 'Preview', 'BaseUrl'].join('');
+/** The section under heading `## <title>`, up to the next `## ` heading. */
+function section(md: string, title: string): string {
+  const start = md.indexOf(`\n## ${title}\n`);
+  expect(start, `the section "## ${title}"`).toBeGreaterThanOrEqual(0);
+  const end = md.indexOf('\n## ', start + 1);
+  return end < 0 ? md.slice(start) : md.slice(start, end);
+}
 
 describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
   const doc = flat(read('cloud'));
@@ -109,12 +122,66 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
     }
   });
 
+  // *(spec §13.7 Preview access)*
+  describe('Previews are private', () => {
+    const sec = flat(section(read('cloud'), 'Previews are private'));
+
+    it("the hosted Copy tooltip, the preview pages it names and the agent's local address", () => {
+      expect(sec).toContain(COPY_TIP.hosted);
+      expect(sec).toContain(PREVIEW_PAGE_TEXT.signInTitle);
+      expect(sec).toContain(PREVIEW_PAGE_TEXT.deniedTitle);
+      expect(sec).toContain(PREVIEW_PAGE_TEXT.newTab);
+      expect(sec).toContain(`\`${LOCAL_FIELD}\``);
+      // the 401 page names the field, never an address of its own
+      expect(sec).not.toMatch(/which names the local one/);
+      // its way out for an agent of an older workspace is the dashboard's own button
+      expect(PREVIEW_PAGE_TEXT.agentRestart).toContain(`(${DASH_LABELS.restartWorkspace})`);
+    });
+
+    it('who gets what: a signed-out browser is asked to sign in; any other signed-in account, administrators included, gets the 404', () => {
+      expect(sec).toContain('is not signed in to halugraph is asked to sign in');
+      expect(sec).toContain(`Any other signed-in account — an administrator’s included — gets ${PREVIEW_PAGE_TEXT.notFound}`);
+      expect(sec).not.toMatch(/someone you send the link to: they get/);
+    });
+
+    it("previews on halugraph.com are the site's own subdomains, not a separate site", () => {
+      expect(sec).toContain('`https://k3x7p2q5m4w7z6t2.halugraph.com/preview/latest/`');
+      expect(sec).not.toMatch(/never touch your halugraph\.com account/);
+    });
+  });
+
   it('push in the cloud', () => {
     expect(doc).toContain('Authorize on GitHub');
     expect(doc).toContain('Only select repositories');
     expect(doc).toContain('codex login --device-auth');
     expect(doc).toContain(`\`${HOSTED_CODEX_LINE}\``); // (finding 45) the manual Codex line of the connect card and the tutorial
     expect(doc).toContain('halugraph.com keeps no backups — Push is your backup.');
+  });
+});
+
+// *(spec §13.7 Preview access)*
+describe('docs/user/troubleshooting.md › A preview does not open (halugraph.com) quotes the pages and messages', () => {
+  const sec = flat(section(read('troubleshooting'), 'A preview does not open (halugraph.com)'));
+
+  it("the preview host's pages, their links and the Preview panel's messages", () => {
+    for (const q of [
+      PREVIEW_PAGE_TEXT.deniedTitle,
+      PREVIEW_PAGE_TEXT.tryAgain,
+      PREVIEW_PAGE_TEXT.newTab,
+      PREVIEW_PAGE_TEXT.signInTitle,
+      PREVIEW_PAGE_TEXT.signInLink,
+      PREVIEW_PAGE_TEXT.notFound,
+      PREVIEW_PAGE_TEXT.asleep,
+      HOSTED_FRAME_TEXT.moved,
+      HOSTED_FRAME_TEXT['rate-limited'],
+    ]) {
+      expect(sec, q).toContain(q);
+    }
+  });
+
+  it("the agent's way: the local address, or a restart of an older workspace", () => {
+    expect(sec).toContain(`\`${LOCAL_FIELD}\``);
+    expect(sec).toContain('File → Restart workspace…');
   });
 });
 

@@ -48,6 +48,9 @@ certificate for both).
 * **Cloudflare (the owner):** DNS `halugraph.com` and the preview names proxied to ornio; a Cloudflare Origin CA
   certificate per vhost in `/etc/halugraph/tls/`; the origin check is either Authenticated Origin Pulls
   (`apache/halugraph.conf`) or Cloudflare's address ranges (`apache/halugraph-cf-ranges.conf`, the one ornio runs).
+  **No Cloudflare rule may cache a preview host** (no "Cache Everything", no Edge TTL that overrides the origin):
+  previews open only for their owner, which rests on their `Cache-Control: private, no-store` — Cloudflare's cache key
+  ignores cookies (spec §13.7 Preview access; runbook step 8, and step 10's checklist tests it).
 * **Configuration:** `/etc/halugraph/cloud.yaml` (spec §13.9), `/etc/halugraph/acl.yaml` (the password file:
   `sudo halugraph-cloud acl passwd <login>`), credentials per runbook step 4.
 * **Project templates** (spec §13.8 New project from a template): cloud.yaml `project_templates` lists what the
@@ -80,6 +83,11 @@ sudo halugraph-cloud doctor
 browser opens a page, the `chromium` / `firefox` wrappers start) and only then switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
 keep the old image until they restart (**Restart workspace** in the UI, or `sudo halugraph-cloud workspaces stop
 <login>`). A pin changes only with a release: edit `deploy/workspace/versions.env`, commit, build, release.
+
+**Preview access** (spec §13.7) is on for every project as soon as a release that has it starts; workspaces still on
+an older image tell their agents the public preview address (which answers them 401 and says that a project without
+`hosted.localPreviewBaseUrl` needs its workspace restarted) until they restart. A rollback to a release from before
+it reopens previews to anyone who has a link.
 
 **Rule for every change:** nothing on the host is changed without the host owner's approval of the exact
 commands; the runbook marks those blocks.

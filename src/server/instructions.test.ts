@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -488,5 +489,163 @@ describe('(M6) the mcp dialect: the same steps, named as MCP tool calls', () => 
     expect(t('cli')).toBe(t());
     expect(cancelInstructions(ID, { dialect: 'cli' })).toBe(cancelInstructions(ID));
     expect(timeoutInstructions('Codex', { dialect: 'cli' })).toBe(timeoutInstructions('Codex'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(M7, spec §13.7 Preview access)* hosted texts: the agent tests builds at the workspace-local preview listener
+// ---------------------------------------------------------------------------
+
+const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/**
+ * Every compile and hello text of a project WITHOUT `hosted.localPreviewBaseUrl` (local mode, and a hosted
+ * project server older than Preview access), in both dialects. Pinned below by digest, taken before Preview
+ * access changed the hosted texts: local texts stay byte for byte what they were (spec §13.7 "Agent texts").
+ */
+function textsWithoutLocalPreview(): Record<string, string> {
+  const local: ProjectInfo = { root: '/home/artist/my synth', hlg: { halugraph: '0.1.0', name: 'Synth ✨', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
+  const oldHosted: ProjectInfo = {
+    ...local,
+    previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/',
+    hosted: { publicUrl: 'https://halugraph.example/ada/my-synth/', basePath: '/ada/my-synth', storageScope: '7.p3', login: 'ada', project: 'my-synth', dashboardUrl: 'https://halugraph.example/ada/', signInUrl: 'https://halugraph.example/_/auth/login', version: '0.1.0' },
+  };
+  const out: Record<string, string> = {};
+  for (const dialect of ['cli', 'mcp'] as const) {
+    const event = (extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) => ({ compileId: ID, graph: 'synth/voice', paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/`, ...extra });
+    out[`${dialect} compile, no context`] = compileInstructions(event(), { dialect });
+    out[`${dialect} compile, url only`] = compileInstructions(event(), { dialect, url: local.url, root: local.root });
+    out[`${dialect} compile, local preview origin, previous, problems, attachments`] = compileInstructions(event({ previous: PREV, diagnostics: [diag(1, 'warning'), diag(2, 'error', { graph: 'main', node: 'osc1' })] }), {
+      dialect,
+      url: local.url,
+      previewBaseUrl: local.previewBaseUrl,
+      root: local.root,
+      attachments: { reference: 2, embed: 1 },
+    });
+    out[`${dialect} compile, seeded`] = compileInstructions(event({ previous: PREV, seededFrom: PREV }), { dialect, url: local.url, previewBaseUrl: local.previewBaseUrl });
+    out[`${dialect} compile, hosted without a local preview address`] = compileInstructions(event(), { dialect, url: oldHosted.url, previewBaseUrl: oldHosted.previewBaseUrl, root: oldHosted.root });
+    for (const agentName of ['Claude Code', 'Codex', undefined]) {
+      out[`${dialect} hello ${agentName}, nothing pending`] = helloInstructions({ project: local, pendingEvents: 0, agentName, dialect });
+      out[`${dialect} hello ${agentName}, pending and dialogs`] = helloInstructions({ project: local, pendingEvents: 2, openDialogs: 1, agentName, dialect });
+    }
+    out[`${dialect} hello, hosted without a local preview address`] = helloInstructions({ project: oldHosted, pendingEvents: 1, agentName: 'Claude Code', dialect });
+  }
+  return out;
+}
+
+describe('(M7) Preview access: local texts are unchanged', () => {
+  it('every compile and hello text without hosted.localPreviewBaseUrl is byte-identical to before (pinned digests)', () => {
+    const texts = textsWithoutLocalPreview();
+    const PINNED: Record<string, string> = {
+      'cli compile, no context': '0b803fb6cb823e1e4b13763d2bcd506b98d12b7648f2ca759d65a0f309f937d1',
+      'cli compile, url only': 'fe4a506ffe2aed25e7c14ea076cfb695320654bb21fa39611faede20133390f5',
+      'cli compile, local preview origin, previous, problems, attachments': 'e83303e45ae4c05c1c8da0d9c0bf48d0f8f45a71fcc795456d596177f499035a',
+      'cli compile, seeded': '06e5e20d018a5d781c57021d1be65b5daf6467fae2a6241602eef8fc698e7069',
+      'cli compile, hosted without a local preview address': 'ccec3295951827c6e2611e1fc9247961b9cba306f2145beb768d8eb5076c96d0',
+      'cli hello Claude Code, nothing pending': '536c96336d3a71446b390c2f860f37a7e4d1301dac2c9e8ea781e72b3365c0e5',
+      'cli hello Claude Code, pending and dialogs': 'def0f0766e136712bdbbdf69bc0d3120fbbadc8686d701771d050315456738c5',
+      'cli hello Codex, nothing pending': '098248a9a9777c4b2bf15c9231adeeac90b5b6fe74cf12958ad85879811823f4',
+      'cli hello Codex, pending and dialogs': 'ff07e9f84515235a34631f72af78fae1d4492f142d0957f1f621b236dd823230',
+      'cli hello undefined, nothing pending': '272d9b1528f4a5813330d138ed5978b976581704f9386c370878cfe96aad1152',
+      'cli hello undefined, pending and dialogs': '626052547995b5b6352ee0d6d87c3ff32d2d4b2a9a96e7170f5b087efc3bfe59',
+      'cli hello, hosted without a local preview address': '4f1206a21f2f3be6e6b22a7c2fde8c46bea966d7ddef3f533f52ca3864a329d3',
+      'mcp compile, no context': '39b555dba1668e2ad46eb42e5e2b1529f298e847f5bf336e5ae329dac1a165b6',
+      'mcp compile, url only': '49d74e42c316b7d6ce97168f9cdf6b8ab239e401316ecb8e41db4931f7f091f6',
+      'mcp compile, local preview origin, previous, problems, attachments': '71b6431bccac16c407d87cee93dbc451421525219cbece12e3a65e74e39aa0cc',
+      'mcp compile, seeded': '96e75ac92da364d7646a0a09b2eef5cbae8ba969e963af63dc7186ca0dc8dbac',
+      'mcp compile, hosted without a local preview address': '9c3092763539c7bb6e8d43a53206d0e6b3dd1151360be54f46fb2c33e074c35c',
+      'mcp hello Claude Code, nothing pending': 'c3a3da9f6188ae68bf2859d98428c6412e2f0a3f366727b12b1008fcdb9a370d',
+      'mcp hello Claude Code, pending and dialogs': '948831f3be9b76230899586b86d602687795abcd3b758340b3da42e87c337ce5',
+      'mcp hello Codex, nothing pending': 'c3a3da9f6188ae68bf2859d98428c6412e2f0a3f366727b12b1008fcdb9a370d',
+      'mcp hello Codex, pending and dialogs': '948831f3be9b76230899586b86d602687795abcd3b758340b3da42e87c337ce5',
+      'mcp hello undefined, nothing pending': 'c3a3da9f6188ae68bf2859d98428c6412e2f0a3f366727b12b1008fcdb9a370d',
+      'mcp hello undefined, pending and dialogs': '948831f3be9b76230899586b86d602687795abcd3b758340b3da42e87c337ce5',
+      'mcp hello, hosted without a local preview address': 'e09392370f6528bab35fa66548df015c9b2f5371d2f0561e3b76974ec683b4af',
+    };
+    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]));
+    for (const [k, digest] of Object.entries(PINNED)) expect(digests[k], `${k} changed:\n${texts[k]}`).toBe(digest);
+    expect(digests).toEqual(PINNED);
+  });
+});
+
+describe('(M7) Preview access: hosted texts name the preview listener inside the workspace', () => {
+  const LOCAL = 'http://127.0.0.1:41234/preview/';
+  const PUBLIC = 'https://abcdefghijklmnop.hlgpv.example/preview/';
+  const HOSTED = { publicUrl: 'https://halugraph.example/ada/my-synth/', basePath: '/ada/my-synth', storageScope: '7.p3', login: 'ada', project: 'my-synth', dashboardUrl: 'https://halugraph.example/ada/', signInUrl: 'https://halugraph.example/_/auth/login', version: '0.1.0' };
+  const project: ProjectInfo = {
+    root: '/home/ada/projects/my-synth',
+    hlg: { halugraph: '0.1.0', name: 'Synth ✨', description: '', main: 'main' },
+    version: '0.1.0',
+    url: 'http://127.0.0.1:41233/',
+    previewBaseUrl: PUBLIC,
+    socket: '/home/ada/projects/my-synth/util/halugraph.sock',
+    pid: 1,
+    hosted: { ...HOSTED, localPreviewBaseUrl: LOCAL },
+  };
+  /** spec §13.7 "Agent texts", compile step 9 — the same sentence in both dialects. */
+  const STEP_9 = `9. The build will be served inside this workspace at ${LOCAL}${ID}/ (and as the latest build at ${LOCAL}latest/) — test it there with curl or Playwright, where your sandbox allows local connections; halugraph copies it to agents/compiles/build/latest/ itself. The artist sees it in the Preview panel at ${PUBLIC}${ID}/; that address opens only in their signed-in browser, never from this workspace.`;
+  /** spec §13.7 "Agent texts", the hello line after "Connected to …". */
+  const HELLO_LINE = `Builds are served inside this workspace at ${LOCAL} (hosted.localPreviewBaseUrl) — test them there. The artist's preview address (previewBaseUrl, ${PUBLIC}) opens only in their signed-in browser, never from this workspace.`;
+  const event = (extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) => ({ compileId: ID, graph: 'synth/voice', paths: compilePaths(ID), diagnostics: [diag(1)], previewUrl: `/preview/${ID}/`, ...extra });
+  const hostedCompile = (dialect: 'cli' | 'mcp', extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) =>
+    compileInstructions(event(extra), { dialect, url: project.url, previewBaseUrl: PUBLIC, localPreviewBaseUrl: LOCAL, root: project.root, attachments: { reference: 1, embed: 1 } });
+
+  it('compile step 9 is exactly the spec sentence, the same line in cli and mcp; every other line is unchanged', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const extra of [{}, { previous: PREV }, { previous: PREV, seededFrom: PREV }]) {
+        const text = hostedCompile(dialect, extra);
+        const lines = text.split('\n');
+        expect(lines.filter((l) => l.startsWith('9. ')), dialect).toEqual([STEP_9]);
+        expect(text).toContain('where your sandbox allows local connections');
+        // the same text with the old (public-only) context differs only in step 9
+        const before = compileInstructions(event(extra), { dialect, url: project.url, previewBaseUrl: PUBLIC, root: project.root, attachments: { reference: 1, embed: 1 } }).split('\n');
+        expect(lines.length).toBe(before.length);
+        const differing = lines.flatMap((l, i) => (l === before[i] ? [] : [i]));
+        expect(differing.map((i) => lines[i])).toEqual([STEP_9]);
+      }
+    }
+  });
+
+  it('the agent is told to test at the local address only: the public one appears once, as the artist’s, never as a place to fetch', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const text = hostedCompile(dialect);
+      expect(text.split(PUBLIC).length - 1, dialect).toBe(1);
+      expect(text).toContain(`${LOCAL}${ID}/`);
+      expect(text).toContain(`${LOCAL}latest/`);
+      expect(text).not.toContain(`${PUBLIC}latest/`);
+    }
+  });
+
+  it('hello: one more line right after "Connected to …", the same in both dialects, naming both fields; nothing else changes', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const agentName of ['Claude Code', 'Codex', undefined]) {
+        const lines = helloInstructions({ project, pendingEvents: 1, openDialogs: 1, agentName, dialect }).split('\n');
+        expect(lines[0]).toMatch(/^Connected to halugraph /);
+        expect(lines[1], `${dialect} ${agentName}`).toBe(HELLO_LINE);
+        expect(lines[1]).toContain('hosted.localPreviewBaseUrl');
+        expect(lines[1]).toContain('previewBaseUrl');
+        // the same project without the local address (an older hosted server): exactly that line less
+        const { localPreviewBaseUrl: _local, ...older } = project.hosted!;
+        const before = helloInstructions({ project: { ...project, hosted: older }, pendingEvents: 1, openDialogs: 1, agentName, dialect }).split('\n');
+        expect([lines[0], ...lines.slice(2)]).toEqual(before);
+      }
+    }
+  });
+
+  it('local mode and an older hosted server get no hosted line', () => {
+    const { hosted: _h, ...local } = project;
+    for (const dialect of ['cli', 'mcp'] as const) {
+      expect(helloInstructions({ project: { ...local, previewBaseUrl: 'http://127.0.0.1:4748/preview/' }, pendingEvents: 0, dialect })).not.toMatch(/inside this workspace|localPreviewBaseUrl/);
+      expect(helloInstructions({ project: { ...project, hosted: HOSTED }, pendingEvents: 0, dialect })).not.toMatch(/inside this workspace|localPreviewBaseUrl/);
+      expect(compileInstructions(event(), { dialect, url: project.url, previewBaseUrl: PUBLIC })).not.toMatch(/inside this workspace/);
+    }
+  });
+
+  it('the hosted MCP texts never name the command-line client', () => {
+    for (const text of [hostedCompile('mcp'), hostedCompile('mcp', { previous: PREV, seededFrom: PREV }), helloInstructions({ project, pendingEvents: 2, openDialogs: 1, agentName: 'Codex', dialect: 'mcp' })]) {
+      const rest = text.split(MCP_PROCESS_NOTE).join('');
+      expect(rest, text).not.toContain(CLIENT);
+      expect(rest).not.toContain('halugraph-client');
+    }
   });
 });

@@ -129,22 +129,42 @@ export function profile(id: number, login: string, seq = id, projects: ProjectRe
   };
 }
 
-export function memoryUserStore(initial: UserProfile[] = []): UserStore & { profiles: Map<number, UserProfile>; writes: number } {
+/** How often each lookup of `memoryUserStore` was called (preview access: no store call without a valid cookie). */
+export interface UserStoreCalls {
+  get: number;
+  byLogin: number;
+  byPreviewId: number;
+  ownPreview: number;
+}
+
+export function memoryUserStore(initial: UserProfile[] = []): UserStore & { profiles: Map<number, UserProfile>; writes: number; calls: UserStoreCalls } {
   const profiles = new Map(initial.map((p) => [p.id, structuredClone(p)]));
   const store = {
     profiles,
     writes: 0,
+    calls: { get: 0, byLogin: 0, byPreviewId: 0, ownPreview: 0 } as UserStoreCalls,
     async get(id: number) {
+      store.calls.get++;
       const p = profiles.get(id);
       return p ? structuredClone(p) : null;
     },
     async byLogin(login: string) {
+      store.calls.byLogin++;
       for (const p of profiles.values()) if (p.login === login.toLowerCase()) return structuredClone(p);
       return null;
     },
     async byPreviewId(previewId: string) {
+      store.calls.byPreviewId++;
       for (const p of profiles.values())
         for (const r of Object.values(p.projects)) if (r.previewId === previewId) return { user: structuredClone(p), project: structuredClone(r) };
+      return null;
+    },
+    /** Spec §13.7 Preview access: no clone, like the real store's warm path. */
+    async ownPreview(userId: number, previewId: string) {
+      store.calls.ownPreview++;
+      const p = profiles.get(userId);
+      if (!p) return null;
+      for (const r of Object.values(p.projects)) if (r.previewId === previewId) return { slug: r.slug, login: p.login };
       return null;
     },
     async upsertOnLogin(identity: GithubIdentity) {
@@ -269,6 +289,10 @@ export function fakeSessions(): SessionStore & { ended: { userId: number; reason
     },
     async list(userId: number) {
       return [session(userId)];
+    },
+    async peek(publicId: string) {
+      const m = /^s-(\d+)$/.exec(publicId);
+      return m ? session(Number(m[1]), publicId) : null;
     },
     onEnded: () => () => {},
   };

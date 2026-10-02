@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -6,10 +7,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseAcl } from '../auth/acl';
+import { cloudConfigProblem, sameSite } from '../config';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { verifyPassword } from '../auth/passwords';
 import { parseHlgYaml } from '../../shared/yaml';
-import { defaultAclYaml, descendantProcesses, freePort, HARNESS_PASSWORD_N, harnessConfig, passwordAclYaml, retainedArrayBuffers, seedTemplateRepo, startCloudHarness, startPauseRelay, waitForStall, type HarnessTemplate } from './harness';
+import {
+  defaultAclYaml,
+  descendantProcesses,
+  freePort,
+  HARNESS_PASSWORD_N,
+  harnessConfig,
+  passwordAclYaml,
+  retainedArrayBuffers,
+  seedTemplateRepo,
+  startCloudHarness,
+  startPauseRelay,
+  waitForStall,
+  type CloudHarness,
+  type HarnessSession,
+  type HarnessTemplate,
+} from './harness';
+import type { FakeGithub } from './fakeGithub';
 
 const linuxOnly = process.platform === 'win32';
 
@@ -81,6 +99,18 @@ describe('harness configuration', () => {
     expect(o.capacity).toMatchObject({ maxConcurrentJobs: 1, maxRunningWorkspaces: 6 });
   });
 
+  it('previewSameSite: previews on <id>.hlg.localhost — the public host\'s own site, like ornio (spec §13.7, §13.11)', () => {
+    const same = harnessConfig({ port: 4321, dataDir: '/tmp/d d', aclPath: '/tmp/acl.yaml', githubUrl: 'http://127.0.0.1:9', previewSameSite: true });
+    expect(same).toMatchObject({ publicUrl: 'http://hlg.localhost:4321', previewDomain: 'hlg.localhost', previewSameSite: true, previewPort: 4321 });
+    // the configuration's own same-site rule agrees (cloud.yaml would need preview_same_site: true for it)
+    expect(sameSite('hlg.localhost', same.previewDomain)).toBe(true);
+    expect(cloudConfigProblem(same)).toBeNull();
+    for (const cross of [harnessConfig({ port: 4321, dataDir: '/d', aclPath: '/a', githubUrl: 'http://127.0.0.1:9' }), harnessConfig({ port: 4321, dataDir: '/d', aclPath: '/a', githubUrl: 'http://127.0.0.1:9', previewSameSite: false })]) {
+      expect(cross).toMatchObject({ previewDomain: 'hlgpv.localhost', previewSameSite: false });
+      expect(sameSite('hlg.localhost', cross.previewDomain)).toBe(false);
+    }
+  });
+
   it('finds free ports', async () => {
     const p = await freePort();
     expect(p).toBeGreaterThan(0);
@@ -104,6 +134,97 @@ describe.skipIf(linuxOnly)('the harness — cloud mode is Linux-only (spec §13)
     }
     expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
   }, 60_000);
+});
+
+/** A project record for `s`'s user with this preview id, written straight into the profile (no workspace is started). */
+async function seedPreview(h: CloudHarness<FakeGithub | null>, s: HarnessSession, previewId: string, slug = 'synth'): Promise<void> {
+  const me = (await s.get('/_/api/me')).json() as { user: { id: number } };
+  const projectId = createHash('sha256').update(previewId).digest('hex').slice(0, 12);
+  await h.gateway.deps.users.update(me.user.id, (p) => ({ ...p, projects: { ...p.projects, [projectId]: { id: projectId, slug, previewId, createdAt: '2026-10-02T00:00:00.000Z' } } }));
+}
+
+describe.skipIf(linuxOnly)('preview hosts of the harness (spec §13.7, §13.11) — cloud mode is Linux-only (spec §13)', () => {
+  it('previewSameSite puts previews on <id>.hlg.localhost, the default on <id>.hlgpv.localhost; the gateway serves both as preview hosts', async () => {
+    for (const previewSameSite of [false, true]) {
+      const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }], previewSameSite });
+      try {
+        const id = 'a'.repeat(16);
+        const domain = previewSameSite ? 'hlg.localhost' : 'hlgpv.localhost';
+        expect(h.config).toMatchObject({ publicUrl: h.url, previewDomain: domain, previewSameSite });
+        expect(h.previewHost(id)).toBe(`${id}.${domain}:${h.port}`);
+        expect(h.previewOrigin(id)).toBe(`http://${id}.${domain}:${h.port}`);
+        // a preview host takes only GET and HEAD, and has no API (spec §13.7) …
+        const post = await h.request({ method: 'POST', path: '/', host: h.previewHost(id), headers: { 'content-type': 'application/json' }, body: '{}' });
+        expect([post.status, post.headers.allow]).toEqual([405, 'GET, HEAD']);
+        const alice = await h.signIn('alice');
+        expect((await h.request({ path: '/_/api/me', host: h.previewHost(id), cookie: alice.cookie })).status).toBe(404);
+        // … while the public host stays the main site
+        expect((await alice.get('/_/api/me')).status).toBe(200);
+      } finally {
+        await h.close();
+      }
+    }
+  }, 120_000);
+
+  it('previewStart: a navigation without a cookie → 302 to the hand-off with a signed state cookie (h = its SHA-256), r as asked (spec §13.7)', async () => {
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }] });
+    try {
+      const id = 'a'.repeat(16);
+      const s = await h.previewStart(id, '/preview/x/?a=b');
+      expect(s.response.status).toBe(302);
+      expect(s.response.headers['referrer-policy']).toBe('no-referrer');
+      expect(s.stateCookie).toMatch(/^hlg_preview_state=1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+      const u = new URL(s.handoffUrl);
+      expect([u.origin, u.pathname]).toEqual([h.url, '/_/preview-handoff']);
+      expect([...u.searchParams.keys()].sort()).toEqual(['h', 'id', 'r']);
+      expect(u.searchParams.get('id')).toBe(id);
+      expect(u.searchParams.get('r')).toBe('/preview/x/?a=b');
+      expect(u.searchParams.get('h')).toBe(createHash('sha256').update(s.stateCookie.slice(s.stateCookie.indexOf('=') + 1)).digest('base64url'));
+      // the Preview frame's start is the same; the default path is the latest build
+      const f = await h.previewStart(id, undefined, { dest: 'iframe' });
+      expect(new URL(f.handoffUrl).searchParams.get('r')).toBe('/preview/latest/');
+      expect(f.stateCookie).not.toBe(s.stateCookie);
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
+
+  it('previewAccess: the owner gets the access cookie (top-level and in the frame, both setups, both auth kinds); another user and an admin get the hand-off\'s 404 (spec §13.7)', async () => {
+    const setups = [
+      { auth: 'github', previewSameSite: false },
+      { auth: 'github', previewSameSite: true },
+      { auth: 'password', previewSameSite: true },
+    ] as const;
+    for (const setup of setups) {
+      const h = await startCloudHarness({ ...setup, users: [{ id: 1001, login: 'alice', password: 'alice-password' }, { id: 1002, login: 'bob', password: 'bob-password' }], admins: ['alice'] });
+      try {
+        const alice = await h.signIn('alice');
+        const bob = await h.signIn('bob');
+        const mine = 'alicepreview2345';
+        const bobs = 'bobpreview234567';
+        await seedPreview(h, alice, mine);
+        await seedPreview(h, bob, bobs);
+        for (const dest of ['document', 'iframe'] as const) {
+          const nav = { 'sec-fetch-site': dest === 'document' ? 'none' : setup.previewSameSite ? 'same-site' : 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': dest };
+          const a = await h.previewAccess(alice, mine, '/preview/latest/?x=1', { dest });
+          expect(a.cookie, JSON.stringify(setup)).toMatch(/^hlg_preview=1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+          expect(a.doneMarker).toMatch(/^hlg_preview_state=1\./);
+          expect(a.location).toBe('/preview/latest/?x=1');
+          expect(a.hops.map((r) => r.status)).toEqual([302, 302, 302]);
+          for (const hop of a.hops) expect([hop.headers['referrer-policy'], hop.headers['cache-control']]).toEqual(['no-referrer', 'private, no-store']);
+          // with the cookie the preview host goes on to the project — asleep, since nothing runs — never back to the start
+          expect((await h.request({ path: '/preview/latest/', host: h.previewHost(mine), cookie: a.cookie, headers: nav })).status).toBe(503);
+          expect((await h.request({ path: '/preview/latest/', host: h.previewHost(mine), headers: nav })).status).toBe(302);
+        }
+        // not the owner: the same 404 as an unknown id, for another user and for an admin
+        await expect(h.previewAccess(bob, mine)).rejects.toThrow(/hand-off .* answered 404/);
+        await expect(h.previewAccess(alice, bobs)).rejects.toThrow(/hand-off .* answered 404/);
+        await expect(h.previewAccess(alice, 'c'.repeat(16))).rejects.toThrow(/hand-off .* answered 404/);
+      } finally {
+        await h.close();
+      }
+    }
+  }, 120_000);
 });
 
 describe.skipIf(linuxOnly)('template repositories of the harness (spec §13.8, §13.11) — cloud mode is Linux-only (spec §13)', () => {

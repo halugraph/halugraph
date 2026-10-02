@@ -21,6 +21,8 @@ import { WORKSPACE_KEY_HEADER } from './protocol';
 import type { CommandFor } from './runner';
 import { startSupervisor, type RunningSupervisor } from './supervisor';
 
+/** `hosted.localPreviewBaseUrl`: the project server's own preview listener (spec §13.7 Preview access), set by it alone. */
+const LOCAL_PREVIEW = expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
 const POSIX = process.platform !== 'win32';
 const LINUX = process.platform === 'linux';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -146,7 +148,8 @@ describe.skipIf(!POSIX)('supervisor with real project servers (cloud mode is Lin
     const info = await call('GET', '/p/my-synth/api/project', { headers: { origin: ORIGIN } });
     expect(info.status).toBe(200);
     expect(info.json.root).toBe(fs.realpathSync(path.join(home, 'projects', 'my-synth')));
-    expect(info.json.hosted).toEqual(START('my-synth').hosted);
+    // the supervisor's hosted info, plus what only the project server knows: its own preview listener (spec §13.7)
+    expect(info.json.hosted).toEqual({ ...START('my-synth').hosted, localPreviewBaseUrl: LOCAL_PREVIEW });
     expect(info.json.previewBaseUrl).toBe(START('my-synth').previewBaseUrl);
     expect(info.json.url).toBe(`http://127.0.0.1:${started.json.port}/`);
     // a foreign Origin is still refused by the project server itself
@@ -244,7 +247,7 @@ describe.skipIf(!POSIX)('supervisor with real project servers (cloud mode is Lin
     const started = await call('POST', '/control/projects/own-push/start', { json: { ...opts, hosted: { ...opts.hosted, push: 'workspace' }, push: 'workspace' } });
     expect(started.status, JSON.stringify(started.json)).toBe(200);
     const info = await call('GET', '/p/own-push/api/project', { headers: { origin: ORIGIN } });
-    expect(info.json.hosted).toEqual({ ...opts.hosted, push: 'workspace' });
+    expect(info.json.hosted).toEqual({ ...opts.hosted, push: 'workspace', localPreviewBaseUrl: LOCAL_PREVIEW });
     // in gateway mode this is 409 no-target ("remotes are added in local mode only"); here the project server adds it
     const bare = path.join(dir, 'own remote.git');
     git(dir, 'init', '--bare', '--quiet', bare);
@@ -254,7 +257,7 @@ describe.skipIf(!POSIX)('supervisor with real project servers (cloud mode is Lin
     // auth: github (no push field): the gateway's mode, as before
     await call('POST', '/control/projects', { json: { slug: 'app-push' } });
     expect((await call('POST', '/control/projects/app-push/start', { json: START('app-push') })).status).toBe(200);
-    expect((await call('GET', '/p/app-push/api/project', { headers: { origin: ORIGIN } })).json.hosted).toEqual(START('app-push').hosted);
+    expect((await call('GET', '/p/app-push/api/project', { headers: { origin: ORIGIN } })).json.hosted).toEqual({ ...START('app-push').hosted, localPreviewBaseUrl: LOCAL_PREVIEW });
     const refused = await call('POST', '/p/app-push/api/git/remote', { json: { url: bare }, headers: { origin: ORIGIN } });
     expect(refused.status).toBe(409);
     expect(refused.json.code).toBe('no-target');

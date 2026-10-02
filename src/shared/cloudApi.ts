@@ -17,6 +17,23 @@ export const SESSION_COOKIE_DEV = 'hlg_session';
 export const LOGIN_COOKIE_SECURE = '__Host-halugraph-login';
 export const LOGIN_COOKIE_DEV = 'hlg_login';
 
+/**
+ * Preview access (spec §13.7 Preview access): the cookies of a preview host `<preview-id>.<preview_domain>`, host-only
+ * and set only by the gateway — the **access cookie** (bound to one session, one user and one preview id) and the
+ * signed **state cookie** of a hand-off (replaced by a done marker after a successful callback). `__Host-` names over
+ * https, plain names over http (development only), as for the session cookie.
+ */
+export const PREVIEW_COOKIE_SECURE = '__Host-halugraph-preview';
+export const PREVIEW_COOKIE_DEV = 'hlg_preview';
+export const PREVIEW_STATE_COOKIE_SECURE = '__Host-halugraph-preview-state';
+export const PREVIEW_STATE_COOKIE_DEV = 'hlg_preview_state';
+/** The hand-off's main-site step (public host, GET only): `?id=<preview-id>&h=<state hash>&r=<path>`. */
+export const PREVIEW_HANDOFF_PATH = '/_/preview-handoff';
+/** The callback on the preview host (GET only): `?t=<token>&r=<path>` → sets the access cookie, 302 to `r`. */
+export const PREVIEW_CALLBACK_PATH = '/_/preview-auth';
+/** The denied page on the preview host: `?r=<path>` → "This preview could not be opened" (no token in its URL). */
+export const PREVIEW_DENIED_PATH = '/_/preview-denied';
+
 /** Header between the gateway and a workspace's supervisor (spec §13.1). */
 export const WORKSPACE_KEY_HEADER = 'x-halugraph-workspace-key';
 /** Header Apache sets from `CF-Connecting-IP` (spec §13.9); for rate limits and the audit log only. */
@@ -263,6 +280,31 @@ export interface AdminAuditResponse {
 }
 
 /**
+ * `POST /_/api/preview-handoff` (spec §13.7 Preview access, the **completion**): the UI page finishes a hand-off its
+ * Preview frame could not, with the three parameters it read from the frame's `/_/preview-handoff` URL. JSON with the
+ * request checks of §13.3. 400 bad parameters (a bad `r` included), 401 signed out, 403 access removed, 404
+ * `not-found` (not the owner, admins included), 429 `cloud-rate-limited` (the `preview-handoff` bucket, shared with
+ * the hand-off).
+ */
+export interface CloudPreviewHandoffRequest {
+  /** The preview id (`PREVIEW_ID_RE`). */
+  id: string;
+  /** The state hash: base64url(SHA-256(the frame's state cookie)), 43 characters. */
+  h: string;
+  /** The path to land on, on the preview host (`safePreviewPath`, ≤ 600 characters). */
+  r: string;
+}
+
+/**
+ * 200 (`Cache-Control: no-store`): `url` is the callback (`<preview origin>/_/preview-auth?t=…&r=…`) on the gateway
+ * record's preview origin, with a single-use token bound to `h` — useless anywhere but the frame that holds the state
+ * cookie. The UI sets the frame's `src` to it only when it is on the frame's own preview origin with that path.
+ */
+export interface CloudPreviewHandoffResponse {
+  url: string;
+}
+
+/**
  * Routes of the gateway API (spec §13.2). Mutating routes need the request checks of §13.3; long ones answer 202
  * with an operation.
  */
@@ -284,6 +326,8 @@ export const CLOUD_ROUTES = {
   restartWorkspace: 'POST /_/api/workspace/restart',
   operation: 'GET /_/api/operations/<id>',
   githubRepos: 'GET /_/api/github/repos',
+  /** The Preview panel's completion of a hand-off (spec §13.7 Preview access); the project UI calls it, never the dashboard. */
+  previewHandoff: 'POST /_/api/preview-handoff',
   adminOverview: 'GET /_/api/admin/overview',
   adminAudit: 'GET /_/api/admin/audit',
   adminStopWorkspace: 'POST /_/api/admin/users/<id>/stop',

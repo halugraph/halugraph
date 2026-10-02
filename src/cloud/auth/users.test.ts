@@ -164,6 +164,55 @@ describe.skipIf(WIN)('user store (spec §13.3: identity is the numeric GitHub id
     expect(await s.byPreviewId('NOT-AN-ID')).toBeNull();
   });
 
+  it('ownPreview: the slug and login of the user\'s own project with that preview id; null for anyone else\'s, an unknown user, a rotated id (spec §13.7)', async () => {
+    const s = store();
+    ok(await s.upsertOnLogin({ id: 7, login: 'a' }));
+    ok(await s.upsertOnLogin({ id: 8, login: 'b' }));
+    const mine = { id: '0123456789ab', slug: 'synth', previewId: 'abcdefghijklmnop', createdAt: '2026-10-01T00:00:00.000Z' };
+    const theirs = { id: '0123456789ac', slug: 'drums', previewId: 'bbbbbbbbbbbbbbbb', createdAt: '2026-10-01T00:00:00.000Z' };
+    await s.update(7, (cur) => ({ ...cur, projects: { [mine.id]: mine } }));
+    await s.update(8, (cur) => ({ ...cur, projects: { [theirs.id]: theirs } }));
+    expect(await s.ownPreview!(7, mine.previewId)).toEqual({ slug: 'synth', login: 'a' });
+    expect(await s.ownPreview!(7, theirs.previewId)).toBeNull();
+    expect(await s.ownPreview!(8, mine.previewId)).toBeNull();
+    expect(await s.ownPreview!(9, mine.previewId)).toBeNull();
+    for (const bad of ['ABCDEFGHIJKLMNOP', '../../etc/passwd', '', 'abcdefghijklmnopq']) expect(await s.ownPreview!(7, bad), bad).toBeNull();
+    // rotated: the old id is nobody's at once, the new one is the owner's
+    await s.update(7, (cur) => ({ ...cur, projects: { [mine.id]: { ...mine, previewId: 'cccccccccccccccc' } } }));
+    expect(await s.ownPreview!(7, mine.previewId)).toBeNull();
+    expect(await s.ownPreview!(7, 'cccccccccccccccc')).toEqual({ slug: 'synth', login: 'a' });
+    // trashed (the record is gone) and a profile that cannot be read: null, never a throw
+    await s.update(7, (cur) => ({ ...cur, projects: {} }));
+    expect(await s.ownPreview!(7, 'cccccccccccccccc')).toBeNull();
+    fs.writeFileSync(profileFile(8), '{oops');
+    expect(await s.ownPreview!(8, theirs.previewId)).toBeNull();
+  });
+
+  it('ownPreview costs one stat on a warm cache and clones nothing; another process\'s edit is seen at once', async () => {
+    const s = store();
+    ok(await s.upsertOnLogin({ id: 7, login: 'a' }));
+    const rec = { id: '0123456789ab', slug: 'synth', previewId: 'abcdefghijklmnop', createdAt: '2026-10-01T00:00:00.000Z' };
+    await s.update(7, (cur) => ({ ...cur, projects: { [rec.id]: rec } }));
+    expect(await s.ownPreview!(7, rec.previewId)).not.toBeNull(); // warms the cache
+    const stats = vi.spyOn(fsp, 'stat');
+    const reads = vi.spyOn(fsp, 'readFile');
+    const clones = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      for (let i = 0; i < 10; i++) expect(await s.ownPreview!(7, rec.previewId)).toEqual({ slug: 'synth', login: 'a' });
+      expect(stats.mock.calls.length).toBe(10);
+      expect(reads).not.toHaveBeenCalled();
+      expect(clones).not.toHaveBeenCalled();
+      // the host CLI (another process) rotates it: the next call sees the file changed
+      const other = createUserStore({ dataDir, clock: fakeClock() });
+      await other.update(7, (cur) => ({ ...cur, projects: { [rec.id]: { ...rec, previewId: 'dddddddddddddddd' } } }));
+      expect(await s.ownPreview!(7, rec.previewId)).toBeNull();
+    } finally {
+      stats.mockRestore();
+      reads.mockRestore();
+      clones.mockRestore();
+    }
+  });
+
   it('sees edits made by another process (the host CLI)', async () => {
     const s = store();
     const p = ok(await s.upsertOnLogin({ id: 7, login: 'a' })).profile;

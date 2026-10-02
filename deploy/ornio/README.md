@@ -315,6 +315,12 @@ sudo systemctl start halugraph-workspaces.service
 Later releases are the same first line. Running workspaces keep their image until their next start (the UI offers
 "Restart workspace"); `halugraph-cloud workspaces stop --outdated --grace 10m` moves them after a banner.
 
+**Previews are private** (spec §13.7 Preview access): the gateway turns preview access on at once, for every project,
+when a release that has it starts. Workspaces still on an older image tell their agents the public preview address,
+which now answers an agent 401 (the page names the workspace-local address, `hosted.localPreviewBaseUrl`); they learn
+the local address when they restart — the users' own **Restart workspace**, or, **with the host owner's approval**,
+`sudo halugraph-cloud workspaces stop --outdated --grace 10m`.
+
 **Volume maintenance and restarts.** A `volume check --repair` or `volume shrink` runs inside wsd, and a `resize2fs`
 cut short corrupts the user's only copy of their data. So a stop of wsd (a release, `systemctl restart`,
 `systemctl stop`) waits for it: systemd sends SIGTERM to wsd only (`KillMode=mixed`), wsd stops serving, says in the
@@ -336,7 +342,9 @@ started — with "do not reboot or power off the host now"; it warns too while w
 `journalctl -u halugraph-wsd` shows a stop that waits. Cutting a repair short (`sudo systemctl kill halugraph-wsd`, or a forced shutdown) is the
 operator's call — an interrupted shrink leaves the volume for `volume check <login> --repair`.
 
-**Rollback** (the previous release and its image are still there). **Needs the host owner's approval.**
+**Rollback** (the previous release and its image are still there). **Needs the host owner's approval.** Rolling
+back to a release from before preview access reopens previews to anyone who has a link (capability URLs again) until
+the next release.
 
 ```sh
 ls /opt/halugraph/releases
@@ -376,6 +384,12 @@ Both zones (`halugraph.com` and `halugraph-preview.com`, spec §13.7, §13.9):
 * **Cache Rules**: one rule "bypass cache" in `halugraph.com` for
   `not (http.host eq "halugraph.com" and (starts_with(http.request.uri.path, "/_/ui/") or starts_with(http.request.uri.path, "/_/dash/")))`,
   and one in the preview zone for everything (`true`). The gateway marks only `/_/ui/…` and `/_/dash/…` cacheable.
+* **No rule that caches may match a preview host** — no "Cache Everything", no Edge Cache TTL that overrides the
+  origin, no Page Rule or Cache Rule that caches `*.halugraph-preview.com` (or `*.halugraph.com` with previews on the
+  main domain). A preview opens only for its owner (spec §13.7 Preview access); that rests on its
+  `Cache-Control: private, no-store`, and Cloudflare's cache key ignores cookies, so a cached preview would reach
+  anyone. The bypass rules above are the right ones (with previews on `*.halugraph.com`, the first one already bypasses
+  them: their host is not `halugraph.com`). Step 10 checks it.
 * Limits that shape halugraph: the free plan's 100 MB request body (`max_attachment_mb` ≤ 95) and 100 s response
   time (the gateway answers within 95 s).
 
@@ -432,7 +446,8 @@ journalctl -u halugraph-gateway -u halugraph-wsd -n 50 --no-pager
 curl -fsS https://halugraph.com/_/health; echo
 curl -sI https://halugraph.com/_/health | grep -iE '^(HTTP|cf-ray|cache-control)'
 curl -sI https://halugraph.com/_/api/me | grep -iE '^(HTTP|cf-cache-status)'               # 401, never HIT
-curl -sI https://abcdefghijklmnop.halugraph-preview.com/preview/ | grep -iE '^(HTTP|cf-ray)'  # the gateway's 404 page
+curl -sI https://abcdefghijklmnop.halugraph.com/preview/ | grep -iE '^(HTTP|cf-ray|cache-control|cf-cache-status)'          # previews on the main domain (ornio's cf-ranges demo): 401 (no preview cookie, the same for every id), private, no-store; never HIT
+curl -sI https://abcdefghijklmnop.halugraph-preview.com/preview/ | grep -iE '^(HTTP|cf-ray|cache-control|cf-cache-status)'  # previews on a separate preview domain: the same
 curl -sv --connect-timeout 5 --resolve halugraph.com:443:<the host's public address> https://halugraph.com/_/health 2>&1 | grep -iE 'alert|certificate required|HTTP/'   # direct to the origin: the handshake fails
 ```
 
@@ -477,8 +492,12 @@ afterwards.
       target picker).
 - [ ] Claude Code signs in inside the workspace (its sign-in URL, the code pasted back) and Codex with
       `codex login --device-auth`.
-- [ ] A compile runs; its preview opens on `https://<id>.halugraph-preview.com/preview/…` and on a phone; rotating the
-      preview link makes the old one 404.
+- [ ] A compile runs; its preview opens in the Preview panel and on a phone after signing in there; another account
+      gets 404; rotating makes the old link 404; a hashed preview asset fetched without the cookie answers 401 with
+      `cf-cache-status` DYNAMIC or BYPASS: in the browser that shows the build, copy a hashed asset's URL from the
+      developer tools (`…/preview/<id>/assets/index-<hash>.js`), then
+      `curl -s -o /dev/null -D - '<that URL>' | grep -iE '^(HTTP|cf-cache-status|cache-control)'` — 401, never 200,
+      never HIT (spec §13.7 Preview access).
 - [ ] Connect a real **private** repository (create, install the app on it only, pick it); Push; the commit is on
       GitHub; Pull and merge after an edit on GitHub; "New project from GitHub" imports it.
 - [ ] Leave the project idle for `idle.stop_after_min`: the workspace stops; opening the project starts it again.

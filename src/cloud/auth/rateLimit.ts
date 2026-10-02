@@ -10,6 +10,7 @@
  * | `ws` | session public id | WebSocket upgrades: burst 32, then 32 per minute (the cap of 32 *open* sockets per session is counted by the core) |
  * | `not-found` | client IP | unauthenticated 404s: 120 per minute |
  * | `preview` | client IP | 600 preview requests per minute |
+ * | `preview-handoff` | session public id | preview hand-offs and completions together: 30 per minute, burst 30 (spec §13.7 Preview access) |
  *
  * The buckets keyed by client IP (`login`, `not-found`, `preview`) key an IPv6 client by its /64 (`ipRateKey`): one
  * host usually holds a whole /64, so a new interface id per request must not buy a fresh bucket. `login` is
@@ -69,6 +70,7 @@ export const RATE_RULES: Readonly<Record<RateBucket, RateRule>> = {
   ws: { capacity: 32, refillPerSec: 32 / 60 },
   'not-found': { capacity: 120, refillPerSec: 2 },
   preview: { capacity: 600, refillPerSec: 10 },
+  'preview-handoff': { capacity: 30, refillPerSec: 30 / 60 },
 };
 
 /** Login starts and callbacks per network (on top of `login`'s per-/64 or per-address rule). */

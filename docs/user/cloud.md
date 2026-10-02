@@ -8,15 +8,16 @@ that may sign in. (A halugraph site set up for a demo or a workshop may sign you
 password instead: see [Password sign-in (demos)](#password-sign-in-demos).)
 
 ```
- your browser                       halugraph.com
- ┌───────────────────┐  https   ┌───────────────────────────────────────┐
- │ dashboard         │ ───────▶ │ sign-in · dashboard · your workspace: │
- │ project pages     │          │ projects, terminals, agents, builds   │
- │ previews (phone!) │ ◀─────── │                                       │
- └───────────────────┘          └───────────────────────────────────────┘
-                                                │ Push
-                                                ▼
-                                   your GitHub repository
+ your browser                              halugraph.com
+ ┌──────────────────────────┐  https   ┌───────────────────────────────────────┐
+ │ dashboard                │ ───────▶ │ sign-in · dashboard · your workspace: │
+ │ project pages            │          │ projects, terminals, agents, builds   │
+ │ previews (only you;      │ ◀─────── │                                       │
+ │  phone after signing in) │          │                                       │
+ └──────────────────────────┘          └───────────────────────────────────────┘
+                                                       │ Push
+                                                       ▼
+                                          your GitHub repository
 ```
 
 Everything in the other pages of this guide works here too. This page is about what is different.
@@ -266,21 +267,46 @@ To make room: **Delete old compiles…** in the [Compiles panel](compiling-and-p
 compile keeps a copy of the app and its `node_modules`), delete projects you no longer need, and
 **Empty trash** on the dashboard.
 
-## Previews are capability links
+## Previews are private
 
-Each project's builds have their own address, e.g.
-`https://k3x7p2q5m4w7z6t2.halugraph-preview.com/preview/latest/` — a separate site, so a generated app
-can never touch your halugraph.com account. **Whoever has the link can open the builds** while the
-project runs: handy for trying an app on your phone, or showing it to a friend.
+Each project's builds have their own address — on halugraph.com e.g.
+`https://k3x7p2q5m4w7z6t2.halugraph.com/preview/latest/`; a halugraph site may also keep its previews
+on a domain of their own, such as `<id>.halugraph-preview.com`. **Only you can open it** — in a
+browser where you are signed in to halugraph — while the project runs.
 
-* Share a preview link only with people who may see that project. It shows that one project only.
+* **In halugraph** the **Preview** panel shows the build in a frame that cannot take over your halugraph
+  tab, and **Open in a new tab** opens the same address in a tab of its own. You are never asked for
+  your password again for a preview: halugraph opens it for you with the sign-in you already have.
+* **On your phone** (or any other device), sign in to halugraph there first, then open the link — copy
+  it with the Preview panel's copy button (*Copy the testing URL (on your phone, sign in to halugraph
+  there first)*) or from the dashboard. Not signed in yet, the link takes you to the sign-in and, once
+  you are signed in, back to the build. While you stay signed in there, it never asks again.
+* **Nobody else can open it.** Someone you send the link to who is not signed in to halugraph is asked
+  to sign in, and gets no further without your account. Any other signed-in account — an
+  administrator’s included — gets *There is no such preview.*, the same as for an address that does
+  not exist. A preview link is not for sharing. To show an app to other people, publish it, where your
+  halugraph site offers publishing.
+* **Signing out ends it.** **Sign out**, **Sign out everywhere**, or a session that ended (it expired,
+  or you were signed out by the person who runs the site) closes your previews in that browser too:
+  their next page or request asks you to sign in again.
 * The dashboard shows a project's link under **Preview link…** in its **⋮** menu (**Copy link**
-  copies it). When a link went too far, **Rotate link…** there gives the project a new one: old links
-  stop working at once.
+  copies it). **Rotate link…** there gives the project a new address: the current link stops working
+  at once, also in tabs that have it open, and a running project restarts, so the Preview panel uses
+  the new link. Links you shared before previews became private stopped working for other people
+  anyway; rotating retires the old address for good.
 * A preview of a stopped workspace says *this preview is asleep — open the project to wake it*;
   previews never start a workspace on their own.
-* Inside halugraph the **Preview** panel shows the build in a frame that cannot take over your
-  halugraph tab.
+* **The agent** cannot open the address you see: it is not signed in to halugraph. Inside your
+  workspace it tests builds at the project's own local address, `http://127.0.0.1:<port>/preview/`
+  (`hosted.localPreviewBaseUrl`), which halugraph tells it with every compile. If it tries your address
+  anyway it gets *Open this preview from halugraph*, which points it to `hosted.localPreviewBaseUrl`. An
+  agent started before halugraph.com was updated still knows only your address, and its project has no
+  such address yet: restart the workspace ([Updates](#your-workspace)).
+* **Safari** works in the Preview panel where the previews share the site's own domain, as on
+  halugraph.com (`https://<id>.halugraph.com`). On a site that keeps its previews on a domain of their
+  own (like `<id>.halugraph-preview.com`), Safari keeps no cookies for a frame from another site, so
+  the Preview panel ends at *This preview could not be opened* — **Open in a new tab** there works.
+  See [Troubleshooting](troubleshooting.md#a-preview-does-not-open-halugraphcom).
 
 ## Privacy and backups
 

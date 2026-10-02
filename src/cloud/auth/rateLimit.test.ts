@@ -34,6 +34,25 @@ describe('rate limits (spec §13.3)', () => {
     expect(RATE_RULES.preview.capacity).toBe(600);
     expect(perWindow('preview', 60)).toBeCloseTo(600);
     expect(RATE_RULES.ws.capacity).toBe(32);
+    // preview hand-offs and completions (spec §13.7 Preview access): 30 a minute per session, burst 30
+    expect(RATE_RULES['preview-handoff'].capacity).toBe(30);
+    expect(perWindow('preview-handoff', 60)).toBeCloseTo(30);
+  });
+
+  it('preview-handoff is keyed by the session as given (not an IP bucket) and shared by everything that takes it', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock);
+    for (let i = 0; i < 30; i++) expect(rl.take('preview-handoff', 'sess-a').ok).toBe(true);
+    const r = rl.take('preview-handoff', 'sess-a');
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.retryAfterSec).toBe(2);
+    expect(rl.take('preview-handoff', 'sess-b').ok).toBe(true);
+    expect(rl.take('preview', 'sess-a').ok).toBe(true);
+    clock.advance(2_000);
+    expect(rl.take('preview-handoff', 'sess-a').ok).toBe(true);
+    // keys that would share a /64 as client IPs stay apart: a session id is never cut to a network
+    for (let i = 0; i < 30; i++) expect(rl.take('preview-handoff', '2001:db8::1').ok).toBe(true);
+    expect(rl.take('preview-handoff', '2001:db8::2').ok).toBe(true);
   });
 
   it('allows a burst up to the capacity, then answers with Retry-After', () => {

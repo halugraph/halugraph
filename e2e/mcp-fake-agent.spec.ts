@@ -2,7 +2,8 @@
  * The scripted fake MCP agent itself (e2e/fake-agents/mcp-agent.mjs, M6 spec §6.5 "Tests"), against a STUB
  * MCP server standing in for the project's relay — no halugraph server, no browser. It pins what the
  * MCP specs rely on: the call sequence of a compile (with ask / report / reference pictures), the build it
- * writes, resuming after a `shutdown` event or a "not running" error once the relay announces
+ * writes (with `--build-extras` a module script, a picture and a service worker of its own), the preview probes
+ * after `compile_done` (`--probe-previews`: `project_info`, then both preview addresses fetched as curl would), resuming after a `shutdown` event or a "not running" error once the relay announces
  * `tools/list_changed`, and that it always stops — and closes its relay — on the end of its stdin (Linux
  * and Windows), SIGTERM (POSIX; Windows has none: the stdin case is its counterpart), `--on-shutdown exit`,
  * `--max-events`, a usage error or a missing relay.
@@ -13,7 +14,8 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -34,7 +36,7 @@ const log = (entry) => appendFileSync(LOG, JSON.stringify(entry) + '\n');
 log({ dir: 'start', pid: process.pid, mark: process.env.STUB_MARK ?? null, cwd: process.cwd() });
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 const result = (sc, extra = {}) => ({ content: [{ type: 'text', text: JSON.stringify(sc) }], structuredContent: sc, ...extra });
-const TOOLS = ['hello', 'wait_for_event', 'notify', 'ask_user', 'report_error', 'compile_start', 'compile_progress', 'compile_done', 'get_graph', 'get_attachment'];
+const TOOLS = ['hello', 'wait_for_event', 'notify', 'ask_user', 'report_error', 'compile_start', 'compile_progress', 'compile_done', 'get_graph', 'get_attachment', 'project_info'];
 const events = [...(script.events ?? [])];
 const failures = { ...(script.failOnce ?? {}) };
 const listChanged = (ms) => setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }), ms);
@@ -71,6 +73,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       if (name === 'ask_user') return reply(result(script.askResult ?? { status: 'answered', action: script.answer ?? 'Blue', dialogId: 'd1' }));
       if (name === 'get_graph') return reply(result(script.graph ?? { name: 'main', nodes: [] }));
       if (name === 'get_attachment') return reply(result({ file: msg.params.arguments.file, mime: 'image/png' }, { content: [{ type: 'image', data: script.imageB64, mimeType: 'image/png' }] }));
+      if (name === 'project_info' && script.projectInfo) return reply(result(script.projectInfo));
       return reply(result({ ok: true, tool: name }));
     }
     default:
@@ -221,6 +224,78 @@ test('HTML in an answer is escaped in the build; --max-events stops it after the
   expect(html).not.toContain('<script>');
   expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
   expect(agent.steps().find((s) => s.step === 'stopping')).toMatchObject({ reason: 'handled 1 event(s)' });
+});
+
+test('--build-extras: the build also has a module script, a picture and a service worker of its own (cloud-preview.spec.ts)', async () => {
+  const stub = makeStub({ events: [{ event: compileEvent('c8') }] });
+  const agent = start(stub, ['--build-extras', '--max-events', '1']);
+  expect(await agent.exited()).toBe(0);
+  const build = join(stub.root, 'agents', 'compiles', 'build', 'c8');
+  const html = readFileSync(join(build, 'index.html'), 'utf8');
+  expect(html).toContain('<h1>Hello over MCP ✨</h1>');
+  // relative references: the build works under any base (/preview/<id>/, /preview/latest/)
+  expect(html).toContain('<script type="module" src="app.js"></script>');
+  expect(html).toContain('<img id="pic" src="pic.png" alt="a picture of the build">');
+  // the module script marks the page when it ran
+  const app = readFileSync(join(build, 'app.js'), 'utf8');
+  expect(app).toContain("document.documentElement.dataset.moduleRan = 'yes'");
+  expect(app).toContain('module ran ✨');
+  // a real PNG (an <img> gets a naturalWidth)
+  expect(readFileSync(join(build, 'pic.png')).subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  // the build's own service worker: if it ever ran, it leaves a cache named BUILD_SW_CACHE and answers every fetch
+  const sw = readFileSync(join(build, 'sw.js'), 'utf8');
+  expect(sw).toContain("caches.open('hlg-build-sw-ran')");
+  expect(sw).toContain("addEventListener('fetch'");
+  expect(agent.steps().find((s) => s.step === 'build')).toMatchObject({ compileId: 'c8', extras: ['app.js', 'pic.png', 'sw.js'] });
+  // without the flag: only index.html, as before
+  const plain = makeStub({ events: [{ event: compileEvent('c9') }] });
+  expect(await start(plain, ['--max-events', '1']).exited()).toBe(0);
+  expect(readdirSync(join(plain.root, 'agents', 'compiles', 'build', 'c9'))).toEqual(['index.html']);
+});
+
+test('--probe-previews: after compile_done it reads project_info and fetches both preview addresses as curl would (a *.localhost name on loopback, no Fetch Metadata, no cookie)', async () => {
+  const seen: { host: string; path: string; headers: http.IncomingHttpHeaders }[] = [];
+  const server = http.createServer((req, res) => {
+    seen.push({ host: String(req.headers.host), path: String(req.url), headers: req.headers });
+    if (req.headers.host === `127.0.0.1:${port()}`) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end('<h1>Hello over MCP ✨</h1>');
+    }
+    res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'hlg_preview_state=x; Path=/' });
+    res.end('Open this preview from halugraph. Inside a halugraph workspace, use hosted.localPreviewBaseUrl ✨');
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = () => (server.address() as { port: number }).port;
+  try {
+    const local = `http://127.0.0.1:${port()}/preview/`;
+    const pub = `http://abcdefghijklmnop.hlgpv.localhost:${port()}/preview/`;
+    const stub = makeStub({ events: [{ event: compileEvent('c10') }], projectInfo: { root: '/w', hlg: {}, version: '0', url: 'http://127.0.0.1:1/', previewBaseUrl: pub, hosted: { localPreviewBaseUrl: local } } });
+    const agent = start(stub, ['--probe-previews', '--max-events', '1']);
+    expect(await agent.exited()).toBe(0);
+    // after compile_done, before the next wait
+    expect(stub.calls().map((c) => c.name)).toEqual(['hello', 'wait_for_event', 'compile_start', 'compile_progress', 'get_graph', 'compile_done', 'project_info']);
+    const probes = agent.steps().filter((s) => s.step === 'probe');
+    expect(probes).toEqual([
+      expect.objectContaining({ which: 'local', url: `${local}latest/`, status: 200, body: '<h1>Hello over MCP ✨</h1>' }),
+      expect.objectContaining({ which: 'public', url: `${pub}latest/`, status: 401, body: expect.stringContaining('hosted.localPreviewBaseUrl ✨') }),
+    ]);
+    // the public name reached the server as its Host (connected to loopback, as curl does for *.localhost)
+    expect(seen.map((s) => `${s.host} ${s.path}`)).toEqual([`127.0.0.1:${port()} /preview/latest/`, `abcdefghijklmnop.hlgpv.localhost:${port()} /preview/latest/`]);
+    for (const s of seen) {
+      expect(Object.keys(s.headers).filter((k) => k.startsWith('sec-fetch-') || k === 'cookie' || k === 'origin')).toEqual([]);
+    }
+
+    // a project server without hosted.localPreviewBaseUrl (local mode, an older one): only the public address
+    const older = makeStub({ events: [{ event: compileEvent('c11') }], projectInfo: { root: '/w', hlg: {}, version: '0', url: 'http://127.0.0.1:1/', previewBaseUrl: pub } });
+    const agent2 = start(older, ['--probe-previews', '--max-events', '1']);
+    expect(await agent2.exited()).toBe(0);
+    expect(agent2.steps().filter((s) => s.step === 'probe')).toEqual([
+      expect.objectContaining({ which: 'local', skipped: 'no hosted.localPreviewBaseUrl' }),
+      expect.objectContaining({ which: 'public', url: `${pub}latest/`, status: 401 }),
+    ]);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });
 
 test('a question the artist cancelled (or that is still pending) is written as such, the compile still finishes', async () => {

@@ -315,3 +315,31 @@ describe('the tool definitions', () => {
     for (const bare of ['wait_for_event', 'list_events', 'validate', 'hello', 'notify', 'ask_user', 'show_dialog', 'compile_done']) expect(byName.has(bare), bare).toBe(true);
   });
 });
+
+describe('(M7) project_info in a hosted workspace (spec §13.7 Preview access)', () => {
+  const hostedInfo = {
+    root: '/home/ada/projects/my-synth',
+    hlg: { name: 'Synth ✨' },
+    version: '1',
+    url: 'http://127.0.0.1:41233/',
+    previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/',
+    socket: null,
+    pid: 1,
+    hosted: { publicUrl: 'https://halugraph.example/ada/my-synth/', login: 'ada', project: 'my-synth', localPreviewBaseUrl: 'http://127.0.0.1:41234/preview/' },
+  };
+
+  it('the description names hosted.localPreviewBaseUrl as the preview address the agent can open', () => {
+    const t = tools.find((x) => x.name === 'project_info')!;
+    expect(t.description).toContain('(in a hosted workspace, hosted.localPreviewBaseUrl is the preview address you can open)');
+    expect(t.description).toMatch(/^The project: its folder, name, main graph, the UI and preview URLs, the halugraph version/);
+    expect(Buffer.byteLength(t.description)).toBeLessThan(1024);
+  });
+
+  it('returns ProjectInfo as the project server publishes it: the public previewBaseUrl and hosted.localPreviewBaseUrl', async () => {
+    const t = halugraphTools({ info: () => hostedInfo } as unknown as McpServices, { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true }).find((x) => x.name === 'project_info')!;
+    const r = await t.call({}, ctxWith());
+    expect(r.isError).toBeFalsy();
+    expect(r.structuredContent).toEqual(hostedInfo);
+    expect((r.structuredContent as typeof hostedInfo).hosted.localPreviewBaseUrl).toBe('http://127.0.0.1:41234/preview/');
+  });
+});

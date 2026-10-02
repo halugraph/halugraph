@@ -889,7 +889,7 @@ contract left open are given here.
 | `POST /api/git/push`, `POST /api/git/pull` | UI | *(M7)* `{asNewBranch?}` / `{}` → **202** `GitOperation` (`running`); synchronous refusals 409 `ApiError` with a `GitErrorCode` (`no-git`, `no-remote`, `detached-head`, `nothing-to-push` (no commits), `busy`, `dirty` (pull: tracked changes; untracked files do not count), `no-target` (hosted mode without a git remote of its own)); a bad body → 400. Hosted mode only, TCP loopback peer only (else 403; outside hosted mode 400): pull also takes `{bundle, branch}` — an absolute path to a regular file and a branch passing `isValidBranchName` (else 400); every object of the bundle is checked by fsck (through a quarantine repository: git ≤ 2.47 does not fsck a fetch from a bundle file) before it lands in `refs/remotes/github/<branch>` (§13.8) |
 | `GET /api/git/operations/<id>` | UI | *(M7)* `GitOperation` (`running` / `done` with `result` / `failed` with `{code, message, hint}`; messages never carry credentials); kept 1 h after it ends; unknown or malformed → 404; `no-store`. Server shutdown ends a running git's process tree (the operation fails) |
 | `GET /mcp` (`Connection: Upgrade`, `Upgrade: halugraph-mcp`) | agent (the relay) | *(M6, §6.5)* the MCP endpoint on TCP and the agent socket / pipe, never the preview origin: `101 Switching Protocols` (`Upgrade: halugraph-mcp`), then MCP's stdio framing — one JSON-RPC message per line — both ways. Refusals (§5.3): 403 (Host / Origin, or any `Origin` / `Sec-Fetch-*` header), 405 (not GET), 400 (another protocol), 503 (shutting down, more than 64 connections), each `{error, hint}`. Without the upgrade (any method, after the §5.3 checks) → **426** Upgrade Required with `Upgrade: halugraph-mcp` and `{error, hint}` naming the relay |
-| `GET /preview/<id>/…` | browser | *preview origin* (§5.3): static files of `agents/compiles/build/<id>/`; `index.html` for directories; `/preview/<id>` redirects to the slash form; dotfiles hidden; `Cache-Control: no-cache`; traversal-safe; an HTML 404 page for an invalid id or a missing build / file. `latest` serves `build/<id>/` of the compile that succeeded **last** (by `finishedAt`, ties → the later id) directly, so it never 404s while `build/latest/` is being replaced; the `build/latest/` folder only when no such record or folder exists. *API origin*: `GET`/`HEAD /preview*` → 302 to the same path and query on the preview origin, keeping the host name the browser used (a UI opened as `localhost` or by a LAN address is not sent to 127.0.0.1); other methods → JSON 404; *(M7)* hosted mode: 302 to the project's public preview origin (`ProjectInfo.previewBaseUrl`, §13.7) |
+| `GET /preview/<id>/…` | browser | *preview origin* (§5.3): static files of `agents/compiles/build/<id>/`; `index.html` for directories; `/preview/<id>` redirects to the slash form; dotfiles hidden; `Cache-Control: no-cache`; traversal-safe; an HTML 404 page for an invalid id or a missing build / file. `latest` serves `build/<id>/` of the compile that succeeded **last** (by `finishedAt`, ties → the later id) directly, so it never 404s while `build/latest/` is being replaced; the `build/latest/` folder only when no such record or folder exists. *API origin*: `GET`/`HEAD /preview*` → 302 to the same path and query on the preview origin, keeping the host name the browser used (a UI opened as `localhost` or by a LAN address is not sent to 127.0.0.1); other methods → JSON 404; *(M7)* hosted mode: 302 to the project server's own preview listener (the origin of `ProjectInfo.hosted.localPreviewBaseUrl`, whatever the Host) — only clients inside the workspace reach this listener; the gateway answers a browser's `…/preview…` itself (§13.7 Preview access) |
 | `GET /` and other non-API paths | browser | the UI (`dist/ui`, SPA fallback to index.html for one-segment paths **without** a file extension — a missing `/assets/x.js` stays 404; a deeper extensionless path such as `/a/b` → 302 `/` keeping the query, because the UI loads its assets relative to the page; `/api`, `/preview`, `/ws` never fall back; *(M6)* `/mcp` answers 426, above). If no UI build is found, a small HTML page (status 200) saying “UI not built — run npm run build”, at any such path. *(M5)* Over TCP the page (`/`, `/index.html`, the fallback, the “UI not built” page) carries the terminal token as `<meta name="halugraph-terminal-token">` and `Cache-Control: no-cache, no-store` (§11.4); over the agent socket / pipe it never does |
 
 `PUT /api/graph` / `PUT /api/node` take `{graph}` / `{nodeType}` (an object, coerced and written
@@ -4073,8 +4073,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   (0600, in a private temp folder) is removed once the server is ready. **Hosted mode**
   (`StartOptions.hosted`) changes only this:
   * `ProjectInfo.hosted` (`HostedInfo`) is published;
-  * `ProjectInfo.previewBaseUrl` is the project's public preview URL (§13.7), and the preview 404 page links
-    to `hosted.publicUrl`;
+  * `ProjectInfo.previewBaseUrl` is the project's public preview URL (§13.7) and `hosted.localPreviewBaseUrl`
+    the preview listener inside the workspace, which the API listener's `/preview*` redirect and the agent texts
+    use (§13.7 Preview access); the preview 404 page links to `hosted.publicUrl`;
   * `POST /api/git/pull` also accepts a bundle file as its source (§13.8), from a loopback peer only;
   * the Codex launch line adds `--sandbox danger-full-access` unless `codex_sandbox: native` (§13.4), and a
     found Codex gets the hint `codex login --device-auth` while its `auth.json` is missing (§11.6).
@@ -4141,13 +4142,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 | `POST /_/auth/password` | *(`auth: password`)* JSON `{login, password, return?}` → a new session (§13.3 Password sign-in) |
 | `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
 | `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only |
+| `GET /_/preview-handoff?id=&h=&r=` | the preview hand-off's main-site step (§13.7 Preview access) |
+| `POST /_/api/preview-handoff` | the Preview panel's completion of a hand-off → `{url}` |
 | `/_/ui/<version>/…` | the project UI's static files, served by the gateway from its own install; immutable |
 | `/_/dash/…` | the dashboard's static files (`dist/dashboard`); immutable |
 | `/_/admin/` | admins only (else 404) |
 | `GET /_/health` | `{ok, version}`, no login, `no-store` |
 | `/<login>/` | the dashboard: projects, usage, push targets, sessions, preview links |
 | `/<login>/<slug>/` | the project's web UI (§13.6); its API at `/<login>/<slug>/api/…`, its WebSockets at `/<login>/<slug>/ws` and `/<login>/<slug>/ws/terminal/<id>` |
-| `https://<preview-id>.<preview_domain>/preview/<build>/` | the previews of **one project** (§13.7) |
+| `https://<preview-id>.<preview_domain>/preview/<build>/` | the previews of **one project**, for its owner only (§13.7) |
 
 * **Reserved prefix.** Every gateway-owned path starts with `/_/`. A GitHub login is never `_`, so no user
   can shadow these paths.
@@ -4167,6 +4170,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     `{error:'signed out', hint}`; WebSocket upgrades → 401.
 * **Hosts.** `halugraph.com` (the host of `public_url`) and `^[a-z2-7]{16}\.<preview_domain>$`; `www.` +
   the public host → 301 to it; anything else → 421 with `Connection: close`.
+* On a preview host every `/_` path is the gateway's (`/_/preview-auth`, `/_/preview-denied`); nothing there is
+  proxied.
 
 ### 13.3 Login, ACL and sessions
 
@@ -4361,6 +4366,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     ends).
   * Every request re-checks the session; every proxied WebSocket re-checks it every 60 s and is closed with
     4401 when the session ended.
+  * A preview access cookie (§13.7) is bound to one session and ends with it; it is never listed as a session.
+    `SessionStore.peek(publicId)` reads a session without touching it, for that check.
 * **Logout** is `POST /_/api/logout` (JSON, the checks below). It ends the session, closes its WebSockets and
   answers with `Clear-Site-Data: "cache", "storage"`, so the next person at a shared browser sees no drafts
   or layout. "Sign out everywhere" (`POST /_/api/sessions/end-all`) ends every session of the user. The
@@ -4372,14 +4379,17 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     `PUT …/api/assets` (§5.3's rule).
   * `Sec-Fetch-Site`, when present, must be `same-origin`, except a top-level navigation
     (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) to a page (`/`, `/<login>/`,
-    `/<login>/<slug>/`), never to `/_/api/…` or `…/api/…`.
+    `/<login>/<slug>/`), never to `/_/api/…` or `…/api/…`; and a frame navigation (`Sec-Fetch-Dest: iframe` or
+    `frame`) to exactly `GET /_/preview-handoff` (§13.7 Preview access).
   * WebSocket upgrades need the exact Origin and a valid session.
   * `OPTIONS` → 405; no CORS headers, ever. A request with `Service-Worker: script` → 403.
-  * The gateway reads only its own cookies (`__Host-` names over https), which a preview subdomain cannot
-    set or overwrite. A same-site preview (`preview_same_site: true`) can still toss enough cookies for the
-    main domain that Apache (`LimitRequestFieldSize 16384`) or Cloudflare refuse the user's requests until
-    the cookies are cleared — one more reason for a separate preview domain; previews never get
-    `Clear-Site-Data` through (§13.7).
+  * The gateway reads only its own cookies (`__Host-` names over https) — on preview hosts the preview access
+    and state cookies (`__Host-halugraph-preview`, `__Host-halugraph-preview-state`:
+    `SameSite=None; Partitioned`, signed with keys derived from `session-key`, §13.7 Preview access). A preview
+    subdomain cannot set or overwrite the main site's. A same-site preview (`preview_same_site: true`) can still
+    toss enough cookies for the main domain that Apache (`LimitRequestFieldSize 16384`) or Cloudflare refuse the
+    user's requests until the cookies are cleared — one more reason for a separate preview domain; previews never
+    get `Clear-Site-Data` through (§13.7).
 * **Rate limits** (429 with `Retry-After`): every per-IP bucket keys an IPv6 client by its /64 (an
   IPv4-mapped address as IPv4). Login starts and callbacks: 20 per 10 min per /64 or IPv4 address, and also
   per network — 200 per IPv6 /56, 1000 per /48, 200 per IPv4 /24 (a request takes a token from every level
@@ -4393,7 +4403,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   the busiest part of that network is evicted, so a flood never evicts another network's sign-in. Refused logins 5 per 10 min per GitHub id (beyond that 429, journal only, not audited); API
   50 requests/s per session (burst 200; also every proxied project API call); at most 32 open WebSockets per
   session (a count kept by the core) and at most 32 upgrades per minute per session (burst 32);
-  unauthenticated 404s 120 per minute per IP. The client IP is
+  unauthenticated 404s 120 per minute per IP; preview hand-offs and completions 30 a minute per session (burst
+  30). The client IP is
   `X-Halugraph-Client-IP` (set by Apache from `CF-Connecting-IP`, §13.9), used only for rate limits and the
   audit log, never for identity; a missing or unparsable value counts as the bucket `unknown`.
 * **Admins** (`role: admin`, pinned by id) see `/_/admin/`: users, usage, running workspaces, host memory and
@@ -4750,7 +4761,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
      gets `sandbox="allow-scripts allow-same-origin allow-forms
      allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock
      allow-presentation"` plus the existing `allow` list (§7.5): a generated app cannot navigate the halugraph
-     tab away.
+     tab away. The frame's `src` is always on the preview host — the plain URL, or the callback of a completion
+     (§13.7 Preview access) — never a main-site URL, because the `allow` list applies to the origin of `src`.
+     When the frame rests on the main site's `/_/preview-handoff` (a cross-site frame that carried no session),
+     the panel completes the hand-off (`POST /_/api/preview-handoff`) once per mount.
   5. **Push** (§13.8).
 
 * **Response policy details.** A workspace's `Cache-Control` is kept but never shared-cacheable: `public`,
@@ -4776,39 +4790,727 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   registrable domain** (for example `halugraph-preview.com`). Then previews are cross-site from the main
   site: no main-site cookie is sent with their requests, they cannot set cookies for it, and a phishing page
   built there cannot get `halugraph.com` flagged. A `preview_domain` under the public host's registrable
-  domain needs `preview_same_site: true`; `doctor` warns about it, and the same-site defences of §13.3
-  (`__Host-` cookies, 64 KiB headers, Fetch Metadata, exact Origin) are what stands between a preview and
-  the main site.
+  domain needs `preview_same_site: true`; `doctor` warns about it (it is checked at start and by `doctor`;
+  nothing at runtime depends on it, Preview access), and the same-site defences of §13.3 (`__Host-` cookies,
+  64 KiB headers, Fetch Metadata, exact Origin) are what stands between a preview and the main site. Since
+  previews open only for their owner (Preview access), no other user's generated code runs in a halugraph
+  user's browser under that site.
 * **One origin per project:** `https://<preview-id>.<preview_domain>/preview/<build>/`. `<preview-id>` is 16
   characters of lower-case RFC 4648 base32 (`[a-z2-7]`, 80 bits; host names are case-insensitive), random per
   project, kept in the gateway's project record. Paths are the same as locally (`/preview/<id>/`,
   `/preview/latest/`, the index at `/`), so the hosted project server publishes
-  `previewBaseUrl = https://<preview-id>.<preview_domain>/preview/`, and `CompileRecord.previewUrl`, the agent
-  instructions and the UI need no change. Sharing one project's link exposes only that project's builds.
-* **Capability URLs.** Whoever has the link can open the builds while the project server runs (handy on a
-  phone). The dashboard rotates a project's preview id: old links 404 at once, and the project server is
-  restarted so later compile events name the new URL.
-* **Routing.** `GET` / `HEAD` only (else 405); proxied to the supervisor's `/pv/<slug>/<path>`. An unknown id
-  → a 404 that does not reveal whether the id exists. A stopped workspace or a stopped project server → 503 "this
-  preview is asleep — open the project to wake it" with `Retry-After: 60`: **a preview request never starts
-  anything** (anonymous traffic must not start workspaces), and preview requests are not activity. At most
-  600 preview requests per minute per IP. The request headers are the allowlist of §13.6 without the terminal
-  token; an `Origin` that is the page's own (the public URL's scheme + the `Host` the browser sent, port and
-  trailing dot as sent) is dropped, so the page's module scripts, `crossorigin` styles, fonts and images load
-  even when the project server still has an older preview URL (a link rotated while it runs). Any other
-  `Origin` is passed on, and the preview listener refuses it (§5.3).
+  `previewBaseUrl = https://<preview-id>.<preview_domain>/preview/`, and `CompileRecord.previewUrl` (a path) needs
+  no change; the agent texts name the workspace-local preview listener instead (Preview access).
+* **Only the owner.** A preview opens only in a browser that is signed in to halugraph as the project's owner
+  (Preview access, below).
+  * Everyone else gets nothing:
+    * a signed-out browser is sent to sign in;
+    * another user, admins included, gets the same 404 as an unknown preview id;
+    * a script, a link previewer or curl gets a 401 that is the same for every id.
+  * The owner signed in on another device (a phone) opens the same link after signing in there. Already
+    signed in, the owner is never asked again: the gateway hands the session over to the preview host by
+    itself.
+  * A preview link is not for sharing. To show an app to other people, publish it (Publish, when the site has
+    a publish domain).
+  * The dashboard rotates a project's preview id:
+    * the old address stops working at once, open tabs included: no project has the old id any more, so its
+      cookies no longer pass and its hand-off answers 404;
+    * the project server is restarted so that the UI's `previewBaseUrl` names the new address.
+  * A preview id is still a secret: knowing one is what lets a page test whether its visitor owns that
+    preview (Known limits). Ids are never logged.
+  * With previews private, another user's generated code can no longer run in a halugraph user's browser
+    under the preview domain. This also narrows what `preview_same_site: true` exposes.
+* **Routing.** `GET` / `HEAD` only (else 405); proxied to the supervisor's `/pv/<slug>/<path>`. Requests without a
+  valid preview access cookie are answered before any lookup, the same for every well-formed id (Preview
+  access); with one, a project that is no longer the cookie's → the same. A stopped workspace or a stopped
+  project server → 503 "this preview is asleep — open the project to wake it" with `Retry-After: 60`: **a preview
+  request never starts anything** (nor does the owner's), and preview requests are not activity. At most 600
+  preview requests per minute per IP. The request headers are the allowlist of §13.6 without the terminal token;
+  an `Origin` that is the page's own (the public URL's scheme + the canonical `Host`, port as sent; a Host with a
+  trailing dot or upper case is first sent to the canonical one with 301) is dropped, so the page's module
+  scripts, `crossorigin` styles, fonts and images load even when the project server still has an older preview
+  URL (a link rotated while it runs). Any other `Origin` is passed on, and the preview listener refuses it
+  (§5.3).
 * **Response policy.** Previews keep their own headers except `Set-Cookie` and `Service-Worker-Allowed`
-  (dropped). Added: `Referrer-Policy: no-referrer` (the capability URL must not leak through Referer),
+  (dropped). Added: `Referrer-Policy: no-referrer` (no address or token leaks through Referer),
   `X-Robots-Tag: noindex, nofollow`, `Content-Security-Policy: frame-ancestors <public_url>` (only the UI's
-  Preview panel may frame it), `Cache-Control: no-store`. There is no API, cookie, login or WebSocket on
-  preview hosts.
+  Preview panel may frame it), `Cache-Control: private, no-store` (no CDN cache rule may match a preview host:
+  access control rests on it), `Cross-Origin-Resource-Policy: same-origin` and, over https,
+  `Strict-Transport-Security`. There is no API or WebSocket on preview hosts; their only cookies are the
+  gateway's preview access and state cookies (Preview access), never a build's. The gateway's own pages there
+  (404, 401, 403, asleep, 429, errors) carry `frame-ancestors <public_url>` instead of `'none'`, so the Preview
+  panel shows them. A service-worker script request gets the retiring worker.
 * **DNS and TLS.** A proxied wildcard record `*.<preview_domain>` (Universal SSL covers one level) and a
   Cloudflare Origin CA certificate for `<preview_domain>, *.<preview_domain>` on the host. Later, listing
   `preview_domain` on the Public Suffix List would make previews of different projects cross-site with each
-  other too.
+  other too. No Cloudflare rule that caches — "Cache Everything", an Edge TTL that overrides the origin, a Page Rule
+  or Cache Rule that caches — may match the preview hostnames; a rule that bypasses the cache may (deploy/ornio/README.md
+  step 8 has one, and its checklist checks a preview asset without the cookie: 401, never a cache hit).
 
 * Previews also lose `Clear-Site-Data` (its `"cookies"` would clear the whole registrable domain, so a
   same-site preview could sign the user out).
+
+#### Preview access
+
+* **What it does.** A request to a preview host is served only with the gateway's **preview access cookie**.
+  Without one it is answered before any project lookup, the same way for every well-formed preview id.
+  * The cookie is host-only on `<preview-id>.<preview_domain>` and bound to one session, one user and one
+    preview id. The gateway sets it at the end of a **hand-off**:
+    1. **start**: the preview host redirects to the main site, which knows the session, and sets a **state
+       cookie** in the browser;
+    2. **hand-off**: the main site checks that the signed-in user owns the project with that preview id;
+    3. **callback**: the main site redirects back to the preview host with a short-lived, single-use, signed
+       **token**, bound to the state cookie. The callback sets the access cookie.
+  * The main site's session cookie stays `__Host-` (host-only): a preview host never sees it.
+
+* **URLs.**
+
+  | URL | where | what |
+  |---|---|---|
+  | `GET /_/preview-handoff?id=<preview-id>&h=<state hash>&r=<path>` | public host | the **hand-off**. Signed in as the owner → 302 to the callback with a token. GET only. |
+  | `POST /_/api/preview-handoff` `{id, h, r}` | public host | the **completion**: the UI page finishes a hand-off its Preview frame could not (The Preview frame). JSON, with the request checks of §13.3. → 200 `{url}`: the callback with a token. |
+  | `GET /_/preview-auth?t=<token>&r=<path>` | preview host | the **callback**. It checks the token and the state cookie, sets the access cookie and answers 302 to `r`. GET only. |
+  | `GET /_/preview-denied?r=<path>` | preview host | the **denied page**: "This preview could not be opened". The callback never shows a page itself. |
+
+  * **Every `/_` path on a preview host belongs to the gateway and is never proxied.** The match is made after
+    decoding unreserved percent-escapes, as `routeSegments` does (`/%5F/…` is `/_/…`). Only the two paths
+    above exist; any other `/_` or `/_/…` path → the preview 404 (a service-worker script request there gets the
+    retiring worker instead, Every preview request, step 5). A build lives under `/preview/` and its index at `/`,
+    so nothing of a build is under `/_/`.
+
+* **`r`, the path to land on.** It is the request's path and query on the preview host, as received (still
+  percent-encoded, ASCII).
+  * It goes into a URL only through `URLSearchParams` and is read back only with `.get()`. That yields exactly
+    the received string.
+  * A request where `id`, `h`, `r` or `t` appears more than once is refused: 400 at the hand-off and the
+    completion; at the callback it fails like a bad token.
+  * `safePreviewPath` checks the read-back value. It is accepted when it:
+    * starts with `/`, not `//`;
+    * has no `\`;
+    * has only the characters `\x21`–`\x7e` (so no CR or LF can reach a `Location`);
+    * is at most **600** characters;
+    * is not `/_` or under `/_/`, after decoding unreserved escapes.
+
+    Otherwise the request lands on `/`. When only the length fails, the path without its query is used if it
+    fits.
+  * Tampering with `r` gains nothing: it only picks a path on a host the cookie already opens.
+  * **Why 600:** encoded, the hand-off path is then at most 87 + 3 × 600 = 1887 characters. That stays under the
+    2048 of `safeReturnPath` and the dashboard's `safeRedirect`, so a signed-out visitor comes back to the same
+    page after signing in.
+  * At the completion a bad `r` is refused with 400 instead.
+
+* **Every preview request.** Each step answers the same for every well-formed preview id until a valid cookie
+  says otherwise:
+  1. **Rate limit.** The `preview` bucket per IP (600 a minute) → 429 page.
+  2. **Canonical host.** A Host with upper-case letters or a trailing dot → 301 to the canonical preview origin,
+     same path and query, so that cookies and the callback live on one host.
+  3. **Method.** Anything but GET or HEAD → 405 (`Allow: GET, HEAD`).
+  4. **Path and query.**
+     * A path problem (`proxyPathProblem`) or a non-ASCII query → the preview 404.
+     * `/_/preview-auth` → the callback; `/_/preview-denied` → the denied page; any other `/_` path → the 404.
+     * Only the callback is answered before step 5: a token there is burned and refused whatever the request, a
+       service-worker script request included (Callback). Every other answer of this step goes to a request that
+       step 5 did not take.
+  5. **Service workers.** A request with `Service-Worker: script` or `Sec-Fetch-Dest: serviceworker` → 200 with
+     the gateway's fixed **retiring worker**, at any path but the callback's, `/_` and path problems included:
+
+     ```js
+     self.addEventListener('install', () => self.skipWaiting());
+     self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister()));
+     ```
+
+     * A worker of a build could otherwise serve the build after sign-out, revocation or rotation, without
+       ever reaching the gateway, and would see the URLs of the frames it controls.
+     * A build's `register()` therefore gets a worker that removes itself.
+     * A worker registered before this change is replaced at its next update check (browsers make one when a
+       page in its scope is opened) and removes itself too. A plain 403 or the preview 404 would leave it
+       installed: a failed update keeps the old worker.
+     * Before this change nothing under `/_` was reserved, so an old build's worker may live at `/_/sw.js` (or
+       `/%5F/sw.js`). That is why the reserved paths do not answer a worker-script request with the 404.
+  6. **Foreign subresources.** A request whose `Sec-Fetch-Site` is present and not `same-origin`, and which is not
+     a navigation (below), → the 401 page.
+     * A build's own subresources are same-origin, and the UI never loads a preview's files (§13.6).
+     * Together with `Cross-Origin-Resource-Policy: same-origin`, this keeps other pages from including a
+       preview's files with the owner's cookie. That matters in a browser that ignores `Partitioned`, and
+       between previews of the same site.
+  7. **The access cookie.** Its parts are checked in order:
+     * format and length (≤ 512 characters), the MAC in its canonical spelling (Tokens, Verification, step 2);
+     * the MAC (one HMAC-SHA-256, constant-time), before anything is parsed;
+     * the schema;
+     * `p` equal to the Host's id;
+     * `e` later than now;
+     * **the session is alive** (Liveness, below);
+     * `UserStore.ownPreview(u, p)` → `{slug, login}` of user `u`'s project with that preview id, or null. That is
+       one `stat` of the profile; its parse is cached and nothing is cloned. The login is what `acl.decide` needs.
+       A store without `ownPreview` falls back to `UserStore.get` (one clone);
+     * `acl.decide` (in memory) allows the user.
+
+     **A verified value is remembered.** A value whose MAC and schema checked out is kept by its exact text (the
+     latest 4096 values), so a value seen before costs no HMAC and no parse: at most one HMAC per distinct cookie
+     value. `p`, `e`, the session, the owner and the ACL are checked on every request.
+
+     **No valid cookie.** A cookie that was present but failed is cleared (`Max-Age=0`) on the answer.
+     * A **navigation** (GET, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest` `document`, `iframe` or `frame`,
+       no `Sec-Purpose`) → the **start**: 302 to the hand-off, with a new state cookie.
+       * The **loop guard** applies first: a navigation that brings a done marker less than 30 s old, or more
+         than 4 cookies of the access cookie's name, gets the 403 "could not open" page instead (Loop guard).
+     * A **GET without `Sec-Fetch-Mode`** (curl, an agent, a link previewer, a browser without Fetch Metadata)
+       → the **401 page** with the link "Open this preview" to the hand-off URL. It also sets a new state cookie,
+       so that the link works for a browser that follows it.
+     * Everything else (HEAD, scripts, styles, `fetch`, images, `<object>` / `<embed>`, speculative loads with
+       `Sec-Purpose`) → the 401 page without a state cookie. A redirect to the main site would only be refused
+       there (§13.3), and a speculative load must not start a hand-off.
+  8. **Sliding renewal.** A valid cookie with less than 6 h left gets a new cookie (`Set-Cookie`) on this
+     answer, whatever the request is. Its `i` is now and `e = min(now + 12 h, the session's expiresAt)`.
+  9. **Asleep.** `peekProject(u, slug)` null → the asleep 503 (`Retry-After: 60`). A preview request never starts
+     anything and is not activity.
+  10. **Proxy** to `/pv/<slug><path>` as before: the request allowlist without the terminal token, the page's own
+      `Origin` dropped, and the response policy below. The `Cookie` header is never forwarded (§13.6
+      allowlist), so neither the access cookie nor the state cookie reaches the workspace.
+
+* **Response policy of preview hosts.** These headers go on every answer of a preview host: proxied answers,
+  the gateway's pages, redirects and the retiring worker.
+  * `Cache-Control: private, no-store`.
+  * `Cross-Origin-Resource-Policy: same-origin`, replacing a build's own.
+  * `Referrer-Policy: no-referrer`.
+  * `X-Robots-Tag: noindex, nofollow`.
+  * `X-Content-Type-Options: nosniff`.
+  * `Content-Security-Policy: frame-ancestors <public_url>`. A build's own CSP is kept besides it; the
+    gateway's pages have their own.
+  * Over https, the public host's `Strict-Transport-Security`.
+  * A build's `Set-Cookie`, `Service-Worker-Allowed` and `Clear-Site-Data` are dropped as before. The only
+    cookies a preview host sets are the gateway's.
+  * **No CDN may cache a preview host.** Access control now rests on `no-store`. A cache rule that matches
+    preview hosts (Cloudflare "Cache Everything", or an Edge TTL that overrides the origin) would serve one
+    owner's build to anyone, because the cache key ignores cookies. The deployment checklist tests it
+    (deploy/ornio/README.md).
+
+* **Hand-off** (`GET /_/preview-handoff`, public host), in this order:
+  1. **Fetch Metadata.** A GET to exactly this path with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest`
+     `document`, `iframe` or `frame` passes, whatever `Sec-Fetch-Site` says. This is the only page a frame
+     navigation may reach from another site (§13.3). A frame from any other top-level site never carries the
+     `Lax` session cookie, so there it can only reach the signed-out answer. A request without Fetch Metadata
+     passes too (step 4 treats it as top-level). Everything else is refused with 403 and mints nothing:
+     * another site's `fetch` or subresource (`Sec-Fetch-Site` present and not `same-origin`): §13.3 refuses it,
+       with a `request-refused` line, as everywhere;
+     * a same-origin `fetch` or subresource, and a speculative load (`Sec-Purpose`) from anywhere: the hand-off
+       itself answers a plain 403 page ("Not allowed"), with no audit line. halugraph's own pages, the only
+       same-origin ones, make no such request.
+  2. **Method.** Anything but GET → 405 `Allow: GET`. HEAD is refused too: minting a token is not a read.
+  3. **Parameters.**
+     * Each of `id`, `h` and `r` appears exactly once.
+     * `id` matches `PREVIEW_ID_RE`.
+     * `h` is 43 base64url characters.
+     * Otherwise 400. `r` → `safePreviewPath`.
+  4. **Signed out:**
+     * top-level (`Sec-Fetch-Dest: document`, or no Fetch Metadata) → 302
+       `/_/auth/login?return=<this path and query>`. `safeReturnPath` keeps it, so after signing in (GitHub, or
+       `/_/signin` with `auth: password`) the browser comes back here;
+     * in a frame → the **frame page** (401, Pages, below). Sign-in never runs inside a frame: GitHub refuses
+       framing, and a password form belongs in a top-level tab.
+  5. **Access removed** (the ACL denies the user) → the access-removed page.
+  6. **Rate limit.** The `preview-handoff` bucket of the session (30 a minute, burst 30) → the 429 page
+     (`cloud-rate-limited`).
+  7. **Owner check.** The user's own profile must hold a project whose `previewId` is `id`.
+     * The check uses `who.user.projects`, which costs O(projects), and never reads another user's profile.
+     * Not found, or not the owner (admins included) → **the same preview 404 page as the preview host's**, plus a
+       `request-refused` audit line with reason `preview-not-owner` (§13.10). The audit line names neither the
+       id nor the query.
+  8. **The owner** → mint a token bound to `h`, then 302
+     `<preview origin of the gateway's record>/_/preview-auth?t=<token>&r=<r>`. The preview origin comes from
+     the gateway's own project record, never from a workspace.
+
+  Every answer carries `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer` and
+  `X-Content-Type-Options: nosniff`. Its pages are those of the next bullet.
+
+* **Pages of the hand-off.** They are served by the main site, which is same-origin with the UI. The Preview
+  frame's sandbox has `allow-scripts allow-same-origin`, so a script on such a page inside the frame could lift
+  the sandbox.
+  * **Rule** (tested): every page `/_/preview-handoff` answers uses `PLAIN_PAGE_CSP`, which allows no script at
+    all.
+  * Only `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` are relaxed, so the Preview panel can show
+    them.
+
+* **Completion** (`POST /_/api/preview-handoff`, public host).
+  * JSON `{id, h, r}`, with the request checks of §13.3: an exact `Origin`, JSON only, Fetch Metadata
+    `same-origin`.
+  * The checks are those of the hand-off's steps 3 and 5–7. Their answers are JSON:
+    * 400 for bad parameters, a bad `r` included;
+    * 401 signed out;
+    * 403 access removed;
+    * 404 `not-found` (not the owner, admins included);
+    * 429 `cloud-rate-limited` (the same `preview-handoff` bucket).
+  * → 200 `{url}` with `Cache-Control: no-store`. `url` is the callback, on the record's preview origin, with a
+    token bound to `h`.
+  * Only the UI page calls it, for its own Preview frame (The Preview frame, below). The token is bound to `h`,
+    the hash of a state cookie that exists only in that frame's cookie partition, so `url` is useless anywhere
+    else.
+
+* **Callback** (`GET /_/preview-auth`, preview host):
+  1. The steps 1–4 of every preview request (rate limit, canonical host, method, path).
+  2. **GET only.** HEAD → 405 `Allow: GET`. Redeeming is not a read: a HEAD must not use up a token.
+  3. **Navigations only.** A request with Fetch Metadata that is not a navigation → an empty 403. It still
+     burns the token if the MAC verifies (step 4): an `<img>`, a `fetch` or a service-worker script request
+     cannot redeem one.
+  4. **Token verification** (Tokens, below). Any token whose MAC, schema, boot id and expiry check out is burned
+     at this point, whether it then succeeds or not.
+  5. **Success:**
+     * `Set-Cookie` sets the access cookie;
+     * the state cookie is replaced by a **done marker** (`Max-Age=30`, Loop guard);
+     * 302 with `Location: <r>` (path-absolute: the same host).
+  6. **Failure:**
+     * a valid access cookie for this host is present → 302 to `r`. This covers a reload of a used callback URL,
+       the Back button, and a second tab that lost the race;
+     * otherwise → 302 to `/_/preview-denied?r=<r>`, and a journal line
+       `gateway: cloud-preview-token: <reason> (client <network>)`: `<network>` is the IPv6 /64 or the IPv4
+       address, at most one line a minute per network. It never holds a token, `h`, a cookie or a preview id.
+     * **No page is ever shown at a URL that holds a token.** A failed callback leaves no token in a document's
+       URL, the history entry's URL or a script-readable `location`.
+     * The callback never redirects to the main site, so no combination of blocked cookies makes a loop through
+       it.
+  7. Every answer carries the preview response policy above (`private, no-store`, `no-referrer` …).
+
+* **Denied page** (`GET` / `HEAD /_/preview-denied?r=`).
+  * A valid access cookie is present → 302 to `r`.
+  * Otherwise → 403 "This preview could not be opened", with:
+    * "Try again": `r`, in the same frame or tab, which restarts the hand-off;
+    * "Open in a new tab": `r`, `target=_blank`, `rel=noopener`.
+  * The page is the same for every id.
+
+* **Tokens** (the `t` parameter).
+  * Format:
+
+    ```
+    t = "1." payload "." mac
+    payload = base64url(UTF-8 JSON {"p", "u", "s", "h", "n", "b", "e"})
+    mac = base64url(HMAC-SHA-256(K_token, "1." payload))
+    ```
+
+  * The payload keys:
+    * `p`: the preview id;
+    * `u`: the user id;
+    * `s`: the session's `publicId`;
+    * `h`: the state hash of the hand-off;
+    * `n`: a nonce, 16 random bytes, base64url;
+    * `b`: the gateway's **boot id**, 8 random bytes made at each gateway start;
+    * `e`: the expiry, mint time + **60 000** ms on the gateway's monotonic clock. Tokens never cross a gateway
+      start (`b`), so a wall-clock step (NTP) cannot stretch them.
+  * **Keys.** All three are derived once at start from `session-key` (§13.9):
+    * `K_token = HMAC-SHA-256(session-key, "halugraph preview token v1")`;
+    * `K_cookie = HMAC-SHA-256(session-key, "halugraph preview cookie v1")`;
+    * `K_state = HMAC-SHA-256(session-key, "halugraph preview state v1")`.
+
+    **Why `session-key`.** It is the gateway's 32-byte secret, already loaded in both `auth` modes and by the
+    `process` backend. A separate secret would add a credential file, a `LoadCredential=`, a `doctor` check and
+    a drop-in per auth mode, and buy nothing.
+
+    **Why derived keys.** They keep the audit chain (which MACs with the raw key), the tokens, the access
+    cookies and the state cookies apart: a MAC of one kind never verifies as another.
+
+    **Rotating `session-key`** ends every preview cookie (one silent hand-off each). It breaks the audit chain's
+    continuity as it does today.
+  * **Verification**, in this order; the first failure refuses:
+    1. length ≤ 512 characters (before any HMAC);
+    2. the shape `1.<base64url>.<43 base64url>`, the MAC in its canonical spelling only: its last character
+       carries 4 bits and two zero bits (one of `AEIMQUYcgkosw048`), so no second spelling of the same 32 bytes
+       verifies. The access and state cookies are checked the same way;
+    3. the MAC, compared with `timingSafeEqual`, before anything is parsed;
+    4. a strict JSON schema: exact keys and types, `p` matching `PREVIEW_ID_RE`, `h` 43 base64url;
+    5. `b` equal to this gateway's boot id;
+    6. `e` later than now (monotonic);
+    7. **the nonce is burned now**: refused if it was used before;
+    8. `p` equal to the Host's preview id;
+    9. a valid **state cookie** (signature, not a done marker, its `p` equal to the Host's id, at most 600 s
+       old) whose SHA-256 equals `h` (constant time);
+    10. the session alive for user `u` (Liveness);
+    11. `UserStore.ownPreview(u, p)` and the ACL.
+  * **Single use.** A burned nonce is kept in memory until its token's `e` plus 5 s.
+  * **The boot id** refuses tokens minted before the last gateway start, so a restart never reopens the 60 s. A
+    hand-off in flight across a restart fails once ("Try again").
+
+* **The state cookie.** Name `__Host-halugraph-preview-state`. Its value is signed:
+
+  ```
+  "1." payload "." base64url(HMAC-SHA-256(K_state, "1." payload))
+  payload = base64url(UTF-8 JSON {"p", "x", "i", "d"?})
+  ```
+
+  * `p` is the preview id, `x` 16 random bytes, `i` the issue time (ms).
+  * `d: 1` marks a **done marker**. A done marker never matches a token.
+  * The hand-off's `h` = base64url(SHA-256(the whole cookie value)).
+  * Attributes: those of the access cookie, with `Max-Age=600` (time for a sign-in on the way), or
+    `Max-Age=30` for a done marker.
+  * A new value comes with every start. The callback replaces it with a done marker on success.
+  * A failure leaves it in place: clearing it would break a hand-off that another tab has in flight.
+  * **Why signed.** A preview's own script can write a cookie of that name (not `HttpOnly`) whenever none
+    exists. A value it made up never verifies.
+  * Two tabs that start a hand-off at the same moment overwrite each other's state: the later one wins, and the
+    other's callback finds the winner's access cookie and goes on to `r` (Callback, failure).
+
+* **The access cookie.**
+  * **Name:** `__Host-halugraph-preview`. Over plain http (development only) the names are `hlg_preview` and
+    `hlg_preview_state`, as for the session cookie.
+  * **Value:**
+
+    ```
+    "1." payload "." base64url(HMAC-SHA-256(K_cookie, "1." payload))
+    payload = base64url(UTF-8 JSON {"p", "u", "s", "i", "e"})   (i = issued, e = expiry, ms)
+    ```
+
+    It is about 200 bytes and holds no secret. The MAC is what makes it valid.
+  * **Attributes over https, in every deployment:**
+    `Secure; HttpOnly; SameSite=None; Partitioned; Path=/; Max-Age=<⌈(e − now) / 1000⌉>`.
+    * **Partitioned** (CHIPS) keys the cookie to the top-level site.
+      * In the Preview frame the top-level site is the public host's site.
+      * In a top-level tab it is the preview's own site.
+      * With `preview_same_site: true` (ornio) those are one site, so one hand-off serves the panel and a new tab.
+      * With a separate preview domain they are two partitions, each filled by its own hand-off.
+    * **`SameSite=None`** lets the cookie work in a cross-site Preview frame. It opens no CSRF: a preview host
+      takes only GET and HEAD. It opens no script inclusion either:
+      * a page of another top-level site sees neither partition;
+      * where a browser ignores `Partitioned`, the foreign-subresource check (step 6) and
+        `Cross-Origin-Resource-Policy: same-origin` refuse what other sites include.
+    * **`preview_same_site` no longer chooses anything at runtime.** The cookie and the flows are the same in
+      both setups. A setting judged wrong (the config's same-site test looks only at the last two labels, so
+      `halugraph.co.uk` and `hlgpv.co.uk` count as one site) only changes which path the Preview frame takes
+      (The Preview frame).
+  * **Over plain http** (development only): the attributes of https,
+    `Secure; HttpOnly; SameSite=None; Partitioned; Path=/; Max-Age=…`; only the names lose `__Host-` (`hlg_preview`,
+    `hlg_preview_state`).
+    * Chromium treats `http://localhost` and `http://*.localhost` as secure contexts: it stores and sends `Secure`
+      and partitioned cookies there, in a cross-site Preview frame and in a top-level tab alike (measured with
+      Chromium 153 before this was built). Development and the e2e suite (`hlg.localhost`, previews on
+      `hlgpv.localhost`, or on `hlg.localhost` with `previewSameSite`) therefore run the flows of production, the
+      cross-site Preview frame included.
+    * **Limit:** on any other plain-http host (`insecure_dev` with a LAN address or name) browsers drop `Secure`
+      cookies, so no state or access cookie is kept and every preview ends at the "could not open" page. Develop on
+      a `*.localhost` name.
+    * Not chosen: `HttpOnly; SameSite=Lax` without `Secure` over http. It would lose the cross-site Preview frame
+      in development and make development differ from production.
+  * **No `Domain`** (`__Host-` forbids one): the cookie reaches only its own preview host.
+  * **Lifetime:** `e = min(i + 12 h, the session's expiresAt)`. It slides (step 8): any answer re-issues it once
+    it has less than 6 h left, as long as the session lives. A running app, a frame and a tab therefore keep
+    working without any redirect.
+  * **Which cookies the gateway reads.**
+    * Only these names, and only the `__Host-` names over https.
+    * A new reader returns every value of a name, not only the first. A browser may hold a partitioned and an
+      unpartitioned one, and an old browser may hold a junk value a script wrote.
+    * At most 4 are tried; the first valid one counts.
+    * More than 4 count as no cookie, and a navigation then gets the 403 page, never a 302 (Loop guard).
+
+* **Loop guard.** The only cycle the flows allow runs through a successful callback:
+  callback → `r` → no valid cookie → start → … It happens when the browser does not keep or does not send the
+  access cookie it was just given.
+  * The callback therefore leaves a done marker.
+  * A navigation without a valid access cookie that brings a done marker less than 30 s old gets the 403 "could
+    not open" page, never a second start. So does one that brings more than 4 access cookies.
+  * A broken cookie jar costs at most one extra round trip, never `ERR_TOO_MANY_REDIRECTS`.
+  * There is no renewal by redirect, so a session's last hours cannot loop either.
+
+* **Liveness** (is the cookie's session still alive?).
+  * In memory, a map from session `publicId` to `{userId, expiresAt, checkedAt, ended}`.
+  * A **warm entry** passes with no store read when all of these hold:
+    * not ended;
+    * `userId = u`;
+    * `now < expiresAt`;
+    * `now − checkedAt < 60 s`.
+  * Otherwise the gateway reads the store once with `SessionStore.peek(publicId)` (a store without the optional
+    `peek`: the user's `SessionStore.list`). There is at most one read in flight per session; concurrent requests
+    wait for it. `peek` never touches `lastUsedAt`.
+    * Live → the entry is refreshed.
+    * Null (unknown, expired, ended) → the entry is marked ended.
+  * `SessionStore.onEnded` marks the entry ended at once. An end that arrives while a `peek` is in flight wins.
+  * Entries unused for 15 min are dropped, so the map holds only sessions that recently used a preview.
+
+* **Revocation.** Access ends with the session, at the preview's next request:
+
+  | what ends access | how the preview learns | when |
+  |---|---|---|
+  | Sign out, ending one session, **Sign out everywhere**, an admin's "End sessions", the 20-session cap, a new sign-in at that browser | `onEnded` marks the session ended | the next request |
+  | `users revoke`, removal from the ACL | `acl.decide` on every request; the sessions also end within 15 s (`revoked`) | as soon as the marker (≤ 5 s) or the reload (≤ 10 s) applies |
+  | password change (`auth: password`) | the sessions end within 15 s (`password-changed`) → `onEnded` | ≤ 15 s |
+  | idle or absolute expiry | `e` never passes the session's `expiresAt` as last seen; `peek` reports a session that expired meanwhile | at expiry, or ≤ 60 s after |
+  | rotation, trash | `ownPreview` finds no project with the old id | the next request |
+  | a session file removed behind the gateway's back | the 60 s re-read | ≤ 60 s |
+  | gateway restart | the map starts empty: the first request per session reads the store; tokens of the old boot are refused | the next request |
+
+  A preview cookie is never a session of its own. It is not listed in the dashboard, and ending its session is
+  the only way, and always a way, to end it.
+
+* **Cost per request.**
+
+  | request | cost |
+  |---|---|
+  | without a cookie, or with one whose MAC fails | no store at all: no `byPreviewId` (previews no longer use it), no profile, no session read |
+  | with a valid cookie | one HMAC and one JSON parse per distinct cookie value (a verified value is remembered, step 7), `ownPreview` (one `stat`, no clone), map look-ups. **The session store is read at most once per session per 60 s** (coalesced), plus once per session after a gateway start. A page with 200 subresources makes at most one session read a minute. |
+  | each hand-off | one `sessions.get` on the main site (its usual one, which touches `lastUsedAt` at most every 5 min) |
+
+  Today `byPreviewId` reads every profile on every preview request, so the authenticated path is cheaper than
+  that.
+
+* **The Preview frame** (the UI's Preview panel on a hosted page, §13.6 item 4).
+  * **The frame's `src` is the plain preview URL** from the first render, with the sandbox from the first render.
+    A navigation without a cookie then runs the hand-off inside the frame.
+    * The `allow` list (microphone, camera, MIDI, clipboard, fullscreen …) applies to the origin of `src`. So
+      `src` is always on the preview host, never a main-site URL: the plain URL, or the callback URL of a
+      completion.
+  * **Same-site setup** (`preview_same_site: true`, ornio). The hand-off completes inside the frame by itself.
+    Top-level is https://halugraph.com:
+
+    | # | frame request | Fetch Metadata | cookies sent | answer |
+    |---|---|---|---|---|
+    | 1 | `GET https://<id>.halugraph.com/preview/latest/` | `same-site`, `navigate`, `iframe` | none yet | 302 → `https://halugraph.com/_/preview-handoff?…`; sets the state cookie (partition halugraph.com) |
+    | 2 | `GET https://halugraph.com/_/preview-handoff?…` | `same-site`, `navigate`, `iframe` (allowed for this path only) | `__Host-halugraph`: it is `Lax`, and the top level, every ancestor and every hop are same-site | 302 → `https://<id>.halugraph.com/_/preview-auth?…` |
+    | 3 | `GET https://<id>.halugraph.com/_/preview-auth?…` | `same-site`, `navigate`, `iframe` | the state cookie | 302 → `/preview/latest/`; sets the access cookie and the done marker |
+    | 4 | `GET https://<id>.halugraph.com/preview/latest/` | `same-site`, `navigate`, `iframe` | the access cookie | 200 with `frame-ancestors https://halugraph.com` and no `X-Frame-Options` → rendered |
+
+    * Browsers enforce `X-Frame-Options` and `frame-ancestors` only on the response a frame renders. The 302s
+      carry neither; they carry `no-referrer` and `private, no-store`.
+    * The UI page's `frame-src https://*.<preview_domain> 'self'` already allows every hop: CSP checks each
+      redirect.
+    * The session cookie stays `SameSite=Lax`.
+    * A top-level tab of the same preview later shares the frame's partition and needs no hand-off.
+  * **Cross-site setup** (a separate `preview_domain`). The frame is a third-party context.
+    * Hop 2 runs on the main site, inside a frame whose redirect chain passed through another site. Whether the
+      browser sends the `Lax` session cookie there differs between browsers and versions; halugraph does not
+      rely on it:
+      * **sent** (Chromium 153 sends it) → the hand-off completes as in the same-site table;
+      * **not sent** → hop 2 answers the frame page (401). The frame then rests on a main-site page, which is
+        same-origin with the UI. The UI then runs the **completion**:
+        1. The panel's `onLoad` reads `iframe.contentWindow.location`. The read is allowed because the sandbox
+           has `allow-same-origin`, and it throws for a preview-host page, which is then left alone.
+        2. When the frame rests on `/_/preview-handoff`, the panel takes `id`, `h` and `r` from that URL and
+           posts them to `POST /_/api/preview-handoff`.
+        3. It checks that the answer's `url` is on the frame's own preview origin, with path `/_/preview-auth`.
+        4. It sets the frame's `src` to `url`. The callback finds the state cookie that hop 1 left in the frame's
+           partition, and the build follows.
+      * At most one completion runs per frame mount (the panel's `frameKey`).
+      * Meanwhile the panel covers the frame with "Opening the preview…" and does not count the hand-off page's
+        `onLoad` as the build loaded.
+      * When the completion is refused:
+        * 401 → the signed-out handling of §13.6 item 3;
+        * 404 → "This preview’s address changed — reload the page";
+        * 429 → "Too many preview sign-ins — wait a minute, then reload";
+        * any other failure → the frame page stays, with its "Open in a new tab".
+    * **Why the completion is safe:**
+      * Its token is bound to the state cookie in the frame's own partition, so its `url` opens nothing anywhere
+        else.
+      * The completion reads only a URL; the main-site pages run no script (Pages of the hand-off).
+      * A build that navigates its frame to a made-up hand-off URL makes the UI mint a token bound to a state the
+        frame does not hold. The callback burns that token and fails, and the build never sees it:
+        * the callback is never proxied;
+        * service workers are retired (step 5);
+        * a failed callback shows no page at the token's URL.
+  * **What works:**
+
+    | browser | Preview frame, same-site setup | Preview frame, separate preview domain | top-level tab, phone |
+    |---|---|---|---|
+    | Chromium (Chrome, Edge) | yes | yes: partitioned cookies (CHIPS, Chrome ≥ 114), also with third-party cookies blocked | yes |
+    | Firefox | yes | yes, expected: Total Cookie Protection keeps third-party cookies per top-level site | yes |
+    | Safari | yes | **no**, expected, while Safari blocks third-party cookies (its default) and keeps no partitioned ones: the frame ends at the "could not open" page, whose "Open in a new tab" works | yes |
+    | without Fetch Metadata (Safari < 16.4, Chromium < 76, Firefox < 90) | one click: the 401 page's "Open this preview" | one click, then as the row of that browser | one click |
+
+    * The e2e suite runs Chromium only (§13.11). Chromium 153 sends the `Lax` session cookie on hop 2 of a cross-site
+      frame, so the hand-off completes inside the frame by itself; the suite reaches the completion in a Chromium
+      that counts the redirect chain for `SameSite` (`--enable-features=CookieSameSiteConsidersRedirectChain`), which
+      withholds that cookie as other browsers may. (`page.route` cannot hold it back: Playwright does not route the
+      hops of a redirect chain.)
+    * The Firefox and Safari columns of the cross-site setup are expectations, and so is Chromium's "also with
+      third-party cookies blocked" (no way to turn the blocking on was found in the e2e Chromium). Check them by hand
+      before a cross-site deployment. ornio runs the same-site setup.
+  * **The URL shown is never a callback URL.** The URL bar, Copy, "Open in a new tab", the status bar link and the
+    Compiles panel's Open show and use the plain URL. A top-level navigation runs the hand-off by itself (the
+    `Lax` session cookie goes with a top-level GET in both setups).
+  * **Not used:** the Storage Access API and `allow-storage-access-by-user-activation` (Not in this version).
+
+* **Referer, logs and history.**
+  * **Referer.**
+    * The token exists in only two places: the hand-off's 302 `Location`, and the callback's request URL (or the
+      completion's JSON answer, inside the UI page).
+    * The callback answers with a 302, so its URL never becomes a document and never a referrer.
+    * The request after it carries the initiator's referrer, and with `Referrer-Policy: no-referrer` on every hop
+      it carries none.
+    * The UI page sends `same-origin`, and builds send nothing (`no-referrer`).
+  * **Logs.**
+    * Apache logs `%U` (the path without its query), and the gateway logs paths only (`request-refused`, ≤ 200
+      characters). Neither ever sees a token, a state hash or a preview id from a hand-off query.
+    * Tokens, `h` and the cookies are never written to the audit log or the journal (§13.10).
+    * Cloudflare may log full URLs. A logged token is worthless: it is single-use, it lasts at most 60 s, and it
+      needs the state cookie of the browser it was minted for.
+  * **History.** A used callback URL that is revisited lands on `r` while the cookie is valid, else on the
+    denied page.
+
+* **Pages and answers of preview access.** Every page is server-rendered, has no script and is the same for
+  every id (a link may contain the id the request named).
+  * Pages on a preview host get `frame-ancestors <public_url>` and no `X-Frame-Options`, so the Preview panel
+    shows them.
+    * **The 404, asleep, 429, 405 and proxy-error pages of preview hosts change the same way.** Today their
+      `frame-ancestors 'none'` and `X-Frame-Options: DENY` leave the panel blank.
+  * Main-site hand-off pages follow the rule in Pages of the hand-off.
+
+  | host | answer | when |
+  |---|---|---|
+  | preview | 302 to the hand-off + state cookie | a navigation without a valid cookie |
+  | preview | 401 "Open this preview from halugraph" with the link "Open this preview" and, for agents, "Inside a halugraph workspace, use the project’s local preview address (hosted.localPreviewBaseUrl). If the project has no such address, its workspace runs an older halugraph: ask the project’s owner to restart the workspace (Restart workspace)." + state cookie | a GET without `Sec-Fetch-Mode` |
+  | preview | 401, the same page without a state cookie (no body for HEAD) | every other request without a valid cookie; a foreign subresource |
+  | preview | 403 "This preview could not be opened" ("Try again", "Open in a new tab") | `/_/preview-denied`; the loop guard; more than 4 access cookies |
+  | preview | 404 "There is no such preview." | a path problem, a reserved `/_` path |
+  | preview | 503 "This preview is asleep" (`Retry-After: 60`) | the owner's workspace or project server is stopped |
+  | preview | 200 the retiring worker | a service-worker script request, at any path but the callback's |
+  | preview | 301, 405, 429 | canonical host; method; rate limit |
+  | main | 302 to sign-in | the hand-off signed out, top-level |
+  | main | 302 to the callback | the hand-off for the owner |
+  | main | 401 frame page "Opening the preview… — if it does not open, open it in a new tab" (link: the plain preview URL, `target=_blank`, `rel=noopener`) | the hand-off in a frame that carried no session |
+  | main | 404, the preview 404 page | an unknown id, or another user's (admins included) |
+  | main | access removed | the ACL denies the user |
+  | main | 400 | a malformed or repeated parameter |
+  | main | 429 (`cloud-rate-limited`) | the `preview-handoff` bucket |
+  | main | 405 `Allow: GET` | anything but GET to the hand-off |
+
+* **HEAD.**
+  * Unauthenticated, a HEAD to a preview host gets the 401 without a body and without a state cookie. It is the
+    same for every id and never starts a hand-off.
+  * Authenticated, it is proxied as today.
+  * The hand-off and the callback answer HEAD with 405 (`Allow: GET`): minting and redeeming tokens are not reads.
+  * The denied page answers HEAD as GET, without a body.
+  * Unauthenticated `Range`, `If-None-Match` and `If-Modified-Since` never reach a build: such a request gets
+    the 302 or the 401, never a 206, 304 or 416.
+
+* **Inside the workspace.**
+  * The agent, curl and Playwright run in the workspace and cannot pass a hand-off: they hold no halugraph
+    session. They use the project server's **preview listener**, `http://127.0.0.1:<previewPort>/preview/`.
+    * That listener already admits its own `Host` and `Origin`.
+    * Loopback is a secure context, so microphone and camera work in a headless browser there too.
+    * With the `docker` backend only the workspace's own processes reach it: the container's own network
+      namespace, its own bridge network, the project server on 127.0.0.1.
+    * The `process` backend (`insecure_dev` only) puts every workspace's listeners on the host's loopback, where
+      any local user can reach them, as in local mode.
+  * **The contract** (additive): `HostedInfo.localPreviewBaseUrl?: string` = `http://127.0.0.1:<previewPort>/preview/`.
+    * Only a hosted project server sets it. Its port changes when the project server restarts, so every text is
+      computed per event, as today.
+    * `ProjectInfo.previewBaseUrl` stays the public URL: the UI, the dashboard and the spec's other users rely
+      on it.
+    * It reaches the agent through `info` / `GET /api/project`, MCP `project_info`, the `halugraph://project`
+      resource and the hello answer's `project`.
+    * The MCP `project_info` description gains "(in a hosted workspace, `hosted.localPreviewBaseUrl` is the
+      preview address you can open)".
+    * The comments on `CompileEvent.previewUrl` and `CompileRecord.previewUrl` say the same.
+    * It comes from the untrusted workspace. **The UI, the dashboard and the gateway never read, frame, link
+      or follow it** (a test scans `src/ui`, `src/dashboard` and `src/cloud`).
+    * Local mode is unchanged: there is no `hosted` there.
+  * **The API listener's `/preview*`** in hosted mode now answers 302 to the fixed origin of
+    `hosted.localPreviewBaseUrl` (`http://127.0.0.1:<previewPort>`), whatever the request's Host. It does so
+    over TCP and over the agent socket alike. It used to go to the public preview origin.
+    * Only clients inside the workspace reach that listener: the gateway answers `/<login>/<slug>/preview…`
+      itself (302 to the preview host).
+    * An agent that follows `<url>preview/latest/` therefore gets a build, not a refusal.
+  * **Compile events and records are unchanged.** `CompileEvent.previewUrl` and `CompileRecord.previewUrl` stay
+    paths (`/preview/<id>/`), valid on both origins: the UI resolves them against the public base, the agent
+    texts against the local one.
+  * **Agent texts** (`src/server/instructions.ts`).
+    * They change only when `hosted.localPreviewBaseUrl` is present, and **the sentence is the same in both
+      dialects**: it names neither the client nor an MCP tool.
+    * In local mode every text stays byte for byte what it was.
+    * The quotes below set addresses and field names in code marks for reading; the texts themselves carry none.
+    * Compile step 9:
+
+      > 9. The build will be served inside this workspace at `<local><id>/` (and as the latest build at
+      > `<local>latest/`) — test it there with curl or Playwright, where your sandbox allows local connections;
+      > halugraph copies it to `agents/compiles/build/latest/` itself. The artist sees it in the Preview panel at
+      > `<public><id>/`; that address opens only in their signed-in browser, never from this workspace.
+
+    * Hello gets one more line after "Connected to …":
+
+      > Builds are served inside this workspace at `<local>` (`hosted.localPreviewBaseUrl`) — test them there.
+      > The artist's preview address (`previewBaseUrl`, `<public>`) opens only in their signed-in browser, never
+      > from this workspace.
+
+    * Templates are not changed. A project's `process/compile.md` and `tools/doc/halugraph-client.md` are seeded
+      once and frozen. Their local example (`http://127.0.0.1:4748/preview/`) already has the local shape.
+    * A project created before this change that resolves a `previewUrl` against `previewBaseUrl` by itself gets
+      the 401 page, which points it to `hosted.localPreviewBaseUrl`. The generated texts carry the hosted rule.
+    * An agent of a workspace still on an older image (after a release, until the workspace restarts) is told
+      the public address and gets that 401 too. Its project server publishes no `hosted.localPreviewBaseUrl`, so
+      the page also says that a project without one needs its workspace restarted (**Restart workspace**).
+
+* **Dashboard and documentation.**
+  * The dashboard's **Preview link…** dialog keeps its link, Copy, Open and **Rotate link…**. Its text becomes:
+
+    > Only you can open this link — in a browser where you are signed in to halugraph (on a phone, sign in there
+    > first). It shows the project's builds while the project is running.
+
+    It adds "To show an app to other people, publish it." only while the site has a publish domain.
+  * The rotate confirmation:
+
+    > The current link stops working at once, also in tabs that have it open. If the project is running it
+    > restarts, so the Preview panel uses the new link.
+
+  * The asleep notice is unchanged.
+  * The hosted Preview panel's Copy tooltip reads "Copy the testing URL (on your phone, sign in to halugraph
+    there first)". Local mode keeps its text.
+  * docs/user/cloud.md, the section "Previews are private" (it was "Previews are capability links"), covers:
+    * who can open a preview;
+    * a phone: sign in first, and no password again while signed in;
+    * Publish for sharing, where the site has a publish domain;
+    * rotating;
+    * the Safari note for a separate preview domain;
+    * the agent's local preview address.
+  * docs/user/troubleshooting.md, "A preview does not open (halugraph.com)", covers "This preview could not be
+    opened", "Open this preview from halugraph" and "There is no such preview.": what each means, and the Safari
+    case.
+
+* **Audit** (§13.10).
+  * No line per hand-off or per preview request. They are many, and the owner check is their only decision.
+  * `request-refused` gains the reason `preview-not-owner`: a signed-in hand-off or completion for an id the user
+    does not own. It has the limits of every `request-refused` line: one a minute per session. It records the
+    path only, never the query.
+  * A Fetch Metadata refusal of another site's `fetch` or subresource at the hand-off is a `request-refused` line,
+    as everywhere (§13.3). A same-origin one, or a speculative load, gets the hand-off's plain 403 without one
+    (Hand-off, step 1).
+  * `preview-rotated` is unchanged.
+  * Never logged: tokens, `h`, the access and state cookies, the preview id of a hand-off query.
+
+* **Refusal code** (Appendix A.5): a failed callback is journalled as `cloud-preview-token` (journal only). The
+  hand-off's 429 uses `cloud-rate-limited`. The other answers are plain 401, 403 and 404 pages without a code,
+  because a code would tell an outsider which check failed.
+
+* **Known limits** (written down, not fixed):
+  * **Safari and a separate preview domain.** The Preview frame does not work; a new tab does (The Preview
+    frame).
+  * **Requests a build makes without credentials get 401, for the owner too.** This covers
+    `<link rel="manifest">` without `crossorigin="use-credentials"` and `fetch(…, {credentials: 'omit'})`.
+    Generated pages that link a manifest need `crossorigin="use-credentials"`.
+  * **An app idle for more than 12 h.** An app that makes no request for 12 h gets 401 for its next one.
+    Reload, or any navigation, hands off again silently.
+  * **Ownership test.** A page that knows a preview id can send its visitor to the preview top-level and tell
+    from the outcome (the build or the 404) whether the visitor owns it. Ids are secrets for that reason, and
+    links shared before this change can be retired with **Rotate link…**.
+  * **A browser that lost only its main cookie.** The session lives on while its cookie is gone (evicted, or
+    cleared for the main host only). That browser's preview cookies keep working while the session lives and
+    the preview is used at least every 12 h, even when another user signs in there. Ending that session ends
+    them: Sign out everywhere, or the dashboard's session list.
+  * **The back/forward cache** may show a `no-store` preview page again on Back after sign-out. Nothing is
+    fetched for it.
+  * **The owner's own build can harm the owner's own cookies.** It can evict the owner's cookies by writing
+    many of its own, or exceed the header limit (§13.3: same-site previews can still toss cookies). With
+    previews private, only the owner's own code can do this, and only in the owner's browser.
+  * **Very old browsers.** Browsers that ignore `__Host-` rules, or treat `SameSite=None` as `Strict` (iOS 12),
+    are not supported.
+
+* **Not in this version.**
+  * Sharing a preview with anyone else. Publish is the way.
+  * The Storage Access API and `allow-storage-access-by-user-activation` for browsers that keep no partitioned
+    third-party cookie.
+  * Admin access to previews.
+  * A per-build or per-path cookie.
+  * Signing out on the preview host itself (ending the session is enough).
+  * WebSockets on preview hosts (still refused).
+  * Service workers in previews (retired, step 5).
+  * Preview requests as workspace activity.
+  * `HALUGRAPH_PREVIEW_URL` in terminals.
+  * Changes to the seeded templates.
+  * An audit line per hand-off.
+  * Rotating every preview id when this change is deployed.
 
 ### 13.8 Push, pull and import
 
@@ -5081,8 +5783,10 @@ the workspace (a token or an SSH key).
 
 ```yaml
 public_url: https://halugraph.com
-preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7)
-preview_same_site: false
+preview_domain: halugraph-preview.com   # a separate registrable domain (§13.7); ornio's demo runs previews on halugraph.com itself
+preview_same_site: false                # true when preview_domain shares public_url's site (ornio: halugraph.com + true). Checked
+                                        # at start and by doctor; nothing at runtime depends on it: previews open only for their
+                                        # owner, with the same cookies in both setups (§13.7 Preview access). No CDN may cache them.
 listen: systemd                         # the socket from halugraph-gateway.socket; or unix:<path> or 127.0.0.1:<port>
 data_dir: /var/lib/halugraph
 acl: /etc/halugraph/acl.yaml
@@ -5119,7 +5823,8 @@ port 0 needs `insecure_dev` and `listen: <host>:0`.
 **Secrets** are systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`), never in
 `cloud.yaml`, never in an environment variable (children and `/proc/<pid>/environ` would see them), never
 logged. Source files in `/etc/halugraph/credentials/` (`root:root 0700`, files `0400`). The gateway gets
-`github-client-secret` and `session-key` (32 bytes; keys the audit chain); `wsd` gets `github-app-key` (the
+`github-client-secret` and `session-key` (32 bytes; keys the audit chain and, through derived keys, the preview
+tokens and cookies of §13.7); `wsd` gets `github-app-key` (the
 App's PEM). Rotation: replace the file, restart the unit (create the new secret on GitHub before revoking the
 old one). The `process` backend reads them from `HALUGRAPH_DEV_GITHUB_CLIENT_SECRET`,
 `HALUGRAPH_DEV_SESSION_KEY` and `HALUGRAPH_DEV_GITHUB_APP_KEY` (development only; set without `insecure_dev`
@@ -5288,7 +5993,9 @@ in `deploy/ornio/`.
   `terminal-closed` (ids only); `target-bound` / `target-unbound`; `push` / `pull` / `import` (repo, branch,
   old → new, result); `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
   Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
-  or `fetch-site-other`, at most 1 per minute per session, or per IPv6 /64 or IPv4 address when signed out;
+  or `fetch-site-other`; a signed-in preview hand-off or completion for an id the user does not own, reason
+  `preview-not-owner` — the path only, never the query, §13.7 Preview access; at most 1 per minute per session,
+  or per IPv6 /64 or IPv4 address when signed out;
   at most 3 a minute per IPv6 /56 and 5 per /48 or IPv4 /24, then one summary line per network and minute
   (`ip` the /48 or /24, reason `aggregated: N more refused request(s) from <network> in the minute from
   <time>`); at most 60 a minute in all from signed-out clients, the rest in one line (no `ip`, reason
@@ -5302,7 +6009,7 @@ in `deploy/ornio/`.
   line from a crash is cut before the next write. Token-like strings and long mixed-case base64url runs are
   redacted.
 * Never logged: tokens, cookies, `code`, `state`, the workspace key, terminal input or output, request
-  bodies.
+  bodies, preview hand-off tokens and state hashes, the preview access and state cookies.
 * Kept 12 months. Lines wait in a bounded queue (2000): past it a write fails at once, and the action it would
   record is refused like any failed write (best-effort lines — `request-refused`, aggregated starts and
   refused callbacks — back off long before that and are counted instead). A failure to write the audit log refuses the action it would have recorded (logins and
@@ -5343,11 +6050,14 @@ in `deploy/ornio/`.
   contacting a workspace); the workspace key (403 without it); the terminal token through the gateway;
   streaming a 50 MB upload with bounded memory; a 2 MiB terminal paste arrives byte-exact; an aborted client
   aborts upstream; a hostile upstream (Set-Cookie, Location, a script type, a huge header, a slow answer)
-  is contained; quota 507; idle stop and restart; preview routing, and from a preview page a `fetch` to the
-  API is refused and a WebSocket is refused; a new project from a template served by the harness's anonymous,
-  read-only smart HTTP on loopback (history kept, no remote, `.hlg` updated and committed as the user; a
-  template that is no project, too large, missing or holds a refused link leaves nothing behind); push, pull
-  and import against the fake GitHub, with a
+  is contained; quota 507; idle stop and restart; preview routing and preview access (anonymous requests
+  answered alike for known and unknown ids with no store read; the owner's hand-off and completion through the
+  harness; another user and admins 404; logout, end-all, revoke and password change end access; rotation; token
+  replay, expiry, another preview, another boot, another state; the loop guard; the retiring worker), and from a
+  preview page a `fetch` to the API is refused and a WebSocket is refused; a new project from a template served
+  by the harness's anonymous, read-only smart HTTP on loopback (history kept, no remote, `.hlg` updated and
+  committed as the user; a template that is no project, too large, missing or holds a refused link leaves nothing
+  behind); push, pull and import against the fake GitHub, with a
   mutation check: a source repository whose `.git/config` sets `credential.helper=!tee /tmp/x`,
   `http.proxy`, `url.*.insteadOf` and a pre-push hook never receives the token; a bundle with a corrupt
   object is refused; branch names `x:main`, `+main`, `-f` are refused; `process` refuses
@@ -5363,22 +6073,30 @@ in `deploy/ornio/`.
   §13)" in the title; the counterpart, `cloudPlatformProblem('win32')`, runs everywhere.
 
 **e2e** (`e2e/cloud/*.spec.ts`, fixture `e2e/cloud.ts`): `startCloud({ users })` starts the fake GitHub and a
-gateway (`process` backend) on `http://hlg.localhost:<port>`, previews on
-`http://<id>.hlgpv.localhost:<port>` (a different site, like production; Chromium resolves `*.localhost` to
-loopback). Specs: `cloud-login`, `cloud-isolation` (two browser contexts), `cloud-project` (create; the UI
-under its base path and the hosted CSP with no violation; edit and save; layouts kept apart per project;
-attachments; a terminal; the launcher with the fake Claude; a compile over MCP with the fake agent; the
-preview on its own origin, which cannot navigate the top window), `cloud-push` (bind a target → push → up to
-date → remote moved ahead → pull and merge, and push as a new branch; import), `cloud-session` (an admin ends a
-session → signed-out dialog; ACL removal → 4403; logout clears storage), `cloud-idle` (a short idle setting →
-stopped → "Starting…" → back), `cloud-template` (`startCloud({ templates })`: New project → Template lists Empty
-project, haluworld and Broken; Broken fails in the dialog with the not-a-project message and leaves nothing;
-haluworld shows its progress in the dialog, becomes a clone with the template's history plus the `.hlg` commit,
-no remote and no remote-tracking refs, and opens with the dialog's title; with `auth: password` the first Push of
-such a project asks where to send it), and `local-push` (local mode).
+gateway (`process` backend) on `http://hlg.localhost:<port>`, previews on `http://<id>.hlgpv.localhost:<port>` (a
+different site, like production; Chromium resolves `*.localhost` to loopback);
+`startCloud({ previewSameSite: true })` puts previews on `<id>.hlg.localhost` (same site, like ornio), as
+`startCloudHarness({ previewSameSite: true })` does. Specs: `cloud-login`, `cloud-isolation` (two browser
+contexts), `cloud-project` (create; the UI under its base path and the hosted CSP with no violation; edit and save;
+layouts kept apart per project; attachments; a terminal; the launcher with the fake Claude; a compile over MCP with
+the fake agent; the preview on its own origin, which cannot navigate the top window), `cloud-push` (bind a target →
+push → up to date → remote moved ahead → pull and merge, and push as a new branch; import), `cloud-session` (an
+admin ends a session → signed-out dialog; ACL removal → 4403; logout clears storage), `cloud-idle` (a short idle
+setting → stopped → "Starting…" → back), `cloud-template` (`startCloud({ templates })`: New project → Template
+lists Empty project, haluworld and Broken; Broken fails in the dialog with the not-a-project message and leaves
+nothing; haluworld shows its progress in the dialog, becomes a clone with the template's history plus the `.hlg`
+commit, no remote and no remote-tracking refs, and opens with the dialog's title; with `auth: password` the first
+Push of such a project asks where to send it), `cloud-preview` (the owner sees the Preview panel's build without
+being asked to sign in, in the same-site setup and, through the completion, in the cross-site setup; a top-level
+tab; another user 404; a signed-out browser goes through sign-in and lands on the build; sign-out and Sign out
+everywhere end access; rotation; a build's service worker retires itself; the agent tests the build at
+`hosted.localPreviewBaseUrl`), `cloud-preview-completion` (the cross-site Preview frame in a Chromium that withholds the
+`Lax` cookie on a frame's redirect chain: the panel's one `POST /_/api/preview-handoff`, every frame `src` on the preview
+origin), and `local-push` (local mode).
 
-**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password]`** starts the fake GitHub and a `process` gateway on
-`hlg.localhost` (the port is also the preview port; a given data folder is kept) with two fake users, alice
+**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]`** starts the fake GitHub and a
+`process` gateway on `hlg.localhost` (the port is also the preview port; a given data folder is kept; previews on
+`<id>.hlgpv.localhost`, or with `--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio) with two fake users, alice
 (1001, admin) and bob (1002), and the fake App installations alice/synth-sketches, alice/drum-machine and
 bob/first-app — for trying cloud mode on a development machine (the wip build's instructions use it). With
 `--auth password` it signs in with passwords instead (alice / `alice-demo`, bob / `bob-demo`, printed at the
@@ -5575,6 +6293,10 @@ decisive but has no description — the agent goes by the action).
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |
 | `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in) |
 | `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired |
+| `cloud-preview-token` | a preview host's callback refused a hand-off token: malformed, a bad MAC, expired, already used, minted before the gateway's last start, for another preview, a missing, unsigned or different state cookie, not a navigation, or its session ended or no longer owns the preview. The browser goes to the denied page; journal only, at most one line a minute per IPv6 /64 or IPv4 address |
+
+The preview hand-off's 429 uses `cloud-rate-limited`. The other answers of preview access are plain 401, 403 and 404
+pages without a code, because a code would tell an outsider which check failed (§13.7 Preview access).
 
 *(M7, templates)* A new project from a template (§13.8) adds API codes — like `exists` or `max-projects` they
 answer the dashboard and end the `project-created` reason, they are no refusals of this table:

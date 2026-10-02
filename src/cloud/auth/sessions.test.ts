@@ -194,6 +194,87 @@ describe.skipIf(WIN)('sessions (spec §13.3) — cloud mode is Linux-only (spec 
     }
   });
 
+  describe('peek(publicId): preview access liveness, read without touching (spec §13.7 Preview access)', () => {
+    it('unknown or malformed → null; a live session → its record, the file and lastUsedAt untouched', async () => {
+      const { store, clock, ended } = setup();
+      const { cookieValue, record } = await store.create(7, {});
+      for (const id of ['', 'x', 'A'.repeat(22), '../../etc/passwd', 'ü'.repeat(22), 'A'.repeat(65)]) expect(await store.peek!(id), id).toBeNull();
+      const before = fs.statSync(fileFor(cookieValue));
+      const text = fs.readFileSync(fileFor(cookieValue), 'utf8');
+      clock.advance(SESSION_TOUCH_MS * 3); // a get would write lastUsedAt now
+      const r = await store.peek!(record.publicId);
+      expect(r).toEqual(record);
+      expect(r?.lastUsedAt).toBe(record.lastUsedAt);
+      expect(fs.readFileSync(fileFor(cookieValue), 'utf8')).toBe(text);
+      expect(fs.statSync(fileFor(cookieValue)).mtimeMs).toBe(before.mtimeMs);
+      expect(ended).toEqual([]);
+      // a get afterwards still touches it (peek moved nothing)
+      expect((await store.get(cookieValue))?.lastUsedAt).toBe(clock.now());
+    });
+
+    it('an expired session → null, ended with onEnded(expired) once; an ended one → null', async () => {
+      const { store, clock, ended } = setup();
+      const a = await store.create(7, {});
+      const b = await store.create(7, {});
+      clock.advance(72 * HOUR);
+      expect(await Promise.all([store.peek!(a.record.publicId), store.peek!(a.record.publicId)])).toEqual([null, null]);
+      expect(await store.peek!(a.record.publicId)).toBeNull();
+      expect(ended.map(([r, why]) => [r.publicId, why])).toEqual([[a.record.publicId, 'expired']]);
+      expect(fs.existsSync(fileFor(a.cookieValue))).toBe(false);
+      const fresh = await store.create(8, {});
+      await store.end(fresh.record.publicId, 'logout');
+      expect(await store.peek!(fresh.record.publicId)).toBeNull();
+      expect(fs.existsSync(fileFor(b.cookieValue))).toBe(true); // b expired too, but nobody peeked it: untouched until swept
+    });
+
+    it('costs one in-memory look-up and at most one file read; after a restart, a folder listing once (as end does)', async () => {
+      const clock = fakeClock();
+      const first = setup(clock).store;
+      const made = [];
+      for (let i = 0; i < 20; i++) made.push(await first.create(i + 1, {}));
+      const reads = vi.spyOn(fsp, 'readFile');
+      const lists = vi.spyOn(fsp, 'readdir');
+      try {
+        for (const m of made) expect((await first.peek!(m.record.publicId))?.userId).toBe(m.record.userId);
+        expect(reads.mock.calls.length).toBe(20);
+        expect(lists).not.toHaveBeenCalled();
+        // a restarted gateway: the first unseen id lists the folder once (reading what it has not seen), then one read each
+        const second = setup(clock).store;
+        reads.mockClear();
+        expect((await second.peek!(made[3].record.publicId))?.publicId).toBe(made[3].record.publicId);
+        expect(lists.mock.calls.length).toBe(1);
+        reads.mockClear();
+        lists.mockClear();
+        for (const m of made) expect((await second.peek!(m.record.publicId))?.publicId).toBe(m.record.publicId);
+        expect(reads.mock.calls.length).toBe(20);
+        expect(lists).not.toHaveBeenCalled();
+        // a session the hand-off's get saw is known without a listing
+        const third = setup(clock).store;
+        await third.get(made[5].cookieValue);
+        reads.mockClear();
+        lists.mockClear();
+        expect((await third.peek!(made[5].record.publicId))?.publicId).toBe(made[5].record.publicId);
+        expect([reads.mock.calls.length, lists.mock.calls.length]).toEqual([1, 0]);
+      } finally {
+        reads.mockRestore();
+        lists.mockRestore();
+      }
+    });
+
+    it('never resurrects a session ended meanwhile, and sees one another store instance made', async () => {
+      const { store } = setup();
+      for (let i = 0; i < 10; i++) {
+        const { cookieValue, record } = await store.create(7, {});
+        await Promise.all([store.peek!(record.publicId), store.end(record.publicId, 'logout'), store.peek!(record.publicId)]);
+        expect(await store.peek!(record.publicId), `round ${i}`).toBeNull();
+        expect(fs.existsSync(fileFor(cookieValue)), `round ${i}`).toBe(false);
+      }
+      const other = createSessionStore({ dataDir, clock: fakeClock(), config: testConfig() });
+      const x = await other.create(9, {});
+      expect((await store.peek!(x.record.publicId))?.userId).toBe(9);
+    });
+  });
+
   it('a session survives a gateway restart (files are the truth)', async () => {
     const clock = fakeClock();
     const first = setup(clock).store;

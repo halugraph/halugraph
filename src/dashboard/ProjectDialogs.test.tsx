@@ -1,7 +1,8 @@
 /**
  * New project → **Template** (spec §13.8 New project from a template): the dialog's choice, the progress while the
- * workspace clones the template, **Hide**, the gateway's errors, keyboard and screen-reader access. The rest of the
- * project dialogs is covered through the whole page in DashboardPage.test.tsx.
+ * workspace clones the template, **Hide**, the gateway's errors, keyboard and screen-reader access. *(spec §13.7
+ * Preview access)* The words of the Preview link dialog and its rotate confirmation. The rest of the project dialogs
+ * is covered through the whole page in DashboardPage.test.tsx.
  */
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -9,10 +10,10 @@ import type { CloudProjectTemplate } from '../shared/cloudApi';
 import { CloudApiError } from './api';
 import { DashboardPage } from './DashboardPage';
 import { DashEnvProvider, type DashEnv } from './env';
-import { EMPTY_PROJECT_TEXT, NewProjectDialog, TEMPLATE_COPY_TEXT, TEMPLATE_DESCRIPTION_HELP } from './ProjectDialogs';
+import { EMPTY_PROJECT_TEXT, NewProjectDialog, PREVIEW_LINK_TEXT, PreviewDialog, ROTATE_PREVIEW_TEXT, TEMPLATE_COPY_TEXT, TEMPLATE_DESCRIPTION_HELP } from './ProjectDialogs';
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
-import { makeFakeCloud, makeMe, makeTemplates, makeTestEnv, TEMPLATE_UNAVAILABLE, type FakeCloud } from './test/fakeCloud';
+import { makeFakeCloud, makeMe, makeProject, makeTemplates, makeTestEnv, TEMPLATE_UNAVAILABLE, type FakeCloud } from './test/fakeCloud';
 
 function renderPage(fake: FakeCloud, extra: Partial<DashEnv> = {}) {
   const env = makeTestEnv(fake, extra);
@@ -401,5 +402,66 @@ describe('NewProjectDialog alone', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(fake.api.operation.mock.calls.length).toBeLessThanOrEqual(calls + 1);
     expect(d.onCreated).not.toHaveBeenCalled();
+  });
+});
+
+/** *(spec §13.7 Preview access, Dashboard and documentation)* Previews open only for their owner. */
+describe('PreviewDialog — only you', () => {
+  function renderDialog(project = makeProject('my-synth', { running: true })) {
+    const fake = makeFakeCloud();
+    const env = makeTestEnv(fake);
+    const onRotated = vi.fn();
+    render(
+      <ThemeModeProvider initial="light">
+        <DashEnvProvider env={env}>
+          <ToastProvider>
+            <PreviewDialog project={project} onClose={vi.fn()} onRotated={onRotated} />
+          </ToastProvider>
+        </DashEnvProvider>
+      </ThemeModeProvider>,
+    );
+    return { fake, env, onRotated, dlg: screen.getByRole('dialog', { name: `Preview link of ${project.slug}` }) };
+  }
+
+  it("says the spec's sentence: only you, signed in (a phone signs in first); nothing says anyone with the link", () => {
+    expect(PREVIEW_LINK_TEXT).toBe(
+      "Only you can open this link — in a browser where you are signed in to halugraph (on a phone, sign in there first). It shows the project's builds while the project is running.",
+    );
+    const { dlg } = renderDialog();
+    expect(dlg).toHaveTextContent(PREVIEW_LINK_TEXT);
+    expect(dlg.textContent).not.toMatch(/anyone|everyone|share/i);
+  });
+
+  it('says nothing about publishing: the site has no publish domain (Publish is not built yet)', () => {
+    const { dlg } = renderDialog();
+    expect(dlg.textContent).not.toMatch(/publish/i);
+  });
+
+  it('the asleep notice is unchanged for a project that is not running', () => {
+    const { dlg } = renderDialog(makeProject('my-synth', { running: false }));
+    expect(dlg).toHaveTextContent('The project is not running: the link answers “this preview is asleep” until you open the project.');
+  });
+
+  it('Copy and Open still use previewBaseUrl', async () => {
+    const user = userEvent.setup();
+    const project = makeProject('my-synth', { running: true });
+    const { dlg, env } = renderDialog(project);
+    expect(within(dlg).getByRole('textbox', { name: 'Preview link' })).toHaveValue(project.previewBaseUrl);
+    expect(within(dlg).getByRole('link', { name: 'Open' })).toHaveAttribute('href', project.previewBaseUrl);
+    await user.click(within(dlg).getByRole('button', { name: 'Copy link' }));
+    expect(env.copied).toEqual([project.previewBaseUrl]);
+  });
+
+  it("the rotate confirmation says the spec's sentence (open tabs too; the Preview panel follows the new link)", async () => {
+    expect(ROTATE_PREVIEW_TEXT).toBe('The current link stops working at once, also in tabs that have it open. If the project is running it restarts, so the Preview panel uses the new link.');
+    const user = userEvent.setup();
+    const { dlg, fake, onRotated } = renderDialog();
+    await user.click(within(dlg).getByRole('button', { name: 'Rotate link…' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Rotate the preview link?' });
+    expect(confirm).toHaveTextContent(ROTATE_PREVIEW_TEXT);
+    expect(confirm.textContent).not.toMatch(/everyone|anyone/i);
+    await user.click(within(confirm).getByRole('button', { name: 'Rotate' }));
+    expect(fake.api.rotatePreview).toHaveBeenCalledWith('my-synth');
+    await waitFor(() => expect(onRotated).toHaveBeenCalled());
   });
 });

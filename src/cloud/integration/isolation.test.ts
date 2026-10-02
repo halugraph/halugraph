@@ -1,8 +1,8 @@
 /**
  * Gateway in process (spec §13.11): two users isolated (404 on each other's pages, API and WebSockets, decided
  * before any workspace is contacted), the workspace key (403 without it), preview routing (a preview never starts
- * a workspace; unknown ids 404; GET / HEAD only), and requests from a preview page (API fetch and WebSocket
- * refused).
+ * a workspace; without the owner's preview cookie the same 302 / 401 for every id, spec §13.7 Preview access; GET /
+ * HEAD only), and requests from a preview page (API fetch and WebSocket refused).
  */
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -101,26 +101,37 @@ describe.skipIf(skip)('isolation between users and from previews — cloud mode 
     const project = me.projects.find((p: { slug: string }) => p.slug === 'synth');
     const previewId = new URL(project.previewBaseUrl).hostname.split('.')[0];
     expect(project.previewBaseUrl).toBe(`http://${previewId}.hlgpv.localhost:${h.port}/preview/`);
-    // the project server is not running yet: asleep, and nothing is started
-    const asleep = await h.request({ path: '/preview/', host: h.previewHost(previewId) });
+    // without the owner's preview cookie (spec §13.7 Preview access): a navigation starts a hand-off, anything else
+    // gets 401 — the same for a known and an unknown id, and nothing is looked up or started
+    const anon = await h.request({ path: '/preview/', host: h.previewHost(previewId), headers: NAV });
+    const unknownNav = await h.request({ path: '/preview/', host: h.previewHost('a'.repeat(16)), headers: NAV });
+    expect([anon.status, unknownNav.status]).toEqual([302, 302]);
+    expect(new URL(String(anon.headers.location)).pathname).toBe('/_/preview-handoff');
+    const plain = await h.request({ path: '/preview/', host: h.previewHost(previewId) });
+    const unknown = await h.request({ path: '/preview/', host: h.previewHost('a'.repeat(16)) });
+    expect([plain.status, unknown.status]).toEqual([401, 401]);
+    // the owner's cookie: the project server is not running yet — asleep, and nothing is started
+    const { cookie } = await h.previewAccess(alice, previewId, '/preview/');
+    const asleep = await h.request({ path: '/preview/', host: h.previewHost(previewId), cookie, headers: NAV });
     expect(asleep.status).toBe(503);
     expect(asleep.headers['retry-after']).toBe('60');
     expect(h.gateway.deps.workspaces.peekProject(ALICE.id, 'synth')).toBeNull();
-    // an unknown id is the same 404 as an unknown build
-    const unknown = await h.request({ path: '/preview/', host: h.previewHost('a'.repeat(16)) });
-    expect(unknown.status).toBe(404);
     // wake it by opening the project; then the preview index answers with the preview policy
     await openProject(alice, 'synth');
-    const index = await h.request({ path: '/preview/', host: h.previewHost(previewId) });
+    const index = await h.request({ path: '/preview/', host: h.previewHost(previewId), cookie, headers: NAV });
     expect([200, 404]).toContain(index.status);
     expect(index.headers['referrer-policy']).toBe('no-referrer');
     expect(index.headers['x-robots-tag']).toBe('noindex, nofollow');
+    expect(index.headers['cache-control']).toBe('private, no-store');
     expect(index.headers['content-security-policy']).toContain(`frame-ancestors ${h.url}`);
     expect(index.headers['set-cookie']).toBeUndefined();
-    const post = await h.request({ method: 'POST', path: '/preview/', host: h.previewHost(previewId), headers: { 'content-type': 'application/json' }, body: '{}' });
+    const post = await h.request({ method: 'POST', path: '/preview/', host: h.previewHost(previewId), cookie, headers: { 'content-type': 'application/json' }, body: '{}' });
     expect(post.status).toBe(405);
-    // no API, cookie or login on preview hosts
+    // no API on preview hosts: /_/api/me there → 404, with the session cookie or the preview cookie
     expect((await h.request({ path: '/_/api/me', host: h.previewHost(previewId), cookie: alice.cookie })).status).toBe(404);
+    expect((await h.request({ path: '/_/api/me', host: h.previewHost(previewId), cookie })).status).toBe(404);
+    // bob, an admin, gets the hand-off's 404 for alice's preview
+    await expect(h.previewAccess(bob, previewId)).rejects.toThrow(/hand-off .* answered 404/);
   }, 180_000);
 
   // a Vite build's page loads <script type="module" crossorigin> and <link rel="stylesheet" crossorigin>: the browser
@@ -138,11 +149,13 @@ describe.skipIf(skip)('isolation between users and from previews — cloud mode 
     await fsp.writeFile(path.join(build, 'index.html'), '<!doctype html><script type="module" crossorigin src="./assets/index-a1.js"></script><link rel="stylesheet" crossorigin href="./assets/index-a1.css">\n');
     await fsp.writeFile(path.join(build, 'assets', 'index-a1.js'), 'document.title = "ok";\n');
     await fsp.writeFile(path.join(build, 'assets', 'index-a1.css'), 'body { margin: 0; }\n');
+    // the owner's preview cookie (spec §13.7 Preview access)
+    const { cookie } = await h.previewAccess(alice, previewId, `/preview/${id}/`);
     // what a browser sends: the scheme of the public URL + the Host it requested
     const scheme = new URL(h.url).protocol;
     const sub = (dest: string, o: { origin?: string; host?: string } = {}) => {
       const host = o.host ?? h.previewHost(previewId);
-      return h.request({ path: `/preview/${id}/assets/index-a1.${dest === 'script' ? 'js' : 'css'}`, host, headers: { origin: o.origin ?? `${scheme}//${host}`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': dest } });
+      return h.request({ path: `/preview/${id}/assets/index-a1.${dest === 'script' ? 'js' : 'css'}`, host, cookie, headers: { origin: o.origin ?? `${scheme}//${host}`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': dest } });
     };
     const js = await sub('script');
     expect(js.status, js.text).toBe(200);
@@ -152,12 +165,16 @@ describe.skipIf(skip)('isolation between users and from previews — cloud mode 
     expect(css.status, css.text).toBe(200);
     expect(css.headers['content-type']).toMatch(/^text\/css/);
     // the page itself (a navigation: no Origin)
-    const page = await h.request({ path: `/preview/${id}/`, host: h.previewHost(previewId), headers: NAV });
+    const page = await h.request({ path: `/preview/${id}/`, host: h.previewHost(previewId), cookie, headers: NAV });
     expect(page.status).toBe(200);
-    // the same page reached by its host with a trailing dot (the browser's Origin keeps the dot): the gateway knows
-    // the page's own origin, whatever preview URL the project server was started with
+    // its host with a trailing dot is sent to the canonical host first (cookies and the callback live on one host);
+    // there the page's own Origin goes through, whatever preview URL the project server was started with
     const dotted = h.previewHost(previewId).replace(/:(\d+)$/, '.:$1');
-    expect((await sub('script', { host: dotted })).status).toBe(200);
+    const moved = await sub('script', { host: dotted });
+    expect([moved.status, moved.headers.location]).toEqual([301, `${scheme}//${h.previewHost(previewId)}/preview/${id}/assets/index-a1.js`]);
+    expect((await sub('script')).status).toBe(200);
+    // without the cookie the build's files answer 401
+    expect((await h.request({ path: `/preview/${id}/assets/index-a1.js`, host: h.previewHost(previewId), headers: { origin: `${scheme}//${h.previewHost(previewId)}`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'script' } })).status).toBe(401);
     // the editor's origin and another project's preview origin are not this preview's page (passed on: refused)
     const otherPreview = `${scheme}//${h.previewHost('c'.repeat(16))}`;
     for (const origin of [h.url.replace(/\/$/, ''), otherPreview, `${scheme === 'http:' ? 'https:' : 'http:'}//${h.previewHost(previewId)}`]) {

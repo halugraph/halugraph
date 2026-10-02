@@ -12,11 +12,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Client } from '@modelcontextprotocol/client';
 import WebSocket from 'ws';
 import type { WsMessage } from '../shared/api';
 import { makeRng } from '../shared/testHelpers';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { chooseSocketPath, instanceFile, readInstance, registryFile, unixSocketPath, writeInstance } from './instance';
+import { CLIENT, MCP_PROCESS_NOTE } from './instructions';
+import { UpgradeTransport } from './mcp/testTransport';
 import { isPipePath } from './platform';
 import { AlreadyRunningError, StartupError, startServer, type RunningServer, type StartOptions } from './server';
 
@@ -1036,7 +1039,7 @@ describe('(M7) hosted mode', () => {
   it('publishes ProjectInfo.hosted and the public previewBaseUrl; url, instance.json and the local listeners stay as locally', async () => {
     const s = await start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' } });
     const info = await getJson(`${s.url}api/project`);
-    expect(info.hosted).toEqual(HOSTED);
+    expect(info.hosted).toEqual({ ...HOSTED, localPreviewBaseUrl: `http://127.0.0.1:${s.previewPort}/preview/` });
     expect(info.previewBaseUrl).toBe(PREVIEW);
     expect(info.url).toBe(s.url);
     expect(s.url).toBe(`http://127.0.0.1:${s.port}/`);
@@ -1047,10 +1050,10 @@ describe('(M7) hosted mode', () => {
     const page = await (await fetch(`${s.previewBaseUrl}no-such-build/`)).text();
     expect(page).toContain(HOSTED.publicUrl);
     expect(page).not.toContain(s.url);
-    // the API origin sends /preview to the public preview origin
+    // *(Preview access)* the API origin sends /preview to the preview listener inside the workspace, never the public origin
     const r = await fetch(`${s.url}preview/latest/`, { redirect: 'manual' });
     expect(r.status).toBe(302);
-    expect(r.headers.get('location')).toBe('https://abcdefghijklmnop.hlgpv.example/preview/latest/');
+    expect(r.headers.get('location')).toBe(`http://127.0.0.1:${s.previewPort}/preview/latest/`);
     // local mode: no hosted field
     const local = await start(await project());
     expect((await getJson(`${local.url}api/project`)).hosted).toBeUndefined();
@@ -1149,6 +1152,159 @@ describe('(M7) hosted mode', () => {
     }
   });
 
+  // *(spec §13.7 Preview access)* the agent, curl and Playwright test builds at the project server's own preview listener:
+  // the public preview URL opens only in the artist's signed-in browser
+  describe('Preview access: hosted.localPreviewBaseUrl', () => {
+    const hostedOpts = (): Partial<StartOptions> => ({ hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' } });
+    const localBase = (s: RunningServer): string => `http://127.0.0.1:${s.previewPort}/preview/`;
+    type Raw = { status: number; location?: string; type: string; body: string };
+    /** A raw request over TCP or the agent socket / named pipe, with exactly the headers given (Host included). */
+    const raw = (target: { socketPath: string } | { host: string; port: number }, method: string, urlPath: string, headers: Record<string, string> = {}): Promise<Raw> =>
+      new Promise((resolve, reject) => {
+        const req = http.request({ ...target, method, path: urlPath, headers, agent: false }, (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (c: string) => (body += c));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, location: res.headers.location, type: String(res.headers['content-type'] ?? ''), body }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    async function seedLatest(root: string): Promise<void> {
+      const dir = path.join(root, 'agents', 'compiles', 'build', 'latest');
+      await fsp.mkdir(path.join(dir, 'assets'), { recursive: true });
+      await fsp.writeFile(path.join(dir, 'index.html'), '<h1>hosted build ✨</h1><script type="module" src="./assets/index-abc.js"></script>\n');
+      await fsp.writeFile(path.join(dir, 'assets', 'index-abc.js'), 'export const ok = 1;\n');
+    }
+
+    it('is the running preview listener; previewBaseUrl stays public; /api/project, /api/state, the agent socket, hello and the WebSocket state carry it; local mode has no hosted', async () => {
+      const s = await start(await project(), hostedOpts());
+      const local = localBase(s);
+      expect(s.info().hosted?.localPreviewBaseUrl).toBe(local);
+      expect(s.info().previewBaseUrl).toBe(PREVIEW);
+      expect(s.previewBaseUrl).toBe(local); // RunningServer.previewBaseUrl: the listener the supervisor proxies to
+      expect((await getJson(`${s.url}api/project`)).hosted.localPreviewBaseUrl).toBe(local);
+      expect((await getJson(`${s.url}api/project`)).previewBaseUrl).toBe(PREVIEW);
+      expect((await getJson(`${s.url}api/state`)).project.hosted.localPreviewBaseUrl).toBe(local);
+      if (s.socket) expect((await socketGet(s.socket, '/api/project')).json.hosted.localPreviewBaseUrl).toBe(local);
+      const hello = await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent' }, body: JSON.stringify({ name: 'Codex' }) }).then((r) => r.json());
+      expect(hello.project.hosted.localPreviewBaseUrl).toBe(local);
+      expect((hello.instructions as string).split('\n')[1]).toContain(`inside this workspace at ${local} (hosted.localPreviewBaseUrl)`);
+      const ws = new WebSocket(`${s.url.replace('http', 'ws')}ws`);
+      try {
+        const first = await new Promise<WsMessage>((resolve, reject) => {
+          ws.once('message', (d) => resolve(JSON.parse(String(d))));
+          ws.once('error', reject);
+        });
+        expect((first as Extract<WsMessage, { type: 'state' }>).state.project.hosted?.localPreviewBaseUrl).toBe(local);
+      } finally {
+        ws.close();
+      }
+      // local mode: no hosted at all, so no local preview address and the texts of before
+      const l = await start(await project());
+      expect(l.info().hosted).toBeUndefined();
+      expect('hosted' in (await getJson(`${l.url}api/project`))).toBe(false);
+    });
+
+    it('only the project server sets it: a value in the supervisor’s info is replaced by the listener’s own', async () => {
+      const s = await start(await project(), { hosted: { info: { ...HOSTED, localPreviewBaseUrl: 'http://evil.example/preview/' }, previewBaseUrl: PREVIEW, codexSandbox: 'none' } });
+      expect((await getJson(`${s.url}api/project`)).hosted.localPreviewBaseUrl).toBe(localBase(s));
+    });
+
+    it('after a restart the port and the field change together', async () => {
+      const root = await project();
+      const first = await start(root, hostedOpts());
+      const oldPort = first.previewPort;
+      expect(first.info().hosted?.localPreviewBaseUrl).toBe(localBase(first));
+      await first.close();
+      const blocker = await hold(oldPort); // the next start cannot get the same port back
+      try {
+        const again = await start(root, hostedOpts());
+        expect(again.previewPort).not.toBe(oldPort);
+        const local = `http://127.0.0.1:${again.previewPort}/preview/`;
+        expect(again.info().hosted?.localPreviewBaseUrl).toBe(local);
+        expect((await getJson(`${again.url}api/project`)).hosted.localPreviewBaseUrl).toBe(local);
+        expect((await fetch(`${again.url}preview/latest/`, { redirect: 'manual' })).headers.get('location')).toBe(`${local}latest/`);
+      } finally {
+        if (blocker) await closeServer(blocker);
+      }
+    });
+
+    it('the API listener’s /preview → 302 to the local listener whatever the Host, over TCP and over the agent socket; following it serves the build', async () => {
+      const root = await project();
+      await seedLatest(root);
+      const s = await start(root, hostedOpts());
+      const expected = `${localBase(s)}latest/?x=1`;
+      const tcp = { host: '127.0.0.1', port: s.port };
+      for (const host of [`127.0.0.1:${s.port}`, `localhost:${s.port}`, `[::1]:${s.port}`]) {
+        for (const method of ['GET', 'HEAD']) {
+          const r = await raw(tcp, method, '/preview/latest/?x=1', { host });
+          expect(r.status, `${method} ${host}`).toBe(302);
+          expect(r.location, `${method} ${host}`).toBe(expected);
+        }
+      }
+      if (s.socket) {
+        // the agent socket admits any Host the client invents: the target is still the fixed local origin
+        for (const host of ['localhost', 'example.test', `abcdefghijklmnop.hlgpv.example`]) {
+          for (const method of ['GET', 'HEAD']) {
+            const r = await raw({ socketPath: s.socket }, method, '/preview/latest/?x=1', { host, 'x-halugraph-client': 'agent' });
+            expect(r.status, `socket ${method} ${host}`).toBe(302);
+            expect(r.location, `socket ${method} ${host}`).toBe(expected);
+          }
+        }
+      }
+      const followed = await fetch(`${s.url}preview/latest/`);
+      expect(followed.status).toBe(200);
+      expect(followed.url).toBe(`${localBase(s)}latest/`);
+      expect(await followed.text()).toContain('<h1>hosted build ✨</h1>');
+    });
+
+    it('the local base serves a seeded build to curl (its own Host) and to a module script of its own origin (Playwright in the workspace)', async () => {
+      const root = await project();
+      await seedLatest(root);
+      const s = await start(root, { ...hostedOpts(), allowOrigins: [new URL(HOSTED.publicUrl).origin] });
+      const local = new URL(s.info().hosted!.localPreviewBaseUrl!);
+      const target = { host: local.hostname, port: Number(local.port) };
+      const page = await raw(target, 'GET', '/preview/latest/', { host: local.host });
+      expect(page.status).toBe(200);
+      expect(page.body).toContain('<h1>hosted build ✨</h1>');
+      for (const name of ['127.0.0.1', 'localhost']) {
+        const script = await raw(target, 'GET', '/preview/latest/assets/index-abc.js', { host: `${name}:${local.port}`, origin: `http://${name}:${local.port}`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'script' });
+        expect(script.status, name).toBe(200);
+        expect(script.type).toMatch(/javascript/);
+      }
+    });
+
+    it('MCP: project_info and halugraph://project carry it; a compile event from wait_for_event names the local URL and keeps the path previewUrl', async () => {
+      const s = await start(await project(), hostedOpts());
+      const local = localBase(s);
+      const transport = new UpgradeTransport(s.socket ? { socketPath: s.socket } : { host: '127.0.0.1', port: s.port }, s.socket ? {} : { host: `127.0.0.1:${s.port}` });
+      const client = new Client({ name: 'preview-access-test', version: '1.0.0' }, { capabilities: {} });
+      await client.connect(transport);
+      try {
+        await client.listTools();
+        const info = (await client.callTool({ name: 'project_info', arguments: {} })) as { structuredContent: { previewBaseUrl: string; hosted: { localPreviewBaseUrl: string } } };
+        expect(info.structuredContent.hosted.localPreviewBaseUrl).toBe(local);
+        expect(info.structuredContent.previewBaseUrl).toBe(PREVIEW);
+        const resource = await client.readResource({ uri: 'halugraph://project' });
+        expect(JSON.parse((resource.contents[0] as { text: string }).text).hosted.localPreviewBaseUrl).toBe(local);
+        await client.callTool({ name: 'hello', arguments: { name: 'Claude Code' } });
+        const { compile } = await (await fetch(`${s.url}api/compile`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+        let event: { type: string; compileId?: string; previewUrl?: string; instructions: string } | undefined;
+        for (let i = 0; i < 20 && event?.type !== 'compile'; i++) {
+          event = ((await client.callTool({ name: 'wait_for_event', arguments: { timeout_s: 5 } })) as { structuredContent: typeof event }).structuredContent;
+        }
+        expect(event).toMatchObject({ type: 'compile', compileId: compile.id, previewUrl: `/preview/${compile.id}/` });
+        const step9 = event!.instructions.split('\n').find((l) => l.startsWith('9. '));
+        expect(step9).toContain(`inside this workspace at ${local}${compile.id}/`);
+        expect(step9).toContain(`${PREVIEW}${compile.id}/; that address opens only in their signed-in browser`);
+        expect(event!.instructions.split(MCP_PROCESS_NOTE).join('')).not.toContain(CLIENT);
+      } finally {
+        await client.close().catch(() => undefined);
+      }
+    });
+  });
+
   it('a malformed hosted option is a StartupError', async () => {
     await expect(start(await project(), { hosted: { info: HOSTED, previewBaseUrl: 'javascript:alert(1)', codexSandbox: 'none' } })).rejects.toBeInstanceOf(StartupError);
     await expect(start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'maybe' as never } })).rejects.toBeInstanceOf(StartupError);
@@ -1159,7 +1315,7 @@ describe('(M7) hosted mode', () => {
     const remote = path.join(await tmp('hlg srv ws remote ✨ '), 'remote ✨.git');
     execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', remote], { env });
     const s = await start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none', push: 'workspace' } });
-    expect((await getJson(`${s.url}api/project`)).hosted).toEqual({ ...HOSTED, push: 'workspace' });
+    expect((await getJson(`${s.url}api/project`)).hosted).toEqual({ ...HOSTED, push: 'workspace', localPreviewBaseUrl: `http://127.0.0.1:${s.previewPort}/preview/` });
     const post = (p: string, body: unknown) => fetch(`${s.url}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const added = await post('api/git/remote', { url: remote });
     expect(added.status).toBe(200);
@@ -1178,7 +1334,7 @@ describe('(M7) hosted mode', () => {
     expect((await post(ws.url, { url: 'https://github.com/ada/my-synth.git' })).status).toBe(200);
     for (const hosted of [{ info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' as const }, { info: { ...HOSTED, push: 'gateway' as const }, previewBaseUrl: PREVIEW, codexSandbox: 'none' as const, push: 'gateway' as const }]) {
       const gw = await start(await project(), { hosted });
-      expect((await getJson(`${gw.url}api/project`)).hosted).toEqual(HOSTED);
+      expect((await getJson(`${gw.url}api/project`)).hosted).toEqual({ ...HOSTED, localPreviewBaseUrl: `http://127.0.0.1:${gw.previewPort}/preview/` });
       const res = await post(gw.url, { url: 'https://github.com/ada/my-synth.git' });
       expect(res.status).toBe(409);
       expect((await res.json()).code).toBe('no-target');

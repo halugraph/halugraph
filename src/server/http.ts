@@ -6,7 +6,8 @@
  * the raw attachment upload `PUT /api/assets`, §12; CORP same-origin) → JSON body parser (10 MB; skipped
  * for that upload) → agent presence (`x-halugraph-client: agent` →
  * bridge.touch()) → `/api/*` routes → `/preview/*` → 302 to the preview origin (previews are served by
- * their own listener, preview.ts, so generated apps cannot call this API) → no framing by other origins
+ * their own listener, preview.ts, so generated apps cannot call this API; *(M7)* hosted: always the listener's
+ * fixed local origin `hosted.localPreviewBaseUrl`, spec §13.7 Preview access) → no framing by other origins
  * (clickjacking) → the UI build (SPA fallback; deep paths → 302 `/`; the page carries the terminal token as
  * a meta tag, §11) or a "UI not built" page → JSON 404 → error handler. `/api/terminals*` and
  * `/api/agents/*` (M5, terminal/routes.ts) answer only over TCP and only with the terminal token.
@@ -486,7 +487,8 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(result.previous !== undefined ? { previous: result.previous } : {}),
         ...(prep.seededFrom !== undefined ? { seededFrom: prep.seededFrom } : {}),
       };
-      const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, root: ctx.root, attachments: result.attachments };
+      // *(M7)* hosted: the agent tests the build at the preview listener inside the workspace (spec §13.7 Preview access)
+      const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, localPreviewBaseUrl: info.hosted?.localPreviewBaseUrl, root: ctx.root, attachments: result.attachments };
       bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, textCtx) }, { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp' }) });
       syncCompileStatus();
     };
@@ -797,11 +799,17 @@ function previewOriginFor(req: Request, previewBaseUrl: string): string | null {
   return target;
 }
 
-/** *(M7)* The origin of a hosted project's public preview URL (https / http only), or null. */
-function hostedPreviewOrigin(previewBaseUrl: string): string | null {
+/**
+ * *(M7, spec §13.7 Preview access)* The fixed origin of a hosted project server's own preview listener
+ * (`hosted.localPreviewBaseUrl`, `http://127.0.0.1:<previewPort>`), whatever the request's Host and over the agent
+ * socket alike — only clients inside the workspace reach this listener, and the public preview URL opens only in the
+ * artist's signed-in browser. Null when the field is missing or not an http URL (never the public origin).
+ */
+function hostedPreviewOrigin(localPreviewBaseUrl: string | undefined): string | null {
+  if (!localPreviewBaseUrl) return null;
   try {
-    const u = new URL(previewBaseUrl);
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.origin : null;
+    const u = new URL(localPreviewBaseUrl);
+    return u.protocol === 'http:' ? u.origin : null;
   } catch {
     return null;
   }
@@ -810,15 +818,16 @@ function hostedPreviewOrigin(previewBaseUrl: string): string | null {
 /**
  * Previews are served by their own listener (preview.ts) on another port = another origin, so a
  * generated app cannot call this API. Old links (`<url>preview/latest/`) keep working: GET / HEAD
- * answer 302 with the same path and query on the preview origin (previewOriginFor). A preview origin
- * equal to this one (misconfiguration) gets a 404 page instead of a redirect loop.
+ * answer 302 with the same path and query on the preview origin (previewOriginFor; *(M7)* hosted:
+ * hostedPreviewOrigin). A preview origin equal to this one (misconfiguration) or none known gets a 404 page
+ * instead of a redirect.
  */
 function previewRedirect(ctx: AppContext): RequestHandler {
   return (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     const info = ctx.info();
-    // *(M7)* hosted: the project's public preview origin (spec §13.7)
-    const origin = info.hosted ? hostedPreviewOrigin(info.previewBaseUrl) : previewOriginFor(req, info.previewBaseUrl);
+    // *(M7)* hosted: the preview listener inside the workspace (spec §13.7 Preview access)
+    const origin = info.hosted ? hostedPreviewOrigin(info.hosted.localPreviewBaseUrl) : previewOriginFor(req, info.previewBaseUrl);
     res.setHeader('Cache-Control', 'no-cache');
     if (!origin) {
       res.status(404).type('html').send(htmlPage('No preview server', '<p>This halugraph server has no separate preview origin configured.</p>'));

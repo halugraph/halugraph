@@ -18,6 +18,12 @@
  *
  * URLs always come from ProjectInfo.previewBaseUrl + CompileRecord.previewUrl (previews may be served
  * from their own origin).
+ *
+ * *(M7, spec §13.7 Preview access)* On a hosted page previews open only for their owner: the frame starts at the
+ * plain preview URL and the hand-off to the preview host runs inside it (`preview/hostedFrame.ts`). When a cross-site
+ * frame rests on the main site's hand-off page, the panel completes the hand-off once per frame mount, covering the
+ * frame with "Opening the preview…" meanwhile (the loading bar stays); a 404 or 429 of that completion is said over
+ * the frame. The URL bar, Copy, Open in a new tab and the status bar always show the plain URL.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
@@ -48,6 +54,7 @@ import Refresh from '@mui/icons-material/Refresh';
 import TabletMacOutlined from '@mui/icons-material/TabletMacOutlined';
 import VisibilityOffOutlined from '@mui/icons-material/VisibilityOffOutlined';
 import VisibilityOutlined from '@mui/icons-material/VisibilityOutlined';
+import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { CompileRecord } from '../../shared/types';
 import { runCommand } from '../commands/registry';
@@ -59,6 +66,7 @@ import { useHostedPage } from '../cloud/hosted';
 import { useStore } from '../state/store';
 import { monoFont } from '../theme';
 import { latestBuildStamp, latestServedCompile, progressPercent, succeededCompiles } from './compiles/model';
+import { HOSTED_FRAME_TEXT, useHostedFrame, type HostedFrameState } from './preview/hostedFrame';
 import { canShowPreview, DEVICE_IDS, DEVICES, fitScale, previewTarget, type DeviceId, type Size } from './preview/model';
 import { usePreviewUi } from './preview/previewState';
 
@@ -81,6 +89,11 @@ const UPDATED_BADGE_MS = 4000;
  */
 export const PREVIEW_TOGGLE_NAME = 'Run the app in the Preview';
 const PREVIEW_TOGGLE_TIP = { on: 'Turn the preview off (the app stops running here)', off: 'Turn the preview on' } as const;
+/**
+ * The Copy button's tooltip: locally a phone opens the URL as it is; *(M7)* hosted, only after signing in there
+ * (docs/user/cloud.md quotes it: src/ui/panels/docs/cloud.test.ts).
+ */
+export const COPY_TIP = { local: 'Copy the testing URL (open it on your phone too)', hosted: 'Copy the testing URL (on your phone, sign in to halugraph there first)' } as const;
 /** The off placeholder's picture with its gap, and the room around the placeholder (padding 2 × 16, spacer ≥ 8). */
 const OFF_ART_HEIGHT = 76 + 12;
 const OFF_CHROME_HEIGHT = 16 * 2 + 8;
@@ -242,6 +255,54 @@ function BuildName({ build, rec }: { build: string; rec: CompileRecord | null })
 }
 
 /**
+ * *(M7, spec §13.7 The Preview frame)* Over the hosted frame while it rests on the main site's hand-off page:
+ * "Opening the preview…" while the completion runs, or why it could not (404: the address changed — reload the page;
+ * 429: too many sign-ins — reload later). Any other state shows nothing: the frame (or its page) is what counts.
+ */
+function FrameCover({ state, onReloadPage, onReloadFrame }: { state: HostedFrameState; onReloadPage: () => void; onReloadFrame: () => void }) {
+  if (state !== 'opening' && state !== 'moved' && state !== 'rate-limited') return null;
+  const opening = state === 'opening';
+  return (
+    <Box
+      data-testid={opening ? 'preview-opening' : 'preview-access'}
+      role={opening ? 'status' : 'alert'}
+      sx={(t) => ({
+        position: 'absolute',
+        inset: 0,
+        zIndex: 2,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 1.5,
+        p: 2,
+        textAlign: 'center',
+        bgcolor: t.palette.hlg.editor,
+      })}
+    >
+      {opening ? (
+        <CircularProgress size={22} thickness={4} aria-hidden="true" />
+      ) : (
+        <WarningAmberOutlined aria-hidden="true" sx={{ fontSize: 28, color: 'warning.main' }} />
+      )}
+      <Typography variant="body2" sx={{ color: opening ? 'text.secondary' : 'text.primary', maxWidth: 360 }}>
+        {HOSTED_FRAME_TEXT[state]}
+      </Typography>
+      {state === 'moved' && (
+        <Button variant="outlined" startIcon={<Refresh />} onClick={onReloadPage}>
+          Reload the page
+        </Button>
+      )}
+      {state === 'rate-limited' && (
+        <Button variant="outlined" startIcon={<Refresh />} onClick={onReloadFrame}>
+          Reload
+        </Button>
+      )}
+    </Box>
+  );
+}
+
+/**
  * The stage while the Preview is off: no frame, nothing of the app runs here. The placeholder scrolls on its own
  * above the building banner, so a running compile stays in view in a short panel; where the picture would push
  * the text or buttons out of view it is left out. Only the text is a live region (a new build re-announces the
@@ -314,7 +375,12 @@ function PreviewOff({
   );
 }
 
-export function PreviewPanel() {
+export interface PreviewPanelProps {
+  /** *(M7)* "Reload the page" when the preview's address changed (tests replace it). */
+  reloadPage?: () => void;
+}
+
+export function PreviewPanel({ reloadPage = () => window.location.reload() }: PreviewPanelProps = {}) {
   const server = useStore((s) => s.server);
   const compiles = server?.compiles ?? EMPTY;
   const build = usePreviewUi((s) => s.build);
@@ -356,13 +422,17 @@ export function PreviewPanel() {
     return () => clearTimeout(t);
   }, [updated]);
 
-  const frameKey = `${target?.url ?? ''}#${reloadToken}#${autoToken}`;
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const loading = loadedKey !== frameKey;
-  // off unmounts the frame: the next one (on again) loads from scratch, with its loading bar and no stale badge
+  // one frame mount: a new key mounts a fresh frame at the plain URL (and, hosted, allows one completion again)
+  const [offCount, setOffCount] = useState(0);
+  const frameKey = `${target?.url ?? ''}#${reloadToken}#${autoToken}#${offCount}`;
+  const previewFrame = useHostedFrame(target?.url ?? '', { hosted, frameKey });
+  // (M7) the hand-off page's load is not the build's: the bar stays while the completion runs
+  const loading = previewFrame.state === 'loading' || previewFrame.state === 'opening';
+  // off unmounts the frame: the next one (on again) is a new mount that loads from scratch, with its loading bar and
+  // no stale badge
   useEffect(() => {
     if (enabled) return;
-    setLoadedKey(null);
+    setOffCount((n) => n + 1);
     setUpdated(null);
   }, [enabled]);
   // the same rule as run.togglePreview: a succeeded build and a usable preview URL
@@ -480,7 +550,7 @@ export function PreviewPanel() {
               inputProps={{ 'aria-label': 'Preview URL', spellCheck: false }}
               sx={{ flex: 1, minWidth: 0, fontFamily: monoFont, fontSize: 12, '& input': { p: 0, textOverflow: 'ellipsis' } }}
             />
-            <CopyButton text={target.url} label="preview URL" tooltip="Copy the testing URL (open it on your phone too)" size={14} />
+            <CopyButton text={target.url} label="preview URL" tooltip={hosted ? COPY_TIP.hosted : COPY_TIP.local} size={14} />
           </Box>
         </Box>
       )}
@@ -571,10 +641,10 @@ export function PreviewPanel() {
                 <iframe
                   key={frameKey}
                   title="App preview"
-                  src={target.url}
+                  src={previewFrame.src}
                   allow={PREVIEW_ALLOW}
                   {...(hosted ? { sandbox: HOSTED_PREVIEW_SANDBOX } : {})}
-                  onLoad={() => setLoadedKey(frameKey)}
+                  onLoad={(e) => previewFrame.onLoad(e.currentTarget)}
                   style={
                     size
                       ? { width: `${size.width}px`, height: `${size.height}px`, border: 0, display: 'block', transform: `scale(${scale})`, transformOrigin: '0 0', background: '#fff' }
@@ -588,6 +658,7 @@ export function PreviewPanel() {
                 </Typography>
               )}
             </Box>
+            <FrameCover state={previewFrame.state} onReloadPage={reloadPage} onReloadFrame={reload} />
             {(building || updated) && (
               <Box sx={{ position: 'absolute', bottom: 10, left: 10, right: 10, display: 'flex', justifyContent: 'center', pointerEvents: 'none', zIndex: 2 }}>
                 {building ? (

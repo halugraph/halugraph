@@ -18,6 +18,13 @@
  * attempt and returns the raw answer. `seedRepo` / `gitRoot` still make bare repositories in the harness's folder —
  * the targets a workspace pushes to with its own git (spec §13.8 password mode).
  *
+ * `previewSameSite: true` (spec §13.11): previews on `http://<id>.hlg.localhost:<port>` instead — the same site as the
+ * public host, like ornio (`preview_same_site: true`). Preview access (spec §13.7): `previewStart(id, path?)` makes the
+ * preview host's start of a hand-off (→ the state cookie and the hand-off URL); `previewAccess(session, id, path?)` walks
+ * the whole hand-off as a browser would — start on the preview host, the hand-off on the public host with the session
+ * cookie, the callback on the preview host with the state cookie — and returns the access cookie to send to
+ * `previewHost(id)`. Both send the Fetch Metadata of a top-level navigation (or of the Preview frame's, `dest: 'iframe'`).
+ *
  * `templates` (spec §13.8 New project from a template, §13.11): each `HarnessTemplate` becomes a bare repository
  * `<templateGit.root>/templates/<id>.git` (`seedTemplateRepo`: a halugraph project made by `halugraph init` plus files,
  * plain files, or nothing at the URL) served by an anonymous, read-only smart HTTP server on 127.0.0.1
@@ -43,6 +50,7 @@ import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
 import { devReleaseName, INERT_GITHUB } from '../config';
 import { initProject } from '../../server/init';
+import { PREVIEW_CALLBACK_PATH, PREVIEW_COOKIE_DEV, PREVIEW_COOKIE_SECURE, PREVIEW_HANDOFF_PATH, PREVIEW_STATE_COOKIE_DEV, PREVIEW_STATE_COOKIE_SECURE } from '../../shared/cloudApi';
 import { createFakeGitHttp, startAnonymousGitServer, type AnonymousGitServer } from './fakeGitHttp';
 import { startFakeGithub, type FakeGithub, type FakeInstallation } from './fakeGithub';
 
@@ -156,6 +164,11 @@ export interface CloudHarnessOptions {
   usageIntervalMs?: number;
   /** Template repositories to serve and list in `project_templates` (spec §13.8), in this order. */
   templates?: HarnessTemplate[];
+  /**
+   * Previews on `<id>.hlg.localhost:<port>`, the same site as the public host (`preview_same_site: true`, like ornio);
+   * default false: `<id>.hlgpv.localhost:<port>`, a separate site (spec §13.7, §13.11).
+   */
+  previewSameSite?: boolean;
 }
 
 export interface HarnessResponse {
@@ -192,6 +205,33 @@ export interface HarnessSession {
   del(p: string, body?: unknown, headers?: Record<string, string>): Promise<HarnessResponse>;
 }
 
+/** `previewStart`: the preview host's start of a hand-off (spec §13.7 Preview access). */
+export interface HarnessPreviewStart {
+  /** "name=value" of the state cookie it set (`hlg_preview_state` over http). */
+  stateCookie: string;
+  /** The hand-off on the public host, absolute: `<url>/_/preview-handoff?id=…&h=…&r=…`. */
+  handoffUrl: string;
+  /** The start's answer (a 302). */
+  response: HarnessResponse;
+}
+
+/** `previewAccess`: a whole hand-off (spec §13.7 Preview access). */
+export interface HarnessPreviewAccess {
+  /** "name=value" of the access cookie (`hlg_preview` over http): send it as `cookie` to `previewHost(id)`. */
+  cookie: string;
+  /** "name=value" of the done marker that replaced the state cookie, or null when the callback set none. */
+  doneMarker: string | null;
+  /** Where the callback sent the browser: `r`, path-absolute on the preview host. */
+  location: string;
+  /** The three answers in order: the start (302), the hand-off (302), the callback (302). */
+  hops: HarnessResponse[];
+}
+
+/** How a hand-off walk navigates: a top-level tab (`document`, default) or the Preview frame (`iframe`). */
+export interface HarnessPreviewWalk {
+  dest?: 'document' | 'iframe';
+}
+
 type Gateway = Awaited<ReturnType<typeof startGateway>>;
 
 export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
@@ -210,7 +250,22 @@ export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
   gitRoot: string;
   /** Environment for git commands of a test (clean global configuration). */
   gitEnv: NodeJS.ProcessEnv;
+  /** "<id>.hlgpv.localhost:<port>", or "<id>.hlg.localhost:<port>" with `previewSameSite`. */
   previewHost(previewId: string): string;
+  /** "http://" + `previewHost(id)`. */
+  previewOrigin(previewId: string): string;
+  /**
+   * The preview host's start of a hand-off for `path` (default `/preview/latest/`), as a navigation without a cookie
+   * (spec §13.7 Preview access) → the state cookie and the hand-off URL. Throws unless it is a 302 to the hand-off that
+   * sets a state cookie.
+   */
+  previewStart(previewId: string, path?: string, o?: HarnessPreviewWalk): Promise<HarnessPreviewStart>;
+  /**
+   * The whole hand-off as `session`'s browser walks it: start → hand-off (with the session cookie) → callback (with the
+   * state cookie) → the access cookie. Throws with the status of the hop that did not answer as expected (another
+   * user's preview: the hand-off's 404).
+   */
+  previewAccess(session: HarnessSession, previewId: string, path?: string, o?: HarnessPreviewWalk): Promise<HarnessPreviewAccess>;
   request(o: RequestOptions): Promise<HarnessResponse>;
   /** The real sign-in (GitHub: through the fake GitHub; password: the user's password unless `password` is given). */
   signIn(login: string, password?: string): Promise<HarnessSession>;
@@ -225,6 +280,10 @@ export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
 }
 
 const PREVIEW_DOMAIN = 'hlgpv.localhost';
+/** `previewSameSite`: previews under the public host itself (`<id>.hlg.localhost`), the same site, like ornio. */
+const SAME_SITE_PREVIEW_DOMAIN = 'hlg.localhost';
+/** Where a hand-off walk lands when the test names no path. */
+const DEFAULT_PREVIEW_PATH = '/preview/latest/';
 
 /** A free TCP port on 127.0.0.1 (the gateway then listens on it; retried on EADDRINUSE). */
 export function freePort(): Promise<number> {
@@ -270,11 +329,12 @@ function merge<T extends object>(base: T, over: Partial<T> | undefined): T {
   return out as T;
 }
 
-export function harnessConfig(o: { port: number; dataDir: string; aclPath: string; githubUrl: string; overrides?: Partial<CloudConfig> }): CloudConfig {
+export function harnessConfig(o: { port: number; dataDir: string; aclPath: string; githubUrl: string; overrides?: Partial<CloudConfig>; previewSameSite?: boolean }): CloudConfig {
+  const sameSite = o.previewSameSite === true;
   const base: CloudConfig = {
     publicUrl: `http://hlg.localhost:${o.port}`,
-    previewDomain: PREVIEW_DOMAIN,
-    previewSameSite: false,
+    previewDomain: sameSite ? SAME_SITE_PREVIEW_DOMAIN : PREVIEW_DOMAIN,
+    previewSameSite: sameSite,
     previewPort: o.port,
     listen: { kind: 'tcp', host: '127.0.0.1', port: o.port },
     dataDir: o.dataDir,
@@ -313,6 +373,16 @@ function parseSetCookies(h: http.IncomingHttpHeaders): Map<string, string> {
     if (eq > 0) jar.set(first.slice(0, eq).trim(), first.slice(eq + 1).trim());
   }
   return jar;
+}
+
+/** "name=value" of the first of `names` that `h` sets to a non-empty value (a deletion is not a cookie), else null. */
+function setCookieOf(h: http.IncomingHttpHeaders, names: readonly string[]): string | null {
+  const jar = parseSetCookies(h);
+  for (const name of names) {
+    const v = jar.get(name);
+    if (v !== undefined && v !== '') return `${name}=${v}`;
+  }
+  return null;
 }
 
 /** One HTTP request to 127.0.0.1:<port> with an explicit Host header. */
@@ -466,10 +536,10 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   for (let attempt = 0; attempt < 5 && !gateway; attempt++) {
     const port = fixedPort ?? (await freePort());
     if (gh) {
-      config = harnessConfig({ port, dataDir, aclPath, githubUrl: gh.url, overrides: { ...o.config, ...templatesConfig() } });
+      config = harnessConfig({ port, dataDir, aclPath, githubUrl: gh.url, overrides: { ...o.config, ...templatesConfig() }, previewSameSite: o.previewSameSite });
       config.github = { ...config.github, apiUrl: gh.url, webUrl: gh.url, gitUrl: gh.url, appId, clientId };
     } else {
-      config = harnessConfig({ port, dataDir, aclPath, githubUrl: INERT_GITHUB.apiUrl, overrides: { ...o.config, ...templatesConfig(), auth: 'password' } });
+      config = harnessConfig({ port, dataDir, aclPath, githubUrl: INERT_GITHUB.apiUrl, overrides: { ...o.config, ...templatesConfig(), auth: 'password' }, previewSameSite: o.previewSameSite });
       config.github = { ...INERT_GITHUB };
     }
     const githubApp = gh ? createGithubApp({ appId, privateKeyPem: appPrivatePem, apiUrl: gh.url, clock }) : undefined;
@@ -598,6 +668,49 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     return sessionFor(login, cookie, String(done.headers.location ?? ''));
   }
 
+  // ---- preview access (spec §13.7): the hand-off as a browser walks it
+  const previewHostOf = (id: string) => `${id}.${cfg.previewDomain}:${port}`;
+  const previewOriginOf = (id: string) => `http://${previewHostOf(id)}`;
+  // the site of a preview host as the public host sees it (what Sec-Fetch-Site says on the hops between them)
+  const previewSite = cfg.previewSameSite ? 'same-site' : 'cross-site';
+  const navigation = (site: string, dest: 'document' | 'iframe'): Record<string, string> => ({
+    'sec-fetch-site': site,
+    'sec-fetch-mode': 'navigate',
+    'sec-fetch-dest': dest,
+    ...(dest === 'document' ? { 'sec-fetch-user': '?1' } : {}),
+  });
+  const stateNames = [PREVIEW_STATE_COOKIE_DEV, PREVIEW_STATE_COOKIE_SECURE] as const;
+  const accessNames = [PREVIEW_COOKIE_DEV, PREVIEW_COOKIE_SECURE] as const;
+  const answerText = (r: HarnessResponse) => `${r.status} ${typeof r.headers.location === 'string' ? `→ ${r.headers.location} ` : ''}${r.text.slice(0, 200)}`;
+
+  async function previewStart(previewId: string, p: string = DEFAULT_PREVIEW_PATH, w: HarnessPreviewWalk = {}): Promise<HarnessPreviewStart> {
+    const dest = w.dest ?? 'document';
+    // a tab opened from the address bar (none), or the UI page's Preview frame (the public host's site)
+    const response = await request({ path: p, host: previewHostOf(previewId), headers: navigation(dest === 'document' ? 'none' : previewSite, dest) });
+    const location = typeof response.headers.location === 'string' ? new URL(response.headers.location, previewOriginOf(previewId)) : null;
+    const stateCookie = setCookieOf(response.headers, stateNames);
+    if (response.status !== 302 || !location || location.origin !== url || location.pathname !== PREVIEW_HANDOFF_PATH || !stateCookie) {
+      throw new Error(`the preview start of ${previewId} answered ${answerText(response)}`);
+    }
+    return { stateCookie, handoffUrl: location.href, response };
+  }
+
+  async function previewAccess(session: HarnessSession, previewId: string, p: string = DEFAULT_PREVIEW_PATH, w: HarnessPreviewWalk = {}): Promise<HarnessPreviewAccess> {
+    const dest = w.dest ?? 'document';
+    const start = await previewStart(previewId, p, w);
+    const handoffUrl = new URL(start.handoffUrl);
+    const handoff = await request({ path: handoffUrl.pathname + handoffUrl.search, cookie: session.cookie, headers: navigation(previewSite, dest) });
+    const callbackUrl = typeof handoff.headers.location === 'string' ? new URL(handoff.headers.location, url) : null;
+    if (handoff.status !== 302 || !callbackUrl || callbackUrl.origin !== previewOriginOf(previewId) || callbackUrl.pathname !== PREVIEW_CALLBACK_PATH) {
+      throw new Error(`the preview hand-off of ${previewId} for ${session.login} answered ${answerText(handoff)}`);
+    }
+    const callback = await request({ path: callbackUrl.pathname + callbackUrl.search, host: previewHostOf(previewId), cookie: start.stateCookie, headers: navigation(previewSite, dest) });
+    const cookie = setCookieOf(callback.headers, accessNames);
+    const landing = typeof callback.headers.location === 'string' ? callback.headers.location : null;
+    if (callback.status !== 302 || !cookie || landing === null) throw new Error(`the preview callback of ${previewId} for ${session.login} answered ${answerText(callback)}`);
+    return { cookie, doneMarker: setCookieOf(callback.headers, stateNames), location: landing, hops: [start.response, handoff, callback] };
+  }
+
   async function seedRepo(fullName: string, files: Record<string, string>, branch = 'main'): Promise<string> {
     const [owner, repo] = fullName.split('/');
     const bare = path.join(gitRoot, owner, `${repo}.git`);
@@ -632,7 +745,10 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     aclPath,
     gitRoot,
     gitEnv,
-    previewHost: (id) => `${id}.${PREVIEW_DOMAIN}:${port}`,
+    previewHost: previewHostOf,
+    previewOrigin: previewOriginOf,
+    previewStart,
+    previewAccess,
     request,
     signIn,
     tryPassword,

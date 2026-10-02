@@ -10,7 +10,8 @@
  * `config.version` is the release name `<version>-<sha7>`) and only then accepts requests (503 before). Every request
  * goes through one pipeline:
  *
- *   1. Host: the public host; `www.` + it → 301; `<16 × [a-z2-7]>.<preview_domain>` → previewHost.ts; else 421 with
+ *   1. Host: the public host; `www.` + it → 301; `<16 × [a-z2-7]>.<preview_domain>` → previewHost.ts (preview access,
+ *      spec §13.7: a request without the owner's preview cookie is answered before any lookup); else 421 with
  *      `Connection: close`.
  *   2. `parseCloudPath` (400 / 404 / 301) and the request checks of §13.3 (`checkPublicRequest`: OPTIONS 405,
  *      Service-Worker 403, exact Origin and JSON for mutating methods except `PUT …/api/assets`, Fetch Metadata);
@@ -21,8 +22,9 @@
  *   4. Owner-only access to `/<login>/…`, decided before any workspace is contacted: another user (admins included)
  *      gets the same 404 page for every path; signed out: pages 302 to `/_/auth/login?return=`, API 401 JSON,
  *      upgrades 401.
- *   5. Routes: gateway-owned paths under `/_` (health, `/_/ui/<version>/…`, `/_/dash/…`, `/_/admin/`, the route
- *      modules), the dashboard at `/<login>/`, and the project scope `/<login>/<slug>/…`: the modules' project routes
+ *   5. Routes: gateway-owned paths under `/_` (health, the preview hand-off `/_/preview-handoff` — previewHost.ts
+ *      `handlePreviewHandoff`; the request checks let a frame navigation from any site reach exactly this path —,
+ *      `/_/ui/<version>/…`, `/_/dash/…`, `/_/admin/`, the route modules), the dashboard at `/<login>/`, and the project scope `/<login>/<slug>/…`: the modules' project routes
  *      (`api/git/…`), the UI page at `/<login>/<slug>/` (§13.6 steps 1–3; a deeper extensionless path → 302 to it,
  *      query kept — the §5.4 rule, so the UI's base path is always the project's), `preview…` → 302 to the preview
  *      host, `api/shutdown` and `mcp` → 404, and the proxy (proxy.ts; WebSockets ws.ts) for `api/…`, `ws`,
@@ -57,7 +59,7 @@ import type { Socket } from 'node:net';
 import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
-import { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
+import { PREVIEW_HANDOFF_PATH, WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
 import { normalizeLogin, parseCloudPath, previewHostId, type CloudPath } from '../../shared/cloudNames';
 import { readCookie, sessionCookieName } from '../auth/cookies';
 import { CloudConfigError, cloudConfigProblem, DEFAULT_CONFIG_PATH, loadCloudConfig, loadGatewaySecrets, resolveListenPort } from '../config';
@@ -80,7 +82,7 @@ import { clientIp as clientIpFn } from './clientIp';
 import { inlineScriptHashes, pageCsp, uiPageHeaders } from './csp';
 import { accessRemovedPage, errorPage, landingPage, notFoundPage, sendPage, workspaceUnavailablePage, type Page } from './pages';
 import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
-import { handlePreviewRequest } from './previewHost';
+import { bindPreviewService, createPreviewService, handlePreviewHandoff, handlePreviewRequest } from './previewHost';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
 import { githubNotAvailable, HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
 import { createRefusalAudit, REFUSAL_CLOSE_WAIT_MS, type RefusalAuditStats } from './refusalAudit';
@@ -99,6 +101,8 @@ export const TERMINAL_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const MB = 1024 * 1024;
 
 const systemClock: Clock = { now: () => Date.now() };
+/** `/_/preview-handoff` as the gateway scope's rest. */
+const PREVIEW_HANDOFF_REST = PREVIEW_HANDOFF_PATH.slice(2);
 /** `close()`: the part of the close budget kept for the last audit summaries after their limiters' wait. */
 const CLOSE_WRITE_MS = 400;
 
@@ -492,6 +496,11 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const refusals = createRefusalAudit(deps.audit, { clock, log });
   const auditRefusal = (who: Who | null, ip: string, requestId: string, target: string, reason: string) =>
     refusals.refused({ session: who ? { publicId: who.session.publicId, actor: { id: who.user.id, login: who.user.login } } : null, ip, requestId, target, reason });
+  // preview access (spec §13.7): one service per gateway start (its boot id, burned nonces, liveness), shared with the
+  // completion route (apiRoutes.ts) through the deps; its preview-not-owner lines go through the same limiter
+  const preview = createPreviewService({ config, sessionKey: o.secrets.sessionKey, clock, users: deps.users, sessions: deps.sessions, acl: deps.acl, rate: deps.rate, refusals, log });
+  bindPreviewService(deps, preview);
+  unsubscribers.push(() => preview.close());
 
   const resolveWho = async (req: IncomingMessage): Promise<Who | null> => {
     const cookie = readCookie(req, sessionCookieName(config));
@@ -616,6 +625,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const method = req.method ?? 'GET';
     const json = rest === '/api' || rest.startsWith('/api/');
     if ((rest === '/health' || rest === '/health/') && (method === 'GET' || method === 'HEAD')) return sendJson(res, 200, { ok: true, version: config.version });
+    // the preview hand-off's main-site step (spec §13.7 Preview access): exactly this path
+    if (rest === PREVIEW_HANDOFF_REST) return handlePreviewHandoff(req, res, ctx.who, { service: preview, ip: ctx.ip, requestId: ctx.requestId });
     if (rest.startsWith('/ui/')) {
       if (ui && (await ui.serve(req, res, rest.slice(3)))) return;
       return notFound(req, res, ctx.ip, ctx.who, false);
@@ -731,11 +742,11 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     return { kind: 'other' };
   };
 
-  const factsFor = (parsed: CloudPath, method: string): { isApi: boolean; isPage: boolean; isAssetUpload: boolean } => {
+  const factsFor = (parsed: CloudPath, method: string): { isApi: boolean; isPage: boolean; isAssetUpload: boolean; previewHandoff?: boolean } => {
     switch (parsed.kind) {
       case 'gateway': {
         const api = parsed.rest === '/api' || parsed.rest.startsWith('/api/');
-        return { isApi: api, isPage: !api, isAssetUpload: false };
+        return { isApi: api, isPage: !api, isAssetUpload: false, previewHandoff: parsed.rest === PREVIEW_HANDOFF_REST };
       }
       case 'project': {
         const k = proxyPathProblem(parsed.rest) ? 'api' : classifyProjectPath(method, parsed.rest);
@@ -810,7 +821,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       if (publicUrl.startsWith('https:')) res.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
       work = handlePublic(req, res, requestId, ip);
     } else if (host.kind === 'preview') {
-      work = handlePreviewRequest(req, res, host.id, ip, { config, users: deps.users, workspaces: deps.workspaces, rate: deps.rate, pool, upstreamHost: publicHost, limits: limits.proxy, log });
+      work = handlePreviewRequest(req, res, host.id, ip, { service: preview, workspaces: deps.workspaces, rate: deps.rate, pool, upstreamHost: publicHost, limits: limits.proxy, log });
     } else if (host.kind === 'www') {
       const raw = req.url ?? '/';
       redirect(res, 301, `${publicUrl}${raw.startsWith('/') ? raw : '/'}`);

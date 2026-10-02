@@ -288,9 +288,27 @@ describe('previewResponseHeaders (spec §13.7)', () => {
       'content-security-policy': ["script-src 'self'", `frame-ancestors ${ORIGIN}`],
       'referrer-policy': 'no-referrer',
       'x-robots-tag': 'noindex, nofollow',
-      'cache-control': 'no-store',
+      'cache-control': 'private, no-store',
+      'cross-origin-resource-policy': 'same-origin',
       'x-content-type-options': 'nosniff',
+      'strict-transport-security': 'max-age=31536000; includeSubDomains',
     });
+  });
+  it('private, no-store and CORP same-origin replace a build\'s own (any spelling); HSTS over https only (spec §13.7 Preview access)', () => {
+    const h = previewResponseHeaders(
+      { 'content-type': 'image/png', 'Cache-Control': 'public, max-age=31536000, immutable', 'cross-origin-resource-policy': 'cross-origin', 'Cross-Origin-Resource-Policy': 'cross-origin', 'strict-transport-security': 'max-age=1' } as IncomingHttpHeaders,
+      'http://hlg.localhost:4321',
+    );
+    expect(h['cache-control']).toBe('private, no-store');
+    expect(h['cross-origin-resource-policy']).toBe('same-origin');
+    expect(h['strict-transport-security']).toBeUndefined();
+    expect(Object.keys(h).filter((k) => k.toLowerCase() === 'cache-control' || k.toLowerCase() === 'cross-origin-resource-policy')).toHaveLength(2);
+    expect(previewResponseHeaders({}, ORIGIN)['strict-transport-security']).toBe('max-age=31536000; includeSubDomains');
+  });
+  it('a build\'s Set-Cookie, Service-Worker-Allowed and Clear-Site-Data never pass (the only cookies of a preview host are the gateway\'s)', () => {
+    const h = previewResponseHeaders({ 'Set-Cookie': ['__Host-halugraph-preview=planted; Path=/'], 'SERVICE-WORKER-ALLOWED': '/', 'clear-site-data': '"cookies"' } as IncomingHttpHeaders, ORIGIN);
+    expect(Object.keys(h).map((k) => k.toLowerCase())).not.toEqual(expect.arrayContaining(['set-cookie']));
+    for (const k of ['set-cookie', 'service-worker-allowed', 'clear-site-data']) expect(Object.keys(h).map((x) => x.toLowerCase())).not.toContain(k);
   });
   it('drops Clear-Site-Data: a same-site preview must not sign the user out of halugraph (spec §13.7)', () => {
     const h = previewResponseHeaders({ 'content-type': 'text/html', 'clear-site-data': '"cookies", "storage"', 'Clear-Site-Data': '"*"' } as IncomingHttpHeaders, ORIGIN);
@@ -424,6 +442,31 @@ describe('checkPublicRequest (spec §13.3)', () => {
     for (const site of ['Cross-Site', ' same-site ']) expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-site': site } }))?.audit).toBe(`fetch-site-${site.trim().toLowerCase()}`);
     for (const site of ['evil', 'x'.repeat(5000), 'ghp_' + 'A'.repeat(36), 'cross-site, same-origin']) {
       expect(checkPublicRequest(facts({ isApi: true, headers: { 'sec-fetch-site': site } }))).toMatchObject({ status: 403, audit: 'fetch-site-other' });
+    }
+  });
+  it('the one frame navigation another site may make: GET /_/preview-handoff (spec §13.3, §13.7 Preview access)', () => {
+    const frame = (dest: string, site: string) => ({ 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': dest, 'sec-fetch-site': site });
+    for (const site of ['same-site', 'cross-site', 'none', 'same-origin']) {
+      for (const dest of ['iframe', 'frame', 'document']) {
+        expect(checkPublicRequest(facts({ isPage: true, previewHandoff: true, headers: frame(dest, site) })), `${dest} ${site}`).toBeNull();
+      }
+    }
+    // still refused, with the audit reason: the same request as POST, a fetch, a subresource, a frame to any other page
+    const refusals: [string, Partial<RequestFacts>][] = [
+      ['POST', { method: 'POST', isPage: true, previewHandoff: true, headers: { ...frame('iframe', 'cross-site'), origin: ORIGIN, 'content-type': 'application/json' } }],
+      ['HEAD', { method: 'HEAD', isPage: true, previewHandoff: true, headers: frame('iframe', 'cross-site') }],
+      ['mode cors', { isPage: true, previewHandoff: true, headers: { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty', 'sec-fetch-site': 'cross-site' } }],
+      ['dest script', { isPage: true, previewHandoff: true, headers: { 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'script', 'sec-fetch-site': 'cross-site' } }],
+      ['dest object', { isPage: true, previewHandoff: true, headers: { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'object', 'sec-fetch-site': 'cross-site' } }],
+      ['iframe to /_/api/me', { isApi: true, headers: frame('iframe', 'cross-site') }],
+      ['iframe to /alice/', { isPage: true, headers: frame('iframe', 'cross-site') }],
+      ['iframe to /alice/p/', { isPage: true, headers: frame('iframe', 'same-site') }],
+      ['iframe to /_/signin', { isPage: true, headers: frame('iframe', 'cross-site') }],
+    ];
+    for (const [what, f] of refusals) {
+      const r = checkPublicRequest(facts(f));
+      expect(r?.status, what).toBe(403);
+      expect(r?.audit, what).toMatch(/^fetch-site-/);
     }
   });
   it('a cross-site POST navigation (a form) is still refused', () => {

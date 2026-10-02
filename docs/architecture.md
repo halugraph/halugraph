@@ -366,7 +366,7 @@ per project. Local mode is untouched; cloud mode is a second binary, `halugraph-
 | dashboard | `src/dashboard` → `dist/dashboard` | the browser | `/<login>/` and `/_/admin/`; talks only to `/_/api/…` (`CLOUD_ROUTES`) |
 | wsd | `src/cloud/wsd/*`, `src/cloud/job/*` | root | the only privileged component; fixed verbs (`ensure_workspace`, `stop_workspace`, `usage`, `job`, `firewall_check` …); never connects to a workspace, never `docker exec` |
 | supervisor | `src/cloud/workspace/*` | the user, inside the container | project lifecycle (create, rename, trash, start ≤ `max_running_projects`), proxies `/p/` and `/pv/`, activity, bundles |
-| project server | `src/server` with `StartOptions.hosted` | the user, inside the container | the §5 server unchanged, plus `ProjectInfo.hosted`, the public preview URL, a bundle as pull source |
+| project server | `src/server` with `StartOptions.hosted` | the user, inside the container | the §5 server unchanged, plus `ProjectInfo.hosted`, the public preview URL (for the artist's browser), its own preview listener for the agent (`hosted.localPreviewBaseUrl`, `http://127.0.0.1:<previewPort>/preview/`: the agent texts and the API listener's `/preview*` redirect name it), a bundle as pull source |
 | job | `src/cloud/job/job.ts` | nobody (65534) in a fresh container | one `git fetch` / `git push` with an installation token for one repository |
 | process backend | `src/cloud/wsd/local.ts`, `src/cloud/testing/*` | the developer | no Docker, no root: the supervisor and jobs are child processes; `halugraph-cloud dev` and every test |
 
@@ -394,6 +394,22 @@ the storage scope injected, under the strict CSP; WebSockets are upgraded after 
 frame for frame (pings every 30 s, closes 4401 / 4403 / 4503). Previews (`https://<id>.<preview_domain>/…`) are
 GET / HEAD only, never start anything, and keep the app's own headers except cookies and service workers.
 
+**The preview path** (`GET https://<id>.<preview_domain>/preview/latest/`, spec §13.7 Preview access): rate limit →
+canonical host → method → the callback `/_/preview-auth` → a service-worker script gets the fixed retiring worker
+(at any other path, `/_` included) → path (every `/_` path is the gateway's: the denied page, else 404) → a foreign
+subresource gets 401 → the **preview access cookie**: one HMAC and a JSON parse per distinct value (a verified value
+is remembered), `p` = the host's id, not expired, the session alive (an in-memory map, the session store read at most
+once a minute per session, `onEnded` marks it at once), `UserStore.ownPreview` (one `stat` of the owner's profile)
+and the ACL. Without a valid cookie the request is answered **before any lookup**, the same for every
+well-formed id: a navigation starts a **hand-off** — 302 with a signed state cookie to the main site's
+`/_/preview-handoff`, which knows the session and checks the owner (another user, admins included: 404) → 302 with a
+single-use 60 s token bound to that state cookie → the preview host's callback sets the access cookie
+(`SameSite=None; Partitioned`, 12 h, renewed by `Set-Cookie` while the session lives) → 302 to the build; anything
+else gets 401. In a cross-site Preview frame that carried no session, the hand-off rests on a main-site page and the
+UI completes it (`POST /_/api/preview-handoff`). With a cookie: asleep → 503, else the proxy to `/pv/<slug>/…`
+(never a `Cookie` header), and every answer is `private, no-store`, `Cross-Origin-Resource-Policy: same-origin`,
+`no-referrer`.
+
 **The job path** (Push): the UI's `POST /skmp/my-synth/api/git/push` is served by the gateway itself
 (`gitRoutes.ts`): it needs the session's in-memory GitHub user token (else `auth-required`, one-click
 re-authorization) and the project's target → asks the supervisor for the branch (validated) and a
@@ -407,8 +423,8 @@ server under its save lock). User-controlled git metadata never reaches a proces
 
 **Development and tests.** `halugraph-cloud dev` (`src/cloud/dev.ts`, `npm run dev:cloud`) starts the fake
 GitHub (`src/cloud/testing/fakeGithub.ts`, with smart HTTP) and a gateway with the process backend on
-`http://hlg.localhost:<port>/`, previews on `http://<id>.hlgpv.localhost:<port>` (another site, like production),
-users alice (admin) and bob. The gateway, supervisor and wsd tests run against fakes of each other's side
+`http://hlg.localhost:<port>/`, previews on `http://<id>.hlgpv.localhost:<port>` (another site, like production; with
+`--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio), users alice (admin) and bob. The gateway, supervisor and wsd tests run against fakes of each other's side
 (`src/cloud/contracts.ts`); a fake Docker Engine records wsd's requests; e2e specs in `e2e/cloud/` drive real
 browsers through the harness. What needs Docker, loop devices or the real network runs only on ornio, opt-in
 (spec §13.11).

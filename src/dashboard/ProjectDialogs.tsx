@@ -1,6 +1,7 @@
 /**
  * Project dialogs of the dashboard: new project (with the **Template** choice of spec §13.8 New project from a
- * template), rename, move to the trash, preview link (spec §13.1, §13.7).
+ * template), rename, move to the trash, preview link (spec §13.1, §13.7 — a preview opens only for its owner, Preview
+ * access).
  *
  * New project: **Empty project** (always first, the default) answers 202 and the dialog closes at once — the Projects
  * card follows the operation. A template is a clone in the workspace that takes seconds and can fail for reasons the
@@ -402,6 +403,15 @@ function TrashDialogOpen({ project, onClose, onTrashed }: { project: CloudProjec
   );
 }
 
+/**
+ * *(spec §13.7 Preview access)* The Preview link dialog's text: a preview opens only in its owner's signed-in browser.
+ * The site has no publish domain yet, so there is no "publish it" sentence (Publish adds one where it exists).
+ */
+export const PREVIEW_LINK_TEXT =
+  "Only you can open this link — in a browser where you are signed in to halugraph (on a phone, sign in there first). It shows the project's builds while the project is running.";
+/** What rotating does (spec §13.7): the old address stops at once, open tabs included; a running project restarts. */
+export const ROTATE_PREVIEW_TEXT = 'The current link stops working at once, also in tabs that have it open. If the project is running it restarts, so the Preview panel uses the new link.';
+
 export function PreviewDialog({ project, onClose, onRotated }: { project: CloudProject | null; onClose: () => void; onRotated: (p: CloudProject | null) => void }) {
   const { api, copy } = useDashEnv();
   const { toast, toastError } = useToast();
@@ -412,10 +422,7 @@ export function PreviewDialog({ project, onClose, onRotated }: { project: CloudP
     <Dialog open onClose={onClose} aria-labelledby="preview-title" maxWidth="sm" fullWidth>
       <DialogTitle id="preview-title">Preview link of {project.slug}</DialogTitle>
       <DialogContent>
-        <DialogContentText sx={{ fontSize: 13, mb: 2 }}>
-          Anyone with this link can open the project's builds while the project is running — handy on a phone. Rotating it makes old links stop working at
-          once.
-        </DialogContentText>
+        <DialogContentText sx={{ fontSize: 13, mb: 2 }}>{PREVIEW_LINK_TEXT}</DialogContentText>
         <TextField label="Preview link" value={url} fullWidth slotProps={{ htmlInput: { 'aria-label': 'Preview link', readOnly: true, style: mono, onFocus: (e: React.FocusEvent<HTMLInputElement>) => e.target.select() } }} />
         {!project.running ? (
           <Alert severity="info" sx={{ mt: 1.5 }}>
@@ -458,9 +465,7 @@ export function PreviewDialog({ project, onClose, onRotated }: { project: CloudP
           }
         }}
       >
-        <Typography sx={{ fontSize: 13 }}>
-          Everyone who has the current link loses access at once. If the project is running it restarts, so later compiles name the new link.
-        </Typography>
+        <Typography sx={{ fontSize: 13 }}>{ROTATE_PREVIEW_TEXT}</Typography>
       </ConfirmDialog>
     </Dialog>
   );

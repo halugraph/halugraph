@@ -12,6 +12,7 @@ import {
 } from '../testing/serviceFakes';
 import { INERT_GITHUB } from '../config';
 import { apiRoutes, NO_BACKUPS_NOTICE, splitFullName } from './apiRoutes';
+import { previewServiceFor } from './previewHost';
 import { createOperationStore } from './operations';
 import { createWorkspaceManager } from './workspaces';
 
@@ -69,6 +70,11 @@ describe('the gateway API routes (spec §13.2)', () => {
       expect(r.scope).toBe('gateway');
       expect(r.auth).toBe('user');
     }
+  });
+  it('serves CLOUD_ROUTES.previewHandoff, POST /_/api/preview-handoff (the completion, spec §13.7 Preview access), for signed-in users', () => {
+    const { routes } = setup();
+    expect(CLOUD_ROUTES.previewHandoff).toBe('POST /_/api/preview-handoff');
+    expect(routes.filter((r) => r.path === '/api/preview-handoff').map((r) => [r.method, r.scope, r.auth, r.body])).toEqual([['POST', 'gateway', 'user', 'json']]);
   });
   it('splits GitHub full names strictly', () => {
     expect(splitFullName('alice/synth')).toEqual({ owner: 'alice', repo: 'synth' });
@@ -802,5 +808,75 @@ describe.skipIf(skipWin)('new project from a template (spec §13.8) — cloud mo
     t.deps.clock.advance(20_000);
     const again = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
     expect(again.status).toBe(202);
+  });
+});
+
+describe('the completion, POST /_/api/preview-handoff (spec §13.7 Preview access)', () => {
+  const ALICE_PREVIEW = 'abcdefghijklmnop';
+  const H = 'H'.repeat(43);
+  const handoff = (t: ReturnType<typeof setup>, body: unknown, as = 1) => t.call('POST', '/api/preview-handoff', body, as);
+
+  it('the owner → 200 {url}: the callback on the gateway record\'s preview origin, with a token bound to the session, the user and h; no-store; no workspace asked', async () => {
+    const t = setup();
+    const a = await handoff(t, { id: ALICE_PREVIEW, h: H, r: '/preview/latest/?x=1' });
+    expect(a.status).toBe(200);
+    expect(a.headers['cache-control']).toBe('no-store');
+    expect(Object.keys(a.json)).toEqual(['url']);
+    const url = new URL(a.json.url);
+    expect(url.origin).toBe(`https://${ALICE_PREVIEW}.preview.test`);
+    expect(url.pathname).toBe('/_/preview-auth');
+    expect([...url.searchParams.keys()]).toEqual(['t', 'r']);
+    expect(url.searchParams.get('r')).toBe('/preview/latest/?x=1');
+    const redeemed = previewServiceFor(t.deps).access.redeemToken(url.searchParams.get('t'), ALICE_PREVIEW);
+    expect(redeemed).toMatchObject({ ok: true, token: { p: ALICE_PREVIEW, u: 1, s: 's-1', h: H } });
+    // the workspace was never asked (its own idea of the preview URL decides nothing)
+    expect(t.supervisor.calls).toEqual([]);
+    expect(t.deps.wsd.ensures).toEqual([]);
+  });
+
+  it('another user\'s preview id (an admin\'s too) and an unknown one → 404 not-found, one request-refused line preview-not-owner each (the path only)', async () => {
+    const t = setup({ users: [profile(1, 'alice', 1, [rec('aaaaaaaaaaaa', 'synth')]), profile(2, 'bob', 2, [rec('bbbbbbbbbbbb', 'drums', { previewId: 'bbbbbbbbbbbbbbbb' })])] });
+    for (const [id, as] of [[ALICE_PREVIEW, 2], ['bbbbbbbbbbbbbbbb', 1], ['zzzzzzzzzzzzzzzz', 1]] as const) {
+      const a = await handoff(t, { id, h: H, r: '/' }, as);
+      expect([a.status, a.json.code], `${id} as ${as}`).toEqual([404, 'not-found']);
+    }
+    const lines = t.deps.audit.entries.filter((e) => e.event === 'request-refused');
+    // one a minute per session: bob's line, then alice's first (her second is within her minute)
+    expect(lines.map((e) => [e.actor?.login, e.reason, e.target])).toEqual([
+      ['bob', 'preview-not-owner', '/_/api/preview-handoff'],
+      ['alice', 'preview-not-owner', '/_/api/preview-handoff'],
+    ]);
+    expect(JSON.stringify(lines)).not.toMatch(/HHHH|abcdefghijklmnop|bbbbbbbbbbbbbbbb|zzzz/);
+  });
+
+  it('a bad id, h or r → 400 (r: anything safePreviewPath would change); signed out → 401', async () => {
+    const t = setup();
+    const bad: unknown[] = [
+      { h: H, r: '/' },
+      { id: 'ABCDEFGHIJKLMNOP', h: H, r: '/' },
+      { id: ALICE_PREVIEW, h: 'short', r: '/' },
+      { id: ALICE_PREVIEW, h: H + 'x', r: '/' },
+      { id: ALICE_PREVIEW, h: H },
+      { id: ALICE_PREVIEW, h: H, r: 7 },
+      { id: ALICE_PREVIEW, h: H, r: '//evil.example/' },
+      { id: ALICE_PREVIEW, h: H, r: '/_/preview-auth' },
+      { id: ALICE_PREVIEW, h: H, r: '/ü' },
+      { id: ALICE_PREVIEW, h: H, r: '/' + 'a'.repeat(600) },
+      { id: ALICE_PREVIEW, h: H, r: 'relative' },
+      [ALICE_PREVIEW, H, '/'],
+    ];
+    for (const b of bad) expect((await handoff(t, b)).status, JSON.stringify(b)).toBe(400);
+    expect((await handoff(t, { id: ALICE_PREVIEW, h: H, r: '/' + 'a'.repeat(599) })).status).toBe(200);
+    const out = await invokeRoute(t.routes, { method: 'POST', path: '/api/preview-handoff', user: null, body: { id: ALICE_PREVIEW, h: H, r: '/' } });
+    expect(out.status).toBe(401);
+  });
+
+  it('429 cloud-rate-limited from the preview-handoff bucket of the session (shared with the hand-off)', async () => {
+    const t = setup();
+    const taken: [string, string][] = [];
+    t.deps.rate = { take: (bucket, key) => (taken.push([bucket, key]), bucket === 'preview-handoff' ? { ok: false, retryAfterSec: 2 } : { ok: true }) };
+    const a = await handoff(t, { id: ALICE_PREVIEW, h: H, r: '/' });
+    expect([a.status, a.json.code, a.headers['retry-after']]).toEqual([429, 'cloud-rate-limited', '2']);
+    expect(taken).toContainEqual(['preview-handoff', 's-1']);
   });
 });

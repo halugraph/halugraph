@@ -3,11 +3,18 @@
  * busy, full, 404, preview asleep, too many running projects, errors. No script at all (`PLAIN_PAGE_CSP`), no external
  * resources, dark and light; every interpolated text is HTML-escaped. A page that waits refreshes itself with
  * `<meta http-equiv="refresh">` (no script needed).
+ *
+ * Preview access (spec §13.7 Pages and answers): `asPreviewPage` gives a page the headers of a preview host (framed by
+ * the public origin only, `private, no-store`, no-referrer …) — the 404, asleep, 429, 405 and proxy-error pages there,
+ * and the new `previewSignInPage` (401 "Open this preview from halugraph") and `previewDeniedPage` (403 "This preview
+ * could not be opened"); `asHandoffPage` gives a page those of the main site's hand-off (`frame-ancestors 'self'`,
+ * SAMEORIGIN), with `handoffFramePage` (401 "Opening the preview…"). Every one is the same for every preview id but for
+ * a link that holds the id the request named.
  */
 import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
 import type { WorkspaceUnavailable } from '../contracts';
-import { plainPageHeaders } from './csp';
+import { handoffPageHeaders, plainPageHeaders, previewPageHeaders } from './csp';
 
 export interface Page {
   status: number;
@@ -122,14 +129,32 @@ export function notFoundPage(ctx: PageContext): Page {
   return page(ctx, 404, 'Not found', '<p>There is nothing here.</p><p><a href="/">halugraph</a></p>');
 }
 
+/**
+ * The words of the preview pages (spec §13.7 Pages and answers of preview access) that docs/user/cloud.md and
+ * troubleshooting.md quote — src/ui/panels/docs/cloud.test.ts holds the docs to these. Plain text (escaped where used).
+ */
+export const PREVIEW_PAGE_TEXT = {
+  notFound: 'There is no such preview.',
+  asleep: 'This preview is asleep',
+  signInTitle: 'Open this preview from halugraph',
+  signInLink: 'Open this preview',
+  /** For agents, followed by the name of the project's field that holds that address (the page's one `<code>`). */
+  agentLocal: 'Inside a halugraph workspace, use the project’s local preview address',
+  /** An agent of a workspace on an older image: its project server publishes no such address (spec §13.7 rollout). */
+  agentRestart: 'If the project has no such address, its workspace runs an older halugraph: ask the project’s owner to restart the workspace (Restart workspace)',
+  deniedTitle: 'This preview could not be opened',
+  tryAgain: 'Try again',
+  newTab: 'Open in a new tab',
+} as const;
+
 /** A preview host's 404 (unknown preview id): no link to the main site, nothing about the owner. */
 export function previewNotFoundPage(ctx: PageContext): Page {
-  return page(ctx, 404, 'Not found', '<p>There is no such preview.</p>');
+  return page(ctx, 404, 'Not found', `<p>${escapeHtml(PREVIEW_PAGE_TEXT.notFound)}</p>`);
 }
 
 /** Spec §13.7: a preview never starts anything. */
 export function asleepPage(ctx: PageContext): Page {
-  return page(ctx, 503, 'This preview is asleep', '<p>Open the project in halugraph to wake it.</p>', { headers: { 'retry-after': '60' } });
+  return page(ctx, 503, PREVIEW_PAGE_TEXT.asleep, '<p>Open the project in halugraph to wake it.</p>', { headers: { 'retry-after': '60' } });
 }
 
 export function errorPage(ctx: PageContext, status: number, title: string, message: string, headers: Record<string, string> = {}): Page {
@@ -140,4 +165,58 @@ export function errorPage(ctx: PageContext, status: number, title: string, messa
 export function accessRemovedPage(ctx: PageContext): Page {
   const who = ctx.auth === 'password' ? 'This account' : 'This GitHub account';
   return page(ctx, 403, 'Your access was removed', `<p>${who} is no longer invited to this halugraph. Ask the administrator.</p>`);
+}
+
+/** A page as a preview host answers it (spec §13.7): framed by the public origin only, the preview response policy. */
+export function asPreviewPage(ctx: PageContext, p: Page): Page {
+  const headers: Record<string, string> = { ...p.headers, ...previewPageHeaders(ctx.publicUrl) };
+  delete headers['x-frame-options'];
+  return { ...p, headers };
+}
+
+/** A page as the main site's hand-off answers it (spec §13.7 Pages of the hand-off): no script, framed by the UI only. */
+export function asHandoffPage(ctx: PageContext, p: Page): Page {
+  return { ...p, headers: { ...p.headers, ...handoffPageHeaders(ctx) } };
+}
+
+/**
+ * 401 on a preview host without a valid access cookie (spec §13.7): `link` is the hand-off (a request without Fetch
+ * Metadata, which also got a state cookie) or the path itself (a navigation from there starts one).
+ */
+export function previewSignInPage(ctx: PageContext, link: string): Page {
+  return asPreviewPage(
+    ctx,
+    page(
+      ctx,
+      401,
+      PREVIEW_PAGE_TEXT.signInTitle,
+      `<p>This preview opens only in a browser where its owner is signed in to halugraph.</p>
+<p><a class="button" href="${escapeHtml(link)}">${escapeHtml(PREVIEW_PAGE_TEXT.signInLink)}</a></p>
+<p class="muted">${escapeHtml(PREVIEW_PAGE_TEXT.agentLocal)} (<code>hosted.localPreviewBaseUrl</code>). ${escapeHtml(PREVIEW_PAGE_TEXT.agentRestart)}.</p>`,
+    ),
+  );
+}
+
+/** 403 on a preview host: the denied page, the loop guard (spec §13.7). `r` is a path on this host (`safePreviewPath`). */
+export function previewDeniedPage(ctx: PageContext, r: string): Page {
+  const href = escapeHtml(r);
+  return asPreviewPage(
+    ctx,
+    page(
+      ctx,
+      403,
+      PREVIEW_PAGE_TEXT.deniedTitle,
+      `<p>halugraph could not open this preview here — this browser did not keep its sign-in for it (in a frame, some browsers keep no cookies of another site).</p>
+<p><a class="button" href="${href}">${escapeHtml(PREVIEW_PAGE_TEXT.tryAgain)}</a></p>
+<p><a href="${href}" target="_blank" rel="noopener">${escapeHtml(PREVIEW_PAGE_TEXT.newTab)}</a></p>`,
+    ),
+  );
+}
+
+/** 401 on the main site: the hand-off in a frame that carried no session (spec §13.7). `plainUrl`: the preview's own URL. */
+export function handoffFramePage(ctx: PageContext, plainUrl: string): Page {
+  return asHandoffPage(
+    ctx,
+    page(ctx, 401, 'Opening the preview…', `<p>If it does not open, <a href="${escapeHtml(plainUrl)}" target="_blank" rel="noopener">open it in a new tab</a>.</p>`),
+  );
 }

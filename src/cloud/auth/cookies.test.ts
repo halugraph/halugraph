@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'node:http';
-import { clearCookie, cookieAttrs, loginCookieName, readCookie, serializeCookie, sessionCookieName } from './cookies';
+import { clearCookie, cookieAttrs, loginCookieName, previewCookieAttrs, previewCookieName, previewStateCookieName, readCookie, readCookies, serializeCookie, sessionCookieName } from './cookies';
 
 const https = { publicUrl: 'https://halugraph.com' };
 const http = { publicUrl: 'http://hlg.localhost:4100' };
@@ -12,6 +12,12 @@ describe('cookie names (spec §13.3)', () => {
     expect(sessionCookieName(http)).toBe('hlg_session');
     expect(loginCookieName(http)).toBe('hlg_login');
     expect(sessionCookieName({ publicUrl: 'HTTPS://halugraph.com' })).toBe('__Host-halugraph');
+  });
+  it('preview access (spec §13.7): __Host-halugraph-preview / -preview-state over https, hlg_preview / hlg_preview_state over http', () => {
+    expect(previewCookieName(https)).toBe('__Host-halugraph-preview');
+    expect(previewStateCookieName(https)).toBe('__Host-halugraph-preview-state');
+    expect(previewCookieName(http)).toBe('hlg_preview');
+    expect(previewStateCookieName(http)).toBe('hlg_preview_state');
   });
 });
 
@@ -41,6 +47,40 @@ describe('serializeCookie', () => {
     expect(() => serializeCookie('__Host-x', 'v', { path: '/a', secure: true })).toThrow(/Path/);
     expect(() => serializeCookie('__Secure-x', 'v', { secure: false })).toThrow(/Secure/);
     expect(serializeCookie('__Secure-x', 'v', { secure: true })).toBe('__Secure-x=v; Secure');
+  });
+});
+
+describe('the preview cookies (spec §13.7 Preview access)', () => {
+  it('SameSite=None and Partitioned serialize after the others; each needs Secure', () => {
+    expect(serializeCookie('a', 'v', { path: '/', secure: true, httpOnly: true, sameSite: 'None', partitioned: true })).toBe('a=v; Path=/; Secure; HttpOnly; SameSite=None; Partitioned');
+    expect(() => serializeCookie('a', 'v', { secure: false, sameSite: 'None' })).toThrow(/SameSite=None needs Secure/);
+    expect(() => serializeCookie('a', 'v', { sameSite: 'None' })).toThrow(/Secure/);
+    expect(() => serializeCookie('a', 'v', { secure: false, partitioned: true })).toThrow(/Partitioned needs Secure/);
+    expect(() => serializeCookie('a', 'v', { partitioned: true, sameSite: 'Lax' })).toThrow(/Secure/);
+    expect(serializeCookie('a', 'v', { secure: true, partitioned: true })).toBe('a=v; Secure; Partitioned');
+  });
+  it('the __Host- rules still hold for them', () => {
+    expect(() => serializeCookie('__Host-halugraph-preview', 'v', { path: '/x', secure: true, sameSite: 'None', partitioned: true })).toThrow(/Path/);
+    expect(() => serializeCookie('__Host-halugraph-preview', 'v', { path: '/', secure: false, partitioned: true })).toThrow(/Secure/);
+  });
+  it('exact Set-Cookie strings over https and — variant A, measured by the spike — over http: the https attributes, plain names', () => {
+    expect(serializeCookie(previewCookieName(https), '1.abc.def', previewCookieAttrs(43200))).toBe('__Host-halugraph-preview=1.abc.def; Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=None; Partitioned');
+    expect(serializeCookie(previewStateCookieName(https), '1.s.m', previewCookieAttrs(600))).toBe('__Host-halugraph-preview-state=1.s.m; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None; Partitioned');
+    expect(serializeCookie(previewCookieName(http), '1.abc.def', previewCookieAttrs(43200))).toBe('hlg_preview=1.abc.def; Path=/; Max-Age=43200; Secure; HttpOnly; SameSite=None; Partitioned');
+    expect(serializeCookie(previewStateCookieName(http), '1.s.m', previewCookieAttrs(30))).toBe('hlg_preview_state=1.s.m; Path=/; Max-Age=30; Secure; HttpOnly; SameSite=None; Partitioned');
+    // deleting one: the same attributes, Max-Age=0 (a partitioned cookie is only removed by a partitioned Set-Cookie)
+    expect(serializeCookie(previewCookieName(https), '', previewCookieAttrs(0))).toBe('__Host-halugraph-preview=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=None; Partitioned');
+  });
+});
+
+describe('readCookies', () => {
+  it('returns every value of a name, in order (a partitioned and an unpartitioned one, a junk value a script wrote)', () => {
+    expect(readCookies(req('p=1; q=x; p=2; p="3"; pp=4; p=5'), 'p')).toEqual(['1', '2', '3', '5']);
+    expect(readCookies(req(['p=1', 'p=2; p=3']), 'p')).toEqual(['1', '2', '3']);
+    expect(readCookies(req('p=; p=x'), 'p')).toEqual(['', 'x']);
+    expect(readCookies(req(), 'p')).toEqual([]);
+    expect(readCookies(req(''), 'p')).toEqual([]);
+    expect(readCookies(req('P=1; xp=2; p x=3'), 'p')).toEqual([]);
   });
 });
 

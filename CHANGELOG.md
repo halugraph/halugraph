@@ -4,6 +4,27 @@
 
 ### Follow-ups after the first deployment
 
+- **Previews open only for their owner** (asked for: "preview urls should only work for the user developing them
+  … if they are already signed in in halugraph.com it shouldn't re-ask for a password"). A preview request
+  without the preview host's access cookie is answered the same way for every well-formed id, before any lookup:
+  a navigation goes to `https://<public>/_/preview-handoff`, which checks the halugraph.com session and that its
+  user owns the project — anyone else, admins included, gets the unknown-preview 404 — and sends the browser
+  back to `/_/preview-auth` with a single-use, 60 s token (signed with a key derived from the session key, bound
+  to the preview id, the user, the session and the browser's own state cookie). The callback sets
+  `__Host-halugraph-preview` (`Secure; HttpOnly; SameSite=None; Partitioned`, 12 h, never past the session,
+  renewed silently) and redirects to a checked same-host path. Everything else without access gets 401 (fetch
+  metadata decides). Sign-out, Sign out everywhere and an admin's End sessions end access at the next request;
+  `users revoke` within 5 s, a password change within 15 s, rotation at once. Per request: at most one HMAC per
+  distinct cookie value, a `stat`, one session read per 60 s. No loops (a 30 s marker), a self-retiring service
+  worker, `private, no-store`, CORP `same-origin`. The Preview panel's frame completes the hand-off itself on
+  ornio's same-site setup; with a separate preview domain it falls back to `POST /_/api/preview-handoff`.
+  Agents cannot pass the hand-off: hosted project servers publish `hosted.localPreviewBaseUrl`
+  (`http://127.0.0.1:<previewPort>/preview/`), `/preview*` redirects there, and the hosted agent texts (both
+  dialects) name it. The dashboard says "Only you can open this link". Spec §13.7 "Preview access", §13.1–§13.3,
+  §13.6, §13.9–§13.11, A.5. Contracts and a cookie spike first (variant A on `*.localhost`), four builders, two
+  reviewers (7 findings, all fixed: service-worker paths under `/_`, docs, a dead-end 401 hint for old-image
+  agents …), a verifier with mutation checks; vitest 11486 passed, python 335, e2e 77 (all cloud specs, local
+  preview / MCP specs). Rolling back the release reopens previews to anyone with the link.
 - **Playwright is easy to find in a workspace** (an agent on halugraph.com looked for `chromium` on the PATH and in
   `~/.cache/ms-playwright`, found nothing and concluded there was no browser). The image puts `chromium`
   (with `--no-sandbox`: the container is the sandbox and has no user namespaces) and `firefox` on the PATH, small

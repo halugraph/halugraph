@@ -46,10 +46,10 @@ testing techniques, review checklist) next. The binding contract is [`docs/spec.
 | `compiles.ts` | `CompileManager` — snapshot, records, lifecycle, `build/latest`, `latestBuild()`, seeded app folders (`previousFor`, preparing, `close()`), `remove()` | §5.6, §8 |
 | `seedCopy.ts` | `copySeed(src, dst, opts)` — the previous compile's `app/` → the new one (copy-on-write clone, symlinks as symlinks, exclusions, bounded concurrency, abortable) | §5.6 |
 | `bridge.ts` | `AgentBridge` — event queue + long-poll waiters, presence, statuses, notifications, log, agent diagnostics, dialogs; *(M6)* `AgentPresence.transport`, presence holds (`holdPresence`), `cancel({ activity: false })`, per-dialect event texts (`enqueue(e, { mcpInstructions })`, `inDialect`), `answerUndelivered`, the `'log'` event | §6, §6.5 |
-| `instructions.ts` | the imperative `instructions` text of every agent event (+ the hello text); *(M6)* two dialects: `cli` (the client's commands, unchanged) and `mcp` (the MCP tools with JSON arguments, `mcpCall`), `mcpServerInstructions`, `MCP_PROCESS_NOTE` | §6.2, §6.5 |
+| `instructions.ts` | the imperative `instructions` text of every agent event (+ the hello text); *(M6)* two dialects: `cli` (the client's commands, unchanged) and `mcp` (the MCP tools with JSON arguments, `mcpCall`), `mcpServerInstructions`, `MCP_PROCESS_NOTE`; *(M7)* hosted: compile step 9 and a hello line name `hosted.localPreviewBaseUrl` | §6.2, §6.5, §13.7 |
 | `security.ts` | Host / Origin / Fetch Metadata / JSON-content-type guard (+ CORP header), 10 MB JSON parser, WebSocket upgrade check, `checkRequest`; *(M5)* `isTcpRequest` (fails closed), `isLoopbackHost` | §5.3, §11 |
 | `state.ts` | `HeadTracker` (cached short HEAD sha), `buildServerState` | §5.4 |
-| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin, the UI (SPA fallback, deep paths → `/`, "UI not built"); *(M5)* `ctx.terminals`: the terminal routes (terminal/routes.ts), the terminal token as a meta tag in the served page, `ServerState.terminals`; *(M6)* `createAgentOps(ctx)` — hello, the compile lifecycle (+ `compile` status, done notifications), resolved graphs, agent diagnostics: one implementation for the routes and the MCP tools; events queued with their MCP text; a plain `GET /mcp` → 426 | §5.4, §5.6, §6.5, §11 |
+| `http.ts` | `createApp(ctx)` — every `/api/*` route, `/preview/*` → 302 to the preview origin (*(M7)* hosted: the local listener `hosted.localPreviewBaseUrl`), the UI (SPA fallback, deep paths → `/`, "UI not built"); *(M5)* `ctx.terminals`: the terminal routes (terminal/routes.ts), the terminal token as a meta tag in the served page, `ServerState.terminals`; *(M6)* `createAgentOps(ctx)` — hello, the compile lifecycle (+ `compile` status, done notifications), resolved graphs, agent diagnostics: one implementation for the routes and the MCP tools; events queued with their MCP text; a plain `GET /mcp` → 426 | §5.4, §5.6, §6.5, §11 |
 | `assetRoutes.ts` | `assetRouter(ctx)` — `PUT /api/assets` (raw upload), `GET /api/assets[/<file>]` (list; serve with nosniff / CSP sandbox / ETag / Range), `POST /api/assets/cleanup`; *(M7)* `servedType` never answers with a scripting type | §12 |
 | `gitRemote.ts` | *(M7)* the pure rules of push / pull + the runner: `checkRemoteUrl` (accepted / refused remote URLs per platform), `stripCredentials` / `redactCredentials`, `chooseRemote`, `isValidRemoteName`, parsing (`parsePushPorcelain`, `parseAheadBehind`, `countStatusEntries`, `lastProgressLine`), `classifyGitFailure` (→ `auth-failed` / `full` / `failed` + hint), `remoteGitEnv` (no prompts, no askpass program, BatchMode ssh) + `NO_ASKPASS_CONFIG`, `runGit` (timeout / `kill()` end the whole process tree; *(round 5)* `stderrTruncated` when it kept only the last 256 KiB of stderr), *(round 5)* `mergeRefusal` (the paths git named when it refused a merge — its own first line at the start of a complete stderr only); *(D7)* `listTreeSymlinks` (a commit's symlinks and targets, as bytes) and `escapingLinks` (those leading out of the project folder: `checkTreeLinks` of `src/shared/treeLinks.ts`, the one rule shared with the cloud's import) | §13.8 |
 | `gitRoutes.ts` | *(M7)* `GitRemoteService` (GitRemoteInfo, add a remote, push, pull — fetch outside the save lock, symlink check, merge under it with a clean tree, conflict → abort, a merge that does not succeed undone where it wrote (round 5: git's refusal too, the paths it names kept) —, hosted bundle pulls through an fsck quarantine, operations kept 1 h, one at a time, `close()`) and `gitRouter` (`/api/git/*`); `isLoopbackPeer`, `githubBranchUrl` | §5.4, §13.8 |
@@ -649,6 +649,18 @@ modules) and the absolute preview URL. It deliberately names no module file exte
 `process/compile.md` alone (the spec moved generated apps from JavaScript to TypeScript). Change the
 wording here and in `templates/project/AGENTS.md` / `process/compile.md` together.
 
+*(M7, spec §13.7 Preview access)* **Hosted texts.** In a hosted workspace the public preview URL opens only in the
+artist's signed-in browser, so the agent tests builds at the project server's own preview listener,
+`ProjectInfo.hosted.localPreviewBaseUrl` (`http://127.0.0.1:<previewPort>/preview/`). With it —
+`InstructionContext.localPreviewBaseUrl` (http.ts passes `info.hosted?.localPreviewBaseUrl`) for the compile text, the
+project's `hosted` for hello — compile step 9 says "served inside this workspace at `<local><id>/` … test it there with
+curl or Playwright, where your sandbox allows local connections … The artist sees it in the Preview panel at
+`<public><id>/`; that address opens only in their signed-in browser", and hello gets one line after "Connected to …"
+naming both `hosted.localPreviewBaseUrl` and `previewBaseUrl`. Both are the same sentence in the `cli` and `mcp`
+dialects (they name neither the client nor a tool). Without the field (local mode, an older hosted server) every text
+is byte for byte what it was: `instructions.test.ts` pins those texts by SHA-256 digest — a deliberate change to a
+local text updates the digests in the same commit. The seeded templates do not change.
+
 ## Transport security (`security.ts`)
 
 `securityGuard({ host, port: () => number | null, allowOrigins? })` runs before everything:
@@ -726,7 +738,8 @@ Cross-module behaviour:
 * **Compile** (`POST /api/compile`): `compiles.request(graph)` (missing / `null` / `""` → main) → log
   line → the response (`{compile}`, at once — with `preparingFrom` while the app is being seeded). The
   `compile` event (paths, diagnostics, `previous`, `seededFrom`, `previewUrl` `/preview/<id>/`,
-  instructions with the absolute URL **on the preview origin** and — seeded — the "pre-seeded, update in
+  instructions with the absolute URL **on the preview origin** — *(M7)* hosted: on `hosted.localPreviewBaseUrl`, with
+  the public one named as the artist's — and — seeded — the "pre-seeded, update in
   place" step) is queued when `ready` settles `ready` (at once when nothing is copied); `withdrawn` →
   nothing. A `seedError` adds a **`seed-copy-failed`** warning (source `server`, `compileId`, `file` =
   the app path) to the Problems list *and* to the event's diagnostics, and a log line; the event is then
@@ -766,8 +779,11 @@ Cross-module behaviour:
   400 / 413 / 415; other 4xx http-errors keep their status; *(M7)* ENOSPC / EDQUOT (`isDiskFullError`, also in a
   git message) that no module mapped → 507 `the disk is full: …` with `DISK_FULL_HINT`; anything else → 500
   (logged).
-* *(M7)* **Hosted previews**: with `ProjectInfo.hosted`, GET / HEAD `/preview…` → 302 to the origin of the
-  public `previewBaseUrl` (`https://<preview-id>.<preview_domain>`), same path and query.
+* *(M7)* **Hosted previews** (spec §13.7 Preview access): with `ProjectInfo.hosted`, GET / HEAD `/preview…` → 302 to
+  the fixed origin of `hosted.localPreviewBaseUrl` (`http://127.0.0.1:<previewPort>`), same path and query, **whatever
+  the Host** and over the agent socket alike — never the public preview origin, which opens only in the artist's
+  signed-in browser. Only clients inside the workspace reach this listener (the gateway answers a browser's
+  `/<login>/<slug>/preview…` itself). Without the field (no preview listener known) → the 404 page.
 
 ### Activity (`activity.ts`, `GET /api/activity`; spec §13.4)
 
@@ -971,8 +987,12 @@ root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
 * **`ProjectInfo.platform`** *(M4)* = `process.platform`, in every ProjectInfo (GET /api/project, the state,
   the WebSocket state, the hello answer).
 * **Hosted mode** *(M7, spec §13.1)*: `hosted: { info: HostedInfo, previewBaseUrl, codexSandbox }` (checked at
-  start: an http(s) preview URL, `none` / `native` — else StartupError). `ProjectInfo.hosted` = `info`;
-  `ProjectInfo.previewBaseUrl` = the public preview URL (compile events and agent texts resolve against it;
+  start: an http(s) preview URL, `none` / `native` — else StartupError). `ProjectInfo.hosted` = `info` plus
+  *(Preview access, §13.7)* `localPreviewBaseUrl` = this server's preview listener, `http://127.0.0.1:<previewPort>/preview/`
+  — set by this server only, once listening (a value in the supervisor's `info` is dropped), so its port follows a
+  restart; it reaches the agent through `GET /api/project`, the state, the hello answer, MCP `project_info` and
+  `halugraph://project`, names the address in the agent texts and is the target of the API origin's `/preview` redirect.
+  `ProjectInfo.previewBaseUrl` = the public preview URL (the UI resolves compile events against it;
   `RunningServer.previewBaseUrl` stays the local listener the supervisor proxies to); the preview listener's
   404 / index pages link to `info.publicUrl`; the launcher gets `codexArgs` = `CODEX_HOSTED_SANDBOX_ARGS` for
   `none` and `codexLoginHint`; the git service gets `hosted` (bundle pulls, the `github` pseudo remote, no

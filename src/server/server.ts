@@ -31,8 +31,10 @@
  *
  * *(M7)* Push / pull (`GitRemoteService`, gitRoutes.ts; stopped by `close()`), `GET /api/activity` (agent activity
  * from HTTP and MCP, terminal I/O, compiles, `/ws` clients) and **hosted mode** (`StartOptions.hosted`, spec
- * §13.1): `ProjectInfo.hosted`, the public `previewBaseUrl` (compile events and agent texts resolve against
- * it; the API origin's `/preview` redirect goes there), the preview listener also admits requests whose Origin
+ * §13.1): `ProjectInfo.hosted`, the public `previewBaseUrl` (the UI resolves compile events against it) and
+ * *(Preview access, §13.7)* `hosted.localPreviewBaseUrl` = this preview listener, `http://127.0.0.1:<previewPort>/preview/`
+ * (set here only, after listening; the agent texts name it and the API origin's `/preview` redirect goes there — the
+ * public preview URL opens only in the artist's signed-in browser), the preview listener also admits requests whose Origin
  * is that public preview origin (a browser sends it with every module script and crossorigin stylesheet of a
  * build; the API never admits it), the preview 404 / index pages link to `hosted.publicUrl`, bundle pulls from
  * a loopback peer, and the Codex launch line with `--sandbox danger-full-access` unless
@@ -116,9 +118,12 @@ export function hostedPushMode(h: HostedStartOptions): 'gateway' | 'workspace' {
   return h.push ?? h.info.push ?? 'gateway';
 }
 
-/** *(M7)* `ProjectInfo.hosted` of hosted options: the info as given, `push` = `workspace` only in that mode. */
+/**
+ * *(M7)* `ProjectInfo.hosted` of hosted options: the info as given, `push` = `workspace` only in that mode, without a
+ * `localPreviewBaseUrl` (only this server knows its preview listener: `info()` adds it once listening).
+ */
 function publishedHostedInfo(h: HostedStartOptions): HostedInfo {
-  const { push: _given, ...info } = h.info;
+  const { push: _given, localPreviewBaseUrl: _notTheSupervisors, ...info } = h.info;
   return hostedPushMode(h) === 'workspace' ? { ...info, push: 'workspace' } : info;
 }
 
@@ -600,14 +605,17 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     hlg,
     version: HALUGRAPH_VERSION,
     url,
-    // *(M7)* hosted: the project's public preview origin (compile events and agent texts resolve against it)
+    // *(M7)* hosted: the project's public preview origin (the UI resolves compile events against it; agent texts test at
+    // hosted.localPreviewBaseUrl and quote this one only as the artist's address — spec §13.7 Preview access)
     previewBaseUrl: hosted ? hosted.previewBaseUrl : previewBaseUrl,
     socket,
     maxAttachmentBytes,
     pid: process.pid,
     platform: process.platform,
     terminal: terminals.availability,
-    ...(hostedInfo ? { hosted: { ...hostedInfo } } : {}),
+    // *(M7, spec §13.7 Preview access)* the preview listener inside the workspace, where the agent tests builds: set by
+    // this server only (a value in the supervisor's info is replaced), once listening; its port changes with a restart
+    ...(hostedInfo ? { hosted: { ...hostedInfo, ...(previewBaseUrl ? { localPreviewBaseUrl: previewBaseUrl } : {}) } } : {}),
   });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 

@@ -13,6 +13,15 @@
  *   POST /_/api/workspace/stop | restart        (restart: 202 operation)
  *   GET  /_/api/operations/<id>                 the owner's operation
  *   GET  /_/api/github/repos                    409 auth-required without a token
+ *   POST /_/api/preview-handoff                 {id, h, r} → {url}: the Preview panel's completion of a hand-off
+ *
+ * The completion (spec §13.7 Preview access): the UI page finishes the hand-off its Preview frame could not, with the
+ * `id`, `h` and `r` it read from the frame's `/_/preview-handoff` URL — the same decision as the hand-off's
+ * (previewHost.ts `PreviewService.handoff`, the gateway's own service, found through the deps): 400 for a bad `id`, `h`
+ * or `r` (an `r` that `safePreviewPath` would change), 429 `cloud-rate-limited` (the `preview-handoff` bucket of the
+ * session, shared with the hand-off), 404 `not-found` for an id that is not the user's own (admins included; a
+ * `request-refused` line `preview-not-owner`), else 200 `{url}`: the callback on the gateway record's preview origin,
+ * with a token bound to `h` — the hash of a state cookie only that frame holds.
  *
  * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: `GET /_/api/github/repos`,
  * `PUT …/target` and an import (`fromRepoId`) answer 409 `not-available` ("GitHub is not connected on this server")
@@ -36,7 +45,7 @@
  * message is untrusted and goes to the journal only. Audit: `project-created` with the reasons `started (template
  * <id>)`, `done (template <id>)`, `<code> (template <id>)`, `cancelled (template <id>)`.
  */
-import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectCreateRequest, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
+import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, CloudProject, CloudProjectCreateRequest, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
 import {
   WorkspaceUnavailable,
@@ -50,6 +59,8 @@ import {
   type UserProfile,
 } from '../contracts';
 import { servicesState } from './operations';
+import { safePreviewPath } from './previewAccess';
+import { previewServiceFor } from './previewHost';
 import { githubNotAvailable, HttpError, sendJson } from './respond';
 import { fullError, hostLowError, toCloudUsage, usageGate } from './usage';
 import {
@@ -779,6 +790,20 @@ export const apiRoutes: GatewayModule = (deps) => {
     sendJson(c.res, 200, { repos: out } satisfies GithubReposResponse);
   }
 
+  async function previewHandoff(c: RouteContext) {
+    const { user } = requireUser(c);
+    if (!c.session) throw new HttpError(401, 'signed out', 'Sign in again.');
+    const b = objectBody(c);
+    const preview = previewServiceFor(deps);
+    const { id, h, r } = b;
+    if (typeof id !== 'string' || typeof h !== 'string' || !preview.validParams(id, h)) throw new HttpError(400, 'id and h must be a preview id and a state hash');
+    if (typeof r !== 'string' || safePreviewPath(r) !== r) throw new HttpError(400, 'r must be a path on the preview host');
+    const out = preview.handoff({ user, session: c.session, id, h, r, ip: c.clientIp, requestId: c.requestId, target: '/_/api/preview-handoff' });
+    if (out.kind === 'limited') throw new HttpError(429, 'too many preview sign-ins — wait a minute', undefined, 'cloud-rate-limited', { 'retry-after': String(out.retryAfterSec) });
+    if (out.kind === 'not-owner') throw new HttpError(404, 'there is no such preview', 'Reload the page: the preview link may have changed.', 'not-found');
+    sendJson(c.res, 200, { url: out.url } satisfies CloudPreviewHandoffResponse);
+  }
+
   const route = (method: GatewayRoute['method'], path: string, handle: (c: RouteContext) => Promise<void>): GatewayRoute => ({
     method,
     path,
@@ -801,5 +826,6 @@ export const apiRoutes: GatewayModule = (deps) => {
     route('POST', '/api/workspace/restart', restartWorkspace),
     route('GET', '/api/operations/:id', operation),
     route('GET', '/api/github/repos', githubRepos),
+    route('POST', '/api/preview-handoff', previewHandoff),
   ];
 };

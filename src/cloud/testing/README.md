@@ -12,13 +12,13 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
 | `fakeGitHttp.ts` | `createFakeGitHttp`: smart HTTP git (`info/refs`, `git-upload-pack`, `git-receive-pack`) through `git http-backend` as a CGI, behind Basic auth `x-access-token:<token>` valid only for the repository the token was issued for; bare repositories `<root>/<owner>/<repo>.git`, no developer git configuration. `anonymousRead` (spec §13.8 templates): a public read-only server — no authentication, upload-pack only, receive-pack 403 "Read only.", anything else 404; `startAnonymousGitServer({root})` serves it on 127.0.0.1 (the harness's templates, `halugraph-cloud dev`, the workspace's template tests) | wsd |
 | `fakeDocker.ts` | `startFakeDocker`: a fake Docker Engine on a temporary unix socket for wsd's tests — records every request and keeps minimal state (networks, containers, `wait`, `attach` with stdout / stderr multiplexing scripted by `onAttach`) | wsd |
 | `harness.ts` | the in-process harness and its helpers (below) | gateway |
-| `serviceFakes.ts` | fakes of `GatewayDeps` for the gateway's unit tests: `fakeWsd` (ensure / stop / status / usage / jobs with hooks; pull / import report the branch they fetched, like the real job), `fakeSupervisor` (a scripted `SupervisorClient` with hooks: projects, create, `createFromTemplate` — throw a `FakeHttpFailure(status, message, code)` to script a supervisor refusal —, start, git, bundle, pull, import …), `memoryUserStore`, `fakeAcl`, `memoryAudit` (`fail`, or `failIf` for chosen lines), `memoryTokens`, `fakeGithubApi`, `fakeSessions`, `manualClock`, `testConfig`, `fakeDeps`, and `invokeRoute` (calls a `GatewayRoute` like the core's router, with a recording response) | gateway |
+| `serviceFakes.ts` | fakes of `GatewayDeps` for the gateway's unit tests: `fakeWsd` (ensure / stop / status / usage / jobs with hooks; pull / import report the branch they fetched, like the real job), `fakeSupervisor` (a scripted `SupervisorClient` with hooks: projects, create, `createFromTemplate` — throw a `FakeHttpFailure(status, message, code)` to script a supervisor refusal —, start, git, bundle, pull, import …), `memoryUserStore` (with `ownPreview` — no clone — and `calls`, a count per lookup: spec §13.7 preview access reads no store without a valid cookie), `fakeAcl`, `memoryAudit` (`fail`, or `failIf` for chosen lines), `memoryTokens`, `fakeGithubApi`, `fakeSessions` (`peek` of `s-<user id>`), `manualClock`, `testConfig`, `fakeDeps`, and `invokeRoute` (calls a `GatewayRoute` like the core's router, with a recording response) | gateway |
 
 `*.test.ts` siblings test the fakes themselves (`fakeGithub.test.ts`, `fakeGitHttp.test.ts`, `harness.test.ts`).
 
 ## harness.ts
 
-* **`startCloudHarness({ users, admins?, auth?, installations?, aclYaml?, config?, uiDir?, dashboardDir?, clock?, log?, wrapWsd?, idleIntervalMs?, usageIntervalMs?, templates? })`**
+* **`startCloudHarness({ users, admins?, auth?, installations?, aclYaml?, config?, uiDir?, dashboardDir?, clock?, log?, wrapWsd?, idleIntervalMs?, usageIntervalMs?, templates?, previewSameSite? })`**
   — a temporary data dir and ACL file, the fake GitHub with smart HTTP git and a test GitHub App key pair, and a real
   gateway (`startGateway`) with the `process` backend on `http://hlg.localhost:<port>` (previews on
   `http://<id>.hlgpv.localhost:<port>`, a different site, like production), all on 127.0.0.1 and free ports; its
@@ -47,6 +47,18 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
   on 127.0.0.1, and `config.projectTemplates` lists them in order (`http://` on loopback, as `insecure_dev` allows) —
   both `auth` kinds. An explicit `config.projectTemplates` wins. **`h.templateGit`** = `{url, root}` (null without
   templates); `close()` stops the server. `e2e/cloud.ts` passes `startCloud({ templates })` through.
+* **`previewSameSite: true`** (spec §13.7, §13.11) — previews on `http://<id>.hlg.localhost:<port>`, the public host's
+  own site (`preview_same_site: true`, like ornio); the default stays `<id>.hlgpv.localhost`, a separate site.
+  **`h.previewHost(id)`** / **`h.previewOrigin(id)`** follow the setup.
+* **Preview access** (spec §13.7 Preview access) — **`h.previewStart(id, path?, { dest? })`**: the preview host's start
+  of a hand-off, a navigation without a cookie (default path `/preview/latest/`) → `{stateCookie, handoffUrl,
+  response}`; it throws unless the answer is a 302 to `<url>/_/preview-handoff` that sets a state cookie.
+  **`h.previewAccess(session, id, path?, { dest? })`**: the whole hand-off as that session's browser walks it — the
+  start, the hand-off on the public host with the session cookie, the callback on the preview host with the state
+  cookie → `{cookie, doneMarker, location, hops}`, `cookie` being the access cookie to send to `h.previewHost(id)`; a
+  hop that does not answer as expected throws with its status (another user's preview: `hand-off … answered 404`). Both
+  send the Fetch Metadata of a top-level navigation (`dest: 'document'`, the default) or of the Preview frame
+  (`'iframe'`), `same-site` or `cross-site` as the setup is.
 * **`h.seedRepo(fullName, files, branch?)`** — commits files into a bare repository of the fake GitHub (with
   `auth: 'password'` a bare repository under `h.gitRoot`, a remote a workspace can push to with its own git) → the sha.
 * **`h.writeAcl(yaml)`**, `defaultAclYaml(users, admins)`, `passwordAclYaml(users, admins)`, `harnessConfig(…)`,

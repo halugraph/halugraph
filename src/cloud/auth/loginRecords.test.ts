@@ -57,6 +57,16 @@ describe('safeReturnPath (spec §13.3: only a path; never //, /\\, control chara
     expect(safeReturnPath('/_/auth/password')).toBe('/');
     expect(safeReturnPath('/_/signing-off/')).toBe('/_/signing-off/');
   });
+  it('keeps the longest preview hand-off whole (spec §13.7 Preview access: r of 600 characters, every one encoded)', () => {
+    // every character of r but the first is one URLSearchParams encodes (%25): the encoded hand-off is the longest
+    const r = '/' + '%'.repeat(599);
+    const handoff = `/_/preview-handoff?${new URLSearchParams({ id: 'abcdefghijklmnop', h: 'H'.repeat(43), r })}`;
+    expect(handoff).toHaveLength(1887);
+    expect(safeReturnPath(handoff)).toBe(handoff);
+    // what the sign-in reads back from its own return parameter
+    expect(safeReturnPath(new URLSearchParams(`return=${encodeURIComponent(handoff)}`).get('return'))).toBe(handoff);
+    expect(new URLSearchParams(handoff.split('?')[1]).get('r')).toBe(r);
+  });
   it('resolves dot segments before the checks', () => {
     expect(safeReturnPath('/skmp/a/../b/')).toBe('/skmp/b/');
     expect(safeReturnPath('/x/../_/auth/login')).toBe('/');

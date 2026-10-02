@@ -318,8 +318,23 @@ describe.skipIf(process.platform === 'win32')('gateway proxy — cloud mode is L
 
   describe('previews (spec §13.7)', () => {
     const host = 'abcdefghijklmnop.preview.test';
-    it('GET is proxied to /pv/<slug>/… with the preview headers; Set-Cookie and Service-Worker-Allowed dropped', async () => {
-      const r = await request(k, { path: '/preview/abc/index.html?x=1', host, headers: { cookie: '__Host-halugraph=skmp-cookie' } });
+    const DOC = { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    /** skmp's preview access cookie for synth, through the hand-off (spec §13.7 Preview access). */
+    const accessCookie = async (): Promise<string> => {
+      const start = await request(k, { path: '/preview/abc/', host, headers: DOC });
+      const state = String(start.headers['set-cookie']).split(';')[0];
+      const handoff = new URL(String(start.headers.location));
+      const h = await request(k, { path: handoff.pathname + handoff.search, cookie: 'skmp-cookie', headers: DOC });
+      const cb = new URL(String(h.headers.location));
+      const c = await request(k, { path: cb.pathname + cb.search, host, headers: { ...DOC, cookie: state } });
+      const set = c.headers['set-cookie'] as string[];
+      return set.find((x) => x.startsWith('__Host-halugraph-preview='))!.split(';')[0];
+    };
+    it('GET with the owner\'s preview cookie is proxied to /pv/<slug>/… with the preview headers; Set-Cookie and Service-Worker-Allowed dropped', async () => {
+      const cookie = await accessCookie();
+      k.sup.seen.length = 0;
+      k.ws.calls.length = 0;
+      const r = await request(k, { path: '/preview/abc/index.html?x=1', host, headers: { ...DOC, cookie: `__Host-halugraph=skmp-cookie; ${cookie}` } });
       expect(r.status).toBe(200);
       expect(r.text).toBe('<p>preview /pv/synth/preview/abc/index.html?x=1</p>');
       expect(r.headers['set-cookie']).toBeUndefined();
@@ -328,33 +343,45 @@ describe.skipIf(process.platform === 'win32')('gateway proxy — cloud mode is L
       expect(r.headers['referrer-policy']).toBe('no-referrer');
       expect(r.headers['x-robots-tag']).toBe('noindex, nofollow');
       expect(r.headers['content-security-policy']).toBe('frame-ancestors https://halugraph.test');
-      expect(r.headers['cache-control']).toBe('no-store');
-      expect(r.headers['strict-transport-security']).toBeUndefined();
+      expect(r.headers['cache-control']).toBe('private, no-store');
+      expect(r.headers['cross-origin-resource-policy']).toBe('same-origin');
+      expect(r.headers['strict-transport-security']).toBe('max-age=31536000; includeSubDomains');
       expect(k.sup.seen[0].headers.cookie).toBeUndefined();
       expect(k.sup.seen[0].headers['x-halugraph-workspace-key']).toBe(k.ws.target!.key);
       expect(k.ws.calls).toEqual(['peek 1 synth']);
       expect(k.ws.activity).toEqual([]);
       expect(k.rateCalls).toContainEqual(['preview', 'unknown']);
     });
-    it('only GET and HEAD; an unknown id → 404; a sleeping project → 503 and nothing is started', async () => {
-      expect((await request(k, { method: 'POST', path: '/preview/abc/', host, headers: { 'content-type': 'application/json', origin: `https://${host}` }, body: '{}' })).status).toBe(405);
-      expect((await request(k, { method: 'HEAD', path: '/preview/abc/', host })).status).toBe(200);
-      expect((await request(k, { path: '/', host: 'zzzzzzzzzzzzzzzz.preview.test' })).status).toBe(404);
+    it('only GET and HEAD; without the cookie a navigation → 302 to the hand-off and the rest → 401, known or unknown id; asleep → 503 and nothing is started', async () => {
+      const cookie = await accessCookie();
+      k.sup.seen.length = 0;
+      expect((await request(k, { method: 'POST', path: '/preview/abc/', host, headers: { 'content-type': 'application/json', origin: `https://${host}`, cookie }, body: '{}' })).status).toBe(405);
+      expect((await request(k, { method: 'HEAD', path: '/preview/abc/', host, headers: { cookie } })).status).toBe(200);
+      expect((await request(k, { method: 'HEAD', path: '/preview/abc/', host })).status).toBe(401);
+      for (const h of [host, 'zzzzzzzzzzzzzzzz.preview.test']) {
+        expect((await request(k, { path: '/', host: h, headers: DOC })).status, h).toBe(302);
+        expect((await request(k, { path: '/', host: h })).status, h).toBe(401);
+      }
       const keep = k.ws.peek;
       k.ws.peek = null;
       try {
-        const r = await request(k, { path: '/preview/abc/', host });
+        const r = await request(k, { path: '/preview/abc/', host, headers: { ...DOC, cookie } });
         expect(r.status).toBe(503);
         expect(r.headers['retry-after']).toBe('60');
         expect(r.text).toContain('asleep');
+        // an unauthenticated request never learns that the project sleeps
+        expect((await request(k, { path: '/preview/abc/', host })).status).toBe(401);
       } finally {
         k.ws.peek = keep;
       }
       expect(k.ws.calls.filter((c) => c.startsWith('ensure'))).toEqual([]);
+      expect(k.sup.seen.map((x) => x.method)).toEqual(['HEAD']);
     });
-    it('no way from a preview host to the API or the control endpoints', async () => {
-      for (const p of ['/../p/synth/api/state', '/%2e%2e/%2e%2e/control/projects', '/a%2f..%2fcontrol']) {
-        const r = await request(k, { path: p, host });
+    it('no way from a preview host to the API or the control endpoints (with the cookie too)', async () => {
+      const cookie = await accessCookie();
+      k.sup.seen.length = 0;
+      for (const p of ['/../p/synth/api/state', '/%2e%2e/%2e%2e/control/projects', '/a%2f..%2fcontrol', '/_/api/me', '/%5F/x']) {
+        const r = await request(k, { path: p, host, headers: { cookie } });
         expect(r.status, p).toBe(404);
       }
       expect(k.sup.seen).toEqual([]);

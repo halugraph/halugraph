@@ -209,6 +209,10 @@ describe('DashboardPage — projects', () => {
     await user.click(within(row('my-synth')).getByRole('button', { name: 'Preview link of my-synth' }));
     const dlg = await screen.findByRole('dialog', { name: 'Preview link of my-synth' });
     const before = makeProject('my-synth').previewBaseUrl;
+    // (spec §13.7 Preview access) a preview opens only for its owner
+    expect(dlg).toHaveTextContent('Only you can open this link');
+    expect(dlg).toHaveTextContent('on a phone, sign in there first');
+    expect(dlg.textContent).not.toMatch(/anyone with this link/i);
     expect(within(dlg).getByRole('textbox', { name: 'Preview link' })).toHaveValue(before);
     expect(within(dlg).getByRole('link', { name: 'Open' })).toHaveAttribute('href', before);
     expect(within(dlg).getByRole('link', { name: 'Open' })).toHaveAttribute('rel', 'noopener noreferrer');
@@ -216,9 +220,13 @@ describe('DashboardPage — projects', () => {
     expect(env.copied).toEqual([before]);
     await user.click(within(dlg).getByRole('button', { name: 'Rotate link…' }));
     const confirm = await screen.findByRole('dialog', { name: 'Rotate the preview link?' });
+    expect(confirm).toHaveTextContent('The current link stops working at once, also in tabs that have it open. If the project is running it restarts, so the Preview panel uses the new link.');
     await user.click(within(confirm).getByRole('button', { name: 'Rotate' }));
     expect(fake.api.rotatePreview).toHaveBeenCalledWith('my-synth');
     await waitFor(() => expect(within(dlg).getByRole('textbox', { name: 'Preview link' })).not.toHaveValue(before));
+    // Copy and Open follow the new previewBaseUrl
+    const after = (within(dlg).getByRole('textbox', { name: 'Preview link' }) as HTMLInputElement).value;
+    expect(within(dlg).getByRole('link', { name: 'Open' })).toHaveAttribute('href', after);
   });
 });
 

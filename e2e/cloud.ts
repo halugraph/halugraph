@@ -24,6 +24,13 @@
  * with the first-visit tutorial invitation dismissed for the user of each project page (`tutorialInvitation: true`
  * opts out), and the workspaces see only the fake `claude` / `codex` (e2e/fake-agents), never the machine's real ones.
  *
+ * `startCloud({ previewSameSite: true })` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>/` instead —
+ * the same site as the public host, like ornio (`preview_same_site: true`); `cloud.previewHost` / `previewOrigin` /
+ * `previewDomain` follow the setup. Previews open only for their owner (spec §13.7 Preview access): a browser that is
+ * signed in walks the hand-off by itself; `recordRequests(context)` records every request of a context (node-side,
+ * from Playwright's events — nothing is polled), so a spec can prove that no navigation reached the sign-in, and
+ * `cloud.completeSignIn(page, login)` finishes a sign-in a navigation was sent to (a preview opened signed out).
+ *
  * `startCloud({ auth: 'password' })` (spec §13.3 Password sign-in, the demo setup): no fake GitHub at all; the ACL is a
  * password file (each invited user's `password`, default `<login>-demo` as `halugraph-cloud dev --auth password`,
  * hashed at the cheapest cost the ACL accepts); `cloud.signIn` goes through the dashboard's sign-in screen
@@ -67,7 +74,10 @@ const START_TIMEOUT_MS = 90_000;
 const STOP_TIMEOUT_MS = 25_000;
 /** The line the gateway process prints (before "listening on") with what the test side needs to know. */
 const READY_PREFIX = 'halugraph-cloud e2e ready: ';
+/** Previews by default: another site than the public host `hlg.localhost`, like production. */
 export const PREVIEW_DOMAIN = 'hlgpv.localhost';
+/** Previews with `previewSameSite: true`: under the public host itself, the same site, like ornio. */
+export const SAME_SITE_PREVIEW_DOMAIN = 'hlg.localhost';
 /** libuv's pool of the gateway process, as bin/halugraph-cloud.js sets it for `gateway` and `dev` (spec §13.3). */
 const GATEWAY_THREADPOOL_SIZE = '8';
 
@@ -120,6 +130,11 @@ export interface StartCloudOptions {
   auth?: CloudAuth;
   /** The fake GitHub's accounts; the ACL lists the invited ones (default `DEFAULT_CLOUD_USERS`). */
   users?: readonly CloudUserSpec[];
+  /**
+   * Previews on `<id>.hlg.localhost:<port>`, the same site as the public host (`preview_same_site: true`, like ornio);
+   * default false: `<id>.hlgpv.localhost:<port>`, another site (spec §13.7, §13.11).
+   */
+  previewSameSite?: boolean;
   /** The whole ACL file instead of the one generated from `users`. */
   aclYaml?: string;
   /** App installations on the fake GitHub; each repository becomes a bare repository on its smart HTTP. */
@@ -225,9 +240,13 @@ export interface Cloud {
   /** The templates' git server (`<url>/templates/<id>.git`, anonymous, read-only); null without `templates`. */
   templateGitUrl: string | null;
   users: readonly CloudUserSpec[];
-  /** `<id>.hlgpv.localhost:<port>` */
+  /** Whether previews are on the public host's site (`startCloud({ previewSameSite })`). */
+  previewSameSite: boolean;
+  /** `hlgpv.localhost`, or `hlg.localhost` with `previewSameSite` (the gateway's `preview_domain`). */
+  previewDomain: string;
+  /** `<id>.<previewDomain>:<port>` */
   previewHost(previewId: string): string;
-  /** `http://<id>.hlgpv.localhost:<port>` */
+  /** `http://<id>.<previewDomain>:<port>` */
   previewOrigin(previewId: string): string;
   /** A user's `plain-dir` home (the workspace's HOME): `<data>/homes/<id>`. */
   homeOf(userId: number): string;
@@ -243,6 +262,12 @@ export interface Cloud {
    * (`password`, default the user's) → "Sign in" → `returnPath`.
    */
   signIn(page: PageLike, login: string, opts?: { returnPath?: string; timeoutMs?: number; password?: string }): Promise<void>;
+  /**
+   * Finish a sign-in `page` was sent to by a navigation (a project, or a preview's hand-off, opened signed out): the
+   * fake GitHub's consent page → "Authorize as <login>", or (`auth: 'password'`) the sign-in screen → Login, Password,
+   * "Sign in". Resolves once the page left the sign-in (where it goes is the caller's assertion).
+   */
+  completeSignIn(page: PageLike, login: string, opts?: { timeoutMs?: number; password?: string }): Promise<void>;
   /** A node-side session of `login` (setup and checks that are not under test); `password` for `auth: 'password'` (default the user's). */
   api(login: string, password?: string): Promise<CloudApiSession>;
   /**
@@ -282,6 +307,7 @@ interface ServeSpec {
   dashboardDir: string;
   idleIntervalMs?: number;
   templates?: HarnessTemplate[];
+  previewSameSite?: boolean;
 }
 
 /** What the gateway process reports once it listens. */
@@ -297,6 +323,8 @@ interface ServeInfo {
   /** The templates' git server and its folder (null without templates). */
   templateGitUrl: string | null;
   templateGitRoot: string | null;
+  /** The gateway's `preview_domain` (the harness's: `hlgpv.localhost`, or `hlg.localhost` with `previewSameSite`). */
+  previewDomain: string;
 }
 
 /**
@@ -482,6 +510,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       dashboardDir,
       ...(opts.idleIntervalMs !== undefined ? { idleIntervalMs: opts.idleIntervalMs } : {}),
       ...(opts.templates !== undefined ? { templates: opts.templates } : {}),
+      ...(opts.previewSameSite !== undefined ? { previewSameSite: opts.previewSameSite } : {}),
     };
     const specFile = join(world, 'spec.json');
     writeFileSync(specFile, JSON.stringify(spec, null, 2));
@@ -515,6 +544,16 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
   const port = info.port;
   const host = `hlg.localhost:${port}`;
   const origin = `http://${host}`;
+  const previewSameSite = opts.previewSameSite === true;
+  // the gateway's own preview_domain, checked against the setup asked for (a harness that ignored the option would
+  // run every same-site test cross-site, and pass for the wrong reason)
+  const previewDomain = info.previewDomain;
+  if (previewDomain !== (previewSameSite ? SAME_SITE_PREVIEW_DOMAIN : PREVIEW_DOMAIN)) {
+    requestStop(launched.child, launched.url);
+    await waitForExit(launched.child, STOP_TIMEOUT_MS);
+    removeTreeSync(world);
+    throw new Error(`the cloud gateway runs previews on ${previewDomain}; previewSameSite: ${previewSameSite} needs ${previewSameSite ? SAME_SITE_PREVIEW_DOMAIN : PREVIEW_DOMAIN}`);
+  }
 
   const gitEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
@@ -665,8 +704,10 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     gitRoot: info.gitRoot,
     templateGitUrl: info.templateGitUrl,
     users,
-    previewHost: (id) => `${id}.${PREVIEW_DOMAIN}:${port}`,
-    previewOrigin: (id) => `http://${id}.${PREVIEW_DOMAIN}:${port}`,
+    previewSameSite,
+    previewDomain,
+    previewHost: (id) => `${id}.${previewDomain}:${port}`,
+    previewOrigin: (id) => `http://${id}.${previewDomain}:${port}`,
     homeOf: (userId) => join(info.dataDir, 'homes', String(userId)),
     projectDir: (userId, slug) => join(info.dataDir, 'homes', String(userId), 'projects', slug),
     aclYaml: (u = users) => cloudAclYaml(u, auth),
@@ -679,6 +720,13 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       const returnPath = o.returnPath ?? `/${login.toLowerCase()}/`;
       const timeout = o.timeoutMs ?? 30_000;
       await page.goto(`${origin}/_/auth/login?return=${encodeURIComponent(returnPath)}`);
+      await cloud.completeSignIn(page, login, { timeoutMs: timeout, ...(o.password !== undefined ? { password: o.password } : {}) });
+      await page.waitForURL((u) => u.origin === origin && !u.pathname.startsWith('/_/auth/') && u.pathname !== '/_/signin', { timeout, waitUntil: 'commit' });
+      const at = new URL(page.url());
+      if (at.pathname + at.search !== returnPath) throw new Error(`signing in as ${login} ended at ${page.url()}, not ${origin}${returnPath}`);
+    },
+    async completeSignIn(page, login, o = {}) {
+      const timeout = o.timeoutMs ?? 30_000;
       if (auth === 'password') {
         // the dashboard's sign-in screen (/_/signin): Login, Password, "Sign in"
         const password = o.password ?? passwordOf(users.find((u) => u.login.toLowerCase() === login.toLowerCase()) ?? { id: 0, login });
@@ -687,13 +735,15 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
         await page.getByLabel('Login', { exact: true }).fill(login, { timeout });
         await page.getByLabel('Password', { exact: true }).fill(password, { timeout });
         await page.getByRole('button', { name: 'Sign in', exact: true }).click({ timeout });
+        await page.waitForURL((u) => !(u.origin === origin && u.pathname === '/_/signin'), { timeout, waitUntil: 'commit' });
       } else {
         // the fake GitHub's consent page: one button per account
         await page.getByRole('button', { name: `Authorize as ${login}`, exact: true }).click({ timeout });
+        // (the redirects after it commit nothing: the next committed URL is where the sign-in returned to — a page
+        // of this cloud, or a preview on another origin)
+        const github = new URL(info.githubUrl).origin;
+        await page.waitForURL((u) => u.origin !== github && !(u.origin === origin && u.pathname.startsWith('/_/auth/')), { timeout, waitUntil: 'commit' });
       }
-      await page.waitForURL((u) => u.origin === origin && !u.pathname.startsWith('/_/auth/') && u.pathname !== '/_/signin', { timeout, waitUntil: 'commit' });
-      const at = new URL(page.url());
-      if (at.pathname + at.search !== returnPath) throw new Error(`signing in as ${login} ended at ${page.url()}, not ${origin}${returnPath}`);
     },
     api,
     passwordSignIn: (login, password, o = {}) => passwordSignIn(login, password, o.return !== undefined ? { return: o.return } : {}),
@@ -755,6 +805,102 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
 // ---------------------------------------------------------------------------------------------------------
 // in the page
 // ---------------------------------------------------------------------------------------------------------
+
+/** One request a browser context made (`recordRequests`). */
+export interface RecordedRequest {
+  method: string;
+  url: string;
+  /** A navigation: a tab's document (`frame: 'main'`) or a frame's (`'sub'`); each redirect hop is one. */
+  navigation: boolean;
+  /**
+   * `main` (a tab's own frame), `sub` (an iframe), null (a service worker's request: no frame). A navigation whose frame
+   * does not exist yet — the first navigation of a new tab (`window.open`), redirect hops included — counts as `main`.
+   */
+  frame: 'main' | 'sub' | null;
+  /** The page it belongs to (compare with `===`); null when Playwright knows no frame for it (see `frame`). */
+  page: unknown;
+  resourceType: string;
+}
+
+/** What `recordRequests` needs of a Playwright `BrowserContext` (structural: no Playwright import here). */
+export interface RequestEventsLike {
+  on(event: 'request', listener: (request: RequestLike) => void): unknown;
+}
+interface RequestLike {
+  method(): string;
+  url(): string;
+  isNavigationRequest(): boolean;
+  resourceType(): string;
+  frame(): { parentFrame(): unknown; page(): unknown };
+}
+
+/**
+ * Record every request of a browser context from now on, redirect hops included (Playwright reports each hop as a
+ * request of its own), in order. Node-side and event-driven: nothing is polled, so a hop that lasts a moment is never
+ * missed (e2e/AGENTS.md rule 5). A spec proves with it what did NOT happen — no navigation to the sign-in, no
+ * completion call (spec §13.7 Preview access) — and which way a hand-off went.
+ */
+export function recordRequests(context: RequestEventsLike): { all(): RecordedRequest[]; navigations(): RecordedRequest[] } {
+  const seen: RecordedRequest[] = [];
+  context.on('request', (r) => {
+    let frame: RecordedRequest['frame'] = null;
+    let page: unknown = null;
+    try {
+      const f = r.frame();
+      frame = f.parentFrame() ? 'sub' : 'main';
+      page = f.page();
+    } catch {
+      // no frame: a service worker's request, or the first navigation of a new tab (Playwright creates its frame later)
+      if (r.isNavigationRequest()) frame = 'main';
+    }
+    seen.push({ method: r.method(), url: r.url(), navigation: r.isNavigationRequest(), frame, page, resourceType: r.resourceType() });
+  });
+  return { all: () => [...seen], navigations: () => seen.filter((r) => r.navigation) };
+}
+
+/** A CSP violation as a page reported it (`securitypolicyviolation`) or a console CSP error (`recordCspViolations`). */
+export interface CspViolation {
+  where: string;
+  directive?: string;
+  blocked?: string;
+  source?: string;
+  sample?: string;
+  console?: string;
+}
+
+/** What `recordCspViolations` needs of a Playwright `BrowserContext` (structural). */
+export interface CspContextLike {
+  exposeBinding(name: string, callback: (source: { frame: { url(): string } }, v: Omit<CspViolation, 'where'>) => void): Promise<unknown>;
+  addInitScript(script: () => void): Promise<unknown>;
+  on(event: 'console', listener: (m: { text(): string; page(): { url(): string } | null }) => void): unknown;
+}
+
+/**
+ * Collect the CSP violations of every page and frame of `context` (before its first page loads): the
+ * `securitypolicyviolation` events, reported through a binding, and the console's CSP errors. A cloud spec fails on
+ * any (the UI runs under the gateway's policy, spec §13.6; a hand-off hop the UI page's `frame-src` refused would
+ * only show as a blank Preview).
+ */
+export async function recordCspViolations(context: CspContextLike): Promise<CspViolation[]> {
+  const violations: CspViolation[] = [];
+  await context.exposeBinding('__hlgCspViolation', ({ frame }, v) => {
+    violations.push({ where: frame.url(), ...v });
+  });
+  await context.addInitScript(() => {
+    document.addEventListener(
+      'securitypolicyviolation',
+      (e) => {
+        const report = (window as unknown as { __hlgCspViolation?: (v: unknown) => void }).__hlgCspViolation;
+        report?.({ directive: e.effectiveDirective || e.violatedDirective, blocked: e.blockedURI, source: `${e.sourceFile}:${e.lineNumber}`, sample: e.sample });
+      },
+      true,
+    );
+  });
+  context.on('console', (m) => {
+    if (/Content.Security.Policy/i.test(m.text())) violations.push({ where: m.page()?.url() ?? '?', console: m.text() });
+  });
+  return violations;
+}
 
 /** One WebSocket close the page saw (`recordWebSocketCloses`). */
 export interface WebSocketClose {
@@ -929,6 +1075,7 @@ async function serve(specFile: string): Promise<void> {
       dashboardDir: spec.dashboardDir,
       ...(spec.idleIntervalMs !== undefined ? { idleIntervalMs: spec.idleIntervalMs } : {}),
       ...(spec.templates !== undefined ? { templates: spec.templates } : {}),
+      ...(spec.previewSameSite !== undefined ? { previewSameSite: spec.previewSameSite } : {}),
       log,
     };
     // (two calls: the harness's type says whether there is a fake GitHub)
@@ -968,6 +1115,7 @@ async function serve(specFile: string): Promise<void> {
     threadpoolSize: process.env.UV_THREADPOOL_SIZE || null,
     templateGitUrl: h.templateGit?.url ?? null,
     templateGitRoot: h.templateGit?.root ?? null,
+    previewDomain: h.config.previewDomain,
   };
   console.log(`${READY_PREFIX}${JSON.stringify(info)}`);
   console.log(`halugraph-cloud e2e: listening on ${h.url}/`);

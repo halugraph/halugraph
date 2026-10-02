@@ -6,6 +6,12 @@
  *   - `plainPageHeaders`: the server-rendered pages (landing, starting, busy, 404 …), which run no script at all;
  *   - `assetCsp`: proxied attachments — passive media may display, everything else is sandboxed;
  *   - `previewFrameAncestors`: only the UI's Preview panel may frame a preview.
+ *   - preview access (spec §13.7): `previewPolicyHeaders`, the response policy of every answer of a preview host
+ *     (`private, no-store` — no CDN may cache it —, CORP same-origin, no-referrer, noindex, nosniff, HSTS over https);
+ *     `previewPageHeaders` for the gateway's own pages there (`PLAIN_PAGE_CSP` framed by `<public_url>` only, no
+ *     X-Frame-Options, so the Preview panel shows them); `handoffPageHeaders` for the main site's hand-off pages
+ *     (`PLAIN_PAGE_CSP` with `frame-ancestors 'self'` and SAMEORIGIN — no script at all: they can be shown in the
+ *     Preview frame, whose sandbox allows same-origin scripts).
  * HSTS only over https (development runs on plain http).
  */
 import { createHash } from 'node:crypto';
@@ -96,6 +102,47 @@ export function plainPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<strin
     'cross-origin-resource-policy': 'same-origin',
     'x-frame-options': 'DENY',
     'cache-control': 'no-store',
+  };
+}
+
+/** `PLAIN_PAGE_CSP` with another `frame-ancestors`. */
+function plainCspFramedBy(ancestors: string): string {
+  return PLAIN_PAGE_CSP.replace("frame-ancestors 'none'", `frame-ancestors ${ancestors}`);
+}
+
+/** The gateway's pages on a preview host: no script, framed only by the public origin (the UI's Preview panel). */
+export function previewPageCsp(publicUrl: string): string {
+  return plainCspFramedBy(publicUrl);
+}
+
+/** The main site's hand-off pages (spec §13.7 Pages of the hand-off): no script, framed by the main site only. */
+export const HANDOFF_PAGE_CSP = plainCspFramedBy("'self'");
+
+/** The response policy of every answer of a preview host (spec §13.7 Preview access), CSP aside. */
+export function previewPolicyHeaders(publicUrl: string): Record<string, string> {
+  return {
+    'cache-control': 'private, no-store',
+    'cross-origin-resource-policy': 'same-origin',
+    'referrer-policy': 'no-referrer',
+    'x-robots-tag': 'noindex, nofollow',
+    'x-content-type-options': 'nosniff',
+    ...hstsHeaders(publicUrl),
+  };
+}
+
+/** Headers of the gateway's own pages on a preview host (404, 401, 403, asleep, 429, errors): no X-Frame-Options. */
+export function previewPageHeaders(publicUrl: string): Record<string, string> {
+  return { 'content-security-policy': previewPageCsp(publicUrl), ...previewPolicyHeaders(publicUrl), 'cross-origin-opener-policy': 'same-origin' };
+}
+
+/** Headers of the main site's hand-off pages: the plain pages' with `frame-ancestors 'self'`, SAMEORIGIN, private, no-referrer. */
+export function handoffPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<string, string> {
+  return {
+    ...plainPageHeaders(o),
+    'content-security-policy': HANDOFF_PAGE_CSP,
+    'x-frame-options': 'SAMEORIGIN',
+    'cache-control': 'private, no-store',
+    'referrer-policy': 'no-referrer',
   };
 }
 

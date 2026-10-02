@@ -1,11 +1,19 @@
 /**
  * *(M7, spec §13.2, §13.6)* The few calls the project UI makes to the cloud gateway's own API (`/_/api/…`, at the
  * origin root — not under the project's base path): `me` (usage, workspace version), `restartWorkspace` and
- * `operation` (polling it). Same error semantics as the project API client (`ApiRequestError`); a 401 ends the
- * cloud session. Only used when `ProjectInfo.hosted` is present.
+ * `operation` (polling it), and `previewHandoff` (the Preview frame's completion, spec §13.7 Preview access). Same
+ * error semantics as the project API client (`ApiRequestError`); a 401 ends the cloud session. Only used when
+ * `ProjectInfo.hosted` is present.
  */
 import type { ApiError } from '../../shared/api';
-import { CLOUD_API_PREFIX, type CloudMeResponse, type CloudOperation, type CloudOperationResponse } from '../../shared/cloudApi';
+import {
+  CLOUD_API_PREFIX,
+  type CloudMeResponse,
+  type CloudOperation,
+  type CloudOperationResponse,
+  type CloudPreviewHandoffRequest,
+  type CloudPreviewHandoffResponse,
+} from '../../shared/cloudApi';
 import { ApiRequestError, type FetchLike } from '../api/client';
 import { reportSessionEnd } from './session';
 
@@ -36,11 +44,30 @@ function apiErrorOf(value: unknown, status: number): ApiError {
   return { error: `HTTP ${status}` };
 }
 
+/**
+ * Why `POST /_/api/preview-handoff` refused (spec §13.7 Preview access, The Preview frame): `signed-out` (401 — the
+ * cloud session ended, `SessionDialog` says so), `not-found` (404 — no project of this user has that preview id any
+ * more: the address changed), `rate-limited` (429 — the `preview-handoff` bucket), `failed` (anything else: 400, 403,
+ * 5xx, a network failure, an answer without a `url`).
+ */
+export type PreviewHandoffRefusal = 'signed-out' | 'not-found' | 'rate-limited' | 'failed';
+
+/** The completion's refusal: an `ApiRequestError` (status 0 = not reached) with a {@link PreviewHandoffRefusal}. */
+export class PreviewHandoffError extends ApiRequestError {
+  readonly reason: PreviewHandoffRefusal;
+
+  constructor(status: number, body: ApiError) {
+    super(status, body);
+    this.name = 'PreviewHandoffError';
+    this.reason = status === 401 ? 'signed-out' : status === 404 ? 'not-found' : status === 429 ? 'rate-limited' : 'failed';
+  }
+}
+
 /** A client for the gateway API (tests inject `fetch`). */
 export function createCloudClient(options: CloudClientOptions = {}) {
   const doFetch: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
-  async function request<T>(method: 'GET' | 'POST', path: string): Promise<T> {
+  async function request<T>(method: 'GET' | 'POST', path: string, body: unknown = {}): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (method !== 'GET') headers['Content-Type'] = 'application/json';
     let res: Response;
@@ -51,7 +78,7 @@ export function createCloudClient(options: CloudClientOptions = {}) {
         headers,
         credentials: 'same-origin',
         cache: 'no-store',
-        ...(method === 'GET' ? {} : { body: '{}' }),
+        ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
       });
       text = await res.text();
     } catch (e) {
@@ -83,6 +110,24 @@ export function createCloudClient(options: CloudClientOptions = {}) {
     restartWorkspace: () => request<CloudOperationResponse>('POST', '/workspace/restart'),
     /** `GET /_/api/operations/<id>`. */
     operation: (id: string) => request<CloudOperationResponse>('GET', `/operations/${encodeURIComponent(id)}`),
+    /**
+     * `POST /_/api/preview-handoff` `{id, h, r}` → `{url}`: the callback (with a single-use token bound to the frame's
+     * state cookie) for the Preview frame that rests on the hand-off page. Every refusal — an HTTP error, a network
+     * failure, an answer without a string `url` — throws a {@link PreviewHandoffError}. The caller still checks where
+     * `url` points before using it (`panels/preview/hostedFrame.ts`).
+     */
+    previewHandoff: async (req: CloudPreviewHandoffRequest): Promise<CloudPreviewHandoffResponse> => {
+      let answer: unknown;
+      try {
+        answer = await request<unknown>('POST', '/preview-handoff', { id: req.id, h: req.h, r: req.r });
+      } catch (e) {
+        if (e instanceof ApiRequestError) throw new PreviewHandoffError(e.status, e.body);
+        throw e;
+      }
+      const url = typeof answer === 'object' && answer !== null && !Array.isArray(answer) ? (answer as { url?: unknown }).url : undefined;
+      if (typeof url !== 'string') throw new PreviewHandoffError(200, { error: `malformed answer from ${CLOUD_API_PREFIX}/preview-handoff` });
+      return { url };
+    },
   };
 }
 

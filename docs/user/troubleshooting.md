@@ -232,6 +232,57 @@ Read the error notification (the agent's summary) and the **Problems** panel. Co
 * **Old version** — the Preview reloads after every successful compile; click reload in its URL bar,
   or pick **Latest build** in the build selector.
 
+## A preview does not open (halugraph.com)
+
+On halugraph.com a preview opens only in a browser where you are signed in as the project's owner
+([Previews are private](cloud.md#previews-are-private)). halugraph opens it for you with that sign-in —
+when it cannot, one of these pages says so.
+
+### "This preview could not be opened"
+
+halugraph tried to open the preview for you and could not.
+
+* **Safari, with previews on a separate site** (`<id>.halugraph-preview.com` and the like): in the
+  **Preview** panel Safari keeps no cookie for a frame from another site. Use **Open in a new tab** on
+  that page; the tab works. Previews that share the site's own domain (`<id>.halugraph.com`) work in the
+  panel too.
+* **The browser keeps no cookies for the preview's address** — cookies blocked for that site, or a
+  private window that blocks them. Allow cookies for the preview addresses, or use **Open in a new tab**.
+* **An old step** — Back, a bookmark or the history brought you to a step of opening the preview that
+  was already used or has expired (each lasts a minute), or halugraph.com restarted meanwhile.
+  **Try again** opens the preview afresh.
+* **Right after the preview was opened** — when the same preview needs opening again within half a
+  minute (you signed out and in again, say), halugraph stops at this page instead of going round in
+  circles. Wait 30 seconds, then **Try again**.
+
+### "Open this preview from halugraph"
+
+The preview's address was opened by something that is not a signed-in browser: a script, `curl`, a
+link preview in a chat app, an agent — or a very old browser.
+
+* **In a browser**, choose **Open this preview**: you sign in if needed and land on the build.
+* **The agent** cannot open your preview address: it is not signed in to halugraph. Inside the workspace
+  it uses the project's local preview address, `http://127.0.0.1:<port>/preview/`
+  (`hosted.localPreviewBaseUrl`), which halugraph names with every compile. An agent that keeps trying
+  your address was started before halugraph.com was updated: restart the workspace (**File → Restart
+  workspace…**).
+
+### "There is no such preview."
+
+* The address is mistyped, or the link was **rotated** (**Rotate link…** on the dashboard): the Preview
+  panel and the dashboard show the current one. In the Preview panel *This preview’s address changed —
+  reload the page* means the same — reload.
+* You are signed in as **someone else**: a preview opens only for its owner. Sign in as the owner (on a
+  shared computer, **Sign out** first).
+
+### More about previews on halugraph.com
+
+* *Too many preview sign-ins — wait a minute, then reload* (the Preview panel): opening previews
+  more than 30 times a minute is refused for a minute.
+* **A running app stops loading after a long break**: an app that made no request for 12 hours is
+  refused at its next one. Reload it — while you are signed in it opens again by itself.
+* *This preview is asleep*: the project is not running. Open it in halugraph to wake it.
+
 ## No sound
 
 * Browsers only allow sound after you **click** or press a key on the page. Apps with sound show a

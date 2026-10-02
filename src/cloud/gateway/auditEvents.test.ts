@@ -10,6 +10,7 @@ import { IDENTITY_AUDIT_EVENTS } from '../auth/audit';
 import { HOST_AUDIT_EVENTS } from '../auth/hostAudit';
 import { CALLBACK_KINDS } from '../auth/loginStartAudit';
 import { LOGIN_REFUSALS } from '../auth/routes';
+import { PREVIEW_NOT_OWNER } from './previewHost';
 import { REFUSED_AUDIT_REASON } from './workspaces';
 
 const root = path.resolve(__dirname, '..', '..', '..');
@@ -95,6 +96,16 @@ describe('audit event names (spec §13.10)', () => {
     return new Set(m![1].split(',').map((r) => r.trim()));
   }
   const firstWord = (reason: string) => reason.split(':')[0];
+
+  it('the request-refused reason of preview access, preview-not-owner, is one the spec lists (spec §13.7 Preview access, §13.10)', () => {
+    const rule = specReasonRule('request-refused');
+    expect(PREVIEW_NOT_OWNER).toBe('preview-not-owner');
+    expect(rule.allows(PREVIEW_NOT_OWNER), rule.describe).toBe(true);
+    expect(rule.allows('preview-not-the-owner')).toBe(false);
+    // the preview service writes it through the gateway's request-refused limiter, with the path only
+    const src = fs.readFileSync(path.join(root, 'src', 'cloud', 'gateway', 'previewHost.ts'), 'utf8');
+    expect(src).toMatch(/\.refused\(\{[\s\S]{0,300}?reason: PREVIEW_NOT_OWNER \}\)/);
+  });
 
   it('every workspace-refused reason is one the spec lists (its first word; round 4)', () => {
     const listed = specReasons('workspace-refused');

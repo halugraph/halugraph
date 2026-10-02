@@ -3,7 +3,11 @@
  * the `process` backend on http://hlg.localhost:<port>/ (previews on http://<id>.hlgpv.localhost:<port>), with
  * two fake users: alice (admin) and bob. Never a real GitHub, no Docker, no root, no isolation.
  *
- *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password]
+ *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
+ *
+ * `--preview-same-site` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>` — the public host's own
+ * site, as halugraph.com's previews are (`preview_same_site: true`) — instead of a site of their own; so the Preview
+ * panel's hand-off runs as it does on ornio. Previews open only for their owner either way (§13.7 Preview access).
  *
  * `--auth password` (spec §13.3 Password sign-in): no fake GitHub at all; alice / `alice-demo` (admin) and bob /
  * `bob-demo` sign in with passwords (printed at the start), and Push goes to a git remote the user names — e.g. a
@@ -86,6 +90,8 @@ export interface DevHarnessOptions {
   dashboardDir?: string;
   /** Template repositories the harness serves (spec §13.8): `DEV_TEMPLATES`. */
   templates?: HarnessTemplate[];
+  /** `--preview-same-site`: previews on `<id>.hlg.localhost` (src/cloud/testing/harness.ts `previewSameSite`). */
+  previewSameSite?: boolean;
 }
 
 export interface DevHarness {
@@ -157,7 +163,7 @@ export interface DevDeps {
   dataDirAuth?: DataDirAuth;
 }
 
-export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password]
+export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
 
 Cloud mode on this machine for trying it out: a gateway with the process backend on
 http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
@@ -167,14 +173,17 @@ sign-in) — development only (no isolation).
   --data-dir <dir>  keep users, sessions and workspaces in <dir> (default: a temporary folder);
                     the folder stays with the --auth of its first use
   --auth password   sign in with passwords instead (alice / alice-demo, bob / bob-demo; no fake GitHub)
+  --preview-same-site  previews on <id>.hlg.localhost, the site of halugraph itself (like halugraph.com),
+                    instead of <id>.hlgpv.localhost, a site of their own
   -h, --help        this text`;
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind };
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
   let dataDir: string | null = null;
   let auth: AuthKind = 'github';
+  let previewSameSite = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -190,10 +199,11 @@ function parseArgs(argv: readonly string[]): Parsed | string {
       const v = argv[++i];
       if (v !== 'github' && v !== 'password') return `--auth wants github or password (got ${v === undefined ? 'nothing' : JSON.stringify(v)})`;
       auth = v;
-    } else if (a.startsWith('-')) return `unknown option ${a}`;
+    } else if (a === '--preview-same-site') previewSameSite = true;
+    else if (a.startsWith('-')) return `unknown option ${a}`;
     else return `unexpected argument ${a}`;
   }
-  return { help: false, port, dataDir, auth };
+  return { help: false, port, dataDir, auth, previewSameSite };
 }
 
 function waitForSignal(): Promise<void> {
@@ -280,6 +290,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     uiDir,
     dashboardDir,
     templates: structuredClone([...DEV_TEMPLATES]),
+    ...(parsed.previewSameSite ? { previewSameSite: true } : {}),
   };
 
   let harness: DevHarness;
@@ -314,6 +325,12 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     out('  GitHub:   fake repositories alice/synth-sketches, alice/drum-machine, bob/first-app (push targets)');
   }
   out('  Template: haluworld — New project → Template (a sample this dev server serves; the real one is on GitHub)');
+  const port = new URL(base).port;
+  out(
+    parsed.previewSameSite
+      ? `  Previews: http://<preview id>.hlg.localhost:${port}/ — the site of halugraph itself (like halugraph.com); only for their owner`
+      : `  Previews: http://<preview id>.hlgpv.localhost:${port}/ — a site of their own; only for their owner`,
+  );
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   if (parsed.dataDir !== null) out(`  Data:     ${parsed.dataDir}`);
   out('  Stop:     Ctrl+C (stops the workspaces and project servers it started)');

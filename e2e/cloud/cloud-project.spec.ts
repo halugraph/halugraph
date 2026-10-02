@@ -11,8 +11,10 @@
  *  - a terminal opens in `~/projects/<slug>` of the workspace;
  *  - the launcher starts the fake Claude Code (e2e/fake-agents) in a terminal and it connects;
  *  - a compile over MCP with the fake MCP agent (its relay in the project, as Claude Code starts it) → the build in
- *    the Preview on the project's own preview origin (`<id>.hlgpv.localhost`, another site), whose sandboxed frame
- *    cannot navigate the halugraph tab, and whose fetches to the API and WebSockets to the main origin are refused.
+ *    the Preview on the project's own preview origin (`<id>.hlgpv.localhost`, another site; it opens only for its
+ *    signed-in owner, through the hand-off of spec §13.7 Preview access — cloud-preview.spec.ts tests that in depth),
+ *    whose sandboxed frame cannot navigate the halugraph tab, and whose fetches to the API and WebSockets to the main
+ *    origin are refused.
  *
  * Every test runs the UI under the gateway's real CSP and fails on any violation: `securitypolicyviolation` events of
  * every page and frame and the console's CSP errors are collected by the `csp` fixture (none allowed).
@@ -22,42 +24,16 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGraphYaml } from '../../src/shared';
 import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY } from '../project';
-import { CLOUD_BROWSER_ARGS, cloudFixtures, type Cloud, type CloudApiSession, type CloudFixtures } from '../cloud';
+import { CLOUD_BROWSER_ARGS, cloudFixtures, recordCspViolations, type Cloud, type CloudApiSession, type CloudFixtures, type CspViolation } from '../cloud';
 import { startMcpAgent, type McpAgentStep } from '../fake-agents/mcp-agent-driver';
 import { recordTexts } from '../transient';
 
-/** A CSP violation as the page reported it (`securitypolicyviolation`) or a console CSP error. */
-interface CspViolation {
-  where: string;
-  directive?: string;
-  blocked?: string;
-  source?: string;
-  sample?: string;
-  console?: string;
-}
-
 const test = base.extend<CloudFixtures>(cloudFixtures).extend<{ csp: CspViolation[] }>({
-  // Every page and frame of the test's context reports CSP violations; the test fails on any. (The first-visit tutorial
-  // invitation is dismissed by the cloud fixtures, per user.)
+  // Every page and frame of the test's context reports CSP violations (`recordCspViolations`); the test fails on any.
+  // (The first-visit tutorial invitation is dismissed by the cloud fixtures, per user.)
   csp: [
     async ({ context }, use) => {
-      const violations: CspViolation[] = [];
-      await context.exposeBinding('__hlgCspViolation', ({ frame }, v: Omit<CspViolation, 'where'>) => {
-        violations.push({ where: frame.url(), ...v });
-      });
-      await context.addInitScript(() => {
-        document.addEventListener(
-          'securitypolicyviolation',
-          (e) => {
-            const report = (window as unknown as { __hlgCspViolation?: (v: unknown) => void }).__hlgCspViolation;
-            report?.({ directive: e.effectiveDirective || e.violatedDirective, blocked: e.blockedURI, source: `${e.sourceFile}:${e.lineNumber}`, sample: e.sample });
-          },
-          true,
-        );
-      });
-      context.on('console', (m) => {
-        if (/Content.Security.Policy/i.test(m.text())) violations.push({ where: m.page()?.url() ?? '?', console: m.text() });
-      });
+      const violations = await recordCspViolations(context);
       await use(violations);
       expect(violations, 'CSP violations (the UI runs under the gateway’s policy, spec §13.6)').toEqual([]);
     },
@@ -481,10 +457,12 @@ test('a compile over MCP; the build in the Preview on the project’s own origin
     await showPanel(page, 'preview');
     const iframe = page.locator('[data-tour="preview"] iframe[title="App preview"]');
     await expect(page.frameLocator('[data-tour="preview"] iframe[title="App preview"]').locator('h1')).toHaveText('Hello over MCP ✨', SLOW);
-    // the preview's own origin: <id>.hlgpv.localhost — another site than the UI's
+    // the preview's own origin: <id>.hlgpv.localhost — another site than the UI's; the frame's src is the plain URL
+    // (the hand-off that opened it for alice ran inside the frame: spec §13.7 Preview access)
     const src = new URL((await iframe.getAttribute('src'))!, page.url());
     expect(src.origin).toBe(previewOrigin);
     expect(src.pathname).toMatch(/^\/preview\//);
+    expect(src.search).toBe('');
     const frame = page.frames().find((f) => f.url().startsWith(`${previewOrigin}/preview/`));
     expect(frame, 'the preview frame').toBeTruthy();
     expect(await frame!.evaluate(() => location.origin)).toBe(previewOrigin);
@@ -530,7 +508,8 @@ test('a compile over MCP; the build in the Preview on the project’s own origin
     await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
 
     // what the gateway itself answered to the preview origin (the browser hides refused answers from the frame):
-    // the same build opened on its own, with the DevTools protocol reading the status lines
+    // the same build opened on its own, with the DevTools protocol reading the status lines (a top-level tab of another
+    // site is a cookie partition of its own: it hands off once more, silently — alice is signed in)
     const direct = await context.newPage();
     const cdp = await context.newCDPSession(direct);
     await cdp.send('Network.enable');

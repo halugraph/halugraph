@@ -102,3 +102,25 @@ describe('halugraph://attachment/{file}: the bytes read are the ones checked', (
     expect(contents).toEqual({ uri: attachmentUri(FILE), mimeType: 'image/png', blob: Buffer.from([1, 2, 3]).toString('base64') });
   });
 });
+
+describe('halugraph://project', () => {
+  it('(M7, spec §13.7 Preview access) is ProjectInfo as JSON: in a hosted workspace with hosted.localPreviewBaseUrl next to the public previewBaseUrl', async () => {
+    const info = {
+      root: '/home/ada/projects/my-synth',
+      hlg: { name: 'Synth ✨' },
+      version: '1',
+      url: 'http://127.0.0.1:41233/',
+      previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/',
+      socket: null,
+      pid: 1,
+      hosted: { publicUrl: 'https://halugraph.example/ada/my-synth/', localPreviewBaseUrl: 'http://127.0.0.1:41234/preview/' },
+    };
+    const services = { info: () => info, store: {}, compiles: {}, ops: {} } as unknown as McpServices;
+    const [contents] = (await halugraphResources(services).read('halugraph://project'))!;
+    expect(contents).toMatchObject({ uri: 'halugraph://project', mimeType: 'application/json' });
+    const json = JSON.parse((contents as { text: string }).text);
+    expect(json).toEqual(info);
+    expect(json.hosted.localPreviewBaseUrl).toBe('http://127.0.0.1:41234/preview/');
+    expect(json.previewBaseUrl).toBe('https://abcdefghijklmnop.hlgpv.example/preview/');
+  });
+});

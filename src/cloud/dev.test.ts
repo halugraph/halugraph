@@ -126,6 +126,22 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     await run;
   });
 
+  it('--preview-same-site puts previews on <id>.hlg.localhost, the public host\'s own site, like ornio (spec §13.7, §13.11); the default stays a separate site', async () => {
+    for (const [argv, same] of [[[], false], [['--preview-same-site'], true], [['--preview-same-site', '--auth', 'password', '--port', '4791'], true]] as const) {
+      const f = fakeDeps();
+      const run = runDev([...argv], f.deps);
+      await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
+      expect(f.started[0].previewSameSite ?? false, argv.join(' ')).toBe(same);
+      expect(f.out).toContain(
+        same
+          ? '  Previews: http://<preview id>.hlg.localhost:43123/ — the site of halugraph itself (like halugraph.com); only for their owner'
+          : '  Previews: http://<preview id>.hlgpv.localhost:43123/ — a site of their own; only for their owner',
+      );
+      f.stop();
+      expect(await run).toBe(0);
+    }
+  });
+
   it('without --port the harness picks a free port', async () => {
     const f = fakeDeps();
     const run = runDev([], f.deps);
@@ -254,7 +270,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
   });
 
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {
-    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', '']]) {
+    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes']]) {
       const f = fakeDeps();
       expect(await runDev(argv, f.deps), argv.join(' ')).toBe(2);
       expect(f.err.join('\n'), argv.join(' ')).toMatch(/usage: halugraph-cloud dev/);
@@ -267,6 +283,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(await runDev(['--help'], f.deps)).toBe(0);
     expect(f.out.join('\n')).toMatch(/usage: halugraph-cloud dev/);
     expect(f.out.join('\n')).toMatch(/--auth password/);
+    expect(f.out.join('\n')).toMatch(/--preview-same-site +previews on <id>\.hlg\.localhost/);
     // a data folder stays with the --auth of its first use
     expect(f.out.join('\n')).toMatch(/--data-dir <dir>[\s\S]*first use/);
     expect(f.started).toHaveLength(0);

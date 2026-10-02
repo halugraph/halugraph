@@ -14,6 +14,11 @@
  * * Who holds which session file is kept in memory (a file's user and public id never change): `endAllFor`, `end`
  *   and `usersWithSessions` list the folder and read only files they have not seen, so the 5 s revocation sweep
  *   costs one directory listing, not a read of every session per former user.
+ * * `peek(publicId)` (spec §13.7 Preview access: is a preview cookie's session still alive?) reads a session **without
+ *   touching it** — never `lastUsedAt`, never the file. Its file comes from the same in-memory index (filled by
+ *   `create`, `get` and the listings), so it costs one map look-up and one file read; an id the index has not seen
+ *   (after a gateway start) lists the folder once, as `end` does. An expired session is ended (`onEnded` with
+ *   `expired`, once); an ended or unknown one is null.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -23,6 +28,7 @@ import { cleanText, ensurePrivateDir, errCode, KeyedMutex, readIfExists, removeI
 
 export const SESSION_TOUCH_MS = 5 * 60 * 1000;
 const COOKIE_RE = /^[A-Za-z0-9_-]{43}$/;
+const PUBLIC_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const FILE_RE = /^[0-9a-f]{64}\.json$/;
 const HOUR = 3_600_000;
 
@@ -52,7 +58,7 @@ export function hashCookie(cookieValue: string): string {
 function parseStored(raw: unknown): StoredSession | null {
   if (!raw || typeof raw !== 'object') return null;
   const s = raw as Record<string, unknown>;
-  if (s.schema !== 1 || typeof s.publicId !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(s.publicId)) return null;
+  if (s.schema !== 1 || typeof s.publicId !== 'string' || !PUBLIC_ID_RE.test(s.publicId)) return null;
   if (typeof s.userId !== 'number' || !Number.isSafeInteger(s.userId) || s.userId < 1) return null;
   if (typeof s.createdAt !== 'number' || typeof s.lastUsedAt !== 'number') return null;
   return s as unknown as StoredSession;
@@ -140,7 +146,13 @@ export function createSessionStore(o: SessionStoreOptions): LocalSessionStore {
 
   /** Session file → its user and public id (both fixed for a file's life). */
   const known = new Map<string, { userId: number; publicId: string }>();
+  /** Public id → session file (`peek`), kept with `known`. */
+  const byPublicId = new Map<string, string>();
   const unreadable = new Set<string>();
+  const remember = (hash: string, s: Pick<StoredSession, 'userId' | 'publicId'>) => {
+    known.set(hash, { userId: s.userId, publicId: s.publicId });
+    byPublicId.set(s.publicId, hash);
+  };
 
   /** List the folder; read only the files not seen before. */
   async function index(): Promise<Map<string, { userId: number; publicId: string }>> {
@@ -158,10 +170,14 @@ export function createSessionStore(o: SessionStoreOptions): LocalSessionStore {
       seen.add(hash);
       if (known.has(hash) || unreadable.has(hash)) continue;
       const s = await readStored(hash);
-      if (s) known.set(hash, { userId: s.userId, publicId: s.publicId });
+      if (s) remember(hash, s);
       else unreadable.add(hash);
     }
-    for (const k of [...known.keys()]) if (!seen.has(k)) known.delete(k);
+    for (const [k, m] of [...known]) {
+      if (seen.has(k)) continue;
+      known.delete(k);
+      if (byPublicId.get(m.publicId) === k) byPublicId.delete(m.publicId);
+    }
     for (const k of [...unreadable]) if (!seen.has(k)) unreadable.delete(k);
     return known;
   }
@@ -194,6 +210,7 @@ export function createSessionStore(o: SessionStoreOptions): LocalSessionStore {
       if (country !== undefined) stored.country = country;
       if (userAgent !== undefined) stored.userAgent = userAgent;
       await locks.run(hash, () => write(hash, stored));
+      remember(hash, stored);
       // The new session always stays; the oldest others end (ties: whatever order, never the new one).
       const others = (await live(userId)).filter((x) => x.hash !== hash);
       for (const x of others.slice(Math.max(0, perUser - 1))) await endHash(x.hash, 'cap');
@@ -207,6 +224,7 @@ export function createSessionStore(o: SessionStoreOptions): LocalSessionStore {
       const r = await locks.run(hash, async () => {
         const s = await readStored(hash);
         if (!s) return null;
+        remember(hash, s);
         const now = o.clock.now();
         if (now >= expiresAt(s)) {
           if (await removeIfExists(fileOf(hash))) ended = s;
@@ -216,6 +234,29 @@ export function createSessionStore(o: SessionStoreOptions): LocalSessionStore {
           const next = { ...s, lastUsedAt: now };
           await write(hash, next);
           return toRecord(next);
+        }
+        return toRecord(s);
+      });
+      if (ended) emit(toRecord(ended), 'expired');
+      return r;
+    },
+
+    async peek(publicId) {
+      if (typeof publicId !== 'string' || !PUBLIC_ID_RE.test(publicId)) return null;
+      let hash = byPublicId.get(publicId);
+      if (hash === undefined) {
+        await index();
+        hash = byPublicId.get(publicId);
+        if (hash === undefined) return null;
+      }
+      const h = hash;
+      let ended: StoredSession | null = null;
+      const r = await locks.run(h, async () => {
+        const s = await readStored(h);
+        if (!s || s.publicId !== publicId) return null;
+        if (o.clock.now() >= expiresAt(s)) {
+          if (await removeIfExists(fileOf(h))) ended = s;
+          return null;
         }
         return toRecord(s);
       });

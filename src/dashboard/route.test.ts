@@ -1,4 +1,5 @@
 import { safeReturnPath } from '../cloud/auth/loginRecords';
+import { PREVIEW_HANDOFF_PATH } from '../shared/cloudApi';
 import { targetPickerUrl } from '../cloud/gateway/gitRoutes';
 import { authorizeUrl, newRepoUrl, returnFromSearch, routeOf, safeRedirect, signInUrl, SIGN_IN_PAGE_PATH, targetFromSearch } from './route';
 
@@ -126,6 +127,18 @@ describe('the password sign-in page', () => {
     }
     expect(safeRedirect(undefined)).toBe('/');
     expect(safeRedirect(42)).toBe('/');
+  });
+
+  it('keeps the longest preview hand-off path unchanged (spec §13.7 Preview access: r ≤ 600, every character encoded → 1887)', () => {
+    // a signed-out visitor of a preview comes back to the hand-off after signing in (/_/signin?return=<it>)
+    const r = `/${'!'.repeat(599)}`;
+    const handoff = `${PREVIEW_HANDOFF_PATH}?${new URLSearchParams({ id: 'abcdefghijklmnop', h: 'Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2Fy_-x', r }).toString()}`;
+    expect(r).toHaveLength(600);
+    expect(handoff).toHaveLength(87 + 3 * 600);
+    expect(safeRedirect(handoff)).toBe(handoff);
+    expect(safeReturnPath(handoff)).toBe(handoff);
+    expect(returnFromSearch(`?${new URLSearchParams({ return: handoff }).toString()}`)).toBe(handoff);
+    expect(new URLSearchParams(new URL(safeRedirect(handoff), 'https://halugraph.com').search).get('r')).toBe(r);
   });
 
   it("agrees with the gateway's own return check on what it keeps", () => {

@@ -397,7 +397,12 @@ export interface CompileEvent extends AgentEventBase {
    * template).
    */
   seededFrom?: string;
-  /** Where the build will be served once done: a path (`/preview/<id>/`) on the preview origin — resolve it with `new URL(previewUrl, project.previewBaseUrl)`. */
+  /**
+   * Where the build will be served once done: a path (`/preview/<id>/`) on the preview origin — resolve it with
+   * `new URL(previewUrl, project.previewBaseUrl)`. *(M7)* In a hosted workspace `previewBaseUrl` is the artist's public
+   * preview address, which opens only in their signed-in browser: the agent resolves it against
+   * `project.hosted.localPreviewBaseUrl`, the preview address it can open (spec §13.7 Preview access).
+   */
   previewUrl: string;
 }
 
@@ -520,7 +525,11 @@ export interface CompileRecord {
   /** HEAD commit at request time. */
   commit?: string | null;
   progress?: { text: string; value?: number };
-  /** `/preview/<id>/` once succeeded: a path on the preview origin — resolve it with `new URL(previewUrl, project.previewBaseUrl)`. */
+  /**
+   * `/preview/<id>/` once succeeded: a path on the preview origin — resolve it with
+   * `new URL(previewUrl, project.previewBaseUrl)`. *(M7)* In a hosted workspace an agent resolves it against
+   * `project.hosted.localPreviewBaseUrl` instead, the preview address it can open (spec §13.7 Preview access).
+   */
   previewUrl?: string;
   /**
    * *(M2 addendum)* While the compile is being **prepared** (state `queued`): the id of the compile whose
@@ -703,6 +712,14 @@ export interface HostedInfo {
    * node's link previews use it when neither its `url` input nor its action names an address.
    */
   publishUrl?: string;
+  /**
+   * *(M7, spec §13.7 Preview access)* The project server's own preview listener inside the workspace,
+   * `http://127.0.0.1:<previewPort>/preview/` — the preview address the agent, curl and Playwright in the workspace can
+   * open (the public `previewBaseUrl` opens only in the artist's signed-in browser). Its port changes when the project
+   * server restarts. Set by a hosted project server; absent from older ones. It comes from the untrusted workspace: the
+   * UI, the dashboard and the gateway never read, frame, link or follow it.
+   */
+  localPreviewBaseUrl?: string;
 }
 
 /** *(M7)* Disk usage of one user's volume, from statfs on the host (spec §13.5). */

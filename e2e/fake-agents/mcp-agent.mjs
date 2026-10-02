@@ -34,6 +34,12 @@
  *   --error MESSAGE        report this problem during every compile (`report_error`); `--error-node ID`
  *                          (default "app"), `--error-severity error|warning|info` (default "error")
  *   --attachments          look at every reference image of the compiled graph (`get_attachment`)
+ *   --build-extras         the build also gets a module script (`app.js`: marks the page, `data-module-ran`), a
+ *                          picture (`pic.png`, `<img id="pic">`) and a service worker of its own (`sw.js`: leaves
+ *                          the cache `hlg-build-sw-ran` and answers every fetch if it ever runs) — cloud-preview
+ *   --probe-previews       after `compile_done`: `project_info`, then GET `<hosted.localPreviewBaseUrl>latest/`
+ *                          and `<previewBaseUrl>latest/` as curl would (no Fetch Metadata, no cookie; a
+ *                          `*.localhost` name on 127.0.0.1) → one `probe` step each (spec §13.7 Preview access)
  *   --on-shutdown resume|exit   what a `shutdown` event does [default resume]
  *   --max-events N         stop after handling N events (timeouts not counted) [default: never]
  *   --log FILE             also append the JSON lines to FILE [HLG_MCP_AGENT_LOG]
@@ -43,7 +49,9 @@
  * `connected` (server info, negotiated version, capabilities, instructions), `tools` (names), `hello`,
  * `event`, `called` (every tool call: tool, arguments, `structuredContent`, `isError`, and for images
  * `images: [{mimeType, bytes, sha256}]`), `call-error` (a JSON-RPC error: code, message), `progress`,
- * `list_changed`, `build` (the file written), `stopping` (reason) and `exit` (code). The relay's stderr is
+ * `list_changed`, `build` (the file written; `extras` with --build-extras), `probe` (--probe-previews: `which`
+ * `local` / `public`, `url`, `status`, `location`, `body` — at most 4000 characters —, or `skipped` / `error`),
+ * `stopping` (reason) and `exit` (code). The relay's stderr is
  * passed through to stderr with a `relay: ` prefix. Specs parse the lines (`mcp-agent-driver.ts`).
  *
  * Stops — and closes the relay (its stdin ends, so it exits; the server sees the pipe close) — on: end of
@@ -56,6 +64,7 @@
  */
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Client } from '@modelcontextprotocol/client';
@@ -95,6 +104,8 @@ function parseArgs(argv, env) {
     errorNode: 'app',
     errorSeverity: 'error',
     attachments: false,
+    buildExtras: false,
+    probePreviews: false,
     onShutdown: 'resume',
     maxEvents: Infinity,
     log: env.HLG_MCP_AGENT_LOG || undefined,
@@ -155,6 +166,12 @@ function parseArgs(argv, env) {
         break;
       case '--attachments':
         o.attachments = true;
+        break;
+      case '--build-extras':
+        o.buildExtras = true;
+        break;
+      case '--probe-previews':
+        o.probePreviews = true;
         break;
       case '--on-shutdown':
         o.onShutdown = value();
@@ -359,10 +376,81 @@ async function handleCompile(event) {
     answer !== null ? `<p id="answer">${escapeHtml(answer)}</p>` : '',
     seen.length ? `<ul id="references">${seen.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>` : '',
   ].join('');
-  writeFileSync(join(build, 'index.html'), html);
-  out('build', { compileId: id, file: join(build, 'index.html') });
+  writeFileSync(join(build, 'index.html'), opts.buildExtras ? `${html}${EXTRAS_HTML}` : html);
+  if (opts.buildExtras) for (const [file, content] of Object.entries(EXTRAS)) writeFileSync(join(build, file), content);
+  out('build', { compileId: id, file: join(build, 'index.html'), ...(opts.buildExtras ? { extras: Object.keys(EXTRAS) } : {}) });
 
   await call('compile_done', { id, summary: answer !== null ? `built over MCP — ${answer}` : 'built over MCP' });
+  if (opts.probePreviews) await probePreviews();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// --build-extras: what a real build has besides its page (cloud-preview.spec.ts)
+// ---------------------------------------------------------------------------------------------------------
+
+/** References relative to the page, so the build works under any base (`/preview/<id>/`, `/preview/latest/`). */
+const EXTRAS_HTML = '<script type="module" src="app.js"></script><img id="pic" src="pic.png" alt="a picture of the build">';
+const EXTRAS = {
+  // a module script (CORS-mode, same-origin request) that marks the page when it ran
+  'app.js': [
+    "document.documentElement.dataset.moduleRan = 'yes';",
+    "const p = document.createElement('p');",
+    "p.id = 'module';",
+    "p.textContent = 'module ran ✨';",
+    'document.body.append(p);',
+    '',
+  ].join('\n'),
+  // a valid 2×2 PNG (red / green / blue / white)
+  'pic.png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==', 'base64'),
+  // the build's own service worker: it must never run (the gateway retires workers, spec §13.7). If it did, it
+  // would leave the cache "hlg-build-sw-ran" and answer every fetch of the pages it controls itself.
+  'sw.js': [
+    "self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open('hlg-build-sw-ran')); });",
+    "self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));",
+    "self.addEventListener('fetch', (e) => e.respondWith(new Response('<h1>served by the build’s own service worker</h1>', { headers: { 'content-type': 'text/html' } })));",
+    '',
+  ].join('\n'),
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// --probe-previews: test the build as the hosted instructions say, like curl (spec §13.7 Preview access)
+// ---------------------------------------------------------------------------------------------------------
+
+/** One GET as curl sends it: no Fetch Metadata, no cookie; a `*.localhost` name goes to 127.0.0.1 (as curl does). */
+function probe(url) {
+  return new Promise((resolveProbe) => {
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      return resolveProbe({ url, error: 'not a URL' });
+    }
+    if (u.protocol !== 'http:') return resolveProbe({ url, error: `${u.protocol} is not probed` });
+    const loopback = u.hostname === 'localhost' || u.hostname.endsWith('.localhost');
+    const req = http.request(
+      { host: loopback ? '127.0.0.1' : u.hostname, port: u.port || 80, method: 'GET', path: u.pathname + u.search, headers: { host: u.host, 'user-agent': 'curl/8 (halugraph e2e fake MCP agent)', accept: '*/*' }, agent: false },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () =>
+          resolveProbe({ url, status: res.statusCode, location: typeof res.headers.location === 'string' ? res.headers.location : null, body: Buffer.concat(chunks).toString('utf8').slice(0, 4000) }),
+        );
+        res.on('error', (e) => resolveProbe({ url, error: String(e?.message ?? e) }));
+      },
+    );
+    req.setTimeout(30_000, () => req.destroy(new Error('no answer within 30 s')));
+    req.on('error', (e) => resolveProbe({ url, error: String(e?.message ?? e) }));
+    req.end();
+  });
+}
+
+/** `project_info` → the workspace-local preview address (hosted) and the public one, each probed once. */
+async function probePreviews() {
+  const info = sc(await call('project_info'));
+  const local = typeof info.hosted?.localPreviewBaseUrl === 'string' ? info.hosted.localPreviewBaseUrl : null;
+  out('probe', local ? { which: 'local', ...(await probe(`${local}latest/`)) } : { which: 'local', skipped: 'no hosted.localPreviewBaseUrl' });
+  const pub = typeof info.previewBaseUrl === 'string' ? info.previewBaseUrl : null;
+  out('probe', pub ? { which: 'public', ...(await probe(`${pub}latest/`)) } : { which: 'public', skipped: 'no previewBaseUrl' });
 }
 
 async function main() {

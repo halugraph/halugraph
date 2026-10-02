@@ -1,6 +1,7 @@
 /**
  * Gateway in process (spec §13.11): a project behind the gateway — creation, the UI page (starting page, then the
- * gateway's own UI build with the terminal token and the storage scope), the proxied API in hosted mode, routes
+ * gateway's own UI build with the terminal token and the storage scope), the proxied API in hosted mode (with
+ * `hosted.localPreviewBaseUrl`, the agent's preview address inside the workspace, spec §13.7 Preview access), routes
  * the gateway never forwards, the terminal token through the gateway, a 2 MiB terminal paste byte-exact, a 50 MB
  * upload streamed with bounded memory, an aborted upload that aborts upstream, and the quota 507.
  */
@@ -89,6 +90,10 @@ describe.skipIf(skip)('a project behind the gateway — cloud mode is Linux-only
     const body = info.json();
     expect(body.hosted).toMatchObject({ publicUrl: `${h.url}/alice/my-synth/`, basePath: '/alice/my-synth', login: 'alice', project: 'my-synth', dashboardUrl: `${h.url}/alice/` });
     expect(body.previewBaseUrl).toMatch(new RegExp(`^http://[a-z2-7]{16}\\.hlgpv\\.localhost:${h.port}/preview/$`));
+    // spec §13.7 Preview access: the preview address the agent can open — the project server's own preview listener
+    // inside the workspace; the public previewBaseUrl stays what the UI and the dashboard use
+    expect(body.hosted.localPreviewBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/preview\/$/);
+    expect(new URL(body.hosted.localPreviewBaseUrl).port).not.toBe(String(h.port));
     expect(info.headers['set-cookie']).toBeUndefined();
     expect(info.headers['x-content-type-options']).toBe('nosniff');
     expect((await alice.post('/alice/my-synth/api/shutdown', {})).status).toBe(404);

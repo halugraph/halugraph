@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assetCsp, hstsHeaders, inlineScriptHashes, pageCsp, plainPageHeaders, previewFrameAncestors, uiPageHeaders } from './csp';
+import { assetCsp, HANDOFF_PAGE_CSP, handoffPageHeaders, hstsHeaders, inlineScriptHashes, pageCsp, PLAIN_PAGE_CSP, plainPageHeaders, previewFrameAncestors, previewPageCsp, previewPageHeaders, previewPolicyHeaders, uiPageHeaders } from './csp';
 
 const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
 
@@ -103,6 +103,47 @@ describe('assetCsp (GET …/api/assets/<file>, spec §13.6)', () => {
     const csp = assetCsp(type);
     if (sandboxed) expect(csp).toBe("sandbox; default-src 'none'; frame-ancestors 'self'");
     else expect(csp).toBe("default-src 'none'; img-src 'self'; media-src 'self'; frame-ancestors 'self'");
+  });
+});
+
+describe('preview access pages (spec §13.7 Preview access)', () => {
+  const directives = (csp: string) => csp.split(';').map((d) => d.trim());
+  it('the response policy of preview hosts: private, no-store; CORP same-origin; no-referrer; noindex; nosniff; HSTS over https only', () => {
+    expect(previewPolicyHeaders(PROD.publicUrl)).toEqual({
+      'cache-control': 'private, no-store',
+      'cross-origin-resource-policy': 'same-origin',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex, nofollow',
+      'x-content-type-options': 'nosniff',
+      'strict-transport-security': 'max-age=31536000; includeSubDomains',
+    });
+    expect(previewPolicyHeaders(DEV.publicUrl)['strict-transport-security']).toBeUndefined();
+  });
+  it('a preview host\'s own pages: the plain policy, framed only by the public origin, no X-Frame-Options', () => {
+    expect(directives(previewPageCsp(PROD.publicUrl))).toEqual(directives(PLAIN_PAGE_CSP).map((d) => (d.startsWith('frame-ancestors') ? 'frame-ancestors https://halugraph.com' : d)));
+    const h = previewPageHeaders(PROD.publicUrl);
+    expect(h['content-security-policy']).toBe(previewPageCsp(PROD.publicUrl));
+    expect(h['x-frame-options']).toBeUndefined();
+    expect(h).toMatchObject(previewPolicyHeaders(PROD.publicUrl));
+    expect(previewPageCsp(DEV.publicUrl)).toContain('frame-ancestors http://hlg.localhost:4321');
+  });
+  it('a hand-off page on the main site: the plain policy with no script source, frame-ancestors \'self\' and SAMEORIGIN', () => {
+    expect(directives(HANDOFF_PAGE_CSP)).toEqual(directives(PLAIN_PAGE_CSP).map((d) => (d.startsWith('frame-ancestors') ? "frame-ancestors 'self'" : d)));
+    expect(HANDOFF_PAGE_CSP).not.toMatch(/script-src/);
+    const h = handoffPageHeaders(PROD);
+    expect(h).toMatchObject({
+      'content-security-policy': HANDOFF_PAGE_CSP,
+      'x-frame-options': 'SAMEORIGIN',
+      'cache-control': 'private, no-store',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'strict-transport-security': 'max-age=31536000; includeSubDomains',
+    });
+    expect(handoffPageHeaders(DEV)['strict-transport-security']).toBeUndefined();
+  });
+  it('other plain pages are unchanged', () => {
+    expect(plainPageHeaders(PROD)).toMatchObject({ 'content-security-policy': PLAIN_PAGE_CSP, 'x-frame-options': 'DENY', 'cache-control': 'no-store', 'referrer-policy': 'same-origin' });
+    expect(PLAIN_PAGE_CSP).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
   });
 });
 

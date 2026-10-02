@@ -56,7 +56,7 @@ not a CLI on the PATH and is never copied: it runs from here (its import resolve
 
 | file | what |
 |---|---|
-| `mcp-agent.mjs` | the agent (plain Node ESM): connect → `tools/list` → `hello` → a `wait_for_event` loop that compiles (`compile_start`, `compile_progress`, the resolved graph, `get_attachment` for reference pictures, `ask_user`, `report_error`, a tiny build, `compile_done`), answers messages with `notify`, resumes after a `shutdown` event (says `hello` again) / a relay "not running" error (retries the call) once the relay announces `tools/list_changed` |
+| `mcp-agent.mjs` | the agent (plain Node ESM): connect → `tools/list` → `hello` → a `wait_for_event` loop that compiles (`compile_start`, `compile_progress`, the resolved graph, `get_attachment` for reference pictures, `ask_user`, `report_error`, a tiny build — with `--build-extras` also a module script, a picture and a service worker of its own —, `compile_done`; with `--probe-previews` then `project_info` and a curl-like GET of `<hosted.localPreviewBaseUrl>latest/` and `<previewBaseUrl>latest/`), answers messages with `notify`, resumes after a `shutdown` event (says `hello` again) / a relay "not running" error (retries the call) once the relay announces `tools/list_changed` |
 | `mcp-agent-driver.ts` | `startMcpAgent({ root, args?, env?, world?, ledger?, label? })` for specs: spawns it (`spawnNodeWatched`), records it and its relay in the leftover ledger, parses its JSON lines (`steps()`, `called(tool)`, `waitFor(match, { from?, timeoutMs?, what? })`), `closeStdin()`, `exited()`, `stop(ms?)` (stdin end, forced after `ms`) |
 
 **Scripting** — options on its command line (see the header of `mcp-agent.mjs` for all of them):
@@ -66,6 +66,8 @@ const agent = startMcpAgent({ root: hlg.root, args: [
   '--ask', 'Which colour?', '--ask-title', 'Title colour', '--choice', 'Red', '--choice', 'Blue',  // ask during each compile
   '--error', 'The knob has no label', '--error-node', 'app',                                        // report during each compile
   '--attachments',                                                // look at every reference image of the compiled graph
+  '--build-extras',                                               // app.js (module), pic.png, sw.js (a worker that must never run)
+  '--probe-previews',                                             // after compile_done: project_info + both preview addresses
   // '--on-shutdown', 'exit'  '--max-events', '1'  '--client-name', 'claude-code'  '--relay-env', 'K=V'  '--wait-timeout', '5'
 ] });
 const done = await agent.waitFor((s) => s.step === 'called' && s.tool === 'compile_done');
@@ -75,8 +77,9 @@ agent.called('get_attachment')[0].images;   // [{ mimeType: 'image/png', bytes, 
 **Output**: one JSON object per line on stdout — `started`, `relay` (its pid, as soon as it runs),
 `connected` (server info, negotiated version,
 capabilities, instructions), `tools`, `called` (tool, arguments, `structuredContent`, `isError`, `images`),
-`call-error` (code, message), `event`, `progress`, `list_changed`, `build`, `stopping` (reason), `exit`
-(code). The relay's stderr is passed through with a `relay: ` prefix (the driver keeps it for failure
+`call-error` (code, message), `event`, `progress`, `list_changed`, `build` (`extras` with `--build-extras`), `probe`
+(`--probe-previews`: `which` `local` / `public`, `url`, `status`, `location`, `body` ≤ 4000 characters — or `skipped` /
+`error`), `stopping` (reason), `exit` (code). The relay's stderr is passed through with a `relay: ` prefix (the driver keeps it for failure
 messages: `agent.describe()`).
 
 **Stopping** — it stops and closes its relay (the relay's stdin ends, so it exits and the server sees the
@@ -90,4 +93,5 @@ relay inherits and the guard reads from /proc). On Windows the relay is also in 
 job: it never outlives the agent.
 
 Tested by `e2e/mcp-fake-agent.spec.ts` against a stub MCP server (no halugraph, no browser) and used by
-`e2e/mcp-compile-loop.spec.ts` against the real server and relay.
+`e2e/mcp-compile-loop.spec.ts` against the real server and relay, and by the cloud specs (`cloud-project`,
+`cloud-preview`: `--build-extras` and `--probe-previews` in a hosted workspace).

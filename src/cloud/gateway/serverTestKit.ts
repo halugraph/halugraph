@@ -75,14 +75,18 @@ export function project(id: string, slug: string, previewId: string): ProjectRec
   return { id, slug, previewId, createdAt: '2026-10-01T00:00:00.000Z' };
 }
 
-/** Sessions keyed by cookie value; `end` fires `onEnded`. */
-export function cookieSessions(): SessionStore & { add(cookie: string, userId: number): SessionRecord; byCookie: Map<string, SessionRecord> } {
+/**
+ * Sessions keyed by cookie value; `end` fires `onEnded`. `calls` counts `get` and `peek` (preview access: a request
+ * without a valid preview cookie reads no session; one with a cookie peeks at most once a minute per session).
+ */
+export function cookieSessions(): SessionStore & { add(cookie: string, userId: number, expiresAt?: number): SessionRecord; byCookie: Map<string, SessionRecord>; calls: { get: number; peek: number } } {
   const byCookie = new Map<string, SessionRecord>();
   const listeners = new Set<(r: SessionRecord, why: SessionEndReason) => void>();
   const s = {
     byCookie,
-    add(cookie: string, userId: number) {
-      const r: SessionRecord = { publicId: `pub-${cookie}`, userId, createdAt: 0, lastUsedAt: 0, expiresAt: Number.MAX_SAFE_INTEGER };
+    calls: { get: 0, peek: 0 },
+    add(cookie: string, userId: number, expiresAt = Number.MAX_SAFE_INTEGER) {
+      const r: SessionRecord = { publicId: `pub-${cookie}`, userId, createdAt: 0, lastUsedAt: 0, expiresAt };
       byCookie.set(cookie, r);
       return r;
     },
@@ -91,7 +95,13 @@ export function cookieSessions(): SessionStore & { add(cookie: string, userId: n
       return { cookieValue: `c${byCookie.size}`, record: r };
     },
     async get(cookie: string) {
+      s.calls.get++;
       return byCookie.get(cookie) ?? null;
+    },
+    async peek(publicId: string) {
+      s.calls.peek++;
+      for (const r of byCookie.values()) if (r.publicId === publicId) return r;
+      return null;
     },
     async end(publicId: string, reason: SessionEndReason) {
       for (const [c, r] of byCookie)

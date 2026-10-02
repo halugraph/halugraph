@@ -126,6 +126,21 @@ describe.skipIf(process.platform === 'win32')('gateway pipeline — cloud mode i
       const callback = await request(k, { path: '/_/auth/login?return=%2F', headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
       expect(callback.status).toBe(200);
     });
+    it('Fetch Metadata: a frame navigation from any site reaches only GET /_/preview-handoff (spec §13.3, §13.7 Preview access)', async () => {
+      const handoff = `/_/preview-handoff?id=abcdefghijklmnop&h=${'H'.repeat(43)}&r=%2F`;
+      for (const site of ['same-site', 'cross-site']) {
+        for (const dest of ['iframe', 'frame']) {
+          const frame = { 'sec-fetch-site': site, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': dest };
+          const a = await request(k, { path: handoff, cookie: 'skmp-cookie', headers: frame });
+          expect(a.status, `${site} ${dest}`).toBe(302);
+          expect(String(a.headers.location)).toMatch(/^https:\/\/abcdefghijklmnop\.preview\.test\/_\/preview-auth\?t=/);
+          // the same frame navigation to any other page is still refused
+          for (const p of ['/', '/skmp/', '/skmp/synth/', '/_/auth/login?return=%2F', '/_/preview-handoff/', '/_/Preview-Handoff']) {
+            expect((await request(k, { path: p, cookie: 'skmp-cookie', headers: frame })).status, `${site} ${dest} ${p}`).toBe(403);
+          }
+        }
+      }
+    });
     it('invalid JSON → 400; a body over 10 MB → 413', async () => {
       const h = { origin: k.origin, 'content-type': 'application/json' };
       expect((await request(k, { method: 'POST', path: '/_/api/things/1', cookie: 'skmp-cookie', headers: h, body: '{nope' })).status).toBe(400);
@@ -574,7 +589,10 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
       expect(login.status).toBe(302);
       expect(login.location).toMatch(/^http:\/\/127\.0\.0\.1:9\/login\/oauth\/authorize\?/);
       expect((await get('/_/api/me')).status).toBe(401);
-      expect((await get('/', 'zzzzzzzzzzzzzzzz.hlgpv.localhost:' + port)).status).toBe(404);
+      // a preview without the owner's preview cookie (spec §13.7 Preview access): the same 401 for every id, no lookup
+      const anon = await get('/', 'zzzzzzzzzzzzzzzz.hlgpv.localhost:' + port);
+      expect(anon.status).toBe(401);
+      expect(anon.body).toContain('Open this preview from halugraph');
       stop();
       expect(await done).toBe(0);
     } finally {
