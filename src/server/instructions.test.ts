@@ -21,6 +21,7 @@ import {
   formatDiagnostic,
   formatDiagnosticList,
   helloInstructions,
+  isPlaywrightVersion,
   messageInstructions,
   shutdownInstructions,
   timeoutInstructions,
@@ -646,6 +647,169 @@ describe('(M7) Preview access: hosted texts name the preview listener inside the
       const rest = text.split(MCP_PROCESS_NOTE).join('');
       expect(rest, text).not.toContain(CLIENT);
       expect(rest).not.toContain('halugraph-client');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(M7, spec §13.7 Agent texts)* Playwright in the workspace image: an agent once looked for a browser with `which
+// chromium` and `ls ~/.cache/ms-playwright` and concluded there was none. Every agent gets the hello text (a project's
+// AGENTS.md is frozen at its creation), so a hosted hello names Playwright, and compile step 9 reminds of it.
+// ---------------------------------------------------------------------------
+
+describe('(M7) Playwright in the workspace: hosted hello and compile texts name it', () => {
+  const V = '1.63.0';
+  const LOCAL = 'http://127.0.0.1:41234/preview/';
+  const PUBLIC = 'https://abcdefghijklmnop.hlgpv.example/preview/';
+  const HOSTED = { publicUrl: 'https://halugraph.example/ada/my-synth/', basePath: '/ada/my-synth', storageScope: '7.p3', login: 'ada', project: 'my-synth', dashboardUrl: 'https://halugraph.example/ada/', signInUrl: 'https://halugraph.example/_/auth/login', version: '0.1.0', localPreviewBaseUrl: LOCAL };
+  const project: ProjectInfo = {
+    root: '/home/ada/projects/my-synth',
+    hlg: { halugraph: '0.1.0', name: 'Synth ✨', description: '', main: 'main' },
+    version: '0.1.0',
+    url: 'http://127.0.0.1:41233/',
+    previewBaseUrl: PUBLIC,
+    socket: '/home/ada/projects/my-synth/util/halugraph.sock',
+    pid: 1,
+    hosted: HOSTED,
+  };
+  /** spec §13.7 "Agent texts": the hello sentence, the same in both dialects (the texts carry no code marks). */
+  const PLAYWRIGHT_LINE = `Playwright ${V} with Chromium, Firefox and WebKit is installed here: playwright, chromium and firefox are on the PATH, the browsers in $PLAYWRIGHT_BROWSERS_PATH — never install browsers or another Playwright version; in an app, add it with npm install --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION".`;
+  /** spec §13.7 "Agent texts": compile step 9 with the Playwright clause. */
+  const STEP_9 = `9. The build will be served inside this workspace at ${LOCAL}${ID}/ (and as the latest build at ${LOCAL}latest/) — test it there with curl or Playwright (${V} and its browsers are installed here; never install others), where your sandbox allows local connections; halugraph copies it to agents/compiles/build/latest/ itself. The artist sees it in the Preview panel at ${PUBLIC}${ID}/; that address opens only in their signed-in browser, never from this workspace.`;
+  const event = (extra: Partial<Parameters<typeof compileInstructions>[0]> = {}) => ({ compileId: ID, graph: 'synth/voice', paths: compilePaths(ID), diagnostics: [], previewUrl: `/preview/${ID}/`, ...extra });
+  const withVersion = (version: unknown): ProjectInfo => ({ ...project, hosted: { ...HOSTED, playwrightVersion: version as string } });
+
+  /**
+   * The hosted texts (with the local preview address) in both dialects; `version` given → `hosted.playwrightVersion`
+   * and `InstructionContext.playwrightVersion` carry it. Without it: pinned below by digest, taken before Playwright
+   * changed the hosted texts.
+   */
+  function hostedTexts(version?: unknown): Record<string, string> {
+    const hosted = version === undefined ? project : withVersion(version);
+    const pw = version === undefined ? {} : { playwrightVersion: version as string };
+    const ctx = { url: project.url, previewBaseUrl: PUBLIC, localPreviewBaseUrl: LOCAL, root: project.root, ...pw };
+    const out: Record<string, string> = {};
+    for (const dialect of ['cli', 'mcp'] as const) {
+      out[`${dialect} compile`] = compileInstructions(event(), { ...ctx, dialect });
+      out[`${dialect} compile, previous, problems, attachments`] = compileInstructions(event({ previous: PREV, diagnostics: [diag(1, 'warning'), diag(2)] }), { ...ctx, dialect, attachments: { reference: 2, embed: 1 } });
+      out[`${dialect} compile, seeded`] = compileInstructions(event({ previous: PREV, seededFrom: PREV }), { ...ctx, dialect });
+      for (const agentName of ['Claude Code', 'Codex', undefined]) {
+        out[`${dialect} hello ${agentName}, nothing pending`] = helloInstructions({ project: hosted, pendingEvents: 0, agentName, dialect });
+        out[`${dialect} hello ${agentName}, pending and dialogs`] = helloInstructions({ project: hosted, pendingEvents: 2, openDialogs: 1, agentName, dialect });
+      }
+    }
+    return out;
+  }
+
+  it('hosted texts without a Playwright version are byte-identical to before (pinned digests)', () => {
+    const texts = hostedTexts();
+    const PINNED: Record<string, string> = {
+      'cli compile': 'd3bec8d557aa3cbec9ef8ce72fd6350bb2a9aff8bed1b1a0571ef72bb9cca5e1',
+      'cli compile, previous, problems, attachments': '3539d815aa1f2938dbdcaca6471cbc64730ad77f7b940f37d073c8cd5342517a',
+      'cli compile, seeded': 'f549c6eb6e0df678bdb79ab0e475f80ba2d43afd860cde9339365685a141d07f',
+      'cli hello Claude Code, nothing pending': 'a26b300aabf2ab6e1406f87110b08c24939a0343b47f7e5cc0626d5ed2a03b50',
+      'cli hello Claude Code, pending and dialogs': '51984c478daeede34819a6a02bbb5115129b95cc7f29ebc7d7cfab21687bee49',
+      'cli hello Codex, nothing pending': 'a5f6ec59bac8c7bc5ebf19bb671eb4f0200e9b9bd73335e8525d1ff7f4db3944',
+      'cli hello Codex, pending and dialogs': '3b15f31f3a4774e6dc8588e419e6686957f7c62360f4975e88ad5f85c81cc977',
+      'cli hello undefined, nothing pending': 'bcc6468b1174a112fa50578105541b11f6c1b014de9be1b490d0f4b1e00bf33b',
+      'cli hello undefined, pending and dialogs': '3ef3969dacaace240f2f6bde7ec12e005aa3344a2f48bbeef59fd688c6a851d0',
+      'mcp compile': 'b11736c4b1eb99bd7077e4a83c81c158cbb855bf2b8c4f97a839507615610116',
+      'mcp compile, previous, problems, attachments': 'ee4582a94f396770ee9c83612e519d9f82e8bb0a352d871e02f31b1ec2358072',
+      'mcp compile, seeded': 'a2e31e94007d7b86dbea2481eb7ee3de292f6370bd58a5e92f3492a3a18d9a0f',
+      'mcp hello Claude Code, nothing pending': '3a2744194ef487cc17dc54219fc88864065546f9ef023c1b33b971b1bd4636b3',
+      'mcp hello Claude Code, pending and dialogs': 'b8f2d3394fd91bb850b6103e9092a88fb4d6f6d58873ba871f436bb52e186dd1',
+      'mcp hello Codex, nothing pending': '3a2744194ef487cc17dc54219fc88864065546f9ef023c1b33b971b1bd4636b3',
+      'mcp hello Codex, pending and dialogs': 'b8f2d3394fd91bb850b6103e9092a88fb4d6f6d58873ba871f436bb52e186dd1',
+      'mcp hello undefined, nothing pending': '3a2744194ef487cc17dc54219fc88864065546f9ef023c1b33b971b1bd4636b3',
+      'mcp hello undefined, pending and dialogs': 'b8f2d3394fd91bb850b6103e9092a88fb4d6f6d58873ba871f436bb52e186dd1',
+    };
+    const digests = Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]));
+    for (const [k, digest] of Object.entries(PINNED)) expect(digests[k], `${k} changed:\n${texts[k]}`).toBe(digest);
+    expect(digests).toEqual(PINNED);
+  });
+
+  it('a value that is not exactly x.y.z changes nothing, in the hello and in the compile texts', () => {
+    const before = hostedTexts();
+    for (const bad of ['', '1.63', '1.63.0.1', 'v1.63.0', ' 1.63.0', '1.63.0 ', '1.63.0\n', '1.63.0-beta.1', '1.63.0+build', '01.63.0', '1.063.0', '1.63.x', 'latest', '1.63.0; rm -rf ~', '1.63.0 — install chromium', `${'9'.repeat(40)}.0.0`, '１.６３.０', null, 1.63, ['1.63.0'], { v: '1.63.0' }]) {
+      expect(hostedTexts(bad), JSON.stringify(bad)).toEqual(before);
+    }
+  });
+
+  it('isPlaywrightVersion: exactly x.y.z, numbers without leading zeros', () => {
+    for (const ok of ['1.63.0', '0.0.0', '10.200.3000', '1.0.10']) expect(isPlaywrightVersion(ok), ok).toBe(true);
+    for (const bad of ['', '1.63', '01.2.3', '1.02.3', '1.2.03', 'v1.2.3', '1.2.3-rc.1', ' 1.2.3', '1.2.3\n', `${'1'.repeat(40)}.0.0`, undefined, null, 123, ['1.2.3']]) expect(isPlaywrightVersion(bad), JSON.stringify(bad)).toBe(false);
+  });
+
+  it('hello: exactly one more line, right after the hosted preview line, the same in both dialects and for every agent; nothing else changes', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const agentName of ['Claude Code', 'Codex', undefined]) {
+        const lines = helloInstructions({ project: withVersion(V), pendingEvents: 1, openDialogs: 1, agentName, dialect }).split('\n');
+        expect(lines[0]).toMatch(/^Connected to halugraph /);
+        expect(lines[1]).toMatch(/^Builds are served inside this workspace at /);
+        expect(lines[2], `${dialect} ${agentName}`).toBe(PLAYWRIGHT_LINE);
+        expect(lines.filter((l) => /playwright/i.test(l))).toEqual([PLAYWRIGHT_LINE]);
+        const before = helloInstructions({ project, pendingEvents: 1, openDialogs: 1, agentName, dialect }).split('\n');
+        expect([...lines.slice(0, 2), ...lines.slice(3)]).toEqual(before);
+      }
+    }
+  });
+
+  it('hello: the sentence names the commands, the browsers’ folder, the version and the one install an app may make', () => {
+    expect(PLAYWRIGHT_LINE.split(/(?<=[.!?])\s+(?=[A-Z])/)).toHaveLength(1); // one sentence
+    const line = helloInstructions({ project: withVersion('2.0.11'), pendingEvents: 0, dialect: 'cli' }).split('\n')[2];
+    expect(line).toBe(PLAYWRIGHT_LINE.replace(V, '2.0.11'));
+    for (const part of ['Playwright 2.0.11 ', 'Chromium, Firefox and WebKit', 'playwright, chromium and firefox are on the PATH', '$PLAYWRIGHT_BROWSERS_PATH', 'never install browsers or another Playwright version', 'npm install --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"']) {
+      expect(line).toContain(part);
+    }
+    expect(line).not.toContain('`');
+    expect(line).not.toContain('~/.cache');
+  });
+
+  it('hello: a hosted project without the local preview address still gets the sentence, right after "Connected to …"', () => {
+    const { localPreviewBaseUrl: _l, ...older } = HOSTED;
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const lines = helloInstructions({ project: { ...project, hosted: { ...older, playwrightVersion: V } }, pendingEvents: 0, dialect }).split('\n');
+      expect(lines[1]).toBe(PLAYWRIGHT_LINE);
+      const before = helloInstructions({ project: { ...project, hosted: older }, pendingEvents: 0, dialect }).split('\n');
+      expect([lines[0], ...lines.slice(2)]).toEqual(before);
+    }
+  });
+
+  it('compile step 9 gains the clause, the same line in cli and mcp; every other line is unchanged', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const extra of [{}, { previous: PREV }, { previous: PREV, seededFrom: PREV }]) {
+        const ctx = { dialect, url: project.url, previewBaseUrl: PUBLIC, localPreviewBaseUrl: LOCAL, root: project.root, attachments: { reference: 1, embed: 1 } };
+        const lines = compileInstructions(event(extra), { ...ctx, playwrightVersion: V }).split('\n');
+        expect(lines.filter((l) => l.startsWith('9. ')), dialect).toEqual([STEP_9]);
+        const before = compileInstructions(event(extra), ctx).split('\n');
+        expect(lines.length).toBe(before.length);
+        expect(lines.flatMap((l, i) => (l === before[i] ? [] : [l]))).toEqual([STEP_9]);
+      }
+    }
+  });
+
+  it('compile texts without the local preview address ignore it (local mode, an older hosted server): no clause anywhere', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const ctx of [{ dialect }, { dialect, url: project.url, previewBaseUrl: 'http://127.0.0.1:4748/preview/', root: '/r' }, { dialect, url: project.url, previewBaseUrl: PUBLIC }]) {
+        expect(compileInstructions(event(), { ...ctx, playwrightVersion: V }), JSON.stringify(ctx)).toBe(compileInstructions(event(), ctx));
+      }
+    }
+  });
+
+  it('local mode never names it: hello without hosted ignores everything else', () => {
+    const { hosted: _h, ...local } = project;
+    for (const dialect of ['cli', 'mcp'] as const) {
+      expect(helloInstructions({ project: { ...local, previewBaseUrl: 'http://127.0.0.1:4748/preview/' }, pendingEvents: 0, dialect })).not.toMatch(/Playwright|PLAYWRIGHT/);
+    }
+  });
+
+  it('the Playwright texts never name the command-line client in mcp', () => {
+    const texts = hostedTexts(V);
+    for (const [k, text] of Object.entries(texts).filter(([k]) => k.startsWith('mcp '))) {
+      const rest = text.split(MCP_PROCESS_NOTE).join('');
+      expect(rest, k).not.toContain(CLIENT);
+      expect(rest, k).not.toContain('halugraph-client');
+      expect(text, k).toMatch(/Playwright/);
     }
   });
 });

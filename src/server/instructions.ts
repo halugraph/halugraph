@@ -23,6 +23,12 @@
  * `ProjectInfo.hosted.localPreviewBaseUrl`. With that address (`InstructionContext.localPreviewBaseUrl` for compile
  * texts, the project's `hosted` for hello) compile step 9 and one hello line say so — the same sentence in both dialects.
  * Without it (local mode, an older hosted server) every text stays byte for byte what it was.
+ *
+ * *(M7, spec §13.7 Agent texts)* Playwright in the workspace image: `ProjectInfo.hosted.playwrightVersion` (the project
+ * server's `HALUGRAPH_PLAYWRIGHT_VERSION`, exactly x.y.z — `isPlaywrightVersion`) adds one hello line after the preview
+ * line (the commands on the PATH, `$PLAYWRIGHT_BROWSERS_PATH`, never install browsers or another version, the one
+ * `npm install --save-dev` an app may make) and `InstructionContext.playwrightVersion` a short clause to the hosted
+ * compile step 9 — the same text in both dialects. Without a valid version every text stays byte for byte what it was.
  */
 import type { CompileEvent, Diagnostic, MessageEvent, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import { compilePaths } from './compiles';
@@ -51,6 +57,11 @@ export interface InstructionContext {
    * texts of local mode.
    */
   localPreviewBaseUrl?: string;
+  /**
+   * *(M7, spec §13.7 Agent texts)* `ProjectInfo.hosted.playwrightVersion`: the workspace's Playwright, named in the hosted
+   * step 9 (with `localPreviewBaseUrl`; ignored without it). Not exactly x.y.z → ignored.
+   */
+  playwrightVersion?: string;
   /** *(M3)* Attachments of the compiled graph's closure by role (compile instructions mention them when there are any). */
   attachments?: { reference: number; embed: number };
 }
@@ -139,6 +150,19 @@ const MCP_WORDS: Vocabulary = {
 
 function words(dialect: Dialect | undefined): Vocabulary {
   return dialect === 'mcp' ? MCP_WORDS : CLI_WORDS;
+}
+
+/**
+ * *(M7)* A Playwright version as the texts may quote it: exactly x.y.z, decimal numbers without leading zeros (at most
+ * 9 digits each) — a prerelease, a `v`, whitespace or anything else is not one (the texts then stay as without).
+ */
+export function isPlaywrightVersion(v: unknown): v is string {
+  return typeof v === 'string' && /^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})$/.test(v);
+}
+
+/** *(M7, spec §13.7 Agent texts)* The hosted hello line about the workspace's Playwright — the same in both dialects. */
+function playwrightHelloLine(version: string): string {
+  return `Playwright ${version} with Chromium, Firefox and WebKit is installed here: playwright, chromium and firefox are on the PATH, the browsers in $PLAYWRIGHT_BROWSERS_PATH — never install browsers or another Playwright version; in an app, add it with npm install --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION".`;
 }
 
 /** The note that opens every `mcp` compile text: process/*.md speak the client's language. */
@@ -234,9 +258,11 @@ export function compileInstructions(
   const previewBase = ctx.previewBaseUrl || ctx.url;
   const preview = absoluteUrl(e.previewUrl, previewBase);
   const latest = absoluteUrl(`/preview/latest/`, previewBase);
-  // *(M7)* hosted: built and tested inside the workspace; the public address is only the artist's (spec §13.7)
+  // *(M7)* hosted: built and tested inside the workspace; the public address is only the artist's (spec §13.7), and the
+  // image's Playwright when it has one (Agent texts)
+  const playwright = isPlaywrightVersion(ctx.playwrightVersion) ? ` (${ctx.playwrightVersion} and its browsers are installed here; never install others)` : '';
   const step9 = ctx.localPreviewBaseUrl
-    ? `9. The build will be served inside this workspace at ${absoluteUrl(e.previewUrl, ctx.localPreviewBaseUrl)} (and as the latest build at ${absoluteUrl('/preview/latest/', ctx.localPreviewBaseUrl)}) — test it there with curl or Playwright, where your sandbox allows local connections; halugraph copies it to ${paths.latest}/ itself. The artist sees it in the Preview panel at ${preview}; that address opens only in their signed-in browser, never from this workspace.`
+    ? `9. The build will be served inside this workspace at ${absoluteUrl(e.previewUrl, ctx.localPreviewBaseUrl)} (and as the latest build at ${absoluteUrl('/preview/latest/', ctx.localPreviewBaseUrl)}) — test it there with curl or Playwright${playwright}, where your sandbox allows local connections; halugraph copies it to ${paths.latest}/ itself. The artist sees it in the Preview panel at ${preview}; that address opens only in their signed-in browser, never from this workspace.`
     : `9. The build will be served at ${preview} (and as the latest build at ${latest}); halugraph copies it to ${paths.latest}/ itself.`;
   const lines: string[] = [
     `The user asked you to compile graph "${graph}" (compile ${id}). Follow process/compile.md step by step; the essentials:`,
@@ -383,6 +409,7 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
   const w = words(p.dialect);
   const mcp = p.dialect === 'mcp';
   const local = project.hosted?.localPreviewBaseUrl;
+  const playwright = project.hosted?.playwrightVersion;
   const lines = [
     `Connected to halugraph ${project.version} for project "${project.hlg.name}" (${project.root}); the user's UI is at ${project.url}.`,
     // *(M7)* hosted: where builds are tested (spec §13.7 Preview access) — the same line in both dialects
@@ -391,6 +418,8 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
           `Builds are served inside this workspace at ${local} (hosted.localPreviewBaseUrl) — test them there. The artist's preview address (previewBaseUrl, ${project.previewBaseUrl}) opens only in their signed-in browser, never from this workspace.`,
         ]
       : []),
+    // *(M7)* hosted: the image's Playwright and its browsers (spec §13.7 Agent texts) — the same line in both dialects
+    ...(isPlaywrightVersion(playwright) ? [playwrightHelloLine(playwright)] : []),
     mcp
       ? `You are this project's compiler. Run the loop from AGENTS.md §2 with the halugraph tools and never leave it unless a shutdown event arrives:`
       : `You are this project's compiler. Run the loop from AGENTS.md §2 and never leave it unless a shutdown event arrives:`,

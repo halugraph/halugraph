@@ -34,7 +34,9 @@
  * §13.1): `ProjectInfo.hosted`, the public `previewBaseUrl` (the UI resolves compile events against it) and
  * *(Preview access, §13.7)* `hosted.localPreviewBaseUrl` = this preview listener, `http://127.0.0.1:<previewPort>/preview/`
  * (set here only, after listening; the agent texts name it and the API origin's `/preview` redirect goes there — the
- * public preview URL opens only in the artist's signed-in browser), the preview listener also admits requests whose Origin
+ * public preview URL opens only in the artist's signed-in browser), *(Agent texts, §13.7)* `hosted.playwrightVersion` = this
+ * process's `HALUGRAPH_PLAYWRIGHT_VERSION` when it is x.y.z (`HostedStartOptions.env`, read once at start; the image's
+ * Playwright, which the hello and compile texts name), the preview listener also admits requests whose Origin
  * is that public preview origin (a browser sends it with every module script and crossorigin stylesheet of a
  * build; the API never admits it), the preview 404 / index pages link to `hosted.publicUrl`, bundle pulls from
  * a loopback peer, and the Codex launch line with `--sandbox danger-full-access` unless
@@ -67,6 +69,7 @@ import { GitRemoteService } from './gitRoutes';
 import { createAgentOps, createApp } from './http';
 import { initProject, isProject, type InitResult } from './init';
 import { chooseSocketPath, detectRunningInstance, readInstance, register, removeInstance, unregister, writeInstance, type InstanceInfo } from './instance';
+import { isPlaywrightVersion } from './instructions';
 import { createMcpHub, type McpHub } from './mcp/endpoint';
 import { openBrowser } from './open';
 import { canonicalRoot, findUiDir, isStoreError } from './paths';
@@ -109,6 +112,20 @@ export interface HostedStartOptions {
    * (absent for `gateway`).
    */
   push?: 'gateway' | 'workspace';
+  /**
+   * *(spec §13.7 Agent texts; tests)* The workspace's environment, read once at start (default `process.env`):
+   * `HALUGRAPH_PLAYWRIGHT_VERSION` (the image's Playwright, `hostedPlaywrightVersion`) → `hosted.playwrightVersion`.
+   */
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * *(M7, spec §13.7 Agent texts)* The workspace image's Playwright: `HALUGRAPH_PLAYWRIGHT_VERSION` when it is exactly
+ * x.y.z (`isPlaywrightVersion`), else undefined — the hello and compile texts then say nothing about Playwright.
+ */
+export function hostedPlaywrightVersion(env: NodeJS.ProcessEnv): string | undefined {
+  const v = env.HALUGRAPH_PLAYWRIGHT_VERSION;
+  return isPlaywrightVersion(v) ? v : undefined;
 }
 
 const PUSH_MODES: readonly unknown[] = ['gateway', 'workspace'];
@@ -120,10 +137,13 @@ export function hostedPushMode(h: HostedStartOptions): 'gateway' | 'workspace' {
 
 /**
  * *(M7)* `ProjectInfo.hosted` of hosted options: the info as given, `push` = `workspace` only in that mode, without a
- * `localPreviewBaseUrl` (only this server knows its preview listener: `info()` adds it once listening).
+ * `localPreviewBaseUrl` (only this server knows its preview listener: `info()` adds it once listening), and
+ * `playwrightVersion` from this server's environment only (spec §13.7 Agent texts; the supervisor's value is dropped).
  */
 function publishedHostedInfo(h: HostedStartOptions): HostedInfo {
-  const { push: _given, localPreviewBaseUrl: _notTheSupervisors, ...info } = h.info;
+  const { push: _given, localPreviewBaseUrl: _notTheSupervisors, playwrightVersion: _notTheSupervisorsEither, ...given } = h.info;
+  const playwrightVersion = hostedPlaywrightVersion(h.env ?? process.env);
+  const info: HostedInfo = playwrightVersion ? { ...given, playwrightVersion } : given;
   return hostedPushMode(h) === 'workspace' ? { ...info, push: 'workspace' } : info;
 }
 

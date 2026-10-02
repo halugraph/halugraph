@@ -487,8 +487,9 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(result.previous !== undefined ? { previous: result.previous } : {}),
         ...(prep.seededFrom !== undefined ? { seededFrom: prep.seededFrom } : {}),
       };
-      // *(M7)* hosted: the agent tests the build at the preview listener inside the workspace (spec §13.7 Preview access)
-      const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, localPreviewBaseUrl: info.hosted?.localPreviewBaseUrl, root: ctx.root, attachments: result.attachments };
+      // *(M7)* hosted: the agent tests the build at the preview listener inside the workspace (spec §13.7 Preview access),
+      // with the image's Playwright when it has one (Agent texts)
+      const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, localPreviewBaseUrl: info.hosted?.localPreviewBaseUrl, playwrightVersion: info.hosted?.playwrightVersion, root: ctx.root, attachments: result.attachments };
       bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, textCtx) }, { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp' }) });
       syncCompileStatus();
     };

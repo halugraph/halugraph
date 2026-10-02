@@ -720,6 +720,14 @@ export interface HostedInfo {
    * UI, the dashboard and the gateway never read, frame, link or follow it.
    */
   localPreviewBaseUrl?: string;
+  /**
+   * *(M7, spec §13.7 Agent texts)* The Playwright version installed in the workspace image, exactly x.y.z
+   * (`HALUGRAPH_PLAYWRIGHT_VERSION`), with Chromium, Firefox and WebKit in `$PLAYWRIGHT_BROWSERS_PATH` and
+   * `playwright` / `chromium` / `firefox` on the PATH: the hello and compile texts name it. Set by a hosted project
+   * server from its own environment only (a value in the supervisor's info is dropped; the gateway never sets it);
+   * absent when the variable is missing or not x.y.z (an image without Playwright, an older server).
+   */
+  playwrightVersion?: string;
 }
 
 /** *(M7)* Disk usage of one user's volume, from statfs on the host (spec §13.5). */

@@ -5425,6 +5425,24 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
       > The artist's preview address (`previewBaseUrl`, `<public>`) opens only in their signed-in browser, never
       > from this workspace.
 
+    * **Playwright in the workspace.** A hosted project server whose environment has `HALUGRAPH_PLAYWRIGHT_VERSION`
+      = exactly `x.y.z` (the image sets it; read once at start) publishes it as `HostedInfo.playwrightVersion?`
+      (additive). Only that server's own environment sets it: a value in the supervisor's info is dropped, and the
+      gateway never sets one. Every agent gets the hello while a project's AGENTS.md stays as it was created, so the
+      hello and step 9 name it (an agent once looked with `which chromium` and `ls ~/.cache/ms-playwright` and
+      concluded there was no browser). The same text in both dialects:
+      * Hello: one more line after the preview line (after "Connected to …" when there is none):
+
+        > Playwright `<version>` with Chromium, Firefox and WebKit is installed here: `playwright`, `chromium` and
+        > `firefox` are on the PATH, the browsers in `$PLAYWRIGHT_BROWSERS_PATH` — never install browsers or another
+        > Playwright version; in an app, add it with
+        > `npm install --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"`.
+
+      * Compile step 9 (the hosted one): "test it there with curl or Playwright" becomes "test it there with curl or
+        Playwright (`<version>` and its browsers are installed here; never install others)".
+      * Without the variable, or with any other value (a prerelease, a `v`, whitespace), every text stays byte for
+        byte what it was; local mode never has it.
+
     * Templates are not changed. A project's `process/compile.md` and `tools/doc/halugraph-client.md` are seeded
       once and frozen. Their local example (`http://127.0.0.1:4748/preview/`) already has the local shape.
     * A project created before this change that resolves a `previewUrl` against `previewBaseUrl` by itself gets

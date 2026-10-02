@@ -1016,21 +1016,25 @@ describe('(M7) hosted mode', () => {
       availability: { available: true, backend: 'fake' },
     }),
   };
-  let saved: { agentPath?: string; codexHome?: string };
+  let saved: { agentPath?: string; codexHome?: string; playwright?: string };
   let codexHome: string;
   beforeAll(async () => {
+    // *(spec §13.7)* these hosted servers read HALUGRAPH_PLAYWRIGHT_VERSION from process.env: not from the runner's own
+    // (a suite run inside a halugraph workspace has it) — the Playwright tests below pass theirs
+    saved = { playwright: process.env.HALUGRAPH_PLAYWRIGHT_VERSION };
+    delete process.env.HALUGRAPH_PLAYWRIGHT_VERSION;
     // a fake `codex` (current version) found through the detection-only PATH; its login folder is empty
     const dir = await tmp('hlg srv agents ✨ ');
     if (process.platform === 'win32') await fsp.writeFile(path.join(dir, 'codex.cmd'), '@echo codex-cli 0.159.2\r\n');
     else await fsp.writeFile(path.join(dir, 'codex'), '#!/bin/sh\necho codex-cli 0.159.2\n', { mode: 0o755 });
     codexHome = path.join(dir, 'codex home');
     await fsp.mkdir(codexHome);
-    saved = { agentPath: process.env.HALUGRAPH_AGENT_PATH, codexHome: process.env.CODEX_HOME };
+    saved = { ...saved, agentPath: process.env.HALUGRAPH_AGENT_PATH, codexHome: process.env.CODEX_HOME };
     process.env.HALUGRAPH_AGENT_PATH = dir;
     process.env.CODEX_HOME = codexHome;
   });
   afterAll(() => {
-    for (const [k, v] of [['HALUGRAPH_AGENT_PATH', saved.agentPath], ['CODEX_HOME', saved.codexHome]] as const) {
+    for (const [k, v] of [['HALUGRAPH_AGENT_PATH', saved.agentPath], ['CODEX_HOME', saved.codexHome], ['HALUGRAPH_PLAYWRIGHT_VERSION', saved.playwright]] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
@@ -1301,6 +1305,86 @@ describe('(M7) hosted mode', () => {
         expect(event!.instructions.split(MCP_PROCESS_NOTE).join('')).not.toContain(CLIENT);
       } finally {
         await client.close().catch(() => undefined);
+      }
+    });
+  });
+
+  // *(spec §13.7 Agent texts)* the workspace image's Playwright (HALUGRAPH_PLAYWRIGHT_VERSION): the hello and compile
+  // texts name it, so an agent of a project created before the image had it still finds its browsers
+  describe('Playwright in the workspace: hosted.playwrightVersion', () => {
+    const PW = 'HALUGRAPH_PLAYWRIGHT_VERSION';
+    const hostedWith = (env: NodeJS.ProcessEnv | undefined, info: Record<string, unknown> = HOSTED): Partial<StartOptions> => ({
+      hosted: { info: info as typeof HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none', ...(env ? { env } : {}) },
+    });
+    const helloOver = async (s: RunningServer): Promise<{ project: { hosted?: Record<string, unknown> }; instructions: string }> =>
+      (await fetch(`${s.url}api/agent/hello`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent' }, body: JSON.stringify({ name: 'Claude Code' }) })).json();
+
+    it('a hosted server publishes it from its environment; the hello over HTTP and MCP and a compile event’s step 9 name it', async () => {
+      const s = await start(await project(), hostedWith({ [PW]: '1.63.0' }));
+      expect(s.info().hosted?.playwrightVersion).toBe('1.63.0');
+      expect((await getJson(`${s.url}api/project`)).hosted).toEqual({ ...HOSTED, localPreviewBaseUrl: `http://127.0.0.1:${s.previewPort}/preview/`, playwrightVersion: '1.63.0' });
+      const hello = await helloOver(s);
+      expect(hello.project.hosted?.playwrightVersion).toBe('1.63.0');
+      const lines = hello.instructions.split('\n');
+      expect(lines[1]).toMatch(/^Builds are served inside this workspace at /);
+      expect(lines[2]).toMatch(/^Playwright 1\.63\.0 with Chromium, Firefox and WebKit is installed here: playwright, chromium and firefox are on the PATH, the browsers in \$PLAYWRIGHT_BROWSERS_PATH — never install/);
+      // the hello over MCP: the same line; a compile event (the HTTP wait: the cli text; http.ts passes the same context to both)
+      const transport = new UpgradeTransport(s.socket ? { socketPath: s.socket } : { host: '127.0.0.1', port: s.port }, s.socket ? {} : { host: `127.0.0.1:${s.port}` });
+      const client = new Client({ name: 'playwright-hint-test', version: '1.0.0' }, { capabilities: {} });
+      await client.connect(transport);
+      try {
+        const mcpHello = (await client.callTool({ name: 'hello', arguments: { name: 'Codex' } })) as { structuredContent: { instructions: string } };
+        expect(mcpHello.structuredContent.instructions.split('\n')[2]).toBe(lines[2]);
+      } finally {
+        await client.close().catch(() => undefined);
+      }
+      const { compile } = await (await fetch(`${s.url}api/compile`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+      let event: { type: string; compileId?: string; instructions: string } | undefined;
+      for (let i = 0; i < 20 && event?.type !== 'compile'; i++) {
+        event = await (await fetch(`${s.url}api/agent/wait`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-halugraph-client': 'agent' }, body: '{"timeout":5}' })).json();
+      }
+      expect(event).toMatchObject({ type: 'compile', compileId: compile.id });
+      const step9 = event!.instructions.split('\n').find((l) => l.startsWith('9. '));
+      expect(step9).toContain(`inside this workspace at http://127.0.0.1:${s.previewPort}/preview/${compile.id}/`);
+      expect(step9).toContain('test it there with curl or Playwright (1.63.0 and its browsers are installed here; never install others), where your sandbox allows local connections');
+    });
+
+    it('read from process.env at start by default; only an x.y.z value counts; a value in the supervisor’s info is dropped', async () => {
+      const saved = process.env[PW];
+      try {
+        process.env[PW] = '1.62.1';
+        const fromProcess = await start(await project(), hostedWith(undefined));
+        delete process.env[PW];
+        expect(fromProcess.info().hosted?.playwrightVersion).toBe('1.62.1'); // read once, at start
+        for (const bad of ['', '1.63', 'latest', '1.63.0-beta.1', ' 1.63.0']) {
+          const s = await start(await project(), hostedWith({ [PW]: bad }));
+          const hosted = (await getJson(`${s.url}api/project`)).hosted;
+          expect('playwrightVersion' in hosted, JSON.stringify(bad)).toBe(false);
+          expect((await helloOver(s)).instructions, JSON.stringify(bad)).not.toMatch(/Playwright|PLAYWRIGHT/);
+          await s.close();
+        }
+        // only this server's environment decides: the supervisor's (gateway's) info never sets it
+        const forged = await start(await project(), hostedWith({}, { ...HOSTED, playwrightVersion: '9.9.9' }));
+        expect('playwrightVersion' in (await getJson(`${forged.url}api/project`)).hosted).toBe(false);
+        expect((await helloOver(forged)).instructions).not.toMatch(/Playwright/);
+        const replaced = await start(await project(), hostedWith({ [PW]: '1.63.0' }, { ...HOSTED, playwrightVersion: '9.9.9' }));
+        expect((await getJson(`${replaced.url}api/project`)).hosted.playwrightVersion).toBe('1.63.0');
+      } finally {
+        if (saved === undefined) delete process.env[PW];
+        else process.env[PW] = saved;
+      }
+    });
+
+    it('local mode never names it, whatever the environment says', async () => {
+      const saved = process.env[PW];
+      try {
+        process.env[PW] = '1.63.0';
+        const l = await start(await project());
+        expect(l.info().hosted).toBeUndefined();
+        expect((await helloOver(l)).instructions).not.toMatch(/Playwright|PLAYWRIGHT/);
+      } finally {
+        if (saved === undefined) delete process.env[PW];
+        else process.env[PW] = saved;
       }
     });
   });
