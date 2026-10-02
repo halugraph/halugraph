@@ -462,6 +462,45 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     });
   });
 
+  it('project_templates (spec §13.8): a placeholder repository fails the configuration check with the parser\'s message; a filled-in template is never contacted and no git runs', async () => {
+    // the real loader on the shipped example (App client id filled in) with haluworld's repository turned into a placeholder
+    const shipped = await fsp.readFile(path.join(__dirname, '..', '..', 'deploy', 'ornio', 'cloud.yaml'), 'utf8');
+    const file = path.join(dir, 'cloud with placeholder.yaml');
+    await fsp.writeFile(file, shipped.replace('Iv23…', 'Iv23liAbCdEf0123456789').replace('https://github.com/halugraph/haluworld.git', 'https://github.com/<owner>/haluworld.git'));
+    const runner = recordingRunner();
+    const r = await doctor(deps({ loadConfig: realDoctorDeps().loadConfig, runner }), { configPath: file, probe: false });
+    expect(r.findings).toEqual([
+      {
+        id: 'config',
+        status: 'fail',
+        title: `configuration ${file}`,
+        detail: `${file}: "project_templates[0].repo" (haluworld) still holds a placeholder (<…>): fill in the template repository's https:// URL, or delete the entry`,
+        fix: expect.any(String),
+      },
+    ]);
+    expect(r.exitCode).toBe(1);
+    expect(runner.calls).toEqual([]);
+    // filled in: every check runs, none of them fetches the template or runs git (doctor never contacts it)
+    const fetched: string[] = [];
+    const base = deps();
+    const filled = { ...config, projectTemplates: [{ id: 'haluworld', title: 'haluworld', description: 'd', repo: 'https://templates.example/acme/haluworld.git' }] } as CloudConfig;
+    const runner2 = recordingRunner((f) => (f === 'systemctl' ? { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' } : undefined));
+    const ok = await doctor(
+      deps({
+        loadConfig: async () => filled,
+        runner: runner2,
+        fetch: (async (url: string | URL, init?: RequestInit) => {
+          fetched.push(String(url));
+          return base.fetch(url, init);
+        }) as typeof fetch,
+      }),
+      { configPath: '/etc/halugraph/cloud.yaml', probe: false },
+    );
+    expect(ok.findings.filter((f) => f.status === 'fail')).toEqual([]);
+    expect(fetched.some((u) => u.includes('templates.example'))).toBe(false);
+    expect(runner2.calls.map((c) => c.file)).not.toContain('git');
+  });
+
   it('an invalid configuration stops early with exit 1', async () => {
     const r = await doctor(deps({ loadConfig: async () => Promise.reject(new Error('max_attachment_mb must be ≤ 95')) }), { configPath: '/x' });
     expect(r.findings).toEqual([{ id: 'config', status: 'fail', title: 'configuration /x', detail: 'max_attachment_mb must be ≤ 95', fix: expect.any(String) }]);

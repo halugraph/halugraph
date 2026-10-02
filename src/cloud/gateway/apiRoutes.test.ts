@@ -590,3 +590,217 @@ describe.skipIf(skipWin)('workspace and trash — cloud mode is Linux-only (spec
     expect((await t.call('POST', '/api/projects/nope/stop', {})).status).toBe(404);
   });
 });
+
+describe.skipIf(skipWin)('new project from a template (spec §13.8) — cloud mode is Linux-only (spec §13)', () => {
+  const TEMPLATES = [
+    { id: 'haluworld', title: 'haluworld', description: 'Hello, world: a small halugraph project.', repo: 'https://github.com/acme/haluworld.git' },
+    { id: 'synth-starter', title: 'Synth starter', description: 'One oscillator.', repo: 'http://127.0.0.1:4000/templates/synth-starter.git', branch: 'stable' },
+  ];
+  const withTemplates = (over: Parameters<typeof testConfig>[0] = {}) => setup({ config: testConfig({ projectTemplates: TEMPLATES, ...over }) });
+  const templateCalls = (t: ReturnType<typeof setup>) => t.supervisor.calls.filter((c) => c.method === 'createFromTemplate').map((c) => c.args[0]);
+  const created = (t: ReturnType<typeof setup>) => t.deps.audit.entries.filter((a) => a.event === 'project-created').map((a) => [a.target, a.result, a.reason]);
+
+  it('GET /_/api/me lists the templates in order, never their repositories (both auth kinds); none configured → []', async () => {
+    for (const t of [withTemplates(), withTemplates({ auth: 'password', github: { ...INERT_GITHUB } })]) {
+      const r = await t.call('GET', '/api/me');
+      expect(r.json.projectTemplates).toEqual([
+        { id: 'haluworld', title: 'haluworld', description: 'Hello, world: a small halugraph project.' },
+        { id: 'synth-starter', title: 'Synth starter', description: 'One oscillator.' },
+      ]);
+      expect(r.body).not.toMatch(/github\.com\/acme|127\.0\.0\.1:4000|stable/);
+    }
+    expect((await setup().call('GET', '/api/me')).json.projectTemplates).toEqual([]);
+  });
+
+  it.each([
+    [{ slug: 'Bad', template: 'haluworld' }, 400, { error: expect.stringContaining('invalid project name') }],
+    [{ slug: 'ok', name: 'x'.repeat(201), template: 'haluworld' }, 400, { error: 'name must be a text of at most 200 characters' }],
+    [{ slug: 'ok', template: 5 }, 400, { error: 'template must be a template id' }],
+    [{ slug: 'ok', template: { id: 'haluworld' } }, 400, { error: 'template must be a template id' }],
+    [{ slug: 'ok', template: 'haluworld', fromRepoId: 77 }, 400, { error: 'choose a template or a repository to import, not both' }],
+    [{ slug: 'ok', template: 'nope' }, 400, { error: 'that template is not offered here', hint: 'Reload the page and choose another one.', code: 'unknown-template' }],
+    [{ slug: 'ok', template: '' }, 400, { code: 'unknown-template' }],
+    [{ slug: 'ok', template: 'empty' }, 400, { code: 'unknown-template' }],
+    [{ slug: 'synth', template: 'haluworld' }, 409, { code: 'exists' }],
+  ])('refuses %j synchronously (not audited, nothing asked of the workspace)', async (body, status, json) => {
+    const t = withTemplates();
+    const r = await t.call('POST', '/api/projects', body);
+    expect(r.status).toBe(status);
+    expect(r.json).toMatchObject(json);
+    if (!('code' in json)) expect(r.json.code).toBeUndefined();
+    expect(t.deps.audit.entries).toEqual([]);
+    expect(t.deps.wsd.ensures).toHaveLength(0);
+  });
+
+  it('an unknown id when no template is configured; template: null is the Empty project', async () => {
+    const t = setup();
+    expect((await t.call('POST', '/api/projects', { slug: 'ok', template: 'haluworld' })).json.code).toBe('unknown-template');
+    const r = await t.call('POST', '/api/projects', { slug: 'plain', template: null });
+    expect(r.status).toBe(202);
+    expect(r.json.operation.template).toBeUndefined();
+    expect(await t.opDone(r.json.operation.id)).toMatchObject({ state: 'done' });
+    expect(t.supervisor.calls.some((c) => c.method === 'create')).toBe(true);
+    expect(templateCalls(t)).toEqual([]);
+  });
+
+  it('creates from a template: the operation names it, shows the download, asks the supervisor with the URL; audited with the template', async () => {
+    const t = withTemplates();
+    let progressDuringClone: string | undefined;
+    let opId = '';
+    t.supervisor.hooks.createFromTemplate = async () => {
+      progressDuringClone = t.operations.get(opId, 1)?.progress;
+    };
+    const r = await t.call('POST', '/api/projects', { slug: 'hello', name: 'Hello', description: 'Mine ✨', template: 'haluworld' });
+    expect(r.status).toBe(202);
+    opId = r.json.operation.id;
+    expect(r.json.operation).toMatchObject({ kind: 'create', state: 'running', progress: 'Starting your workspace…', template: 'haluworld' });
+    const op = await t.opDone(opId);
+    expect(op).toMatchObject({ state: 'done', progress: 'Done', template: 'haluworld', project: { slug: 'hello', name: 'Hello', url: 'https://halugraph.test/alice/hello/' } });
+    expect(progressDuringClone).toBe('Downloading the template “haluworld”…');
+    expect(templateCalls(t)).toEqual([{ slug: 'hello', name: 'Hello', description: 'Mine ✨', template: { id: 'haluworld', url: 'https://github.com/acme/haluworld.git' } }]);
+    expect(t.supervisor.calls.some((c) => c.method === 'create')).toBe(false);
+    expect(Object.values((await t.user(1)).projects).map((p) => p.slug).sort()).toEqual(['hello', 'synth']);
+    expect(created(t)).toEqual([
+      ['hello', 'ok', 'started (template haluworld)'],
+      ['hello', 'ok', 'done (template haluworld)'],
+    ]);
+    // http:// (insecure_dev, loopback) says so; the configured branch goes along
+    const h = await t.call('POST', '/api/projects', { slug: 'synthy', template: 'synth-starter' });
+    expect(await t.opDone(h.json.operation.id)).toMatchObject({ state: 'done' });
+    expect(templateCalls(t)[1]).toEqual({ slug: 'synthy', template: { id: 'synth-starter', url: 'http://127.0.0.1:4000/templates/synth-starter.git', branch: 'stable', insecureHttp: true } });
+  });
+
+  it('the clone runs outside the user\'s project lock: a rename answers while the download is slow', async () => {
+    const t = withTemplates();
+    await t.running();
+    let unblock!: () => void;
+    t.supervisor.hooks.createFromTemplate = () => new Promise<void>((r) => (unblock = r));
+    const r = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
+    await vi.waitFor(() => expect(templateCalls(t)).toHaveLength(1));
+    const renamed = await Promise.race([t.call('POST', '/api/projects/synth/rename', { to: 'renamed' }), new Promise<'stuck'>((res) => setTimeout(() => res('stuck'), 2000))]);
+    expect(renamed === 'stuck' ? 'stuck' : renamed.status).toBe(200);
+    unblock();
+    expect(await t.opDone(r.json.operation.id)).toMatchObject({ state: 'done', project: { slug: 'hello' } });
+  });
+
+  const FIX = 'Nothing was created. Tell the administrator.';
+  it.each([
+    [409, 'exists', 'exists', 'failed', 'a project named hello already exists', undefined, false],
+    [409, undefined, 'exists', 'failed', 'a project named hello already exists', undefined, false],
+    [409, 'not-a-project', 'not-a-project', 'refused', 'the template “haluworld” is not a halugraph project (it has no usable .hlg file at its root)', FIX, true],
+    [502, 'template-unavailable', 'template-unavailable', 'failed', 'the template “haluworld” could not be downloaded', 'Try again in a minute. If it keeps failing, tell the administrator — its repository may have moved or become private.', true],
+    [413, 'template-too-large', 'template-too-large', 'refused', 'the template “haluworld” is larger than halugraph accepts for a template', FIX, true],
+    [422, 'template-invalid', 'template-invalid', 'refused', "the template “haluworld” did not pass halugraph's checks", FIX, true],
+    [504, 'timeout', 'timeout', 'failed', 'downloading the template “haluworld” took too long', 'Try again later.', true],
+    [504, undefined, 'timeout', 'failed', 'downloading the template “haluworld” took too long', 'Try again later.', true],
+    [507, 'full', 'full', 'failed', 'your workspace is full', undefined, true],
+    [507, undefined, 'full', 'failed', 'your workspace is full', undefined, true],
+    [405, undefined, 'outdated', 'refused', 'your workspace runs an older halugraph that cannot use templates', 'Restart your workspace in the dashboard, then try again.', true],
+    [404, undefined, 'outdated', 'refused', 'your workspace runs an older halugraph that cannot use templates', 'Restart your workspace in the dashboard, then try again.', true],
+    [404, 'not-found', 'failed', 'failed', 'the project could not be created', undefined, true],
+    [500, undefined, 'failed', 'failed', 'the project could not be created', undefined, true],
+    [502, 'unreachable', 'failed', 'failed', 'the project could not be created', undefined, true],
+    [400, 'bad-request', 'failed', 'failed', 'the project could not be created', undefined, true],
+  ] as const)('the supervisor answers %i %s → %s (%s), the gateway\'s own words; the supervisor\'s go to the journal', async (status, code, want, result, message, hint, journal) => {
+    const t = withTemplates();
+    t.supervisor.hooks.createFromTemplate = async () => {
+      throw new FakeHttpFailure(status, '<b>evil</b>\u0007 from the repository\nsecond line', code);
+    };
+    const r = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
+    const op = await t.opDone(r.json.operation.id);
+    expect(op.state).toBe('failed');
+    expect(op.error).toEqual(hint === undefined ? { code: want, message } : { code: want, message, hint });
+    expect(JSON.stringify(op)).not.toContain('evil');
+    await vi.waitFor(() => expect(created(t)).toEqual([
+      ['hello', 'ok', 'started (template haluworld)'],
+      ['hello', result, `${want} (template haluworld)`],
+    ]));
+    const lines = t.deps.logs.filter((l) => l.includes('from the template haluworld failed'));
+    if (journal) {
+      expect(lines).toEqual(['gateway: alice/hello from the template haluworld failed: <b>evil</b> from the repository second line']);
+    } else expect(lines).toEqual([]);
+    expect(Object.values((await t.user(1)).projects).map((p) => p.slug)).toEqual(['synth']);
+  });
+
+  it('one create from a template per user at a time (409 busy); an Empty project, an import or another user go ahead', async () => {
+    const t = withTemplates();
+    let unblock!: () => void;
+    t.supervisor.hooks.createFromTemplate = () => new Promise<void>((r) => (unblock = r));
+    const first = await t.call('POST', '/api/projects', { slug: 'one', template: 'haluworld' });
+    expect(first.status).toBe(202);
+    const second = await t.call('POST', '/api/projects', { slug: 'two', template: 'synth-starter' });
+    expect(second.status).toBe(409);
+    expect(second.json).toEqual({ error: 'another new project from a template is still being made — wait for it to finish', code: 'busy' });
+    expect((await t.call('POST', '/api/projects', { slug: 'plain' })).status).toBe(202);
+    expect((await t.call('POST', '/api/projects', { slug: 'bobs', template: 'haluworld' }, 2)).status).toBe(202);
+    await vi.waitFor(() => expect(templateCalls(t).length).toBeGreaterThanOrEqual(1));
+    unblock();
+    await t.opDone(first.json.operation.id);
+    t.supervisor.hooks.createFromTemplate = undefined;
+    const again = await t.call('POST', '/api/projects', { slug: 'two', template: 'synth-starter' });
+    expect(again.status).toBe(202);
+    expect(await t.opDone(again.json.operation.id)).toMatchObject({ state: 'done' });
+  });
+
+  it('the name being made from a template is taken: an Empty project, an import, another template or a rename to it → 409 at once; free again when it fails', async () => {
+    const t = withTemplates();
+    await t.running();
+    let fail!: (e: Error) => void;
+    t.supervisor.hooks.createFromTemplate = () => new Promise<void>((_r, reject) => (fail = reject));
+    const r = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
+    await vi.waitFor(() => expect(templateCalls(t)).toHaveLength(1));
+    const taken = { error: 'a project named hello is being made from a template — choose another name', code: 'exists' };
+    for (const body of [{ slug: 'hello' }, { slug: 'hello', fromRepoId: 77 }, { slug: 'hello', template: 'synth-starter' }]) {
+      const a = await t.call('POST', '/api/projects', body);
+      expect([a.status, a.json], JSON.stringify(body)).toEqual([409, taken]);
+    }
+    const renamed = await t.call('POST', '/api/projects/synth/rename', { to: 'hello' });
+    expect([renamed.status, renamed.json]).toEqual([409, taken]);
+    expect(t.supervisor.calls.filter((c) => ['create', 'importBundle', 'rename'].includes(c.method) || (c.method === 'createFromTemplate' && (c.args[0] as { slug: string }).slug !== 'hello'))).toEqual([]);
+    expect(templateCalls(t)).toHaveLength(1);
+    // another user's "hello" is their own (one fake workspace serves both users here: it is forgotten afterwards)
+    const bobs = await t.call('POST', '/api/projects', { slug: 'hello' }, 2);
+    expect(bobs.status).toBe(202);
+    expect(await t.opDone(bobs.json.operation.id, 2)).toMatchObject({ state: 'done' });
+    t.supervisor.projectsBySlug.delete('hello');
+    fail(new FakeHttpFailure(502, 'down', 'template-unavailable'));
+    expect(await t.opDone(r.json.operation.id)).toMatchObject({ state: 'failed', error: { code: 'template-unavailable' } });
+    const after = await t.call('POST', '/api/projects/synth/rename', { to: 'hello' });
+    expect(after.status).toBe(200);
+  });
+
+  it('a start line that cannot be written refuses it (503) and frees the slot; a failed create frees it too', async () => {
+    const t = withTemplates();
+    t.deps.audit.failIf = (e) => e.reason === 'started (template haluworld)';
+    expect((await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' })).status).toBe(503);
+    expect(templateCalls(t)).toEqual([]);
+    t.deps.audit.failIf = null;
+    t.supervisor.hooks.createFromTemplate = async () => {
+      throw new FakeHttpFailure(502, 'down', 'template-unavailable');
+    };
+    const failed = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
+    expect(failed.status).toBe(202);
+    expect(await t.opDone(failed.json.operation.id)).toMatchObject({ state: 'failed' });
+    t.supervisor.hooks.createFromTemplate = undefined;
+    const ok = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
+    expect(ok.status).toBe(202);
+    expect(await t.opDone(ok.json.operation.id)).toMatchObject({ state: 'done' });
+  });
+
+  it('stopping the workspace cancels it (audited as cancelled with the template); the slot is free again', async () => {
+    const t = withTemplates();
+    let fail!: (e: Error) => void;
+    t.supervisor.hooks.createFromTemplate = () => new Promise<void>((_r, reject) => (fail = reject));
+    const r = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
+    await vi.waitFor(() => expect(templateCalls(t)).toHaveLength(1));
+    await t.workspaces.stop(1, 'user');
+    expect(t.operations.get(r.json.operation.id, 1)).toMatchObject({ state: 'failed', error: { code: 'cancelled' } });
+    fail(new FakeHttpFailure(502, 'the workspace closed the connection', 'unreachable'));
+    await vi.waitFor(() => expect(created(t).at(-1)).toEqual(['hello', 'failed', 'cancelled (template haluworld)']));
+    expect(t.deps.logs.filter((l) => l.includes('from the template haluworld failed'))).toEqual([]);
+    t.supervisor.hooks.createFromTemplate = undefined;
+    t.deps.clock.advance(20_000);
+    const again = await t.call('POST', '/api/projects', { slug: 'hello', template: 'haluworld' });
+    expect(again.status).toBe(202);
+  });
+});

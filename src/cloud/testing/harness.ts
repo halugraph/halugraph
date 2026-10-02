@@ -18,6 +18,12 @@
  * attempt and returns the raw answer. `seedRepo` / `gitRoot` still make bare repositories in the harness's folder —
  * the targets a workspace pushes to with its own git (spec §13.8 password mode).
  *
+ * `templates` (spec §13.8 New project from a template, §13.11): each `HarnessTemplate` becomes a bare repository
+ * `<templateGit.root>/templates/<id>.git` (`seedTemplateRepo`: a halugraph project made by `halugraph init` plus files,
+ * plain files, or nothing at the URL) served by an anonymous, read-only smart HTTP server on 127.0.0.1
+ * (`startAnonymousGitServer`), and the configuration's `project_templates` lists them in order (`http://` on loopback,
+ * as `insecure_dev` allows) — in both `auth` kinds. An explicit `config.projectTemplates` wins (tests of odd URLs).
+ *
  * Test-only (and `halugraph-cloud dev`): never imported by product code.
  */
 import { execFileSync } from 'node:child_process';
@@ -36,7 +42,8 @@ import { startGateway } from '../gateway/server';
 import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
 import { devReleaseName, INERT_GITHUB } from '../config';
-import { createFakeGitHttp } from './fakeGitHttp';
+import { initProject } from '../../server/init';
+import { createFakeGitHttp, startAnonymousGitServer, type AnonymousGitServer } from './fakeGitHttp';
 import { startFakeGithub, type FakeGithub, type FakeInstallation } from './fakeGithub';
 
 export interface HarnessUser {
@@ -46,6 +53,80 @@ export interface HarnessUser {
   name?: string;
   /** `auth: 'password'`: the user's password (none: an entry without a hash, which never signs in). */
   password?: string;
+}
+
+/** A file of a template repository: its text, or a symbolic link. */
+export type HarnessTemplateFile = string | { symlink: string };
+
+/** A template repository the harness serves (anonymous, read-only smart HTTP on loopback; spec §13.8, §13.11). */
+export interface HarnessTemplate {
+  id: string;
+  title: string;
+  description: string;
+  /**
+   * What the served repository holds (default {kind: 'project'}):
+   * - project: `halugraph init` (name / description given, else the title / description) committed, then `files` in
+   *   a second commit;
+   * - files: only `files`, one commit (no .hlg unless given);
+   * - missing: no repository at the URL (404).
+   * A file value `{ symlink: target }` makes a symbolic link.
+   */
+  content?:
+    | { kind: 'project'; name?: string; description?: string; files?: Record<string, HarnessTemplateFile> }
+    | { kind: 'files'; files: Record<string, HarnessTemplateFile> }
+    | { kind: 'missing' };
+  /** The served repository's default branch (default 'main'). */
+  defaultBranch?: string;
+  /** cloud.yaml's `branch` for this template (absent: the default branch); the repository gets it too (same commits). */
+  branch?: string;
+}
+
+/**
+ * Make the bare repository `bareDir` for `t` (its parent folders are created; `missing` makes nothing). git runs with
+ * a configuration of its own (a temporary HOME; never the developer's), committing as "Template Maker".
+ */
+export async function seedTemplateRepo(bareDir: string, t: HarnessTemplate): Promise<void> {
+  const content = t.content ?? { kind: 'project' as const };
+  if (content.kind === 'missing') return;
+  const branch = t.defaultBranch ?? 'main';
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-template-seed-'));
+  try {
+    const home = path.join(tmp, 'home');
+    await fsp.mkdir(home);
+    const cfg = path.join(home, '.gitconfig');
+    await fsp.writeFile(cfg, `[user]\n\tname = Template Maker\n\temail = maker@example.invalid\n[init]\n\tdefaultBranch = ${branch}\n[core]\n\thooksPath = /dev/null\n`);
+    const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()), LC_ALL: 'C' };
+    const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const work = path.join(tmp, 'work');
+    const write = async (files: Record<string, HarnessTemplateFile>) => {
+      for (const [name, v] of Object.entries(files)) {
+        const p = path.join(work, name);
+        await fsp.mkdir(path.dirname(p), { recursive: true });
+        if (typeof v === 'string') await fsp.writeFile(p, v);
+        else await fsp.symlink(v.symlink, p);
+      }
+    };
+    if (content.kind === 'project') {
+      await initProject(work, { name: content.name ?? t.title, description: content.description ?? t.description, git: { env } });
+      if (content.files && Object.keys(content.files).length > 0) {
+        await write(content.files);
+        git(work, ['add', '-A']);
+        git(work, ['commit', '--quiet', '-m', 'template files']);
+      }
+    } else {
+      await fsp.mkdir(work);
+      git(work, ['init', '--quiet', `--initial-branch=${branch}`]);
+      await write(content.files);
+      git(work, ['add', '-A']);
+      git(work, ['commit', '--quiet', '--allow-empty', '-m', 'template files']);
+    }
+    await fsp.mkdir(path.dirname(bareDir), { recursive: true });
+    git(path.dirname(bareDir), ['init', '--bare', '--quiet', `--initial-branch=${branch}`, bareDir]);
+    git(work, ['push', '--quiet', bareDir, `HEAD:refs/heads/${branch}`]);
+    if (t.branch !== undefined && t.branch !== branch) git(work, ['push', '--quiet', bareDir, `HEAD:refs/heads/${t.branch}`]);
+  } finally {
+    await removeTree(tmp);
+  }
 }
 
 /** The scrypt cost of the harness's password hashes: the cheapest the ACL accepts (spec §13.3: N 2^14 … 2^20). */
@@ -73,6 +154,8 @@ export interface CloudHarnessOptions {
   idleIntervalMs?: number;
   /** The workspace manager's separate usage poll (default none). */
   usageIntervalMs?: number;
+  /** Template repositories to serve and list in `project_templates` (spec §13.8), in this order. */
+  templates?: HarnessTemplate[];
 }
 
 export interface HarnessResponse {
@@ -136,6 +219,8 @@ export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
   writeAcl(yaml: string): Promise<void>;
   /** Commit `files` on `branch` into the bare repository `owner/repo` (created when missing) → the commit sha. */
   seedRepo(fullName: string, files: Record<string, string>, branch?: string): Promise<string>;
+  /** The templates' git server (`<url>/templates/<id>.git`, anonymous, read-only) and its folder; null without `templates`. */
+  templateGit: { url: string; root: string } | null;
   close(): Promise<void>;
 }
 
@@ -354,6 +439,21 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     }
   }
 
+  // spec §13.8: the template repositories, served anonymously on loopback
+  let templateServer: AnonymousGitServer | null = null;
+  let templateRoot: string | null = null;
+  if (o.templates && o.templates.length > 0) {
+    templateRoot = path.join(ownTemp, 'templates-git');
+    for (const t of o.templates) await seedTemplateRepo(path.join(templateRoot, 'templates', `${t.id}.git`), t);
+    await fsp.mkdir(templateRoot, { recursive: true });
+    templateServer = await startAnonymousGitServer({ root: templateRoot });
+  }
+  const templatesConfig = (): Partial<CloudConfig> => {
+    if (o.config?.projectTemplates !== undefined || !templateServer || !o.templates) return {};
+    const url = templateServer.url;
+    return { projectTemplates: o.templates.map((t) => ({ id: t.id, title: t.title, description: t.description, repo: `${url}/templates/${t.id}.git`, ...(t.branch !== undefined ? { branch: t.branch } : {}) })) };
+  };
+
   const sessionKey = new Uint8Array(randomBytes(32));
   const secrets: GatewaySecrets = clientSecret !== null ? { githubClientSecret: clientSecret, sessionKey } : { sessionKey };
   const clock: Clock = o.clock ?? { now: () => Date.now() };
@@ -366,10 +466,10 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   for (let attempt = 0; attempt < 5 && !gateway; attempt++) {
     const port = fixedPort ?? (await freePort());
     if (gh) {
-      config = harnessConfig({ port, dataDir, aclPath, githubUrl: gh.url, overrides: o.config });
+      config = harnessConfig({ port, dataDir, aclPath, githubUrl: gh.url, overrides: { ...o.config, ...templatesConfig() } });
       config.github = { ...config.github, apiUrl: gh.url, webUrl: gh.url, gitUrl: gh.url, appId, clientId };
     } else {
-      config = harnessConfig({ port, dataDir, aclPath, githubUrl: INERT_GITHUB.apiUrl, overrides: { ...o.config, auth: 'password' } });
+      config = harnessConfig({ port, dataDir, aclPath, githubUrl: INERT_GITHUB.apiUrl, overrides: { ...o.config, ...templatesConfig(), auth: 'password' } });
       config.github = { ...INERT_GITHUB };
     }
     const githubApp = gh ? createGithubApp({ appId, privateKeyPem: appPrivatePem, apiUrl: gh.url, clock }) : undefined;
@@ -395,6 +495,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   }
   if (!gateway || !config) {
     await gh?.close();
+    await templateServer?.close();
     await removeTree(ownTemp);
     throw lastError instanceof Error ? lastError : new Error('the gateway did not start');
   }
@@ -537,6 +638,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     tryPassword,
     writeAcl: (yaml) => fsp.writeFile(aclPath, yaml, { mode: 0o600 }),
     seedRepo,
+    templateGit: templateServer && templateRoot ? { url: templateServer.url, root: templateRoot } : null,
     async close() {
       try {
         await gw.close();
@@ -544,6 +646,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
         // the gateway closes the wsd it was given; this makes sure no workspace outlives the harness
         await localWsd?.shutdown().catch(() => undefined);
         await gh?.close();
+        await templateServer?.close();
         // a --data-dir given by the caller (halugraph-cloud dev) is kept
         await removeTree(ownTemp);
       }

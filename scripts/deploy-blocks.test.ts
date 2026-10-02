@@ -131,12 +131,28 @@ describe('deploy/ornio equals the blocks of the spec (§13.9, §13.3)', () => {
   });
 });
 
+const HALUWORLD = {
+  id: 'haluworld',
+  title: 'haluworld',
+  description: 'The halugraph showcase: four audiovisual worlds with an attract mode.',
+  repo: 'https://github.com/halugraph/haluworld.git',
+};
+
 describe('the shipped cloud.yaml against the gateway parser (src/cloud/config.ts)', () => {
-  it('is refused as shipped (the App placeholders must be filled in) and accepted once they are', () => {
+  it('is refused as shipped (the App placeholders must be filled in) and accepted once they are; it offers haluworld', () => {
     const text = read('cloud.yaml');
     expect(() => parseCloudConfig(text, { version: '0.1.0' })).toThrow(/client_id/);
-    const filled = text.replace('Iv23…', 'Iv23liAbCdEf0123456789');
-    const cfg = parseCloudConfig(filled, { version: '0.1.0' });
+    const withApp = text.replace('Iv23…', 'Iv23liAbCdEf0123456789');
+    const cfg = parseCloudConfig(withApp, { version: '0.1.0' });
+    // halugraph's public showcase repository (spec §13.8 New project from a template)
+    expect(cfg.projectTemplates).toEqual([HALUWORLD]);
+    // a repository that still holds a placeholder is refused
+    const placeholder = withApp.replace(HALUWORLD.repo, 'https://github.com/<owner>/haluworld.git');
+    expect(() => parseCloudConfig(placeholder, { version: '0.1.0' })).toThrow(/project_templates\[0\]\.repo.*\(haluworld\) still holds a placeholder/);
+    // …or the entry deleted: no templates, only the Empty project
+    const withoutTemplates = withApp.replace(/^project_templates:[^\n]*\n(?:[ ]+[^\n]*\n)*/m, '');
+    expect(withoutTemplates).not.toContain('haluworld');
+    expect(parseCloudConfig(withoutTemplates, { version: '0.1.0' }).projectTemplates).toEqual([]);
     expect(cfg.publicUrl).toBe('https://halugraph.com');
     expect(cfg.previewDomain).toBe('halugraph-preview.com');
     expect(cfg.listen).toEqual({ kind: 'systemd' });
@@ -146,6 +162,14 @@ describe('the shipped cloud.yaml against the gateway parser (src/cloud/config.ts
     expect(cfg.aclPath).toBe('/etc/halugraph/acl.yaml');
     expect(cfg.docker.slice).toBe('halugraph-ws.slice'); // the slice unit below
     expect(cfg.limits.maxAttachmentMb).toBeLessThanOrEqual(95);
+  });
+
+  it('the runbook names the shipped haluworld template, how to drop it, and the placeholder refusal', () => {
+    const runbook = read('README.md').replace(/\s+/g, ' ');
+    expect(runbook).toContain(HALUWORLD.repo);
+    expect(runbook).toContain('still holds a placeholder');
+    expect(runbook).not.toContain('<owner>');
+    expect(demoText().replace(/\s+/g, ' ')).toContain('delete the `github:` block (its two lines — nothing else is left to fill in)');
   });
 });
 
@@ -493,13 +517,15 @@ describe('auth: password needs no GitHub credential (spec §13.3 Password sign-i
     expect(effectiveList(undefined, undefined)).toEqual([]);
   });
 
-  it('the shipped cloud.yaml says auth: github; the demo edit (auth: password, the github: block deleted) is accepted with nothing left to fill in', () => {
+  it('the shipped cloud.yaml says auth: github; the demo edit (auth: password, the github: block deleted) is accepted as it is', () => {
     const shipped = parseCloudConfig(read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789'), { version: '0.1.0' });
     expect(shipped.auth).toBe('github');
     const demo = passwordModeCloudYaml(read('cloud.yaml'));
-    expect(demo).not.toMatch(/github|Iv23|app_id/);
+    // no github: key is left (haluworld's repository legitimately lives on github.com)
+    expect(demo).not.toMatch(/^github:|Iv23|app_id/m);
     expect(demo).toMatch(/^auth: password$/m);
     const cfg = parseCloudConfig(demo, { version: '0.1.0' });
+    expect(cfg.projectTemplates?.map((t) => t.id)).toEqual(['haluworld']);
     expect(cfg.auth).toBe('password');
     expect(cfg.publicUrl).toBe('https://halugraph.com');
     expect(cfg.backend).toBe('docker');
@@ -751,6 +777,17 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
     const text = read('README.md');
     const files = (fs.readdirSync(DEPLOY, { recursive: true }) as string[]).map((f) => f.split(path.sep).join('/')).filter((f) => fs.statSync(path.join(DEPLOY, f)).isFile() && f !== 'README.md');
     for (const f of files) expect(text, f).toContain(`\`${f}\``);
+  });
+
+  it('both manual checklists try a real New project → Template → haluworld (only production clones it from GitHub)', () => {
+    const text = read('README.md');
+    const checklists = [...text.matchAll(/\*\*(?:Manual checklist|Checklist)\*\*[^\n]*\n\n((?:- \[ \][^\n]*\n(?: {6}[^\n]*\n)*)+)/g)].map((m) => m[1].replace(/\s+/g, ' '));
+    expect(checklists).toHaveLength(2);
+    for (const list of checklists) {
+      expect(list).toMatch(/New project → Template → haluworld/);
+      expect(list).toMatch(/`git remote` prints nothing/);
+      expect(list).toMatch(/the first Push asks where to send it/);
+    }
   });
 
   it('every block that runs sudo is marked "Needs the host owner\'s approval." right before it', () => {

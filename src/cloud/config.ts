@@ -21,7 +21,12 @@
  *     backend's loopback rule applies to every other `github:` block, also one given next to `auth: password`. With
  *     `password` the public host must also work as an e-mail domain (`emailHostOf` of src/cloud/workspace/home.ts: a
  *     password user's `user.email` is `<login>@<public host>`, spec §13.4) — an underscore, which the URL parser
- *     accepts, is refused (`cloudConfigProblem`, also for a configuration built in code), not at every workspace start.
+ *     accepts, is refused (`cloudConfigProblem`, also for a configuration built in code), not at every workspace start;
+ *   - `project_templates` (spec §13.8 New project from a template): at most 20 `{id, title, description, repo, branch?}`
+ *     (unknown keys refused): `id` a slug, unique, never `empty`; `title` ≤ 80 and `description` ≤ 500 characters;
+ *     `repo` by `templateRepoProblem` (https://; http:// only on a loopback host with `insecure_dev`), a `repo` holding
+ *     `<` or `>` named as the example's placeholder not filled in; `branch` `isValidBranchName`. Absent → `[]`.
+ *     `cloudConfigProblem` re-checks a list built in code (the harness, `halugraph-cloud dev`).
  *
  * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`;
  * with `auth: password` only `session-key` — the client secret is neither needed nor loaded); the `HALUGRAPH_DEV_*`
@@ -36,10 +41,13 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { parseDocument } from 'yaml';
-import { previewHostId } from '../shared/cloudNames';
+import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
+import { isValidBranchName, isValidSlug, previewHostId } from '../shared/cloudNames';
 import { HALUGRAPH_VERSION } from '../shared/version';
-import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig } from './contracts';
+import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
+import { isLoopbackHost, LABEL_RE } from './loopback';
+import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
 import { emailHostOf } from './workspace/home';
 
 export class CloudConfigError extends Error {
@@ -160,19 +168,8 @@ function parseListen(raw: string): ListenConfig {
   return { kind: 'tcp', host, port };
 }
 
-/**
- * A loopback host: `localhost` and `*.localhost` (RFC 6761), 127.0.0.0/8, `::1` (brackets, letter case and a trailing
- * dot do not matter). Everything else — real names, other addresses — is not.
- */
-export function isLoopbackHost(raw: string): boolean {
-  let host = raw.trim().toLowerCase();
-  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
-  if (host.endsWith('.')) host = host.slice(0, -1);
-  if (host === '') return false;
-  if (net.isIPv6(host)) return host === '::1' || host === '0:0:0:0:0:0:0:1';
-  if (net.isIPv4(host)) return host.startsWith('127.');
-  return host === 'localhost' || (host.endsWith('.localhost') && host.split('.').every((l) => LABEL_RE.test(l)));
-}
+// `isLoopbackHost` lives in the leaf module loopback.ts (templateRepo.ts uses it too); re-exported for the callers
+export { isLoopbackHost };
 
 /**
  * The `github:` block of `auth: password` when cloud.yaml has none (spec §13.3 Password sign-in): nothing in password
@@ -214,8 +211,6 @@ function processGithubProblem(github: CloudConfig['github'], auth: CloudConfig['
   return null;
 }
 
-const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-
 /** The host's site, conservatively: its last two labels (an IP: itself). Same site ⇔ equal. */
 function siteOf(host: string): string {
   if (net.isIP(host)) return host;
@@ -252,7 +247,89 @@ const TOP_KEYS = [
   'capacity',
   'idle',
   'sessions',
+  'project_templates',
 ] as const;
+
+/** At most this many `project_templates` (spec §13.8). */
+export const MAX_PROJECT_TEMPLATES = 20;
+const TEMPLATE_KEYS = ['id', 'title', 'description', 'repo', 'branch'] as const;
+const TEMPLATES_LIST = `"project_templates" must be a list of templates (${TEMPLATE_KEYS.join(', ')})`;
+const TEMPLATES_MANY = `"project_templates" has more than ${MAX_PROJECT_TEMPLATES} templates`;
+const templateMapping = (i: number) => `"project_templates[${i}]" must be a mapping (${TEMPLATE_KEYS.join(', ')})`;
+
+/** The id of `project_templates[i]`: a slug, never `empty`, not in `seen` (then added). null when fine. */
+function templateIdProblem(id: unknown, i: number, seen: Set<string>): string | null {
+  const where = `project_templates[${i}].id`;
+  if (typeof id !== 'string' || id === '') return `"${where}" must be a non-empty text`;
+  if (!isValidSlug(id)) return `"${where}" must be a short name: lower-case letters, digits and hyphens (like a project name)`;
+  if (id === RESERVED_TEMPLATE_ID) return `"${where}" "${RESERVED_TEMPLATE_ID}" is reserved for the built-in Empty project`;
+  if (seen.has(id)) return `"${where}" ${id} is used twice`;
+  seen.add(id);
+  return null;
+}
+
+/**
+ * The rules of one `project_templates` entry after its id (spec §13.8), in the order of the file's keys: the title
+ * (≤ 80 characters) and description (≤ 500), the repository (the placeholder of the example first, then
+ * `templateRepoProblem`) and the branch. null when fine.
+ */
+function templateEntryProblem(t: ProjectTemplateConfig, i: number, insecureDev: boolean): string | null {
+  const where = `project_templates[${i}]`;
+  const text = (key: 'title' | 'description', max: number): string | null => {
+    const v: unknown = t[key];
+    if (typeof v !== 'string' || v === '') return `"${where}.${key}" must be a non-empty text`;
+    if (hasControl(v)) return `"${where}.${key}" contains a control character`;
+    if ([...v].length > max) return `"${where}.${key}" must be at most ${max} characters`;
+    return null;
+  };
+  const textProblem = text('title', 80) ?? text('description', 500);
+  if (textProblem) return textProblem;
+  if (typeof t.repo !== 'string' || t.repo === '') return `"${where}.repo" must be a non-empty text`;
+  // before the URL rules: a URL parser would percent-encode the "<" of the shipped example into a valid URL
+  if (isTemplatePlaceholder(t.repo)) return `"${where}.repo" (${t.id}) still holds a placeholder (<…>): fill in the template repository's https:// URL, or delete the entry`;
+  const repoProblem = templateRepoProblem(t.repo, { allowHttp: insecureDev });
+  if (repoProblem) return `"${where}.repo" ${repoProblem}`;
+  if (t.branch !== undefined && (typeof t.branch !== 'string' || !isValidBranchName(t.branch))) return `"${where}.branch" is not a valid branch name`;
+  return null;
+}
+
+/** `project_templates` of cloud.yaml → the entries (spec §13.8); throws with the first problem. */
+function parseProjectTemplates(root: Obj, insecureDev: boolean): ProjectTemplateConfig[] {
+  const raw = root.project_templates;
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) fail(TEMPLATES_LIST);
+  if (raw.length > MAX_PROJECT_TEMPLATES) fail(TEMPLATES_MANY);
+  const seen = new Set<string>();
+  return raw.map((entry: unknown, i): ProjectTemplateConfig => {
+    const where = `project_templates[${i}]`;
+    if (!isObj(entry)) fail(templateMapping(i));
+    for (const k of Object.keys(entry)) if (!(TEMPLATE_KEYS as readonly string[]).includes(k)) fail(`unknown key "${where}.${k}"`);
+    const id = str(entry, 'id', `${where}.id`);
+    const idProblem = templateIdProblem(id, i, seen);
+    if (idProblem) fail(idProblem);
+    const t: ProjectTemplateConfig = { id, title: str(entry, 'title', `${where}.title`), description: str(entry, 'description', `${where}.description`), repo: str(entry, 'repo', `${where}.repo`) };
+    if (entry.branch !== undefined && entry.branch !== null) t.branch = str(entry, 'branch', `${where}.branch`);
+    const problem = templateEntryProblem(t, i, insecureDev);
+    if (problem) fail(problem);
+    return t;
+  });
+}
+
+/** `cloudConfigProblem`'s part for `projectTemplates` (a configuration built in code: harness, dev). */
+function projectTemplatesProblem(list: unknown, insecureDev: boolean): string | null {
+  if (list === undefined) return null;
+  if (!Array.isArray(list)) return TEMPLATES_LIST;
+  if (list.length > MAX_PROJECT_TEMPLATES) return TEMPLATES_MANY;
+  const seen = new Set<string>();
+  for (let i = 0; i < list.length; i++) {
+    const t: unknown = list[i];
+    if (!isObj(t)) return templateMapping(i);
+    for (const k of Object.keys(t)) if (!(TEMPLATE_KEYS as readonly string[]).includes(k)) return `unknown key "project_templates[${i}].${k}"`;
+    const problem = templateIdProblem(t.id, i, seen) ?? templateEntryProblem(t as unknown as ProjectTemplateConfig, i, insecureDev);
+    if (problem) return problem;
+  }
+  return null;
+}
 
 export interface ParseConfigOptions {
   /** The halugraph version of this gateway (default: the bundle's). */
@@ -412,6 +489,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     absoluteDays: num(se, 'absolute_days', 'sessions.absolute_days', 14, { min: 0, max: 100_000, minExclusive: true }),
     perUser: num(se, 'per_user', 'sessions.per_user', 20, { min: 1, max: 10_000, int: true }),
   };
+  const projectTemplates = parseProjectTemplates(root, insecureDev);
 
   const config: CloudConfig = {
     publicUrl,
@@ -433,6 +511,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     capacity,
     idle,
     sessions,
+    projectTemplates,
     version: o.version ?? devReleaseName(),
   };
   const problem = cloudConfigProblem(config);
@@ -488,7 +567,7 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
     if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
-  return passwordEmailHostProblem(c.auth, c.publicUrl);
+  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev);
 }
 
 /** The release name when running from the sources: `<version>-dev`. */

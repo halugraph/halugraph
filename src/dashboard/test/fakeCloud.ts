@@ -1,7 +1,13 @@
 /**
  * An in-memory gateway for the dashboard's jsdom tests: every `CloudApi` method is a `vi.fn` over a small model
  * (projects, sessions, repositories, operations, the admin overview and audit log). `failNext(method, error)`
- * makes the next call of a method reject. Operations finish after `opPolls` polls.
+ * makes the next call of a method reject. Operations finish after `opPolls` polls (read at every poll: raise it to
+ * hold an operation running, lower it to let it end).
+ *
+ * New project from a template (spec §13.8): `state.me.projectTemplates` (`makeTemplates()`) are the offered ones; a
+ * create with `template` answers like the gateway — an id that is not offered → 400 `unknown-template`, a second one
+ * while one runs → 409 `busy` — and its operation steps through "Starting your workspace…" → "Downloading the template
+ * “<title>”…" → done (the new project) or, when `state.templateOutcome` is set, failed with that error.
  */
 import type {
   AdminOverviewResponse,
@@ -9,6 +15,7 @@ import type {
   CloudMeResponse,
   CloudOperation,
   CloudProject,
+  CloudProjectTemplate,
   CloudSessionInfo,
   GithubReposResponse,
 } from '../../shared/cloudApi';
@@ -58,6 +65,21 @@ export function makeMe(extra: Partial<CloudMeResponse> = {}): CloudMeResponse {
     ...extra,
   };
 }
+
+/** Two templates as `GET /_/api/me` lists them (the gateway never sends their URLs). */
+export function makeTemplates(): CloudProjectTemplate[] {
+  return [
+    { id: 'haluworld', title: 'haluworld', description: 'Hello, world: a small halugraph project to start from.' },
+    { id: 'synth-starter', title: 'Synth starter', description: 'One oscillator, one filter, one output — play it in the preview.' },
+  ];
+}
+
+/** The gateway's texts of a failed template create (design §3), for `state.templateOutcome`. */
+export const TEMPLATE_UNAVAILABLE = {
+  code: 'template-unavailable',
+  message: 'the template “haluworld” could not be downloaded',
+  hint: 'Try again in a minute. If it keeps failing, tell the administrator — its repository may have moved or become private.',
+} as const;
 
 export function makeSessions(): CloudSessionInfo[] {
   return [
@@ -114,6 +136,8 @@ export interface FakeCloud {
     auditPageSize: number;
     /** *(auth: password)* login → password of `passwordSignIn`. */
     passwords: Record<string, string>;
+    /** Set: the next template creates fail with this error (the gateway's message / hint); null: they succeed. */
+    templateOutcome: { code: string; message: string; hint?: string } | null;
   };
   failNext(method: Methods, error: Error): void;
   /** Polls before an operation is done. */
@@ -131,10 +155,13 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     audit: makeAudit(7),
     auditPageSize: 3,
     passwords: { alice: 'alice-demo', bob: 'bob-demo' },
+    templateOutcome: null,
   };
   const failures = new Map<Methods, Error>();
-  const ops = new Map<string, { op: CloudOperation; polls: number; finish: () => CloudOperation }>();
+  const ops = new Map<string, { op: CloudOperation; polls: number; finish: () => CloudOperation; progress?: (polls: number) => string }>();
   let opCounter = 0;
+  /** The running create from a template (the gateway allows one per user, spec §13.8). */
+  let templateRunning: string | null = null;
   const fake = { opPolls: 1 } as FakeCloud;
   const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   const findProject = (slug: string) => {
@@ -142,9 +169,13 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     if (!p) throw new CloudApiError(404, `no project ${slug}`);
     return p;
   };
-  const startOp = (kind: CloudOperation['kind'], finish: () => Partial<CloudOperation>): CloudOperation => {
-    const op: CloudOperation = { id: `op${++opCounter}`, kind, state: 'running', startedAt: '2026-10-01T12:00:00Z', progress: 'Starting…' };
-    ops.set(op.id, { op, polls: 0, finish: () => ({ ...op, state: 'done', endedAt: '2026-10-01T12:00:05Z', progress: undefined, ...finish() }) });
+  const startOp = (
+    kind: CloudOperation['kind'],
+    finish: () => Partial<CloudOperation>,
+    o: { progress?: (polls: number) => string; extra?: Partial<CloudOperation> } = {},
+  ): CloudOperation => {
+    const op: CloudOperation = { id: `op${++opCounter}`, kind, state: 'running', startedAt: '2026-10-01T12:00:00Z', progress: o.progress?.(0) ?? 'Starting…', ...o.extra };
+    ops.set(op.id, { op, polls: 0, progress: o.progress, finish: () => ({ ...op, state: 'done', endedAt: '2026-10-01T12:00:05Z', progress: undefined, ...finish() }) });
     return clone(op);
   };
 
@@ -164,7 +195,28 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
       state.sessions = [];
     },
     createProject: async (r) => {
+      if (r.template !== undefined && r.template !== null) {
+        const t = (state.me.projectTemplates ?? []).find((x) => x.id === r.template);
+        if (!t) throw new CloudApiError(400, 'that template is not offered here', 'Reload the page and choose another one.', 'unknown-template');
+      }
       if (state.me.projects.some((p) => p.slug === r.slug)) throw new CloudApiError(409, `a project named ${r.slug} exists`);
+      if (r.template !== undefined && r.template !== null) {
+        const t = (state.me.projectTemplates ?? []).find((x) => x.id === r.template)!;
+        if (templateRunning !== null) throw new CloudApiError(409, 'another new project from a template is still being made — wait for it to finish', undefined, 'busy');
+        templateRunning = r.slug;
+        return startOp(
+          'create',
+          () => {
+            templateRunning = null;
+            const outcome = state.templateOutcome;
+            if (outcome) return { state: 'failed', error: { ...outcome } };
+            const project = makeProject(r.slug, { name: r.name ?? r.slug, running: false });
+            state.me.projects.push(project);
+            return { project };
+          },
+          { progress: (polls) => (polls < 1 ? 'Starting your workspace…' : `Downloading the template “${t.title}”…`), extra: { template: t.id } },
+        );
+      }
       return startOp(r.fromRepoId !== undefined ? 'import' : 'create', () => {
         const repo = state.repos.find((x) => x.id === r.fromRepoId);
         const project = makeProject(r.slug, { name: r.name ?? r.slug, running: false, ...(repo ? { target: { owner: repo.owner, repo: repo.repo, htmlUrl: repo.htmlUrl } } : {}) });
@@ -216,7 +268,7 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
       const entry = ops.get(id);
       if (!entry) throw new CloudApiError(404, 'no such operation');
       entry.polls++;
-      if (entry.polls < fake.opPolls) return clone({ ...entry.op, progress: `Working (${entry.polls})…` });
+      if (entry.polls < fake.opPolls) return clone({ ...entry.op, progress: entry.progress?.(entry.polls) ?? `Working (${entry.polls})…` });
       const done = entry.finish();
       entry.finish = () => done;
       return clone(done);

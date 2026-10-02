@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../server/testSpawn';
-import { DEV_AUTH_FILE, DEV_PASSWORD_USERS, DEV_USERS, fileDataDirAuth, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
+import { DEV_AUTH_FILE, DEV_PASSWORD_USERS, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const HARNESS = path.join(HERE, 'testing', 'harness.ts');
@@ -79,6 +79,32 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     f.stop();
     expect(await run).toBe(0);
     expect(f.closed()).toBe(1);
+  });
+
+  it('serves the haluworld sample as a template in both sign-in modes and says so (spec §13.8, §13.11)', async () => {
+    expect(DEV_TEMPLATES).toEqual([
+      {
+        id: 'haluworld',
+        title: 'haluworld',
+        description: 'Hello, world: a small halugraph project to start from (a sample served by this dev server).',
+        content: { kind: 'project', name: 'haluworld', description: 'Hello, world: a small halugraph project to start from.' },
+      },
+    ]);
+    for (const argv of [[], ['--auth', 'password']]) {
+      const f = fakeDeps();
+      const run = runDev(argv, f.deps);
+      await vi.waitFor(() => expect(f.started).toHaveLength(1));
+      await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
+      expect(f.started[0].templates).toEqual(DEV_TEMPLATES);
+      expect(f.started[0].templates).not.toBe(DEV_TEMPLATES); // a copy: the harness may not change the constant
+      expect(f.out).toContain('  Template: haluworld — New project → Template (a sample this dev server serves; the real one is on GitHub)');
+      // every value of the banner starts in the same column
+      const labelled = f.out.filter((l) => /^ {2}[A-Z][A-Za-z ]*:/.test(l));
+      expect(labelled.length).toBeGreaterThanOrEqual(5);
+      for (const l of labelled) expect(/^ {2}[A-Z][A-Za-z ]*: +/.exec(l)![0].length, l).toBe(12);
+      f.stop();
+      expect(await run).toBe(0);
+    }
   });
 
   it('never a real GitHub: no GitHub URL is passed (the harness starts the fake one)', async () => {

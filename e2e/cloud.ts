@@ -31,6 +31,11 @@
  * `cloud.passwordSignIn` sends one attempt as the screen does. Push then runs in the workspace (spec §13.8): a bare
  * repository anywhere in the test's world is a remote the workspace's own git reaches.
  *
+ * `startCloud({ templates })` (spec §13.8 New project from a template): the harness serves each template's repository
+ * over anonymous, read-only smart HTTP on loopback (`HarnessTemplate.content`: a halugraph project, plain files, or
+ * nothing at the URL) and lists them in cloud.yaml `project_templates` (http:// on loopback, as `insecure_dev` allows);
+ * `cloud.templateGitUrl` is that server (null without templates).
+ *
  * The gateway process runs with `UV_THREADPOOL_SIZE=8`, as in production (spec §13.3: password checks never hold up
  * its file I/O); `startCloud` checks the ready line says so. Workspaces never get it.
  *
@@ -50,7 +55,7 @@ import { fileURLToPath } from 'node:url';
 import { hashPasswordSync } from '../src/cloud/auth/passwords';
 import type { CloudConfig } from '../src/cloud/contracts';
 import type { FakeGithub, FakeInstallation } from '../src/cloud/testing/fakeGithub';
-import type { CloudHarness } from '../src/cloud/testing/harness';
+import type { CloudHarness, HarnessTemplate } from '../src/cloud/testing/harness';
 import { removeTreeSync } from '../src/server/testSpawn';
 import { STORAGE_SCOPE_META } from '../src/shared/api';
 import { TUTORIAL_STORAGE_KEY, installFakeAgents, launchServer, requestStop, waitForExit, type FakeAgents, type FakeAgentsOptions, type LaunchRecord } from './project';
@@ -143,6 +148,11 @@ export interface StartCloudOptions {
    * within seconds instead of at the first round a minute after the start.
    */
   idleIntervalMs?: number;
+  /**
+   * Project templates the cloud offers (spec §13.8 New project from a template): the harness serves their repositories
+   * (anonymous smart HTTP on 127.0.0.1) and puts them into cloud.yaml `project_templates`, in this order.
+   */
+  templates?: HarnessTemplate[];
   /** The run's leftover ledger (default `HALUGRAPH_E2E_LEDGER`) and the test's title (named when something leaks). */
   ledger?: string;
   label?: string;
@@ -171,8 +181,8 @@ export interface CloudApiSession {
   post(path: string, body?: unknown, headers?: Record<string, string>): Promise<CloudResponse>;
   put(path: string, body?: unknown, headers?: Record<string, string>): Promise<CloudResponse>;
   del(path: string, body?: unknown, headers?: Record<string, string>): Promise<CloudResponse>;
-  /** `POST /_/api/projects {slug, name?}` and wait for the operation → the `CloudProject`. */
-  createProject(slug: string, extra?: { name?: string; description?: string; fromRepoId?: number }): Promise<any>;
+  /** `POST /_/api/projects {slug, name?, …}` and wait for the operation → the `CloudProject` (`template`: spec §13.8). */
+  createProject(slug: string, extra?: { name?: string; description?: string; fromRepoId?: number; template?: string }): Promise<any>;
   /** `GET /_/api/me`. */
   me(): Promise<any>;
   /** Poll `/_/api/operations/<id>` (or a project's git operation path) until it ended → the operation. */
@@ -212,6 +222,8 @@ export interface Cloud {
   aclPath: string;
   /** The fake GitHub's bare repositories, `<gitRoot>/<owner>/<repo>.git` (with `auth: 'password'` a folder of the harness's). */
   gitRoot: string;
+  /** The templates' git server (`<url>/templates/<id>.git`, anonymous, read-only); null without `templates`. */
+  templateGitUrl: string | null;
   users: readonly CloudUserSpec[];
   /** `<id>.hlgpv.localhost:<port>` */
   previewHost(previewId: string): string;
@@ -269,6 +281,7 @@ interface ServeSpec {
   uiDir: string;
   dashboardDir: string;
   idleIntervalMs?: number;
+  templates?: HarnessTemplate[];
 }
 
 /** What the gateway process reports once it listens. */
@@ -281,6 +294,9 @@ interface ServeInfo {
   aclPath: string;
   /** The gateway process's UV_THREADPOOL_SIZE (null: libuv's default of 4). */
   threadpoolSize: string | null;
+  /** The templates' git server and its folder (null without templates). */
+  templateGitUrl: string | null;
+  templateGitRoot: string | null;
 }
 
 /**
@@ -465,6 +481,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       uiDir,
       dashboardDir,
       ...(opts.idleIntervalMs !== undefined ? { idleIntervalMs: opts.idleIntervalMs } : {}),
+      ...(opts.templates !== undefined ? { templates: opts.templates } : {}),
     };
     const specFile = join(world, 'spec.json');
     writeFileSync(specFile, JSON.stringify(spec, null, 2));
@@ -646,6 +663,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     dataDir: info.dataDir,
     aclPath: info.aclPath,
     gitRoot: info.gitRoot,
+    templateGitUrl: info.templateGitUrl,
     users,
     previewHost: (id) => `${id}.${PREVIEW_DOMAIN}:${port}`,
     previewOrigin: (id) => `http://${id}.${PREVIEW_DOMAIN}:${port}`,
@@ -722,8 +740,9 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
           const exited = waitForExit(launched.child, STOP_TIMEOUT_MS);
           requestStop(launched.child, launched.url);
           await exited;
-          // the harness removed its own temp folder; a gateway that had to be killed could not
+          // the harness removed its own temp folders; a gateway that had to be killed could not
           if (existsSync(dirname(info.gitRoot))) removeTreeSync(dirname(info.gitRoot));
+          if (info.templateGitRoot && existsSync(info.templateGitRoot)) removeTreeSync(info.templateGitRoot);
           removeTreeSync(world);
         })();
       }
@@ -909,6 +928,7 @@ async function serve(specFile: string): Promise<void> {
       uiDir: spec.uiDir,
       dashboardDir: spec.dashboardDir,
       ...(spec.idleIntervalMs !== undefined ? { idleIntervalMs: spec.idleIntervalMs } : {}),
+      ...(spec.templates !== undefined ? { templates: spec.templates } : {}),
       log,
     };
     // (two calls: the harness's type says whether there is a fake GitHub)
@@ -920,12 +940,14 @@ async function serve(specFile: string): Promise<void> {
   }
   const h = harness;
   // the harness's own temp folder (fake GitHub repositories, its git home): gone however this process ends
-  const ownTemp = dirname(h.gitRoot);
+  const ownTemp = [dirname(h.gitRoot), ...(h.templateGit ? [h.templateGit.root] : [])];
   process.on('exit', () => {
-    try {
-      rmSync(ownTemp, { recursive: true, force: true });
-    } catch {
-      // best effort; the test side removes it too
+    for (const dir of ownTemp) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // best effort; the test side removes it too
+      }
     }
   });
   let stopping = false;
@@ -936,7 +958,17 @@ async function serve(specFile: string): Promise<void> {
       .catch((e) => console.error(`halugraph-cloud e2e: stopping failed: ${(e as Error).message}`))
       .finally(() => process.exit(0));
   };
-  const info: ServeInfo = { url: h.url, port: h.port, githubUrl: h.github?.url ?? '', gitRoot: h.gitRoot, dataDir: h.dataDir, aclPath: h.aclPath, threadpoolSize: process.env.UV_THREADPOOL_SIZE || null };
+  const info: ServeInfo = {
+    url: h.url,
+    port: h.port,
+    githubUrl: h.github?.url ?? '',
+    gitRoot: h.gitRoot,
+    dataDir: h.dataDir,
+    aclPath: h.aclPath,
+    threadpoolSize: process.env.UV_THREADPOOL_SIZE || null,
+    templateGitUrl: h.templateGit?.url ?? null,
+    templateGitRoot: h.templateGit?.root ?? null,
+  };
   console.log(`${READY_PREFIX}${JSON.stringify(info)}`);
   console.log(`halugraph-cloud e2e: listening on ${h.url}/`);
   ready = true;

@@ -14,10 +14,19 @@
  * must be in its plain form (`controlTarget`).
  *
  * Bundles (pull, import) are saved to `~/.halugraph-tmp/bundle-XXXXXX/` on the home volume (not the /tmp tmpfs).
- * At start, the expired trash, staging folders a crash left in `~/projects` and old bundles are listed before
- * the listener opens and removed in the background after it (a large tree never delays readiness).
+ * At start, the expired trash, staging folders a crash left in `~/projects` (`.import-*`, `.creating-*`,
+ * `.template-*`) and old bundles are listed before the listener opens and removed in the background after it (a
+ * large tree never delays readiness).
  *
- * On SIGTERM (and `POST /control/shutdown`) every project server is stopped in parallel, then it exits.
+ * `POST /control/projects/template` (spec §13.8 New project from a template) clones a template's repository into a
+ * staging folder (templates.ts: the URL checked again, git with a clean environment, bounded in time and size, checked
+ * like an import) and renames it into `~/projects/<slug>`. It is a route of its own — an older supervisor answers it
+ * 405 without a code (the gateway's `outdated`) instead of making an empty project from a field it ignores. While a
+ * clone runs its name is taken: a create, an import, a rename to or from it and a second clone into it answer 409
+ * `exists` at once instead of waiting minutes behind the clone's lock (and running after the gateway gave up on them).
+ *
+ * On SIGTERM (and `POST /control/shutdown`) every running template clone is stopped (git's process group killed, the
+ * staging folder removed) and every project server is stopped in parallel, then it exits.
  */
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -30,7 +39,8 @@ import { finished } from 'node:stream/promises';
 import { rmrf } from '../../server/fsutil';
 import { isValidSlug } from '../../shared/cloudNames';
 import { detectRunningInstance } from '../../server/instance';
-import type { Clock, SupervisorActivity, SupervisorProject } from '../contracts';
+import type { Clock, SupervisorActivity, SupervisorProject, TemplateSource } from '../contracts';
+import { templateRepoProblem } from '../templateRepo';
 import { cloudCommand } from '../entry';
 import { HttpError, readJsonBody, sendError, sendJson } from '../gateway/respond';
 import { branchCommit, cloneBundle, openBundle, setTracking } from './gitOps';
@@ -59,6 +69,7 @@ import {
   type SupervisorUsage,
 } from './protocol';
 import { proxyHttp, proxyUpgrade, writeRawResponse } from './proxy';
+import type { TemplateLimits } from './templates';
 import { ProjectRunner, type CommandFor, type ProjectServerSpec, type RunningProject } from './runner';
 import { CachedMeasure, walkUsage } from './usage';
 import { isInside } from '../../server/paths';
@@ -94,7 +105,12 @@ export interface SupervisorOptions {
   pollMs?: number;
   /** Called once `POST /control/shutdown` has been answered and everything stopped. */
   onShutdown?: () => void;
+  /** The bounds of a template clone (default `TEMPLATE_LIMITS`; tests lower them). */
+  templateLimits?: Partial<TemplateLimits>;
 }
+
+/** How long a shutdown waits for running template clones to stop and clean up. */
+const CLONE_STOP_WAIT_MS = 10_000;
 
 export interface RunningSupervisor {
   port: number;
@@ -314,6 +330,15 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const locks = new KeyedLocks();
   let ownActivityAt: string | null = null;
   let shutdownRequested = false;
+  /** Aborted when the supervisor closes: running template clones stop (and remove their staging folders). */
+  const closingSignal = new AbortController();
+  const clones = new Set<Promise<unknown>>();
+  /** The names template clones are being made into (taken until the clone ends, see the module header). */
+  const cloning = new Set<string>();
+  const refuseCloning = (...slugs: string[]): void => {
+    const slug = slugs.find((s) => cloning.has(s));
+    if (slug !== undefined) throw new ProjectError(409, `a project named "${slug}" is being made from a template`, 'exists', 'Choose another name.');
+  };
   const noteActivity = (): void => {
     ownActivityAt = new Date(clock.now()).toISOString();
   };
@@ -407,6 +432,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     if (b.name !== undefined && (typeof b.name !== 'string' || b.name.length > 200)) throw new ProjectError(400, 'invalid name', 'bad-request');
     if (b.description !== undefined && (typeof b.description !== 'string' || b.description.length > 10_000)) throw new ProjectError(400, 'invalid description', 'bad-request');
     const slug = b.slug;
+    refuseCloning(slug);
     await locks.run([slug], () => dirs.create(slug, { name: b.name as string | undefined, description: b.description as string | undefined }));
     noteActivity();
     usage.invalidate();
@@ -422,6 +448,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     try {
       const bundle = path.join(tmp, 'in.bundle');
       await saveBody(req, bundle, maxBundle);
+      refuseCloning(slug);
       await locks.run([slug], async () => {
         const entry = dirs.entryPath(slug);
         const taken = async (): Promise<boolean> => fsp.lstat(entry).then(() => true, () => false);
@@ -445,6 +472,39 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     sendJson(res, 200, await projectInfo(slug));
   });
 
+  route('POST', /^\/control\/projects\/template$/, async (req, res) => {
+    const b = await json(req);
+    const bad = (what: string) => new ProjectError(400, what, 'bad-request');
+    if (typeof b.slug !== 'string' || !isValidSlug(b.slug)) throw bad('invalid project name');
+    if (b.name !== undefined && (typeof b.name !== 'string' || b.name.length > 200)) throw bad('invalid name');
+    if (b.description !== undefined && (typeof b.description !== 'string' || b.description.length > 10_000)) throw bad('invalid description');
+    const t = b.template;
+    if (typeof t !== 'object' || t === null || Array.isArray(t)) throw bad('invalid template');
+    const { id, url, branch, insecureHttp } = t as Record<string, unknown>;
+    if (typeof id !== 'string' || !isValidSlug(id)) throw bad('invalid template id');
+    if (insecureHttp !== undefined && typeof insecureHttp !== 'boolean') throw bad('invalid template: insecureHttp');
+    const urlProblem = typeof url === 'string' ? templateRepoProblem(url, { allowHttp: insecureHttp === true }) : 'is missing';
+    if (urlProblem !== null || typeof url !== 'string') throw bad(`invalid template: the repository ${urlProblem}`);
+    if (branch !== undefined && !checkBranch(branch)) throw bad('invalid branch name');
+    const template: TemplateSource = { id, url, ...(branch !== undefined ? { branch } : {}), ...(insecureHttp === true ? { insecureHttp: true } : {}) };
+    const slug = b.slug;
+    const r = { ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.description !== undefined ? { description: b.description as string } : {}), template };
+    refuseCloning(slug);
+    cloning.add(slug);
+    const job = locks.run([slug], () => dirs.createFromTemplate(slug, r, { signal: closingSignal.signal, ...(o.templateLimits ? { limits: o.templateLimits } : {}) }));
+    const tracked = job.catch(() => undefined);
+    clones.add(tracked);
+    try {
+      await job;
+    } finally {
+      clones.delete(tracked);
+      cloning.delete(slug);
+    }
+    noteActivity();
+    usage.invalidate();
+    sendJson(res, 200, await projectInfo(slug));
+  });
+
   route('GET', /^\/control\/projects\/([^/]+)$/, async (_req, res, [slug]) => {
     const p = await projectInfo(slug);
     if (!p) throw new ProjectError(404, `no project named "${slug.slice(0, 60)}"`, 'not-found');
@@ -455,6 +515,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     const b = await json(req);
     const to = b.to;
     if (typeof to !== 'string' || !isValidSlug(to)) throw new ProjectError(400, 'invalid new project name', 'bad-request');
+    refuseCloning(slug, to);
     await locks.run([slug, to], async () => {
       const root = await mustResolve(slug);
       await refuseIfRunningElsewhere(slug, root);
@@ -723,6 +784,13 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     closing ??= (async () => {
       clearInterval(purgeTimer);
       server.close();
+      // template clones stop first (git killed, staging folders removed): nothing is left half made
+      closingSignal.abort();
+      if (clones.size > 0) {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([Promise.all([...clones]), new Promise<void>((r) => (timer = setTimeout(r, CLONE_STOP_WAIT_MS)))]);
+        clearTimeout(timer);
+      }
       await runner.stopAll().catch((err: Error) => log(`supervisor: stopping project servers failed: ${err.message}`));
       server.closeIdleConnections();
       const force = setTimeout(() => server.closeAllConnections(), 2000);

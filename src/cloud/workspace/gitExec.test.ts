@@ -35,6 +35,23 @@ describe('gitExec', () => {
     await new Promise((r) => setTimeout(r, 1300));
     await expect(fsp.stat(marker)).rejects.toThrow(); // the alias's shell died with git
   });
+  it.skipIf(process.platform === 'win32')('runGit with a signal: an abort kills git\'s process group and reports aborted (POSIX process groups — cloud mode is Linux-only (spec §13))', async () => {
+    const marker = path.join(dir, 'survived');
+    const ac = new AbortController();
+    const started = runGit(['-c', `alias.wait=!sleep 1 && touch '${marker}'`, 'wait'], { cwd: dir, signal: ac.signal, timeoutMs: 60_000 });
+    setTimeout(() => ac.abort(), 100);
+    const r = await started;
+    expect(r).toMatchObject({ aborted: true, timedOut: false });
+    expect(r.code).not.toBe(0);
+    await new Promise((res) => setTimeout(res, 1300));
+    await expect(fsp.stat(marker)).rejects.toThrow(); // the alias's shell died with git
+    // an already aborted signal never starts git
+    const before = await runGit(['init', '--quiet', 'never'], { cwd: dir, signal: AbortSignal.abort() });
+    expect(before).toEqual({ code: null, stdout: '', stderr: '', timedOut: false, aborted: true });
+    await expect(fsp.stat(path.join(dir, 'never'))).rejects.toThrow();
+    // without a signal (every existing caller) nothing changes: aborted is false
+    expect((await runGit(['--version'], { cwd: dir })).aborted).toBe(false);
+  });
   it('gitErrorLine keeps the last line, at most 300 characters', () => {
     expect(gitErrorLine('hint: a\nfatal: the real problem\n\n')).toBe('fatal: the real problem');
     expect(gitErrorLine('')).toBe('git failed');

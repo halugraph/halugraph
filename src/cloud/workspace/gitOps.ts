@@ -12,7 +12,7 @@ import type { Readable } from 'node:stream';
 import { isValidBranchName } from '../../shared/cloudNames';
 import { BlobBatchReader, LsTreeLinkReader, bytesToText, checkTreeLinks, type TreeLink } from '../../shared/treeLinks';
 import { rmrf } from '../../server/fsutil';
-import { gitErrorLine, killGit, runGit, spawnGit } from './gitExec';
+import { gitErrorLine, killGit, runGit, spawnGit, type GitRunResult } from './gitExec';
 import { ProjectError } from './projects';
 import { isSha } from './protocol';
 import path from 'node:path';
@@ -52,19 +52,99 @@ export function openBundle(root: string, branch: string, env?: NodeJS.ProcessEnv
   };
 }
 
-/** The hint of a refused link. */
+/** The hint of a refused link (import). */
 const LINK_FIX = 'Links in a project must point to files inside it. Remove or change the link on GitHub, then import again.';
+
+/** What `verifyAndCheckout` checks a fresh clone with, and how it words a refusal (import: 400; template: 422). */
+export interface VerifyOptions {
+  /** The fresh repository (cloned with `--no-checkout`; it holds nothing but what was fetched). */
+  dest: string;
+  env?: NodeJS.ProcessEnv;
+  /** Each git's limit (a function: asked before each step — what is left of a budget). */
+  timeoutMs: number | (() => number);
+  /** `-c` pairs before every git (at least `core.hooksPath=/dev/null`). */
+  config: readonly string[];
+  /** "the bundle" / "the template": the subject of the messages. */
+  what: string;
+  /** The message when HEAD names no commit. */
+  noCommit: string;
+  /** The error of a failed check (import: 400 bad-request; template: 422 template-invalid). */
+  invalid: (message: string, hint?: string) => ProjectError;
+  /** The refusal when the checkout has no regular `.hlg` at its root (409 not-a-project). */
+  notAProject: () => ProjectError;
+  /** The hint of a refused link. */
+  linkFix: string;
+  /** Stops every git it runs (killGit). */
+  signal?: AbortSignal;
+  /** A git that timed out or was stopped → this error instead of the step's own (template: 504 / 503). */
+  stopped?: (r: { timedOut: boolean; aborted: boolean }) => ProjectError | null;
+  /** After the commit is known, before its links are checked (template: the tree's size limits). */
+  beforeCheckout?: (sha: string) => Promise<void>;
+  /**
+   * Runs the checkout: `checkout(signal)` is `git reset --hard`, stopped by that signal (template: a watchdog over what
+   * it writes — the repository's own `.gitattributes` decide how large its files become). Default: run it as is.
+   */
+  watchCheckout?: (checkout: (signal: AbortSignal) => Promise<GitRunResult>) => Promise<GitRunResult>;
+}
+
+/**
+ * The checks every fetched repository passes before anything of it is written to the working tree (spec §13.8 —
+ * shared by the import and a new project from a template): `git fsck --no-progress --no-dangling --strict` (every
+ * object the fresh clone holds), the fetched commit (`HEAD^{commit}`), `beforeCheckout`, its symbolic links
+ * (`treeLinks` + `checkTreeLinks`), only then `git reset --hard <sha>` (through `watchCheckout`), and a regular `.hlg`
+ * at the root. → the sha.
+ * The caller removes `dest` on a failure.
+ */
+export async function verifyAndCheckout(o: VerifyOptions): Promise<string> {
+  const limit = (): number => (typeof o.timeoutMs === 'function' ? Math.max(1, o.timeoutMs()) : o.timeoutMs);
+  const run = async (args: readonly string[], signal = o.signal) => {
+    const r = await runGit([...o.config, ...args], { cwd: o.dest, env: o.env, timeoutMs: limit(), signal });
+    const stop = r.timedOut || r.aborted ? (o.stopped?.(r) ?? null) : null;
+    if (stop) throw stop;
+    return r;
+  };
+  const fsck = await run(['fsck', '--no-progress', '--no-dangling', '--strict']);
+  if (fsck.code !== 0) throw o.invalid(`${o.what} is not valid: ${gitErrorLine(fsck.stderr) || `git fsck exit ${fsck.code}`}`);
+  const fetched = await run(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
+  const fetchedSha = fetched.stdout.trim();
+  if (fetched.code !== 0 || !isSha(fetchedSha)) throw o.invalid(o.noCommit);
+  await o.beforeCheckout?.(fetchedSha);
+  // D7: no symbolic link of the fetched commit may point outside the project (a planted preview build reading
+  // ~/.claude/.credentials.json) — checked on the tree, before anything is checked out
+  let links: TreeLink[];
+  try {
+    links = await treeLinks(o.dest, fetchedSha, o.env, limit(), o.signal);
+  } catch (err) {
+    // the listing's own refusals (400 bad-request) are this caller's kind of refusal
+    if (err instanceof ProjectError && err.status === 400 && err.code === 'bad-request') throw o.invalid(err.message, err.hint === `${LINK_FIX} A project needs only a few links.` ? `${o.linkFix} A project needs only a few links.` : err.hint);
+    throw err;
+  }
+  const check = checkTreeLinks(links);
+  if (check.refused) throw o.invalid(`the repository's symbolic links cannot be checked: ${check.refused}`, `${o.linkFix} A project needs only a few links.`);
+  const bad = check.problems[0];
+  if (bad) {
+    const show = (s: string): string => bytesToText(s).slice(0, 200);
+    const more = check.problems.length > 1 ? ` (and ${check.problems.length - 1} more)` : '';
+    throw o.invalid(`the repository has a symbolic link that halugraph does not import: ${show(bad.path)} → ${show(bad.target)} (${bad.reason})${more}`, o.linkFix);
+  }
+  const reset = ['reset', '--hard', '--quiet', fetchedSha];
+  const checkout = o.watchCheckout ? await o.watchCheckout((signal) => run(reset, signal)) : await run(reset);
+  if (checkout.code !== 0) throw o.invalid(`${o.what} cannot be checked out: ${gitErrorLine(checkout.stderr)}`);
+  const hlg = await fsp.lstat(path.join(o.dest, '.hlg')).catch(() => null);
+  if (!hlg?.isFile()) throw o.notAProject();
+  return fetchedSha;
+}
 
 /**
  * Clone `bundle` (branch `branch`) into `dest` (which must not exist), check it is a project, remove `origin`
  * and point `refs/remotes/github/<branch>` at its head. On any failure `dest` is removed.
  *
  * git ≤ 2.47 ignores `transfer.fsckObjects` when it clones a bundle (measured on 2.43, Ubuntu 24.04's git), so the
- * clone is made without a checkout, `git fsck --no-dangling --strict` checks every object it brought (the fresh
- * repository holds nothing else), the fetched commit's symbolic links are checked (`treeLinks`: `git ls-tree -r` +
- * `git cat-file --batch`, then `checkTreeLinks`: a link that is absolute or leaves the project, or *(round 5)* whose
- * name or target has a part over 255 bytes → 400 naming it; a tree with too many links, or too tangled to check in
- * bounded time → 400), and only then is the commit checked out (`git reset --hard <sha>`).
+ * clone is made without a checkout and `verifyAndCheckout` does the rest: `git fsck --no-dangling --strict` checks
+ * every object it brought (the fresh repository holds nothing else), the fetched commit's symbolic links are checked
+ * (`treeLinks`: `git ls-tree -r` + `git cat-file --batch`, then `checkTreeLinks`: a link that is absolute or leaves the
+ * project, or *(round 5)* whose name or target has a part over 255 bytes → 400 naming it; a tree with too many links,
+ * or too tangled to check in bounded time → 400), and only then is the commit checked out (`git reset --hard <sha>`).
  */
 export async function cloneBundle(o: { bundle: string; branch: string; dest: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }): Promise<string> {
   if (!isValidBranchName(o.branch)) throw new ProjectError(400, 'invalid branch name', 'bad-request');
@@ -78,25 +158,17 @@ export async function cloneBundle(o: { bundle: string; branch: string; dest: str
       timeoutMs,
     });
     if (clone.code !== 0) throw new ProjectError(400, `the bundle cannot be imported: ${gitErrorLine(clone.stderr)}`, 'bad-request');
-    const fsck = await runGit([...noHooks, 'fsck', '--no-progress', '--no-dangling', '--strict'], { cwd: o.dest, env: o.env, timeoutMs });
-    if (fsck.code !== 0) throw new ProjectError(400, `the bundle is not valid: ${gitErrorLine(fsck.stderr) || `git fsck exit ${fsck.code}`}`, 'bad-request');
-    const fetched = await runGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: o.dest, env: o.env });
-    const fetchedSha = fetched.stdout.trim();
-    if (fetched.code !== 0 || !isSha(fetchedSha)) throw new ProjectError(400, 'the imported branch has no commit', 'bad-request');
-    // D7: no symbolic link of the fetched commit may point outside the project (a planted preview build reading
-    // ~/.claude/.credentials.json) — checked on the tree, before anything is checked out
-    const check = checkTreeLinks(await treeLinks(o.dest, fetchedSha, o.env, timeoutMs));
-    if (check.refused) throw new ProjectError(400, `the repository's symbolic links cannot be checked: ${check.refused}`, 'bad-request', `${LINK_FIX} A project needs only a few links.`);
-    const bad = check.problems[0];
-    if (bad) {
-      const show = (s: string): string => bytesToText(s).slice(0, 200);
-      const more = check.problems.length > 1 ? ` (and ${check.problems.length - 1} more)` : '';
-      throw new ProjectError(400, `the repository has a symbolic link that halugraph does not import: ${show(bad.path)} → ${show(bad.target)} (${bad.reason})${more}`, 'bad-request', LINK_FIX);
-    }
-    const checkout = await runGit([...noHooks, 'reset', '--hard', '--quiet', fetchedSha], { cwd: o.dest, env: o.env, timeoutMs });
-    if (checkout.code !== 0) throw new ProjectError(400, `the bundle cannot be checked out: ${gitErrorLine(checkout.stderr)}`, 'bad-request');
-    const hlg = await fsp.lstat(path.join(o.dest, '.hlg')).catch(() => null);
-    if (!hlg?.isFile()) throw new ProjectError(409, 'this repository is not a halugraph project (no .hlg file at its root)', 'not-a-project', 'Import a repository that a halugraph project was pushed to.');
+    const fetchedSha = await verifyAndCheckout({
+      dest: o.dest,
+      env: o.env,
+      timeoutMs,
+      config: noHooks,
+      what: 'the bundle',
+      noCommit: 'the imported branch has no commit',
+      invalid: (message, hint) => new ProjectError(400, message, 'bad-request', hint),
+      notAProject: () => new ProjectError(409, 'this repository is not a halugraph project (no .hlg file at its root)', 'not-a-project', 'Import a repository that a halugraph project was pushed to.'),
+      linkFix: LINK_FIX,
+    });
     const remove = await runGit(['remote', 'remove', 'origin'], { cwd: o.dest, env: o.env });
     if (remove.code !== 0) throw new ProjectError(500, `git remote remove failed: ${gitErrorLine(remove.stderr)}`);
     await setTracking(o.dest, o.branch, fetchedSha, o.env);
@@ -114,10 +186,10 @@ export async function cloneBundle(o: { bundle: string; branch: string; dest: str
  * 32 KiB, 16 MiB of names) → 400, the tree refused; at most 4096 bytes of a target are kept (a longer one is
  * refused as too long).
  */
-export async function treeLinks(repo: string, rev: string, env?: NodeJS.ProcessEnv, timeoutMs = 10 * 60_000): Promise<TreeLink[]> {
+export async function treeLinks(repo: string, rev: string, env?: NodeJS.ProcessEnv, timeoutMs = 10 * 60_000, signal?: AbortSignal): Promise<TreeLink[]> {
   const unreadable = (err: unknown): ProjectError => new ProjectError(400, `the repository cannot be read: ${(err as Error).message}`, 'bad-request');
   const tree = new LsTreeLinkReader();
-  await streamGit(['ls-tree', '-r', '-z', '--full-tree', rev], { cwd: repo, env, timeoutMs }, null, (chunk) => tree.push(chunk));
+  await streamGit(['ls-tree', '-r', '-z', '--full-tree', rev], { cwd: repo, env, timeoutMs, signal }, null, (chunk) => tree.push(chunk));
   if (tree.refused !== null) throw new ProjectError(400, `the repository's symbolic links cannot be checked: ${tree.refused}`, 'bad-request', `${LINK_FIX} A project needs only a few links.`);
   try {
     tree.end();
@@ -126,7 +198,7 @@ export async function treeLinks(repo: string, rev: string, env?: NodeJS.ProcessE
   }
   if (tree.links.length === 0) return [];
   const blobs = new BlobBatchReader();
-  await streamGit(['cat-file', '--batch'], { cwd: repo, env, timeoutMs }, `${[...new Set(tree.links.map((l) => l.oid))].join('\n')}\n`, (chunk) => blobs.push(chunk));
+  await streamGit(['cat-file', '--batch'], { cwd: repo, env, timeoutMs, signal }, `${[...new Set(tree.links.map((l) => l.oid))].join('\n')}\n`, (chunk) => blobs.push(chunk));
   try {
     blobs.end();
   } catch (err) {
@@ -141,9 +213,16 @@ export async function treeLinks(repo: string, rev: string, env?: NodeJS.ProcessE
 
 /**
  * Run git, feed `input` to its stdin and hand each stdout chunk to `onData` (returning false: enough read — git is
- * stopped, which is no failure); rejects on a failure (a reader's error → 400).
+ * stopped, which is no failure); rejects on a failure (a reader's error → 400; `onData` may throw its own
+ * ProjectError). An abort of `signal` stops git: 503 "stopped".
  */
-function streamGit(args: readonly string[], o: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number }, input: string | null, onData: (chunk: Buffer) => boolean | void): Promise<void> {
+export function streamGit(
+  args: readonly string[],
+  o: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal },
+  input: string | null,
+  onData: (chunk: Buffer) => boolean | void,
+): Promise<void> {
+  if (o.signal?.aborted) return Promise.reject(new ProjectError(503, 'stopped: the workspace is shutting down'));
   return new Promise((resolve, reject) => {
     const child = spawnGit(args, { cwd: o.cwd, env: o.env, stdin: input !== null });
     let failure: Error | null = null;
@@ -154,6 +233,11 @@ function streamGit(args: readonly string[], o: { cwd: string; env?: NodeJS.Proce
       killGit(child);
     }, o.timeoutMs);
     timer.unref();
+    const onAbort = (): void => {
+      failure ??= new ProjectError(503, 'stopped: the workspace is shutting down');
+      killGit(child);
+    };
+    o.signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout!.on('data', (d: Buffer) => {
       if (failure || stopped) return;
       try {
@@ -176,10 +260,12 @@ function streamGit(args: readonly string[], o: { cwd: string; env?: NodeJS.Proce
     }
     child.on('error', (err) => {
       clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
       reject(err);
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
       if (failure) return reject(failure);
       if (code !== 0 && !stopped) return reject(new ProjectError(400, `the repository cannot be read: ${gitErrorLine(stderr)}`, 'bad-request'));
       resolve();

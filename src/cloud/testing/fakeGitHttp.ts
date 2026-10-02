@@ -3,6 +3,11 @@
  * git-receive-pack}` through `git http-backend` as a CGI, behind Basic auth `x-access-token:<token>` that is
  * valid only for the repository `tokenRepo(token)` names (like an installation token limited to one repository).
  *
+ * `anonymousRead` (spec §13.8 New project from a template, §13.11): a public, read-only server like a public
+ * repository's host — no Authorization needed, only `info/refs?service=git-upload-pack` and `git-upload-pack`;
+ * `git-receive-pack` (also its `info/refs`) answers 403 "Read only.", anything else 404. `startAnonymousGitServer`
+ * serves it on 127.0.0.1 (templates of the harness, `halugraph-cloud dev`, the workspace's template tests).
+ *
  * Repositories are bare folders `<root>/<owner>/<repo>.git`. The handler returns false for any other path, so
  * the fake GitHub can route the rest. http-backend runs with `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`
  * and HOME = the root, so the developer's own git configuration never changes what the tests see.
@@ -11,13 +16,16 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 
 export interface FakeGitHttpOptions {
   root: string;
-  /** "owner/repo" a token may use, or null for an unknown / revoked token. */
-  tokenRepo: (token: string) => string | null;
+  /** "owner/repo" a token may use, or null for an unknown / revoked token (not needed with `anonymousRead`). */
+  tokenRepo?: (token: string) => string | null;
+  /** A public read-only server: no authentication, upload-pack only (receive-pack 403). */
+  anonymousRead?: boolean;
   /** Every request that reached a repository path (for assertions). */
   record?: { method: string; path: string; repo: string; user: string | null; status: number }[];
 }
@@ -41,23 +49,38 @@ export function createFakeGitHttp(o: FakeGitHttpOptions): (req: IncomingMessage,
       return true;
     }
     const repo = `${m[1]}/${m[2]}`;
-    const auth = /^Basic ([A-Za-z0-9+/=]+)$/i.exec(String(req.headers.authorization ?? ''));
-    const decoded = auth ? Buffer.from(auth[1], 'base64').toString('utf8') : '';
-    const sep = decoded.indexOf(':');
-    const user = sep >= 0 ? decoded.slice(0, sep) : null;
-    const token = sep >= 0 ? decoded.slice(sep + 1) : '';
-    if (user !== 'x-access-token' || token === '') {
-      deny(401, 'Authentication required.', user);
-      return true;
-    }
-    const allowed = o.tokenRepo(token);
-    if (allowed === null) {
-      deny(401, 'Invalid username or token.', user);
-      return true;
-    }
-    if (allowed.toLowerCase() !== repo.toLowerCase()) {
-      deny(403, `Permission to ${repo} denied.`, user);
-      return true;
+    let user: string | null = null;
+    if (o.anonymousRead) {
+      const service = url.searchParams.get('service');
+      const receive = m[3] === 'git-receive-pack' || (m[3] === 'info/refs' && service === 'git-receive-pack');
+      if (receive) {
+        deny(403, 'Read only.', null);
+        return true;
+      }
+      const upload = (m[3] === 'git-upload-pack' && req.method === 'POST') || (m[3] === 'info/refs' && service === 'git-upload-pack' && req.method === 'GET');
+      if (!upload) {
+        deny(404, 'Not found.', null);
+        return true;
+      }
+    } else {
+      const auth = /^Basic ([A-Za-z0-9+/=]+)$/i.exec(String(req.headers.authorization ?? ''));
+      const decoded = auth ? Buffer.from(auth[1], 'base64').toString('utf8') : '';
+      const sep = decoded.indexOf(':');
+      user = sep >= 0 ? decoded.slice(0, sep) : null;
+      const token = sep >= 0 ? decoded.slice(sep + 1) : '';
+      if (user !== 'x-access-token' || token === '') {
+        deny(401, 'Authentication required.', user);
+        return true;
+      }
+      const allowed = o.tokenRepo?.(token) ?? null;
+      if (allowed === null) {
+        deny(401, 'Invalid username or token.', user);
+        return true;
+      }
+      if (allowed.toLowerCase() !== repo.toLowerCase()) {
+        deny(403, `Permission to ${repo} denied.`, user);
+        return true;
+      }
     }
     const dir = path.join(o.root, m[1], `${m[2]}.git`);
     if (!fs.existsSync(path.join(dir, 'HEAD'))) {
@@ -75,9 +98,9 @@ export function createFakeGitHttp(o: FakeGitHttpOptions): (req: IncomingMessage,
       REQUEST_METHOD: req.method ?? 'GET',
       QUERY_STRING: url.search.replace(/^\?/, ''),
       CONTENT_TYPE: String(req.headers['content-type'] ?? ''),
-      REMOTE_USER: 'x-access-token',
       REMOTE_ADDR: '127.0.0.1',
     };
+    if (!o.anonymousRead) env.REMOTE_USER = 'x-access-token';
     if (req.headers['content-length'] !== undefined) env.CONTENT_LENGTH = String(req.headers['content-length']);
     if (req.headers['content-encoding'] !== undefined) env.HTTP_CONTENT_ENCODING = String(req.headers['content-encoding']);
     if (req.headers['git-protocol'] !== undefined) env.HTTP_GIT_PROTOCOL = String(req.headers['git-protocol']);
@@ -128,5 +151,37 @@ export function createFakeGitHttp(o: FakeGitHttpOptions): (req: IncomingMessage,
       if (!res.writableFinished && cgi.exitCode === null) cgi.kill('SIGKILL');
     });
     return true;
+  };
+}
+
+export interface AnonymousGitServer {
+  /** "http://127.0.0.1:<port>" (no trailing slash); repositories at `<url>/<owner>/<repo>.git`. */
+  url: string;
+  close(): Promise<void>;
+}
+
+/**
+ * A public, read-only smart HTTP git server on 127.0.0.1 (`anonymousRead`): the bare repositories under `root`
+ * (`<root>/<owner>/<repo>.git`, e.g. `<root>/templates/haluworld.git` served at `<url>/templates/haluworld.git`).
+ */
+export async function startAnonymousGitServer(o: { root: string; record?: FakeGitHttpOptions['record'] }): Promise<AnonymousGitServer> {
+  const handler = createFakeGitHttp({ root: o.root, anonymousRead: true, ...(o.record ? { record: o.record } : {}) });
+  const server = http.createServer((req, res) => {
+    if (!handler(req, res)) {
+      req.resume();
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('Not found.\n');
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    },
   };
 }

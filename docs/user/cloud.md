@@ -88,6 +88,14 @@ takes you there; **Sign out** is at its top right. It has these cards:
   characters (e.g. `night-synth`), and optionally a title and a description (what the app should
   become — the agent reads it). **Create** makes it; the project opens at
   `https://halugraph.com/<login>/night-synth/`.
+* When halugraph.com offers templates, **New project** also has a **Template** choice: **Empty project** (the
+  default — halugraph's starter files) or a ready-made project such as **haluworld**. A project made from a
+  template is a copy of the template's repository with its whole history, but without a remote: your first
+  **Push** asks where to send it (with GitHub, the push target picker). Copying takes a few seconds — the dialog
+  shows the progress, and **Hide** lets it finish in the background (the Projects card shows it). If the template
+  cannot be copied, the dialog says why and nothing is created; try again, or tell your administrator. A title
+  you type becomes the project's title — without one it is named after its project name, like any new project. A
+  description you type replaces the template's; leave it empty to keep the template's.
 * **New project from GitHub** brings back a project you pushed before: it lists the repositories the
   halugraph app is installed on ([Push targets](#push-targets-and-the-github-app)); pick one that is a
   halugraph project (it has a `.hlg` file at the top), check the name and press **Import**. Its

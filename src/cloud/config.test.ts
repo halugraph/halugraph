@@ -60,6 +60,7 @@ describe('parseCloudConfig (spec §13.9)', () => {
       capacity: { maxRunningWorkspaces: 6, maxCommittedMemoryGb: 36, minMemAvailableGb: 3, maxConcurrentJobs: 2 },
       idle: { stopAfterMin: 30, unattendedMaxH: 8 },
       sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
+      projectTemplates: [],
       version: '0.1.0',
     });
   });
@@ -285,6 +286,102 @@ describe('auth: password (spec §13.3 Password sign-in, §13.9)', () => {
       expect(parse(PW_DEV.replace('http://hlg.localhost:0', url)).auth, url).toBe('password');
       expect(cloudConfigProblem({ ...parse(PW_DEV), publicUrl: url }), url).toBeNull();
     }
+  });
+});
+
+describe('project_templates (spec §13.8 New project from a template)', () => {
+  const T = (entries: string) => `${MIN}\nproject_templates:\n${entries}`;
+  const HW = `  - { id: haluworld, title: haluworld, description: "Hello, world.", repo: "https://github.com/acme/haluworld.git" }\n`;
+
+  it('absent or null → none; the parsed shape keeps the order and the repository exactly as written', () => {
+    expect(parse(MIN).projectTemplates).toEqual([]);
+    expect(parse(`${MIN}\nproject_templates:\n`).projectTemplates).toEqual([]);
+    expect(parse(`${MIN}\nproject_templates: []\n`).projectTemplates).toEqual([]);
+    const c = parse(
+      T(`${HW}  - id: synth-starter
+    title: Synth starter ✨
+    description: A tiny synth with one oscillator.
+    repo: https://git.example.org:8443/group/synth%20starter
+    branch: stable/ü
+`),
+    );
+    expect(c.projectTemplates).toEqual([
+      { id: 'haluworld', title: 'haluworld', description: 'Hello, world.', repo: 'https://github.com/acme/haluworld.git' },
+      { id: 'synth-starter', title: 'Synth starter ✨', description: 'A tiny synth with one oscillator.', repo: 'https://git.example.org:8443/group/synth%20starter', branch: 'stable/ü' },
+    ]);
+    expect(cloudConfigProblem(c)).toBeNull();
+  });
+
+  it('at most 20 templates', () => {
+    const entry = (i: number) => `  - { id: t${i}, title: T${i}, description: d, repo: "https://github.com/acme/t${i}.git" }\n`;
+    const twenty = Array.from({ length: 20 }, (_, i) => entry(i)).join('');
+    expect(parse(T(twenty)).projectTemplates).toHaveLength(20);
+    expect(refusal(T(twenty + entry(20)))).toBe('"project_templates" has more than 20 templates');
+  });
+
+  it.each([
+    ['not a list', `${MIN}\nproject_templates: { id: x }\n`, '"project_templates" must be a list of templates (id, title, description, repo, branch)'],
+    ['a text', `${MIN}\nproject_templates: haluworld\n`, '"project_templates" must be a list of templates (id, title, description, repo, branch)'],
+    ['an entry that is no mapping', T('  - haluworld\n'), '"project_templates[0]" must be a mapping (id, title, description, repo, branch)'],
+    ['a null entry', T('  -\n'), '"project_templates[0]" must be a mapping (id, title, description, repo, branch)'],
+    ['a list entry', T('  - [a, b]\n'), '"project_templates[0]" must be a mapping (id, title, description, repo, branch)'],
+    ['an unknown key', T('  - { id: x, title: X, description: d, repo: "https://github.com/a/b.git", colour: red }\n'), 'unknown key "project_templates[0].colour"'],
+    ['no id', T('  - { title: X, description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].id" is required'],
+    ['an id that is no text', T('  - { id: 12, title: X, description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].id" must be a non-empty text'],
+    ['an empty id', T('  - { id: "", title: X, description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].id" must be a non-empty text'],
+    ['an id that is no slug', T('  - { id: Hello World, title: X, description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].id" must be a short name: lower-case letters, digits and hyphens (like a project name)'],
+    ['an id ending in a hyphen', T('  - { id: hello-, title: X, description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].id" must be a short name: lower-case letters, digits and hyphens (like a project name)'],
+    ['the reserved id', T('  - { id: empty, title: X, description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].id" "empty" is reserved for the built-in Empty project'],
+    ['an id twice', T(`${HW}${HW}`), '"project_templates[1].id" haluworld is used twice'],
+    ['no title', T('  - { id: x, description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].title" is required'],
+    ['a title with a control character', T('  - { id: x, title: "a\\tb", description: d, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].title" contains a control character'],
+    ['a long title', T(`  - { id: x, title: "${'é'.repeat(81)}", description: d, repo: "https://github.com/a/b.git" }\n`), '"project_templates[0].title" must be at most 80 characters'],
+    ['no description', T('  - { id: x, title: X, repo: "https://github.com/a/b.git" }\n'), '"project_templates[0].description" is required'],
+    ['a long description', T(`  - { id: x, title: X, description: "${'d'.repeat(501)}", repo: "https://github.com/a/b.git" }\n`), '"project_templates[0].description" must be at most 500 characters'],
+    ['no repo', T('  - { id: x, title: X, description: d }\n'), '"project_templates[0].repo" is required'],
+    ['ssh', T('  - { id: x, title: X, description: d, repo: "git@github.com:a/b.git" }\n'), '"project_templates[0].repo" must be an https:// git URL'],
+    ['file', T('  - { id: x, title: X, description: d, repo: "file:///srv/a.git" }\n'), '"project_templates[0].repo" must be an https:// git URL'],
+    ['ext', T('  - { id: x, title: X, description: d, repo: "ext::sh -c x" }\n'), '"project_templates[0].repo" contains a space or a control character'],
+    ['plain http', T('  - { id: x, title: X, description: d, repo: "http://github.com/a/b.git" }\n'), '"project_templates[0].repo" is plain http, which is allowed only for a loopback host with insecure_dev: true (development)'],
+    ['loopback http without insecure_dev', T('  - { id: x, title: X, description: d, repo: "http://127.0.0.1:9/a.git" }\n'), '"project_templates[0].repo" is plain http, which is allowed only for a loopback host with insecure_dev: true (development)'],
+    ['credentials', T('  - { id: x, title: X, description: d, repo: "https://u:p@github.com/a/b.git" }\n'), '"project_templates[0].repo" must not contain credentials'],
+    ['no path', T('  - { id: x, title: X, description: d, repo: "https://github.com" }\n'), '"project_templates[0].repo" must name a repository (a path such as /owner/repo.git)'],
+    [
+      'the placeholder of the example',
+      T('  - { id: haluworld, title: haluworld, description: d, repo: "https://github.com/<owner>/haluworld.git" }\n'),
+      '"project_templates[0].repo" (haluworld) still holds a placeholder (<…>): fill in the template repository\'s https:// URL, or delete the entry',
+    ],
+    ['an invalid branch', T('  - { id: x, title: X, description: d, repo: "https://github.com/a/b.git", branch: "-f" }\n'), '"project_templates[0].branch" is not a valid branch name'],
+    ['a branch with a colon', T('  - { id: x, title: X, description: d, repo: "https://github.com/a/b.git", branch: "a:b" }\n'), '"project_templates[0].branch" is not a valid branch name'],
+    ['the second entry is named', T(`${HW}  - { id: y, title: Y, description: d, repo: "ssh://github.com/a/b.git" }\n`), '"project_templates[1].repo" must be an https:// git URL'],
+  ])('%s', (_name, text, message) => {
+    expect(refusal(text)).toBe(message);
+  });
+
+  it('http:// on a loopback host with insecure_dev (tests, halugraph-cloud dev)', () => {
+    const c = parse(`${DEV}\nproject_templates:\n  - { id: haluworld, title: haluworld, description: d, repo: "http://127.0.0.1:4000/templates/haluworld.git" }\n`);
+    expect(c.projectTemplates?.[0].repo).toBe('http://127.0.0.1:4000/templates/haluworld.git');
+    expect(refusal(`${DEV}\nproject_templates:\n  - { id: x, title: X, description: d, repo: "http://example.org/a.git" }\n`)).toBe(
+      '"project_templates[0].repo" is plain http, which is allowed only for a loopback host with insecure_dev: true (development)',
+    );
+  });
+
+  it('cloudConfigProblem holds a configuration built in code to the same rules', () => {
+    const dev = parse(DEV);
+    const ok = { id: 'haluworld', title: 'haluworld', description: 'd', repo: 'http://127.0.0.1:4000/templates/haluworld.git' };
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [ok] })).toBeNull();
+    expect(cloudConfigProblem({ ...dev, projectTemplates: undefined })).toBeNull();
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [ok, ok] })).toBe('"project_templates[1].id" haluworld is used twice');
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [{ ...ok, id: 'Bad Id' }] })).toMatch(/^"project_templates\[0\]\.id" must be a short name/);
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [{ ...ok, id: 'empty' }] })).toMatch(/reserved/);
+    expect(cloudConfigProblem({ ...parse(MIN), projectTemplates: [ok] })).toMatch(/^"project_templates\[0\]\.repo" is plain http/);
+    expect(cloudConfigProblem({ ...parse(MIN), projectTemplates: [{ ...ok, repo: 'https://github.com/<owner>/haluworld.git' }] })).toMatch(/^"project_templates\[0\]\.repo" \(haluworld\) still holds a placeholder/);
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [{ ...ok, title: '' }] })).toBe('"project_templates[0].title" must be a non-empty text');
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [{ ...ok, description: 'x'.repeat(501) }] })).toBe('"project_templates[0].description" must be at most 500 characters');
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [{ ...ok, branch: '..' }] })).toBe('"project_templates[0].branch" is not a valid branch name');
+    expect(cloudConfigProblem({ ...dev, projectTemplates: Array.from({ length: 21 }, (_, i) => ({ ...ok, id: `t${i}` })) })).toBe('"project_templates" has more than 20 templates');
+    expect(cloudConfigProblem({ ...dev, projectTemplates: 'x' as never })).toBe('"project_templates" must be a list of templates (id, title, description, repo, branch)');
+    expect(cloudConfigProblem({ ...dev, projectTemplates: [null as never] })).toBe('"project_templates[0]" must be a mapping (id, title, description, repo, branch)');
   });
 });
 

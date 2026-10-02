@@ -1,11 +1,40 @@
-/** Project dialogs of the dashboard: new project, rename, move to the trash, preview link (spec §13.1, §13.7). */
-import { useState } from 'react';
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Stack, TextField, Typography } from '@mui/material';
-import type { CloudOperation, CloudProject } from '../shared/cloudApi';
+/**
+ * Project dialogs of the dashboard: new project (with the **Template** choice of spec §13.8 New project from a
+ * template), rename, move to the trash, preview link (spec §13.1, §13.7).
+ *
+ * New project: **Empty project** (always first, the default) answers 202 and the dialog closes at once — the Projects
+ * card follows the operation. A template is a clone in the workspace that takes seconds and can fail for reasons the
+ * user should read where they chose it, so the dialog follows that operation itself: a status line with the gateway's
+ * progress, **Hide** (or Escape) hands the operation to the Projects card, done closes it with "Created <slug>", and a
+ * failure shows the gateway's message and hint with the fields kept, so **Create** tries again.
+ */
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  Alert,
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
+  FormControl,
+  FormControlLabel,
+  FormHelperText,
+  FormLabel,
+  LinearProgress,
+  Radio,
+  RadioGroup,
+  Stack,
+  TextField,
+  Typography,
+} from '@mui/material';
+import type { CloudOperation, CloudProject, CloudProjectCreateRequest, CloudProjectTemplate } from '../shared/cloudApi';
 import { slugProblem } from '../shared/cloudNames';
 import { ConfirmDialog, DialogError } from './components';
 import { useDashEnv } from './env';
 import { DASH_LABELS } from './labels';
+import { pollOperation } from './operations';
 import { errorText, useToast } from './toast';
 
 /** Why `slug` cannot be a new project name, or null. */
@@ -18,32 +47,177 @@ export function newSlugProblem(slug: string, taken: readonly string[]): string |
 
 const mono = { fontFamily: "'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace" } as const;
 
-export function NewProjectDialog({ open, taken, login, onClose, onStarted }: { open: boolean; taken: string[]; login: string; onClose: () => void; onStarted: (op: CloudOperation, slug: string) => void }) {
-  const { api, location } = useDashEnv();
+/** What **Empty project** says under its title (the built-in choice: `halugraph init`). */
+export const EMPTY_PROJECT_TEXT = "A fresh project with halugraph's starter files.";
+/** Under the Template choice while a template is chosen (spec §13.8: a clone without a remote). */
+export const TEMPLATE_COPY_TEXT = "Your copy keeps the template's history and has no remote: the first Push asks where to send it.";
+const DESCRIPTION_HELP = 'What the app should become — the agent reads it.';
+/** The description's help while a template is chosen: an empty description keeps the template's. */
+export const TEMPLATE_DESCRIPTION_HELP = `${DESCRIPTION_HELP} Leave it empty to keep the template's.`;
+
+/** Empty project + the offered templates as radios: each named by its title and described by its description. */
+function TemplateChoice({ templates, value, disabled, onChange }: { templates: readonly CloudProjectTemplate[]; value: string; disabled: boolean; onChange: (id: string) => void }) {
+  const id = useId();
+  const options = [{ id: '', title: DASH_LABELS.emptyProject, description: EMPTY_PROJECT_TEXT }, ...templates];
+  return (
+    <FormControl disabled={disabled}>
+      <FormLabel id={`${id}-label`} sx={{ fontSize: 12, mb: 0.5 }}>
+        {DASH_LABELS.template}
+      </FormLabel>
+      <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, maxHeight: 272, overflow: 'auto', px: 1.25, py: 0.5, bgcolor: (t) => t.palette.hlg.input }}>
+        <RadioGroup aria-labelledby={`${id}-label`} name={`${id}-template`} value={value} onChange={(e) => onChange(e.target.value)}>
+          {options.map((t, i) => (
+            <FormControlLabel
+              key={t.id === '' ? '(empty)' : t.id}
+              value={t.id}
+              data-testid="template-option"
+              control={<Radio size="small" sx={{ mt: '-3px' }} slotProps={{ input: { 'aria-labelledby': `${id}-t${i}`, 'aria-describedby': `${id}-d${i}` } }} />}
+              label={
+                <Box sx={{ py: 0.75, minWidth: 0 }}>
+                  <Typography id={`${id}-t${i}`} sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere' }}>
+                    {t.title}
+                  </Typography>
+                  <Typography id={`${id}-d${i}`} color="text.secondary" sx={{ fontSize: 12, lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+                    {t.description}
+                  </Typography>
+                </Box>
+              }
+              sx={{ alignItems: 'flex-start', mx: 0, '&:not(:last-of-type)': { borderBottom: 1, borderColor: 'divider' } }}
+            />
+          ))}
+        </RadioGroup>
+      </Box>
+      {value !== '' ? <FormHelperText sx={{ mx: 0 }}>{TEMPLATE_COPY_TEXT}</FormHelperText> : null}
+    </FormControl>
+  );
+}
+
+export function NewProjectDialog({
+  open,
+  taken,
+  login,
+  templates = [],
+  onClose,
+  onStarted,
+  onCreated,
+}: {
+  open: boolean;
+  taken: string[];
+  login: string;
+  /** The offered templates (`me.projectTemplates`); none: no Template choice. */
+  templates?: readonly CloudProjectTemplate[];
+  onClose: () => void;
+  /** An operation the page should follow (Empty project at once; a template after Hide). */
+  onStarted: (op: CloudOperation, slug: string) => void;
+  /** A create from a template ended while the dialog followed it (without: handed to `onStarted` as it ended). */
+  onCreated?: (project: CloudProject | undefined, slug: string) => void;
+}) {
+  const { api, location, pollIntervalMs } = useDashEnv();
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  /** The chosen template's id; '' = Empty project. */
+  const [choice, setChoice] = useState('');
   const [busy, setBusy] = useState(false);
+  /** A create from a template the dialog follows. */
+  const [running, setRunning] = useState<{ slug: string; progress?: string } | null>(null);
   const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
-  const problem = newSlugProblem(slug, taken);
-  const close = () => {
+  const poll = useRef<{ ctl: AbortController; op: CloudOperation; slug: string } | null>(null);
+  const slugField = useRef<HTMLInputElement>(null);
+  const hideButton = useRef<HTMLButtonElement>(null);
+  const progressBox = useRef<HTMLDivElement>(null);
+  const errorBox = useRef<HTMLDivElement>(null);
+  const progressId = useId();
+  // a template that left the list (the page reloaded /me) is no longer chosen: what is checked is what is sent
+  const chosen = templates.find((t) => t.id === choice) ?? null;
+  const template = chosen?.id ?? '';
+  const locked = busy || running !== null;
+  const problem = running ? null : newSlugProblem(slug, taken);
+
+  useEffect(() => () => poll.current?.ctl.abort(), []);
+  // the keyboard follows the state: Hide once a template is being copied, the name after a refusal or a failure —
+  // without scrolling away from what changed (on a phone the progress and the error are below the fields)
+  const isRunning = running !== null;
+  useEffect(() => {
+    if (!isRunning) return;
+    hideButton.current?.focus();
+    progressBox.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [isRunning]);
+  useEffect(() => {
+    if (!error || locked) return;
+    slugField.current?.focus({ preventScroll: true });
+    errorBox.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [error, locked]);
+
+  const reset = () => {
     setSlug('');
     setName('');
     setDescription('');
+    setChoice('');
     setError(null);
+    setRunning(null);
+  };
+  const close = () => {
+    reset();
     onClose();
   };
+  /** Hide (or Escape) while a template is copied: the Projects card follows the operation from here. */
+  const hide = () => {
+    const cur = poll.current;
+    if (!cur) return;
+    poll.current = null;
+    cur.ctl.abort();
+    close();
+    onStarted(cur.op, cur.slug);
+  };
+
+  const follow = async (first: CloudOperation, s: string) => {
+    const mine = { ctl: new AbortController(), op: first, slug: s };
+    poll.current = mine;
+    setRunning({ slug: s, progress: first.progress });
+    try {
+      const end = await pollOperation((id) => api.operation(id), first, {
+        intervalMs: pollIntervalMs,
+        signal: mine.ctl.signal,
+        onUpdate: (o) => {
+          mine.op = o;
+          setRunning((r) => (r && r.progress !== o.progress ? { ...r, progress: o.progress } : r));
+        },
+      });
+      if (poll.current !== mine) return;
+      poll.current = null;
+      if (end.state === 'done') {
+        close();
+        if (onCreated) onCreated(end.project, s);
+        else onStarted(end, s);
+        return;
+      }
+      setRunning(null);
+      setError(end.error ? { message: end.error.message, hint: end.error.hint } : { message: 'The project could not be created.' });
+    } catch (e) {
+      if (poll.current !== mine) return; // hidden, or the page went away
+      poll.current = null;
+      setRunning(null);
+      setError(errorText(e));
+    }
+  };
+
   const submit = async () => {
-    if (problem || slug === '' || busy) return;
+    if (problem || slug === '' || locked) return;
     setBusy(true);
     setError(null);
     try {
-      const req: { slug: string; name?: string; description?: string } = { slug };
+      const req: CloudProjectCreateRequest = { slug };
       if (name.trim() !== '') req.name = name.trim();
       if (description.trim() !== '') req.description = description.trim();
+      if (template !== '') req.template = template;
       const op = await api.createProject(req);
-      onStarted(op, slug);
-      close();
+      if (template === '') {
+        onStarted(op, slug);
+        close();
+      } else {
+        void follow(op, slug);
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -51,7 +225,7 @@ export function NewProjectDialog({ open, taken, login, onClose, onStarted }: { o
     }
   };
   return (
-    <Dialog open={open} onClose={busy ? undefined : close} aria-labelledby="new-project-title" maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={busy ? undefined : running ? hide : close} aria-labelledby="new-project-title" maxWidth="sm" fullWidth>
       <DialogTitle id="new-project-title">{DASH_LABELS.newProject}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -60,6 +234,8 @@ export function NewProjectDialog({ open, taken, login, onClose, onStarted }: { o
             value={slug}
             autoFocus
             required
+            disabled={locked}
+            inputRef={slugField}
             onChange={(e) => setSlug(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') void submit();
@@ -68,24 +244,42 @@ export function NewProjectDialog({ open, taken, login, onClose, onStarted }: { o
             helperText={problem ?? `Lower-case letters, digits and hyphens. The project opens at ${location.host}/${login}/${slug || '<name>'}/`}
             slotProps={{ htmlInput: { 'aria-label': 'Project name', spellCheck: false, autoCapitalize: 'none', maxLength: 60, style: mono } }}
           />
-          <TextField label="Title (optional)" value={name} onChange={(e) => setName(e.target.value)} slotProps={{ htmlInput: { 'aria-label': 'Title (optional)', maxLength: 200 } }} />
+          {templates.length > 0 ? <TemplateChoice templates={templates} value={template} disabled={locked} onChange={setChoice} /> : null}
+          <TextField label="Title (optional)" value={name} disabled={locked} onChange={(e) => setName(e.target.value)} slotProps={{ htmlInput: { 'aria-label': 'Title (optional)', maxLength: 200 } }} />
           <TextField
             label="Description (optional)"
             value={description}
             multiline
             minRows={2}
+            disabled={locked}
             onChange={(e) => setDescription(e.target.value)}
-            helperText="What the app should become — the agent reads it."
+            helperText={chosen ? TEMPLATE_DESCRIPTION_HELP : DESCRIPTION_HELP}
             slotProps={{ htmlInput: { 'aria-label': 'Description (optional)', maxLength: 2000 } }}
           />
         </Stack>
-        <DialogError error={error} />
+        {running ? (
+          <Box ref={progressBox} role="status" data-testid="new-project-progress" sx={{ mt: 2 }}>
+            <Typography id={progressId} sx={{ fontSize: 13 }}>
+              {running.progress ?? 'Working…'}
+            </Typography>
+            <LinearProgress aria-label={`Creating ${running.slug}`} sx={{ mt: 0.75 }} />
+          </Box>
+        ) : null}
+        <Box ref={errorBox}>
+          <DialogError error={error} />
+        </Box>
       </DialogContent>
       <DialogActions>
-        <Button onClick={close} disabled={busy}>
-          Cancel
-        </Button>
-        <Button variant="contained" onClick={submit} disabled={busy || slug === '' || problem !== null}>
+        {running ? (
+          <Button ref={hideButton} onClick={hide} aria-describedby={progressId}>
+            {DASH_LABELS.hide}
+          </Button>
+        ) : (
+          <Button onClick={close} disabled={busy}>
+            Cancel
+          </Button>
+        )}
+        <Button variant="contained" onClick={submit} disabled={locked || slug === '' || problem !== null}>
           {DASH_LABELS.create}
         </Button>
       </DialogActions>

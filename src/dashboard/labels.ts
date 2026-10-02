@@ -24,6 +24,12 @@ export const DASH_LABELS = {
   moveToTrash: 'Move to trash…',
   // dialogs
   create: 'Create',
+  /** New project's choice of what to start from (spec §13.8 New project from a template); shown when templates are offered. */
+  template: 'Template',
+  /** The built-in choice, always first and the default: halugraph's starter files. */
+  emptyProject: 'Empty project',
+  /** While a template is being copied: close the dialog, the Projects card shows the rest. */
+  hide: 'Hide',
   import: 'Import',
   copyLink: 'Copy link',
   rotateLink: 'Rotate link…',

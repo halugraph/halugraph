@@ -2,8 +2,8 @@
  * The gateway's own JSON API for the dashboard and the hosted UI (spec §13.2, `src/shared/cloudApi.ts`
  * `CLOUD_ROUTES`), except logout / sessions (identity, `src/cloud/auth/routes.ts`) and admin (`adminRoutes.ts`):
  *
- *   GET  /_/api/me                              CloudMeResponse (never starts the workspace)
- *   POST /_/api/projects                        202 operation (create, or import with fromRepoId)
+ *   GET  /_/api/me                              CloudMeResponse (never starts the workspace; lists projectTemplates)
+ *   POST /_/api/projects                        202 operation (create, import with fromRepoId, or from a template)
  *   POST /_/api/projects/<slug>/rename          {to}
  *   POST /_/api/projects/<slug>/trash           {confirm: slug}
  *   POST /_/api/projects/<slug>/stop
@@ -25,6 +25,16 @@
  * (create, import) writes its start (reason `started`) before it begins — a failed write refuses it (503) — and its
  * result when it ends (a failed write goes to the journal); a stop of the user's workspace, or a revocation, cancels
  * it (`operationScope`, code `cancelled`).
+ *
+ * New project from a template (spec §13.8): `template` names a cloud.yaml `project_templates` id (400
+ * `unknown-template` otherwise; not together with `fromRepoId`); one at a time per user (409 `busy`). The operation
+ * (kind `create`, carrying `template`) asks the supervisor for a clone (`createFromTemplate`, 7 min) outside the user's
+ * project lock — only the reconciliation afterwards takes it, so rename, trash and listing never wait for a download;
+ * the name it is made into is taken meanwhile (a create, an import or a rename to it → 409 `exists` at once; the
+ * supervisor refuses them too).
+ * A failure is told in the gateway's own words naming the template's title (`templateFailure`); the supervisor's
+ * message is untrusted and goes to the journal only. Audit: `project-created` with the reasons `started (template
+ * <id>)`, `done (template <id>)`, `<code> (template <id>)`, `cancelled (template <id>)`.
  */
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectCreateRequest, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
@@ -34,6 +44,7 @@ import {
   type GatewayModule,
   type GatewayRoute,
   type ProjectRecord,
+  type ProjectTemplateConfig,
   type RouteContext,
   type SupervisorClient,
   type UserProfile,
@@ -265,6 +276,53 @@ function bySlugOrder(a: { slug: string }, b: { slug: string }): number {
   return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
 }
 
+/** The hint of a template refused for what it holds (spec §13.8): only the administrator can fix it. */
+const TEMPLATE_HINT_FIX = 'Nothing was created. Tell the administrator.';
+
+/**
+ * A failed create from a template → the operation's error, in the gateway's own words naming the template's title
+ * (spec §13.8): the supervisor's status and code decide, its message never shows. `journal`: worth a line for the
+ * operator (everything but a taken name).
+ */
+export function templateFailure(e: unknown, title: string, slug: string): { code: string; message: string; hint?: string; result: 'refused' | 'failed'; journal: boolean } {
+  const t = `“${title}”`;
+  if (e instanceof WorkspaceUnavailable) return { code: e.reason, message: e.message, result: 'failed', journal: true };
+  if (e instanceof HttpError) return { code: e.code ?? 'failed', message: e.message, ...(e.hint !== undefined ? { hint: e.hint } : {}), result: 'failed', journal: true };
+  const f = failureOf(e);
+  switch (f.code) {
+    case 'exists':
+      return { code: 'exists', message: `a project named ${slug} already exists`, result: 'failed', journal: false };
+    case 'not-a-project':
+      return { code: 'not-a-project', message: `the template ${t} is not a halugraph project (it has no usable .hlg file at its root)`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
+    case 'template-unavailable':
+      return {
+        code: 'template-unavailable',
+        message: `the template ${t} could not be downloaded`,
+        hint: 'Try again in a minute. If it keeps failing, tell the administrator — its repository may have moved or become private.',
+        result: 'failed',
+        journal: true,
+      };
+    case 'template-too-large':
+      return { code: 'template-too-large', message: `the template ${t} is larger than halugraph accepts for a template`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
+    case 'template-invalid':
+      return { code: 'template-invalid', message: `the template ${t} did not pass halugraph's checks`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
+  }
+  if (f.status === 409 && f.code === undefined) return { code: 'exists', message: `a project named ${slug} already exists`, result: 'failed', journal: false };
+  if (f.code === 'timeout' || f.status === 504) return { code: 'timeout', message: `downloading the template ${t} took too long`, hint: 'Try again later.', result: 'failed', journal: true };
+  if (f.status === 507 || f.code === 'full') return { code: 'full', message: 'your workspace is full', result: 'failed', journal: true };
+  // a supervisor without the route: its GET /control/projects/<slug> matches the path (405), or nothing does (404)
+  if ((f.status === 404 || f.status === 405) && f.code === undefined) {
+    return { code: 'outdated', message: 'your workspace runs an older halugraph that cannot use templates', hint: 'Restart your workspace in the dashboard, then try again.', result: 'refused', journal: true };
+  }
+  return { code: 'failed', message: 'the project could not be created', result: 'failed', journal: true };
+}
+
+/** An untrusted message for the journal: one line, no control characters, at most 300 characters. */
+function journalText(message: string): string {
+  // eslint-disable-next-line no-control-regex
+  return message.replace(/[\u0000-\u001f\u007f]+/g, (m) => (/[\n\r\t]/.test(m) ? ' ' : '')).slice(0, 300);
+}
+
 // ---------------------------------------------------------------------------
 // the module
 // ---------------------------------------------------------------------------
@@ -274,6 +332,15 @@ export const apiRoutes: GatewayModule = (deps) => {
   const ext = (): WorkspaceManagerExt => workspacesExt(deps.workspaces);
   const dashboardPath = (u: UserProfile) => `/${u.login}/`;
   const passwordMode = config.auth === 'password';
+  /**
+   * Users with a create from a template running → the name it is made into (one at a time each, spec §13.8). The clone
+   * runs outside the project lock, so the name is taken here: a create, an import or a rename to it answers 409 at once.
+   */
+  const templateCreates = new Map<number, string>();
+  /** 409 when `slug` is the name a create from a template of `user` is being made into. */
+  const refuseMaking = (user: UserProfile, slug: string): void => {
+    if (templateCreates.get(user.id) === slug) throw new HttpError(409, `a project named ${slug} is being made from a template — choose another name`, undefined, 'exists');
+  };
   /** auth: password — the GitHub-only routes answer 409 not-available before anything else. */
   const needGithub = (): void => {
     if (passwordMode) throw githubNotAvailable();
@@ -345,6 +412,8 @@ export const apiRoutes: GatewayModule = (deps) => {
       auth: config.auth,
       githubInstallUrl: passwordMode ? '' : `${config.github.webUrl.replace(/\/+$/, '')}/apps/${encodeURIComponent(config.github.appSlug)}/installations/new`,
       notices,
+      // spec §13.8: what New project → Template offers (never the repositories)
+      projectTemplates: (config.projectTemplates ?? []).map(({ id, title, description }) => ({ id, title, description })),
     };
     if (sizes.trashBytes !== undefined) body.trashBytes = sizes.trashBytes;
     sendJson(c.res, 200, body);
@@ -359,6 +428,14 @@ export const apiRoutes: GatewayModule = (deps) => {
     const slug = b.slug;
     const name = optionalText(b, 'name', 200);
     const description = optionalText(b, 'description', 2000);
+    // spec §13.8: a configured template (the Empty project is "no template")
+    let template: ProjectTemplateConfig | undefined;
+    if (b.template !== undefined && b.template !== null) {
+      if (typeof b.template !== 'string') throw new HttpError(400, 'template must be a template id');
+      if (b.fromRepoId !== undefined && b.fromRepoId !== null) throw new HttpError(400, 'choose a template or a repository to import, not both');
+      template = (config.projectTemplates ?? []).find((t) => t.id === b.template);
+      if (!template) throw new HttpError(400, 'that template is not offered here', 'Reload the page and choose another one.', 'unknown-template');
+    }
     let fromRepoId: number | undefined;
     if (b.fromRepoId !== undefined && b.fromRepoId !== null) {
       if (typeof b.fromRepoId !== 'number' || !Number.isSafeInteger(b.fromRepoId) || b.fromRepoId <= 0) throw new HttpError(400, 'fromRepoId must be a repository id');
@@ -372,12 +449,18 @@ export const apiRoutes: GatewayModule = (deps) => {
       throw new HttpError(409, `you have reached your limit of ${limits.maxProjects} projects`, 'Move a project to the trash in the dashboard, then empty the trash.', 'max-projects');
     }
     if (recordBySlug(user, slug)) throw new HttpError(409, `a project named ${slug} already exists`, undefined, 'exists');
+    refuseMaking(user, slug);
+    if (template && templateCreates.has(user.id)) throw new HttpError(409, 'another new project from a template is still being made — wait for it to finish', undefined, 'busy');
 
     let repo: GithubReposResponse['repos'][number] | undefined;
     // import: the job finds the default branch (branch '' → JobOutcome.branch); the listing's is only a fallback
     let listedBranch: string | null = null;
     let token = '';
     let release: (() => void) | null = null;
+    if (template) {
+      templateCreates.set(user.id, slug);
+      release = () => templateCreates.delete(user.id);
+    }
     if (fromRepoId !== undefined) {
       token = userTokenOr409(deps, c, dashboardPath(user));
       const repos = await pushableRepos(deps, c, token, dashboardPath(user));
@@ -398,13 +481,15 @@ export const apiRoutes: GatewayModule = (deps) => {
     const kind: 'create' | 'import' = repo !== undefined ? 'import' : 'create';
     const auditEvent = kind === 'import' ? 'import' : 'project-created';
     const fullName = repo !== undefined ? `${repo.owner}/${repo.repo}` : null;
+    // spec §13.10: a create from a template says which one in every reason
+    const why = template ? ` (template ${template.id})` : '';
     try {
-      await auditOrRefuse(deps, c, { event: auditEvent, target: fullName ?? slug, reason: 'started' });
+      await auditOrRefuse(deps, c, { event: auditEvent, target: fullName ?? slug, reason: `started${why}` });
     } catch (e) {
       release?.();
       throw e;
     }
-    const op = deps.operations.create<CloudOperation>({ kind, progress: 'Starting your workspace…' }, user.id);
+    const op = deps.operations.create<CloudOperation>({ kind, progress: 'Starting your workspace…', ...(template ? { template: template.id } : {}) }, user.id);
     // a stop of the workspace (or a revocation, spec §13.3) cancels it
     let cancelled = false;
     const scope = operationScopeOf(deps.workspaces, user.id, () => {
@@ -416,7 +501,7 @@ export const apiRoutes: GatewayModule = (deps) => {
     void (async () => {
       let resultTarget = fullName ?? slug;
       const ended = (result: 'ok' | 'refused' | 'failed', reason: string) =>
-        auditLater(deps, user, c, { event: auditEvent, target: resultTarget, result, reason: cancelled && result !== 'ok' ? 'cancelled' : reason });
+        auditLater(deps, user, c, { event: auditEvent, target: resultTarget, result, reason: cancelled && result !== 'ok' ? `cancelled${why}` : `${reason}${why}` });
       const fail = (code: string, message: string, hint?: string, result: 'refused' | 'failed' = 'failed') => {
         deps.operations.update(op.id, { state: 'failed', error: hint !== undefined ? { code, message, hint } : { code, message } });
         ended(result, code);
@@ -425,7 +510,23 @@ export const apiRoutes: GatewayModule = (deps) => {
         const sup = await ext().ready(user, OPERATION_READY_MS);
         if (scope.signal.aborted) throw new Error('cancelled');
         let project: CloudProject;
-        if (repo === undefined || fullName === null) {
+        if (template) {
+          // spec §13.8: the clone (minutes) runs outside the user's project lock; only the reconciliation takes it
+          deps.operations.update(op.id, { progress: `Downloading the template “${template.title}”…` });
+          const usage = deps.workspaces.usage(user.id);
+          if (usage?.level === 'full') throw fullError(usage);
+          await sup.createFromTemplate({
+            slug,
+            ...(name !== undefined ? { name } : {}),
+            ...(description !== undefined ? { description } : {}),
+            template: { id: template.id, url: template.repo, ...(template.branch !== undefined ? { branch: template.branch } : {}), ...(template.repo.startsWith('http:') ? { insecureHttp: true } : {}) },
+          });
+          const view = await ext().withProjects(user.id, (sync) => sync());
+          const rec = view ? recordBySlug(view.profile, slug) : null;
+          if (!view || !rec) throw new Error('the new project did not appear in the workspace');
+          project = cloudProjectOf(deps, view.profile, rec, view.listed?.find((p) => p.slug === slug));
+          ended('ok', 'done');
+        } else if (repo === undefined || fullName === null) {
           deps.operations.update(op.id, { progress: 'Creating the project…' });
           const view = await ext().withProjects(user.id, async (sync) => {
             await sup.create({ slug, ...(name !== undefined ? { name } : {}), ...(description !== undefined ? { description } : {}) });
@@ -483,6 +584,11 @@ export const apiRoutes: GatewayModule = (deps) => {
         }
         deps.operations.update(op.id, { state: 'done', progress: 'Done', project });
       } catch (e) {
+        if (template) {
+          const f = templateFailure(e, template.title, slug);
+          if (f.journal && !cancelled) deps.log(`gateway: ${user.login}/${slug} from the template ${template.id} failed: ${journalText(failureOf(e).message)}`);
+          return fail(f.code, f.message, f.hint, f.result);
+        }
         if (e instanceof WorkspaceUnavailable) return fail(e.reason, e.message);
         if (e instanceof HttpError) return fail(e.code ?? 'failed', e.message, e.hint);
         const f = failureOf(e);
@@ -508,6 +614,7 @@ export const apiRoutes: GatewayModule = (deps) => {
     const to = b.to;
     if (to === r.slug) throw new HttpError(400, 'that is already its name');
     if (recordBySlug(user, to)) throw new HttpError(409, `a project named ${to} already exists`, undefined, 'exists');
+    refuseMaking(user, to);
     const sup = await readySupervisor(user);
     await auditOrRefuse(deps, c, { event: 'project-renamed', target: `${r.slug} → ${to}` });
     const view = await ext()

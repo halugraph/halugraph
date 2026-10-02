@@ -15,6 +15,8 @@ import { pidAlive } from '../../server/terminal/killTree';
 import { removeTree } from '../../server/testSpawn';
 import type { Clock } from '../contracts';
 import { WORKSPACE_KEY_HEADER } from './protocol';
+import { startAnonymousGitServer, type AnonymousGitServer } from '../testing/fakeGitHttp';
+import { descendantProcesses } from '../testing/harness';
 import { ProjectDirs } from './projects';
 import { BUNDLE_TMP_DIR, parseSupervisorArgs, readKeyFile, saveBody, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
 import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
@@ -895,19 +897,21 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(await until(() => !fs.existsSync(path.join(home, '.halugraph-trash', 'old-20260920T000000Z')))).toBe(true);
       expect(fs.readdirSync(path.join(home, '.halugraph-trash'))).toEqual(['new-20260930T000000Z']);
     });
-    it('staging folders a crash left behind (.import-* / .creating-*) are removed; links and other names stay', async () => {
+    it('staging folders a crash left behind (.import-* / .creating-* / .template-*) are removed; links and other names stay', async () => {
       const projects = path.join(home, 'projects');
       await fsp.mkdir(path.join(projects, '.import-x-0123456789ab', '.git'), { recursive: true });
       await fsp.writeFile(path.join(projects, '.import-x-0123456789ab', 'big'), Buffer.alloc(1024));
       await fsp.mkdir(path.join(projects, '.creating-my-synth-abcdef012345'), { recursive: true });
+      await fsp.mkdir(path.join(projects, '.template-hello-abcdef012345', '.git'), { recursive: true });
+      await fsp.symlink(path.join(dir, 'outside'), path.join(projects, '.template-z-0123456789ab'));
       await fsp.mkdir(path.join(projects, '.import-notes'), { recursive: true });
       await fsp.mkdir(path.join(dir, 'outside'));
       await fsp.writeFile(path.join(dir, 'outside', 'keep'), 'k');
       await fsp.symlink(path.join(dir, 'outside'), path.join(projects, '.import-y-0123456789ab'));
       await fakeProject('p1');
       await start();
-      expect(await until(() => !fs.existsSync(path.join(projects, '.import-x-0123456789ab')) && !fs.existsSync(path.join(projects, '.creating-my-synth-abcdef012345')))).toBe(true);
-      expect(fs.readdirSync(projects).sort()).toEqual(['.import-notes', '.import-y-0123456789ab', 'p1']);
+      expect(await until(() => !fs.existsSync(path.join(projects, '.import-x-0123456789ab')) && !fs.existsSync(path.join(projects, '.creating-my-synth-abcdef012345')) && !fs.existsSync(path.join(projects, '.template-hello-abcdef012345')))).toBe(true);
+      expect(fs.readdirSync(projects).sort()).toEqual(['.import-notes', '.import-y-0123456789ab', '.template-z-0123456789ab', 'p1']);
       expect(fs.readFileSync(path.join(dir, 'outside', 'keep'), 'utf8')).toBe('k');
     });
     it('leftover bundles in ~/.halugraph-tmp are removed at start; other names stay; a link there is moved aside, never followed', async () => {
@@ -941,6 +945,194 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(fs.lstatSync(path.join(home, 'projects')).isSymbolicLink()).toBe(false);
       expect(fs.readlinkSync(path.join(home, 'projects.broken-20261001T120000Z'))).toBe(path.join(dir, 'outside'));
       expect(logs.join('\n')).toMatch(/projects\.broken-20261001T120000Z/);
+    });
+  });
+
+  describe('new project from a template (spec §13.8)', () => {
+    let served: string;
+    let server: AnonymousGitServer;
+    const HLG = 'halugraph: 0.1.0\nname: haluworld\ndescription: Hello, world.\nmain: main\n';
+
+    /** A served template repository `<url>/templates/<id>.git` with `files` in two commits → its URL. */
+    async function template(id: string, files: Record<string, string | { symlink: string }>): Promise<string> {
+      const work = path.join(dir, 'tpl-work', id);
+      await fsp.mkdir(work, { recursive: true });
+      const genv = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', LC_ALL: 'C' };
+      const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=M', '-c', 'user.email=m@example.invalid', ...args], { cwd, env: genv, encoding: 'utf8' });
+      git(work, 'init', '--quiet', '--initial-branch=main');
+      git(work, 'commit', '--quiet', '--allow-empty', '-m', 'empty start');
+      for (const [f, v] of Object.entries(files)) {
+        await fsp.mkdir(path.dirname(path.join(work, f)), { recursive: true });
+        if (typeof v === 'string') await fsp.writeFile(path.join(work, f), v);
+        else await fsp.symlink(v.symlink, path.join(work, f));
+      }
+      git(work, 'add', '-A');
+      git(work, 'commit', '--quiet', '-m', 'files');
+      const bare = path.join(served, 'templates', `${id}.git`);
+      await fsp.mkdir(path.dirname(bare), { recursive: true });
+      git(dir, 'clone', '--quiet', '--bare', work, bare);
+      return `${server.url}/templates/${id}.git`;
+    }
+    const body = (url: string, extra: Record<string, unknown> = {}) => ({ slug: 'hello', name: 'Hello', template: { id: 'haluworld', url, insecureHttp: true }, ...extra });
+    const gitChildren = () => descendantProcesses().filter((p) => /\bgit\b/.test(p.args));
+
+    beforeEach(async () => {
+      served = path.join(dir, 'served');
+      server = await startAnonymousGitServer({ root: served });
+    });
+    afterEach(async () => {
+      await server.close();
+    });
+
+    it('POST /control/projects/template: a clone of the template with the dialog\'s title, answered like POST /control/projects', async () => {
+      await start();
+      const url = await template('haluworld', { '.hlg': HLG, 'graphs/main.yml': 'nodes: []\n' });
+      const r = await call('POST', '/control/projects/template', { json: body(url) });
+      expect(r.status, r.body.toString()).toBe(200);
+      expect(r.json).toEqual({ slug: 'hello', name: 'Hello', running: false });
+      const root = path.join(home, 'projects', 'hello');
+      const log = execFileSync('git', ['log', '--format=%s|%an'], { cwd: root, env: env(), encoding: 'utf8' }).trim().split('\n');
+      expect(log).toEqual(['halugraph: new project hello from the template haluworld|An Artist', 'files|M', 'empty start|M']);
+      expect(execFileSync('git', ['remote'], { cwd: root, env: env(), encoding: 'utf8' })).toBe('');
+      expect((await call('GET', '/control/projects')).json).toEqual({ projects: [{ slug: 'hello', name: 'Hello', running: false }] });
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual(['hello']);
+      // a taken name
+      const again = await call('POST', '/control/projects/template', { json: body(url) });
+      expect([again.status, again.json.code]).toEqual([409, 'exists']);
+      // a project named "template" is still an ordinary project (GET /control/projects/template)
+      await fakeProject('template');
+      expect((await call('GET', '/control/projects/template')).json).toMatchObject({ slug: 'template' });
+    });
+
+    it('refuses a malformed request with 400 bad-request before anything runs', async () => {
+      await start();
+      const url = `${server.url}/templates/haluworld.git`;
+      const bad: unknown[] = [
+        { template: { id: 'haluworld', url, insecureHttp: true } },
+        body(url, { slug: 'Bad Slug' }),
+        body(url, { name: 5 }),
+        body(url, { name: 'x'.repeat(201) }),
+        body(url, { description: 'x'.repeat(10_001) }),
+        body(url, { template: null }),
+        body(url, { template: 'haluworld' }),
+        body(url, { template: { url, insecureHttp: true } }),
+        body(url, { template: { id: 'Not A Slug', url, insecureHttp: true } }),
+        body(url, { template: { id: 'haluworld', insecureHttp: true } }),
+        body(url, { template: { id: 'haluworld', url } }), // http without insecureHttp
+        body(url, { template: { id: 'haluworld', url: 'https://github.com/<owner>/haluworld.git' } }),
+        body(url, { template: { id: 'haluworld', url: 'ssh://git@github.com/a/b.git', insecureHttp: true } }),
+        body(url, { template: { id: 'haluworld', url: 'http://example.org/a.git', insecureHttp: true } }),
+        body(url, { template: { id: 'haluworld', url, insecureHttp: 'yes' } }),
+        body(url, { template: { id: 'haluworld', url, insecureHttp: true, branch: '-f' } }),
+        body(url, { template: { id: 'haluworld', url, insecureHttp: true, branch: 7 } }),
+      ];
+      for (const json of bad) {
+        const r = await call('POST', '/control/projects/template', { json });
+        expect([r.status, r.json?.code], JSON.stringify(json)).toEqual([400, 'bad-request']);
+      }
+      expect((await call('POST', '/control/projects/template', { json: [1, 2] })).status).toBe(400); // not an object (every route)
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+    });
+
+    it('every refusal of the clone passes through with its status and code; nothing is left', async () => {
+      await start({ templateLimits: { maxEntries: 5 } });
+      const noHlg = await template('nohlg', { 'README.md': 'x' });
+      const linky = await template('linky', { '.hlg': HLG, k: { symlink: '/etc/passwd' } });
+      const big = await template('big', { '.hlg': HLG, a: '1', b: '2', c: '3', d: '4', e: '5' });
+      for (const [url, status, code] of [
+        [noHlg, 409, 'not-a-project'],
+        [linky, 422, 'template-invalid'],
+        [big, 413, 'template-too-large'],
+        [`${server.url}/templates/missing.git`, 502, 'template-unavailable'],
+      ] as const) {
+        const r = await call('POST', '/control/projects/template', { json: body(url) });
+        expect([r.status, r.json?.code], `${url}: ${r.body.toString()}`).toEqual([status, code]);
+        expect(typeof r.json.error).toBe('string');
+        expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+      }
+    });
+
+    it('the time budget → 504 timeout (git killed)', async () => {
+      const sockets = new Set<net.Socket>();
+      const stall = net.createServer((s) => void sockets.add(s.on('error', () => undefined)));
+      await new Promise<void>((r) => stall.listen(0, '127.0.0.1', () => r()));
+      try {
+        await start({ templateLimits: { budgetMs: 800 } });
+        const r = await call('POST', '/control/projects/template', { json: body(`http://127.0.0.1:${(stall.address() as net.AddressInfo).port}/templates/x.git`) });
+        expect([r.status, r.json?.code]).toEqual([504, 'timeout']);
+        expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+        expect(gitChildren()).toEqual([]);
+      } finally {
+        for (const s of sockets) s.destroy();
+        await new Promise((r) => stall.close(r));
+      }
+    });
+
+    it('the name being cloned is taken at once: create, import, a rename to or from it and a second clone answer 409 instead of waiting behind the clone; a failed clone changes nothing', async () => {
+      const sockets = new Set<net.Socket>();
+      const stall = net.createServer((s) => void sockets.add(s.on('error', () => undefined)));
+      await new Promise<void>((r) => stall.listen(0, '127.0.0.1', () => r()));
+      try {
+        await start({ templateLimits: { budgetMs: 120_000 } });
+        await fakeProject('old');
+        const url = `http://127.0.0.1:${(stall.address() as net.AddressInfo).port}/templates/x.git`;
+        const clone = call('POST', '/control/projects/template', { json: body(url) });
+        expect(await until(() => sockets.size > 0, 10_000)).toBe(true);
+        // a call queued behind the clone's lock would answer only when the clone ends (minutes later)
+        const answer = async (p: Promise<Answer>) => {
+          const a = await Promise.race([p, new Promise<'queued'>((r) => setTimeout(() => r('queued'), 10_000))]);
+          return a === 'queued' ? 'queued' : [a.status, a.json?.code, a.json?.error];
+        };
+        const taken = [409, 'exists', 'a project named "hello" is being made from a template'];
+        expect(await answer(call('POST', '/control/projects/old/rename', { json: { to: 'hello' } }))).toEqual(taken);
+        expect(await answer(call('POST', '/control/projects/hello/rename', { json: { to: 'other' } }))).toEqual(taken);
+        expect(await answer(call('POST', '/control/projects', { json: { slug: 'hello' } }))).toEqual(taken);
+        expect(await answer(call('POST', '/control/projects/template', { json: body(`${server.url}/templates/haluworld.git`) }))).toEqual(taken);
+        expect(await answer(call('POST', '/control/projects/import?slug=hello&branch=main', { body: 'not a bundle' }))).toEqual(taken);
+        // other names go ahead
+        expect((await call('POST', '/control/projects', { json: { slug: 'fresh' } })).status).toBe(200);
+        // the template's host goes away: the clone fails, the old project is untouched, the name is free again
+        for (const s of sockets) s.destroy();
+        stall.close();
+        const r = await clone;
+        expect([r.status, r.json?.code]).toEqual([502, 'template-unavailable']);
+        expect(fs.readdirSync(path.join(home, 'projects')).sort()).toEqual(['fresh', 'old']);
+        expect((await call('POST', '/control/projects/old/rename', { json: { to: 'hello' } })).status).toBe(200);
+        expect(fs.readdirSync(path.join(home, 'projects')).sort()).toEqual(['fresh', 'hello']);
+        expect(gitChildren()).toEqual([]);
+      } finally {
+        for (const s of sockets) s.destroy();
+        stall.close();
+      }
+    });
+
+    it('a shutdown during a clone stops git and removes the staging folder before the supervisor is closed', async () => {
+      const sockets = new Set<net.Socket>();
+      const stall = net.createServer((s) => void sockets.add(s.on('error', () => undefined)));
+      await new Promise<void>((r) => stall.listen(0, '127.0.0.1', () => r()));
+      try {
+        await start();
+        const answer = call('POST', '/control/projects/template', { json: body(`http://127.0.0.1:${(stall.address() as net.AddressInfo).port}/templates/x.git`) }).catch((e: Error) => e);
+        expect(await until(() => sockets.size > 0, 10_000)).toBe(true);
+        expect(fs.readdirSync(path.join(home, 'projects')).filter((n) => n.startsWith('.template-hello-'))).toHaveLength(1);
+        await sup!.close();
+        sup = null;
+        expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+        expect(gitChildren()).toEqual([]);
+        const a = await answer;
+        if (!(a instanceof Error)) expect(a.status).toBe(503);
+      } finally {
+        for (const s of sockets) s.destroy();
+        await new Promise((r) => stall.close(r));
+      }
+    });
+
+    it('an older supervisor without the route answers 405 without a code (the gateway reads it as "outdated")', async () => {
+      await start();
+      // what an older supervisor does with POST /control/projects/template: only GET /control/projects/<slug> matches
+      const r = await call('POST', '/control/projects/some-project', { json: {} });
+      expect(r.status).toBe(405);
+      expect(r.json.code).toBeUndefined();
     });
   });
 

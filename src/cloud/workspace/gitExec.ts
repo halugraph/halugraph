@@ -14,6 +14,8 @@ export interface GitRunOptions {
   timeoutMs?: number;
   /** Most stdout bytes kept (default 1 MiB). */
   maxOutput?: number;
+  /** An abort kills git and everything it started (`killGit`); an already aborted signal never starts it. */
+  signal?: AbortSignal;
 }
 
 export interface GitRunResult {
@@ -21,6 +23,8 @@ export interface GitRunResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  /** Stopped by `signal`. */
+  aborted: boolean;
 }
 
 export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -50,12 +54,19 @@ export function killGit(child: ChildProcess): void {
 /** Run `git <args>` to completion. Never rejects for a non-zero exit (see `code`); rejects when git cannot start. */
 export function runGit(args: readonly string[], o: GitRunOptions): Promise<GitRunResult> {
   const maxOutput = o.maxOutput ?? 1024 * 1024;
+  if (o.signal?.aborted) return Promise.resolve({ code: null, stdout: '', stderr: '', timedOut: false, aborted: true });
   return new Promise((resolve, reject) => {
     // its own process group (POSIX): a timeout ends git and everything it started (helpers, aliases)
     const child = spawn('git', [...args], { cwd: o.cwd, env: gitEnv(o.env), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let aborted = false;
+    const onAbort = (): void => {
+      aborted = true;
+      killGit(child);
+    };
+    o.signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout!.setEncoding('utf8');
     child.stderr!.setEncoding('utf8');
     child.stdout!.on('data', (d: string) => {
@@ -71,11 +82,13 @@ export function runGit(args: readonly string[], o: GitRunOptions): Promise<GitRu
     timer.unref();
     child.on('error', (err) => {
       clearTimeout(timer);
+      o.signal?.removeEventListener('abort', onAbort);
       reject(err);
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
+      o.signal?.removeEventListener('abort', onAbort);
+      resolve({ code, stdout, stderr, timedOut, aborted });
     });
   });
 }

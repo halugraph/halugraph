@@ -3,7 +3,8 @@
  * §13.1). Every request carries the workspace key. Everything the supervisor answers is untrusted (spec §13
  * invariant 1): answers are size-limited (JSON ≤ 1 MiB, headers ≤ 16 KiB, bundles ≤ 2 GiB), must be JSON where
  * JSON is expected, and are shape-checked (protocol.ts `as…`); a violation is a `SupervisorError` with status
- * 502. Requests time out (30 s; create 60 s; start 120 s; pull / import 20 min); a timeout is status 504, a
+ * 502. Requests time out (30 s; create 60 s; start 120 s; template 7 min — the supervisor's budget is 5;
+ * pull / import 20 min); a timeout is status 504, a
  * connection failure 502 with code `unreachable`. Refusals of the supervisor are `SupervisorError`s with its
  * status, message, hint and code (and `running` / `pid` for the 409s of a start).
  */
@@ -13,6 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import { isValidBranchName, isValidSlug } from '../../shared/cloudNames';
 import type { GitPullResult, GitRemoteInfo } from '../../shared/api';
 import type { SupervisorActivity, SupervisorClient, SupervisorProject, SupervisorStartOptions } from '../contracts';
+import { templateRepoProblem } from '../templateRepo';
 import {
   BUNDLE_CONTENT_TYPE,
   MAX_BUNDLE_BYTES,
@@ -56,6 +58,8 @@ export interface SupervisorClientOptions {
 }
 
 const MAX_HEADER_BYTES = 16 * 1024;
+/** A create from a template waits this long: the supervisor's own budget is 5 minutes (spec §13.8). */
+export const TEMPLATE_TIMEOUT_MS = 7 * 60_000;
 
 const invalid = (what: string): SupervisorError => new SupervisorError(502, `the workspace sent an invalid answer (${what})`, 'invalid-answer');
 
@@ -218,6 +222,14 @@ export function createSupervisorClient(o: SupervisorClientOptions): SupervisorCl
     async create(r) {
       checkSlug(r.slug);
       return project((await readJson('POST', '/control/projects', { json: r, timeoutMs: Math.max(timeoutMs, 60_000) })).json, r.slug);
+    },
+    async createFromTemplate(r) {
+      checkSlug(r.slug);
+      const t = r.template;
+      if (typeof t?.id !== 'string' || !isValidSlug(t.id)) throw new SupervisorError(400, 'invalid template', 'bad-request');
+      if (t.branch !== undefined) checkBranchName(t.branch);
+      if (typeof t.url !== 'string' || templateRepoProblem(t.url, { allowHttp: t.insecureHttp === true }) !== null) throw new SupervisorError(400, 'invalid template', 'bad-request');
+      return project((await readJson('POST', '/control/projects/template', { json: r, timeoutMs: Math.max(timeoutMs, TEMPLATE_TIMEOUT_MS) })).json, r.slug);
     },
     async importBundle(r, bundle) {
       checkSlug(r.slug);

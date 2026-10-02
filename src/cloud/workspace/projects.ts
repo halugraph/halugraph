@@ -1,6 +1,7 @@
 /**
  * The project folders of a workspace (spec §13.1): `~/projects/<slug>/` with a `.hlg` file (so a project made
- * in a terminal appears in the dashboard), creation (`halugraph init`, in-process), rename, the trash
+ * in a terminal appears in the dashboard), creation (`halugraph init`, in-process; or a clone of a template, spec
+ * §13.8, templates.ts), rename, the trash
  * (`~/.halugraph-trash/<slug>-<yyyymmddThhmmssZ>/`, purged after 7 days by that name, or by "Empty trash"; a
  * trash that is a link or a file is never followed: purge and empty do nothing, trash refuses with 409).
  *
@@ -16,21 +17,13 @@ import { parseHlgYaml } from '../../shared/yaml';
 import { rmrf } from '../../server/fsutil';
 import { initProject } from '../../server/init';
 import { isInside } from '../../server/paths';
-import type { Clock } from '../contracts';
-import { PROJECTS_DIR, TRASH_DIR, TRASH_KEEP_MS, parseTrashEntryName, trashEntryName, type SupervisorErrorCode } from './protocol';
+import type { Clock, TemplateSource } from '../contracts';
+import { ProjectError } from './projectError';
+import { applyTemplateHlg, cloneTemplate, type TemplateLimits } from './templates';
+import { PROJECTS_DIR, TRASH_DIR, TRASH_KEEP_MS, parseTrashEntryName, trashEntryName } from './protocol';
 
-/** A refusal with an HTTP status (400 bad input, 404 missing, 409 wrong state). */
-export class ProjectError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly code?: SupervisorErrorCode | 'not-a-project',
-    readonly hint?: string,
-  ) {
-    super(message);
-    this.name = 'ProjectError';
-  }
-}
+// a leaf module (templates.ts uses it too, and projects.ts uses templates.ts); re-exported for the callers
+export { ProjectError };
 
 export interface ProjectEntry {
   slug: string;
@@ -46,8 +39,11 @@ export interface ProjectDirsOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-/** A staging folder under `~/projects` (`.import-<slug>-<12 hex>`, `.creating-<slug>-<12 hex>`); only these are swept. */
-const STAGING_RE = /^\.(?:import|creating)-(.+)-[0-9a-f]{12}$/;
+/**
+ * A staging folder under `~/projects` (`.import-<slug>-<12 hex>`, `.creating-<slug>-<12 hex>`,
+ * `.template-<slug>-<12 hex>`); only these are swept.
+ */
+export const STAGING_RE = /^\.(?:import|creating|template)-(.+)-[0-9a-f]{12}$/;
 
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -127,8 +123,8 @@ export class ProjectDirs {
     return found.filter((p): p is ProjectEntry => p !== null).sort((a, b) => compareCodeUnits(a.slug, b.slug));
   }
 
-  /** A fresh staging folder name under `~/projects` for an import or a create of `slug` (not created here). */
-  stagingPath(kind: 'import' | 'creating', slug: string): string {
+  /** A fresh staging folder name under `~/projects` for an import, a create or a template of `slug` (not created here). */
+  stagingPath(kind: 'import' | 'creating' | 'template', slug: string): string {
     if (!isValidSlug(slug)) throw new ProjectError(400, `"${slug.slice(0, 60)}" is not a valid project name`, 'bad-request');
     return path.join(this.projectsDir, `.${kind}-${slug}-${crypto.randomBytes(6).toString('hex')}`);
   }
@@ -163,6 +159,38 @@ export class ProjectDirs {
       await fsp.rename(staging, target);
     } catch (err) {
       await rmrf(staging).catch(() => undefined);
+      throw err;
+    }
+    const root = await this.resolve(slug);
+    if (!root) throw new ProjectError(500, `the new project "${slug}" cannot be found`);
+    return root;
+  }
+
+  /**
+   * A new project from a template (spec §13.8): `cloneTemplate` into a staging folder `.template-<slug>-<12 hex>`, the
+   * dialog's title / description into `.hlg` (`applyTemplateHlg`, committed as the workspace user), then renamed into
+   * place. A taken name (before, or one that appeared during the download) is 409 `exists`; a full disk 507 `full`; any
+   * failure removes the staging folder. The caller holds the slug's lock. `clone` is a seam for tests.
+   */
+  async createFromTemplate(
+    slug: string,
+    r: { name?: string; description?: string; template: TemplateSource },
+    o: { signal?: AbortSignal; limits?: Partial<TemplateLimits>; clone?: typeof cloneTemplate } = {},
+  ): Promise<string> {
+    const target = this.entryPath(slug);
+    const taken = () => new ProjectError(409, `a project named "${slug}" already exists`, 'exists', 'Choose another name.');
+    if (await lexists(target)) throw taken();
+    await fsp.mkdir(this.projectsDir, { recursive: true });
+    const staging = this.stagingPath('template', slug);
+    try {
+      await (o.clone ?? cloneTemplate)({ source: r.template, dest: staging, env: this.env, ...(o.signal ? { signal: o.signal } : {}), ...(o.limits ? { limits: o.limits } : {}) });
+      await applyTemplateHlg(staging, { slug, templateId: r.template.id, ...(r.name !== undefined ? { name: r.name } : {}), ...(r.description !== undefined ? { description: r.description } : {}), env: this.env });
+      if (await lexists(target)) throw taken();
+      await fsp.rename(staging, target);
+    } catch (err) {
+      await rmrf(staging).catch(() => undefined);
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOSPC' || code === 'EDQUOT') throw new ProjectError(507, 'the workspace is full: the template does not fit', 'full', 'Free some space (empty the trash, remove old builds), then try again.');
       throw err;
     }
     const root = await this.resolve(slug);

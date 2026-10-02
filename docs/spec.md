@@ -4041,8 +4041,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   a 0600 file in the user's run folder). The comparison is constant-time; a wrong or missing key gets 403
   and the connection is closed. The key's only power is reaching this one workspace, which its own code can
   do anyway; it keeps host processes and misrouted traffic out. The supervisor:
-  * creates projects (`halugraph init` in `~/projects/<slug>`), renames them (stopping the project server
-    first), moves them to the trash (`~/.halugraph-trash/<slug>-<yyyymmddThhmmssZ>/`, purged after 7 days or
+  * creates projects (`halugraph init` in `~/projects/<slug>`, or a clone of a configured template: §13.8 New
+    project from a template), renames them (stopping the project server first), moves them to the trash (`~/.halugraph-trash/<slug>-<yyyymmddThhmmssZ>/`, purged after 7 days or
     by "Empty trash"); projects are the folders `~/projects/*/` with a `.hlg` file, so a project made in a
     terminal appears in the dashboard;
   * starts at most `max_running_projects` project servers and stops them;
@@ -4946,6 +4946,83 @@ the workspace (a token or an SSH key).
   by the real tree: a request path over 4096 characters or 64 segments is a 404 before any file system call,
   a missing file costs `lstat` calls down to its first missing component plus one `realpath`, and on POSIX a
   decoded segment holding a backslash is a 404. The repository becomes the project's target.
+* **New project from a template** (both `auth` kinds). cloud.yaml `project_templates` (§13.9) lists template
+  repositories; the dashboard's **New project** shows them under **Template**, after the built-in **Empty
+  project** (always first, the default: `halugraph init` as before). A project from a template is a **git clone**
+  of the template's repository into `~/projects/<slug>` — its history, no tags, no submodules — with **no
+  remote** (the clone's `origin` is removed), so the first Push asks where to send it (`auth: password`: a remote
+  URL; `auth: github`: the target picker). The repository is **untrusted** however it was configured (it can
+  change at any time); templates are code the user runs and instructions the user's agent reads, so the
+  operator lists only repositories they control. Local mode has no templates (§13.9 *not in this version*).
+  * **Configuration.** `project_templates` is an optional list of at most 20 mappings `{id, title, description,
+    repo, branch?}` (unknown keys refused), shown in that order: `id` a slug (§13.2), unique, never `empty`
+    (`RESERVED_TEMPLATE_ID`); `title` (≤ 80 characters) and `description` (≤ 500), both required, without
+    control characters; `repo` an `https://` git URL with a path, without credentials, query or fragment, at most
+    2048 characters, without spaces or control characters — `http://` only on a loopback host (`isLoopbackHost`)
+    with `insecure_dev: true` (tests and `halugraph-cloud dev`); a `repo` holding `<` or `>` is a placeholder not
+    filled in (`https://github.com/<owner>/haluworld.git`) and refused as such; `branch` (optional,
+    `isValidBranchName`), else the repository's default branch (its `HEAD`). A broken entry is a startup error
+    naming it (`"project_templates[0].repo" …`), which `doctor` reports in its configuration check; `doctor` never
+    contacts a template's repository.
+  * **API.** `GET /_/api/me` lists `projectTemplates: [{id, title, description}]` (never the URL).
+    `POST /_/api/projects {slug, name?, description?, template}` with `template` a configured id → 202, an
+    operation of kind `create` carrying `template`. After the slug, name and description checks: `template` that
+    is not a string → 400; with `fromRepoId` → 400; an id that is not configured → 400 `unknown-template` ("that
+    template is not offered here"); then, as for a new project, 507 `full`, 409 `max-projects`, 409 `exists`;
+    and one create from a template per user at a time (409 `busy`). Progress: "Starting your workspace…", then
+    "Downloading the template “<title>”…". A failed operation's `error.code`: `template-unavailable` (the
+    repository could not be fetched: unreachable, missing, private, the configured branch missing),
+    `template-too-large`, `template-invalid` (fsck, a symbolic link, no commit, a branch name halugraph cannot
+    use), `not-a-project`, `timeout`, `outdated` (the workspace's supervisor predates templates: "restart your
+    workspace"), `exists`, `full`, `cancelled` or `failed` — with the gateway's own messages naming the template's
+    title; the supervisor's text is untrusted and goes to the journal only. Audit: `project-created`, target the
+    slug, reasons `started (template <id>)`, `done (template <id>)` and `<code> (template <id>)`.
+  * **In the workspace.** The gateway calls `POST /control/projects/template {slug, name?, description?,
+    template: {id, url, branch?, insecureHttp?}}` (`insecureHttp` only for an `http://` URL; the call runs outside
+    the user's project lock, which only the reconciliation afterwards takes) and gets the project as from
+    `POST /control/projects`; a supervisor without the route (404 / 405 without a code) means `outdated`. While the
+    clone runs, its name is taken: the gateway answers a create, an import or a rename to it with 409 `exists` ("a
+    project named <slug> is being made from a template — choose another name"), and the supervisor answers a create,
+    an import, a rename to or from it and a second clone into it with 409 `exists` at once — never queued behind the
+    clone's lock, where it would run minutes later, after the gateway gave up on it. The
+    supervisor checks the request again (the URL rule above, `http://` only with `insecureHttp`), refuses a taken
+    name (409 `exists`), and under the slug's lock clones into a staging folder
+    `~/projects/.template-<slug>-<12 hex>` (swept at start like the import's), which is renamed into place at the
+    end and removed on any failure: nothing is left behind. Every git runs with an environment built from `PATH`
+    alone (`HOME=/nonexistent`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0`,
+    `GCM_INTERACTIVE=never`, `LC_ALL=C`: the user's git configuration, credentials and `insteadOf` play no part)
+    and `-c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.https.allow=always` (plus
+    `protocol.http.allow=always` only with `insecureHttp`) `-c credential.helper= -c core.askPass=
+    -c http.followRedirects=initial -c transfer.fsckObjects=true -c fetch.fsckObjects=true
+    -c transfer.bundleURI=false -c submodule.recurse=false -c core.protectNTFS=true -c core.protectHFS=true
+    -c gc.auto=0 -c maintenance.auto=false -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60`:
+    1. `git clone --quiet --no-checkout --single-branch --no-tags [--branch <b>] -- <url> <staging>` — a watchdog
+       walks the staging folder every second and stops git past 512 MiB (`template-too-large`);
+    2. `git symbolic-ref --quiet HEAD` names `refs/heads/<b>` with `isValidBranchName(b)`, and
+       `git count-objects -v` reports at most 200 000 objects and 512 MiB;
+    3. `git fsck --no-progress --no-dangling --strict`, then `git rev-parse --verify --quiet HEAD^{commit}`;
+    4. the commit's tree (`git ls-tree -r -t -l -z --full-tree <sha>`): at most 50 000 entries — files **and
+       folders**, each folder at every path it is checked out at (a tree object reused at many paths is one object
+       but as many folders) — and 1 GiB of blobs, and the symlink rule of the import (`checkTreeLinks`);
+    5. `git reset --hard --quiet <sha>`, watched like the download: the template's own `.gitattributes` decide how
+       its files are written (`ident`, `eol`, `working-tree-encoding` can make a file many times larger than its
+       blob), so a watchdog walks the folder every second and stops git once the checkout added more than 1.5 GiB
+       (allocated) or more than 50 000 + 32 inodes (`template-too-large`), and the folder is measured once more
+       after git ends; then `.hlg` must be a regular file at the root, at most 1 MiB, that `parseHlgYaml` reads
+       without an error (else `not-a-project`);
+    6. `git remote remove origin` (its remote-tracking refs and `branch.<b>.remote` / `.merge` go with it; no
+       `refs/remotes/github/*` is set: a template has no target);
+    7. `.hlg`: `name` becomes the dialog's title (else the slug, as for an empty project) and `description` the
+       dialog's description when one is given (else the template's stays); every other key stays. When that
+       changed the file, it is rewritten (`serializeHlgYaml`) and committed alone — "halugraph: new project <slug>
+       from the template <id>" — as the user: the git identity of an empty project's first commit (the workspace's
+       `~/.gitconfig`, else `halugraph@localhost`), hooks off.
+
+    The whole clone has 5 minutes (the client waits 7); a template takes at most about 2 GiB of the volume (512 MiB
+    of repository, 1.5 GiB checked out, plus what git writes in the second between two walks); the volume quota is
+    the kernel's last bound (`full`). The
+    supervisor stops a running clone (git's process group) when it shuts down; a workspace stop cancels the
+    operation (`cancelled`) and the next start sweeps the staging folder.
 * An installation removed on GitHub, or a lost push permission → `repo-missing` ("reconnect the repository")
   and the target is unbound.
 * **Process backend.** Jobs run as child processes of the gateway (`halugraph-cloud job`, same stdin
@@ -5019,11 +5096,16 @@ capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_av
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }
 sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
+project_templates:                      # New project → Template (§13.8); Empty project is always first
+  - { id: haluworld, title: haluworld, description: "The halugraph showcase: four audiovisual worlds with an attract mode.",
+      repo: "https://github.com/halugraph/haluworld.git" }   # halugraph's public showcase; delete or add your own
 ```
 
 An invalid configuration, `max_attachment_mb` > 95 (MiB, as locally), `backend: process` without
 `insecure_dev: true`, or a missing credential is a startup error (exit 1 with the reason). The operator fills
-in `app_id`, `app_slug` and `client_id` (the placeholders are refused). Two more keys exist for development
+in `app_id`, `app_slug` and `client_id` (the placeholders are refused). The `project_templates` entry names
+halugraph's public showcase repository; an operator may delete it or list repositories of their own (a `repo`
+holding `<` or `>` is refused as a placeholder not filled in; §13.8 New project from a template). Two more keys exist for development
 and special setups: `preview_port` (the port added to preview origins; `0` = the gateway's own port when
 `listen` is `<host>:0`) and `docker.wsd_socket` (default `/run/halugraph-wsd/wsd.sock`). A `public_url` with
 port 0 needs `insecure_dev` and `listen: <host>:0`.
@@ -5157,6 +5239,10 @@ forward; a gateway that finds a newer schema refuses to start.
 
 **Backups** are not in M7. The dashboard says "halugraph.com keeps no backups — Push is your backup".
 
+**Not in this version:** templates in local mode — `halugraph init` has no `--template <repo>` option (§5.1); a
+local project starts from halugraph's own files, or is cloned by hand. Templates are a cloud-mode choice of the
+dashboard's New project (§13.8).
+
 **The operator runbook** is `deploy/ornio/README.md`: a read-only preflight, then every root-level step
 (packages, the `halugraph` system user, directories, credentials, units, Apache, `live-restore`), each
 listed as exact commands. **Nothing is run on the host without its owner's approval of those exact
@@ -5190,7 +5276,7 @@ in `deploy/ornio/`.
   `acl-invalid`; `revoked`; `workspace-started` (duration) / `workspace-stopped` (reason: idle, unattended,
   admin, acl, shutdown, outdated, user, restart) / `workspace-refused` (capacity, firewall, store, maintenance) /
   `workspace-failed`; `volume-created` / `volume-grown` (reported by wsd in its `ensure_workspace` answer) /
-  `volume-check-failed` / `volume-retired`; host-CLI stops leave a host-audit record the gateway writes; `usage-threshold`; `project-created` /
+  `volume-check-failed` / `volume-retired`; host-CLI stops leave a host-audit record the gateway writes; `usage-threshold`; `project-created` (from a template the reason ends in ` (template <id>)`, §13.8) /
   `project-renamed` / `project-trashed`; `trash-emptied`; `preview-rotated`; `terminal-opened` /
   `terminal-closed` (ids only); `target-bound` / `target-unbound`; `push` / `pull` / `import` (repo, branch,
   old → new, result); `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
@@ -5251,7 +5337,10 @@ in `deploy/ornio/`.
   streaming a 50 MB upload with bounded memory; a 2 MiB terminal paste arrives byte-exact; an aborted client
   aborts upstream; a hostile upstream (Set-Cookie, Location, a script type, a huge header, a slow answer)
   is contained; quota 507; idle stop and restart; preview routing, and from a preview page a `fetch` to the
-  API is refused and a WebSocket is refused; push, pull and import against the fake GitHub, with a
+  API is refused and a WebSocket is refused; a new project from a template served by the harness's anonymous,
+  read-only smart HTTP on loopback (history kept, no remote, `.hlg` updated and committed as the user; a
+  template that is no project, too large, missing or holds a refused link leaves nothing behind); push, pull
+  and import against the fake GitHub, with a
   mutation check: a source repository whose `.git/config` sets `credential.helper=!tee /tmp/x`,
   `http.proxy`, `url.*.insteadOf` and a pre-push hook never receives the token; a bundle with a corrupt
   object is refused; branch names `x:main`, `+main`, `-f` are refused; `process` refuses
@@ -5275,7 +5364,11 @@ attachments; a terminal; the launcher with the fake Claude; a compile over MCP w
 preview on its own origin, which cannot navigate the top window), `cloud-push` (bind a target → push → up to
 date → remote moved ahead → pull and merge, and push as a new branch; import), `cloud-session` (an admin ends a
 session → signed-out dialog; ACL removal → 4403; logout clears storage), `cloud-idle` (a short idle setting →
-stopped → "Starting…" → back), and `local-push` (local mode).
+stopped → "Starting…" → back), `cloud-template` (`startCloud({ templates })`: New project → Template lists Empty
+project, haluworld and Broken; Broken fails in the dialog with the not-a-project message and leaves nothing;
+haluworld shows its progress in the dialog, becomes a clone with the template's history plus the `.hlg` commit,
+no remote and no remote-tracking refs, and opens with the dialog's title; with `auth: password` the first Push of
+such a project asks where to send it), and `local-push` (local mode).
 
 **`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password]`** starts the fake GitHub and a `process` gateway on
 `hlg.localhost` (the port is also the preview port; a given data folder is kept) with two fake users, alice
@@ -5283,8 +5376,11 @@ stopped → "Starting…" → back), and `local-push` (local mode).
 bob/first-app — for trying cloud mode on a development machine (the wip build's instructions use it). With
 `--auth password` it signs in with passwords instead (alice / `alice-demo`, bob / `bob-demo`, printed at the
 start; no fake GitHub; the banner suggests `git init --bare ~/hlg-demo.git` for Push), and Push goes to a bare
-repository on the machine the user names (§13.8 password mode). A data folder first used with the other kind is
-refused. The harness (`startCloudHarness({auth: 'password'})`: hashes at N = 2^14, sign-in through `/_/signin`)
+repository on the machine the user names (§13.8 password mode). In both modes New project → Template offers
+**haluworld**, a sample project the harness serves over anonymous, read-only smart HTTP on loopback
+(`DEV_TEMPLATES`; the banner's `Template:` line; the harness's `startCloudHarness({templates})`, e2e's
+`startCloud({templates})`) — the real one on GitHub is configured on ornio. A data folder first used with the other
+kind is refused. The harness (`startCloudHarness({auth: 'password'})`: hashes at N = 2^14, sign-in through `/_/signin`)
 and e2e (`startCloud({auth: 'password'})`, `e2e/cloud/cloud-password.spec.ts`: the same 401 for a wrong
 password and an unknown login, a new password without a restart, the dashboard without GitHub and 409
 `not-available`, Push in the workspace to a bare repository) cover password mode; `scripts/deploy-blocks.test.ts`
@@ -5306,7 +5402,9 @@ exhaustion is contained; grow; a power-loss style unclean unmount is repaired by
 `HALUGRAPH_TEST_NET=1`: GitHub and npm are reachable from a workspace. On a machine without Docker access
 these suites skip with the named reason ("not in the docker group").
 **Manual checklist** (`deploy/ornio/README.md`): the real GitHub App, a push to a real private repository,
-Claude Code and Codex login inside a workspace, the Cloudflare settings.
+Claude Code and Codex login inside a workspace, a new project from the real haluworld template (cloned from GitHub
+through the workspace's firewall: no remote, its history plus the `.hlg` commit, the first Push asks where), the
+Cloudflare settings.
 
 **e2e details.** The cloud fixtures dismiss the first-visit tutorial invitation per user on project pages
 (opt-out `tutorialInvitation: true`); workspaces always get the fake claude / codex (an e2e workspace never
@@ -5470,3 +5568,9 @@ decisive but has no description — the agent goes by the action).
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |
 | `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in) |
 | `cloud-profile-damaged` | a user profile cannot be used (damaged, unreadable, newer schema) and this sign-in may concern it — its own, one that may hold its login, or (for a first login or a rename) one whose login cannot be read; 503 "Sign-in is paused" until the profile is repaired |
+
+*(M7, templates)* A new project from a template (§13.8) adds API codes — like `exists` or `max-projects` they
+answer the dashboard and end the `project-created` reason, they are no refusals of this table:
+`unknown-template` (400: not a configured id), `template-unavailable`, `template-too-large`, `template-invalid`,
+`not-a-project`, `timeout` and `outdated` (`TEMPLATE_ERROR_CODES` in `src/shared/cloudApi.ts`), and `busy` (409:
+one create from a template per user at a time).

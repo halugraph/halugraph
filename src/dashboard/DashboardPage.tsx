@@ -1,6 +1,6 @@
 /**
- * The user's dashboard at `/<login>/` (spec §13.2): projects (open, create, import, rename, stop, preview link,
- * push target, trash), storage, the workspace, sessions, sign out. All data comes from `GET /_/api/me` and
+ * The user's dashboard at `/<login>/` (spec §13.2): projects (open, create — empty or from a template of
+ * `me.projectTemplates`, spec §13.8 — import, rename, stop, preview link, push target, trash), storage, the workspace, sessions, sign out. All data comes from `GET /_/api/me` and
  * `GET /_/api/sessions`, refreshed while the page is visible; long actions are operations the page polls.
  * *(auth: password, `me.auth`)* No GitHub App: **New project from GitHub**, push targets (the column, **Push
  * target…**, `?target=<slug>`) and the GitHub authorization are hidden, and GitHub is never asked.
@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import AdminPanel from '@mui/icons-material/AdminPanelSettingsOutlined';
-import type { CloudMeResponse, CloudOperation, CloudProject, CloudSessionInfo } from '../shared/cloudApi';
+import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudSessionInfo } from '../shared/cloudApi';
 import { CloudApiError } from './api';
 import { AboutCard, isNoBackupsNotice, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
 import { Header } from './components';
@@ -29,6 +29,7 @@ function hostName(host: string): string {
 type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
 
 const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', import: 'Imported', start: 'Started', restart: 'Restarted' };
+const NO_TEMPLATES: readonly CloudProjectTemplate[] = [];
 
 function useVisibleInterval(fn: () => void, ms: number) {
   const ref = useRef(fn);
@@ -321,7 +322,19 @@ export function DashboardPage({ login }: { login: string }) {
       </Box>
       {me ? (
         <>
-          <NewProjectDialog open={dialog?.kind === 'new'} taken={slugs} login={me.user.login} onClose={() => setDialog(null)} onStarted={(op, slug) => trackOp(op, `Creating ${slug}`)} />
+          <NewProjectDialog
+            open={dialog?.kind === 'new'}
+            taken={slugs}
+            login={me.user.login}
+            templates={me.projectTemplates ?? NO_TEMPLATES}
+            onClose={() => setDialog(null)}
+            onStarted={(op, slug) => trackOp(op, `Creating ${slug}`)}
+            onCreated={(project, slug) => {
+              // a create from a template the dialog followed to its end (spec §13.8)
+              toast(`Created ${project?.slug ?? slug}`, 'success', project ? { action: { label: DASH_LABELS.open, href: project.url } } : undefined);
+              void load();
+            }}
+          />
           <ImportDialog
             open={github && dialog?.kind === 'import'}
             login={me.user.login}

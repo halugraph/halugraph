@@ -7,7 +7,8 @@ import { pipeline } from 'node:stream/promises';
 import { removeTree } from '../../server/testSpawn';
 import { checkTreeLinks } from '../../shared/treeLinks';
 import { cpuMs } from '../../shared/testHelpers';
-import { branchCommit, cloneBundle, openBundle, setTracking, treeLinks } from './gitOps';
+import { branchCommit, cloneBundle, openBundle, setTracking, treeLinks, verifyAndCheckout, type VerifyOptions } from './gitOps';
+import { ProjectError } from './projects';
 
 let dir: string;
 let env: NodeJS.ProcessEnv;
@@ -176,6 +177,40 @@ describe('cloneBundle: every object checked (git ≤ 2.47 ignores transfer.fsckO
     expect(fs.readFileSync(path.join(dest, 'ü ñ.txt'), 'utf8')).toBe('ünï');
     expect(git(dest, 'status', '--porcelain')).toBe('');
     expect(git(dest, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('feature/ä');
+  });
+});
+
+describe('verifyAndCheckout: the checkout runs through watchCheckout (a template\'s watchdog, spec §13.8)', () => {
+  it('git reset --hard runs with the signal watchCheckout gives it: aborted → the stopped error, nothing checked out; else its result', async () => {
+    const src = path.join(dir, 'src');
+    const head = await repo(src, { '.hlg': 'name: x\n', 'a.txt': 'a' });
+    const dest = path.join(dir, 'dest');
+    git(dir, 'clone', '--quiet', '--no-checkout', '--', src, dest);
+    const base: VerifyOptions = {
+      dest,
+      env,
+      timeoutMs: 60_000,
+      config: ['-c', 'core.hooksPath=/dev/null'],
+      what: 'the test repository',
+      noCommit: 'no commit',
+      invalid: (m) => new ProjectError(400, m, 'bad-request'),
+      notAProject: () => new ProjectError(409, 'not a project', 'not-a-project'),
+      linkFix: 'fix it',
+      stopped: (r) => (r.aborted ? new ProjectError(503, 'stopped by the watch') : null),
+    };
+    let calls = 0;
+    const stoppedRun = verifyAndCheckout({
+      ...base,
+      watchCheckout: (checkout) => {
+        calls++;
+        return checkout(AbortSignal.abort());
+      },
+    });
+    await expect(stoppedRun).rejects.toMatchObject({ status: 503, message: 'stopped by the watch' });
+    expect(calls).toBe(1);
+    expect(fs.existsSync(path.join(dest, 'a.txt'))).toBe(false);
+    expect(await verifyAndCheckout({ ...base, watchCheckout: (checkout) => checkout(new AbortController().signal) })).toBe(head);
+    expect(fs.readFileSync(path.join(dest, 'a.txt'), 'utf8')).toBe('a');
   });
 });
 

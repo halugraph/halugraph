@@ -9,6 +9,10 @@
  * `bob-demo` sign in with passwords (printed at the start), and Push goes to a git remote the user names — e.g. a
  * bare repository on this machine (spec §13.8 password mode).
  *
+ * Both modes offer the template **haluworld** under New project → Template (spec §13.8 New project from a template): a
+ * sample project the harness makes and serves from this machine (`DEV_TEMPLATES`; anonymous smart HTTP on loopback) —
+ * the real haluworld lives on GitHub and is configured in cloud.yaml.
+ *
  * `--data-dir <dir>` keeps the state; the folder stays with the `--auth` of its first use (`<dir>/dev-auth`, written
  * once the gateway started; a folder from before it is told by its profiles' ids): GitHub's alice is not the
  * password alice, and a profile of one kind holding the login refuses the other (`cloud-login-rebound`, which dev has
@@ -22,6 +26,7 @@ import fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { isPasswordUserId } from './auth/passwords';
 import type { CloudConfig } from './contracts';
+import type { HarnessTemplate } from './testing/harness';
 import { appRoot as defaultAppRoot } from './entry';
 import { cloudPlatformProblem } from '../shared/cloudNames';
 
@@ -52,6 +57,16 @@ export const DEV_INSTALLATIONS: readonly DevInstallation[] = [
   { id: 12, account: 'bob', repos: [{ id: 5101, name: 'first-app', private: true }], users: [{ id: 1002, push: true }] },
 ];
 
+/** The templates of the dev setup: a haluworld sample served from this machine (spec §13.8, §13.11). */
+export const DEV_TEMPLATES: readonly HarnessTemplate[] = [
+  {
+    id: 'haluworld',
+    title: 'haluworld',
+    description: 'Hello, world: a small halugraph project to start from (a sample served by this dev server).',
+    content: { kind: 'project', name: 'haluworld', description: 'Hello, world: a small halugraph project to start from.' },
+  },
+];
+
 export interface DevInstallation {
   id: number;
   account: string;
@@ -69,6 +84,8 @@ export interface DevHarnessOptions {
   config?: Partial<CloudConfig>;
   uiDir?: string;
   dashboardDir?: string;
+  /** Template repositories the harness serves (spec §13.8): `DEV_TEMPLATES`. */
+  templates?: HarnessTemplate[];
 }
 
 export interface DevHarness {
@@ -262,6 +279,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     ...(Object.keys(config).length > 0 ? { config } : {}),
     uiDir,
     dashboardDir,
+    templates: structuredClone([...DEV_TEMPLATES]),
   };
 
   let harness: DevHarness;
@@ -295,6 +313,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     out(`  Sign in:  as alice (admin) or bob — the fake GitHub shows a button for each`);
     out('  GitHub:   fake repositories alice/synth-sketches, alice/drum-machine, bob/first-app (push targets)');
   }
+  out('  Template: haluworld — New project → Template (a sample this dev server serves; the real one is on GitHub)');
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   if (parsed.dataDir !== null) out(`  Data:     ${parsed.dataDir}`);
   out('  Stop:     Ctrl+C (stops the workspaces and project servers it started)');

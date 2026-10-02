@@ -94,7 +94,36 @@ export interface CloudMeResponse {
   githubInstallUrl: string;
   /** Host-wide notices for this user ("halugraph.com is full", "no backups — Push is your backup"). */
   notices: string[];
+  /**
+   * The templates "New project" offers (cloud.yaml `project_templates`, spec §13.8 New project from a template), in
+   * the configuration's order; never their repository URLs. The built-in "Empty project" is not listed: it is the
+   * default, chosen by sending no `template`. Present (possibly empty) from the gateway that has templates on.
+   */
+  projectTemplates?: CloudProjectTemplate[];
 }
+
+/** One configured project template as the dashboard shows it (spec §13.8 New project from a template). */
+export interface CloudProjectTemplate {
+  /** What `CloudProjectCreateRequest.template` names: a slug (§13.2), never `empty`. */
+  id: string;
+  /** ≤ 80 characters. */
+  title: string;
+  /** ≤ 500 characters. */
+  description: string;
+}
+
+/** The id cloud.yaml may not give a template: it would read as the built-in "Empty project". */
+export const RESERVED_TEMPLATE_ID = 'empty';
+
+/**
+ * The `error.code`s a create from a template adds to those of a new project (`exists`, `full`, `max-projects`,
+ * `busy`, `cancelled`, `failed`; spec §13.8): `unknown-template` (400, synchronous: not a configured id),
+ * `template-unavailable` (the repository could not be fetched), `template-too-large`, `template-invalid` (it failed
+ * the checks: fsck, symbolic links, no commit, an unusable branch name), `not-a-project` (no usable `.hlg` at its
+ * root), `timeout`, `outdated` (the workspace runs a halugraph without templates: restart it).
+ */
+export const TEMPLATE_ERROR_CODES = ['unknown-template', 'template-unavailable', 'template-too-large', 'template-invalid', 'not-a-project', 'timeout', 'outdated'] as const;
+export type CloudTemplateErrorCode = (typeof TEMPLATE_ERROR_CODES)[number];
 
 /** `POST /_/auth/password` (auth: password; JSON only, spec §13.3 Password sign-in). */
 export interface PasswordSignInRequest {
@@ -116,6 +145,12 @@ export interface CloudProjectCreateRequest {
   description?: string;
   /** Import from this GitHub repository (one the user can push to; spec §13.8 Import). */
   fromRepoId?: number;
+  /**
+   * Start from this template (an id of `CloudMeResponse.projectTemplates`; spec §13.8 New project from a template):
+   * a clone of its repository with its history and no remote. Absent or null: the Empty project. Not together with
+   * `fromRepoId` (400); an id that is not configured → 400 `unknown-template`.
+   */
+  template?: string | null;
 }
 
 /** `POST /_/api/projects/<slug>/rename`. */
@@ -155,6 +190,8 @@ export interface CloudOperation {
   progress?: string;
   /** For create / import: the new project. */
   project?: CloudProject;
+  /** For a create from a template: the template's id (spec §13.8 New project from a template). */
+  template?: string;
   error?: { code: string; message: string; hint?: string };
 }
 

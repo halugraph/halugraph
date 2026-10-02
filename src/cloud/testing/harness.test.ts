@@ -1,8 +1,15 @@
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { parseAcl } from '../auth/acl';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { verifyPassword } from '../auth/passwords';
-import { defaultAclYaml, descendantProcesses, freePort, HARNESS_PASSWORD_N, harnessConfig, passwordAclYaml, retainedArrayBuffers, startCloudHarness, startPauseRelay, waitForStall } from './harness';
+import { parseHlgYaml } from '../../shared/yaml';
+import { defaultAclYaml, descendantProcesses, freePort, HARNESS_PASSWORD_N, harnessConfig, passwordAclYaml, retainedArrayBuffers, seedTemplateRepo, startCloudHarness, startPauseRelay, waitForStall, type HarnessTemplate } from './harness';
 
 const linuxOnly = process.platform === 'win32';
 
@@ -96,6 +103,94 @@ describe.skipIf(linuxOnly)('the harness — cloud mode is Linux-only (spec §13)
       await h.close();
     }
     expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
+  }, 60_000);
+});
+
+describe.skipIf(linuxOnly)('template repositories of the harness (spec §13.8, §13.11) — cloud mode is Linux-only (spec §13)', () => {
+  const cleanEnv = (home: string): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', LC_ALL: 'C' });
+  const git = (cwd: string, home: string, ...args: string[]) => execFileSync('git', args, { cwd, env: cleanEnv(home), encoding: 'utf8' }).trim();
+
+  it('seedTemplateRepo: a project (halugraph init, then the files), plain files (with links), another default branch', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg harness tpl ü-'));
+    try {
+      const project = path.join(dir, 'templates', 'hw.git');
+      await seedTemplateRepo(project, { id: 'hw', title: 'Hello world', description: 'A greeting.', content: { kind: 'project', files: { 'README.md': '# hi\n', 'link': { symlink: 'README.md' } } } });
+      expect(git(project, dir, 'symbolic-ref', 'HEAD')).toBe('refs/heads/main');
+      expect(git(project, dir, 'log', '--format=%s', 'main').split('\n')).toEqual(['template files', 'halugraph: initialize project']);
+      expect(parseHlgYaml(git(project, dir, 'show', 'main:.hlg')).value).toMatchObject({ name: 'Hello world', description: 'A greeting.' });
+      expect(git(project, dir, 'show', 'main:README.md')).toBe('# hi');
+      expect(git(project, dir, 'ls-tree', 'main', 'link')).toMatch(/^120000 blob /);
+      expect(git(project, dir, 'ls-tree', '--name-only', 'main')).toContain('graphs');
+
+      const named = path.join(dir, 'templates', 'named.git');
+      await seedTemplateRepo(named, { id: 'named', title: 'T', description: 'D', content: { kind: 'project', name: 'haluworld', description: 'Its own words.' }, defaultBranch: 'trunk', branch: 'stable' });
+      expect(git(named, dir, 'symbolic-ref', 'HEAD')).toBe('refs/heads/trunk');
+      expect(parseHlgYaml(git(named, dir, 'show', 'trunk:.hlg')).value).toMatchObject({ name: 'haluworld', description: 'Its own words.' });
+      expect(git(named, dir, 'rev-parse', 'stable')).toBe(git(named, dir, 'rev-parse', 'trunk'));
+      expect(git(named, dir, 'log', '--format=%s', 'trunk').split('\n')).toEqual(['halugraph: initialize project']);
+
+      const files = path.join(dir, 'templates', 'files.git');
+      await seedTemplateRepo(files, { id: 'files', title: 'F', description: 'D', content: { kind: 'files', files: { 'README.md': 'nothing here\n' } } });
+      expect(git(files, dir, 'ls-tree', '--name-only', 'main')).toBe('README.md');
+
+      const missing = path.join(dir, 'templates', 'missing.git');
+      await seedTemplateRepo(missing, { id: 'missing', title: 'M', description: 'D', content: { kind: 'missing' } });
+      expect(fs.existsSync(missing)).toBe(false);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('templates: served anonymously on loopback and listed in project_templates (both auth kinds); none → templateGit null', async () => {
+    const templates: HarnessTemplate[] = [
+      { id: 'haluworld', title: 'haluworld', description: 'Hello, world.' },
+      { id: 'gone', title: 'Gone', description: 'Nothing there.', content: { kind: 'missing' }, branch: 'stable' },
+    ];
+    for (const auth of ['github', 'password'] as const) {
+      const h = await startCloudHarness({ auth, users: [{ id: 1001, login: 'alice', password: 'alice-password' }], templates });
+      try {
+        expect(h.templateGit).not.toBeNull();
+        const { url, root } = h.templateGit!;
+        expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        expect(h.config.projectTemplates).toEqual([
+          { id: 'haluworld', title: 'haluworld', description: 'Hello, world.', repo: `${url}/templates/haluworld.git` },
+          { id: 'gone', title: 'Gone', description: 'Nothing there.', repo: `${url}/templates/gone.git`, branch: 'stable' },
+        ]);
+        expect(fs.existsSync(path.join(root, 'templates', 'haluworld.git', 'HEAD'))).toBe(true);
+        expect(fs.existsSync(path.join(root, 'templates', 'gone.git'))).toBe(false);
+        // a public clone works without credentials (git against the in-process server: never execFileSync, which would deadlock)
+        const out = path.join(root, '..', `clone-${auth}`);
+        await promisify(execFile)('git', ['clone', '--quiet', `${url}/templates/haluworld.git`, out], { env: { ...cleanEnv(root), GIT_TERMINAL_PROMPT: '0' } });
+        expect(parseHlgYaml(fs.readFileSync(path.join(out, '.hlg'), 'utf8')).value.name).toBe('haluworld');
+        const me = await (await h.signIn('alice')).get('/_/api/me');
+        expect(me.json().projectTemplates).toEqual([
+          { id: 'haluworld', title: 'haluworld', description: 'Hello, world.' },
+          { id: 'gone', title: 'Gone', description: 'Nothing there.' },
+        ]);
+      } finally {
+        await h.close();
+      }
+      expect(fs.existsSync(h.templateGit!.root)).toBe(false);
+      expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
+    }
+    const plain = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }] });
+    try {
+      expect(plain.templateGit).toBeNull();
+      expect(plain.config.projectTemplates ?? []).toEqual([]);
+    } finally {
+      await plain.close();
+    }
+  }, 120_000);
+
+  it('an explicit config.projectTemplates wins over the served ones (tests of odd URLs)', async () => {
+    const own = [{ id: 'odd', title: 'Odd', description: 'An odd URL.', repo: 'http://127.0.0.1:1/templates/odd.git' }];
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }], templates: [{ id: 'haluworld', title: 'haluworld', description: 'Hello.' }], config: { projectTemplates: own } });
+    try {
+      expect(h.config.projectTemplates).toEqual(own);
+      expect(h.templateGit).not.toBeNull();
+    } finally {
+      await h.close();
+    }
   }, 60_000);
 });
 

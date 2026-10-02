@@ -216,8 +216,16 @@ for arm64, never pulled from a registry.
 ## 6. Configuration, units and the `halugraph-cloud` command
 
 **Needs the host owner's approval.** Install the configuration (then fill in `app_id`, `app_slug`, `client_id`
-from step 2 and the real users), the units (enabled, not started yet), and a `halugraph-cloud` command for the
-operator.
+from step 2 and the real users), the units (enabled, not started yet), and a
+`halugraph-cloud` command for the operator.
+
+`project_templates` lists what **New project → Template** offers besides the Empty project (spec §13.8 New project
+from a template). The shipped entry is **haluworld**, halugraph's public showcase
+(`https://github.com/halugraph/haluworld.git`); delete its three lines to offer only the Empty project. A `repo`
+that still holds a placeholder (`<…>`) keeps the gateway from starting (`"project_templates[0].repo" … still holds
+a placeholder`; `halugraph-cloud doctor` says the same). List only repositories you trust: a project from a template is a copy of whatever the
+repository holds when a user clicks Create. The workspaces fetch a template themselves (https only, through their
+firewall), so the template's host must be reachable from them like GitHub is.
 
 ```sh
 sudo install -m 0640 -o root -g halugraph ~/halugraph-build/deploy/ornio/cloud.yaml /etc/halugraph/cloud.yaml
@@ -463,6 +471,10 @@ afterwards.
 - [ ] A user who is not in the ACL is refused; an edit of `acl.yaml` takes effect at the next sign-in, without a
       restart; removing a signed-in user ends their session and stops their workspace within 15 s.
 - [ ] Create a project, open it, edit and save; open a terminal tab.
+- [ ] New project → Template → haluworld (the real repository, cloned from GitHub inside the workspace): the dialog
+      shows the progress, then "Created <name>"; the project opens; in its terminal `git remote` prints nothing and
+      `git log` shows haluworld's history plus the `.hlg` commit; the first Push asks where to send it (the push
+      target picker).
 - [ ] Claude Code signs in inside the workspace (its sign-in URL, the code pasted back) and Codex with
       `codex login --device-auth`.
 - [ ] A compile runs; its preview opens on `https://<id>.halugraph-preview.com/preview/…` and on a phone; rotating the
@@ -525,7 +537,8 @@ and a release never touches a drop-in.
 | `auth-password/halugraph-wsd.service.d/auth-password.conf` | `/etc/systemd/system/halugraph-wsd.service.d/auth-password.conf` | none |
 
 **Instead of step 6: configuration and units.** **Needs the host owner's approval.** As step 6, except: in
-`cloud.yaml` set `auth: password` and delete the `github:` block (its two lines — nothing is left to fill in); no
+`cloud.yaml` set `auth: password` and delete the `github:` block (its two lines — nothing else is left to fill
+in); no
 ACL is installed yet (`acl passwd` creates it after the first release; until then every sign-in is refused); and the
 two drop-ins go in before the units start. The host of `public_url` is also the domain of each password user's git
 e-mail address in their workspace (`alice@halugraph.com`), so with `auth: password` it must be letters, digits,
@@ -582,6 +595,9 @@ sudo halugraph-cloud acl check
 - [ ] Create a project, open it; Push asks where to push: a repository URL (`https://github.com/<you>/<repo>.git` or
       `git@github.com:<you>/<repo>.git`) → it fails with a hint to set up the credentials in a terminal of the workspace
       (above) → after that, Push lands on GitHub.
+- [ ] New project → Template → haluworld (unless the entry was deleted): the dialog shows the progress, then "Created
+      <name>"; the project opens; in its terminal `git remote` prints nothing and `git log` shows haluworld's history
+      plus the `.hlg` commit; the first Push asks where to send it (a repository URL, as above).
 - [ ] A second user cannot see the first one's dashboard or projects (404).
 
 **Switching to GitHub later.** **Needs the host owner's approval.** Do steps 2 and 4 (the App and its credentials),

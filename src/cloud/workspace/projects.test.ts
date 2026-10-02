@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../../server/testSpawn';
 import type { Clock } from '../contracts';
-import { ProjectDirs, ProjectError } from './projects';
+import { startAnonymousGitServer, type AnonymousGitServer } from '../testing/fakeGitHttp';
+import { ProjectDirs, ProjectError, STAGING_RE } from './projects';
+import { cloneTemplate } from './templates';
 
 const POSIX = process.platform !== 'win32';
 let dir: string;
@@ -101,6 +103,142 @@ describe('create', () => {
     await expect(d.create('file', {})).rejects.toMatchObject({ status: 409 });
     await expect(d.create('Bad', {})).rejects.toMatchObject({ status: 400 });
     await expect(d.create('nul', {})).rejects.toBeInstanceOf(ProjectError);
+  });
+});
+
+describe('staging folders (spec §13.1, §13.8: never a half-made project)', () => {
+  it('stagingPath gives .import- / .creating- / .template-<slug>-<12 hex> names that STAGING_RE (the start-up sweep) knows', () => {
+    const d = dirs();
+    for (const kind of ['import', 'creating', 'template'] as const) {
+      const p = d.stagingPath(kind, 'my-synth');
+      expect(path.dirname(p)).toBe(path.join(home, 'projects'));
+      expect(path.basename(p)).toMatch(new RegExp(`^\\.${kind}-my-synth-[0-9a-f]{12}$`));
+      expect(STAGING_RE.exec(path.basename(p))?.[1]).toBe('my-synth');
+    }
+    expect(() => d.stagingPath('template', 'Bad Slug')).toThrow(ProjectError);
+    for (const other of ['.template-x', '.templates-x-0123456789ab', 'template-x-0123456789ab', '.template-x-0123456789aB']) expect(STAGING_RE.test(other), other).toBe(false);
+  });
+  it.skipIf(!POSIX)('stagingLeftovers lists .template-* folders too, never a link or a file (POSIX: cloud mode is Linux-only, spec §13)', async () => {
+    const projects = path.join(home, 'projects');
+    await fsp.mkdir(path.join(projects, '.template-a-0123456789ab'));
+    await fsp.mkdir(path.join(projects, '.creating-b-0123456789ab'));
+    await fsp.mkdir(path.join(projects, '.import-c-0123456789ab'));
+    await fsp.symlink(dir, path.join(projects, '.template-d-0123456789ab'));
+    await fsp.writeFile(path.join(projects, '.template-e-0123456789ab'), '');
+    await fsp.mkdir(path.join(projects, '.template-Bad-0123456789ab'));
+    expect((await dirs().stagingLeftovers()).map((p) => path.basename(p))).toEqual(['.creating-b-0123456789ab', '.import-c-0123456789ab', '.template-a-0123456789ab']);
+  });
+});
+
+describe.skipIf(!POSIX)('createFromTemplate (spec §13.8 New project from a template) — cloud mode is Linux-only (spec §13)', () => {
+  let served: string;
+  let server: AnonymousGitServer;
+  let tplDir: string;
+  let url: string;
+  const TEMPLATE_HLG = 'halugraph: 0.1.0\nname: haluworld\ndescription: Hello, world.\nmain: main\n';
+
+  beforeAll(async () => {
+    tplDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg ws tpl ü-'));
+    served = path.join(tplDir, 'served');
+    const env = { PATH: process.env.PATH, HOME: tplDir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', LC_ALL: 'C' };
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=M', '-c', 'user.email=m@example.invalid', ...args], { cwd, env, encoding: 'utf8' }).trim();
+    const work = path.join(tplDir, 'work');
+    await fsp.mkdir(work);
+    git(work, 'init', '--quiet', '--initial-branch=main');
+    await fsp.writeFile(path.join(work, '.hlg'), TEMPLATE_HLG);
+    git(work, 'add', '-A');
+    git(work, 'commit', '--quiet', '-m', 'first');
+    await fsp.mkdir(path.join(work, 'graphs'));
+    await fsp.writeFile(path.join(work, 'graphs', 'main.yml'), 'nodes: []\n');
+    git(work, 'add', '-A');
+    git(work, 'commit', '--quiet', '-m', 'second');
+    const bare = path.join(served, 'templates', 'haluworld.git');
+    await fsp.mkdir(path.dirname(bare), { recursive: true });
+    git(tplDir, 'clone', '--quiet', '--bare', work, bare);
+    server = await startAnonymousGitServer({ root: served });
+    url = `${server.url}/templates/haluworld.git`;
+  });
+  afterAll(async () => {
+    await server?.close();
+    await removeTree(tplDir);
+  });
+
+  const template = () => ({ id: 'haluworld', url, insecureHttp: true });
+  const log = (root: string) => execFileSync('git', ['log', '--format=%s|%an <%ae>'], { cwd: root, env: gitEnv(), encoding: 'utf8' }).trim().split('\n');
+
+  it('clones into ~/projects/<slug> with the history; the title becomes .hlg name in one commit of .hlg alone, as the workspace user', async () => {
+    const d = dirs();
+    const root = await d.createFromTemplate('hello', { name: 'Hello there', template: template() });
+    expect(root).toBe(await fsp.realpath(path.join(home, 'projects', 'hello')));
+    expect(log(root)).toEqual(['halugraph: new project hello from the template haluworld|T <t@example.invalid>', 'second|M <m@example.invalid>', 'first|M <m@example.invalid>']);
+    expect(execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: root, env: gitEnv(), encoding: 'utf8' }).trim()).toBe('.hlg');
+    expect(await d.readName(root)).toBe('Hello there');
+    expect(fs.readFileSync(path.join(root, '.hlg'), 'utf8')).toContain('description: Hello, world.');
+    expect(execFileSync('git', ['remote'], { cwd: root, env: gitEnv(), encoding: 'utf8' })).toBe('');
+    expect(fs.readdirSync(path.join(home, 'projects'))).toEqual(['hello']);
+    expect((await d.list()).map((p) => [p.slug, p.name])).toEqual([['hello', 'Hello there']]);
+  });
+
+  it('without a title the slug; an empty description keeps the template\'s; a given one replaces it', async () => {
+    const d = dirs();
+    const a = await d.createFromTemplate('plain', { description: '  ', template: template() });
+    expect(await d.readName(a)).toBe('plain');
+    expect(fs.readFileSync(path.join(a, '.hlg'), 'utf8')).toContain('description: Hello, world.');
+    const b = await d.createFromTemplate('described', { description: 'My band\'s synth ✨', template: template() });
+    expect(fs.readFileSync(path.join(b, '.hlg'), 'utf8')).toContain("description: My band's synth ✨");
+  });
+
+  it('when the dialog changes nothing (title = the template\'s name, no description) there is no extra commit', async () => {
+    const root = await dirs().createFromTemplate('same', { name: 'haluworld', template: template() });
+    expect(log(root)).toEqual(['second|M <m@example.invalid>', 'first|M <m@example.invalid>']);
+    expect(fs.readFileSync(path.join(root, '.hlg'), 'utf8')).toBe(TEMPLATE_HLG);
+  });
+
+  it('a workspace without an identity commits as halugraph <halugraph@localhost>', async () => {
+    await fsp.rm(path.join(home, '.gitconfig'));
+    const root = await dirs().createFromTemplate('anon', { name: 'Anon', template: template() });
+    expect(log(root)[0]).toBe('halugraph: new project anon from the template haluworld|halugraph <halugraph@localhost>');
+  });
+
+  it('a taken name → 409 exists, before the clone and when one appears during it; the staging folder is removed', async () => {
+    const d = dirs();
+    await fsp.mkdir(path.join(home, 'projects', 'taken'));
+    await expect(d.createFromTemplate('taken', { template: template() })).rejects.toMatchObject({ status: 409, code: 'exists' });
+    expect(fs.readdirSync(path.join(home, 'projects'))).toEqual(['taken']);
+    const racing = d.createFromTemplate(
+      'racing',
+      { template: template() },
+      {
+        clone: async (o) => {
+          const r = await cloneTemplate(o);
+          await fsp.mkdir(path.join(home, 'projects', 'racing')); // made from a terminal meanwhile
+          return r;
+        },
+      },
+    );
+    await expect(racing).rejects.toMatchObject({ status: 409, code: 'exists' });
+    expect(fs.readdirSync(path.join(home, 'projects')).sort()).toEqual(['racing', 'taken']);
+    expect(fs.readdirSync(path.join(home, 'projects', 'racing'))).toEqual([]); // the other folder is untouched
+    await expect(d.createFromTemplate('Bad', { template: template() })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('a full disk (ENOSPC / EDQUOT) → 507 full; any refusal of the clone passes through; nothing is left', async () => {
+    const d = dirs();
+    for (const code of ['ENOSPC', 'EDQUOT']) {
+      const e = await d
+        .createFromTemplate('full', { template: template() }, {
+          clone: async (o) => {
+            await fsp.mkdir(o.dest);
+            await fsp.writeFile(path.join(o.dest, 'partial'), 'x');
+            throw Object.assign(new Error(`write failed: ${code}`), { code });
+          },
+        })
+        .catch((x: unknown) => x);
+      expect(e).toMatchObject({ status: 507, code: 'full' });
+      expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
+    }
+    await expect(d.createFromTemplate('gone', { template: { id: 'gone', url: `${server.url}/templates/gone.git`, insecureHttp: true } })).rejects.toMatchObject({ status: 502, code: 'template-unavailable' });
+    expect(fs.readdirSync(path.join(home, 'projects'))).toEqual([]);
   });
 });
 

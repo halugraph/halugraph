@@ -246,6 +246,83 @@ describe.skipIf(!POSIX)('createSupervisorClient (cloud mode is Linux-only, spec 
     });
   });
 
+  describe('createFromTemplate (spec §13.8 New project from a template)', () => {
+    const template = { id: 'haluworld', url: 'https://github.com/acme/haluworld.git' };
+
+    it('POST /control/projects/template with the request as JSON; the answer is the project (a slow clone is no timeout)', async () => {
+      const seen: { method?: string; url?: string; body: string }[] = [];
+      const { client, keys } = await fake(
+        (req, res) => {
+          let body = '';
+          req.on('data', (c: Buffer) => (body += c.toString('utf8')));
+          req.on('end', () => {
+            seen.push({ method: req.method, url: req.url, body });
+            // longer than the client's default timeout: a template's clone gets at least 7 minutes
+            setTimeout(() => sendJson(res, 200, { slug: 'hello', name: 'Hello', running: false }), 300);
+          });
+        },
+        { timeoutMs: 100 },
+      );
+      const req = { slug: 'hello', name: 'Hello', description: 'd ✨', template: { ...template, branch: 'stable', insecureHttp: false } };
+      expect(await client.createFromTemplate(req)).toEqual({ slug: 'hello', name: 'Hello', running: false });
+      expect(seen).toEqual([{ method: 'POST', url: '/control/projects/template', body: JSON.stringify(req) }]);
+      expect(keys).toEqual([KEY]);
+    });
+
+    it('refuses locally (never sends) an invalid slug, template id, branch or URL', async () => {
+      const { client, keys } = await fake((_req, res) => sendJson(res, 200, { slug: 'hello', running: false }));
+      const bad = [
+        { slug: 'Bad', template },
+        { slug: 'hello', template: { ...template, id: 'Not A Slug' } },
+        { slug: 'hello', template: { ...template, id: '' } },
+        { slug: 'hello', template: { ...template, branch: '-f' } },
+        { slug: 'hello', template: { ...template, url: 'ssh://git@github.com/a/b.git' } },
+        { slug: 'hello', template: { ...template, url: 'https://github.com/<owner>/haluworld.git' } },
+        { slug: 'hello', template: { ...template, url: 'http://127.0.0.1:9/a.git' } }, // http without insecureHttp
+        { slug: 'hello', template: { ...template, url: 'http://example.org/a.git', insecureHttp: true } },
+      ];
+      for (const r of bad) await expect(client.createFromTemplate(r), JSON.stringify(r)).rejects.toMatchObject({ status: 400, code: 'bad-request' });
+      expect(keys).toEqual([]);
+      // http on loopback with insecureHttp is sent
+      await client.createFromTemplate({ slug: 'hello', template: { ...template, url: 'http://127.0.0.1:9/a.git', insecureHttp: true } });
+      expect(keys).toEqual([KEY]);
+    });
+
+    it('the supervisor\'s refusals keep their status and code; an older supervisor\'s 405 has none; another slug is an invalid answer', async () => {
+      const answers: [number, unknown][] = [
+        [409, { error: 'nope', code: 'not-a-project' }],
+        [502, { error: 'fetch failed', code: 'template-unavailable' }],
+        [413, { error: 'big', code: 'template-too-large' }],
+        [422, { error: 'link', code: 'template-invalid' }],
+        [504, { error: 'slow', code: 'timeout' }],
+        [507, { error: 'full', code: 'full' }],
+        [405, { error: 'method not allowed' }],
+        [404, { error: 'not found' }],
+        [200, { slug: 'other', running: false }],
+      ];
+      let i = 0;
+      const { client } = await fake((req, res) => {
+        req.resume();
+        req.on('end', () => {
+          const [status, body] = answers[i++];
+          sendJson(res, status, body);
+        });
+      });
+      const r = { slug: 'hello', template };
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 409, code: 'not-a-project' });
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 502, code: 'template-unavailable' });
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 413, code: 'template-too-large' });
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 422, code: 'template-invalid' });
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 504, code: 'timeout' });
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 507, code: 'full' });
+      const old = (await client.createFromTemplate(r).catch((e: unknown) => e)) as SupervisorError;
+      expect(old).toBeInstanceOf(SupervisorError);
+      expect([old.status, old.code]).toEqual([405, undefined]);
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 404, code: undefined });
+      await expect(client.createFromTemplate(r)).rejects.toMatchObject({ status: 502, code: 'invalid-answer' });
+    });
+  });
+
   it('writes no file of its own', async () => {
     const before = fs.readdirSync(dir).sort();
     const { client } = await fake((_req, res) => sendJson(res, 200, { projects: [] }));

@@ -4,6 +4,21 @@
 
 ### Follow-ups after the first deployment
 
+- **New project from a template** (cloud; asked for: "choose from a template, and add haluworld, which git
+  clones in a repo without origin"). cloud.yaml `project_templates` (≤ 20 `{id, title, description, repo,
+  branch?}`, `repo` https only — http only on loopback in dev; a `<…>` placeholder is refused) feeds the
+  dashboard's **New project → Template** (Empty project first and default; progress in the dialog, **Hide** hands
+  it to the Projects card). The workspace clones it (`POST /control/projects/template`; an older supervisor →
+  `outdated`) with job-style git settings — no hooks, no credentials or prompts, https only, no submodules or
+  bundle URIs, `fetch.fsckObjects` + `fsck --strict`, the import's symlink / path checks (`verifyAndCheckout`),
+  5 min, 512 MiB fetched, 200 000 objects, 50 000 files and folders, 1 GiB of contents and a watched checkout
+  (1.5 GiB: `.gitattributes` filters cannot blow it up) — into a staging folder renamed into place; `.hlg` must
+  parse; `origin` is removed; `.hlg`'s name / description follow the dialog in one commit. Failures leave
+  nothing behind; a name being cloned is taken at once (409). The ornio example ships **haluworld**
+  (`https://github.com/halugraph/haluworld.git`); `halugraph-cloud dev` serves a local sample. Spec §13.1, §13.8,
+  §13.9, §13.10, §13.11, A.5. Designed, built by two builders, reviewed (8 findings, all fixed: shared subtrees
+  past the entry limit, `.gitattributes` expansion, a queued rename into a cloning name, …) and verified with
+  mutation checks; e2e `cloud-template.spec.ts`.
 - **The App node writes link previews and search-engine content** (asked for: "social media previews … using
   the to-publish url", then "optimize it for SEO … without a flicker on first load"). New inputs `url` and
   `description`; the compiled `index.html` gets the description, canonical link, Open Graph (`property=`) and

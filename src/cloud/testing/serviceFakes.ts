@@ -310,6 +310,11 @@ export interface FakeSupervisor extends SupervisorClient {
     project?: (slug: string) => Promise<unknown>;
     /** Runs before the project is created (a slow or failing creation). */
     create?: (slug: string) => Promise<void>;
+    /**
+     * Runs before a project from a template is created (a slow clone, or a refusal: throw a `FakeHttpFailure` with the
+     * supervisor's status and code, spec §13.8).
+     */
+    createFromTemplate?: (r: Parameters<SupervisorClient['createFromTemplate']>[0]) => Promise<void>;
     start?: (slug: string, o: SupervisorStartOptions) => Promise<unknown>;
     activity?: () => Promise<unknown>;
     git?: (slug: string) => Promise<unknown>;
@@ -369,6 +374,13 @@ export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {
       if (s.hooks.create) await s.hooks.create(r.slug);
       if (projectsBySlug.has(r.slug)) throw new FakeHttpFailure(409, 'exists');
       projectsBySlug.set(r.slug, { name: r.name, running: false, token: token43(r.slug) });
+      return sp(r.slug);
+    },
+    async createFromTemplate(r) {
+      s.calls.push({ method: 'createFromTemplate', args: [structuredClone(r)] });
+      if (s.hooks.createFromTemplate) await s.hooks.createFromTemplate(r);
+      if (projectsBySlug.has(r.slug)) throw new FakeHttpFailure(409, 'exists', 'exists');
+      projectsBySlug.set(r.slug, { name: r.name?.trim() || r.slug, running: false, token: token43(r.slug) });
       return sp(r.slug);
     },
     async importBundle(r, bundle) {

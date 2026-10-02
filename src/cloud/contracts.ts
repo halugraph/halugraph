@@ -78,8 +78,28 @@ export interface CloudConfig {
   capacity: { maxRunningWorkspaces: number; maxCommittedMemoryGb: number; minMemAvailableGb: number; maxConcurrentJobs: number };
   idle: { stopAfterMin: number; unattendedMaxH: number };
   sessions: { idleHours: number; absoluteDays: number; perUser: number };
+  /**
+   * cloud.yaml `project_templates` (spec §13.8 New project from a template), in the file's order; absent = none.
+   * parseCloudConfig always sets it (possibly []); `cloudConfigProblem` holds a configuration built in code to the
+   * same rules.
+   */
+  projectTemplates?: ProjectTemplateConfig[];
   /** The halugraph version of this gateway (from the bundle). */
   version: string;
+}
+
+/** One cloud.yaml `project_templates` entry (spec §13.8 New project from a template). */
+export interface ProjectTemplateConfig {
+  /** A slug (`isValidSlug`), unique, never `RESERVED_TEMPLATE_ID` (`empty`). */
+  id: string;
+  /** 1…80 characters, no control characters. */
+  title: string;
+  /** 1…500 characters, no control characters. */
+  description: string;
+  /** The repository, exactly as written (`templateRepoProblem`: https://, or http:// on loopback with insecure_dev). */
+  repo: string;
+  /** `isValidBranchName`; absent: the repository's default branch (its HEAD). */
+  branch?: string;
 }
 
 /** Secrets from `$CREDENTIALS_DIRECTORY` (or `HALUGRAPH_DEV_*` with the process backend). */
@@ -388,6 +408,18 @@ export interface SupervisorStartOptions {
   push?: 'gateway' | 'workspace';
 }
 
+/** A template's repository as the supervisor gets it (spec §13.8 New project from a template). */
+export interface TemplateSource {
+  /** The template's id (a slug): named in the commit message. */
+  id: string;
+  /** https:// git URL (http:// only with insecureHttp, on a loopback host); git gets exactly this string. */
+  url: string;
+  /** Absent: the repository's default branch (its HEAD). */
+  branch?: string;
+  /** Allow http:// (insecure_dev; loopback hosts only). */
+  insecureHttp?: boolean;
+}
+
 export interface SupervisorClient {
   /** GET /control/projects */
   projects(): Promise<SupervisorProject[]>;
@@ -395,6 +427,11 @@ export interface SupervisorClient {
   project(slug: string): Promise<SupervisorProject | null>;
   /** POST /control/projects {slug, name?, description?} */
   create(r: { slug: string; name?: string; description?: string }): Promise<SupervisorProject>;
+  /**
+   * POST /control/projects/template {slug, name?, description?, template} — a clone of the template's repository with
+   * its history and no remote (spec §13.8 New project from a template); answered like `create`.
+   */
+  createFromTemplate(r: { slug: string; name?: string; description?: string; template: TemplateSource }): Promise<SupervisorProject>;
   /** POST /control/projects/import?slug=&branch= (body: the bundle) */
   importBundle(r: { slug: string; branch: string }, bundle: Readable): Promise<SupervisorProject>;
   /** POST /control/projects/<slug>/rename {to} */

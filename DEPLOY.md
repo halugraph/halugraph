@@ -37,7 +37,9 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 
 **Live:** `https://halugraph.com` (password sign-in), previews on `https://<preview-id>.halugraph.com`, through
 Cloudflare (proxied, SSL Full (strict)) to ornio.nilware.io. **In progress:** publishing finished builds to
-`https://<site>.halugraph.cc` (spec §13 "Publishing" once written; needs the owner's DNS and certificate steps).
+`https://<login>.halugraph.cc/<project>/`, with the user's chosen default project at `https://<login>.halugraph.cc/`
+(spec §13 "Publishing" once written; needs the owner's DNS — `halugraph.cc` and `*.halugraph.cc` — and an Origin CA
+certificate for both).
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1). halugraph's units:
@@ -48,6 +50,16 @@ Cloudflare (proxied, SSL Full (strict)) to ornio.nilware.io. **In progress:** pu
   (`apache/halugraph.conf`) or Cloudflare's address ranges (`apache/halugraph-cf-ranges.conf`, the one ornio runs).
 * **Configuration:** `/etc/halugraph/cloud.yaml` (spec §13.9), `/etc/halugraph/acl.yaml` (the password file:
   `sudo halugraph-cloud acl passwd <login>`), credentials per runbook step 4.
+* **Project templates** (spec §13.8 New project from a template): cloud.yaml `project_templates` lists what the
+  dashboard's **New project → Template** offers besides the Empty project (≤ 20 `{id, title, description, repo,
+  branch?}`, `repo` an `https://` git URL). The shipped example has **haluworld**,
+  `https://github.com/halugraph/haluworld.git` (public: workspaces clone it without credentials). The running
+  `/etc/halugraph/cloud.yaml` on ornio predates the key and needs nothing until a template is wanted. A new project
+  from a template is cloned **inside the user's workspace**, so the workspaces need https egress to the template's
+  host (GitHub: as for the agents); the repository is treated as untrusted (spec §13.8: no hooks, fsck, link checks,
+  5 minutes, 512 MiB downloaded, 200 000 objects, 50 000 files and folders, 1 GiB of files — 1.5 GiB as checked out,
+  watched while git writes —, one create from a template per user at a time). `halugraph-cloud dev` serves a local
+  haluworld sample instead.
 * **The workspace image** `halugraph-workspace:<version>-<sha7>`, built on the host from `deploy/workspace/Dockerfile`
   with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.287,
   Codex 0.160.0, Playwright 1.63.0 with Chromium, Firefox and WebKit; git, python3, build-essential, ripgrep.

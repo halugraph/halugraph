@@ -36,8 +36,24 @@ export const BUNDLE_CONTENT_TYPE = 'application/x-git-bundle';
 /** Largest JSON body the supervisor reads (control requests are small). */
 export const MAX_CONTROL_BODY_BYTES = 1024 * 1024;
 
-/** Error codes of the supervisor's own refusals (besides `GitErrorCode`s). */
-export type SupervisorErrorCode = 'running-elsewhere' | 'too-many-projects' | 'not-running' | 'exists' | 'not-found' | 'bad-request' | 'start-failed';
+/**
+ * Error codes of the supervisor's own refusals (besides `GitErrorCode`s). A new project from a template (spec §13.8)
+ * adds `template-unavailable` (502: the clone failed), `template-too-large` (413), `template-invalid` (422: fsck, a
+ * link, no commit, an unusable branch), `timeout` (504) and `full` (507).
+ */
+export type SupervisorErrorCode =
+  | 'running-elsewhere'
+  | 'too-many-projects'
+  | 'not-running'
+  | 'exists'
+  | 'not-found'
+  | 'bad-request'
+  | 'start-failed'
+  | 'template-unavailable'
+  | 'template-too-large'
+  | 'template-invalid'
+  | 'timeout'
+  | 'full';
 
 // ---------------------------------------------------------------------------
 // The workspace key

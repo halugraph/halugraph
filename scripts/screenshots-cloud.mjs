@@ -15,7 +15,9 @@
  *   /alice/, /_/admin/ and *(auth: password)* /_/signin with the headers of src/cloud/gateway/csp.ts (`pageCsp` +
  *   `uiPageHeaders`), and answers /_/api/* from an in-memory fixture (mutations change it, so dialogs and operations
  *   behave) and POST /_/auth/password (alice / alice-demo signs in; `locked` → 429, `paused` → 503 cloud-acl-invalid,
- *   anything else → 401). The `password` variants are a deployment with `auth: password` (no GitHub).
+ *   anything else → 401). The `password` variants are a deployment with `auth: password` (no GitHub). The fixture
+ *   offers two project templates (spec §13.8); a create from one steps through the gateway's progress texts and ends
+ *   done, or with the variants `template-hold` stays running and `template-fail` fails as an unreachable repository.
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -117,6 +119,11 @@ function fixture(variant) {
     githubAuthorized: true,
     githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
     notices: [],
+    // New project → Template (spec §13.8): the dialog lists these after the built-in Empty project
+    projectTemplates: [
+      { id: 'haluworld', title: 'haluworld', description: 'Hello, world: a small halugraph project to start from.' },
+      { id: 'synth-starter', title: 'Synth starter', description: 'One oscillator, one filter, one output — play it in the preview.' },
+    ],
   };
   const sessions = [
     { id: 's1', createdAt: iso(3_600_000 * 5), lastUsedAt: iso(20_000), expiresAt: iso(-3 * 86_400_000), ip: '203.0.113.7', country: 'GR', userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36', current: true },
@@ -179,7 +186,9 @@ function fixture(variant) {
   if (variant === 'acl-invalid') {
     overview.acl = { ok: false, error: 'line 7:5: unknown key "quota" (did you mean quota_gb?)', path: '/etc/halugraph/acl.yaml', loadedAt: iso(30_000), sha256: 'c0ffee'.padEnd(64, '0'), users: 0 };
   }
-  return { me, sessions, repos, overview, audit, ops: new Map(), opCounter: 0 };
+  // a create from a template: `hold` stays at "Downloading the template …", `fail` ends as an unreachable repository
+  const templateMode = variant === 'template-hold' ? 'hold' : variant === 'template-fail' ? 'fail' : null;
+  return { me, sessions, repos, overview, audit, ops: new Map(), opCounter: 0, templateMode };
 }
 
 // ------------------------------------------------------------------------------------------- mock gateway
@@ -238,14 +247,29 @@ function startMock(dashDir) {
       return json(res, 200, { entries: s.audit.slice(before, next), ...(next < s.audit.length ? { next: String(next) } : {}) });
     }
     if (method === 'POST' && path === '/_/api/projects') {
-      const op = { id: `op${++s.opCounter}`, kind: body.fromRepoId ? 'import' : 'create', state: 'running', startedAt: new Date().toISOString(), progress: 'Starting your workspace…' };
-      s.ops.set(op.id, { op, slug: body.slug, polls: 0 });
+      const template = body.template == null ? null : (s.me.projectTemplates ?? []).find((t) => t.id === body.template);
+      if (template === undefined) return json(res, 400, { error: 'that template is not offered here', hint: 'Reload the page and choose another one.', code: 'unknown-template' });
+      const op = { id: `op${++s.opCounter}`, kind: body.fromRepoId ? 'import' : 'create', state: 'running', startedAt: new Date().toISOString(), progress: 'Starting your workspace…', ...(template ? { template: template.id } : {}) };
+      s.ops.set(op.id, { op, slug: body.slug, polls: 0, template });
       return json(res, 202, { operation: op });
     }
     if (method === 'GET' && (m = /^\/_\/api\/operations\/([^/]+)$/.exec(path))) {
       const e = s.ops.get(m[1]);
       if (!e) return json(res, 404, { error: 'no such operation' });
       e.polls++;
+      if (e.template) {
+        // the gateway's texts of a create from a template (spec §13.8)
+        const progress = e.polls < 2 ? 'Starting your workspace…' : `Downloading the template “${e.template.title}”…`;
+        if (s.templateMode === 'hold' || e.polls < 4) return json(res, 200, { operation: { ...e.op, progress } });
+        if (s.templateMode === 'fail') {
+          const error = {
+            code: 'template-unavailable',
+            message: `the template “${e.template.title}” could not be downloaded`,
+            hint: 'Try again in a minute. If it keeps failing, tell the administrator — its repository may have moved or become private.',
+          };
+          return json(res, 200, { operation: { ...e.op, state: 'failed', endedAt: new Date().toISOString(), progress: undefined, error } });
+        }
+      }
       if (e.polls < 4) return json(res, 200, { operation: { ...e.op, progress: e.polls < 2 ? 'Starting your workspace…' : 'Creating the project…' } });
       const p = project(e.slug);
       if (!s.me.projects.some((x) => x.slug === e.slug)) s.me.projects.push(p);
@@ -333,6 +357,40 @@ const SCENES = [
       await shot({ suffix: 'progress' });
       await p.getByTestId('toast').waitFor({ timeout: 15_000 });
       await shot({ suffix: 'done' });
+    },
+  ],
+  [
+    // New project → Template (spec §13.8): the choice, the copy note; Create → the progress in the dialog; Hide → the card
+    'new-project-template',
+    'template-hold',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'New project', exact: true }).click();
+      const dlg = p.getByRole('dialog', { name: 'New project' });
+      await dlg.getByRole('textbox', { name: 'Project name' }).fill('hello-world');
+      await dlg.getByRole('radio', { name: 'haluworld' }).check();
+      await shot();
+      await dlg.getByRole('button', { name: 'Create' }).click();
+      await dlg.getByTestId('new-project-progress').getByText('Downloading the template “haluworld”…').waitFor({ timeout: 15_000 });
+      await shot({ suffix: 'progress' });
+      await dlg.getByRole('button', { name: 'Hide' }).click();
+      await p.getByTestId('running-op').waitFor();
+      await shot({ suffix: 'hidden' });
+    },
+  ],
+  [
+    'new-project-template-failed',
+    'template-fail',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'New project', exact: true }).click();
+      const dlg = p.getByRole('dialog', { name: 'New project' });
+      await dlg.getByRole('textbox', { name: 'Project name' }).fill('hello-world');
+      await dlg.getByRole('radio', { name: 'haluworld' }).check();
+      await dlg.getByRole('textbox', { name: 'Title (optional)' }).fill('Hello, world');
+      await dlg.getByRole('button', { name: 'Create' }).click();
+      await dlg.getByRole('alert').waitFor({ timeout: 15_000 });
+      await shot();
     },
   ],
   [
