@@ -6,6 +6,7 @@ import type { HttpError } from './respond';
 import { closedWith, openWs, request, startKit, type Kit } from './serverTestKit';
 import { retainedArrayBuffers, waitForStall } from '../testing/harness';
 import { usageGate } from './usage';
+import { PREVIEW_ROBOTS_TXT, robotsVerdict } from './site';
 
 const GIB = 1024 ** 3;
 const MB = 1024 * 1024;
@@ -389,6 +390,61 @@ describe.skipIf(process.platform === 'win32')('gateway proxy — cloud mode is L
     it('the preview rate limit → 429', async () => {
       k.rateRefuse.add('preview');
       expect((await request(k, { path: '/preview/abc/', host })).status).toBe(429);
+      // robots.txt too: the rate limit comes first
+      expect((await request(k, { path: '/robots.txt', host })).status).toBe(429);
+    });
+    it('/robots.txt on every preview host (spec §13.14 Preview hosts): the gateway\'s Disallow: /, public, for any id, before any cookie or lookup — never the build\'s', async () => {
+      const cookie = await accessCookie();
+      k.sup.seen.length = 0;
+      k.ws.calls.length = 0;
+      const before = { ...k.users.calls, get: k.sessions.calls.get, peek: k.sessions.calls.peek };
+      const check = (r: Awaited<ReturnType<typeof request>>, what: string, head = false) => {
+        expect([what, r.status, r.text]).toEqual([what, 200, head ? '' : PREVIEW_ROBOTS_TXT]);
+        expect(r.headers['content-type'], what).toBe('text/plain; charset=utf-8');
+        expect(r.headers['content-length'], what).toBe(String(PREVIEW_ROBOTS_TXT.length));
+        expect(r.headers['cache-control'], what).toBe('public, max-age=86400');
+        expect(r.headers['x-robots-tag'], what).toBe('noindex, nofollow');
+        expect(r.headers['x-content-type-options'], what).toBe('nosniff');
+        expect(r.headers['set-cookie'], what).toBeUndefined();
+        // what it means, also with Cloudflare's managed robots.txt in front (its `User-agent: *` / `Allow: /`)
+        if (!head) for (const prefix of ['', 'User-agent: *\nContent-Signal: search=yes,ai-train=no\nAllow: /\n\n']) expect(robotsVerdict(prefix + r.text, '*', '/'), `${what} ${JSON.stringify(prefix)}`).toBe('disallow');
+      };
+      const keep = k.ws.peek;
+      try {
+        for (const asleep of [false, true]) {
+          k.ws.peek = asleep ? null : keep;
+          for (const h of [host, 'zzzzzzzzzzzzzzzz.preview.test']) {
+            check(await request(k, { path: '/robots.txt', host: h }), `${h} asleep=${asleep}`);
+            check(await request(k, { path: '/robots.txt?x=1', host: h, headers: DOC }), `${h} navigation`);
+            check(await request(k, { method: 'HEAD', path: '/robots.txt', host: h }), `${h} HEAD`, true);
+            check(await request(k, { path: '/robots.txt', host: h, headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'empty' } }), `${h} cross-site`);
+          }
+          // the owner's cookie changes nothing: the build's own robots.txt is never served
+          check(await request(k, { path: '/robots.txt', host, headers: { ...DOC, cookie } }), `with the cookie asleep=${asleep}`);
+        }
+      } finally {
+        k.ws.peek = keep;
+      }
+      expect({ ...k.users.calls, get: k.sessions.calls.get, peek: k.sessions.calls.peek }).toEqual(before);
+      expect(k.sup.seen).toEqual([]);
+      expect(k.ws.calls).toEqual([]);
+      // the exact path only: anything else is the usual preview answer
+      for (const p of ['/robots.txt/', '/ROBOTS.TXT', '/%72obots.txt', '/a/robots.txt']) {
+        const r = await request(k, { path: p, host });
+        expect([p, r.status]).toEqual([p, 401]);
+      }
+      // the method check and a service worker's update come first (a worker registered anywhere is retired)
+      expect((await request(k, { method: 'POST', path: '/robots.txt', host, headers: { 'content-type': 'application/json', origin: `https://${host}` }, body: '{}' })).status).toBe(405);
+      const sw = await request(k, { path: '/robots.txt', host, headers: { 'service-worker': 'script', 'sec-fetch-dest': 'serviceworker' } });
+      expect([sw.status, sw.headers['content-type']]).toEqual([200, 'text/javascript; charset=utf-8']);
+      // the asleep page still carries the noindex
+      k.ws.peek = null;
+      try {
+        const asleep = await request(k, { path: '/preview/abc/', host, headers: { ...DOC, cookie } });
+        expect([asleep.status, asleep.headers['x-robots-tag']]).toEqual([503, 'noindex, nofollow']);
+      } finally {
+        k.ws.peek = keep;
+      }
     });
   });
 });

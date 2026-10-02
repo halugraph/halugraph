@@ -10,9 +10,12 @@ import { sendJson } from './respond';
 import { PARENT_WATCH_URL, forceKill } from '../../server/testSpawn';
 import { routeModulesFor, runGateway, startGateway } from './server';
 import { manualClock, memoryUserStore } from '../testing/serviceFakes';
-import { DASH_HTML, INDEX_HTML, TOKEN, cloudConfig, closedWith, openWs, request, startKit, type Kit } from './serverTestKit';
+import { DASH_HTML, INDEX_HTML, TOKEN, cloudConfig, closedWith, ogHash, ogPng, openWs, request, startKit, type Answer, type Kit } from './serverTestKit';
 import { INERT_GITHUB } from '../config';
 import { makeRng } from '../../shared/testHelpers';
+import { PUBLIC_PAGE_CSP } from './csp';
+import { NOINDEX, ogImagePath, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, sitemapXml } from './site';
+import { APPLE_TOUCH_ICON_PNG_BASE64, FAVICON_ICO_BASE64, SITE_ICON_SVG } from './siteIconData';
 
 const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
 const UI_INLINE = "document.documentElement.style.background = '#1f1f1f';";
@@ -536,8 +539,11 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
     const io = { stdout: (l: string) => out.push(l), stderr: (l: string) => err.push(l), env: {} };
     expect(await runGateway(['--help'], io)).toBe(0);
     expect(out.join('\n')).toMatch(/--config/);
+    expect(out.join('\n')).toMatch(/--og-dir <dir> +the link-preview pictures/);
     expect(await runGateway(['--bogus'], io)).toBe(2);
     expect(await runGateway(['--config'], io)).toBe(2);
+    expect(await runGateway(['--og-dir'], io)).toBe(2);
+    expect(err.join('\n')).toMatch(/--og-dir needs a value/);
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg run gw ü-'));
     try {
       expect(await runGateway(['--config', path.join(dir, 'missing.yaml')], io)).toBe(1);
@@ -571,7 +577,12 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
     const stopSignal = new Promise<void>((r) => (stop = r));
     const env: Record<string, string> = { HALUGRAPH_DEV_GITHUB_CLIENT_SECRET: 'dev', HALUGRAPH_DEV_SESSION_KEY: Buffer.alloc(32, 3).toString('base64') };
     try {
-      const done = runGateway(['--config', path.join(dir, 'cloud.yaml'), '--ui-dir', ui, '--dashboard-dir', path.join(dir, 'no dash')], { stdout: (l) => out.push(l), stderr: (l) => out.push(l), env, stopSignal });
+      // --og-dir: the release's link-preview picture (spec §13.14), here a folder with a space and a non-ASCII letter
+      const ogDir = path.join(dir, 'og ✨');
+      const png = ogPng(1200, 630, 7);
+      await fs.mkdir(ogDir);
+      await fs.writeFile(path.join(ogDir, 'editor.png'), png);
+      const done = runGateway(['--config', path.join(dir, 'cloud.yaml'), '--ui-dir', ui, '--dashboard-dir', path.join(dir, 'no dash'), '--og-dir', ogDir], { stdout: (l) => out.push(l), stderr: (l) => out.push(l), env, stopSignal });
       await expect.poll(() => out.find((l) => l.includes('listening on'))).toBeTruthy();
       const url = /— (http:\/\/hlg\.localhost:\d+)/.exec(out.find((l) => l.includes('listening on'))!)![1];
       const port = Number(new URL(url).port);
@@ -589,6 +600,11 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
       expect(login.status).toBe(302);
       expect(login.location).toMatch(/^http:\/\/127\.0\.0\.1:9\/login\/oauth\/authorize\?/);
       expect((await get('/_/api/me')).status).toBe(401);
+      // the picture given with --og-dir is served under its hash and named by the landing page and robots.txt's sitemap
+      const ogPath = `/_/og/editor-${ogHash(png)}.png`;
+      expect((await get(ogPath)).status).toBe(200);
+      expect((await get('/')).body).toContain(`${url}${ogPath}`);
+      expect((await get('/robots.txt')).body).toContain(`Sitemap: ${url}/sitemap.xml\n`);
       // a preview without the owner's preview cookie (spec §13.7 Preview access): the same 401 for every id, no lookup
       const anon = await get('/', 'zzzzzzzzzzzzzzzz.hlgpv.localhost:' + port);
       expect(anon.status).toBe(401);
@@ -1025,5 +1041,297 @@ describe.skipIf(process.platform === 'win32')('the gateway core\'s audit lines (
     expect(err.status).toBe(503);
     expect(k.sup.seen.filter((s) => s.method === 'UPGRADE')).toEqual([]);
     expect(k.logs.some((l) => /audit/.test(l))).toBe(true);
+  });
+});
+
+/** The og pictures of the public-host tests: a real 1× / 2× pair in a folder with a space and a non-ASCII letter. */
+async function ogFolder(files: Record<string, Buffer>): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg og ü-'));
+  for (const [name, bytes] of Object.entries(files)) await fs.writeFile(path.join(dir, name), bytes);
+  return dir;
+}
+
+const without = (h: Answer['headers'], ...names: string[]) => Object.fromEntries(Object.entries(h).filter(([k]) => !['date', 'connection', 'keep-alive', ...names].includes(k)));
+
+describe.skipIf(process.platform === 'win32')('the public host (spec §13.14): public files, the landing page, the default X-Robots-Tag — cloud mode is Linux-only (spec §13)', () => {
+  const PNG1 = ogPng(1200, 630, 1);
+  const PNG2 = ogPng(2400, 1260, 1);
+  const H1 = ogHash(PNG1);
+  const H2 = ogHash(PNG2);
+  let k: Kit;
+  let og: string;
+  beforeAll(async () => {
+    og = await ogFolder({ 'editor.png': PNG1, 'editor@2x.png': PNG2 });
+    k = await startKit({ modules: [testModule], ogDir: og });
+  });
+  afterAll(async () => {
+    await k.close();
+    await fs.rm(og, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    k.sup.seen.length = 0;
+    k.rateRefuse.clear();
+  });
+
+  const P = 'https://halugraph.test';
+  const FILES: { path: string; type: string; cache: string; corp: string; robots: boolean; body: Buffer }[] = [
+    { path: '/robots.txt', type: 'text/plain; charset=utf-8', cache: 'public, max-age=3600', corp: 'same-origin', robots: true, body: Buffer.from(robotsTxt({ publicUrl: P })) },
+    { path: '/sitemap.xml', type: 'application/xml; charset=utf-8', cache: 'public, max-age=3600', corp: 'same-origin', robots: true, body: Buffer.from(sitemapXml({ publicUrl: P, ogImageUrl: `${P}${ogImagePath(H1)}` })) },
+    { path: '/favicon.svg', type: 'image/svg+xml', cache: 'public, max-age=86400', corp: 'cross-origin', robots: false, body: Buffer.from(SITE_ICON_SVG) },
+    { path: '/favicon.ico', type: 'image/x-icon', cache: 'public, max-age=86400', corp: 'cross-origin', robots: false, body: Buffer.from(FAVICON_ICO_BASE64, 'base64') },
+    { path: '/apple-touch-icon.png', type: 'image/png', cache: 'public, max-age=86400', corp: 'cross-origin', robots: false, body: Buffer.from(APPLE_TOUCH_ICON_PNG_BASE64, 'base64') },
+    { path: '/apple-touch-icon-precomposed.png', type: 'image/png', cache: 'public, max-age=86400', corp: 'cross-origin', robots: false, body: Buffer.from(APPLE_TOUCH_ICON_PNG_BASE64, 'base64') },
+    { path: ogImagePath(H1), type: 'image/png', cache: 'public, max-age=31536000, immutable', corp: 'cross-origin', robots: false, body: PNG1 },
+    { path: ogImagePath(H2), type: 'image/png', cache: 'public, max-age=31536000, immutable', corp: 'cross-origin', robots: false, body: PNG2 },
+  ];
+
+  it('each public file: status, type, cache, CORP, nosniff, HSTS; x-robots-tag only on robots.txt and sitemap.xml; no cookie', async () => {
+    for (const f of FILES) {
+      const r = await request(k, { path: f.path });
+      expect([f.path, r.status]).toEqual([f.path, 200]);
+      expect(r.body.equals(f.body), f.path).toBe(true);
+      expect(r.headers['content-type'], f.path).toBe(f.type);
+      expect(r.headers['content-length'], f.path).toBe(String(f.body.length));
+      expect(r.headers['cache-control'], f.path).toBe(f.cache);
+      expect(r.headers['cross-origin-resource-policy'], f.path).toBe(f.corp);
+      expect(r.headers['x-content-type-options'], f.path).toBe('nosniff');
+      expect(r.headers['strict-transport-security'], f.path).toBe('max-age=31536000; includeSubDomains');
+      expect(r.headers['x-robots-tag'], f.path).toBe(f.robots ? NOINDEX : undefined);
+      expect(r.headers['set-cookie'], f.path).toBeUndefined();
+    }
+    expect((await request(k, { path: '/favicon.svg' })).headers['content-security-policy']).toBe("default-src 'none'");
+  });
+
+  it('HEAD: the same headers, no body; the query is ignored; another method → 405; a cross-site image fetch → 200; no session is read', async () => {
+    const before = k.sessions.calls.get;
+    const crossImage = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' };
+    for (const f of FILES) {
+      const get = await request(k, { path: f.path, cookie: 'skmp-cookie' });
+      const head = await request(k, { method: 'HEAD', path: f.path, cookie: 'skmp-cookie' });
+      expect(head.status, f.path).toBe(200);
+      expect(head.body.length, f.path).toBe(0);
+      expect(without(head.headers), f.path).toEqual(without(get.headers));
+      const q = await request(k, { path: `${f.path}?x=1&utm_source=chat`, cookie: 'skmp-cookie' });
+      expect([q.status, q.body.equals(f.body)], f.path).toEqual([200, true]);
+      const post = await request(k, { method: 'POST', path: f.path, headers: { origin: k.origin, 'content-type': 'application/json' }, body: '{}' });
+      expect([f.path, post.status, post.headers.allow]).toEqual([f.path, 405, 'GET, HEAD']);
+      const cross = await request(k, { path: f.path, headers: crossImage });
+      expect([f.path, cross.status, cross.body.equals(f.body)]).toEqual([f.path, 200, true]);
+      // a POST from another site is still refused by the request checks
+      expect((await request(k, { method: 'POST', path: f.path, headers: { ...crossImage, origin: 'https://evil.example', 'content-type': 'application/json' }, body: '{}' })).status, f.path).toBe(403);
+    }
+    expect(k.sessions.calls.get).toBe(before);
+    expect(k.sup.seen).toEqual([]);
+  });
+
+  it('the og route: another 16-hex name → 302 to the 1× picture (no-store, no x-robots-tag); a garbage name → the 404 page (noindex)', async () => {
+    for (const other of ['0000000000000000', 'abcdefabcdefabcd']) {
+      const r = await request(k, { path: `${ogImagePath(other)}?v=2` });
+      expect([r.status, r.headers.location, r.headers['cache-control']]).toEqual([302, ogImagePath(H1), 'no-store']);
+      expect(r.headers['x-robots-tag']).toBeUndefined();
+      expect(r.body.length).toBe(0);
+    }
+    for (const p of ['/_/og/', '/_/og/editor-.png', '/_/og/editor-../x.png', `/_/og/editor-${H1}.png.map`, `/_/og/editor-${H1.toUpperCase()}.png`, `/_/og/editor-${H1}.png/`, '/_/og/editor.png', '/og/editor.png']) {
+      const r = await request(k, { path: p });
+      expect([p, r.status]).toEqual([p, 404]);
+      expect(r.headers['x-robots-tag'], p).toBe(NOINDEX);
+    }
+    for (const p of ['/ROBOTS.TXT', '/robots.txt/', '/Favicon.ico']) expect((await request(k, { path: p })).status, p).toBe(404);
+  });
+
+  it('the landing page: the hashed picture (absolute URLs), srcset with the 2× one, the public CSP, indexable, no-store', async () => {
+    const r = await request(k, { path: '/' });
+    expect(r.status).toBe(200);
+    expect(r.headers['content-security-policy']).toBe(PUBLIC_PAGE_CSP);
+    expect(r.headers['x-robots-tag']).toBeUndefined();
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.text).toContain(shareTags({ publicUrl: P, ogImageUrl: `${P}${ogImagePath(H1)}`, page: 'landing' }));
+    expect(r.text).toContain(`<img class="shot" src="${P}${ogImagePath(H1)}" srcset="${P}${ogImagePath(H1)} 1200w, ${P}${ogImagePath(H2)} 2400w"`);
+    expect(r.text).toContain('"softwareVersion":"0.7.0"');
+    expect(r.text).toContain('<p class="muted">halugraph 0.7.0</p>');
+    // what the page names is what the gateway serves
+    const url = new URL(/<meta property="og:image" content="([^"]+)">/.exec(r.text)![1]);
+    expect(url.origin).toBe(P);
+    const img = await request(k, { path: url.pathname });
+    expect([img.status, img.body.equals(PNG1)]).toEqual([200, true]);
+    // HEAD: the same headers
+    const head = await request(k, { method: 'HEAD', path: '/' });
+    expect(without(head.headers)).toEqual(without(r.headers));
+    expect(head.body.length).toBe(0);
+  });
+
+  it('default deny: every other answer of the public host carries X-Robots-Tag: noindex, nofollow', async () => {
+    const answers: [string, Answer][] = [
+      ['health', await request(k, { path: '/_/health' })],
+      ['api 401', await request(k, { path: '/_/api/me' })],
+      ['api 200', await request(k, { path: '/_/api/me', cookie: 'anna-cookie' })],
+      ['404 page', await request(k, { path: '/_/nothing' })],
+      ['bad request', await request(k, { path: '/%2e%2e/etc' })],
+      ['301 login case', await request(k, { path: '/SKMP/synth/' })],
+      ['signed out 302', await request(k, { path: '/skmp/' })],
+      ['auth route', await request(k, { path: '/_/auth/login?return=%2F' })],
+      ['dash file', await request(k, { path: '/_/dash/assets/dash.js' })],
+      ['ui file', await request(k, { path: '/_/ui/0.7.0/assets/index-abc.js' })],
+      ['dashboard', await request(k, { path: '/anna/', cookie: 'anna-cookie' })],
+      ['admin', await request(k, { path: '/_/admin/', cookie: 'skmp-cookie' })],
+      ['project page', await request(k, { path: '/skmp/synth/', cookie: 'skmp-cookie' })],
+      ['proxied api', await request(k, { path: '/skmp/synth/api/state', cookie: 'skmp-cookie' })],
+      ['signed in /', await request(k, { path: '/', cookie: 'skmp-cookie' })],
+      ['access removed', await request(k, { path: '/eve/', cookie: 'eve-cookie' })],
+      ['405 on /', await request(k, { method: 'DELETE', path: '/', headers: { origin: k.origin, 'content-type': 'application/json' } })],
+      ['OPTIONS', await request(k, { method: 'OPTIONS', path: '/' })],
+      ['cross-site refusal', await request(k, { path: '/_/api/me', headers: { 'sec-fetch-site': 'cross-site' } })],
+    ];
+    for (const [what, r] of answers) expect([what, r.headers['x-robots-tag']]).toEqual([what, NOINDEX]);
+    expect(answers.map(([w, r]) => `${w} ${r.status}`)).toEqual([
+      'health 200',
+      'api 401 401',
+      'api 200 200',
+      '404 page 404',
+      'bad request 400',
+      '301 login case 301',
+      'signed out 302 302',
+      'auth route 200',
+      'dash file 200',
+      'ui file 200',
+      'dashboard 200',
+      'admin 200',
+      'project page 200',
+      'proxied api 200',
+      'signed in / 302',
+      'access removed 403',
+      '405 on / 405',
+      'OPTIONS 405',
+      'cross-site refusal 403',
+    ]);
+  });
+
+  it('only the public host: the www. 301 and another host\'s 421 carry no X-Robots-Tag (published-site hosts will have none either)', async () => {
+    const w = await request(k, { path: '/x', host: 'www.halugraph.test' });
+    expect(w.status).toBe(301);
+    expect(w.headers['x-robots-tag']).toBeUndefined();
+    const other = await request(k, { path: '/', host: 'evil.example' });
+    expect(other.status).toBe(421);
+    expect(other.headers['x-robots-tag']).toBeUndefined();
+  });
+
+  it('the preview host\'s robots.txt is its own fixed answer, never the public host\'s (spec §13.14 Preview hosts)', async () => {
+    const r = await request(k, { path: '/robots.txt', host: 'zzzzzzzzzzzzzzzz.preview.test' });
+    expect([r.status, r.text]).toEqual([200, PREVIEW_ROBOTS_TXT]);
+    expect(r.headers['x-robots-tag']).toBe(NOINDEX);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the og pictures at start (spec §13.14 Source) — cloud mode is Linux-only (spec §13)', () => {
+  it('a -dev release serves its picture as immutable too (the URL names the content)', async () => {
+    const png = ogPng(1200, 630, 3);
+    const og = await ogFolder({ 'editor.png': png });
+    const k = await startKit({ ogDir: og, config: { version: '0.7.0-dev' } });
+    try {
+      const r = await request(k, { path: ogImagePath(ogHash(png)) });
+      expect([r.status, r.headers['cache-control']]).toEqual([200, 'public, max-age=31536000, immutable']);
+      expect(k.logs).toContainEqual('gateway: no 2× picture (editor@2x.png is missing)');
+      // 1× only: no srcset on the landing page
+      const l = await request(k, { path: '/' });
+      expect(l.text).toContain(`<img class="shot" src="https://halugraph.test${ogImagePath(ogHash(png))}" width="1200"`);
+      expect(l.text).not.toContain('srcset');
+    } finally {
+      await k.close();
+      await fs.rm(og, { recursive: true, force: true });
+    }
+  });
+
+  it('a broken picture → the gateway still starts, says why, and has no picture: the og route 404s, the pages and the sitemap name none', async () => {
+    const og = await ogFolder({ 'editor.png': Buffer.from('not a picture'), 'editor@2x.png': ogPng(2400, 1260) });
+    const k = await startKit({ ogDir: og });
+    try {
+      expect(k.logs).toContainEqual(expect.stringMatching(/^gateway: no link-preview picture \(editor\.png is not a PNG/));
+      expect((await request(k, { path: '/_/health' })).status).toBe(200);
+      expect((await request(k, { path: ogImagePath(ogHash(ogPng(2400, 1260))) })).status).toBe(404);
+      const l = await request(k, { path: '/' });
+      expect(l.text).not.toMatch(/<img|og:image|\/_\/og\//);
+      expect((await request(k, { path: '/sitemap.xml' })).text).not.toContain('image:image');
+    } finally {
+      await k.close();
+      await fs.rm(og, { recursive: true, force: true });
+    }
+  });
+
+  it('no og folder (the sources\' default): no picture and no log line; a missing folder that was named → the reason', async () => {
+    const k = await startKit({});
+    try {
+      expect(k.logs.filter((l) => /picture/.test(l))).toEqual([]);
+      expect((await request(k, { path: ogImagePath('0123456789abcdef') })).status).toBe(404);
+      const l = await request(k, { path: '/' });
+      expect(l.text).not.toMatch(/<img|og:image/);
+      expect(l.text).toContain('<meta name="twitter:card" content="summary">');
+    } finally {
+      await k.close();
+    }
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg no og ü-'));
+    const missing = path.join(parent, 'no such ✨ folder');
+    const k2 = await startKit({ ogDir: missing });
+    try {
+      expect(k2.logs).toContainEqual(`gateway: no link-preview picture (the folder ${missing} does not exist)`);
+    } finally {
+      await k2.close();
+      await fs.rm(parent, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the password-mode sign-in page\'s share tags (spec §13.14 The sign-in page) — cloud mode is Linux-only (spec §13)', () => {
+  const REAL_DASH = fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'index.html'), 'utf8');
+  const PNG1 = ogPng(1200, 630, 5);
+  let k: Kit;
+  let og: string;
+  beforeAll(async () => {
+    og = await ogFolder({ 'editor.png': PNG1 });
+    // the real dashboard template: its <meta charset> and its theme script
+    k = await startKit({ config: { auth: 'password', github: { ...INERT_GITHUB } }, defaultDeps: ['github'], dashHtml: await REAL_DASH, ogDir: og });
+  });
+  afterAll(async () => {
+    await k.close();
+    await fs.rm(og, { recursive: true, force: true });
+  });
+  const hashesOf = (r: Answer) => String(r.headers['content-security-policy']).match(/'sha256-[^']+'/g) ?? [];
+
+  it('GET /_/signin: the tags right after <meta charset="UTF-8" /> (still in the first 1024 bytes), its own <title>, noindex', async () => {
+    const r = await request(k, { path: '/_/signin?return=%2F' });
+    expect(r.status).toBe(200);
+    const charset = '<meta charset="UTF-8" />';
+    const at = r.text.indexOf(charset);
+    expect(at).toBeGreaterThan(0);
+    expect(Buffer.byteLength(r.text.slice(0, at + charset.length))).toBeLessThanOrEqual(1024);
+    const tags = shareTags({ publicUrl: 'https://halugraph.test', ogImageUrl: `https://halugraph.test${ogImagePath(ogHash(PNG1))}`, page: 'signin' });
+    expect(r.text.slice(at + charset.length, at + charset.length + tags.length)).toBe(tags);
+    expect(r.text.match(/<title>[^<]*<\/title>/g)).toEqual(['<title>Sign in — halugraph</title>']);
+    expect(r.text).not.toMatch(/GitHub|rel="canonical"|application\/ld\+json/);
+    expect(r.headers['x-robots-tag']).toBe(NOINDEX);
+    expect(r.headers['cache-control']).toBe('no-store');
+    const head = await request(k, { method: 'HEAD', path: '/_/signin' });
+    expect(without(head.headers)).toEqual(without(r.headers));
+    // the dashboard pages themselves keep the template as it is
+    const dash = await request(k, { path: '/skmp/', cookie: 'skmp-cookie' });
+    expect(dash.text).not.toContain('og:title');
+    expect(dash.text).toContain('<title>halugraph</title>');
+  });
+
+  it('the CSP is unchanged: the same script hashes as the dashboard\'s, the theme script\'s among them', async () => {
+    const signin = await request(k, { path: '/_/signin' });
+    const dash = await request(k, { path: '/skmp/', cookie: 'skmp-cookie' });
+    const theme = /<script>([\s\S]*?)<\/script>/.exec(await REAL_DASH)![1];
+    expect(hashesOf(signin)).toEqual([sha(theme)]);
+    expect(hashesOf(dash)).toEqual(hashesOf(signin));
+    expect(signin.headers['content-security-policy']).toBe(dash.headers['content-security-policy']);
+  });
+
+  it('the page title is the one SignInPage sets (src/dashboard/SignInPage.tsx, read as text): the tab title never changes', async () => {
+    const tsx = await fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'SignInPage.tsx'), 'utf8');
+    expect(tsx).toContain("document.title = 'Sign in — halugraph';");
+  });
+
+  it('robots.txt allows /_/signin in password mode', async () => {
+    expect((await request(k, { path: '/robots.txt' })).text).toBe(robotsTxt({ publicUrl: 'https://halugraph.test', auth: 'password' }));
   });
 });

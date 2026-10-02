@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { inlineScriptHashes } from './csp';
-import { createStaticFiles, installUiBuilds, injectMetas, isDevRelease, isValidVersion, rewriteRelativeUrls, type UiBuilds } from './uiStatic';
+import { createStaticFiles, injectAfterCharset, installUiBuilds, injectMetas, isDevRelease, isValidVersion, replaceTitle, rewriteRelativeUrls, type UiBuilds } from './uiStatic';
 
 /** Serve one `/_/ui<rest>` request through `builds.serve` on a throwaway server → status and Cache-Control. */
 async function serveOnce(builds: UiBuilds, rest: string): Promise<{ status: number; cacheControl: string | null }> {
@@ -73,6 +73,39 @@ describe('injectMetas', () => {
       ['halugraph-storage-scope', '1.abc'],
     ]);
     expect(out).toBe('<html><head><meta name="halugraph-terminal-token" content="a&quot;b&lt;c&gt;"><meta name="halugraph-storage-scope" content="1.abc"><title>t</title></head></html>');
+  });
+});
+
+describe('injectAfterCharset (spec §13.14 The sign-in page: tags right after <meta charset>)', () => {
+  const T = '<meta name="x" content="y">';
+  it('right after the first <meta charset> of the head, in any case and with any attributes', () => {
+    expect(injectAfterCharset('<!doctype html><html><head><meta charset="UTF-8" /><title>t</title></head></html>', T)).toBe(
+      `<!doctype html><html><head><meta charset="UTF-8" />${T}<title>t</title></head></html>`,
+    );
+    expect(injectAfterCharset('<HEAD lang="en">\n  <META data-x=\'a>b\' CharSet=utf-8>\n<meta charset="x"></HEAD>', T)).toBe(`<HEAD lang="en">\n  <META data-x='a>b' CharSet=utf-8>${T}\n<meta charset="x"></HEAD>`);
+    expect(injectAfterCharset('<head><meta name="viewport" content="a"><meta\tcharset="utf-8"></head>', T)).toBe(`<head><meta name="viewport" content="a"><meta\tcharset="utf-8">${T}</head>`);
+  });
+  it('never a charset in a comment, in an attribute value, outside the head or in a script', () => {
+    expect(injectAfterCharset('<head><!-- <meta charset="x"> --><meta charset="utf-8"></head>', T)).toBe(`<head><!-- <meta charset="x"> --><meta charset="utf-8">${T}</head>`);
+    expect(injectAfterCharset('<head><meta name="d" content="charset=x"><title>t</title></head>', T)).toBe(`<head>${T}<meta name="d" content="charset=x"><title>t</title></head>`);
+    expect(injectAfterCharset('<head><title>t</title></head><body><meta charset="utf-8"></body>', T)).toBe(`<head>${T}<title>t</title></head><body><meta charset="utf-8"></body>`);
+    expect(injectAfterCharset('<head><script>"<meta charset=x>"</script></head>', T)).toBe(`<head>${T}<script>"<meta charset=x>"</script></head>`);
+  });
+  it('without a <meta charset>: right after <head …>; without a head: at the start', () => {
+    expect(injectAfterCharset('<!doctype html><html><head data-a="1"><title>t</title></head></html>', T)).toBe(`<!doctype html><html><head data-a="1">${T}<title>t</title></head></html>`);
+    expect(injectAfterCharset('<p>no head</p>', T)).toBe(`${T}<p>no head</p>`);
+    expect(injectAfterCharset('', T)).toBe(T);
+    // <header> is not <head>
+    expect(injectAfterCharset('<header>x</header>', T)).toBe(`${T}<header>x</header>`);
+  });
+});
+
+describe('replaceTitle', () => {
+  it('replaces the first <title> only, escaped; no title → unchanged', () => {
+    expect(replaceTitle('<head><title>dashboard</title></head><svg><title>icon</title></svg>', 'Sign in — halugraph')).toBe('<head><title>Sign in — halugraph</title></head><svg><title>icon</title></svg>');
+    expect(replaceTitle('<head><TITLE data-x="1">a\nb</TITLE ></head>', 'a <b> & "c"')).toBe('<head><title>a &lt;b&gt; &amp; &quot;c&quot;</title></head>');
+    expect(replaceTitle('<head></head>', 'x')).toBe('<head></head>');
+    expect(replaceTitle('<head><titlex>t</titlex></head>', 'x')).toBe('<head><titlex>t</titlex></head>');
   });
 });
 

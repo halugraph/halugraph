@@ -3,7 +3,7 @@
  * the `process` backend on http://hlg.localhost:<port>/ (previews on http://<id>.hlgpv.localhost:<port>), with
  * two fake users: alice (admin) and bob. Never a real GitHub, no Docker, no root, no isolation.
  *
- *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
+ *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]
  *
  * `--preview-same-site` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>` — the public host's own
  * site, as halugraph.com's previews are (`preview_same_site: true`) — instead of a site of their own; so the Preview
@@ -16,6 +16,10 @@
  * Both modes offer the template **haluworld** under New project → Template (spec §13.8 New project from a template): a
  * sample project the harness makes and serves from this machine (`DEV_TEMPLATES`; anonymous smart HTTP on loopback) —
  * the real haluworld lives on GitHub and is configured in cloud.yaml.
+ *
+ * `--og-dir <dir>` *(spec §13.14)*: the release's link-preview pictures (`editor.png`, `editor@2x.png`, e.g. from
+ * `node deploy/workspace/og-shot.mjs --out <dir>`) for the landing page, the share tags and `/_/og/…`; from the sources
+ * the gateway has no default, so without it there is no picture.
  *
  * `--data-dir <dir>` keeps the state; the folder stays with the `--auth` of its first use (`<dir>/dev-auth`, written
  * once the gateway started; a folder from before it is told by its profiles' ids): GitHub's alice is not the
@@ -92,6 +96,8 @@ export interface DevHarnessOptions {
   templates?: HarnessTemplate[];
   /** `--preview-same-site`: previews on `<id>.hlg.localhost` (src/cloud/testing/harness.ts `previewSameSite`). */
   previewSameSite?: boolean;
+  /** `--og-dir`: the gateway's `ogDir` (spec §13.14), the link-preview pictures; absent: the gateway's default. */
+  ogDir?: string;
 }
 
 export interface DevHarness {
@@ -164,6 +170,7 @@ export interface DevDeps {
 }
 
 export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
+                           [--og-dir <dir>]
 
 Cloud mode on this machine for trying it out: a gateway with the process backend on
 http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
@@ -175,15 +182,18 @@ sign-in) — development only (no isolation).
   --auth password   sign in with passwords instead (alice / alice-demo, bob / bob-demo; no fake GitHub)
   --preview-same-site  previews on <id>.hlg.localhost, the site of halugraph itself (like halugraph.com),
                     instead of <id>.hlgpv.localhost, a site of their own
+  --og-dir <dir>    the landing page's editor screenshot: editor.png (1200 × 630) and editor@2x.png
+                    in <dir>, e.g. from node deploy/workspace/og-shot.mjs --out <dir> (default: none)
   -h, --help        this text`;
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean };
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
   let dataDir: string | null = null;
   let auth: AuthKind = 'github';
   let previewSameSite = false;
+  let ogDir: string | null = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -199,11 +209,15 @@ function parseArgs(argv: readonly string[]): Parsed | string {
       const v = argv[++i];
       if (v !== 'github' && v !== 'password') return `--auth wants github or password (got ${v === undefined ? 'nothing' : JSON.stringify(v)})`;
       auth = v;
+    } else if (a === '--og-dir') {
+      const v = argv[++i];
+      if (v === undefined || v === '') return '--og-dir wants a folder';
+      ogDir = resolve(v);
     } else if (a === '--preview-same-site') previewSameSite = true;
     else if (a.startsWith('-')) return `unknown option ${a}`;
     else return `unexpected argument ${a}`;
   }
-  return { help: false, port, dataDir, auth, previewSameSite };
+  return { help: false, port, dataDir, auth, previewSameSite, ogDir };
 }
 
 function waitForSignal(): Promise<void> {
@@ -291,6 +305,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     dashboardDir,
     templates: structuredClone([...DEV_TEMPLATES]),
     ...(parsed.previewSameSite ? { previewSameSite: true } : {}),
+    ...(parsed.ogDir !== null ? { ogDir: parsed.ogDir } : {}),
   };
 
   let harness: DevHarness;
@@ -332,6 +347,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
       : `  Previews: http://<preview id>.hlgpv.localhost:${port}/ — a site of their own; only for their owner`,
   );
   out(`  Admin:    ${base}/_/admin/  (alice)`);
+  if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);
   if (parsed.dataDir !== null) out(`  Data:     ${parsed.dataDir}`);
   out('  Stop:     Ctrl+C (stops the workspaces and project servers it started)');
   out('');

@@ -1,8 +1,12 @@
 /**
- * The gateway's own server-rendered pages (spec §13.2, §13.4, §13.6, §13.7): landing, "Starting your workspace…",
- * busy, full, 404, preview asleep, too many running projects, errors. No script at all (`PLAIN_PAGE_CSP`), no external
- * resources, dark and light; every interpolated text is HTML-escaped. A page that waits refreshes itself with
- * `<meta http-equiv="refresh">` (no script needed).
+ * The gateway's own server-rendered pages (spec §13.2, §13.4, §13.6, §13.7): "Starting your workspace…", busy, full,
+ * 404, preview asleep, too many running projects, errors. No script at all (`PLAIN_PAGE_CSP`), no external resources,
+ * dark and light, not indexable (`X-Robots-Tag` and `<meta name="robots" content="noindex">`); every interpolated
+ * text is HTML-escaped. A page that waits refreshes itself with `<meta http-equiv="refresh">` (no script needed).
+ *
+ * *(spec §13.14)* The **landing page** (`landingPage`) is the public host's one public page: indexable, with the share
+ * tags, the JSON-LD data block (its only `<script>`, never run) and the editor screenshot, under `PUBLIC_PAGE_CSP`;
+ * its first paint is final (colours by `prefers-color-scheme`, the picture's box reserved, no web font).
  *
  * Preview access (spec §13.7 Pages and answers): `asPreviewPage` gives a page the headers of a preview host (framed by
  * the public origin only, `private, no-store`, no-referrer …) — the 404, asleep, 429, 405 and proxy-error pages there,
@@ -14,12 +18,18 @@
 import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
 import type { WorkspaceUnavailable } from '../contracts';
-import { handoffPageHeaders, plainPageHeaders, previewPageHeaders } from './csp';
+import { handoffPageHeaders, plainPageHeaders, previewPageHeaders, publicPageHeaders } from './csp';
+import { jsonLd, LANDING_TEXT, OG_IMAGE_ALT, OG_SIZES, shareTags, SITE_TITLE } from './site';
 
 export interface Page {
   status: number;
   headers: Record<string, string>;
   body: string;
+  /**
+   * *(spec §13.14)* The one indexable page (the landing page): `sendPage` removes the public host's default
+   * `X-Robots-Tag` from the answer. Every other page stays `noindex, nofollow`.
+   */
+  indexable?: boolean;
 }
 
 export interface PageContext {
@@ -62,21 +72,107 @@ export function sendPage(res: ServerResponse, p: Page, headOnly = false): void {
     res.destroy();
     return;
   }
+  if (p.indexable) res.removeHeader('x-robots-tag');
   res.writeHead(p.status, { ...p.headers, 'content-length': String(Buffer.byteLength(p.body)) });
   res.end(headOnly ? undefined : p.body);
 }
 
-/** `/` for a signed-out visitor ("Sign in with GitHub", or "Sign in" with `auth: password`). */
-export function landingPage(ctx: PageContext): Page {
-  return page(
-    ctx,
-    200,
-    'halugraph',
-    `<p>Patch nodes, let an AI agent be the compiler — in your own workspace in the cloud.</p>
-<p><a class="button" href="/_/auth/login?return=%2F">${ctx.auth === 'password' ? 'Sign in' : 'Sign in with GitHub'}</a></p>
-<p class="muted">For invited users only. Your projects live in an isolated workspace; the host's operator (root) can technically
-read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.</p>`,
-  );
+/** What the landing page needs beyond a page's context: the release name and the installed picture (absolute URLs). */
+export interface LandingContext extends PageContext {
+  /** The release name (`config.version`): the footer and the JSON-LD's `softwareVersion`. */
+  version: string;
+  /** The editor screenshot: `url` the 1200 × 630 one (the share tags' picture), `url2x` the 2400 × 1260 one; null: none. */
+  og: { url: string; url2x?: string } | null;
+}
+
+/** The halugraph mark (src/ui/index.html's favicon), inline: the CSP loads no image for it. */
+const MARK_SVG =
+  '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 7C12 7 10 17 18 17" fill="none" stroke="#8a7cf0" stroke-width="2" stroke-linecap="round"/><rect x="2" y="4" width="7" height="6" rx="2" fill="#3794ff"/><rect x="15" y="3" width="7" height="6" rx="2" fill="#8a7cf0"/><rect x="15" y="14" width="7" height="6" rx="2" fill="#c586c0"/></svg>';
+
+/**
+ * The landing page's style: the plain pages' tokens, colours by `prefers-color-scheme` (right from the first frame),
+ * no web font; the picture's box is reserved (attributes, `aspect-ratio`, the editor's background), so nothing moves
+ * when it loads. Two columns for How it works / Your own workspace, one below 40rem.
+ */
+const LANDING_STYLE = `
+  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #d4d4d4; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; --line: #3c3c3c; --accent: #8a7cf0; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; --line: #dcdcdc; --accent: #6b5bd6; } }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); overflow-wrap: break-word; }
+  a { color: var(--link); }
+  .top, main, footer { max-width: 70rem; margin: 0 auto; padding: 0 1rem; }
+  .top { display: flex; align-items: center; height: 3.75rem; }
+  .brand { display: inline-flex; align-items: center; gap: .5rem; color: var(--strong); text-decoration: none; font-weight: 600; font-size: 1.05rem; letter-spacing: .01em; }
+  .brand svg { display: block; flex: none; }
+  main { display: grid; grid-template-columns: 3fr 2fr; column-gap: 3.5rem; padding-top: 2.5rem; padding-bottom: 3rem; }
+  main > h1, .lede, .cta, .shot { grid-column: 1 / -1; }
+  h1 { margin: 0 0 1rem; max-width: 20em; color: var(--strong); font-size: clamp(1.9rem, 1.2rem + 2.6vw, 3rem); line-height: 1.12; letter-spacing: -.015em; font-weight: 700; }
+  .lede { margin: 0 0 1.75rem; max-width: 44rem; font-size: 1.15rem; line-height: 1.65; }
+  .cta { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; margin: 0 0 2.75rem; }
+  a.button { display: inline-block; padding: .7rem 1.4rem; border-radius: 6px; background: var(--btn); color: var(--btnfg); text-decoration: none; font-weight: 600; }
+  a.button:hover { filter: brightness(1.1); }
+  a.button:focus-visible, .brand:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  .shot { display: block; width: 100%; height: auto; aspect-ratio: 1200 / 630; background: #1f1f1f; border: 1px solid var(--line); border-radius: 8px; margin: 0 0 3.5rem; }
+  h2 { margin: 0 0 .9rem; color: var(--strong); font-size: 1.25rem; line-height: 1.3; }
+  ol { margin: 0; padding-left: 1.4rem; }
+  li { margin: 0 0 .75rem; padding-left: .2rem; }
+  li::marker { color: var(--accent); font-weight: 700; }
+  li strong { color: var(--strong); }
+  .workspace p { margin: 0; }
+  footer { padding-top: 1.5rem; padding-bottom: 2.5rem; }
+  footer p { margin: 0 0 .5rem; max-width: 52rem; }
+  footer::before { content: ""; display: block; border-top: 1px solid var(--line); margin-bottom: 1.5rem; }
+  @media (max-width: 40rem) {
+    main { grid-template-columns: 1fr; padding-top: 1.5rem; }
+    .lede { font-size: 1.05rem; }
+    .shot { margin-bottom: 2.5rem; }
+    .how { margin-bottom: 2rem; }
+  }
+`;
+
+/**
+ * `/` for a signed-out visitor (spec §13.14 The landing page): what halugraph is, the editor screenshot and the page's
+ * only sign-in link ("Sign in with GitHub", or "Sign in" with `auth: password` — which never says GitHub). Static,
+ * no JavaScript (its one `<script>` is the JSON-LD data block), indexable (`indexable`, `publicPageHeaders`), with the
+ * share tags of site.ts. The h1 is the only heading that names halugraph (the e2e tests find the page by it).
+ */
+export function landingPage(ctx: LandingContext): Page {
+  const t = LANDING_TEXT[ctx.auth === 'password' ? 'password' : 'github'];
+  const og = ctx.og;
+  const ogImageUrl = og === null ? null : og.url;
+  const srcset = og?.url2x ? ` srcset="${escapeHtml(og.url)} ${OG_SIZES.x1[0]}w, ${escapeHtml(og.url2x)} ${OG_SIZES.x2[0]}w" sizes="(min-width: 70rem) 68rem, calc(100vw - 2rem)"` : '';
+  const img =
+    og === null
+      ? ''
+      : `<img class="shot" src="${escapeHtml(og.url)}"${srcset} width="${OG_SIZES.x1[0]}" height="${OG_SIZES.x1[1]}" alt="${escapeHtml(OG_IMAGE_ALT)}" fetchpriority="high">\n`;
+  const body = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(SITE_TITLE)}</title>
+${shareTags({ publicUrl: ctx.publicUrl, ogImageUrl, page: 'landing' })}
+<script type="application/ld+json">${jsonLd({ publicUrl: ctx.publicUrl, version: ctx.version, ogImageUrl })}</script>
+<style>${LANDING_STYLE}</style>
+</head>
+<body>
+<header class="top"><a class="brand" href="/">${MARK_SVG}<span>halugraph</span></a></header>
+<main>
+<h1>${escapeHtml(SITE_TITLE)}</h1>
+<p class="lede">${escapeHtml(t.lede)}</p>
+<p class="cta"><a class="button" href="/_/auth/login?return=%2F" rel="nofollow">${escapeHtml(t.signIn)}</a> <span class="muted">${escapeHtml(t.signInNote)}</span></p>
+${img}<section class="how"><h2>${escapeHtml(t.howTitle)}</h2><ol>
+${t.how.map((h) => `<li><strong>${escapeHtml(h.term)}</strong> ${escapeHtml(h.text)}</li>`).join('\n')}
+</ol></section>
+<section class="workspace"><h2>${escapeHtml(t.workspaceTitle)}</h2><p>${escapeHtml(t.workspace)}</p></section>
+</main>
+<footer><p class="muted">${escapeHtml(t.notice)}</p><p class="muted">halugraph ${escapeHtml(ctx.version)}</p></footer>
+</body>
+</html>
+`;
+  return { status: 200, headers: { ...publicPageHeaders(ctx), 'content-type': 'text/html; charset=utf-8' }, body, indexable: true };
 }
 
 /** "Starting your workspace…" — 200, refreshes every 2 s (spec §13.4). */

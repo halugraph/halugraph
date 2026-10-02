@@ -195,6 +195,7 @@ describe('proxiedResponse (untrusted answers, spec §13.6)', () => {
         'cross-origin-resource-policy': 'same-origin',
         'referrer-policy': 'same-origin',
         'cache-control': 'no-store',
+        'x-robots-tag': 'noindex, nofollow',
         'strict-transport-security': 'max-age=31536000; includeSubDomains',
       },
     });
@@ -235,6 +236,14 @@ describe('proxiedResponse (untrusted answers, spec §13.6)', () => {
     expect(html.ok && html.headers['content-security-policy']).toBe(ASSET_CSP_SANDBOX);
     const none = proxiedResponse({ ...base, status: 200, headers: {}, kind: 'asset' });
     expect(none.ok && none.headers['content-security-policy']).toBe(ASSET_CSP_SANDBOX);
+  });
+  it('X-Robots-Tag: noindex, nofollow is forced on every proxied answer (spec §13.14 Private answers): a workspace cannot make one indexable', () => {
+    for (const kind of ['api', 'asset'] as const) {
+      for (const robots of [undefined, 'all', 'index, follow', 'noindex', ['all', 'index']]) {
+        const v = proxiedResponse({ ...base, status: 200, headers: { 'content-type': kind === 'api' ? 'application/json' : 'image/png', ...(robots === undefined ? {} : { 'x-robots-tag': robots as string }) }, kind });
+        expect(v.ok && v.headers['x-robots-tag'], `${kind} ${JSON.stringify(robots)}`).toBe('noindex, nofollow');
+      }
+    }
   });
   it('no HSTS over http', () => {
     const v = proxiedResponse({ ...base, publicUrl: 'http://hlg.localhost:1', status: 200, headers: { 'content-type': 'application/json' }, kind: 'api' });
@@ -472,5 +481,34 @@ describe('checkPublicRequest (spec §13.3)', () => {
   it('a cross-site POST navigation (a form) is still refused', () => {
     const r = checkPublicRequest(facts({ method: 'POST', isPage: true, headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', origin: 'https://evil.example', 'content-type': 'application/x-www-form-urlencoded' } }));
     expect(r?.status).toBe(403);
+  });
+  it('a public file (spec §13.14: robots.txt, the icons, the og picture): GET / HEAD from any site passes — a chat app shows the picture from its own origin', () => {
+    const image = { 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' };
+    for (const site of ['cross-site', 'same-site', 'none', 'evil']) {
+      for (const method of ['GET', 'HEAD']) {
+        for (const headers of [image, { 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' }, { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }, {}]) {
+          expect(checkPublicRequest(facts({ method, isPage: true, isPublicFile: true, headers: { ...headers, 'sec-fetch-site': site } })), `${method} ${site} ${JSON.stringify(headers)}`).toBeNull();
+        }
+      }
+    }
+  });
+  it('a public file is not exempt from the rest: a mutating method meets the Origin and Fetch Metadata checks, OPTIONS 405, a service worker 403', () => {
+    const cross = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' };
+    const json = { 'content-type': 'application/json' };
+    expect(checkPublicRequest(facts({ method: 'POST', isPublicFile: true, headers: { ...cross, ...json } }))).toMatchObject({ status: 403, audit: 'origin-missing' });
+    expect(checkPublicRequest(facts({ method: 'POST', isPublicFile: true, headers: { ...cross, ...json, origin: 'https://evil.example' } }))).toMatchObject({ status: 403, audit: 'origin-mismatch' });
+    // the exact Origin, but from another site's page
+    expect(checkPublicRequest(facts({ method: 'POST', isPublicFile: true, headers: { ...cross, ...json, origin: ORIGIN } }))).toMatchObject({ status: 403, audit: 'fetch-site-cross-site' });
+    expect(checkPublicRequest(facts({ method: 'PUT', isPublicFile: true, headers: { ...cross, ...json, origin: ORIGIN } }))?.status).toBe(403);
+    expect(checkPublicRequest(facts({ method: 'OPTIONS', isPublicFile: true, headers: cross }))?.status).toBe(405);
+    expect(checkPublicRequest(facts({ isPublicFile: true, headers: { ...cross, 'service-worker': 'script' } }))?.status).toBe(403);
+    expect(checkPublicRequest(facts({ isPublicFile: true, upgrade: true, headers: { ...cross, origin: ORIGIN } }))?.status).toBe(403);
+  });
+  it('without isPublicFile (absent or false) the behaviour is exactly as before (additive)', () => {
+    const cross = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' };
+    for (const isPublicFile of [undefined, false]) {
+      expect(checkPublicRequest(facts({ isPage: true, ...(isPublicFile === undefined ? {} : { isPublicFile }), headers: cross }))).toMatchObject({ status: 403, audit: 'fetch-site-cross-site' });
+      expect(checkPublicRequest(facts({ isPage: true, ...(isPublicFile === undefined ? {} : { isPublicFile }), headers: { ...cross, 'sec-fetch-site': 'same-origin' } }))).toBeNull();
+    }
   });
 });

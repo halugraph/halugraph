@@ -315,6 +315,46 @@ sudo systemctl start halugraph-workspaces.service
 Later releases are the same first line. Running workspaces keep their image until their next start (the UI offers
 "Restart workspace"); `halugraph-cloud workspaces stop --outdated --grace 10m` moves them after a banner.
 
+**The editor screenshot** (spec §13.14). Right after the smoke container, before the image gets its name, `release.sh`
+takes the picture halugraph.com shows on its landing page and in link previews: two more containers of the candidate
+image (the smoke container's restrictions plus `--init`, `--shm-size 256m` and the release's
+`deploy/workspace/og-shot.mjs` mounted read-only; nothing on the host is writable from inside, and the host ends each
+after 300 s / 180 s) open `examples/sketch-to-app` in the dark editor and print a 1200 × 630 and a 2400 × 1260 PNG on
+stdout. They become the release's `og/editor.png` and `og/editor@2x.png`, with `og/shot.json` (what was shot: the
+nodes, the zoom, the fonts actually used) and `og/source` (`shot`). The release prints:
+
+```text
+release: og: taking the editor screenshot (up to 9 min)
+release: og: <the last 20 lines of each container's log, made printable>
+release: og: editor screenshot taken (<bytes> bytes)
+```
+
+A failed or invalid shot never stops the release. It keeps the previous release's picture (`og/source` = `previous
+<the release that took it>`) or goes without one (`none`), and says so:
+
+```text
+release: og: warning: no 2× picture — the landing page uses the 1200 × 630 one
+release: og: warning: the picture is <bytes> bytes; WhatsApp shows no picture above about 300 KB
+release: warning: the editor screenshot failed — link previews keep the picture of <name>
+release: warning: the editor screenshot failed and no earlier release has one — link previews have no picture until a shot succeeds (release.sh --og <name>)
+release: warning: the editor screenshot failed and the picture of <previous> could not be copied — link previews have no picture until a shot succeeds (release.sh --og <name>)
+```
+
+`doctor` warns until a release's own shot succeeds (`og-file`). To take the picture of an installed release again —
+its own image and script; when it is the current release only the gateway restarts, otherwise nothing; a failure
+changes nothing and exits 1. **Needs the host owner's approval.**
+
+```sh
+sudo sh /opt/halugraph/current/deploy/ornio/release.sh --og <version>-<sha7>
+```
+
+Look at the first release's picture (the landing page, or `/opt/halugraph/current/og/editor.png`): its font is
+whatever the image has, named in `og/shot.json` (spec §13.12). The picture's URL names its content
+(`/_/og/editor-<16 hex>.png`), so a new picture reaches link-preview caches when they read the page again. X and Slack
+do that by themselves; after a release with a new picture you may refresh the others by hand (optional): Facebook's
+Sharing Debugger ("Scrape again", https://developers.facebook.com/tools/debug/) and LinkedIn's Post Inspector
+(https://www.linkedin.com/post-inspector/), each on `https://halugraph.com/`.
+
 **Previews are private** (spec §13.7 Preview access): the gateway turns preview access on at once, for every project,
 when a release that has it starts. Workspaces still on an older image tell their agents the public preview address,
 which now answers an agent 401 (the page names the workspace-local address, `hosted.localPreviewBaseUrl`); they learn
@@ -351,6 +391,9 @@ ls /opt/halugraph/releases
 sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha7>
 ```
 
+Each release keeps its own `og/`: after a rollback the gateway serves that release's picture (its URL comes back as
+it was).
+
 ---
 
 ## 8. Cloudflare, DNS and certificates (the owner, in the Cloudflare dashboard)
@@ -380,10 +423,21 @@ Both zones (`halugraph.com` and `halugraph-preview.com`, spec §13.7, §13.9):
   TLS connection that is not Cloudflare's, so `CF-Connecting-IP` can be trusted.
 * **Network**: WebSockets **on**.
 * **Off** (they rewrite HTML or break the CSP):
-  Rocket Loader, Email Obfuscation, Server-Side Excludes, Early Hints, Speed Brain, Always Online, Bot Fight Mode.
+  Rocket Loader, Email Obfuscation, Server-Side Excludes, Early Hints, Speed Brain, Always Online, Bot Fight Mode (it
+  also challenges the link-preview bots), and the features that inject scripts into pages: Web Analytics' automatic
+  setup (the RUM beacon), Zaraz and JavaScript detections. `doctor`'s `e2e-public` notices any of them in the landing
+  page (spec §13.14).
 * **Cache Rules**: one rule "bypass cache" in `halugraph.com` for
-  `not (http.host eq "halugraph.com" and (starts_with(http.request.uri.path, "/_/ui/") or starts_with(http.request.uri.path, "/_/dash/")))`,
-  and one in the preview zone for everything (`true`). The gateway marks only `/_/ui/…` and `/_/dash/…` cacheable.
+  `not (http.host eq "halugraph.com" and (starts_with(http.request.uri.path, "/_/ui/") or starts_with(http.request.uri.path, "/_/dash/") or starts_with(http.request.uri.path, "/_/og/")))`,
+  and one in the preview zone for everything (`true`). The gateway marks only `/_/ui/…`, `/_/dash/…` and the editor
+  screenshot `/_/og/…` cacheable; `/_/og/` URLs name their content, so caching them is always safe (`doctor`'s `e2e-og`
+  warns when the second fetch is not a `HIT`).
+* **robots.txt and AI crawlers**: Cloudflare's managed robots.txt and its AI-crawler settings are the owner's choice
+  in both zones (also when previews are `*.halugraph.com`, as on ornio's cf-ranges demo). Cloudflare puts its groups
+  in front of halugraph's, which does not change what the file means: on `halugraph.com` for the landing page, the
+  picture and `/_/` (`doctor` evaluates the file and names the extra lines); on a preview host the gateway's
+  `Disallow: /*` is longer than Cloudflare's `Allow: /`, so every preview stays closed to crawlers (`doctor`'s
+  `e2e-preview` checks it).
 * **No rule that caches may match a preview host** — no "Cache Everything", no Edge Cache TTL that overrides the
   origin, no Page Rule or Cache Rule that caches `*.halugraph-preview.com` (or `*.halugraph.com` with previews on the
   main domain). A preview opens only for its owner (spec §13.7 Preview access); that rests on its
@@ -451,6 +505,18 @@ curl -sI https://abcdefghijklmnop.halugraph-preview.com/preview/ | grep -iE '^(H
 curl -sv --connect-timeout 5 --resolve halugraph.com:443:<the host's public address> https://halugraph.com/_/health 2>&1 | grep -iE 'alert|certificate required|HTTP/'   # direct to the origin: the handshake fails
 ```
 
+The public pages (spec §13.14), read-only:
+
+```sh
+curl -sI https://halugraph.com/ | grep -iE '^(HTTP|x-robots-tag|cache-control)'          # 200, no-store, and no x-robots-tag (the landing page is indexable)
+curl -sI https://halugraph.com/_/health | grep -i '^x-robots-tag'                          # noindex, nofollow (every private answer)
+curl -s https://halugraph.com/robots.txt                                                   # halugraph's lines (Cloudflare's managed groups may come first)
+OG=$(curl -s https://halugraph.com/ | sed -n 's/.*<meta property="og:image" content="\([^"]*\)".*/\1/p' | head -n 1); echo "$OG"   # https://halugraph.com/_/og/editor-<16 hex>.png
+curl -sI "$OG" | grep -iE '^(HTTP|content-type|cache-control|cross-origin-resource-policy|x-robots-tag|cf-cache-status)'   # 200 image/png, immutable, cross-origin, no x-robots-tag; run it twice: HIT
+curl -s https://abcdefghijklmnop.halugraph-preview.com/robots.txt                         # User-agent: * / Disallow: / / Disallow: /* (any id, no lookup; Cloudflare's managed groups may come first)
+curl -s https://abcdefghijklmnop.halugraph.com/robots.txt                                 # the same with previews on the main domain (ornio's cf-ranges demo)
+```
+
 Then, as root. **Needs the host owner's approval.**
 
 ```sh
@@ -464,7 +530,12 @@ sudo docker ps --filter label=org.halugraph.workspace --format '{{.Names}} {{.St
 `doctor` exits 0 (all pass) or 2 (warnings only); every finding names its fix. It runs as root: its firewall
 check asks wsd on `/run/halugraph-wsd/admin.sock` (wsd checks the rules against the host addresses it installed
 them for), and its volume maintenance check asks wsd's `ping` there (a repair, shrink, grow or retire under way, or
-wsd stopping, warns: no reboot or poweroff then). Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
+wsd stopping, warns: no reboot or poweroff then). *(spec §13.14)* `og-file` checks the release's editor screenshot
+(`og/source` `shot`, else a warning naming the release the picture comes from, with the `release.sh --og` fix; root,
+0644 in 0755 folders); `e2e-public` checks the landing page as Cloudflare delivers it (indexable, no injected script,
+its canonical and `og:image`), what robots.txt means for the link-preview bots, sitemap.xml and the `X-Robots-Tag` of a
+private answer; `e2e-og` fetches the `og:image` twice (an immutable 1200 × 630 PNG, then a Cloudflare `HIT`); and
+`e2e-preview` a random preview host's robots.txt (`Disallow: /`). Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
 must reach `https://api.github.com`, and must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its
 own uid and a read-only `/usr`.
 
@@ -481,6 +552,9 @@ afterwards.
 
 **Manual checklist** (spec §13.11), in a browser:
 
+- [ ] Signed out, `https://halugraph.com/` shows what halugraph is, the editor screenshot and one **Sign in with
+      GitHub** link, in the system's colour scheme from the first frame; the link pasted into Slack, X or Discord
+      shows a card with the picture (spec §13.14).
 - [ ] Sign in with GitHub as the admin; the dashboard shows "halugraph.com keeps no backups — Push is your backup".
 - [ ] `/_/admin/` shows the host, the ACL as loaded (valid, its SHA-256) and the audit log.
 - [ ] A user who is not in the ACL is refused; an edit of `acl.yaml` takes effect at the next sign-in, without a

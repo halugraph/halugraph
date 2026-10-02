@@ -24,8 +24,13 @@ Everything in the other pages of this guide works here too. This page is about w
 
 ## Signing in
 
-* Open `https://halugraph.com` and choose **Sign in with GitHub**. GitHub asks once whether halugraph
-  may know who you are; then you land on your dashboard.
+* Open `https://halugraph.com`: the page says what halugraph is and shows a picture of the editor. Choose
+  **Sign in with GitHub** there. GitHub asks once whether halugraph may know who you are; then you land on your
+  dashboard.
+* A link to `https://halugraph.com` that you post or send shows a card with that picture in chat apps and social
+  sites. The picture is a screenshot of the editor itself, taken again with every update of halugraph.com, so it
+  always shows halugraph as it is now. Search engines are asked to leave everything else of halugraph.com — your
+  dashboard, your projects — out of their results, and none of it opens without your sign-in.
 * Only accounts on the invitation list get in — anyone else sees a page saying so. Signing in does not
   give halugraph access to your repositories; that is a separate step for each project (see
   [Push targets](#push-targets-and-the-github-app)).
@@ -48,8 +53,9 @@ Everything in the other pages of this guide works here too. This page is about w
 Some halugraph sites — a demo, a workshop, a trial on a small server — are not connected to GitHub. The
 person who runs one gives you a login and a password instead.
 
-* Open the site and choose **Sign in**. The page *Sign in to halugraph* asks for your **Login** and
-  **Password**; press **Sign in** and you land on your dashboard (or back on the page you came from).
+* Open the site — its front page says what halugraph is — and choose **Sign in**. The page *Sign in to
+  halugraph* asks for your **Login** and **Password**; press **Sign in** and you land on your dashboard (or
+  back on the page you came from).
 * A typo says *Wrong login or password* — the same words whether the login or the password was wrong.
   After 10 failed attempts at your login from one network (a home, an office, a workshop room) within
   10 minutes, that network cannot try your login for a while (others still can); after 100 failed
@@ -296,6 +302,10 @@ browser where you are signed in to halugraph — while the project runs.
   anyway; rotating retires the old address for good.
 * A preview of a stopped workspace says *this preview is asleep — open the project to wake it*;
   previews never start a workspace on their own.
+* **Search engines and link cards.** Search engines are asked to stay away from previews, and a chat app's link
+  card never shows your build: the app that makes the card is not signed in to halugraph. Some apps show no card for
+  a preview link at all, others a card of the notice *Open this preview from halugraph*. A preview link you posted
+  publicly can still show up in search results as a bare address — **Rotate link…** retires it for good.
 * **The agent** cannot open the address you see: it is not signed in to halugraph. Inside your
   workspace it tests builds at the project's own local address, `http://127.0.0.1:<port>/preview/`
   (`hosted.localPreviewBaseUrl`), which halugraph tells it with every compile. If it tries your address

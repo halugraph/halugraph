@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type { CloudConfig } from './contracts';
 import {
   classifyDirectAnswer,
@@ -20,6 +22,7 @@ import {
   type DoctorDeps,
   type FileInfo,
 } from './doctor';
+import { jsonLd, NOINDEX, OG_WARN_BYTES, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, SITE_TITLE, sitemapXml } from './gateway/site';
 import { startFakeDocker, type FakeDocker } from './testing/fakeDocker';
 import type { WsdCore } from './wsd/core';
 import { createDockerClient } from './wsd/docker';
@@ -31,6 +34,80 @@ const LINUX = process.platform === 'linux';
 const d = LINUX ? describe : describe.skip;
 const GIB = 1024 ** 3;
 const NOW = Date.UTC(2026, 9, 1, 12, 0, 0);
+
+/** A PNG of `width` × `height` (a real IHDR, an IDAT of zero rows), padded with a tEXt chunk to about `bytes`. */
+function png(width: number, height: number, bytes = 40_000): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const idat = zlib.deflateSync(Buffer.alloc((1 + width * 3) * 4));
+  const head = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', idat)]);
+  const pad = Math.max(0, bytes - head.length - 12 - 12);
+  return Buffer.concat([head, chunk('tEXt', Buffer.concat([Buffer.from('Comment\0', 'latin1'), Buffer.alloc(Math.max(0, pad - 8), 0x20)])), chunk('IEND', Buffer.alloc(0))]);
+}
+const hash16 = (b: Uint8Array) => createHash('sha256').update(b).digest('hex').slice(0, 16);
+/** The release doctor runs from (`appRoot`), its og/ and the pictures release.sh installed there (spec §13.14). */
+const APP = '/opt/halugraph/releases/0.7.0-abc1234';
+const OG = `${APP}/og`;
+const PNG1 = png(1200, 630, 171_000);
+const PNG2 = png(2400, 1260, 430_000);
+const P = 'https://halugraph.example';
+const OG_URL = `${P}/_/og/editor-${hash16(PNG1)}.png`;
+/** The landing page as the gateway writes it (the share tags and the JSON-LD of site.ts). */
+function landingHtml(o: { ogUrl?: string | null; head?: string; body?: string } = {}): string {
+  const ogUrl = o.ogUrl === undefined ? OG_URL : o.ogUrl;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${SITE_TITLE}</title>
+${shareTags({ publicUrl: P, ogImageUrl: ogUrl, page: 'landing' })}
+<script type="application/ld+json">${jsonLd({ publicUrl: P, version: '0.7.0', ogImageUrl: ogUrl })}</script>
+<style>:root{color-scheme:dark light}</style>${o.head ?? ''}
+</head>
+<body><header class="top"><a class="brand" href="/">halugraph</a></header><main><h1>${SITE_TITLE}</h1>${ogUrl ? `<img class="shot" src="${ogUrl}" width="1200" height="630" alt="">` : ''}</main>${o.body ?? ''}</body>
+</html>
+`;
+}
+/** The og route's answer (spec §13.14): fetched twice by doctor, the second time from Cloudflare's cache. */
+function ogAnswers(o: { bytes?: Buffer; headers?: Record<string, string>; second?: string; status?: number } = {}) {
+  let n = 0;
+  return () =>
+    new Response(new Uint8Array(o.bytes ?? PNG1), {
+      status: o.status ?? 200,
+      headers: {
+        'content-type': 'image/png',
+        'cache-control': 'public, max-age=31536000, immutable',
+        'cross-origin-resource-policy': 'cross-origin',
+        'x-content-type-options': 'nosniff',
+        'cf-cache-status': n++ === 0 ? 'MISS' : (o.second ?? 'HIT'),
+        ...o.headers,
+      },
+    });
+}
+/** Cloudflare's managed robots.txt: its groups in front of ours (spec §13.14 "Lines Cloudflare adds"). */
+const CLOUDFLARE_ROBOTS = `# As a condition of accessing this website, you agree to abide by the following content signals:
+User-agent: *
+Content-Signal: search=yes,ai-train=no
+Allow: /
+
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+${robotsTxt({ publicUrl: P })}`;
 
 describe('doctor rules (spec §13.4, §13.9)', () => {
   it('runc needs the November 2025 fixes', () => {
@@ -133,9 +210,12 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     await fake.close();
   });
 
-  function deps(over: Partial<DoctorDeps> & { files?: Record<string, FileInfo | null>; texts?: Record<string, string | null>; responses?: Record<string, () => Response> } = {}): DoctorDeps {
+  function deps(
+    over: Partial<DoctorDeps> & { files?: Record<string, FileInfo | null>; texts?: Record<string, string | null>; bytes?: Record<string, Uint8Array | null>; responses?: Record<string, () => Response> } = {},
+  ): DoctorDeps {
     const okFile: FileInfo = { uid: 0, mode: 0o100400, size: 10, isFile: true };
     const rootDir: FileInfo = { uid: 0, mode: 0o40700, size: 4096, isFile: false, isDir: true };
+    const shared = (size: number): FileInfo => ({ uid: 0, mode: 0o100644, size, isFile: true });
     const files: Record<string, FileInfo | null> = {
       '/srv/halugraph': rootDir,
       '/srv/halugraph/mnt': rootDir,
@@ -143,8 +223,16 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       '/etc/halugraph/credentials/github-client-secret': okFile,
       '/etc/halugraph/credentials/session-key': okFile,
       '/etc/halugraph/credentials/github-app-key': okFile,
+      // the release and its editor screenshot (release.sh step 4b: root, 0644 in a 0755 folder)
+      [APP]: { uid: 0, mode: 0o40755, size: 4096, isFile: false, isDir: true },
+      [OG]: { uid: 0, mode: 0o40755, size: 4096, isFile: false, isDir: true },
+      [`${OG}/editor.png`]: shared(PNG1.length),
+      [`${OG}/editor@2x.png`]: shared(PNG2.length),
+      [`${OG}/shot.json`]: shared(80),
+      [`${OG}/source`]: shared(5),
       ...over.files,
     };
+    const bytes: Record<string, Uint8Array | null> = { [`${OG}/editor.png`]: PNG1, [`${OG}/editor@2x.png`]: PNG2, ...over.bytes };
     const texts: Record<string, string | null> = {
       '/etc/halugraph/credentials/github-app-key': 'PEM',
       '/etc/halugraph/credentials/github-client-secret': 'secret\n',
@@ -152,13 +240,22 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       '/etc/subuid': 'skmp:100000:65536\n',
       '/proc/meminfo': 'MemTotal: 30000000 kB\nMemAvailable: 20000000 kB\n',
       '/etc/updatedb.conf': 'PRUNE_BIND_MOUNTS="yes"\nPRUNEPATHS="/tmp /var/spool /media /srv/halugraph/mnt"\n',
+      [`${OG}/source`]: 'shot\n',
+      [`${OG}/shot.json`]: '{"scale":1,"fonts":[{"family":"DejaVu Sans","glyphs":72}],"png":{"width":1200,"height":630}}\n',
       ...certs,
       ...over.texts,
     };
     const responses: Record<string, () => Response> = {
       'https://github.example/login/oauth/access_token': () => Response.json({ error: 'bad_verification_code' }),
-      'https://halugraph.example/_/health': () => Response.json({ ok: true, version: '0.7.0' }, { headers: { 'cf-ray': '8abc-AMS', 'cf-cache-status': 'DYNAMIC' } }),
-      preview: () => new Response('not found', { status: 404 }),
+      'https://halugraph.example/_/health': () => Response.json({ ok: true, version: '0.7.0' }, { headers: { 'cf-ray': '8abc-AMS', 'cf-cache-status': 'DYNAMIC', 'x-robots-tag': NOINDEX } }),
+      // the public pages (spec §13.14), through Cloudflare
+      'https://halugraph.example/': () => new Response(landingHtml(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'cf-cache-status': 'DYNAMIC' } }),
+      'https://halugraph.example/robots.txt': () => new Response(robotsTxt({ publicUrl: P }), { headers: { 'content-type': 'text/plain; charset=utf-8', 'x-robots-tag': NOINDEX } }),
+      'https://halugraph.example/sitemap.xml': () => new Response(sitemapXml({ publicUrl: P, ogImageUrl: OG_URL }), { headers: { 'content-type': 'application/xml; charset=utf-8', 'x-robots-tag': NOINDEX } }),
+      [OG_URL]: ogAnswers(),
+      // a random preview host: the gateway's "open this preview from halugraph" page (owner-only previews), its robots.txt
+      preview: () => new Response('<!doctype html><title>Open this preview from halugraph</title>', { status: 401, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+      'preview-robots': () => new Response(PREVIEW_ROBOTS_TXT, { headers: { 'content-type': 'text/plain; charset=utf-8', 'x-robots-tag': NOINDEX } }),
       ...over.responses,
     };
     return {
@@ -172,10 +269,14 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       runner: recordingRunner((f) => (f === 'systemctl' ? { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' } : undefined)),
       fetch: (async (url: string | URL) => {
         const u = String(url);
-        const r = responses[u] ?? (/^https:\/\/[a-z2-7]{16}\.hlg-preview\.example\/$/.test(u) ? responses.preview : null);
+        const r =
+          responses[u] ??
+          (/^https:\/\/[a-z2-7]{16}\.hlg-preview\.example\/$/.test(u) ? responses.preview : /^https:\/\/[a-z2-7]{16}\.hlg-preview\.example\/robots\.txt$/.test(u) ? responses['preview-robots'] : null);
         if (!r) throw new Error(`unexpected fetch ${u}`);
         return r();
       }) as typeof fetch,
+      readBytes: async (f, max) => (f in bytes && bytes[f] ? bytes[f]!.subarray(0, max) : null),
+      appRoot: APP,
       githubApp: () => ({ appInfo: async () => ({ id: 42, slug: 'halugraph' }) }) as never,
       firewallCheck: async () => ({ ok: true, missing: [] }),
       wsdPing: async () => ({ version: '0.7.0', maintenance: [] }),
@@ -214,8 +315,10 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(bad, JSON.stringify(bad)).toEqual([]);
     expect(r.exitCode).toBe(0);
     expect(r.findings.map((f) => f.id)).toEqual(
-      expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'maintenance', 'store', 'mounts', 'updatedb', 'memory', 'tls-public', 'tls-preview', 'aop', 'e2e-health', 'e2e-cache', 'e2e-preview', 'probe:CapEff is 0']),
+      expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'maintenance', 'store', 'mounts', 'updatedb', 'memory', 'tls-public', 'tls-preview', 'aop', 'og-file', 'e2e-health', 'e2e-cache', 'e2e-preview', 'e2e-public', 'e2e-og', 'probe:CapEff is 0']),
     );
+    // spec §13.12 / §13.14: the picture's facts (the fonts from og/shot.json, Cloudflare's cache on the second fetch)
+    expect(r.facts.og).toEqual({ source: 'shot', bytes: PNG1.length, bytes2x: PNG2.length, fonts: [{ family: 'DejaVu Sans', glyphs: 72 }], cfCacheStatus: 'HIT' });
     expect(r.facts.docker).toMatchObject({ version: '27.3.1', runc: '1.2.8', cgroup: '2', defaultRuntime: 'runc', liveRestore: true });
     expect(r.facts.store).toEqual({ allocatedBytes: 300 * GIB, budgetBytes: 600 * GIB, hostFreeBytes: 500 * GIB });
     // the probe cleaned up after itself
@@ -518,6 +621,183 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(j.exitCode).toBe(1);
     expect(j.findings.find((f: { id: string }) => f.id === 'e2e-websocket').status).toBe('skip');
     expect(await runDoctor(['--bogus'], deps(), () => undefined)).toBe(1);
+  });
+
+  describe('the public pages and the editor screenshot (spec §13.14)', () => {
+    const run = (over: Parameters<typeof deps>[0] = {}) => doctor(deps(over), { configPath: '/x', probe: false });
+    const find = (r: Awaited<ReturnType<typeof doctor>>, id: string) => r.findings.find((f) => f.id === id)!;
+    const FIX_OG = 'sudo sh /opt/halugraph/current/deploy/ornio/release.sh --og 0.7.0';
+
+    it('og-file: the release\'s own shot passes, with its sizes, the 2× picture and the fonts in the detail', async () => {
+      const r = await run();
+      expect(find(r, 'og-file')).toMatchObject({ status: 'pass', detail: expect.stringMatching(/shot.*171\d{3} bytes.*2×.*DejaVu Sans/) });
+    });
+
+    it('og-file warns: past WhatsApp\'s 300 KB, a picture of an earlier release (naming it, with the --og fix), none, a missing file, no 2× picture', async () => {
+      const heavy = png(1200, 630, OG_WARN_BYTES + 5000);
+      const big = await run({ bytes: { [`${OG}/editor.png`]: heavy }, responses: { [`${P}/`]: () => new Response(landingHtml({ ogUrl: `${P}/_/og/editor-${hash16(heavy)}.png` })), [`${P}/_/og/editor-${hash16(heavy)}.png`]: ogAnswers({ bytes: heavy }) } });
+      expect(find(big, 'og-file')).toMatchObject({ status: 'warn', detail: expect.stringMatching(new RegExp(`${heavy.length} bytes.*WhatsApp shows no picture above about 300 KB`)) });
+      expect(big.exitCode).toBe(2);
+      const previous = await run({ texts: { [`${OG}/source`]: 'previous 0.7.0-0ld0000\n' } });
+      expect(find(previous, 'og-file')).toMatchObject({ status: 'warn', detail: expect.stringContaining("the screenshot is 0.7.0-0ld0000's: this release's screenshot step failed"), fix: expect.stringContaining(FIX_OG) });
+      // the picture is still served: the end-to-end checks run
+      expect(find(previous, 'e2e-og').status).toBe('pass');
+      for (const [label, over] of [
+        ['none', { texts: { [`${OG}/source`]: 'none\n' }, files: { [`${OG}/editor.png`]: null, [`${OG}/editor@2x.png`]: null }, bytes: { [`${OG}/editor.png`]: null, [`${OG}/editor@2x.png`]: null } }],
+        ['missing file', { files: { [`${OG}/editor.png`]: null }, bytes: { [`${OG}/editor.png`]: null } }],
+        ['no og/ at all (a release before the screenshot)', { files: { [OG]: null, [`${OG}/editor.png`]: null, [`${OG}/editor@2x.png`]: null, [`${OG}/source`]: null, [`${OG}/shot.json`]: null }, texts: { [`${OG}/source`]: null, [`${OG}/shot.json`]: null }, bytes: { [`${OG}/editor.png`]: null, [`${OG}/editor@2x.png`]: null } }],
+        ['not 1200 × 630', { bytes: { [`${OG}/editor.png`]: png(1200, 600) } }],
+      ] as const) {
+        const r = await run({ ...over, responses: { [`${P}/`]: () => new Response(landingHtml({ ogUrl: null })) } });
+        expect(find(r, 'og-file'), label).toMatchObject({ status: 'warn', detail: expect.stringMatching(/link previews and the landing page have no picture/), fix: expect.stringContaining(FIX_OG) });
+        // no picture: nothing to fetch, the landing page without og:image passes
+        expect(find(r, 'e2e-og'), label).toMatchObject({ status: 'skip', detail: expect.stringMatching(/og-file found no picture/) });
+        expect(find(r, 'e2e-public').status, label).toBe('pass');
+      }
+      const no2x = await run({ files: { [`${OG}/editor@2x.png`]: null }, bytes: { [`${OG}/editor@2x.png`]: null } });
+      expect(find(no2x, 'og-file')).toMatchObject({ status: 'warn', detail: expect.stringContaining('no editor@2x.png: high-density screens get the 1× picture'), fix: expect.stringContaining(FIX_OG) });
+    });
+
+    it('og-file fails on a wrong owner or mode: not root, writable by others, not readable by others (0600), an og/ others cannot enter (0700)', async () => {
+      for (const [label, files] of [
+        ['owner', { [`${OG}/editor.png`]: { uid: 1000, mode: 0o100644, size: PNG1.length, isFile: true } }],
+        ['0666', { [`${OG}/editor.png`]: { uid: 0, mode: 0o100666, size: PNG1.length, isFile: true } }],
+        ['0600', { [`${OG}/editor@2x.png`]: { uid: 0, mode: 0o100600, size: PNG2.length, isFile: true } }],
+        ['og/ 0700', { [OG]: { uid: 0, mode: 0o40700, size: 4096, isFile: false, isDir: true } }],
+        ['release folder 0700', { [APP]: { uid: 0, mode: 0o40700, size: 4096, isFile: false, isDir: true } }],
+        ['a symlink', { [`${OG}/source`]: { uid: 0, mode: 0o120777, size: 9, isFile: false, isSymlink: true } }],
+      ] as const) {
+        const r = await run({ files: files as Record<string, FileInfo> });
+        const f = find(r, 'og-file');
+        expect(f.status, label).toBe('fail');
+        expect(f.fix, label).toMatch(/chown -R root:root \/opt\/halugraph\/releases\/0\.7\.0-abc1234\/og.*chmod 0644/);
+        expect(r.exitCode, label).toBe(1);
+      }
+    });
+
+    it('e2e-public passes on the landing page, robots.txt, sitemap.xml and the private header of /_/health', async () => {
+      const r = await run();
+      expect(find(r, 'e2e-public')).toMatchObject({ status: 'pass' });
+      expect(find(r, 'e2e-public').detail ?? '').not.toMatch(/did not write/);
+    });
+
+    it('e2e-public fails on an injected script, a /cdn-cgi/ reference, a missing or second JSON-LD block, an X-Robots-Tag on the landing page, a missing canonical, or a /_/health without one', async () => {
+      const page = (html: string, headers: Record<string, string> = {}) => ({ [`${P}/`]: () => new Response(html, { headers: { 'content-type': 'text/html', ...headers } }) });
+      for (const [label, responses, re] of [
+        ['Rocket Loader', page(landingHtml({ head: '<script src="/cdn-cgi/scripts/7d0fa10a/cloudflare-static/rocket-loader.min.js" data-cf-settings="x" defer></script>' })), /script/],
+        ['Web Analytics beacon', page(landingHtml({ body: `<script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token":"x"}'></script>` })), /1 other <script>/],
+        ['email obfuscation', page(landingHtml({ body: '<a href="/cdn-cgi/l/email-protection#abc">[email protected]</a>' })), /\/cdn-cgi\//],
+        ['a second JSON-LD block', page(landingHtml({ head: '<script type="application/ld+json">{}</script>' })), /2 JSON-LD/],
+        // spec §13.14: exactly one JSON-LD block — a gateway regression or a rewrite in front of it that strips it fails
+        ['no JSON-LD block', page(landingHtml().replace(/<script type="application\/ld\+json">[^<]*<\/script>\n/, '')), /no JSON-LD block/],
+        ['x-robots-tag on /', page(landingHtml(), { 'x-robots-tag': 'noindex' }), /X-Robots-Tag: noindex/],
+        ['no canonical', page(landingHtml().replace(/<link rel="canonical"[^>]*>\n/, '')), /canonical/],
+        ['a signed-in redirect', { [`${P}/`]: () => new Response(null, { status: 302, headers: { location: '/alice/' } }) }, /302/],
+        ['/_/health without x-robots-tag', { [`${P}/_/health`]: () => Response.json({ ok: true, version: '0.7.0' }, { headers: { 'cf-ray': '8abc-AMS' } }) }, /\/_\/health .*X-Robots-Tag/],
+        ['og:image of another form', page(landingHtml({ ogUrl: `${P}/_/og/editor.png` })), /og:image/],
+        ['no og:image although a picture is installed', page(landingHtml({ ogUrl: null })), /og:image/],
+        ['sitemap without the landing page', { [`${P}/sitemap.xml`]: () => new Response('<?xml version="1.0"?><urlset/>') }, /sitemap\.xml/],
+      ] as const) {
+        const r = await run({ responses });
+        const f = find(r, 'e2e-public');
+        expect(f.status, label).toBe('fail');
+        expect(f.detail, label).toMatch(re);
+        expect(f.fix, label).toBeTruthy();
+      }
+      const injected = await run({ responses: page(landingHtml({ body: '<script src="/cdn-cgi/x.js"></script>' })) });
+      expect(find(injected, 'e2e-public').fix).toMatch(/Rocket Loader.*Zaraz/);
+      // the fixture really has its one block: without the replacement the same page passes
+      expect(landingHtml().match(/<script type="application\/ld\+json">/g)).toHaveLength(1);
+      const stripped = await run({ responses: page(landingHtml().replace(/<script type="application\/ld\+json">[^<]*<\/script>\n/, '')) });
+      expect(find(stripped, 'e2e-public').fix).toMatch(/the gateway answers it/);
+    });
+
+    it('e2e-public evaluates robots.txt (RFC 9309): Cloudflare\'s managed groups in front pass, named in the detail; a file that blocks the landing page or the picture, opens /_/api/me or lacks the Sitemap fails', async () => {
+      const robots = (text: string) => ({ [`${P}/robots.txt`]: () => new Response(text, { headers: { 'content-type': 'text/plain' } }) });
+      const cf = await run({ responses: robots(CLOUDFLARE_ROBOTS) });
+      expect(find(cf, 'e2e-public')).toMatchObject({ status: 'pass', detail: expect.stringMatching(/lines the gateway did not write.*"User-agent: GPTBot"/) });
+      for (const [label, text, re] of [
+        ['Twitterbot blocked', `User-agent: Twitterbot\nDisallow: /\n\n${robotsTxt({ publicUrl: P })}`, /disallows \/ for Twitterbot/],
+        ['the picture blocked', robotsTxt({ publicUrl: P }).replace('Allow: /_/og/\n', ''), /disallows the picture .* for \*/],
+        ['/_/api/me open', 'User-agent: *\nAllow: /\n\nSitemap: https://halugraph.example/sitemap.xml\n', /allows \/_\/api\/me for \*/],
+        ['everything blocked', 'User-agent: *\nDisallow: /\n', /disallows \/ for \*/],
+        ['no Sitemap line', robotsTxt({ publicUrl: P }).replace(/Sitemap:.*\n/, ''), /Sitemap: https:\/\/halugraph\.example\/sitemap\.xml/],
+        ['not found', '', /robots\.txt: HTTP 404/],
+      ] as const) {
+        const responses = label === 'not found' ? { [`${P}/robots.txt`]: () => new Response('nope', { status: 404 }) } : robots(text);
+        const r = await run({ responses });
+        expect(find(r, 'e2e-public').status, label).toBe('fail');
+        expect(find(r, 'e2e-public').detail, label).toMatch(re);
+      }
+      // password mode: the gateway's own file has Allow: /_/signin — not an extra line
+      const pw = await run({ loadConfig: async () => ({ ...config, auth: 'password' }) as CloudConfig, responses: robots(robotsTxt({ publicUrl: P, auth: 'password' })), checkAcl: async () => ({ error: null, users: 1, passwords: { missing: [], invalid: [] } }) });
+      expect(find(pw, 'e2e-public').status).toBe('pass');
+      expect(find(pw, 'e2e-public').detail ?? '').not.toMatch(/did not write/);
+    });
+
+    it('e2e-og: the landing page\'s og:image is an immutable 1200 × 630 PNG for any site, cached by Cloudflare on the second fetch', async () => {
+      const ok = await run();
+      expect(find(ok, 'e2e-og')).toMatchObject({ status: 'pass' });
+      for (const [label, answers, re] of [
+        ['text/html', ogAnswers({ headers: { 'content-type': 'text/html; charset=utf-8' } }), /content-type text\/html/],
+        ['no immutable', ogAnswers({ headers: { 'cache-control': 'public, max-age=3600' } }), /immutable/],
+        ['CORP same-origin', ogAnswers({ headers: { 'cross-origin-resource-policy': 'same-origin' } }), /cross-origin-resource-policy: same-origin/],
+        ['x-robots-tag', ogAnswers({ headers: { 'x-robots-tag': 'noindex, nofollow' } }), /X-Robots-Tag/],
+        ['1200 × 600', ogAnswers({ bytes: png(1200, 600) }), /1200 × 600/],
+        ['404', ogAnswers({ status: 404 }), /HTTP 404/],
+      ] as const) {
+        const r = await run({ responses: { [OG_URL]: answers } });
+        expect(find(r, 'e2e-og').status, label).toBe('fail');
+        expect(find(r, 'e2e-og').detail, label).toMatch(re);
+        expect(find(r, 'e2e-og').fix, label).toBeTruthy();
+      }
+      const miss = await run({ responses: { [OG_URL]: ogAnswers({ second: 'MISS' }) } });
+      expect(find(miss, 'e2e-og')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/not a Cloudflare HIT \(cf-cache-status: MISS\)/), fix: expect.stringMatching(/\/_\/og\/\*/) });
+      expect(miss.facts.og).toMatchObject({ cfCacheStatus: 'MISS' });
+      // the gateway serves another picture than this release holds (it was not restarted after release.sh --og)
+      const other = png(1200, 630, 90_000);
+      const otherUrl = `${P}/_/og/editor-${hash16(other)}.png`;
+      const stale = await run({ responses: { [`${P}/`]: () => new Response(landingHtml({ ogUrl: otherUrl })), [otherUrl]: ogAnswers({ bytes: other }) } });
+      expect(find(stale, 'e2e-og')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/the gateway serves another picture than this release holds/), fix: expect.stringMatching(/systemctl restart halugraph-gateway\.service/) });
+    });
+
+    it('e2e-preview: a random preview host reaches the gateway (its 401) and its robots.txt disallows everything, also behind Cloudflare\'s managed robots.txt; a robots.txt that allows / fails', async () => {
+      const ok = await run();
+      expect(find(ok, 'e2e-preview')).toMatchObject({ status: 'pass' });
+      // Cloudflare's managed robots.txt in the preview zone (on ornio the public host's zone): its Allow: / goes first,
+      // and the gateway's Disallow: /* still wins — the setting is the owner's choice there too
+      const managed = `User-agent: *\nContent-Signal: search=yes,ai-train=no\nAllow: /\n\nUser-agent: GPTBot\nDisallow: /\n\n`;
+      const behindCloudflare = await run({ responses: { 'preview-robots': () => new Response(`${managed}${PREVIEW_ROBOTS_TXT}`) } });
+      expect(find(behindCloudflare, 'e2e-preview')).toMatchObject({ status: 'pass' });
+      // a file that opens previews: replaced by a rule in front of the gateway, or an older gateway's Disallow: / alone
+      // behind the managed Allow: / (a tie, which Allow wins)
+      for (const [label, text] of [
+        ['replaced', 'User-agent: *\nAllow: /\n'],
+        ['an older gateway behind Cloudflare', `${managed}User-agent: *\nDisallow: /\n`],
+      ] as const) {
+        const open = await run({ responses: { 'preview-robots': () => new Response(text) } });
+        expect(find(open, 'e2e-preview'), label).toMatchObject({ status: 'fail', detail: expect.stringMatching(/robots\.txt allows \//), fix: expect.stringMatching(/restart halugraph-gateway\.service.*rule/) });
+        expect(find(open, 'e2e-preview').fix, label).not.toMatch(/turn off Cloudflare's managed robots\.txt/);
+      }
+      const missing = await run({ responses: { 'preview-robots': () => new Response('not found', { status: 404 }) } });
+      expect(find(missing, 'e2e-preview').status).toBe('fail');
+      const elsewhere = await run({ responses: { preview: () => new Response('bad gateway', { status: 502 }) } });
+      expect(find(elsewhere, 'e2e-preview')).toMatchObject({ status: 'fail', detail: 'HTTP 502' });
+    });
+
+    it('the real readBytes opens without following links and reads regular files only, at most maxBytes', async () => {
+      const f = path.join(dir, 'og bytes ü.png');
+      await fsp.writeFile(f, PNG1);
+      const read = realDoctorDeps().readBytes!;
+      expect(Buffer.from((await read(f, 10_000_000))!).equals(PNG1)).toBe(true);
+      expect((await read(f, 24))!.length).toBe(24);
+      const link = path.join(dir, 'og link.png');
+      await fsp.symlink(f, link);
+      expect(await read(link, 10_000_000)).toBeNull();
+      expect(await read(dir, 10)).toBeNull();
+      expect(await read(path.join(dir, 'missing.png'), 10)).toBeNull();
+      expect(realDoctorDeps().appRoot).toBe(path.resolve(__dirname, '..', '..'));
+    });
   });
 
   it('the probe workspace: two containers with the workspace options, test labels and uids, removed afterwards', async () => {

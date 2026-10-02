@@ -81,15 +81,17 @@ describe('createEnv — a 401 sends the browser to the sign-in, back to this pag
   });
 });
 
-describe('index.html (the gateway CSP allows no inline script and only same-origin resources, spec §13.6)', () => {
+describe('index.html (the gateway CSP allows only hashed inline scripts and same-origin resources, spec §13.6)', () => {
   const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  it('has no inline script and no event handler attributes', () => {
+  it('has one module script, only the theme painter inline (indexHtml.test.ts), and no event handler attributes', () => {
     const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-    expect(scripts.length).toBe(1);
-    for (const [, attrs, body] of scripts) {
-      expect(attrs).toMatch(/\bsrc=/);
-      expect(body.trim()).toBe('');
-    }
+    expect(scripts.length).toBe(2);
+    const external = scripts.filter(([, attrs]) => /\bsrc=/.test(attrs));
+    expect(external).toHaveLength(1);
+    expect(external[0][2].trim()).toBe('');
+    const inline = scripts.filter(([, attrs]) => !/\bsrc=/.test(attrs));
+    expect(inline).toHaveLength(1);
+    expect(inline[0][2]).toContain("localStorage.getItem('halugraph.theme')");
     expect(html).not.toMatch(/\son[a-z]+\s*=/i);
   });
   it('loads nothing from another origin (fonts, styles, scripts)', () => {

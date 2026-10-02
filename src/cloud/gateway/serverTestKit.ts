@@ -10,6 +10,7 @@ import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerRespon
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type { CloudUsage } from '../../shared/types';
 import type { CloudWorkspace } from '../../shared/cloudApi';
@@ -43,6 +44,53 @@ export const INDEX_HTML = `<!doctype html>
 
 export const DASH_HTML = `<!doctype html><html><head><title>dashboard</title><script>window.dash = 1;</script>
 <script type="module" src="./assets/dash.js"></script></head><body></body></html>`;
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, 'latin1');
+  data.copy(out, 8);
+  let c = 0xffffffff;
+  for (const b of out.subarray(4, 8 + data.length)) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  out.writeUInt32BE((c ^ 0xffffffff) >>> 0, 8 + data.length);
+  return out;
+}
+
+/**
+ * *(spec §13.14)* A real, decodable RGB PNG of `width` × `height` for the og picture tests (editor.png 1200 × 630,
+ * editor@2x.png 2400 × 1260): a dark field with a lighter band whose colour comes from `variant`, so two variants have
+ * different bytes (and hashes). Small: rows of one colour deflate to almost nothing.
+ */
+export function ogPng(width: number, height: number, variant = 0): Buffer {
+  const stride = width * 3 + 1;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const band = y >= height / 3 && y < (2 * height) / 3;
+    const [r, g, b] = band ? [0x37, (0x94 + variant * 17) & 0xff, 0xff] : [0x1f, 0x1f, 0x1f];
+    for (let x = 0; x < width; x++) raw.set([r, g, b], y * stride + 1 + x * 3);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr), pngChunk('IDAT', deflateSync(raw)), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+/** The first 16 hex digits of the SHA-256 of `bytes` (the og route's name for them). */
+export function ogHash(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+}
 
 export function cloudConfig(dataDir: string, over: Partial<CloudConfig> = {}): CloudConfig {
   return {
@@ -312,6 +360,10 @@ export interface KitOptions {
   clock?: Clock;
   /** Leave these dependencies to startGateway's factories (e.g. `github`: the GitHub user API of the configured auth). */
   defaultDeps?: (keyof GatewayDeps)[];
+  /** *(spec §13.14)* The og pictures' folder (`editor.png`, `editor@2x.png`); default: none (as from the sources). */
+  ogDir?: string | null;
+  /** The dashboard build's index.html (default `DASH_HTML`; e.g. the real src/dashboard/index.html). */
+  dashHtml?: string;
 }
 
 /** skmp (id 1, admin) with projects synth + drums; anna (id 2) with project synth; eve (3) is denied by the ACL. */
@@ -324,7 +376,7 @@ export async function startKit(o: KitOptions = {}): Promise<Kit> {
   await fs.writeFile(path.join(ui, 'index.html'), INDEX_HTML);
   await fs.writeFile(path.join(ui, 'assets', 'index-abc.js'), 'console.log("ui")');
   await fs.writeFile(path.join(ui, 'assets', 'index-def.css'), 'body{}');
-  await fs.writeFile(path.join(dash, 'index.html'), DASH_HTML);
+  await fs.writeFile(path.join(dash, 'index.html'), o.dashHtml ?? DASH_HTML);
   await fs.writeFile(path.join(dash, 'assets', 'dash.js'), 'console.log("dash")');
   const sup = await startFakeSupervisor();
   const listen = o.unix ? { kind: 'unix' as const, path: path.join(dir, 'gw.sock') } : { kind: 'tcp' as const, host: '127.0.0.1', port: 0 };
@@ -375,6 +427,7 @@ export async function startKit(o: KitOptions = {}): Promise<Kit> {
     log: (l) => logs.push(l),
     limits: o.limits,
     ...(o.clock ? { clock: o.clock } : {}),
+    ...(o.ogDir !== undefined ? { ogDir: o.ogDir } : {}),
   });
   const pub = new URL(gw.url);
   return {

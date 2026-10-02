@@ -36,6 +36,17 @@
  *   7. User activity (§13.4): a proxied request other than GET / HEAD, a client data frame on a terminal socket, a
  *      load of the project page; `noteWebSocket` counts proxied sockets.
  *
+ * *(spec §13.14)* The public host's **public answers**: the landing page (`/` signed out — indexable, the share tags,
+ * the editor screenshot), and, matched by exact path after the `bad-request` / `redirect` cases of step 2 and before
+ * the session is read (step 3), robots.txt, sitemap.xml, the icons and `/_/og/editor-<16 hex>.png` (publicFiles.ts; GET
+ * / HEAD from any site — `RequestFacts.isPublicFile`). Every other answer of the public host is private: step 1 sets
+ * `X-Robots-Tag: noindex, nofollow` on it (next to HSTS, the public host only — never `www.`, other hosts or preview
+ * hosts, whose pages carry their own), and only the landing page (`Page.indexable`), the icons and the pictures remove
+ * it. The link-preview pictures (`ogDir`: `<app>/og` from the bundle, none from the sources; `--og-dir`) are read once
+ * at start; a refusal is logged (`gateway: no link-preview picture (…)`) and never stops the start. With `auth:
+ * password` `/_/signin` is the dashboard template with the share tags right after its `<meta charset>` and the title
+ * `Sign in — halugraph`, rewritten once (its inline-script hashes stay the dashboard's).
+ *
  * With `auth: password` (spec §13.3 Password sign-in, §13.8): `GET /_/signin` is the dashboard build (its sign-in
  * screen, no session needed, the dashboard CSP — like `/_/admin/`); its `POST /_/auth/password` (identity's route)
  * gets the usual checks of step 2 (exact Origin, JSON, Fetch Metadata) and needs no session; the landing page says
@@ -77,17 +88,19 @@ import {
   type UserProfile,
   type UserStore,
 } from '../contracts';
-import { appRoot } from '../entry';
+import { appRoot, runningFromSource } from '../entry';
 import { clientIp as clientIpFn } from './clientIp';
 import { inlineScriptHashes, pageCsp, uiPageHeaders } from './csp';
 import { accessRemovedPage, errorPage, landingPage, notFoundPage, sendPage, workspaceUnavailablePage, type Page } from './pages';
 import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
 import { bindPreviewService, createPreviewService, handlePreviewHandoff, handlePreviewRequest } from './previewHost';
+import { buildPublicFiles, defaultOgDir, publicFileFor, readOgImages, type OgImages, type PublicAnswer } from './publicFiles';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
 import { githubNotAvailable, HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
 import { createRefusalAudit, REFUSAL_CLOSE_WAIT_MS, type RefusalAuditStats } from './refusalAudit';
 import { RouteTable } from './router';
-import { createStaticFiles, installUiBuilds, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
+import { NOINDEX, ogImagePath, shareTags } from './site';
+import { createStaticFiles, injectAfterCharset, installUiBuilds, replaceTitle, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
 import { usageGate } from './usage';
 import { proxyWebSocket, rejectUpgrade, type ProxiedSocket, type WsLimits } from './ws';
 import type { WorkspaceManagerExt } from './workspaces';
@@ -105,6 +118,8 @@ const systemClock: Clock = { now: () => Date.now() };
 const PREVIEW_HANDOFF_REST = PREVIEW_HANDOFF_PATH.slice(2);
 /** `close()`: the part of the close budget kept for the last audit summaries after their limiters' wait. */
 const CLOSE_WRITE_MS = 400;
+/** *(spec §13.14)* The sign-in page's `<title>`: the one `SignInPage` sets (src/dashboard/SignInPage.tsx), so it never changes. */
+export const SIGN_IN_PAGE_TITLE = 'Sign in — halugraph';
 
 export interface GatewayLimits {
   proxy?: Partial<ProxyLimits>;
@@ -127,6 +142,11 @@ export interface StartGatewayOptions {
   uiDir?: string | null;
   /** The dashboard build (default `<app>/dist/dashboard`; null: none). */
   dashboardDir?: string | null;
+  /**
+   * *(spec §13.14)* The release's link-preview pictures, `editor.png` and `editor@2x.png` (default `<app>/og` from the
+   * bundle, none from the sources; null: none). Read once at start; a refusal is logged and the gateway starts anyway.
+   */
+  ogDir?: string | null;
   log?: (line: string) => void;
   limits?: GatewayLimits;
   /** The default workspace manager's idle / reconcile loop (default 60 s; development and e2e: a fast idle test). */
@@ -387,7 +407,6 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const config = port ? resolveListenPort(o.config, port) : o.config;
   const publicUrl = config.publicUrl;
   const publicHost = new URL(publicUrl).host.toLowerCase();
-  const pageCtx = { publicUrl, auth: config.auth };
 
   // a failure from here on closes the listener and whatever was created (no timer may keep the process alive)
   const undo: (() => unknown)[] = [
@@ -418,7 +437,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   }
   const dashDir = o.dashboardDir === undefined ? path.join(appRoot(), 'dist', 'dashboard') : o.dashboardDir;
   const dashFiles: StaticFiles | null = dashDir === null ? null : createStaticFiles(dashDir);
-  let dashTemplate: Promise<{ html: string; hashes: string[] } | null> | null = null;
+  type DashTemplate = { html: string; hashes: string[] };
+  let dashTemplate: Promise<DashTemplate | null> | null = null;
   const dashboardPage = () => {
     if (dashDir === null) return Promise.resolve(null);
     if (!dashTemplate) {
@@ -434,6 +454,35 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
         });
     }
     return dashTemplate;
+  };
+
+  // the link-preview pictures of this release (spec §13.14), read once; never a reason not to start
+  const ogDir = o.ogDir === undefined ? defaultOgDir(appRoot(), runningFromSource()) : o.ogDir;
+  let og: OgImages | null = null;
+  if (ogDir !== null) {
+    const read = await readOgImages(ogDir);
+    if ('reason' in read) log(`gateway: no link-preview picture (${read.reason})`);
+    else {
+      og = read;
+      if (read.x2Problem) log(`gateway: no 2× picture (${read.x2Problem})`);
+    }
+  }
+  const publicBase = publicUrl.replace(/\/+$/, '');
+  const ogUrls = og ? { url: `${publicBase}${ogImagePath(og.x1.hash)}`, ...(og.x2 ? { url2x: `${publicBase}${ogImagePath(og.x2.hash)}` } : {}) } : null;
+  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls };
+  const publicFiles = buildPublicFiles({ publicUrl, auth: config.auth, og });
+  // auth: password — the sign-in page: the dashboard template with its own title and the share tags right after its
+  // <meta charset> (nothing scripted: the inline-script hashes stay the dashboard's), rewritten once per template
+  const signInTags = shareTags({ publicUrl, ogImageUrl: ogUrls?.url ?? null, page: 'signin' });
+  let signIn: { from: DashTemplate; page: DashTemplate } | null = null;
+  const signInPage = async (): Promise<DashTemplate | null> => {
+    const t = await dashboardPage();
+    if (!t) return null;
+    if (signIn?.from !== t) {
+      const html = injectAfterCharset(replaceTitle(t.html, SIGN_IN_PAGE_TITLE), signInTags);
+      signIn = { from: t, page: { html, hashes: inlineScriptHashes(html) } };
+    }
+    return signIn.page;
   };
 
   const modules = o.modules ?? (await routeModulesFor(config.auth).catch(failStart));
@@ -612,8 +661,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     res.end(isHead(req) ? undefined : page.html);
   };
 
-  const sendDashboard = async (req: IncomingMessage, res: ServerResponse) => {
-    const t = await dashboardPage();
+  const sendDashboard = async (req: IncomingMessage, res: ServerResponse, which: 'dashboard' | 'signin' = 'dashboard') => {
+    const t = await (which === 'signin' ? signInPage() : dashboardPage());
     if (!t) return sendPage(res, errorPage(pageCtx, 503, 'The dashboard is not installed', 'The administrator has to build it (npm run build).'), isHead(req));
     const csp = pageCsp({ ...config, scriptPath: '/_/dash/', scriptHashes: t.hashes });
     res.writeHead(200, { ...uiPageHeaders(config, csp), 'content-type': 'text/html; charset=utf-8', 'content-length': String(Buffer.byteLength(t.html)) });
@@ -644,7 +693,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       return sendDashboard(req, res);
     }
     // auth: password — the dashboard's sign-in screen (no session needed; it posts to POST /_/auth/password)
-    if (rest === '/signin' && config.auth === 'password' && (method === 'GET' || method === 'HEAD')) return sendDashboard(req, res);
+    if (rest === '/signin' && config.auth === 'password' && (method === 'GET' || method === 'HEAD')) return sendDashboard(req, res, 'signin');
     const m = routes.match('gateway', method, rest);
     if (m && 'route' in m) return invoke(req, res, m.route, m.params, { ...ctx, json });
     if (m && 'allowed' in m) return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: m.allowed.join(', ') });
@@ -742,7 +791,9 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     return { kind: 'other' };
   };
 
-  const factsFor = (parsed: CloudPath, method: string): { isApi: boolean; isPage: boolean; isAssetUpload: boolean; previewHandoff?: boolean } => {
+  const factsFor = (parsed: CloudPath, method: string, publicFile: boolean): { isApi: boolean; isPage: boolean; isAssetUpload: boolean; previewHandoff?: boolean; isPublicFile?: boolean } => {
+    // robots.txt, sitemap.xml, the icons, the og picture: readable from any site (spec §13.14)
+    if (publicFile) return { isApi: false, isPage: false, isAssetUpload: false, isPublicFile: true };
     switch (parsed.kind) {
       case 'gateway': {
         const api = parsed.rest === '/api' || parsed.rest.startsWith('/api/');
@@ -758,6 +809,14 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     }
   };
 
+  /** A public file (spec §13.14): GET / HEAD only; its own headers decide the X-Robots-Tag (none on the icons and pictures). */
+  const sendPublicFile = (req: IncomingMessage, res: ServerResponse, f: PublicAnswer) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return sendError(res, 405, `${req.method} is not supported here`, undefined, undefined, { allow: 'GET, HEAD' });
+    res.removeHeader('x-robots-tag');
+    res.writeHead(f.status, { ...f.headers, 'content-length': String(f.body.length) });
+    res.end(isHead(req) ? undefined : f.body);
+  };
+
   const handlePublic = async (req: IncomingMessage, res: ServerResponse, requestId: string, ip: string) => {
     const raw = req.url ?? '';
     const method = req.method ?? 'GET';
@@ -766,7 +825,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const rawPath = q < 0 ? raw : raw.slice(0, q);
     const query = q < 0 ? '' : raw.slice(q);
     const parsed = parseCloudPath(rawPath);
-    const facts = factsFor(parsed, method);
+    const publicFile = publicFileFor(rawPath, publicFiles);
+    const facts = factsFor(parsed, method, publicFile !== null);
     const refusal = checkPublicRequest({ method, headers: req.headers, publicOrigin: publicUrl, upgrade: false, ...facts });
     if (refusal) {
       if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, rawPath.slice(0, 200), refusal.audit);
@@ -774,6 +834,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     }
     if (parsed.kind === 'bad-request') return answer(req, res, facts.isApi, 400, 'Bad request', parsed.reason);
     if (parsed.kind === 'redirect') return redirect(res, 301, parsed.location + query);
+    // the public files, before the session is read: a crawler's request never touches the session store
+    if (publicFile) return sendPublicFile(req, res, publicFile);
     const who = await resolveWho(req);
     const ctx = { requestId, ip, who };
     switch (parsed.kind) {
@@ -819,6 +881,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     let work: Promise<void>;
     if (host.kind === 'public') {
       if (publicUrl.startsWith('https:')) res.setHeader('strict-transport-security', 'max-age=31536000; includeSubDomains');
+      // default deny (spec §13.14 Private answers): only the landing page, the icons and the pictures remove it
+      res.setHeader('x-robots-tag', NOINDEX);
       work = handlePublic(req, res, requestId, ip);
     } else if (host.kind === 'preview') {
       work = handlePreviewRequest(req, res, host.id, ip, { service: preview, workspaces: deps.workspaces, rate: deps.rate, pool, upstreamHost: publicHost, limits: limits.proxy, log });
@@ -1066,12 +1130,13 @@ function waitAtMost(p: Promise<unknown>, ms: number): Promise<void> {
 
 function usage(): string {
   return [
-    'usage: halugraph-cloud gateway [--config <cloud.yaml>] [--ui-dir <dir>] [--dashboard-dir <dir>]',
+    'usage: halugraph-cloud gateway [--config <cloud.yaml>] [--ui-dir <dir>] [--dashboard-dir <dir>] [--og-dir <dir>]',
     '',
     'The cloud gateway (spec §13.1): login, dashboard, the UI files, routing and the proxy to the workspaces.',
     `  --config <file>        cloud.yaml (default ${DEFAULT_CONFIG_PATH})`,
     '  --ui-dir <dir>         the project UI build (default <app>/dist/ui)',
     '  --dashboard-dir <dir>  the dashboard build (default <app>/dist/dashboard)',
+    '  --og-dir <dir>         the link-preview pictures editor.png / editor@2x.png (default <app>/og; none from the sources)',
     'Secrets come from $CREDENTIALS_DIRECTORY (systemd LoadCredential=), never from the configuration.',
   ].join('\n');
 }
@@ -1092,6 +1157,7 @@ export async function runGateway(argv: string[], io: RunGatewayIo = {}): Promise
   let configPath = DEFAULT_CONFIG_PATH;
   let uiDir: string | undefined;
   let dashboardDir: string | undefined;
+  let ogDir: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -1107,6 +1173,7 @@ export async function runGateway(argv: string[], io: RunGatewayIo = {}): Promise
       else if (a.startsWith('--config=')) configPath = a.slice('--config='.length);
       else if (a === '--ui-dir') uiDir = value();
       else if (a === '--dashboard-dir') dashboardDir = value();
+      else if (a === '--og-dir') ogDir = value();
       else {
         err(`halugraph-cloud gateway: unknown option ${JSON.stringify(a)}`);
         err(usage());
@@ -1124,7 +1191,7 @@ export async function runGateway(argv: string[], io: RunGatewayIo = {}): Promise
     // the dev secrets never reach a child process
     delete env.HALUGRAPH_DEV_GITHUB_CLIENT_SECRET;
     delete env.HALUGRAPH_DEV_SESSION_KEY;
-    handle = await startGateway({ config, secrets, uiDir, dashboardDir, log: out });
+    handle = await startGateway({ config, secrets, uiDir, dashboardDir, ...(ogDir !== undefined ? { ogDir } : {}), log: out });
     const where = config.listen.kind === 'tcp' ? `${config.listen.host}:${handle.port}` : config.listen.kind === 'unix' ? `unix:${config.listen.path}` : 'the systemd socket';
     out(`halugraph-cloud gateway ${config.version} listening on ${where} — ${handle.url}`);
   } catch (e) {

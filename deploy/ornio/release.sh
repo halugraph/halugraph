@@ -4,6 +4,7 @@
 #   sudo deploy/ornio/release.sh [--force] <dir>              install the build in <dir> as a new release, switch to it
 #   sudo deploy/ornio/release.sh [--force] --rollback <name>  switch to /opt/halugraph/releases/<name> (an older one, or
 #                                                             one a refused switch left installed)
+#   sudo deploy/ornio/release.sh --og <name>                  take the editor screenshot of an installed release again
 #   deploy/ornio/release.sh --help
 #   --force: restart wsd even while it runs volume maintenance (its stop then waits for it, up to 6 h)
 #
@@ -11,8 +12,8 @@
 # (dist/build-info.json names the release <version>-<sha7>). The release name is the version everything runs
 # under (spec §13.9): the gateway's and wsd's config.version, the image wsd starts (halugraph-workspace:<name>), the
 # workspace containers' label, data_dir/ui/<name>/ and what /_/health reports. The script:
-#   1. checks the build (cloud bundle, UI, dashboard, launcher, templates, the workspace Dockerfile) and the pins of
-#      deploy/workspace/versions.env (none UNSET: fill them in first, README.md step 7);
+#   1. checks the build (cloud bundle, UI, dashboard, launcher, templates, the workspace Dockerfile, the screenshot
+#      script) and the pins of deploy/workspace/versions.env (none UNSET: fill them in first, README.md step 7);
 #   2. copies it, root-owned, to /opt/halugraph/releases/.<version>-<sha7>.partial/;
 #   3. builds the workspace image natively with every pin as a --build-arg: halugraph-workspace:candidate-<name>
 #      (cold 5–10 min; a release-only rebuild < 1 min, the halugraph layer is last);
@@ -21,6 +22,13 @@
 #      open a page (deploy/workspace/playwright-check.cjs), and the `chromium` / `firefox` wrappers on the PATH answer
 #      --version; only then the image is tagged halugraph-workspace:<name> (what wsd starts) and the copy becomes the
 #      release;
+#   4b. (before the tag) takes the editor screenshot for halugraph.com's link previews (spec §13.14): the release's
+#      deploy/workspace/og-shot.mjs, mounted read-only into two more containers of the candidate (the smoke's
+#      restrictions plus --init and --shm-size, a host time limit each), prints a 1200 × 630 and a 2400 × 1260 PNG on
+#      stdout, captured with caps into a root-only work folder and checked here; they become og/editor.png and
+#      og/editor@2x.png with og/shot.json and og/source (shot). A failed or invalid shot never stops the release: it
+#      keeps the previous release's picture (source: previous <the release that took it>) or none, and says so;
+#      `--og <name>` takes it again for an installed release (restarting only the gateway if that release is current);
 #   5. asks wsd (on /run/halugraph-wsd/admin.sock) whether a volume repair / shrink / grow / retire runs — before step 2
 #      and again here — and refuses while one does, also while wsd is stopping on its own and waits for one (ping's
 #      stopping: true), and when wsd does not answer while systemd says it is anything but inactive / failed (wsd's
@@ -29,8 +37,8 @@
 #      halugraph-wsd and halugraph-gateway (running workspaces keep their image until their next start; the UI offers
 #      "Restart workspace");
 #   6. checks /_/health on the gateway socket reports the new release name.
-# Nothing is deleted: older releases stay for a rollback. Every command has fixed arguments; set -eu stops at the
-# first failure, before `current` changes.
+# Nothing is deleted: older releases stay for a rollback (each with its own og/). Every command has fixed arguments;
+# set -eu stops at the first failure, before `current` changes — except inside the screenshot step, which falls back.
 set -eu
 
 RELEASES=/opt/halugraph/releases
@@ -40,10 +48,13 @@ CONFIG=/etc/halugraph/cloud.yaml
 IMAGE=halugraph-workspace
 WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock
 NODE=/usr/bin/node
+# the screenshot step's host time limits (seconds, per container; og-shot's own --timeout-ms is 30 s less)
+OG_LIMIT_1=300
+OG_LIMIT_2=180
 FORCE=0
 
 usage() {
-  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -177,6 +188,149 @@ warn_changed_units() {
   done
 }
 
+# ---------------------------------------------------------------------------------------------------------------------
+# 4b. The editor screenshot (spec §13.14). og_step runs as `og_step … || og_fallback …`: on the left of || errexit is
+# off, so every command in it and its helpers ends in `|| return 1` (scripts/deploy-blocks.test.ts checks each line), and
+# any failure falls back. Nothing here is writable from a container: the picture comes back on stdout.
+
+# og_capture <dir> <command…>: stdout capped into <dir>/png ($_cap bytes), stderr into <dir>/log (64 KiB), the exit
+# status into <dir>/status. A runaway stream ends the command through SIGPIPE; its oversize picture is refused.
+og_capture() {
+  _d=$1
+  shift
+  { { "$@" 2>&1 1>&3 3>&-; echo $? >"$_d/status"; } | head -c 65536 >"$_d/log"; } 3>&1 | head -c "$_cap" >"$_d/png"
+}
+
+# og_png_ok <file> <width> <height> <max bytes>: a regular file of 1024 B to <max>, a PNG signature and an IHDR chunk
+# of exactly <width> × <height>.
+og_png_ok() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  _og_size=$(wc -c <"$1" | tr -d ' ') || return 1
+  [ "$_og_size" -ge 1024 ] && [ "$_og_size" -le "$4" ] || return 1
+  _og_head=$(od -An -tx1 -N24 "$1" | tr -d ' \n') || return 1
+  [ "$_og_head" = "89504e470d0a1a0a0000000d49484452$(printf '%08x%08x' "$2" "$3")" ]
+}
+
+# The last 20 lines of a container's log as "release: og: …", each cut to 300 characters, every byte outside printable
+# ASCII as "?".
+og_log() {
+  [ -f "$1" ] || return 0
+  tail -n 20 "$1" | LC_ALL=C tr -c '\n -~' '?' | LC_ALL=C cut -c 1-300 | sed 's/^/release: og: /'
+}
+
+# The last facts line of a container's log ("og-shot: facts <JSON>"), printable ASCII only, at most 4 KiB.
+og_facts() {
+  LC_ALL=C grep -a '^og-shot: facts ' "$1" | tail -n 1 | LC_ALL=C sed 's/^og-shot: facts //' | LC_ALL=C tr -cd ' -~' | head -c 4096
+  echo
+}
+
+# og_shoot <image> <og-shot.mjs on the host> <scale> <work dir>: one screenshot container; 0 when it exited 0 and its
+# picture (<work dir>/png) passes og_png_ok. Named (Docker refuses a + in a name: this script's pid), removed by name
+# before and after; the host ends it after OG_LIMIT_<scale> s (docker run forwards the SIGTERM, --init passes it on).
+og_shoot() {
+  _og_scale=$3
+  _og_dir=$4
+  if [ "$_og_scale" = 1 ]; then
+    _og_limit=$OG_LIMIT_1 _og_w=1200 _og_h=630 _og_max=4194304
+  else
+    _og_limit=$OG_LIMIT_2 _og_w=2400 _og_h=1260 _og_max=8388608
+  fi
+  # og-shot's own limit ends it first in the normal case, with its server and browser stopped cleanly
+  if [ "$_og_limit" -gt 60 ]; then _og_ms=$(((_og_limit - 30) * 1000)); else _og_ms=$((_og_limit * 500)); fi
+  _cap=$((_og_max + 1))
+  install -d -m 0700 "$_og_dir" || return 1
+  _og_container="hlg-og-$$-$_og_scale"
+  docker rm -f "$_og_container" >/dev/null 2>&1 || true
+  og_capture "$_og_dir" timeout -k 30 "$_og_limit" docker run --rm --name "$_og_container" --runtime runc --init \
+    --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size 256m --user 65534:65534 \
+    --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 1024 --memory 2g --env HOME=/tmp \
+    --mount "type=bind,source=$2,target=/og/og-shot.mjs,readonly" \
+    "$1" node /og/og-shot.mjs --stdout --scale "$_og_scale" --timeout-ms "$_og_ms" \
+    --halugraph /opt/halugraph/bin/halugraph.js --playwright /usr/local/lib/node_modules/@playwright/test || return 1
+  docker rm -f "$_og_container" >/dev/null 2>&1 || true
+  og_log "$_og_dir/log" || true
+  [ "$(cat "$_og_dir/status" 2>/dev/null)" = 0 ] || return 1
+  og_png_ok "$_og_dir/png" "$_og_w" "$_og_h" "$_og_max"
+}
+
+# Root-owned, 0644 in a 0755 folder; the work folder removed.
+og_finish() {
+  rm -rf "$og_work" || return 1
+  chown -R root:root "$1" || return 1
+  chmod 0755 "$1" || return 1
+  chmod 0644 "$1"/* || return 1
+}
+
+# og_step <image> <release folder> <og folder>: the screenshot of the image (the release's own og-shot.mjs) into the og
+# folder (created here): editor.png, editor@2x.png when the 2× shot passes too, shot.json, source = shot.
+og_step() {
+  _og_out=$3
+  # the worst case: both runs to their host limit plus timeout's 30 s kill grace each (300 + 30 + 180 + 30 s)
+  echo "release: og: taking the editor screenshot (up to 9 min)"
+  rm -rf "$og_work" || return 1
+  install -d -m 0700 "$og_work" || return 1
+  rm -rf "$_og_out" || return 1
+  install -d -m 0700 "$_og_out" || return 1
+  og_shoot "$1" "$2/deploy/workspace/og-shot.mjs" 1 "$og_work/1" || return 1
+  mv "$og_work/1/png" "$_og_out/editor.png" || return 1
+  og_facts "$og_work/1/log" >"$_og_out/shot.json" || return 1
+  printf 'shot\n' >"$_og_out/source" || return 1
+  _og_bytes=$(wc -c <"$_og_out/editor.png" | tr -d ' ') || return 1
+  if og_shoot "$1" "$2/deploy/workspace/og-shot.mjs" 2 "$og_work/2"; then
+    mv "$og_work/2/png" "$_og_out/editor@2x.png" || return 1
+  else
+    echo "release: og: warning: no 2× picture — the landing page uses the 1200 × 630 one"
+  fi
+  og_finish "$_og_out" || return 1
+  echo "release: og: editor screenshot taken ($_og_bytes bytes)"
+  if [ "$_og_bytes" -gt 300000 ]; then
+    echo "release: og: warning: the picture is $_og_bytes bytes; WhatsApp shows no picture above about 300 KB"
+  fi
+}
+
+# og_copy_previous <previous og folder> <og folder>: its editor.png (checked by the caller), and its editor@2x.png and
+# shot.json when they pass; og_from = the release that took the shot (an inherited "previous X" stays X).
+og_copy_previous() {
+  cp "$1/editor.png" "$2/editor.png" || return 1
+  if og_png_ok "$1/editor@2x.png" 2400 1260 8388608; then
+    cp "$1/editor@2x.png" "$2/editor@2x.png" || return 1
+  fi
+  if [ -f "$1/shot.json" ] && [ ! -L "$1/shot.json" ]; then
+    cp "$1/shot.json" "$2/shot.json" || return 1
+  fi
+  og_from=$(basename "$(dirname "$1")")
+  _og_line=$(head -n 1 "$1/source" 2>/dev/null || true)
+  case "$_og_line" in
+    "previous "*) if valid_name "${_og_line#previous }"; then og_from=${_og_line#previous }; fi ;;
+  esac
+  valid_name "$og_from" || return 1
+}
+
+# og_fallback <og folder> <previous release folder or "">: the screenshot failed. The previous release's pictures
+# (source: previous <name>), else none. Each command is guarded: only writing og/source can stop the release.
+og_fallback() {
+  _og_out=$1
+  rm -rf "$og_work" || true
+  rm -rf "$_og_out" || true
+  install -d -m 0755 "$_og_out" || true
+  if [ -n "$2" ] && og_png_ok "$2/og/editor.png" 1200 630 4194304; then
+    if og_copy_previous "$2/og" "$_og_out"; then
+      printf 'previous %s\n' "$og_from" >"$_og_out/source" || return 1
+      echo "release: warning: the editor screenshot failed — link previews keep the picture of $og_from"
+    else
+      rm -f "$_og_out/editor.png" "$_og_out/editor@2x.png" "$_og_out/shot.json" || true
+      printf 'none\n' >"$_og_out/source" || return 1
+      echo "release: warning: the editor screenshot failed and the picture of $(basename "$2") could not be copied — link previews have no picture until a shot succeeds (release.sh --og $name)"
+    fi
+  else
+    printf 'none\n' >"$_og_out/source" || return 1
+    echo "release: warning: the editor screenshot failed and no earlier release has one — link previews have no picture until a shot succeeds (release.sh --og $name)"
+  fi
+  chown -R root:root "$_og_out" || true
+  chmod 0755 "$_og_out" || true
+  chmod 0644 "$_og_out"/* || true
+}
+
 if [ "${1:-}" = --force ]; then
   FORCE=1
   shift
@@ -202,6 +356,36 @@ case "${1:-}" in
     echo "release: rolled back to $name"
     exit 0
     ;;
+  --og)
+    # take the editor screenshot of an installed release again (spec §13.14): its own image and og-shot.mjs; the new
+    # og/ replaces the old one only when the shot passes (the operator asked for it: a failure is an error here)
+    need_root
+    [ $# -eq 2 ] || die "usage: release.sh --og <version>-<sha7>"
+    name=$2
+    valid_name "$name" || die "not a release name: $name"
+    dest="$RELEASES/$name"
+    [ -d "$dest" ] || die "no release $dest"
+    [ -f "$dest/deploy/workspace/og-shot.mjs" ] || die "$dest has no deploy/workspace/og-shot.mjs (a release from before the editor screenshot) — release a newer build instead"
+    docker image inspect "$IMAGE:$name" >/dev/null 2>&1 || die "the image $IMAGE:$name is gone — release a newer build instead"
+    og_work="$RELEASES/.$name.og"
+    if ! og_step "$IMAGE:$name" "$dest" "$dest/og.new"; then
+      rm -rf "$og_work" "$dest/og.new"
+      die "the editor screenshot failed — $dest/og is unchanged"
+    fi
+    rm -rf "$dest/og.old"
+    if [ -e "$dest/og" ]; then
+      mv -T "$dest/og" "$dest/og.old"
+    fi
+    mv -T "$dest/og.new" "$dest/og"
+    rm -rf "$dest/og.old"
+    echo "release: og: $dest/og replaced"
+    # the gateway reads the picture at start: restart it (only it) when this release is the current one
+    if [ "$(readlink "$CURRENT" 2>/dev/null || true)" = "$dest" ]; then
+      systemctl restart halugraph-gateway.service
+      check_health "$name"
+    fi
+    exit 0
+    ;;
   "" | -*)
     usage >&2
     exit 2
@@ -217,7 +401,7 @@ src=$(cd "$src" && pwd -P)
 # 1. the build is complete
 for f in bin/halugraph.js bin/halugraph-cloud.js dist/server/cli.mjs dist/server/cloud.mjs dist/ui/index.html \
   dist/dashboard/index.html dist/build-info.json templates/project/AGENTS.md package.json \
-  deploy/workspace/Dockerfile deploy/workspace/versions.env deploy/ornio/release.sh; do
+  deploy/workspace/Dockerfile deploy/workspace/versions.env deploy/workspace/og-shot.mjs deploy/ornio/release.sh; do
   [ -f "$src/$f" ] || die "$src/$f is missing — run npm run build and copy bin dist deploy templates package.json"
 done
 version=$(json_field "$src/dist/build-info.json" version)
@@ -293,6 +477,12 @@ echo "$smoke" | grep -Eq '^(Chromium|Google Chrome for Testing) [0-9]+\.[0-9]' \
   || die "the image's chromium wrapper does not start (/usr/local/bin/chromium --version)"
 echo "$smoke" | grep -Eq '^Mozilla Firefox [0-9]+\.[0-9]' \
   || die "the image's firefox wrapper does not start (/usr/local/bin/firefox --version)"
+# 4b. the editor screenshot (spec §13.14), from the candidate's own UI and Chromium into the copy's og/; it never
+#     stops the release (only a failed write of og/source would, like any other copy failure of step 2)
+previous=$(readlink "$CURRENT" 2>/dev/null || true)
+og_work="$RELEASES/.$name.og"
+og_step "$candidate" "$tmp" "$tmp/og" || og_fallback "$tmp/og" "$previous" || die "cannot write $tmp/og/source"
+
 # only a smoked image gets the name new workspaces start (wsd starts halugraph-workspace:<config.version> = <name>)
 docker tag "$candidate" "$IMAGE:$name"
 mv -T "$tmp" "$dest"
@@ -303,7 +493,7 @@ warn_changed_units "$dest"
 # again: maintenance may have started during the image build
 check_maintenance "
 release: $name is installed; switch to it once the maintenance is done: sudo sh $dest/deploy/ornio/release.sh --rollback $name"
-previous=$(readlink "$CURRENT" 2>/dev/null || true)
+# ($previous: read before step 4b)
 if [ -n "$previous" ]; then
   ROLLBACK_HINT="
 release: back to the previous release: sudo sh $dest/deploy/ornio/release.sh --rollback $(basename "$previous")"

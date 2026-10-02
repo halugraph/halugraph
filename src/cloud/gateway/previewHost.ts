@@ -12,6 +12,10 @@
  *   5. a service-worker script request (`Service-Worker: script`, `Sec-Fetch-Dest: serviceworker`) → 200 with the
  *      **retiring worker**, at any path but the callback's — `/_` and path problems included, so that a worker an old
  *      build registered under `/_` (reserved only since preview access) is retired too — the same for every id;
+ *      then *(spec §13.14)* `/robots.txt` exactly (the query ignored) → 200 `Disallow: /` + `Disallow: /*` (the
+ *      second outranks the `Allow: /` of Cloudflare's managed robots.txt), `public, max-age=86400`,
+ *      noindex — public and the same for every id, so it is answered before any cookie or lookup, and a build's own
+ *      robots.txt is never served here (after the worker, so a worker registered there is retired too);
  *   6. a foreign subresource (`Sec-Fetch-Site` present and not `same-origin`, not a navigation) → 401;
  *   7. the access cookie (≤ 4 values tried: format, MAC, schema, `p`, `e`, the session alive, `UserStore.ownPreview`,
  *      the ACL). Without a valid one — a failed one is cleared — a **navigation** starts a hand-off (302 to the main
@@ -78,6 +82,7 @@ import {
 import { decodeUnreserved, forwardRequestHeaders, isOwnPreviewOrigin, previewResponseHeaders, proxyPathProblem } from './policy';
 import { proxyHttp, type ProxyLimits, type UpstreamPool } from './proxy';
 import { createRefusalAudit, type RefusalAudit } from './refusalAudit';
+import { PREVIEW_ROBOTS_TXT } from './site';
 
 /** The `request-refused` reason of a signed-in hand-off or completion for an id the user does not own (spec §13.10). */
 export const PREVIEW_NOT_OWNER = 'preview-not-owner';
@@ -86,6 +91,12 @@ export const PREVIEW_TOKEN_CODE = 'cloud-preview-token';
 const STATE_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
 /** Journal lines of refused callbacks: one a minute per network, at most this many networks remembered. */
 const JOURNAL_KEYS = 10_000;
+/**
+ * *(spec §13.14 Preview hosts)* `/robots.txt` on every preview host: `PREVIEW_ROBOTS_TXT`, the same text for every id —
+ * nothing private, so a shared cache may keep it a day (it replaces the preview policy's `private, no-store`).
+ */
+const PREVIEW_ROBOTS_BODY = Buffer.from(PREVIEW_ROBOTS_TXT, 'utf8');
+const PREVIEW_ROBOTS_HEADERS = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=86400' } as const;
 
 // ---------------------------------------------------------------------------------------------------------------
 // the service
@@ -348,6 +359,13 @@ export async function handlePreviewRequest(req: IncomingMessage, res: ServerResp
     const body = Buffer.from(RETIRING_WORKER, 'utf8');
     res.writeHead(200, { ...svc.policy, 'content-type': 'text/javascript; charset=utf-8', 'content-length': String(body.length) });
     res.end(a.head ? undefined : body);
+    return;
+  }
+  // 5b. robots.txt (spec §13.14 Preview hosts): the gateway's fixed `PREVIEW_ROBOTS_TXT`, public, before any cookie or
+  //     lookup — the same for every id, so it tells nothing; a build's own robots.txt is never served here
+  if (path === '/robots.txt') {
+    res.writeHead(200, { ...svc.policy, ...PREVIEW_ROBOTS_HEADERS, 'content-length': String(PREVIEW_ROBOTS_BODY.length) });
+    res.end(a.head ? undefined : PREVIEW_ROBOTS_BODY);
     return;
   }
   if (!pathOk) return sendPreviewPage(a, previewNotFoundPage(ctx));

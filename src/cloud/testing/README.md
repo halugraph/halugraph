@@ -18,7 +18,7 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
 
 ## harness.ts
 
-* **`startCloudHarness({ users, admins?, auth?, installations?, aclYaml?, config?, uiDir?, dashboardDir?, clock?, log?, wrapWsd?, idleIntervalMs?, usageIntervalMs?, templates?, previewSameSite? })`**
+* **`startCloudHarness({ users, admins?, auth?, installations?, aclYaml?, config?, uiDir?, dashboardDir?, clock?, log?, wrapWsd?, idleIntervalMs?, usageIntervalMs?, templates?, previewSameSite?, ogDir? })`**
   — a temporary data dir and ACL file, the fake GitHub with smart HTTP git and a test GitHub App key pair, and a real
   gateway (`startGateway`) with the `process` backend on `http://hlg.localhost:<port>` (previews on
   `http://<id>.hlgpv.localhost:<port>`, a different site, like production), all on 127.0.0.1 and free ports; its
@@ -50,6 +50,8 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
 * **`previewSameSite: true`** (spec §13.7, §13.11) — previews on `http://<id>.hlg.localhost:<port>`, the public host's
   own site (`preview_same_site: true`, like ornio); the default stays `<id>.hlgpv.localhost`, a separate site.
   **`h.previewHost(id)`** / **`h.previewOrigin(id)`** follow the setup.
+* **`ogDir`** *(spec §13.14)* — the gateway's link-preview pictures folder (`editor.png`, `editor@2x.png`), passed to
+  `startGateway` as is (`halugraph-cloud dev --og-dir`); absent: the gateway's default, which is none from the sources.
 * **Preview access** (spec §13.7 Preview access) — **`h.previewStart(id, path?, { dest? })`**: the preview host's start
   of a hand-off, a navigation without a cookie (default path `/preview/latest/`) → `{stateCookie, handoffUrl,
   response}`; it throws unless the answer is a 302 to `<url>/_/preview-handoff` that sets a state cookie.

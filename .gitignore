@@ -12,3 +12,6 @@ __pycache__/
 *.pyc
 # default project of `npm run dev`
 .dev-project/
+
+# the release's link-preview pictures when running from a bundle in the checkout (spec §13.14 og_dir)
+/og/

@@ -1,9 +1,9 @@
 /**
  * scripts/build.mjs — the M7 parts (spec §13.1, §13.9): the cloud bundle `dist/server/cloud.mjs` (src/cloud/cli.ts,
  * self-contained like cli.mjs, the PTY packages shared), the dashboard `dist/dashboard` (vite.dashboard.config.ts,
- * served by the gateway at /_/dash/ under a CSP without inline scripts) and `dist/build-info.json` (the release
- * name `<version>-<sha7>` of deploy/ornio/release.sh). The server bundle and the PTY packages are tested in
- * src/server/scripts.test.ts.
+ * served by the gateway at /_/dash/ under a CSP that allows only its hashed theme script inline) and
+ * `dist/build-info.json` (the release name `<version>-<sha7>` of deploy/ornio/release.sh). The server bundle and the
+ * PTY packages are tested in src/server/scripts.test.ts.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -147,13 +147,19 @@ describe('scripts/build.mjs — the dashboard build (real vite build into a temp
     expect(r.out).toMatch(/build: dashboard/);
   }, 200_000);
 
-  it('index.html: one module script from /_/dash/, no inline script, no event handler, nothing from another origin', async () => {
+  it('index.html: one module script from /_/dash/, only the theme painter inline (hashed by the gateway, spec §13.6), no event handler, nothing from another origin', async () => {
     const html = await fsp.readFile(path.join(out, 'dashboard', 'index.html'), 'utf8');
-    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    const all = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    const scripts = all.filter(([, attrs]) => /\bsrc=/.test(attrs));
     expect(scripts).toHaveLength(1);
     expect(scripts[0][1]).toMatch(/type="module"/);
     expect(scripts[0][1]).toMatch(/src="\/_\/dash\/assets\/[^"]+\.js"/);
     expect(scripts[0][2].trim()).toBe('');
+    // the one inline script: the source's theme painter, kept byte for byte (the gateway allows it by its hash)
+    const source = fs.readFileSync(path.join(REPO, 'src', 'dashboard', 'index.html'), 'utf8');
+    const inline = (h: string) => [...h.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(([, attrs]) => !/\bsrc=/.test(attrs)).map((m) => m[2]);
+    expect(inline(source)).toHaveLength(1);
+    expect(inline(html)).toEqual(inline(source));
     expect(html).not.toMatch(/\son[a-z]+\s*=/i);
     expect(html).not.toMatch(/(src|href)=["']?(https?:)?\/\//i);
   });

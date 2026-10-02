@@ -11,11 +11,25 @@
  * and `stopping` while wsd waits for it, warn — a reboot or poweroff is forced after 30 min and would cut a
  * `resize2fs` short); the store (allocated vs budget, free space); the mount folder (root 0700, also its parent: no host
  * account traverses into a home) and updatedb's PRUNEPATHS (no root walker in a user's volume); memory; TLS (certificate names and
- * expiry, a handshake without the client certificate fails); end to end through Cloudflare (`/_/health` with this
- * version and `cf-ray`, a random preview host reaches the gateway's 404, the cache never `HIT`s); and a probe
- * workspace (two containers with the workspace options) that must not reach the host, the LAN, the other probe or
- * port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0, NoNewPrivs 1, Seccomp 2, its
- * own uid, a read-only /usr, and a failing mount / unshare -U.
+ * expiry, a handshake without the client certificate fails); *(spec §13.14)* the release's editor screenshot (`og-file`:
+ * `<app>/og/` — `source` `shot`, else a warning naming the release the picture comes from with the `release.sh --og`
+ * fix; none, a missing picture or no 2× picture warn, past 300 000 bytes warns (WhatsApp); root-owned, readable by
+ * others, `og/` and the release folder traversable, else a failure; the picture read without following links and sized
+ * by `sniffAsset`); end to end through Cloudflare (`/_/health` with this version, `cf-ray` and `X-Robots-Tag`, the cache
+ * never `HIT`s it; `e2e-public`: the landing page signed out is 200, indexable — no `X-Robots-Tag` —, has its canonical,
+ * exactly one JSON-LD block and no other `<script`, no `/cdn-cgi/` — a Cloudflare feature that injects into pages —,
+ * and the `og:image` `<P>/_/og/editor-<16 hex>.png` when a picture is installed; robots.txt is **evaluated**
+ * (`robotsVerdict`, RFC 9309) for `*` and the link-preview bots: `/` and the picture allowed, `/_/api/me` not, a
+ * `Sitemap:` line — lines the gateway did not write are named, never a warning (Cloudflare's managed robots.txt is the
+ * owner's choice);
+ * sitemap.xml lists the landing page; `e2e-og`: the landing page's `og:image` fetched twice — a 1200 × 630 PNG,
+ * immutable, `Cross-Origin-Resource-Policy: cross-origin`, no `X-Robots-Tag`; warn when its hash is not this release's
+ * picture or the second fetch is not a Cloudflare `HIT`; `e2e-preview`: a random preview host reaches the gateway —
+ * its 401 "open this preview from halugraph" page (owner-only previews; a 404 from an older gateway) — and its
+ * robots.txt disallows `/`, also behind Cloudflare's managed robots.txt, which the gateway's `Disallow: /*` outranks);
+ * and a probe workspace (two containers with the workspace options) that must not reach the
+ * host, the LAN, the other probe or port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0,
+ * NoNewPrivs 1, Seccomp 2, its own uid, a read-only /usr, and a failing mount / unshare -U.
  *
  * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: its checks and its credentials
  * (`github-client-secret`, `github-app-key`) are skipped, every ACL entry must hold a usable password hash (one without
@@ -23,13 +37,18 @@
  * sign-in is meant for demos.
  *
  * Everything that touches the host is an injected probe (`DoctorDeps`), so the checks are tested without root,
- * Docker or the network. `doctor --json` prints most facts of spec §13.12.
+ * Docker or the network. `doctor --json` prints most facts of spec §13.12 (*(§13.14)* `og: {source, bytes, bytes2x?,
+ * fonts?, cfCacheStatus}`).
  */
-import { randomBytes, X509Certificate } from 'node:crypto';
+import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import tls from 'node:tls';
+import { sniffAsset, SNIFF_HEAD_BYTES } from '../server/assetSniff';
 import type { CloudConfig } from './contracts';
+import { appRoot } from './entry';
+import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitemaps, robotsTxt, robotsVerdict } from './gateway/site';
 import { createWsdClient } from './wsd/client';
 import { createDockerClient, LABEL_TEST, type DockerClient, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
 import { everyHostIpv4 } from './wsd/firewall';
@@ -94,6 +113,13 @@ export interface DoctorDeps {
   /** The host's default IPv4 gateway (the LAN router), or null. */
   lanGateway(): Promise<string | null>;
   now(): number;
+  /**
+   * *(spec §13.14)* At most `maxBytes` of a regular file, opened without following a link (`O_NOFOLLOW`); null for a
+   * missing file, a link or anything but a regular file. Default: the real file system.
+   */
+  readBytes?(file: string, maxBytes: number): Promise<Uint8Array | null>;
+  /** *(spec §13.14)* The release doctor runs from (its `og/` holds the editor screenshot). Default: this build's folder. */
+  appRoot?: string;
 }
 
 export const CREDENTIALS_DIR = '/etc/halugraph/credentials';
@@ -187,6 +213,23 @@ export function prunePathsCover(updatedbConf: string, dir: string): boolean {
 /** ping's maintenance rows as text: `#<seq> <verb> since <since>`, "(waiting for its lock)" when not running yet. */
 export function maintenanceSummary(rows: readonly MaintenanceRow[]): string {
   return rows.map((m) => `#${m.seq} ${m.verb} since ${m.since}${m.running ? '' : ' (waiting for its lock)'}`).join('; ');
+}
+
+/** The crawlers whose robots.txt answers `e2e-public` checks: `*` and the link-preview bots (spec §13.14 doctor). */
+export const ROBOTS_AGENTS = ['*', 'Googlebot', 'Twitterbot', 'LinkedInBot', 'Slackbot-LinkExpanding', 'facebookexternalhit', 'Discordbot'] as const;
+
+/** The `<meta>` / `<link>` / `<script>` start tags of an HTML text with their attributes (names lower case, values unescaped). */
+export function htmlTags(html: string, names: readonly string[]): { name: string; attrs: Record<string, string> }[] {
+  const out: { name: string; attrs: Record<string, string> }[] = [];
+  const unescape = (v: string) => v.replace(/&(amp|quot|lt|gt|#39|#x27|apos);/g, (_, e: string) => ({ amp: '&', quot: '"', lt: '<', gt: '>', '#39': "'", '#x27': "'", apos: "'" })[e]!);
+  for (const m of html.matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>/g)) {
+    const name = m[1].toLowerCase();
+    if (!names.includes(name)) continue;
+    const attrs: Record<string, string> = {};
+    for (const a of m[2].matchAll(/([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) attrs[a[1].toLowerCase()] = unescape(a[2] ?? a[3] ?? a[4] ?? '');
+    out.push({ name, attrs });
+  }
+  return out;
 }
 
 export function exitCodeOf(findings: readonly Finding[]): 0 | 1 | 2 {
@@ -519,6 +562,78 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     else pass('aop', 'a handshake without the client certificate fails');
   });
 
+  // (spec §13.14) the release's editor screenshot: <app>/og/ as release.sh step 4b left it
+  const app = deps.appRoot ?? appRoot();
+  const readBytes = deps.readBytes ?? readBytesNoFollow;
+  /** This release's picture, when og-file found one the gateway serves (e2e-public / e2e-og use it). */
+  let picture: { hash: string; bytes: number } | null = null;
+  const og: Record<string, unknown> = {};
+  await guard('og-file', 'the editor screenshot (og/)', async () => {
+    const dir = path.join(app, 'og');
+    const fixOg = `take it again: sudo sh /opt/halugraph/current/deploy/ornio/release.sh --og ${config.version}`;
+    const fails: string[] = [];
+    const warns: { detail: string; fix: string }[] = [];
+    const mode = (i: FileInfo) => (i.mode & 0o777).toString(8).padStart(4, '0');
+    // owner and modes: the gateway (user halugraph) reads root's files through the "others" bits
+    const appInfo = await deps.fileInfo(app);
+    if (appInfo && (appInfo.mode & 0o001) === 0) fails.push(`${app}: mode ${mode(appInfo)} (others cannot enter it)`);
+    const dirInfo = await deps.fileInfo(dir);
+    if (dirInfo) {
+      if (dirInfo.isSymlink || dirInfo.isFile || dirInfo.isDir === false) fails.push(`${dir} is not a directory`);
+      else if (dirInfo.uid !== 0 || (dirInfo.mode & 0o022) !== 0 || (dirInfo.mode & 0o001) === 0) fails.push(`${dir}: uid ${dirInfo.uid}, mode ${mode(dirInfo)}`);
+      for (const name of ['editor.png', 'editor@2x.png', 'shot.json', 'source']) {
+        const file = path.join(dir, name);
+        const info = await deps.fileInfo(file);
+        if (!info) continue;
+        if (info.isSymlink || !info.isFile) fails.push(`${file} is not a regular file`);
+        else if (info.uid !== 0 || (info.mode & 0o022) !== 0 || (info.mode & 0o004) === 0) fails.push(`${file}: uid ${info.uid}, mode ${mode(info)}`);
+      }
+    }
+    // the picture, as the gateway accepts it (spec §13.14 Source: a regular file, sniffAsset's PNG of the exact size)
+    const sized = async (file: string, [w, h]: readonly [number, number], max: number): Promise<{ bytes: Uint8Array } | { problem: string } | null> => {
+      const b = await readBytes(file, max + 1);
+      if (!b) return null;
+      const s = sniffAsset({ head: b.subarray(0, SNIFF_HEAD_BYTES), size: b.length, name: path.basename(file) });
+      if (b.length > max) return { problem: `${path.basename(file)} has more than ${max} bytes` };
+      if (s.mime !== 'image/png' || s.width !== w || s.height !== h) return { problem: `${path.basename(file)} is ${s.mime === 'image/png' ? `a ${s.width} × ${s.height} PNG` : s.mime}, not a ${w} × ${h} PNG` };
+      return { bytes: b };
+    };
+    const sourceText = await deps.readText(path.join(dir, 'source'));
+    const source = sourceText === null ? null : (sourceText.split('\n')[0] ?? '').trim();
+    og.source = source ?? 'missing';
+    const one = await sized(path.join(dir, 'editor.png'), OG_SIZES.x1, OG_MAX_BYTES.x1);
+    const noPicture = (why: string) => warns.push({ detail: `link previews and the landing page have no picture (${why})`, fix: fixOg });
+    if (!dirInfo) noPicture(`no ${dir}`);
+    else if (source === 'none') noPicture('og/source: none — the screenshot failed and no earlier release had one');
+    else if (one === null) noPicture(`no ${path.join(dir, 'editor.png')}`);
+    else if ('problem' in one) noPicture(`the gateway refuses it: ${one.problem}`);
+    else {
+      picture = { hash: createHash('sha256').update(one.bytes).digest('hex').slice(0, 16), bytes: one.bytes.length };
+      og.bytes = one.bytes.length;
+      const previous = source?.startsWith('previous ') ? source.slice('previous '.length) : null;
+      if (previous) warns.push({ detail: `the screenshot is ${previous}'s: this release's screenshot step failed`, fix: fixOg });
+      else if (source !== 'shot') warns.push({ detail: `og/source says ${JSON.stringify(source ?? 'nothing')} (release.sh writes shot, previous <name> or none)`, fix: fixOg });
+      if (one.bytes.length > OG_WARN_BYTES) warns.push({ detail: `the picture is ${one.bytes.length} bytes: WhatsApp shows no picture above about 300 KB`, fix: 'nothing to do unless WhatsApp previews matter (spec §13.14 "Not in this version": JPEG pictures)' });
+      const two = await sized(path.join(dir, 'editor@2x.png'), OG_SIZES.x2, OG_MAX_BYTES.x2);
+      if (two === null) warns.push({ detail: 'no editor@2x.png: high-density screens get the 1× picture', fix: fixOg });
+      else if ('problem' in two) warns.push({ detail: `the gateway skips the 2× picture: ${two.problem}`, fix: fixOg });
+      else og.bytes2x = two.bytes.length;
+    }
+    // the fonts the shot used (og/shot.json, best effort)
+    try {
+      const fonts = (JSON.parse((await deps.readText(path.join(dir, 'shot.json'))) ?? 'null') as { fonts?: unknown } | null)?.fonts;
+      if (Array.isArray(fonts)) og.fonts = fonts.slice(0, 10);
+    } catch {
+      // not JSON: no fonts
+    }
+    facts.og = og;
+    const title = `the editor screenshot ${dir}`;
+    if (fails.length) return fail('og-file', title, fails.join('; '), `chown -R root:root ${dir} && chmod 0755 ${app} ${dir} && chmod 0644 ${dir}/* (the gateway reads it as another user; release.sh installs it so)`);
+    if (warns.length) return warn('og-file', title, warns.map((w) => w.detail).join('; '), [...new Set(warns.map((w) => w.fix))].join('; '));
+    const fontNames = Array.isArray(og.fonts) ? (og.fonts as { family?: unknown }[]).map((f) => String(f?.family ?? f)).join(', ') : '';
+    pass('og-file', title, `shot, ${og.bytes} bytes, 2× ${og.bytes2x} bytes${fontNames ? `, fonts ${fontNames}` : ''}`);
+  });
+
   // end to end through Cloudflare
   await guard('e2e-health', 'end to end: /_/health', async () => {
     const res = await deps.fetch(`${config.publicUrl}/_/health`, { signal: AbortSignal.timeout(15_000) });
@@ -534,9 +649,145 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   });
   await guard('e2e-preview', 'end to end: a preview host', async () => {
     const id = Array.from(randomBytes(16), (b) => 'abcdefghijklmnopqrstuvwxyz234567'[b % 32]).join('');
-    const res = await deps.fetch(`https://${id}.${config.previewDomain}/`, { signal: AbortSignal.timeout(15_000) });
-    if (res.status === 404) pass('e2e-preview', 'a random preview host reaches the gateway (404)');
-    else fail('e2e-preview', 'end to end: a preview host', `HTTP ${res.status}`, `a proxied wildcard record *.${config.previewDomain} and the preview vhost (spec §13.7)`);
+    const host = `https://${id}.${config.previewDomain}`;
+    const fixRoute = `a proxied wildcard record *.${config.previewDomain} and the preview vhost (spec §13.7)`;
+    // previews open for their owner only: signed out, the gateway's "open this preview from halugraph" page (401)
+    const res = await deps.fetch(`${host}/`, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+    await res.body?.cancel().catch(() => undefined);
+    if (res.status !== 401 && res.status !== 404) return fail('e2e-preview', 'end to end: a preview host', `HTTP ${res.status}`, fixRoute);
+    // (spec §13.14) its robots.txt: the gateway's Disallow: / + Disallow: /* for every id (evaluated: Cloudflare's
+    // managed robots.txt may put its Allow: / in front, which /* outranks)
+    const robots = await deps.fetch(`${host}/robots.txt`, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+    const text = await robots.text().catch(() => '');
+    if (robots.status !== 200) return fail('e2e-preview', 'end to end: a preview host', `robots.txt: HTTP ${robots.status}`, fixRoute);
+    if (robotsVerdict(text, '*', '/') !== 'disallow') {
+      return fail('e2e-preview', 'end to end: a preview host', "the preview host's robots.txt allows / to crawlers", `the gateway's own answer (Disallow: /*) wins over Cloudflare's managed robots.txt: restart halugraph-gateway.service if it runs an older release, else find the rule in front of it that replaces or extends robots.txt on ${config.previewDomain} (a Cloudflare Transform Rule, Snippet or Worker, an Apache rule) and remove it (spec §13.14 Preview hosts)`);
+    }
+    pass('e2e-preview', `a random preview host reaches the gateway (${res.status}), and its robots.txt disallows everything`);
+  });
+
+  // (spec §13.14) the public pages, signed out, as Cloudflare delivers them
+  const P = config.publicUrl.replace(/\/+$/, '');
+  /** The landing page's og:image, when it names one of the og route's form. */
+  let ogImage: string | null = null;
+  await guard('e2e-public', 'end to end: the public pages', async () => {
+    const problems: string[] = [];
+    const fixes = new Set<string>();
+    const notes: string[] = [];
+    const get = (p: string) => deps.fetch(`${P}${p}`, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+    const FIX_INJECT = 'a Cloudflare feature injects into the page: turn off Rocket Loader, Email Obfuscation, Web Analytics\' automatic setup, Zaraz and JavaScript detections (spec §13.9 "off" list)';
+    const FIX_GATEWAY = 'the gateway answers it (spec §13.14): check that halugraph-gateway runs this release and that no Apache or Cloudflare rule rewrites it';
+    // the landing page
+    const landing = await get('/');
+    const html = await landing.text().catch(() => '');
+    if (landing.status !== 200) {
+      problems.push(`GET / answered HTTP ${landing.status}, not the landing page`);
+      fixes.add(FIX_GATEWAY);
+    } else {
+      const robotsTag = landing.headers.get('x-robots-tag');
+      if (robotsTag) {
+        problems.push(`the landing page carries X-Robots-Tag: ${robotsTag}`);
+        fixes.add('a Cloudflare rule (Transform Rules, managed headers) or Apache adds X-Robots-Tag to the landing page: remove it — the gateway sets it on private answers only');
+      }
+      const tags = htmlTags(html, ['meta', 'link', 'script']);
+      if (!tags.some((t) => t.name === 'link' && t.attrs.rel === 'canonical' && t.attrs.href === `${P}/`)) {
+        problems.push(`no <link rel="canonical" href="${P}/">`);
+        fixes.add(FIX_GATEWAY);
+      }
+      const scripts = tags.filter((t) => t.name === 'script');
+      const ld = scripts.filter((t) => t.attrs.type === 'application/ld+json' && Object.keys(t.attrs).length === 1);
+      const others = scripts.length - ld.length;
+      if (others > 0) problems.push(`the landing page has ${others} other <script> tag${others === 1 ? '' : 's'} than its JSON-LD block`);
+      if (ld.length > 1) problems.push(`the landing page has ${ld.length} JSON-LD blocks`);
+      if (others > 0 || ld.length > 1) fixes.add(FIX_INJECT);
+      // exactly one (spec §13.14): none means the gateway did not write it, or a rewrite in front of it stripped it
+      if (ld.length === 0) {
+        problems.push('the landing page has no JSON-LD block');
+        fixes.add(FIX_GATEWAY);
+      }
+      if (/\/cdn-cgi\//i.test(html)) {
+        problems.push('the landing page refers to /cdn-cgi/');
+        fixes.add(FIX_INJECT);
+      }
+      const image = tags.find((t) => t.name === 'meta' && t.attrs.property === 'og:image')?.attrs.content;
+      if (image !== undefined && image.startsWith(`${P}/`) && OG_PATH_RE.test(image.slice(P.length))) ogImage = image;
+      if (picture && !ogImage) {
+        problems.push(image === undefined ? 'no og:image although a picture is installed' : `og:image is ${image}, not ${P}/_/og/editor-<16 hex>.png`);
+        fixes.add('restart halugraph-gateway.service (it reads og/ at start); journalctl -u halugraph-gateway names why it skipped the picture');
+      }
+    }
+    // robots.txt: what it means, by RFC 9309, for every crawler that matters here
+    const robots = await get('/robots.txt');
+    const text = await robots.text().catch(() => '');
+    if (robots.status !== 200) {
+      problems.push(`robots.txt: HTTP ${robots.status}`);
+      fixes.add(FIX_GATEWAY);
+    } else {
+      const FIX_ROBOTS = "robots.txt must allow the landing page and the picture and keep /_/ closed: Cloudflare's managed robots.txt adds groups in front (fine), but a rule that replaces the file or blocks these bots is not (spec §13.14)";
+      for (const agent of ROBOTS_AGENTS) {
+        if (robotsVerdict(text, agent, '/') !== 'allow') problems.push(`robots.txt disallows / for ${agent}`);
+        if (ogImage && robotsVerdict(text, agent, ogImage) !== 'allow') problems.push(`robots.txt disallows the picture ${ogImage} for ${agent}`);
+        if (robotsVerdict(text, agent, '/_/api/me') !== 'disallow') problems.push(`robots.txt allows /_/api/me for ${agent}`);
+      }
+      if (!robotsSitemaps(text).includes(`${P}/sitemap.xml`)) problems.push(`robots.txt has no line Sitemap: ${P}/sitemap.xml`);
+      if (problems.some((p) => p.startsWith('robots.txt'))) fixes.add(FIX_ROBOTS);
+      const ours = new Set(robotsTxt({ publicUrl: P, auth: config.auth }).split('\n').map((l) => l.trim()));
+      const extra = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '' && !ours.has(l));
+      if (extra.length) notes.push(`robots.txt has ${extra.length} line${extra.length === 1 ? '' : 's'} the gateway did not write (Cloudflare's managed robots.txt?): ${extra.slice(0, 8).map((l) => JSON.stringify(l.slice(0, 80))).join(', ')}${extra.length > 8 ? ', …' : ''}`);
+    }
+    // sitemap.xml lists the landing page
+    const sitemap = await get('/sitemap.xml');
+    const xml = await sitemap.text().catch(() => '');
+    const loc = `<loc>${P.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')}/</loc>`;
+    if (sitemap.status !== 200 || !xml.includes(loc)) {
+      problems.push(sitemap.status !== 200 ? `sitemap.xml: HTTP ${sitemap.status}` : `sitemap.xml does not list ${P}/`);
+      fixes.add(FIX_GATEWAY);
+    }
+    // the default deny survives Apache and Cloudflare: a private answer still says noindex
+    const health = await get('/_/health');
+    await health.body?.cancel().catch(() => undefined);
+    const tag = (health.headers.get('x-robots-tag') ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (tag !== NOINDEX) {
+      problems.push(`/_/health ${tag ? `carries X-Robots-Tag: ${tag}` : 'lacks X-Robots-Tag'}, not ${NOINDEX}`);
+      fixes.add('Apache or a Cloudflare rule strips X-Robots-Tag from private answers: keep it (spec §13.14 Private answers)');
+    }
+    if (problems.length) return fail('e2e-public', 'end to end: the public pages', problems.join('; '), [...fixes].join('; '));
+    pass('e2e-public', 'end to end: the landing page is indexable, robots.txt and sitemap.xml are right, private answers say noindex', notes.join('; ') || undefined);
+  });
+
+  // (spec §13.14) the landing page's og:image, fetched twice (the second time from Cloudflare's cache)
+  await guard('e2e-og', 'end to end: the editor screenshot', async () => {
+    if (!picture) return skip('e2e-og', 'end to end: the editor screenshot', 'og-file found no picture');
+    if (!ogImage) return skip('e2e-og', 'end to end: the editor screenshot', 'the landing page names no og:image (see e2e-public)');
+    const url = ogImage;
+    const get = () => deps.fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+    const first = await get();
+    const bytes = new Uint8Array(await first.arrayBuffer().catch(() => new ArrayBuffer(0)));
+    const problems: string[] = [];
+    if (first.status !== 200) problems.push(`HTTP ${first.status}`);
+    else {
+      const type = first.headers.get('content-type') ?? '';
+      if (!/^image\/png\s*(;|$)/i.test(type)) problems.push(`content-type ${type || 'missing'}`);
+      const s = sniffAsset({ head: bytes.subarray(0, SNIFF_HEAD_BYTES), size: bytes.length });
+      if (s.mime !== 'image/png' || s.width !== OG_SIZES.x1[0] || s.height !== OG_SIZES.x1[1]) problems.push(`the answer is ${s.mime === 'image/png' ? `a ${s.width} × ${s.height} PNG` : s.mime}, not a ${OG_SIZES.x1[0]} × ${OG_SIZES.x1[1]} PNG`);
+      const cache = first.headers.get('cache-control') ?? '';
+      if (!/\bimmutable\b/i.test(cache)) problems.push(`cache-control: ${cache || 'missing'} (not immutable)`);
+      const corp = first.headers.get('cross-origin-resource-policy') ?? '';
+      if (corp.toLowerCase() !== 'cross-origin') problems.push(`cross-origin-resource-policy: ${corp || 'missing'} (link previewers on other sites need cross-origin)`);
+      const robotsTag = first.headers.get('x-robots-tag');
+      if (robotsTag) problems.push(`X-Robots-Tag: ${robotsTag} (the picture must be indexable)`);
+    }
+    if (problems.length) return fail('e2e-og', `end to end: ${url}`, problems.join('; '), 'the gateway answers it (spec §13.14 The editor screenshot): check that no Apache or Cloudflare rule (Transform Rules, Polish, a cache rule that rewrites headers) changes /_/og/ answers');
+    const warns: { detail: string; fix: string }[] = [];
+    const served = OG_PATH_RE.exec(new URL(url).pathname)?.[1];
+    if (served !== picture.hash) warns.push({ detail: `the gateway serves another picture than this release holds (${served}, og/editor.png is ${picture.hash})`, fix: 'sudo systemctl restart halugraph-gateway.service (it reads og/ at start)' });
+    const second = await get();
+    await second.body?.cancel().catch(() => undefined);
+    const status = second.headers.get('cf-cache-status');
+    og.cfCacheStatus = status;
+    if ((status ?? '').toUpperCase() !== 'HIT') warns.push({ detail: `the second fetch was not a Cloudflare HIT (cf-cache-status: ${status ?? 'missing'})`, fix: 'add halugraph.com/_/og/* to the Cache Rule\'s exceptions next to /_/ui/* and /_/dash/* (spec §13.9; the URLs are named by their content, so caching them is always safe)' });
+    if (warns.length) return warn('e2e-og', `end to end: ${url}`, warns.map((w) => w.detail).join('; '), warns.map((w) => w.fix).join('; '));
+    pass('e2e-og', `end to end: ${url}`, `${bytes.length} bytes, immutable, cross-origin, cached by Cloudflare`);
   });
   if (o.slow) skip('e2e-websocket', 'a WebSocket survives 150 s idle', 'needs a signed-in session: open a project page, leave a terminal idle for 3 minutes, type again');
 
@@ -707,7 +958,31 @@ export function realDoctorDeps(): DoctorDeps {
       }),
     lanGateway: async () => defaultGatewayFromRoute((await fsp.readFile('/proc/net/route', 'utf8').catch(() => '')) ?? ''),
     now: () => Date.now(),
+    readBytes: readBytesNoFollow,
+    appRoot: appRoot(),
   };
+}
+
+/** `DoctorDeps.readBytes` on the real file system: O_RDONLY | O_NOFOLLOW, a regular file only, at most `maxBytes`. */
+export async function readBytesNoFollow(file: string, maxBytes: number): Promise<Uint8Array | null> {
+  const fh = await fsp.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)).catch(() => null);
+  if (!fh) return null;
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) return null;
+    const buf = Buffer.alloc(Math.max(0, Math.min(st.size, maxBytes)));
+    let n = 0;
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return buf.subarray(0, n);
+  } catch {
+    return null;
+  } finally {
+    await fh.close().catch(() => undefined);
+  }
 }
 
 /**

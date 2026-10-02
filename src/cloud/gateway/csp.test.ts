@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assetCsp, HANDOFF_PAGE_CSP, handoffPageHeaders, hstsHeaders, inlineScriptHashes, pageCsp, PLAIN_PAGE_CSP, plainPageHeaders, previewFrameAncestors, previewPageCsp, previewPageHeaders, previewPolicyHeaders, uiPageHeaders } from './csp';
+import { assetCsp, HANDOFF_PAGE_CSP, handoffPageHeaders, hstsHeaders, inlineScriptHashes, pageCsp, PLAIN_PAGE_CSP, plainPageHeaders, previewFrameAncestors, previewPageCsp, previewPageHeaders, previewPolicyHeaders, PUBLIC_PAGE_CSP, publicPageHeaders, uiPageHeaders } from './csp';
 
 const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
 
@@ -144,6 +144,27 @@ describe('preview access pages (spec §13.7 Preview access)', () => {
   it('other plain pages are unchanged', () => {
     expect(plainPageHeaders(PROD)).toMatchObject({ 'content-security-policy': PLAIN_PAGE_CSP, 'x-frame-options': 'DENY', 'cache-control': 'no-store', 'referrer-policy': 'same-origin' });
     expect(PLAIN_PAGE_CSP).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+  });
+});
+
+describe('the public pages (spec §13.14 The landing page, Private answers)', () => {
+  it('PUBLIC_PAGE_CSP: the plain policy plus the page\'s own pictures (img-src \'self\'), still no script source', () => {
+    expect(PUBLIC_PAGE_CSP).toBe("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    expect(PUBLIC_PAGE_CSP).not.toMatch(/script-src|unsafe-eval|\*/);
+  });
+  it('plainPageHeaders carry X-Robots-Tag: noindex, nofollow (every gateway page is private, on preview hosts too)', () => {
+    expect(plainPageHeaders(PROD)['x-robots-tag']).toBe('noindex, nofollow');
+    expect(plainPageHeaders(DEV)['x-robots-tag']).toBe('noindex, nofollow');
+    expect(handoffPageHeaders(PROD)['x-robots-tag']).toBe('noindex, nofollow');
+    expect(previewPageHeaders(PROD.publicUrl)['x-robots-tag']).toBe('noindex, nofollow');
+  });
+  it('publicPageHeaders = plainPageHeaders without x-robots-tag, with PUBLIC_PAGE_CSP', () => {
+    for (const o of [PROD, DEV]) {
+      const { 'x-robots-tag': robots, ...rest } = plainPageHeaders(o);
+      expect(robots).toBe('noindex, nofollow');
+      expect(publicPageHeaders(o)).toEqual({ ...rest, 'content-security-policy': PUBLIC_PAGE_CSP });
+      expect('x-robots-tag' in publicPageHeaders(o)).toBe(false);
+    }
   });
 });
 

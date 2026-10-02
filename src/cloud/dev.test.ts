@@ -5,6 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../server/testSpawn';
 import { DEV_AUTH_FILE, DEV_PASSWORD_USERS, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
+import { ogHash, ogPng } from './gateway/serverTestKit';
+import type { CloudHarnessOptions } from './testing/harness';
+
+/**
+ * Every option runDev hands the harness is one the real harness has (runDev imports it untyped): an option the harness
+ * lacks — as `ogDir` once was, parsed and announced but dropped — fails the typecheck here.
+ */
+type DroppedOptions = Exclude<keyof DevHarnessOptions, keyof CloudHarnessOptions>;
+const NO_DROPPED_OPTIONS: [DroppedOptions] extends [never] ? true : DroppedOptions = true;
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const HARNESS = path.join(HERE, 'testing', 'harness.ts');
@@ -269,8 +278,26 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(await run).toBe(0);
   });
 
+  it('--og-dir <dir> passes the link-preview pictures\' folder to the gateway (spec §13.14), resolved; none by default', async () => {
+    expect(NO_DROPPED_OPTIONS).toBe(true); // (the type does the work: every DevHarnessOptions key is the harness's)
+    const f = fakeDeps();
+    const run = runDev(['--og-dir', 'my og ✨', '--auth', 'password'], f.deps);
+    await vi.waitFor(() => expect(f.started).toHaveLength(1));
+    expect(f.started[0].ogDir).toBe(path.resolve('my og ✨'));
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain(`Picture:  ${path.resolve('my og ✨')}`));
+    f.stop();
+    expect(await run).toBe(0);
+    const plain = fakeDeps();
+    const run2 = runDev([], plain.deps);
+    await vi.waitFor(() => expect(plain.started).toHaveLength(1));
+    expect('ogDir' in plain.started[0]).toBe(false);
+    expect(plain.out.join('\n')).not.toContain('Picture:');
+    plain.stop();
+    expect(await run2).toBe(0);
+  });
+
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {
-    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes']]) {
+    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', '']]) {
       const f = fakeDeps();
       expect(await runDev(argv, f.deps), argv.join(' ')).toBe(2);
       expect(f.err.join('\n'), argv.join(' ')).toMatch(/usage: halugraph-cloud dev/);
@@ -284,6 +311,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(f.out.join('\n')).toMatch(/usage: halugraph-cloud dev/);
     expect(f.out.join('\n')).toMatch(/--auth password/);
     expect(f.out.join('\n')).toMatch(/--preview-same-site +previews on <id>\.hlg\.localhost/);
+    expect(f.out.join('\n')).toMatch(/--og-dir <dir> +the landing page's editor screenshot/);
     // a data folder stays with the --auth of its first use
     expect(f.out.join('\n')).toMatch(/--data-dir <dir>[\s\S]*first use/);
     expect(f.started).toHaveLength(0);
@@ -413,6 +441,8 @@ describe.runIf(fs.existsSync(HARNESS) && fs.existsSync(GATEWAY) && process.platf
       const landing = await get('/');
       expect(landing.status).toBe(200);
       expect(landing.type).toMatch(/text\/html/);
+      // from the sources without --og-dir: no picture (spec §13.14)
+      expect(landing.body).not.toContain('og:image');
       // signed out, the dashboard sends the browser to the sign-in
       expect((await get('/alice/')).status).toBe(302);
       stop();
@@ -428,16 +458,22 @@ describe.runIf(fs.existsSync(HARNESS) && fs.existsSync(GATEWAY) && process.platf
     }
   }, 120_000);
 
-  it('--auth password: signs alice in with alice-demo (a wrong password is refused), then stops cleanly', async () => {
+  it('--auth password --og-dir: signs alice in with alice-demo (a wrong password is refused), shows the picture of --og-dir, then stops cleanly', async () => {
     const home = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-dev-pw-')));
     const prevHome = process.env.HALUGRAPH_HOME;
     process.env.HALUGRAPH_HOME = path.join(home, 'hlghome');
     try {
+      // the link-preview pictures (spec §13.14 Local use): runDev → the harness → the gateway
+      const ogDir = path.join(home, 'og pictures ✨');
+      await fsp.mkdir(ogDir);
+      const [x1, x2] = [ogPng(1200, 630), ogPng(2400, 1260, 1)];
+      await fsp.writeFile(path.join(ogDir, 'editor.png'), x1);
+      await fsp.writeFile(path.join(ogDir, 'editor@2x.png'), x2);
       const out: string[] = [];
       let stop!: () => void;
       const stopped = new Promise<void>((r) => (stop = r));
       let exited: number | null = null;
-      const run = runDev(['--auth', 'password', '--data-dir', path.join(home, 'data')], { out: (l) => out.push(l), err: (l) => out.push(l), waitForStop: () => stopped });
+      const run = runDev(['--auth', 'password', '--data-dir', path.join(home, 'data'), '--og-dir', ogDir], { out: (l) => out.push(l), err: (l) => out.push(l), waitForStop: () => stopped });
       void run.then((code) => (exited = code));
       const url = await vi.waitFor(
         () => {
@@ -465,6 +501,24 @@ describe.runIf(fs.existsSync(HARNESS) && fs.existsSync(GATEWAY) && process.platf
       const landing = await send('GET', '/');
       expect(landing.status).toBe(200);
       expect(landing.body).not.toMatch(/GitHub/);
+      // the picture of --og-dir: og:image names its content, the 2× one is in the srcset, and the gateway serves both
+      const og = `${url}/_/og/editor-${ogHash(x1)}.png`;
+      const og2 = `${url}/_/og/editor-${ogHash(x2)}.png`;
+      expect(landing.body).toContain(`<meta property="og:image" content="${og}">`);
+      expect(landing.body).toContain(`srcset="${og} 1200w, ${og2} 2400w"`);
+      for (const [u, bytes] of [[og, x1], [og2, x2]] as const) {
+        const pic = await new Promise<{ status: number; type: string; body: Buffer }>((resolve, reject) => {
+          const req = http.request({ host: '127.0.0.1', port, path: new URL(u).pathname, headers: { host: `hlg.localhost:${port}` } }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (d: Buffer) => chunks.push(d));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? ''), body: Buffer.concat(chunks) }));
+          });
+          req.on('error', reject);
+          req.end();
+        });
+        expect([pic.status, pic.type], u).toEqual([200, 'image/png']);
+        expect(pic.body.equals(bytes), u).toBe(true);
+      }
       const wrong = await send('POST', '/_/auth/password', JSON.stringify({ login: 'alice', password: 'bob-demo' }));
       expect(wrong.status).toBe(401);
       const ok = await send('POST', '/_/auth/password', JSON.stringify({ login: 'alice', password: 'alice-demo' }));

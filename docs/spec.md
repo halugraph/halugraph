@@ -3997,8 +3997,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   `audit verify`, `dev` (§13.11). Every subcommand takes `--config <cloud.yaml>` (default
   `/etc/halugraph/cloud.yaml`) except `workspace` and `project-server`.
 * **The gateway** owns everything web-facing: login, the ACL, sessions, the dashboard, the UI's static files,
-  routing, the response policy, preview hosts, operations (push, pull, import, workspace start), rate limits
-  and the audit log. It runs as the system user `halugraph`, which is **not** in the `docker` group, and it
+  the public pages (§13.14), routing, the response policy, preview hosts, operations (push, pull, import,
+  workspace start), rate limits and the audit log. It runs as the system user `halugraph`, which is **not** in the `docker` group, and it
   never runs user code. It reaches a workspace only over TCP to the address `wsd` returned, and it asks `wsd`
   for everything else.
 * **wsd** is the only privileged component: root, with no network listener. The gateway reaches it on
@@ -4135,7 +4135,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
 
 | URL | what |
 |---|---|
-| `https://halugraph.com/` | landing page ("Sign in with GitHub"); signed in → 302 `/<login>/` |
+| `https://halugraph.com/` | landing page (what halugraph is, the editor screenshot, one sign-in link; indexable, §13.14); signed in → 302 `/<login>/` |
 | `GET /_/auth/login?return=<path>` | starts the GitHub login (§13.3) |
 | `GET /_/auth/callback` | the GitHub callback |
 | `GET /_/signin?return=<path>` | *(`auth: password`)* the sign-in page (the dashboard build) |
@@ -4169,9 +4169,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * Signed out: page requests → 302 `/_/auth/login?return=<path>`; API requests → 401
     `{error:'signed out', hint}`; WebSocket upgrades → 401.
 * **Hosts.** `halugraph.com` (the host of `public_url`) and `^[a-z2-7]{16}\.<preview_domain>$`; `www.` +
-  the public host → 301 to it; anything else → 421 with `Connection: close`.
+  the public host → 301 to it; anything else → 421 with `Connection: close`. Every answer of the public host except
+  §13.14's public ones carries `X-Robots-Tag: noindex, nofollow`.
 * On a preview host every `/_` path is the gateway's (`/_/preview-auth`, `/_/preview-denied`); nothing there is
-  proxied.
+  proxied. So is `/robots.txt`: the same file that disallows everything, for every visitor and every id (§13.14
+  Preview hosts).
 
 ### 13.3 Login, ACL and sessions
 
@@ -4242,6 +4244,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     quote nothing (others get fixed texts that keep line:column: a block scalar header with extra characters,
     a `%` directive, a bad escape, text the lexer cannot read), and a login or github value that is not one
     plain word is not shown.
+| `GET /robots.txt`, `GET /sitemap.xml` | for crawlers (§13.14); no login |
+| `GET /favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark (§13.14) |
+| `GET /_/og/editor-<16 hex>.png` | an editor screenshot of this release, for link previews and the landing page; named by its content, immutable (§13.14) |
 
     ```yaml
     # /etc/halugraph/acl.yaml — root:halugraph 0640 (auth: password)
@@ -4380,7 +4385,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * `Sec-Fetch-Site`, when present, must be `same-origin`, except a top-level navigation
     (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) to a page (`/`, `/<login>/`,
     `/<login>/<slug>/`), never to `/_/api/…` or `…/api/…`; and a frame navigation (`Sec-Fetch-Dest: iframe` or
-    `frame`) to exactly `GET /_/preview-handoff` (§13.7 Preview access).
+    `frame`) to exactly `GET /_/preview-handoff` (§13.7 Preview access). A GET or HEAD of a public file
+    (`/robots.txt`, `/sitemap.xml`, the icons, `/_/og/editor-<16 hex>.png`) is exempt from this rule: another
+    site's page may show the picture (§13.14 Fetch Metadata and routing).
   * WebSocket upgrades need the exact Origin and a valid session.
   * `OPTIONS` → 405; no CORS headers, ever. A request with `Service-Worker: script` → 403.
   * The gateway reads only its own cookies (`__Host-` names over https) — on preview hosts the preview access
@@ -4710,7 +4717,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   * Every other `api/…` answer must be `application/json`, else 502 `{error:'the workspace sent an invalid
     answer'}`.
   * Added to every response: `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin`,
-    `Referrer-Policy: same-origin`, and `Cache-Control: no-store` when the upstream sent none.
+    `Referrer-Policy: same-origin`, `X-Robots-Tag: noindex, nofollow` (replacing the upstream's: a workspace cannot
+    make the public host indexable, §13.14 Private answers), and `Cache-Control: no-store` when the upstream sent
+    none.
   * Limits per upstream: connect 5 s; response headers complete within 60 s of their first byte and
     ≤ 16 KiB (else 502); a response body silent for 120 s is cut; a request with no answer 95 s after its
     body arrived → 504 JSON (Cloudflare cuts at 100 s, so no browser-facing request may block
@@ -4778,6 +4787,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   in which only code spans are formatted, never a link. The hosted connect card and tutorial step 10 also say
   "Using Codex? Run `codex --sandbox danger-full-access` instead of `claude`." The UI re-reads
   `GET <base>/api/git/remote` right before Push or Pull decides and when the tab regains focus, so a target
+  The dashboard's `index.html` has one inline script too, one line that paints a stored theme choice before the app
+  mounts (§13.14 The sign-in page, No theme flash); like the project UI's, it is allowed by its hash.
   bound or an authorization given in the dashboard tab counts without a reload; `github.targetUrl` is
   informational — the target picker link is built from the page (`/<login>/?target=<slug>`, the first two
   segments of `appBase`). A 401 from the project API, or a close 4401 / 4403 of a project socket, ends the
@@ -4822,12 +4833,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     under the preview domain. This also narrows what `preview_same_site: true` exposes.
 * **Routing.** `GET` / `HEAD` only (else 405); proxied to the supervisor's `/pv/<slug>/<path>`. Requests without a
   valid preview access cookie are answered before any lookup, the same for every well-formed id (Preview
-  access); with one, a project that is no longer the cookie's → the same. A stopped workspace or a stopped
-  project server → 503 "this preview is asleep — open the project to wake it" with `Retry-After: 60`: **a preview
-  request never starts anything** (nor does the owner's), and preview requests are not activity. At most 600
-  preview requests per minute per IP. The request headers are the allowlist of §13.6 without the terminal token;
-  an `Origin` that is the page's own (the public URL's scheme + the canonical `Host`, port as sent; a Host with a
-  trailing dot or upper case is first sent to the canonical one with 301) is dropped, so the page's module
+  access); with one, a project that is no longer the cookie's → the same. `/robots.txt` is the gateway's fixed
+  `Disallow: /` (and `Disallow: /*`) for every visitor, answered before any lookup too (§13.14 Preview hosts). It
+  keeps obedient crawlers out, but not a publicly posted link out of search results: rotate the link. A stopped
+  workspace or a stopped project server → 503 "this preview is asleep — open the project to wake it" with
+  `Retry-After: 60`: **a preview request never starts anything** (nor does the owner's), and preview requests are not
+  activity. At most 600 preview requests per minute per IP. The request headers are the allowlist of §13.6 without
+  the terminal token; an `Origin` that is the page's own (the public URL's scheme + the canonical `Host`, port as
+  sent; a Host with a trailing dot or upper case is first sent to the canonical one with 301) is dropped, so the
+  page's module
   scripts, `crossorigin` styles, fonts and images load even when the project server still has an older preview
   URL (a link rotated while it runs). Any other `Origin` is passed on, and the preview listener refuses it
   (§5.3).
@@ -4969,8 +4983,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
       allowlist), so neither the access cookie nor the state cookie reaches the workspace.
 
 * **Response policy of preview hosts.** These headers go on every answer of a preview host: proxied answers,
-  the gateway's pages, redirects and the retiring worker.
-  * `Cache-Control: private, no-store`.
+  the gateway's pages, redirects, the retiring worker and the fixed `/robots.txt`.
+  * `Cache-Control: private, no-store` — except the fixed `/robots.txt`, the same text for everyone: `public,
+    max-age=86400` (§13.14 Preview hosts).
   * `Cross-Origin-Resource-Policy: same-origin`, replacing a build's own.
   * `Referrer-Policy: no-referrer`.
   * `X-Robots-Tag: noindex, nofollow`.
@@ -5021,6 +5036,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
      the gateway's own project record, never from a workspace.
 
   Every answer carries `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer` and
+     * **Then `/robots.txt`.** A request for exactly `/robots.txt` (any query) → 200 with the fixed `Disallow` file of
+       §13.14 (Preview hosts), the same for every visitor and every id, `Cache-Control: public, max-age=86400`. Like
+       the worker it comes before the foreign-subresource check and any cookie, so it reads no store, and a build's
+       own `robots.txt` is never served.
   `X-Content-Type-Options: nosniff`. Its pages are those of the next bullet.
 
 * **Pages of the hand-off.** They are served by the main site, which is same-origin with the UI. The Preview
@@ -5451,6 +5470,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
       the public address and gets that 401 too. Its project server publishes no `hosted.localPreviewBaseUrl`, so
       the page also says that a project without one needs its workspace restarted (**Restart workspace**).
 
+  | preview | 200 `User-agent: *` / `Disallow: /` / `Disallow: /*` (§13.14) | `/robots.txt`, for every visitor |
 * **Dashboard and documentation.**
   * The dashboard's **Preview link…** dialog keeps its link, Copy, Open and **Rotate link…**. Its text becomes:
 
@@ -5854,7 +5874,7 @@ they are a startup error).
 |---|---|---|
 | `/etc/halugraph/cloud.yaml`, `acl.yaml` | root:halugraph 0640 | configuration, the ACL |
 | `/etc/halugraph/credentials/*` | root 0400 | secrets (above) |
-| `/opt/halugraph/releases/<version>-<sha7>/`, `/opt/halugraph/current` | root 0755 | releases (`bin/`, `dist/`, `deploy/`, `package.json`); `current` is a symlink |
+| `/opt/halugraph/releases/<version>-<sha7>/`, `/opt/halugraph/current` | root 0755 | releases (`bin/`, `dist/`, `deploy/`, `templates/`, `package.json`, and `og/`: the release's editor screenshot, §13.14); `current` is a symlink |
 | `/var/lib/halugraph/gateway/` | halugraph 0700 | `sessions/`, `login/`, `audit/`, `operations/`, `revocations/`, `password-seen.json` (auth: password) |
 | `/var/lib/halugraph/users/<id>/profile.json` | halugraph 0600 | id ↔ login, `n`, projects (id, slug, preview id, target) |
 | `/var/lib/halugraph/ui/<version>/` | halugraph | the UI builds served by the gateway |
@@ -5923,9 +5943,14 @@ gateway takes identity from the session cookie alone.
 Authenticated Origin Pulls with an **uploaded** client certificate (the operator's CA — never Cloudflare's
 shared one, which any Cloudflare customer can present); WebSockets on; Rocket Loader, Email Obfuscation,
 Server-Side Excludes, Early Hints, Speed Brain, Always Online and Bot Fight Mode off (they rewrite HTML or
-break the CSP); a Cache Rule "bypass cache" for everything except `halugraph.com/_/ui/*` and `/_/dash/*`; the
-free plan's 100 MB request limit (hence `max_attachment_mb` ≤ 95) and 100 s response limit (hence §13.6's
-95 s).
+break the CSP; Bot Fight Mode also challenges link-preview bots), and so are the features that inject scripts into
+HTML: Web Analytics' automatic setup (the RUM beacon), Zaraz and JavaScript detections (`doctor`'s `e2e-public`
+notices any of them, §13.14); a Cache Rule "bypass cache" for everything except `halugraph.com/_/ui/*`, `/_/dash/*`
+and `/_/og/*` (`/_/og/` URLs are named by their content, so caching them is always safe); the free plan's 100 MB
+request limit (hence `max_attachment_mb` ≤ 95) and 100 s response limit (hence §13.6's 95 s). Cloudflare's managed
+robots.txt and its AI-crawler settings are the owner's choice in both zones: `doctor` evaluates the robots.txt it
+gets rather than comparing it, and the preview hosts' `Disallow: /*` is longer than the managed `Allow: /`, so previews
+stay closed to crawlers also where they share the public host's zone, as on ornio (§13.14).
 
 **`halugraph-cloud doctor [--json] [--slow] [--no-probe]`** (exit 0 all pass, 2 warnings only, 1 any
 failure; every finding names its fix; checks that cannot be automated — the App's callback URL, the 150 s
@@ -5937,7 +5962,13 @@ forces a shutdown after 30 min)"; wsd stopping, or not reporting its maintenance
 (allocated vs budget, the host's free space); memory (MemTotal, MemAvailable, committed limits); TLS (the
 certificates' names and expiry, a handshake without a client certificate fails); end to end through
 Cloudflare (`/_/health` answers with this version and a `cf-ray` header; a random preview host reaches the
-gateway's 404 page; a cache probe is never `HIT`; with `--slow`, a WebSocket survives 150 s idle). It then
+gateway — its 401 page for a visitor without a cookie (§13.7 Preview access), or the 404 page of a gateway from before
+owner-only previews; a cache probe is never `HIT`; with `--slow`, a WebSocket survives 150 s idle); the release's
+editor screenshot (`og-file`: `shot`, else a warning naming the release the picture comes from; `e2e-og`: the
+landing page's `og:image` is served as an immutable 1200 × 630 PNG and cached by Cloudflare); the public pages
+(`e2e-public`: the landing page is indexable, has no injected script and carries its canonical and `og:image`;
+robots.txt allows the landing page and the picture to every link-preview bot and keeps `/_/` closed; private
+answers carry `X-Robots-Tag`); a preview host's robots.txt disallows everything (§13.14 doctor). It then
 starts a **probe workspace** (numbers from 900000, label `org.halugraph.test=doctor-<hex>`; `--no-probe`
 skips it) that must fail to reach the host's addresses on 22 / 80 / 443, the LAN gateway,
 another probe workspace and port 25 on the internet, must reach `https://api.github.com` and resolve DNS, and
@@ -5952,7 +5983,17 @@ builds `halugraph-workspace:candidate-<version>-<sha7>` natively with the pins a
 release-only rebuild < 1 min: the halugraph layer is last), runs a smoke container (`halugraph --version`,
 node, git, `claude --version`, `codex --version`, `halugraph init` of a project, `playwright --version` and
 `deploy/workspace/playwright-check.cjs`: Chromium, Firefox and WebKit each open a page, offline; the `chromium` and
-`firefox` wrappers answer `--version`), and only then tags it `halugraph-workspace:<version>-<sha7>`
+`firefox` wrappers answer `--version`), then takes the **editor screenshot** (§13.14): a second container of the
+candidate runs with the smoke container's restrictions plus `--init`, `--shm-size 256m` and the release's
+`deploy/workspace/og-shot.mjs` mounted read-only. Nothing on the host is writable from inside: the picture comes back
+on stdout, capped. It starts halugraph on a fresh sample project, opens `examples/sketch-to-app` in the dark editor
+with the Library and the Inspector, and saves a 1200 × 630 PNG (viewport 1600 × 840 at device scale 0.75) as the
+release's `og/editor.png`, with `og/source` = `shot`. A second run at device scale 1.5 saves `og/editor@2x.png` for
+the landing page. The host limits each run's time. A failed or invalid shot does not stop the release (invalid means
+anything but a 1200 × 630 PNG of 1 KiB – 4 MiB): the release then copies the previous release's picture
+(`og/source` = `previous <name>`) or goes without one (`none`), and says so. `release.sh --og <name>` takes the
+picture again for an installed release and restarts the gateway if that release is current. The release script
+then, and only then, tags the image `halugraph-workspace:<version>-<sha7>`
 (the label `org.halugraph.version` says the same; there is no bare `:<version>` tag), switches `current` and
 restarts the gateway and wsd, whose `/_/health` must then report `<version>-<sha7>` — a failed release never
 changes what wsd starts. `release.sh` asks wsd (`ping` on admin.sock) before it copies anything and again
@@ -5964,7 +6005,7 @@ maintenance); a refusal at the switch leaves the release installed, and `release
 switches to it later. Running workspaces
 keep their image and get the new one at their next start (the UI offers "Restart workspace");
 `halugraph-cloud workspaces stop --outdated --grace 10m` restarts them after a banner. Rollback: point
-`current` at the previous release: `release.sh --rollback <version>-<sha7>` (each release names its own image, so nothing is re-tagged). `profile.json` has a `schema` number that only migrates
+`current` at the previous release: `release.sh --rollback <version>-<sha7>` (each release names its own image and holds its own `og/`, so nothing is re-tagged or copied). `profile.json` has a `schema` number that only migrates
 forward; a gateway that finds a newer schema refuses to start.
 
 **Backups** are not in M7. The dashboard says "halugraph.com keeps no backups — Push is your backup".
@@ -6112,11 +6153,18 @@ everywhere end access; rotation; a build's service worker retires itself; the ag
 `Lax` cookie on a frame's redirect chain: the panel's one `POST /_/api/preview-handoff`, every frame `src` on the preview
 origin), and `local-push` (local mode).
 
-**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]`** starts the fake GitHub and a
+**e2e, the editor screenshot:** `e2e/og-shot.spec.ts` runs `deploy/workspace/og-shot.mjs` against a real server with
+the repository's Playwright (§13.14): 1200 × 630 and 2400 × 1260; not blank; the canvas shows every node of the
+graph; no request left the server's origin; `--stdout` writes exactly one PNG; the CLI stops its own server and
+Chromium and removes its temp world.
+
+**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]`** starts the fake GitHub and a
 `process` gateway on `hlg.localhost` (the port is also the preview port; a given data folder is kept; previews on
 `<id>.hlgpv.localhost`, or with `--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio) with two fake users, alice
 (1001, admin) and bob (1002), and the fake App installations alice/synth-sketches, alice/drum-machine and
-bob/first-app — for trying cloud mode on a development machine (the wip build's instructions use it). With
+bob/first-app — for trying cloud mode on a development machine (the wip build's instructions use it).
+`--og-dir <dir>` passes a folder of editor screenshots (`og-shot.mjs --out <dir>`) to the gateway, so the landing
+page shows a picture (from the sources there is none by default, §13.14). With
 `--auth password` it signs in with passwords instead (alice / `alice-demo`, bob / `bob-demo`, printed at the
 start; no fake GitHub; the banner suggests `git init --bare ~/hlg-demo.git` for Push), and Push goes to a bare
 repository on the machine the user names (§13.8 password mode). In both modes New project → Template offers
@@ -6181,6 +6229,20 @@ A `Diagnostic` (`src/shared/types.ts`) has `id`, `severity` (`error` | `warning`
 `node`, `port {side, index, name?}`, `nodeType`, `file`, `line`, `column`, `compileId`). The UI's Problems
 list is the union of its own validation (validator + yaml, §7.2) and `ServerState.diagnostics`
 (agent-reported). The server's `GET /api/validate` and the compile event carry yaml + server + validator
+* **Public pages and the editor screenshot** (§13.14):
+  * **gateway in process:** the public files (robots.txt, sitemap.xml, the icons, and the og route with its
+    content-addressed name, its 302 and its headers); the default `X-Robots-Tag` on every private answer of the
+    public host, and its absence on the public ones and on other hosts; the landing page's tags in both auth modes,
+    with and without a 2× picture; the password-mode sign-in page's injected tags under an unchanged CSP; preview
+    robots.txt for an unknown and an asleep id, with no store read; `robotsVerdict` against RFC 9309's examples and
+    merged Cloudflare-style groups; the icons against the mark (`siteIcon.test.ts`); the dashboard's theme script in
+    jsdom (`src/dashboard/indexHtml.test.ts`: each stored value, none, and a storage that throws);
+  * **`release.sh` against stubs** (`scripts/deploy-blocks.test.ts`): the screenshot containers' flags, order, the
+    single read-only mount and the host timeout; acceptance; the fallback to the previous release, kept through a
+    chain; refusal of a wrong size, a non-PNG and an oversize or flooding stream; a failing `chown` or `cp` inside
+    the step, after which the release still installs; `--og`;
+  * **`doctor`:** `og-file`, `e2e-public` (also with Cloudflare's managed groups in front of robots.txt), `e2e-og`
+    and the preview robots.txt of `e2e-preview`, against canned answers.
 diagnostics.
 
 ### A.1 Validator (`src/shared/validate.ts`, source `validator`)
@@ -6267,6 +6329,728 @@ Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision)
 Ids: `server:<code>:<file>`. `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they are
 narrowed with the graph they belong to. *(M2 addendum)* `seed-copy-failed` is created by the compile
 pipeline instead (`http.ts` through the bridge: id `server:<12 hex>`, with `compileId` and `file` = the
+| the screenshot step's time on ornio (container start → picture, each scale) and the PNG sizes | §13.14; the 300 s / 180 s limits, the 300 KB warning | — |
+| the first release's picture: legible, the font in og/shot.json acceptable | §13.14; fonts-inter in the image if not | — |
+| what link previewers show for halugraph.com (X, Slack, Discord incl. the stripe colour, WhatsApp, LinkedIn's Post Inspector, Facebook's Sharing Debugger) | §13.14 | — |
+
+### 13.13 Published sites *(specified separately; not in the spec yet)*
+
+### 13.14 Public pages, search engines and link previews
+
+halugraph.com has **one public page**: the landing page. Beside it are the few files that crawlers and link previewers
+need. Everything else on the public host is private and says so.
+
+The public pages follow the same rules the App node gives generated apps (`templates/project/nodes/output.yaml`,
+"Sharing" and "Search engines"):
+* the same tag set: title, description, canonical, Open Graph, Twitter card, a 1200 × 630 picture, icons, theme
+  colour, `lang` and JSON-LD;
+* static HTML that crawlers read without running anything;
+* **a first paint that is already final.**
+
+The picture is a screenshot of the **editor**. Each release takes it from its own UI (§13.9 Releases), so it always
+shows what is deployed. Its URL names its content, so every new picture gets a new URL.
+
+The rules below that are pure live in one module, `src/cloud/gateway/site.ts`, which the gateway and `doctor` share:
+the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `jsonLd`, `shareTags`, `ogImagePath` /
+`OG_PATH_RE` and the picture sizes. It has no PNG code: the gateway and `doctor` size pictures with `sniffAsset`
+(`src/server/assetSniff.ts`).
+
+**Notation** in this section:
+* `<P>` = `public_url` with no trailing slash (`https://halugraph.com`; in development `http://hlg.localhost:<port>`);
+* `<V>` = the release name `config.version` (`<version>-<sha7>`, `-nogit`, `-dev`);
+* `<H>` = the first 16 hex digits of the SHA-256 of the installed `editor.png`; `<H2>` the same for `editor@2x.png`;
+* `<OG>` = `<P>/_/og/editor-<H>.png`; `<OG2>` = `<P>/_/og/editor-<H2>.png`;
+* `<TITLE>`, `<DESCRIPTION>` and `<ALT>` = the title, the description and the picture's alt text of the table under
+  "Texts" (`SITE_TITLE`, `SITE_DESCRIPTION`, `OG_IMAGE_ALT`).
+
+#### What is public
+
+| path (public host) | answer | `X-Robots-Tag` | `Cache-Control` |
+|---|---|---|---|
+| `GET /` signed out, or with a session the ACL no longer admits | the landing page, 200 | none (indexable) | `no-store` |
+| `GET /robots.txt` | text, below | `noindex, nofollow` | `public, max-age=3600` |
+| `GET /sitemap.xml` | XML, below | `noindex, nofollow` | `public, max-age=3600` |
+| `GET /favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark | none | `public, max-age=86400` |
+| `GET /_/og/editor-<16 hex>.png` | an editor screenshot of this release | none | `public, max-age=31536000, immutable` |
+| `GET /_/signin` (`auth: password` only) | the sign-in page with share tags, not indexable | `noindex, nofollow` | `no-store` |
+
+* These answers accept GET and HEAD only, and ignore the query string.
+* `/` with an admitted session still answers 302 `/<login>/`, as before.
+* **Every other answer of the public host is private** (Private answers, below).
+
+#### The landing page
+
+**What it is.**
+* Server-rendered by `pages.ts` (`landingPage`) with **no JavaScript**. Its only `<script>` is the JSON-LD data
+  block, which a browser never runs.
+* No web fonts and no external resources. One inline `<style>`.
+* Headers: `publicPageHeaders`, which is `plainPageHeaders` with:
+  * `content-security-policy: PUBLIC_PAGE_CSP`
+    (`default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+  * no `x-robots-tag`.
+* Every interpolated value is HTML-escaped.
+
+**The first paint is final.**
+* Colours follow `prefers-color-scheme` in CSS, so they are right from the first frame.
+* The picture's box is reserved by `width="1200" height="630"`, `aspect-ratio: 1200 / 630` and the editor's background
+  `#1f1f1f`. No layout shift.
+* Nothing is shown and then hidden, moved or replaced. The only change after the first paint is the picture loading
+  into its box.
+* Behind Cloudflare this holds only while nothing injects a script. The features that do are off (§13.9), and
+  `doctor`'s `e2e-public` checks the page as Cloudflare delivers it.
+
+**Structure, in document order.**
+* `<header class="top">`: one link `<a class="brand" href="/">`, holding the inline SVG mark (`aria-hidden="true"`)
+  and the text `halugraph`. It is not a heading.
+* `<main>`:
+  1. `<h1>`, the page's only h1. It contains "halugraph", and **no other heading does**. The e2e tests find the page
+     by `getByRole('heading', { name: 'halugraph' })`, which matches a substring and must match exactly one element.
+  2. `<p class="lede">`.
+  3. `<p class="cta">`: **the page's only sign-in link**,
+     `<a class="button" href="/_/auth/login?return=%2F" rel="nofollow">…</a>`, then `<span class="muted">`.
+     The e2e tests click it by its role and name, so a second sign-in link would make them ambiguous.
+  4. The picture, only when one is installed:
+     `<img class="shot" src="<OG>" srcset="<OG> 1200w, <OG2> 2400w" sizes="(min-width: 70rem) 68rem, calc(100vw - 2rem)" width="1200" height="630" alt="<ALT>" fetchpriority="high">`.
+     * `srcset` and `sizes` appear only when `editor@2x.png` is installed too.
+     * High-density screens then get the 2400 × 1260 picture, so the editor's small text stays sharp.
+  5. `<section class="how">`: an `<h2>` and an `<ol>` of three `<li>`.
+  6. `<section class="workspace">`: an `<h2>` and a `<p>`.
+* `<footer>`: the operator and backup notice as `<p class="muted">`, then `<p class="muted">halugraph <V></p>`.
+
+**Texts** (`LANDING_TEXT`). Password mode never says "GitHub", anywhere in the page, the tags or the JSON-LD
+(tested).
+
+| element | `auth: github` | `auth: password` |
+|---|---|---|
+| `<title>`, `og:title`, `twitter:title` | `halugraph — patch nodes, let an AI agent be the compiler` | same |
+| description (`<meta name="description">`, `og:description`, `twitter:description`, JSON-LD) | `A node editor for apps: wire nodes, describe each in plain words, and an AI coding agent turns the graph into a working web app.` | same |
+| h1 | `halugraph — patch nodes, let an AI agent be the compiler` | same |
+| lede | `halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code or Codex — writes the code, builds the app and shows it in the Preview.` | same |
+| sign-in link | `Sign in with GitHub` | `Sign in` |
+| next to it (muted) | `For invited users only.` | same |
+| `<ALT>` (the `img` alt, `og:image:alt`, `twitter:image:alt`) | `The halugraph editor: nodes wired together on a dark canvas, the node Library on the left, and the Inspector on the right with the selected node's action in plain words.` | same |
+| how h2 | `How it works` | same |
+| how 1 | `<strong>Patch.</strong> Drop nodes from the Library — buttons, sliders, sound, canvases, shaders — and wire them together.` | same |
+| how 2 | `<strong>Describe.</strong> Say in plain words what each node does, and attach a sketch, a screenshot or a sound where a picture says more.` | same |
+| how 3 | `<strong>Compile.</strong> Your agent writes the code and builds the app; the Preview shows it at once.` (once Publish ships, it appends `, and Publish puts it online for everyone`) | same |
+| workspace h2 | `Your own workspace` | same |
+| workspace text | `Each invited account gets a private workspace in the cloud: your projects, terminals, Claude Code and Codex, and browsers to test with. Push sends a project to your own GitHub repository.` | `Each account gets a private workspace in the cloud: your projects, terminals, Claude Code and Codex, and browsers to test with. Push sends a project to a git repository of yours.` |
+| footer notice | `Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.` | same |
+
+* The title is 56 characters, under the ≈60 that search results show.
+* The description is 128 characters, under the ≈155 that search results show.
+* "how 3" no longer says that a preview link opens on a phone: previews open only for their owner (§13.7).
+
+**Style.** The landing page uses the plain pages' tokens: `--bg` `#1e1e1e` / `#fafafa`, `--fg`, `--muted`, `--btn`.
+* `main` is at most 68rem wide with a 1rem side gutter; there is no horizontal scroll down to 360 px.
+* The picture has `display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid` a muted line
+  colour.
+* Below 40rem everything stacks in one column.
+* Must be checked visually in dark and light, at 1280 and 375 px wide.
+
+#### The share tags (landing page `<head>`, in this order)
+
+```html
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>halugraph — patch nodes, let an AI agent be the compiler</title>
+<meta name="description" content="<DESCRIPTION>">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<link rel="canonical" href="<P>/">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#1e1e1e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="halugraph">
+<meta property="og:locale" content="en_US">
+<meta property="og:title" content="<TITLE>">
+<meta property="og:description" content="<DESCRIPTION>">
+<meta property="og:url" content="<P>/">
+<meta property="og:image" content="<OG>">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="<ALT>">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="<TITLE>">
+<meta name="twitter:description" content="<DESCRIPTION>">
+<meta name="twitter:image" content="<OG>">
+<meta name="twitter:image:alt" content="<ALT>">
+<script type="application/ld+json"><JSON-LD></script>
+<style>…</style>
+```
+
+* `shareTags({publicUrl, ogImageUrl, page: 'landing'})` writes the lines from `description` to `twitter:image:alt`,
+  one tag per line, every attribute escaped; `pages.ts` writes the charset, the viewport, the `<title>`, the JSON-LD
+  and the style around them.
+* The `<html>` element is `<html lang="en">`.
+* **URLs:** canonical, `og:*` and `twitter:*` use absolute URLs from `public_url`. Icons use root-relative paths.
+* **Share tags always name the 1200 × 630 picture.** The 2× picture is only for the landing page's `srcset`.
+* **With no picture installed:**
+  * `og:image` and its four `og:image:*` tags, the two `twitter:image*` tags and the `<img>` are left out;
+  * `twitter:card` becomes `summary`.
+* **Link-preview caches** keep a page's tags for days. A new picture reaches them when they read the page again. Its
+  URL is new, so they never show old bytes under it. A release whose picture is unchanged keeps the URL, so caches do
+  not fetch it again.
+
+#### JSON-LD
+
+One line (`jsonLd`), `JSON.stringify` of the object below, with `<`, `>`, `&`, U+2028 and U+2029 written as
+`\u003c`, `\u003e`, `\u0026`, `\u2028` and `\u2029`, so it can neither end its element nor open a comment:
+
+```json
+{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"<P>/#website","name":"halugraph","url":"<P>/","inLanguage":"en"},{"@type":"WebApplication","@id":"<P>/#app","name":"halugraph","url":"<P>/","description":"<DESCRIPTION>","applicationCategory":"DeveloperApplication","operatingSystem":"Any","browserRequirements":"Requires JavaScript","softwareVersion":"<V>","image":"<OG>","screenshot":"<OG>"}]}
+```
+
+* `image` and `screenshot` appear only when a picture is installed.
+* The `WebSite` object lets search results show "halugraph" as the site name.
+* The application is a `WebApplication`, as for generated apps. It has no `offers` or ratings: halugraph has none, so
+  it makes no claim it cannot back.
+* The block is a data block (`type="application/ld+json"`). Browsers never run it, so the CSP's missing `script-src`
+  neither blocks nor reports it.
+
+#### Icons
+
+**The mark.** The halugraph mark already exists: the same picture is the data-URI favicon of `src/ui/index.html` and
+`src/dashboard/index.html`, and `Logo` in `src/dashboard/components.tsx`. It is drawn on a 24 × 24 viewBox:
+* a wire `M6 7C12 7 10 17 18 17`, stroke `#8a7cf0`, width 2, round caps;
+* then three rounded nodes (rx 2):
+  * (2, 4, 7 × 6), `#3794ff`;
+  * (15, 3, 7 × 6), `#8a7cf0`;
+  * (15, 14, 7 × 6), `#c586c0`.
+
+**The files.** They are generated once, by `node scripts/site-icons.mjs`, into the TypeScript module
+`src/cloud/gateway/siteIconData.ts`. It holds the SVG text and the PNG / ICO bytes as base64, under a "generated — do
+not edit" header.
+* The script renders the SVG with the repository's Playwright Chromium into a canvas at each size, writes plain PNGs
+  (filter 0, deflate) and wraps the 48 px one in an ICO.
+* The gateway only decodes the base64 at start. It has no rasteriser.
+* The repository gains no binary file and the build no step.
+
+| file | content | type |
+|---|---|---|
+| `/favicon.svg` | the mark as SVG, transparent | `image/svg+xml` (+ `content-security-policy: default-src 'none'`) |
+| `/favicon.ico` | an ICO with one 48 × 48 32-bit PNG image, transparent | `image/x-icon` |
+| `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` (iOS asks for both) | the same 180 × 180 RGB PNG: background `#1f1f1f` (iOS blackens transparency), the mark at 6 px per unit, centred | `image/png` |
+
+* **Tests** (`siteIcon.test.ts`, no browser):
+  * the SVG equals the data URI of both `index.html` files, compared after decoding and whitespace normalisation;
+  * the PNGs decode (inflate, filter 0) to the stated sizes;
+  * the pixel at each node's centre, taken from the rectangles parsed out of that SVG, has the node's colour (± 2
+    per channel). So a changed mark fails the test until the icons are regenerated.
+* **Headers:** every icon also sends `cross-origin-resource-policy: cross-origin` and `x-content-type-options: nosniff`.
+
+#### The sign-in page (`auth: password`)
+
+`GET /_/signin` still serves the dashboard build under its page CSP (§13.6). The gateway rewrites the cached template
+**once**, for this route only:
+* `<title>` becomes `Sign in — halugraph`, the same title `SignInPage` sets, so the tab title never changes.
+* **Right after the template's `<meta charset>`** (so the charset stays in the first 1024 bytes), it adds
+  `shareTags({…, page: 'signin'})`:
+  * `<meta name="description" content="<DESCRIPTION>">`
+  * `<meta name="robots" content="noindex">`
+  * the two `theme-color` tags
+  * `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`
+  * `og:type`, `og:site_name`, `og:locale`, `og:title` = `Sign in to halugraph` (`SIGN_IN_TEXT.title`, kept equal by a
+    test), `og:description`, `og:url` = `<P>/_/signin`, the `og:image*` tags
+  * the `twitter:*` tags, with the same title.
+* No canonical, no `color-scheme` tag, no icon link but the touch icon, and no JSON-LD.
+* Nothing scripted is added, so the inline-script hashes do not change.
+* Without a `<meta charset>` in the template the tags go right after `<head …>`, and with neither at the start
+  (`injectAfterCharset`; a charset in a comment, a script or an attribute value does not count); `replaceTitle`
+  replaces the first `<title>` only. The page `<title>` is `SIGN_IN_PAGE_TITLE`
+  of `server.ts`.
+
+**No theme flash** (every dashboard page, the sign-in page included):
+* The dashboard's `index.html` gains one inline script of one line, like the project UI's (`src/ui/index.html`). It
+  paints the stored `halugraph.theme` before React mounts (`light` → `#ffffff`, `dark` → `#1f1f1f`), and only when
+  one of those is stored: otherwise, and when storage throws, the stylesheet's `prefers-color-scheme` stays in charge
+  (`src/dashboard/indexHtml.test.ts`).
+* The gateway already allows the template's inline scripts by hash (§13.6), so the policy stays as strict.
+* The form then mounts into the page. Nothing is shown and then hidden.
+
+**robots.txt** allows `/_/signin`, so that Twitterbot, which obeys robots.txt, can build a card for a shared sign-in
+link. The `noindex` keeps the page out of search results.
+
+With `auth: github` there is no sign-in page: `/_/signin` stays 404. The landing page's link leads through
+`/_/auth/login` to GitHub, and robots.txt disallows `/_/auth/`.
+
+#### Private answers
+
+**Default deny.** In the public host's branch (`host.kind === 'public'`), before routing, the gateway sets
+`X-Robots-Tag: noindex, nofollow` (`NOINDEX`) on the answer, next to HSTS. That covers:
+* the gateway's JSON;
+* the dashboard and admin pages;
+* the project UI pages;
+* every plain page;
+* redirects (`/<login>/` → sign-in, the auth 302s, the preview hand-off's 302s);
+* static `/_/ui/` and `/_/dash/` files;
+* proxied project answers: §13.6's forced headers gain `x-robots-tag`, so a workspace cannot override it.
+
+**Exceptions.** Only the answers marked "none" in the table remove the header: the landing page, the icons and the
+og picture.
+
+**Other hosts.**
+* `www.` (301 to `public_url`) and other hosts (421) are unchanged.
+* Preview hosts already send `X-Robots-Tag: noindex, nofollow` on every answer (§13.7 Preview access, Response policy
+  of preview hosts).
+* **Published-site hosts (§13.13) must never get it:** a published site is public and may be indexed. Their pages
+  will use §13.13's `sitePageHeaders`, which are separate from `plainPageHeaders` and must stay so (`sitePageHeaders`
+  never spreads `plainPageHeaders`).
+* `plainPageHeaders` itself carries the header, so every page without script has it, the auth routes' error pages
+  and the gateway's pages on preview hosts included.
+* Plain pages keep `<meta name="robots" content="noindex">`.
+
+#### robots.txt and sitemap.xml (public host)
+
+`GET /robots.txt` → 200 `text/plain; charset=utf-8` (`robotsTxt`):
+
+```text
+# halugraph: the landing page and its picture are public; everything else needs a sign-in.
+User-agent: *
+Allow: /_/og/
+Disallow: /_/
+
+Sitemap: <P>/sitemap.xml
+```
+
+* With `auth: password`, `Allow: /_/signin` follows `Allow: /_/og/`.
+* **Rule order.** `Allow: /_/og/` comes before `Disallow: /_/`. That gives the right answer both for bots that take
+  the first match and for bots that take the longest match.
+* **No `Disallow: /`** with an `Allow: /$`. A parser without `$` support (RFC 9309 requires it, older bots lack it)
+  would then block the landing page itself. Here the worst such a parser can do is skip the picture.
+* **User paths are not listed.** `/<login>/…` answers signed-out crawlers with a 302 to `/_/auth/login`, which is
+  disallowed, plus `noindex`.
+* **What `Disallow` does not do.** A crawler never fetches a disallowed URL, so it never sees that URL's `noindex`.
+  A disallowed URL that is linked from elsewhere can still be listed as a bare address ("indexed, though blocked by
+  robots.txt"). This only affects URLs under `/_/`, which reveal nothing without a session.
+* **Lines Cloudflare adds.** With Cloudflare's managed robots.txt on, Cloudflare puts its own groups in front of
+  these lines (`User-agent: *` with `Content-Signal: …` and `Allow: /`, then `Disallow: /` groups for AI crawlers).
+  Under RFC 9309, groups for the same agent merge and the longest match wins, so this file's answers for its own paths
+  do not change: `Disallow: /_/` is longer than `Allow: /`. That setting is therefore the owner's choice, and `doctor`
+  checks what the file means rather than its exact text (`robotsVerdict`, doctor below). The preview hosts' file holds
+  against it too (Preview hosts, below), so the choice is free in the preview zone as well.
+
+`GET /sitemap.xml` → 200 `application/xml; charset=utf-8` (`sitemapXml`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url>
+    <loc><P>/</loc>
+    <image:image><image:loc><OG></image:loc></image:image>
+  </url>
+</urlset>
+```
+
+* The `<image:image>` element appears only when a picture is installed.
+* The URLs are XML-escaped.
+* There is no `lastmod`: the build records no date.
+
+#### Preview hosts
+
+* Every preview host answers `GET` / `HEAD /robots.txt` (exactly that path; any query) with 200
+  `text/plain; charset=utf-8` and `PREVIEW_ROBOTS_TXT`:
+
+  ```text
+  User-agent: *
+  Disallow: /
+  Disallow: /*
+  ```
+
+  * It is a **fixed public answer**, like the retiring worker (§13.7 Preview access, Every preview request). It comes
+    after the rate limit, the canonical host, the method and the service-worker step (a worker script requested at
+    `/robots.txt` still gets the retiring worker), and before every other check: the reserved `/_` paths, the
+    foreign-subresource check and the access cookie. So it is the same for every preview id and every visitor,
+    signed in or not, and it reads no store, no session and no workspace.
+  * It carries the preview response policy (`X-Robots-Tag: noindex, nofollow`, `nosniff`, `no-referrer` …) with one
+    exception: `Cache-Control: public, max-age=86400` instead of `private, no-store`. The text is the same for every
+    id and every visitor and says nothing private, so a shared cache may keep it. The deployment's cache rules still
+    bypass the cache for preview hosts (§13.7, §13.9).
+  * A build's own `robots.txt` is never served on a preview host.
+* Every other preview path is unchanged (§13.7).
+* **Why `Disallow: /*` too.** Cloudflare's managed robots.txt puts its own `User-agent: *` group, with `Allow: /`, in
+  front of the origin's file, and groups for the same agent merge. `Allow: /` would tie with `Disallow: /` alone, and
+  Allow wins a tie (RFC 9309; Google takes the least restrictive rule), which would open every preview host.
+  `Disallow: /*` matches the same paths and is longer (2 octets against 1), so it wins under RFC 9309 and Google's
+  longest-match rule. `Disallow: /` stays for parsers without wildcards. So managed robots.txt is the owner's choice in
+  the preview zone too, also where it is the public host's zone (ornio: `*.halugraph.com`), and `doctor`'s
+  `e2e-preview` evaluates the file as Cloudflare delivers it.
+* **Why a fixed answer.** Without it, a crawler's `/robots.txt` would get the 401 of any visitor without a cookie.
+  RFC 9309 (§2.3.1.3) and the large crawlers read a 4xx as "no robots.txt": everything allowed. They would then fetch
+  preview addresses only to be answered 401.
+* **What this does not promise.**
+  * Crawlers that obey robots.txt never fetch a preview, so they never see its `noindex`.
+  * A preview link that is posted publicly can still be listed in search results as a bare address. Rotating the
+    link (§13.7) is the remedy, not robots.txt.
+* **Link previews never show a build.** A link previewer holds no halugraph session.
+  * X, LinkedIn and Slack obey robots.txt, so they fetch nothing and show no card for a preview link.
+  * Facebook, Discord, iMessage and WhatsApp do not. They get the 401 page "Open this preview from halugraph"
+    (§13.7), like any visitor without a cookie.
+  * A card that matters belongs to a published site (§13.13), not to a preview.
+* Published sites on `<login>.<publish_domain>` will have their own robots.txt and sitemap (§13.13).
+
+#### Fetch Metadata and routing
+
+**Routing.**
+* The public files are matched by **exact path** in `handlePublic`, after the `bad-request` / `redirect` cases and
+  **before the session is read**, so a crawler's request never touches the session store. They are:
+  * `/robots.txt`, `/sitemap.xml`;
+  * `/favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png`;
+  * `/_/og/editor-*.png`.
+* `parseCloudPath` cannot confuse them with users: a login has no dot.
+* They have no rate limit, because the answers come from memory. A miss goes through the existing `not-found` bucket.
+
+**Fetch Metadata.**
+* `RequestFacts` gains an optional `isPublicFile`, which is additive. For GET/HEAD of a public file, §13.3's
+  `Sec-Fetch-Site` rule does not apply: a chat app's page may show the picture from its own origin.
+* Mutating methods still meet the Origin check first.
+* Everything else keeps the rule.
+
+#### The editor screenshot (og image)
+
+**Route.** `GET`/`HEAD /_/og/editor-<16 hex>.png` (`OG_PATH_RE`, matched against the path without its query):
+* **The hash of an installed picture** (`editor.png` or `editor@2x.png`) → **200** with its bytes. Headers:
+  * `content-type: image/png`, `content-length`;
+  * `cache-control: public, max-age=31536000, immutable`, for every release, `-dev` included;
+  * `x-content-type-options: nosniff`;
+  * `cross-origin-resource-policy: cross-origin`;
+  * HSTS over https;
+  * no `x-robots-tag`, no cookie.
+* **Any other 16-hex name** → 302 to the current `editor.png`'s path, with `cache-control: no-store` and no
+  `x-robots-tag`. A link-preview cache that kept an older picture's URL thus gets the current one.
+  * Never a 301: a rollback can make the older picture current again, and a cached 301 would then loop.
+  * The gateway keeps no older pictures.
+* **No picture installed**, or any other name under `/_/og/` → the 404 page.
+* Other methods → 405 `allow: GET, HEAD`.
+
+**Why the URL names the content.** `<H>` is the start of the picture's SHA-256. The URL changes exactly when the bytes
+change:
+* every new shot gets a new URL, so link-preview caches, Google and Cloudflare fetch it anew;
+* a release that falls back to the previous picture, and a rollback, keep that picture's URL, so caches do not fetch
+  it again;
+* a re-shot release (`release.sh --og`) gets a new URL;
+* no release name can come back with other bytes under the same URL.
+
+The release name stays visible in `og/source`, `doctor` and the landing page's footer.
+
+**Source.**
+* The files are `<og_dir>/editor.png` and, optionally, `<og_dir>/editor@2x.png`.
+* `og_dir` defaults to `<app>/og` **only when the gateway runs from the bundle**. On ornio that resolves to
+  `/opt/halugraph/releases/<V>/og`, the release's own folder, through `current`.
+* **Running from the sources** (tests, `npm run dev:cloud`) there is no default: no picture unless `--og-dir` is
+  given. So no local file can change a test's result.
+* `halugraph-cloud gateway --og-dir <dir>` and `halugraph-cloud dev --og-dir <dir>` set it.
+* The gateway reads the files **once at start**, hashes them and keeps them in memory. A release, a rollback and
+  `release.sh --og` restart the gateway.
+* **Accepted when** the file is a regular file (lstat, no symlink) and `sniffAsset` (`src/server/assetSniff.ts`) finds:
+  * `editor.png`: a PNG of 1200 × 630, at most 4 MiB;
+  * `editor@2x.png`: a PNG of 2400 × 1260, at most 8 MiB, and only when `editor.png` was accepted.
+* **Otherwise** the gateway logs `gateway: no link-preview picture (<reason>)`, or `gateway: no 2× picture (<reason>)`,
+  and runs without it. "The share tags" says what the pages then leave out.
+
+#### The screenshot script `deploy/workspace/og-shot.mjs`
+
+**What it is.** One plain ES module: Node ≥ 22, no imports from the repository, no dependencies besides Playwright,
+which it loads at run time.
+* It sits next to `playwright-check.cjs` because it also runs inside the candidate image.
+* It is **not** copied into the image: `release.sh` mounts it read-only, so workspace images do not carry it.
+
+**Usage.**
+
+```text
+node deploy/workspace/og-shot.mjs (--out <dir> | --stdout) [--scale 1|2] [--url <running halugraph>]
+     [--halugraph <bin/halugraph.js>] [--ui-dir <dir>] [--playwright <@playwright/test folder>]
+     [--graph examples/sketch-to-app] [--select app] [--timeout-ms 180000]
+```
+
+* **`--out <dir>`** writes `editor.png`, `editor@2x.png` and `shot.json` into `<dir>`. Each is written as
+  `<name>.tmp` and then renamed. By default it takes both scales from one server.
+* **`--stdout`** writes **one** PNG, of `--scale` (default 1), to stdout and nothing else. The release uses this mode.
+  * Everything else goes to stderr: progress lines, errors, and one line `og-shot: facts <JSON>`.
+  * The server's stdout and stderr are pipes og-shot reads; they are never inherited.
+* **`--playwright <folder>`** is loaded with `createRequire(<folder>/package.json)('@playwright/test')`, because ESM
+  `import()` does not take a package folder. By default it tries the script's own folder (the repository's copy),
+  then `/usr/local/lib/node_modules/@playwright/test` (the image's global copy).
+* **`--halugraph`** defaults to `<script>/../../bin/halugraph.js` when that exists, else
+  `/opt/halugraph/bin/halugraph.js`.
+* **Without `--url` it starts its own halugraph:**
+  * command: `node <halugraph> <tmp>/project --port 0 --no-open --no-terminal --name Examples [--ui-dir …]`, with
+    `stdin` a pipe it never writes;
+  * environment: a temp world (`HOME`, `HALUGRAPH_HOME`, an empty `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM=1`,
+    `HALUGRAPH_NO_TERMINAL=1`). `NODE_OPTIONS` passes through, so a test's preload reaches the server;
+  * it waits up to 60 s for `listening on <url>`. The project is created from the release's own `templates/project`.
+* **Stopping its server**, on success, failure, its time limit, SIGINT and SIGTERM:
+  1. `POST /api/shutdown` (JSON), then up to 10 s for the process to exit;
+  2. then the process tree is killed (POSIX: the process group, also after a clean exit, which reaches what the
+     server left in it; Windows: `taskkill /T /F /PID` only while the server still runs — after its exit the pid may
+     already be another process's, and `/T` would end that one's tree);
+  3. then the temp world is removed with `fs.rm({ recursive: true, force: true, maxRetries: 10 })`.
+
+  Windows has no SIGTERM, which is why the server is asked to stop first.
+* **Its browser** is closed with `browser.close()` for at most 10 s, then its process is killed; this comes before
+  the server is stopped.
+* **Exports, for tests:** `shootEditor({ browser, url, graph, select, scale })` → `{ png, facts }`; `DEFAULTS`;
+  `pngSize` (the self-check); `browserPid`; `treeKill(platform, exited)` (step 2's choice: `group`, `taskkill` or
+  none); `main(argv)` (the CLI, resolving with the exit code).
+
+**The scene.** It reuses `scripts/screenshots.mjs`'s ways of driving the editor (`open`, `showPanel`, `openGraph`,
+`select`; it cites them in a comment):
+1. **Browser:** Chromium headless.
+   * Context: viewport **1600 × 840 CSS px**, `colorScheme: 'dark'`, `reducedMotion: 'reduce'`, `locale: 'en-US'`,
+     `timezoneId: 'UTC'`.
+   * **deviceScaleFactor 0.75 for scale 1** (→ 1200 × 630), **1.5 for scale 2** (→ 2400 × 1260).
+   * Init script, on the server's origin only:
+     * `halugraph.theme` = `dark`
+     * `halugraph.tutorial.v1` = `dismissed`
+     * `halugraph.graph.minimap` = `0`
+     * `halugraph.graph.thumbnails` = `1`
+   * **Offline everywhere.** `context.route('**/*')` aborts every request whose origin is not the server's, in every
+     environment, so a local run behaves like the release's `--network none`. The blocked URLs (first 20) go into
+     the facts.
+2. **Open:** `goto(url)`; wait for `__halugraph.store.getState().ready === true` (20 s), then `document.fonts.ready`;
+   settle 400 ms.
+3. **Panels and graph:**
+   * `workbench.showPanel('library')`, `('inspector')`, `('history')`;
+   * `workbench.openGraph('examples/sketch-to-app')`;
+   * wait for `[data-tour="graph:<g>"] [data-testid="graph-canvas"] .react-flow__node`;
+   * `setSelection({ graph, nodes: ['app'], edges: [] })`.
+4. **Make room:** drag each horizontal dockview sash (`.dv-sash`, wider than tall) to 4 px above the viewport's bottom
+   edge. These are the one under the graph editor and the one between the Inspector and the Preview; dockview keeps
+   each zone's minimum height.
+5. **Fit:** click `[data-tour="graph:<g>"] .react-flow__controls-fitview`, settle 700 ms, then wait for the pictures:
+   * only `<img>` elements whose box intersects the viewport, for at most 5 s in all;
+   * the UI loads some images lazily (`loading="lazy"`), and those off screen never load, so they are not waited for;
+   * images still loading after 5 s are listed in the facts (`imagesPending`), and the shot goes on;
+   * then two animation frames.
+6. **Checks (any failure → exit 1, no picture written):**
+   * the graph canvas is at least 900 × 550 CSS px;
+   * its `.react-flow__node` count equals the graph's node count in the UI store;
+   * every node box lies inside the canvas;
+   * the viewport zoom is at least 0.5;
+   * the Inspector shows the selected node;
+   * no `pageerror` event. Console errors are recorded in the facts only.
+7. **Fonts:** through a CDP session, `CSS.getPlatformFontsForNode` on the selected node's title and on the
+   Inspector's first paragraph. The font families actually used, with their glyph counts, go into the facts. The UI
+   asks for Inter, then system fonts (`src/ui/theme.ts`); the image has only the fonts Playwright's dependencies
+   install.
+8. **Shoot:** `page.screenshot({ type: 'png', scale: 'device', animations: 'disabled', caret: 'hide' })`. The script
+   checks the result's signature and IHDR against the scale's size; this self-check is six lines, its own. Then:
+   * `--out`: writes the file; `shot.json` holds the scale-1 facts, with the scale-2 facts as `x2`;
+   * `--stdout`: writes the bytes to stdout, then the facts line to stderr.
+   * In both modes it prints `og-shot: wrote editor.png (1200×630, <bytes> bytes, <n> nodes, zoom <z>)` (at scale 2
+     `editor@2x.png (2400×1260, …)`) to stderr.
+   * **The facts:** `{graph, select, scale, nodes, zoom, canvas, bounds, viewport, deviceScaleFactor, png: {width,
+     height, bytes}, fonts, blocked, imagesPending, consoleErrors, playwright, browser, ms, serverPid?, browserPid}`.
+     `canvas` is the graph canvas's box `{x, y, width, height}` and `bounds` the nodes' union box, both in CSS px of
+     the viewport, so a test can see that the fitted graph is centred and fills the canvas.
+
+**Exit codes.** 0 = written; 1 = failed (`og-shot: <reason>` on stderr); 2 = usage (no mode or both, a `--scale`
+other than 1 or 2, a `--timeout-ms` under 1000, a `--url` that is not http(s)), before anything starts.
+
+**Determinism.** The pixels differ between runs: the commit hash in the status bar, the History date, and the fonts,
+which are whatever the machine has (the image's fonts on ornio, the developer's locally). Tests check structure,
+never bytes.
+
+**Why this graph and this scale.**
+* **The scale.** At 1200 × 630 and DSF 1, the fixed side panels (260 + 330 px) leave a 610 × 285 canvas.
+  At 1600 × 840 and DSF 0.75:
+  * the output is still exactly 1200 × 630;
+  * the canvas is 1010 × 616 after step 4;
+  * the 13 px UI text lands at about 10 px: legible on the landing page. Preview cards show the picture about 500 px
+    wide, where shapes and colours carry it.
+  * DSF 1.5 renders the same layout at twice the pixels for the landing page's `srcset`.
+* **The graph.** The examples with the most nodes fit only small:
+  * `examples/synth` (10 nodes, 1900 px wide) fits at zoom 0.40;
+  * `examples/audio-visualizer` (8 nodes) at 0.48.
+
+  `examples/sketch-to-app` fits at **0.60**. One picture shows the whole idea:
+  * nodes and coloured wires;
+  * plain-words actions;
+  * the App node holding a hand-drawn sketch, visible on the node and in the Inspector's Attachments;
+  * the Library and the Inspector.
+* **The bottom panel.** History stands in for Problems, which shows the starter `main.yml`'s "Output node app has no
+  incoming wires" warning.
+* **If the release renames this graph,** the e2e test fails first; the release then falls back (below).
+
+**Local use (development).**
+* `npm run build`, then `node deploy/workspace/og-shot.mjs --out /tmp/og`. It uses the repository's Playwright and
+  Chromium.
+* Then `halugraph-cloud dev --og-dir /tmp/og` shows the picture on the landing page.
+
+#### The release step (in `release.sh`, after the smoke test, before the tag and the `mv`)
+
+**Shape.**
+* `release.sh` now requires `deploy/workspace/og-shot.mjs` among the build files of step 1.
+* It reads `previous=$(readlink "$CURRENT")` before this step, and step 5 reuses it.
+* **The whole step is one function**, called as
+  `og_step "$candidate" "$tmp" "$tmp/og" || og_fallback "$tmp/og" "$previous" || die "cannot write $tmp/og/source"`.
+  * Under `set -e`, a function called on the left of `||` runs with errexit **off**. So every command in `og_step`
+    and its helpers (`og_shoot`, `og_capture`, `og_png_ok`, `og_finish`) ends in `|| return 1` (`|| true` where a
+    failure does not matter); `scripts/deploy-blocks.test.ts` checks each such line.
+  * Any failure in it falls back, and nothing in it can stop the release.
+* It prints `release: og: taking the editor screenshot (up to 9 min)` before it starts: the worst case, both runs
+  to their host limit plus `timeout`'s 30 s kill grace each (300 + 30 + 180 + 30 s).
+
+**1. Folders, root-owned only.**
+* `og_work="$RELEASES/.$name.og"`: `rm -rf`, then `install -d -m 0700`. It is never mounted into a container. Each
+  scale works in its own `0700` subfolder (`$og_work/1`, `$og_work/2`).
+* `$tmp/og`: `rm -rf`, then `install -d -m 0700`. Its modes are set at the end.
+
+**2. The screenshot container, once per scale** (`og_shoot <image> <og-shot.mjs on the host> <scale> <work dir>`). The
+smoke container's flags plus `--init`, `--shm-size 256m`, a name and **one read-only mount**. No host folder is
+writable from inside:
+
+```sh
+_og_container="hlg-og-$$-$_og_scale"
+docker rm -f "$_og_container" >/dev/null 2>&1 || true
+og_capture "$_og_dir" timeout -k 30 "$_og_limit" docker run --rm --name "$_og_container" --runtime runc --init \
+  --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size 256m --user 65534:65534 \
+  --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 1024 --memory 2g --env HOME=/tmp \
+  --mount "type=bind,source=$2,target=/og/og-shot.mjs,readonly" \
+  "$1" node /og/og-shot.mjs --stdout --scale "$_og_scale" --timeout-ms "$_og_ms" \
+  --halugraph /opt/halugraph/bin/halugraph.js --playwright /usr/local/lib/node_modules/@playwright/test || return 1
+docker rm -f "$_og_container" >/dev/null 2>&1 || true
+```
+
+* `$1` is the candidate image and `$2` the copy's own `deploy/workspace/og-shot.mjs` (`$tmp/deploy/workspace/og-shot.mjs`).
+
+* **`og_capture <dir> <command…>`** runs the command with stdout capped into `<dir>/png` and stderr capped into
+  `<dir>/log`, and records the exit status in `<dir>/status`:
+
+  ```sh
+  { { "$@" 2>&1 1>&3 3>&-; echo $? >"$_d/status"; } | head -c 65536 >"$_d/log"; } 3>&1 | head -c "$_cap" >"$_d/png"
+  ```
+
+  * The caps are the scale's limit plus one byte for the picture, and 64 KiB for the log.
+  * A runaway stream ends the container through SIGPIPE, and its oversize picture is refused.
+* **Streaming instead of a mount.**
+  * No host folder is owned by the container's user, so no other process running as nobody can swap a file between
+    the checks and the copy.
+  * It also works when dockerd remaps user namespaces.
+* **Time.** The host enforces it: `timeout -k 30` with 300 s for scale 1 and 180 s for scale 2. `docker run`
+  forwards the SIGTERM to the container, where `--init` passes it on. `docker rm -f` by name then removes a container
+  whose client was killed, or that dockerd left behind. og-shot's own limit, `--timeout-ms` set 30 s below the host's
+  (`_og_ms`), ends it first in the normal case, with its server and browser stopped cleanly. The limits are the
+  constants `OG_LIMIT_1=300` and `OG_LIMIT_2=180` at the top of `release.sh` (the stub tests rewrite them).
+* **Offline:** `--network none` keeps loopback, so Chromium reaches the server on 127.0.0.1.
+* **Unprivileged:** nobody, no capabilities, `no-new-privileges`. Playwright starts Chromium with `--no-sandbox`, as in
+  the smoke test.
+* **Read-only:** the only writable place is the tmpfs `/tmp`.
+* **`--mount`, not `-v`:** paths with `:` stay unambiguous. `$RELEASES` is fixed and `$name` is validated, so no
+  comma reaches the CSV. The container name uses `$$`, not `$name`, because a release name may contain `+`, which
+  Docker refuses in names.
+* **The image:** its own `/opt/halugraph` (the release's `dist/ui`, `templates/project`), its own Node and its own
+  Chromium (Playwright 1.63 in `/opt/ms-playwright`).
+* The prototype on the development machine took about 0.5 s for the server and 2.5 s for each shot.
+
+**3. Accept, or fall back.** All in `sh`, on root-owned files the container never had access to.
+* `og_png_ok <file> <width> <height> <max>` accepts a picture when:
+  * it is a regular file, not a symbolic link;
+  * it is 1024 B to `<max>` (`wc -c`);
+  * `od -An -tx1 -N24` equals the PNG signature, the IHDR chunk header and the width and height
+    (`89504e470d0a1a0a0000000d49484452`, then the two sizes as 8 hex digits each: `000004b000000276` for
+    1200 × 630, `00000960000004ec` for 2400 × 1260).
+* **Scale 1 exits 0 (`<dir>/status`) and its picture passes** → `mv` to `$tmp/og/editor.png`; `og/source` = `shot`.
+  * Then scale 2 runs the same way. If it passes, it becomes `og/editor@2x.png`. If not, the release prints
+    `release: og: warning: no 2× picture — the landing page uses the 1200 × 630 one` and goes on.
+  * The scale-1 facts line (the last `og-shot: facts <JSON>` of its log), with everything but printable ASCII removed
+    and cut to 4 KiB, becomes `og/shot.json`.
+  * Output: `release: og: editor screenshot taken (<bytes> bytes)`. Above 300 000 bytes it adds
+    `release: og: warning: the picture is <bytes> bytes; WhatsApp shows no picture above about 300 KB`.
+* **Otherwise (`og_fallback`), if the previous release's `og/editor.png` passes** → copy it, with its `editor@2x.png`
+  if that passes too, and its `shot.json`. `og/source` = `previous <name>`, where `<name>` is the release that took
+  the shot: an inherited `previous X` stays `previous X`.
+  Output: `release: warning: the editor screenshot failed — link previews keep the picture of <name>`.
+* **Otherwise** → no picture; `og/source` = `none`.
+  Output: `release: warning: the editor screenshot failed and no earlier release has one — link previews have no
+  picture until a shot succeeds (release.sh --og <name>)`.
+* `og_fallback` also guards each command (`|| true`). When copying the previous picture fails, it removes what it
+  copied and leaves `og/source` = `none`, with the output `release: warning: the editor screenshot failed and the
+  picture of <previous> could not be copied — link previews have no picture until a shot succeeds (release.sh --og
+  <name>)`. Only writing `og/source` itself can stop the release (`die "cannot write $tmp/og/source"`), which is the
+  same as any other copy failure in step 2.
+* After each container, the last 20 lines of its log are printed as `release: og: …`. Each line is cut to 300
+  characters, and every byte outside printable ASCII becomes `?`.
+* Then (`og_finish`) `rm -rf "$og_work"`, `chown -R root:root "$tmp/og"`, `chmod 0755 "$tmp/og"` and
+  `chmod 0644 "$tmp/og"/*`. `og_fallback` removes the work folder and the half-made `og/` first, and sets the same
+  owner and modes at its end.
+
+**Re-shooting an installed release: `release.sh --og <name>`.**
+* **What it checks:** root; a valid name; the folder `$RELEASES/<name>` exists, with `deploy/workspace/og-shot.mjs`
+  (older releases have none: refused); the image `halugraph-workspace:<name>` exists.
+* **What it does:** runs `og_step` with that image and that release's script into `$RELEASES/<name>/og.new`.
+* **On success:** it swaps `og.new` for `og` (`mv -T` the old one to `og.old`, `mv -T` the new one in, remove the
+  old) and prints `release: og: <release folder>/og replaced`. If `<name>` is current, it then restarts
+  `halugraph-gateway.service` only and checks `/_/health`.
+* **On failure:** it removes `og.new` and its work folder, changes nothing else and exits 1 (`release: the editor
+  screenshot failed — <release folder>/og is unchanged`). Here the operator asked for a picture, so a failure is an
+  error. There is no fallback in this mode.
+* The new picture has a new hash, so caches fetch it. The old URL answers 302 to it.
+
+**Why a failed shot does not fail the release.**
+* The picture is cosmetic, and a release often carries a fix that must not wait for it.
+* The browsers are already gated by the smoke test. What remains is the editor flow, which the e2e test catches before
+  a release, or a timeout on a loaded build machine.
+* **Nothing hides the failure:** the release says so, `og/source` records it, and `doctor` warns until a shot
+  succeeds.
+* **The fallback is the previous release's picture.** It is still the real editor, at most a few releases old, and
+  its URL does not change.
+* **`release.sh --og` repairs it** without a new release.
+* **There is no committed fallback picture.** It would go stale silently, which is exactly what the picture exists to
+  avoid. With nothing earlier, the pages leave the picture out.
+
+**Storage, retention, rollback.**
+* `og/editor.png`, `og/editor@2x.png`, `og/shot.json` and `og/source` live in the release folder
+  `/opt/halugraph/releases/<name>/og/`, root-owned, 0644 in a 0755 folder.
+* They are kept exactly as long as the release is: `release.sh` deletes no release.
+* `--rollback` changes nothing about them. The gateway restarts on the rolled-back release, reads its `og/`, and
+  serves that release's picture under its hash.
+* Nothing goes to `data_dir`.
+
+#### doctor
+
+| id | checks | result |
+|---|---|---|
+| `og-file` | `<app>/og/`: `editor.png`, `editor@2x.png`, `shot.json`, `source` (`<app>` = the release doctor runs from) | **pass:** `source` = `shot`, a 1200 × 630 PNG ≤ 4 MiB (read without following a link, sized by `sniffAsset`, as the gateway accepts it) and a 2400 × 1260 one; the detail names the sizes and the fonts of `shot.json`.<br>**warn:** no picture — no `og/`, `source` = `none`, no `editor.png`, or one the gateway refuses ("link previews and the landing page have no picture (…)"; fix: `sudo sh /opt/halugraph/current/deploy/ornio/release.sh --og <V>`).<br>**warn:** `previous <name>` ("the screenshot is <name>'s: this release's screenshot step failed"; same fix); any other `source` value (same fix).<br>**warn:** larger than 300 000 bytes ("WhatsApp shows no picture above about 300 KB").<br>**warn:** no `editor@2x.png`, or one the gateway skips ("high-density screens get the 1× picture"; same fix).<br>**fail:** `<app>` not traversable by others (`o+x`); `og/` not a root-owned folder, group- or other-writable, or not `o+x`; one of the four files not a regular root-owned file, group- or other-writable, or not readable by others (`o+r`) — the gateway reads them as another user (fix: `chown -R root:root <og> && chmod 0755 <app> <og> && chmod 0644 <og>/*`). |
+| `e2e-public` | `GET <P>/` without a cookie, through Cloudflare | 200; no `x-robots-tag`; `<link rel="canonical" href="<P>/">`; no `<script` but exactly one `type="application/ld+json"` block (none fails too: the gateway did not write it, or a rewrite stripped it); no `/cdn-cgi/` (a Cloudflare feature injects into the page: the fix names the §13.9 "off" list); when `og-file` found a picture, an `og:image` of the form `<P>/_/og/editor-<16 hex>.png` (none: restart the gateway, its journal names why it skipped the picture). |
+| | `GET /robots.txt` | **evaluated, not compared** (`robotsVerdict`, RFC 9309: the groups for an agent merge, else `*`'s; the longest match wins; Allow wins a tie). For `*`, Googlebot, Twitterbot, LinkedInBot, Slackbot-LinkExpanding, facebookexternalhit and Discordbot (`ROBOTS_AGENTS`): `/` and the og URL are allowed, and `/_/api/me` is disallowed. A `Sitemap: <P>/sitemap.xml` line is present. Lines the gateway did not write are named in the detail (at most 8); they are not a warning, because they are the owner's choice. |
+| | `GET /sitemap.xml` | 200, lists `<P>/`. |
+| | `/_/health` | carries `x-robots-tag: noindex, nofollow`, so the default deny survives Apache and Cloudflare. |
+| `e2e-og` | the landing page's `og:image` URL, fetched twice | 200; `image/png`; `sniffAsset` finds 1200 × 630; `cache-control` contains `immutable`; `cross-origin-resource-policy: cross-origin`; no `x-robots-tag`.<br>**warn:** its hash is not the start of the SHA-256 of `<app>/og/editor.png` ("the gateway serves another picture than this release holds"; fix: `sudo systemctl restart halugraph-gateway.service`).<br>**warn:** the second fetch is not a Cloudflare `HIT` (fix: add `halugraph.com/_/og/*` to the cache rule's exceptions, §13.9).<br>**skipped:** `og-file` found no picture, or the landing page names no `og:image` (`e2e-public` says why). |
+| `e2e-preview` (extended) | a random preview host's `/`, then its `/robots.txt` | `/` reaches the gateway: 401 (no cookie, §13.7), or 404 from a gateway before owner-only previews. robots.txt: 200, and `robotsVerdict` disallows `/` for `*`, also with Cloudflare's managed groups in front (fail fix: restart the gateway if it runs an older release, else remove the rule in front of it that replaces or extends the preview hosts' robots.txt). |
+
+* The URL comes from what the gateway serves, not from doctor's own build: doctor may run from another build than
+  the gateway's.
+* `DoctorDeps` gains an optional `readBytes(file, maxBytes)` and an optional `appRoot` (the release whose `og/` is
+  checked), which is additive. By default `readBytes` (`readBytesNoFollow`) opens the file with
+  `O_RDONLY | O_NOFOLLOW` and refuses anything but a regular file.
+* `doctor --json` adds the fact `og: {source, bytes, bytes2x?, fonts?, cfCacheStatus}`. `fonts` comes from
+  `og/shot.json`, read best effort.
+
+#### Not in this version
+
+* **Screenshots:**
+  * a light-theme screenshot or `<picture>` per colour scheme (one dark picture serves both);
+  * a composed card with text drawn over the screenshot (the title tags carry the words);
+  * screenshots from Firefox or WebKit;
+  * JPEG pictures (only if a PNG ever passes the 300 KB warning);
+  * Inter in the workspace image (`fonts-inter`), if the first release's picture shows a poor fallback font;
+  * keeping older pictures: their URLs get a 302.
+* **Pages and accounts:**
+  * other languages (`hreflang`);
+  * public profile or project pages: everything under `/<login>/` stays private;
+  * `twitter:site` and social accounts;
+  * analytics;
+  * search-console verification tags (the owner can use a DNS TXT record instead).
+* **Crawlers:** `llms.txt` and per-crawler rules (Cloudflare's AI-crawler settings are the owner's choice).
+* **Caching:** a cached landing page (it depends on the session cookie and stays `no-store`).
+* **Theme colour for Discord:** Discord uses the first `theme-color` (`#1e1e1e`) as its embed stripe. Changing that
+  would mean an extra tag that browsers might also apply. §13.12 records what Discord shows.
+* **Link previews of preview links:** a preview opens only for its owner (§13.7); a card for an app is Publish's.
 compile's app path); it is listed in `ServerState.diagnostics` (the Problems panel), carried in that
 compile event's `diagnostics`, and cleared with the compile's other diagnostics (`errors clear --compile`,
 or when the compile is deleted).

@@ -169,6 +169,11 @@ export interface CloudHarnessOptions {
    * default false: `<id>.hlgpv.localhost:<port>`, a separate site (spec §13.7, §13.11).
    */
   previewSameSite?: boolean;
+  /**
+   * *(spec §13.14)* The gateway's `ogDir`: the link-preview pictures (`editor.png`, `editor@2x.png`); `halugraph-cloud
+   * dev --og-dir`. Absent: the gateway's default (none from the sources); null: none.
+   */
+  ogDir?: string | null;
 }
 
 export interface HarnessResponse {
@@ -553,6 +558,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
         deps: { wsd: o.wrapWsd ? o.wrapWsd(wsd) : wsd },
         ...(o.uiDir !== undefined ? { uiDir: o.uiDir } : {}),
         ...(o.dashboardDir !== undefined ? { dashboardDir: o.dashboardDir } : {}),
+        ...(o.ogDir !== undefined ? { ogDir: o.ogDir } : {}),
         ...(o.idleIntervalMs !== undefined ? { idleIntervalMs: o.idleIntervalMs } : {}),
         ...(o.usageIntervalMs !== undefined ? { usageIntervalMs: o.usageIntervalMs } : {}),
         log,
@@ -822,7 +828,11 @@ export async function openProject(s: HarnessSession, slug: string, timeoutMs = 1
   }, timeoutMs);
 }
 
-/** A minimal UI build (index.html with a relative module script) and dashboard build in `root` → their folders. */
+/**
+ * A minimal UI build (index.html with a relative module script) and dashboard build in `root` → their folders. Each
+ * names its build in the title and again in the body: the password-mode sign-in page replaces the dashboard's title
+ * (spec §13.14), and the body still says which build a page came from.
+ */
 export async function makeFakeBuilds(root: string): Promise<{ uiDir: string; dashboardDir: string }> {
   const uiDir = path.join(root, 'ui');
   const dashboardDir = path.join(root, 'dashboard');
@@ -833,7 +843,7 @@ export async function makeFakeBuilds(root: string): Promise<{ uiDir: string; das
     await fsp.mkdir(path.join(dir, 'assets'), { recursive: true });
     await fsp.writeFile(
       path.join(dir, 'index.html'),
-      `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><script type="module" crossorigin src="./assets/app.js"></script></head><body><div id="root"></div></body></html>\n`,
+      `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><script type="module" crossorigin src="./assets/app.js"></script></head><body><div id="root" data-build="${title}"></div></body></html>\n`,
     );
     await fsp.writeFile(path.join(dir, 'assets', 'app.js'), 'export const app = 1;\n');
   }

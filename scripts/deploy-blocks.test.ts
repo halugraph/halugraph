@@ -16,7 +16,14 @@
  *   the real `acl passwd` / `acl check`. Opt-in `HALUGRAPH_TEST_SYSTEMD_USER=1`: the drop-ins under a real systemd
  *   (probe units in the user manager: without the drop-in 243/CREDENTIALS, with it the session key only).
  * - release.sh runs against stubs of docker / systemctl / curl in a temp folder (Linux only), and against a fake
- *   wsd on its admin socket for the volume-maintenance gate (it asks with the real node, as on the host).
+ *   wsd on its admin socket for the volume-maintenance gate (it asks with the real node, as on the host). Each run is
+ *   its own process group, ended whole if it hangs. HALUGRAPH_TEST_RELEASE_SHELL=/bin/bash runs them under bash.
+ * - *(spec §13.14)* release.sh step 4b, the editor screenshot: the stub docker plays og-shot.mjs (a good PNG, a wrong
+ *   size, oversize, text, nothing, a flood on either stream, a hang) and the release's flags, order, single read-only
+ *   mount, host time limit, capture caps, acceptance, fallback (to the previous release's picture, named by the
+ *   release that took it, through a chain), failures inside the step (chown, cp) and `--og <name>` are checked on the
+ *   files it leaves; a static test finds any command in the step's functions that could stop a release. The runbook's
+ *   step 7 quotes the step's output lines as release.sh prints them.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -25,6 +32,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
 import { parseAcl } from '../src/cloud/auth/acl';
 import { runAclCli, type CliIo } from '../src/cloud/auth/cli';
 import { verifyPasswordSync } from '../src/cloud/auth/passwords';
@@ -32,6 +40,7 @@ import { parseCloudConfig } from '../src/cloud/config';
 import type { WsdCore } from '../src/cloud/wsd/core';
 import { startWsd, type RunningWsd } from '../src/cloud/wsd/server';
 import { removeTree, spawnNodeWatched } from '../src/server/testSpawn';
+import { makeRng } from '../src/shared/testHelpers';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEPLOY = path.join(REPO, 'deploy', 'ornio');
@@ -930,6 +939,8 @@ describe('release.sh (static)', () => {
 
 interface Stubbed {
   root: string;
+  /** The screenshot stub's pictures (OG_FIXTURE_NAMES). */
+  og: string;
   script: string;
   build: string;
   log: string;
@@ -940,13 +951,43 @@ interface Stubbed {
 }
 
 const tmpDirs: string[] = [];
+/**
+ * The process groups of release.sh runs still going: each run is its own group, so a run that hangs is ended with
+ * everything it started (its pipeline's subshells, a stub container), never only its first process.
+ */
+const runningGroups = new Set<number>();
+const killGroup = (pgid: number) => {
+  try {
+    process.kill(-pgid, 'SIGKILL');
+  } catch {
+    // gone
+  }
+};
 afterAll(async () => {
+  for (const g of runningGroups) killGroup(g);
   await Promise.all(tmpDirs.map((d) => removeTree(d)));
 });
 
+/**
+ * The stubs on release.sh's PATH. docker: `build`, the smoke `run`, `image inspect`, `tag`; a `run` of og-shot.mjs (step
+ * 4b, spec §13.14) plays `STUB_OG_MODE_<scale>` (default ok: the PNG in `STUB_OG_PNG_<scale>`) after its facts line
+ * (with a raw ESC byte) on stderr and exits `STUB_OG_EXIT_<scale>`; `rm -f` of a container is logged. rm logs the size
+ * of every file of a `.og` work folder before it removes one (what the capture wrote); cp fails half-way into an og/
+ * folder with STUB_CP_FAIL=og, chown on an og/ path with STUB_CHOWN_FAIL=og; timeout is logged and is the real one.
+ */
 const STUBS: Record<string, string> = {
   id: 'if [ "$1" = -u ]; then echo "${STUB_UID:-0}"; else exec /usr/bin/id "$@"; fi',
-  chown: 'echo "chown $*" >> "$STUB_LOG"',
+  chown: 'echo "chown $*" >> "$STUB_LOG"; if [ "${STUB_CHOWN_FAIL:-}" = og ]; then case "$*" in */og*) echo "chown: changing ownership: Operation not permitted" >&2; exit 1 ;; esac; fi',
+  rm: [
+    'for a in "$@"; do case "$a" in */.*.og) if [ -d "$a" ]; then find "$a" -type f | sort | while IFS= read -r f; do echo "og-work $(wc -c < "$f" | tr -d " ") ${f#"$a"/}" >> "$STUB_LOG"; done; fi ;; esac; done',
+    'exec /bin/rm "$@"',
+  ].join('\n'),
+  cp: [
+    'for a in "$@"; do last=$a; done',
+    'if [ "${STUB_CP_FAIL:-}" = og ]; then case "$last" in */og/* | */og) echo "cp $*" >> "$STUB_LOG"; head -c 700 "$1" > "$last" 2>/dev/null; echo "cp: error writing \'$last\': No space left on device" >&2; exit 1 ;; esac; fi',
+    'exec /bin/cp "$@"',
+  ].join('\n'),
+  timeout: 'echo "timeout $1 $2 $3 $4 $5" >> "$STUB_LOG"; exec /usr/bin/timeout "$@"',
   // is-active: what release.sh asks when wsd's socket does not answer (stopped, starting, or stopping); "none": no output
   systemctl: 'echo "systemctl $*" >> "$STUB_LOG"; if [ "$1" = is-active ]; then [ "${STUB_WSD_STATE:-inactive}" = none ] || echo "${STUB_WSD_STATE:-inactive}"; [ "${STUB_WSD_STATE:-inactive}" = active ]; fi',
   sleep: 'exit 0',
@@ -954,15 +995,88 @@ const STUBS: Record<string, string> = {
   curl: 'echo "curl $*" >> "$STUB_LOG"; printf \'{"ok":true,"version":"%s"}\' "${STUB_HEALTH_VERSION:-$(basename "$(readlink "$STUB_CURRENT")")}"',
   docker: [
     'echo "docker $*" >> "$STUB_LOG"',
+    'case "$1 $*" in',
+    '  "run "*og-shot.mjs*)',
+    '    scale=; prev=; for a in "$@"; do [ "$prev" = --scale ] && scale=$a; prev=$a; done',
+    '    case "$scale" in 1 | 2) ;; *) echo "stub: no --scale" >&2; exit 9 ;; esac',
+    '    printf \'og-shot: starting halugraph (/opt/halugraph/bin/halugraph.js)\\nog-shot: facts {"scale":%s,"fonts":[{"family":"DejaVu Sans","glyphs":72}],"x":"\\033[31m"}\\n\' "$scale" >&2',
+    '    eval "mode=\\${STUB_OG_MODE_$scale:-ok} png=\\${STUB_OG_PNG_$scale:-} code=\\${STUB_OG_EXIT_$scale:-0}"',
+    '    case "$mode" in',
+    '      ok) cat "$png" ;;',
+    '      small | big) cat "$STUB_OG_DIR/$mode-$scale.png" ;;',
+    '      text) echo "og-shot: not a picture" ;;',
+    '      empty) ;;',
+    '      flood-out) cat /dev/zero ;;',
+    '      flood-err) cat "$png"; head -c 300000 /dev/zero >&2 || true ;;',
+    // busy until the host's timeout ends it (bounded at 60 s, so a broken timeout cannot leave it running)
+    '      hang) t=$(/bin/date +%s); while [ $(($(/bin/date +%s) - t)) -lt 60 ]; do :; done ;;',
+    '    esac',
+    '    exit "$code" ;;',
+    'esac',
     'case "$1" in',
     '  build) exit "${STUB_BUILD_EXIT:-0}" ;;',
-    // the smoke's lines in its order; the wrappers' --version lines as Playwright 1.63's x64 browsers print them (Chrome
+    '  rm) exit 0 ;;',
+    // the smoke's lines in its order (the browsers' lines through %b: real newlines, so release.sh reads the same under
+    // dash and bash); the wrappers' --version lines as Playwright 1.63's x64 browsers print them (Chrome
     // for Testing ends its line with a space; arm64 has Playwright's own Chromium build: "Chromium 153.0.8010.12")
-    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\nVersion 1.63.0\\n%s\\n%s\\n%s\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_CHROMIUM-Google Chrome for Testing 153.0.8010.12 }" "${STUB_SMOKE_FIREFOX-Mozilla Firefox 155.0}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
+    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\nVersion 1.63.0\\n%s\\n%s\\n%b\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_CHROMIUM-Google Chrome for Testing 153.0.8010.12 }" "${STUB_SMOKE_FIREFOX-Mozilla Firefox 155.0}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
     '  image) exit "${STUB_IMAGE_EXIT:-0}" ;;',
     'esac',
   ].join('\n'),
 };
+
+/** A real PNG (8-bit RGB, filter 0) of `width` × `height`: the editor's background with a seeded noise block (> 1 KiB). */
+function makePng(width: number, height: number, seed: number): Buffer {
+  const rng = makeRng(seed);
+  const stride = 1 + width * 3;
+  const raw = Buffer.alloc(stride * height, 0x1f);
+  for (let y = 0; y < height; y++) {
+    raw[y * stride] = 0; // filter: none
+    if (y < 96) for (let x = 0; x < 96 * 3; x++) raw[y * stride + 1 + x] = rng.int(256);
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+const MIB = 1024 * 1024;
+/**
+ * The screenshot stub's pictures: `shot-<scale>.png` (what a good shot prints), `other-<scale>.png` (another good shot),
+ * `small-<scale>.png` (1200 × 600, 2400 × 1200), `big-<scale>.png` (the right PNG header, past the cap), `heavy-1.png`
+ * (a good one of more than 300 000 bytes).
+ */
+let ogFixtureDir: Promise<string> | null = null;
+function ogFixtures(): Promise<string> {
+  ogFixtureDir ??= (async () => {
+    const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-release-og-')));
+    tmpDirs.push(dir);
+    const files: Record<string, Buffer> = {
+      'shot-1.png': makePng(1200, 630, 1),
+      'shot-2.png': makePng(2400, 1260, 2),
+      'other-1.png': makePng(1200, 630, 3),
+      'other-2.png': makePng(2400, 1260, 4),
+      'small-1.png': makePng(1200, 600, 5),
+      'small-2.png': makePng(2400, 1200, 6),
+      'big-1.png': Buffer.concat([makePng(1200, 630, 7), Buffer.alloc(4 * MIB)]),
+      'big-2.png': Buffer.concat([makePng(2400, 1260, 8), Buffer.alloc(8 * MIB)]),
+      // a good picture past WhatsApp's ~300 KB
+      'heavy-1.png': Buffer.concat([makePng(1200, 630, 9), Buffer.alloc(400_000)]),
+    };
+    for (const [name, bytes] of Object.entries(files)) await fsp.writeFile(path.join(dir, name), bytes);
+    return dir;
+  })();
+  return ogFixtureDir;
+}
 
 async function stubbed(): Promise<Stubbed> {
   const root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-release-')));
@@ -982,10 +1096,14 @@ async function stubbed(): Promise<Stubbed> {
     .replace('CURRENT=/opt/halugraph/current', `CURRENT='${host}/opt/current'`)
     .replace('CONFIG=/etc/halugraph/cloud.yaml', `CONFIG='${host}/etc/cloud.yaml'`)
     .replace('WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock', `WSD_ADMIN_SOCKET='${host}/run/admin.sock'`)
-    .replace('NODE=/usr/bin/node', `NODE='${process.execPath}'`);
+    .replace('NODE=/usr/bin/node', `NODE='${process.execPath}'`)
+    // the screenshot step's host time limits (spec §13.14: 300 s / 180 s), 3 s here
+    .replace('OG_LIMIT_1=300', 'OG_LIMIT_1=3')
+    .replace('OG_LIMIT_2=180', 'OG_LIMIT_2=3');
   expect(text).not.toContain('/opt/halugraph/releases\n');
   expect(text).not.toContain('/run/halugraph-wsd/admin.sock\n');
   expect(text).not.toContain('NODE=/usr/bin/node\n');
+  expect(text).not.toMatch(/^OG_LIMIT_[12]=(?!3$)/m);
   await fsp.mkdir(path.join(host, 'run'));
   await fsp.writeFile(script, text, { mode: 0o755 });
   // a build as `npm run build` + the copy of step 5 leave it
@@ -1002,6 +1120,7 @@ async function stubbed(): Promise<Stubbed> {
     'package.json': '{\n  "name": "halugraph",\n  "version": "0.1.0"\n}\n',
     'deploy/workspace/Dockerfile': 'FROM scratch\n',
     'deploy/workspace/versions.env': filledVersions(),
+    'deploy/workspace/og-shot.mjs': '// the screenshot script (mounted read-only into the screenshot container)\n',
     'deploy/ornio/release.sh': '#!/bin/sh\n',
   };
   for (const [rel, body] of Object.entries(files)) {
@@ -1009,27 +1128,46 @@ async function stubbed(): Promise<Stubbed> {
     await fsp.writeFile(path.join(build, rel), body);
   }
   await fsp.cp(path.join(DEPLOY, 'systemd'), path.join(build, 'deploy', 'ornio', 'systemd'), { recursive: true });
+  // the pictures the screenshot stub prints (real PNGs; the refused ones too), one folder for every test
+  const og = await ogFixtures();
   const log = path.join(root, 'calls.log');
   await fsp.writeFile(log, '');
   return {
     root,
+    og,
     script,
     build,
     log,
     wsdSocket: path.join(host, 'run', 'admin.sock'),
     run: (args, env = {}) =>
       new Promise((resolve) => {
-        const child = spawn('/bin/sh', [script, ...args], {
+        // /bin/sh (dash on Ubuntu, as on ornio); HALUGRAPH_TEST_RELEASE_SHELL=/bin/bash runs the same cases under bash
+        const child = spawn(process.env.HALUGRAPH_TEST_RELEASE_SHELL || '/bin/sh', [script, ...args], {
           cwd: root,
-          env: { PATH: `${bin}:/usr/bin:/bin`, HOME: root, LANG: 'C.UTF-8', STUB_LOG: log, STUB_CURRENT: path.join(host, 'opt', 'current'), ...env },
+          env: {
+            PATH: `${bin}:/usr/bin:/bin`,
+            HOME: root,
+            LANG: 'C.UTF-8',
+            STUB_LOG: log,
+            STUB_CURRENT: path.join(host, 'opt', 'current'),
+            STUB_OG_DIR: og,
+            STUB_OG_PNG_1: path.join(og, 'shot-1.png'),
+            STUB_OG_PNG_2: path.join(og, 'shot-2.png'),
+            ...env,
+          },
           stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true, // its own process group (see runningGroups)
         });
+        const pgid = child.pid!;
+        runningGroups.add(pgid);
         let out = '';
         child.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
         child.stderr.setEncoding('utf8').on('data', (d: string) => (out += d));
-        const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+        // before vitest's own 30 s: a hung run is ended here, with its whole group
+        const timer = setTimeout(() => killGroup(pgid), 25_000);
         child.on('close', (code) => {
           clearTimeout(timer);
+          runningGroups.delete(pgid);
           resolve({ code, out });
         });
       }),
@@ -1045,7 +1183,8 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const releases = path.join(s.root, 'host', 'opt', 'releases');
     const dest = path.join(releases, '0.1.0-abc1234');
     expect(fs.readdirSync(releases)).toEqual(['0.1.0-abc1234']); // no partial folder left
-    expect(fs.readdirSync(dest).sort()).toEqual(['bin', 'deploy', 'dist', 'package.json', 'templates']);
+    // the copied build and the release's editor screenshot (step 4b, below)
+    expect(fs.readdirSync(dest).sort()).toEqual(['bin', 'deploy', 'dist', 'og', 'package.json', 'templates']);
     expect(fs.readlinkSync(path.join(s.root, 'host', 'opt', 'current'))).toBe(dest);
     const calls = s.calls();
     const at = (re: RegExp) => calls.findIndex((c) => re.test(c));
@@ -1356,7 +1495,410 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(help.code).toBe(0);
     expect(help.out).toMatch(/release\.sh \[--force\] <dir>/);
     expect(help.out).toMatch(/--force/);
+    expect(help.out).toMatch(/release\.sh --og <name> +take the editor screenshot of an installed release again/);
     expect((await s.run([])).code).toBe(2);
     expect((await s.run(['--bogus'])).code).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// release.sh step 4b: the editor screenshot (spec §13.14), and release.sh --og <name>
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The PNG caps of release.sh (`og_png_ok`): 4 MiB for editor.png, 8 MiB for editor@2x.png. */
+const OG_CAP = { 1: 4 * MIB, 2: 8 * MIB } as const;
+const releasesOf = (s: Stubbed) => path.join(s.root, 'host', 'opt', 'releases');
+const ogOf = (s: Stubbed, name: string) => path.join(releasesOf(s), name, 'og');
+const currentOf = (s: Stubbed) => path.basename(fs.readlinkSync(path.join(s.root, 'host', 'opt', 'current')));
+const same = (a: string, b: string) => fs.readFileSync(a).equals(fs.readFileSync(b));
+const ogRuns = (calls: string[]) => calls.filter((c) => /^docker run .*og-shot\.mjs/.test(c));
+/** The next build is commit `sha` (release 0.1.0-<sha>). */
+const commit = (s: Stubbed, sha: string) => fsp.writeFile(path.join(s.build, 'dist', 'build-info.json'), `{"version": "0.1.0", "commit": "${sha}", "dirty": false}\n`);
+/** What the rm stub saw in the `.og` work folders it removed: `{ file: '1/png', bytes }`. */
+const workFiles = (calls: string[]) =>
+  calls.flatMap((c) => {
+    const m = /^og-work (\d+) (.+)$/.exec(c);
+    return m ? [{ file: m[2], bytes: Number(m[1]) }] : [];
+  });
+/** The shell function `name` of release.sh, its body's logical lines (continuations joined). */
+function shellFunction(text: string, name: string): string[] {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l === `${name}() {`);
+  expect(start, `${name}() in release.sh`).toBeGreaterThan(0);
+  const end = lines.findIndex((l, i) => i > start && l === '}');
+  return lines
+    .slice(start + 1, end)
+    .join('\n')
+    .replace(/\\\n\s*/g, ' ')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l !== '' && !l.startsWith('#'));
+}
+
+describe('release.sh step 4b (static): nothing in the screenshot step can stop a release', () => {
+  it('every install / chown / chmod / cp / mv / rm / docker / printf > line of og_step, its helpers and og_fallback ends in || return 1 or || true', () => {
+    const text = read('release.sh');
+    const names = [...text.matchAll(/^(og_[a-z_0-9]+)\(\) \{$/gm)].map((m) => m[1]);
+    // og_step, og_capture's caller (og_shoot), og_fallback and their helpers
+    expect(names).toEqual(expect.arrayContaining(['og_capture', 'og_png_ok', 'og_step', 'og_shoot', 'og_fallback', 'og_copy_previous', 'og_finish']));
+    const risky = /(^|[\s;&|({])(install|chown|chmod|cp|mv|rm|docker)\s|(^|[\s;&|({])printf\b.*>/;
+    let checked = 0;
+    for (const name of names.filter((n) => n !== 'og_capture')) {
+      for (const line of shellFunction(text, name)) {
+        if (!risky.test(line)) continue;
+        checked++;
+        expect(line, `${name}: ${line}`).toMatch(/\|\| (return 1|true)$/);
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(20);
+    // the step is called so that errexit is off inside it, and a failure falls back; only a failed og/source stops
+    expect(text).toContain('og_step "$candidate" "$tmp" "$tmp/og" || og_fallback "$tmp/og" "$previous" || die ');
+    // og_capture as spec §13.14 writes it: stdout capped into png, stderr capped into log, the status kept
+    expect(shellFunction(text, 'og_capture')).toContain('{ { "$@" 2>&1 1>&3 3>&-; echo $? >"$_d/status"; } | head -c 65536 >"$_d/log"; } 3>&1 | head -c "$_cap" >"$_d/png"');
+    // the host's limits (300 s / 180 s), og-shot's own 30 s below them; the image's paths
+    expect(text).toMatch(/^OG_LIMIT_1=300$/m);
+    expect(text).toMatch(/^OG_LIMIT_2=180$/m);
+    // og-shot's own --timeout-ms: 30 s below the host's limit there (270 000 / 150 000 ms; the 3 s of the stubs halve)
+    expect(shellFunction(text, 'og_shoot')).toContain('if [ "$_og_limit" -gt 60 ]; then _og_ms=$(((_og_limit - 30) * 1000)); else _og_ms=$((_og_limit * 500)); fi');
+  });
+
+  it('the progress line names the worst case: both runs to their host limit plus timeout\'s 30 s kill grace each — and the spec and the runbook quote it', () => {
+    const text = read('release.sh');
+    const limit = (n: 1 | 2) => Number(new RegExp(`^OG_LIMIT_${n}=(\\d+)$`, 'm').exec(text)![1]);
+    // og_shoot runs `timeout -k 30 <limit>` once per scale, one after the other
+    expect(shellFunction(text, 'og_shoot').join('\n')).toContain('timeout -k 30 "$_og_limit" docker run');
+    const minutes = Math.ceil((limit(1) + 30 + limit(2) + 30) / 60);
+    expect(minutes).toBe(9);
+    const line = `release: og: taking the editor screenshot (up to ${minutes} min)`;
+    expect(shellFunction(text, 'og_step')).toContain(`echo "${line}"`);
+    expect(specSection('13.14')).toContain(line);
+    expect(read('README.md')).toContain(line);
+  });
+});
+
+describe.skipIf(LINUX_ONLY)('release.sh step 4b: the editor screenshot against stubs (spec §13.14; cloud mode is Linux-only (spec §13))', () => {
+  it('takes both scales after the smoke and before the tag, each in a locked-down container with one read-only mount under a host time limit, and installs the pictures', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build]);
+    expect(r.code, r.out).toBe(0);
+    const calls = s.calls();
+    const runs = calls.flatMap((c, i) => (c.startsWith('docker run') ? [i] : []));
+    expect(runs).toHaveLength(3);
+    const [smoke, one, two] = runs;
+    expect(calls[smoke]).not.toContain('og-shot.mjs'); // the first docker run is still the smoke
+    const tag = calls.findIndex((c) => c.startsWith('docker tag'));
+    expect(smoke).toBeLessThan(one);
+    expect(one).toBeLessThan(two);
+    expect(two).toBeLessThan(tag);
+    const partial = path.join(releasesOf(s), '.0.1.0-abc1234.partial');
+    for (const [scale, i] of [[1, one], [2, two]] as const) {
+      const c = calls[i];
+      expect(c).toContain('--runtime runc --init --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m --shm-size 256m --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 1024 --memory 2g --env HOME=/tmp ');
+      expect(c.match(/ --mount /g)).toHaveLength(1);
+      expect(c).toContain(` --mount type=bind,source=${partial}/deploy/workspace/og-shot.mjs,target=/og/og-shot.mjs,readonly `);
+      expect(c).not.toMatch(/ (-v|--volume)[ =]/);
+      expect(c).toMatch(new RegExp(` halugraph-workspace:candidate-0\\.1\\.0-abc1234 node /og/og-shot\\.mjs --stdout --scale ${scale} --timeout-ms \\d+ --halugraph /opt/halugraph/bin/halugraph\\.js --playwright /usr/local/lib/node_modules/@playwright/test$`));
+      // named (Docker refuses a + in a name: the script's pid, not the release name), removed by name before and after
+      const name = new RegExp(`--name (hlg-og-\\d+-${scale}) `).exec(c)?.[1];
+      expect(name, c).toBeDefined();
+      expect(calls[i - 2]).toBe(`docker rm -f ${name}`);
+      expect(calls[i - 1]).toBe('timeout -k 30 3 docker run'); // the host's limit (3 s here, 300 / 180 s on ornio)
+      expect(calls[i + 1]).toBe(`docker rm -f ${name}`);
+    }
+    const og = ogOf(s, '0.1.0-abc1234');
+    expect(fs.readdirSync(og).sort()).toEqual(['editor.png', 'editor@2x.png', 'shot.json', 'source']);
+    expect(same(path.join(og, 'editor.png'), path.join(s.og, 'shot-1.png'))).toBe(true);
+    expect(same(path.join(og, 'editor@2x.png'), path.join(s.og, 'shot-2.png'))).toBe(true);
+    expect(fs.readFileSync(path.join(og, 'source'), 'utf8')).toBe('shot\n');
+    // the scale-1 facts line, printable ASCII only (the ESC byte is gone)
+    expect(fs.readFileSync(path.join(og, 'shot.json'), 'utf8')).toBe('{"scale":1,"fonts":[{"family":"DejaVu Sans","glyphs":72}],"x":"[31m"}\n');
+    // root-owned (chown is a stub here), 0644 in a 0755 folder
+    expect(calls).toContain(`chown -R root:root ${partial}/og`);
+    expect(fs.statSync(og).mode & 0o777).toBe(0o755);
+    for (const f of fs.readdirSync(og)) expect(fs.statSync(path.join(og, f)).mode & 0o777, f).toBe(0o644);
+    // no work or partial folder left
+    expect(fs.readdirSync(releasesOf(s))).toEqual(['0.1.0-abc1234']);
+    expect(r.out).toContain('release: og: taking the editor screenshot (up to 9 min)\n');
+    expect(r.out).toContain(`release: og: editor screenshot taken (${fs.statSync(path.join(og, 'editor.png')).size} bytes)\n`);
+    // each container's log, printable (ESC → ?)
+    expect(r.out).toContain('release: og: og-shot: facts {"scale":2,"fonts":[{"family":"DejaVu Sans","glyphs":72}],"x":"?[31m"}\n');
+    expect(r.out).not.toMatch(/warning/);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+  });
+
+  it('a picture past 300 000 bytes is installed with the WhatsApp warning', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build], { STUB_OG_PNG_1: path.join(s.og, 'heavy-1.png') });
+    expect(r.code, r.out).toBe(0);
+    const size = fs.statSync(path.join(s.og, 'heavy-1.png')).size;
+    expect(same(path.join(ogOf(s, '0.1.0-abc1234'), 'editor.png'), path.join(s.og, 'heavy-1.png'))).toBe(true);
+    expect(r.out).toContain(`release: og: warning: the picture is ${size} bytes; WhatsApp shows no picture above about 300 KB\n`);
+  });
+
+  it('only the 2× shot fails: the 1× picture is installed, no editor@2x.png, a warning, source shot', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build], { STUB_OG_MODE_2: 'small' });
+    expect(r.code, r.out).toBe(0);
+    const og = ogOf(s, '0.1.0-abc1234');
+    expect(fs.readdirSync(og).sort()).toEqual(['editor.png', 'shot.json', 'source']);
+    expect(fs.readFileSync(path.join(og, 'source'), 'utf8')).toBe('shot\n');
+    expect(r.out).toContain('release: og: warning: no 2× picture — the landing page uses the 1200 × 630 one\n');
+    expect(r.out).toMatch(/release: og: editor screenshot taken/);
+  });
+
+  it('the first release whose shot fails: no picture (source none), says so, and is installed and switched (exit 0); no 2× run', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build], { STUB_OG_EXIT_1: '1' });
+    expect(r.code, r.out).toBe(0);
+    const og = ogOf(s, '0.1.0-abc1234');
+    expect(fs.readdirSync(og)).toEqual(['source']);
+    expect(fs.readFileSync(path.join(og, 'source'), 'utf8')).toBe('none\n');
+    expect(r.out).toContain('release: warning: the editor screenshot failed and no earlier release has one — link previews have no picture until a shot succeeds (release.sh --og 0.1.0-abc1234)\n');
+    expect(r.out).not.toMatch(/editor screenshot taken/);
+    expect(ogRuns(s.calls())).toHaveLength(1);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+    expect(s.calls()).toContain('systemctl restart halugraph-gateway.service');
+    expect(fs.readdirSync(releasesOf(s))).toEqual(['0.1.0-abc1234']);
+  });
+
+  it('a failed shot keeps the previous release\'s pictures, named by the release that took them — also through a chain', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0); // A takes a shot
+    await commit(s, 'bbbbbbb');
+    const b = await s.run([s.build], { STUB_OG_EXIT_1: '1' });
+    expect(b.code, b.out).toBe(0);
+    const [a, bOg] = [ogOf(s, '0.1.0-abc1234'), ogOf(s, '0.1.0-bbbbbbb')];
+    expect(fs.readdirSync(bOg).sort()).toEqual(['editor.png', 'editor@2x.png', 'shot.json', 'source']);
+    for (const f of ['editor.png', 'editor@2x.png', 'shot.json']) expect(same(path.join(bOg, f), path.join(a, f)), f).toBe(true);
+    expect(fs.readFileSync(path.join(bOg, 'source'), 'utf8')).toBe('previous 0.1.0-abc1234\n');
+    expect(b.out).toContain('release: warning: the editor screenshot failed — link previews keep the picture of 0.1.0-abc1234\n');
+    expect(currentOf(s)).toBe('0.1.0-bbbbbbb');
+    // C fails too: the picture is still A's, and so is the name (not B, which only inherited it)
+    await commit(s, 'ccccccc');
+    const c = await s.run([s.build], { STUB_OG_MODE_1: 'text' });
+    expect(c.code, c.out).toBe(0);
+    expect(fs.readFileSync(path.join(ogOf(s, '0.1.0-ccccccc'), 'source'), 'utf8')).toBe('previous 0.1.0-abc1234\n');
+    expect(same(path.join(ogOf(s, '0.1.0-ccccccc'), 'editor.png'), path.join(a, 'editor.png'))).toBe(true);
+    expect(c.out).toContain('link previews keep the picture of 0.1.0-abc1234\n');
+    expect(fs.readdirSync(releasesOf(s)).sort()).toEqual(['0.1.0-abc1234', '0.1.0-bbbbbbb', '0.1.0-ccccccc']);
+  });
+
+  it('refuses a wrong size, a non-PNG, an empty or oversize picture and a flooding stream — falls back, and never writes more than the cap', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    let n = 0;
+    for (const mode of ['small', 'big', 'text', 'empty', 'flood-out']) {
+      const sha = `${(++n).toString(16)}aaaaaa`;
+      await commit(s, sha);
+      const before = s.calls().length;
+      const r = await s.run([s.build], { STUB_OG_MODE_1: mode });
+      expect(r.code, `${mode}: ${r.out}`).toBe(0);
+      expect(fs.readFileSync(path.join(ogOf(s, `0.1.0-${sha}`), 'source'), 'utf8'), mode).toBe('previous 0.1.0-abc1234\n');
+      expect(same(path.join(ogOf(s, `0.1.0-${sha}`), 'editor.png'), path.join(s.og, 'shot-1.png')), mode).toBe(true);
+      const calls = s.calls().slice(before);
+      expect(ogRuns(calls), mode).toHaveLength(1); // no 2× run after a refused 1× picture
+      const work = workFiles(calls);
+      expect(work.map((w) => w.file).sort(), mode).toEqual(['1/log', '1/png', '1/status']);
+      for (const w of work) expect(w.bytes, `${mode} ${w.file}`).toBeLessThanOrEqual(w.file.endsWith('png') ? OG_CAP[1] + 1 : 65536);
+      if (mode === 'flood-out' || mode === 'big') expect(work.find((w) => w.file === '1/png')!.bytes, mode).toBe(OG_CAP[1] + 1);
+    }
+    expect(fs.readdirSync(releasesOf(s)).filter((f) => f.startsWith('.'))).toEqual([]);
+  });
+
+  it('a flooding stderr is cut at 64 KiB, and a valid picture on stdout is still accepted', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build], { STUB_OG_MODE_1: 'flood-err', STUB_OG_MODE_2: 'flood-err' });
+    expect(r.code, r.out).toBe(0);
+    const og = ogOf(s, '0.1.0-abc1234');
+    expect(fs.readFileSync(path.join(og, 'source'), 'utf8')).toBe('shot\n');
+    expect(same(path.join(og, 'editor@2x.png'), path.join(s.og, 'shot-2.png'))).toBe(true);
+    const logs = workFiles(s.calls()).filter((w) => w.file.endsWith('/log'));
+    expect(logs.map((w) => w.bytes)).toEqual([65536, 65536]);
+    // the log's lines are printed made printable and cut to 300 characters
+    for (const line of r.out.split('\n').filter((l) => l.startsWith('release: og: '))) expect(line.length, line.slice(0, 80)).toBeLessThanOrEqual('release: og: '.length + 300);
+    expect(r.out).toContain(`release: og: ${'?'.repeat(300)}\n`);
+  });
+
+  it('a hanging container is ended by the host time limit, removed by name, and the release falls back and finishes', async () => {
+    const s = await stubbed();
+    const t0 = performance.now();
+    const r = await s.run([s.build], { STUB_OG_MODE_1: 'hang' });
+    expect(r.code, r.out).toBe(0);
+    expect(performance.now() - t0).toBeLessThan(25_000);
+    expect(fs.readFileSync(path.join(ogOf(s, '0.1.0-abc1234'), 'source'), 'utf8')).toBe('none\n');
+    const calls = s.calls();
+    const run = calls.findIndex((c) => /^docker run .*og-shot\.mjs/.test(c));
+    const name = /--name (hlg-og-\d+-1) /.exec(calls[run])![1];
+    expect(calls.slice(run + 1)).toContain(`docker rm -f ${name}`);
+    expect(ogRuns(calls)).toHaveLength(1);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+  });
+
+  it('a failing chown inside the step falls back: the release installs and switches (exit 0), source none, no picture left', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build], { STUB_CHOWN_FAIL: 'og' });
+    expect(r.code, r.out).toBe(0);
+    expect(fs.readdirSync(ogOf(s, '0.1.0-abc1234'))).toEqual(['source']);
+    expect(fs.readFileSync(path.join(ogOf(s, '0.1.0-abc1234'), 'source'), 'utf8')).toBe('none\n');
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+    expect(r.out).toMatch(/release: warning: the editor screenshot failed/);
+    expect(fs.readdirSync(releasesOf(s))).toEqual(['0.1.0-abc1234']);
+  });
+
+  it('a failing cp of the previous picture (after a failed shot): source none, no half-copied picture, the release installs (exit 0)', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'bbbbbbb');
+    const r = await s.run([s.build], { STUB_OG_EXIT_1: '1', STUB_CP_FAIL: 'og' });
+    expect(r.code, r.out).toBe(0);
+    expect(s.calls().some((c) => c.startsWith('cp ') && c.includes('/og/editor.png'))).toBe(true); // it was tried
+    expect(fs.readdirSync(ogOf(s, '0.1.0-bbbbbbb'))).toEqual(['source']);
+    expect(fs.readFileSync(path.join(ogOf(s, '0.1.0-bbbbbbb'), 'source'), 'utf8')).toBe('none\n');
+    expect(r.out).toContain('release: warning: the editor screenshot failed and the picture of 0.1.0-abc1234 could not be copied — link previews have no picture until a shot succeeds (release.sh --og 0.1.0-bbbbbbb)\n');
+    expect(currentOf(s)).toBe('0.1.0-bbbbbbb');
+  });
+
+  it('a failed smoke runs no screenshot container and leaves no release and no work folder', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build], { STUB_RUN_EXIT: '1' });
+    expect(r.code).toBe(1);
+    expect(s.calls().filter((c) => c.startsWith('docker run'))).toHaveLength(1);
+    expect(fs.readdirSync(releasesOf(s))).toEqual(['.0.1.0-abc1234.partial']); // as before: a rerun replaces it
+    expect(fs.existsSync(path.join(releasesOf(s), '.0.1.0-abc1234.og'))).toBe(false);
+  });
+
+  it('a build without deploy/workspace/og-shot.mjs is refused in step 1, before docker or systemctl', async () => {
+    const s = await stubbed();
+    await fsp.rm(path.join(s.build, 'deploy', 'workspace', 'og-shot.mjs'));
+    const r = await s.run([s.build]);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/deploy\/workspace\/og-shot\.mjs is missing/);
+    expect(s.calls().filter((c) => /^(docker|systemctl)/.test(c))).toEqual([]);
+  });
+
+  it('--rollback runs no screenshot: each release keeps and serves its own og/', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'bbbbbbb');
+    expect((await s.run([s.build], { STUB_OG_PNG_1: path.join(s.og, 'other-1.png') })).code).toBe(0);
+    const before = s.calls().length;
+    const back = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(back.code, back.out).toBe(0);
+    expect(s.calls().slice(before).filter((c) => c.startsWith('docker run'))).toEqual([]);
+    expect(same(path.join(ogOf(s, '0.1.0-abc1234'), 'editor.png'), path.join(s.og, 'shot-1.png'))).toBe(true);
+    expect(same(path.join(ogOf(s, '0.1.0-bbbbbbb'), 'editor.png'), path.join(s.og, 'other-1.png'))).toBe(true);
+  });
+
+  it('--og <name> takes the picture of an installed release again: the current one restarts only the gateway, an older one nothing; a failure changes nothing (exit 1)', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    const og = ogOf(s, '0.1.0-abc1234');
+    // the current release: og/ replaced, then only the gateway restarts, then its health
+    let before = s.calls().length;
+    const again = await s.run(['--og', '0.1.0-abc1234'], { STUB_OG_PNG_1: path.join(s.og, 'other-1.png'), STUB_OG_PNG_2: path.join(s.og, 'other-2.png') });
+    expect(again.code, again.out).toBe(0);
+    let calls = s.calls().slice(before);
+    expect(ogRuns(calls).map((c) => /--scale (\d)/.exec(c)![1])).toEqual(['1', '2']);
+    expect(ogRuns(calls)[0]).toContain(' halugraph-workspace:0.1.0-abc1234 node /og/og-shot.mjs ');
+    expect(ogRuns(calls)[0]).toContain(`source=${path.join(releasesOf(s), '0.1.0-abc1234')}/deploy/workspace/og-shot.mjs,`);
+    expect(calls.filter((c) => c.startsWith('systemctl'))).toEqual(['systemctl restart halugraph-gateway.service']);
+    expect(calls.findIndex((c) => c.startsWith('curl'))).toBeGreaterThan(calls.indexOf('systemctl restart halugraph-gateway.service'));
+    expect(fs.readdirSync(og).sort()).toEqual(['editor.png', 'editor@2x.png', 'shot.json', 'source']);
+    expect(same(path.join(og, 'editor.png'), path.join(s.og, 'other-1.png'))).toBe(true);
+    expect(same(path.join(og, 'editor@2x.png'), path.join(s.og, 'other-2.png'))).toBe(true);
+    expect(fs.readFileSync(path.join(og, 'source'), 'utf8')).toBe('shot\n');
+    expect(fs.readdirSync(path.join(releasesOf(s), '0.1.0-abc1234')).sort()).toEqual(['bin', 'deploy', 'dist', 'og', 'package.json', 'templates']);
+    expect(fs.readdirSync(releasesOf(s))).toEqual(['0.1.0-abc1234']);
+    expect(again.out).toMatch(/release: og: editor screenshot taken/);
+    // an older release: nothing restarts
+    await commit(s, 'bbbbbbb');
+    expect((await s.run([s.build])).code).toBe(0);
+    before = s.calls().length;
+    const older = await s.run(['--og', '0.1.0-abc1234']);
+    expect(older.code, older.out).toBe(0);
+    calls = s.calls().slice(before);
+    expect(calls.filter((c) => c.startsWith('systemctl') || c.startsWith('curl'))).toEqual([]);
+    expect(same(path.join(og, 'editor.png'), path.join(s.og, 'shot-1.png'))).toBe(true);
+    // a failure: exit 1, og/ unchanged, nothing restarted, nothing left over
+    const failures: Record<string, string>[] = [{ STUB_OG_EXIT_1: '1' }, { STUB_OG_MODE_1: 'small', STUB_OG_PNG_1: path.join(s.og, 'other-1.png') }, { STUB_CHOWN_FAIL: 'og', STUB_OG_PNG_1: path.join(s.og, 'other-1.png') }];
+    for (const env of failures) {
+      before = s.calls().length;
+      const failed = await s.run(['--og', '0.1.0-bbbbbbb'], env);
+      expect(failed.code, `${JSON.stringify(env)}: ${failed.out}`).toBe(1);
+      expect(failed.out).toMatch(/the editor screenshot failed — .*0\.1\.0-bbbbbbb\/og is unchanged/);
+      expect(same(path.join(ogOf(s, '0.1.0-bbbbbbb'), 'editor.png'), path.join(s.og, 'shot-1.png'))).toBe(true);
+      expect(s.calls().slice(before).filter((c) => c.startsWith('systemctl'))).toEqual([]);
+      expect(fs.readdirSync(path.join(releasesOf(s), '0.1.0-bbbbbbb')).sort()).toEqual(['bin', 'deploy', 'dist', 'og', 'package.json', 'templates']);
+      expect(fs.readdirSync(releasesOf(s)).sort()).toEqual(['0.1.0-abc1234', '0.1.0-bbbbbbb']);
+    }
+  });
+
+  it('--og refuses an invalid name, a missing release, a release without og-shot.mjs and a missing image — before any container', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    const before = s.calls().length;
+    for (const [args, re] of [
+      [['--og', '../0.1.0-abc1234'], /not a release name/],
+      [['--og'], /usage: release\.sh --og/],
+      [['--og', '0.1.0-fffffff'], /no release .*0\.1\.0-fffffff/],
+    ] as const) {
+      const r = await s.run([...args]);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out, args.join(' ')).toMatch(re);
+    }
+    const notRoot = await s.run(['--og', '0.1.0-abc1234'], { STUB_UID: '1000' });
+    expect(notRoot.out).toMatch(/run me as root/);
+    const noImage = await s.run(['--og', '0.1.0-abc1234'], { STUB_IMAGE_EXIT: '1' });
+    expect(noImage.code).toBe(1);
+    expect(noImage.out).toMatch(/the image halugraph-workspace:0\.1\.0-abc1234 is gone/);
+    await fsp.rm(path.join(releasesOf(s), '0.1.0-abc1234', 'deploy', 'workspace', 'og-shot.mjs'));
+    const old = await s.run(['--og', '0.1.0-abc1234']);
+    expect(old.code).toBe(1);
+    expect(old.out).toMatch(/has no deploy\/workspace\/og-shot\.mjs/);
+    expect(s.calls().slice(before).filter((c) => c.startsWith('docker run') || c.startsWith('systemctl'))).toEqual([]);
+    expect(fs.readFileSync(path.join(ogOf(s, '0.1.0-abc1234'), 'source'), 'utf8')).toBe('shot\n');
+  });
+});
+
+describe('the runbook on the editor screenshot and the public pages (deploy/ornio/README.md, spec §13.14)', () => {
+  const text = read('README.md');
+  const step = (n: string) => {
+    const at = text.indexOf(`\n## ${n}. `);
+    expect(at, `step ${n}`).toBeGreaterThan(0);
+    return text.slice(at, text.indexOf('\n## ', at + 1));
+  };
+
+  it('step 7: what the release prints for the screenshot — each line as release.sh writes it — and how to take it again (--og)', () => {
+    const script = read('release.sh');
+    const quoted = [...step('7').matchAll(/^(release: (?:og|warning).*)$/gm)].map((m) => m[1].replace(/\s+#.*$/, ''));
+    expect(quoted.length).toBeGreaterThanOrEqual(6);
+    for (const q of quoted) {
+      // the variable parts are written <…>; every literal part is in release.sh
+      for (const part of q.split(/<[^>]+>/).map((p) => p.trim()).filter((p) => p.length > 3)) expect(script, q).toContain(part);
+    }
+    expect(quoted.some((q) => q.startsWith('release: og: taking the editor screenshot'))).toBe(true);
+    expect(quoted.some((q) => q.startsWith('release: warning: the editor screenshot failed — link previews keep the picture of'))).toBe(true);
+    expect(step('7')).toContain('sudo sh /opt/halugraph/current/deploy/ornio/release.sh --og <version>-<sha7>');
+    // after a release, the previewers that do not refresh by themselves
+    expect(step('7')).toMatch(/Sharing Debugger/);
+    expect(step('7')).toMatch(/Post Inspector/);
+  });
+
+  it('step 8: /_/og/ is cached, the features that inject scripts are off, managed robots.txt is the owner\'s choice in both zones', () => {
+    const s8 = step('8').replace(/\s+/g, ' '); // (prose wraps)
+    expect(s8).toContain('starts_with(http.request.uri.path, "/_/og/")');
+    for (const s of ["Web Analytics' automatic setup", 'Zaraz', 'JavaScript detections', 'managed robots.txt']) expect(s8, s).toContain(s);
+    // the preview hosts' Disallow: /* outranks Cloudflare's Allow: /, so the setting is free in the preview zone too
+    // (on ornio the public host's zone): no rule keeps it off there
+    expect(s8).toMatch(/managed robots\.txt and its AI-crawler settings are the owner's choice in both zones/);
+    expect(s8).toContain('Disallow: /*');
+    expect(s8).not.toMatch(/keep managed robots\.txt \*\*off\*\*/);
+  });
+
+  it('step 10: the landing page, robots.txt, the picture and a preview host\'s robots.txt are checked read-only', () => {
+    const block = runbookBlocks().find((b) => b.section.startsWith('10.') && /robots\.txt/.test(b.body));
+    expect(block, 'a step 10 block with robots.txt').toBeDefined();
+    expect(block!.body).not.toMatch(/^\s*sudo\s/m);
+    for (const s of ['curl -sI https://halugraph.com/ ', 'curl -s https://halugraph.com/robots.txt', 'og:image', 'halugraph-preview.com/robots.txt']) expect(block!.body, s).toContain(s);
   });
 });

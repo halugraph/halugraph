@@ -35,7 +35,7 @@ import { chromium } from '@playwright/test';
 
 register();
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const { pageCsp, uiPageHeaders } = await import(join(REPO, 'src', 'cloud', 'gateway', 'csp.ts'));
+const { inlineScriptHashes, pageCsp, uiPageHeaders } = await import(join(REPO, 'src', 'cloud', 'gateway', 'csp.ts'));
 
 const USAGE = `usage: node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844]
                                          [--dash-dir <built dashboard>] [--only <regex>]`;
@@ -217,9 +217,11 @@ function startMock(dashDir) {
     });
   const page = (res) => {
     const publicUrl = `http://hlg.localhost:${port}`;
-    const csp = pageCsp({ publicUrl, previewDomain: 'hlgpv.localhost', previewPort: port, scriptPath: '/_/dash/', scriptHashes: [] });
+    const html = readFileSync(join(dashDir, 'index.html'), 'utf8');
+    // the gateway allows the template's inline script (the theme painter) by its hash, as here
+    const csp = pageCsp({ publicUrl, previewDomain: 'hlgpv.localhost', previewPort: port, scriptPath: '/_/dash/', scriptHashes: inlineScriptHashes(html) });
     res.writeHead(200, { ...uiPageHeaders({ publicUrl }, csp), 'content-type': 'text/html; charset=utf-8' });
-    res.end(readFileSync(join(dashDir, 'index.html')));
+    res.end(html);
   };
   const api = async (req, res, path) => {
     const s = state;

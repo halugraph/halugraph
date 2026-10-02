@@ -14,6 +14,8 @@
  *   - `page(version, metas)`: that version's index.html with its relative asset URLs rewritten to
  *     `/_/ui/<version>/…`, plus the terminal-token and storage-scope metas (HTML-escaped), and the sha256 hashes of its
  *     inline scripts for the CSP. An unknown version falls back to the current one;
+ *   - *(spec §13.14)* `injectAfterCharset` / `replaceTitle`: the password-mode sign-in page's rewrite of the
+ *     dashboard template (its share tags right after `<meta charset>`, its own `<title>`), done once by server.ts;
  *   - `createStaticFiles(root, cacheControl?)`: `/_/ui/<version>/…` and `/_/dash/…` files — regular files only (no
  *     symlinks, no dot files, never an `.html` file: pages are served only with their CSP), `Cache-Control: public,
  *     max-age=31536000, immutable` (a `-dev` release's: `no-cache`).
@@ -84,6 +86,49 @@ export function injectMetas(html: string, metas: readonly (readonly [string, str
   const head = /<head(?:\s[^>]*)?>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + tags + html.slice(head.index + head[0].length);
   return tags + html;
+}
+
+/**
+ * `html` with comments and the bodies of the given raw-text elements (and their tags) blanked out — the same length,
+ * so an index in it is an index in `html`. One pass, leftmost first, as a parser meets them.
+ */
+function masked(html: string, elements: readonly string[]): string {
+  const re = new RegExp(`<!--[\\s\\S]*?(?:-->|$)|<(${elements.join('|')})(?=[\\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>[\\s\\S]*?(?:<\\/\\1\\s*>|$)`, 'gi');
+  return html.replace(re, (m) => ' '.repeat(m.length));
+}
+
+const OPEN_HEAD_RE = /<head(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/i;
+const META_RE = /<meta(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+const ATTR_NAME_RE = /([^\s"'=<>/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
+
+/**
+ * *(spec §13.14 The sign-in page)* Put `tags` right after the first `<meta charset…>` of the head (any case, any
+ * attributes; never one in a comment, a script or a style, or in an attribute value), so the charset stays in the
+ * first 1024 bytes; without one right after `<head …>`; without a head at the start.
+ */
+export function injectAfterCharset(html: string, tags: string): string {
+  const scan = masked(html, ['script', 'style', 'title', 'textarea', 'template']);
+  const head = OPEN_HEAD_RE.exec(scan);
+  const from = head ? head.index + head[0].length : 0;
+  const close = head ? /<\/head\s*>|<body(?=[\s/>])/i.exec(scan.slice(from)) : /<body(?=[\s/>])/i.exec(scan);
+  const to = close ? from + close.index : scan.length;
+  const region = scan.slice(from, to);
+  for (const m of region.matchAll(META_RE)) {
+    const names = [...m[1].matchAll(ATTR_NAME_RE)].map((a) => a[1].toLowerCase());
+    if (names.includes('charset')) {
+      const at = from + m.index + m[0].length;
+      return html.slice(0, at) + tags + html.slice(at);
+    }
+  }
+  return head ? html.slice(0, from) + tags + html.slice(from) : tags + html;
+}
+
+/** Replace the first `<title>` element (never one in a comment or a script) with `title`, escaped; none → unchanged. */
+export function replaceTitle(html: string, title: string): string {
+  const scan = masked(html, ['script', 'style', 'textarea', 'template']);
+  const m = /<title(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/title\s*>/i.exec(scan);
+  if (!m) return html;
+  return `${html.slice(0, m.index)}<title>${escapeHtml(title)}</title>${html.slice(m.index + m[0].length)}`;
 }
 
 interface Manifest {

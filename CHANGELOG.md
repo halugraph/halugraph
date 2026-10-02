@@ -4,6 +4,24 @@
 
 ### Follow-ups after the first deployment
 
+- **halugraph.com: a public landing page, search engines and link previews, with an editor screenshot that stays
+  in sync** (asked for: "do the same for halugraph.com, with a screenshot of the editor which is refreshed as the
+  project evolves"). Signed out, `/` is a server-rendered page without JavaScript (nothing can flicker): the
+  approved texts, one sign-in link, the editor picture (2× via `srcset`), how it works, the workspace, the
+  operator notice. Landing and sign-in pages carry description, canonical, Open Graph, Twitter card, JSON-LD and
+  icons (`/favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, generated from the mark by
+  `scripts/site-icons.mjs`); every other answer of the public host gets `X-Robots-Tag: noindex, nofollow` by
+  default; `/robots.txt` and `/sitemap.xml` (evaluated by doctor per RFC 9309, Cloudflare's managed robots.txt is
+  the owner's choice); preview hosts answer a public `Disallow: /` + `Disallow: /*` (beats Cloudflare's managed
+  `Allow: /`) before the preview-access check. The picture: every release runs `deploy/workspace/og-shot.mjs` in
+  the new image (offline, unprivileged, no writable mount — the PNG comes back on stdout, capped) on
+  `examples/sketch-to-app`, 1200 × 630 and 2×; served at `/_/og/editor-<sha256/16>.png` (immutable, other hashes
+  302); a failed shot keeps the previous release's picture with a warning and never stops a release
+  (`release.sh --og <name>` retakes it). doctor: `og-file`, `e2e-public`, `e2e-og`, `e2e-preview`. Spec §13.14
+  (+ §13.13 placeholder), §13.2/6/7/9/11/12. Contract module first, two builders + docs, two reviewers (8
+  findings, all fixed: Cloudflare's managed robots.txt opening previews, the harness dropping `--og-dir`, a 9 vs 5
+  min estimate, …), a verifier with mutation checks; e2e `og-shot.spec.ts` (also on real Windows) and every
+  cloud spec.
 - **Previews open only for their owner** (asked for: "preview urls should only work for the user developing them
   … if they are already signed in in halugraph.com it shouldn't re-ask for a password"). A preview request
   without the preview host's access cookie is answered the same way for every well-formed id, before any lookup:

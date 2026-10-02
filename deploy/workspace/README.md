@@ -13,6 +13,27 @@ pulled from a registry.
 | `chromium.sh` | `/usr/local/bin/chromium`: execs Playwright's own Chromium with `--no-sandbox` (a workspace has no user namespaces — doctor: `unshare -U` fails — so Chromium's sandbox cannot start; the container is the sandbox, and Playwright launches it the same way); the build replaces `@PLAYWRIGHT_EXECUTABLE@` with `chromium.executablePath()` of the image's `@playwright/test` and fails when that is missing. In a workspace: `chromium --headless --screenshot=shot.png <url>` |
 | `firefox.sh` | `/usr/local/bin/firefox`: execs Playwright's own Firefox, no flag (its sandbox works without user namespaces; `--screenshot` runs headless by itself and wants a full path), resolved the same way. In a workspace: `firefox --screenshot "$PWD/shot.png" <url>` |
 | `versions.env` | every pin: `UBUNTU_DIGEST`, `NODE_VERSION`, `NODE_SHA256_ARM64`, `NODE_SHA256_X64`, `CLAUDE_CODE_VERSION`, `CODEX_VERSION`, `PLAYWRIGHT_VERSION` — how to find each is in its header |
+| `og-shot.mjs` | the editor screenshot of a release (spec §13.14): halugraph.com's landing-page picture and link-preview `og:image`. **Not copied into the image**: `release.sh` mounts it read-only into two containers of the candidate image (step 4b) and runs `node /og/og-shot.mjs --stdout --scale 1` (then `2`). It starts the image's own halugraph on a fresh sample project in a temp world, opens `examples/sketch-to-app` in the dark editor (1600 × 840 CSS px, the Library, the Inspector and History, the App node selected, fitted) with the image's own Chromium, offline, checks what it shot and prints one PNG — 1200 × 630 at device scale 0.75, 2400 × 1260 at 1.5. One plain ES module, Node ≥ 22, no imports from the repository; Playwright is loaded at run time (`--playwright <folder>`, else the script's own folder, else the image's global copy) |
+
+**`og-shot.mjs` on a development machine** (the same script, the repository's Playwright and Chromium;
+`e2e/og-shot.spec.ts` runs it so):
+
+```bash
+npm run build && node deploy/workspace/og-shot.mjs --out /tmp/og   # editor.png, editor@2x.png, shot.json (both scales, one server)
+npm run dev:cloud -- --og-dir /tmp/og                             # the landing page of `halugraph-cloud dev` shows it
+```
+
+- `--out <dir>` writes `editor.png`, `editor@2x.png` and `shot.json` (the facts of the shot: nodes, zoom, canvas, the
+  fonts actually used, blocked requests …), each as `<name>.tmp` then renamed; `--scale 1|2` takes only one.
+- `--stdout` writes exactly one PNG of `--scale` (default 1) to stdout and nothing else; progress, errors and one line
+  `og-shot: facts <JSON>` go to stderr (release.sh's mode: it caps both streams and checks the picture itself).
+- Without `--url` it starts its own halugraph (`--halugraph`, default the repository's `bin/halugraph.js`, else
+  `/opt/halugraph/bin/halugraph.js`; `--ui-dir` for another UI build) and always stops it — `POST /api/shutdown`, then
+  the process tree (POSIX: its process group; Windows: `taskkill /T` only while it still runs, since a dead server's
+  pid may be reused) — with its Chromium, and removes its temp world, also on a failure, its `--timeout-ms` (180 s)
+  and Ctrl-C. Exit 0 written, 1 failed (`og-shot: <reason>`, no picture), 2 usage.
+- The pixels differ between runs and machines (the commit in the status bar, the History date, the fonts installed):
+  tests check the structure, never the bytes.
 
 Build (the build arguments are the lines of `versions.env`; the build checks them against the file and refuses an
 `UNSET` pin):

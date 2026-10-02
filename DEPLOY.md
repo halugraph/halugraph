@@ -8,7 +8,8 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 |---|---|
 | the cloud runbook (ornio: every step, the owner's approvals) | [deploy/ornio/README.md](deploy/ornio/README.md) |
 | the workspace image and its pins | [deploy/workspace/README.md](deploy/workspace/README.md), [deploy/workspace/versions.env](deploy/workspace/versions.env) |
-| the contracts (config keys, vhosts, units, release) | [docs/spec.md](docs/spec.md) §13.9 (configuration), §13.12 (deployment), §13.4 (the image) |
+| the contracts (config keys, vhosts, units, release) | [docs/spec.md](docs/spec.md) §13.9 (configuration, deployment, releases), §13.12 (facts to measure), §13.4 (the image), §13.14 (the public pages and the release's editor screenshot) |
+| the release's editor screenshot (link previews, the landing page) | [deploy/workspace/README.md](deploy/workspace/README.md) (`og-shot.mjs`), [deploy/ornio/README.md](deploy/ornio/README.md) step 7 |
 | local use for people | [docs/user/getting-started.md](docs/user/getting-started.md) |
 
 ## Local mode (one person, one machine)
@@ -51,6 +52,15 @@ certificate for both).
   **No Cloudflare rule may cache a preview host** (no "Cache Everything", no Edge TTL that overrides the origin):
   previews open only for their owner, which rests on their `Cache-Control: private, no-store` — Cloudflare's cache key
   ignores cookies (spec §13.7 Preview access; runbook step 8, and step 10's checklist tests it).
+  The **cache rule** bypasses the cache for everything except `halugraph.com/_/ui/*`, `/_/dash/*` and `/_/og/*` (the
+  editor screenshot: its URL names its content, so caching it is always safe). **Off:** the features that rewrite
+  HTML (Rocket Loader, Email Obfuscation, Server-Side Excludes, Early Hints, Speed Brain, Always Online), Bot Fight
+  Mode (it also challenges link-preview bots), and every feature that injects a script into the landing page — Web
+  Analytics' automatic setup (the RUM beacon), Zaraz, JavaScript detections; `doctor`'s `e2e-public` fails when one of
+  those is on. Cloudflare's managed robots.txt and AI-crawler settings are the owner's choice in both zones (`doctor`
+  evaluates the robots.txt it gets; spec §13.14): the preview hosts answer `Disallow: /` and `Disallow: /*`, which is
+  longer than the managed `Allow: /` and wins, so previews stay closed to crawlers also where they share the public
+  host's zone (ornio: `*.halugraph.com`; `doctor`'s `e2e-preview` checks it).
 * **Configuration:** `/etc/halugraph/cloud.yaml` (spec §13.9), `/etc/halugraph/acl.yaml` (the password file:
   `sudo halugraph-cloud acl passwd <login>`), credentials per runbook step 4.
 * **Project templates** (spec §13.8 New project from a template): cloud.yaml `project_templates` lists what the
@@ -68,6 +78,12 @@ certificate for both).
   Codex 0.160.0, Playwright 1.63.0 with Chromium, Firefox and WebKit (`chromium` and `firefox` on the PATH: wrappers
   of Playwright's own browsers, resolved at build time, Chromium with `--no-sandbox`); git, python3, build-essential,
   ripgrep.
+* **Public pages** (spec §13.14): `https://halugraph.com/` signed out is an indexable landing page with link-preview
+  tags and a picture of the editor; `/robots.txt`, `/sitemap.xml` and the icons are public; every other answer of the
+  public host carries `X-Robots-Tag: noindex, nofollow`, and every preview host answers `/robots.txt` with
+  `Disallow: /`. The picture is `<release>/og/editor.png` (+ `editor@2x.png` for high-density screens), served at
+  `/_/og/editor-<16 hex of its SHA-256>.png`: each release takes it itself (below), so link previews follow the editor
+  as it evolves. Nothing to configure; the gateway reads the release's `og/` at start.
 
 ### A release
 
@@ -80,9 +96,23 @@ sudo halugraph-cloud doctor
 ```
 
 `release.sh` builds the image, runs the smoke container (the CLIs answer, a project is created, each Playwright
-browser opens a page, the `chromium` / `firefox` wrappers start) and only then switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
+browser opens a page, the `chromium` / `firefox` wrappers start), takes the **editor screenshot** and only then
+switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
 keep the old image until they restart (**Restart workspace** in the UI, or `sudo halugraph-cloud workspaces stop
 <login>`). A pin changes only with a release: edit `deploy/workspace/versions.env`, commit, build, release.
+
+**The editor screenshot** (spec §13.14 The release step): after the smoke test, `release.sh` runs the candidate image
+twice more (the 1× and the 2× picture), offline, unprivileged and read-only, with only
+`deploy/workspace/og-shot.mjs` mounted (read-only). It opens `examples/sketch-to-app` in the image's own editor and
+Chromium, and the PNG comes back on stdout, capped, into the release's `og/` (`editor.png` 1200 × 630, `editor@2x.png`
+2400 × 1260, `shot.json`, `source`). It takes a few seconds (the host allows 5 min, then 3 min for the 2× picture,
+each with 30 s more to stop: at most 9 min). **A failed shot never stops a release**: the release says so and keeps
+the previous release's picture (`og/source` = `previous <name>`), or has none (`none`) when no earlier release has
+one; `sudo sh /opt/halugraph/current/deploy/ornio/release.sh --og <release>` takes it again for an installed release
+(and restarts only the gateway when that release is current). `doctor` warns until a release holds its own picture.
+Locally: `npm run build`, then `node deploy/workspace/og-shot.mjs --out /tmp/og` and
+`halugraph-cloud dev --og-dir /tmp/og`. After a release with a new picture, Facebook's Sharing Debugger ("Scrape
+again") and LinkedIn's Post Inspector refresh their cards at once; X and Slack refresh by themselves.
 
 **Preview access** (spec §13.7) is on for every project as soon as a release that has it starts; workspaces still on
 an older image tell their agents the public preview address (which answers them 401 and says that a project without

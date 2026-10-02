@@ -11,7 +11,7 @@
  *     normalising hop must never turn `/pv/<slug>/../control/…` into the supervisor's control API);
  *   - `forwardRequestHeaders` / `filterResponseHeaders`: the header allowlists;
  *   - `proxiedResponse`: the response policy (any 3xx → invalid, API answers must be JSON, assets get the asset CSP
- *     and lose scripting types, forced headers);
+ *     and lose scripting types, forced headers — `X-Robots-Tag: noindex, nofollow` among them, spec §13.14);
  *   - `previewResponseHeaders`: what a preview keeps and gets — the build's own headers but cookies, the
  *     service-worker scope and Clear-Site-Data, plus the response policy of preview hosts (`private, no-store` and
  *     `Cross-Origin-Resource-Policy: same-origin` replacing the build's, no-referrer, noindex, `frame-ancestors
@@ -20,11 +20,15 @@
  * The one frame navigation another site may make (spec §13.3, §13.7 Preview access): `GET /_/preview-handoff`
  * (`RequestFacts.previewHandoff`) with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest` `document`, `iframe` or `frame`,
  * whatever `Sec-Fetch-Site` says — the hand-off of the Preview frame, whose redirect chain passed through a preview host.
+ * And *(spec §13.14)* a GET / HEAD of a public file (`RequestFacts.isPublicFile`: robots.txt, sitemap.xml, the icons,
+ * the og picture), which another site's page may load (a link preview's picture); mutating methods meet the Origin
+ * check first, as everywhere.
  */
 import type { IncomingHttpHeaders } from 'node:http';
 import { TERMINAL_TOKEN_HEADER } from '../../shared/api';
 import { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
 import { assetCsp, hstsHeaders, mimeEssence, previewFrameAncestors, previewPolicyHeaders } from './csp';
+import { NOINDEX } from './site';
 
 export const MUTATING_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -183,7 +187,7 @@ export function privateCacheControl(value: string | undefined): string {
   return ['private', ...kept].join(', ');
 }
 
-/** The forced headers of every proxied answer (spec §13.6). */
+/** The forced headers of every proxied answer (spec §13.6; `x-robots-tag`: §13.14, a workspace's answer is private). */
 function forced(publicUrl: string, headers: Record<string, string>): Record<string, string> {
   return {
     ...headers,
@@ -191,6 +195,7 @@ function forced(publicUrl: string, headers: Record<string, string>): Record<stri
     'cross-origin-resource-policy': 'same-origin',
     'referrer-policy': 'same-origin',
     'cache-control': privateCacheControl(headers['cache-control']),
+    'x-robots-tag': NOINDEX,
     ...hstsHeaders(publicUrl),
   };
 }
@@ -322,6 +327,11 @@ export interface RequestFacts {
   upgrade: boolean;
   /** Exactly `/_/preview-handoff` (spec §13.7): a frame navigation from any site may reach it. */
   previewHandoff?: boolean;
+  /**
+   * *(spec §13.14)* One of the public host's public files (robots.txt, sitemap.xml, the icons, the og picture): a GET /
+   * HEAD of it from any site passes the Fetch Metadata rule — a chat app shows the picture from its own origin.
+   */
+  isPublicFile?: boolean;
 }
 
 export interface RequestRefusal {
@@ -366,8 +376,10 @@ export function checkPublicRequest(f: RequestFacts): RequestRefusal | null {
     const navigation = (f.method === 'GET' || f.method === 'HEAD') && mode === 'navigate' && dest === 'document' && f.isPage && !f.isApi && !f.upgrade;
     // the Preview frame's hand-off: its chain passed through a preview host (spec §13.7 Preview access)
     const handoffFrame = f.previewHandoff === true && f.method === 'GET' && mode === 'navigate' && (dest === 'iframe' || dest === 'frame') && !f.isApi && !f.upgrade;
+    // a public file, read from anywhere (spec §13.14): an image in another site's link preview, a crawler
+    const publicFile = f.isPublicFile === true && (f.method === 'GET' || f.method === 'HEAD') && !f.upgrade;
     // the audit reason names only the values Fetch Metadata defines (the header is the client's)
-    if (!navigation && !handoffFrame) return { status: 403, error: 'cross-site requests are not allowed', audit: `fetch-site-${FETCH_SITES.has(site) ? site : 'other'}` };
+    if (!navigation && !handoffFrame && !publicFile) return { status: 403, error: 'cross-site requests are not allowed', audit: `fetch-site-${FETCH_SITES.has(site) ? site : 'other'}` };
   }
   return null;
 }

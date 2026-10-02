@@ -3,7 +3,9 @@
  *   - `pageCsp`: the project UI page and the dashboard — scripts only from the gateway's own files
  *     (`<public_url>/_/ui/` or `/_/dash/`) plus the sha256 of each inline script of that index.html; frames from the
  *     preview hosts and the page's own origin (a PDF attachment in the viewer, sandboxed by `assetCsp`);
- *   - `plainPageHeaders`: the server-rendered pages (landing, starting, busy, 404 …), which run no script at all;
+ *   - `plainPageHeaders`: the server-rendered pages (starting, busy, 404 …), which run no script at all and are
+ *     `X-Robots-Tag: noindex, nofollow`; *(spec §13.14)* `publicPageHeaders` / `PUBLIC_PAGE_CSP` for the landing page,
+ *     the one indexable page (no `x-robots-tag`, `img-src 'self'` for its picture, still no script);
  *   - `assetCsp`: proxied attachments — passive media may display, everything else is sandboxed;
  *   - `previewFrameAncestors`: only the UI's Preview panel may frame a preview.
  *   - preview access (spec §13.7): `previewPolicyHeaders`, the response policy of every answer of a preview host
@@ -15,6 +17,7 @@
  * HSTS only over https (development runs on plain http).
  */
 import { createHash } from 'node:crypto';
+import { NOINDEX } from './site';
 
 export interface CspOrigins {
   publicUrl: string;
@@ -92,6 +95,10 @@ export function uiPageHeaders(o: Pick<CspOrigins, 'publicUrl'>, csp: string): Re
 /** The gateway's own server-rendered pages: inline styles, no script, never framed. */
 export const PLAIN_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+/** *(spec §13.14)* The landing page: the plain policy plus its own pictures (`/_/og/…`); no script source at all. */
+export const PUBLIC_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/** The plain pages' headers; `X-Robots-Tag: noindex, nofollow` (spec §13.14 Private answers: they are all private). */
 export function plainPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<string, string> {
   return {
     'content-security-policy': PLAIN_PAGE_CSP,
@@ -102,7 +109,19 @@ export function plainPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<strin
     'cross-origin-resource-policy': 'same-origin',
     'x-frame-options': 'DENY',
     'cache-control': 'no-store',
+    'x-robots-tag': NOINDEX,
   };
+}
+
+/**
+ * *(spec §13.14)* The landing page's headers: `plainPageHeaders` with `PUBLIC_PAGE_CSP` and without `x-robots-tag`
+ * (the one indexable page). §13.13's published-site pages never build on `plainPageHeaders` (they would inherit the
+ * noindex).
+ */
+export function publicPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<string, string> {
+  const headers: Record<string, string> = { ...plainPageHeaders(o), 'content-security-policy': PUBLIC_PAGE_CSP };
+  delete headers['x-robots-tag'];
+  return headers;
 }
 
 /** `PLAIN_PAGE_CSP` with another `frame-ancestors`. */
