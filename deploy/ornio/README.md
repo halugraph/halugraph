@@ -17,6 +17,7 @@ the DNS records, the Origin CA certificates and the Authenticated Origin Pulls c
 | `auth-password/halugraph-gateway.service.d/auth-password.conf` | `/etc/systemd/system/halugraph-gateway.service.d/` (`auth: password` only) | drop-in: the gateway loads the session key only (no `github-client-secret`) |
 | `auth-password/halugraph-wsd.service.d/auth-password.conf` | `/etc/systemd/system/halugraph-wsd.service.d/` (`auth: password` only) | drop-in: wsd loads no credential (no `github-app-key`) |
 | `apache/halugraph.conf` | `/etc/apache2/sites-available/halugraph.conf` | the vhost of `halugraph.com` — exactly the block of spec §13.9 |
+| `apache/halugraph-cf-ranges.conf` | `/etc/apache2/sites-available/halugraph.conf` instead of `halugraph.conf` (a demo) | the same vhost with Cloudflare's published address ranges as the origin check instead of Authenticated Origin Pulls, and previews on `*.halugraph.com` in the same vhost (`preview_same_site: true`): one Origin CA certificate for `halugraph.com, *.halugraph.com`; step 9 "A demo without Authenticated Origin Pulls" |
 | `apache/halugraph-preview.conf` | `/etc/apache2/sites-available/halugraph-preview.conf` | the preview vhost: the same with `preview.halugraph-preview.com`, `*.halugraph-preview.com` and its own certificate |
 | `systemd/halugraph-gateway.socket` | `/etc/systemd/system/` | `/run/halugraph/gateway.sock` (halugraph:www-data 0660): Apache → gateway |
 | `systemd/halugraph-gateway.service` | `/etc/systemd/system/` | the gateway: user `halugraph` (not in the docker group), hardened, credentials `github-client-secret`, `session-key` (step 4) |
@@ -382,6 +383,24 @@ sudo install -m 0600 -o root -g root /path/to/origin-halugraph.com.key /path/to/
 sudo a2enmod ssl proxy proxy_http headers
 sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/apache/halugraph.conf ~/halugraph-build/deploy/ornio/apache/halugraph-preview.conf /etc/apache2/sites-available/
 sudo a2ensite halugraph halugraph-preview
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+```
+
+**A demo without Authenticated Origin Pulls** (previews on `*.halugraph.com`). `apache/halugraph-cf-ranges.conf`
+admits these names only from Cloudflare's published ranges (`https://www.cloudflare.com/ips-v4`, `/ips-v6`;
+update its `Require ip` lines when they change): a request straight to the host's address gets 403, so
+`CF-Connecting-IP` is Cloudflare's. It serves the previews too (`ServerAlias *.halugraph.com`; cloud.yaml
+`preview_domain: halugraph.com`, `preview_same_site: true`), with one Origin CA certificate for `halugraph.com,
+*.halugraph.com`. Weaker than Authenticated Origin Pulls only against other Cloudflare customers' traffic.
+**Needs the host owner's approval.**
+
+```sh
+sudo install -m 0644 -o root -g root /path/to/origin-halugraph.com.pem /etc/halugraph/tls/
+sudo install -m 0600 -o root -g root /path/to/origin-halugraph.com.key /etc/halugraph/tls/
+sudo a2enmod ssl proxy proxy_http headers
+sudo install -m 0644 -o root -g root ~/halugraph-build/deploy/ornio/apache/halugraph-cf-ranges.conf /etc/apache2/sites-available/halugraph.conf
+sudo a2ensite halugraph
 sudo apache2ctl configtest
 sudo systemctl reload apache2
 ```

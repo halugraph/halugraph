@@ -5065,7 +5065,10 @@ its own certificate.
 ```
 
 Only Cloudflare holds the client certificate, so a direct connection to the host for these names fails the
-TLS handshake and `CF-Connecting-IP` can be trusted. `%U` keeps query strings (the callback's `code`) out of
+TLS handshake and `CF-Connecting-IP` can be trusted. *(Demo variant: `deploy/ornio/apache/halugraph-cf-ranges.conf`
+admits these names only from Cloudflare's published address ranges instead — weaker only against other Cloudflare
+customers' traffic — and serves previews on `*.halugraph.com` from the same vhost and certificate, with
+`preview_domain: halugraph.com` and `preview_same_site: true`.)* `%U` keeps query strings (the callback's `code`) out of
 the log. Other vhosts' code running as `www-data` can reach the gateway socket; that is acceptable because the
 gateway takes identity from the session cookie alone.
 

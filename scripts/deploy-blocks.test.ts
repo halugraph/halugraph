@@ -77,6 +77,27 @@ describe('deploy/ornio equals the blocks of the spec (§13.9, §13.3)', () => {
     expect(read('apache', 'halugraph.conf')).toBe(blocks[0]);
   });
 
+  it('apache/halugraph-cf-ranges.conf is the §13.9 block with the Cloudflare-ranges origin check and the preview alias', () => {
+    const spec = read('apache', 'halugraph.conf').split('\n');
+    const variant = read('apache', 'halugraph-cf-ranges.conf').split('\n');
+    // every line of the spec's vhost is there, except Authenticated Origin Pulls and the ServerAlias, which grows
+    const aop = /SSLVerifyClient|SSLVerifyDepth|SSLCACertificateFile/;
+    for (const line of spec.filter((l) => !aop.test(l) && !/ServerAlias/.test(l))) expect(variant, line).toContain(line);
+    expect(variant.join('\n')).not.toMatch(aop);
+    expect(variant).toContain('  ServerAlias www.halugraph.com *.halugraph.com');
+    // only Cloudflare's published ranges (https://www.cloudflare.com/ips-v4, ips-v6), inside one <Location />
+    const ranges = variant.filter((l) => /^\s*Require ip /.test(l)).flatMap((l) => l.trim().split(/\s+/).slice(2));
+    expect(ranges).toEqual([
+      '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18',
+      '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+      '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22',
+      '2400:cb00::/32', '2606:4700::/32', '2803:f800::/32', '2405:b500::/32', '2405:8100::/32', '2a06:98c0::/29', '2c0f:f248::/32',
+    ]);
+    const text = variant.join('\n');
+    expect(text).toMatch(/<Location \/>\n(\s*Require ip [^\n]+\n)+\s*<\/Location>/);
+    expect(text).not.toMatch(/Require (all granted|valid-user)/);
+  });
+
   it('acl.yaml is the §13.3 example, acl-password.yaml the password sign-in one', () => {
     const blocks = codeBlocks(specSection('13.3'), 'yaml');
     expect(blocks).toHaveLength(2);
@@ -986,7 +1007,9 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const pins = pinKeys();
     expect(pins.length).toBeGreaterThanOrEqual(6);
     const args = [...calls[at(/^docker build/)].matchAll(/--build-arg (\S+)/g)].map((m) => m[1]);
-    expect(args).toEqual(pins.map((k) => `${k}=${fakePin(k)}`));
+    // the values of the filled-in file: the repository's real pins (fake ones only where the repository says UNSET)
+    const filled = new Map([...filledVersions().matchAll(/^([A-Z0-9_]+)=(.*)$/gm)].map((m) => [m[1], m[2]]));
+    expect(args).toEqual(pins.map((k) => `${k}=${filled.get(k)}`));
     expect(calls[at(/^docker run/)]).toMatch(/--network none --read-only .*--cap-drop ALL --security-opt no-new-privileges=true/);
     expect(at(/^docker run/)).toBeGreaterThan(at(/^docker build/));
     expect(calls[at(/^docker run/)]).toContain('halugraph-workspace:candidate-0.1.0-abc1234');
