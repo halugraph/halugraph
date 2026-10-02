@@ -5,6 +5,7 @@ Newest first. Each folder has a README with what it contains and how to run it.
 Only the newest build is kept on disk; the older folders hold just their README. To try an older build,
 check out the commit its README names and run `npm run wip` there.
 
+- [20261002-094338](20261002-094338/README.md) — halugraph wip build 20261002-094338 — M7 — Push, cloud mode, password sign-in for demos
 - [20261002-012646](20261002-012646/README.md) — halugraph wip build 20261002-012646 — M7 — Push, and cloud mode (halugraph.com)
 - [20261001-174528](20261001-174528/README.md) — halugraph wip build 20261001-174528 — M6 MCP transport
 - [20261001-135912](20261001-135912/README.md) — halugraph wip build 20261001-135912 — M6 preview: MCP transport
