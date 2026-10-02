@@ -4464,8 +4464,14 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     libraries in `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`: read-only, shared by every workspace, never in a
     user's volume; `HALUGRAPH_PLAYWRIGHT_VERSION` names the version, so a project that installs
     `@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION` finds the browsers already there — another version would
-    download its own into `/opt/ms-playwright` and fail), halugraph's `bin/` + `dist/` + `templates/project/` at
-    `/opt/halugraph` (`halugraph init` finds the template above `dist/server`); `ENV DISABLE_AUTOUPDATER=1
+    download its own into `/opt/ms-playwright` and fail), `chromium` and `firefox` in `/usr/local/bin`, so an
+    agent that looks for a browser on the PATH finds one (sh wrappers, `deploy/workspace/chromium.sh` /
+    `firefox.sh`, that exec Playwright's own Chromium and Firefox, their paths resolved when the image is built —
+    the build fails when one is missing; Chromium gets `--no-sandbox`, because a workspace has no user namespaces
+    and the container is the sandbox; nothing is linked into `~/.cache/ms-playwright`, nothing is written into
+    the home; the smoke container of `release.sh` runs `chromium --version` and `firefox --version`), halugraph's
+    `bin/` + `dist/` + `templates/project/` at `/opt/halugraph` (`halugraph init` finds the template above
+    `dist/server`); `ENV DISABLE_AUTOUPDATER=1
     NPM_CONFIG_PREFIX=/home/artist/.local PATH=/home/artist/.local/bin:…`, so `npm i -g` works into the user's
     home and a CLI the user installs wins. Built natively on the host (arm64 on ornio), never pulled from a
     registry.
@@ -5222,7 +5228,8 @@ or `nogit`), copy `bin dist deploy templates package.json` to the host (`halugra
 builds `halugraph-workspace:candidate-<version>-<sha7>` natively with the pins as build arguments (cold ≈ 5–10 min, a
 release-only rebuild < 1 min: the halugraph layer is last), runs a smoke container (`halugraph --version`,
 node, git, `claude --version`, `codex --version`, `halugraph init` of a project, `playwright --version` and
-`deploy/workspace/playwright-check.cjs`: Chromium, Firefox and WebKit each open a page, offline), and only then tags it `halugraph-workspace:<version>-<sha7>`
+`deploy/workspace/playwright-check.cjs`: Chromium, Firefox and WebKit each open a page, offline; the `chromium` and
+`firefox` wrappers answer `--version`), and only then tags it `halugraph-workspace:<version>-<sha7>`
 (the label `org.halugraph.version` says the same; there is no bare `:<version>` tag), switches `current` and
 restarts the gateway and wsd, whose `/_/health` must then report `<version>-<sha7>` — a failed release never
 changes what wsd starts. `release.sh` asks wsd (`ping` on admin.sock) before it copies anything and again

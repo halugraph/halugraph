@@ -717,6 +717,7 @@ describe('.claude/settings.json', () => {
     'Bash(cat *)',
     'Bash(find *)',
     'Bash(grep *)',
+    'Bash(command -v *)', // AGENTS.md §8 Browsers: look for playwright / chromium before saying there is none
     'Read(agents/**)',
     'Edit(agents/**)',
     'Write(agents/**)',
@@ -1327,8 +1328,9 @@ describe('agent documentation', () => {
     }
     expect(tools).toMatch(/Exit codes/);
     // Keep the manual itself compact: it is loaded into every session through CLAUDE.md (and Codex reads
-    // only its first 32 KiB). 18000 until M4; M5 added the Codex section (§12).
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19000);
+    // only its first 32 KiB). 18000 until M4; M5 added the Codex section (§12); M7 the browser rule (§8 Browsers:
+    // an agent on halugraph.com said there was no browser without looking where Playwright is).
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19500);
   });
 
   it('AGENTS.md has a short Windows section: Git Bash runs every command unchanged, cmd/PowerShell use the .cmd (spec §10)', () => {

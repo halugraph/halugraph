@@ -222,6 +222,11 @@ stderr — read the `hint`. Every command also has `--help`.
 `hint` on stderr, fix the call; do not retry blindly — except `wait`, see §2) · `3` halugraph not
 running (§9) · `127` no python found (§11).
 
+**Browsers.** Before saying there is none, run `command -v playwright chromium` and `ls "$PLAYWRIGHT_BROWSERS_PATH"`.
+halugraph.com has Playwright 1.63 with Chromium, Firefox and WebKit: `node tools/cmd/halugraph-picture.mjs` (App
+picture), `npm install --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"` in an app folder; optional (not
+pre-approved): `playwright screenshot …`, `chromium --headless …`. Never install browsers or another Playwright version.
+
 ---
 
 ## 9. When halugraph is not running (exit code 3)

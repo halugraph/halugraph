@@ -75,6 +75,30 @@ RUN npm install --global --prefix /usr/local --no-audit --no-fund "@playwright/t
 
 COPY deploy/workspace/playwright-check.cjs /usr/local/share/halugraph/playwright-check.cjs
 
+# `chromium` and `firefox` on the PATH, so an agent that looks for a browser finds one (one looked with `which
+# chromium` and `ls ~/.cache/ms-playwright` and concluded there was none): small sh wrappers (chromium.sh, firefox.sh)
+# that exec Playwright's own browsers, whose paths the @playwright/test above gives at build time; the build fails
+# when one is missing. The chromium wrapper adds --no-sandbox: a workspace has no user namespaces (doctor: `unshare
+# -U` fails), so Chromium's own sandbox cannot start; the container is the sandbox (Playwright launches it the same
+# way). Firefox needs no flag. Nothing links ~/.cache/ms-playwright (Playwright's default folder) to these browsers:
+# nothing here writes into the home, and another Playwright version pointed there still downloads its own browsers.
+# Every check in the loop exits by itself: bash ignores -e in a loop on the left of `&&`.
+COPY deploy/workspace/chromium.sh /usr/local/bin/chromium
+COPY deploy/workspace/firefox.sh /usr/local/bin/firefox
+RUN for browser in chromium firefox; do \
+      exe="$(node -e "process.stdout.write(require('/usr/local/lib/node_modules/@playwright/test').${browser}.executablePath())")"; \
+      if [[ "$exe" != "$PLAYWRIGHT_BROWSERS_PATH"/* || ! "$exe" =~ ^[A-Za-z0-9._/-]+$ || ! -x "$exe" ]]; then \
+        echo "Playwright's $browser is not an executable in $PLAYWRIGHT_BROWSERS_PATH: '$exe'" >&2; exit 1; \
+      fi; \
+      sed -i "s|@PLAYWRIGHT_EXECUTABLE@|$exe|" "/usr/local/bin/$browser" \
+        && grep -qF "exec '$exe'" "/usr/local/bin/$browser" \
+        && chown root:root "/usr/local/bin/$browser" \
+        && chmod 0755 "/usr/local/bin/$browser" \
+        || { echo "the $browser wrapper does not exec '$exe'" >&2; exit 1; }; \
+    done \
+ && chromium --version \
+ && firefox --version
+
 # accounts come from the workspace's run folder (wsd writes them; spec §13.4)
 RUN ln -sf /run/halugraph/passwd /etc/passwd \
  && ln -sf /run/halugraph/group /etc/group

@@ -62,7 +62,9 @@ certificate for both).
   haluworld sample instead.
 * **The workspace image** `halugraph-workspace:<version>-<sha7>`, built on the host from `deploy/workspace/Dockerfile`
   with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.287,
-  Codex 0.160.0, Playwright 1.63.0 with Chromium, Firefox and WebKit; git, python3, build-essential, ripgrep.
+  Codex 0.160.0, Playwright 1.63.0 with Chromium, Firefox and WebKit (`chromium` and `firefox` on the PATH: wrappers
+  of Playwright's own browsers, resolved at build time, Chromium with `--no-sandbox`); git, python3, build-essential,
+  ripgrep.
 
 ### A release
 
@@ -75,7 +77,7 @@ sudo halugraph-cloud doctor
 ```
 
 `release.sh` builds the image, runs the smoke container (the CLIs answer, a project is created, each Playwright
-browser opens a page) and only then switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
+browser opens a page, the `chromium` / `firefox` wrappers start) and only then switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
 keep the old image until they restart (**Restart workspace** in the UI, or `sudo halugraph-cloud workspaces stop
 <login>`). A pin changes only with a release: edit `deploy/workspace/versions.env`, commit, build, release.
 

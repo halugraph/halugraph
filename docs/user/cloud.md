@@ -146,7 +146,18 @@ is no screen) and are shared by every workspace, so they take none of your space
   Another version would look for browsers of its own and stop with *Executable doesn't exist* — use
   `$HALUGRAPH_PLAYWRIGHT_VERSION` (`echo $HALUGRAPH_PLAYWRIGHT_VERSION` prints it).
 * **Quick checks**: `playwright --version`, and `node /usr/local/share/halugraph/playwright-check.cjs` opens a
-  page in each browser and prints `playwright <browser>: ok`.
+  page in each browser and prints `playwright <browser>: ok`. The browsers themselves are in
+  `$PLAYWRIGHT_BROWSERS_PATH` (`/opt/ms-playwright`), not in `~/.cache/ms-playwright`.
+* **Without a test project**: `chromium` and `firefox` are on the PATH (Playwright's own browsers), for a
+  quick screenshot of a page:
+
+  ```bash
+  chromium --headless --screenshot=shot.png --window-size=1280,800 http://localhost:5173/
+  firefox --screenshot "$PWD/shot.png" --window-size=1280,800 http://localhost:5173/
+  ```
+
+  Firefox wants a full path for the picture (`$PWD/…`). WebKit has no command of its own; use it through
+  Playwright.
 * **Your site** runs in the same workspace, so tests reach it at `http://localhost:<port>`. Screenshots,
   traces and reports go into your project like any other file.
 * After an update of halugraph.com the version may change: restart the workspace, then install the version

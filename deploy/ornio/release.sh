@@ -17,9 +17,10 @@
 #   3. builds the workspace image natively with every pin as a --build-arg: halugraph-workspace:candidate-<name>
 #      (cold 5–10 min; a release-only rebuild < 1 min, the halugraph layer is last);
 #   4. runs a smoke container (no network, read-only, every capability dropped): halugraph, node, git, claude and
-#      codex answer --version, halugraph init creates a project, and Playwright's Chromium, Firefox and WebKit each
-#      open a page (deploy/workspace/playwright-check.cjs); only then the image is tagged halugraph-workspace:<name> (what wsd starts) and the
-#      copy becomes the release;
+#      codex answer --version, halugraph init creates a project, Playwright's Chromium, Firefox and WebKit each
+#      open a page (deploy/workspace/playwright-check.cjs), and the `chromium` / `firefox` wrappers on the PATH answer
+#      --version; only then the image is tagged halugraph-workspace:<name> (what wsd starts) and the copy becomes the
+#      release;
 #   5. asks wsd (on /run/halugraph-wsd/admin.sock) whether a volume repair / shrink / grow / retire runs — before step 2
 #      and again here — and refuses while one does, also while wsd is stopping on its own and waits for one (ping's
 #      stopping: true), and when wsd does not answer while systemd says it is anything but inactive / failed (wsd's
@@ -276,7 +277,7 @@ docker build --pull=false -f "$tmp/deploy/workspace/Dockerfile" -t "$candidate" 
 # 4. smoke container: no network, read-only, every capability dropped, nobody
 smoke=$(docker run --rm --runtime runc --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \
   --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 1024 --memory 2g \
-  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version && halugraph init /tmp/smoke-project >/dev/null && test -f /tmp/smoke-project/.hlg && echo "project: created" && playwright --version && node /usr/local/share/halugraph/playwright-check.cjs') \
+  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version && halugraph init /tmp/smoke-project >/dev/null && test -f /tmp/smoke-project/.hlg && echo "project: created" && playwright --version && { chromium --version || true; } && { firefox --version || true; } && node /usr/local/share/halugraph/playwright-check.cjs') \
   || die "the smoke container failed:
 $smoke"
 echo "$smoke" | sed 's/^/release: smoke: /'
@@ -285,6 +286,13 @@ echo "$smoke" | grep -qx "project: created" || die "the image cannot create a pr
 for browser in chromium firefox webkit; do
   echo "$smoke" | grep -qx "playwright $browser: ok" || die "the image's Playwright $browser does not open a page"
 done
+# `chromium` and `firefox` on the PATH (deploy/workspace/chromium.sh, firefox.sh) print their browser's version; a
+# failing one does not end the smoke (`|| true` above), so it is named here (x64: "Google Chrome for Testing 153.…",
+# arm64: Playwright's own "Chromium 153.…")
+echo "$smoke" | grep -Eq '^(Chromium|Google Chrome for Testing) [0-9]+\.[0-9]' \
+  || die "the image's chromium wrapper does not start (/usr/local/bin/chromium --version)"
+echo "$smoke" | grep -Eq '^Mozilla Firefox [0-9]+\.[0-9]' \
+  || die "the image's firefox wrapper does not start (/usr/local/bin/firefox --version)"
 # only a smoked image gets the name new workspaces start (wsd starts halugraph-workspace:<config.version> = <name>)
 docker tag "$candidate" "$IMAGE:$name"
 mv -T "$tmp" "$dest"

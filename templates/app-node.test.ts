@@ -25,6 +25,9 @@ const SETTINGS = JSON.parse(read(HERE, 'project', '_claude', 'settings.json')) a
 const SPEC = read(ROOT, 'docs', 'spec.md');
 const TYPES = read(ROOT, 'src', 'shared', 'types.ts');
 const USER_DOC = read(ROOT, 'docs', 'user', 'compiling-and-preview.md');
+const AGENTS_MD = read(HERE, 'project', 'AGENTS.md');
+const DOCKERFILE = read(ROOT, 'deploy', 'workspace', 'Dockerfile');
+const VERSIONS_ENV = read(ROOT, 'deploy', 'workspace', 'versions.env');
 
 /** The text from `start` up to (not including) `end`. */
 function between(text: string, start: string, end: string): string {
@@ -36,6 +39,8 @@ function between(text: string, start: string, end: string): string {
 const flat = (s: string) => s.replace(/\s+/g, ' ');
 /** A user-doc section: from its heading to the next heading of the same level. */
 const section = (text: string, heading: string) => between(text, heading, '\n## ');
+/** AGENTS.md's browser rule (§8): the paragraph that starts with **Browsers.** */
+const browsersRule = () => between(between(AGENTS_MD, '## 8. Tools', '\n## 9.'), '**Browsers.**', '\n\n');
 
 describe('the App node: sharing metadata and social previews', () => {
   const parsed = parseNodeTypeYaml(OUTPUT, 'output');
@@ -272,6 +277,24 @@ describe('every command the App node and compile.md give is pre-approved (.claud
     expect(unapproved).toEqual([]);
   });
 
+  it('AGENTS.md §8 Browsers: every check and install it names is pre-approved; what it marks optional is not (Claude Code would ask)', () => {
+    const rule = flat(browsersRule());
+    const at = rule.indexOf('optional (not pre-approved)');
+    expect(at, rule).toBeGreaterThan(0);
+    const spans = (s: string) => [...s.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+    const approved = spans(rule.slice(0, at));
+    const optional = spans(rule.slice(at));
+    expect(approved).toEqual([
+      'command -v playwright chromium',
+      'ls "$PLAYWRIGHT_BROWSERS_PATH"',
+      'node tools/cmd/halugraph-picture.mjs',
+      'npm install --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"',
+    ]);
+    for (const cmd of approved) expect(matches(cmd), cmd).toBe(true);
+    expect(optional).toEqual(['playwright screenshot …', 'chromium --headless …']);
+    for (const cmd of optional) expect(matches(cmd), cmd).toBe(false);
+  });
+
   it('settings.json pre-approves no screenshot server or image tool of its own (node covers the helper), and spec §2 says so', () => {
     for (const rule of SETTINGS.permissions.allow) expect(rule, rule).not.toMatch(/playwright|http\.server|rsvg|magick|convert|sleep|kill|python3? -m/);
     expect(SETTINGS.permissions.allow).toContain('Bash(node *)');
@@ -299,5 +322,40 @@ describe('the user documentation (docs/user/compiling-and-preview.md)', () => {
   it('the file tree lists the pictures and icons', () => {
     const tree = between(USER_DOC, '## Where everything goes', '\n## ');
     for (const f of ['public/og-image.png', 'public/icon.svg', 'public/apple-touch-icon.png']) expect(tree, f).toContain(f);
+  });
+});
+
+describe('AGENTS.md §8 Browsers: look before saying there is no browser (an agent on halugraph.com once did; spec §13.4)', () => {
+  // read in each test (a missing paragraph fails the tests, not the file)
+  const text = () => flat(browsersRule());
+
+  it('is short (2–4 lines) and sits in §8 Tools', () => {
+    const rule = browsersRule();
+    const lines = rule.trimEnd().split('\n');
+    expect(lines.length, rule).toBeGreaterThanOrEqual(2);
+    expect(lines.length, rule).toBeLessThanOrEqual(4);
+    for (const l of lines) expect(l.length, l).toBeLessThanOrEqual(120);
+  });
+
+  it('says where to look first: the playwright command on the PATH and $PLAYWRIGHT_BROWSERS_PATH (not ~/.cache/ms-playwright, not which chromium)', () => {
+    expect(text()).toMatch(/^\*\*Browsers\.\*\* Before saying there is none, run `command -v playwright chromium` and `ls "\$PLAYWRIGHT_BROWSERS_PATH"`\./);
+    expect(text()).not.toMatch(/\.cache\/ms-playwright|\bwhich\b/);
+  });
+
+  it('names what halugraph.com has — the image\'s Playwright version (versions.env) with its three browsers — and how to use it', () => {
+    const pin = /^PLAYWRIGHT_VERSION=(\d+)\.(\d+)\.\d+$/m.exec(VERSIONS_ENV);
+    expect(pin, 'versions.env pins PLAYWRIGHT_VERSION').not.toBeNull();
+    expect(text()).toContain(`halugraph.com has Playwright ${pin![1]}.${pin![2]} with Chromium, Firefox and WebKit`);
+    // what the rule relies on is in the image: the environment and the wrappers on the PATH
+    expect(DOCKERFILE).toMatch(/ENV PLAYWRIGHT_BROWSERS_PATH=\/opt\/ms-playwright/);
+    expect(DOCKERFILE).toContain('HALUGRAPH_PLAYWRIGHT_VERSION=${PLAYWRIGHT_VERSION}');
+    for (const b of ['chromium', 'firefox']) expect(DOCKERFILE).toContain(`/usr/local/bin/${b}`);
+    expect(text()).toMatch(/`node tools\/cmd\/halugraph-picture\.mjs` \(App picture\)/);
+    expect(text()).toMatch(/"@playwright\/test@\$HALUGRAPH_PLAYWRIGHT_VERSION"` in an app folder/);
+  });
+
+  it('never installs browsers or another Playwright version', () => {
+    expect(text()).toMatch(/Never install browsers or another Playwright version\.$/);
+    expect(text()).not.toMatch(/playwright install|npx playwright|apt(-get)? install/);
   });
 });

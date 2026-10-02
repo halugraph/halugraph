@@ -442,7 +442,8 @@ describe('AGENTS.md §13: the MCP loop in a few lines, the details in tools/doc/
   });
 
   it('stays inside the budget (it is loaded into every session)', () => {
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19000);
+    // the same budget as templates.test.ts (M7: + the browser rule of §8)
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19500);
   });
 });
 

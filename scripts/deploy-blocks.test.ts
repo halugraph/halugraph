@@ -956,7 +956,9 @@ const STUBS: Record<string, string> = {
     'echo "docker $*" >> "$STUB_LOG"',
     'case "$1" in',
     '  build) exit "${STUB_BUILD_EXIT:-0}" ;;',
-    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\nVersion 1.63.0\\n%s\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
+    // the smoke's lines in its order; the wrappers' --version lines as Playwright 1.63's x64 browsers print them (Chrome
+    // for Testing ends its line with a space; arm64 has Playwright's own Chromium build: "Chromium 153.0.8010.12")
+    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\nVersion 1.63.0\\n%s\\n%s\\n%s\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_CHROMIUM-Google Chrome for Testing 153.0.8010.12 }" "${STUB_SMOKE_FIREFOX-Mozilla Firefox 155.0}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
     '  image) exit "${STUB_IMAGE_EXIT:-0}" ;;',
     'esac',
   ].join('\n'),
@@ -1061,6 +1063,10 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(calls[at(/^docker run/)]).toMatch(/--network none --read-only .*--cap-drop ALL --security-opt no-new-privileges=true/);
     expect(at(/^docker run/)).toBeGreaterThan(at(/^docker build/));
     expect(calls[at(/^docker run/)]).toContain('halugraph-workspace:candidate-0.1.0-abc1234');
+    // the image's browser wrappers start (deploy/workspace/chromium.sh, firefox.sh: `chromium` / `firefox` on the PATH);
+    // a failing one does not end the smoke, so its own check below names it
+    expect(calls[at(/^docker run/)]).toContain('&& playwright --version && { chromium --version || true; } && { firefox --version || true; } && node /usr/local/share/halugraph/playwright-check.cjs');
+    expect(r.out).toContain('release: smoke: Mozilla Firefox 155.0\n');
     expect(at(/^docker tag halugraph-workspace:candidate-0\.1\.0-abc1234 halugraph-workspace:0\.1\.0-abc1234$/)).toBeGreaterThan(at(/^docker run/)); // tagged only after the smoke
     // never the bare package version: a release is named <version>-<sha7> everywhere (image, container label, ui folder)
     expect(calls.filter((c) => /halugraph-workspace:0\.1\.0( |$)/.test(c))).toEqual([]);
@@ -1126,6 +1132,14 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const noWebkit = await s.run([s.build], { STUB_SMOKE_BROWSERS: 'playwright chromium: ok\\nplaywright firefox: ok' });
     expect(noWebkit.code).toBe(1);
     expect(noWebkit.out).toMatch(/Playwright webkit does not open a page/);
+    // nor one whose `chromium` / `firefox` on the PATH does not start (an agent once found no browser there)
+    const noChromium = await s.run([s.build], { STUB_SMOKE_CHROMIUM: '' });
+    expect(noChromium.code).toBe(1);
+    expect(noChromium.out).toMatch(/the image's chromium wrapper does not start/);
+    const noFirefox = await s.run([s.build], { STUB_SMOKE_FIREFOX: 'sh: 1: firefox: Permission denied' });
+    expect(noFirefox.code).toBe(1);
+    expect(noFirefox.out).toMatch(/the image's firefox wrapper does not start/);
+    expect(noFirefox.out).not.toMatch(/chromium wrapper/);
     // an image that cannot create a project (the first ornio image lacked templates/project) is never released
     const noProject = await s.run([s.build], { STUB_SMOKE_PROJECT: '' });
     expect(noProject.code).toBe(1);
@@ -1137,7 +1151,8 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(fs.existsSync(path.join(opt, 'releases', '0.1.0-abc1234'))).toBe(false);
     expect(s.calls().filter((c) => c.startsWith('docker tag'))).toEqual([]);
     expect(s.calls().filter((c) => /^systemctl (daemon-reload|restart|start|stop)/.test(c))).toEqual([]);
-    const ok = await s.run([s.build]);
+    // arm64 (ornio): Playwright's own Chromium build names itself "Chromium"
+    const ok = await s.run([s.build], { STUB_SMOKE_CHROMIUM: 'Chromium 153.0.8010.12' });
     expect(ok.code, ok.out).toBe(0);
     expect(fs.readdirSync(path.join(opt, 'releases'))).toEqual(['0.1.0-abc1234']);
   });

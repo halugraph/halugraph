@@ -4,6 +4,15 @@
 
 ### Follow-ups after the first deployment
 
+- **Playwright is easy to find in a workspace** (an agent on halugraph.com looked for `chromium` on the PATH and in
+  `~/.cache/ms-playwright`, found nothing and concluded there was no browser). The image puts `chromium`
+  (with `--no-sandbox`: the container is the sandbox and has no user namespaces) and `firefox` on the PATH, small
+  wrappers around Playwright's own browsers resolved at build time — the build fails if one is missing or not
+  exec'd; `release.sh`'s smoke container checks both answer `--version`. New projects' AGENTS.md §8 says where to
+  look first (`command -v playwright chromium`, `$PLAYWRIGHT_BROWSERS_PATH`) and never to install browsers; the
+  template allows `Bash(command -v *)`. Nothing links `~/.cache/ms-playwright` (another Playwright version must
+  still download its own). A verifier found and fixed a build check that could never fail (a loop body
+  ignoring `set -e`); 26 mutation checks.
 - **New project from a template** (cloud; asked for: "choose from a template, and add haluworld, which git
   clones in a repo without origin"). cloud.yaml `project_templates` (≤ 20 `{id, title, description, repo,
   branch?}`, `repo` https only — http only on loopback in dev; a `<…>` placeholder is refused) feeds the
