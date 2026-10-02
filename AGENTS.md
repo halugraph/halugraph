@@ -9,6 +9,7 @@ AGENTS.md from `templates/project/AGENTS.md`.)
    If you change a contract, update the spec in the same change.
 2. `src/shared/types.ts`, `src/shared/api.ts` — the typed contracts shared by server, UI and client.
 3. `PROCESS.md` — how we work (TDD, parallel tests, milestones, reviews, wip builds).
+   `DEPLOY.md` — how halugraph is deployed (local, cloud on ornio) and what it depends on.
 4. `docs/architecture.md` — how the pieces fit.
 5. The `README.md` / `AGENTS.md` / `PROCESS.md` of the folder you are changing (table below).
 
@@ -26,6 +27,7 @@ AGENTS.md from `templates/project/AGENTS.md`.)
 | `src/cloud/` | *(M7)* cloud mode (spec §13): `contracts.ts` (the seams between the areas below), `cli.ts` (`halugraph-cloud`), `config.ts`; `gateway/` (the unprivileged web front: routing, request / response policy, proxy, UI files, previews, workspaces, operations, dashboard / git / admin API); `auth/` (GitHub login, ACL, sessions, users, audit, rate limits); `workspace/` (the supervisor inside a workspace, the hosted project server entry); `wsd/` (the root daemon: Docker Engine API, loop images, firewall, GitHub App tokens, jobs; `local.ts` = the process backend); `job/` (push / pull / import inside a job container); `testing/` (fake GitHub, fake Docker Engine, fake git HTTP, the in-process harness). Linux only | [README](src/cloud/README.md) · [gateway](src/cloud/gateway/README.md) · [auth](src/cloud/auth/README.md) · [workspace](src/cloud/workspace/README.md) · [wsd](src/cloud/wsd/README.md) · [job](src/cloud/job/README.md) · [integration](src/cloud/integration/README.md) · [spec §13](docs/spec.md#13-cloud-mode-m7--implemented-first-deployment-pending) |
 | `src/shared/cloudNames.ts`, `src/shared/cloudApi.ts` | *(M7)* pure cloud rules (slugs, logins, preview hosts, branch names, `parseCloudPath`, usage levels) and the gateway's JSON API types (`/_/api/…`) | — |
 | `src/dashboard/` | *(M7)* the cloud dashboard and admin page (React + MUI, the UI's theme; a separate Vite entry `vite.dashboard.config.ts` built into `dist/dashboard`, served at `/_/dash/`); `src/cloud/dev.ts` = `halugraph-cloud dev` | [README](src/dashboard/README.md) |
+| `DEPLOY.md` | how to deploy halugraph and its dependencies (local mode, the cloud release on ornio, pins, owner steps); kept current by every change that touches them | — |
 | `deploy/` | *(M7)* `workspace/` (the workspace image's Dockerfile + pinned `versions.env`), `ornio/` (systemd units, Apache vhost, example `cloud.yaml` / `acl.yaml`, `release.sh`, the operator runbook `README.md`) — every root-level step needs the host owner's approval | [ornio runbook](deploy/ornio/README.md) · [workspace image](deploy/workspace/README.md) |
 | `templates/project/` | files seeded into new projects (AGENTS.md, process/, tools/, nodes/, graphs/, assets/ …) — product content | [README](templates/README.md) · [AGENTS](templates/AGENTS.md) · [PROCESS](templates/PROCESS.md) |
 | `templates/project/tools/cmd/halugraph-client` | the agent client (python ≥ 3.8, stdlib only; its first lines are its own sh launcher) + `halugraph-client.cmd` (cmd.exe / PowerShell); its reference is `tools/doc/halugraph-client.md` | [client/tests/README](client/tests/README.md) |
@@ -160,5 +162,8 @@ Typecheck only your paths while others work in parallel:
   the module header, the area README and spec Appendix A.
 * Mutation-check review fixes: temporarily undo the fix (copy the file to your scratch dir — never use git
   for this, others share the working tree), watch the test fail, restore.
+* **DEPLOY.md stays current.** A change that adds or changes a dependency (npm, host package, image pin), a
+  config key, a domain, a certificate, a vhost, a systemd unit or a release step updates `DEPLOY.md` in the same
+  commit (and the runbook `deploy/ornio/README.md` for the steps themselves).
 * Keep docs current: README (user-facing overview), docs/user (how to use), docs/spec (contracts),
   the folder's README/AGENTS/PROCESS, CHANGELOG.md (what changed).
