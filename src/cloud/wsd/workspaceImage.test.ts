@@ -48,6 +48,7 @@ const FORMATS: Record<string, RegExp> = {
   NODE_SHA256_X64: /^[0-9a-f]{64}$/,
   CLAUDE_CODE_VERSION: /^\d+\.\d+\.\d+$/,
   CODEX_VERSION: /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/,
+  PLAYWRIGHT_VERSION: /^\d+\.\d+\.\d+$/,
 };
 
 describe('the workspace image (spec §13.4)', () => {
@@ -104,6 +105,28 @@ describe('the workspace image (spec §13.4)', () => {
     for (const p of ['git', 'python3', 'python3-venv', 'build-essential', 'ripgrep', 'ca-certificates']) expect(apt.split(' ')).toContain(p);
   });
 
+  it('Playwright at the pinned version with Chromium, Firefox and WebKit and their libraries, shared read-only by every workspace', () => {
+    const pw = ins.find((i) => i.includes('@playwright/test@'))!;
+    expect(pw).toContain('"@playwright/test@${PLAYWRIGHT_VERSION}"');
+    expect(pw).toMatch(/playwright install --with-deps chromium firefox webkit\b/);
+    expect(pw).toMatch(/rm -rf \/var\/lib\/apt\/lists/); // install-deps runs apt-get
+    expect(pw).toContain('Version ${PLAYWRIGHT_VERSION}');
+    // the browsers live in the image (read-only, shared), never in a user's 50 GB volume
+    const browsers = ins.find((i) => i.startsWith('ENV PLAYWRIGHT_BROWSERS_PATH='))!;
+    expect(browsers).toContain('PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright');
+    expect(ins.indexOf(browsers)).toBeLessThan(ins.indexOf(pw));
+    // a project installs @playwright/test at this version to find the browsers already there
+    expect(ins.join('\n')).toContain('HALUGRAPH_PLAYWRIGHT_VERSION=${PLAYWRIGHT_VERSION}');
+    // after the agent CLIs (slow-changing layers first), before the account symlinks
+    expect(ins.indexOf(pw)).toBeGreaterThan(ins.findIndex((i) => i.includes('claude-code')));
+    expect(ins.indexOf(pw)).toBeLessThan(ins.findIndex((i) => i.includes('/run/halugraph/passwd')));
+    // the browser check release.sh's smoke container runs (each browser opens a page, offline)
+    expect(ins).toContain('COPY deploy/workspace/playwright-check.cjs /usr/local/share/halugraph/playwright-check.cjs');
+    const check = fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', 'playwright-check.cjs'), 'utf8');
+    for (const b of ['chromium', 'firefox', 'webkit']) expect(check).toContain(`['${b}', ${b}]`);
+    expect(check).toContain("require('/usr/local/lib/node_modules/@playwright/test')");
+  });
+
   it('/etc/passwd and /etc/group are symlinks to /run/halugraph/', () => {
     const ln = ins.find((i) => i.includes('/run/halugraph/passwd'))!;
     expect(ln).toContain('ln -sf /run/halugraph/passwd /etc/passwd');
@@ -122,7 +145,7 @@ describe('the workspace image (spec §13.4)', () => {
   });
 
   it('halugraph (bin/, dist/ and the project template at /opt/halugraph) is the last layer; no USER, VOLUME or EXPOSE', () => {
-    const copies = ins.filter((i) => i.startsWith('COPY ') && !i.includes('versions.env'));
+    const copies = ins.filter((i) => i.startsWith('COPY ') && !i.includes('versions.env') && !i.includes('playwright-check.cjs'));
     // templates/project: `halugraph init` in the workspace (the supervisor's project creation) finds it above dist/server
     // (deployed without it on ornio, every "New project" failed: "cannot find templates/project")
     expect(copies).toEqual([

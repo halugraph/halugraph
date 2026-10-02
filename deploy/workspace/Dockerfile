@@ -21,6 +21,7 @@ ARG NODE_SHA256_ARM64
 ARG NODE_SHA256_X64
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
+ARG PLAYWRIGHT_VERSION
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -59,6 +60,20 @@ RUN npm install --global --prefix /usr/local --no-audit --no-fund \
       "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
  && npm cache clean --force \
  && claude --version && codex --version
+
+# Playwright at a pinned version with Chromium, Firefox and WebKit and the system libraries they need (install-deps
+# runs apt-get), so agents and users can test the apps they build: shared read-only by every workspace, never in a
+# user's volume. A project uses them with @playwright/test at the same version (HALUGRAPH_PLAYWRIGHT_VERSION).
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
+    HALUGRAPH_PLAYWRIGHT_VERSION=${PLAYWRIGHT_VERSION}
+RUN npm install --global --prefix /usr/local --no-audit --no-fund "@playwright/test@${PLAYWRIGHT_VERSION}" \
+ && playwright install --with-deps chromium firefox webkit \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm cache clean --force \
+ && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
+ && playwright --version | grep -qx "Version ${PLAYWRIGHT_VERSION}"
+
+COPY deploy/workspace/playwright-check.cjs /usr/local/share/halugraph/playwright-check.cjs
 
 # accounts come from the workspace's run folder (wsd writes them; spec §13.4)
 RUN ln -sf /run/halugraph/passwd /etc/passwd \

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### The first deployment on ornio, and Playwright in the workspace
+
+halugraph.com runs on ornio behind Cloudflare with password sign-in (`deploy/ornio/README.md`). What the
+deployment changed, and what was asked for after it:
+
+- **Playwright in every workspace** (asked for so that sites can be tested): the workspace image installs
+  `@playwright/test` at the new pin `PLAYWRIGHT_VERSION` (1.63.0) with Chromium, Firefox and WebKit and their
+  system libraries in `/opt/ms-playwright` (`PLAYWRIGHT_BROWSERS_PATH`: read-only, shared by every workspace, none
+  of it in a user's volume). `HALUGRAPH_PLAYWRIGHT_VERSION` names the version, so a project installs
+  `@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION` and finds the browsers. `release.sh`'s smoke container runs
+  `deploy/workspace/playwright-check.cjs` (each browser opens a page, offline, unprivileged) and releases no image
+  whose browsers do not start. docs/user/cloud.md "Testing sites with Playwright" says how to use it.
+- **"New project" failed in every workspace** ("cannot find templates/project above /opt/halugraph/dist/server"):
+  the image now carries `templates/project/`, and the smoke container creates a project before a release.
+- **A demo without Authenticated Origin Pulls**: `deploy/ornio/apache/halugraph-cf-ranges.conf` admits
+  Cloudflare's published address ranges only, with previews on `*.halugraph.com` in the same vhost; `doctor`
+  recognises Apache's 403 as that origin check.
+- **Start order**: wsd's unit waits for its socket (`ExecStartPost`), so the gateway no longer logs "wsd not
+  reachable" at boot. The pins in `deploy/workspace/versions.env` are filled in (Ubuntu 24.04 digest, Node
+  22.23.3, Claude Code 2.1.287, Codex 0.160.0).
+
 ### M7 addendum — Password sign-in for demos
 
 Cloud mode can now sign people in with **passwords** instead of the GitHub App (`auth: password` in

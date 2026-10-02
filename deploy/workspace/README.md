@@ -8,8 +8,9 @@ pulled from a registry.
 
 | file | what |
 |---|---|
-| `Dockerfile` | Ubuntu 24.04 by digest; git, python3 + venv, build-essential, ripgrep …; Node 22 from nodejs.org, checksum-verified per architecture; `claude` and `codex` at pinned versions; `/etc/passwd` and `/etc/group` as symlinks into `/run/halugraph/` (wsd mounts the workspace's own); `ENV DISABLE_AUTOUPDATER=1 NPM_CONFIG_PREFIX=/home/artist/.local PATH=/home/artist/.local/bin:…`; halugraph's `bin/` and `dist/` at `/opt/halugraph` as the last layers |
-| `versions.env` | every pin: `UBUNTU_DIGEST`, `NODE_VERSION`, `NODE_SHA256_ARM64`, `NODE_SHA256_X64`, `CLAUDE_CODE_VERSION`, `CODEX_VERSION` — how to find each is in its header |
+| `Dockerfile` | Ubuntu 24.04 by digest; git, python3 + venv, build-essential, ripgrep …; Node 22 from nodejs.org, checksum-verified per architecture; `claude` and `codex` at pinned versions; Playwright (`@playwright/test` at `PLAYWRIGHT_VERSION`) with Chromium, Firefox and WebKit and their system libraries in `/opt/ms-playwright` (`PLAYWRIGHT_BROWSERS_PATH`, read-only, shared; `HALUGRAPH_PLAYWRIGHT_VERSION` tells a project which version finds them); `/etc/passwd` and `/etc/group` as symlinks into `/run/halugraph/` (wsd mounts the workspace's own); `ENV DISABLE_AUTOUPDATER=1 NPM_CONFIG_PREFIX=/home/artist/.local PATH=/home/artist/.local/bin:…`; halugraph's `bin/`, `dist/` and `templates/project/` at `/opt/halugraph` as the last layers |
+| `playwright-check.cjs` | the browser check: Chromium, Firefox and WebKit each open a page, offline; `release.sh`'s smoke container runs it (no image whose browsers do not start is released), and in a workspace `node /usr/local/share/halugraph/playwright-check.cjs` |
+| `versions.env` | every pin: `UBUNTU_DIGEST`, `NODE_VERSION`, `NODE_SHA256_ARM64`, `NODE_SHA256_X64`, `CLAUDE_CODE_VERSION`, `CODEX_VERSION`, `PLAYWRIGHT_VERSION` — how to find each is in its header |
 
 Build (the build arguments are the lines of `versions.env`; the build checks them against the file and refuses an
 `UNSET` pin):
@@ -26,4 +27,5 @@ read-only root, every capability dropped and `no-new-privileges` (spec §13.4).
 
 The image cannot be built on a development machine without Docker; `src/cloud/wsd/workspaceImage.test.ts` checks
 the files instead (every version comes from `versions.env`, nothing floats, Node is verified, the CLIs are pinned,
-the environment and symlinks are there, halugraph is the last layer).
+Playwright and its three browsers are there at the pinned version, the environment and symlinks are there,
+halugraph is the last layer).

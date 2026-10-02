@@ -279,7 +279,9 @@ grep " node-v$V-linux-arm64.tar.xz\$" SHASUMS256.txt                # → NODE_S
 grep " node-v$V-linux-x64.tar.xz\$" SHASUMS256.txt                  # → NODE_SHA256_X64
 npm view @anthropic-ai/claude-code version                          # → CLAUDE_CODE_VERSION
 npm view @openai/codex version                                      # → CODEX_VERSION
-nano ~/halugraph-build/deploy/workspace/versions.env                # replace every UNSET: UBUNTU_DIGEST, NODE_VERSION, NODE_SHA256_ARM64, NODE_SHA256_X64, CLAUDE_CODE_VERSION, CODEX_VERSION
+npm view @playwright/test version                                   # → PLAYWRIGHT_VERSION
+npx --yes playwright@1.63.0 install --dry-run chromium firefox webkit   # that version: its browsers exist for this host (aarch64)
+nano ~/halugraph-build/deploy/workspace/versions.env                # replace every UNSET: UBUNTU_DIGEST, NODE_VERSION, NODE_SHA256_ARM64, NODE_SHA256_X64, CLAUDE_CODE_VERSION, CODEX_VERSION, PLAYWRIGHT_VERSION
 grep -n UNSET ~/halugraph-build/deploy/workspace/versions.env       # must print nothing
 ```
 
@@ -290,7 +292,8 @@ build as a `--build-arg`, and the Dockerfile checks each against its copy of the
 
 **The release.** **Needs the host owner's approval.** `release.sh` checks the build and the pins, copies it to
 `/opt/halugraph/releases/<version>-<sha7>/`, builds the workspace image natively (the first time 5–10 minutes),
-runs a smoke container, only then names it `halugraph-workspace:<version>-<sha7>`, switches
+runs a smoke container (the CLIs answer, a project is created, Playwright's Chromium, Firefox and WebKit each open a
+page), only then names it `halugraph-workspace:<version>-<sha7>`, switches
 `/opt/halugraph/current`, (re)starts wsd and the gateway and checks that `/_/health` reports the release name.
 The release name `<version>-<sha7>` is the version everything runs under: the image wsd starts, the workspace
 containers' label (an older one is "outdated"), `data_dir/ui/<version>-<sha7>/` (never rewritten). Nothing is

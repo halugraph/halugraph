@@ -787,7 +787,7 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
     expect(pinStep).toBeLessThan(releaseStep);
     for (const key of pinKeys()) expect(blocks[pinStep].body + text, key).toContain(key);
     // the header's ways of finding each pin, as commands
-    for (const cmd of ['docker image inspect', 'nodejs.org/dist/index.json', 'SHASUMS256.txt', 'npm view @anthropic-ai/claude-code version', 'npm view @openai/codex version']) {
+    for (const cmd of ['docker image inspect', 'nodejs.org/dist/index.json', 'SHASUMS256.txt', 'npm view @anthropic-ai/claude-code version', 'npm view @openai/codex version', 'npm view @playwright/test version', 'install --dry-run chromium firefox webkit']) {
       expect(text, cmd).toContain(cmd);
     }
     // the next rsync of a build would bring UNSET back: the values go into the repository
@@ -919,7 +919,7 @@ const STUBS: Record<string, string> = {
     'echo "docker $*" >> "$STUB_LOG"',
     'case "$1" in',
     '  build) exit "${STUB_BUILD_EXIT:-0}" ;;',
-    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}"; exit "${STUB_RUN_EXIT:-0}" ;;',
+    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\nVersion 1.63.0\\n%s\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
     '  image) exit "${STUB_IMAGE_EXIT:-0}" ;;',
     'esac',
   ].join('\n'),
@@ -1085,6 +1085,10 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const opt = path.join(s.root, 'host', 'opt');
     const build = await s.run([s.build], { STUB_BUILD_EXIT: '1' });
     expect(build.code).not.toBe(0);
+    // an image whose Playwright browser does not open a page is never released (all three: spec §13.4)
+    const noWebkit = await s.run([s.build], { STUB_SMOKE_BROWSERS: 'playwright chromium: ok\\nplaywright firefox: ok' });
+    expect(noWebkit.code).toBe(1);
+    expect(noWebkit.out).toMatch(/Playwright webkit does not open a page/);
     // an image that cannot create a project (the first ornio image lacked templates/project) is never released
     const noProject = await s.run([s.build], { STUB_SMOKE_PROJECT: '' });
     expect(noProject.code).toBe(1);

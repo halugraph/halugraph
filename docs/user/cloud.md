@@ -103,8 +103,8 @@ takes you there; **Sign out** is at its top right. It has these cards:
 ## Your workspace
 
 Your workspace is yours alone: no other user can see your files, terminals or builds. Its home folder
-is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Python and both agents
-(`claude`, `codex`) are installed.
+is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Python, both agents
+(`claude`, `codex`) and Playwright with its browsers (Chromium, Firefox, WebKit) are installed.
 
 * **Starting.** It starts when you open a project (*Starting your workspace…* — usually a few seconds,
   up to a minute the first time).
@@ -121,6 +121,28 @@ is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Pyt
   — reload the page, or look at the **Workspace** card on the dashboard.
 * **Lost connection.** *Lost the connection to your workspace — reload the page* means the network or
   halugraph.com dropped the connection; reloading usually fixes it.
+
+## Testing sites with Playwright
+
+Your workspace has [Playwright](https://playwright.dev) with Chromium, Firefox and WebKit installed, so you
+— or the agent — can test a site in real browsers without downloading any. The browsers run headless (there
+is no screen) and are shared by every workspace, so they take none of your space.
+
+* **In a project**, install the test runner at the version the browsers belong to; it finds them:
+
+  ```bash
+  npm install --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"
+  npx playwright test --project=chromium --project=firefox --project=webkit
+  ```
+
+  Another version would look for browsers of its own and stop with *Executable doesn't exist* — use
+  `$HALUGRAPH_PLAYWRIGHT_VERSION` (`echo $HALUGRAPH_PLAYWRIGHT_VERSION` prints it).
+* **Quick checks**: `playwright --version`, and `node /usr/local/share/halugraph/playwright-check.cjs` opens a
+  page in each browser and prints `playwright <browser>: ok`.
+* **Your site** runs in the same workspace, so tests reach it at `http://localhost:<port>`. Screenshots,
+  traces and reports go into your project like any other file.
+* After an update of halugraph.com the version may change: restart the workspace, then install the version
+  `$HALUGRAPH_PLAYWRIGHT_VERSION` names.
 
 ## The agent in your workspace
 
