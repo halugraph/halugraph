@@ -5,7 +5,8 @@
  *   - an unknown id → the preview 404 page; a stopped workspace or project server → 503 "this preview is asleep"
  *     with `Retry-After: 60` — **a preview request never starts anything** (`peekProject`), and it is not activity;
  *   - proxied to the supervisor's `/pv/<slug><path>` with the request allowlist (no terminal token) and the workspace
- *     key; the answer keeps the build's own headers except Set-Cookie and Service-Worker-Allowed, plus
+ *     key, without an `Origin` that is the page's own (`isOwnPreviewOrigin`: its module scripts, styles and fonts
+ *     load whatever preview URL the project server was started with; any other Origin goes on and is refused); the answer keeps the build's own headers except Set-Cookie and Service-Worker-Allowed, plus
  *     `Referrer-Policy: no-referrer`, `X-Robots-Tag`, `frame-ancestors <public_url>`, `Cache-Control: no-store`;
  *   - no API, cookie, login or WebSocket here (upgrades are refused by the server).
  */
@@ -13,7 +14,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
 import type { CloudConfig, RateLimiter, UserStore, WorkspaceManager } from '../contracts';
 import { asleepPage, errorPage, previewNotFoundPage, sendPage } from './pages';
-import { forwardRequestHeaders, previewResponseHeaders, proxyPathProblem } from './policy';
+import { forwardRequestHeaders, isOwnPreviewOrigin, previewResponseHeaders, proxyPathProblem } from './policy';
 import { proxyHttp, type ProxyLimits, type UpstreamPool } from './proxy';
 
 export interface PreviewHostOptions {
@@ -58,13 +59,15 @@ export async function handlePreviewRequest(req: IncomingMessage, res: ServerResp
     sendPage(res, asleepPage(ctx), head);
     return;
   }
+  const forwarded = forwardRequestHeaders(req.headers, { upgrade: false, preview: true });
+  if (isOwnPreviewOrigin(forwarded.origin, req.headers.host, o.config.publicUrl)) delete forwarded.origin;
   await proxyHttp({
     req,
     res,
     host: target.host,
     port: target.port,
     path: `${target.previewPathPrefix}${path}${query}`,
-    headers: { ...forwardRequestHeaders(req.headers, { upgrade: false, preview: true }), host: o.upstreamHost, [WORKSPACE_KEY_HEADER]: target.key },
+    headers: { ...forwarded, host: o.upstreamHost, [WORKSPACE_KEY_HEADER]: target.key },
     agent: o.pool.agentFor(found.user.id),
     limits: o.limits,
     judge: (up) => {

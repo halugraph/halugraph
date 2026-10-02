@@ -772,6 +772,12 @@ other's localStorage); different projects run on different ports.
 * WebSocket upgrades get the same Host / Origin checks (403) and exist only at `/ws` and *(M5)*
   `/ws/terminal/<id>` (else 404). Requests and upgrades from the preview origin fail the Origin check
   (another port) → 403.
+* The **preview listener** passes the same Host / Origin check against its own port, so a build's page
+  loads its module scripts, `crossorigin` stylesheets, fonts and `crossorigin` images (which carry `Origin`)
+  from its own origin.
+  *(M7)* In hosted mode it also admits the project's public preview origin (the origin of
+  `hosted.previewBaseUrl`, §13.7), the origin a browser sends from the preview page; the API, the WebSockets
+  and MCP never admit it.
 * *(M6)* **The MCP upgrade** (`GET /mcp`, `Connection: Upgrade`, `Upgrade: halugraph-mcp`, §6.5) is for
   agents only. It passes the same Host / Origin check (`checkUpgrade`, 403) and, on top, refuses **any**
   request carrying an `Origin` header — even the UI's own — or any `Sec-Fetch-Site / Mode / Dest / User`
@@ -4022,7 +4028,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
     terminal appears in the dashboard;
   * starts at most `max_running_projects` project servers and stops them;
   * proxies `/p/<slug>/…` to the project server and `/pv/<slug>/…` to its preview listener, setting
-    `Host: 127.0.0.1:<port>`;
+    `Host: 127.0.0.1:<port>` (the browser's `Origin` passes through: the API admits the public origin, the
+    preview listener the project's public preview origin, §5.3);
   * reports activity (§13.4) and a per-project size breakdown (display only, a walk at most every 10 min);
   * makes and imports git bundles for jobs (§13.8);
   * on SIGTERM stops every project server (`POST /api/shutdown`, ≤ 3 s each, in parallel) and exits.
@@ -4760,7 +4767,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>; Full (stri
   → a 404 that does not reveal whether the id exists. A stopped workspace or a stopped project server → 503 "this
   preview is asleep — open the project to wake it" with `Retry-After: 60`: **a preview request never starts
   anything** (anonymous traffic must not start workspaces), and preview requests are not activity. At most
-  600 preview requests per minute per IP.
+  600 preview requests per minute per IP. The request headers are the allowlist of §13.6 without the terminal
+  token; an `Origin` that is the page's own (the public URL's scheme + the `Host` the browser sent, port and
+  trailing dot as sent) is dropped, so the page's module scripts, `crossorigin` styles, fonts and images load
+  even when the project server still has an older preview URL (a link rotated while it runs). Any other
+  `Origin` is passed on, and the preview listener refuses it (§5.3).
 * **Response policy.** Previews keep their own headers except `Set-Cookie` and `Service-Worker-Allowed`
   (dropped). Added: `Referrer-Policy: no-referrer` (the capability URL must not leak through Referer),
   `X-Robots-Tag: noindex, nofollow`, `Content-Security-Policy: frame-ancestors <public_url>` (only the UI's

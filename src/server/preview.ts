@@ -11,7 +11,8 @@
  *   GET / and /preview/      a small HTML index of the builds
  *   anything else            404 page; methods other than GET / HEAD → 405
  *
- * Every request passes the same Host / Origin checks as the API (DNS-rebinding guard). The served build
+ * Every request passes the same Host / Origin checks as the API (DNS-rebinding guard), against this listener's own
+ * port; *(M7)* in hosted mode `security.allowOrigins` adds the project's public preview origin (server.ts). The served build
  * id is exposed in the `X-Halugraph-Build` header (`latest` when the build/latest folder was used).
  *
  * *(M7, spec §13.7)* Symlinks (a repository can commit them; git checks them out anywhere): a build folder is

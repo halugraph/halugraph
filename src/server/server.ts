@@ -32,10 +32,11 @@
  * *(M7)* Push / pull (`GitRemoteService`, gitRoutes.ts; stopped by `close()`), `GET /api/activity` (agent activity
  * from HTTP and MCP, terminal I/O, compiles, `/ws` clients) and **hosted mode** (`StartOptions.hosted`, spec
  * §13.1): `ProjectInfo.hosted`, the public `previewBaseUrl` (compile events and agent texts resolve against
- * it; the API origin's `/preview` redirect goes there), the preview 404 / index pages link to
- * `hosted.publicUrl`, bundle pulls from a loopback peer, and the Codex launch line with
- * `--sandbox danger-full-access` unless `codexSandbox: 'native'` (plus the device-auth hint while Codex has no
- * login). Everything else — `url`, instance.json, the agent socket, terminals, MCP — stays as locally.
+ * it; the API origin's `/preview` redirect goes there), the preview listener also admits requests whose Origin
+ * is that public preview origin (a browser sends it with every module script and crossorigin stylesheet of a
+ * build; the API never admits it), the preview 404 / index pages link to `hosted.publicUrl`, bundle pulls from
+ * a loopback peer, and the Codex launch line with `--sandbox danger-full-access` unless
+ * `codexSandbox: 'native'` (plus the device-auth hint while Codex has no login). Everything else — `url`, instance.json, the agent socket, terminals, MCP — stays as locally.
  * *(auth: password)* `hosted.push: 'workspace'` (or `info.push`; `hostedPushMode`): no GitHub App — the git routes
  * are local mode's (add a remote, push / pull with the user's own credentials in the workspace, the sign-in hint
  * names a terminal tab) and `ProjectInfo.hosted.push` says `workspace`.
@@ -651,7 +652,9 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     createPreviewApp({
       root,
       compiles,
-      security: { host, port: () => previewPort },
+      // *(M7)* hosted: the browser's page is on the public preview origin, and its module scripts and crossorigin
+      // stylesheets carry that Origin — the preview listener's own origin there (never the API's: `security`)
+      security: { host, port: () => previewPort, allowOrigins: hosted ? [new URL(hosted.previewBaseUrl).origin] : [] },
       projectName: () => hlg.name,
       // *(M7)* hosted: the project's public page (the 404 page and the index link there)
       uiUrl: () => (hosted ? hosted.info.publicUrl : url),

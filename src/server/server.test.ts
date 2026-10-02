@@ -1056,6 +1056,63 @@ describe('(M7) hosted mode', () => {
     expect((await getJson(`${local.url}api/project`)).hosted).toBeUndefined();
   });
 
+  // a browser sends Origin with every <script type="module"> and every crossorigin stylesheet (what Vite emits): the
+  // preview listener behind the public preview origin must serve those, or every hosted build is a blank page (it
+  // answered them 403 JSON on ornio)
+  it("the preview listener serves a page of the project's public preview origin (Origin header); the API still refuses that origin", async () => {
+    const getWith = (url: string, origin: string): Promise<{ status: number; type: string }> =>
+      new Promise((resolve, reject) => {
+        const req = http.get(url, { headers: { origin, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'script' }, agent: false }, (res) => {
+          res.resume();
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type'] ?? '') }));
+        });
+        req.on('error', reject);
+      });
+    const root = await project();
+    const build = path.join(root, 'agents', 'compiles', 'build', 'latest', 'assets');
+    await fsp.mkdir(build, { recursive: true });
+    await fsp.writeFile(path.join(build, 'index-abc.js'), 'export const ok = 1;\n');
+    await fsp.writeFile(path.join(build, 'index-abc.css'), 'body { color: red; }\n');
+    // as the project server starts it (projectServer.ts hostedStartOptions): the API admits the editor's public origin
+    const s = await start(root, { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' }, allowOrigins: [new URL(HOSTED.publicUrl).origin] });
+    const previewOrigin = new URL(PREVIEW).origin;
+    const js = await getWith(`${s.previewBaseUrl}latest/assets/index-abc.js`, previewOrigin);
+    expect(js).toEqual({ status: 200, type: expect.stringMatching(/javascript/) });
+    expect(await getWith(`${s.previewBaseUrl}latest/assets/index-abc.css`, previewOrigin)).toEqual({ status: 200, type: expect.stringMatching(/^text\/css/) });
+    // only that origin: not another scheme or host, not the editor's public origin
+    for (const other of ['http://abcdefghijklmnop.hlgpv.example', 'https://abcdefghijklmnop.hlgpv.example:8443', 'https://abcdefghijklmnoq.hlgpv.example', 'https://halugraph.example', 'https://evil.example', 'null']) {
+      expect((await getWith(`${s.previewBaseUrl}latest/assets/index-abc.js`, other)).status, other).toBe(403);
+    }
+    // the preview origin never reaches the API, the WebSocket or MCP (a build must not call halugraph)
+    expect((await getWith(`${s.url}api/project`, previewOrigin)).status).toBe(403);
+    const upgradeStatus = (p: string, headers: Record<string, string>): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(`${s.url}${p}`, { headers: { connection: 'Upgrade', ...headers }, agent: false });
+        req.on('upgrade', (res, sock) => {
+          sock.destroy();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('response', (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    const wsHeaders = { upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' };
+    expect(await upgradeStatus('ws', { ...wsHeaders, origin: previewOrigin })).toBe(403);
+    expect(await upgradeStatus('ws', { ...wsHeaders, origin: new URL(HOSTED.publicUrl).origin })).toBe(101);
+    expect(await upgradeStatus('mcp', { upgrade: 'halugraph-mcp', origin: previewOrigin })).toBe(403);
+    expect((await getWith(`${s.url}api/project`, new URL(HOSTED.publicUrl).origin)).status).toBe(200);
+    // local mode: the preview listener still knows no public origin
+    const other = await project();
+    await fsp.mkdir(path.join(other, 'agents', 'compiles', 'build', 'latest'), { recursive: true });
+    await fsp.writeFile(path.join(other, 'agents', 'compiles', 'build', 'latest', 'index.html'), '<p>x</p>\n');
+    const l = await start(other);
+    expect((await getWith(`${l.previewBaseUrl}latest/`, previewOrigin)).status).toBe(403);
+    expect((await getWith(`${l.previewBaseUrl}latest/`, `http://127.0.0.1:${l.previewPort}`)).status).toBe(200);
+  });
+
   it('codex_sandbox none: the Codex line gains --sandbox danger-full-access; its card names codex login --device-auth while ~/.codex/auth.json is missing', async () => {
     const s = await start(await project(), { hosted: { info: HOSTED, previewBaseUrl: PREVIEW, codexSandbox: 'none' }, terminal: fakeTerminals });
     const headers = { 'content-type': 'application/json', 'x-halugraph-terminal-token': s.terminalToken };

@@ -4,6 +4,7 @@ import {
   checkPublicRequest,
   classifyProjectPath,
   forwardRequestHeaders,
+  isOwnPreviewOrigin,
   filterResponseHeaders,
   isScriptingType,
   proxiedResponse,
@@ -75,6 +76,26 @@ describe('forwardRequestHeaders (spec §13.6 request allowlist)', () => {
   });
   it('previews get no terminal token', () => {
     expect(forwardRequestHeaders(all, { upgrade: false, preview: true })['x-halugraph-terminal-token']).toBeUndefined();
+  });
+});
+
+describe('isOwnPreviewOrigin (spec §13.7: a preview page\'s own subresources)', () => {
+  const HTTPS = 'https://halugraph.example';
+  it('is the public scheme + the Host header, case-insensitively, port and trailing dot as sent', () => {
+    expect(isOwnPreviewOrigin('https://abcdefghijklmnop.hlgpv.example', 'abcdefghijklmnop.hlgpv.example', HTTPS)).toBe(true);
+    expect(isOwnPreviewOrigin('HTTPS://ABCDEFGHIJKLMNOP.hlgpv.example', 'abcdefghijklmnop.HLGPV.example', HTTPS)).toBe(true);
+    expect(isOwnPreviewOrigin('https://abcdefghijklmnop.hlgpv.example.', 'abcdefghijklmnop.hlgpv.example.', HTTPS)).toBe(true);
+    expect(isOwnPreviewOrigin('http://abcdefghijklmnop.hlgpv.localhost:4040', 'abcdefghijklmnop.hlgpv.localhost:4040', 'http://hlg.localhost:4040/')).toBe(true);
+  });
+  it('is never another origin, scheme or port, an opaque origin, or a missing header', () => {
+    const host = 'abcdefghijklmnop.hlgpv.example';
+    for (const origin of ['http://abcdefghijklmnop.hlgpv.example', 'https://abcdefghijklmnoq.hlgpv.example', 'https://abcdefghijklmnop.hlgpv.example:8443', HTTPS, 'null', '', ' ', 'https://abcdefghijklmnop.hlgpv.example/']) {
+      expect(isOwnPreviewOrigin(origin, host, HTTPS), origin).toBe(false);
+    }
+    expect(isOwnPreviewOrigin(undefined, host, HTTPS)).toBe(false);
+    expect(isOwnPreviewOrigin('https://abcdefghijklmnop.hlgpv.example', undefined, HTTPS)).toBe(false);
+    expect(isOwnPreviewOrigin('https://', '', HTTPS)).toBe(false);
+    expect(isOwnPreviewOrigin(['https://abcdefghijklmnop.hlgpv.example', 'https://abcdefghijklmnop.hlgpv.example'] as unknown as string, host, HTTPS)).toBe(false);
   });
 });
 

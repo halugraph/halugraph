@@ -123,6 +123,48 @@ describe.skipIf(skip)('isolation between users and from previews — cloud mode 
     expect((await h.request({ path: '/_/api/me', host: h.previewHost(previewId), cookie: alice.cookie })).status).toBe(404);
   }, 180_000);
 
+  // a Vite build's page loads <script type="module" crossorigin> and <link rel="stylesheet" crossorigin>: the browser
+  // sends Origin (the preview origin) with both — they were 403 JSON on ornio, so every built app was a blank page
+  it("serves a build's module script and crossorigin stylesheet to its own page (Origin: the preview origin)", async () => {
+    if (!(await alice.get('/_/api/me')).json().projects.some((p: { slug: string }) => p.slug === 'synth')) await createProject(alice, 'synth');
+    const me = (await alice.get('/_/api/me')).json();
+    const project = me.projects.find((p: { slug: string }) => p.slug === 'synth');
+    const previewId = new URL(project.previewBaseUrl).hostname.split('.')[0];
+    await openProject(alice, 'synth');
+    // a build of its own (a compile id folder), not build/latest: no other test's compile changes what it serves
+    const id = '20261002-120000';
+    const build = path.join(h.dataDir, 'homes', String(ALICE.id), 'projects', 'synth', 'agents', 'compiles', 'build', id);
+    await fsp.mkdir(path.join(build, 'assets'), { recursive: true });
+    await fsp.writeFile(path.join(build, 'index.html'), '<!doctype html><script type="module" crossorigin src="./assets/index-a1.js"></script><link rel="stylesheet" crossorigin href="./assets/index-a1.css">\n');
+    await fsp.writeFile(path.join(build, 'assets', 'index-a1.js'), 'document.title = "ok";\n');
+    await fsp.writeFile(path.join(build, 'assets', 'index-a1.css'), 'body { margin: 0; }\n');
+    // what a browser sends: the scheme of the public URL + the Host it requested
+    const scheme = new URL(h.url).protocol;
+    const sub = (dest: string, o: { origin?: string; host?: string } = {}) => {
+      const host = o.host ?? h.previewHost(previewId);
+      return h.request({ path: `/preview/${id}/assets/index-a1.${dest === 'script' ? 'js' : 'css'}`, host, headers: { origin: o.origin ?? `${scheme}//${host}`, 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': dest } });
+    };
+    const js = await sub('script');
+    expect(js.status, js.text).toBe(200);
+    expect(js.headers['content-type']).toMatch(/javascript/);
+    expect(js.text).toBe('document.title = "ok";\n');
+    const css = await sub('style');
+    expect(css.status, css.text).toBe(200);
+    expect(css.headers['content-type']).toMatch(/^text\/css/);
+    // the page itself (a navigation: no Origin)
+    const page = await h.request({ path: `/preview/${id}/`, host: h.previewHost(previewId), headers: NAV });
+    expect(page.status).toBe(200);
+    // the same page reached by its host with a trailing dot (the browser's Origin keeps the dot): the gateway knows
+    // the page's own origin, whatever preview URL the project server was started with
+    const dotted = h.previewHost(previewId).replace(/:(\d+)$/, '.:$1');
+    expect((await sub('script', { host: dotted })).status).toBe(200);
+    // the editor's origin and another project's preview origin are not this preview's page (passed on: refused)
+    const otherPreview = `${scheme}//${h.previewHost('c'.repeat(16))}`;
+    for (const origin of [h.url.replace(/\/$/, ''), otherPreview, `${scheme === 'http:' ? 'https:' : 'http:'}//${h.previewHost(previewId)}`]) {
+      expect((await sub('script', { origin })).status, origin).toBe(403);
+    }
+  }, 180_000);
+
   it('refuses a fetch and a WebSocket from a preview page to the main site', async () => {
     const previewOrigin = `http://${'b'.repeat(16)}.hlgpv.localhost:${h.port}`;
     const cross = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' };

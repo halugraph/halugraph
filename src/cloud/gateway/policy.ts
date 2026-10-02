@@ -12,7 +12,7 @@
  *   - `forwardRequestHeaders` / `filterResponseHeaders`: the header allowlists;
  *   - `proxiedResponse`: the response policy (any 3xx → invalid, API answers must be JSON, assets get the asset CSP
  *     and lose scripting types, forced headers);
- *   - `previewResponseHeaders`: what a preview keeps and gets.
+ *   - `previewResponseHeaders`: what a preview keeps and gets; `isOwnPreviewOrigin`: a preview page's own Origin.
  */
 import type { IncomingHttpHeaders } from 'node:http';
 import { TERMINAL_TOKEN_HEADER } from '../../shared/api';
@@ -68,6 +68,20 @@ export function forwardRequestHeaders(headers: IncomingHttpHeaders, o: { upgrade
     }
   }
   return out;
+}
+
+/**
+ * *(spec §13.7)* Whether `origin` is the preview page's own origin — the public URL's scheme and the Host header the
+ * browser sent (port and trailing dot as sent). A page sends it with its module scripts, `crossorigin` styles and
+ * fonts; the preview host drops it before proxying, so the project server's preview listener serves its own page
+ * whatever preview URL it was started with (a link rotated while it runs, a trailing-dot host). Any other Origin is
+ * passed on and refused there.
+ */
+export function isOwnPreviewOrigin(origin: string | undefined, host: string | undefined, publicUrl: string): boolean {
+  if (typeof origin !== 'string' || typeof host !== 'string') return false;
+  const h = host.trim().toLowerCase();
+  if (h === '') return false;
+  return origin.trim().toLowerCase() === `${new URL(publicUrl).protocol}//${h}`;
 }
 
 /** `Sec-Fetch-Dest` values refused on proxied paths: nothing from a workspace may run as script or style. */

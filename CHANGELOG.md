@@ -14,6 +14,14 @@ deployment changed, and what was asked for after it:
   `@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION` and finds the browsers. `release.sh`'s smoke container runs
   `deploy/workspace/playwright-check.cjs` (each browser opens a page, offline, unprivileged) and releases no image
   whose browsers do not start. docs/user/cloud.md "Testing sites with Playwright" says how to use it.
+- **Built apps were blank pages in hosted previews** (reported by an agent in a workspace): the browser sends
+  `Origin` with every `<script type="module">` and `crossorigin` stylesheet — what Vite emits — and the project
+  server's preview listener refused the public preview origin (`https://<id>.halugraph.com`) with 403 JSON. In
+  hosted mode the preview listener now admits the origin of `hosted.previewBaseUrl` (spec §5.3, §13.1); the API,
+  the WebSockets and MCP still refuse it. The preview host also drops an `Origin` that is the page's own
+  (`isOwnPreviewOrigin`, spec §13.7), so a link rotated while the project server runs, or a trailing-dot host,
+  loads too; any other origin is still refused. Tested on the hosted server, in the gateway policy and through
+  the gateway (`isolation.test.ts`), each mutation-checked; an independent review found no security regression.
 - **"New project" failed in every workspace** ("cannot find templates/project above /opt/halugraph/dist/server"):
   the image now carries `templates/project/`, and the smoke container creates a project before a release.
 - **A demo without Authenticated Origin Pulls**: `deploy/ornio/apache/halugraph-cf-ranges.conf` admits
