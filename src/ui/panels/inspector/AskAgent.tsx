@@ -5,6 +5,7 @@
 import { useState, type KeyboardEvent } from 'react';
 import { Box, Button, CircularProgress, Link, TextField, Typography } from '@mui/material';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
+import { sendToAgent } from '../../commands/builtin';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
 import { workbench } from '../../state/workbench';
@@ -32,7 +33,8 @@ export function AskAgent({ graph, nodeId }: { graph: string; nodeId: string }) {
     const prompt = text.trim() || defaultAgentPrompt(nodeId);
     setSending(true);
     try {
-      await useStore.getState().sendAgentMessage(prompt, { graph, nodes: [nodeId] });
+      // saves unsaved edits first (the agent reads the files); false = the user cancelled: keep the text
+      if (!(await sendToAgent(prompt, { graph, nodes: [nodeId] }))) return;
       setText('');
       notify(connected ? `Asked the agent about ${nodeId}` : `Message about ${nodeId} queued — it is delivered when an agent connects`, 'info');
     } catch (e) {

@@ -3,7 +3,7 @@
  * Pure functions over store data — use them inside `useStore(selector)` with care: selectors that
  * build new arrays should be wrapped with `useShallow` or computed with useMemo.
  */
-import type { AgentPresence, CompileRecord, Diagnostic, DialogEntry, ServerState, StatusEntry } from '../../shared/types';
+import type { AgentPresence, CompileRecord, Diagnostic, DialogEntry, DialogKind, ServerState, StatusEntry } from '../../shared/types';
 import { safeHttpUrl } from './safeUrl';
 
 export { safeHttpUrl };
@@ -70,6 +70,34 @@ export function splitDialogs(server: ServerState | null, hiddenIds: string[]): {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const hidden = new Set(hiddenIds);
   return { visible: open.filter((d) => !hidden.has(d.id)), hidden: open.filter((d) => hidden.has(d.id)) };
+}
+
+/** *(Agent says, spec §6.3)* How a dialog is shown: `say` only when it says so; absent (an older server) → a question. */
+export function dialogKind(d: Pick<DialogEntry, 'kind'>): DialogKind {
+  return d.kind === 'say' ? 'say' : 'ask';
+}
+
+/**
+ * *(Agent says, spec §7.6)* The waiting (postponed) dialogs as the status bar names them: "1 question", "2 messages",
+ * "1 question · 1 message" (`''` for none).
+ */
+export function waitingDialogs(dialogs: Pick<DialogEntry, 'kind'>[]): { questions: number; messages: number; label: string } {
+  const messages = dialogs.filter((d) => dialogKind(d) === 'say').length;
+  const questions = dialogs.length - messages;
+  const parts: string[] = [];
+  if (questions) parts.push(`${questions} ${questions === 1 ? 'question' : 'questions'}`);
+  if (messages) parts.push(`${messages} ${messages === 1 ? 'message' : 'messages'}`);
+  return { questions, messages, label: parts.join(' · ') };
+}
+
+/**
+ * The focused graph editor's graph while that graph exists, else null. `activeGraph` names the focused
+ * graph TAB, and a tab stays when its graph's file is deleted or renamed outside halugraph (spec §7.2: it
+ * shows "Graph not found", and the graph again if the file comes back). Anything that acts on the graph —
+ * the agent message context, quick prompts, "Compile active graph" — uses this instead.
+ */
+export function liveActiveGraph(s: { activeGraph: string | null; graphs: Readonly<Record<string, unknown>> }): string | null {
+  return s.activeGraph !== null && Object.hasOwn(s.graphs, s.activeGraph) ? s.activeGraph : null;
 }
 
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);

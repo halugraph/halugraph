@@ -33,6 +33,7 @@ import type {
   DiagnosticInput,
   DialogEntry,
   DialogInputSpec,
+  DialogKind,
   FileChange,
   GraphDoc,
   LogEntry,
@@ -366,6 +367,11 @@ export interface DialogRequest {
   /** Defaults to ["OK"]. Must be non-empty strings. */
   actions?: string[];
   input?: DialogInputSpec | null;
+  /**
+   * *(Agent says, spec §6.3)* `ask` ("Agent asks") or `say` ("Agent says"); anything else → 400. Absent or null →
+   * `say` when the dialog has exactly one action and no text field, else `ask`.
+   */
+  kind?: DialogKind | null;
   /** Seconds to block waiting for the answer (0 = return immediately). Clamped to [0, 3600]. */
   wait?: number;
 }

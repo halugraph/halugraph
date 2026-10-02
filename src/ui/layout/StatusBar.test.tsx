@@ -194,6 +194,26 @@ describe('StatusBar', () => {
     expect(useUi.getState().hiddenDialogs).toEqual([]);
   });
 
+  it('(Agent says) the badge counts messages to read apart from questions', async () => {
+    const user = userEvent.setup();
+    const say = (id: string) => makeDialog(id, { actions: ['OK'], kind: 'say' });
+    useStore.setState({ server: makeServerState({ dialogs: [say('m1'), say('m2'), makeDialog('q1', { kind: 'ask' })] }) });
+    renderBar();
+    act(() => useUi.getState().hideDialog('m1'));
+    const badge = () => screen.getByTestId('status-questions');
+    expect(badge()).toHaveTextContent(/^1 message$/);
+    expect(within(badge()).getByTestId('MarkChatUnreadOutlinedIcon')).toBeInTheDocument();
+    await user.hover(badge());
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('The agent has a message for you — click to show');
+    act(() => useUi.getState().hideDialog('m2'));
+    expect(badge()).toHaveTextContent(/^2 messages$/);
+    act(() => useUi.getState().hideDialog('q1'));
+    expect(badge()).toHaveTextContent(/^1 question · 2 messages$/);
+    expect(within(badge()).getByTestId('QuestionAnswerOutlinedIcon')).toBeInTheDocument();
+    await user.click(badge());
+    expect(useUi.getState().hiddenDialogs).toEqual([]);
+  });
+
   it('shows the git head and the preview URL link', () => {
     useStore.setState({ server: makeServerState({ head: 'abc1234' }) });
     renderBar();

@@ -4,7 +4,7 @@
  */
 import { useState } from 'react';
 import { useStore } from '../state/store';
-import { splitDialogs } from '../state/selectors';
+import { dialogKind, splitDialogs } from '../state/selectors';
 import { DIALOG_DISMISSED, useUi } from '../state/ui';
 import type { DialogEntry } from '../../shared/types';
 import { MarkdownDialog } from './MarkdownDialog';
@@ -33,6 +33,7 @@ function ServerDialog({ dialog, position }: { dialog: DialogEntry; position?: st
       actions={dialog.actions.length ? dialog.actions : ['OK']}
       input={dialog.input ?? null}
       source={dialog.source}
+      kind={dialogKind(dialog)}
       position={position}
       busy={busy}
       error={error}

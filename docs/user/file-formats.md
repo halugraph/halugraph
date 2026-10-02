@@ -243,7 +243,9 @@ outputs:
 
 ## Editing files by hand
 
-* Clean documents reload silently when the file changes on disk.
+* Clean documents reload silently when the file changes on disk — also when a program deletes the
+  file and writes it again. An open tab of a file deleted on disk stays open and shows the document
+  again when the file comes back.
 * If you have **unsaved** changes in the same document, halugraph asks: **Reload** (take the file's
   version) or **Keep mine** (your version is written on the next save — Save then asks once more
   before overwriting).

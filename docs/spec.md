@@ -973,7 +973,11 @@ first, exited ones until deleted) and every session change schedules a broadcast
   between two quick server writes (PUT → PUT → DELETE) is no phantom change. A suppressed echo is re-read
   once after 80 ms, and that re-check (and the delete check) compares with the server's **latest** own
   write only (`isLatestOwnWrite`), so a real external revert to earlier content, or an external delete
-  right after the server re-created a file, is still reported. Own writes are recorded before the file
+  right after the server re-created a file, is still reported. An outside change the watcher **reported**
+  ends the echo of every own write before it: per path the watcher keeps the store's `ownWriteVersion` at
+  its last report, and a read (or a delete) counts as an own write only when the server wrote the path
+  after that — so the UI saving A, the agent writing B, then `git checkout` / the agent's undo putting A
+  back within the window is reported (it was taken for the save's echo, and the UI kept showing B). Own writes are recorded before the file
   changes; a re-check that fires while one is in flight waits for it (`isWriting`), and one whose read
   overlapped an own write reads again (`ownWriteVersion`), so an in-progress or just-landed server write
   is never reported as a change. Writes through the API (`PUT`/`DELETE` `/api/graph|node`, e.g. by the
@@ -1199,8 +1203,8 @@ dropped connection exits 3. *(M4)* `HALUGRAPH_PYTHON` names the interpreter the 
 |---|---|---|
 | `hello [--name N]` | POST /api/agent/hello | prints project + instructions |
 | `wait [--timeout S]` | POST /api/agent/wait | default 540 s; socket timeout = S+30; prints the event |
-| `ask QUESTION [--title T] [--choice C]… [--input/--no-input] [--timeout S]` | POST /api/dialogs (wait=S, default 540) | no choices → text input + "Submit" (`--no-input` → a single "OK"); choices → buttons (+input if `--input`). Prints `{"status":"answered","action","text","dialogId"}`, `{"status":"cancelled","dialogId"}` (the user or agent cancelled the dialog) or `{"status":"pending","dialogId"}` (answer then arrives via `wait` as an `answer` event). Default title "Question from the agent" |
-| `dialog --title T (--markdown M \| --file F) [--action A]… [--input] [--no-wait] [--timeout S]` | POST /api/dialogs | default action "OK"; `--no-wait` returns immediately with the dialog id; prints the server's `{dialog}`; `--file -` reads stdin |
+| `ask QUESTION [--title T] [--choice C]… [--input/--no-input] [--say] [--timeout S]` | POST /api/dialogs (wait=S, default 540) | no choices → text input + "Submit" (`--no-input` → a single "OK"); choices → buttons (+input if `--input`). Prints `{"status":"answered","action","text","dialogId"}`, `{"status":"cancelled","dialogId"}` (the user or agent cancelled the dialog) or `{"status":"pending","dialogId"}` (answer then arrives via `wait` as an `answer` event). Default title "Question from the agent". Sends `kind` (§6.3): `"ask"`; `--say` → `"say"`, no choices → a single "OK" (a text field only with `--input`), default title "Message from the agent" |
+| `dialog --title T (--markdown M \| --file F) [--action A]… [--input] [--say] [--no-wait] [--timeout S]` | POST /api/dialogs | default action "OK"; `--no-wait` returns immediately with the dialog id; prints the server's `{dialog}`; `--file -` reads stdin; `--say` sends `kind: "say"`, without it no `kind` (the server decides, §6.3) |
 | `dialog-wait ID [--timeout S]` | GET /api/dialogs/:id?wait= | prints `{dialog}` |
 | `dialog-cancel ID` | DELETE /api/dialogs/:id | |
 | `notify MESSAGE [--level info\|success\|warning\|error] [--title T]` | POST /api/agent/notify | |
@@ -1250,6 +1254,13 @@ applies the same rule.
 *(Compile updates)* No command or flag is added: compile updates are plain `log` lines that the server ties
 to the agent's compile (§6.4), so every client — also the one an older project keeps (§2.1) — posts them.
 
+*(Agent says)* `ask` and `dialog` gained `--say`: the dialog is a message the artist must read now, shown as
+**Agent says** (§7.6) instead of **Agent asks**. `ask` always sends `kind`; `dialog` sends it only with `--say`, so a
+plain `dialog` — like every request of the client an older project keeps — gets the server's default (§6.3): one button
+and no text field is a message, anything else a question. Which to use (the tools docs and the `message` text say it
+the same way): `notify` for news that needs no attention now (a toast), `dialog` for what the artist must read now (an
+answer they asked for, a report, a blocking problem, a step they must take), `ask` for a decision or an answer.
+
 ### 6.2 Events delivered by `wait`
 
 `wait` blocks until an event is queued, then returns (and removes) the oldest one. Events are delivered
@@ -1267,7 +1278,7 @@ is clamped to [0, 3600]; `timeout: 0` answers `timeout` at once when nothing is 
 |---|---|---|
 | `compile` | UI Compile | follow `process/compile.md` (which starts with `compile start`) with the given paths, report problems with `error --compile`, post a short `log` update after every step (§6.4), finish with `compile done`, then `wait` again. The text lists the snapshot's validator problems (at most 30 lines; the full list is the event's `diagnostics`), the reuse hint (`previous`) — or, with `seededFrom`, that `app/` is pre-seeded and is updated in place — and the absolute preview URL |
 | `message` | UI Agent panel | the user's instruction (with optional graph/node context): do it (editing graphs/nodes YAML is allowed when asked — the UI reloads), reply with `notify`/`dialog`, then `wait` again |
-| `answer` | user answered a dialog after the agent's blocking call timed out | continue the task that needed the answer, then `wait` again |
+| `answer` | user answered a dialog after the agent's blocking call timed out | continue the task that needed the answer, then `wait` again; *(Agent says)* `kind: "say"` (the user read a message): continue only a task that waited for that, else just `wait` again |
 | `cancel` | UI cancel | stop working on that compile immediately (already marked cancelled; a still-queued `compile` event was withdrawn), then `wait` again |
 | `timeout` | nothing happened | call `wait` again immediately |
 | `shutdown` | server stopping | stop the loop; tell the user in the terminal that halugraph stopped |
@@ -1360,13 +1371,21 @@ compile-update lines, and compares with the pinned digests); `hello` and the MCP
 
 ### 6.3 Dialogs
 
-`POST /api/dialogs {title, markdown?, actions?, input?, wait?}` creates an open dialog (source agent) and
+`POST /api/dialogs {title, markdown?, actions?, input?, kind?, wait?}` creates an open dialog (source agent) and
 broadcasts. `markdown` defaults to `""`, `actions` to `["OK"]` (non-empty strings, duplicates removed),
 `input` is `null` or `{placeholder?, multiline?, default?}`. With `wait > 0` the request blocks until
 answered/cancelled or timeout and returns the dialog. When the user answers: if any request is blocked on
 that dialog (POST wait or GET ?wait) it receives it; otherwise an `answer` event is queued. Dialogs stay
 open until answered or cancelled. Cancelling (`DELETE`) releases blocked requests, queues nothing and is
 a no-op on closed dialogs. The last 200 closed dialogs stay readable via `GET /api/dialogs/:id`.
+
+*(Agent says)* `kind` is `"ask"` (a question: **Agent asks**) or `"say"` (a message the artist must read now:
+**Agent says**, §7.6); anything else → 400 with a hint, and nothing opens. Absent or `null` → `"say"` when the dialog
+has exactly one action and no text field (the artist can only acknowledge it — what an older client sends for
+`dialog --title T --markdown M` and for `ask Q --no-input`), else `"ask"`. The dialog (`DialogEntry.kind`, always
+set) and its `answer` event (`AnswerEvent.kind`) carry it; the `answer` instructions of a `say` dialog say the user
+read the message and that there is nothing to continue unless a task waited for that. Only the presentation and
+that text differ: waits, answers, cancels and `answer` events work the same for both.
 
 *(M6)* Over MCP (`ask_user`, `show_dialog`, `dialog_wait`, §6.5) a blocking dialog call is capped below the
 client's own tool limit; cut short it returns `pending` / the dialog still `open`, and the answer arrives as
@@ -1630,8 +1649,8 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 | `hello {name?}` | `hello` — project info + the loop instructions (in the MCP dialect, below); marks the agent connected with `transport:"mcp"`. Without a name the agent is named after its client (Presence, below) |
 | `wait_for_event {timeout_s?}` | `wait` — blocks for the next event (below) |
 | `list_events` | `events` |
-| `ask_user {question, title?, choices?, input?, timeout_s?}` | `ask` (answered / cancelled / pending); no choices → a text field and “Submit” (`input:false` → a single “OK”), choices → buttons (+ a text field with `input:true`); default title “Question from the agent”; blocks like `wait_for_event` |
-| `show_dialog {title, markdown, actions?, input?, wait?, timeout_s?}` · `dialog_wait {id, timeout_s?}` · `dialog_cancel {id}` | `dialog` (`wait:false` = `--no-wait`; otherwise it blocks), `dialog-wait`, `dialog-cancel` |
+| `ask_user {question, title?, choices?, input?, kind?, timeout_s?}` | `ask` (answered / cancelled / pending); no choices → a text field and “Submit” (`input:false` → a single “OK”), choices → buttons (+ a text field with `input:true`); default title “Question from the agent”; blocks like `wait_for_event`. *(Agent says)* `kind` `"ask"` (default) or `"say"` (= `--say`: no choices → a single “OK”, a text field only with `input:true`, default title “Message from the agent”) |
+| `show_dialog {title, markdown, actions?, input?, kind?, wait?, timeout_s?}` · `dialog_wait {id, timeout_s?}` · `dialog_cancel {id}` | `dialog` (`wait:false` = `--no-wait`; otherwise it blocks; `kind` as sent, absent → the server's default, §6.3), `dialog-wait`, `dialog-cancel` |
 | `notify {message, level?, title?}` | `notify` |
 | `set_status {key, text, state?, progress?}` · `clear_status {key}` | `status`; the key `compile` is refused (`isError`, status 400, a hint to use `compile_progress` — the client only documents that rule) |
 | `report_error {message, severity?, code?, graph?, node?, port?, side?, node_type?, file?, line?, compile_id?}` · `list_errors` · `clear_errors {compile_id?}` | `error`, `errors list`, `errors clear` (`port: "#N"` = index N, a name is resolved from the graph on disk, as for HTTP) |
@@ -2081,6 +2100,22 @@ input}) → Promise<{action, text?}>`, `notify(message, level)`.
 
 External file changes (`files` WS message): docs that are not dirty are reloaded silently; dirty docs get
 `conflict: true` and a warning toast (“graph X changed on disk — Reload / Keep mine”).
+A clean doc whose file was **deleted** stays for `UNLINK_GRACE_MS` (1.5 s, `store.ts`), then the store
+fetches it again: written back meanwhile (an editor's or an agent's delete + create, `git stash` / `pop`)
+it reloads as one undo step and keeps its tab, undo history and selection (a file event of the doc
+cancels the wait); still gone, it is removed with `docRemoved {kind, name, external: true}` — its open
+tab **stays** (“Graph not found … If its file comes back, it shows here again.”; still `activeGraph`) and
+shows the doc again when the file returns (the viewport from the per-graph memory). Meanwhile the gone
+graph is no message context and no “Compile active graph” target: everything that acts on the graph uses
+`liveActiveGraph()` (`state/selectors.ts`: `activeGraph` only while that graph exists). Edited during
+the wait, it gets the “deleted on disk” conflict. Every **message to the agent** (the Agent panel,
+Inspector › Ask the agent, Problems › Ask agent to fix, the node menu, `agent.message`: `sendToAgent` in
+`commands/builtin.ts`) saves unsaved edits first, like Compile (Overwrite / Cancel first for docs in
+conflict; Cancel sends nothing, a failed save sends nothing): the agent reads the files, so it sees what
+the artist sees, and its edits then find clean docs that reload instead of becoming conflicts. The typed
+text is never lost: the composer boxes keep it, and the dialogs (the node menu, `agent.message`:
+`messageAgentInDialog`) open again with it and say why it was not sent. Edits made while the agent works
+still get the conflict.
 
 *(M1)* The store as implemented (additive to the contract above):
 
@@ -2103,9 +2138,9 @@ External file changes (`files` WS message): docs that are not dirty are reloaded
 * Loading: `GET /api/all` (shape-checked; a malformed answer shows the error banner with Retry), history
   and state; the WebSocket connects as soon as the docs are loaded, and after **any** connection gap
   (including a first connect that needed retries) the store resyncs everything from `/api/all`.
-* The store never prompts. The **commands** `file.save`, `file.saveWithMessage` and `run.compile` ask
-  **Overwrite / Cancel** first when docs are in `conflict`, so the agent's version is never replaced
-  silently; UI buttons call the commands, not the store.
+* The store never prompts. The **commands** `file.save`, `file.saveWithMessage` and `run.compile` (and
+  `sendToAgent`, which saves before a message) ask **Overwrite / Cancel** first when docs are in
+  `conflict`, so the agent's version is never replaced silently; UI buttons call the commands, not the store.
 * `state/events.ts` is the typed bus for cross-panel signals that are not state: `revealNode`,
   `docRenamed`, `docRemoved`, `saved`, `compileRequested`, `addNode` (`requestAddNode` / `takePendingAddNode`
   for an editor that mounts later) and `focusInspector`. Reveal requests are also kept for an editor that
@@ -2595,6 +2630,13 @@ per-node upload rows with cancel.
 * Server dialogs (open ones in `server.dialogs`) are shown one at a time as MUI Dialogs: title, markdown
   body (react-markdown + remark-gfm), optional text field, action buttons (last action = primary,
   contained). A “Later” icon hides it into a status-bar badge (“1 question”) so it never blocks work.
+* *(Agent says)* An agent dialog's chip follows its `kind` (§6.3; absent → `ask`): **Agent asks** (robot icon) for a
+  question, **Agent says** (speech-bubble icon) for a message to read; the Later tooltip says “Answer later” /
+  “Read later”. The status-bar badge counts both: “1 question”, “2 messages”, “1 question · 1 message” (only
+  messages: an unread-chat icon and the tooltip “The agent has a message for you — click to show”). The Agent
+  panel's list is titled “Open questions”, “Messages to read” or “Open questions and messages”; a message row says
+  “sent … ago” and has **Read** instead of **Answer**. In the timeline a message has the speech-bubble icon, and
+  a message answered with its only button and no text reads “You read it”.
 * Local dialogs (`showDialog`) reuse the same component.
 * Notifications → toasts (bottom-right, stacked, auto-hide 6 s except errors) + bell menu with history.
 

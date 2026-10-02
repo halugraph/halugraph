@@ -32,6 +32,13 @@
  * was recorded during its read (ProjectStore.ownWriteVersion). Likewise a delete event
  * matching an own delete is an echo only while the server's last word was that delete or the file
  * exists again.
+ *
+ * An outside change the watcher reported is the file's state from then on: the server's own writes before
+ * it are no echoes any more. So per path the watcher remembers the store's ownWriteVersion when it reported
+ * an outside change / delete, and a read (or a delete) matches an own write only when the server wrote the
+ * path after that (`ownSinceReported`). Otherwise the UI saving A, the agent writing B (reported), then
+ * `git checkout` / the agent's undo putting A back within the window was taken for the save's echo — the
+ * UI kept showing B while the disk held A.
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -191,6 +198,8 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
   const debounceMs = opts.debounceMs ?? 100;
   const pending = new Map<string, FileChange>();
   const rechecks = new Map<string, NodeJS.Timeout>();
+  /** Per absolute path: the store's ownWriteVersion when the watcher last reported an outside change of it. */
+  const reportedAt = new Map<string, number>();
   let timer: NodeJS.Timeout | null = null;
   let assetsTimer: NodeJS.Timeout | null = null;
   let closed = false;
@@ -223,6 +232,19 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
     onChanges(changes);
   }
 
+  /** The server wrote / deleted `file` since the watcher last reported an outside change of it (`version`: read before looking at the file). */
+  function ownSinceReported(file: string, version: number): boolean {
+    const at = reportedAt.get(path.resolve(file));
+    return at === undefined || version !== at;
+  }
+
+  /** Report an outside change of `file`, seen while the store's own write version of it was `version`. */
+  function report(file: string, version: number, change: FileChange): void {
+    if (closed) return;
+    reportedAt.set(path.resolve(file), version);
+    push(change);
+  }
+
   function push(change: FileChange): void {
     if (closed) return;
     const key = `${change.kind}:${change.name}`;
@@ -236,6 +258,8 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
   async function onUpsert(file: string, event: 'add' | 'change'): Promise<void> {
     const target = classifyProjectPath(abs, file);
     if (!target || closed) return;
+    // taken before the read: if the server writes the file meanwhile, its write stays an echo after the report
+    const version = store.ownWriteVersion(file);
     let content: Buffer | null;
     try {
       content = await fsp.readFile(file);
@@ -243,11 +267,11 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
       content = null; // already gone again
     }
     if (content === null) return onUnlink(file);
-    if (store.isOwnWrite(file, content)) {
+    if (ownSinceReported(file, store.ownWriteVersion(file)) && store.isOwnWrite(file, content)) {
       recheckEcho(file);
       return;
     }
-    push({ ...target, event });
+    report(file, version, { ...target, event });
   }
 
   /** See the module header: report an external edit that chokidar's change throttle swallowed. */
@@ -266,8 +290,9 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
       // the server wrote / deleted it while we read: what we read may predate that → read again
       if (store.isWriting(file) || store.ownWriteVersion(file) !== version) return recheckEcho(file);
       // gone → chokidar reports the unlink itself; still what the server left there → nothing happened
-      if (content === null || store.isLatestOwnWrite(file, content)) return;
-      push({ ...target, event: 'change' });
+      // (unless an outside change was reported since that write: then the file changed back to it)
+      if (content === null || (ownSinceReported(file, version) && store.isLatestOwnWrite(file, content))) return;
+      report(file, version, { ...target, event: 'change' });
     }, ECHO_RECHECK_MS);
     rechecks.set(file, t);
   }
@@ -278,13 +303,14 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
    * event can arrive in that gap, seen on Windows; whatever else deleted it, the server's write wins).
    */
   function isOwnDelete(file: string): boolean {
-    if (!store.isOwnWrite(file, null)) return false;
+    if (!ownSinceReported(file, store.ownWriteVersion(file)) || !store.isOwnWrite(file, null)) return false;
     return store.isLatestOwnWrite(file, null) || fs.existsSync(file) || store.isWriting(file);
   }
 
   function onUnlink(file: string): void {
     const target = classifyProjectPath(abs, file);
     if (!target || closed || isOwnDelete(file)) return;
+    const version = store.ownWriteVersion(file);
     if (target.kind !== 'project') {
       // the other extension of the same name may still exist (x.yml + x.yaml) → the entity changed
       let remaining: string[] = [];
@@ -294,11 +320,11 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
         remaining = [];
       }
       if (remaining.length) {
-        push({ ...target, event: 'change' });
+        report(file, version, { ...target, event: 'change' });
         return;
       }
     }
-    push({ ...target, event: 'unlink' });
+    report(file, version, { ...target, event: 'unlink' });
   }
 
   watcher.on('add', (file: string) => void (assetsChanged(file) || onUpsert(file, 'add')));
@@ -323,6 +349,7 @@ export function watchProject(root: string, store: ProjectStore, onChanges: (chan
         for (const t of rechecks.values()) clearTimeout(t);
         rechecks.clear();
         pending.clear();
+        reportedAt.clear();
         closing = watcher.close().finally(() => resolveReady());
       }
       return closing;

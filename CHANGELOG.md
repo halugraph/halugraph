@@ -4,6 +4,19 @@
 
 ### Follow-ups after the first deployment
 
+- **"Agent says", and graphs that follow changes on disk** (asked for: "'agent asks' should also have an option to
+  say 'agent says' for agent modals, and the graphs should be reloaded if the file on disk changes"). Dialogs get
+  `kind: ask | say` (client `ask` / `dialog --say`, the MCP tools, `POST /api/dialogs`): a "say" dialog shows
+  **Agent says** — a statement to read and acknowledge; without a kind, a dialog with one action and no text field
+  is a "say" (so old projects' clients get it right), anything else an "ask". The agent is told when to use which
+  (say / notify / ask). On disk changes: every writer already reloaded clean graphs; what failed was a graph with
+  unsaved edits — a quiet "changed on disk" conflict, because **messaging the agent never saved first**. Every
+  message to the agent now saves unsaved edits first (one commit, as Compile does), so the agent reads what you see
+  and its edit reloads; real edits made while it works still get the conflict (Keep mine / Reload). Also fixed: a
+  graph deleted and written back a moment later no longer closes its tab (a 1.5 s grace; otherwise the tab stays as
+  "Graph not found" until the file returns), and an outside revert to the version the UI just saved is no longer
+  mistaken for the server's own write. e2e `external-changes.spec.ts` (every writer, both watcher modes, real
+  Windows). Investigated by reproduction first; two builders, a reviewer (2 findings), a fixer and a verifier.
 - **Workspaces: blocked host names and bandwidth caps** (asked for: "block fg.nilware.io and tkd.nilware.io. limit
   each workspace to 100 mbps downlink and 50 mbps uplink (the line is 1000 mbps / 500 mbps)"). `firewall.
   extra_blocked_hosts`: wsd resolves each name at start and every 60 s (the host's resolver and each `docker.dns`

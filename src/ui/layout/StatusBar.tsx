@@ -36,6 +36,7 @@ import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
 import CodeOutlined from '@mui/icons-material/CodeOutlined';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
+import MarkChatUnreadOutlined from '@mui/icons-material/MarkChatUnreadOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
@@ -49,7 +50,7 @@ import { runCommand } from '../commands/registry';
 import { aheadItem } from '../git/model';
 import { useGit } from '../git/state';
 import { shownTransport, transportSentence } from '../panels/agent/transport';
-import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses } from '../state/selectors';
+import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses, waitingDialogs } from '../state/selectors';
 import { safeHttpUrl } from '../state/safeUrl';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
@@ -347,7 +348,8 @@ export function StatusBar() {
 
   const busy = isBusy(server);
   const counts = useMemo(() => problemCounts(allProblems(validation, server)), [validation, server]);
-  const hiddenCount = splitDialogs(server, hiddenIds).hidden.length;
+  // *(Agent says)* postponed questions and messages to read, counted apart ("1 question · 1 message")
+  const waiting = waitingDialogs(splitDialogs(server, hiddenIds).hidden);
   const statuses = visibleStatuses(server);
   const presence = presenceOf(server?.agent);
   const transport = shownTransport(server?.agent);
@@ -447,10 +449,14 @@ export function StatusBar() {
         </Item>
       )}
 
-      {hiddenCount > 0 && (
-        <Item testId="status-questions" onClick={unhide} tooltip="The agent is waiting for your answer — click to show">
-          <QuestionAnswerOutlined />
-          {hiddenCount} {hiddenCount === 1 ? 'question' : 'questions'}
+      {waiting.label && (
+        <Item
+          testId="status-questions"
+          onClick={unhide}
+          tooltip={waiting.questions ? 'The agent is waiting for your answer — click to show' : 'The agent has a message for you — click to show'}
+        >
+          {waiting.questions ? <QuestionAnswerOutlined /> : <MarkChatUnreadOutlined />}
+          {waiting.label}
         </Item>
       )}
 

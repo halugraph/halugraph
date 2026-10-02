@@ -3,6 +3,7 @@
  * palette and the global keyboard shortcuts. `registerBuiltinCommands()` is called once at startup.
  */
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
+import type { AgentMessageRequest } from '../../shared/api';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { fallbackPreviewBase } from '../api/base';
 import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
@@ -19,7 +20,7 @@ import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
 import { canShowPreview } from '../panels/preview/model';
 import { usePreviewUi } from '../panels/preview/previewState';
 import { newNameProblem } from '../state/newName';
-import { activeCompiles, currentCompile, latestPreviewUrl } from '../state/selectors';
+import { activeCompiles, currentCompile, latestPreviewUrl, liveActiveGraph } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, showDialog, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
@@ -235,23 +236,83 @@ async function about() {
   await showDialog({ title: 'About halugraph', markdown: lines.join('\n'), actions: ['OK'] });
 }
 
-async function messageAgent() {
-  const s = useStore.getState();
-  const res = await showDialog({
-    title: 'Message the agent',
-    markdown: s.activeGraph ? `Context: graph \`${s.activeGraph}\`${s.selection.nodes.length ? `, nodes ${s.selection.nodes.map((n) => `\`${n}\``).join(', ')}` : ''}.` : '',
-    actions: ['Cancel', 'Send'],
-    input: { multiline: true, placeholder: 'What should the agent do?' },
-  });
-  const text = res.text?.trim();
-  if (res.action !== 'Send' || !text) return;
-  const cur = useStore.getState();
-  const context = cur.activeGraph ? { graph: cur.activeGraph, ...(cur.selection.nodes.length ? { nodes: cur.selection.nodes } : {}) } : undefined;
-  await cur.sendAgentMessage(text, context);
-  notify('Message sent to the agent', 'info');
+/**
+ * Send a message to the agent — every "message the agent" button goes through here (the Agent panel,
+ * Inspector › Ask the agent, Problems › Ask the agent to fix, the canvas menu, `agent.message`). The agent
+ * reads the files, so unsaved edits are saved first (one commit, like Compile; asking Overwrite / Cancel
+ * first when docs are in conflict): it sees what the artist sees, and its edits then find clean docs,
+ * which reload instead of becoming "changed on disk" conflicts (spec §7.2). False when the user cancelled
+ * (nothing saved or sent); throws when the save or the send failed (a failed save sends nothing).
+ */
+export async function sendToAgent(text: string, context?: AgentMessageRequest['context']): Promise<boolean> {
+  useStore.getState().flushPendingEdits();
+  if (useStore.getState().isDirty()) {
+    if (!(await confirmOverwrite())) return false;
+    await useStore.getState().save();
+  }
+  await useStore.getState().sendAgentMessage(text, context);
+  return true;
 }
 
-const hasActiveGraph = () => useStore.getState().activeGraph !== null;
+/** What a "message the agent" dialog shows. */
+export interface AgentMessageDialog {
+  title: string;
+  markdown: string;
+  placeholder: string;
+}
+
+/**
+ * A "message the agent" dialog (the canvas "Ask agent about this node…", `agent.message`): ask for the text,
+ * then sendToAgent with `context()` (read when sending). The typed text is never lost: when the artist
+ * cancels "Overwrite changes on disk?" or the save / send fails (also a toast), the dialog opens again with
+ * the text and says why it was not sent — only Cancel there discards it. True when sent.
+ */
+export async function messageAgentInDialog(dialog: AgentMessageDialog, context: () => AgentMessageRequest['context']): Promise<boolean> {
+  let draft: string | undefined;
+  let notSent: string | null = null;
+  for (;;) {
+    const res = await showDialog({
+      title: dialog.title,
+      markdown: [dialog.markdown, notSent && `**Not sent** — ${notSent}`].filter(Boolean).join('\n\n'),
+      actions: ['Cancel', 'Send'],
+      input: { multiline: true, placeholder: dialog.placeholder, ...(draft !== undefined ? { default: draft } : {}) },
+    });
+    const text = res.text?.trim();
+    if (res.action !== 'Send' || !text) return false;
+    draft = res.text;
+    try {
+      if (await sendToAgent(text, context())) {
+        notify('Message sent to the agent', 'info');
+        return true;
+      }
+      notSent = 'your unsaved edits conflict with changes on disk. **Send** saves yours over them; **Cancel** discards this message.';
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      notify(message, 'error', { title: 'Could not message the agent' });
+      notSent = message.replace(/\s*[\r\n]+\s*/g, ' ');
+    }
+  }
+}
+
+/** The agent message context of the focused graph (and its selected nodes); none for a graph that is gone. */
+function activeContext(): AgentMessageRequest['context'] {
+  const s = useStore.getState();
+  const graph = liveActiveGraph(s);
+  if (!graph) return undefined;
+  const nodes = s.selection.graph === graph ? s.selection.nodes : [];
+  return { graph, ...(nodes.length ? { nodes: [...nodes] } : {}) };
+}
+
+async function messageAgent() {
+  const ctx = activeContext();
+  const nodes = ctx?.nodes?.length ? `, nodes ${ctx.nodes.map((n) => `\`${n}\``).join(', ')}` : '';
+  await messageAgentInDialog(
+    { title: 'Message the agent', markdown: ctx ? `Context: graph \`${ctx.graph}\`${nodes}.` : '', placeholder: 'What should the agent do?' },
+    activeContext,
+  );
+}
+
+const hasActiveGraph = () => liveActiveGraph(useStore.getState()) !== null;
 /** *(M7)* Push / pull can work here: git, a repository, a commit — and nothing running (spec §13.8), and the cloud session did not end. */
 const canUseGit = () => {
   const g = useGit.getState();
@@ -411,7 +472,10 @@ export function builtinCommands(): Command[] {
       title: 'Compile active graph',
       category: 'Run',
       when: hasActiveGraph,
-      run: async () => void (await compile(useStore.getState().activeGraph ?? undefined)),
+      run: async () => {
+        const graph = liveActiveGraph(useStore.getState());
+        if (graph) await compile(graph);
+      },
     },
     { id: 'run.cancelCompile', title: 'Cancel compile', category: 'Run', when: () => activeCompiles(useStore.getState().server).length > 0, run: cancelCompile },
     { id: 'run.openPreview', title: 'Open preview in new tab', category: 'Run', run: openPreview },

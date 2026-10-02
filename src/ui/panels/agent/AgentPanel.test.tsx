@@ -6,7 +6,7 @@ import { api } from '../../api/client';
 import { useStore } from '../../state/store';
 import { resetUiForTests, useUi } from '../../state/ui';
 import { resetWorkbenchForTests, workbench } from '../../state/workbench';
-import { flushPromises, makeCompile, makeDialog, makeServerState, makeStatus } from '../../test/fixtures';
+import { flushPromises, makeCompile, makeDialog, makeGraph, makeServerState, makeStatus } from '../../test/fixtures';
 import { resetCompileFocusForTests, useCompileFocus } from '../compiles/focus';
 import { resetCompileGroupsForTests } from './compileGroupState';
 import { createAppTheme } from '../../theme';
@@ -44,6 +44,11 @@ function setServer(patch: Partial<ServerState>) {
 }
 const timeline = () => screen.getByRole('log', { name: 'Agent timeline' });
 const box = () => screen.getByRole('textbox', { name: 'Message to the agent' });
+/** A saved graph (nothing to save before a message). */
+function savedGraph(name: string) {
+  useStore.getState().createGraph(name, makeGraph());
+  useStore.setState((s) => ({ graphs: { ...s.graphs, [name]: { ...s.graphs[name], onDisk: true, dirty: false } } }));
+}
 
 beforeEach(() => {
   resetUiForTests();
@@ -312,6 +317,30 @@ describe('AgentPanel — timeline', () => {
     expect(item).toHaveTextContent('You answered');
     expect(item).toHaveTextContent('Yes');
     expect(item).toHaveTextContent('blue');
+  });
+
+  it('(Agent says) a message read with its only button says "You read it"; a message with a choice or a text keeps "You answered"', async () => {
+    const say = (id: string, title: string, patch = {}) => makeDialog(id, { title, kind: 'say', actions: ['OK'], ...patch });
+    const answered = {
+      m1: say('m1', 'What I changed', { state: 'answered', answer: { action: 'OK', answeredAt: at(9) } }),
+      m2: say('m2', 'Report', { actions: ['Open preview', 'OK'], state: 'answered', answer: { action: 'Open preview', answeredAt: at(9) } }),
+      m3: say('m3', 'Anything off?', { input: {}, state: 'answered', answer: { action: 'OK', text: 'all good', answeredAt: at(9) } }),
+    } as Record<string, ReturnType<typeof makeDialog>>;
+    vi.spyOn(api, 'getDialog').mockImplementation(async (id: string) => ({ dialog: answered[id] }));
+    setServer({ dialogs: [say('m1', 'What I changed'), say('m2', 'Report'), say('m3', 'Anything off?')] });
+    renderPanel();
+    await act(async () => {
+      setServer({ dialogs: [] });
+      await flushPromises();
+    });
+    const items = within(timeline()).getAllByTestId('timeline-dialog');
+    const byTitle = (t: string) => items.find((i) => i.textContent?.includes(t))!;
+    expect(byTitle('What I changed')).toHaveTextContent('You read it');
+    expect(within(byTitle('What I changed')).getByTestId('ChatOutlinedIcon')).toBeInTheDocument();
+    expect(byTitle('What I changed')).toHaveAttribute('data-kind', 'say');
+    expect(byTitle('Report')).toHaveTextContent('You answered Open preview');
+    expect(byTitle('Anything off?')).toHaveTextContent('all good');
+    expect(byTitle('Anything off?')).not.toHaveTextContent('You read it');
   });
 
   it('shows cancelled dialogs', async () => {
@@ -684,6 +713,7 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
 describe('AgentPanel — composer', () => {
   it('Enter sends with the active graph as context; the box clears', async () => {
     const send = vi.fn(async () => {});
+    savedGraph('main');
     useStore.setState({ sendAgentMessage: send, activeGraph: 'main', selection: { graph: 'main', nodes: ['osc1'], edges: [] } });
     setServer({ agent: { connected: true, waiting: true } });
     const user = userEvent.setup();
@@ -696,12 +726,30 @@ describe('AgentPanel — composer', () => {
 
   it('context can be left out', async () => {
     const send = vi.fn(async () => {});
+    savedGraph('main');
     useStore.setState({ sendAgentMessage: send, activeGraph: 'main' });
     const user = userEvent.setup();
     renderPanel();
     await user.click(screen.getByRole('button', { name: /Context: main/ }));
     await user.type(box(), 'hi{Enter}');
     expect(send).toHaveBeenCalledWith('hi', undefined);
+  });
+
+  it('a graph deleted / renamed outside halugraph (its tab still focused) is not the context; quick prompts name the main graph', async () => {
+    const send = vi.fn(async () => {});
+    savedGraph('main');
+    useStore.setState({
+      sendAgentMessage: send,
+      activeGraph: 'examples/hello-button', // its file is gone: the tab shows "Graph not found"
+      hlg: { halugraph: '0.1.0', name: 'x', description: '', main: 'main' },
+    });
+    const user = userEvent.setup();
+    renderPanel();
+    expect(screen.queryByRole('button', { name: /Context:/ })).toBeNull();
+    await user.type(box(), 'rename it back{Enter}');
+    expect(send).toHaveBeenCalledWith('rename it back', undefined);
+    await user.click(screen.getByRole('button', { name: 'Explain this graph' }));
+    expect(box()).toHaveValue('Explain what the graph `main` does, node by node, in plain language.');
   });
 
   it('Shift+Enter adds a new line; empty messages are not sent', async () => {
@@ -792,6 +840,34 @@ describe('AgentPanel — composer', () => {
     expect(within(timeline()).queryByTestId('timeline-pending')).toBeNull();
   });
 
+  it('saves unsaved edits before it sends (the agent reads the files); Cancel on "Overwrite changes on disk?" keeps the text', async () => {
+    const order: string[] = [];
+    useStore.setState({
+      save: vi.fn(async () => (order.push('save'), { commit: 'c', message: 'Save', written: [], deleted: [] })),
+      sendAgentMessage: vi.fn(async () => void order.push('send')),
+      hlg: { halugraph: '0.1.0', name: 'x', description: '', main: 'main' },
+      hlgDirty: true,
+    });
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(box(), 'Make it purple{Enter}');
+    await vi.waitFor(() => expect(order).toEqual(['save', 'send']));
+    await vi.waitFor(() => expect(box()).toHaveValue(''));
+    // a doc changed on disk while edited: the save asks first — Cancel sends nothing and keeps the draft
+    order.length = 0;
+    act(() => {
+      useStore.getState().createGraph('edited');
+      useStore.setState((s) => ({ graphs: { ...s.graphs, edited: { ...s.graphs.edited, onDisk: true, conflict: true } } }));
+    });
+    await user.type(box(), 'Again{Enter}');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+    act(() => useUi.getState().resolveLocalDialog(useUi.getState().localDialogs[0].id, { action: 'Cancel' }));
+    await vi.waitFor(() => expect(box()).not.toBeDisabled());
+    expect(order).toEqual([]);
+    expect(box()).toHaveValue('Again');
+    expect(useUi.getState().toasts.filter((t) => t.level === 'error')).toEqual([]);
+  });
+
   it('keeps the draft across remounts (localStorage)', async () => {
     const user = userEvent.setup();
     const { unmount } = renderPanel();
@@ -842,6 +918,30 @@ describe('AgentPanel — open questions', () => {
     setServer({ dialogs: [makeDialog('d1')] });
     renderPanel();
     expect(screen.queryByRole('list', { name: 'Open questions' })).toBeNull();
+  });
+
+  // *(Agent says)* spec §7.6: messages to read are listed with Read, and the title says what is waiting
+  it('postponed messages: "Messages to read" with Read; mixed with questions: "Open questions and messages"', async () => {
+    const say = (id: string, title: string) => makeDialog(id, { title, actions: ['OK'], kind: 'say' });
+    setServer({ dialogs: [say('m1', 'What I changed'), makeDialog('q1', { title: 'Which color?', kind: 'ask' })] });
+    useUi.setState({ hiddenDialogs: ['m1'] });
+    const user = userEvent.setup();
+    const { unmount } = renderPanel();
+    let list = screen.getByRole('list', { name: 'Messages to read' });
+    expect(screen.getByText('Messages to read')).toBeInTheDocument();
+    const row = within(list).getByRole('listitem');
+    expect(row).toHaveTextContent('What I changed');
+    expect(row).toHaveTextContent(/sent .*ago|sent just now/);
+    expect(within(row).getByTestId('ChatOutlinedIcon')).toBeInTheDocument();
+    expect(within(list).queryByRole('button', { name: /^Answer/ })).toBeNull();
+    unmount();
+    useUi.setState({ hiddenDialogs: ['m1', 'q1'] });
+    renderPanel();
+    list = screen.getByRole('list', { name: 'Open questions and messages' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(list).getByRole('button', { name: 'Answer: Which color?' })).toBeInTheDocument();
+    await user.click(within(list).getByRole('button', { name: 'Read: What I changed' }));
+    expect(useUi.getState().hiddenDialogs).toEqual(['q1']);
   });
 });
 

@@ -226,7 +226,8 @@ The agent's side of the conversation:
   it is connected (*Connected via MCP* or *Connected via the command-line client* — hover it for what
   that means), and *N requests waiting* while your compiles and messages queue up;
 * its **status lines** with progress bars;
-* **Open questions** — the ones you postponed with *Later*; **Answer** brings one back;
+* **Open questions** — the ones you postponed with *Later*; **Answer** brings one back (messages you
+  put aside are listed too, with **Read**);
 * the **timeline** — its log, its notifications, your messages and the questions you answered;
 * the **message box** (**Enter** sends, **Shift+Enter** starts a new line) with **quick prompts**
   (*Check before I compile*, *Explain this graph*, *Suggest improvements*) that fill it in, and a

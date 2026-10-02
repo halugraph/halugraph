@@ -516,6 +516,19 @@ describe('dialogs', () => {
     expect(await promptRenamePort('main', { node: 'app', side: 'input', index: 7 })).toBe(false);
   });
 
+  it('asking the agent about a node saves unsaved edits first (the agent reads the files)', async () => {
+    const order: string[] = [];
+    useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'unsaved' }));
+    useStore.setState({
+      save: vi.fn(async () => (order.push('save'), { commit: 'c', message: 'Save', written: [], deleted: [] })),
+      sendAgentMessage: vi.fn(async () => void order.push('send')),
+    });
+    const p = askAgentAboutNode('main', 's1');
+    await answer('Send', 'What does it do?');
+    expect(await p).toBe(true);
+    expect(order).toEqual(['save', 'send']);
+  });
+
   it('asks the agent about a node with context', async () => {
     const send = vi.fn(async () => {});
     useStore.setState({ sendAgentMessage: send });
@@ -529,7 +542,34 @@ describe('dialogs', () => {
     send.mockRejectedValueOnce(new Error('offline'));
     const r = askAgentAboutNode('main', 's1');
     await answer('Send', 'hi');
-    expect(await r).toBe(false);
     expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'error', message: 'offline' });
+    // the question is not lost: it opens again with the text (Cancel there discards it)
+    expect(useUi.getState().localDialogs[0]).toMatchObject({ title: 'Ask the agent about s1', input: { default: 'hi' } });
+    expect(useUi.getState().localDialogs[0].markdown).toContain('offline');
+    await answer('Cancel');
+    expect(await r).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('asking the agent about a node: Cancel on "Overwrite changes on disk?" keeps the typed question', async () => {
+    const save = vi.fn(async () => ({ commit: 'c', message: 'Save', written: [], deleted: [] }));
+    const send = vi.fn(async () => {});
+    useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'unsaved' }));
+    useStore.setState((s) => ({ save, sendAgentMessage: send, graphs: { ...s.graphs, main: { ...s.graphs.main, onDisk: true, conflict: true } } }));
+    const p = askAgentAboutNode('main', 's1');
+    await answer('Send', 'What does it do?');
+    expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?');
+    await answer('Cancel');
+    const again = useUi.getState().localDialogs[0];
+    expect(again).toMatchObject({ title: 'Ask the agent about s1', input: { multiline: true, default: 'What does it do?' } });
+    expect(again.markdown).toMatch(/Not sent/);
+    expect(save).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    await answer('Send', 'What does it do, really?');
+    expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?');
+    await answer('Overwrite');
+    expect(await p).toBe(true);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('What does it do, really?', { graph: 'main', nodes: ['s1'] });
   });
 });

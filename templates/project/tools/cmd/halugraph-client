@@ -105,6 +105,7 @@ AGENT_HEADER = 'x-halugraph-client'
 AGENT_VALUE = 'agent'
 MARKER = '.hlg'
 DEFAULT_ASK_TITLE = 'Question from the agent'
+DEFAULT_SAY_TITLE = 'Message from the agent'
 PENDING_HINT = "the answer will arrive via wait as an 'answer' event"
 
 LEVELS = ('info', 'success', 'warning', 'error')
@@ -834,12 +835,16 @@ def plan_ask(args):
     choices = _labels(args.choice or [], '--choice')
     if choices:
         actions, with_input = choices, bool(args.input)
+    elif args.say:
+        # a message to read ("Agent says"): one "OK", a text field only with --input
+        actions, with_input = ['OK'], bool(args.input)
     else:
         with_input = args.input is not False
         actions = ['Submit'] if with_input else ['OK']
-    title = args.title if args.title and args.title.strip() else DEFAULT_ASK_TITLE
+    default_title = DEFAULT_SAY_TITLE if args.say else DEFAULT_ASK_TITLE
+    title = args.title if args.title and args.title.strip() else default_title
     body = {'title': title, 'markdown': question, 'actions': actions, 'input': {} if with_input else None,
-            'wait': args.timeout}
+            'kind': 'say' if args.say else 'ask', 'wait': args.timeout}
     return Plan('POST', '/api/dialogs', body=body, timeout=_long_poll(args.timeout), transform=ask_result)
 
 
@@ -848,8 +853,10 @@ def plan_dialog(args):
     markdown = args.markdown if args.markdown is not None else _read_markdown(args.file, args.cwd)
     actions = _labels(args.action, '--action') if args.action else ['OK']
     wait = 0 if args.no_wait else args.timeout
-    body = {'title': title, 'markdown': markdown, 'actions': actions, 'input': {} if args.input else None,
-            'wait': wait}
+    body = {'title': title, 'markdown': markdown, 'actions': actions, 'input': {} if args.input else None}
+    if args.say:
+        body['kind'] = 'say'  # without it halugraph decides: one button and no text field is "Agent says"
+    body['wait'] = wait
     return Plan('POST', '/api/dialogs', body=body, timeout=_long_poll(wait))
 
 
@@ -1170,40 +1177,50 @@ def build_parser(out=None):
 
     # -- talking to the user --
     p = add(sub, 'ask', 'ask the user a question in the UI and wait for the answer',
-            'POST /api/dialogs. Without --choice the user gets a text field and a "Submit" button; with '
-            'choices they get one button per choice (add --input for a text field too). Prints '
+            'POST /api/dialogs. Shown as "Agent asks". Without --choice the user gets a text field and a "Submit" '
+            'button; with choices they get one button per choice (add --input for a text field too). --say shows '
+            'a message they must read instead ("Agent says": one "OK" unless --choice, a text field only with '
+            '--input). Prints '
             '{"status": "answered", "action", "text", "dialogId"}, {"status": "cancelled", "dialogId"} (the dialog '
             'was withdrawn) or, when the timeout '
             'passes first, {"status": "pending", "dialogId"} — the answer then arrives via wait as an '
             '"answer" event.',
             ['ask "What should the slider control?"',
              'ask "Which style?" --choice Minimal --choice Psychedelic --title "Visual style"',
-             'ask "Rename the node?" --choice Yes --choice No --input --timeout 120'])
+             'ask "Rename the node?" --choice Yes --choice No --input --timeout 120',
+             'ask "The webcam is blocked: allow it in the address bar, then press OK." --say'])
     p.add_argument('question', nargs='+', metavar='QUESTION', help='the question (markdown allowed)')
-    p.add_argument('--title', help='dialog title (default "%s")' % DEFAULT_ASK_TITLE)
+    p.add_argument('--title', help='dialog title (default "%s"; with --say "%s")' % (DEFAULT_ASK_TITLE, DEFAULT_SAY_TITLE))
     p.add_argument('--choice', action='append', metavar='C', help='an answer button; repeat for several')
     group = p.add_mutually_exclusive_group()
     group.add_argument('--input', dest='input', action='store_const', const=True, default=None,
-                       help='show a text field (default: only when there are no choices)')
+                       help='show a text field (default: only when there are no choices and no --say)')
     group.add_argument('--no-input', dest='input', action='store_const', const=False,
                        help='no text field (without choices the only button is "OK")')
+    p.add_argument('--say', action='store_true',
+                   help='a message the user must read, shown as "Agent says" (default: a question, "Agent asks")')
     timeout_flag(p, 'seconds to wait for the answer')
     p.set_defaults(plan=plan_ask)
 
     p = add(sub, 'dialog', 'show a markdown dialog (e.g. a plan) with custom buttons',
             'POST /api/dialogs. Shows a dialog with a markdown body and waits for the user (unless '
-            '--no-wait). Prints the server response {"dialog": {...}}: check dialog.state '
+            '--no-wait). With one button and no text field it shows as "Agent says" (something to read), '
+            'otherwise as "Agent asks"; --say makes any dialog "Agent says". Prints the server response '
+            '{"dialog": {...}}: check dialog.state '
             '("answered" → dialog.answer.action/text, "open" → the answer will arrive via wait as an '
             '"answer" event, "cancelled").',
             ['dialog --title "Plan" --file agents/compiles/20260928-180000/plan.md --action Build --action Stop',
              'dialog --title "Heads up" --markdown "Webcam access **is required**." --no-wait',
-             'dialog --title "Name?" --markdown "Name your synth" --action Save --input'])
+             'dialog --title "Name?" --markdown "Name your synth" --action Save --input',
+             'dialog --title "Built" --markdown "Try the **glow**." --action "Open preview" --action OK --say'])
     p.add_argument('--title', required=True, help='dialog title')
     body = p.add_mutually_exclusive_group(required=True)
     body.add_argument('--markdown', metavar='M', help='markdown body')
     body.add_argument('--file', metavar='F', help='read the markdown body from a UTF-8 file ("-" = stdin)')
     p.add_argument('--action', action='append', metavar='A', help='a button label; repeat (default "OK")')
     p.add_argument('--input', action='store_true', help='show a text field; its value comes back as answer.text')
+    p.add_argument('--say', action='store_true',
+                   help='a message to read, shown as "Agent says" (default: one button and no text field)')
     p.add_argument('--no-wait', action='store_true', help='return immediately with the dialog id')
     timeout_flag(p, 'seconds to wait for the answer')
     p.set_defaults(plan=plan_dialog)

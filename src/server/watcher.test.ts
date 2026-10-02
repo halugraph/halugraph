@@ -58,16 +58,20 @@ interface Harness {
 
 let sentinelCounter = 0;
 
-async function harness(debounceMs = 60): Promise<Harness> {
+async function harness(debounceMs = 60, opts: { usePolling?: boolean; echoWindowMs?: number } = {}): Promise<Harness> {
   const root = await tmp('hlg watch proj ü-');
   await put(root, '.hlg', 'name: x\nmain: main\n');
   await put(root, 'graphs/main.yml', 'description: main\nnodes: []\n');
   await put(root, 'nodes/a/b.yaml', 'function: f\n');
   await put(root, 'agents/notes/x.md', 'x');
-  const store = new ProjectStore(root);
+  const store = new ProjectStore(root, opts.echoWindowMs !== undefined ? { echoWindowMs: opts.echoWindowMs } : {});
   const batches: FileChange[][] = [];
   const errors: string[] = []; // (diagnostics only: named when a barrier times out)
-  const watcher = watchProject(root, store, (changes) => batches.push(changes), { debounceMs, onError: (err) => void errors.push(err.message) });
+  const watcher = watchProject(root, store, (changes) => batches.push(changes), {
+    debounceMs,
+    onError: (err) => void errors.push(err.message),
+    ...(opts.usePolling !== undefined ? { usePolling: opts.usePolling } : {}),
+  });
   watchers.push(watcher);
   await watcher.ready;
   const raw = fs.watch(root, { recursive: true }, (_event, file) => void RAW_EVENTS.push([Date.now(), String(file)]));
@@ -342,6 +346,61 @@ describe('watchProject', () => {
     await new Promise((r) => setTimeout(r, 300));
     await fsp.rm(path.join(h.root, 'graphs', 'main.yml'));
     await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'unlink' }), 'the external delete');
+  });
+
+  // An outside change the watcher reported is the file's state now, whatever the server wrote before it:
+  // the server's own write only counts as an echo again once the server wrote the file AFTER that report.
+  // (e.g. the UI saves A, the agent writes B — reported — then `git checkout` / the agent's undo puts A
+  // back: without this the revert to A was taken for the echo of the UI's save, and the UI kept showing
+  // B while the disk held A.) A long echo window keeps the whole sequence inside it on a busy machine.
+  describe.each([
+    ['native events', false],
+    ['polling', true],
+  ])('after a reported outside change (%s)', (_mode, usePolling) => {
+    const changesOf = (h: Harness, name: string) => h.all().filter((c) => c.name === name);
+
+    it('reports an outside revert to the server\'s last write (own A, outside B, outside A)', async () => {
+      const h = await harness(30, { usePolling, echoWindowMs: 20_000 });
+      const file = path.join(h.root, 'graphs', 'main.yml');
+      await h.store.writeGraph('main', { description: 'saved by the UI', nodes: [] });
+      const a = await fsp.readFile(file, 'utf8');
+      await h.barrier();
+      expect(changesOf(h, 'main')).toEqual([]);
+      await put(h.root, 'graphs/main.yml', 'description: written by the agent\nnodes: []\n');
+      await waitFor(() => changesOf(h, 'main').length === 1, 'the outside change B');
+      await new Promise((r) => setTimeout(r, 250)); // out of chokidar's change throttle / one poll later
+      await put(h.root, 'graphs/main.yml', a);
+      await waitFor(() => changesOf(h, 'main').length === 2, 'the outside revert to A', undefined, () => JSON.stringify(changesOf(h, 'main')));
+      expect(changesOf(h, 'main').map((c) => c.event)).toEqual(['change', 'change']);
+    });
+
+    it('reports an outside delete after an own delete and an outside re-create', async () => {
+      const h = await harness(30, { usePolling, echoWindowMs: 20_000 });
+      await h.store.deleteGraph('main');
+      await h.barrier();
+      expect(changesOf(h, 'main')).toEqual([]);
+      await put(h.root, 'graphs/main.yml', 'description: back from the agent\nnodes: []\n');
+      // (an `add`, or a `change` when chokidar saw it within ~100 ms of the delete: its "atomic rewrite")
+      await waitFor(() => changesOf(h, 'main').length === 1, 'the outside re-create');
+      // out of chokidar's ~100 ms "atomic rewrite" window (an unlink right after an add is swallowed there)
+      await new Promise((r) => setTimeout(r, 300));
+      await fsp.rm(path.join(h.root, 'graphs', 'main.yml'));
+      await waitFor(() => h.has({ kind: 'graph', name: 'main', event: 'unlink' }), 'the outside delete', undefined, () => JSON.stringify(changesOf(h, 'main')));
+    });
+
+    it('the server\'s next own write after a reported outside change is an echo again', async () => {
+      const h = await harness(30, { usePolling, echoWindowMs: 20_000 });
+      await put(h.root, 'graphs/main.yml', 'description: written by the agent\nnodes: []\n');
+      await waitFor(() => changesOf(h, 'main').length === 1, 'the outside change');
+      await new Promise((r) => setTimeout(r, 250));
+      await h.store.writeGraph('main', { description: 'saved by the UI again', nodes: [] });
+      await h.store.deleteNode('a/b');
+      await h.barrier();
+      await new Promise((r) => setTimeout(r, 2 * ECHO_RECHECK_MS));
+      await h.barrier();
+      expect(changesOf(h, 'main')).toHaveLength(1);
+      expect(changesOf(h, 'a/b')).toEqual([]);
+    });
   });
 
   it('still reports an external edit right after an own write', async () => {

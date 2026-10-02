@@ -135,6 +135,7 @@ test('a question postponed with Later is listed and can be answered from the Age
 
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Which glow color?');
+  await expect(dialog.getByTestId('dialog-chip')).toHaveText('Agent asks');
   await dialog.getByRole('button', { name: /Later/ }).click();
   await expect(dialog).toHaveCount(0);
 
@@ -147,6 +148,58 @@ test('a question postponed with Later is listed and can be answered from the Age
   await expect(agent.getByRole('log', { name: 'Agent timeline' }).getByTestId('timeline-dialog')).toContainText('You answered Pink');
   const answered = await hlg.client(['dialog-wait', dialogId, '--timeout', '1']);
   expect(answered.json.dialog).toMatchObject({ state: 'answered', answer: { action: 'Pink' } });
+});
+
+test('(Agent says) a message to read: "Agent says", put aside as "1 message", Read from the Agent panel, "You read it"; ask --say blocks until read', async ({ page, hlg }) => {
+  await page.goto(hlg.url);
+  await showPanel(page, 'agent');
+  const agent = page.locator('[data-tour="agent"]');
+
+  // a plain `dialog` with one button — the very request an older project's client sends — is a message
+  const res = await hlg.client(['dialog', '--title', 'What I changed', '--markdown', '- the **glow** is pink now ✨', '--no-wait']);
+  expect(res.code, res.stderr).toBe(0);
+  expect(res.json.dialog).toMatchObject({ kind: 'say', actions: ['OK'] });
+  const dialogId: string = res.json.dialog.id;
+  const dialog = page.getByRole('dialog', { name: /What I changed/ });
+  await expect(dialog.getByTestId('dialog-chip')).toHaveText('Agent says');
+  await expect(dialog.getByTestId('dialog-chip')).toHaveAttribute('data-kind', 'say');
+  await expect(dialog).toContainText('the glow is pink now ✨');
+  await dialog.getByRole('button', { name: 'Later' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await expect(page.getByTestId('status-questions')).toHaveText('1 message');
+  const list = agent.getByRole('list', { name: 'Messages to read' });
+  await expect(list).toContainText('What I changed');
+  await list.getByRole('button', { name: 'Read: What I changed' }).click();
+  await page.getByRole('dialog', { name: /What I changed/ }).getByRole('button', { name: 'OK' }).click();
+  await expect(page.getByTestId('status-questions')).toHaveCount(0);
+  await expect(list).toHaveCount(0);
+  await expect(agent.getByRole('log', { name: 'Agent timeline' }).getByTestId('timeline-dialog').filter({ hasText: 'What I changed' })).toContainText('You read it');
+  // nobody waited: the click reaches the agent as an answer event of kind "say"
+  const event = await hlg.client(['wait', '--timeout', '5']);
+  expect(event.json).toMatchObject({ type: 'answer', dialogId, kind: 'say', action: 'OK' });
+  expect(event.json.instructions).toContain('read your message "What I changed"');
+
+  // ask --say blocks until the artist has read it
+  const reading = hlg.client(['ask', 'The webcam is blocked: allow it in the address bar, then press OK.', '--say', '--timeout', '60'], { timeoutMs: 90_000 });
+  const said = page.getByRole('dialog', { name: /Message from the agent/ });
+  await expect(said.getByTestId('dialog-chip')).toHaveText('Agent says');
+  await expect(said.getByRole('textbox')).toHaveCount(0);
+  await said.getByRole('button', { name: 'OK' }).click();
+  const read = await reading;
+  expect(read.code, read.stderr).toBe(0);
+  expect(read.json).toMatchObject({ status: 'answered', action: 'OK' });
+
+  // a message and a question put aside together
+  const q = await hlg.client(['ask', 'Mono or poly?', '--choice', 'Mono', '--choice', 'Poly', '--timeout', '0']);
+  const m = await hlg.client(['dialog', '--title', 'Heads up', '--markdown', 'Webcam needed', '--no-wait']);
+  for (const title of [/Question from the agent/, /Heads up/]) {
+    await page.getByRole('dialog', { name: title }).getByRole('button', { name: 'Later' }).click();
+  }
+  await expect(page.getByTestId('status-questions')).toHaveText('1 question · 1 message');
+  await expect(agent.getByRole('list', { name: 'Open questions and messages' }).getByRole('listitem')).toHaveCount(2);
+  for (const id of [q.json.dialogId, m.json.dialog.id]) expect((await hlg.client(['dialog-cancel', id])).code).toBe(0);
+  await expect(page.getByTestId('status-questions')).toHaveCount(0);
 });
 
 test('the connect card writes the commands for the shell of the server (M4: PowerShell / cmd / Git Bash on Windows)', async ({ page, hlg, context }) => {

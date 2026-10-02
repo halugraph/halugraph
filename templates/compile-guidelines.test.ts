@@ -134,8 +134,9 @@ describe('fan-out to subagents (process/compile.md Step 4)', () => {
     expect(args[1]).toMatch(/^4 worlds as separate subgraphs plus 3 shaders: 4 subagents in parallel \(faster, uses more of your plan's usage\) or one by one\?$/);
     expect(args.slice(2)).toEqual(['--title', 'Split the work?', '--choice', 'In parallel', '--choice', 'One by one', '--timeout', '100']);
     // the client reference documents exactly these flags for ask, and the MCP tool takes the same as arguments
-    expect(CLIENT_DOC).toContain('tools/cmd/halugraph-client ask QUESTION [--title T] [--choice C]… [--input | --no-input] [--timeout S]');
-    expect(MCP_DOC).toContain('| `ask_user` | `{question, title?, choices?, input?, timeout_s?}` | `ask` |');
+    // (*(Agent says)* + `--say` / `kind?`, which the split question does not use)
+    expect(CLIENT_DOC).toContain('tools/cmd/halugraph-client ask QUESTION [--title T] [--choice C]… [--input | --no-input] [--say] [--timeout S]');
+    expect(MCP_DOC).toContain('| `ask_user` | `{question, title?, choices?, input?, kind?, timeout_s?}` | `ask` |');
     // the line is not skipped as a synopsis by docs-client.test.ts (no NAME-like word), so it is run there too
     expect(ASK_LINE).not.toMatch(/\b[A-Z]{2,}\b|…\]|\[--|\(--/);
   });

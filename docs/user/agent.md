@@ -218,10 +218,12 @@ Things you can ask:
 * **new node types** — "make me a node that turns the webcam into ASCII art";
 * **fixes** — "fix the problems in synth".
 
-When the agent changes a file, the editor reloads it by itself and the agent tells you what it
-changed. Nothing is committed until **you** save — look at the change, keep it with `Ctrl+S`, or undo
-it with `Ctrl+Z`. If you had unsaved edits in the same graph, halugraph asks whether to **Reload**
-(take the agent's version) or **Keep mine**.
+Sending a message first saves your unsaved edits (a commit, as Compile does), because the agent reads
+the files: it sees what you see. When the agent changes a file, the editor reloads it by itself — the
+canvas keeps its view and selection — and the agent tells you what it changed. Nothing the agent changes
+is committed until **you** save — look at the change, keep it with `Ctrl+S`, or undo it with `Ctrl+Z`.
+If you edit the same graph while the agent is working on it, halugraph asks whether to **Reload** (take
+the agent's version) or **Keep mine**.
 
 The agent cannot press Compile for you — if you ask it to build, it will ask you to press `F5`.
 
@@ -253,15 +255,18 @@ sections, top to bottom"*.
 ## Questions and dialogs
 
 When something is genuinely unclear ("Should the synth be polyphonic?"), the agent asks. A dialog
-appears with its question, maybe some choices and a text field.
+marked **Agent asks** appears with its question, maybe some choices and a text field.
 
 * Answer it, and the agent continues immediately.
 * Or click **Later** (or press `Esc`): the dialog moves to the status bar as "1 question". Keep
   working; answer when you are ready. If the agent stopped waiting in the meantime it continued with a
   sensible assumption (it tells you which), and it picks up your answer as soon as you give it.
 
-The agent also uses dialogs to explain things at length (what it changed, a list of assumptions) —
-these have an **OK** button.
+When the agent has something you should read now — a longer answer to your message, what it changed,
+a list of assumptions, a step only you can take ("allow the webcam") — it shows a dialog marked
+**Agent says**, usually with just an **OK** button. **Later** puts it aside as "1 message"; the Agent
+panel lists it under *Messages to read* (**Read** shows it again). Short news ("Build ready") comes as a
+toast in the corner instead.
 
 **Splitting a big compile.** When a compile is big (about 15 or more nodes to write) or has several heavy
 nodes to write (three or more shaders, 3D scenes, audio engines, drum machines), an agent that can start

@@ -45,7 +45,7 @@ addons, lazy-loaded on the first terminal).
 | `state/storageScope.ts` | *(M7, spec §13.6 item 2)* browser storage scopes: `scopedKey(key)` (project keys `<key>@<userId>.<projectId>`, user keys `<key>@<userId>`, unchanged locally), `STORAGE_KEY_SCOPES` (the decision for every key; `state/storageKeys.test.ts` lists every key in `src/ui` and requires one), `touchStorageScope` (30 project scopes, LRU, index `halugraph.scopes.v1`) |
 | `state/safeUrl.ts` | *(M7)* `safeHttpUrl(url)`: only http(s) URLs from the server reach an `href`, a frame or `window.open` (in the cloud they come from the untrusted workspace; preview URLs go through it in `selectors.ts` / `compiles/model.ts`) |
 | **`layout/`** | `Workbench.tsx` (dockview; memoized; Preview rendered `always`; *(M5)* installs the terminal tab manager), `panels.tsx` (component registry), `panelIds.ts` (*(M5)* `terminalPanelId`, `parseTerminalPanelId`, `isTerminalPanelId`), `panelIcons.ts`, `placement.ts` (default layout / zones; *(M5)* `terminalPanelOptions`, `terminalPosition`, `onDefaultLayoutBuilt`; `defaultBottomHeight`: 35% of the workbench, 320–420 px, was 220 px; `onDefaultLayoutStart`), `bottomArea.ts` (which groups form the bottom area, from the serialized grid; a collapsed area is saved at its expanded height), `autoCollapse.ts` (View → Auto-collapse bottom panel: setting `halugraph.bottomPanel.autoCollapse.v1`, per browser; `useBottomPanel`; the pure rule `autoCollapseStep`), `bottomPanel.ts` (the controller the Workbench installs: collapse to the tab strip with the contents kept at their expanded size so a terminal is never fitted to the strip, expand to the last height, 140 ms / reduced motion, `aria-expanded`, `data-bottom-panel`; names the pin's group, `pinGroup`), `BottomPanelPin.tsx` (the pushpin at the far right of the bottom strip, dockview's right header-actions slot: pinned = stays open = auto-collapse off; a click only toggles that setting; `aria-pressed`, keeps the keyboard focus), `persistence.ts` (localStorage; saved layouts may hold terminal tabs), `tabs.tsx` (editor / panel tab renderers), `MenuBar.tsx` (*(M6)* the agent chip's tooltip says how the agent is connected: `agentChipTip`, `data-transport`), `StatusBar.tsx` (*(M5)* **Start agent** while no agent is connected; *(M6)* a tiny **MCP** tag `status-agent-transport` and the transport sentence in the agent item's tooltip, `data-transport`) |
-| **`commands/`** | `registry.ts` (commands + keybinding parse/match/format), `builtin.ts` (all global commands, `compileGraph`, `newAppGraph`, `conflictedDocs`), `menus.ts`, `keybindings.ts` (the one global listener), `CommandPalette.tsx`, `QuickOpen.tsx`, `fuzzy.ts` |
+| **`commands/`** | `registry.ts` (commands + keybinding parse/match/format), `builtin.ts` (all global commands, `compileGraph`, `sendToAgent`, `newAppGraph`, `conflictedDocs`), `menus.ts`, `keybindings.ts` (the one global listener), `CommandPalette.tsx`, `QuickOpen.tsx`, `fuzzy.ts` |
 | `dialogs/` | `DialogHost.tsx` (server + local dialogs, one at a time), `MarkdownDialog.tsx` |
 | `notifications/` | `Toasts.tsx`, `NotificationBell.tsx`, `LevelIcon.tsx`, `toastPlacement.ts` (which corner: `toastCorner`), `toastAvoidDom.ts` (`toastAvoidProps`, `collectToastAvoidRects`) |
 | **`components/`** | `Markdown`, `Picker` (quick-pick list + `HighlightedText`), `ErrorBoundary`, `Logo`, `time.ts` (`timeAgo`), `NodeTypeIcon.tsx` (icons + colours of node types: `NodeTypeIcon`, `nodeTypeIcon`, `nodeTypeColor`, `categoryColor`, `readableTint`, `safeCssColor`, `CATEGORY_COLORS`), `cssColor.ts` (`resolveCssColor`, `CSS_NAMED_COLORS`, `hashedHueColor`), `CopyButton.tsx` (`CopyButton`, `copyText`, `shellQuote` = POSIX quoting), `AgentConnectCard.tsx` (how to start Claude Code yourself; `variant='compact'`; *(M4)* a PowerShell / Command Prompt / Git Bash chooser on a Windows server; *(M5)* `embedded` inside the launcher as its *Manual instructions*, with a Codex line), *(M4)* `shellCommands.real.test.ts` (runs the commands of `src/shared/shellCommands.ts` — `osFamilyOf`, `cdCommand` / `startAgentCommand` / `quotePosix` / `quoteCmd` / `quotePowerShell` / `toGitBashPath` per shell, `joinNativePath`; moved to shared so the server's startup line can use them — through the real shells of the OS it runs on) |
@@ -117,6 +117,14 @@ known disk version), `dirty`, `conflict`, `onDisk`, `diagnostics`, `file?`, `rew
 * External edits (the agent editing YAML): clean docs reload silently; dirty docs get `conflict: true`
   and a toast with **Reload / Keep mine**. Saving (or compiling, which saves first) while a doc is in
   conflict asks **Overwrite / Cancel** first, so the agent's version is never replaced silently.
+  A clean doc deleted on disk waits `UNLINK_GRACE_MS` (1.5 s) before it goes: written back meanwhile it
+  reloads with its tab, undo history and selection; removed, it emits `docRemoved { external: true }` and
+  its tab stays open (not found) until the file comes back — still `activeGraph`, so code that acts on
+  the graph (message context, quick prompts, Compile active graph) uses `liveActiveGraph()`
+  (`state/selectors.ts`). Messages to the agent go through `sendToAgent` (`commands/builtin.ts`), which
+  saves unsaved edits first (the agent reads the files), so the agent's edits reload instead of becoming
+  conflicts; the message dialogs use `messageAgentInDialog`, which opens again with the typed text when it
+  could not be sent (Overwrite cancelled, a failed save).
 * Loading: the WebSocket connects as soon as the docs are loaded; whenever it (re)connects after a gap
   the store reconciles everything with `/api/all`, so file events missed while offline are caught up.
   A malformed `/api/all` shows the error banner with **Retry** instead of hanging.
@@ -190,7 +198,10 @@ reserve a few combinations (Chrome: Ctrl+N/T/W; Firefox: Ctrl+Shift+P) — use t
 * Agent/server dialogs (`server.dialogs`) are shown one at a time, oldest first, with a markdown body,
   optional text input (default placeholder *Type your answer…*) and buttons (last = primary).
   **Later** (or Esc) postpones one into the status bar badge ("1 question") and the Agent panel's
-  *Open questions* (**Answer** shows it again) — work is never blocked.
+  *Open questions* (**Answer** shows it again) — work is never blocked. *(Agent says)* The chip follows the
+  dialog's `kind` (`selectors.dialogKind`): **Agent asks** or **Agent says** (a message to read); postponed
+  messages count apart (`waitingDialogs`: "1 question · 1 message"), are listed as *Messages to read* with
+  **Read**, and the timeline says "You read it" for one acknowledged with its only button.
 * `showDialog({title, markdown, actions, input})` shows the same dialog locally and resolves with
   `{action, text}` (`action: ''` when dismissed).
 * `notify(message, level, {title, actions})` → toast (bottom-right, max 5, auto-hide 6 s except

@@ -51,6 +51,8 @@ export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 /** MIME types shown as MCP image content. */
 export const IMAGE_MIME_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 export const DEFAULT_ASK_TITLE = 'Question from the agent';
+/** *(Agent says)* The default title of `ask_user` with `kind: "say"` (the client's `ask --say`). */
+export const DEFAULT_SAY_TITLE = 'Message from the agent';
 const PENDING_HINT = "the answer will arrive via wait_for_event as an 'answer' event";
 
 /** The services the tools use (the same objects the HTTP routes use). */
@@ -453,13 +455,14 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       name: 'ask_user',
       title: 'Ask the artist',
       description:
-        'Asks the artist a question in the halugraph UI and waits for the answer. Without choices they get a text field and "Submit"; with choices, one button each (plus a text field with input:true). Returns status "answered" (action, text), "cancelled", or "pending" — then the answer arrives later via wait_for_event as an "answer" event.',
+        'Asks the artist a question in the halugraph UI ("Agent asks") and waits for the answer. Without choices they get a text field and "Submit"; with choices, one button each (plus a text field with input:true). kind:"say" shows a message they must read ("Agent says"): one "OK" unless choices, a text field only with input:true. Returns status "answered" (action, text), "cancelled", or "pending" — then the answer arrives later via wait_for_event as an "answer" event.',
       inputSchema: input(
         {
           question: nonEmpty('The question (markdown).'),
-          title: str('Dialog title (default "Question from the agent").'),
+          title: str('Dialog title (default "Question from the agent"; with kind "say": "Message from the agent").'),
           choices: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, description: 'Button labels to choose from.' },
-          input: bool('Show a text field (default: yes without choices, no with choices).'),
+          input: bool('Show a text field (default: yes without choices, no with choices or kind "say").'),
+          kind: str('"ask" (default): a question, shown as "Agent asks"; "say": a message to read, shown as "Agent says".', { enum: ['ask', 'say'] }),
           timeout_s: timeoutS,
         },
         ['question'],
@@ -468,11 +471,14 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       annotations: WRITE,
       async run(args, ctx) {
         const choices = Array.isArray(args.choices) ? (args.choices as string[]) : [];
-        const withInput = choices.length ? args.input === true : args.input !== false;
-        const actions = choices.length ? choices : [withInput ? 'Submit' : 'OK'];
-        const title = typeof args.title === 'string' && args.title.trim() ? args.title : DEFAULT_ASK_TITLE;
+        const kind = args.kind === 'say' ? 'say' : 'ask';
+        // like the client's `ask`: a message to read has one "OK" and a text field only on request
+        const withInput = choices.length || kind === 'say' ? args.input === true : args.input !== false;
+        const actions = choices.length ? choices : [withInput && kind === 'ask' ? 'Submit' : 'OK'];
+        const fallbackTitle = kind === 'say' ? DEFAULT_SAY_TITLE : DEFAULT_ASK_TITLE;
+        const title = typeof args.title === 'string' && args.title.trim() ? args.title : fallbackTitle;
         const ms = blockMs(args.timeout_s, session.waitCapSeconds());
-        const dialog = bridge.createDialog({ title, markdown: String(args.question), actions, input: withInput ? {} : null });
+        const dialog = bridge.createDialog({ title, markdown: String(args.question), actions, input: withInput ? {} : null, kind });
         if (ms === 0) return askResult(dialog);
         const answered = await waitDialog(ctx, dialog.id, ms);
         return answered && askResult(answered);
@@ -482,13 +488,14 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       name: 'show_dialog',
       title: 'Show a dialog',
       description:
-        'Shows the artist a dialog with a markdown body in the halugraph UI (for longer answers, plans, reports) with action buttons (default "OK") and optionally a text field. Waits for the answer unless wait:false; returns the dialog (state open / answered / cancelled, answer).',
+        'Shows the artist a dialog with a markdown body in the halugraph UI (for longer answers, plans, reports, anything they must read now) with action buttons (default "OK") and optionally a text field. One button and no text field shows as "Agent says", anything else as "Agent asks" (kind overrides). Waits for the answer unless wait:false; returns the dialog (state open / answered / cancelled, answer).',
       inputSchema: input(
         {
           title: nonEmpty('Dialog title.'),
           markdown: str('The body (markdown).'),
           actions: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, description: 'Button labels (default ["OK"]).' },
           input: bool('Show a text field.'),
+          kind: str('"say": a message to read ("Agent says"); "ask": a question ("Agent asks"). Default: "say" with one button and no text field, else "ask".', { enum: ['ask', 'say'] }),
           wait: bool('Wait for the answer (default true); false returns the open dialog at once.'),
           timeout_s: timeoutS,
         },
@@ -498,7 +505,8 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       annotations: WRITE,
       async run(args, ctx) {
         const actions = Array.isArray(args.actions) ? (args.actions as string[]) : ['OK'];
-        const dialog = bridge.createDialog({ title: String(args.title), markdown: String(args.markdown), actions, input: args.input === true ? {} : null });
+        const kind = args.kind === 'ask' || args.kind === 'say' ? args.kind : undefined;
+        const dialog = bridge.createDialog({ title: String(args.title), markdown: String(args.markdown), actions, input: args.input === true ? {} : null, kind });
         const ms = args.wait === false ? 0 : blockMs(args.timeout_s, session.waitCapSeconds());
         if (ms === 0) return { dialog };
         const result = await waitDialog(ctx, dialog.id, ms);

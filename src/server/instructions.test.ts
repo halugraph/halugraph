@@ -250,6 +250,32 @@ describe('other event instructions', () => {
     expect(text).toContain(`${CLIENT} wait`);
   });
 
+  it('(Agent says) answer of a "say" dialog: the user read the message — nothing to continue unless a task waited for it', () => {
+    const asked = answerInstructions({ dialogId: 'd-1', title: 'Pick', action: 'Blue' });
+    // an "ask" (or no kind: an event of an older shape) is the question text, byte for byte
+    expect(answerInstructions({ dialogId: 'd-1', title: 'Pick', action: 'Blue', kind: 'ask' })).toBe(asked);
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const text = answerInstructions({ dialogId: 'd-2', title: 'What I changed ✨', action: 'OK', kind: 'say' }, { dialect });
+      expect(text).toContain('The user read your message "What I changed ✨" (id d-2)');
+      expect(text).toContain('clicked "OK"');
+      expect(text).toMatch(/If a task of yours was waiting until they had read it, continue it/);
+      expect(text).toMatch(/Otherwise there is nothing to do/);
+      expect(text).toContain(dialect === 'mcp' ? 'wait_for_event' : `${CLIENT} wait`);
+      if (dialect === 'mcp') expect(text).not.toContain(CLIENT);
+      expect(text).not.toContain('Continue the task that needed this answer');
+    }
+    const withText = answerInstructions({ dialogId: 'd', title: 't', action: 'OK', text: 'looks good', kind: 'say' });
+    expect(withText).toContain('and wrote: "looks good"');
+  });
+
+  it('(Agent says) message step 4: notify for a short reply, a dialog — shown as "Agent says" — for what they must read now', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const step4 = messageInstructions({ text: 'x' }, { dialect }).split('\n').find((l) => l.startsWith('4. '))!;
+      const w = dialect === 'mcp' ? { notify: 'notify {"message":"<answer>"}', dialog: 'show_dialog {"title":"<title>","markdown":"<details>"}' } : { notify: `${CLIENT} notify "<answer>"`, dialog: `${CLIENT} dialog --title "<title>" --markdown "<details>"` };
+      expect(step4).toBe(`4. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.`);
+    }
+  });
+
   it('cancel: stop, do not call compile done, then wait', () => {
     const text = cancelInstructions(ID);
     expect(text).toContain(ID);
@@ -965,7 +991,10 @@ describe('compile updates: the compile, hello and MCP server texts tell the agen
 
   it('the MCP server instructions: one clause about the log update, still under 1 KB', () => {
     const text = mcpServerInstructions({ projectName: 'Synth ✨' });
-    expect(text.split('\n')[2]).toBe('Talk to the artist with notify, ask_user and show_dialog (they appear in the halugraph UI, not in the terminal); during a compile, post a short log update after each step.');
+    // *(Agent says)* which tool for what: news → notify, what they must read now → show_dialog, a question → ask_user
+    expect(text.split('\n')[2]).toBe(
+      'Talk to the artist in the halugraph UI, not in the terminal: notify for news (a toast), show_dialog for what they must read now (shown as "Agent says"), ask_user for a question ("Agent asks"); during a compile, post a short log update after each step.',
+    );
     expect(Buffer.byteLength(text)).toBeLessThan(1024);
   });
 

@@ -116,6 +116,10 @@ invitation or the tour opt out:
 test.use({ tutorialInvitation: true });   // a first-time visitor (e2e/tutorial.spec.ts)
 ```
 
+**Extra server options.** `test.use({ serverArgs: ['--poll'] })` starts the test's server with extra
+command-line options (default none) — e.g. the file watcher's mode: `['--poll']` (polling) or
+`['--no-poll']` (native events); `external-changes.spec.ts` runs every test in both.
+
 **A page that ran without the app's own files is named.** The fixture's context records the browser's
 failed requests. When a test failed and a request for the UI's own files (the document, `/assets/*`,
 docs — not `/api/*`, `/ws`, other origins, nor loads a navigation aborted) failed too, a second error
@@ -408,7 +412,7 @@ Harness:
 | file | what |
 |---|---|
 | `global-setup.ts` | UI build once per run → `HALUGRAPH_E2E_UI_DIR`, removed afterwards; the leftover ledger (`HALUGRAPH_E2E_LEDGER`) and the end-of-run leftover check (*(M6)* `prepareRun` in `project.ts`: a failed build leaves no folder behind) |
-| `fixtures.ts` | `test` with the `hlg` fixture and the `tutorialInvitation` option, `expect`, `startProject()` (Playwright wiring only) |
+| `fixtures.ts` | `test` with the `hlg` fixture and the `tutorialInvitation`, `fakeAgents` and `serverArgs` options, `expect`, `startProject()` (Playwright wiring only) |
 | `project.ts` | the harness: `startProject` (*(M6)* + `hlg.restart()`), `launchServer`, `runClient`, `makeApi`, `dismissTutorialInvitation`, `uiLoadProblem`, `BROWSER_ARGS`, the leftover guard (`readLedger`, `recordProcess`, `findLeftovers`, `assertNoLeftovers`), *(M6)* the global setup's folders (`prepareRun`) (plain Node, unit-tested in `src/server/e2e-project.test.ts`) |
 | `parent-watch.mjs` | preload of every server `launchServer` starts: it stops (and removes `removeOnOrphan`) when the launching process dies, even by SIGKILL. *(M5)* Only the **main thread** watches (`isMainThread`): worker threads inherit `--import`, and node-pty reads ConPTY output in a worker on Windows — a watching worker exited and left every Windows terminal blank |
 | `fake-agents/` | *(M5)* fake `claude` / `codex` CLIs (`fake-agent.mjs` + sh and `.cmd` wrappers) for the `fakeAgents` option — see [`fake-agents/README.md`](fake-agents/README.md); tested by `client/tests/fake-agents.test.ts`. *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts` (`startMcpAgent`): a scripted agent that talks MCP through the project's relay with the official MCP client; tested by `mcp-fake-agent.spec.ts` |
@@ -458,6 +462,7 @@ Panels (spec §7.5) and help (spec §7.7, §7.8):
 | `explorer.spec.ts` | create / rename (F2) / delete / move graphs and node types, Undo of a delete, keyboard, drag onto folders, Set as main graph, new folder / duplicate / reveal usages, drag onto the canvas, rows never hidden under the sticky header, open folders and sections remembered after a reload → files on disk + commits |
 | `library.spec.ts` | search + double-click / Enter adds to the open graph (or opens main first), Recent, the dragged dataTransfer and a drop on the canvas, rows never hidden under the sticky headers, keyboard use and remembered collapsed categories, right-click menu (Open definition / Add) |
 | `history.spec.ts` | the git log: initial commit, a row per Save (HEAD, copyable sha), saves from elsewhere live, Refresh for terminal commits |
+| `external-changes.spec.ts` | files changed on disk by the agent, an editor or git reach the open UI (spec §5.5, §7.2), each test with native events (`--no-poll`) and polling (`--poll`, `serverArgs`): an open graph's canvas follows an in-place write, a temp file renamed over it (as Claude Code saves), delete + create and `git checkout` — viewport and selection kept, one undo step each (`Ctrl+Z`); a subfolder graph and a node type with its editor open; a graph deleted and written again seconds later keeps its tab (*Graph not found* meanwhile); an outside revert to the version the UI just saved (`Ctrl+S` A, agent B, `git checkout` A) is reloaded; a message with unsaved edits (a real drag) saves them first, so the agent's edit reloads (no conflict); edits made while the agent works still get the conflict banner (*Keep mine* keeps them, *Reload* takes the agent's) |
 | `local-push.spec.ts` | *(M7)* Push in local mode against a bare repository in the test's world (space + unicode in its path): no remote → *Where should Push send this project?* → pushed (a new branch on the remote, upstream set) → Push again → *Already up to date* → a save from elsewhere → `↑1` (`status-git`) and History's PUSHED mark (`history-pushed`) on the pushed commit → the `↑1` item pushes; the remote moved ahead → *Push rejected* (never forced) → **Pull and merge** (a merge commit, `↑2`) → its **Push** sends the merge; a rejected push → **Push as a new branch** → `halugraph/<yyyymmdd-hhmm>` on the remote, its `main` and the project's branch and upstream untouched. Result toasts are recorded in the page (`recordTexts`: they stand 6 s) |
 | `problems.spec.ts` | agent errors grouped by graph, click reveals the node, unknown ports by name, dismiss / clear, “Ask agent to fix” → message event, keyboard (arrows, Enter, Tab, Delete), severity and source filters |
 | `agent.spec.ts` | Agent panel: message → the waiting agent, Shift+Enter and quick prompts, draft kept over a reload, presence / statuses / notifications, client commands before hello (ping, graphs, log) show no agent while hello → working and wait → ready (Welcome card and panel), a question postponed with Later answered from the panel |

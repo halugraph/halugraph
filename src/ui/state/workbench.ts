@@ -178,7 +178,9 @@ export const workbench: Workbench = {
 
 /**
  * Keep editor tabs in sync with the store: renamed docs keep their tab (re-opened under the new
- * name in the same place), removed docs close their tab. Returns an uninstall function.
+ * name in the same place), removed docs close their tab — except docs whose file was deleted outside
+ * halugraph (`external`): that tab stays and shows the doc again when the file comes back (an agent's
+ * `rm` + write, `git stash` / `pop`). Returns an uninstall function.
  */
 export function installDocSync(): () => void {
   const offRename = onUiEvent('docRenamed', ({ kind, from, to }) => {
@@ -193,7 +195,8 @@ export function installDocSync(): () => void {
       if (!wasActive && prevActive) prevActive.api.setActive();
     });
   });
-  const offRemove = onUiEvent('docRemoved', ({ kind, name }) => {
+  const offRemove = onUiEvent('docRemoved', ({ kind, name, external }) => {
+    if (external) return;
     run((api) => api.getPanel(editorId(kind, name))?.api.close());
   });
   return () => {

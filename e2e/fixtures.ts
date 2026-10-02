@@ -34,17 +34,23 @@ export interface HlgOptions {
    * Launches are logged: `hlg.fakeAgents!.launches()`.
    */
   fakeAgents: FakeAgentsOptions | null;
+  /**
+   * Extra command-line options for the server (default none). `test.use({ serverArgs: ['--poll'] })`
+   * watches files by polling, `['--no-poll']` by native events (e2e/external-changes.spec.ts runs in both).
+   */
+  serverArgs: string[];
 }
 
 export const test = base.extend<HlgOptions & { hlg: HlgProject }>({
   tutorialInvitation: [false, { option: true }],
   fakeAgents: [null, { option: true }],
-  hlg: async ({ fakeAgents }, use, testInfo) => {
+  serverArgs: [[], { option: true }],
+  hlg: async ({ fakeAgents, serverArgs }, use, testInfo) => {
     const uiDir = process.env.HALUGRAPH_E2E_UI_DIR;
     if (!uiDir) throw new Error('HALUGRAPH_E2E_UI_DIR is not set — add globalSetup: "./e2e/global-setup.ts" to playwright.config.ts');
     // label: named by the end-of-run leftover check (global-setup.ts) if anything this test started outlives it
     const label = `${testInfo.file.split(/[\\/]/).pop()}:${testInfo.line} › ${testInfo.title}`;
-    const project = await startProject({ uiDir, label, ...(fakeAgents ? { fakeAgents } : {}) });
+    const project = await startProject({ uiDir, label, ...(fakeAgents ? { fakeAgents } : {}), ...(serverArgs.length ? { extraArgs: serverArgs } : {}) });
     try {
       await use(project);
     } finally {

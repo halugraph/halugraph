@@ -1,7 +1,9 @@
 /**
  * Tiny typed event bus for cross-cutting UI signals that are not state:
  * - `revealNode`: the graph editor should center + highlight a node (workbench.revealNode).
- * - `docRenamed` / `docRemoved`: open editor tabs follow renames / close for removed docs.
+ * - `docRenamed` / `docRemoved`: open editor tabs follow renames / close for removed docs — except a doc
+ *   whose file was deleted outside halugraph (`external`): its tab stays and shows the doc again if the
+ *   file comes back.
  * - `saved` / `compileRequested`: hooks for the tutorial and other observers.
  * - `addNode`: ask the graph editor of `graph` to create a node of `type` (Library double-click / Enter,
  *   Inspector, tutorial). `position` is in flow coordinates; omitted = center of the visible viewport.
@@ -16,7 +18,7 @@ import type { Position } from '../../shared';
 export interface UiEvents {
   revealNode: { graph: string; nodeId: string };
   docRenamed: { kind: 'graph' | 'node'; from: string; to: string };
-  docRemoved: { kind: 'graph' | 'node'; name: string };
+  docRemoved: { kind: 'graph' | 'node'; name: string; external?: boolean };
   saved: { commit: string | null; message: string };
   compileRequested: { id: string; graph: string };
   addNode: { graph: string; type: string; position?: Position };

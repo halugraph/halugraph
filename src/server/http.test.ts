@@ -1104,6 +1104,25 @@ describe('dialogs routes', () => {
     expect((await del(h, '/api/dialogs/nope')).status).toBe(404);
   });
 
+  it('(Agent says) kind: sent → kept; absent → "say" for a lone button without a text field, else "ask"; invalid → 400 before anything opens', async () => {
+    const said = (await post(h, '/api/dialogs', { title: 'Heads up', markdown: 'Webcam needed', kind: 'say', actions: ['OK', 'Open settings'] })).body.dialog;
+    expect(said).toMatchObject({ kind: 'say', actions: ['OK', 'Open settings'] });
+    // what an older client sends for `dialog --title T --markdown M` (and for `ask Q --no-input`)
+    const old = (await post(h, '/api/dialogs', { title: 'What I changed', markdown: 'x', actions: ['OK'], input: null, wait: 0 })).body.dialog;
+    expect(old.kind).toBe('say');
+    const question = (await post(h, '/api/dialogs', { title: 'Question from the agent', markdown: 'Colour?', actions: ['Submit'], input: {}, wait: 0 })).body.dialog;
+    expect(question.kind).toBe('ask');
+    expect((await post(h, '/api/dialogs', { title: 'Q', markdown: '', kind: 'ask' })).body.dialog.kind).toBe('ask');
+    expect((await h.api.get('/api/dialogs')).body.dialogs.map((d: { kind: string }) => d.kind)).toEqual(['say', 'say', 'ask', 'ask']);
+    const refused = await post(h, '/api/dialogs', { title: 'Q', markdown: '', kind: 'tell', wait: 5 });
+    expect(refused.status).toBe(400);
+    expect(refused.body).toMatchObject({ error: expect.stringContaining('kind'), hint: expect.any(String) });
+    expect(h.bridge.openDialogs()).toHaveLength(4);
+    // the answer event of a message that was read says so
+    await post(h, `/api/dialogs/${old.id}/answer`, { action: 'OK' });
+    expect(h.bridge.peek()).toMatchObject([{ type: 'answer', dialogId: old.id, kind: 'say', instructions: expect.stringContaining('read your message') }]);
+  });
+
   it('POST with wait blocks until the user answers', async () => {
     const pending = post(h, '/api/dialogs', { title: 'Name?', markdown: 'Name your synth', actions: ['Submit'], input: {}, wait: 20 }).then((r) => r);
     await waitFor(() => h.bridge.openDialogs().length === 1);

@@ -451,6 +451,20 @@ describe('Problems — agent actions', () => {
     expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'success' });
   });
 
+  it('Ask agent to fix saves unsaved edits first (the agent reads the files)', async () => {
+    const order: string[] = [];
+    useStore.setState({
+      save: vi.fn(async () => (order.push('save'), { commit: 'c', message: 'Save', written: [], deleted: [] })),
+      sendAgentMessage: vi.fn(async () => void order.push('send')),
+    });
+    setProblems([d('v1', { graph: 'main', node: 'osc1', message: 'Broken osc' })], [], true);
+    useStore.setState((s) => ({ hlgDirty: true, hlg: s.hlg ?? { halugraph: '0.1.0', name: 'x', description: '', main: 'main' } }));
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(screen.getByRole('button', { name: /Ask agent to fix/ }));
+    await vi.waitFor(() => expect(order).toEqual(['save', 'send']));
+  });
+
   it('Ask agent to fix without an agent queues and explains how to connect', async () => {
     const send = vi.fn(async () => {});
     const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});

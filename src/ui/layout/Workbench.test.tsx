@@ -321,6 +321,22 @@ describe('workbench API', () => {
     expect(dock().getPanel('graph:lib/b2')!.title).toBe('b2');
   });
 
+  it('a doc deleted outside halugraph (docRemoved external) keeps its tab: it shows the doc again when the file comes back', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => {
+      workbench.openGraph('a');
+      workbench.openNodeType('t');
+    });
+    act(() => emitUiEvent('docRemoved', { kind: 'graph', name: 'a', external: true }));
+    act(() => emitUiEvent('docRemoved', { kind: 'node', name: 't', external: true }));
+    expect(dock().getPanel('graph:a')).toBeDefined();
+    expect(dock().getPanel('node:t')).toBeDefined();
+    // removed in halugraph (delete, undo of an extract, "Discard mine") → the tab closes
+    act(() => emitUiEvent('docRemoved', { kind: 'graph', name: 'a' }));
+    expect(dock().getPanel('graph:a')).toBeUndefined();
+  });
+
   it('closing the active graph editor moves activeGraph to another open graph or null', async () => {
     renderWorkbench();
     await waitFor(() => expect(getDockApi()).not.toBeNull());

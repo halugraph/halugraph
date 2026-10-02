@@ -1,12 +1,15 @@
 /**
  * The one dialog look for agent questions and local prompts: title, markdown body, optional text
  * input, action buttons (last = primary). Server dialogs get a "Later" button that postpones them.
+ * *(Agent says, spec §7.6)* An agent dialog's chip follows its kind: "Agent asks" (a question) or "Agent says"
+ * (a message to read).
  */
 import { useId, useState, type KeyboardEvent } from 'react';
 import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, TextField, Tooltip } from '@mui/material';
+import ChatOutlined from '@mui/icons-material/ChatOutlined';
 import ScheduleIcon from '@mui/icons-material/Schedule';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
-import type { DialogInputSpec } from '../../shared/types';
+import type { DialogInputSpec, DialogKind } from '../../shared/types';
 import { Markdown } from '../components/Markdown';
 
 export interface MarkdownDialogProps {
@@ -16,6 +19,8 @@ export interface MarkdownDialogProps {
   input: DialogInputSpec | null;
   /** Who asks: agent/server dialogs show a chip. */
   source?: 'agent' | 'server' | 'local';
+  /** *(Agent says)* A question ("Agent asks", default) or a message to read ("Agent says"). */
+  kind?: DialogKind;
   /** e.g. "1 of 3" when more dialogs are waiting. */
   position?: string;
   /** Disable the buttons while an answer is being sent. */
@@ -29,7 +34,8 @@ export interface MarkdownDialogProps {
 }
 
 export function MarkdownDialog(props: MarkdownDialogProps) {
-  const { title, markdown, actions, input, source = 'local', position, busy = false, error, onAnswer, onLater, onDismiss } = props;
+  const { title, markdown, actions, input, source = 'local', kind = 'ask', position, busy = false, error, onAnswer, onLater, onDismiss } = props;
+  const says = source === 'agent' && kind === 'say';
   const [text, setText] = useState(input?.default ?? '');
   const primary = actions[actions.length - 1] ?? 'OK';
   const answer = (action: string) => onAnswer(action, input ? text : undefined);
@@ -61,7 +67,14 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
     >
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, pr: 1 }}>
         {source !== 'local' && (
-          <Chip icon={<SmartToyOutlined />} label={source === 'agent' ? 'Agent asks' : 'halugraph'} color="primary" variant="outlined" />
+          <Chip
+            data-testid="dialog-chip"
+            data-kind={says ? 'say' : 'ask'}
+            icon={says ? <ChatOutlined /> : <SmartToyOutlined />}
+            label={source === 'agent' ? (says ? 'Agent says' : 'Agent asks') : 'halugraph'}
+            color="primary"
+            variant="outlined"
+          />
         )}
         <Box component="span" id={titleId} sx={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {title}
@@ -72,7 +85,7 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
           </Box>
         )}
         {onLater && (
-          <Tooltip title="Answer later (keeps it in the status bar)">
+          <Tooltip title={says ? 'Read later (keeps it in the status bar)' : 'Answer later (keeps it in the status bar)'}>
             <IconButton aria-label="Later" onClick={onLater}>
               <ScheduleIcon fontSize="small" />
             </IconButton>

@@ -372,6 +372,35 @@ describe('talking to the artist', () => {
     expect(unknown).toMatchObject({ isError: true, structuredContent: { status: 404, hint: expect.any(String) } });
   });
 
+  it('(Agent says) ask_user kind:"say" → a message with one "OK" (a text field only with input:true), its own default title; ask_user sends "ask" otherwise', async () => {
+    const { client } = await connect();
+    const said = await ok(client, 'ask_user', { question: 'The webcam is blocked: allow it, then press OK.', kind: 'say', timeout_s: 0 });
+    expect((await ui('GET', `/api/dialogs/${said.dialogId}`)).dialog).toMatchObject({ kind: 'say', title: 'Message from the agent', actions: ['OK'], input: null });
+    const sayInput = await ok(client, 'ask_user', { question: 'Anything off?', kind: 'say', input: true, timeout_s: 0 });
+    expect((await ui('GET', `/api/dialogs/${sayInput.dialogId}`)).dialog).toMatchObject({ kind: 'say', actions: ['OK'], input: {} });
+    const sayChoices = await ok(client, 'ask_user', { question: 'Done.', kind: 'say', choices: ['Open preview', 'OK'], title: 'Built', timeout_s: 0 });
+    expect((await ui('GET', `/api/dialogs/${sayChoices.dialogId}`)).dialog).toMatchObject({ kind: 'say', title: 'Built', actions: ['Open preview', 'OK'], input: null });
+    // input:false with one "OK" is still a question when asked with ask_user
+    const asked = await ok(client, 'ask_user', { question: 'FYI?', input: false, timeout_s: 0 });
+    expect((await ui('GET', `/api/dialogs/${asked.dialogId}`)).dialog).toMatchObject({ kind: 'ask', title: 'Question from the agent', actions: ['OK'], input: null });
+    expect(await rpcError(client.callTool({ name: 'ask_user', arguments: { question: 'x', kind: 'tell' } }))).toMatchObject({ code: -32602, message: expect.stringContaining('"kind" must be one of') });
+    expect(await rpcError(client.callTool({ name: 'show_dialog', arguments: { title: 'x', markdown: '', kind: 'Say' } }))).toMatchObject({ code: -32602, message: expect.stringContaining('"kind" must be one of') });
+    for (const d of [said, sayInput, sayChoices, asked]) await ui('DELETE', `/api/dialogs/${d.dialogId}`);
+  });
+
+  it('(Agent says) show_dialog kind: sent → kept; absent → the server decides (one button, no text field → "say")', async () => {
+    const { client } = await connect();
+    const statement = await ok(client, 'show_dialog', { title: 'What I changed', markdown: '- the glow', wait: false });
+    expect(statement.dialog).toMatchObject({ kind: 'say', actions: ['OK'] });
+    const plan = await ok(client, 'show_dialog', { title: 'Plan', markdown: 'x', actions: ['Stop', 'Build it'], wait: false });
+    expect(plan.dialog.kind).toBe('ask');
+    const report = await ok(client, 'show_dialog', { title: 'Report', markdown: 'x', actions: ['Open preview', 'OK'], kind: 'say', wait: false });
+    expect(report.dialog.kind).toBe('say');
+    const confirm = await ok(client, 'show_dialog', { title: 'Ready?', markdown: 'x', kind: 'ask', wait: false });
+    expect(confirm.dialog.kind).toBe('ask');
+    for (const d of [statement, plan, report, confirm]) await ok(client, 'dialog_cancel', { id: d.dialog.id });
+  });
+
   it('show_dialog waits by default and returns the answered dialog', async () => {
     const { client } = await connect();
     const shown = ok(client, 'show_dialog', { title: 'Wait for me', markdown: 'x', timeout_s: 20 });

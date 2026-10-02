@@ -9,6 +9,7 @@ import { alpha } from '@mui/material/styles';
 import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import ArrowUpward from '@mui/icons-material/ArrowUpward';
 import type { AgentMessageRequest } from '../../../shared/api';
+import { liveActiveGraph } from '../../state/selectors';
 import { useStore } from '../../state/store';
 import { scopedKey } from '../../state/storageScope';
 import { quickPrompts } from './timeline';
@@ -43,7 +44,8 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
   const [sending, setSending] = useState(false);
   const [includeContext, setIncludeContext] = useState(true);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const activeGraph = useStore((s) => s.activeGraph);
+  // a graph deleted / renamed outside halugraph keeps its (focused) tab, but is no context: liveActiveGraph
+  const activeGraph = useStore(liveActiveGraph);
   const selGraph = useStore((s) => s.selection.graph);
   const selNodes = useStore((s) => s.selection.nodes);
   const main = useStore((s) => s.hlg?.main);

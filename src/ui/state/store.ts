@@ -99,7 +99,11 @@ export interface Store {
   nodeTypes: Record<string, DocState<NodeTypeDef>>;
   pendingDeletes: { graphs: string[]; nodes: string[] };
   selection: Selection;
-  /** Graph of the focused graph editor. */
+  /**
+   * Graph of the focused graph editor. Its tab stays when the graph's file is deleted or renamed outside
+   * halugraph, so this may name a graph that is gone: use `liveActiveGraph()` (selectors) where the graph
+   * must exist.
+   */
   activeGraph: string | null;
   /** validateProject(in-memory docs) + YAML diagnostics of loaded docs; debounced (≤150 ms). */
   validation: Diagnostic[];
@@ -201,12 +205,22 @@ export interface StoreDeps {
   now: () => number;
   /** Validation debounce in ms (≤150). */
   validationDelay: number;
+  /** How long a clean doc deleted on disk stays before it is checked again (default UNLINK_GRACE_MS). */
+  unlinkGraceMs?: number;
 }
 
 export type AppStore = UseBoundStore<StoreApi<Store>>;
 
 const HISTORY_LIMIT = 50;
 const EMPTY_SELECTION: Selection = { graph: null, nodes: [], edges: [] };
+
+/**
+ * How long a clean doc whose file was deleted on disk stays before the store checks again and drops it
+ * (spec §7.2). A file deleted and written again — an editor's or an agent's save by delete + create,
+ * `git stash` / `pop` — is then a change: the doc keeps its undo history, selection and open tab, and the
+ * new version is one undo step. A file event of the doc meanwhile cancels the check.
+ */
+export const UNLINK_GRACE_MS = 1500;
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -376,8 +390,11 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       else patchNodeType(name, patch as Partial<DocState<NodeTypeDef>>);
     };
 
-    /** Remove a doc from the store (optionally recording a pending delete). */
-    const removeDoc = (kind: DocKind, name: string, recordDelete: boolean) => {
+    /**
+     * Remove a doc from the store (optionally recording a pending delete). `external`: its file was deleted
+     * outside halugraph — open tabs stay (they show the doc again if the file comes back).
+     */
+    const removeDoc = (kind: DocKind, name: string, recordDelete: boolean, external = false) => {
       const entry = collection(kind)[name];
       if (!entry) return;
       set((s) => {
@@ -391,12 +408,14 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           }
         }
         if (kind === 'graph') {
-          if (s.activeGraph === name) next.activeGraph = null;
+          // an external delete keeps the tab (see `external`): it stays the active editor (`liveActiveGraph`
+          // is null meanwhile: no message context, no "Compile active graph" for a graph that is gone)
+          if (s.activeGraph === name && !external) next.activeGraph = null;
           if (s.selection.graph === name) next.selection = EMPTY_SELECTION;
         }
         return next;
       });
-      emitUiEvent('docRemoved', { kind, name });
+      emitUiEvent('docRemoved', external ? { kind, name, external } : { kind, name });
     };
 
     /**
@@ -496,7 +515,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return;
       }
       if (!disk) {
-        if (!cur.dirty) removeDoc(kind, name, false);
+        if (!cur.dirty) removeDoc(kind, name, false, true);
         else if (cur.onDisk) {
           patchDoc(kind, name, { onDisk: false, conflict: true, dirty: true });
           conflictToast(kind, name, true);
@@ -548,6 +567,28 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       set({ hlg: project.hlg, hlgBase: project.hlg, hlgDirty: false });
     };
 
+    /** Pending checks of clean docs deleted on disk (UNLINK_GRACE_MS), by kind + name. */
+    const unlinkChecks = new Map<string, ReturnType<typeof setTimeout>>();
+    const docKey = (kind: DocKind, name: string) => `${kind}\u0000${name}`;
+    const cancelUnlinkCheck = (kind: DocKind, name: string) => {
+      const key = docKey(kind, name);
+      const t = unlinkChecks.get(key);
+      if (t === undefined) return;
+      clearTimeout(t);
+      unlinkChecks.delete(key);
+    };
+
+    /** Reconcile `kind` / `name` with the disk (one fetch), in order with the file events. */
+    const recheckDisk = (kind: DocKind, name: string) => {
+      fileQueue = fileQueue.then(async () => {
+        try {
+          applyDiskVersion(kind, name, await fetchDisk(kind, name));
+        } catch (e) {
+          console.warn(`halugraph: could not reload ${kindLabel(kind).toLowerCase()} "${name}"`, e);
+        }
+      });
+    };
+
     const handleFileChanges = async (changes: FileChange[]) => {
       // Last event per doc wins.
       const latest = new Map<string, FileChange>();
@@ -560,7 +601,21 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           }
           if (c.kind !== 'graph' && c.kind !== 'node') continue; // unknown kind from a newer server
           const kind: DocKind = c.kind;
+          cancelUnlinkCheck(kind, c.name); // a newer event of the doc decides
           if (pendingList(kind).includes(c.name) && c.event !== 'unlink') continue;
+          const cur = collection(kind)[c.name];
+          if (c.event === 'unlink' && cur && !cur.dirty && !pendingList(kind).includes(c.name)) {
+            // clean: wait a moment — deleted and written again is a change (UNLINK_GRACE_MS)
+            const key = docKey(kind, c.name);
+            unlinkChecks.set(
+              key,
+              setTimeout(() => {
+                unlinkChecks.delete(key);
+                recheckDisk(kind, c.name);
+              }, deps.unlinkGraceMs ?? UNLINK_GRACE_MS),
+            );
+            continue;
+          }
           const disk = c.event === 'unlink' ? null : await fetchDisk(kind, c.name);
           applyDiskVersion(kind, c.name, disk);
         } catch (e) {
@@ -730,6 +785,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         ws = null;
         if (validationTimer) clearTimeout(validationTimer);
         validationTimer = null;
+        for (const t of unlinkChecks.values()) clearTimeout(t);
+        unlinkChecks.clear();
       },
 
       updateGraph(name, fn, opts) {

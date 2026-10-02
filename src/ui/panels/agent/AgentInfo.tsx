@@ -1,10 +1,11 @@
 /**
  * Agent panel side column: presence (connected / waiting / none, name, last seen, queued requests,
  * *(M6)* how it is connected — via MCP or the command-line client, `transport.tsx`), how to connect, the
- * agent's statuses with progress, and questions postponed with "Later".
+ * agent's statuses with progress, and questions postponed with "Later" (*(Agent says)* and messages to read).
  */
 import { Box, Button, CircularProgress, LinearProgress, Tooltip, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
+import ChatOutlined from '@mui/icons-material/ChatOutlined';
 import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import InboxOutlined from '@mui/icons-material/InboxOutlined';
@@ -12,7 +13,7 @@ import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import type { AgentPresence, DialogEntry, StatusEntry } from '../../../shared/types';
 import { timeAgo } from '../../components/time';
 import { AgentTerminalButton } from '../../launcher/AgentLauncher';
-import { presenceOf } from '../../state/selectors';
+import { dialogKind, presenceOf, waitingDialogs } from '../../state/selectors';
 import { useUi } from '../../state/ui';
 import { monoFont } from '../../theme';
 import { TransportNote, shownTransport } from './transport';
@@ -194,44 +195,54 @@ export function StatusList({ statuses, now }: { statuses: StatusEntry[]; now: nu
   );
 }
 
-/** Questions the user postponed with "Later"; Answer shows the dialog again. */
+/**
+ * Questions the user postponed with "Later"; Answer shows the dialog again. *(Agent says)* Messages to read are
+ * listed too ("sent … ago", Read); the title says what is waiting.
+ */
 export function OpenQuestions({ dialogs, now }: { dialogs: DialogEntry[]; now: number }) {
   if (dialogs.length === 0) return null;
   const answer = (id: string) => useUi.getState().unhideDialog(id);
+  const { questions, messages } = waitingDialogs(dialogs);
+  const title = !messages ? 'Open questions' : !questions ? 'Messages to read' : 'Open questions and messages';
   return (
     <Box>
-      <SectionTitle>Open questions</SectionTitle>
-      <Box component="ul" aria-label="Open questions" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-        {dialogs.map((d) => (
-          <Box
-            component="li"
-            key={d.id}
-            sx={(t) => ({
-              listStyle: 'none',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 1,
-              px: 1,
-              py: 0.75,
-              borderRadius: 1,
-              border: `1px solid ${alpha(t.palette.secondary.main, 0.4)}`,
-              bgcolor: alpha(t.palette.secondary.main, t.palette.mode === 'dark' ? 0.08 : 0.05),
-            })}
-          >
-            <QuestionAnswerOutlined sx={{ fontSize: 16, color: 'secondary.main', flexShrink: 0 }} />
-            <Box sx={{ minWidth: 0, flex: 1 }}>
-              <Typography variant="body2" noWrap sx={{ fontWeight: 600 }} title={d.title}>
-                {d.title}
-              </Typography>
-              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-                asked {timeAgo(d.createdAt, now)}
-              </Typography>
+      <SectionTitle>{title}</SectionTitle>
+      <Box component="ul" aria-label={title} sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+        {dialogs.map((d) => {
+          const says = dialogKind(d) === 'say';
+          const Icon = says ? ChatOutlined : QuestionAnswerOutlined;
+          const verb = says ? 'Read' : 'Answer';
+          return (
+            <Box
+              component="li"
+              key={d.id}
+              sx={(t) => ({
+                listStyle: 'none',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                px: 1,
+                py: 0.75,
+                borderRadius: 1,
+                border: `1px solid ${alpha(t.palette.secondary.main, 0.4)}`,
+                bgcolor: alpha(t.palette.secondary.main, t.palette.mode === 'dark' ? 0.08 : 0.05),
+              })}
+            >
+              <Icon sx={{ fontSize: 16, color: 'secondary.main', flexShrink: 0 }} />
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="body2" noWrap sx={{ fontWeight: 600 }} title={d.title}>
+                  {d.title}
+                </Typography>
+                <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                  {says ? 'sent' : 'asked'} {timeAgo(d.createdAt, now)}
+                </Typography>
+              </Box>
+              <Button size="small" variant="outlined" color="secondary" aria-label={`${verb}: ${d.title}`} onClick={() => answer(d.id)} sx={{ minHeight: 22, py: 0, flexShrink: 0 }}>
+                {verb}
+              </Button>
             </Box>
-            <Button size="small" variant="outlined" color="secondary" aria-label={`Answer: ${d.title}`} onClick={() => answer(d.id)} sx={{ minHeight: 22, py: 0, flexShrink: 0 }}>
-              Answer
-            </Button>
-          </Box>
-        ))}
+          );
+        })}
       </Box>
     </Box>
   );

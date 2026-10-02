@@ -34,7 +34,7 @@ function NotFound({ name }: { name: string }) {
           <Box component="span" sx={{ fontFamily: monoFont }}>
             {name || '(no name)'}
           </Box>{' '}
-          does not exist — it may have been deleted or renamed outside this tab.
+          does not exist — it may have been deleted or renamed outside this tab. If its file comes back, it shows here again.
         </Typography>
         <Button variant="outlined" onClick={() => workbench.closeEditor('graph', name)}>
           Close

@@ -85,6 +85,17 @@ describe('GraphEditor states', () => {
     expect(screen.getByText('Graph not found')).toBeInTheDocument();
   });
 
+  it('a graph whose file was deleted outside halugraph shows not-found, then its canvas again when the file comes back', () => {
+    renderEditor();
+    const doc = useStore.getState().graphs.main;
+    act(() => useStore.setState((s) => ({ graphs: Object.fromEntries(Object.entries(s.graphs).filter(([n]) => n !== 'main')) })));
+    expect(screen.getByText('Graph not found')).toBeInTheDocument();
+    expect(screen.getByText(/If its file comes back, it shows here again\./)).toBeInTheDocument();
+    act(() => useStore.setState((s) => ({ graphs: { ...s.graphs, main: doc } })));
+    expect(screen.queryByText('Graph not found')).toBeNull();
+    expect(nodeEl('app')).not.toBeNull();
+  });
+
   it('renders the toolbar and the nodes', () => {
     renderEditor();
     expect(screen.getByRole('toolbar', { name: 'Graph main' })).toBeInTheDocument();

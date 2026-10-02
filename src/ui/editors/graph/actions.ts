@@ -43,6 +43,7 @@ import {
   type PortRef,
   type Side,
 } from '../../../shared';
+import { messageAgentInDialog } from '../../commands/builtin';
 import { useStore } from '../../state/store';
 import { notify, showDialog } from '../../state/ui';
 import { workbench } from '../../state/workbench';
@@ -602,24 +603,19 @@ export async function promptRenamePort(graph: string, port: PortRef): Promise<bo
   return renamePortOf(graph, port, res.text ?? '');
 }
 
-/** Context menu "Ask agent about this node…". */
-export async function askAgentAboutNode(graph: string, nodeId: string): Promise<boolean> {
-  const res = await showDialog({
-    title: `Ask the agent about ${nodeId}`,
-    markdown: `The agent gets graph \`${graph}\` and node \`${nodeId}\` as context.`,
-    actions: ['Cancel', 'Send'],
-    input: { multiline: true, placeholder: 'e.g. What should this node do with the slider value?' },
-  });
-  const text = res.text?.trim();
-  if (res.action !== 'Send' || !text) return false;
-  try {
-    await useStore.getState().sendAgentMessage(text, { graph, nodes: [nodeId] });
-    notify('Message sent to the agent', 'info');
-    return true;
-  } catch (e) {
-    notify(e instanceof Error ? e.message : String(e), 'error', { title: 'Could not message the agent' });
-    return false;
-  }
+/**
+ * Context menu "Ask agent about this node…" (the text is kept when it could not be sent:
+ * messageAgentInDialog).
+ */
+export function askAgentAboutNode(graph: string, nodeId: string): Promise<boolean> {
+  return messageAgentInDialog(
+    {
+      title: `Ask the agent about ${nodeId}`,
+      markdown: `The agent gets graph \`${graph}\` and node \`${nodeId}\` as context.`,
+      placeholder: 'e.g. What should this node do with the slider value?',
+    },
+    () => ({ graph, nodes: [nodeId] }),
+  );
 }
 
 /** Types that are not wired (comments): used by menus to hide wire actions. */

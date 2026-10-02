@@ -517,6 +517,58 @@ describe('dialogs', () => {
     expect(b.createDialog({ title: 't', markdown: '', actions: ['A', 'B', 'A'] }).actions).toEqual(['A', 'B']);
   });
 
+  // *(Agent says)* spec §6.3: `kind` says how the UI presents the dialog — a question ("Agent asks") or a
+  // message to read ("Agent says"). Without one, the server decides from the shape (older clients send none).
+  it('kind: explicit "ask" / "say" is kept; without one, a dialog the artist can only acknowledge is a "say"', () => {
+    const b = make();
+    expect(b.createDialog({ title: 't', markdown: '', kind: 'say', actions: ['Yes', 'No'], input: {} }).kind).toBe('say');
+    expect(b.createDialog({ title: 't', markdown: '', kind: 'ask' }).kind).toBe('ask');
+    expect(b.createDialog({ title: 't', markdown: '', kind: null as never }).kind).toBe('say');
+    // no kind: one button and no text field → nothing to decide → "say" (an older client's `dialog` / `ask --no-input`)
+    expect(b.createDialog({ title: 't', markdown: '' }).kind).toBe('say');
+    expect(b.createDialog({ title: 't', markdown: '', actions: ['OK'], input: null }).kind).toBe('say');
+    expect(b.createDialog({ title: 't', markdown: '', actions: ['Got it ✨'] }).kind).toBe('say');
+    expect(b.createDialog({ title: 't', markdown: '', actions: ['OK', 'OK'] }).kind).toBe('say'); // deduplicated first
+    // a choice or a text field → a question
+    expect(b.createDialog({ title: 't', markdown: '', actions: ['Yes', 'No'] }).kind).toBe('ask');
+    expect(b.createDialog({ title: 't', markdown: '', actions: ['Submit'], input: {} }).kind).toBe('ask');
+    expect(b.createDialog({ title: 't', markdown: '', input: { placeholder: 'name' } }).kind).toBe('ask');
+  });
+
+  it('kind: anything but "ask" / "say" is refused (400) with a hint, and creates nothing', () => {
+    const b = make();
+    for (const bad of ['Say', 'tell', '', 1, true, {}, ['say']]) {
+      expectStoreError(() => b.createDialog({ title: 't', markdown: '', kind: bad as never }), 400, /kind/);
+    }
+    expect(b.openDialogs()).toEqual([]);
+    let caught: unknown;
+    try {
+      b.createDialog({ title: 't', markdown: '', kind: 'tell' as never });
+    } catch (e) {
+      caught = e;
+    }
+    expect((caught as { hint?: string }).hint).toMatch(/"say".*"ask"/);
+  });
+
+  it('kind travels with the dialog: listed, read back, in the state and in its answer event', async () => {
+    const b = make();
+    const said = b.createDialog({ title: 'What I changed', markdown: 'x' });
+    const asked = ask(b, { title: 'Pick' });
+    expect(b.openDialogs().map((d) => d.kind)).toEqual(['say', 'ask']);
+    expect(b.dialog(said.id)?.kind).toBe('say');
+    expect(b.getState().dialogs.map((d) => d.kind)).toEqual(['say', 'ask']);
+    b.answerDialog(said.id, 'OK');
+    b.answerDialog(asked.id, 'Red');
+    const [readEvent, answerEvent] = b.peek() as AnswerEvent[];
+    expect(readEvent).toMatchObject({ type: 'answer', dialogId: said.id, kind: 'say', action: 'OK' });
+    expect(answerEvent).toMatchObject({ type: 'answer', dialogId: asked.id, kind: 'ask', action: 'Red' });
+    // a message that was read is no answer to continue with
+    expect(readEvent.instructions).toContain('read your message "What I changed"');
+    expect(b.inDialect(readEvent, 'mcp').instructions).toContain('read your message "What I changed"');
+    expect(b.inDialect(readEvent, 'mcp').instructions).not.toContain('tools/cmd/halugraph-client');
+    expect(answerEvent.instructions).toContain('answered your dialog "Pick"');
+  });
+
   it('answer validates the action (400), unknown ids (404), closed dialogs (409)', () => {
     const b = make();
     const d = ask(b);

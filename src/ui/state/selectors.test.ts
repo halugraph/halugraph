@@ -15,6 +15,9 @@ import {
   problemCounts,
   splitDialogs,
   visibleStatuses,
+  dialogKind,
+  waitingDialogs,
+  liveActiveGraph,
 } from './selectors';
 
 const d = (id: string, severity: Diagnostic['severity'], source: Diagnostic['source'] = 'validator'): Diagnostic => ({
@@ -82,6 +85,42 @@ describe('dialogs', () => {
     expect(r.visible.map((x) => x.id)).toEqual(['a']);
     expect(r.hidden.map((x) => x.id)).toEqual(['b']);
     expect(splitDialogs(null, [])).toEqual({ visible: [], hidden: [] });
+  });
+});
+
+describe('(Agent says) dialog kinds', () => {
+  it('dialogKind: "say" only when the dialog says so; absent (an older server) or anything else is a question', () => {
+    expect(dialogKind(makeDialog('a', { kind: 'say' }))).toBe('say');
+    expect(dialogKind(makeDialog('a', { kind: 'ask' }))).toBe('ask');
+    expect(dialogKind(makeDialog('a'))).toBe('ask');
+    expect(dialogKind(makeDialog('a', { kind: 'tell' as never }))).toBe('ask');
+  });
+
+  it('waitingDialogs: counts questions and messages and names them ("1 question", "2 messages", "1 question · 1 message")', () => {
+    const say = (id: string) => makeDialog(id, { kind: 'say' });
+    const ask = (id: string) => makeDialog(id, { kind: 'ask' });
+    expect(waitingDialogs([])).toEqual({ questions: 0, messages: 0, label: '' });
+    expect(waitingDialogs([ask('a')])).toEqual({ questions: 1, messages: 0, label: '1 question' });
+    expect(waitingDialogs([ask('a'), makeDialog('b')])).toEqual({ questions: 2, messages: 0, label: '2 questions' });
+    expect(waitingDialogs([say('a')])).toEqual({ questions: 0, messages: 1, label: '1 message' });
+    expect(waitingDialogs([say('a'), say('b')])).toEqual({ questions: 0, messages: 2, label: '2 messages' });
+    expect(waitingDialogs([say('a'), ask('b')]).label).toBe('1 question · 1 message');
+    expect(waitingDialogs([ask('a'), ask('b'), say('c'), say('d')]).label).toBe('2 questions · 2 messages');
+  });
+});
+
+describe('liveActiveGraph — the focused graph, only while it exists', () => {
+  it('a graph whose file was deleted outside halugraph keeps its tab focused, but is not a graph to message or compile', () => {
+    const graphs = { main: {}, 'examples/hello-button': {} };
+    expect(liveActiveGraph({ activeGraph: null, graphs })).toBeNull();
+    expect(liveActiveGraph({ activeGraph: 'main', graphs })).toBe('main');
+    expect(liveActiveGraph({ activeGraph: 'examples/hello-button', graphs })).toBe('examples/hello-button');
+    // its file was deleted / renamed on disk: the tab stays ("Graph not found"), activeGraph still names it
+    expect(liveActiveGraph({ activeGraph: 'examples/hello-button', graphs: { main: {} } })).toBeNull();
+    expect(liveActiveGraph({ activeGraph: 'main', graphs: {} })).toBeNull();
+    // inherited keys are not graphs
+    expect(liveActiveGraph({ activeGraph: 'constructor', graphs: {} })).toBeNull();
+    expect(liveActiveGraph({ activeGraph: '__proto__', graphs: {} })).toBeNull();
   });
 });
 

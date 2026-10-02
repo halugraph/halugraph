@@ -501,6 +501,20 @@ describe('ask the agent', () => {
     expect(screen.queryByText(/No agent is connected/)).toBeNull();
   });
 
+  it('saves unsaved edits before it sends (the agent reads the files)', async () => {
+    const user = userEvent.setup();
+    const order: string[] = [];
+    show('osc1');
+    useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'unsaved' }));
+    useStore.setState({
+      save: vi.fn(async () => (order.push('save'), { commit: 'c', message: 'Save', written: [], deleted: [] })),
+      sendAgentMessage: vi.fn(async () => void order.push('send')),
+    });
+    await user.type(screen.getByLabelText('Question for the agent'), 'Why so quiet?');
+    await user.click(screen.getByRole('button', { name: 'Ask the agent about this node' }));
+    await waitFor(() => expect(order).toEqual(['save', 'send']));
+  });
+
   it('asks for a review when the box is empty; Enter sends, Shift+Enter adds a line', async () => {
     const user = userEvent.setup();
     const send = vi.fn(async () => {});
@@ -559,7 +573,9 @@ describe('ask the agent', () => {
     const user = userEvent.setup();
     const send = vi.fn(async () => {});
     show('osc1');
-    useStore.setState({ sendAgentMessage: send });
+    // the rename is an unsaved edit: sending saves it first (the agent reads the files)
+    const save = vi.fn(async () => ({ commit: 'c', message: 'Save', written: [], deleted: [] }));
+    useStore.setState({ sendAgentMessage: send, save });
     await user.type(screen.getByLabelText('Question for the agent'), 'Why?');
     const id = screen.getByLabelText('Id');
     await user.clear(id);
@@ -567,7 +583,8 @@ describe('ask the agent', () => {
     expect(screen.getByLabelText('Id')).toHaveFocus();
     expect(screen.getByLabelText('Question for the agent')).toHaveValue('Why?');
     await user.click(screen.getByRole('button', { name: 'Ask the agent about this node' }));
-    expect(send).toHaveBeenCalledWith('Why?', { graph: 'main', nodes: ['lead'] });
+    await waitFor(() => expect(send).toHaveBeenCalledWith('Why?', { graph: 'main', nodes: ['lead'] }));
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it('disables the button while sending', async () => {

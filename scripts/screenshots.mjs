@@ -583,11 +583,29 @@ const SCENES = [
       await s.shot('question');
       const askedRes = await asked;
       await s.page.keyboard.press('Escape').catch(() => {});
-      await s.showPanel('agent');
+      // *(Agent says)* a message to read: one OK, no text field → "Agent says"
+      const said = await s.client([
+        'dialog',
+        '--title',
+        'What I changed',
+        '--markdown',
+        'I wired a **reverb** after the filter and renamed `slider1` to `cutoff`.\n\n- Wet/dry mix on a new slider\n- The glow follows the cutoff\n\nPress **F5** to try it.',
+        '--no-wait',
+      ]);
+      await s.page.getByRole('dialog').filter({ hasText: 'What I changed' }).waitFor();
       await s.settle(300);
+      await s.shot('says');
+      await s.page.getByRole('dialog').getByRole('button', { name: /Later/ }).click();
+      await s.settle(200);
+      await s.showPanel('agent');
+      // the list sits below the launcher while no agent is connected: bring it into view
+      await s.page.locator('[data-tour="agent"]').getByRole('list', { name: /Open questions|Messages to read/ }).scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.shot('waiting'); // the status bar: "2 questions · 1 message"
       await s.panelShot('agent', 'open-questions');
       // withdraw what is still open, so later scenes start without dialogs
       await s.client(['dialog-cancel', plan.json.dialog.id]).catch(() => {});
+      await s.client(['dialog-cancel', said.json.dialog.id]).catch(() => {});
       const pending = askedRes.json?.dialogId;
       if (pending) await s.client(['dialog-cancel', pending]).catch(() => {});
     },
@@ -696,6 +714,18 @@ const SCENES = [
       await s.showPanel('explorer');
       await s.settle(200);
       await s.panelShot('explorer', 'explorer');
+      // a message to the agent meanwhile: Cancel on "Overwrite changes on disk?" opens it again with its text
+      await s.hlg((hlg) => {
+        void hlg.runCommand('agent.message');
+      });
+      const msg = s.page.getByRole('dialog', { name: 'Message the agent' });
+      await msg.getByRole('textbox').fill('Add a reverb after the filter ✨');
+      await msg.getByRole('button', { name: 'Send' }).click();
+      await s.page.getByRole('dialog', { name: 'Overwrite changes on disk?' }).getByRole('button', { name: 'Cancel' }).click();
+      await msg.getByText('Not sent').waitFor({ timeout: 5000 });
+      await s.settle(300);
+      await s.shot('message-not-sent');
+      await msg.getByRole('button', { name: 'Cancel' }).click();
     },
   },
   {

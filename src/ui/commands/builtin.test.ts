@@ -2,7 +2,7 @@ import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
-import { compileGraph, normalizeEntityInput, registerBuiltinCommands, suggestName } from './builtin';
+import { compileGraph, normalizeEntityInput, registerBuiltinCommands, sendToAgent, suggestName } from './builtin';
 import { DIVIDER, MENUS, MENU_CHECKS } from './menus';
 import { AUTO_COLLAPSE_STORAGE_KEY, resetBottomPanelForTests, useBottomPanel } from '../layout/autoCollapse';
 import { resetTerminalsForTests, useTerminalUi } from '../terminal/terminals';
@@ -340,11 +340,21 @@ describe('builtin commands', () => {
 
   it('compile active graph is enabled only with an active graph', async () => {
     const compile = vi.fn(async () => makeCompile('c1', { graph: 'synth' }));
-    useStore.setState({ compile, activeGraph: null, server: makeServerState({ agent: { connected: true, waiting: true } }) });
+    useStore.setState({ compile, graphs: {}, activeGraph: null, server: makeServerState({ agent: { connected: true, waiting: true } }) });
     expect(isCommandEnabled(getCommand('run.compileActive')!)).toBe(false);
+    useStore.getState().createGraph('synth', makeGraph());
     useStore.setState({ activeGraph: 'synth' });
     await runCommand('run.compileActive');
     expect(compile).toHaveBeenCalledWith('synth');
+  });
+
+  it('compile active graph is disabled while the focused tab shows a graph deleted / renamed outside halugraph', async () => {
+    const compile = vi.fn(async () => makeCompile('c1'));
+    // the tab stays ("Graph not found") and stays the active editor, but the graph is gone
+    useStore.setState({ compile, graphs: {}, activeGraph: 'examples/hello-button', server: makeServerState({ agent: { connected: true, waiting: true } }) });
+    expect(isCommandEnabled(getCommand('run.compileActive')!)).toBe(false);
+    await runCommand('run.compileActive');
+    expect(compile).not.toHaveBeenCalled();
   });
 
   describe('compileGraph(graph) — the "Compile this graph" buttons (toolbar, Inspector)', () => {
@@ -510,13 +520,168 @@ describe('builtin commands', () => {
     expect(run.indexOf('run.togglePreview')).toBe(run.indexOf('run.openPreview') + 1);
   });
 
+  describe('sendToAgent — every "message the agent" button saves unsaved edits first (spec §7.2)', () => {
+    // the agent reads the files: it must see what the artist sees, and its edits then find clean docs,
+    // which reload instead of turning into "changed on disk" conflicts
+    const dirtyMain = () => {
+      useStore.setState({ graphs: {}, nodeTypes: {} });
+      useStore.getState().createGraph('main', makeGraph());
+      useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, onDisk: true } } }));
+      useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'unsaved' }));
+    };
+
+    it('saves (flushing editor text first), then sends', async () => {
+      const order: string[] = [];
+      const save = vi.fn(async () => {
+        order.push(`save:${useStore.getState().graphs.main.doc.description}`);
+        return { commit: 'c', message: 'Save', written: [], deleted: [] };
+      });
+      const sendAgentMessage = vi.fn(async () => void order.push('send'));
+      useStore.setState({ graphs: {}, nodeTypes: {}, save, sendAgentMessage });
+      useStore.getState().createGraph('main', makeGraph());
+      useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, onDisk: true, dirty: false } } }));
+      const off = useStore.getState().onBeforeSave(() => useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'typed' })));
+      expect(await sendToAgent('make it louder', { graph: 'main', nodes: ['osc1'] })).toBe(true);
+      expect(order).toEqual(['save:typed', 'send']);
+      expect(sendAgentMessage).toHaveBeenCalledWith('make it louder', { graph: 'main', nodes: ['osc1'] });
+      off();
+    });
+
+    it('nothing unsaved: no save (no empty commit), just the message', async () => {
+      const save = vi.fn(async () => ({ commit: null, message: '', written: [], deleted: [] }));
+      const sendAgentMessage = vi.fn(async () => {});
+      useStore.setState({ graphs: {}, nodeTypes: {}, save, sendAgentMessage });
+      expect(await sendToAgent('hi')).toBe(true);
+      expect(save).not.toHaveBeenCalled();
+      expect(sendAgentMessage).toHaveBeenCalledWith('hi', undefined);
+    });
+
+    it('asks before overwriting docs changed on disk; Cancel sends nothing and saves nothing', async () => {
+      const save = vi.fn(async () => ({ commit: 'c', message: 'Save', written: [], deleted: [] }));
+      const sendAgentMessage = vi.fn(async () => {});
+      dirtyMain();
+      useStore.setState((s) => ({ save, sendAgentMessage, graphs: { ...s.graphs, main: { ...s.graphs.main, conflict: true } } }));
+      let p = sendToAgent('hi');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+      await answerNextDialog('Cancel');
+      expect(await p).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+      expect(sendAgentMessage).not.toHaveBeenCalled();
+      p = sendToAgent('hi');
+      await answerNextDialog('Overwrite');
+      expect(await p).toBe(true);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(sendAgentMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('a failed save sends nothing (the error is thrown to the caller)', async () => {
+      const sendAgentMessage = vi.fn(async () => {});
+      dirtyMain();
+      useStore.setState({
+        sendAgentMessage,
+        save: async () => {
+          throw new Error('git commit failed');
+        },
+      });
+      await expect(sendToAgent('hi')).rejects.toThrow('git commit failed');
+      expect(sendAgentMessage).not.toHaveBeenCalled();
+    });
+
+    it('the agent.message command saves first too', async () => {
+      const order: string[] = [];
+      dirtyMain();
+      useStore.setState({
+        save: vi.fn(async () => (order.push('save'), { commit: 'c', message: 'Save', written: [], deleted: [] })),
+        sendAgentMessage: vi.fn(async () => void order.push('send')),
+        activeGraph: 'main',
+      });
+      const p = runCommand('agent.message');
+      await answerNextDialog('Send', 'make it louder');
+      await p;
+      expect(order).toEqual(['save', 'send']);
+    });
+  });
+
   it('message the agent sends text with graph context', async () => {
     const sendAgentMessage = vi.fn(async () => {});
-    useStore.setState({ sendAgentMessage, activeGraph: 'main', selection: { graph: 'main', nodes: ['osc1'], edges: [] } });
+    useStore.setState({ graphs: {}, nodeTypes: {} });
+    useStore.getState().createGraph('main', makeGraph());
+    useStore.setState((s) => ({
+      sendAgentMessage,
+      activeGraph: 'main',
+      selection: { graph: 'main', nodes: ['osc1'], edges: [] },
+      graphs: { ...s.graphs, main: { ...s.graphs.main, onDisk: true, dirty: false } },
+    }));
     const p = runCommand('agent.message');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.markdown).toContain('Context: graph `main`, nodes `osc1`'));
     await answerNextDialog('Send', 'make it louder');
     await p;
     expect(sendAgentMessage).toHaveBeenCalledWith('make it louder', { graph: 'main', nodes: ['osc1'] });
+  });
+
+  it('message the agent: a graph deleted / renamed outside halugraph (its tab still focused) is not the context', async () => {
+    const sendAgentMessage = vi.fn(async () => {});
+    useStore.setState({ graphs: {}, nodeTypes: {}, sendAgentMessage, activeGraph: 'examples/hello-button', selection: { graph: null, nodes: [], edges: [] } });
+    const p = runCommand('agent.message');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs).toHaveLength(1));
+    expect(useUi.getState().localDialogs[0].markdown).not.toContain('hello-button');
+    await answerNextDialog('Send', 'rename it back');
+    await p;
+    expect(sendAgentMessage).toHaveBeenCalledWith('rename it back', undefined);
+  });
+
+  describe('message the agent: the typed text is never lost (agent.message)', () => {
+    const conflictedMain = (patch: Partial<ReturnType<typeof useStore.getState>> = {}) => {
+      useStore.setState({ graphs: {}, nodeTypes: {} });
+      useStore.getState().createGraph('main', makeGraph());
+      useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'unsaved' }));
+      useStore.setState((s) => ({ ...patch, graphs: { ...s.graphs, main: { ...s.graphs.main, onDisk: true, conflict: true } } }));
+    };
+
+    it('Cancel on "Overwrite changes on disk?" sends nothing, saves nothing, and opens the message again with the text', async () => {
+      const save = vi.fn(async () => ({ commit: 'c', message: 'Save', written: [], deleted: [] }));
+      const sendAgentMessage = vi.fn(async () => {});
+      conflictedMain({ save, sendAgentMessage });
+      const p = runCommand('agent.message');
+      await answerNextDialog('Send', '  make it louder\nand purple  ');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+      await answerNextDialog('Cancel');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Message the agent'));
+      const again = useUi.getState().localDialogs[0];
+      expect(again.input).toMatchObject({ multiline: true, default: '  make it louder\nand purple  ' });
+      expect(again.markdown).toMatch(/Not sent/);
+      expect(save).not.toHaveBeenCalled();
+      expect(sendAgentMessage).not.toHaveBeenCalled();
+      // send again, this time overwriting
+      await answerNextDialog('Send', '  make it louder\nand purple  ');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+      await answerNextDialog('Overwrite');
+      await p;
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(sendAgentMessage).toHaveBeenCalledWith('make it louder\nand purple', undefined);
+      expect(useUi.getState().localDialogs).toHaveLength(0);
+    });
+
+    it('a failed save or send reports the error and opens the message again with the text; Cancel there discards it', async () => {
+      const sendAgentMessage = vi.fn(async () => {});
+      conflictedMain({
+        sendAgentMessage,
+        save: async () => {
+          throw new Error('git commit failed');
+        },
+      });
+      useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, conflict: false } } }));
+      const p = runCommand('agent.message');
+      await answerNextDialog('Send', 'make it louder');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.input?.default).toBe('make it louder'));
+      expect(useUi.getState().localDialogs[0].markdown).toContain('git commit failed');
+      expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'error', title: 'Could not message the agent', message: 'git commit failed' });
+      expect(sendAgentMessage).not.toHaveBeenCalled();
+      await answerNextDialog('Cancel');
+      await p;
+      expect(useUi.getState().localDialogs).toHaveLength(0);
+      expect(sendAgentMessage).not.toHaveBeenCalled();
+    });
   });
 
   it('about escapes characters that would break its markdown table', async () => {

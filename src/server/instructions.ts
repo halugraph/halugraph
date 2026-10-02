@@ -417,17 +417,28 @@ export function messageInstructions(
     `1. ${w.status('<what you are doing>', 'busy')}`,
     `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.`,
     `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.`,
-    `4. Reply briefly with ${w.notify}, or with ${w.dialog} for longer answers.`,
+    `4. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.`,
     `5. ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ];
   return lines.join('\n');
 }
 
-/** Instructions of an `answer` event (a dialog answered after the agent's blocking call returned). */
-export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+/**
+ * Instructions of an `answer` event (a dialog answered after the agent's blocking call returned). *(Agent says)* For a
+ * `say` dialog the user read a message: nothing to continue unless a task waited for that; a question (`ask`, or no
+ * kind) keeps its text byte for byte.
+ */
+export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text' | 'kind'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
   const w = words(ctx.dialect);
   const text = e.text !== undefined && e.text !== '' ? ` and wrote: "${e.text}"` : '';
   const call = ctx.dialect === 'mcp' ? 'ask_user / show_dialog' : 'ask / dialog';
+  if (e.kind === 'say') {
+    return [
+      `The user read your message "${e.title}" (id ${e.dialogId}) after your ${call} call had stopped waiting: they clicked "${e.action}"${text}.`,
+      `If a task of yours was waiting until they had read it, continue it; when it is done: ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
+      `Otherwise there is nothing to do: call ${w.wait} again.`,
+    ].join('\n');
+  }
   return [
     `The user answered your dialog "${e.title}" (id ${e.dialogId}) after your ${call} call had stopped waiting: they chose "${e.action}"${text}.`,
     `Continue the task that needed this answer (look up what the question was for in your notes / agents/memory.md).`,
@@ -536,7 +547,7 @@ export function mcpServerInstructions(p: { projectName: string }): string {
   return [
     `halugraph connects you to the artist's node-graph project "${p.projectName}": you are its compiler, the artist works in the halugraph UI.`,
     `Call hello first, then loop: wait_for_event → do what the event's "instructions" say → wait_for_event again. Never run two wait_for_event calls at once; a "timeout" event means: call it again right away; stop only on a "shutdown" event.`,
-    `Talk to the artist with notify, ask_user and show_dialog (they appear in the halugraph UI, not in the terminal); during a compile, post a short log update after each step.`,
+    `Talk to the artist in the halugraph UI, not in the terminal: notify for news (a toast), show_dialog for what they must read now (shown as "Agent says"), ask_user for a question ("Agent asks"); during a compile, post a short log update after each step.`,
     MCP_PROCESS_NOTE,
   ].join('\n');
 }

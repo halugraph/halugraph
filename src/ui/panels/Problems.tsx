@@ -31,6 +31,7 @@ import UnfoldMoreOutlined from '@mui/icons-material/UnfoldMoreOutlined';
 import type { Diagnostic, DiagnosticSource, GraphDoc, Severity } from '../../shared/types';
 import { LevelIcon } from '../notifications/LevelIcon';
 import { allProblems, problemCounts } from '../state/selectors';
+import { sendToAgent } from '../commands/builtin';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
@@ -269,7 +270,8 @@ export function Problems() {
     if (visible.length === 0 || sending) return;
     setSending(true);
     try {
-      await useStore.getState().sendAgentMessage(fixRequestMessage(visible), fixRequestContext(visible));
+      // saves unsaved edits first (the agent reads the files); false = the user cancelled
+      if (!(await sendToAgent(fixRequestMessage(visible), fixRequestContext(visible)))) return;
       const n = `${visible.length} problem${visible.length === 1 ? '' : 's'}`;
       if (useStore.getState().server?.agent.connected) notify(`Asked the agent to fix ${n}`, 'success');
       else

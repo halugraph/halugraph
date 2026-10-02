@@ -265,6 +265,24 @@ describe.skipIf(!hasPython)('halugraph-client ↔ real server (every command)', 
     for (const d of [fromFile, fromStdin]) await ok(['dialog-cancel', d.dialog.id]);
   });
 
+  it('(Agent says) kinds through the real server: dialog with one button → "say"; ask → "ask"; --say on both → "say"; the read message comes back as an answer event of kind "say"', async () => {
+    const statement = await ok(['dialog', '--title', 'What I changed', '--markdown', '- the glow ✨', '--no-wait']);
+    expect(statement.dialog).toMatchObject({ kind: 'say', actions: ['OK'] });
+    const plan = await ok(['dialog', '--title', 'Plan', '--markdown', 'x', '--action', 'Stop', '--action', 'Build it', '--no-wait']);
+    expect(plan.dialog.kind).toBe('ask');
+    const report = await ok(['dialog', '--title', 'Built', '--markdown', 'x', '--action', 'Open preview', '--action', 'OK', '--say', '--no-wait']);
+    expect(report.dialog.kind).toBe('say');
+    const asked = await ok(['ask', 'FYI?', '--no-input', '--timeout', '0']);
+    const said = await ok(['ask', 'Allow the webcam, then press OK.', '--say', '--timeout', '0']);
+    const state = (await ui('GET', '/api/state')).dialogs;
+    expect(state.find((d: any) => d.id === asked.dialogId)).toMatchObject({ kind: 'ask', actions: ['OK'], input: null });
+    expect(state.find((d: any) => d.id === said.dialogId)).toMatchObject({ kind: 'say', actions: ['OK'], input: null, title: 'Message from the agent' });
+    await ui('POST', `/api/dialogs/${encodeURIComponent(statement.dialog.id)}/answer`, { action: 'OK' });
+    const event = await ok(['wait', '--timeout', '5']); // takes it: later tests expect an empty queue
+    expect(event).toMatchObject({ type: 'answer', dialogId: statement.dialog.id, kind: 'say', action: 'OK', instructions: expect.stringContaining('read your message "What I changed"') });
+    for (const id of [plan.dialog.id, report.dialog.id, asked.dialogId, said.dialogId]) await ok(['dialog-cancel', id]);
+  });
+
   it('dialog errors: unknown id → exit 2 (404)', async () => {
     const res = await client(['dialog-wait', 'no-such-dialog', '--timeout', '0']);
     expect(res.code).toBe(2);

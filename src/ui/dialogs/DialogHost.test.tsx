@@ -54,6 +54,17 @@ describe('DialogHost — server dialogs', () => {
     expect(dlg).toHaveTextContent(/1 of 2/);
   });
 
+  it('(Agent says) the chip follows the dialog\'s kind; a dialog without one (an older server) is a question', () => {
+    setServerDialogs([
+      makeDialog('said', { title: 'What I changed', actions: ['OK'], kind: 'say', createdAt: '2026-09-28T12:00:00Z' }),
+      makeDialog('asked', { title: 'Pick', createdAt: '2026-09-28T12:01:00Z' }),
+    ]);
+    renderHost();
+    expect(screen.getByRole('dialog', { name: /What I changed/ })).toHaveTextContent('Agent says');
+    act(() => useUi.getState().hideDialog('said'));
+    expect(screen.getByRole('dialog', { name: /Pick/ })).toHaveTextContent('Agent asks');
+  });
+
   it('answering calls store.answerDialog and shows the next dialog', async () => {
     const user = userEvent.setup();
     setServerDialogs([

@@ -169,8 +169,8 @@ exit code. An empty response body prints `{"ok": true}`.
 | [`hello`](#hello--announce-yourself) | POST /api/agent/hello | announce yourself, get project + protocol |
 | [`wait`](#wait--block-until-the-next-event) | POST /api/agent/wait | next event (long-poll) |
 | [`events`](#events--peek-at-the-queue) | GET /api/agent/events | peek at queued events |
-| [`ask`](#ask--ask-the-user-a-question) | POST /api/dialogs | question dialog; prints `answered` (with the answer), `pending` (answer comes later as an `answer` event) or `cancelled` |
-| [`dialog`](#dialog--show-a-markdown-dialog) | POST /api/dialogs | markdown dialog with custom buttons |
+| [`ask`](#ask--ask-the-user-a-question) | POST /api/dialogs | question dialog ("Agent asks"; `--say`: "Agent says"); prints `answered` (with the answer), `pending` (answer comes later as an `answer` event) or `cancelled` |
+| [`dialog`](#dialog--show-a-markdown-dialog) | POST /api/dialogs | markdown dialog with custom buttons ("Agent says" with one button, else "Agent asks") |
 | [`dialog-wait`](#dialog-wait--wait-for-a-dialogs-answer) | GET /api/dialogs/:id?wait= | wait for an open dialog |
 | [`dialog-cancel`](#dialog-cancel--close-a-dialog) | DELETE /api/dialogs/:id | close a dialog |
 | [`notify`](#notify--toast-notification) | POST /api/agent/notify | toast notification |
@@ -273,29 +273,44 @@ normal work use `wait`.
 }
 ```
 
+### Talking to the user: a toast, a message or a question
+
+Pick by what the user must do with it:
+
+* **`notify`** — news that needs no attention now ("Build ready", "I renamed node x"): a toast that goes away.
+* **`dialog`** — something they must read **now**: an answer they asked for, a report, a blocking problem, a step
+  they must take. With one button and no text field it is shown as **Agent says** (`--say` makes any dialog one).
+  Add `--no-wait` unless your next step needs them to have read it; their click then arrives as an `answer` event
+  with `"kind": "say"` — nothing to do but `wait` again.
+* **`ask`** — a decision or an answer you need: shown as **Agent asks**.
+
 ### `ask` — ask the user a question
 
 ```
-tools/cmd/halugraph-client ask QUESTION [--title T] [--choice C]… [--input | --no-input] [--timeout S]
+tools/cmd/halugraph-client ask QUESTION [--title T] [--choice C]… [--input | --no-input] [--say] [--timeout S]
 ```
 
-`POST /api/dialogs {"title", "markdown": QUESTION, "actions", "input", "wait": S}`. Opens a dialog in the
-UI and waits up to `S` seconds (default 540) for the answer. The UI never blocks: the user may put the
-question aside and answer later.
+`POST /api/dialogs {"title", "markdown": QUESTION, "actions", "input", "kind", "wait": S}`. Opens a dialog in
+the UI, shown as **Agent asks**, and waits up to `S` seconds (default 540) for the answer. The UI never
+blocks: the user may put the question aside and answer later.
 
 * no `--choice` → a text field and a **Submit** button (`--no-input` → only an **OK** button)
 * with `--choice` → one button per choice, and a text field only with `--input`
+* `--say` → a message they must read, shown as **Agent says**: only an **OK** button unless `--choice`, a
+  text field only with `--input`
 
 | flag | meaning |
 |---|---|
-| `--title T` | dialog title (default `"Question from the agent"`) |
+| `--title T` | dialog title (default `"Question from the agent"`; with `--say` `"Message from the agent"`) |
 | `--choice C` | an answer button; repeat for several (`--choice Yes --choice No`) |
 | `--input` / `--no-input` | force the text field on or off |
+| `--say` | a message to read (`"kind": "say"`), shown as **Agent says** instead of **Agent asks** |
 | `--timeout S` | seconds to wait for the answer (default `540`) |
 
 ```bash
 tools/cmd/halugraph-client ask "The slider has no range. What should it control?"
 tools/cmd/halugraph-client ask "Which look?" --choice Minimal --choice Psychedelic --title "Visual style"
+tools/cmd/halugraph-client ask "The webcam is blocked: allow it in the address bar, then press OK." --say
 ```
 
 The output is always one of three shapes:
@@ -333,12 +348,13 @@ with `dialog-cancel d-3f2a`.
 ### `dialog` — show a markdown dialog
 
 ```
-tools/cmd/halugraph-client dialog --title T (--markdown M | --file F) [--action A]… [--input] [--no-wait] [--timeout S]
+tools/cmd/halugraph-client dialog --title T (--markdown M | --file F) [--action A]… [--input] [--say] [--no-wait] [--timeout S]
 ```
 
-`POST /api/dialogs {"title", "markdown", "actions", "input", "wait"}`. For longer content such as a plan,
-a summary of assumptions or a list of problems. Markdown with GitHub extensions (tables, task lists) is
-rendered. The last action is the primary button.
+`POST /api/dialogs {"title", "markdown", "actions", "input", "kind"?, "wait"}`. For longer content such as a
+plan, a summary of assumptions or a list of problems. Markdown with GitHub extensions (tables, task lists) is
+rendered. The last action is the primary button. A dialog with one button and no text field is shown as
+**Agent says** (something to read), any other as **Agent asks**; `--say` shows any dialog as **Agent says**.
 
 | flag | meaning |
 |---|---|
@@ -347,12 +363,14 @@ rendered. The last action is the primary button.
 | `--file F` | read the body from a UTF-8 file (`-` = stdin), e.g. your `plan.md` |
 | `--action A` | a button; repeat for several (default one `OK` button) |
 | `--input` | also show a text field; its value comes back in `answer.text` |
+| `--say` | a message to read (`"kind": "say"`), shown as **Agent says** whatever its buttons |
 | `--no-wait` | return immediately with the open dialog (`wait` = 0) |
 | `--timeout S` | seconds to wait for the answer (default `540`) |
 
 ```bash
 tools/cmd/halugraph-client dialog --title "Compile plan" --file agents/compiles/20260928-180000/plan.md \
   --action "Stop" --action "Build it"
+tools/cmd/halugraph-client dialog --title "What I changed" --file agents/tmp/reply.md --no-wait
 ```
 
 Prints the server's dialog as is. Check `dialog.state`: `answered` (see `dialog.answer`), `open` (not yet
@@ -366,6 +384,7 @@ answered; it arrives via `wait` as an `answer` event) or `cancelled`.
     "markdown": "# Plan\n\n| node | module |\n|---|---|\n| osc1 | src/nodes/main/osc1.ts |",
     "actions": ["Stop", "Build it"],
     "input": null,
+    "kind": "ask",
     "source": "agent",
     "createdAt": "2026-09-28T18:02:11.000Z",
     "state": "answered",
@@ -1006,7 +1025,8 @@ warning when that copy failed — then `app/` does not exist and you start from 
 
 The user wrote to you in the Agent panel. `context` says what they had selected: a graph, nodes or a
 node type. Do what they ask. You may edit `graphs/*.yml` and `nodes/*.yaml` when asked; the UI reloads
-them. Reply with `notify`, or with `dialog` for longer answers, then `wait` again.
+them. Reply with `notify` (a toast), or with `dialog` (shown as **Agent says**) for a longer answer or
+anything they must read now, then `wait` again.
 
 ```json
 {
@@ -1022,7 +1042,8 @@ them. Reply with `notify`, or with `dialog` for longer answers, then `wait` agai
 #### `answer`
 
 The user answered a dialog after your `ask`, `dialog` or `dialog-wait` had already returned `pending` or
-`open`. Continue the task that needed the answer, then `wait` again.
+`open`. Continue the task that needed the answer, then `wait` again. `kind` is the dialog's: `"say"` means
+they read your message (**Agent says**) — continue only a task that waited for that, else just `wait` again.
 
 ```json
 {
@@ -1033,7 +1054,8 @@ The user answered a dialog after your `ask`, `dialog` or `dialog-wait` had alrea
   "dialogId": "d-3f2a",
   "title": "Visual style",
   "action": "Psychedelic",
-  "text": ""
+  "text": "",
+  "kind": "ask"
 }
 ```
 

@@ -418,6 +418,8 @@ export interface AnswerEvent extends AgentEventBase {
   title: string;
   action: string;
   text?: string;
+  /** *(Agent says)* The dialog's kind (spec §6.3): `say` = the user read a message (nothing to continue unless a task waited for it). */
+  kind?: DialogKind;
 }
 
 export interface CancelEvent extends AgentEventBase {
@@ -485,6 +487,14 @@ export interface DialogInputSpec {
 
 export type DialogState = 'open' | 'answered' | 'cancelled';
 
+/**
+ * *(Agent says, spec §6.3)* How the UI presents an agent dialog: `ask` = a question ("Agent asks"), `say` = a message
+ * the artist must read now ("Agent says", usually one "OK"). Only the presentation and the `answer` event's text
+ * differ: waits, answers and `answer` events work the same. A request without one gets `say` when the artist can only
+ * acknowledge it (exactly one action and no text field), else `ask`.
+ */
+export type DialogKind = 'ask' | 'say';
+
 export interface DialogEntry {
   id: string;
   title: string;
@@ -494,6 +504,8 @@ export interface DialogEntry {
   actions: string[];
   /** When present the dialog shows a text field whose value is returned with the answer. */
   input?: DialogInputSpec | null;
+  /** *(Agent says)* `ask` ("Agent asks") or `say` ("Agent says"); always set by the server. Absent → `ask`. */
+  kind?: DialogKind;
   source: 'agent' | 'server';
   createdAt: string;
   state: DialogState;

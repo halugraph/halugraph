@@ -59,8 +59,8 @@ client command, call the matching tool — except in shell pipelines (`… | nod
 | `hello` | `{name?}` | `hello` | registers you (shown as connected over MCP); project info + the loop instructions |
 | `wait_for_event` | `{timeout_s?}` | `wait` | blocks for the next event (§3 of AGENTS.md lists them) |
 | `list_events` | — | `events` | the queued events, without consuming them |
-| `ask_user` | `{question, title?, choices?, input?, timeout_s?}` | `ask` | a blocking question → `answered` / `pending` / `cancelled` (AGENTS.md §4) |
-| `show_dialog` | `{title, markdown, actions?, input?, wait?, timeout_s?}` | `dialog` | a markdown dialog (`wait: false` = `--no-wait`) |
+| `ask_user` | `{question, title?, choices?, input?, kind?, timeout_s?}` | `ask` | a blocking question → `answered` / `pending` / `cancelled` (AGENTS.md §4), shown as **Agent asks**; `kind: "say"` = `--say` |
+| `show_dialog` | `{title, markdown, actions?, input?, kind?, wait?, timeout_s?}` | `dialog` | a markdown dialog (`wait: false` = `--no-wait`); one button and no text field shows as **Agent says**, else **Agent asks** (`kind` overrides) |
 | `dialog_wait` | `{id, timeout_s?}` | `dialog-wait` | waits for the answer to an open dialog |
 | `dialog_cancel` | `{id}` | `dialog-cancel` | withdraws a dialog |
 | `notify` | `{message, level?, title?}` | `notify` | a toast + the notification history |
@@ -92,6 +92,12 @@ Examples (the client command → the tool call):
 | `ask "Mono or poly?" --choice Mono --choice Poly` | `ask_user {"question": "Mono or poly?", "choices": ["Mono", "Poly"]}` |
 | `graph synth --resolved --compile <id>` | `get_graph {"name": "synth", "resolved": true, "compile_id": "<id>"}` |
 | `log "Checked the types: 2 errors in the sequencer; fixing them next"` | `log {"text": "Checked the types: 2 errors in the sequencer; fixing them next"}` |
+
+**A toast, a message or a question** — pick by what the artist must do with it: `notify` for news that needs
+no attention now (a toast); `show_dialog` for what they must read **now** — an answer they asked for, a report,
+a blocking problem, a step they must take — shown as **Agent says** (with `"wait": false` unless your next step
+needs them to have read it; their click then arrives as an `answer` event with `"kind": "say"`: just
+`wait_for_event` again); `ask_user` for a decision or an answer you need, shown as **Agent asks**.
 
 **Reference pictures.** A `reference` attachment (a sketch, a screenshot, a mock-up) is part of the node's
 action: look at it with `get_attachment {"file": "assets/<hash>-<name>", "compile_id": "<id>"}` during a

@@ -103,7 +103,7 @@ class AskTest(CommandTestCase):
         out, req = self.call('ask', 'What colour?')
         self.assertRequest(req, 'POST', '/api/dialogs', {
             'title': 'Question from the agent', 'markdown': 'What colour?', 'actions': ['Submit'],
-            'input': {}, 'wait': 540})
+            'input': {}, 'kind': 'ask', 'wait': 540})
         self.assertEqual(out['status'], 'answered')
         self.assertEqual(out['action'], 'Submit')
         self.assertEqual(out['text'], 'blue')
@@ -113,7 +113,8 @@ class AskTest(CommandTestCase):
         self.server.script('POST', '/api/dialogs', Reply(body=dialog('answered', {'action': 'Red', 'answeredAt': 'x'})))
         out, req = self.call('ask', 'Pick one', '--choice', 'Red', '--choice', 'Green', '--title', 'Colour')
         self.assertRequest(req, 'POST', '/api/dialogs', {
-            'title': 'Colour', 'markdown': 'Pick one', 'actions': ['Red', 'Green'], 'input': None, 'wait': 540})
+            'title': 'Colour', 'markdown': 'Pick one', 'actions': ['Red', 'Green'], 'input': None, 'kind': 'ask',
+            'wait': 540})
         self.assertEqual(out['status'], 'answered')
         self.assertEqual(out['action'], 'Red')
         self.assertIsNone(out['text'])
@@ -127,6 +128,28 @@ class AskTest(CommandTestCase):
         _, req = self.call('ask', 'FYI: building now', '--no-input')
         self.assertEqual(req.json['actions'], ['OK'])
         self.assertIsNone(req.json['input'])
+        # still sent as a question: only --say makes it "Agent says" (the server would guess "say" without a kind)
+        self.assertEqual(req.json['kind'], 'ask')
+
+    def test_ask_say_is_a_message_to_read(self):
+        # (Agent says, spec §6.1/§6.3) one "OK", no text field, its own default title, kind "say"
+        self.server.script('POST', '/api/dialogs', Reply(body=dialog('answered', {'action': 'OK', 'answeredAt': 'x'})))
+        out, req = self.call('ask', 'The webcam is blocked: allow it, then press OK.', '--say')
+        self.assertRequest(req, 'POST', '/api/dialogs', {
+            'title': 'Message from the agent', 'markdown': 'The webcam is blocked: allow it, then press OK.',
+            'actions': ['OK'], 'input': None, 'kind': 'say', 'wait': 540})
+        self.assertEqual(out['status'], 'answered')
+        self.assertEqual(hlg.DEFAULT_SAY_TITLE, 'Message from the agent')
+
+    def test_ask_say_with_input_choices_title_and_timeout(self):
+        _, req = self.call('ask', 'Anything off?', '--say', '--input')
+        self.assertEqual((req.json['actions'], req.json['input'], req.json['kind']), (['OK'], {}, 'say'))
+        _, req = self.call('ask', 'Built.', '--say', '--choice', 'Open preview', '--choice', 'OK', '--title', 'Done',
+                           '--timeout', '0')
+        self.assertEqual(req.json, {'title': 'Done', 'markdown': 'Built.', 'actions': ['Open preview', 'OK'],
+                                    'input': None, 'kind': 'say', 'wait': 0})
+        _, req = self.call('ask', 'Q', '--no-input', '--say')
+        self.assertEqual((req.json['actions'], req.json['input'], req.json['kind']), (['OK'], None, 'say'))
 
     def test_ask_timeout(self):
         _, req = self.call('ask', 'Q', '--timeout', '0')
@@ -178,6 +201,16 @@ class DialogTest(CommandTestCase):
     def test_dialog_timeout(self):
         _, req = self.call('dialog', '--title', 'T', '--markdown', 'M', '--timeout', '15')
         self.assertEqual(req.json['wait'], 15)
+
+    def test_dialog_say_sends_the_kind_and_without_it_the_server_decides(self):
+        # (Agent says) --say → kind "say", whatever the buttons; no flag → no kind (spec §6.3: one button and
+        # no text field is "say", anything else "ask") — the same request an older client sends
+        _, req = self.call('dialog', '--title', 'Report', '--markdown', 'M', '--action', 'Open preview', '--action', 'OK',
+                           '--say', '--no-wait')
+        self.assertEqual(req.json, {'title': 'Report', 'markdown': 'M', 'actions': ['Open preview', 'OK'],
+                                    'input': None, 'kind': 'say', 'wait': 0})
+        _, req = self.call('dialog', '--title', 'T', '--markdown', 'M')
+        self.assertNotIn('kind', req.json)
 
     def test_dialog_file_reads_markdown(self):
         path = os.path.join(self.p.base, 'plan dir', 'plän.md')

@@ -15,7 +15,8 @@ import {
   makeHlg,
 } from '../test/fixtures';
 import { onUiEvent } from './events';
-import { createAppStore, type StoreDeps } from './store';
+import { liveActiveGraph } from './selectors';
+import { UNLINK_GRACE_MS, createAppStore, type StoreDeps } from './store';
 import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
 import { reportSessionEnd, resetCloudSessionForTests, setSessionProbeForTests, useCloudSession } from '../cloud/session';
 
@@ -829,23 +830,152 @@ describe('websocket messages', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it('files: unlink removes clean docs, flags dirty ones', async () => {
-    const { store, ws, notify } = await ready({ api: { getAll: async () => all2() } });
-    store.getState().updateGraph('lib/voice', setDesc('mine'));
-    ws.emit({
-      type: 'files',
-      changes: [
-        { kind: 'graph', name: 'main', event: 'unlink' },
-        { kind: 'graph', name: 'lib/voice', event: 'unlink' },
-        { kind: 'node', name: 'ui/label', event: 'unlink' },
-      ],
-    });
-    await flushPromises(20);
-    expect(store.getState().graphs.main).toBeUndefined();
-    expect(store.getState().nodeTypes['ui/label']).toBeUndefined();
-    expect(store.getState().graphs['lib/voice'].conflict).toBe(true);
-    expect(store.getState().pendingDeletes).toEqual({ graphs: [], nodes: [] });
-    expect(notify).toHaveBeenCalledTimes(1);
+  it('files: unlink flags dirty docs at once; clean docs are removed after the grace period (docRemoved external)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const gone = async () => {
+        throw new ApiRequestError(404, { error: 'not found' });
+      };
+      const { store, ws, notify, api } = await ready({ api: { getAll: async () => all2(), getGraph: gone, getNode: gone } });
+      const removed = vi.fn();
+      const off = onUiEvent('docRemoved', removed);
+      store.getState().setActiveGraph('main');
+      store.getState().setSelection({ graph: 'main', nodes: ['app'] });
+      store.getState().updateGraph('lib/voice', setDesc('mine'));
+      ws.emit({
+        type: 'files',
+        changes: [
+          { kind: 'graph', name: 'main', event: 'unlink' },
+          { kind: 'graph', name: 'lib/voice', event: 'unlink' },
+          { kind: 'node', name: 'ui/label', event: 'unlink' },
+        ],
+      });
+      await flushPromises(20);
+      expect(store.getState().graphs['lib/voice'].conflict).toBe(true);
+      expect(notify).toHaveBeenCalledTimes(1);
+      // clean docs wait: a file deleted and written again (a save by delete + create, git stash / pop) is a change
+      expect(store.getState().graphs.main).toBeDefined();
+      expect(store.getState().nodeTypes['ui/label']).toBeDefined();
+      expect(api.getGraph).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(UNLINK_GRACE_MS - 1);
+      expect(store.getState().graphs.main).toBeDefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await flushPromises(20);
+      expect(api.getGraph).toHaveBeenCalledWith('main');
+      expect(api.getNode).toHaveBeenCalledWith('ui/label');
+      expect(store.getState().graphs.main).toBeUndefined();
+      expect(store.getState().nodeTypes['ui/label']).toBeUndefined();
+      expect(store.getState().graphs['lib/voice'].conflict).toBe(true);
+      expect(store.getState().pendingDeletes).toEqual({ graphs: [], nodes: [] });
+      expect(notify).toHaveBeenCalledTimes(1);
+      // deleted outside halugraph: open tabs stay (they show the doc again when the file comes back), so the
+      // active editor is still main's tab — but no graph to message or compile; its selection is gone with the doc
+      expect(store.getState().activeGraph).toBe('main');
+      expect(liveActiveGraph(store.getState())).toBeNull();
+      expect(store.getState().selection).toEqual({ graph: null, nodes: [], edges: [] });
+      expect(removed.mock.calls.map(([e]) => e)).toEqual([
+        { kind: 'graph', name: 'main', external: true },
+        { kind: 'node', name: 'ui/label', external: true },
+      ]);
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('files: a clean doc deleted and written again within the grace period reloads as ONE undo step and is never removed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const back = makeGraph([makeNode('app', 'output'), makeNode('agentNode')], 'written again');
+      const { store, ws, api, notify } = await ready({
+        api: { getGraph: async () => ({ name: 'main', file: 'graphs/main.yml', text: '', graph: back, diagnostics: [] }) },
+      });
+      const removed = vi.fn();
+      const off = onUiEvent('docRemoved', removed);
+      const before = store.getState().graphs.main.doc;
+      store.getState().setActiveGraph('main');
+      store.getState().setSelection({ graph: 'main', nodes: ['app'] });
+      ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'unlink' }] });
+      await flushPromises(20);
+      await vi.advanceTimersByTimeAsync(UNLINK_GRACE_MS / 2);
+      ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'add' }] });
+      await flushPromises(20);
+      const g = store.getState().graphs.main;
+      expect(g.doc).toEqual(back);
+      expect(g).toMatchObject({ dirty: false, conflict: false, onDisk: true });
+      expect(g.past).toEqual([before]);
+      expect(store.getState().activeGraph).toBe('main');
+      expect(store.getState().selection).toMatchObject({ graph: 'main', nodes: ['app'] });
+      // the grace timer was cancelled by the add: no second fetch, no removal later
+      await vi.advanceTimersByTimeAsync(2 * UNLINK_GRACE_MS);
+      await flushPromises(20);
+      expect(api.getGraph).toHaveBeenCalledTimes(1);
+      expect(store.getState().graphs.main.doc).toEqual(back);
+      expect(removed).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+      store.getState().undo('main');
+      expect(store.getState().graphs.main.doc).toEqual(before);
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('files: a clean doc whose file is back at the end of the grace period (no event) is reloaded, not removed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const back = makeGraph([makeNode('agentNode')], 'back');
+      const { store, ws } = await ready({
+        api: { getGraph: async () => ({ name: 'main', file: 'graphs/main.yml', text: '', graph: back, diagnostics: [] }) },
+      });
+      ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'unlink' }] });
+      await flushPromises(20);
+      await vi.advanceTimersByTimeAsync(UNLINK_GRACE_MS);
+      await flushPromises(20);
+      expect(store.getState().graphs.main.doc).toEqual(back);
+      expect(store.getState().graphs.main).toMatchObject({ dirty: false, conflict: false, onDisk: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('files: a doc edited during the grace period gets the "deleted on disk" conflict (the edits are kept)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { store, ws, notify } = await ready({
+        api: {
+          getGraph: async () => {
+            throw new ApiRequestError(404, { error: 'not found' });
+          },
+        },
+      });
+      ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'unlink' }] });
+      await flushPromises(20);
+      store.getState().updateGraph('main', setDesc('mine'));
+      await vi.advanceTimersByTimeAsync(UNLINK_GRACE_MS);
+      await flushPromises(20);
+      expect(store.getState().graphs.main).toMatchObject({ dirty: true, conflict: true, onDisk: false });
+      expect(store.getState().graphs.main.doc.description).toBe('mine');
+      expect(notify).toHaveBeenCalledWith(expect.stringMatching(/main.*deleted on disk/), 'warning', expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('files: dispose cancels pending grace checks', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { store, ws, api } = await ready();
+      ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'unlink' }] });
+      await flushPromises(20);
+      store.getState().dispose();
+      await vi.advanceTimersByTimeAsync(2 * UNLINK_GRACE_MS);
+      await flushPromises(20);
+      expect(api.getGraph).not.toHaveBeenCalled();
+      expect(store.getState().graphs.main).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('files: new docs on disk are loaded; pending deletes are left alone', async () => {

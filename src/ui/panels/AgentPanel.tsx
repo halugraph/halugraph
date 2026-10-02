@@ -23,6 +23,7 @@ import type { AgentMessageRequest } from '../../shared/api';
 import type { CompileRecord, Diagnostic, DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
 import { AgentLauncher } from '../launcher/AgentLauncher';
 import { useLauncher } from '../launcher/state';
+import { sendToAgent } from '../commands/builtin';
 import { useStore } from '../state/store';
 import { notify, useUi } from '../state/ui';
 import { OpenQuestions, PresenceCard, StatusList } from './agent/AgentInfo';
@@ -113,12 +114,15 @@ export function AgentPanel() {
 
   const send = useCallback(async (text: string, context: AgentMessageRequest['context']) => {
     const startedAt = Date.now();
+    let sent: boolean;
     try {
-      await useStore.getState().sendAgentMessage(text, context);
+      sent = await sendToAgent(text, context); // saves unsaved edits first: the agent reads the files
     } catch (e) {
       notify(errorText(e), 'error', { title: 'Could not send the message' });
       throw e;
     }
+    // the user cancelled overwriting changes on disk: nothing was sent — the composer keeps the text
+    if (!sent) throw new Error('not sent');
     setPending((ps) => [...ps, { id: `pending-${++pendingSeq}`, text, startedAt }]);
   }, []);
 

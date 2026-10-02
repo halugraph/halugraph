@@ -11,10 +11,12 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { Box, Button, Typography } from '@mui/material';
 import { alpha, type Theme } from '@mui/material/styles';
 import ArrowDownward from '@mui/icons-material/ArrowDownward';
+import ChatOutlined from '@mui/icons-material/ChatOutlined';
 import DnsOutlined from '@mui/icons-material/DnsOutlined';
 import HelpOutlined from '@mui/icons-material/HelpOutlined';
 import type { DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
 import { LevelIcon } from '../../notifications/LevelIcon';
+import { dialogKind } from '../../state/selectors';
 import { CompileCard, levelColor, Time } from './CompileCard';
 import { countNewEntries, timelineEntryIds, type TimelineItem } from './timeline';
 
@@ -67,11 +69,12 @@ function bubbleSx(t: Theme, mine: boolean) {
   };
 }
 
-function Row({ side, testId, level, children, at }: { side: 'left' | 'right'; testId: string; level?: string; children: ReactNode; at: number }) {
+function Row({ side, testId, level, kind, children, at }: { side: 'left' | 'right'; testId: string; level?: string; kind?: string; children: ReactNode; at: number }) {
   return (
     <Box
       data-testid={testId}
       data-level={level}
+      data-kind={kind}
       sx={{
         display: 'flex',
         gap: 0.75,
@@ -144,14 +147,20 @@ function NotificationItem({ entry, at }: { entry: NotificationEntry; at: number 
 
 function DialogItem({ dialog, at }: { dialog: DialogEntry; at: number }) {
   const answered = dialog.state === 'answered' && dialog.answer;
+  // *(Agent says)* a message acknowledged with its only button (and no text) was read, not answered
+  const kind = dialogKind(dialog);
+  const read = kind === 'say' && answered && dialog.actions.length <= 1 && !dialog.answer!.text;
+  const Icon = kind === 'say' ? ChatOutlined : HelpOutlined;
   return (
-    <Row side="left" testId="timeline-dialog" at={at}>
+    <Row side="left" testId="timeline-dialog" kind={kind} at={at}>
       <Box sx={(t) => ({ ...bubbleSx(t, false), border: `1px solid ${t.palette.hlg.border}`, bgcolor: 'transparent' })}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontWeight: 600 }}>
-          <HelpOutlined sx={{ fontSize: 14, color: 'secondary.main' }} />
+          <Icon sx={{ fontSize: 14, color: 'secondary.main' }} />
           {dialog.title}
         </Box>
-        {answered ? (
+        {read ? (
+          <Box sx={{ mt: 0.5, color: 'text.secondary' }}>You read it</Box>
+        ) : answered ? (
           <Box sx={{ mt: 0.5, color: 'text.secondary' }}>
             You answered{' '}
             <Box component="b" sx={{ color: 'text.primary' }}>

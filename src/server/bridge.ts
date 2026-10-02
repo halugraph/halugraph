@@ -54,6 +54,7 @@ import type {
   DiagnosticSource,
   DialogEntry,
   DialogInputSpec,
+  DialogKind,
   LogEntry,
   LogLevel,
   NotificationEntry,
@@ -540,18 +541,23 @@ export class AgentBridge extends EventEmitter {
   // dialogs
   // -------------------------------------------------------------------------
 
-  /** Create an open dialog (actions default to ["OK"], duplicates dropped). */
+  /**
+   * Create an open dialog (actions default to ["OK"], duplicates dropped). *(Agent says)* `kind` is `ask` or `say`;
+   * without one, a dialog the artist can only acknowledge (one action, no text field) is a `say` (spec §6.3).
+   */
   createDialog(input: Omit<DialogRequest, 'wait'> & { wait?: unknown }, source: DialogEntry['source'] = 'agent'): DialogEntry {
-    if (!isPlainObject(input)) throw bad('dialog must be an object { title, markdown, actions?, input? }', 'Send {"title": "…", "markdown": "…"}.');
+    if (!isPlainObject(input)) throw bad('dialog must be an object { title, markdown, actions?, input?, kind? }', 'Send {"title": "…", "markdown": "…"}.');
     const title = nonEmptyString(input.title, 'title', 'Give the dialog a short title.');
     if (input.markdown !== undefined && typeof input.markdown !== 'string') throw bad('"markdown" must be a string', 'Send the dialog body as markdown text.');
     const actions = this.dialogActions(input.actions);
+    const spec = this.dialogInput(input.input);
     const entry: DialogEntry = {
       id: newId('dlg'),
       title,
       markdown: input.markdown ?? '',
       actions,
-      input: this.dialogInput(input.input),
+      input: spec,
+      kind: this.dialogKind(input.kind, actions, spec),
       source,
       createdAt: nowIso(),
       state: 'open',
@@ -741,9 +747,10 @@ export class AgentBridge extends EventEmitter {
 
   /** Queue the `answer` event of an answered dialog (both dialects). */
   private queueAnswer(entry: DialogEntry, action: string, text: string | undefined): void {
-    const fields = { dialogId: entry.id, title: entry.title, action, text };
+    const fields = { dialogId: entry.id, title: entry.title, action, text, kind: entry.kind };
     const event: Omit<AnswerEvent, 'id' | 'createdAt'> = { type: 'answer', dialogId: entry.id, title: entry.title, action, instructions: answerInstructions(fields) };
     if (text !== undefined) event.text = text;
+    if (entry.kind) event.kind = entry.kind;
     this.enqueue(event, { mcpInstructions: answerInstructions(fields, { dialect: 'mcp' }) });
   }
 
@@ -781,6 +788,15 @@ export class AgentBridge extends EventEmitter {
       throw bad('"actions" must be a non-empty list of button labels', 'Send e.g. {"actions": ["Yes", "No"]}, or leave it out for a single "OK".');
     }
     return [...new Set(value as string[])];
+  }
+
+  /** *(Agent says)* The dialog's kind: as sent, else `say` when the artist can only acknowledge it (spec §6.3). */
+  private dialogKind(value: unknown, actions: string[], input: DialogInputSpec | null): DialogKind {
+    if (value === undefined || value === null) return actions.length === 1 && input === null ? 'say' : 'ask';
+    if (value !== 'ask' && value !== 'say') {
+      throw bad('"kind" must be "ask" or "say"', 'Send "kind": "say" for a message the user must read, "ask" for a question — or leave it out.');
+    }
+    return value;
   }
 
   private dialogInput(value: unknown): DialogInputSpec | null {
