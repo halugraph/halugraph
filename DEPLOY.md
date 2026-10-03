@@ -68,8 +68,8 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
   `sudo halugraph-cloud acl passwd <login>`), credentials per runbook step 4.
 * **Network limits and blocked names** (spec §13.4; runbook "Network limits and blocked names on a running install",
   root blocks need the owner's approval; **release first**, a release from before these keys refuses them):
-  * `limits.net_down_mbit` / `net_up_mbit` — each workspace's bandwidth to / from it in Mbit/s (ornio: **100 / 20** on
-    its 1000 / 500 line; unset = no cap; `limits_max` 1000 / 500; ACL overrides `net_down_mbit` / `net_up_mbit` per
+  * `limits.net_down_mbit` / `net_up_mbit` — each workspace's bandwidth to / from it in Mbit/s (ornio: **100** down and no uplink cap — its Tegra kernel has no IFB, the uplink cap's
+    device; its line is 1000 / 500; unset = no cap; `limits_max` 1000 / 500; ACL overrides `net_down_mbit` / `net_up_mbit` per
     user). wsd shapes the workspace's bridge `hlg<n>` with `tc` (HTB + fq_codel; the uplink through an IFB device
     `hlgup<n>`); the host ↔ workspace traffic (editor, previews, downloads, publishing — so also what previews and
     published sites serve) is not counted, jobs on `hlgjobs` are not capped, and there is no cap across workspaces. A

@@ -246,7 +246,8 @@ describe('the shipped cloud.yaml against the gateway parser (src/cloud/config.ts
     const text = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
     const cfg = parseCloudConfig(text, { version: '0.1.0' });
     expect(cfg.firewall.extraBlockedHosts).toEqual(['fg.nilware.io', 'tkd.nilware.io']);
-    expect(cfg.limits).toMatchObject({ netDownMbit: 100, netUpMbit: 20 });
+    expect(cfg.limits).toMatchObject({ netDownMbit: 100 });
+    expect(cfg.limits.netUpMbit).toBeUndefined(); // ornio's Tegra kernel has no IFB (CONFIG_IFB is not set)
     expect(cfg.limitsMax).toMatchObject({ netDownMbit: 1000, netUpMbit: 500 });
     // the comments say what the keys mean (Mbit/s, unset = no cap)
     expect(text).toMatch(/extra_blocked_hosts[^\n]*\n[^\n]*#[^\n]*IPv4/);

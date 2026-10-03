@@ -23,9 +23,10 @@ firewall: { extra_blocked: [],          # e.g. the host's public address when it
                                         # extra_blocked_hosts: DNS names (≤ 50) whose current IPv4 addresses no workspace may
                                         # reach; wsd looks them up every 60 s and keeps the last ones when a lookup fails (§13.4)
 limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
-              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 20 }
+              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100 }
                                         # max_attachment_mb ≤ 95; net_*_mbit: Mbit/s per workspace, to / from it (unset = no
-                                        # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500
+                                        # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500;
+                                        # no net_up_mbit on ornio: its Tegra kernel has no IFB (CONFIG_IFB is not set)
 limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8,
               net_down_mbit: 1000, net_up_mbit: 500 }
 capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
