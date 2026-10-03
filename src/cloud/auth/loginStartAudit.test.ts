@@ -361,24 +361,38 @@ describe('login-started lines have a global ceiling, and strangers\' callbacks a
     expect(m.lines.filter((l) => l.event === 'login-started')).toEqual([expect.objectContaining({ ip: '198.51.100.7', requestId: 'user' })]);
   });
 
-  it('a counted start or stranger\'s callback costs O(1) (a flood is cheap to count; cpuMs, ~4x headroom: ~5 ms measured)', async () => {
-    const m = controlled();
-    const a = aggregateLoginStarts(m.audit, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
-    for (let i = 0; i < 100; i++) {
-      await a.write(start(`2001:db8:${(0x1000 + i).toString(16)}::1`));
-      await a.write({ event: 'login-refused', actor: null, ip: `2001:db8:${(0x1000 + i).toString(16)}::1`, result: 'refused', reason: 'cloud-login-state: no login cookie' });
-      await settle();
-    }
-    const before = m.lines.length;
-    let n = 0;
-    const { ms } = cpuMs(() => {
-      for (let i = 0; i < 500; i++) {
-        n++;
-        const ip = `2001:db8:${(0x2000 + (n & 0xfff)).toString(16)}:${(n >> 12).toString(16)}::1`;
-        void a.write(start(ip));
-        void a.write({ event: 'login-refused', actor: null, ip, result: 'refused', reason: 'cloud-login-state: no login cookie' });
+  // ~5 ms measured where the budget was set; on a 2012 Xeon E5-2670 (2-way SMT) 15–17 ms, ~21 ms while its SMT
+  // siblings are busy (a full parallel run): the budget holds there only on a quiet machine
+  it('a counted start or stranger\'s callback costs O(1) (a flood is cheap to count; cpuMs after a JIT warm-up, ~4x headroom: ~5 ms measured)', async () => {
+    /** An aggregator past its line limits (100 networks written), and a flood: 500 starts and 500 callbacks of new networks a call. */
+    const flooded = async () => {
+      const m = controlled();
+      const a = aggregateLoginStarts(m.audit, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
+      for (let i = 0; i < 100; i++) {
+        await a.write(start(`2001:db8:${(0x1000 + i).toString(16)}::1`));
+        await a.write({ event: 'login-refused', actor: null, ip: `2001:db8:${(0x1000 + i).toString(16)}::1`, result: 'refused', reason: 'cloud-login-state: no login cookie' });
+        await settle();
       }
-    });
+      let n = 0;
+      const flood = () => {
+        for (let i = 0; i < 500; i++) {
+          n++;
+          const ip = `2001:db8:${(0x2000 + (n & 0xfff)).toString(16)}:${(n >> 12).toString(16)}::1`;
+          void a.write(start(ip));
+          void a.write({ event: 'login-refused', actor: null, ip, result: 'refused', reason: 'cloud-login-state: no login cookie' });
+        }
+      };
+      return { m, flood };
+    };
+    // the JIT warm-up, on an aggregator of its own (the measured one keeps counting new networks): this path takes
+    // ~5–10 calls to reach its steady state, more than cpuMs's one warm-up call, and on a loaded machine V8's
+    // background compiler is starved — the best of 5 would then still count the tier-up (measured on that Xeon:
+    // 18 ms cold against 15–17 warm, under load 24 against 21)
+    const warm = await flooded();
+    for (let i = 0; i < 20; i++) warm.flood();
+    const { m, flood } = await flooded();
+    const before = m.lines.length;
+    const { ms } = cpuMs(flood);
     await settle();
     expect(m.lines.length).toBe(before);
     expect(ms, `${ms} ms per 500 counted starts and 500 counted callbacks`).toBeLessThan(20);
