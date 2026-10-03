@@ -257,10 +257,11 @@ og_png_ok() {
 }
 
 # The last 20 lines of a container's log as "release: og: …", each cut to 300 characters, every byte outside printable
-# ASCII as "?".
+# ASCII as "?". tail reads a pipe, never the file: uutils' tail (Ubuntu 25.10 and later) prints nothing for a seekable
+# file of exactly 64 KiB without a newline — the size of a flooded log (og_capture's cap).
 og_log() {
   [ -f "$1" ] || return 0
-  tail -n 20 "$1" | LC_ALL=C tr -c '\n -~' '?' | LC_ALL=C cut -c 1-300 | sed 's/^/release: og: /'
+  LC_ALL=C tr -c '\n -~' '?' <"$1" | tail -n 20 | LC_ALL=C cut -c 1-300 | sed 's/^/release: og: /'
 }
 
 # The last facts line of a container's log ("og-shot: facts <JSON>"), printable ASCII only, at most 4 KiB.
