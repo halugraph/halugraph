@@ -1,4 +1,4 @@
-import { CLOUD_ROUTES } from '../shared/cloudApi';
+import { CLOUD_ROUTES, type ZIP_ROUTE_KEYS } from '../shared/cloudApi';
 import { CloudApiError, createCloudApi, routeRequest } from './api';
 
 interface Recorded {
@@ -39,7 +39,7 @@ describe('routeRequest (CLOUD_ROUTES → method + path)', () => {
 
   it('every route of the contract parses', () => {
     for (const key of Object.keys(CLOUD_ROUTES) as (keyof typeof CLOUD_ROUTES)[]) {
-      const params = { slug: 's', id: '1', project: 'p' };
+      const params = { slug: 's', id: '1', project: 'p', token: 't' };
       const r = routeRequest(key, params);
       // (auth: password) the password sign-in is the one route outside /_/api/ (spec §13.2)
       if (key === 'passwordSignIn') expect(r).toEqual({ method: 'POST', path: '/_/auth/password' });
@@ -204,7 +204,23 @@ describe('createCloudApi', () => {
     const f = fakeFetch((r) => {
       seen.add(`${r.method} ${r.url.split('?')[0]}`);
       if (r.url.endsWith('/me')) return json(200, { user: { login: 'a' }, projects: [], workspace: { status: 'stopped' } });
-      return json(200, { operation: { id: 'o', state: 'done' }, project: {}, repos: [], sessions: [], entries: [], redirect: '/a/', publish: { sites: [] }, sites: [], blocks: [] });
+      return json(200, {
+        operation: { id: 'o', state: 'done' },
+        project: {},
+        repos: [],
+        sessions: [],
+        entries: [],
+        redirect: '/a/',
+        publish: { sites: [] },
+        sites: [],
+        blocks: [],
+        // (M7, zip) the check's and the mint's fields
+        file: 'x.zip',
+        tree: { entries: 1, bytes: 1 },
+        history: null,
+        limits: { entries: 1, bytes: 1 },
+        url: '/_/api/downloads/t',
+      });
     });
     const api = createCloudApi({ fetch: f.fn });
     await api.passwordSignIn({ login: 'a', password: 'p' });
@@ -235,10 +251,16 @@ describe('createCloudApi', () => {
     await api.adminSites();
     await api.adminUnpublishSite(1, 'p');
     await api.adminPublishing(1, true);
+    // (M7, zip; spec §13.15) the Download .zip dialog's check and mint
+    await api.downloadCheck('s');
+    await api.download('s', true);
     // previewHandoff (spec §13.7 Preview access): the project UI's Preview panel completes a hand-off for its own
-    // frame (src/ui/cloud/client.ts); the dashboard never does
-    const expected = Object.keys(CLOUD_ROUTES).filter((k) => k !== 'previewHandoff').map((k) => {
-      const r = routeRequest(k as keyof typeof CLOUD_ROUTES, { slug: 's', id: '1', project: 'p' });
+    // frame (src/ui/cloud/client.ts); the dashboard never does.
+    // (M7, zip; spec §13.15) downloadFile is a navigation and uploadZip an XHR with progress (uploadZip.ts): never this
+    // fetch.
+    const notFetched: readonly string[] = ['previewHandoff', 'downloadFile', 'uploadZip'] satisfies readonly ('previewHandoff' | (typeof ZIP_ROUTE_KEYS)[number])[];
+    const expected = Object.keys(CLOUD_ROUTES).filter((k) => !notFetched.includes(k)).map((k) => {
+      const r = routeRequest(k as keyof typeof CLOUD_ROUTES, { slug: 's', id: '1', project: 'p', token: 't' });
       return `${r.method} ${r.path}`;
     });
     expect([...seen].sort()).toEqual(expected.sort());
@@ -381,5 +403,34 @@ describe('passwordSignIn', () => {
     await expect(createCloudApi({ fetch: down.fn }).passwordSignIn({ login: 'a', password: 'b' })).rejects.toMatchObject({ status: 0, message: /Could not reach halugraph/ });
     const odd = fakeFetch(() => json(200, { ok: true }));
     await expect(createCloudApi({ fetch: odd.fn }).passwordSignIn({ login: 'a', password: 'b' })).rejects.toMatchObject({ status: 200, message: /unexpected answer/ });
+  });
+});
+
+/** *(M7, zip; spec §13.15)* Download .zip (the check and the mint) and the New project upload's `PUT`. */
+describe('Download .zip and the .zip upload (spec §13.15)', () => {
+  const CHECK = { file: 'my-synth-20261002-1200.zip', tree: { entries: 3, bytes: 10 }, history: { entries: 2, bytes: 5 }, limits: { entries: 200_000, bytes: 2_000_000_000 } };
+
+  it('downloadCheck POSTs {}; download POSTs only {history}; both answers are checked', async () => {
+    const f = fakeFetch((r) => (r.url.endsWith('/check') ? json(200, CHECK) : json(200, { url: '/_/api/downloads/abc', file: 'x.zip' })));
+    const api = createCloudApi({ fetch: f.fn });
+    expect(await api.downloadCheck('my-synth')).toEqual(CHECK);
+    expect(await api.download('my-synth', false)).toEqual({ url: '/_/api/downloads/abc', file: 'x.zip' });
+    expect(f.calls.map((c) => `${c.method} ${c.url} ${c.body}`)).toEqual(['POST /_/api/projects/my-synth/download/check {}', 'POST /_/api/projects/my-synth/download {"history":false}']);
+    for (const c of f.calls) expect(c.headers['content-type']).toBe('application/json');
+    const bad = createCloudApi({ fetch: fakeFetch(() => json(200, { nope: 1 })).fn });
+    await expect(bad.download('a', true)).rejects.toThrow(/unexpected answer/);
+  });
+
+  it("a 429 keeps the gateway's own words for the download routes (they say which limit and when), with Retry-After", async () => {
+    const f = fakeFetch(() => json(429, { error: 'your downloads for today are used up (10 GB a day) — try again in 5 hours', code: 'cloud-rate-limited' }, { 'retry-after': '18000' }));
+    const api = createCloudApi({ fetch: f.fn });
+    const err = (await api.download('a', true).catch((e: unknown) => e)) as CloudApiError;
+    expect(err).toMatchObject({ status: 429, message: 'your downloads for today are used up (10 GB a day) — try again in 5 hours', retryAfterSec: 18000, code: 'cloud-rate-limited' });
+    // other routes keep the generic sentence
+    const other = (await api.stopProject('a').catch((e: unknown) => e)) as CloudApiError;
+    expect(other.message).toBe('Too many requests — try again in 18000 s.');
+    // a 429 without words gets the generic one too
+    const bare = createCloudApi({ fetch: fakeFetch(() => json(429, {}, { 'retry-after': '120' })).fn });
+    expect(((await bare.downloadCheck('a').catch((e: unknown) => e)) as CloudApiError).message).toBe('Too many requests — try again in 120 s.');
   });
 });

@@ -1,6 +1,6 @@
 /**
- * Project dialogs of the dashboard: new project (with the **Template** choice of spec §13.8 New project from a
- * template), rename, move to the trash, preview link (spec §13.1, §13.7 — a preview opens only for its owner, Preview
+ * Project dialogs of the dashboard: new project (with the **Start from** choice of spec §13.8 New project from a
+ * template and *(M7, zip)* spec §13.15 New project from a .zip), rename, move to the trash, preview link (spec §13.1, §13.7 — a preview opens only for its owner, Preview
  * access), and *(spec §13.13)* the published site (`SiteDialog`).
  *
  * New project: **Empty project** (always first, the default) answers 202 and the dialog closes at once — the Projects
@@ -8,6 +8,15 @@
  * user should read where they chose it, so the dialog follows that operation itself: a status line with the gateway's
  * progress, **Hide** (or Escape) hands the operation to the Projects card, done closes it with "Created <slug>", and a
  * failure shows the gateway's message and hint with the fields kept, so **Create** tries again.
+ *
+ * *(M7, zip; spec §13.15)* **Start from** is always shown: Empty project, the templates, **Upload a .zip** (its trust
+ * sentence as description, and under the list while it is chosen: the list scrolls). The gateway's sentences (the
+ * warnings, a failure's message and hint) set each path as one monospace span (`SpanText`). **Choose .zip…** takes the file (a name not ending in `.zip`, an empty file or one over
+ * `maxZipUploadBytes` is refused at once, in MiB rounded up); an empty Project name is filled from the file name
+ * (`slugFromZipName`). Create follows the operation: "Starting your workspace…" → "Uploading <file>… 42 %" (a
+ * determinate bar; the `PUT` goes through XHR, `uploadZip.ts`) → "Unpacking and checking <file>…". **Hide** waits until
+ * the bytes are sent ("Hide when the upload is done"; leaving the page asks first). Done with warnings keeps the dialog
+ * ("Created <slug>", the gateway's sentences, **Open** · **Close**); without warnings it closes as for a template.
  *
  * Published site… (`SiteDialog`, spec §13.13 UI: the dashboard): published — the address with **Copy link** and
  * **Open** (a new tab, no opener), the facts, the shadowed paths, **Make this my default site** applied at once,
@@ -41,13 +50,17 @@ import {
 } from '@mui/material';
 import type { CloudOperation, CloudProject, CloudProjectCreateRequest, CloudProjectTemplate, CloudPublishInfo, CloudSite } from '../shared/cloudApi';
 import { slugProblem } from '../shared/cloudNames';
+import { escapeSitePath } from '../shared/sitePaths';
+import { MAX_ZIP_UPLOAD_MB, slugFromZipName, zipMiB } from '../shared/zipRules';
+import UploadFile from '@mui/icons-material/UploadFileOutlined';
 import { CloudApiError } from './api';
-import { ConfirmDialog, DialogError } from './components';
+import { ConfirmDialog, DialogError, SpanText } from './components';
 import { useDashEnv } from './env';
 import { formatBytes, safeSiteUrl, siteAddressOf, siteFactsText } from './format';
 import { DASH_LABELS } from './labels';
-import { pollOperation } from './operations';
+import { operationWarnings, pollOperation } from './operations';
 import { errorText, useToast } from './toast';
+import { followZipUpload, type ZipUploadPhase } from './uploadZip';
 
 /** Why `slug` cannot be a new project name, or null. */
 export function newSlugProblem(slug: string, taken: readonly string[]): string | null {
@@ -66,15 +79,38 @@ export const TEMPLATE_COPY_TEXT = "Your copy keeps the template's history and ha
 const DESCRIPTION_HELP = 'What the app should become — the agent reads it.';
 /** The description's help while a template is chosen: an empty description keeps the template's. */
 export const TEMPLATE_DESCRIPTION_HELP = `${DESCRIPTION_HELP} Leave it empty to keep the template's.`;
+/** *(M7, zip; spec §13.15)* The value of **Upload a .zip** among the choices (template ids are slugs: never this). */
+export const UPLOAD_CHOICE = ':upload';
+/** *(M7, zip)* The trust sentence: the last of Upload a .zip's description, and shown under the list while it is chosen. */
+export const UPLOAD_TRUST_TEXT = 'Its scripts and agent settings run when you or your agent use it: upload only a .zip you trust.';
+/** *(M7, zip)* What **Upload a .zip** says under its title. */
+export const UPLOAD_ZIP_TEXT = `A halugraph project as a .zip — one you saved with Download .zip, or any .zip with a .hlg file at its top. Its history comes along when the .zip holds the .git folder. ${UPLOAD_TRUST_TEXT}`;
+/** *(M7, zip)* The Title's and the Description's help while Upload a .zip is chosen. */
+export const ZIP_KEEP_HELP = "Leave it empty to keep the .zip's.";
+/** *(M7, zip)* Under the progress while the bytes are not sent yet: Hide waits (leaving the page fails the upload). */
+export const HIDE_AFTER_UPLOAD_TEXT = 'Hide when the upload is done';
+const MiB = 2 ** 20;
 
-/** Empty project + the offered templates as radios: each named by its title and described by its description. */
-function TemplateChoice({ templates, value, disabled, onChange }: { templates: readonly CloudProjectTemplate[]; value: string; disabled: boolean; onChange: (id: string) => void }) {
+/**
+ * *(M7, zip; spec §13.15)* Why `file` cannot be uploaded, or null: not a `.zip` name ("Choose a .zip file."), empty, or
+ * over `max` bytes — both numbers in MiB written "MB", the file's rounded up (`zipMiB`), so a file over the limit never
+ * reads as within it.
+ */
+export function zipFileProblem(file: { name: string; size: number }, max: number): string | null {
+  if (!/\.zip$/i.test(file.name)) return 'Choose a .zip file.';
+  if (file.size <= 0) return 'This file is empty.';
+  if (file.size > max) return `This file is ${zipMiB(file.size)} MB; an upload can be at most ${zipMiB(max)} MB.`;
+  return null;
+}
+
+/** Empty project, the offered templates and *(M7, zip)* Upload a .zip as radios: each named by its title and described by its description. */
+function StartFromChoice({ templates, value, disabled, onChange }: { templates: readonly CloudProjectTemplate[]; value: string; disabled: boolean; onChange: (id: string) => void }) {
   const id = useId();
-  const options = [{ id: '', title: DASH_LABELS.emptyProject, description: EMPTY_PROJECT_TEXT }, ...templates];
+  const options = [{ id: '', title: DASH_LABELS.emptyProject, description: EMPTY_PROJECT_TEXT }, ...templates, { id: UPLOAD_CHOICE, title: DASH_LABELS.uploadZip, description: UPLOAD_ZIP_TEXT }];
   return (
     <FormControl disabled={disabled}>
       <FormLabel id={`${id}-label`} sx={{ fontSize: 12, mb: 0.5 }}>
-        {DASH_LABELS.template}
+        {DASH_LABELS.startFrom}
       </FormLabel>
       <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, maxHeight: 272, overflow: 'auto', px: 1.25, py: 0.5, bgcolor: (t) => t.palette.hlg.input }}>
         <RadioGroup aria-labelledby={`${id}-label`} name={`${id}-template`} value={value} onChange={(e) => onChange(e.target.value)}>
@@ -99,9 +135,73 @@ function TemplateChoice({ templates, value, disabled, onChange }: { templates: r
           ))}
         </RadioGroup>
       </Box>
-      {value !== '' ? <FormHelperText sx={{ mx: 0 }}>{TEMPLATE_COPY_TEXT}</FormHelperText> : null}
+      {value !== '' && value !== UPLOAD_CHOICE ? <FormHelperText sx={{ mx: 0 }}>{TEMPLATE_COPY_TEXT}</FormHelperText> : null}
+      {/* the list scrolls (and is narrow on a phone): the trust sentence is never only at its cut-off end */}
+      {value === UPLOAD_CHOICE ? (
+        <FormHelperText data-testid="upload-trust" sx={{ mx: 0 }}>
+          {UPLOAD_TRUST_TEXT}
+        </FormHelperText>
+      ) : null}
     </FormControl>
   );
+}
+
+/** *(M7, zip)* **Choose .zip…**, then the file's name and size, or why it cannot be uploaded. */
+function ZipPicker({ file, problem, disabled, onPick }: { file: File | null; problem: string | null; disabled: boolean; onPick: (f: File) => void }) {
+  return (
+    <Box>
+      <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0 }}>
+        <Button component="label" variant="outlined" size="small" disabled={disabled} startIcon={<UploadFile fontSize="small" />} sx={{ flexShrink: 0 }}>
+          {DASH_LABELS.chooseZip}
+          <input
+            hidden
+            type="file"
+            accept=".zip,application/zip"
+            data-testid="zip-file"
+            disabled={disabled}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onPick(f);
+              e.target.value = '';
+            }}
+          />
+        </Button>
+        {file ? (
+          <Typography data-testid="zip-file-name" sx={{ fontSize: 13, minWidth: 0, overflowWrap: 'anywhere' }}>
+            <Box component="span" sx={mono}>
+              {escapeSitePath(file.name)}
+            </Box>
+            {` · ${zipMiB(file.size)} MB`}
+          </Typography>
+        ) : (
+          <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+            No file chosen
+          </Typography>
+        )}
+      </Stack>
+      {problem ? (
+        <FormHelperText error data-testid="zip-file-problem" sx={{ mx: 0 }}>
+          {problem}
+        </FormHelperText>
+      ) : null}
+    </Box>
+  );
+}
+
+/** What runs in the dialog: a template's clone, or *(M7, zip)* an upload in one of its phases. */
+type Running = { slug: string; kind: 'template'; progress?: string } | { slug: string; kind: 'upload'; file: string; phase: ZipUploadPhase['phase']; progress?: string; percent: number };
+
+/** *(M7, zip)* The project's address for **Open**: an http(s) URL or a path on this site (never `//host` or a script). */
+function projectHref(url: string | undefined): string | null {
+  if (typeof url === 'string' && /^\/(?!\/)/.test(url)) return url;
+  return safeSiteUrl(url);
+}
+
+/** *(M7, zip)* The upload's progress line (the gateway's words while it starts and unpacks; the percentage while sending). */
+function uploadLine(r: Extract<Running, { kind: 'upload' }>): string {
+  if (r.phase === 'uploading') return `Uploading ${r.file}… ${r.percent} %`;
+  if (r.phase === 'unpacking') return r.progress ?? `Unpacking and checking ${r.file}…`;
+  return r.progress ?? 'Starting your workspace…';
 }
 
 export function NewProjectDialog({
@@ -109,6 +209,7 @@ export function NewProjectDialog({
   taken,
   login,
   templates = [],
+  maxZipUploadBytes = MAX_ZIP_UPLOAD_MB * MiB,
   onClose,
   onStarted,
   onCreated,
@@ -116,35 +217,50 @@ export function NewProjectDialog({
   open: boolean;
   taken: string[];
   login: string;
-  /** The offered templates (`me.projectTemplates`); none: no Template choice. */
+  /** The offered templates (`me.projectTemplates`). */
   templates?: readonly CloudProjectTemplate[];
+  /** *(M7, zip)* `me.user.limits.maxZipUploadBytes`: the largest `.zip` Upload a .zip takes. */
+  maxZipUploadBytes?: number;
   onClose: () => void;
-  /** An operation the page should follow (Empty project at once; a template after Hide). */
+  /** An operation the page should follow (Empty project at once; a template or an upload after Hide). */
   onStarted: (op: CloudOperation, slug: string) => void;
-  /** A create from a template ended while the dialog followed it (without: handed to `onStarted` as it ended). */
+  /** A create from a template or a `.zip` ended while the dialog followed it (without: handed to `onStarted` as it ended). */
   onCreated?: (project: CloudProject | undefined, slug: string) => void;
 }) {
   const { api, location, pollIntervalMs } = useDashEnv();
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  /** The chosen template's id; '' = Empty project. */
+  /** The chosen template's id; '' = Empty project; `UPLOAD_CHOICE` = Upload a .zip. */
   const [choice, setChoice] = useState('');
+  /** *(M7, zip)* The chosen `.zip` and the slug filled from its name (replaced while the field still shows it). */
+  const [zip, setZip] = useState<File | null>(null);
+  const autoSlug = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
-  /** A create from a template the dialog follows. */
-  const [running, setRunning] = useState<{ slug: string; progress?: string } | null>(null);
+  /** A create from a template or a `.zip` the dialog follows. */
+  const [running, setRunning] = useState<Running | null>(null);
+  /** *(M7, zip)* An upload that ended with warnings: the dialog stays to show them. */
+  const [done, setDone] = useState<{ slug: string; project?: CloudProject; warnings: string[] } | null>(null);
   const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
   const poll = useRef<{ ctl: AbortController; op: CloudOperation; slug: string } | null>(null);
   const slugField = useRef<HTMLInputElement>(null);
   const hideButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const progressBox = useRef<HTMLDivElement>(null);
   const errorBox = useRef<HTMLDivElement>(null);
   const progressId = useId();
+  const hideHelpId = useId();
   // a template that left the list (the page reloaded /me) is no longer chosen: what is checked is what is sent
+  const upload = choice === UPLOAD_CHOICE;
   const chosen = templates.find((t) => t.id === choice) ?? null;
   const template = chosen?.id ?? '';
-  const locked = busy || running !== null;
-  const problem = running ? null : newSlugProblem(slug, taken);
+  const shownChoice = upload ? UPLOAD_CHOICE : template;
+  const locked = busy || running !== null || done !== null;
+  const problem = running || done ? null : newSlugProblem(slug, taken);
+  const zipProblem = upload && zip ? zipFileProblem(zip, maxZipUploadBytes) : null;
+  const zipReady = !upload || (zip !== null && zipProblem === null);
+  /** While the bytes are not sent yet, Hide (and Escape) would lose the upload: nobody else can send the file. */
+  const sending = running?.kind === 'upload' && (running.phase === 'starting' || running.phase === 'uploading');
 
   useEffect(() => () => poll.current?.ctl.abort(), []);
   // the keyboard follows the state: Hide once a template is being copied, the name after a refusal or a failure —
@@ -155,38 +271,97 @@ export function NewProjectDialog({
     hideButton.current?.focus();
     progressBox.current?.scrollIntoView?.({ block: 'nearest' });
   }, [isRunning]);
+  // *(M7, zip)* each phase of an upload stays in view (its line and "Hide when the upload is done" grow below the fields)
+  const uploadPhase = running?.kind === 'upload' ? running.phase : null;
+  useEffect(() => {
+    if (!uploadPhase) return;
+    progressBox.current?.scrollIntoView?.({ block: 'nearest' });
+    // Hide waited for the bytes: now it can act, so the keyboard goes there
+    if (uploadPhase === 'unpacking') hideButton.current?.focus();
+  }, [uploadPhase]);
   useEffect(() => {
     if (!error || locked) return;
     slugField.current?.focus({ preventScroll: true });
     errorBox.current?.scrollIntoView?.({ block: 'nearest' });
   }, [error, locked]);
+  const isDone = done !== null;
+  useEffect(() => {
+    if (isDone) closeButton.current?.focus();
+  }, [isDone]);
+  // *(M7, zip)* leaving the page before the bytes are sent fails the upload: the browser asks first
+  useEffect(() => {
+    if (!sending) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [sending]);
 
   const reset = () => {
     setSlug('');
     setName('');
     setDescription('');
     setChoice('');
+    setZip(null);
+    autoSlug.current = null;
     setError(null);
     setRunning(null);
+    setDone(null);
   };
   const close = () => {
     reset();
     onClose();
   };
-  /** Hide (or Escape) while a template is copied: the Projects card follows the operation from here. */
+  /** Hide (or Escape) while a template is copied or a `.zip` unpacked: the Projects card follows the operation from here. */
   const hide = () => {
     const cur = poll.current;
-    if (!cur) return;
+    if (!cur || sending) return;
     poll.current = null;
     cur.ctl.abort();
     close();
     onStarted(cur.op, cur.slug);
   };
+  /** Close after an upload that ended with warnings: the page reloads its list. */
+  const closeDone = () => {
+    const d = done;
+    close();
+    if (d && onCreated) onCreated(d.project, d.slug);
+  };
+
+  /** *(M7, zip)* A chosen file: kept (even when it cannot be uploaded: the line says why); an empty name is filled from it. */
+  const pick = (f: File) => {
+    setZip(f);
+    setError(null);
+    if (slug === '' || slug === autoSlug.current) {
+      const s = slugFromZipName(f.name, (x) => taken.includes(x));
+      autoSlug.current = s;
+      setSlug(s);
+    }
+  };
+
+  const ended = (end: CloudOperation, s: string) => {
+    if (end.state === 'done') {
+      const warnings = operationWarnings(end);
+      if (warnings.length > 0) {
+        setRunning(null);
+        setDone({ slug: s, project: end.project, warnings });
+        return;
+      }
+      close();
+      if (onCreated) onCreated(end.project, s);
+      else onStarted(end, s);
+      return;
+    }
+    setRunning(null);
+    setError(end.error ? { message: end.error.message, hint: end.error.hint } : { message: 'The project could not be created.' });
+  };
 
   const follow = async (first: CloudOperation, s: string) => {
     const mine = { ctl: new AbortController(), op: first, slug: s };
     poll.current = mine;
-    setRunning({ slug: s, progress: first.progress });
+    setRunning({ slug: s, kind: 'template', progress: first.progress });
     try {
       const end = await pollOperation((id) => api.operation(id), first, {
         intervalMs: pollIntervalMs,
@@ -198,14 +373,7 @@ export function NewProjectDialog({
       });
       if (poll.current !== mine) return;
       poll.current = null;
-      if (end.state === 'done') {
-        close();
-        if (onCreated) onCreated(end.project, s);
-        else onStarted(end, s);
-        return;
-      }
-      setRunning(null);
-      setError(end.error ? { message: end.error.message, hint: end.error.hint } : { message: 'The project could not be created.' });
+      ended(end, s);
     } catch (e) {
       if (poll.current !== mine) return; // hidden, or the page went away
       poll.current = null;
@@ -214,17 +382,48 @@ export function NewProjectDialog({
     }
   };
 
+  /** *(M7, zip; spec §13.15 API steps 2–4)* wait for `uploadUrl`, send the file (Hide waits), then the unpacking. */
+  const followUpload = async (first: CloudOperation, s: string, file: File) => {
+    const mine = { ctl: new AbortController(), op: first, slug: s };
+    poll.current = mine;
+    const shownFile = escapeSitePath(file.name);
+    setRunning({ slug: s, kind: 'upload', file: shownFile, phase: 'starting', progress: first.progress, percent: 0 });
+    try {
+      const end = await followZipUpload(api, first, file, {
+        intervalMs: pollIntervalMs,
+        signal: mine.ctl.signal,
+        onOperation: (o) => {
+          mine.op = o;
+        },
+        onPhase: (p) => {
+          if (poll.current !== mine) return;
+          setRunning({ slug: s, kind: 'upload', file: shownFile, phase: p.phase, progress: 'progress' in p ? p.progress : undefined, percent: p.phase === 'uploading' ? p.percent : 100 });
+        },
+      });
+      if (poll.current !== mine) return;
+      poll.current = null;
+      ended(end, s);
+    } catch (e) {
+      if (poll.current !== mine) return;
+      poll.current = null;
+      setRunning(null);
+      setError(errorText(e));
+    }
+  };
+
   const submit = async () => {
-    if (problem || slug === '' || locked) return;
+    if (problem || slug === '' || locked || !zipReady) return;
     setBusy(true);
     setError(null);
     try {
       const req: CloudProjectCreateRequest = { slug };
       if (name.trim() !== '') req.name = name.trim();
       if (description.trim() !== '') req.description = description.trim();
-      if (template !== '') req.template = template;
+      if (upload && zip) req.upload = { file: zip.name, bytes: zip.size };
+      else if (template !== '') req.template = template;
       const op = await api.createProject(req);
-      if (template === '') {
+      if (upload && zip) void followUpload(op, slug, zip);
+      else if (template === '') {
         onStarted(op, slug);
         close();
       } else {
@@ -236,64 +435,114 @@ export function NewProjectDialog({
       setBusy(false);
     }
   };
+  const onDialogClose = busy ? undefined : done ? closeDone : running ? (sending ? undefined : hide) : close;
   return (
-    <Dialog open={open} onClose={busy ? undefined : running ? hide : close} aria-labelledby="new-project-title" maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={onDialogClose} aria-labelledby="new-project-title" maxWidth="sm" fullWidth>
       <DialogTitle id="new-project-title">{DASH_LABELS.newProject}</DialogTitle>
       <DialogContent>
-        <Stack spacing={2} sx={{ pt: 1 }}>
-          <TextField
-            label="Project name"
-            value={slug}
-            autoFocus
-            required
-            disabled={locked}
-            inputRef={slugField}
-            onChange={(e) => setSlug(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void submit();
-            }}
-            error={problem !== null}
-            helperText={problem ?? `Lower-case letters, digits and hyphens. The project opens at ${location.host}/${login}/${slug || '<name>'}/`}
-            slotProps={{ htmlInput: { 'aria-label': 'Project name', spellCheck: false, autoCapitalize: 'none', maxLength: 60, style: mono } }}
-          />
-          {templates.length > 0 ? <TemplateChoice templates={templates} value={template} disabled={locked} onChange={setChoice} /> : null}
-          <TextField label="Title (optional)" value={name} disabled={locked} onChange={(e) => setName(e.target.value)} slotProps={{ htmlInput: { 'aria-label': 'Title (optional)', maxLength: 200 } }} />
-          <TextField
-            label="Description (optional)"
-            value={description}
-            multiline
-            minRows={2}
-            disabled={locked}
-            onChange={(e) => setDescription(e.target.value)}
-            helperText={chosen ? TEMPLATE_DESCRIPTION_HELP : DESCRIPTION_HELP}
-            slotProps={{ htmlInput: { 'aria-label': 'Description (optional)', maxLength: 2000 } }}
-          />
-        </Stack>
-        {running ? (
-          <Box ref={progressBox} role="status" data-testid="new-project-progress" sx={{ mt: 2 }}>
-            <Typography id={progressId} sx={{ fontSize: 13 }}>
-              {running.progress ?? 'Working…'}
-            </Typography>
-            <LinearProgress aria-label={`Creating ${running.slug}`} sx={{ mt: 0.75 }} />
+        {done ? (
+          <Box data-testid="new-project-done" role="status" sx={{ pt: 1 }}>
+            <Typography sx={{ fontSize: 14, fontWeight: 600 }}>Created {done.slug}</Typography>
+            <Alert severity="warning" sx={{ mt: 1.5, '& .MuiAlert-message': { minWidth: 0 } }}>
+              <Box component="ul" sx={{ m: 0, pl: 2, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                {done.warnings.map((w, i) => (
+                  <Box component="li" key={i} sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+                    <SpanText text={w} />
+                  </Box>
+                ))}
+              </Box>
+            </Alert>
           </Box>
-        ) : null}
-        <Box ref={errorBox}>
-          <DialogError error={error} />
-        </Box>
+        ) : (
+          <>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <TextField
+                label="Project name"
+                value={slug}
+                autoFocus
+                required
+                disabled={locked}
+                inputRef={slugField}
+                onChange={(e) => setSlug(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void submit();
+                }}
+                error={problem !== null}
+                helperText={problem ?? `Lower-case letters, digits and hyphens. The project opens at ${location.host}/${login}/${slug || '<name>'}/`}
+                slotProps={{ htmlInput: { 'aria-label': 'Project name', spellCheck: false, autoCapitalize: 'none', maxLength: 60, style: mono } }}
+              />
+              <StartFromChoice templates={templates} value={shownChoice} disabled={locked} onChange={setChoice} />
+              {upload ? <ZipPicker file={zip} problem={zipProblem} disabled={locked} onPick={pick} /> : null}
+              <TextField
+                label="Title (optional)"
+                value={name}
+                disabled={locked}
+                onChange={(e) => setName(e.target.value)}
+                helperText={upload ? ZIP_KEEP_HELP : undefined}
+                slotProps={{ htmlInput: { 'aria-label': 'Title (optional)', maxLength: 200 } }}
+              />
+              <TextField
+                label="Description (optional)"
+                value={description}
+                multiline
+                minRows={2}
+                disabled={locked}
+                onChange={(e) => setDescription(e.target.value)}
+                helperText={upload ? `${DESCRIPTION_HELP} ${ZIP_KEEP_HELP}` : chosen ? TEMPLATE_DESCRIPTION_HELP : DESCRIPTION_HELP}
+                slotProps={{ htmlInput: { 'aria-label': 'Description (optional)', maxLength: 2000 } }}
+              />
+            </Stack>
+            {running ? (
+              <Box ref={progressBox} role="status" data-testid="new-project-progress" data-phase={running.kind === 'upload' ? running.phase : undefined} sx={{ mt: 2 }}>
+                <Typography id={progressId} sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+                  {running.kind === 'upload' ? uploadLine(running) : (running.progress ?? 'Working…')}
+                </Typography>
+                {running.kind === 'upload' && running.phase === 'uploading' ? (
+                  <LinearProgress variant="determinate" value={running.percent} aria-label={`Uploading ${running.file}`} sx={{ mt: 0.75 }} />
+                ) : (
+                  <LinearProgress aria-label={`Creating ${running.slug}`} sx={{ mt: 0.75 }} />
+                )}
+                {sending ? (
+                  <Typography id={hideHelpId} color="text.secondary" sx={{ fontSize: 12, mt: 0.75 }}>
+                    {HIDE_AFTER_UPLOAD_TEXT}
+                  </Typography>
+                ) : null}
+              </Box>
+            ) : null}
+            <Box ref={errorBox}>
+              <DialogError error={error} />
+            </Box>
+          </>
+        )}
       </DialogContent>
       <DialogActions>
-        {running ? (
-          <Button ref={hideButton} onClick={hide} aria-describedby={progressId}>
-            {DASH_LABELS.hide}
-          </Button>
+        {done ? (
+          <>
+            <Button ref={closeButton} onClick={closeDone}>
+              Close
+            </Button>
+            {done.project && projectHref(done.project.url) ? (
+              <Button variant="contained" href={projectHref(done.project.url)!}>
+                {DASH_LABELS.open}
+              </Button>
+            ) : null}
+          </>
         ) : (
-          <Button onClick={close} disabled={busy}>
-            Cancel
-          </Button>
+          <>
+            {running ? (
+              <Button ref={hideButton} onClick={hide} disabled={sending} aria-describedby={sending ? `${progressId} ${hideHelpId}` : progressId}>
+                {DASH_LABELS.hide}
+              </Button>
+            ) : (
+              <Button onClick={close} disabled={busy}>
+                Cancel
+              </Button>
+            )}
+            <Button variant="contained" onClick={submit} disabled={locked || slug === '' || problem !== null || !zipReady}>
+              {DASH_LABELS.create}
+            </Button>
+          </>
         )}
-        <Button variant="contained" onClick={submit} disabled={locked || slug === '' || problem !== null}>
-          {DASH_LABELS.create}
-        </Button>
       </DialogActions>
     </Dialog>
   );

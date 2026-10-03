@@ -522,14 +522,15 @@ describe.skipIf(process.platform === 'win32')('auth: password in the core (spec 
 });
 
 describe('routeModulesFor (the default route modules per auth)', () => {
-  it('auth: github has the gateway\'s git routes; auth: password does not (api/git/… goes to the project server); both publish (spec §13.13)', async () => {
+  it('auth: github has the gateway\'s git routes; auth: password does not (api/git/… goes to the project server); both publish (spec §13.13) and serve project archives (§13.15)', async () => {
     const { gitRoutes } = await import('./gitRoutes');
     const { apiRoutes } = await import('./apiRoutes');
     const { adminRoutes } = await import('./adminRoutes');
     const { publishRoutes } = await import('./publishRoutes');
+    const { zipRoutes } = await import('./zipRoutes');
     const { authRoutes } = await import('../auth/routes');
-    expect(await routeModulesFor('github')).toEqual([authRoutes, apiRoutes, gitRoutes, adminRoutes, publishRoutes]);
-    expect(await routeModulesFor('password')).toEqual([authRoutes, apiRoutes, adminRoutes, publishRoutes]);
+    expect(await routeModulesFor('github')).toEqual([authRoutes, apiRoutes, gitRoutes, adminRoutes, publishRoutes, zipRoutes]);
+    expect(await routeModulesFor('password')).toEqual([authRoutes, apiRoutes, adminRoutes, publishRoutes, zipRoutes]);
   });
 });
 

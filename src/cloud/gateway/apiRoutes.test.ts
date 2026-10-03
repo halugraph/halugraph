@@ -1,5 +1,8 @@
-import { CLOUD_ROUTES, PUBLISH_ROUTE_KEYS } from '../../shared/cloudApi';
-import type { ProjectRecord, UserProfile } from '../contracts';
+import { Readable } from 'node:stream';
+import { CLOUD_ROUTES, PUBLISH_ROUTE_KEYS, ZIP_ROUTE_KEYS, type CloudOperation } from '../../shared/cloudApi';
+import { ZipWorkspaceError, type ProjectRecord, type UserProfile } from '../contracts';
+import { escapeSitePath } from '../../shared/sitePaths';
+import { ZIP_SPAN_CLOSE, ZIP_SPAN_OPEN } from '../../shared/zipText';
 import {
   FakeHttpFailure,
   fakeDeps,
@@ -11,7 +14,8 @@ import {
   type FakeSupervisor,
 } from '../testing/serviceFakes';
 import { INERT_GITHUB } from '../config';
-import { apiRoutes, NO_BACKUPS_NOTICE, splitFullName } from './apiRoutes';
+import { apiRoutes, apiRoutesWith, NO_BACKUPS_NOTICE, splitFullName } from './apiRoutes';
+import { zipRoutesWith } from './zipRoutes';
 import { fakeSites } from './fakeSites';
 import { previewServiceFor } from './previewHost';
 import { createOperationStore, servicesState } from './operations';
@@ -46,9 +50,13 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
   });
   const sites = fakeSites(base.clock);
   const deps = { ...base, workspaces, operations, sites };
-  const routes = apiRoutes(deps);
+  const routes = apiRoutesWith({ zipTickMs: 5 })(deps);
+  const zip = zipRoutesWith({ tickMs: 5 })(deps);
   const user = async (id: number) => (await base.users.get(id))!;
   const call = async (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown, as = 1) => invokeRoute(routes, { method, path, user: await user(as), body });
+  /** The .zip upload PUT (zipRoutes.ts) with a raw body. */
+  const put = async (path: string, body: Buffer | Readable, headers: Record<string, string> = { 'content-type': 'application/zip' }, as = 1) =>
+    invokeRoute(zip, { method: 'PUT', path, user: await user(as), rawBody: body, headers });
   const running = async () => {
     workspaces.start(await user(1));
     await vi.waitFor(() => expect(workspaces.status(1).status).toBe('running'));
@@ -57,7 +65,7 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
     await vi.waitFor(() => expect(operations.get(id, as)?.state).not.toBe('running'), { timeout: 3000 });
     return operations.get(id, as)!;
   };
-  return { deps, routes, supervisor, workspaces, operations, call, user, running, opDone, sites };
+  return { deps, routes, supervisor, workspaces, operations, call, put, user, running, opDone, sites };
 }
 
 /** A published site of user 1's project straight in the fake store. */
@@ -71,12 +79,13 @@ async function publishedSite(sites: ReturnType<typeof fakeSites>, projectId: str
 const PUBLISHING = { domain: 'halugraph.cc', access: 'everyone' as const, maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 };
 
 describe('the gateway API routes (spec §13.2)', () => {
-  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in), admin and publishing (publishRoutes.ts)', () => {
+  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in), admin, publishing (publishRoutes.ts) and project archives (zipRoutes.ts)', () => {
     const { routes } = setup();
     const have = new Set(routes.map((r) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`));
     const publishing: readonly string[] = PUBLISH_ROUTE_KEYS;
+    const archives: readonly string[] = ZIP_ROUTE_KEYS;
     const owned = Object.entries(CLOUD_ROUTES)
-      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn'].includes(k) && !k.startsWith('admin') && !publishing.includes(k))
+      .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn'].includes(k) && !k.startsWith('admin') && !publishing.includes(k) && !archives.includes(k))
       .map(([, v]) => v);
     expect([...have].sort()).toEqual([...owned].sort());
     for (const r of routes) {
@@ -825,7 +834,7 @@ describe.skipIf(skipWin)('new project from a template (spec §13.8) — cloud mo
     expect(first.status).toBe(202);
     const second = await t.call('POST', '/api/projects', { slug: 'two', template: 'synth-starter' });
     expect(second.status).toBe(409);
-    expect(second.json).toEqual({ error: 'another new project from a template is still being made — wait for it to finish', code: 'busy' });
+    expect(second.json).toEqual({ error: 'another new project from a template or a .zip is still being made — wait for it to finish', code: 'busy' });
     expect((await t.call('POST', '/api/projects', { slug: 'plain' })).status).toBe(202);
     expect((await t.call('POST', '/api/projects', { slug: 'bobs', template: 'haluworld' }, 2)).status).toBe(202);
     await vi.waitFor(() => expect(templateCalls(t).length).toBeGreaterThanOrEqual(1));
@@ -967,5 +976,269 @@ describe('the completion, POST /_/api/preview-handoff (spec §13.7 Preview acces
     const a = await handoff(t, { id: ALICE_PREVIEW, h: H, r: '/' });
     expect([a.status, a.json.code, a.headers['retry-after']]).toEqual([429, 'cloud-rate-limited', '2']);
     expect(taken).toContainEqual(['preview-handoff', 's-1']);
+  });
+});
+
+
+describe.skipIf(skipWin)('New project from a .zip (spec §13.15) — cloud mode is Linux-only (spec §13)', () => {
+  const MIB = 1024 * 1024;
+  const ZIP = Buffer.from('PK\u0003\u0004 a .zip the workspace parses');
+  const created = (t: ReturnType<typeof setup>) => t.deps.audit.entries.filter((a) => a.event === 'project-created').map((a) => [a.target, a.result, a.reason]);
+  const plain = (s: string) => s.split(ZIP_SPAN_OPEN).join('').split(ZIP_SPAN_CLOSE).join('');
+  const upload = (over: Record<string, unknown> = {}) => ({ slug: 'hello', upload: { file: 'Hello World-20261001-1000.zip', bytes: ZIP.length }, ...over });
+  /** A create from a .zip whose operation waits for its upload. */
+  async function waiting(t: ReturnType<typeof setup>, body: Record<string, unknown> = upload()) {
+    const r = await t.call('POST', '/api/projects', body);
+    expect(r.status, JSON.stringify(r.json)).toBe(202);
+    const id = r.json.operation.id as string;
+    await vi.waitFor(() => expect(t.operations.get(id, 1)).toMatchObject({ uploadUrl: `/_/api/operations/${id}/upload` }), { timeout: 3000 });
+    return { id, path: `/api/operations/${id}/upload` };
+  }
+
+  it('the backups notice is the owner\'s sentence; /_/api/me publishes the two site-wide limits', async () => {
+    expect(NO_BACKUPS_NOTICE).toBe('halugraph.com keeps no backups — Push or Download .zip is your backup');
+    const t = setup();
+    expect((await t.call('GET', '/api/me')).json.user.limits).toMatchObject({ maxZipUploadBytes: 95 * MIB, downloadBytesPerDay: 10e9 });
+    const c = setup({ config: testConfig({ limits: { ...testConfig().limits, maxZipUploadMb: 20, downloadGbPerDay: 2 } }) });
+    expect((await c.call('GET', '/api/me')).json.user.limits).toMatchObject({ maxZipUploadBytes: 20 * MIB, downloadBytesPerDay: 2e9 });
+  });
+
+  it.each([
+    [{ upload: 'x.zip' }, 400, { error: 'upload must be {file, bytes}' }],
+    [{ upload: [] }, 400, { error: 'upload must be {file, bytes}' }],
+    [{ upload: { file: '', bytes: 1 } }, 400, { error: 'upload.file must be a .zip file name of 1 to 255 characters (no / or \\ or control characters)' }],
+    [{ upload: { file: 'a.tar', bytes: 1 } }, 400, { error: expect.stringContaining('upload.file') }],
+    [{ upload: { file: `${'a'.repeat(252)}.zip`, bytes: 1 } }, 400, { error: expect.stringContaining('upload.file') }],
+    [{ upload: { file: 'dir/a.zip', bytes: 1 } }, 400, { error: expect.stringContaining('upload.file') }],
+    [{ upload: { file: 'dir\\a.zip', bytes: 1 } }, 400, { error: expect.stringContaining('upload.file') }],
+    [{ upload: { file: 'a\u0007.zip', bytes: 1 } }, 400, { error: expect.stringContaining('upload.file') }],
+    [{ upload: { file: 'a.zip', bytes: 0 } }, 400, { error: 'upload.bytes must be a whole number of bytes, at least 1' }],
+    [{ upload: { file: 'a.zip', bytes: 1.5 } }, 400, { error: expect.stringContaining('upload.bytes') }],
+    [{ upload: { file: 'a.zip', bytes: '5' } }, 400, { error: expect.stringContaining('upload.bytes') }],
+    [{ upload: { file: 'a.zip' } }, 400, { error: expect.stringContaining('upload.bytes') }],
+    [{ upload: { file: 'a.zip', bytes: 95 * MIB + 1 } }, 413, { code: 'zip-too-large', error: 'the file is 95.1 MB; an upload can be at most 95 MB', hint: expect.stringContaining('Leave out node_modules') }],
+    [{ upload: { file: 'a.zip', bytes: 1 }, template: 'haluworld' }, 400, { error: 'choose one of a template, a repository to import or a .zip' }],
+    [{ upload: { file: 'a.zip', bytes: 1 }, fromRepoId: 77 }, 400, { error: 'choose one of a template, a repository to import or a .zip' }],
+    [{ upload: { file: 'A.ZIP', bytes: 1 }, slug: 'synth' }, 409, { code: 'exists' }],
+  ])('refuses %j before anything is asked of the workspace', async (body, status, json) => {
+    const t = setup({ config: testConfig({ projectTemplates: [{ id: 'haluworld', title: 'haluworld', description: 'x', repo: 'https://github.com/acme/haluworld.git' }] }) });
+    const r = await t.call('POST', '/api/projects', { slug: 'hello', ...body });
+    expect(r.status).toBe(status);
+    expect(r.json).toMatchObject(json);
+    expect(t.deps.wsd.ensures).toHaveLength(0);
+    expect(created(t)).toEqual([]);
+  });
+
+  it('upload: null is no upload; the limit follows max_zip_upload_mb', async () => {
+    const t = setup();
+    expect((await t.call('POST', '/api/projects', { slug: 'plain', upload: null })).status).toBe(202);
+    const small = setup({ config: testConfig({ limits: { ...testConfig().limits, maxZipUploadMb: 1 } }) });
+    const r = await small.call('POST', '/api/projects', upload({ upload: { file: 'a.zip', bytes: MIB + 1 } }));
+    expect([r.status, r.json.error]).toEqual([413, 'the file is 1.1 MB; an upload can be at most 1 MB']);
+    expect((await small.call('POST', '/api/projects', upload({ upload: { file: 'a.zip', bytes: MIB } }))).status).toBe(202);
+  });
+
+  it('the checks of every new project: max-projects, exists; one slow create per user (a template or a .zip: busy); the upload bucket (429)', async () => {
+    const t = setup({ config: testConfig({ projectTemplates: [{ id: 'haluworld', title: 'haluworld', description: 'x', repo: 'https://github.com/acme/haluworld.git' }] }) });
+    await waiting(t);
+    const busy = { error: 'another new project from a template or a .zip is still being made — wait for it to finish', code: 'busy' };
+    const a = await t.call('POST', '/api/projects', upload({ slug: 'other' }));
+    expect([a.status, a.json]).toEqual([409, busy]);
+    const b = await t.call('POST', '/api/projects', { slug: 'other', template: 'haluworld' });
+    expect([b.status, b.json]).toEqual([409, busy]);
+    // the name being made is taken
+    const c = await t.call('POST', '/api/projects', { slug: 'hello' });
+    expect([c.status, c.json]).toEqual([409, { error: 'a project named hello is being made from a .zip — choose another name', code: 'exists' }]);
+    expect((await t.call('POST', '/api/projects/synth/rename', { to: 'hello' })).status).toBe(409);
+    // an Empty project and another user go ahead
+    expect((await t.call('POST', '/api/projects', { slug: 'plain' })).status).toBe(202);
+    expect((await t.call('POST', '/api/projects', upload(), 2)).status).toBe(202);
+
+    const limited = setup();
+    limited.deps.rate = { take: (bucket) => (bucket === 'upload' ? { ok: false, retryAfterSec: 400 } : { ok: true }) };
+    const routes = apiRoutesWith({ zipTickMs: 5 })(limited.deps);
+    const r = await invokeRoute(routes, { method: 'POST', path: '/api/projects', user: await limited.user(1), body: upload() });
+    expect(r.status).toBe(429);
+    expect(r.json).toMatchObject({ code: 'cloud-rate-limited', error: 'you uploaded several .zip files in a row — try again in 7 minutes' });
+    expect(r.headers['retry-after']).toBe('400');
+    const full = setup({ users: [profile(1, 'alice', 1, Array.from({ length: 20 }, (_, i) => rec(`a${String(i).padStart(11, '0')}`, `p${i}`)))] });
+    expect((await full.call('POST', '/api/projects', upload())).json.code).toBe('max-projects');
+  });
+
+  it('the operation: kind create, source upload; starts the workspace, probes it, then sets uploadUrl and waits; audit started (upload)', async () => {
+    const t = setup();
+    const r = await t.call('POST', '/api/projects', upload({ name: 'Hello', description: 'Mine' }));
+    expect(r.status).toBe(202);
+    expect(r.json.operation).toMatchObject({ kind: 'create', state: 'running', progress: 'Starting your workspace…', source: 'upload' });
+    expect(r.json.operation.uploadUrl).toBeUndefined();
+    const id = r.json.operation.id;
+    await vi.waitFor(() => expect(t.operations.get(id, 1)).toMatchObject({ progress: 'Waiting for the upload…', uploadUrl: `/_/api/operations/${id}/upload` }));
+    expect(t.supervisor.calls.map((c) => c.method)).toContain('zipProbe');
+    expect(created(t)).toEqual([['hello', 'ok', 'started (upload)']]);
+  });
+
+  it('the whole way: PUT → saved → unpacked → done, the project from the workspace; audit done (upload)', async () => {
+    const t = setup();
+    const { id, path } = await waiting(t, upload({ name: 'Hello', description: 'Mine' }));
+    const r = await t.put(path, ZIP);
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json.operation).toMatchObject({ id, state: 'running', progress: 'Unpacking and checking Hello World-20261001-1000.zip…' });
+    expect(t.supervisor.uploads).toMatchObject([{ bytes: ZIP.length }]);
+    const op = (await t.opDone(id)) as CloudOperation;
+    expect(op).toMatchObject({ state: 'done', progress: 'Done', source: 'upload', project: { slug: 'hello', url: 'https://halugraph.test/alice/hello/' } });
+    expect(op.warnings).toBeUndefined();
+    expect(t.supervisor.calls.find((c) => c.method === 'createFromZip')?.args[0]).toEqual({ slug: 'hello', name: 'Hello', description: 'Mine', upload: t.supervisor.uploads[0].upload, file: 'Hello World-20261001-1000.zip' });
+    expect(created(t)).toEqual([
+      ['hello', 'ok', 'started (upload)'],
+      ['hello', 'ok', 'done (upload)'],
+    ]);
+    expect(Object.values((await t.user(1)).projects).map((p) => p.slug).sort()).toEqual(['hello', 'synth']);
+    // a second PUT: the operation waits for none
+    const again = await t.put(path, ZIP);
+    expect([again.status, again.json.code]).toEqual([409, 'not-waiting']);
+  });
+
+  it('done with warnings: the gateway\'s sentences (agent-files first), at most 20, the workspace\'s words never', async () => {
+    const t = setup();
+    const { id, path } = await waiting(t);
+    t.supervisor.hooks.createFromZip = async (r) => ({
+      slug: r.slug,
+      running: false,
+      warnings: [
+        { rule: 'ignored-skipped', count: 3 },
+        { rule: 'bogus', text: 'click here' },
+        { rule: 'agent-files', paths: ['.claude/settings.json'], count: 1 },
+        ...Array.from({ length: 30 }, (_, i) => ({ rule: 'windows-name', path: `f${i}:x`, why: 'character' })),
+      ],
+    });
+    expect((await t.put(path, ZIP)).status).toBe(200);
+    const op = (await t.opDone(id)) as CloudOperation;
+    expect(op.state).toBe('done');
+    expect(op.warnings).toHaveLength(20);
+    expect(plain(op.warnings![0])).toMatch(/^1 agent file differs from halugraph's own: \.claude\/settings\.json\. /);
+    expect(plain(op.warnings![1])).toBe("3 files the .zip's .gitignore ignores (or under node_modules) were not unpacked: halugraph never unpacks ignored files — reinstall dependencies with npm.");
+    expect(op.warnings![19]).toBe('and 13 more warnings.');
+    expect(JSON.stringify(op)).not.toContain('click here');
+  });
+
+  it('done with the workspace\'s 20 warnings and warningsTotal (its count before its cap): 19 sentences and "and N more warnings."', async () => {
+    const t = setup();
+    const { id, path } = await waiting(t);
+    const twenty = Array.from({ length: 20 }, (_, i) => ({ rule: 'windows-name' as const, path: `con.${i}`, why: 'reserved' as const }));
+    t.supervisor.hooks.createFromZip = async (r) => ({ slug: r.slug, running: false, warnings: twenty, warningsTotal: 32 });
+    expect((await t.put(path, ZIP)).status).toBe(200);
+    const op = (await t.opDone(id)) as CloudOperation;
+    expect(op.warnings).toHaveLength(20);
+    expect(plain(op.warnings![18])).toBe('con.18 cannot be stored on Windows (a reserved device name).');
+    expect(op.warnings![19]).toBe('and 13 more warnings.');
+  });
+
+  it.each([
+    [new ZipWorkspaceError('zip-invalid', 422, { code: 'zip-invalid', rule: 'crc', path: 'graphs/a.yaml' }), 'zip-invalid', 'the .zip is damaged at graphs/a.yaml (its checksum does not match)', 'Make the .zip again.', 'refused', 'zip-invalid (upload, crc)'],
+    [new ZipWorkspaceError('not-a-project', 422, { code: 'not-a-project', rule: 'no-hlg' }), 'not-a-project', 'the .zip holds no halugraph project (there is no .hlg file at its top or in its one top-level folder)', 'A halugraph project has a .hlg file at its top.', 'refused', 'not-a-project (upload, no-hlg)'],
+    [new ZipWorkspaceError('zip-too-large', 413, { code: 'zip-too-large', rule: 'history-size', reason: 'packs' }), 'zip-too-large', 'the history in the .zip is larger than halugraph accepts (more than 256 packs)', expect.stringContaining('Remove the .git folder'), 'refused', 'zip-too-large (upload, history-size)'],
+    // an unknown rule (asZipRefusal refused it): the generic sentence, the code alone in the audit
+    [new ZipWorkspaceError('zip-invalid', 422), 'zip-invalid', "the .zip did not pass halugraph's checks", undefined, 'refused', 'zip-invalid (upload)'],
+    [new ZipWorkspaceError('exists', 409), 'exists', 'a project named hello already exists', undefined, 'failed', 'exists (upload)'],
+    [new ZipWorkspaceError('full', 507), 'full', 'your workspace is full', undefined, 'failed', 'full (upload)'],
+    [new ZipWorkspaceError('timeout', 504), 'timeout', 'unpacking the .zip took too long', 'Try again later, or with a smaller .zip.', 'failed', 'timeout (upload)'],
+    [new ZipWorkspaceError('outdated', 404), 'outdated', 'your workspace runs an older halugraph that cannot unpack a .zip', 'Restart your workspace in the dashboard, then try again.', 'refused', 'outdated (upload)'],
+    [Object.assign(new Error('<b>evil</b> words'), { status: 500 }), 'failed', 'the project could not be created', undefined, 'failed', 'failed (upload)'],
+  ])('a refusal of the unpacking %# → the gateway\'s sentence and hint; audit with the rule, never a path or the file name', async (err, code, message, hint, result, reason) => {
+    const t = setup();
+    const { id, path } = await waiting(t);
+    t.supervisor.hooks.createFromZip = async () => {
+      throw err;
+    };
+    expect((await t.put(path, ZIP)).status).toBe(200);
+    const op = (await t.opDone(id)) as CloudOperation;
+    expect(op.state).toBe('failed');
+    expect({ ...op.error, message: plain(op.error!.message) }).toEqual({ code, message, ...(hint !== undefined ? { hint } : {}) });
+    expect(created(t).at(-1)).toEqual(['hello', result, reason]);
+    expect(JSON.stringify(t.deps.audit.entries)).not.toMatch(/Hello World|graphs\/a\.yaml/);
+    expect(JSON.stringify(op)).not.toContain('evil');
+    // the name is free again
+    t.supervisor.hooks.createFromZip = undefined;
+    t.supervisor.projectsBySlug.delete('hello');
+    expect((await t.call('POST', '/api/projects', upload())).status).toBe(202);
+  });
+
+  it('a path with control, bidi, zero-width, U+FEFF and U+2028 characters is escaped in the sentence and set as one span', async () => {
+    const t = setup();
+    const { id, path } = await waiting(t);
+    const nasty = 'a\u0007\u202e\u200b\ufeff\u2028b.yaml';
+    t.supervisor.hooks.createFromZip = async () => {
+      throw new ZipWorkspaceError('zip-invalid', 422, { code: 'zip-invalid', rule: 'duplicate', path: nasty });
+    };
+    await t.put(path, ZIP);
+    const op = (await t.opDone(id)) as CloudOperation;
+    expect(op.error!.message).toBe(`the .zip holds ${ZIP_SPAN_OPEN}${escapeSitePath(nasty)}${ZIP_SPAN_CLOSE} twice`);
+    expect(op.error!.message).not.toMatch(/[\u0007\u202e\u200b\ufeff\u2028]/);
+  });
+
+  it('a supervisor without the zip routes: the operation fails outdated before any upload (uploadUrl never set)', async () => {
+    const t = setup({ supervisor: fakeSupervisor({ synth: { name: 'My synth' } }, { preZip: true }) });
+    const r = await t.call('POST', '/api/projects', upload());
+    const op = (await t.opDone(r.json.operation.id)) as CloudOperation;
+    expect(op).toMatchObject({ state: 'failed', error: { code: 'outdated', message: 'your workspace runs an older halugraph that cannot unpack a .zip' } });
+    expect(op.uploadUrl).toBeUndefined();
+    expect(created(t).at(-1)).toEqual(['hello', 'refused', 'outdated (upload)']);
+    expect(servicesState(t.deps).uploads.size).toBe(0);
+  });
+
+  it('no PUT within 20 minutes of uploadUrl → upload-missing; the waiter is gone and the name free again', async () => {
+    const t = setup();
+    const { id, path } = await waiting(t);
+    t.deps.clock.advance(20 * 60_000 - 1);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(t.operations.get(id, 1)!.state).toBe('running');
+    t.deps.clock.advance(1);
+    const op = (await t.opDone(id)) as CloudOperation;
+    expect(op).toMatchObject({ state: 'failed', error: { code: 'upload-missing', message: 'the .zip did not arrive', hint: 'Try again, and keep the page open until the upload is done.' } });
+    expect(created(t).at(-1)).toEqual(['hello', 'failed', 'upload-missing (upload)']);
+    expect((await t.put(path, ZIP)).json.code).toBe('not-waiting');
+    expect((await t.call('POST', '/api/projects', upload())).status).toBe(202);
+  });
+
+  it('a broken or short body fails the upload (upload-failed); the name is free again', async () => {
+    const t = setup();
+    const { id, path } = await waiting(t, upload({ upload: { file: 'a.zip', bytes: 100 } }));
+    const r = await t.put(path, Buffer.alloc(60));
+    expect([r.status, r.json.code]).toEqual([400, 'upload-failed']);
+    const op = (await t.opDone(id)) as CloudOperation;
+    expect(op).toMatchObject({ state: 'failed', error: { code: 'upload-failed', message: 'the upload broke off (or ended before the size the dashboard announced)' } });
+    expect(created(t).at(-1)).toEqual(['hello', 'failed', 'upload-failed (upload)']);
+    expect(t.supervisor.calls.filter((c) => c.method === 'createFromZip')).toEqual([]);
+    expect((await t.call('POST', '/api/projects', upload())).status).toBe(202);
+  });
+
+  it('stopping the workspace while it waits cancels it (cancelled (upload)); the waiter is gone', async () => {
+    const t = setup();
+    const { id, path } = await waiting(t);
+    await t.workspaces.stop(1, 'user');
+    expect(t.operations.get(id, 1)).toMatchObject({ state: 'failed', error: { code: 'cancelled' } });
+    await vi.waitFor(() => expect(created(t).at(-1)).toEqual(['hello', 'failed', 'cancelled (upload)']));
+    expect((await t.put(path, ZIP)).json.code).toBe('not-waiting');
+  });
+
+  it('the audit start line that cannot be written refuses the create (503) and frees the slow-create slot', async () => {
+    const t = setup();
+    t.deps.audit.failIf = (e) => e.reason === 'started (upload)';
+    expect((await t.call('POST', '/api/projects', upload())).status).toBe(503);
+    t.deps.audit.failIf = null;
+    expect((await t.call('POST', '/api/projects', upload())).status).toBe(202);
+  });
+});
+
+describe.skipIf(skipWin)('New project from a .zip: the file name in the progress lines (spec §13.15)', () => {
+  it('is escaped like every name the gateway shows (a bidi override cannot turn the line around)', async () => {
+    const t = setup();
+    const file = 'evil‮gpj.zip';
+    const r = await t.call('POST', '/api/projects', { slug: 'hello', upload: { file, bytes: 5 } });
+    const id = r.json.operation.id as string;
+    await vi.waitFor(() => expect(t.operations.get(id, 1)).toMatchObject({ uploadUrl: `/_/api/operations/${id}/upload` }));
+    const put = await t.put(`/api/operations/${id}/upload`, Buffer.from('12345'));
+    expect(put.json.operation.progress).toBe(`Unpacking and checking ${escapeSitePath(file)}…`);
+    expect(put.json.operation.progress).not.toContain('‮');
   });
 });

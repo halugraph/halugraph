@@ -3,8 +3,9 @@
  * origin root — not under the project's base path): `me` (usage, workspace version), `restartWorkspace` and
  * `operation` (polling it), `previewHandoff` (the Preview frame's completion, spec §13.7 Preview access), and
  * *(Publishing, spec §13.13)* `publish`, `unpublishSite`, `setDefaultSite` and `rotatePreview` (the Publish dialog's
- * **Rotate preview link**). Same error semantics as the project API client (`ApiRequestError`); a 401 ends the cloud
- * session. Only used on a hosted page.
+ * **Rotate preview link**), and *(M7, zip; spec §13.15)* `downloadCheck` and `download` (the Download .zip dialog; the
+ * download itself is a navigation to the minted link, never fetched). Same error semantics as the project API client
+ * (`ApiRequestError`); a 401 ends the cloud session. Only used on a hosted page.
  */
 import type { ApiError } from '../../shared/api';
 import {
@@ -14,10 +15,13 @@ import {
   type CloudOperation,
   type CloudOperationResponse,
   type CloudPreviewHandoffRequest,
+  type CloudDownloadRequest,
+  type CloudDownloadResponse,
   type CloudPreviewHandoffResponse,
   type CloudProject,
   type CloudPublishRequest,
   type CloudSitesResponse,
+  type CloudZipCheckResponse,
 } from '../../shared/cloudApi';
 import { ApiRequestError, type FetchLike } from '../api/client';
 import { reportSessionEnd } from './session';
@@ -162,6 +166,17 @@ export function createCloudClient(options: CloudClientOptions = {}) {
     setDefaultSite: (projectId: string | null) => request<CloudSitesResponse>('POST', routePath('setDefaultSite'), { projectId }),
     /** *(spec §13.7)* `POST /_/api/projects/<slug>/preview/rotate {}` → `{project}`; a running project server restarts. */
     rotatePreview: (slug: string) => request<{ project: CloudProject }>('POST', routePath('rotatePreview', { slug })),
+    /**
+     * *(M7, zip; spec §13.15)* `POST /_/api/projects/<slug>/download/check {}` → what the `.zip` would hold (the dialog
+     * shape-checks it again, `zipCheckOf`).
+     */
+    downloadCheck: (slug: string) => request<CloudZipCheckResponse>('POST', routePath('downloadCheck', { slug })),
+    /**
+     * *(M7, zip)* `POST /_/api/projects/<slug>/download {history}` → `{url, file}`: a single-use link the page follows as
+     * a browser download (`ZipDownloadDialog` takes only `/_/api/downloads/<token>`). Only `history` is sent.
+     */
+    download: (slug: string, req: CloudDownloadRequest) =>
+      request<CloudDownloadResponse>('POST', routePath('download', { slug }), { history: req.history === true } satisfies CloudDownloadRequest),
   };
 }
 

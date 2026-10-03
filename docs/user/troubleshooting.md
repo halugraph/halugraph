@@ -330,6 +330,51 @@ link preview in a chat app, an agent — or a very old browser.
   refused at its next one. Reload it — while you are signed in it opens again by itself.
 * *This preview is asleep*: the project is not running. Open it in halugraph to wake it.
 
+## A download or an upload fails (halugraph.com)
+
+[Download .zip](cloud.md#download-zip) and [New project from a .zip](cloud.md#new-project-from-a-zip) say in
+their dialog why they stopped.
+
+**Download .zip…**
+
+* **"Too large: a download holds at most 200 000 files and 2 GB."** — uncheck **Include history (.git)** when the
+  dialog adds *Without history it fits.*; otherwise move big generated files out of the project (into folders
+  git ignores) or push it to GitHub instead.
+* **"Another download is still running."** — two downloads at a time; wait for one to finish.
+* **"Too many downloads — try again in <n> minutes."** — 20 downloads an hour.
+* **"Your downloads for today are used up (<limit> GB a day) — try again in <n> hours."** — the day's amount is
+  counted as the bytes arrive, so a download that was cut costs only what it sent.
+* **"Your workspace is starting — try again in a moment."**, **"Counting the files took too long — try again."**
+  — try again; a stopped workspace starts by itself.
+* **The browser says the download failed.** The download stopped on the way: the day's amount ran out while it
+  ran, it moved too slowly (less than 32 MB in 10 minutes), it ran longer than 6 hours, or the project was
+  renamed or moved to the trash meanwhile. A cut download is never a valid `.zip`: start it again. On a slow
+  connection, download without history.
+
+**Upload a .zip**
+
+* **"This file is <n> MB; an upload can be at most 95 MB."** — leave out `node_modules`, builds and other
+  generated folders (**Download .zip…** does), or push the project to GitHub and use **New project from GitHub**.
+* **"Choose a .zip file."** — only `.zip` files can be uploaded (not `.tar.gz`, `.7z` or `.rar`).
+* **"The upload broke off — check your connection and try again."**, **"the upload broke off (or ended before the
+  size the dashboard announced)"** or **"the .zip did not arrive"** — keep the page open until the dialog says
+  *Unpacking and checking …*: leaving it, or a connection that drops, ends the upload. An upload must finish
+  within 15 minutes.
+* **"the .zip holds no halugraph project …"** — a halugraph project has a `.hlg` file at its top (or in the one
+  folder at the top of the `.zip`).
+* **"the history in the .zip cannot be used …"** or **"… is larger than halugraph accepts"** — remove the `.git`
+  folder from the `.zip` to import the files without their history, or push the repository to GitHub and use
+  **New project from GitHub**.
+* **"the .zip is damaged …"**, **"… is password-protected"**, **"… compressed in a way halugraph does not
+  read"** — make the `.zip` again with **Download .zip…** or your system's *Compress*, without a password.
+* **"the .zip has a symbolic link halugraph does not unpack …"** — links in a project must point to files inside
+  it.
+* **"your workspace runs an older halugraph that cannot unpack a .zip"** — **Restart workspace** on the
+  dashboard, then try again.
+* **"another new project from a template or a .zip is still being made"** — one at a time; wait for it.
+* **Names with odd letters after the upload** — the `.zip` was made by a tool that does not store names as
+  UTF-8 (the dialog warned about the old DOS code page): make it with 7-Zip or **Download .zip…** instead.
+
 ## No sound
 
 * Browsers only allow sound after you **click** or press a key on the page. Apps with sound show a

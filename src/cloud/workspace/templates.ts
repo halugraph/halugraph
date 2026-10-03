@@ -171,8 +171,8 @@ export function classifyCloneFailure(stderr: string): ProjectError {
   return new ProjectError(502, `the template could not be fetched: ${gitErrorLine(stderr)}`, 'template-unavailable');
 }
 
-/** `git count-objects -v` → objects (loose + packed) and bytes (KiB × 1024); null when unreadable. */
-function countObjects(stdout: string): { objects: number; bytes: number } | null {
+/** `git count-objects -v` → objects (loose + packed) and bytes (KiB × 1024); null when unreadable. *(M7, zip)* Also the `.zip` import's step 5. */
+export function countObjects(stdout: string): { objects: number; bytes: number } | null {
   const v = new Map<string, number>();
   for (const line of stdout.split('\n')) {
     const m = /^([a-z-]+): (\d+)$/.exec(line.trim());
@@ -187,8 +187,10 @@ function countObjects(stdout: string): { objects: number; bytes: number } | null
  * The size of a commit's tree from `git ls-tree -r -t -l -z --full-tree <sha>` (records `<mode> <type> <oid> <size>\t<path>\0`;
  * `-t`: every folder too, at every path it is checked out at — a tree object reused at many paths costs one object but
  * as many folders), streamed: past `maxEntries` files and folders or `maxBlobBytes` of blobs it throws 413 (git is stopped).
+ * *(M7, zip)* Exported with plain limits for the `.zip` import's step 7 (HEAD's tree), which maps its 413 to
+ * `zip-too-large` · `history-tree` and its 422 to `zip-invalid` · `history-objects` (the messages to the journal only).
  */
-async function checkTreeSize(repo: string, sha: string, o: { env: NodeJS.ProcessEnv; config: readonly string[]; timeoutMs: number; signal?: AbortSignal; limits: TemplateLimits }): Promise<void> {
+export async function checkTreeSize(repo: string, sha: string, o: { env: NodeJS.ProcessEnv; config: readonly string[]; timeoutMs: number; signal?: AbortSignal; limits: { maxEntries: number; maxBlobBytes: number } }): Promise<void> {
   let pending = Buffer.alloc(0);
   let entries = 0;
   let blobBytes = 0;

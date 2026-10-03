@@ -245,7 +245,7 @@ for arm64, never pulled from a registry.
 from step 2 and the real users), the units (enabled, not started yet), and a
 `halugraph-cloud` command for the operator.
 
-`project_templates` lists what **New project → Template** offers besides the Empty project (spec §13.8 New project
+`project_templates` lists what **New project → Start from** offers besides the Empty project (spec §13.8 New project
 from a template). The shipped entry is **haluworld**, halugraph's public showcase
 (`https://github.com/halugraph/haluworld.git`); delete its three lines to offer only the Empty project. A `repo`
 that still holds a placeholder (`<…>`) keeps the gateway from starting (`"project_templates[0].repo" … still holds
@@ -711,15 +711,20 @@ afterwards.
 - [ ] Signed out, `https://halugraph.com/` shows what halugraph is, the editor screenshot and one **Sign in with
       GitHub** link, in the system's colour scheme from the first frame; the link pasted into Slack, X or Discord
       shows a card with the picture (spec §13.14).
-- [ ] Sign in with GitHub as the admin; the dashboard shows "halugraph.com keeps no backups — Push is your backup".
+- [ ] Sign in with GitHub as the admin; the dashboard shows "halugraph.com keeps no backups — Push or Download .zip is your backup."
 - [ ] `/_/admin/` shows the host, the ACL as loaded (valid, its SHA-256) and the audit log.
 - [ ] A user who is not in the ACL is refused; an edit of `acl.yaml` takes effect at the next sign-in, without a
       restart; removing a signed-in user ends their session and stops their workspace within 15 s.
 - [ ] Create a project, open it, edit and save; open a terminal tab.
-- [ ] New project → Template → haluworld (the real repository, cloned from GitHub inside the workspace): the dialog
+- [ ] New project → Start from → haluworld (the real repository, cloned from GitHub inside the workspace): the dialog
       shows the progress, then "Created <name>"; the project opens; in its terminal `git remote` prints nothing and
       `git log` shows haluworld's history plus the `.hlg` commit; the first Push asks where to send it (the push
       target picker).
+- [ ] Project archives (spec §13.15): the dashboard's ⋮ → **Download .zip…** and the project page's File → **Download
+      project as .zip…** download `<slug>-<yyyymmdd>-<hhmm>.zip`; unpacked (`unzip`, or Explorer's **Extract all**
+      below), `git status` shows the project's uncommitted changes and `.git/hooks` does not exist; New project → Start
+      from → Upload a .zip with that file makes a copy with the same history and no remote (see "Project archives on a
+      running install").
 - [ ] Claude Code signs in inside the workspace (its sign-in URL, the code pasted back) and Codex with
       `codex login --device-auth`.
 - [ ] OpenCode signs in inside the workspace with a device code: `opencode auth login` in a terminal tab (GitHub
@@ -913,6 +918,49 @@ kernel drops everything the workspace sends, the gateway's replies included; to 
 instead, `sudo tc qdisc del dev hlg<n> ingress` (the redirect) and `sudo tc qdisc del dev hlg<n> root` first, then the
 IFB.
 
+## Project archives on a running install
+
+Download .zip and New project → Start from → **Upload a .zip** (spec §13.15) come with the release: no package, unit,
+vhost, credential or configuration. **Release first**: the two optional `limits` keys (`max_zip_upload_mb`, 1 … 95,
+default 95; `download_gb_per_day`, 1 … 1000, default 10 — DEPLOY.md) are refused as unknown by an older release, so
+they go into `cloud.yaml` only once this release runs, and out again before a rollback. A workspace started before the
+release has no archive routes: its downloads and uploads end `outdated` ("your workspace runs an older halugraph …")
+until the user restarts it from the dashboard.
+
+**Checks by hand**, in a browser, as an ordinary user:
+
+- [ ] A project with an exec script (`tools/cmd/halugraph-client`), a commit and an uncommitted edit → the dashboard's ⋮
+      → Download .zip…: the dialog counts files and history, then **Download**; the file is `<slug>-<yyyymmdd>-<hhmm>.zip`.
+      On Linux or macOS: `unzip <file> -d /tmp/p && cd /tmp/p/<stem> && git status && git log --oneline | head` — the
+      same changes and commits as the workspace; `ls .git/hooks` fails (there are none); `git config --list --local`
+      shows only the format keys, remotes and branches.
+- [ ] **Windows, Explorer's Extract all** (the owner, once per release that touches `src/cloud/zip/`): right-click the
+      downloaded `.zip` → **Extract all** into a short folder (`C:\p`); every file is there, also names with non-Latin
+      letters; in Git Bash in `C:\p\<stem>`: `git config core.fileMode false`, then `git status` lists the same changes
+      as the workspace (a link arrives as a small text file holding its target, which `core.symlinks=false` expects);
+      `halugraph C:\p\<stem>` opens the project. `tar.exe -xf` is checked by the suite (`src/cloud/zip/unpack.test.ts`
+      through `scripts/win-test.mjs`), Explorer only by hand.
+- [ ] New project → Start from → Upload a .zip with that file (any name): "Uploading … %", then "Unpacking and
+      checking …", then the project; History shows the commits; the first Push asks where to send it.
+- [ ] A `.zip` whose `.claude/settings.json` was edited: the dialog ends with the agent-files warning; the project's
+      Agent panel shows the note until **Hide this note**.
+
+**What to measure** (spec §13.12's *(zip)* rows; write the answers into §13.12's table; nothing here needs root):
+
+- a 95 MiB `PUT` from a home connection through Cloudflare (the dashboard's upload of a 95 MiB `.zip`): does
+  Cloudflare buffer it before forwarding, and how long does it take (the 20-minute `PUT` deadline, the gateway's
+  15-minute request timeout);
+- whether the body reaches the origin with `Content-Length` or chunked (HTTP/2 to Cloudflare): the gateway's journal
+  line of the `PUT`;
+- an origin reset of a streaming download (stop the workspace mid-download from a second tab): does the browser report
+  a failed download, or does Cloudflare / Apache end the response cleanly (then docs/user gains "open the .zip once");
+- a download that pauses 100–120 s mid-stream (the first pass over a large project on a cold volume): cut by
+  Cloudflare or not;
+- time to the first byte and the throughput of a 2 GB download through Cloudflare and Apache;
+- the supervisor's first pass over a 200 000-entry project on a cold loop-mounted volume (the check's 95 s);
+- a delta-bomb `.zip` (the suite's `deltaBombPack`, `src/cloud/workspace/testZipFakes.ts`) uploaded into a real
+  workspace: the capped git dies, the supervisor, the agent and the project servers live.
+
 ## Demo setup without GitHub (`auth: password`)
 
 For a demo, halugraph signs users in with a login and a password instead of the GitHub App (spec §13.3 "Password
@@ -1022,9 +1070,12 @@ sudo halugraph-cloud acl check
 - [ ] Create a project, open it; Push asks where to push: a repository URL (`https://github.com/<you>/<repo>.git` or
       `git@github.com:<you>/<repo>.git`) → it fails with a hint to set up the credentials in a terminal of the workspace
       (above) → after that, Push lands on GitHub.
-- [ ] New project → Template → haluworld (unless the entry was deleted): the dialog shows the progress, then "Created
+- [ ] New project → Start from → haluworld (unless the entry was deleted): the dialog shows the progress, then "Created
       <name>"; the project opens; in its terminal `git remote` prints nothing and `git log` shows haluworld's history
       plus the `.hlg` commit; the first Push asks where to send it (a repository URL, as above).
+- [ ] The dashboard says "halugraph.com keeps no backups — Push or Download .zip is your backup."; ⋮ → **Download
+      .zip…** downloads the project; New project → Start from → Upload a .zip with that file makes a copy with the same
+      history (with `auth: password` the only way back to a project is a Push remote or this `.zip`).
 - [ ] A second user cannot see the first one's dashboard or projects (404).
 
 **Switching to GitHub later.** **Needs the host owner's approval.** Do steps 2 and 4 (the App and its credentials),
@@ -1079,7 +1130,8 @@ connects to wsd and reads `acl.yaml` as root, then drops to the data folder's ow
 profile that says another one is refused (the gateway can write the data folder, not the ACL); without one the CLI
 says the id came from the data folder.
 
-**Backups are not part of M7.** Push is every user's backup; the dashboard says so. Published sites
+**Backups are not part of M7.** Push or Download .zip is every user's backup; the dashboard says so ("halugraph.com
+keeps no backups — Push or Download .zip is your backup."). Published sites
 (`/var/lib/halugraph/sites/`) are not backed up either: they are copies of builds, which their owners can publish
 again. To copy them consistently, stop the gateway first, or copy `index.json` and `blocks.json` first and `v/` within
 5 minutes (an old version is deleted 5 minutes after a republish); a restore also needs `users/` (sites are keyed by

@@ -18,8 +18,8 @@ the app — no separate terminal window, no commands to copy.
 
 | file | what |
 |---|---|
-| `model.ts` | **pure**: options and labels (`AGENT_CLIS` = claude, codex, opencode; `isAgentCli` / `isChoice` derived from the lists), `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11; *(OpenCode)* `npm i -g opencode-ai@latest` for both), `outdatedSentence` (per agent), `parseAgentsAvailable` (defensive; keeps `firstPrompt`), *(OpenCode)* `offeredChoices` (the options listed), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `halugraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, `launchPhase`, and OpenCode's texts `OPENCODE_MODEL_NOTE` / `OPENCODE_TYPE_PROMPT` (exact, for the docs tests) |
-| `state.ts` | zustand `useLauncher`: the CLIs found (`refreshAgents`, `useAgentsAvailable`), the per-project pick (`useLauncherChoice`, `chooseLauncherOption`), the launch in progress (`startAgent`, `dismissLaunch`, `quickStartAgent`), `openAgentTerminal`, `useAgentTerminals` |
+| `model.ts` | **pure**: options and labels (`AGENT_CLIS` = claude, codex, opencode; `isAgentCli` / `isChoice` derived from the lists), `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11; *(OpenCode)* `npm i -g opencode-ai@latest` for both), `outdatedSentence` (per agent), `parseAgentsAvailable` (defensive; keeps `firstPrompt`), *(OpenCode)* `offeredChoices` (the options listed), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `halugraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, `launchPhase`, and OpenCode's texts `OPENCODE_MODEL_NOTE` / `OPENCODE_TYPE_PROMPT` (exact, for the docs tests); *(M7, zip)* `parseAgentFiles` (the answer's `agentFiles`, `asAgentFilesInfo`), `agentFilesNote` / `agentFilesNoteText` (the hosted note per CLI, in parts: paths escaped, at most 5, ", and N more"; the `unknown` variant), `AGENT_FILES_HIDE`, `AGENT_FILES_TUTORIAL` |
+| `state.ts` | zustand `useLauncher`: the CLIs found (`refreshAgents`, `useAgentsAvailable`), the per-project pick (`useLauncherChoice`, `chooseLauncherOption`), the launch in progress (`startAgent`, `dismissLaunch`, `quickStartAgent`), `openAgentTerminal`, `useAgentTerminals`; *(M7, zip)* `agentFiles` (from the same answer, `fetchAgentsAnswer`; kept on a failed check) and `dismissAgentFiles()` (**Hide this note**: `api.agentFilesDismiss()` with the terminal token, then a check with `?refresh=1`; a failure is a notification) |
 | `AgentLauncher.tsx` | `<AgentLauncher dense? />` (the card) and `<AgentTerminalButton />` |
 
 ## Behaviour
@@ -50,6 +50,18 @@ the app — no separate terminal window, no commands to copy.
   locally too: no `opencode.json` in the project (`halugraph init .`), an OpenCode older than the checked
   versions, no model set up (local: `/connect` / `opencode auth login`, then type the prompt; hosted: the sign-in
   with a device code) — joined by the server in that order.
+* *(M7, zip; spec §11.6)* **Imported agent files** (hosted pages only — `useHostedPage()`; locally the field is
+  ignored and every note is byte for byte `TRUST_NOTE`, tested against a literal copy): while
+  `GET /api/agents/available` carries `agentFiles` (the project was imported from a `.zip` or from GitHub with agent
+  files that differ from halugraph's own), the note under Start and the one in the progress are
+  `launcher-agent-files` instead of "It is your project, so choose …": *This project was imported from a .zip with
+  agent files that differ from halugraph's own: <up to 5 paths, each a code span>, and N more. They decide what your
+  agent may run without asking. Choose **Yes, I trust this folder** only if you trust them — for example, because you
+  changed them yourself.* (Codex: **1. Trust and continue**; OpenCode: it loads them as it starts — its model note
+  follows; `unknown`: "halugraph could not read which of this project's agent files differ from its own."). Under it
+  **Hide this note** (`agent-files-dismiss`). A note only: Start, Try again, **Do it for me**, the status bar's
+  Start agent and an agent tab's restart are unchanged. Tutorial step 10 (hosted) ends its trust sentence with
+  `AGENT_FILES_TUTORIAL` meanwhile (`TutorialOverlay` re-renders when `agentFiles` changes).
 * *(M7)* **The cloud session ended** (signed out, access removed, workspace stopped): Start is off and the card
   says why (`launcher-session-ended`, the session dialog's title); `startAgent` / `quickStartAgent` send nothing
   and show the session dialog again; `refreshAgents` checks nothing; the status bar has no **Start agent**.

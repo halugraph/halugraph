@@ -59,7 +59,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { SaveResponse } from '../shared/api';
+import type { AgentFilesInfo, SaveResponse } from '../shared/api';
 import type { AssetInfo, CompileRecord, FileChange, HostedInfo, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
@@ -123,6 +123,14 @@ export interface HostedStartOptions {
    * `HALUGRAPH_PLAYWRIGHT_VERSION` (the image's Playwright, `hostedPlaywrightVersion`) → `hosted.playwrightVersion`.
    */
   env?: NodeJS.ProcessEnv;
+  /**
+   * *(M7, zip; spec §11.6, §13.15 Agent files)* Reads the project's agent-files record (null: none) — the launcher's
+   * `GET /api/agents/available` then carries `agentFiles`. Set by the supervisor's project-server entry
+   * (src/cloud/workspace/projectServer.ts); a local server never has it.
+   */
+  agentFiles?: (root: string) => Promise<AgentFilesInfo | null>;
+  /** *(M7, zip)* Removes the record (Hide this note: `POST /api/agents/agent-files/dismiss`). */
+  dismissAgentFiles?: (root: string) => Promise<void>;
 }
 
 /**
@@ -662,8 +670,17 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let hubRef: WsHub | null = null;
   // *(M7)* hosted: Codex without its own sandbox unless `native`, and the sign-in hints (Codex's device auth,
   // *(OpenCode)* OpenCode's sign-in while no model is set up — spec §13.4); both modes: the project root (§11.6)
+  // *(M7, zip)* hosted: the agent-files record of an imported project (spec §11.6), bound to this root
+  const readAgentFiles = hosted?.agentFiles;
+  const dismissAgentFiles = hosted?.dismissAgentFiles;
   const launcher = hosted
-    ? agentLauncher({ codexArgs: hosted.codexSandbox === 'none' ? CODEX_HOSTED_SANDBOX_ARGS : [], loginHints: true, projectRoot: root })
+    ? agentLauncher({
+        codexArgs: hosted.codexSandbox === 'none' ? CODEX_HOSTED_SANDBOX_ARGS : [],
+        loginHints: true,
+        projectRoot: root,
+        ...(readAgentFiles ? { agentFiles: () => readAgentFiles(root) } : {}),
+        ...(dismissAgentFiles ? { dismissAgentFiles: () => dismissAgentFiles(root) } : {}),
+      })
     : agentLauncher({ projectRoot: root });
   const app = createApp({
     ops,

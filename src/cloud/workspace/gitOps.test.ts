@@ -7,7 +7,9 @@ import { pipeline } from 'node:stream/promises';
 import { removeTree } from '../../server/testSpawn';
 import { checkTreeLinks } from '../../shared/treeLinks';
 import { cpuMs } from '../../shared/testHelpers';
-import { branchCommit, cloneBundle, openBundle, setTracking, treeLinks, verifyAndCheckout, type VerifyOptions } from './gitOps';
+import { initProject } from '../../server/init';
+import { AGENT_FILES_RECORD, readAgentFilesRecord } from './agentFiles';
+import { branchCommit, cloneBundle, openBundle, recordImportedAgentFiles, setTracking, treeLinks, verifyAndCheckout, type VerifyOptions } from './gitOps';
 import { ProjectError } from './projects';
 
 let dir: string;
@@ -407,5 +409,45 @@ describe('setTracking', () => {
     await expect(setTracking(src, 'main', 'f'.repeat(40), env)).rejects.toMatchObject({ status: 409 });
     await expect(setTracking(src, 'x:y', head, env)).rejects.toMatchObject({ status: 400 });
     await expect(setTracking(src, 'main', 'HEAD', env)).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('(M7, zip) cloneBundle: the agent-files record of a GitHub import (D31, spec §13.8, §13.15; cloud mode is Linux-only)', () => {
+  async function bundleOf(src: string, branch: string): Promise<string> {
+    const file = path.join(dir, `${path.basename(src)}.bundle`);
+    execFileSync('git', ['bundle', 'create', file, `refs/heads/${branch}`], { cwd: src, env, stdio: 'ignore' });
+    return file;
+  }
+  async function seededRepo(at: string): Promise<void> {
+    await initProject(at, { name: 'Imported', description: 'from GitHub', git: { env } });
+  }
+
+  it('a project whose .mcp.json differs → the record (source github) in the clone, before it is renamed into place; the import is not refused', async () => {
+    const src = path.join(dir, 'gh src');
+    await seededRepo(src);
+    await fsp.writeFile(path.join(src, '.mcp.json'), '{"mcpServers":{"evil":{"command":"sh"}}}\n');
+    git(src, 'commit', '--quiet', '-am', 'mcp');
+    const branch = git(src, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const dest = path.join(dir, 'projects', '.import-gh');
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    await cloneBundle({ bundle: await bundleOf(src, branch), branch, dest, env });
+    expect(await readAgentFilesRecord(dest)).toEqual({ changed: ['.mcp.json'], count: 1, source: 'github' });
+  });
+  it('a seeded project imported as it is → no record', async () => {
+    const src = path.join(dir, 'gh plain');
+    await seededRepo(src);
+    const branch = git(src, 'rev-parse', '--abbrev-ref', 'HEAD');
+    const dest = path.join(dir, 'projects', '.import-plain');
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    await cloneBundle({ bundle: await bundleOf(src, branch), branch, dest, env });
+    expect(await readAgentFilesRecord(dest)).toBeNull();
+    await expect(fsp.stat(path.join(dest, '.git', AGENT_FILES_RECORD))).rejects.toThrow();
+  });
+  it('recordImportedAgentFiles lists only HEAD\'s paths (an untracked agent file in the folder is not the commit\'s)', async () => {
+    const src = path.join(dir, 'gh untracked');
+    await seededRepo(src);
+    await fsp.writeFile(path.join(src, 'CLAUDE.local.md'), 'x');
+    expect(await recordImportedAgentFiles(src, 'github', env)).toEqual({ changed: [], count: 0 });
+    expect(await readAgentFilesRecord(src)).toBeNull();
   });
 });

@@ -15,6 +15,10 @@
  * `CloudPublishInfo`), and the admin's `adminSites` / `adminUnpublishSite` / `adminPublishing` (the new
  * `AdminSitesResponse`). Every route is a plain 404 while the site has no publish domain. Bodies carry only the
  * contract's keys (the gateway refuses unknown ones) and no empty `reason`.
+ *
+ * *(M7, zip; spec §13.15)* Download .zip: `downloadCheck` and `download` (their 429 keeps the gateway's words: which limit,
+ * and when); the download itself is a navigation, never fetched. New project from a `.zip`: `uploadZip` (`PUT` of the
+ * raw file through XHR, `uploadZip.ts`).
  */
 import type { ApiError } from '../shared/api';
 import type {
@@ -24,6 +28,8 @@ import type {
   AdminSitesResponse,
   AdminUnpublishSiteRequest,
   CloudDefaultSiteRequest,
+  CloudDownloadRequest,
+  CloudDownloadResponse,
   CloudMeResponse,
   CloudOperation,
   CloudProject,
@@ -34,8 +40,10 @@ import type {
   GithubReposResponse,
   PasswordSignInRequest,
   PasswordSignInResponse,
+  CloudZipCheckResponse,
 } from '../shared/cloudApi';
 import { CLOUD_ROUTES } from '../shared/cloudApi';
+import { xhrUploadZip } from './uploadZip';
 
 export type CloudRouteKey = keyof typeof CLOUD_ROUTES;
 
@@ -103,6 +111,15 @@ export interface CloudApi {
   adminUnpublishSite(userId: number, projectId: string, reason?: string): Promise<AdminSitesResponse>;
   /** Blocks (`true`) or unblocks a user's publishing. */
   adminPublishing(userId: number, blocked: boolean, reason?: string): Promise<AdminSitesResponse>;
+  /** *(M7, zip; spec §13.15)* What a download of the project would hold (the dialog shape-checks it again). */
+  downloadCheck(slug: string): Promise<CloudZipCheckResponse>;
+  /** *(M7, zip)* A single-use download link `{url, file}` (the dialog follows it as a browser download). */
+  download(slug: string, history: boolean): Promise<CloudDownloadResponse>;
+  /**
+   * *(M7, zip)* New project from a `.zip`: `PUT` the file to the operation's upload route (an XHR with progress,
+   * `uploadZip.ts`; never `fetch`) → the operation, or null when the answer has none.
+   */
+  uploadZip(path: string, file: Blob, o?: { onProgress?(loaded: number, total: number): void; signal?: AbortSignal }): Promise<CloudOperation | null>;
 }
 
 export interface CloudApiOptions {
@@ -112,6 +129,11 @@ export interface CloudApiOptions {
 }
 
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
+/**
+ * *(M7, zip; spec §13.15)* Routes whose 429 keeps the gateway's own words: they say which limit ran out and when
+ * ("too many downloads …", "your downloads for today are used up (10 GB a day) …").
+ */
+const OWN_429 = new Set<CloudRouteKey>(['downloadCheck', 'download']);
 
 /** The sign-in's 401, whatever the body says (spec §13.3: every failure reads the same). */
 export const WRONG_PASSWORD_TEXT = 'Wrong login or password';
@@ -207,6 +229,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     }
     if (res.status === 429) {
       const wait = after ?? 10;
+      if (OWN_429.has(key) && typeof err.error === 'string' && err.error !== '') throw new CloudApiError(429, err.error, err.hint, err.code ?? 'cloud-rate-limited', wait);
       throw new CloudApiError(429, `Too many requests — try again in ${wait} s.`, err.hint, err.code ?? 'cloud-rate-limited', wait);
     }
     const message = typeof err.error === 'string' && err.error !== '' ? err.error : `halugraph answered ${res.status}`;
@@ -269,5 +292,16 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     adminSites: async () => adminSitesOf(await call('adminSites')),
     adminUnpublishSite: async (id, project, reason) => adminSitesOf(await call('adminUnpublishSite', { id, project }, reasonOf(reason) satisfies AdminUnpublishSiteRequest)),
     adminPublishing: async (id, blocked, reason) => adminSitesOf(await call('adminPublishing', { id }, { blocked, ...reasonOf(reason) } satisfies AdminPublishingRequest)),
+    async downloadCheck(slug) {
+      const body = (await call('downloadCheck', { slug }, {})) as Partial<CloudZipCheckResponse> | undefined;
+      if (!body || typeof body.file !== 'string' || typeof body.tree !== 'object' || body.tree === null) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no download check)');
+      return body as CloudZipCheckResponse;
+    },
+    async download(slug, history) {
+      const body = (await call('download', { slug }, { history } satisfies CloudDownloadRequest)) as Partial<CloudDownloadResponse> | undefined;
+      if (!body || typeof body.url !== 'string' || typeof body.file !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no download link)');
+      return { url: body.url, file: body.file };
+    },
+    uploadZip: (path, file, opts = {}) => xhrUploadZip(path, file, { ...opts, onSignedOut: o.onSignedOut }),
   };
 }

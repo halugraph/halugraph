@@ -106,7 +106,8 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
       await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
       expect(f.started[0].templates).toEqual(DEV_TEMPLATES);
       expect(f.started[0].templates).not.toBe(DEV_TEMPLATES); // a copy: the harness may not change the constant
-      expect(f.out).toContain('  Template: haluworld — New project → Template (a sample this dev server serves; the real one is on GitHub)');
+      expect(f.out).toContain('  Template: haluworld — New project → Start from (a sample this dev server serves; the real one is on GitHub)');
+      expect(f.out.join('\n')).not.toContain('New project → Template');
       // every value of the banner starts in the same column
       const labelled = f.out.filter((l) => /^ {2}[A-Z][A-Za-z ]*:/.test(l));
       expect(labelled.length).toBeGreaterThanOrEqual(5);

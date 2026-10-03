@@ -211,6 +211,13 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     expect(trust).toMatch(/which one is selected/i);
   });
 
+  // *(M7, zip; spec §11.6)* an imported project's agent files on halugraph.com: one sentence, pointing to cloud.md
+  it('the trust section points to halugraph.com’s note for imported agent files', () => {
+    const trust = plain(section(page(), /^The first time: trust the folder$/));
+    expect(trust).toContain("on halugraph.com, a project imported from a .zip or from GitHub with agent files that differ from halugraph's own gets a note instead");
+    expect(section(page(), /^The first time: trust the folder$/)).toContain('(cloud.md#the-agent-in-your-workspace)');
+  });
+
   it("quotes Codex's fallback command from the project's .codex/config.toml", () => {
     const config = source('templates/project/_codex/config.toml');
     const fallback = /^#\s+(codex -s workspace-write .*)$/m.exec(config)?.[1];

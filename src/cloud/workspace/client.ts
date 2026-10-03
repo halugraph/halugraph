@@ -17,6 +17,15 @@
  * `SiteArchiveFailure`s (a `SiteArchiveError`); the supervisor's free text (`error`) travels only as `journal`, for the
  * gateway's journal, never into a page, a toast or the audit log. Any other refusal (the project is gone: 404
  * `not-found`) is a `SupervisorError`.
+ *
+ * *(M7, zip; spec §13.15)* Project archives: `zipProbe` (`GET /control/zip` → true; 404 → false), `zipCheck` (95 s,
+ * `asZipCheck`), `zip` (copies `bundle`: exactly `application/zip`, through a byte limit of the content limit + 512 MiB),
+ * `saveUpload` (the raw body with `Content-Length: bytes`; the answer's id and size checked), `createFromZip` (waits 7
+ * minutes; the project and `asZipWarnings`). Every request is checked before it is sent (slug, stem, upload id, file
+ * name, size: 400). Every refusal is a `ZipWorkspaceFailure` (a `ZipWorkspaceError`): a structured one (`zip-too-large`,
+ * `zip-invalid`, `not-a-project`, `history-unavailable`) only with a valid `asZipRefusal` — else an invalid answer —, a
+ * 404 / 405 without a `code` → `outdated` (503), a code of the shared list kept, any other → `failed`; the supervisor's
+ * free text travels only as `journal`.
  */
 import http from 'node:http';
 import { Transform, type Readable } from 'node:stream';
@@ -25,7 +34,8 @@ import { isValidBranchName, isValidSlug } from '../../shared/cloudNames';
 import { isCompileIdText } from '../../shared/compileIds';
 import { MAX_SITE_PATH_TOTAL_BYTES, asSiteRefusal, type SiteRefusal } from '../../shared/sitePaths';
 import type { GitPullResult, GitRemoteInfo } from '../../shared/api';
-import { SiteArchiveError, type SiteArchiveErrorCode, type SiteArchiveRequest, type SupervisorActivity, type SupervisorClient, type SupervisorProject, type SupervisorStartOptions } from '../contracts';
+import { SiteArchiveError, ZipWorkspaceError, type SiteArchiveErrorCode, type SiteArchiveRequest, type SupervisorActivity, type SupervisorClient, type SupervisorProject, type SupervisorStartOptions, type SupervisorZipCreate } from '../contracts';
+import { ZIP_DOWNLOAD_LIMITS, ZIP_HISTORY_LIMITS, ZIP_RULES, ZIP_STEM_RE, ZIP_STREAM_LIMITS, asZipRefusal, asZipWarnings, type ZipRefusalInfo } from '../../shared/zipRules';
 import { templateRepoProblem } from '../templateRepo';
 import {
   BUNDLE_CONTENT_TYPE,
@@ -33,7 +43,12 @@ import {
   MAX_SITE_HEADER_BYTES,
   MAX_SITE_REFUSAL_BYTES,
   SITE_ARCHIVE_CONTENT_TYPE,
+  MAX_ZIP_REFUSAL_BYTES,
+  MAX_ZIP_UPLOAD_BYTES,
+  UPLOAD_ID_RE,
   WORKSPACE_KEY_HEADER,
+  ZIP_CONTENT_TYPE,
+  asZipCheck,
   asGitPullResult,
   asGitRemoteInfo,
   asSupervisorActivity,
@@ -112,6 +127,47 @@ export function siteArchiveRefusal(status: number, body: unknown): SiteArchiveFa
   return errorFrom(status, body);
 }
 
+/** *(M7, zip)* A refused zip request (`ZipWorkspaceError`), with the supervisor's free text as `journal` (never shown). */
+export class ZipWorkspaceFailure extends ZipWorkspaceError {
+  constructor(
+    code: string,
+    status: number,
+    refusal?: ZipRefusalInfo,
+    readonly journal?: string,
+  ) {
+    super(code, status, refusal);
+  }
+}
+
+/** The codes a zip refusal keeps as they are (the template routes' and the upload's); any other becomes `failed`. */
+const ZIP_SHARED_CODES: readonly string[] = ['busy', 'exists', 'full', 'timeout', 'cancelled', 'not-found', 'bad-request', 'upload-missing', 'upload-failed'];
+
+/** A zip route's refusal (status + its JSON, null when it was no JSON or too large) → the error to throw. */
+export function zipRefusal(status: number, body: unknown): ZipWorkspaceFailure | SupervisorError {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return invalid(`zip status ${status}`);
+  const b = body as Record<string, unknown>;
+  const journal = typeof b.error === 'string' ? b.error.slice(0, 1000) : undefined;
+  if (b.code === undefined && (status === 404 || status === 405)) return new ZipWorkspaceFailure('outdated', 503, undefined, journal);
+  if (typeof b.code === 'string' && Object.prototype.hasOwnProperty.call(ZIP_RULES, b.code)) {
+    const r = asZipRefusal(b);
+    if (!r || r.code !== b.code) return invalid('zip refusal');
+    return new ZipWorkspaceFailure(r.code, status, r, journal);
+  }
+  if (typeof b.code === 'string' && ZIP_SHARED_CODES.includes(b.code)) return new ZipWorkspaceFailure(b.code, status, undefined, journal);
+  return new ZipWorkspaceFailure('failed', status >= 400 && status < 600 ? status : 502, undefined, journal);
+}
+
+/** A file name an upload may carry (spec §13.15 API 1): 1–255 characters ending in `.zip`, no control character, `/` or `\`. */
+export function isUploadFileName(v: unknown): v is string {
+  // eslint-disable-next-line no-control-regex
+  return typeof v === 'string' && v.length >= 1 && v.length <= 255 && /\.zip$/i.test(v) && !/[\u0000-\u001f\u007f/\\]/.test(v);
+}
+
+/** A zip download's answer is cut past this many bytes: the content limit plus the slack (headers, the directory). */
+export const ZIP_STREAM_BYTE_LIMIT = ZIP_DOWNLOAD_LIMITS.bytes + ZIP_STREAM_LIMITS.slackBytes;
+/** How long the gateway waits for a check (spec §13.15: 504 after 95 s). */
+export const ZIP_CHECK_TIMEOUT_MS = 95_000;
+
 const MAX_HEADER_BYTES = 16 * 1024;
 /** A create from a template waits this long: the supervisor's own budget is 5 minutes (spec §13.8). */
 export const TEMPLATE_TIMEOUT_MS = 7 * 60_000;
@@ -147,9 +203,47 @@ function byteLimit(max: number): Transform {
   });
 }
 
+/** A JSON body of at most `max` bytes (null when it is larger, no JSON, or the connection broke). */
+function readSmallJson(res: http.IncomingMessage, max: number): Promise<unknown> {
+  return new Promise((resolve) => {
+    if (!/^application\/json\b/i.test(String(res.headers['content-type'] ?? ''))) {
+      res.resume();
+      return resolve(null);
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const finish = (v: unknown): void => {
+      if (!done) {
+        done = true;
+        resolve(v);
+      }
+    };
+    res.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > max) {
+        res.destroy();
+        finish(null);
+      } else chunks.push(c);
+    });
+    res.on('end', () => {
+      try {
+        finish(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))));
+      } catch {
+        finish(null);
+      }
+    });
+    res.on('close', () => finish(null));
+    res.on('error', () => finish(null));
+  });
+}
+
 interface RequestOptions {
   json?: unknown;
   body?: Readable;
+  /** *(M7, zip)* The body's content type (default the bundle's) and length (default none: chunked). */
+  bodyType?: string;
+  bodyLength?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -168,7 +262,10 @@ export function createSupervisorClient(o: SupervisorClientOptions): SupervisorCl
         payload = Buffer.from(JSON.stringify(r.json));
         headers['content-type'] = 'application/json';
         headers['content-length'] = String(payload.length);
-      } else if (r.body) headers['content-type'] = BUNDLE_CONTENT_TYPE;
+      } else if (r.body) {
+        headers['content-type'] = r.bodyType ?? BUNDLE_CONTENT_TYPE;
+        if (r.bodyLength !== undefined) headers['content-length'] = String(r.bodyLength);
+      }
       else if (method !== 'GET') {
         headers['content-type'] = 'application/json';
         headers['content-length'] = '0';
@@ -430,6 +527,98 @@ export function createSupervisorClient(o: SupervisorClientOptions): SupervisorCl
         })
         .finally(() => signal.removeEventListener('abort', onAbort));
       return limited;
+    },
+    // ---- (M7, zip) Project archives ------------------------------------------------------------------
+    async zipProbe() {
+      const { res, clear } = await send('GET', '/control/zip', {});
+      clear();
+      const status = res.statusCode ?? 0;
+      const body = await readSmallJson(res, maxJson);
+      if (status === 404) return false;
+      if (status !== 200) throw errorFrom(status, body);
+      const zip = (body as { zip?: unknown } | null)?.zip;
+      if (zip !== 1) throw invalid('zip probe');
+      return true;
+    },
+    async zipCheck(slug, signal) {
+      checkSlug(slug);
+      const { res, clear } = await send('POST', p(slug, '/zip/check'), { json: {}, signal, timeoutMs: Math.max(timeoutMs, ZIP_CHECK_TIMEOUT_MS) });
+      clear();
+      const status = res.statusCode ?? 0;
+      const body = await readSmallJson(res, MAX_ZIP_REFUSAL_BYTES);
+      if (status !== 200) throw zipRefusal(status, body);
+      const check = asZipCheck(body);
+      if (!check) throw invalid('zip check');
+      return check;
+    },
+    async zip(slug, o, signal) {
+      checkSlug(slug);
+      if (typeof o?.history !== 'boolean' || typeof o.folder !== 'string' || !ZIP_STEM_RE.test(o.folder)) throw new SupervisorError(400, 'invalid zip request', 'bad-request');
+      const { res, clear } = await send('POST', p(slug, '/zip'), { json: { history: o.history, folder: o.folder }, signal, timeoutMs: Math.max(timeoutMs, 120_000) });
+      clear();
+      const status = res.statusCode ?? 0;
+      const type = String(res.headers['content-type'] ?? '');
+      if (status !== 200 || type !== ZIP_CONTENT_TYPE) {
+        if (status >= 400 && status < 600 && /^application\/json\b/i.test(type)) throw zipRefusal(status, await readSmallJson(res, MAX_ZIP_REFUSAL_BYTES));
+        res.destroy();
+        throw invalid(`zip status ${status}${status === 200 ? `, ${type.slice(0, 60) || 'no content type'}` : ''}`);
+      }
+      const limited = byteLimit(ZIP_STREAM_BYTE_LIMIT);
+      const onAbort = (): void => {
+        limited.destroy(new SupervisorError(499, 'the request was cancelled', 'aborted'));
+        res.destroy();
+      };
+      if (signal.aborted) onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      res.on('aborted', () => limited.destroy(new SupervisorError(502, 'the workspace aborted the .zip', 'unreachable')));
+      limited.on('close', () => {
+        if (!res.destroyed) res.destroy();
+      });
+      pipeline(res, limited)
+        .catch((err: unknown) => {
+          if (!limited.destroyed) limited.destroy(err instanceof Error ? err : new Error(String(err)));
+        })
+        .finally(() => signal.removeEventListener('abort', onAbort));
+      return limited;
+    },
+    async saveUpload(body, bytes, signal) {
+      if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_ZIP_UPLOAD_BYTES) {
+        body.destroy();
+        throw new SupervisorError(400, 'invalid upload size', 'bad-request');
+      }
+      const { res, clear } = await send('POST', '/control/uploads', { body, bodyType: ZIP_CONTENT_TYPE, bodyLength: bytes, signal, timeoutMs: 20 * 60_000 });
+      try {
+        const status = res.statusCode ?? 0;
+        const json = await readSmallJson(res, MAX_ZIP_REFUSAL_BYTES);
+        if (status !== 200) throw zipRefusal(status, json);
+        const b = json as { upload?: unknown; bytes?: unknown } | null;
+        if (typeof b?.upload !== 'string' || !UPLOAD_ID_RE.test(b.upload) || b.bytes !== bytes) throw invalid('upload');
+        return { upload: b.upload, bytes };
+      } finally {
+        clear();
+      }
+    },
+    async createFromZip(r: SupervisorZipCreate, signal) {
+      checkSlug(r.slug);
+      if (typeof r.upload !== 'string' || !UPLOAD_ID_RE.test(r.upload) || !isUploadFileName(r.file)) throw new SupervisorError(400, 'invalid zip project request', 'bad-request');
+      if ((r.name !== undefined && (typeof r.name !== 'string' || r.name.length > 200)) || (r.description !== undefined && (typeof r.description !== 'string' || r.description.length > 10_000))) {
+        throw new SupervisorError(400, 'invalid zip project request', 'bad-request');
+      }
+      const json = { slug: r.slug, ...(r.name !== undefined ? { name: r.name } : {}), ...(r.description !== undefined ? { description: r.description } : {}), upload: r.upload, file: r.file };
+      const { res, clear } = await send('POST', '/control/projects/zip', { json, signal, timeoutMs: Math.max(timeoutMs, ZIP_HISTORY_LIMITS.clientWaitMs) });
+      try {
+        const status = res.statusCode ?? 0;
+        const body = await readSmallJson(res, maxJson);
+        if (status !== 200) throw zipRefusal(status, body);
+        const made = project(body, r.slug);
+        const warnings = asZipWarnings((body as { warnings?: unknown }).warnings);
+        // how many there were before the workspace's cap: a whole number above the list's length, else dropped
+        const total = (body as { warningsTotal?: unknown }).warningsTotal;
+        const more = typeof total === 'number' && Number.isSafeInteger(total) && total > warnings.length ? { warningsTotal: total } : {};
+        return warnings.length > 0 ? { ...made, warnings, ...more } : made;
+      } finally {
+        clear();
+      }
     },
     async pull(slug, branch, bundle, signal): Promise<GitPullResult> {
       checkSlug(slug);

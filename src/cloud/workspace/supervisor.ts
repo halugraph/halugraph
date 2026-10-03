@@ -31,8 +31,21 @@
  * `rule`, the numbers, an escaped path); its 404s always carry a `code`, so a 404 without one means a supervisor older
  * than the route (the gateway's `outdated`).
  *
- * On SIGTERM (and `POST /control/shutdown`) every running template clone is stopped (git's process group killed, the
- * staging folder removed) and every project server is stopped in parallel, then it exits.
+ * *(M7, zip; spec §13.15)* Project archives: `GET /control/zip` → `{zip: 1}`; `POST /control/projects/<slug>/zip/check
+ * {}` (projectZip.ts `checkProject`); `POST /control/projects/<slug>/zip {history, folder}` streams the `.zip`
+ * (`streamProject`: the headers and the top folder at once, backpressure, at most 2 streams — 409 `busy`; a request
+ * takes its slot before the history check —, the reading stops when the request closes; a rename or a trash of the
+ * slug aborts its streams first, also one still in its history check: cut before the first byte); `POST /control/uploads`
+ * saves a raw `.zip` (`application/zip`, ≤ 95 MiB) to `~/.halugraph-tmp/upload-XXXXXX/in.zip` (0600; a failed or cut
+ * save removes its folder at once; unclaimed uploads go after 15 minutes and at start); `POST /control/projects/zip
+ * {slug, name?, description?, upload, file}` makes the project (projects.ts `createFromZip`, zipImport.ts) under the
+ * slug's lock in `~/projects/.upload-<slug>-<12 hex>` and removes the upload in every case. While a template or a `.zip`
+ * makes a project its name is taken (`making`). Refusals of the codec are structured JSON (`{error, code, rule, …}`:
+ * `zip-too-large` 413, `zip-invalid` / `not-a-project` 422, `history-unavailable` 409); the free text is for the
+ * gateway's journal only.
+ *
+ * On SIGTERM (and `POST /control/shutdown`) every running template clone and `.zip` import is stopped (git's process
+ * group killed, the staging folder removed) and every project server is stopped in parallel, then it exits.
  */
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -59,7 +72,10 @@ import {
   MAX_BUNDLE_BYTES,
   MAX_CONTROL_BODY_BYTES,
   MAX_RUNNING_PROJECTS_CAP,
+  MAX_ZIP_UPLOAD_BYTES,
   SITE_ARCHIVE_CONTENT_TYPE,
+  UPLOAD_ID_RE,
+  ZIP_CONTENT_TYPE,
   USAGE_MAX_AGE_MS,
   WORKSPACE_KEY_HEADER,
   asActivityResponse,
@@ -79,6 +95,11 @@ import {
 import { proxyHttp, proxyUpgrade, writeRawResponse } from './proxy';
 import { SiteArchiveRefused, planSiteArchive, writeSiteArchive } from './siteArchive';
 import type { TemplateLimits } from './templates';
+import { ZIP_STEM_RE, ZIP_STREAM_LIMITS, type ZipWarning } from '../../shared/zipRules';
+import { ZipRefusal } from '../zip/types';
+import { isUploadFileName } from './client';
+import { DEFAULT_ZIP_CODEC, DOWNLOAD_LIMITS, checkProject, historyProblemOf, streamProject, type DownloadLimits, type StreamHooks, type ZipCodec } from './projectZip';
+import type { ZipImportCodec, ZipImportLimits } from './zipImport';
 import { ProjectRunner, type CommandFor, type ProjectServerSpec, type RunningProject } from './runner';
 import { CachedMeasure, walkUsage } from './usage';
 import { isInside } from '../../server/paths';
@@ -116,6 +137,30 @@ export interface SupervisorOptions {
   onShutdown?: () => void;
   /** The bounds of a template clone (default `TEMPLATE_LIMITS`; tests lower them). */
   templateLimits?: Partial<TemplateLimits>;
+  /** *(M7, zip)* The codec of a download (default `src/cloud/zip/`; tests: a writer of their own). */
+  zipCodec?: Partial<ZipCodec>;
+  /** *(M7, zip)* The codec of an import (default `src/cloud/zip/`; tests: a fake reader and extractor). */
+  zipImportCodec?: ZipImportCodec;
+  /** *(M7, zip)* Limits of a download and of an import (tests lower them). */
+  downloadLimits?: Partial<DownloadLimits>;
+  zipImportLimits?: Partial<ZipImportLimits>;
+  /** *(M7, zip)* Test hooks of every download stream. */
+  zipHooks?: StreamHooks;
+  /** *(M7, zip)* The largest upload saved (default `MAX_ZIP_UPLOAD_BYTES`, 95 MiB). */
+  maxUploadBytes?: number;
+  /** *(M7, zip)* An unclaimed upload is removed after this long (default 15 minutes), checked every `uploadSweepMs` (1 minute). */
+  uploadKeepMs?: number;
+  uploadSweepMs?: number;
+  /** *(M7, zip)* Tests: how an upload's `in.zip` is opened (default: created 0600, `wx`) — a full disk is injected here. */
+  openUploadFile?: (file: string) => Writable;
+}
+
+/** *(M7, zip)* An unclaimed upload is removed after 15 minutes (spec §13.15 In the workspace). */
+export const UPLOAD_KEEP_MS = 15 * 60_000;
+
+/** *(M7, zip)* The HTTP status of a structured `.zip` refusal. */
+export function zipRefusalStatus(code: string): number {
+  return code === 'zip-too-large' ? 413 : code === 'history-unavailable' ? 409 : 422;
 }
 
 /** How long a shutdown waits for running template clones to stop and clean up. */
@@ -209,8 +254,11 @@ function localJson(port: number, method: string, urlPath: string, body: unknown,
 
 /** The private folder of the home that holds bundles while a pull or an import reads them (never the /tmp tmpfs). */
 export const BUNDLE_TMP_DIR = '.halugraph-tmp';
-/** The temp folders `bundleTmpDir` makes inside it (`mkdtemp` adds six characters); only these are swept at start. */
-const BUNDLE_TMP_RE = /^bundle-[A-Za-z0-9]{6}$/;
+/**
+ * The temp folders made inside it (`mkdtemp` adds six characters): bundles, *(M7, zip)* uploads (`upload-XXXXXX`) and an
+ * import's scratch folders (`ignore-XXXXXX`); only these are swept at start.
+ */
+const BUNDLE_TMP_RE = /^(?:bundle|upload|ignore)-[A-Za-z0-9]{6}$/;
 
 const openBundleFile = (file: string): Writable => fs.createWriteStream(file, { mode: 0o600, flags: 'wx' });
 
@@ -357,12 +405,22 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   /** Aborted when the supervisor closes: running template clones stop (and remove their staging folders). */
   const closingSignal = new AbortController();
   const clones = new Set<Promise<unknown>>();
-  /** The names template clones are being made into (taken until the clone ends, see the module header). */
-  const cloning = new Set<string>();
+  /** The names template clones and `.zip` imports are being made into (taken until they end, see the module header). */
+  const making = new Map<string, 'template' | 'upload'>();
   const refuseCloning = (...slugs: string[]): void => {
-    const slug = slugs.find((s) => cloning.has(s));
-    if (slug !== undefined) throw new ProjectError(409, `a project named "${slug}" is being made from a template`, 'exists', 'Choose another name.');
+    const slug = slugs.find((s) => making.has(s));
+    if (slug !== undefined) throw new ProjectError(409, `a project named "${slug}" is being made from ${making.get(slug) === 'upload' ? 'a .zip' : 'a template'}`, 'exists', 'Choose another name.');
   };
+  // *(M7, zip)* download streams (≤ 2) and the abort of each slug's streams (a rename, a trash)
+  const zipCodec: ZipCodec = { ...DEFAULT_ZIP_CODEC, ...o.zipCodec };
+  const downloadLimits: DownloadLimits = { ...DOWNLOAD_LIMITS, ...o.downloadLimits };
+  const zipStreams = new Map<string, Set<AbortController>>();
+  let zipStreamCount = 0;
+  const abortZipStreams = (...slugs: string[]): void => {
+    for (const slug of slugs) for (const ac of zipStreams.get(slug) ?? []) ac.abort();
+  };
+  /** Saved uploads (id → when), until a project claims them; unclaimed ones go after `uploadKeepMs`. */
+  const uploads = new Map<string, { at: number; claimed: boolean }>();
   const noteActivity = (): void => {
     ownActivityAt = new Date(clock.now()).toISOString();
   };
@@ -386,6 +444,19 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     );
   const purgeTimer = setInterval(() => void purge(), 60 * 60 * 1000);
   purgeTimer.unref();
+  // (M7, zip) unclaimed uploads go after 15 minutes
+  const uploadKeepMs = o.uploadKeepMs ?? UPLOAD_KEEP_MS;
+  const uploadTimer = setInterval(() => {
+    for (const [id, u] of uploads) {
+      if (u.claimed || clock.now() - u.at <= uploadKeepMs) continue;
+      uploads.delete(id);
+      void fsp.rm(path.join(home, BUNDLE_TMP_DIR, id), { recursive: true, force: true }).then(
+        () => log(`supervisor: removed the unclaimed upload ~/${BUNDLE_TMP_DIR}/${id}`),
+        (err: Error) => log(`supervisor: removing ~/${BUNDLE_TMP_DIR}/${id} failed: ${err.message}`),
+      );
+    }
+  }, o.uploadSweepMs ?? 60_000);
+  uploadTimer.unref();
 
   const usage = new CachedMeasure<SupervisorUsage>(clock, USAGE_MAX_AGE_MS, async () => {
     const seen = new Set<string>();
@@ -514,7 +585,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     const slug = b.slug;
     const r = { ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.description !== undefined ? { description: b.description as string } : {}), template };
     refuseCloning(slug);
-    cloning.add(slug);
+    making.set(slug, 'template');
     const job = locks.run([slug], () => dirs.createFromTemplate(slug, r, { signal: closingSignal.signal, ...(o.templateLimits ? { limits: o.templateLimits } : {}) }));
     const tracked = job.catch(() => undefined);
     clones.add(tracked);
@@ -522,7 +593,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
       await job;
     } finally {
       clones.delete(tracked);
-      cloning.delete(slug);
+      making.delete(slug);
     }
     noteActivity();
     usage.invalidate();
@@ -540,6 +611,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     const to = b.to;
     if (typeof to !== 'string' || !isValidSlug(to)) throw new ProjectError(400, 'invalid new project name', 'bad-request');
     refuseCloning(slug, to);
+    abortZipStreams(slug, to); // (M7, zip) downloads of the project are cut first
     await locks.run([slug, to], async () => {
       const root = await mustResolve(slug);
       await refuseIfRunningElsewhere(slug, root);
@@ -552,6 +624,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   });
 
   route('POST', /^\/control\/projects\/([^/]+)\/trash$/, async (_req, res, [slug]) => {
+    abortZipStreams(slug); // (M7, zip) downloads of the project are cut first
     const trashedAs = await locks.run([slug], async () => {
       const root = await mustResolve(slug);
       await refuseIfRunningElsewhere(slug, root);
@@ -694,6 +767,149 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     if (!gone) sendJson(res, answer.status, answer.body);
   });
 
+  // ---- (M7, zip) project archives (spec §13.15) ---------------------------------------------------------------
+
+  route('GET', /^\/control\/zip$/, async (_req, res) => {
+    sendJson(res, 200, { zip: 1 });
+  });
+
+  route('POST', /^\/control\/projects\/([^/]+)\/zip\/check$/, async (req, res, [slug]) => {
+    await json(req);
+    const root = await mustResolve(slug);
+    const stop = new AbortController();
+    res.on('close', () => stop.abort());
+    sendJson(res, 200, await checkProject(root, { env, signal: stop.signal, codec: zipCodec, limits: downloadLimits }));
+  });
+
+  route('POST', /^\/control\/projects\/([^/]+)\/zip$/, async (req, res, [slug]) => {
+    const b = await json(req);
+    for (const k of Object.keys(b)) if (k !== 'history' && k !== 'folder') throw new ProjectError(400, `invalid zip request: unknown field ${JSON.stringify(k.slice(0, 40))}`, 'bad-request');
+    if (typeof b.history !== 'boolean') throw new ProjectError(400, 'invalid zip request: history must be true or false', 'bad-request');
+    if (typeof b.folder !== 'string' || !ZIP_STEM_RE.test(b.folder)) throw new ProjectError(400, 'invalid zip request: folder', 'bad-request');
+    const history = b.history;
+    const folder = b.folder;
+    const root = await mustResolve(slug);
+    if (zipStreamCount >= ZIP_STREAM_LIMITS.supervisorStreams) throw new ProjectError(409, 'another download is still running', 'busy');
+    // the slot and the slug's abort are taken before the history check awaits: two requests inside it fill both
+    // slots (a third is refused), and a rename or a trash meanwhile cuts this one too
+    const ac = new AbortController();
+    const set = zipStreams.get(slug) ?? new Set<AbortController>();
+    set.add(ac);
+    zipStreams.set(slug, set);
+    zipStreamCount++;
+    res.on('close', () => ac.abort());
+    try {
+      const problem = history ? await historyProblemOf(root, env) : null;
+      if (ac.signal.aborted) {
+        // a rename or a trash (or the request closed) during the check: cut, before the first byte (what the check
+        // saw of a moved folder says nothing)
+        res.destroy();
+        return;
+      }
+      if (problem) throw new ZipRefusal({ code: 'history-unavailable', rule: problem });
+      const stream = streamProject(root, { history, folder, signal: ac.signal, env, codec: zipCodec, limits: downloadLimits, hooks: o.zipHooks, log });
+      res.writeHead(200, { 'content-type': ZIP_CONTENT_TYPE, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      res.flushHeaders();
+      await new Promise<void>((resolve) => {
+        stream.on('data', (chunk: Buffer) => {
+          if (!res.write(chunk)) {
+            stream.pause();
+            res.once('drain', () => stream.resume());
+          }
+        });
+        stream.on('end', () => {
+          res.end();
+          resolve();
+        });
+        stream.on('error', (err) => {
+          log(`supervisor: the download of ${slug} ended: ${err.message}`);
+          res.destroy(); // no clean end: the gateway (and the browser) see a failed download
+          resolve();
+        });
+        res.on('close', () => {
+          if (!res.writableFinished) stream.destroy();
+          resolve();
+        });
+      });
+    } finally {
+      zipStreamCount--;
+      set.delete(ac);
+      if (set.size === 0) zipStreams.delete(slug);
+    }
+  });
+
+  route('POST', /^\/control\/uploads$/, async (req, res) => {
+    if (String(req.headers['content-type'] ?? '') !== ZIP_CONTENT_TYPE) throw new HttpError(415, `an upload must be ${ZIP_CONTENT_TYPE}`);
+    const max = o.maxUploadBytes ?? MAX_ZIP_UPLOAD_BYTES;
+    const tooLarge = () => new ZipRefusal({ code: 'zip-too-large', rule: 'upload-bytes', limit: max });
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > max) throw tooLarge();
+    const tmp = await fsp.mkdtemp(path.join(await bundleRoot(), 'upload-'));
+    const id = path.basename(tmp);
+    let bytes: number;
+    try {
+      bytes = await saveBody(req, path.join(tmp, 'in.zip'), max, o.openUploadFile);
+    } catch (err) {
+      await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      if (err instanceof HttpError && err.status === 413) throw tooLarge();
+      throw err;
+    }
+    uploads.set(id, { at: clock.now(), claimed: false });
+    noteActivity();
+    sendJson(res, 200, { upload: id, bytes });
+  });
+
+  route('POST', /^\/control\/projects\/zip$/, async (req, res) => {
+    const b = await json(req);
+    const bad = (what: string) => new ProjectError(400, what, 'bad-request');
+    if (typeof b.slug !== 'string' || !isValidSlug(b.slug)) throw bad('invalid project name');
+    if (b.name !== undefined && (typeof b.name !== 'string' || b.name.length > 200)) throw bad('invalid name');
+    if (b.description !== undefined && (typeof b.description !== 'string' || b.description.length > 10_000)) throw bad('invalid description');
+    if (typeof b.upload !== 'string' || !UPLOAD_ID_RE.test(b.upload)) throw bad('invalid upload');
+    if (!isUploadFileName(b.file)) throw bad('invalid file name');
+    const slug = b.slug;
+    const uploadDir = path.join(home, BUNDLE_TMP_DIR, b.upload);
+    const zipFile = path.join(uploadDir, 'in.zip');
+    const saved = await fsp.lstat(zipFile).catch(() => null);
+    if (!saved?.isFile()) throw new ProjectError(404, 'the upload is gone (it was not claimed within 15 minutes, or the workspace restarted)', 'upload-missing');
+    const record = uploads.get(b.upload) ?? { at: clock.now(), claimed: true };
+    record.claimed = true;
+    uploads.set(b.upload, record);
+    let made: { root: string; warnings: ZipWarning[]; warningsTotal?: number };
+    const tmpRoot = await bundleRoot();
+    try {
+      refuseCloning(slug);
+      making.set(slug, 'upload');
+      const job = locks.run([slug], () =>
+        dirs.createFromZip(
+          slug,
+          { zipFile, file: b.file as string, ...(b.name !== undefined ? { name: b.name as string } : {}), ...(b.description !== undefined ? { description: b.description as string } : {}) },
+          { signal: closingSignal.signal, importOptions: { ...(o.zipImportCodec ? { codec: o.zipImportCodec } : {}), ...(o.zipImportLimits ? { limits: o.zipImportLimits } : {}), tmpRoot, log } },
+        ),
+      );
+      const tracked = job.catch(() => undefined);
+      clones.add(tracked);
+      try {
+        made = await job;
+      } finally {
+        clones.delete(tracked);
+        making.delete(slug);
+      }
+    } catch (err) {
+      if (closingSignal.signal.aborted && err instanceof ProjectError && err.status === 503) throw new ProjectError(503, 'stopped: the workspace is shutting down', 'cancelled');
+      throw err;
+    } finally {
+      uploads.delete(b.upload);
+      await fsp.rm(uploadDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    noteActivity();
+    usage.invalidate();
+    const info = await projectInfo(slug);
+    // at most 20 warnings; warningsTotal says how many there were when more (the gateway's "and N more warnings.")
+    const more = made.warningsTotal !== undefined && made.warningsTotal > made.warnings.length ? { warningsTotal: made.warningsTotal } : {};
+    sendJson(res, 200, { ...info, ...(made.warnings.length ? { warnings: made.warnings } : {}), ...more });
+  });
+
   route('POST', /^\/control\/projects\/([^/]+)\/tracking$/, async (req, res, [slug]) => {
     const b = await json(req);
     if (!checkBranch(b.branch)) throw new ProjectError(400, 'invalid branch name', 'bad-request');
@@ -776,6 +992,8 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
         const close: Record<string, string> = req.complete ? {} : { connection: 'close' };
         if (err instanceof ProjectError) return sendJson(res, err.status, { error: err.message, ...(err.hint ? { hint: err.hint } : {}), ...(err.code ? { code: err.code } : {}), ...errorExtras(err) }, close);
         if (err instanceof SiteArchiveRefused) return sendJson(res, err.status, err.body, close);
+        // (M7, zip) a structured refusal: the gateway words it from code + rule; `error` is for its journal
+        if (err instanceof ZipRefusal) return sendJson(res, zipRefusalStatus(err.info.code), { error: err.message, ...err.info }, close);
         if (err instanceof HttpError) return sendError(res, err.status, err.message, err.hint, err.code, close);
         log(`supervisor: ${req.method} ${ct.path} failed: ${(err as Error)?.stack ?? String(err)}`);
         sendError(res, 500, 'the supervisor failed', (err as Error)?.message?.slice(0, 300), undefined, close);
@@ -822,6 +1040,8 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const close = (): Promise<void> => {
     closing ??= (async () => {
       clearInterval(purgeTimer);
+      clearInterval(uploadTimer);
+      for (const set of zipStreams.values()) for (const ac of set) ac.abort();
       server.close();
       // template clones stop first (git killed, staging folders removed): nothing is left half made
       closingSignal.abort();

@@ -177,7 +177,7 @@ same registry. `Ctrl` means Cmd on macOS.
 | Ctrl+/ | Keyboard shortcuts (searchable list of every shortcut and mouse gesture) |
 | Esc | Stop the tutorial (`help.stopTutorial`, hidden; only while it runs and focus is not in a text field, dialog / menu / list or an editor) |
 | — | *(M3)* `attachments.attachFile` / `recordAudio` / `takePhoto` / `sketch` (palette and node menu; the one selected node), `attachments.cleanup` (File → Clean up unused attachments…), `graph.toggleThumbnails` (canvas toolbar) — no keys |
-| — | *(M7)* `git.push` (toolbar **Push**, File → Push, the status bar `↑N`) and `git.pull` (*Pull and merge*, palette); cloud only (`Command.visible`): `cloud.publish` (File → Publish…, the toolbar's **Publish**; only where the gateway publishes, spec §13.13), `cloud.dashboard` (File → Dashboard), `cloud.restartWorkspace` — no keys |
+| — | *(M7)* `git.push` (toolbar **Push**, File → Push, the status bar `↑N`) and `git.pull` (*Pull and merge*, palette); cloud only (`Command.visible`): `cloud.publish` (File → Publish…, the toolbar's **Publish**; only where the gateway publishes, spec §13.13), *(zip)* `cloud.downloadZip` (File → Download project as .zip…; hosted pages only, a lazy chunk, spec §13.15), `cloud.dashboard` (File → Dashboard), `cloud.restartWorkspace` — no keys |
 
 While typing in a text field / CodeMirror only Ctrl+S, Ctrl+Shift+S, F5, Ctrl+Shift+P and F1 work.
 Inside a **modal key scope** (`MODAL_KEYSCOPE_PROPS` from `commands/keybindings.ts` — the sketch pad

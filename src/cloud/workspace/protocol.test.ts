@@ -22,6 +22,9 @@ import {
   SITE_ARCHIVE_CONTENT_TYPE,
   SITE_ARCHIVE_VERSION,
   trashEntryName,
+  MAX_ZIP_UPLOAD_BYTES,
+  UPLOAD_ID_RE,
+  asZipCheck,
 } from './protocol';
 
 const TOKEN = 'A'.repeat(43);
@@ -241,5 +244,57 @@ describe('untrusted answers are shape-checked', () => {
       const v = { slug: values[rng.int(values.length)], running: values[rng.int(values.length)], port: values[rng.int(values.length)], projects: [values[rng.int(values.length)]] };
       expect(() => [asSupervisorProject(v), asSupervisorActivity(v), asSupervisorUsage(v), asGitRemoteInfo(v), asGitOperation(v), asStartOptions(v, 'a')]).not.toThrow();
     }
+  });
+});
+
+describe('(M7, zip) asZipCheck — the supervisor\'s download check is untrusted (spec §13.15)', () => {
+  const good = {
+    tree: { entries: 143, bytes: 12_300_000 },
+    history: { entries: 2274, bytes: 35_700_000 },
+    limits: { entries: 200_000, bytes: 2_000_000_000 },
+  };
+  it('keeps the known fields of the right types', () => {
+    const v = {
+      ...good,
+      reflogsOmitted: true,
+      skipped: [{ path: 'app', why: 'nested-repository' }, { path: 'x\u0001', why: 'unsafe-name' }],
+      skippedCount: 2,
+      windowsNames: 3,
+      agentFiles: { changed: ['.mcp.json'], count: 1 },
+    };
+    expect(asZipCheck(v)).toEqual(v);
+    expect(asZipCheck({ ...good, history: null, historyProblem: 'no-git' })).toEqual({ ...good, history: null, historyProblem: 'no-git' });
+  });
+  it('drops unknown fields, wrong types, 21 skipped paths, a 1025-character path, configSecrets; agentFiles without source', () => {
+    const skipped = Array.from({ length: 25 }, (_, i) => ({ path: `p${i}`, why: 'special-file' }));
+    const r = asZipCheck({
+      ...good,
+      file: 'x.zip',
+      configSecrets: ['token'],
+      extra: 1,
+      reflogsOmitted: 'yes',
+      historyProblem: 'other',
+      skipped: [{ path: 'a'.repeat(1025), why: 'special-file' }, { path: 'b', why: 'evil' }, ...skipped],
+      skippedCount: 3,
+      windowsNames: -1,
+      agentFiles: { changed: ['a'], count: 2, source: 'upload' },
+    })!;
+    expect(Object.keys(r).sort()).toEqual(['agentFiles', 'history', 'limits', 'skipped', 'skippedCount', 'tree']);
+    expect(r.skipped).toHaveLength(20);
+    expect(r.skipped![0]).toEqual({ path: 'p0', why: 'special-file' });
+    expect(r.skippedCount).toBe(20); // never fewer than listed
+    expect(r.agentFiles).toEqual({ changed: ['a'], count: 2 });
+    expect(asZipCheck({ ...good, agentFiles: { changed: [], count: 0 } })).not.toHaveProperty('agentFiles');
+    expect(asZipCheck({ ...good, agentFiles: { changed: [], count: 0, unknown: true } })).not.toHaveProperty('agentFiles');
+  });
+  it('a missing or malformed tree, limits or history is no answer', () => {
+    for (const bad of [null, [], 'x', { ...good, tree: undefined }, { ...good, limits: { entries: 1 } }, { ...good, history: undefined }, { ...good, history: { entries: -1, bytes: 0 } }, { ...good, tree: { entries: 1.5, bytes: 0 } }, { ...good, tree: { entries: 2 ** 53, bytes: 0 } }]) {
+      expect(asZipCheck(bad)).toBeNull();
+    }
+  });
+  it('the upload rules', () => {
+    expect(MAX_ZIP_UPLOAD_BYTES).toBe(95 * 1024 * 1024);
+    for (const ok of ['upload-AbC123', 'upload-zzzzzz']) expect(UPLOAD_ID_RE.test(ok)).toBe(true);
+    for (const bad of ['upload-abc12', 'upload-abc1234', 'upload-ab/123', 'bundle-abcdef', '../upload-abcdef', 'upload-abc-12']) expect(UPLOAD_ID_RE.test(bad)).toBe(false);
   });
 });

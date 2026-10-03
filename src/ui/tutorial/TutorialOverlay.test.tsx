@@ -655,6 +655,39 @@ describe('card', () => {
     }
   });
 
+  it('*(M7, zip; spec §11.6)* hosted: once the server reports imported agent files, step 10 sends the user to the Agent panel’s note — and "Do it for me" still starts the agent', async () => {
+    const user = userEvent.setup();
+    const { makeHosted } = await import('../test/fixtures');
+    const { useLauncher } = await import('../launcher/state');
+    loadProject();
+    const server = useStore.getState().server!;
+    useStore.setState({ server: { ...server, project: { ...server.project, terminal: { available: true }, hosted: makeHosted() } } });
+    let files: unknown = undefined;
+    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: true, version: '2.1.285' }], ...(files ? { agentFiles: files } : {}) }))));
+    resetTerminalsForTests();
+    const launch = fakeLaunch();
+    try {
+      renderOverlay();
+      goTo('agent');
+      expect(card()).toHaveTextContent(/whether you trust this folder — it is your project, so choose yes\./);
+      // the record shows up with a later check: the card follows without any other change of the store
+      files = { changed: ['.claude/settings.json'], count: 1, source: 'upload' };
+      await act(async () => {
+        const { refreshAgents } = await import('../launcher/state');
+        await refreshAgents({ force: true });
+      });
+      expect(useLauncher.getState().agentFiles).not.toBeNull();
+      expect(card()).toHaveTextContent("whether you trust this folder — this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes.");
+      expect(card()).not.toHaveTextContent(/it is your project/i);
+      await user.click(within(card()).getByRole('button', { name: 'Do it for me' }));
+      await waitFor(() => expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' })));
+    } finally {
+      resetTerminalsForTests();
+      setLauncherFetchForTests(null);
+      resetLauncherForTests();
+    }
+  });
+
   it('*(M5)* "Do it for me" when the agent cannot start by itself (not installed): says so instead of doing nothing', async () => {
     const user = userEvent.setup();
     loadProject();

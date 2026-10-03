@@ -38,6 +38,14 @@ export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * *(M7, zip; spec §13.15 Warnings)* A finished operation's warnings (the gateway's sentences, at most 20): what is not
+ * a string is dropped.
+ */
+export function operationWarnings(op: CloudOperation): string[] {
+  return Array.isArray(op.warnings) ? op.warnings.filter((w): w is string => typeof w === 'string').slice(0, 20) : [];
+}
+
 const TRANSIENT = new Set([0, 429, 502, 503, 504]);
 
 export async function pollOperation(get: (id: string) => Promise<CloudOperation>, first: CloudOperation, o: PollOptions = {}): Promise<CloudOperation> {

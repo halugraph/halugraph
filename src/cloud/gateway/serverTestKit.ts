@@ -2,7 +2,10 @@
  * Test-only kit for the gateway core's tests (server.test.ts, serverProxy.test.ts): fakes of `GatewayDeps` (a session
  * store keyed by cookie with `onEnded`, a workspace manager whose `ProjectTarget` points at a local fake supervisor), a
  * fake supervisor that checks the workspace key and can be made hostile, a UI build in a temp folder, and raw HTTP /
- * WebSocket helpers that set any Host header. *(spec §13.13)* The fake supervisor also answers the site-archive route
+ * WebSocket helpers that set any Host header. *(M7, zip)* The fake workspace manager has the services extension's
+ * `ready` / `withProjects` / `limitsFor` (`client`: the supervisor client `ready` answers, e.g. serviceFakes.ts'
+ * `fakeSupervisor`), so a route module that needs the workspace runs behind the real core. *(spec §13.13)* The fake
+ * supervisor also answers the site-archive route
  * (`FakeSupervisor.siteArchive`: an archive — honest or built hostile with `siteArchiveBytes` —, dripped, cut, reset,
  * under another content type, or a JSON refusal). Never imported by production code.
  */
@@ -15,7 +18,7 @@ import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type { CloudUsage } from '../../shared/types';
-import type { CloudWorkspace } from '../../shared/cloudApi';
+import type { CloudLimits, CloudWorkspace } from '../../shared/cloudApi';
 import { fakeAcl, fakeGithubApi, memoryAudit, memoryTokens, memoryUserStore, profile } from '../testing/serviceFakes';
 import {
   WorkspaceUnavailable,
@@ -29,6 +32,7 @@ import {
   type SessionEndReason,
   type SessionRecord,
   type SessionStore,
+  type SupervisorClient,
   type UserProfile,
   type WorkspaceManager,
 } from '../contracts';
@@ -182,6 +186,14 @@ export function cookieSessions(): SessionStore & { add(cookie: string, userId: n
 }
 
 export interface FakeWorkspaces extends WorkspaceManager {
+  /**
+   * *(M7, zip)* The supervisor client `ready` answers (the services extension the route modules use: `ready`,
+   * `withProjects`, `limitsFor`); null → `ready` throws "starting".
+   */
+  client: SupervisorClient | null;
+  ready(user: UserProfile, timeoutMs?: number): Promise<SupervisorClient>;
+  withProjects<T>(userId: number, fn: (sync: () => Promise<null>) => Promise<T>): Promise<T>;
+  limitsFor(user: UserProfile): CloudLimits;
   calls: string[];
   activity: number[];
   sockets: [number, number][];
@@ -201,6 +213,14 @@ export interface FakeWorkspaces extends WorkspaceManager {
 export function fakeWorkspaces(): FakeWorkspaces {
   const listeners = new Set<(userId: number, w: CloudWorkspace) => void>();
   const w: FakeWorkspaces = {
+    client: null,
+    async ready(user: UserProfile) {
+      w.calls.push(`ready ${user.id}`);
+      if (!w.client) throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+      return w.client;
+    },
+    withProjects: (_userId, fn) => fn(async () => null),
+    limitsFor: () => ({ quotaBytes: 50 * 1024 ** 3, cpus: 4, memoryBytes: 6 * 1024 ** 3, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * 1024 * 1024 }),
     calls: [],
     activity: [],
     sockets: [],

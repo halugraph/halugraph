@@ -87,7 +87,7 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
     `doctor`'s `blocked-hosts`.
   * Rollback to a release without them: remove the keys from `cloud.yaml` and `acl.yaml` first.
 * **Project templates** (spec §13.8 New project from a template): cloud.yaml `project_templates` lists what the
-  dashboard's **New project → Template** offers besides the Empty project (≤ 20 `{id, title, description, repo,
+  dashboard's **New project → Start from** offers besides the Empty project (≤ 20 `{id, title, description, repo,
   branch?}`, `repo` an `https://` git URL). The shipped example has **haluworld**,
   `https://github.com/halugraph/haluworld.git` (public: workspaces clone it without credentials). The running
   `/etc/halugraph/cloud.yaml` on ornio predates the key and needs nothing until a template is wanted. A new project
@@ -96,6 +96,18 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
   5 minutes, 512 MiB downloaded, 200 000 objects, 50 000 files and folders, 1 GiB of files — 1.5 GiB as checked out,
   watched while git writes —, one create from a template per user at a time). `halugraph-cloud dev` serves a local
   haluworld sample instead.
+* **Project archives** *(M7, zip; spec §13.15)*: Download .zip and New project → Start from → **Upload a .zip**, in the
+  cloud only. No new dependency, unit, vhost or credential; nothing to configure. Two **optional** `limits` keys of
+  `cloud.yaml`, left out of the shipped example (absent = the default; site-wide — not ACL keys, not in `limits_max`):
+  * `limits.max_zip_upload_mb` — the largest `.zip` New project accepts, whole MiB **1 … 95** (default **95**:
+    Cloudflare refuses bodies over 100 MB); published to the dashboard as `maxZipUploadBytes`.
+  * `limits.download_gb_per_day` — the Download .zip budget per user, whole GB **1 … 1000** (default **10**), refilled
+    evenly over 24 hours and charged with the bytes actually sent (in memory: a gateway restart forgets it).
+
+  Each download holds at most 200 000 entries and 2 GB; an upload at most 1 GiB unpacked (not configurable). Downloads
+  stream through Apache and Cloudflare without a `Content-Length` (§13.12 lists what to measure on ornio first: a
+  95 MiB `PUT` through Cloudflare, an origin reset mid-download, a 100–120 s pause). **Rollback** to a release without
+  project archives: remove both keys from `cloud.yaml` first (an older gateway refuses them as unknown keys).
 * **Published sites** (spec §13.13; runbook "Publishing on a running install", every root block needs the owner's
   approval). Order: **release first**, then the configuration (a gateway older than publishing refuses the keys).
   * **Step 0, the Public Suffix List:** a `_psl.halugraph.cc` TXT record naming the pull request, and the pull request

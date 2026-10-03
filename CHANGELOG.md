@@ -4,6 +4,34 @@
 
 ### Follow-ups after the first deployment
 
+- **Project .zip: download a backup, start a new project from a .zip (cloud only)** (asked for: "an option to backup
+  the repo as a zip the user can download, and also upload to work without git", "the upload only on new project",
+  "don't have this feature in non cloud builds"). **Download .zip…** sits in the dashboard's project ⋮ menu and in a
+  hosted editor's File menu (unsaved edits are saved first): a dialog shows the size, with or without the git
+  history, and what is left out (nested repositories, special files, unsafe names); the download is a single-use
+  60 s link bound to the session, streamed (2 GB / 200 000 entries at most, a 10 GB per-user daily budget charged as
+  bytes are sent, 2 streams per user and 6 in all, cut below 32 MiB per 10 minutes or after 6 h), named
+  `<project>-<yyyymmdd>-<hhmm>.zip` with one top folder. What reaches your computer runs nothing there: the `.git`
+  part is an allowlist (no hooks, a rewritten config without credentials, an index that git can read and that names
+  no path inside `.git`), working-tree paths with a `.git` segment or alias are left out, and ignored files are never
+  included. **New project → Start from → Upload a .zip** (up to 95 MiB) unpacks into a new project — with its history
+  when the `.zip` has one, imported with git never running on the uploaded `.git` (index-pack with fsck under an
+  address-space cap, refs checked, only HEAD's tree written, links that leave the project refused), else one
+  "Imported from upload" commit. The reader treats every `.zip` as hostile (overlapping entries, lying sizes, bombs,
+  traversal, `.git` aliases, links, encrypted entries, zip64 tricks: 99 fixtures and a seeded fuzz test); ignored
+  files and `node_modules` are not unpacked. A project whose agent files (AGENTS.md, CLAUDE.md, `.claude/`,
+  `.codex/`, `.mcp.json`, `opencode.json`, `process/`, `tools/`) differ from halugraph's own gets a warning at upload
+  and a note in the hosted launcher until you hide it ("matching files do not make a .zip safe"). The gateway never
+  parses a `.zip`; downloads and uploads are audited and rate-limited; config `limits.max_zip_upload_mb` and
+  `limits.download_gb_per_day`. The dashboard and the landing page now say: "halugraph.com keeps no backups — Push or
+  Download .zip is your backup." Local mode is unchanged (no route, no menu item, no text; `cli.mjs` holds no cloud
+  code — a build test checks its inputs); the hosted page loads the dialog as a separate chunk. No new dependency
+  (an own zip writer / reader in `src/cloud/zip/`). Spec §13.15. Designed (revision 4, after a critique that moved
+  hooks and config out of downloads), five builders, an integrator, a security and a spec / UI reviewer (9 findings,
+  among them a crafted index that recreated runnable hooks in the unpacked copy), a fixer, a verifier who found and
+  closed a hole in that fix, a second security review of the final code (one low-severity gap — an index entry
+  below a link — closed), and a last round for six loose ends (refusal reasons, "and N more warnings.", a quadratic
+  check, UTF-8 split across chunks); e2e `cloud-zip.spec.ts`, integration `zip.test.ts`.
 - **OpenCode support** (asked for: "can you add opencode support?"). OpenCode (1.x; checked with 1.18.34) is the
   third agent next to Claude Code and Codex: the launcher's order is Claude Code, Codex, OpenCode, Manual (the first
   ready one is preselected, so nothing changes for anyone who has Claude Code or Codex). New projects get

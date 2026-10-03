@@ -1,6 +1,6 @@
 import type { CloudOperation } from '../shared/cloudApi';
 import { CloudApiError } from './api';
-import { pollOperation } from './operations';
+import { operationWarnings, pollOperation } from './operations';
 
 const op = (state: CloudOperation['state'], extra: Partial<CloudOperation> = {}): CloudOperation => ({
   id: 'op1',
@@ -102,5 +102,14 @@ describe('pollOperation (spec §13.6: long operations answer 202, the page polls
     setTimeout(() => ctl.abort(), 10);
     await expect(p).rejects.toThrow(/aborted/);
     expect(get).not.toHaveBeenCalled();
+  });
+});
+
+describe('operationWarnings (M7, zip)', () => {
+  it('the strings of `warnings`, at most 20; none, or not a list → []', () => {
+    expect(operationWarnings(op('done'))).toEqual([]);
+    expect(operationWarnings(op('done', { warnings: ['a', 1 as unknown as string, 'b', null as unknown as string] }))).toEqual(['a', 'b']);
+    expect(operationWarnings(op('done', { warnings: Array.from({ length: 25 }, (_, i) => `w${i}`) }))).toHaveLength(20);
+    expect(operationWarnings(op('done', { warnings: 'a' as unknown as string[] }))).toEqual([]);
   });
 });

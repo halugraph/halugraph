@@ -43,7 +43,7 @@ const LANDING_SHARED = {
   workspaceTitle: 'Your own workspace',
   /** The footer's operator and backup notice. */
   notice:
-    "Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.",
+    "Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph.com keeps no backups — Push or Download .zip is your backup.",
 } as const;
 
 /** What "how 3" appends where the site publishes (spec §13.14 Texts, §13.13): the owner-approved clause. */

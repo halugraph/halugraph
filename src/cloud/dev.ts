@@ -13,7 +13,7 @@
  * `bob-demo` sign in with passwords (printed at the start), and Push goes to a git remote the user names — e.g. a
  * bare repository on this machine (spec §13.8 password mode).
  *
- * Both modes offer the template **haluworld** under New project → Template (spec §13.8 New project from a template): a
+ * Both modes offer the template **haluworld** under New project → Start from (spec §13.8 New project from a template): a
  * sample project the harness makes and serves from this machine (`DEV_TEMPLATES`; anonymous smart HTTP on loopback) —
  * the real haluworld lives on GitHub and is configured in cloud.yaml.
  *
@@ -348,7 +348,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     out(`  Sign in:  as alice (admin) or bob — the fake GitHub shows a button for each`);
     out('  GitHub:   fake repositories alice/synth-sketches, alice/drum-machine, bob/first-app (push targets)');
   }
-  out('  Template: haluworld — New project → Template (a sample this dev server serves; the real one is on GitHub)');
+  out('  Template: haluworld — New project → Start from (a sample this dev server serves; the real one is on GitHub)');
   const port = new URL(base).port;
   out(
     parsed.previewSameSite

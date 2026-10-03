@@ -179,6 +179,8 @@ describe('api client — URLs, methods, bodies', () => {
     },
     { name: 'deleteTerminal', call: (a) => a.deleteTerminal('t 1/x'), method: 'DELETE', url: '/api/terminals/t%201%2Fx' },
     { name: 'agentsAvailable', call: (a) => a.agentsAvailable(), method: 'GET', url: '/api/agents/available' },
+    // *(M7, zip; spec §11.6)* Hide this note (hosted servers only; a local one answers 404)
+    { name: 'agentFilesDismiss', call: (a) => a.agentFilesDismiss(), method: 'POST', url: '/api/agents/agent-files/dismiss', body: {} },
     {
       name: 'launchAgent',
       call: (a) => a.launchAgent({ agent: 'codex', cols: 80, rows: 24 }),
@@ -235,6 +237,7 @@ describe('api client — terminal token (M5, spec §11)', () => {
     ['createTerminal', (a) => a.createTerminal({ cols: 80, rows: 24 })],
     ['deleteTerminal', (a) => a.deleteTerminal('t1')],
     ['agentsAvailable', (a) => a.agentsAvailable()],
+    ['agentFilesDismiss', (a) => a.agentFilesDismiss()],
     ['launchAgent', (a) => a.launchAgent({ agent: 'claude', cols: 80, rows: 24 })],
   ];
 

@@ -3,7 +3,9 @@
  * proxy (proxy.ts, ws.ts, previewHost.ts) and the pipeline (server.ts) apply them.
  *
  *   - `checkPublicRequest`: the request checks of §13.3 on the public host (OPTIONS, Service-Worker, exact Origin and
- *     JSON for mutating methods, Fetch Metadata), before routing;
+ *     JSON for mutating methods — except `PUT …/api/assets` and *(M7, zip)* the `.zip` upload `PUT
+ *     /_/api/operations/<id>/upload` (`isZipUploadPath`), whose type must be exactly `application/zip` —, Fetch
+ *     Metadata), before routing;
  *   - `classifyProjectPath`: what `/<login>/<slug>/<rest>` is (page, api, asset, upload, git, blocked, preview, ws) —
  *     matched the way the project server's Express router matches (any letter case, a trailing slash, percent-encoded
  *     unreserved characters), so no spelling reaches a blocked route upstream;
@@ -312,13 +314,38 @@ export function classifyProjectPath(method: string, rest: string): ProjectPathKi
   return 'page';
 }
 
+/**
+ * *(M7, zip; spec §13.15)* Whether a request on the gateway scope (`rest`: the path after `/_`) is the `.zip` upload,
+ * exactly `PUT /_/api/operations/<id>/upload` — in the spellings the router matches (`routeSegments`).
+ */
+export function isZipUploadPath(method: string, rest: string): boolean {
+  if (method !== 'PUT') return false;
+  const segs = routeSegments(rest);
+  return segs.length === 4 && segs[0] === 'api' && segs[1] === 'operations' && segs[2] !== '' && segs[3] === 'upload';
+}
+
+/**
+ * *(M7, zip; spec §13.10, §13.15)* A raw request path as the gateway's own lines write it: a download link's token never
+ * appears — any spelling of `/_/api/downloads/…` (letter case, repeated slashes, escaped unreserved characters) is
+ * written `/_/api/downloads/…`.
+ */
+export function loggedPath(raw: string): string {
+  const norm = decodeUnreserved(raw).toLowerCase().replace(/\/{2,}/g, '/');
+  return /^\/_\/api\/downloads(?:\/|%2f|$)/.test(norm) ? '/_/api/downloads/…' : raw;
+}
+
 export interface RequestFacts {
   method: string;
   headers: IncomingHttpHeaders;
   /** The public origin, e.g. "https://halugraph.com". */
   publicOrigin: string;
-  /** `PUT …/api/assets`: the one mutating request that is not JSON. */
+  /** `PUT …/api/assets`: a mutating request that is not JSON. */
   isAssetUpload: boolean;
+  /**
+   * *(M7, zip; spec §13.3, §13.15)* `PUT /_/api/operations/<id>/upload` (`isZipUploadPath`): the other one, whose type
+   * must be exactly `application/zip`.
+   */
+  isZipUpload?: boolean;
   /** `/_/api/…` or `…/api/…` (never a navigation target). */
   isApi: boolean;
   /** A page a top-level navigation may open (`/`, `/<login>/`, `/<login>/<slug>/…`, `/_/auth/…`, `/_/admin/`). */
@@ -363,7 +390,10 @@ export function checkPublicRequest(f: RequestFacts): RequestRefusal | null {
   }
   if (isMutating(f.method)) {
     const essence = mimeEssence(single(h['content-type']));
-    if (f.isAssetUpload) {
+    if (f.isZipUpload) {
+      // exactly application/zip, no parameters: a form (text/plain, multipart, urlencoded) can never upload a .zip
+      if ((single(h['content-type']) ?? '').trim().toLowerCase() !== 'application/zip') return { status: 415, error: 'the upload must be sent as application/zip' };
+    } else if (f.isAssetUpload) {
       if (essence === '' || CORS_SAFELISTED.has(essence)) return { status: 415, error: 'the upload needs its own media type (not text/plain or a form type)' };
     } else if (essence !== 'application/json') {
       return { status: 415, error: 'Content-Type must be application/json' };

@@ -16,6 +16,12 @@ import { LANDING_TEXT } from '../../../cloud/gateway/site';
 import { WRONG_PASSWORD_TEXT } from '../../../dashboard/api';
 import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from '../../../dashboard/labels';
 import { EMPTY_PROJECTS_TEXT } from '../../../dashboard/ProjectsCard';
+import { HIDE_AFTER_UPLOAD_TEXT, UPLOAD_ZIP_TEXT, ZIP_KEEP_HELP, zipFileProblem } from '../../../dashboard/ProjectDialogs';
+import { UPLOAD_BROKE_OFF_TEXT } from '../../../dashboard/uploadZip';
+import { zipErrorText } from '../../../shared/zipText';
+import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB, ZIP_DOWNLOAD_LIMITS, ZIP_STREAM_LIMITS, ZIP_UPLOAD_LIMITS } from '../../../shared/zipRules';
+import { AGENT_FILES_HIDE, AGENT_FILES_TUTORIAL, agentFilesNote, agentFilesNoteText } from '../../launcher/model';
+import { ZIP_SKIP_TEXT, ZIP_TEXT, zipTooLargeText } from '../../cloud/zip/text';
 import { SIGN_IN_TEXT } from '../../../dashboard/SignInPage';
 import { PUBLISH_PROBLEM_TEXT } from '../../../shared/cloudApi';
 import { newBranchName, publishLoginProblem, usageLevel } from '../../../shared/cloudNames';
@@ -223,7 +229,96 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
     expect(doc).toContain('Only select repositories');
     expect(doc).toContain('codex login --device-auth');
     expect(doc).toContain(`\`${HOSTED_CODEX_LINE}\``); // (finding 45) the manual Codex line of the connect card and the tutorial
-    expect(doc).toContain('halugraph.com keeps no backups — Push is your backup.');
+    // *(M7, zip)* the owner's sentence (spec §13.9 Backups), as the dashboard says it
+    expect(doc).toContain('halugraph.com keeps no backups — Push or Download .zip is your backup.');
+    expect(doc).not.toContain('Push is your backup');
+  });
+});
+
+// *(M7, zip; spec §13.15 Project archives)* the dialogs' words, the hosted launcher's note and the limits
+describe('docs/user/cloud.md › Download .zip and New project from a .zip', () => {
+  const projects = flat(section(read('cloud'), 'Projects'));
+  const agent = flat(section(read('cloud'), 'The agent in your workspace'));
+  const MiB = 2 ** 20;
+
+  it('where they are: the dashboard’s ⋮ item, the File menu, Start from → Upload a .zip', () => {
+    expect(ZIP_TEXT.command).toBe('Download project as .zip…');
+    expect(projects).toContain(`File → ${ZIP_TEXT.command}`);
+    expect(projects).toContain(`⋮ → ${DASH_LABELS.downloadZip}`);
+    expect(projects).toContain(`New project → ${DASH_LABELS.startFrom} → ${DASH_LABELS.uploadZip}`);
+    expect(projects).not.toMatch(/\bTemplate\b choice/);
+  });
+
+  it("the download dialog's words: unsaved changes, counting, what it holds, the history, what is left out, Windows — and no Unblock advice", () => {
+    for (const q of [ZIP_TEXT.unsaved, ZIP_TEXT.downloadSaved, ZIP_TEXT.saveAndDownload, ZIP_TEXT.counting, ZIP_TEXT.starting, ZIP_TEXT.intro, ZIP_TEXT.history, ZIP_TEXT.historyHelp, ZIP_TEXT.windowsUnpack, ZIP_SKIP_TEXT['nested-repository'], ZIP_SKIP_TEXT['special-file']]) {
+      expect(projects, q).toContain(q);
+    }
+    expect(projects).toContain('`git config core.fileMode false`');
+    // (Unblock is the admin page's button for publishing, elsewhere on the page)
+    expect(projects).not.toMatch(/unblock/i);
+  });
+
+  it('the download limits are the code’s', () => {
+    expect(zipTooLargeText(ZIP_DOWNLOAD_LIMITS)).toBe('Too large: a download holds at most 200 000 files and 2 GB.');
+    expect(projects).toContain('at most 2 GB and 200 000 files');
+    expect(ZIP_STREAM_LIMITS.downloadsPerHour).toBe(20);
+    expect(DEFAULT_DOWNLOAD_GB_PER_DAY).toBe(10);
+    expect(projects).toContain('20 downloads an hour and download 10 GB a day');
+    // the throughput floor: 32 MiB per 10 minutes ≈ 56 KB/s
+    expect(ZIP_STREAM_LIMITS.floorBytes / MiB).toBe(32);
+    expect(ZIP_STREAM_LIMITS.floorWindowMs).toBe(10 * 60_000);
+    expect(Math.round(ZIP_STREAM_LIMITS.floorBytes / (ZIP_STREAM_LIMITS.floorWindowMs / 1000) / 1000)).toBe(56);
+    expect(projects).toContain('at least 32 MB every 10 minutes (about 56 KB/s)');
+  });
+
+  it("the upload's words: the trust sentence, the phases, Hide, the limit's refusal, the empty fields", () => {
+    expect(UPLOAD_ZIP_TEXT).toContain('upload only a .zip you trust');
+    expect(projects).toContain('Upload only a .zip you trust.');
+    expect(projects).toContain('Its scripts and agent settings run when you or your agent use it.');
+    for (const q of ['Starting your workspace…', 'Uploading <file>… 42 %', 'Unpacking and checking <file>…', HIDE_AFTER_UPLOAD_TEXT]) expect(projects, q).toContain(q);
+    expect(MAX_ZIP_UPLOAD_MB).toBe(95);
+    expect(zipFileProblem({ name: 'a.zip', size: 96 * MiB }, MAX_ZIP_UPLOAD_MB * MiB)).toBe('This file is 96 MB; an upload can be at most 95 MB.');
+    expect(projects).toContain('at most 95 MB');
+    expect(ZIP_UPLOAD_LIMITS.records).toBe(50_000);
+    expect(projects).toContain('50 000 files and folders');
+    expect(ZIP_KEEP_HELP).toBe("Leave it empty to keep the .zip's.");
+    expect(projects).toContain("description empty to keep the `.zip`'s");
+    // what it keeps and drops (spec §13.15: no ignored files, no node_modules)
+    expect(projects).toContain("files the `.zip`'s own `.gitignore` ignores and anything under `node_modules`");
+    // the agent-files check is a hint (R4-4 d)
+    expect(projects).toContain('That check is only a hint: a `.zip` whose agent files all match can still run code');
+  });
+
+  it("the hosted launcher's note, its Hide this note and tutorial step 10", () => {
+    const n = agentFilesNote('claude', { changed: ['x'], count: 1, source: 'upload' });
+    expect(agent).toContain(n.lead.trim());
+    expect(agent).toContain(`${n.text.trimStart()}${n.option}${n.end}`);
+    expect(agentFilesNoteText('claude', { changed: ['x'], count: 1, source: 'upload' })).toContain(`${n.lead}\`x\`.`);
+    expect(agent).toContain(AGENT_FILES_HIDE);
+    expect(AGENT_FILES_TUTORIAL).toContain("read the Agent panel's note");
+    expect(agent).toContain('Tutorial step 10 sends you to that note too');
+    expect(agent).toContain('files that match halugraph\'s own do not make a project safe either');
+  });
+});
+
+describe('docs/user/troubleshooting.md › A download or an upload fails (halugraph.com)', () => {
+  const sec = flat(section(read('troubleshooting'), 'A download or an upload fails (halugraph.com)'));
+
+  it("quotes the dialogs' own sentences", () => {
+    for (const q of [zipTooLargeText(ZIP_DOWNLOAD_LIMITS), ZIP_TEXT.withoutHistoryFits, ZIP_TEXT.timeout, ZIP_TEXT.starting503, 'Choose a .zip file.', 'This file is <n> MB; an upload can be at most 95 MB.']) {
+      expect(sec, q).toContain(q);
+    }
+    expect(zipFileProblem({ name: 'a.txt', size: 1 }, 2 ** 20)).toBe('Choose a .zip file.');
+  });
+
+  it("quotes an upload that broke off exactly: the gateway's lower-case sentences and the dashboard's own", () => {
+    const quotes = [zipErrorText('upload-failed', {}).message, zipErrorText('upload-missing', {}).message, UPLOAD_BROKE_OFF_TEXT];
+    expect(quotes).toEqual(['the upload broke off (or ended before the size the dashboard announced)', 'the .zip did not arrive', 'The upload broke off — check your connection and try again.']);
+    for (const q of quotes) expect(sec, q).toContain(`"${q}"`);
+    // no other spelling of it (a capital where the gateway writes none, a cut quote)
+    let rest = sec;
+    for (const q of quotes) rest = rest.split(`"${q}"`).join('');
+    expect(rest).not.toMatch(/upload broke off|did not arrive/i);
   });
 });
 

@@ -16,6 +16,14 @@
  * build: `latest` resolves to `state.latestBuild`) or, with `state.publishOutcome`, failed with that error.
  * `state.adminSites` (`makeAdminSites()`; null = 404) backs the admin routes: an unpublish quarantines the row, a block
  * takes the owner's rows offline and lists the block.
+ *
+ * Project archives (spec §13.15): `downloadCheck` answers `state.zipCheck(slug)` (`makeZipCheck`), `download` a link
+ * under `/_/api/downloads/`; `state.downloadOutcome` makes the mint refuse with that error. A create with `upload` is
+ * an operation of `source: 'upload'`: "Starting your workspace…", then (next poll) `uploadUrl` and "Waiting for the
+ * upload…" until `uploadZip` sends the file to that route (`state.uploadHook(onProgress)` runs first: report progress,
+ * hold the PUT), then "Unpacking and checking <file>…" → done after `opPolls` polls with `state.uploadWarnings`, or
+ * failed with `state.uploadOutcome`; a second slow create while one runs → 409 `busy`; `bytes` over
+ * `maxZipUploadBytes` → 413.
  */
 import type {
   AdminOverviewResponse,
@@ -28,9 +36,12 @@ import type {
   CloudPublishInfo,
   CloudSessionInfo,
   CloudSite,
+  CloudZipCheckResponse,
   GithubReposResponse,
   PublishProblemCode,
 } from '../../shared/cloudApi';
+import { ZIP_DOWNLOAD_LIMITS } from '../../shared/zipRules';
+import { routeRequest } from '../api';
 import { PUBLISH_PROBLEM_TEXT } from '../../shared/cloudApi';
 import type { Mock } from 'vitest';
 import type { CloudUsage } from '../../shared/types';
@@ -67,7 +78,17 @@ export function makeMe(extra: Partial<CloudMeResponse> = {}): CloudMeResponse {
       login: 'alice',
       name: 'Alice',
       role: 'user',
-      limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * 1024 ** 2 },
+      limits: {
+        quotaBytes: 50 * GB,
+        cpus: 4,
+        memoryBytes: 6 * GB,
+        pids: 2048,
+        maxProjects: 20,
+        maxRunningProjects: 4,
+        maxAttachmentBytes: 50 * 1024 ** 2,
+        maxZipUploadBytes: 95 * MB,
+        downloadBytesPerDay: 10_000_000_000,
+      },
     },
     workspace: { status: 'running', since: '2026-10-01T11:00:00Z', version: '0.1.0' },
     usage: makeUsage(0.25),
@@ -234,6 +255,11 @@ export function makeAdminSites(): AdminSitesResponse {
   };
 }
 
+/** *(M7, zip)* What a download of `slug` would hold: files and history, nothing left out. */
+export function makeZipCheck(slug: string, extra: Partial<CloudZipCheckResponse> = {}): CloudZipCheckResponse {
+  return { file: `${slug}-20261002-1200.zip`, tree: { entries: 143, bytes: 12_300_000 }, history: { entries: 2274, bytes: 35_700_000 }, limits: { ...ZIP_DOWNLOAD_LIMITS }, ...extra };
+}
+
 type Methods = keyof CloudApi;
 
 export interface FakeCloud {
@@ -255,6 +281,16 @@ export interface FakeCloud {
     latestBuild: string;
     /** The admin page's Published sites; null: publishing is off (the routes 404). */
     adminSites: AdminSitesResponse | null;
+    /** *(M7, zip)* The download check of a project. */
+    zipCheck: (slug: string) => CloudZipCheckResponse;
+    /** *(M7, zip)* Set: the mint refuses with this error. */
+    downloadOutcome: CloudApiError | null;
+    /** *(M7, zip)* Set: uploads fail with this error once unpacked; null: they succeed. */
+    uploadOutcome: { code: string; message: string; hint?: string } | null;
+    /** *(M7, zip)* The warnings a successful upload ends with. */
+    uploadWarnings: string[];
+    /** *(M7, zip)* Runs inside `uploadZip` before it answers: report progress, hold the PUT. */
+    uploadHook: ((onProgress: (loaded: number, total: number) => void) => Promise<void>) | null;
   };
   failNext(method: Methods, error: Error): void;
   /** Polls before an operation is done. */
@@ -276,8 +312,15 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     publishOutcome: null,
     latestBuild: '20261002-093000',
     adminSites: makeAdminSites(),
+    zipCheck: (slug) => makeZipCheck(slug),
+    downloadOutcome: null,
+    uploadOutcome: null,
+    uploadWarnings: [],
+    uploadHook: null,
   };
   const failures = new Map<Methods, Error>();
+  /** *(M7, zip)* Creates from a `.zip`, by operation id: whether the file arrived, polls since. */
+  const uploads = new Map<string, { slug: string; name?: string; file: string; polls: number; sent: boolean; after: number; end: CloudOperation | null }>();
   const ops = new Map<string, { op: CloudOperation; polls: number; finish: () => CloudOperation; progress?: (polls: number) => string }>();
   let opCounter = 0;
   /** The running create from a template (the gateway allows one per user, spec §13.8). */
@@ -332,6 +375,28 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     return clone(op);
   };
 
+  /** *(M7, zip)* The upload operation's next state (`operation` polls and the `PUT`). */
+  const uploadStep = (id: string): CloudOperation => {
+    const u = uploads.get(id)!;
+    const base = ops.get(id)!.op;
+    if (u.end) return clone(u.end);
+    if (!u.sent) {
+      u.polls++;
+      if (u.polls < 1) return clone({ ...base, progress: 'Starting your workspace…' });
+      return clone({ ...base, progress: 'Waiting for the upload…', uploadUrl: routeRequest('uploadZip', { id }).path });
+    }
+    u.after++;
+    if (u.after < fake.opPolls) return clone({ ...base, progress: `Unpacking and checking ${u.file}…` });
+    templateRunning = null;
+    if (state.uploadOutcome) u.end = { ...base, state: 'failed', endedAt: '2026-10-01T12:00:05Z', progress: undefined, error: { ...state.uploadOutcome } };
+    else {
+      const project = makeProject(u.slug, { name: u.name ?? u.slug, running: false });
+      state.me.projects.push(project);
+      u.end = { ...base, state: 'done', endedAt: '2026-10-01T12:00:05Z', progress: undefined, project, ...(state.uploadWarnings.length ? { warnings: [...state.uploadWarnings] } : {}) };
+    }
+    return clone(u.end);
+  };
+
   const impl: CloudApi = {
     passwordSignIn: async (r) => {
       const login = r.login.toLowerCase();
@@ -348,6 +413,17 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
       state.sessions = [];
     },
     createProject: async (r) => {
+      if (r.upload !== undefined && r.upload !== null) {
+        if (r.template !== undefined && r.template !== null) throw new CloudApiError(400, 'choose a template or a .zip, not both');
+        const max = state.me.user.limits.maxZipUploadBytes ?? 95 * MB;
+        if (r.upload.bytes > max) throw new CloudApiError(413, `the file is too large`, undefined, 'zip-too-large');
+        if (state.me.projects.some((p) => p.slug === r.slug)) throw new CloudApiError(409, `a project named ${r.slug} exists`);
+        if (templateRunning !== null) throw new CloudApiError(409, 'another new project from a template or a .zip is still being made — wait for it to finish', undefined, 'busy');
+        templateRunning = r.slug;
+        const op = startOp('create', () => ({}), { progress: () => 'Starting your workspace…', extra: { source: 'upload' } });
+        uploads.set(op.id, { slug: r.slug, name: r.name, file: r.upload.file, polls: -1, sent: false, after: 0, end: null });
+        return op;
+      }
       if (r.template !== undefined && r.template !== null) {
         const t = (state.me.projectTemplates ?? []).find((x) => x.id === r.template);
         if (!t) throw new CloudApiError(400, 'that template is not offered here', 'Reload the page and choose another one.', 'unknown-template');
@@ -423,6 +499,7 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
         return {};
       }),
     operation: async (id) => {
+      if (uploads.has(id)) return uploadStep(id);
       const entry = ops.get(id);
       if (!entry) throw new CloudApiError(404, 'no such operation');
       entry.polls++;
@@ -487,6 +564,25 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
       if (projectId !== null && !pub.sites.some((x) => x.projectId === projectId && x.url !== undefined)) throw new CloudApiError(404, 'that site is not served', undefined, 'not-published');
       setDefault(pub, projectId);
       return clone(pub);
+    },
+    downloadCheck: async (slug) => {
+      findProject(slug);
+      return clone(state.zipCheck(slug));
+    },
+    download: async (slug) => {
+      findProject(slug);
+      if (state.downloadOutcome) throw state.downloadOutcome;
+      return { url: '/_/api/downloads/AbC-_0123456789abcdefghijABCDEFGHIJ0123456', file: state.zipCheck(slug).file };
+    },
+    uploadZip: async (path, file, o = {}) => {
+      const id = [...uploads.keys()].find((k) => routeRequest('uploadZip', { id: k }).path === path);
+      if (id === undefined) throw new CloudApiError(404, 'no such operation');
+      const u = uploads.get(id)!;
+      if (u.sent || u.end) throw new CloudApiError(409, 'this operation does not wait for an upload', undefined, 'not-waiting');
+      if (state.uploadHook) await state.uploadHook((loaded, total) => o.onProgress?.(loaded, total));
+      else o.onProgress?.(file.size, file.size);
+      u.sent = true;
+      return clone({ ...ops.get(id)!.op, progress: `Unpacking and checking ${u.file}…` });
     },
     adminSites: async () => clone(adminSites()),
     adminUnpublishSite: async (userId, projectId) => {

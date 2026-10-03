@@ -3,6 +3,11 @@ import { makeRng } from '../../shared/testHelpers';
 import {
   quickStartBlocker,
   AGENT_CLIS,
+  AGENT_FILES_HIDE,
+  AGENT_FILES_TUTORIAL,
+  agentFilesNote,
+  agentFilesNoteText,
+  parseAgentFiles,
   AGENT_LABEL,
   CHOICE_LABEL,
   CHOICE_LIMIT,
@@ -422,5 +427,56 @@ describe('quickStartBlocker (why one click cannot start the agent)', () => {
   it('nothing to say when it can start', () => {
     expect(quickStartBlocker('claude', 'ready', true)).toBeNull();
     expect(quickStartBlocker('codex', 'checking', true)).toBeNull();
+  });
+});
+
+// *(M7, zip; spec §11.6 Imported agent files, §13.15 Agent files)*
+describe('imported agent files: the hosted note (spec §11.6)', () => {
+  const info = { changed: ['.claude/settings.json', '.mcp.json', 'AGENTS.md', 'tools/cmd/x', 'opencode.json', 'process/a.md'], count: 9, source: 'upload' as const };
+
+  it('parseAgentFiles: the field shape-checked (asAgentFilesInfo); none, malformed or empty → null', () => {
+    expect(parseAgentFiles({ agents: [], agentFiles: info })).toEqual(info);
+    expect(parseAgentFiles({ agents: [], agentFiles: { changed: [], count: 0, unknown: true } })).toEqual({ changed: [], count: 0, unknown: true });
+    expect(parseAgentFiles({ agents: [] })).toBeNull();
+    expect(parseAgentFiles({ agents: [], agentFiles: { changed: 'x', count: 1 } })).toBeNull();
+    expect(parseAgentFiles({ agents: [], agentFiles: { changed: [], count: 0 } })).toBeNull();
+    expect(parseAgentFiles({ agents: [], agentFiles: { changed: ['a'], count: 1, source: 'evil' } })).toEqual({ changed: ['a'], count: 1 });
+    expect(parseAgentFiles(null)).toBeNull();
+    expect(parseAgentFiles([])).toBeNull();
+  });
+
+  it('Claude Code and Codex: where it came from, up to five escaped paths and "and N more", the option to choose only if you trust them', () => {
+    expect(agentFilesNoteText('claude', info)).toBe(
+      "This project was imported from a .zip with agent files that differ from halugraph's own: `.claude/settings.json`, `.mcp.json`, `AGENTS.md`, `tools/cmd/x`, `opencode.json`, and 4 more. They decide what your agent may run without asking. Choose **Yes, I trust this folder** only if you trust them — for example, because you changed them yourself.",
+    );
+    expect(agentFilesNoteText('codex', { ...info, source: 'github', changed: ['.codex/config.toml'], count: 1 })).toBe(
+      "This project was imported from GitHub with agent files that differ from halugraph's own: `.codex/config.toml`. They decide what your agent may run without asking. Choose **1. Trust and continue** only if you trust them — for example, because you changed them yourself.",
+    );
+    // never "It is your project"
+    for (const cli of AGENT_CLIS) expect(agentFilesNoteText(cli, info)).not.toMatch(/It is your project/i);
+  });
+
+  it('OpenCode: it loads them without asking; the model note follows (rendered after it)', () => {
+    expect(agentFilesNoteText('opencode', info)).toBe(
+      "This project was imported from a .zip with agent files that differ from halugraph's own: `.claude/settings.json`, `.mcp.json`, `AGENTS.md`, `tools/cmd/x`, `opencode.json`, and 4 more. OpenCode loads them as it starts, without asking, and they decide what it may run. Start it only if you trust them — for example, because you changed them yourself.",
+    );
+  });
+
+  it('unknown: the first sentence says halugraph could not read them; the rest is the same', () => {
+    const unknown = { changed: [], count: 0, unknown: true as const };
+    expect(agentFilesNoteText('claude', unknown)).toBe(
+      "halugraph could not read which of this project's agent files differ from its own. They decide what your agent may run without asking. Choose **Yes, I trust this folder** only if you trust them — for example, because you changed them yourself.",
+    );
+    expect(agentFilesNoteText('opencode', unknown)).toBe(
+      "halugraph could not read which of this project's agent files differ from its own. OpenCode loads them as it starts, without asking, and they decide what it may run. Start it only if you trust them — for example, because you changed them yourself.",
+    );
+  });
+
+  it('a path from the workspace is escaped (control, bidi characters) and never breaks out of its code span', () => {
+    const parts = agentFilesNote('claude', { changed: ['a‮b', 'x`y\nz'], count: 2 });
+    expect(parts.paths).toEqual(['a\\u{202E}b', 'x`y\\u{000A}z']);
+    expect(parts.lead).toBe("This project was imported with agent files that differ from halugraph's own: ");
+    expect(AGENT_FILES_HIDE).toBe('Hide this note');
+    expect(AGENT_FILES_TUTORIAL).toBe("this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes");
   });
 });

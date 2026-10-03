@@ -202,7 +202,9 @@ card says halugraph was checked with releases.
 ## The first time: trust the folder
 
 The first time an agent starts in a project folder, it asks whether you trust the folder. It asks once
-per folder. It is your own project, so the answer is yes:
+per folder. It is your own project, so the answer is yes (on halugraph.com, a project imported from a `.zip` or
+from GitHub with agent files that differ from halugraph's own gets a note instead — read it first:
+[halugraph.com](cloud.md#the-agent-in-your-workspace)):
 
 * **Claude Code** shows a *Quick safety check* with two answers, **Yes, I trust this folder** and
   **No, exit**. Look at which one is selected (the `❯` in front of it) before you press `Enter`: newer

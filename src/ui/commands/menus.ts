@@ -31,6 +31,7 @@ export const MENUS: MenuDef[] = [
       // (M7) cloud only: invisible locally (Command.visible), their divider goes with them
       DIVIDER,
       'cloud.publish',
+      'cloud.downloadZip',
       'cloud.dashboard',
       'cloud.restartWorkspace',
     ],

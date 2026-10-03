@@ -9,9 +9,11 @@
  * git operation running (one per project, else `busy`); *(spec §13.13)* the publish slots (`publishing`: one publish
  * per user, `MAX_CONCURRENT_PUBLISHES` in all — apart from the job slots —, which project each user publishes, so a
  * rename or trash of it waits and an unpublish can abort it) and the 5-minute cooldown after a publish that ended
- * `timeout` or `refused-content`.
+ * `timeout` or `refused-content`; *(M7, zip; spec §13.15)* the creates from a `.zip` waiting for their upload
+ * (`uploads`: operation id → `UploadWaiter`, the seam between the create operation and the `PUT`).
  */
 import { randomBytes } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import type { GitOperation, GitPushResult } from '../../shared/api';
 import type { CloudOperation } from '../../shared/cloudApi';
 import type { Clock, GatewayDeps, OperationStore } from '../contracts';
@@ -181,6 +183,21 @@ export function createPublishSlots(max = MAX_CONCURRENT_PUBLISHES, cooldownMs = 
   };
 }
 
+/**
+ * *(M7, zip; spec §13.15 New project from a .zip)* An operation waiting for its `.zip`: registered by the create
+ * operation (apiRoutes.ts) once `uploadUrl` is set, taken out of `ServicesState.uploads` by the `PUT` (zipRoutes.ts),
+ * which hands it the counted body. `deliver` streams the body to the workspace (`SupervisorClient.saveUpload`, sent with
+ * `Content-Length: bytes`) and resolves once the workspace saved it; the operation then goes on (unpacking).
+ */
+export interface UploadWaiter {
+  userId: number;
+  /** The size the create announced (`CloudZipUpload.bytes`). */
+  bytes: number;
+  /** The browser's file name (for the progress lines; never logged or audited). */
+  file: string;
+  deliver(body: Readable, signal: AbortSignal): Promise<{ upload: string; bytes: number }>;
+}
+
 export interface ServicesState {
   jobs: JobSlots;
   /** Project ids with a git operation (push / pull) running. */
@@ -191,6 +208,13 @@ export interface ServicesState {
   gitOps: Map<string, string>;
   /** *(spec §13.13)* Running publishes and the cooldowns. */
   publishing: PublishSlots;
+  /** *(M7, zip; spec §13.15)* Creates from a `.zip` waiting for their `PUT`, by operation id (P18). */
+  uploads: Map<string, UploadWaiter>;
+  /**
+   * *(M7, zip; spec §13.15)* The downloads streaming now, by project id. A rename or a trash marks them `changed`
+   * (`markZipStreamsChanged`) before it asks the workspace, which cuts them: the audit then says `project changed`.
+   */
+  zipStreams: Map<string, Set<{ changed: boolean }>>;
 }
 
 const states = new WeakMap<object, ServicesState>();
@@ -199,8 +223,26 @@ const states = new WeakMap<object, ServicesState>();
 export function servicesState(deps: Pick<GatewayDeps, 'config'>): ServicesState {
   let s = states.get(deps);
   if (!s) {
-    s = { jobs: createJobSlots(deps.config.capacity.maxConcurrentJobs), gitBusy: new Set(), lastPush: new Map(), gitOps: new Map(), publishing: createPublishSlots() };
+    s = { jobs: createJobSlots(deps.config.capacity.maxConcurrentJobs), gitBusy: new Set(), lastPush: new Map(), gitOps: new Map(), publishing: createPublishSlots(), uploads: new Map(), zipStreams: new Map() };
     states.set(deps, s);
   }
   return s;
+}
+
+/**
+ * *(M7, zip; spec §13.15)* A rename or a trash of `projectId` is about to cut its downloads (the workspace aborts them
+ * first, before the profile changes): each is marked so its audit line says `project changed`, not `upstream`. Returns
+ * the undo for a rename or trash the workspace refused: it clears the marks this call set (a download marked already
+ * keeps its mark), so a later, unrelated failure of that download is audited `upstream` again.
+ */
+export function markZipStreamsChanged(deps: Pick<GatewayDeps, 'config'>, projectId: string): () => void {
+  const marked: { changed: boolean }[] = [];
+  for (const live of servicesState(deps).zipStreams.get(projectId) ?? []) {
+    if (live.changed) continue;
+    live.changed = true;
+    marked.push(live);
+  }
+  return () => {
+    for (const live of marked) live.changed = false;
+  };
 }

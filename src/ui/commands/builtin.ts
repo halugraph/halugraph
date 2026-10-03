@@ -11,6 +11,7 @@ import { currentHosted, dashboardHref } from '../cloud/hosted';
 import { openPublishDialog, publishEnabled, publishVisible } from '../cloud/publish';
 import { restartWorkspace } from '../cloud/restart';
 import { sessionEnded } from '../cloud/session';
+import { runDownloadZip, zipDownloadVisible } from '../cloud/zipLoader';
 import { pullFlow, pushFlow } from '../git/flows';
 import { pushBlocker } from '../git/model';
 import { useGit } from '../git/state';
@@ -388,6 +389,16 @@ export function builtinCommands(): Command[] {
       visible: publishVisible,
       when: publishEnabled,
       run: () => openPublishDialog(),
+    },
+    // *(M7, zip; spec §13.15)* the dialog is a lazy chunk, loaded by the command on a hosted page only
+    {
+      id: 'cloud.downloadZip',
+      title: 'Download project as .zip…',
+      category: 'File',
+      description: "A .zip of this project's files and, by default, its history",
+      visible: zipDownloadVisible,
+      when: workspaceReachable,
+      run: () => runDownloadZip(),
     },
     {
       id: 'cloud.dashboard',

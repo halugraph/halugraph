@@ -5,13 +5,15 @@
  * `src/shared/treeLinks.ts`, shared with the project server's pull — before anything is checked out — D7: no link
  * may be absolute or leave the project —, origin removed, `refs/remotes/github/<branch>` set, refused without a
  * `.hlg` at its root), and the remote-tracking ref after a push. Every branch passes `isValidBranchName` and every
- * sha `isSha` before it reaches git's argv.
+ * sha `isSha` before it reaches git's argv. *(M7, zip; D31)* An import whose agent files differ from halugraph's own
+ * leaves the agent-files record in the clone (`recordImportedAgentFiles`, agentFiles.ts).
  */
 import fsp from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { isValidBranchName } from '../../shared/cloudNames';
 import { BlobBatchReader, LsTreeLinkReader, bytesToText, checkTreeLinks, type TreeLink } from '../../shared/treeLinks';
 import { rmrf } from '../../server/fsutil';
+import { agentFilesCheck, writeAgentFilesRecord, type AgentFilesCheck } from './agentFiles';
 import { gitErrorLine, killGit, runGit, spawnGit, type GitRunResult } from './gitExec';
 import { ProjectError } from './projects';
 import { isSha } from './protocol';
@@ -172,6 +174,9 @@ export async function cloneBundle(o: { bundle: string; branch: string; dest: str
     const remove = await runGit(['remote', 'remove', 'origin'], { cwd: o.dest, env: o.env });
     if (remove.code !== 0) throw new ProjectError(500, `git remote remove failed: ${gitErrorLine(remove.stderr)}`);
     await setTracking(o.dest, o.branch, fetchedSha, o.env);
+    // *(M7, zip; D31)* agent files that differ from halugraph's own → the record (the hosted launcher's note); the
+    // import is not refused for it. In the clone, before the caller renames it into place.
+    await recordImportedAgentFiles(o.dest, 'github', o.env);
     return fetchedSha;
   } catch (err) {
     await rmrf(o.dest).catch(() => undefined);
@@ -279,4 +284,23 @@ export async function setTracking(root: string, branch: string, sha: string, env
   if (!isSha(sha)) throw new ProjectError(400, 'invalid commit sha', 'bad-request');
   const r = await runGit(['update-ref', `refs/remotes/github/${branch}`, sha], { cwd: root, env });
   if (r.code !== 0) throw new ProjectError(409, `git update-ref failed: ${gitErrorLine(r.stderr)}`, undefined);
+}
+
+/**
+ * *(M7, zip; spec §13.8, §13.15 Agent files; D31)* `agentFilesCheck` over the paths of the imported commit (`git ls-tree
+ * -r -z --name-only HEAD`, the files of the fresh checkout) and, when `count > 0`, the agent-files record with `source`.
+ * Called on the staging folder before it is renamed into place; never refuses the import.
+ */
+export async function recordImportedAgentFiles(root: string, source: 'upload' | 'github', env?: NodeJS.ProcessEnv): Promise<AgentFilesCheck> {
+  const paths: string[] = [];
+  let pending = '';
+  await streamGit(['-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false', 'ls-tree', '-r', '-z', '--name-only', '--full-tree', 'HEAD'], { cwd: root, env, timeoutMs: 120_000 }, null, (chunk) => {
+    const parts = (pending + chunk.toString('utf8')).split('\0');
+    pending = parts.pop() ?? '';
+    for (const p of parts) if (p !== '') paths.push(p);
+  });
+  if (pending !== '') paths.push(pending);
+  const check = await agentFilesCheck(root, { paths });
+  if (check.count > 0) await writeAgentFilesRecord(root, check, source);
+  return check;
 }

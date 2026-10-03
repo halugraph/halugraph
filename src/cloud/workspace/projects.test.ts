@@ -6,6 +6,7 @@ import path from 'node:path';
 import { removeTree } from '../../server/testSpawn';
 import type { Clock } from '../contracts';
 import { startAnonymousGitServer, type AnonymousGitServer } from '../testing/fakeGitHttp';
+import { agentFilesCheck, readAgentFilesRecord } from './agentFiles';
 import { ProjectDirs, ProjectError, STAGING_RE } from './projects';
 import { cloneTemplate } from './templates';
 
@@ -109,7 +110,7 @@ describe('create', () => {
 describe('staging folders (spec §13.1, §13.8: never a half-made project)', () => {
   it('stagingPath gives .import- / .creating- / .template-<slug>-<12 hex> names that STAGING_RE (the start-up sweep) knows', () => {
     const d = dirs();
-    for (const kind of ['import', 'creating', 'template'] as const) {
+    for (const kind of ['import', 'creating', 'template', 'upload'] as const) {
       const p = d.stagingPath(kind, 'my-synth');
       expect(path.dirname(p)).toBe(path.join(home, 'projects'));
       expect(path.basename(p)).toMatch(new RegExp(`^\\.${kind}-my-synth-[0-9a-f]{12}$`));
@@ -127,6 +128,45 @@ describe('staging folders (spec §13.1, §13.8: never a half-made project)', () 
     await fsp.writeFile(path.join(projects, '.template-e-0123456789ab'), '');
     await fsp.mkdir(path.join(projects, '.template-Bad-0123456789ab'));
     expect((await dirs().stagingLeftovers()).map((p) => path.basename(p))).toEqual(['.creating-b-0123456789ab', '.import-c-0123456789ab', '.template-a-0123456789ab']);
+    // (M7, zip) a .zip's staging folder too
+    await fsp.mkdir(path.join(projects, '.upload-f-0123456789ab'));
+    expect((await dirs().stagingLeftovers()).map((p) => path.basename(p))).toContain('.upload-f-0123456789ab');
+  });
+});
+
+describe.skipIf(!POSIX)('(M7, zip) createFromZip (spec §13.15) — cloud mode is Linux-only (spec §13)', () => {
+  it('stages into .upload-<slug>-<12 hex>, renames into place; a taken name → 409 exists; any failure removes the staging folder; a full disk → 507', async () => {
+    const d = dirs();
+    const seen: string[] = [];
+    const ok = async (o: { staging: string }) => {
+      seen.push(path.basename(o.staging));
+      await fakeProject(o.staging, 'From zip');
+      return { warnings: [{ rule: 'history-empty' as const }], commit: 'x', history: false };
+    };
+    const made = await d.createFromZip('zipped', { zipFile: 'unused', file: 'z.zip' }, { importZip: ok });
+    expect(made.root).toBe(path.join(home, 'projects', 'zipped'));
+    expect(made.warnings).toEqual([{ rule: 'history-empty' }]);
+    expect(seen[0]).toMatch(/^\.upload-zipped-[0-9a-f]{12}$/);
+    await expect(d.createFromZip('zipped', { zipFile: 'unused', file: 'z.zip' }, { importZip: ok })).rejects.toMatchObject({ status: 409, code: 'exists' });
+    const failing = async (o: { staging: string }) => {
+      await fakeProject(o.staging, 'half');
+      throw new ProjectError(422, 'refused');
+    };
+    await expect(d.createFromZip('fails', { zipFile: 'unused', file: 'z.zip' }, { importZip: failing })).rejects.toMatchObject({ status: 422 });
+    const full = async (o: { staging: string }) => {
+      await fsp.mkdir(o.staging);
+      throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+    };
+    await expect(d.createFromZip('full', { zipFile: 'unused', file: 'z.zip' }, { importZip: full })).rejects.toMatchObject({ status: 507, code: 'full' });
+    expect((await fsp.readdir(path.join(home, 'projects'))).filter((n) => n.startsWith('.'))).toEqual([]);
+    // a name that appeared while importing
+    const racing = async (o: { staging: string }) => {
+      await fakeProject(o.staging, 'race');
+      await fakeProject(path.join(home, 'projects', 'race'), 'other');
+      return { warnings: [], commit: 'x', history: false };
+    };
+    await expect(d.createFromZip('race', { zipFile: 'unused', file: 'z.zip' }, { importZip: racing })).rejects.toMatchObject({ status: 409, code: 'exists' });
+    expect((await fsp.readdir(path.join(home, 'projects'))).filter((n) => n.startsWith('.'))).toEqual([]);
   });
 });
 
@@ -174,6 +214,9 @@ describe.skipIf(!POSIX)('createFromTemplate (spec §13.8 New project from a temp
     expect(execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: root, env: gitEnv(), encoding: 'utf8' }).trim()).toBe('.hlg');
     expect(await d.readName(root)).toBe('Hello there');
     expect(fs.readFileSync(path.join(root, '.hlg'), 'utf8')).toContain('description: Hello, world.');
+    // (M7, zip; D31) its agent files differ from halugraph's (no opencode.json: listed), yet a template leaves no record
+    expect((await agentFilesCheck(root, { paths: ['.hlg', 'graphs/main.yml'] })).count).toBeGreaterThan(0);
+    expect(await readAgentFilesRecord(root)).toBeNull();
     expect(execFileSync('git', ['remote'], { cwd: root, env: gitEnv(), encoding: 'utf8' })).toBe('');
     expect(fs.readdirSync(path.join(home, 'projects'))).toEqual(['hello']);
     expect((await d.list()).map((p) => [p.slug, p.name])).toEqual([['hello', 'Hello there']]);

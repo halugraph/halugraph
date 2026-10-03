@@ -1,9 +1,9 @@
 /**
- * New project → Template in the browser (spec §13.8 New project from a template, §13.11): a real gateway with the
+ * New project → Start from in the browser (spec §13.8 New project from a template, §13.11): a real gateway with the
  * `process` backend (e2e/cloud.ts) whose harness serves two template repositories over anonymous smart HTTP on
  * loopback — `haluworld` (a halugraph project with a second commit) and `broken` (plain files, no `.hlg`).
  *
- *  - the dialog lists Empty project (checked), haluworld and Broken;
+ *  - the dialog lists Empty project (checked), haluworld, Broken and *(M7, zip)* Upload a .zip;
  *  - Broken fails in the dialog with the gateway's not-a-project message, and nothing is created (no folder, no
  *    staging folder left in `~/projects`);
  *  - in the same dialog haluworld then succeeds: the progress shows in the dialog, "Created hello" with Open, the
@@ -58,12 +58,12 @@ function gitOrEmpty(cloud: Cloud, cwd: string, args: string[]): string {
   }
 }
 
-/** Open New project on the dashboard → the dialog and its Template group. */
+/** Open New project on the dashboard → the dialog and its Start from group. */
 async function openNewProject(page: Page) {
   await page.getByTestId('workspace').waitFor(SLOW);
   await page.getByRole('button', { name: 'New project', exact: true }).click();
   const dlg = page.getByRole('dialog', { name: 'New project' });
-  return { dlg, group: dlg.getByRole('radiogroup', { name: 'Template' }) };
+  return { dlg, group: dlg.getByRole('radiogroup', { name: 'Start from' }) };
 }
 
 test.describe('auth: github', () => {
@@ -80,12 +80,13 @@ test.describe('auth: github', () => {
     await cloud.signIn(page, 'alice');
     const { dlg, group } = await openNewProject(page);
 
-    // the choice: Empty project first and checked, then the configured templates in order, each with its description
+    // the choice: Empty project first and checked, then the configured templates in order, each with its description,
+    // and (M7, zip; spec §13.15) Upload a .zip last
     const radios = group.getByRole('radio');
-    await expect(radios).toHaveCount(3);
+    await expect(radios).toHaveCount(4);
     await expect(group.getByRole('radio', { name: 'Empty project' })).toBeChecked();
     const names = await radios.evaluateAll((els) => els.map((e) => document.getElementById(e.getAttribute('aria-labelledby') ?? '')?.textContent ?? ''));
-    expect(names).toEqual(['Empty project', 'haluworld', 'Broken']);
+    expect(names).toEqual(['Empty project', 'haluworld', 'Broken', 'Upload a .zip']);
     await expect(group.getByRole('radio', { name: 'haluworld' })).toHaveAccessibleDescription(HALUWORLD.description);
 
     // Broken: the gateway's not-a-project words in the dialog; nothing created

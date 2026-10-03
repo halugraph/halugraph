@@ -50,11 +50,28 @@
  * A failure is told in the gateway's own words naming the template's title (`templateFailure`); the supervisor's
  * message is untrusted and goes to the journal only. Audit: `project-created` with the reasons `started (template
  * <id>)`, `done (template <id>)`, `<code> (template <id>)`, `cancelled (template <id>)`.
+ *
+ * *(M7, zip)* New project from a `.zip` (spec §13.15 New project from a .zip): `upload: {file, bytes}` (its shape 400;
+ * over `max_zip_upload_mb` 413 `zip-too-large`, in MiB; never with `template` or `fromRepoId`, 400), then the checks of
+ * every new project, one **slow create** per user — a template or a `.zip` (409 `busy`; the name being made → 409
+ * `exists`) —, the `upload` bucket (429) and the start line `started (upload)`. The operation (kind `create`, `source:
+ * 'upload'`) starts the workspace, probes `zipProbe` (none → `outdated`, before `uploadUrl`), sets `uploadUrl`, registers
+ * its `UploadWaiter` (operations.ts `servicesState().uploads`, taken by the `PUT` of zipRoutes.ts) and waits 20 minutes on
+ * the gateway's clock (`upload-missing`); the body goes to `saveUpload`, then `createFromZip` unpacks it, and the projects
+ * are reconciled as for a template. `zipFailure` words every failure by `code` + `rule` (src/shared/zipText.ts; audit
+ * `<code> (upload, <rule>)`, never a path or the file name), `warnings` are the gateway's sentences. `GET /_/api/me` adds
+ * the two site-wide limits (`zipLimits`) to the user's limits; `NO_BACKUPS_NOTICE` is the owner's sentence.
  */
-import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, CloudProject, CloudProjectCreateRequest, CloudSite, CloudUser, GithubReposResponse } from '../../shared/cloudApi';
+import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, CloudProject, CloudProjectCreateRequest, CloudSite, CloudUser, CloudZipUpload, GithubReposResponse } from '../../shared/cloudApi';
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
+import { escapeSitePath } from '../../shared/sitePaths';
+import { asZipWarnings, ZIP_RULES, ZIP_STREAM_LIMITS, ZIP_WARNING_RULES, type ZipRefusalCode } from '../../shared/zipRules';
+import { zipErrorText, zipRefusalText, zipWarningsText } from '../../shared/zipText';
+import { zipLimits } from '../auth/acl';
+import { zipUploadMaxBytes } from '../config';
 import {
   WorkspaceUnavailable,
+  ZipWorkspaceError,
   type GatewayDeps,
   type GatewayModule,
   type GatewayRoute,
@@ -64,7 +81,7 @@ import {
   type SupervisorClient,
   type UserProfile,
 } from '../contracts';
-import { servicesState } from './operations';
+import { markZipStreamsChanged, servicesState, type UploadWaiter } from './operations';
 import { safePreviewPath } from './previewAccess';
 import { cloudSiteOf, publishInfoOf, publishingOn, siteSlug, userSitesOf } from './siteViews';
 import { previewServiceFor } from './previewHost';
@@ -90,7 +107,8 @@ const DISPLAY_TIMEOUT_MS = 5_000;
 /** Long operations (create, import) wait this long for the workspace. */
 const OPERATION_READY_MS = 10 * 60_000;
 
-export const NO_BACKUPS_NOTICE = 'halugraph.com keeps no backups — Push is your backup';
+/** The owner's sentence (spec §13.9 Backups; *(M7, zip)* "or Download .zip"). */
+export const NO_BACKUPS_NOTICE = 'halugraph.com keeps no backups — Push or Download .zip is your backup';
 
 // ---------------------------------------------------------------------------
 // shared helpers (also used by gitRoutes / adminRoutes)
@@ -358,23 +376,110 @@ function journalText(message: string): string {
   return message.replace(/[\u0000-\u001f\u007f]+/g, (m) => (/[\n\r\t]/.test(m) ? ' ' : '')).slice(0, 300);
 }
 
+/** *(M7, zip)* Why the create from a `.zip` failed in the gateway itself (no upload in time, a broken body). */
+export class UploadFailure extends Error {
+  constructor(readonly code: 'upload-missing' | 'upload-failed' | 'outdated' | 'cancelled') {
+    super(code);
+    this.name = 'UploadFailure';
+  }
+}
+
+/** The codes the template routes share with project archives (spec §13.15 "as for a template"). */
+const SHARED_ZIP_CODES: ReadonlySet<string> = new Set(['exists', 'full', 'busy', 'cancelled', 'timeout', 'outdated', 'upload-failed', 'upload-missing']);
+
+/**
+ * *(M7, zip; spec §13.15 What the user reads)* A failed create from a `.zip` → the operation's error in the gateway's
+ * words, chosen by `code` + `rule` only (zipText.ts), and the audit reason (`<code> (upload, <rule>)`, a rule of the
+ * fixed list — never a path or the file name). `journal`: worth a line for the operator.
+ */
+export function zipFailure(e: unknown, file: string, slug: string): { code: string; message: string; hint?: string; result: 'refused' | 'failed'; reason: string; journal: boolean } {
+  const o = { file, slug };
+  const out = (code: string, result: 'refused' | 'failed', rule?: string, journal = true) => {
+    const t = zipErrorText(code, o);
+    return { code, message: t.message, ...(t.hint !== undefined ? { hint: t.hint } : {}), result, reason: `${code} (upload${rule ? `, ${rule}` : ''})`, journal };
+  };
+  if (e instanceof UploadFailure) return out(e.code, e.code === 'outdated' ? 'refused' : 'failed', undefined, false);
+  if (e instanceof WorkspaceUnavailable) return { code: e.reason, message: e.message, result: 'failed', reason: `${e.reason} (upload)`, journal: true };
+  if (e instanceof HttpError) return { code: e.code ?? 'failed', message: e.message, ...(e.hint !== undefined ? { hint: e.hint } : {}), result: 'failed', reason: `${e.code ?? 'failed'} (upload)`, journal: true };
+  if (e instanceof ZipWorkspaceError) {
+    const r = e.refusal;
+    if (r) {
+      const t = zipRefusalText(r, o);
+      return { code: r.code, message: t.message, ...(t.hint !== undefined ? { hint: t.hint } : {}), result: 'refused', reason: `${r.code} (upload, ${r.rule})`, journal: true };
+    }
+    if (Object.prototype.hasOwnProperty.call(ZIP_RULES, e.code) && e.code !== 'history-unavailable') {
+      // a structured code whose rule halugraph does not know: the generic sentence
+      const t = zipRefusalText({ code: e.code as ZipRefusalCode, rule: '' as never }, o);
+      return { code: e.code, message: t.message, result: 'refused', reason: `${e.code} (upload)`, journal: true };
+    }
+    if (e.code === 'outdated') return out('outdated', 'refused');
+    if (e.code === 'exists' || e.status === 409) return out('exists', 'failed', undefined, false);
+    if (e.code === 'full' || e.status === 507) return out('full', 'failed');
+    if (e.code === 'timeout' || e.status === 504) return out('timeout', 'failed');
+    if (SHARED_ZIP_CODES.has(e.code)) return out(e.code, 'failed');
+    return out('failed', 'failed');
+  }
+  const f = failureOf(e);
+  if (f.code === 'outdated' || ((f.status === 404 || f.status === 405) && f.code === undefined)) return out('outdated', 'refused');
+  if (f.code === 'exists' || f.status === 409) return out('exists', 'failed', undefined, false);
+  if (f.code === 'full' || f.status === 507) return out('full', 'failed');
+  if (f.code === 'timeout' || f.status === 504) return out('timeout', 'failed');
+  return out('failed', 'failed');
+}
+
+/** How many of a workspace's warnings are well-formed (the operation says "and N more" past 20). */
+function validWarningCount(v: unknown): number {
+  if (!Array.isArray(v)) return 0;
+  const known: readonly string[] = ZIP_WARNING_RULES;
+  let n = 0;
+  for (const w of v.slice(0, 100_000)) if (typeof w === 'object' && w !== null && typeof (w as { rule?: unknown }).rule === 'string' && known.includes((w as { rule: string }).rule)) n++;
+  return n;
+}
+
+const ZIP_FILE_RE = /^[^/\\\u0000-\u001f\u007f]{1,251}\.zip$/i;
+
+/** `CloudProjectCreateRequest.upload` checked (400 for its shape). */
+function uploadOf(v: unknown): CloudZipUpload {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new HttpError(400, 'upload must be {file, bytes}');
+  const u = v as Record<string, unknown>;
+  for (const k of Object.keys(u)) if (k !== 'file' && k !== 'bytes') throw new HttpError(400, 'upload must be {file, bytes}');
+  if (typeof u.file !== 'string' || u.file.length > 255 || !ZIP_FILE_RE.test(u.file)) {
+    throw new HttpError(400, 'upload.file must be a .zip file name of 1 to 255 characters (no / or \\ or control characters)');
+  }
+  if (typeof u.bytes !== 'number' || !Number.isSafeInteger(u.bytes) || u.bytes < 1) throw new HttpError(400, 'upload.bytes must be a whole number of bytes, at least 1');
+  return { file: u.file, bytes: u.bytes };
+}
+
+export interface ApiRouteOptions {
+  /** *(M7, zip)* The real-time period of the upload's deadline check (default 1 s); the deadline is on `deps.clock`. */
+  zipTickMs?: number;
+}
+
 // ---------------------------------------------------------------------------
 // the module
 // ---------------------------------------------------------------------------
 
-export const apiRoutes: GatewayModule = (deps) => {
+export function apiRoutesWith(opts: ApiRouteOptions = {}): GatewayModule {
+  return (deps) => apiRoutesOf(deps, opts);
+}
+
+export const apiRoutes: GatewayModule = apiRoutesWith();
+
+function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
   const { config } = deps;
   const ext = (): WorkspaceManagerExt => workspacesExt(deps.workspaces);
   const dashboardPath = (u: UserProfile) => `/${u.login}/`;
   const passwordMode = config.auth === 'password';
   /**
-   * Users with a create from a template running → the name it is made into (one at a time each, spec §13.8). The clone
-   * runs outside the project lock, so the name is taken here: a create, an import or a rename to it answers 409 at once.
+   * Users with a slow create running — from a template (spec §13.8) or *(M7, zip)* from a `.zip` (spec §13.15) — → the
+   * name it is made into (one at a time each). The clone or the upload runs outside the project lock, so the name is
+   * taken here: a create, an import or a rename to it answers 409 at once.
    */
-  const templateCreates = new Map<number, string>();
-  /** 409 when `slug` is the name a create from a template of `user` is being made into. */
+  const slowCreates = new Map<number, { slug: string; kind: 'template' | 'upload' }>();
+  /** 409 when `slug` is the name a slow create of `user` is being made into. */
   const refuseMaking = (user: UserProfile, slug: string): void => {
-    if (templateCreates.get(user.id) === slug) throw new HttpError(409, `a project named ${slug} is being made from a template — choose another name`, undefined, 'exists');
+    const m = slowCreates.get(user.id);
+    if (m?.slug === slug) throw new HttpError(409, `a project named ${slug} is being made from ${m.kind === 'upload' ? 'a .zip' : 'a template'} — choose another name`, undefined, 'exists');
   };
   /** auth: password — the GitHub-only routes answer 409 not-available before anything else. */
   const needGithub = (): void => {
@@ -435,7 +540,8 @@ export const apiRoutes: GatewayModule = (deps) => {
     const projects = Object.values(user.projects)
       .map((r) => cloudProjectOf(deps, user, r, listedBySlug.get(r.slug), sizes.bySlug.get(r.slug), siteOf(r)))
       .sort(bySlugOrder);
-    const cloudUser: CloudUser = { id: user.id, login: user.login, role: d.role, limits: d.limits };
+    // (M7, zip) the site-wide limits of project archives, never part of the ACL decision (wsd takes exactly its keys)
+    const cloudUser: CloudUser = { id: user.id, login: user.login, role: d.role, limits: { ...d.limits, ...zipLimits(config) } };
     if (user.name !== undefined) cloudUser.name = user.name;
     if (user.avatarUrl !== undefined) cloudUser.avatarUrl = user.avatarUrl;
     const notices = [NO_BACKUPS_NOTICE];
@@ -450,7 +556,7 @@ export const apiRoutes: GatewayModule = (deps) => {
       auth: config.auth,
       githubInstallUrl: passwordMode ? '' : `${config.github.webUrl.replace(/\/+$/, '')}/apps/${encodeURIComponent(config.github.appSlug)}/installations/new`,
       notices,
-      // spec §13.8: what New project → Template offers (never the repositories)
+      // spec §13.8: what New project → Start from offers (never the repositories)
       projectTemplates: (config.projectTemplates ?? []).map(({ id, title, description }) => ({ id, title, description })),
     };
     if (sizes.trashBytes !== undefined) body.trashBytes = sizes.trashBytes;
@@ -497,6 +603,17 @@ export const apiRoutes: GatewayModule = (deps) => {
       template = (config.projectTemplates ?? []).find((t) => t.id === b.template);
       if (!template) throw new HttpError(400, 'that template is not offered here', 'Reload the page and choose another one.', 'unknown-template');
     }
+    // (M7, zip; spec §13.15) a .zip the browser sends afterwards: its shape (400), its size (413), alone (400)
+    let upload: CloudZipUpload | undefined;
+    if (b.upload !== undefined && b.upload !== null) {
+      upload = uploadOf(b.upload);
+      const max = zipUploadMaxBytes(config.limits);
+      if (upload.bytes > max) {
+        const t = zipRefusalText({ code: 'zip-too-large', rule: 'upload-bytes', count: upload.bytes, limit: max }, { file: upload.file, slug });
+        throw new HttpError(413, t.message, t.hint, 'zip-too-large');
+      }
+      if ((b.template !== undefined && b.template !== null) || (b.fromRepoId !== undefined && b.fromRepoId !== null)) throw new HttpError(400, 'choose one of a template, a repository to import or a .zip');
+    }
     let fromRepoId: number | undefined;
     if (b.fromRepoId !== undefined && b.fromRepoId !== null) {
       if (typeof b.fromRepoId !== 'number' || !Number.isSafeInteger(b.fromRepoId) || b.fromRepoId <= 0) throw new HttpError(400, 'fromRepoId must be a repository id');
@@ -511,16 +628,23 @@ export const apiRoutes: GatewayModule = (deps) => {
     }
     if (recordBySlug(user, slug)) throw new HttpError(409, `a project named ${slug} already exists`, undefined, 'exists');
     refuseMaking(user, slug);
-    if (template && templateCreates.has(user.id)) throw new HttpError(409, 'another new project from a template is still being made — wait for it to finish', undefined, 'busy');
+    if ((template || upload) && slowCreates.has(user.id)) throw new HttpError(409, 'another new project from a template or a .zip is still being made — wait for it to finish', undefined, 'busy');
+    if (upload) {
+      const rate = deps.rate.take('upload', String(user.id));
+      if (!rate.ok) {
+        const minutes = Math.max(1, Math.ceil(rate.retryAfterSec / 60));
+        throw new HttpError(429, `you uploaded several .zip files in a row — try again in ${minutes} minute${minutes === 1 ? '' : 's'}`, undefined, 'cloud-rate-limited', { 'retry-after': String(rate.retryAfterSec) });
+      }
+    }
 
     let repo: GithubReposResponse['repos'][number] | undefined;
     // import: the job finds the default branch (branch '' → JobOutcome.branch); the listing's is only a fallback
     let listedBranch: string | null = null;
     let token = '';
     let release: (() => void) | null = null;
-    if (template) {
-      templateCreates.set(user.id, slug);
-      release = () => templateCreates.delete(user.id);
+    if (template || upload) {
+      slowCreates.set(user.id, { slug, kind: upload ? 'upload' : 'template' });
+      release = () => slowCreates.delete(user.id);
     }
     if (fromRepoId !== undefined) {
       token = userTokenOr409(deps, c, dashboardPath(user));
@@ -542,15 +666,15 @@ export const apiRoutes: GatewayModule = (deps) => {
     const kind: 'create' | 'import' = repo !== undefined ? 'import' : 'create';
     const auditEvent = kind === 'import' ? 'import' : 'project-created';
     const fullName = repo !== undefined ? `${repo.owner}/${repo.repo}` : null;
-    // spec §13.10: a create from a template says which one in every reason
-    const why = template ? ` (template ${template.id})` : '';
+    // spec §13.10: a create from a template says which one in every reason; (M7, zip) from a .zip: " (upload)"
+    const why = template ? ` (template ${template.id})` : upload ? ' (upload)' : '';
     try {
       await auditOrRefuse(deps, c, { event: auditEvent, target: fullName ?? slug, reason: `started${why}` });
     } catch (e) {
       release?.();
       throw e;
     }
-    const op = deps.operations.create<CloudOperation>({ kind, progress: 'Starting your workspace…', ...(template ? { template: template.id } : {}) }, user.id);
+    const op = deps.operations.create<CloudOperation>({ kind, progress: 'Starting your workspace…', ...(template ? { template: template.id } : {}), ...(upload ? { source: 'upload' as const } : {}) }, user.id);
     // a stop of the workspace (or a revocation, spec §13.3) cancels it
     let cancelled = false;
     const scope = operationScopeOf(deps.workspaces, user.id, () => {
@@ -561,8 +685,9 @@ export const apiRoutes: GatewayModule = (deps) => {
 
     void (async () => {
       let resultTarget = fullName ?? slug;
-      const ended = (result: 'ok' | 'refused' | 'failed', reason: string) =>
-        auditLater(deps, user, c, { event: auditEvent, target: resultTarget, result, reason: cancelled && result !== 'ok' ? `cancelled${why}` : `${reason}${why}` });
+      /** `full`: the reason as it is (a refusal of a .zip names its rule: `<code> (upload, <rule>)`). */
+      const ended = (result: 'ok' | 'refused' | 'failed', reason: string, full = false) =>
+        auditLater(deps, user, c, { event: auditEvent, target: resultTarget, result, reason: cancelled && result !== 'ok' ? `cancelled${why}` : full ? reason : `${reason}${why}` });
       const fail = (code: string, message: string, hint?: string, result: 'refused' | 'failed' = 'failed') => {
         deps.operations.update(op.id, { state: 'failed', error: hint !== undefined ? { code, message, hint } : { code, message } });
         ended(result, code);
@@ -571,7 +696,13 @@ export const apiRoutes: GatewayModule = (deps) => {
         const sup = await ext().ready(user, OPERATION_READY_MS);
         if (scope.signal.aborted) throw new Error('cancelled');
         let project: CloudProject;
-        if (template) {
+        let warnings: string[] = [];
+        if (upload) {
+          const made = await createFromUpload(sup, upload);
+          project = made.project;
+          warnings = made.warnings;
+          ended('ok', 'done');
+        } else if (template) {
           // spec §13.8: the clone (minutes) runs outside the user's project lock; only the reconciliation takes it
           deps.operations.update(op.id, { progress: `Downloading the template “${template.title}”…` });
           const usage = deps.workspaces.usage(user.id);
@@ -643,8 +774,17 @@ export const apiRoutes: GatewayModule = (deps) => {
           project = cloudProjectOf(deps, view.profile, rec, view.listed?.find((p) => p.slug === slug));
           ended('ok', `→ ${slug}`);
         }
-        deps.operations.update(op.id, { state: 'done', progress: 'Done', project });
+        deps.operations.update(op.id, { state: 'done', progress: 'Done', project, ...(warnings.length > 0 ? { warnings } : {}) });
       } catch (e) {
+        if (upload) {
+          const f = zipFailure(e, upload.file, slug);
+          if (f.journal && !cancelled) {
+            const journal = (e as { journal?: unknown } | null)?.journal;
+            deps.log(`gateway: ${user.login}/${slug} from an uploaded .zip failed (${f.reason}): ${journalText(typeof journal === 'string' ? journal : failureOf(e).message)}`);
+          }
+          deps.operations.update(op.id, { state: 'failed', error: f.hint !== undefined ? { code: f.code, message: f.message, hint: f.hint } : { code: f.code, message: f.message } });
+          return ended(f.result, f.reason, true);
+        }
         if (template) {
           const f = templateFailure(e, template.title, slug);
           if (f.journal && !cancelled) deps.log(`gateway: ${user.login}/${slug} from the template ${template.id} failed: ${journalText(failureOf(e).message)}`);
@@ -660,9 +800,90 @@ export const apiRoutes: GatewayModule = (deps) => {
         fail('failed', 'the project could not be created');
       } finally {
         scope.done();
+        servicesState(deps).uploads.delete(op.id);
         release?.();
       }
     })();
+
+    /**
+     * *(M7, zip; spec §13.15 API steps 2–4)* The workspace runs (`ready` above): probe it (`outdated` before any byte),
+     * set `uploadUrl` and wait — at most `putWaitMs` (20 min, the gateway's clock) — for the `PUT` (zipRoutes.ts), which
+     * hands the counted body to the waiter; the workspace saves it; then it unpacks the `.zip` and the projects are
+     * reconciled as for a template. Its warnings become the gateway's sentences.
+     */
+    async function createFromUpload(sup: SupervisorClient, u: CloudZipUpload): Promise<{ project: CloudProject; warnings: string[] }> {
+      if (typeof sup.zipProbe !== 'function' || typeof sup.saveUpload !== 'function' || typeof sup.createFromZip !== 'function') throw new UploadFailure('outdated');
+      if (!(await sup.zipProbe())) throw new UploadFailure('outdated');
+      // the browser's file name in a progress line: escaped like every name the gateway shows (spec §13.15)
+      const shownFile = escapeSitePath(u.file);
+      if (scope.signal.aborted) throw new UploadFailure('cancelled');
+      const uploads = servicesState(deps).uploads;
+      const saved = await new Promise<{ upload: string; bytes: number }>((resolve, reject) => {
+        let started = false;
+        const setAt = deps.clock.now();
+        const stop = () => {
+          clearInterval(timer);
+          scope.signal.removeEventListener('abort', onAbort);
+        };
+        const onAbort = () => {
+          uploads.delete(op.id);
+          stop();
+          reject(new UploadFailure('cancelled'));
+        };
+        const waiter: UploadWaiter = {
+          userId: user.id,
+          bytes: u.bytes,
+          file: u.file,
+          async deliver(body, signal) {
+            started = true;
+            stop();
+            uploads.delete(op.id);
+            deps.operations.update(op.id, { progress: `Uploading ${shownFile}…` });
+            try {
+              const r = await sup.saveUpload!(body, u.bytes, AbortSignal.any([signal, scope.signal]));
+              const ok = typeof r === 'object' && r !== null && typeof r.upload === 'string' && /^upload-[A-Za-z0-9]{6}$/.test(r.upload) && r.bytes === u.bytes;
+              if (!ok) throw new UploadFailure('upload-failed');
+              deps.operations.update(op.id, { progress: `Unpacking and checking ${shownFile}…` });
+              resolve({ upload: r.upload, bytes: r.bytes });
+              return r;
+            } catch (e) {
+              reject(scope.signal.aborted ? new UploadFailure('cancelled') : e instanceof ZipWorkspaceError && (e.code === 'full' || e.status === 507) ? e : new UploadFailure('upload-failed'));
+              throw e;
+            }
+          },
+        };
+        const timer = setInterval(() => {
+          if (!started && deps.clock.now() - setAt >= ZIP_STREAM_LIMITS.putWaitMs) {
+            uploads.delete(op.id);
+            stop();
+            reject(new UploadFailure('upload-missing'));
+          }
+        }, opts.zipTickMs ?? 1000);
+        timer.unref?.();
+        scope.signal.addEventListener('abort', onAbort, { once: true });
+        uploads.set(op.id, waiter);
+        deps.operations.update(op.id, { uploadUrl: `/_/api/operations/${op.id}/upload`, progress: 'Waiting for the upload…' });
+      });
+      if (scope.signal.aborted) throw new UploadFailure('cancelled');
+      const usage = deps.workspaces.usage(user.id);
+      if (usage?.level === 'full') throw fullError(usage);
+      const answer = await sup.createFromZip({
+        slug,
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        upload: saved.upload,
+        file: u.file,
+      }, scope.signal);
+      const raw = (answer as { warnings?: unknown } | null)?.warnings;
+      // the workspace sends at most 20 and, when it had more, how many (`warningsTotal`): "and N more warnings."
+      const sent = (answer as { warningsTotal?: unknown } | null)?.warningsTotal;
+      const total = typeof sent === 'number' && Number.isSafeInteger(sent) && sent > 0 ? sent : 0;
+      const warnings = zipWarningsText(asZipWarnings(raw), Math.max(validWarningCount(raw), total));
+      const view = await ext().withProjects(user.id, (sync) => sync());
+      const rec = view ? recordBySlug(view.profile, slug) : null;
+      if (!view || !rec) throw new Error('the new project did not appear in the workspace');
+      return { project: cloudProjectOf(deps, view.profile, rec, view.listed?.find((p) => p.slug === slug)), warnings };
+    }
   }
 
   async function rename(c: RouteContext) {
@@ -681,7 +902,11 @@ export const apiRoutes: GatewayModule = (deps) => {
     await auditOrRefuse(deps, c, { event: 'project-renamed', target: `${r.slug} → ${to}` });
     const view = await ext()
       .withProjects(user.id, async (sync) => {
-        await sup.rename(r.slug, to);
+        const unmark = markZipStreamsChanged(deps, r.id); // the workspace cuts its downloads first (spec §13.15)
+        await sup.rename(r.slug, to).catch((e: unknown) => {
+          unmark(); // refused: the project did not change
+          throw e;
+        });
         await deps.users.update(user.id, (p) => {
           const rec = p.projects[r.id];
           if (rec) rec.slug = to;
@@ -708,7 +933,11 @@ export const apiRoutes: GatewayModule = (deps) => {
     await auditOrRefuse(deps, c, { event: 'project-trashed', target: r.slug });
     await ext()
       .withProjects(user.id, async (sync) => {
-        await sup.trash(r.slug);
+        const unmark = markZipStreamsChanged(deps, r.id); // the workspace cuts its downloads first (spec §13.15)
+        await sup.trash(r.slug).catch((e: unknown) => {
+          unmark(); // refused: the project did not change
+          throw e;
+        });
         await deps.users.update(user.id, (p) => {
           delete p.projects[r.id];
           return p;
@@ -881,4 +1110,4 @@ export const apiRoutes: GatewayModule = (deps) => {
     route('GET', '/api/github/repos', githubRepos),
     route('POST', '/api/preview-handoff', previewHandoff),
   ];
-};
+}

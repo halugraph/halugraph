@@ -228,6 +228,34 @@ describe.runIf(fs.existsSync(CLOUD_ENTRY))('scripts/build.mjs — the cloud bund
   });
 });
 
+// *(M7, zip; spec §13.15, owner decision 2026-10-02: "don't have this feature in non cloud builds")* The local server
+// bundle is built without a single module of src/cloud/: esbuild's own record of its inputs (the metafile) says so. The
+// cloud bundle, built with the same options and its own entry, is the control: the same check finds the zip code there.
+describe('scripts/build.mjs — cli.mjs holds no cloud code (esbuild metafile)', () => {
+  const cloudInputs = (inputs: string[]) => inputs.filter((i) => /(^|\/)src\/cloud\//.test(i.split(path.sep).join('/')));
+  const inputsOf = async (options: Record<string, unknown>): Promise<string[]> => {
+    const { build } = await import('esbuild');
+    const r = await build({ ...options, metafile: true, write: false, logLevel: 'silent' });
+    return Object.keys(r.metafile!.inputs);
+  };
+
+  it('cli.mjs: no input under src/cloud/ (the server, its terminals and the shared model are there)', async () => {
+    const b = await loadBuild();
+    const inputs = await inputsOf(b.serverBuildOptions(await tmp('hlg-cli-meta-')));
+    expect(inputs.some((i) => /(^|\/)src\/server\/cli\.ts$/.test(i))).toBe(true);
+    expect(inputs.some((i) => /(^|\/)src\/server\/terminal\/agents\.ts$/.test(i))).toBe(true);
+    expect(cloudInputs(inputs)).toEqual([]);
+  }, 120_000);
+
+  it.runIf(fs.existsSync(CLOUD_ENTRY))('the control: the same check finds the codec and the workspace side of the .zip in cloud.mjs', async () => {
+    const b = await loadBuild();
+    const inputs = cloudInputs(await inputsOf(b.cloudBuildOptions(await tmp('hlg-cloud-meta-'))));
+    for (const f of ['src/cloud/zip/write.ts', 'src/cloud/zip/read.ts', 'src/cloud/workspace/projectZip.ts', 'src/cloud/workspace/zipImport.ts', 'src/cloud/gateway/zipRoutes.ts']) {
+      expect(inputs.some((i) => i.split(path.sep).join('/').endsWith(f)), f).toBe(true);
+    }
+  }, 120_000);
+});
+
 // ---------------------------------------------------------------------------------------------------------------
 // libuv's thread pool per subcommand (spec §13.3 Password sign-in: "the launcher sets it for gateway and dev only,
 // never for what runs in a workspace")

@@ -2,7 +2,8 @@
  * `halugraph-cloud project-server <spec.json> [--exit-with-stdin]` (internal; spec §13.1): the §5 server for one
  * project in hosted mode, started by the supervisor (runner.ts). It reads the spec file (`ProjectServerSpec`),
  * calls `startServer({ root, host: '127.0.0.1', port: 0, previewPort: 0, open: false, uiDir: null,
- * allowOrigins: [publicOrigin], maxAttachmentMb, hosted: { info, previewBaseUrl, codexSandbox, push? } })` and prints
+ * allowOrigins: [publicOrigin], maxAttachmentMb, hosted: { info, previewBaseUrl, codexSandbox, push?, agentFiles,
+ * dismissAgentFiles } })` (*(M7, zip)* the agent-files record, agentFiles.ts) and prints
  * one line on stdout once listening:
  *
  *   {"ready":{"port":N,"previewPort":M,"terminalToken":"…"}}
@@ -15,6 +16,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { AlreadyRunningError, StartupError, startServer, type HostedStartOptions, type RunningServer, type StartOptions } from '../../server/server';
+import { readAgentFilesRecord, removeAgentFilesRecord } from './agentFiles';
 import { asStartOptions, TERMINAL_TOKEN_RE } from './protocol';
 import type { ProjectServerSpec } from './runner';
 
@@ -35,7 +37,8 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
 
 /** The StartOptions of a hosted project server (spec §13.1). */
 export function hostedStartOptions(spec: ProjectServerSpec, log: (line: string) => void): StartOptions {
-  const hosted: HostedStartOptions = { info: spec.hosted, previewBaseUrl: spec.previewBaseUrl, codexSandbox: spec.codexSandbox };
+  // *(M7, zip; spec §11.6, §13.15 Agent files)* the launcher's note of an imported project, and Hide this note
+  const hosted: HostedStartOptions = { info: spec.hosted, previewBaseUrl: spec.previewBaseUrl, codexSandbox: spec.codexSandbox, agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord };
   // auth: password: Push runs in the workspace — the server serves remote / push / pull itself (spec §13.8)
   if (spec.push !== undefined) hosted.push = spec.push;
   return {

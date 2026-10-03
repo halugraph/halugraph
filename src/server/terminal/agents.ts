@@ -56,13 +56,19 @@
  *    outdated (re-checked without the cache first, so a CLI installed a moment ago counts). *(OpenCode)* The
  *    launch checks the model again (`AgentDetector.modelSetUp`): one set up since the cached detection gets
  *    `--prompt`, and a changed answer drops the cache so the launcher's next look shows the new card.
+ *  - *(M7, zip; spec §11.6, §13.15 Agent files)* Hosted only (`agentFiles` / `dismissAgentFiles`, handed in by
+ *    server.ts from `HostedStartOptions`): `GET /api/agents/available` adds `agentFiles` while the project holds an
+ *    agent-files record (read with the detection's ~10 s cache, again on `?refresh=1`; a failure or a malformed answer
+ *    → `{changed: [], count: 0, unknown: true}`), and `POST /api/agents/agent-files/dismiss {}` (Hide this note)
+ *    removes it. A local server has neither function: no field, and the dismiss route does not exist (404).
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Request, Router } from 'express';
-import type { AgentLaunchRequest, AgentLaunchResponse, AgentsAvailableResponse } from '../../shared/api';
+import type { AgentFilesDismissResponse, AgentFilesInfo, AgentLaunchRequest, AgentLaunchResponse, AgentsAvailableResponse } from '../../shared/api';
+import { asAgentFilesInfo } from '../../shared/zipRules';
 import { quoteCmd, quotePosix, quotePowerShell } from '../../shared/shellCommands';
 import type { AgentCli, AgentCliInfo, TerminalInfo, TerminalShellKind } from '../../shared/types';
 import { StoreError } from '../paths';
@@ -854,7 +860,19 @@ export interface AgentRoutesDeps {
   platform?: NodeJS.Platform;
   /** *(M7)* Extra arguments of the Codex line (hosted mode: `CODEX_HOSTED_SANDBOX_ARGS`). */
   codexArgs?: readonly string[];
+  /**
+   * *(M7, zip; spec §11.6)* Hosted only: the project's agent-files record (null: none). `GET /available` adds it as
+   * `agentFiles` (read at most once per `DETECT_TTL_MS`, again on `?refresh=1`; a failure → the `unknown` variant).
+   */
+  agentFiles?: () => Promise<AgentFilesInfo | null>;
+  /** *(M7, zip)* Hosted only: removes the record — `POST /agent-files/dismiss {}` exists only with it (else 404). */
+  dismissAgentFiles?: () => Promise<void>;
+  /** The clock of the record's cache (default `performance.now`; tests). */
+  now?: () => number;
 }
+
+/** *(M7, zip)* The record exists but cannot be read (spec §11.6: a neutral note, never silence). */
+const UNKNOWN_AGENT_FILES: AgentFilesInfo = { changed: [], count: 0, unknown: true };
 
 /** A launch accepts exactly the sizes a session accepts (sessions.ts: 1…MAX_TERMINAL_SIZE for both). */
 export const MAX_TERMINAL_COLS = MAX_TERMINAL_SIZE;
@@ -895,14 +913,46 @@ function wantsRefresh(req: Request): boolean {
  * behind the terminal guard — see `agentLauncher`).
  */
 export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Router {
+  // *(M7, zip)* the agent-files record, cached like the detection (hosted only: `deps.agentFiles`)
+  const now = deps.now ?? (() => performance.now());
+  let filesCache: { at: number; value: AgentFilesInfo | null } | null = null;
+  const agentFiles = async (refresh: boolean): Promise<AgentFilesInfo | null> => {
+    if (!deps.agentFiles) return null;
+    if (!refresh && filesCache && now() - filesCache.at < DETECT_TTL_MS) return filesCache.value;
+    let value: AgentFilesInfo | null;
+    try {
+      const got = await deps.agentFiles();
+      value = got === null ? null : (asAgentFilesInfo(got) ?? { ...UNKNOWN_AGENT_FILES, changed: [] });
+    } catch {
+      value = { ...UNKNOWN_AGENT_FILES, changed: [] };
+    }
+    filesCache = { at: now(), value };
+    return value;
+  };
   router.get('/available', async (req, res, next) => {
     try {
-      const body: AgentsAvailableResponse = { agents: await deps.detector.available(wantsRefresh(req)) };
+      const refresh = wantsRefresh(req);
+      const [agents, files] = await Promise.all([deps.detector.available(refresh), agentFiles(refresh)]);
+      const body: AgentsAvailableResponse = files ? { agents, agentFiles: files } : { agents };
       res.set('Cache-Control', 'no-store').json(body);
     } catch (err) {
       next(err);
     }
   });
+  if (deps.dismissAgentFiles) {
+    const dismiss = deps.dismissAgentFiles;
+    router.post('/agent-files/dismiss', async (req, res, next) => {
+      try {
+        const body: unknown = req.body ?? {};
+        if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new StoreError(400, 'the request body must be a JSON object', 'Send {}.');
+        await dismiss();
+        filesCache = null;
+        res.set('Cache-Control', 'no-store').json({ ok: true } satisfies AgentFilesDismissResponse);
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
   router.post('/launch', async (req, res, next) => {
     try {
       const request = parseLaunchRequest(req.body);
@@ -947,10 +997,26 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
  * opencode.json check and its model setting (server.ts passes both modes' root).
  */
 export function agentLauncher(
-  opts: { detector?: AgentDetector; platform?: NodeJS.Platform; codexArgs?: readonly string[]; loginHints?: boolean; projectRoot?: string } = {},
+  opts: {
+    detector?: AgentDetector;
+    platform?: NodeJS.Platform;
+    codexArgs?: readonly string[];
+    loginHints?: boolean;
+    projectRoot?: string;
+    /** *(M7, zip)* Hosted only: the agent-files record and Hide this note (`AgentRoutesDeps`). */
+    agentFiles?: () => Promise<AgentFilesInfo | null>;
+    dismissAgentFiles?: () => Promise<void>;
+  } = {},
 ): TerminalRoutePlugin {
   const detector = opts.detector ?? new AgentDetector({ loginHints: opts.loginHints, projectRoot: opts.projectRoot });
   return (agents, access) => {
-    registerAgentRoutes(agents, { detector, platform: opts.platform, codexArgs: opts.codexArgs, createSession: (o) => access.manager.createSession(o) });
+    registerAgentRoutes(agents, {
+      detector,
+      platform: opts.platform,
+      codexArgs: opts.codexArgs,
+      createSession: (o) => access.manager.createSession(o),
+      ...(opts.agentFiles ? { agentFiles: opts.agentFiles } : {}),
+      ...(opts.dismissAgentFiles ? { dismissAgentFiles: opts.dismissAgentFiles } : {}),
+    });
   };
 }

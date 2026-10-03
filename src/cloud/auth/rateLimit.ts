@@ -14,6 +14,9 @@
  * | `site` | client IP | published-site requests (spec §13.13 Serving): 1200 per minute, burst 1200 per /64 or IPv4 address, and **also** per aggregate (`SITE_PREFIX_RULES`): ×4 per IPv6 /56, ×10 per /48 and per IPv4 /24 |
  * | `site-bytes` | client IP | published-site answer bodies in MiB, taken with a `cost`: 512, refilled at 2 per second, per /64 or IPv4 address, and per aggregate like `site` (`SITE_BYTES_PREFIX_RULES`) |
  * | `publish` | user id | publishes (spec §13.13 Concurrency): 3, then one per 6 minutes |
+ * | `download` | user id | *(M7, zip; spec §13.15)* Download .zip mints: 20, refilled 20 per hour |
+ * | `download-bytes` | user id | *(M7, zip)* downloaded MB: `download_gb_per_day` × 1000 (default 10 000), refilled evenly over 24 hours (the gateway sets it from the configuration through `rules`); checked at the mint, charged as the stream sends |
+ * | `upload` | user id | *(M7, zip)* New project from a `.zip`: 10, refilled 10 per hour |
  *
  * **Costs** (`take(bucket, key, cost)`, default 1; a finite number ≥ 0, fractions too): a take succeeds when every
  * level holds at least `min(cost, capacity)` tokens and then takes the whole cost, so a bucket may go below zero — a
@@ -30,6 +33,13 @@
  * (a /56 is one customer's, a /48 one site's), so a network can neither get around the per-/64 limit by using many
  * /64s nor lock out anyone outside it. There is deliberately no global login bucket: any bucket every stranger
  * shares, they can drain (D10, round 4).
+ *
+ * **Peek and charge** *(M7, zip; spec §13.15 Slots and budget)*: `peek(bucket, key, cost)` answers what `take` would
+ * answer now and takes nothing (a key never seen is a full bucket, and is not created); `charge(bucket, key, cost)`
+ * takes `cost` at every level **unconditionally** — the stream of a download charges `download-bytes` with the bytes it
+ * already sent, every 64 MiB — and returns `left`, the lowest level afterwards (below zero: a debt the refill pays back
+ * before the next take or peek passes). A limiter without them (a test fake) is allowed by the contract: the gateway
+ * then treats `peek` as passing and charges nothing.
  *
  * **Levels** (round 5, neighbour lockout): `takeLevels(bucket, key, 'own' | 'networks')` takes only the narrowest
  * level (the /64 or IPv4 address) or only the aggregates. A login callback whose record and `state` are valid takes
@@ -84,6 +94,10 @@ export const RATE_RULES: Readonly<Record<RateBucket, RateRule>> = {
   site: { capacity: 1200, refillPerSec: 20 },
   'site-bytes': { capacity: 512, refillPerSec: 2 },
   publish: { capacity: 3, refillPerSec: 1 / 360 },
+  // (M7, zip; spec §13.15) download-bytes in MB, for the default 10 GB a day; the gateway passes the configured rule
+  download: { capacity: 20, refillPerSec: 20 / 3600 },
+  'download-bytes': { capacity: 10_000, refillPerSec: 10_000 / 86_400 },
+  upload: { capacity: 10, refillPerSec: 10 / 3600 },
 };
 
 /** Login starts and callbacks per network (on top of `login`'s per-/64 or per-address rule). */
@@ -184,6 +198,8 @@ export type RateResult = ReturnType<RateLimiter['take']>;
 
 /** A rate limiter that can take one part of a key's levels (`createRateLimiter`). */
 export interface LevelledRateLimiter extends RateLimiter {
+  peek(bucket: RateBucket, key: string, cost?: number): RateResult;
+  charge(bucket: RateBucket, key: string, cost: number): { left: number };
   takeLevels(bucket: RateBucket, key: string, levels: RateLevels): RateResult;
   /** Give back one token at `levels` of `key` (a take that turned out not to count), never above the capacity. */
   refundLevels(bucket: RateBucket, key: string, levels: RateLevels): void;
@@ -287,6 +303,44 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
     return ok ? { ok: true } : { ok: false, retryAfterSec: Math.max(1, wait) };
   }
 
+  /**
+   * *(spec §13.15)* `take`'s answer without taking anything: buckets are read, never created, moved or changed (a key
+   * never seen is a full bucket).
+   */
+  function peekAt(bucket: RateBucket, rawKey: string, cost = 1): RateResult {
+    if (!(Number.isFinite(cost) && cost >= 0)) throw new RangeError(`rate limit cost must be a finite number ≥ 0, not ${cost}`);
+    const now = clock.now();
+    let ok = true;
+    let wait = 0;
+    for (const l of levelsOf(bucket, rawKey, 'all')) {
+      const b = maps.get(l.map)?.get(l.key);
+      const tokens = b ? refill(b, l.rule, now) : l.rule.capacity;
+      const need = Math.min(cost, l.rule.capacity);
+      if (tokens < need) {
+        ok = false;
+        wait = Math.max(wait, Math.ceil((need - tokens) / l.rule.refillPerSec - 1e-9));
+      }
+    }
+    return ok ? { ok: true } : { ok: false, retryAfterSec: Math.max(1, wait) };
+  }
+
+  /**
+   * *(spec §13.15)* Take `cost` at every level unconditionally (a debt the refill pays back first); `left` is the lowest
+   * level afterwards — what the next take sees —, below zero in debt.
+   */
+  function chargeAt(bucket: RateBucket, rawKey: string, cost: number): { left: number } {
+    if (!(Number.isFinite(cost) && cost >= 0)) throw new RangeError(`rate limit cost must be a finite number ≥ 0, not ${cost}`);
+    const now = clock.now();
+    let left = Number.POSITIVE_INFINITY;
+    for (const l of levelsOf(bucket, rawKey, 'all')) {
+      const b = bucketOf(l.map, l.key, l.rule, now);
+      b.tokens = refill(b, l.rule, now) - cost;
+      b.at = Math.max(b.at, now);
+      left = Math.min(left, b.tokens);
+    }
+    return { left: Number.isFinite(left) ? left : 0 };
+  }
+
   /** One token back at each level that still has its bucket (an evicted one comes back full anyway). */
   function refundAt(bucket: RateBucket, rawKey: string, which: RateLevels): void {
     const now = clock.now();
@@ -300,6 +354,8 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
 
   return {
     take: (bucket, rawKey, cost) => takeAt(bucket, rawKey, 'all', cost),
+    peek: (bucket, rawKey, cost) => peekAt(bucket, rawKey, cost),
+    charge: (bucket, rawKey, cost) => chargeAt(bucket, rawKey, cost),
     takeLevels: (bucket, rawKey, which) => takeAt(bucket, rawKey, which),
     refundLevels: (bucket, rawKey, which) => refundAt(bucket, rawKey, which),
     size() {

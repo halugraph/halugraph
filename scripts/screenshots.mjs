@@ -32,6 +32,11 @@
  *   `XDG_*` folders and without `*_API_KEY` / `OPENCODE_AUTH_CONTENT` / `OPENCODE_CONFIG` (removed from this
  *   script's own environment at start), so OpenCode has no model set up until the `launcher` scene writes an
  *   `auth.json` into the temp data folder.
+ * - *(M7, zip)* **`cloud-zip`** plays a hosted page on the local server: the page's path and `hosted` info are set in
+ *   the store, `/_/api/*` is answered by the scene (`me`, the download check and mint) and the project's `/api/*` is
+ *   routed back to the local server (`GET /api/agents/available` gains an `agentFiles` record), so the File menu's
+ *   Download project as .zip…, its dialog (ready; the gateway's refusals 409 `busy` and 429; agent files) and the
+ *   launcher's agent-files note render as on halugraph.com.
  * - **Scenes.** Each scene gets a fresh browser context (clean localStorage → default layout; theme and
  *   "tutorial invitation dismissed" preset), drives the UI through `window.__halugraph` and real mouse /
  *   keyboard input, and writes one or more PNGs. Server state (commits, compiles, problems) builds up
@@ -1185,6 +1190,99 @@ const SCENES = [
         await s.settle(300);
         await s.shot(`button-${label}`);
       }
+    },
+  },
+  // ---- (M7, zip; spec §13.15, §11.6) a hosted page: File → Download project as .zip…, its dialog (ready, a refusal,
+  // agent files with no history), and the hosted launcher's note about imported agent files with Hide this note (the
+  // project's /api routed back to the local server, /_/api answered here)
+  {
+    name: 'cloud-zip',
+    async run(s) {
+      await s.ensureBuild();
+      const GB = 2 ** 30;
+      const MB = 2 ** 20;
+      const now = new Date().toISOString();
+      const me = {
+        user: { id: 1, login: 'skmp', role: 'user', limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * MB, maxZipUploadBytes: 95 * MB } },
+        workspace: { status: 'running', since: now, version: '0.7.0' },
+        usage: { usedBytes: 5 * GB, quotaBytes: 50 * GB, ratio: 0.1, level: 'ok', measuredAt: now },
+        projects: [],
+        githubAuthorized: true,
+        githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
+        notices: [],
+      };
+      const base = { file: 'neon-garden-20261003-0712.zip', tree: { entries: 96, bytes: 4_820_000 }, history: { entries: 1_312, bytes: 9_400_000 }, limits: { entries: 200000, bytes: 2_000_000_000 } };
+      // the mint's answer: a gateway refusal (a valid download link would start a real browser download)
+      const gw = { check: base, mint: { status: 409, body: { error: 'another download is still running — try again when it is done', code: 'busy' } } };
+      await s.page.route('**/_/api/**', async (route) => {
+        const { pathname } = new URL(route.request().url());
+        const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+        if (pathname === '/_/api/me') return json(200, me);
+        if (pathname === '/_/api/projects/neon-garden/download/check') return json(200, gw.check);
+        if (pathname === '/_/api/projects/neon-garden/download') return json(gw.mint.status, gw.mint.body);
+        return json(404, { error: 'not here' });
+      });
+      await s.page.route(/\/skmp\/neon-garden\/(api|preview)\//, (route) => route.continue({ url: route.request().url().replace('/skmp/neon-garden/', '/') }));
+      const FILES = { changed: ['.claude/settings.json', '.claude/hooks/pre-tool.sh', '.mcp.json', 'opencode.json', 'tools/cmd/halugraph-client', 'process/compile.md'], count: 8, source: 'upload' };
+      await s.page.route(/\/api\/agents\/available/, async (route) => {
+        const res = await route.fetch({ url: route.request().url().replace('/skmp/neon-garden/', '/') });
+        const body = await res.json();
+        await route.fulfill({ response: res, json: { ...body, agentFiles: FILES } });
+      });
+      await s.open();
+      await s.hlg((h) => {
+        history.replaceState(null, '', '/skmp/neon-garden/');
+        const st = h.store.getState();
+        const o = location.origin;
+        const hosted = { publicUrl: `${o}/skmp/neon-garden/`, basePath: '/skmp/neon-garden', storageScope: '1.p', login: 'skmp', project: 'neon-garden', dashboardUrl: `${o}/skmp/`, signInUrl: `${o}/_/auth/login?return=%2Fskmp%2Fneon-garden%2F`, version: '0.7.0' };
+        h.store.setState({ server: { ...st.server, agent: { ...st.server.agent, connected: false, waiting: false }, project: { ...st.server.project, root: '/home/artist/projects/neon-garden', hosted } } });
+      });
+      await s.hlg((h, m) => h.cloudMe.setState({ me: m, error: null }), me);
+      // 1. the File menu with Download project as .zip…
+      await s.page.getByRole('menuitem', { name: 'File' }).or(s.page.getByRole('button', { name: 'File' })).first().click();
+      await s.page.getByRole('menuitem', { name: 'Download project as .zip…' }).waitFor();
+      await s.settle(300);
+      await s.shot('file-menu');
+      await s.page.keyboard.press('Escape');
+      // 2. the dialog on the project page
+      await s.hlg((h) => h.runCommand('cloud.downloadZip'));
+      const dialog = s.page.getByTestId('zip-download-dialog');
+      await s.page.locator('[data-testid="zip-download-dialog"][data-state="ready"]').waitFor({ timeout: 15_000 });
+      await s.settle(300);
+      await s.shot('dialog');
+      // 3. the gateway's refusals stay in the dialog: busy (409), then too many downloads (429)
+      await dialog.getByTestId('zip-download-button').click();
+      await dialog.getByTestId('zip-error').filter({ hasText: 'another download is still running' }).waitFor();
+      await s.settle(300);
+      await s.shot('dialog-busy');
+      gw.mint = { status: 429, body: { error: 'Too many downloads — try again in 12 minutes.', code: 'cloud-rate-limited' } };
+      await dialog.getByTestId('zip-download-button').click();
+      await dialog.getByTestId('zip-error').filter({ hasText: 'Too many downloads' }).waitFor();
+      await s.settle(300);
+      await s.shot('dialog-rate-limited');
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await dialog.waitFor({ state: 'detached' });
+      // 4. agent files and a history problem
+      gw.check = { ...base, history: null, historyProblem: 'no-git', agentFiles: { changed: FILES.changed, count: 8 }, windowsNames: 1 };
+      await s.hlg((h) => h.runCommand('cloud.downloadZip'));
+      await s.page.locator('[data-testid="zip-download-dialog"][data-state="ready"]').waitFor({ timeout: 15_000 });
+      await s.settle(300);
+      await s.shot('dialog-agent-files');
+      await s.page.getByTestId('zip-download-dialog').getByRole('button', { name: 'Cancel' }).click();
+      await s.page.getByTestId('zip-download-dialog').waitFor({ state: 'detached' });
+      // 5. the hosted launcher's note (Claude Code, then OpenCode)
+      await s.showPanel('welcome');
+      const welcome = s.panel('welcome');
+      const note = welcome.getByTestId('launcher-agent-files');
+      await note.waitFor({ timeout: 15_000 });
+      await welcome.getByTestId('agent-launcher').scrollIntoViewIfNeeded();
+      await note.scrollIntoViewIfNeeded();
+      await s.settle(400);
+      await s.panelShot('welcome', 'hosted-agent-files');
+      await welcome.getByRole('radio', { name: /OpenCode/ }).click();
+      await welcome.getByTestId('launcher-trust').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('welcome', 'hosted-agent-files-opencode');
     },
   },
 ];

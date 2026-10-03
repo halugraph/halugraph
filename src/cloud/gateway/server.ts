@@ -79,7 +79,8 @@ import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPI
 import { PREVIEW_HANDOFF_PATH, WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
 import { normalizeLogin, parseCloudPath, previewHostId, type CloudPath } from '../../shared/cloudNames';
 import { readCookie, sessionCookieName } from '../auth/cookies';
-import { CloudConfigError, cloudConfigProblem, DEFAULT_CONFIG_PATH, loadCloudConfig, loadGatewaySecrets, resolveListenPort } from '../config';
+import { zipMiB } from '../../shared/zipRules';
+import { CloudConfigError, cloudConfigProblem, DEFAULT_CONFIG_PATH, downloadBytesPerDay, loadCloudConfig, loadGatewaySecrets, resolveListenPort, zipUploadMaxBytes } from '../config';
 import {
   WorkspaceUnavailable,
   type Clock,
@@ -98,7 +99,7 @@ import { appRoot, runningFromSource } from '../entry';
 import { clientIp as clientIpFn } from './clientIp';
 import { inlineScriptHashes, pageCsp, uiPageHeaders } from './csp';
 import { accessRemovedPage, errorPage, landingPage, notFoundPage, sendPage, workspaceUnavailablePage, type Page } from './pages';
-import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
+import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, isZipUploadPath, loggedPath, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
 import { bindPreviewService, createPreviewService, handlePreviewHandoff, handlePreviewRequest } from './previewHost';
 import { buildPublicFiles, defaultOgDir, publicFileFor, readOgImages, type OgImages, type PublicAnswer } from './publicFiles';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
@@ -183,18 +184,20 @@ export interface GatewayHandle {
 
 /**
  * The default route modules: auth, the dashboard API, the gateway's git routes (`auth: github` only — with
- * `auth: password` a project's `api/git/…` goes to its project server, spec §13.8), admin and publishing (both auth
- * kinds, spec §13.13; its routes exist only while publishing is on).
+ * `auth: password` a project's `api/git/…` goes to its project server, spec §13.8), admin, publishing (both auth
+ * kinds, spec §13.13; its routes exist only while publishing is on) and *(M7, zip)* project archives (both auth kinds,
+ * spec §13.15, zipRoutes.ts).
  */
 export async function routeModulesFor(auth: CloudConfig['auth']): Promise<GatewayModule[]> {
-  const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }, { publishRoutes }] = await Promise.all([
+  const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }, { publishRoutes }, { zipRoutes }] = await Promise.all([
     import('../auth/routes'),
     import('./apiRoutes'),
     import('./gitRoutes'),
     import('./adminRoutes'),
     import('./publishRoutes'),
+    import('./zipRoutes'),
   ]);
-  return auth === 'password' ? [authRoutes, apiRoutes, adminRoutes, publishRoutes] : [authRoutes, apiRoutes, gitRoutes, adminRoutes, publishRoutes];
+  return auth === 'password' ? [authRoutes, apiRoutes, adminRoutes, publishRoutes, zipRoutes] : [authRoutes, apiRoutes, gitRoutes, adminRoutes, publishRoutes, zipRoutes];
 }
 
 /** `auth: password` has no GitHub App: every call of the GitHub user API answers 409 `not-available`. */
@@ -252,7 +255,13 @@ async function buildDeps(
       closers.push((c) => a.close(c));
       return a;
     })());
-  const rate = given.rate ?? (await import('../auth/rateLimit')).createRateLimiter(clock);
+  // (M7, zip; spec §13.15) download-bytes holds limits.download_gb_per_day × 1000 MB, refilled evenly over 24 hours
+  const rate =
+    given.rate ??
+    (await (async () => {
+      const mb = downloadBytesPerDay(config.limits) / 1e6;
+      return (await import('../auth/rateLimit')).createRateLimiter(clock, { rules: { 'download-bytes': { capacity: mb, refillPerSec: mb / 86_400 } } });
+    })());
   const wsd =
     given.wsd ??
     (await (async () => {
@@ -718,6 +727,16 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     }
     // auth: password — the dashboard's sign-in screen (no session needed; it posts to POST /_/auth/password)
     if (rest === '/signin' && config.auth === 'password' && (method === 'GET' || method === 'HEAD')) return sendDashboard(req, res, 'signin');
+    // (M7, zip; spec §13.15) the .zip upload: a Content-Length over max_zip_upload_mb is refused before a byte is read; a
+    // body without one is counted by the route and cut at the size its operation announced (never above the limit)
+    if (isZipUploadPath(method, rest)) {
+      const declared = req.headers['content-length'];
+      const max = zipUploadMaxBytes(config.limits);
+      if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) > max)) {
+        res.setHeader('connection', 'close');
+        return sendError(res, 413, `the .zip is too large (at most ${zipMiB(max)} MB)`, undefined, 'zip-too-large');
+      }
+    }
     const m = routes.match('gateway', method, rest);
     if (m && 'route' in m) return invoke(req, res, m.route, m.params, { ...ctx, json });
     if (m && 'allowed' in m) return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: m.allowed.join(', ') });
@@ -822,13 +841,14 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     return { kind: 'other' };
   };
 
-  const factsFor = (parsed: CloudPath, method: string, publicFile: boolean): { isApi: boolean; isPage: boolean; isAssetUpload: boolean; previewHandoff?: boolean; isPublicFile?: boolean } => {
+  const factsFor = (parsed: CloudPath, method: string, publicFile: boolean): { isApi: boolean; isPage: boolean; isAssetUpload: boolean; isZipUpload?: boolean; previewHandoff?: boolean; isPublicFile?: boolean } => {
     // robots.txt, sitemap.xml, the icons, the og picture: readable from any site (spec §13.14)
     if (publicFile) return { isApi: false, isPage: false, isAssetUpload: false, isPublicFile: true };
     switch (parsed.kind) {
       case 'gateway': {
         const api = parsed.rest === '/api' || parsed.rest.startsWith('/api/');
-        return { isApi: api, isPage: !api, isAssetUpload: false, previewHandoff: parsed.rest === PREVIEW_HANDOFF_REST };
+        // (M7, zip) the .zip upload: its type must be exactly application/zip (spec §13.3, §13.15)
+        return { isApi: api, isPage: !api, isAssetUpload: false, isZipUpload: isZipUploadPath(method, parsed.rest), previewHandoff: parsed.rest === PREVIEW_HANDOFF_REST };
       }
       case 'project': {
         const k = proxyPathProblem(parsed.rest) ? 'api' : classifyProjectPath(method, parsed.rest);
@@ -860,7 +880,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const facts = factsFor(parsed, method, publicFile !== null);
     const refusal = checkPublicRequest({ method, headers: req.headers, publicOrigin: publicUrl, upgrade: false, ...facts });
     if (refusal) {
-      if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, rawPath.slice(0, 200), refusal.audit);
+      if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, loggedPath(rawPath).slice(0, 200), refusal.audit);
       return answer(req, res, facts.isApi || isMutating(method), refusal.status, 'Not allowed', refusal.error, refusal.status === 405 ? { allow: 'GET, HEAD, POST, PUT, DELETE' } : {});
     }
     if (parsed.kind === 'bad-request') return answer(req, res, facts.isApi, 400, 'Bad request', parsed.reason);
@@ -953,7 +973,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const requestId = randomBytes(8).toString('hex');
     const refusal = checkPublicRequest({ method: 'GET', headers: req.headers, publicOrigin: publicUrl, upgrade: true, isApi: false, isPage: false, isAssetUpload: false });
     if (refusal) {
-      if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, rawPath.slice(0, 200), refusal.audit);
+      if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, loggedPath(rawPath).slice(0, 200), refusal.audit);
       return rejectUpgrade(socket, refusal.status, { error: refusal.error });
     }
     if (parsed.kind !== 'project') return rejectUpgrade(socket, 404, { error: 'not found' });

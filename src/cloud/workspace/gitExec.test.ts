@@ -1,8 +1,9 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { removeTree } from '../../server/testSpawn';
-import { gitEnv, gitErrorLine, runGit } from './gitExec';
+import { CAPPED_ADDRESS_SPACE_KIB, cappedGit, gitEnv, gitErrorLine, runGit } from './gitExec';
 
 let dir: string;
 beforeEach(async () => {
@@ -56,5 +57,65 @@ describe('gitExec', () => {
     expect(gitErrorLine('hint: a\nfatal: the real problem\n\n')).toBe('fatal: the real problem');
     expect(gitErrorLine('')).toBe('git failed');
     expect(gitErrorLine('x'.repeat(1000))).toHaveLength(300);
+  });
+});
+
+describe.skipIf(process.platform !== 'linux')('(M7, zip) cappedGit — Linux only: /proc and ulimit (cloud mode is Linux-only, spec §13)', () => {
+  it('runs git under the address-space limit and as the OOM killer\'s first pick, with the clean environment and the safety configuration', async () => {
+    const fake = path.join(dir, 'fake git');
+    await fsp.writeFile(fake, '#!/bin/sh\necho "oom=$(cat /proc/self/oom_score_adj)"\necho "as=$(ulimit -v)"\necho "home=$HOME"\necho "global=$GIT_CONFIG_GLOBAL nosystem=$GIT_CONFIG_NOSYSTEM"\necho "dir=${GIT_DIR-unset}"\nfor a in "$@"; do echo "arg=$a"; done\n', { mode: 0o755 });
+    const r = await cappedGit(['status', 'a b'], { cwd: dir, env: { PATH: process.env.PATH, HOME: '/home/someone', GIT_DIR: '/x', GIT_CONFIG_GLOBAL: '/home/someone/.gitconfig' }, gitBinary: fake, addressSpaceKiB: 1_048_576 });
+    expect(r.code).toBe(0);
+    const lines = r.stdout.trim().split('\n');
+    expect(lines.slice(0, 5)).toEqual(['oom=1000', 'as=1048576', 'home=/nonexistent', 'global=/dev/null nosystem=1', 'dir=unset']);
+    const args = lines.filter((l) => l.startsWith('arg=')).map((l) => l.slice(4));
+    expect(args.slice(-2)).toEqual(['status', 'a b']);
+    for (const pair of ['core.hooksPath=/dev/null', 'core.fsmonitor=false', 'core.packedGitWindowSize=32m', 'core.packedGitLimit=256m', 'core.bigFileThreshold=16m', 'core.deltaBaseCacheLimit=64m', 'pack.threads=1', 'core.protectNTFS=true', 'credential.helper=']) {
+      expect(args).toContain(pair);
+    }
+    expect(r.outOfMemory).toBe(false);
+  });
+  it('the default limit is 2 GiB of address space', async () => {
+    const fake = path.join(dir, 'fake');
+    await fsp.writeFile(fake, '#!/bin/sh\nulimit -v\n', { mode: 0o755 });
+    expect((await cappedGit([], { cwd: dir, gitBinary: fake })).stdout.trim()).toBe(String(CAPPED_ADDRESS_SPACE_KIB));
+    expect(CAPPED_ADDRESS_SPACE_KIB).toBe(2_097_152);
+  });
+  it('a git that dies by a signal or reports an out-of-memory error is outOfMemory; a timeout or an abort is not', async () => {
+    const killer = path.join(dir, 'killer');
+    await fsp.writeFile(killer, '#!/bin/sh\nkill -9 $$\n', { mode: 0o755 });
+    expect((await cappedGit([], { cwd: dir, gitBinary: killer })).outOfMemory).toBe(true);
+    const oom = path.join(dir, 'oom');
+    await fsp.writeFile(oom, '#!/bin/sh\necho "fatal: Out of memory, malloc failed (tried to allocate 4294967296 bytes)" >&2\nexit 128\n', { mode: 0o755 });
+    expect((await cappedGit([], { cwd: dir, gitBinary: oom })).outOfMemory).toBe(true);
+    const slow = path.join(dir, 'slow');
+    await fsp.writeFile(slow, '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+    const t = await cappedGit([], { cwd: dir, gitBinary: slow, timeoutMs: 100 });
+    expect(t).toMatchObject({ timedOut: true, outOfMemory: false });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 100);
+    expect(await cappedGit([], { cwd: dir, gitBinary: slow, signal: ac.signal })).toMatchObject({ aborted: true, outOfMemory: false });
+  });
+  it('a real git within the cap: stdin from a string and from a stream, stdout streamed', async () => {
+    expect((await cappedGit(['init', '--quiet', '--template=', 'r'], { cwd: dir })).code).toBe(0);
+    const repo = path.join(dir, 'r');
+    const h = await cappedGit(['hash-object', '-w', '--stdin'], { cwd: repo, input: 'hello\n' });
+    expect(h.stdout.trim()).toBe('ce013625030ba8dba906f756967f9e9ca394464a');
+    const chunks: Buffer[] = [];
+    const s = await cappedGit(['cat-file', '--batch'], { cwd: repo, input: Readable.from([Buffer.from('ce013625030ba8dba906f756967f9e9ca394464a\n')]), onStdout: (c) => chunks.push(c), maxOutput: 0 });
+    expect(s.code).toBe(0);
+    expect(s.stdout).toBe('');
+    expect(Buffer.concat(chunks).toString()).toBe('ce013625030ba8dba906f756967f9e9ca394464a blob 6\nhello\n\n');
+  });
+  it('git that needs more than the address space fails as outOfMemory (a 64 MiB cap)', async () => {
+    await cappedGit(['init', '--quiet', '--template=', 'm'], { cwd: dir });
+    // hash-object of 256 MiB from stdin buffers it in memory: far past 64 MiB of address space
+    const big = Readable.from((function* () {
+      const chunk = Buffer.alloc(1024 * 1024, 0x61);
+      for (let i = 0; i < 256; i++) yield chunk;
+    })());
+    const r = await cappedGit(['hash-object', '--stdin'], { cwd: path.join(dir, 'm'), input: big, addressSpaceKiB: 65_536 });
+    expect(r.code).not.toBe(0);
+    expect(r.outOfMemory).toBe(true);
   });
 });

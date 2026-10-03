@@ -1,17 +1,19 @@
 /**
  * App shell: theme, menu bar, docking workbench, status bar and the global overlays
- * (dialogs, toasts, command palette, quick open, shortcuts, tutorial; *(M7)* the cloud session dialog and
- * *(Publishing, spec §13.13)* the Publish dialog).
+ * (dialogs, toasts, command palette, quick open, shortcuts, tutorial; *(M7)* the cloud session dialog,
+ * *(Publishing, spec §13.13)* the Publish dialog and *(M7, zip; spec §13.15)* the Download .zip dialog — a lazy chunk
+ * mounted only on a hosted page once its command ran, `cloud/zipLoader.ts`).
  */
-import { useEffect, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
 import { Alert, Box, Button, CssBaseline, GlobalStyles, LinearProgress } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { AttachmentsHost } from './attachments/AttachmentsHost';
 import { CloudBanner } from './cloud/CloudBanner';
-import { useHosted } from './cloud/hosted';
+import { useHosted, useHostedPage } from './cloud/hosted';
 import { PublishDialog } from './cloud/PublishDialog';
 import { SessionDialog } from './cloud/SessionDialog';
 import { useCloudSession } from './cloud/session';
+import { useZipChunk } from './cloud/zipLoader';
 import { CommandPalette } from './commands/CommandPalette';
 import { QuickOpen } from './commands/QuickOpen';
 import { DialogHost } from './dialogs/DialogHost';
@@ -25,6 +27,21 @@ import { isHostedPage } from './api/client';
 import { useUi } from './state/ui';
 import { createAppTheme, dockviewGlobalStyles } from './theme';
 import { TutorialOverlay } from './tutorial';
+
+/** *(M7, zip)* The Download .zip dialog's host: its own chunk, never fetched in local mode (spec §13.15). */
+const ZipDownloadHost = lazy(() => import('./cloud/zip/ZipDownloadHost'));
+
+/** Mounts the lazy Download .zip dialog on a hosted page once `cloud.downloadZip` ran there. */
+function LazyZipDownload() {
+  const wanted = useZipChunk((s) => s.wanted);
+  const hostedPage = useHostedPage();
+  if (!wanted || !hostedPage) return null;
+  return (
+    <Suspense fallback={null}>
+      <ZipDownloadHost />
+    </Suspense>
+  );
+}
 
 /** Browser tab title: "● project — halugraph" (dot = unsaved changes). */
 export function documentTitle(projectName: string, dirty: boolean): string {
@@ -100,6 +117,7 @@ export function App() {
       <DialogHost />
       <SessionDialog />
       <PublishDialog />
+      <LazyZipDownload />
       <AttachmentsHost />
       <Toasts />
       <CommandPalette />

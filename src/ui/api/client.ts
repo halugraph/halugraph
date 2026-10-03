@@ -23,6 +23,7 @@ import {
   type AgentLaunchResponse,
   type AgentMessageRequest,
   type AgentsAvailableResponse,
+  type AgentFilesDismissResponse,
   type AllResponse,
   type ApiError,
   type AssetCleanupRequest,
@@ -417,6 +418,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     createTerminal: (body: TerminalCreateRequest) => term<TerminalCreateResponse>('POST', '/api/terminals', body),
     deleteTerminal: (id: string) => term<TerminalDeleteResponse>('DELETE', `/api/terminals/${seg(id)}`),
     agentsAvailable: () => term<AgentsAvailableResponse>('GET', '/api/agents/available'),
+    /** *(M7, zip; spec §11.6)* **Hide this note**: removes the imported agent-files record (hosted servers; locally 404). */
+    agentFilesDismiss: () => term<AgentFilesDismissResponse>('POST', '/api/agents/agent-files/dismiss', {}),
     launchAgent: (body: AgentLaunchRequest) => term<AgentLaunchResponse>('POST', '/api/agents/launch', body),
     assetFileUrl: (file: string) => `${base}/api/assets/${seg(file.startsWith('assets/') ? file.slice('assets/'.length) : file)}`,
     // ---- push, pull (M7, spec §13.8) — the same routes locally and in the cloud (the gateway serves them)

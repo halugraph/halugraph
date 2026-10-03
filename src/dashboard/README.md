@@ -14,7 +14,7 @@ browser sends `Origin` itself, the identity is the session cookie. It never reac
 
 | page | contents |
 |---|---|
-| `/<login>/` | projects (open, create — **Empty project** or a **Template**, spec §13.8 — **New project from GitHub**, rename, stop, preview link with copy and rotate (*only you* can open it, signed in — spec §13.7 Preview access), push target, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push is your backup"; Sign out. *(spec §13.13, while `me.publish` exists)* each published project's site link and **default** chip, **Published site…** (the site dialog), the **Published sites** card |
+| `/<login>/` | projects (open, create — **Start from**: **Empty project**, a template, spec §13.8, or *(M7, zip)* **Upload a .zip**, spec §13.15 — **New project from GitHub**, rename, stop, preview link with copy and rotate (*only you* can open it, signed in — spec §13.7 Preview access), push target, *(M7, zip)* **Download .zip…**, move to the trash with the typed confirmation); running operations with their progress; storage (usage bar with the levels of §13.5, trash, Empty trash); the workspace (status, version, stop, restart, the "halugraph was updated" banner); sessions (IP, country, browser; end one, **Sign out everywhere**); what the operator can see and "no backups — Push or Download .zip is your backup"; Sign out. *(spec §13.13, while `me.publish` exists)* each published project's site link and **default** chip, **Published site…** (the site dialog), the **Published sites** card |
 | `/<login>/?target=<slug>` | the same with the push target picker of `<slug>` open on its repository list — where Push sends a project without a target (`GitRemoteInfo.github.targetUrl`, the gateway's `targetPickerUrl`) and where the GitHub re-authorization comes back to (`route.test.ts` runs both links through the gateway's own functions); a slug that is not a project (renamed, in the trash) says so in a toast |
 | `/_/signin?return=<path>` | *(auth: password, spec §13.3 Password sign-in)* **Login**, **Password**, **Sign in** → `POST /_/auth/password` `{login, password, return?}` (`return` only when it is a same-site path, `returnFromSearch`), then the answer's `redirect` — through `safeRedirect` (a path on this site, never back to `/_/auth` or `/_/signin`; else `/`). 401 "Wrong login or password" (the login stays, the password is cleared and focused; never "signed out"), 429 / 503 say when to try again (`Retry-After`), 503 `cloud-acl-invalid` shows the gateway's words and hint; one attempt at a time. `GET /_/auth/login` sends the browser here in password mode |
 | `/_/admin/` | host (disk, memory, load, running workspaces, storage allocated vs budget), the ACL as loaded (valid / the error), users (role, in the ACL, workspace, usage, projects, last sign-in; **Stop** and **End sessions**), *(spec §13.13, while `GET /_/api/admin/sites` answers)* **Published sites** (every site and quarantined snapshot: link, owner and host change, size, files, published, default, state; the totals, `data_dir`'s free disk and inodes, damaged storage with its fix; **Unpublish** with a reason, **Block publishing** / **Unblock**), the audit log with paging. No link into anyone's dashboard or projects — published URLs are public, so they are links (a new tab, `rel="noopener noreferrer"`) |
@@ -26,11 +26,11 @@ GitHub lists need the session's in-memory user token: without it (`githubAuthori
 that comes back to the picker).
 Long actions (create, import, restart) answer 202 with an operation the page polls (`operations.ts`).
 
-**New project → Template** (spec §13.8 New project from a template; `ProjectDialogs.tsx`, tested in
-`ProjectDialogs.test.tsx`). The **Template** radio group shows only when `me.projectTemplates` lists templates:
-**Empty project** first and checked (it sends no `template`; the dialog closes at once and the Projects card follows
-the operation, as without templates), then each template — its title names the radio, its description describes it
-(`aria-labelledby` / `aria-describedby`); the arrow keys choose. With a template chosen, a note says the copy keeps
+**New project → Start from** (spec §13.8 New project from a template, *(M7, zip)* §13.15 New project from a .zip;
+`ProjectDialogs.tsx`, tested in `ProjectDialogs.test.tsx`). The **Start from** radio group (it was **Template**) is
+always shown: **Empty project** first and checked (it sends no `template`; the dialog closes at once and the Projects
+card follows the operation), then each template of `me.projectTemplates`, then **Upload a .zip** — its title names
+the radio, its description describes it (`aria-labelledby` / `aria-describedby`); the arrow keys choose. With a template chosen, a note says the copy keeps
 the template's history and has no remote, and the description's help says an empty one keeps the template's.
 **Create** sends `{slug, name?, description?, template}` and the dialog follows the operation itself:
 
@@ -44,6 +44,34 @@ the template's history and has no remote, and the description's help says an emp
 
 A chosen template that leaves the list (the page reloaded `/me`) falls back to **Empty project**: what is checked is
 what is sent. Leaving the page stops the polling.
+
+*(M7, zip; spec §13.15)* **Upload a .zip** (described by `UPLOAD_ZIP_TEXT`, which ends with the trust sentence
+`UPLOAD_TRUST_TEXT` "… upload only a .zip you trust"; while it is chosen that sentence also stands under the list,
+`upload-trust`, since the list scrolls and may cut the description off): **Choose .zip…** (`<input type="file" accept=".zip,application/zip">`, `zip-file`) shows the file's escaped
+name and size (`zip-file-name`) or why it cannot be sent (`zip-file-problem`, `zipFileProblem`: "Choose a .zip
+file.", "This file is empty.", "This file is 120.3 MB; an upload can be at most 95 MB." — MiB written "MB", the file
+rounded up, the limit `me.user.limits.maxZipUploadBytes`); an empty Project name (or one the file filled) is filled
+from the file name (`slugFromZipName`); the Title and Description say "Leave it empty to keep the .zip's." **Create**
+sends `{slug, name?, description?, upload: {file, bytes}}`, then `followZipUpload` (`uploadZip.ts`): the operation is
+polled until it carries `uploadUrl` (taken only when it is this operation's `uploadZip` route), the file goes up
+through `api.uploadZip` (an XHR `PUT`, `Content-Type: application/zip`, with progress), then the unpacking is polled.
+`new-project-progress` (`data-phase` `starting` / `uploading` / `unpacking`): "Starting your workspace…" →
+"Uploading <file>… 42 %" (a determinate bar) → "Unpacking and checking <file>…". **Hide** and Escape wait until the
+bytes are sent ("Hide when the upload is done", `HIDE_AFTER_UPLOAD_TEXT`; leaving the page asks first). A failure
+keeps the fields and the file; done with warnings keeps the dialog (`new-project-done`: "Created <slug>", the
+gateway's sentences, **Open** · **Close**), done without warnings closes as for a template. Hidden after the upload,
+the Projects card follows it: done with warnings, its toast counts them ("Created <slug> with 2 warnings — see
+Projects") and the card keeps them at its top (`op-warnings`: "Created <slug>" and the sentences) until their
+**Close** (`RunningOp.warnings`, `operationWarnings` in `operations.ts`). The gateway's sentences —
+the warnings, an error's message and hint in `DialogError`, a toast — go through `SpanText` (`components.tsx`): each
+path between U+2068 and U+2069 (`zipSpan`) is one monospace `code`, the isolates dropped (`zipTextParts`).
+
+*(M7, zip)* **Download .zip…** (the project's ⋮ item): `ZipDownloadDialog` from `src/ui/cloud/zip/` — the project
+page's own dialog, presentational — titled "Download <slug> as .zip", "Starting your workspace…" while `me` says the
+workspace is not running, with `api.downloadCheck` / `api.download` (their 429 keeps the gateway's words); the toast
+"Downloading <file> — your browser saves it." once the browser download started. The dashboard imports from `src/ui/`
+only `theme`, `cloud/zip/ZipDownloadDialog` and `cloud/zip/text`, and those import no store or client
+(`dashboardImports.test.ts`).
 
 **Preview link…** (spec §13.7 Preview access; `PreviewDialog`, tested in `ProjectDialogs.test.tsx` and
 `DashboardPage.test.tsx`): a preview opens only for its owner, so the dialog says `PREVIEW_LINK_TEXT` — "Only you can
@@ -82,14 +110,15 @@ says Push goes to a remote each project asks for, with a git sign-in kept in the
 | `route.ts` | `routeOf(pathname)` (dashboard, admin, *(auth: password)* `signin`), `targetFromSearch`, `signInUrl` (only same-site return paths), `authorizeUrl`, `newRepoUrl`; *(auth: password)* `safeRedirect`, `returnFromSearch` — pure |
 | `SignInPage.tsx` | *(auth: password)* the sign-in page (`SIGN_IN_TEXT`; `onlyHere`: it names its own host as the only one that asks for the password — spec §13.13, published sites live on another domain) |
 | `labels.ts` | `DASH_LABELS` (buttons, menu items, card titles; *(§13.13)* the publishing ones), `TARGET_STEPS` (the push target picker's steps), `ONLY_SELECT` — the words `docs/user/cloud.md` quotes; `src/ui/panels/docs/cloud.test.ts` checks the guide quotes each one in bold — pure |
-| `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry but the Preview panel's hand-off, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest`; *(auth: password)* `passwordSignIn` (its 401 is `WRONG_PASSWORD_TEXT`, never "signed out"), `waitText`; *(§13.13)* `publishSite`, `unpublishSite`, `setDefaultSite`, `adminSites`, `adminUnpublishSite`, `adminPublishing` (bodies with the contract's keys only, no empty reason; answers shape-checked) |
+| `api.ts` | `createCloudApi({fetch, onSignedOut})`: one method per `CLOUD_ROUTES` entry but the Preview panel's hand-off, `CloudApiError` (status, hint, code, Retry-After, signedOut), `routeRequest`; *(auth: password)* `passwordSignIn` (its 401 is `WRONG_PASSWORD_TEXT`, never "signed out"), `waitText`; *(§13.13)* `publishSite`, `unpublishSite`, `setDefaultSite`, `adminSites`, `adminUnpublishSite`, `adminPublishing` (bodies with the contract's keys only, no empty reason; answers shape-checked); *(M7, zip)* `downloadCheck`, `download` (a 429 keeps the gateway's words), `uploadZip` (XHR, never fetched) |
+| `uploadZip.ts` | *(M7, zip)* `xhrUploadZip` (the raw `PUT` with progress; refusals as `CloudApiError`, 401 → signed out), `followZipUpload` (wait for `uploadUrl` → send → unpacking; phases for the dialog) |
 | `operations.ts` | `pollOperation` (rides out transient failures, honours Retry-After, 404 → "no longer known", abortable) |
 | `env.tsx` | `DashEnv` (api, navigate, location, clock, clipboard, intervals): `createEnv` / `browserEnv`, injected so tests need no browser |
 | `format.ts` | bytes (GB = GiB), usage summary, relative times, workspace status words, `slugFromRepo` / `uniqueSlug`; *(§13.13)* `formatCount`, `safeSiteUrl`, `siteAddressText`, `siteAddressOf`, `siteFactsText` — pure |
 | `themeMode.tsx`, `toast.tsx`, `components.tsx` | theme provider and toggle; one Snackbar; header, sections, usage bar, confirmation dialog |
 | `DashboardPage.tsx`, `ProjectsCard.tsx`, `ProjectDialogs.tsx`, `GithubDialogs.tsx`, `AccountCards.tsx` | the dashboard (*(§13.13)* `SiteDialog` / `SITE_TEXT` in `ProjectDialogs.tsx`, `PublishedSitesCard` in `AccountCards.tsx`) |
 | `AdminPage.tsx` | the admin page (*(§13.13)* the Published sites card, `ADMIN_SITES_TEXT`) |
-| `test/fakeCloud.ts` | an in-memory gateway (every `CloudApi` method a `vi.fn`, `failNext`, operations that finish after N polls) and fixtures; templates (`makeTemplates`, `state.templateOutcome` for a failed clone, `unknown-template` / `busy` as the gateway answers them); *(§13.13)* `makeSite`, `makePublish`, `makePublishedMe` (a default, an unpublished project, an orphan; each problem code), `PUBLISH_PROBLEMS`, `makeAdminSites` (served, a host change, an orphan, a quarantined snapshot, a block), `state.publishOutcome`, `state.latestBuild`, `state.adminSites` (null = publishing off) |
+| `test/fakeCloud.ts` | an in-memory gateway (every `CloudApi` method a `vi.fn`, `failNext`, operations that finish after N polls) and fixtures; templates (`makeTemplates`, `state.templateOutcome` for a failed clone, `unknown-template` / `busy` as the gateway answers them); *(§13.13)* `makeSite`, `makePublish`, `makePublishedMe` (a default, an unpublished project, an orphan; each problem code), `PUBLISH_PROBLEMS`, `makeAdminSites` (served, a host change, an orphan, a quarantined snapshot, a block), `state.publishOutcome`, `state.latestBuild`, `state.adminSites` (null = publishing off); *(M7, zip)* `makeZipCheck`, `state.zipCheck`, `state.downloadOutcome`, creates with `upload` (`uploadUrl` on the second poll, `state.uploadHook` to report progress and hold the `PUT`, `state.uploadOutcome`, `state.uploadWarnings`) |
 
 ## Test
 
@@ -98,7 +127,7 @@ npx vitest run src/dashboard                       # jsdom: pages against the fa
 npx vitest run scripts/build.test.ts               # the real Vite build: one module script from /_/dash/, no inline script
 node scripts/screenshots-cloud.mjs <private dir>   # dark + light pictures under the gateway's real CSP (fails on a violation)
 node scripts/screenshots-cloud.mjs <dir> --only '^(signin|dashboard-password)'   # (auth: password) sign-in + no-GitHub dashboard
-node scripts/screenshots-cloud.mjs <dir> --only '^new-project'   # New project: Template choice, cloning, a failed clone
+node scripts/screenshots-cloud.mjs <dir> --only '^new-project'   # New project: Start from, cloning, a failed clone
 node scripts/screenshots-cloud.mjs <dir> --only 'site|publish'   # (§13.13) site dialog, unpublish, Published sites card, admin sites
 npm run build:dashboard                            # dist/dashboard only
 npm run dev:cloud                                  # the real thing: halugraph-cloud dev (fake GitHub, alice = admin, bob)

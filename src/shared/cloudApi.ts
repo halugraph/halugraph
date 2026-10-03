@@ -1,11 +1,13 @@
 /**
- * The cloud gateway's own JSON API (M7, spec §13.2, §13.3, §13.8, §13.13): used by the dashboard, the admin page and
- * the project UI in hosted mode. Everything lives under `/_/api/`. Identity comes from the session cookie only;
- * mutating requests follow the gateway's request checks (exact Origin, JSON, Fetch Metadata — spec §13.3).
+ * The cloud gateway's own JSON API (M7, spec §13.2, §13.3, §13.8, §13.13, §13.15): used by the dashboard, the admin
+ * page and the project UI in hosted mode. Everything lives under `/_/api/`. Identity comes from the session cookie
+ * only; mutating requests follow the gateway's request checks (exact Origin, JSON, Fetch Metadata — spec §13.3; the one
+ * non-JSON body is a `.zip` upload, `CLOUD_ROUTES.uploadZip`, and the one non-JSON answer a download, `downloadFile`).
  * Pure types and constants, no Node or DOM dependencies.
  */
 import type { CloudUsage } from './types';
-import type { GitOperation } from './api';
+import type { AgentFilesInfo, GitOperation } from './api';
+import type { ZipHistoryProblem, ZipSkipReason } from './zipRules';
 
 /** Prefix of every gateway-owned path. */
 export const CLOUD_PREFIX = '/_';
@@ -53,6 +55,10 @@ export interface CloudLimits {
   /** Bandwidth caps of the workspace in Mbit/s (spec §13.4 Resources); absent = no cap. */
   netDownMbit?: number;
   netUpMbit?: number;
+  /** *(M7, zip; spec §13.9, §13.15)* `limits.max_zip_upload_mb` × 2^20: the largest `.zip` New project accepts (site-wide). */
+  maxZipUploadBytes?: number;
+  /** *(M7, zip)* `limits.download_gb_per_day` × 10^9: the Download .zip budget per user and day (site-wide). */
+  downloadBytesPerDay?: number;
 }
 
 export interface CloudUser {
@@ -245,7 +251,7 @@ export interface CloudMeResponse {
   auth?: 'github' | 'password';
   /** The App's install page, e.g. "https://github.com/apps/halugraph/installations/new". */
   githubInstallUrl: string;
-  /** Host-wide notices for this user ("halugraph.com is full", "no backups — Push is your backup"). */
+  /** Host-wide notices for this user ("halugraph.com is full", "no backups — Push or Download .zip is your backup"). */
   notices: string[];
   /**
    * The templates "New project" offers (cloud.yaml `project_templates`, spec §13.8 New project from a template), in
@@ -306,6 +312,18 @@ export interface CloudProjectCreateRequest {
    * `fromRepoId` (400); an id that is not configured → 400 `unknown-template`.
    */
   template?: string | null;
+  /**
+   * *(M7, zip; spec §13.15 New project from a .zip)* Make the project from a `.zip` the browser sends afterwards
+   * (`CloudOperation.uploadUrl`). Not together with `template` or `fromRepoId` (400); `bytes` over
+   * `CloudLimits.maxZipUploadBytes` → 413 `zip-too-large` before a byte is sent.
+   */
+  upload?: CloudZipUpload | null;
+}
+
+/** *(M7, zip)* The `.zip` an upload announces: the browser's file name (1–255 characters ending in `.zip`, no control characters, `/` or `\`) and its size, 1 … `maxZipUploadBytes`. */
+export interface CloudZipUpload {
+  file: string;
+  bytes: number;
 }
 
 /** `POST /_/api/projects/<slug>/rename`. */
@@ -350,6 +368,12 @@ export interface CloudOperation {
   /** For a publish, once done: the site, naming the build it published (spec §13.13). */
   site?: CloudSite;
   error?: { code: string; message: string; hint?: string };
+  /** *(M7, zip; spec §13.15)* A create from an uploaded `.zip`. */
+  source?: 'upload';
+  /** *(M7, zip)* Set once the workspace is ready for the bytes: `PUT` the `.zip` here (`/_/api/operations/<id>/upload`) within 20 minutes. */
+  uploadUrl?: string;
+  /** *(M7, zip)* Once done: at most 20 of the gateway's sentences for the upload's warnings (`agent-files` first). */
+  warnings?: string[];
 }
 
 export interface CloudOperationResponse {
@@ -479,7 +503,75 @@ export const CLOUD_ROUTES = {
   adminSites: 'GET /_/api/admin/sites',
   adminUnpublishSite: 'POST /_/api/admin/users/<id>/sites/<project>/unpublish',
   adminPublishing: 'POST /_/api/admin/users/<id>/publishing',
+  /**
+   * *(M7, zip; spec §13.15)* Download .zip: the check, the mint (→ `CloudDownloadResponse`), the download itself (a
+   * same-origin navigation answering `application/zip`, never fetched), and the upload of a New project's `.zip` (the
+   * raw body, `Content-Type: application/zip`).
+   */
+  downloadCheck: 'POST /_/api/projects/<slug>/download/check',
+  download: 'POST /_/api/projects/<slug>/download',
+  downloadFile: 'GET /_/api/downloads/<token>',
+  uploadZip: 'PUT /_/api/operations/<id>/upload',
 } as const;
 
 /** The user routes of publishing (`publishRoutes.ts`: `auth: 'user'`, scope `gateway`); the admin ones are `admin*`. */
 export const PUBLISH_ROUTE_KEYS = ['publishSite', 'unpublishSite', 'setDefaultSite'] as const satisfies readonly (keyof typeof CLOUD_ROUTES)[];
+
+// ---------------------------------------------------------------------------
+// *(M7, zip)* Project archives (spec §13.15) — `src/cloud/gateway/zipRoutes.ts`; the rules in zipRules.ts
+// ---------------------------------------------------------------------------
+
+/** The routes of Project archives (`zipRoutes.ts`: `auth: 'user'`, scope `gateway`). */
+export const ZIP_ROUTE_KEYS = ['downloadCheck', 'download', 'downloadFile', 'uploadZip'] as const satisfies readonly (keyof typeof CLOUD_ROUTES)[];
+
+/** The one content type of a download's answer and of an upload's body. */
+export const ZIP_CONTENT_TYPE = 'application/zip';
+/** Every download URL the mint answers starts with this; the page takes no other. */
+export const DOWNLOAD_URL_PREFIX = '/_/api/downloads/';
+
+/** Entries and bytes (before compression) of the working tree or of the history. */
+export interface CloudZipPartSize {
+  entries: number;
+  bytes: number;
+}
+
+/** `POST /_/api/projects/<slug>/download/check {}` → what the dialog shows (spec §13.15 Download .zip). */
+export interface CloudZipCheckResponse {
+  /** The file name the download would get now, `<stem>.zip`. */
+  file: string;
+  tree: CloudZipPartSize;
+  /** null when the history cannot go in (`historyProblem`). */
+  history: CloudZipPartSize | null;
+  historyProblem?: ZipHistoryProblem;
+  /** The reflogs would pass the snapshot's 64 MiB: left out. */
+  reflogsOmitted?: boolean;
+  /** At most 20, in path order; `skippedCount` all of them. */
+  skipped?: { path: string; why: ZipSkipReason }[];
+  skippedCount?: number;
+  /** Files whose names Windows cannot store (written all the same). */
+  windowsNames?: number;
+  /** Agent files among the `.zip`'s files that differ from halugraph's own (count > 0 only). */
+  agentFiles?: AgentFilesInfo;
+  /** `ZIP_DOWNLOAD_LIMITS`. */
+  limits: CloudZipPartSize;
+}
+
+/** `POST /_/api/projects/<slug>/download`. */
+export interface CloudDownloadRequest {
+  history: boolean;
+}
+
+/** 200: navigate to `url` (it starts with `DOWNLOAD_URL_PREFIX`; single use, 60 s, this session only). */
+export interface CloudDownloadResponse {
+  url: string;
+  file: string;
+}
+
+/**
+ * The `error.code`s Project archives add (Appendix A.5): `zip-too-large` (with a `rule`), `history-unavailable`,
+ * `zip-invalid` and `not-a-project` (with a `rule` of `ZIP_RULES`), `upload-missing`, `upload-failed`, `not-waiting`
+ * (a `PUT` for an operation that waits for none), `timeout`, `outdated` (the workspace runs a halugraph without
+ * them: restart it). `busy`, `exists`, `full`, `max-projects`, `audit-failed`, `cancelled` and `failed` are shared.
+ */
+export const ZIP_ERROR_CODES = ['zip-too-large', 'history-unavailable', 'zip-invalid', 'not-a-project', 'upload-missing', 'upload-failed', 'not-waiting', 'timeout', 'outdated'] as const;
+export type CloudZipErrorCode = (typeof ZIP_ERROR_CODES)[number];

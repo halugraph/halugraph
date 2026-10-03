@@ -27,6 +27,9 @@
  *   fixed text that keeps `line:column` (`yamlProblemText`: "… (not shown)"), and an invalid login that is not one plain
  *   word is not shown: a password under a misspelled key (`passwd: |…`), on a line of its own or after the login
  *   never reaches an error.
+ * * *(M7, zip; spec §13.15)* `zipLimits(config)`: the two site-wide limits of project archives (`max_zip_upload_mb`,
+ *   `download_gb_per_day`) in bytes for `GET /_/api/me` — never in a decision's limits (they go to wsd, whose
+ *   `ensure_workspace` takes exactly its own keys) and never ACL keys (an entry naming one is invalid).
  * * Standing denials (spec §13.3): `setRevocations` (fed by the revocation sweep, `revoke.ts`) names the ids a
  *   `users revoke` marker denies — pending, or applied while the user's own entry is what it was then
  *   (`aclEntryFingerprint`: what the entry says, not its comments; an ACL that cannot be read or is invalid changes
@@ -57,6 +60,7 @@ import { isMap, isScalar, isSeq, LineCounter, parseDocument, visit, type Node as
 import type { CloudLimits } from '../../shared/cloudApi';
 import { normalizeLogin } from '../../shared/cloudNames';
 import type { Acl, AclDecision, AclEntry, AclLoad, AclSource, Clock, CloudConfig, GithubIdentity, LimitsOverride } from '../contracts';
+import { downloadBytesPerDay, zipUploadMaxBytes } from '../config';
 import { errCode } from './files';
 import { isPasswordUserId, parsePasswordHash, PASSWORD_ID_BASE } from './passwords';
 import { realTimers, type Timers } from './timers';
@@ -428,6 +432,16 @@ export function effectiveLimits(config: Pick<CloudConfig, 'limits'>, o: LimitsOv
     ...(l.netDownMbit !== undefined ? { netDownMbit: l.netDownMbit } : {}),
     ...(l.netUpMbit !== undefined ? { netUpMbit: l.netUpMbit } : {}),
   };
+}
+
+/**
+ * *(M7, zip; spec §13.9, §13.15)* The site-wide limits of project archives in bytes — `limits.max_zip_upload_mb` and
+ * `limits.download_gb_per_day` (absent: 95 MiB, 10 GB) —, which `GET /_/api/me` adds to the user's `CloudLimits`. Never
+ * part of an ACL decision (`effectiveLimits`): the decision's limits go to wsd, whose `ensure_workspace` takes exactly its
+ * own keys, and neither is an ACL override.
+ */
+export function zipLimits(config: Pick<CloudConfig, 'limits'>): Required<Pick<CloudLimits, 'maxZipUploadBytes' | 'downloadBytesPerDay'>> {
+  return { maxZipUploadBytes: zipUploadMaxBytes(config.limits), downloadBytesPerDay: downloadBytesPerDay(config.limits) };
 }
 
 export function decideAcl(acl: Acl, identity: GithubIdentity, config: Pick<CloudConfig, 'limits'>): AclDecision {

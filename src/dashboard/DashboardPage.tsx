@@ -1,11 +1,15 @@
 /**
- * The user's dashboard at `/<login>/` (spec §13.2): projects (open, create — empty or from a template of
- * `me.projectTemplates`, spec §13.8 — import, rename, stop, preview link, push target, trash), storage, the workspace, sessions, sign out. All data comes from `GET /_/api/me` and
+ * The user's dashboard at `/<login>/` (spec §13.2): projects (open, create — empty, from a template of
+ * `me.projectTemplates`, spec §13.8, or *(M7, zip)* from an uploaded `.zip`, spec §13.15 — import, rename, stop, preview
+ * link, push target, *(M7, zip)* Download .zip… (the project page's own dialog, `src/ui/cloud/zip/ZipDownloadDialog`),
+ * trash), storage, the workspace, sessions, sign out. All data comes from `GET /_/api/me` and
  * `GET /_/api/sessions`, refreshed while the page is visible; long actions are operations the page polls.
  * *(auth: password, `me.auth`)* No GitHub App: **New project from GitHub**, push targets (the column, **Push
  * target…**, `?target=<slug>`) and the GitHub authorization are hidden, and GitHub is never asked.
  * *(spec §13.13, `me.publish`)* Publishing: the Projects card's site links and **Published site…** (`SiteDialog`), the
  * **Published sites** card; a publish handed over by the dialog is followed here and its toast names the build.
+ * *(M7, zip; spec §13.15 Warnings)* A New project hidden after its upload that ends with warnings: the toast counts them
+ * ("Created <slug> with 2 warnings — see Projects") and the Projects card keeps them until closed (`RunningOp.warnings`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
@@ -17,11 +21,13 @@ import { Header } from './components';
 import { useDashEnv } from './env';
 import { ImportDialog, TargetDialog } from './GithubDialogs';
 import { DASH_LABELS } from './labels';
-import { pollOperation } from './operations';
+import { operationWarnings, pollOperation } from './operations';
 import { NewProjectDialog, PreviewDialog, RenameDialog, SiteDialog, TrashDialog } from './ProjectDialogs';
 import { ProjectsCard, type ProjectActions, type RunningOp } from './ProjectsCard';
 import { safeSiteUrl } from './format';
 import { ADMIN_PATH, targetFromSearch } from './route';
+import { ZIP_TEXT, zipDashboardTitle, zipDownloadingText } from '../ui/cloud/zip/text';
+import { ZipDownloadDialog } from '../ui/cloud/zip/ZipDownloadDialog';
 import { errorText, useToast } from './toast';
 
 /** "halugraph.com" from "halugraph.com" or "hlg.localhost:4321" → "hlg.localhost" (prose, not addresses). */
@@ -29,7 +35,7 @@ function hostName(host: string): string {
   return host.replace(/:\d+$/, '');
 }
 
-type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview' | 'site'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
+type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview' | 'site' | 'download'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
 
 const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', import: 'Imported', start: 'Started', restart: 'Restarted', publish: 'Published' };
 const NO_TEMPLATES: readonly CloudProjectTemplate[] = [];
@@ -137,6 +143,8 @@ export function DashboardPage({ login }: { login: string }) {
     (op: CloudOperation, label: string, slug?: string) => {
       setOps((list) => [...list, { id: op.id, label, progress: op.progress, kind: op.kind, slug }]);
       void (async () => {
+        /** *(M7, zip)* The warnings it ended with, and what the card then says above them. */
+        let ended: { label: string; warnings: string[] } | null = null;
         try {
           const end = await pollOperation((id) => api.operation(id), op, {
             intervalMs: env.pollIntervalMs,
@@ -147,11 +155,17 @@ export function DashboardPage({ login }: { login: string }) {
             const project = end.project;
             const name = project?.slug ?? '';
             const verb = OP_VERB[end.kind] ?? 'Done';
+            const warnings = operationWarnings(end);
+            if (warnings.length > 0) ended = { label: `${verb} ${name || slug || ''}`.trim(), warnings };
             if (end.kind === 'restart' || end.kind === 'start') toast(`${verb} your workspace`, 'success');
             else if (end.kind === 'publish') {
               // (spec §13.13) the build it published; the site opens from its link (a new tab), not from the toast
               const where = safeSiteUrl(end.site?.url);
               toast(`${verb} ${name || slug || ''}${where ? ` at ${where}` : ''}${end.site?.compile ? ` (build ${end.site.compile})` : ''}`, 'success');
+            } else if (ended) {
+              // (M7, zip) a New project hidden after its upload: its warnings stay in the Projects card
+              const n = ended.warnings.length;
+              toast(`${ended.label} with ${n} ${n === 1 ? 'warning' : 'warnings'} — see ${DASH_LABELS.projects}`, 'warning', project ? { action: { label: 'Open', href: project.url } } : undefined);
             } else toast(`${verb} ${name}`.trim(), 'success', project ? { action: { label: 'Open', href: project.url } } : undefined);
           } else {
             toast(end.error?.message ?? `${label} failed`, 'error', { hint: end.error?.hint });
@@ -159,13 +173,17 @@ export function DashboardPage({ login }: { login: string }) {
         } catch (e) {
           fail(e, label);
         } finally {
-          setOps((list) => list.filter((x) => x.id !== op.id));
+          const kept = ended;
+          setOps((list) => (kept ? list.map((x) => (x.id === op.id ? { id: x.id, label: kept.label, kind: x.kind, slug: x.slug, warnings: kept.warnings } : x)) : list.filter((x) => x.id !== op.id)));
           if (!abort.current.signal.aborted) void load();
         }
       })();
     },
     [api, env.pollIntervalMs, fail, load, toast],
   );
+
+  /** *(M7, zip)* Close an ended operation's warnings in the Projects card. */
+  const dismissOp = useCallback((id: string) => setOps((list) => list.filter((x) => x.id !== id)), []);
 
   const replaceProject = useCallback((p: CloudProject | null, previousSlug: string) => {
     if (!p) return;
@@ -184,6 +202,7 @@ export function DashboardPage({ login }: { login: string }) {
     onPreview: (p) => setDialog({ kind: 'preview', slug: p.slug }),
     onTarget: (p) => setDialog({ kind: 'target', slug: p.slug }),
     onSite: (p) => setDialog({ kind: 'site', slug: p.slug }),
+    onDownload: (p) => setDialog({ kind: 'download', slug: p.slug }),
     onStop: async (p) => {
       try {
         await api.stopProject(p.slug);
@@ -295,7 +314,15 @@ export function DashboardPage({ login }: { login: string }) {
               ) : null}
             </Stack>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(320px, 1fr)' }, gap: 2, alignItems: 'start' }}>
-              <ProjectsCard projects={me.projects} maxProjects={me.user.limits.maxProjects} ops={ops} actions={actions} github={github} publishing={publish !== undefined} />
+              <ProjectsCard
+                projects={me.projects}
+                maxProjects={me.user.limits.maxProjects}
+                ops={ops}
+                actions={actions}
+                github={github}
+                publishing={publish !== undefined}
+                onDismissOp={dismissOp}
+              />
               <Stack spacing={2}>
                 <WorkspaceCard
                   workspace={me.workspace}
@@ -371,6 +398,7 @@ export function DashboardPage({ login }: { login: string }) {
             taken={slugs}
             login={me.user.login}
             templates={me.projectTemplates ?? NO_TEMPLATES}
+            maxZipUploadBytes={me.user.limits.maxZipUploadBytes}
             onClose={() => setDialog(null)}
             onStarted={(op, slug) => trackOp(op, `Creating ${slug}`)}
             onCreated={(project, slug) => {
@@ -421,7 +449,7 @@ export function DashboardPage({ login }: { login: string }) {
             <SiteDialog
               project={dialog?.kind === 'site' ? dialogProject : null}
               publish={publish}
-              running={dialog?.kind === 'site' && ops.some((o) => o.kind === 'publish' && o.slug === dialog.slug)}
+              running={dialog?.kind === 'site' && ops.some((o) => !o.warnings && o.kind === 'publish' && o.slug === dialog.slug)}
               onClose={() => setDialog(null)}
               onChanged={(info) => {
                 if (info) setMe((m) => (m ? withPublish(m, info) : m));
@@ -434,6 +462,22 @@ export function DashboardPage({ login }: { login: string }) {
               onHide={(op, slug) => trackOp(op, `Publishing ${slug}`, slug)}
               onRestart={() => void restart()}
               onPreview={(p) => setDialog({ kind: 'preview', slug: p.slug })}
+            />
+          ) : null}
+          {dialog?.kind === 'download' && dialogProject ? (
+            // (M7, zip; spec §13.15) the dialog the hosted project page shows too (src/ui/cloud/zip/)
+            <ZipDownloadDialog
+              key={dialogProject.id}
+              open
+              title={zipDashboardTitle(dialogProject.slug)}
+              checkingText={me.workspace.status === 'running' ? ZIP_TEXT.counting : ZIP_TEXT.starting}
+              check={() => api.downloadCheck(dialog.slug)}
+              mint={(history) => api.download(dialog.slug, history)}
+              onClose={() => setDialog(null)}
+              onStarted={(file) => {
+                setDialog(null);
+                toast(zipDownloadingText(file), 'info');
+              }}
             />
           ) : null}
           <TargetDialog

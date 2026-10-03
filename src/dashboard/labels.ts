@@ -24,10 +24,19 @@ export const DASH_LABELS = {
   moveToTrash: 'Move to trash…',
   // dialogs
   create: 'Create',
-  /** New project's choice of what to start from (spec §13.8 New project from a template); shown when templates are offered. */
-  template: 'Template',
+  /**
+   * New project's choice of what to start from (spec §13.8 New project from a template; *(M7, zip)* always shown, it was
+   * "Template"): Empty project, the configured templates, Upload a .zip.
+   */
+  startFrom: 'Start from',
   /** The built-in choice, always first and the default: halugraph's starter files. */
   emptyProject: 'Empty project',
+  /** *(M7, zip; spec §13.15)* The last choice of Start from: a project from a `.zip` the browser sends. */
+  uploadZip: 'Upload a .zip',
+  /** *(M7, zip)* Its file picker. */
+  chooseZip: 'Choose .zip…',
+  /** *(M7, zip)* The project's ⋮ item: the Download .zip dialog. */
+  downloadZip: 'Download .zip…',
   /** While a template is being copied: close the dialog, the Projects card shows the rest. */
   hide: 'Hide',
   import: 'Import',

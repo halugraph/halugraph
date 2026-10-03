@@ -19,6 +19,7 @@ import {
 import DarkMode from '@mui/icons-material/DarkModeOutlined';
 import LightMode from '@mui/icons-material/LightModeOutlined';
 import type { CloudUsage } from '../shared/types';
+import { zipTextParts } from '../shared/zipText';
 import { usageSummary } from './format';
 import { DASH_LABELS } from './labels';
 import { useThemeMode } from './themeMode';
@@ -177,9 +178,38 @@ export function ConfirmDialog({
 export function DialogError({ error }: { error: { message: string; hint?: string } | null }) {
   if (!error) return null;
   return (
-    <Alert severity="error" sx={{ mt: 1.5 }}>
-      {error.message}
-      {error.hint ? <Box sx={{ mt: 0.5, opacity: 0.9 }}>{error.hint}</Box> : null}
+    <Alert severity="error" sx={{ mt: 1.5, '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' } }}>
+      <SpanText text={error.message} />
+      {error.hint ? (
+        <Box sx={{ mt: 0.5, opacity: 0.9 }}>
+          <SpanText text={error.hint} />
+        </Box>
+      ) : null}
     </Alert>
+  );
+}
+
+const MONO = "'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace";
+
+/**
+ * *(M7, zip; spec §13.15 What the user reads)* A sentence of the gateway's: each span in it — a path, a link target or
+ * a file name between U+2068 and U+2069 (`zipSpan`), escaped already — is one monospace `code`, the isolates dropped
+ * (`zipTextParts`), so a hostile name never blends into the sentence nor carries invisible characters into copied
+ * text. A sentence without spans is plain text.
+ */
+export function SpanText({ text }: { text: string }) {
+  const parts = zipTextParts(text);
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.code ? (
+          <Box component="code" key={i} style={{ fontFamily: MONO }} sx={{ fontSize: '0.92em', px: 0.5, py: '1px', borderRadius: 0.5, bgcolor: 'rgba(127,127,127,0.18)', overflowWrap: 'anywhere' }}>
+            {p.text}
+          </Box>
+        ) : (
+          <span key={i}>{p.text}</span>
+        ),
+      )}
+    </>
   );
 }

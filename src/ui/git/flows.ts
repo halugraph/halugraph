@@ -60,8 +60,11 @@ function refuseIfBusyOrBlocked(title: string): boolean {
   return false;
 }
 
-/** Save the unsaved edits with the Save command (its conflict check, its toast); true when nothing is left unsaved. */
-async function saveFirst(): Promise<boolean> {
+/**
+ * Save the unsaved edits with the Save command (its conflict check, its toast); true when nothing is left unsaved.
+ * *(M7, zip)* Also Download project as .zip…'s *Save and download* (`cloud/zip/downloadFlow.ts`, spec §13.15).
+ */
+export async function saveFirst(): Promise<boolean> {
   const ok = await runCommand('file.save');
   return ok && !useStore.getState().isDirty();
 }

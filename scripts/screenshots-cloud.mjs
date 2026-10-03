@@ -22,6 +22,12 @@
  *   default, an orphan `old-demo` counts too; the publish / unpublish / default routes and the admin's Published sites
  *   (a host change, an orphan, a quarantined snapshot, a block) answer from the fixture; the variants `publish-problem`
  *   (blocked), `publish-fail` (outdated workspace) and `sites-damaged` show the other states.
+ *   *(M7, zip; spec §13.15)* ⋮ → Download .zip… answers the check and the mint from the fixture (variants `zip-slow`:
+ *   the workspace starting, `zip-agent`: agent files, left-out paths, Windows names and an omitted reflog, `zip-large`,
+ *   `zip-nogit`, `zip-refused`: the day's budget used up); New project → Upload a .zip follows the operation through
+ *   `uploadUrl` and the raw `PUT` (variants `upload-small`: a 1 MB limit, `upload-hold`: the upload never answers,
+ *   `upload-unpack`, `upload-warn`: done with warnings — in the dialog, and after Hide in the Projects card —,
+ *   `upload-fail`: a refusal in the gateway's words).
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -38,6 +44,8 @@ import { register } from 'tsx/esm/api';
 import { chromium } from '@playwright/test';
 
 register();
+/** A path in a gateway sentence (src/shared/zipText.ts `zipSpan`, the escaping left out: these names need none). */
+const span = (p) => `\u2068${p}\u2069`;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { inlineScriptHashes, pageCsp, uiPageHeaders } = await import(join(REPO, 'src', 'cloud', 'gateway', 'csp.ts'));
 
@@ -109,7 +117,7 @@ function fixture(variant) {
       login: 'alice',
       name: 'Alice Moreau',
       role: 'admin',
-      limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * MB },
+      limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * MB, maxZipUploadBytes: (variant === 'upload-small' ? 1 : 95) * MB, downloadBytesPerDay: 10e9 },
     },
     workspace: { status: 'running', since: iso(42 * 60_000), version: '0.1.0' },
     usage: usage(0.31),
@@ -123,7 +131,7 @@ function fixture(variant) {
     githubAuthorized: true,
     githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
     notices: [],
-    // New project → Template (spec §13.8): the dialog lists these after the built-in Empty project
+    // New project → Start from (spec §13.8): the dialog lists these after the built-in Empty project
     projectTemplates: [
       { id: 'haluworld', title: 'haluworld', description: 'Hello, world: a small halugraph project to start from.' },
       { id: 'synth-starter', title: 'Synth starter', description: 'One oscillator, one filter, one output — play it in the preview.' },
@@ -248,7 +256,8 @@ function fixture(variant) {
   }
   // a create from a template: `hold` stays at "Downloading the template …", `fail` ends as an unreachable repository
   const templateMode = variant === 'template-hold' ? 'hold' : variant === 'template-fail' ? 'fail' : null;
-  return { me, sessions, repos, overview, audit, adminSites, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail' };
+  if (variant === 'zip-slow') me.workspace = { status: 'stopped', since: iso(3_600_000), reason: 'idle' };
+  return { me, sessions, repos, overview, audit, adminSites, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail', variant };
 }
 
 /** Each project's `site` from `me.publish.sites` (by project id; the address follows the slug), and the bytes used. */
@@ -303,6 +312,46 @@ function startMock(dashDir) {
   const api = async (req, res, path) => {
     const s = state;
     const method = req.method;
+    let zm;
+    // (M7, zip; spec §13.15) the raw .zip upload of a New project
+    if (method === 'PUT' && (zm = /^\/_\/api\/operations\/([^/]+)\/upload$/.exec(path))) {
+      if (req.headers['content-type'] !== 'application/zip') return json(res, 415, { error: 'a .zip only' });
+      const e = s.ops.get(zm[1]);
+      if (!e || !e.upload) return json(res, 404, { error: 'no such operation' });
+      req.on('data', () => {});
+      await new Promise((r) => req.on('end', r));
+      if (s.variant === 'upload-hold') return; // never answers: the dialog stays at "Uploading …"
+      e.sent = true;
+      e.after = 0;
+      return json(res, 200, { operation: { ...e.op, progress: `Unpacking and checking ${e.upload.file}…` } });
+    }
+    if (method === 'POST' && (zm = /^\/_\/api\/projects\/([^/]+)\/download\/check$/.exec(path))) {
+      if (s.variant === 'zip-slow') return; // stays at "Starting your workspace…"
+      const base = { file: `${zm[1]}-20261002-1200.zip`, tree: { entries: 143, bytes: 12_300_000 }, history: { entries: 2274, bytes: 35_740_000 }, limits: { entries: 200000, bytes: 2_000_000_000 } };
+      if (s.variant === 'zip-agent')
+        return json(res, 200, {
+          ...base,
+          reflogsOmitted: true,
+          skipped: [
+            { path: 'agents/compiles/app', why: 'nested-repository' },
+            { path: 'run/audio.fifo', why: 'special-file' },
+            { path: 'notes/odd\\name\u202e.txt', why: 'unsafe-name' },
+          ],
+          skippedCount: 3,
+          windowsNames: 2,
+          agentFiles: { changed: ['.claude/settings.json', '.claude/hooks/pre-tool.sh', '.mcp.json', 'opencode.json', 'tools/cmd/halugraph-client', 'process/compile.md'], count: 7 },
+        });
+      if (s.variant === 'zip-large') return json(res, 200, { ...base, tree: { entries: 18_204, bytes: 1_420_000_000 }, history: { entries: 61_877, bytes: 980_000_000 } });
+      if (s.variant === 'zip-nogit') return json(res, 200, { ...base, history: null, historyProblem: 'nested' });
+      return json(res, 200, base);
+    }
+    if (method === 'POST' && (zm = /^\/_\/api\/projects\/([^/]+)\/download$/.exec(path))) {
+      if (s.variant === 'zip-refused') {
+        res.setHeader('retry-after', '18000');
+        return json(res, 429, { error: 'your downloads for today are used up (10 GB a day) — try again in 5 hours', code: 'cloud-rate-limited' });
+      }
+      return json(res, 200, { url: '/_/api/downloads/AbC-_0123456789abcdefghijABCDEFGHIJ0123456', file: `${zm[1]}-20261002-1200.zip` });
+    }
     const body = ['POST', 'PUT', 'DELETE'].includes(method) ? await readBody(req) : null;
     if (body !== null && req.headers['content-type'] !== 'application/json') return json(res, 415, { error: 'JSON only' });
     let m;
@@ -324,6 +373,11 @@ function startMock(dashDir) {
       const before = Number(new URL(req.url, 'http://x').searchParams.get('before') ?? 0);
       const next = before + 10;
       return json(res, 200, { entries: s.audit.slice(before, next), ...(next < s.audit.length ? { next: String(next) } : {}) });
+    }
+    if (method === 'POST' && path === '/_/api/projects' && body.upload) {
+      const op = { id: `op${++s.opCounter}`, kind: 'create', state: 'running', startedAt: new Date().toISOString(), progress: 'Starting your workspace…', source: 'upload' };
+      s.ops.set(op.id, { op, slug: body.slug, polls: 0, upload: body.upload, sent: false, after: 0 });
+      return json(res, 202, { operation: op });
     }
     if (method === 'POST' && path === '/_/api/projects') {
       const template = body.template == null ? null : (s.me.projectTemplates ?? []).find((t) => t.id === body.template);
@@ -390,6 +444,30 @@ function startMock(dashDir) {
       const e = s.ops.get(m[1]);
       if (!e) return json(res, 404, { error: 'no such operation' });
       e.polls++;
+      if (e.upload) {
+        if (!e.sent) {
+          if (e.polls < 2) return json(res, 200, { operation: { ...e.op, progress: 'Starting your workspace…' } });
+          return json(res, 200, { operation: { ...e.op, progress: 'Waiting for the upload…', uploadUrl: `/_/api/operations/${e.op.id}/upload` } });
+        }
+        e.after++;
+        if (e.after < 3 || s.variant === 'upload-unpack') return json(res, 200, { operation: { ...e.op, progress: `Unpacking and checking ${e.upload.file}…` } });
+        if (s.variant === 'upload-fail') {
+          // the gateway sets each path between U+2068 and U+2069 (zipSpan): the dashboard shows each as one monospace span
+          const error = { code: 'zip-invalid', message: `the .zip has a symbolic link halugraph does not unpack: ${span('assets/sample.wav')} → ${span('../../../etc/passwd')} (it leaves the project)`, hint: 'Links in a project must point to files inside it.' };
+          return json(res, 200, { operation: { ...e.op, state: 'failed', endedAt: new Date().toISOString(), progress: undefined, error } });
+        }
+        const p = project(e.slug, { name: e.slug });
+        if (!s.me.projects.some((x) => x.slug === e.slug)) s.me.projects.push(p);
+        const warnings =
+          s.variant === 'upload-warn'
+            ? [
+                `3 agent files differ from halugraph's own: ${span('.claude/settings.json')}, ${span('.claude/hooks/pre-tool.sh')}, ${span('opencode.json')}. They decide what your agent may run without asking. Start an agent in this project only if you trust where the .zip came from.`,
+                `${span('Samples/Kick.wav')} and ${span('samples/kick.wav')} differ only in letter case: on Windows and macOS only one of them can exist.`,
+                "214 files the .zip's .gitignore ignores (or under node_modules) were not unpacked: halugraph never unpacks ignored files — reinstall dependencies with npm.",
+              ]
+            : undefined;
+        return json(res, 200, { operation: { ...e.op, state: 'done', endedAt: new Date().toISOString(), progress: undefined, project: p, ...(warnings ? { warnings } : {}) } });
+      }
       if (e.publish) {
         // the gateway's progress texts of a publish (spec §13.13 API)
         const progress = e.polls < 2 ? 'Starting your workspace…' : e.polls < 3 ? 'Finding the build…' : 'Copying files: 40 of 96 (6 of 14 MB)…';
@@ -494,7 +572,107 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Each scene: [name, variant, path, action(page) → screenshots, options?]. `options.statuses`: HTTP statuses the scene
  * provokes on purpose (a wrong password's 401 …) — Chromium logs each as a console error, which is then not a problem.
  */
+const ZIP_FILE = (size) => ({ name: 'Neon Synth-20261002-1200.zip', mimeType: 'application/zip', buffer: Buffer.alloc(size, 7) });
+async function openZip(p, slug = 'neon-synth') {
+  await p.getByRole('button', { name: `More actions for ${slug}` }).click();
+  await p.getByRole('menuitem', { name: 'Download .zip…' }).click();
+  const dlg = p.getByTestId('zip-download-dialog');
+  await dlg.waitFor();
+  return dlg;
+}
+async function openUpload(p, size = 3 * MB) {
+  await p.getByRole('button', { name: 'New project', exact: true }).click();
+  const dlg = p.getByRole('dialog', { name: 'New project' });
+  await dlg.getByRole('radio', { name: 'Upload a .zip' }).check();
+  await dlg.getByTestId('zip-file').setInputFiles(ZIP_FILE(size));
+  return dlg;
+}
 const SCENES = [
+  ['zip-menu', 'default', '/alice/', async (p, shot) => {
+    await p.getByRole('button', { name: 'More actions for neon-synth' }).click();
+    await p.getByRole('menuitem', { name: 'Download .zip…' }).waitFor();
+    await shot();
+  }],
+  ['zip-download', 'default', '/alice/', async (p, shot) => {
+    const dlg = await openZip(p);
+    await p.locator('[data-testid="zip-download-dialog"][data-state="ready"]').waitFor();
+    await shot();
+  }],
+  ['zip-download-starting', 'zip-slow', '/alice/', async (p, shot) => {
+    await openZip(p, 'ideas-board');
+    await shot();
+  }],
+  ['zip-download-agent-files', 'zip-agent', '/alice/', async (p, shot) => {
+    await openZip(p);
+    await p.locator('[data-testid="zip-download-dialog"][data-state="ready"]').waitFor();
+    await shot();
+    await p.getByTestId('zip-download-button').scrollIntoViewIfNeeded();
+    await shot({ suffix: 'end' });
+  }],
+  ['zip-download-too-large', 'zip-large', '/alice/', async (p, shot) => {
+    await openZip(p);
+    await p.locator('[data-testid="zip-download-dialog"][data-state="ready"]').waitFor();
+    await shot();
+  }],
+  ['zip-download-no-history', 'zip-nogit', '/alice/', async (p, shot) => {
+    await openZip(p);
+    await p.locator('[data-testid="zip-download-dialog"][data-state="ready"]').waitFor();
+    await shot();
+  }],
+  ['zip-download-refused', 'zip-refused', '/alice/', async (p, shot) => {
+    await openZip(p);
+    await p.locator('[data-testid="zip-download-dialog"][data-state="ready"]').waitFor();
+    await p.getByTestId('zip-download-button').click();
+    await p.getByTestId('zip-error').waitFor();
+    await shot();
+  }, { statuses: [429] }],
+  ['new-project-upload-chosen', 'default', '/alice/', async (p, shot) => {
+    await openUpload(p);
+    await shot();
+  }],
+  ['new-project-upload-too-large', 'upload-small', '/alice/', async (p, shot) => {
+    await openUpload(p, Math.round(1.6 * MB));
+    await p.getByTestId('zip-file-problem').waitFor();
+    await shot();
+  }],
+  ['new-project-uploading', 'upload-hold', '/alice/', async (p, shot) => {
+    const cdp = await p.context().newCDPSession(p);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 1_000_000 });
+    const dlg = await openUpload(p, 6 * MB);
+    await dlg.getByRole('button', { name: 'Create' }).click();
+    await p.locator('[data-testid="new-project-progress"][data-phase="uploading"]').waitFor({ timeout: 15_000 });
+    await p.waitForFunction(() => /Uploading .*… [1-9][0-9]? %/.test(document.querySelector('[data-testid="new-project-progress"]')?.textContent ?? ''), null, { timeout: 15_000 });
+    await shot();
+  }],
+  ['new-project-upload-unpacking', 'upload-unpack', '/alice/', async (p, shot) => {
+    const dlg = await openUpload(p);
+    await dlg.getByRole('button', { name: 'Create' }).click();
+    await p.locator('[data-testid="new-project-progress"][data-phase="unpacking"]').waitFor({ timeout: 15_000 });
+    await shot();
+  }],
+  ['new-project-upload-warnings', 'upload-warn', '/alice/', async (p, shot) => {
+    const dlg = await openUpload(p);
+    await dlg.getByRole('button', { name: 'Create' }).click();
+    await p.getByTestId('new-project-done').waitFor({ timeout: 15_000 });
+    await shot();
+  }],
+  ['new-project-upload-warnings-hidden', 'upload-warn', '/alice/', async (p, shot) => {
+    // Hide after the upload: the toast counts the warnings, the Projects card keeps them until Close
+    const dlg = await openUpload(p);
+    await dlg.getByRole('button', { name: 'Create' }).click();
+    await p.locator('[data-testid="new-project-progress"][data-phase="unpacking"]').waitFor({ timeout: 15_000 });
+    await dlg.getByRole('button', { name: 'Hide' }).click();
+    await p.getByTestId('op-warnings').waitFor({ timeout: 15_000 });
+    await p.getByTestId('toast').waitFor();
+    await shot();
+  }],
+  ['new-project-upload-failed', 'upload-fail', '/alice/', async (p, shot) => {
+    const dlg = await openUpload(p);
+    await dlg.getByRole('button', { name: 'Create' }).click();
+    await dlg.getByRole('alert').waitFor({ timeout: 15_000 });
+    await shot();
+  }],
   ['dashboard', 'default', '/alice/', async (p, shot) => shot({ fullPage: true })],
   ['dashboard-warn-outdated', 'warn', '/alice/', async (p, shot) => shot({ fullPage: true })],
   ['dashboard-full-stopped', 'full', '/alice/', async (p, shot) => shot({ fullPage: true })],
@@ -518,7 +696,7 @@ const SCENES = [
     },
   ],
   [
-    // New project → Template (spec §13.8): the choice, the copy note; Create → the progress in the dialog; Hide → the card
+    // New project → Start from (spec §13.8): the choice, the copy note; Create → the progress in the dialog; Hide → the card
     'new-project-template',
     'template-hold',
     '/alice/',

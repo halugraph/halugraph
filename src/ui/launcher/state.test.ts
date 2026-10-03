@@ -510,3 +510,57 @@ it('storage key is namespaced and versioned', () => {
   expect(LAUNCHER_KEY).toBe('halugraph.launcher.v1');
   expect(useUi.getState()).toBeDefined();
 });
+
+// *(M7, zip; spec §11.6 Imported agent files)*
+describe('imported agent files (hosted servers)', () => {
+  const FILES = { changed: ['.claude/settings.json'], count: 1, source: 'upload' };
+
+  it('a check keeps the answer’s agentFiles (shape-checked); a failed check keeps the last good one; a later answer without it clears it', async () => {
+    const answers = [ok({ agents: [cli('claude')], agentFiles: FILES }), Promise.resolve(new Response('x', { status: 500 })), ok({ agents: [cli('claude')] }), ok({ agents: [cli('claude')], agentFiles: { changed: 'x' } })];
+    setLauncherFetchForTests(() => answers.shift()!);
+    await refreshAgents({ force: true });
+    expect(useLauncher.getState().agentFiles).toEqual(FILES);
+    await refreshAgents({ force: true });
+    expect(useLauncher.getState().error).not.toBeNull();
+    expect(useLauncher.getState().agentFiles).toEqual(FILES);
+    await refreshAgents({ force: true });
+    expect(useLauncher.getState().agentFiles).toBeNull();
+    await refreshAgents({ force: true });
+    expect(useLauncher.getState().agentFiles).toBeNull();
+  });
+
+  it('dismissAgentFiles posts {} with the terminal token, clears the note and checks again with ?refresh=1', async () => {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', TERMINAL_TOKEN_META);
+    meta.setAttribute('content', 'tok-1');
+    document.head.appendChild(meta);
+    const seen: { url: string; method: string; token: string | null; body: unknown }[] = [];
+    setLauncherFetchForTests(async (url, init) => {
+      seen.push({ url, method: init?.method ?? 'GET', token: new Headers(init?.headers).get(TERMINAL_TOKEN_HEADER), body: init?.body });
+      return url.includes('/dismiss') ? ok({ ok: true }) : ok({ agents: [cli('claude')] });
+    });
+    useLauncher.setState({ agentFiles: { changed: ['x'], count: 1 } });
+    const { dismissAgentFiles } = await import('./state');
+    await dismissAgentFiles();
+    expect(seen[0]).toMatchObject({ url: '/api/agents/agent-files/dismiss', method: 'POST', token: 'tok-1', body: '{}' });
+    expect(seen[1].url).toBe('/api/agents/available?refresh=1');
+    expect(useLauncher.getState()).toMatchObject({ agentFiles: null, dismissing: false });
+    meta.remove();
+  });
+
+  it('dismissAgentFiles does nothing after the cloud session ended', async () => {
+    const session = await import('../cloud/session');
+    const f = vi.fn(() => ok({ ok: true }));
+    setLauncherFetchForTests(f);
+    useLauncher.setState({ agentFiles: { changed: ['x'], count: 1 } });
+    session.reportSessionEnd('signed-out');
+    try {
+      const { dismissAgentFiles } = await import('./state');
+      await dismissAgentFiles();
+      expect(f).not.toHaveBeenCalled();
+      expect(useLauncher.getState().agentFiles).not.toBeNull();
+    } finally {
+      session.resetCloudSessionForTests();
+    }
+  });
+});

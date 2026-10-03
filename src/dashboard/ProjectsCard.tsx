@@ -1,13 +1,17 @@
 /**
- * The project list of the dashboard: open, rename, stop, preview link, push target, trash; create and import.
+ * The project list of the dashboard: open, rename, stop, preview link, push target, *(M7, zip)* Download .zip…, trash;
+ * create and import.
  * *(auth: password)* `github` false (no GitHub App): no import, no push target column, no **Push target…** — a project
  * pushes to the remote its page asks for, with the user's own git sign-in (spec §13.8).
  * *(spec §13.13)* With publishing on (`publishing`): a published project's row shows its site link
  * (`<login>.<domain>/<slug>/`, a new tab without opener) and a **default** chip — or "published site offline" while it
  * is not served — and its ⋮ menu has **Published site…**.
+ * *(M7, zip; spec §13.15 Warnings)* An operation the page followed (a New project hidden after its upload) that ended
+ * with warnings stays at the top of the card — "Created <slug>" and the gateway's sentences, each path one monospace
+ * span (`SpanText`) — until its **Close** (`onDismissOp`).
  */
 import { useState } from 'react';
-import { Box, Button, Chip, IconButton, LinearProgress, Link, ListItemText, Menu, MenuItem, Stack, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, IconButton, LinearProgress, Link, ListItemText, Menu, MenuItem, Stack, Tooltip, Typography } from '@mui/material';
 import Add from '@mui/icons-material/Add';
 import CloudDownload from '@mui/icons-material/CloudDownloadOutlined';
 import GitHubIcon from '@mui/icons-material/GitHub';
@@ -15,7 +19,7 @@ import MoreVert from '@mui/icons-material/MoreVert';
 import Public from '@mui/icons-material/Public';
 import Visibility from '@mui/icons-material/VisibilityOutlined';
 import type { CloudOperation, CloudProject } from '../shared/cloudApi';
-import { Section } from './components';
+import { Section, SpanText } from './components';
 import { formatBytes, safeSiteUrl, siteAddressText } from './format';
 import { DASH_LABELS } from './labels';
 
@@ -26,6 +30,8 @@ export interface RunningOp {
   /** What runs, for whom (a publish of `slug`: its site dialog says so instead of starting a second one). */
   kind?: CloudOperation['kind'];
   slug?: string;
+  /** *(M7, zip)* Ended with these warnings (the gateway's sentences): no longer running, shown until closed. */
+  warnings?: string[];
 }
 
 export interface ProjectActions {
@@ -38,6 +44,8 @@ export interface ProjectActions {
   onTarget(p: CloudProject): void;
   /** *(spec §13.13)* Published site… */
   onSite(p: CloudProject): void;
+  /** *(M7, zip; spec §13.15)* Download .zip… */
+  onDownload(p: CloudProject): void;
 }
 
 function sizeText(p: CloudProject): string | null {
@@ -149,6 +157,7 @@ function ProjectRow({ project: p, actions, github, publishing }: { project: Clou
           {p.running ? <MenuItem onClick={run(actions.onStop)}>{DASH_LABELS.stopProject}</MenuItem> : null}
           <MenuItem onClick={run(actions.onPreview)}>{DASH_LABELS.previewLink}</MenuItem>
           {publishing ? <MenuItem onClick={run(actions.onSite)}>{DASH_LABELS.publishedSite}</MenuItem> : null}
+          <MenuItem onClick={run(actions.onDownload)}>{DASH_LABELS.downloadZip}</MenuItem>
           {github ? <MenuItem onClick={run(actions.onTarget)}>{DASH_LABELS.pushTarget}</MenuItem> : null}
           <MenuItem onClick={run(actions.onTrash)} sx={{ color: 'error.main' }}>
             <ListItemText>{DASH_LABELS.moveToTrash}</ListItemText>
@@ -166,11 +175,14 @@ export function ProjectsCard({
   actions,
   github = true,
   publishing = false,
+  onDismissOp,
 }: {
   projects: CloudProject[];
   maxProjects: number;
   ops: RunningOp[];
   actions: ProjectActions;
+  /** *(M7, zip)* Close an ended operation's warnings. */
+  onDismissOp?: (id: string) => void;
   /** GitHub is connected (`auth: github`): import and push targets. */
   github?: boolean;
   /** *(spec §13.13)* The site has a publish domain (`me.publish`): site links and **Published site…**. */
@@ -200,15 +212,35 @@ export function ProjectsCard({
           You can have at most {maxProjects} projects. Move one to the trash to make room.
         </Typography>
       ) : null}
-      {ops.map((op) => (
-        <Box key={op.id} data-testid="running-op" sx={{ mb: 1.5 }}>
-          <Typography sx={{ fontSize: 13 }}>
-            {op.label}
-            {op.progress ? <Box component="span" sx={{ color: 'text.secondary' }}>{` — ${op.progress}`}</Box> : null}
-          </Typography>
-          <LinearProgress sx={{ mt: 0.5 }} />
-        </Box>
-      ))}
+      {ops.map((op) =>
+        op.warnings ? (
+          <Alert
+            key={op.id}
+            data-testid="op-warnings"
+            role="status"
+            severity="warning"
+            onClose={onDismissOp ? () => onDismissOp(op.id) : undefined}
+            sx={{ mb: 1.5, '& .MuiAlert-message': { minWidth: 0 } }}
+          >
+            <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{op.label}</Typography>
+            <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+              {op.warnings.map((w, i) => (
+                <Box component="li" key={i} sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>
+                  <SpanText text={w} />
+                </Box>
+              ))}
+            </Box>
+          </Alert>
+        ) : (
+          <Box key={op.id} data-testid="running-op" sx={{ mb: 1.5 }}>
+            <Typography sx={{ fontSize: 13 }}>
+              {op.label}
+              {op.progress ? <Box component="span" sx={{ color: 'text.secondary' }}>{` — ${op.progress}`}</Box> : null}
+            </Typography>
+            <LinearProgress sx={{ mt: 0.5 }} />
+          </Box>
+        ),
+      )}
       {projects.length === 0 ? (
         <Box sx={{ py: 3, textAlign: 'center' }}>
           <Typography sx={{ fontSize: 14, fontWeight: 600 }}>No projects yet</Typography>

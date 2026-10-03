@@ -10,6 +10,8 @@
  *   wsd               src/cloud/wsd/* (except local.ts), src/cloud/job/*, src/cloud/doctor.ts, src/cloud/testing/{fakeDocker,fakeGitHttp}.ts
  *   publishing        (spec §13.13) src/cloud/publishAccess.ts, src/cloud/gateway/{sites,siteRouting,siteHost,siteReceive,publishRoutes}.ts,
  *                     src/cloud/workspace/siteArchive.ts; the pure rules in src/shared/{sitePaths,compileIds}.ts and cloudNames.ts
+ *   project archives  (spec §13.15, M7 zip) the codec src/cloud/zip/*, src/cloud/workspace/{projectZip,zipImport,agentFiles}.ts,
+ *                     src/cloud/gateway/zipRoutes.ts; the pure rules in src/shared/{zipRules,zipText}.ts
  *
  * Library code takes a `Clock` (never `Date.now`) and never uses `localeCompare` (AGENTS.md).
  */
@@ -17,8 +19,9 @@ import type { FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../shared/api';
-import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, GithubReposResponse } from '../shared/cloudApi';
+import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, CloudZipCheckResponse, GithubReposResponse } from '../shared/cloudApi';
 import type { SiteRefusal } from '../shared/sitePaths';
+import type { ZipRefusalInfo, ZipWarning } from '../shared/zipRules';
 import type { CloudUsage, HostedInfo } from '../shared/types';
 
 /** Milliseconds since the epoch; injected everywhere. */
@@ -47,6 +50,13 @@ export interface LimitsConfig {
    */
   netDownMbit?: number;
   netUpMbit?: number;
+  /**
+   * *(M7, zip; spec §13.9)* `max_zip_upload_mb`: the largest `.zip` New project accepts, MiB, 1…95; absent = 95
+   * (`MAX_ZIP_UPLOAD_MB`). Site-wide: never an ACL override.
+   */
+  maxZipUploadMb?: number;
+  /** *(M7, zip)* `download_gb_per_day`: the Download .zip budget per user, GB, 1…1000; absent = 10. Site-wide. */
+  downloadGbPerDay?: number;
 }
 
 /** What the ACL may override per user (within `limitsMax`). */
@@ -89,7 +99,7 @@ export interface CloudConfig {
    */
   firewall: { extraBlocked: string[]; extraBlockedHosts?: string[] };
   limits: LimitsConfig;
-  limitsMax: Omit<LimitsConfig, 'tmpGb' | 'maxAttachmentMb'>;
+  limitsMax: Omit<LimitsConfig, 'tmpGb' | 'maxAttachmentMb' | 'maxZipUploadMb' | 'downloadGbPerDay'>;
   capacity: { maxRunningWorkspaces: number; maxCommittedMemoryGb: number; minMemAvailableGb: number; maxConcurrentJobs: number };
   idle: { stopAfterMin: number; unattendedMaxH: number };
   sessions: { idleHours: number; absoluteDays: number; perUser: number };
@@ -338,7 +348,22 @@ export interface AuditLog {
  * Published sites (spec §13.13): `site` (requests per client IP, 1200 a minute), `site-bytes` (MiB of answer bodies per
  * client IP: 512, refilled at 2 a second — taken with `cost`), `publish` (publishes per user: 3, then one per 6 min).
  */
-export type RateBucket = 'login' | 'login-global' | 'login-refused' | 'api' | 'ws' | 'not-found' | 'preview' | 'preview-handoff' | 'site' | 'site-bytes' | 'publish';
+export type RateBucket =
+  | 'login'
+  | 'login-global'
+  | 'login-refused'
+  | 'api'
+  | 'ws'
+  | 'not-found'
+  | 'preview'
+  | 'preview-handoff'
+  | 'site'
+  | 'site-bytes'
+  | 'publish'
+  /** *(M7, zip; spec §13.15)* downloads per user (20 an hour), downloaded MB per user and day, `.zip` uploads per user (10 an hour). */
+  | 'download'
+  | 'download-bytes'
+  | 'upload';
 
 export interface RateLimiter {
   /**
@@ -347,6 +372,16 @@ export interface RateLimiter {
    * cost above the capacity passes once the bucket is full.
    */
   take(bucket: RateBucket, key: string, cost?: number): { ok: true } | { ok: false; retryAfterSec: number };
+  /**
+   * *(M7, zip; spec §13.15 Slots and budget)* Whether `take` with this cost would pass now — nothing is taken. Optional
+   * (a test fake may lack it; the caller then treats it as passing).
+   */
+  peek?(bucket: RateBucket, key: string, cost?: number): { ok: true } | { ok: false; retryAfterSec: number };
+  /**
+   * *(M7, zip)* Take `cost` unconditionally (a debt the refill pays back first); `left` is what the bucket holds
+   * afterwards, below zero when it went into debt. Optional like `peek` (a fake without it charges nothing).
+   */
+  charge?(bucket: RateBucket, key: string, cost: number): { left: number };
 }
 
 // ---------------------------------------------------------------------------
@@ -573,6 +608,55 @@ export interface SupervisorClient {
    * `SiteArchiveError` for a refusal (a 404 without a `code`: `outdated`). Needs no project server.
    */
   siteArchive?(slug: string, req: SiteArchiveRequest, signal: AbortSignal): Promise<Readable>;
+  /*
+   * *(M7, zip; spec §13.15)* Project archives. Optional like `siteArchive` (a fake or an older client may lack them).
+   * Every refusal is a `ZipWorkspaceError`: its `refusal` checked by `asZipRefusal`, a 404 without a `code` read as
+   * `outdated`; the supervisor's free text goes to the gateway's journal only.
+   */
+  /** GET /control/zip → true; 404 → false (a supervisor without the zip routes). */
+  zipProbe?(): Promise<boolean>;
+  /** POST /control/projects/<slug>/zip/check {} → the check (untrusted: `asZipCheck`). */
+  zipCheck?(slug: string, signal?: AbortSignal): Promise<SupervisorZipCheck>;
+  /** POST /control/projects/<slug>/zip {history, folder} → the `.zip` stream (exactly `application/zip`); `folder` matches `ZIP_STEM_RE`. */
+  zip?(slug: string, o: { history: boolean; folder: string }, signal: AbortSignal): Promise<Readable>;
+  /** POST /control/uploads (the raw `.zip`, sent with `Content-Length: bytes`) → the saved upload's id. */
+  saveUpload?(body: Readable, bytes: number, signal: AbortSignal): Promise<{ upload: string; bytes: number }>;
+  /** POST /control/projects/zip → the new project and its structured warnings; the client waits 7 minutes. */
+  createFromZip?(r: SupervisorZipCreate, signal?: AbortSignal): Promise<SupervisorZipProject>;
+}
+
+/** *(M7, zip)* The supervisor's check: the gateway's answer without the file name (the gateway makes that). */
+export type SupervisorZipCheck = Omit<CloudZipCheckResponse, 'file'>;
+
+/** *(M7, zip)* `POST /control/projects/zip`: `upload` an id `saveUpload` answered (`^upload-[A-Za-z0-9]{6}$`), `file` the browser's file name. */
+export interface SupervisorZipCreate {
+  slug: string;
+  name?: string;
+  description?: string;
+  upload: string;
+  file: string;
+}
+
+/**
+ * *(M7, zip)* A project made from a `.zip`, with at most 20 warnings (`asZipWarnings`) and, when the workspace had
+ * more, `warningsTotal`: how many (a whole number above the list's length; the gateway's "and N more warnings.").
+ */
+export type SupervisorZipProject = SupervisorProject & { warnings?: ZipWarning[]; warningsTotal?: number };
+
+/**
+ * *(M7, zip)* A refused zip request of the supervisor (like `SiteArchiveError`). `code` is a `ZipRefusalCode`, a code
+ * the template routes share (`busy`, `exists`, `full`, `timeout`, `cancelled`, `not-found`, `bad-request`) or
+ * `outdated` (a 404 without a code); `refusal` is set, checked by `asZipRefusal`, for a structured refusal.
+ */
+export class ZipWorkspaceError extends Error {
+  constructor(
+    readonly code: string,
+    readonly status: number,
+    readonly refusal?: ZipRefusalInfo,
+  ) {
+    super(code);
+    this.name = 'ZipWorkspaceError';
+  }
 }
 
 // ---------------------------------------------------------------------------

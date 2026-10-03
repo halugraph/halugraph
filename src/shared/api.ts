@@ -482,6 +482,32 @@ export interface TerminalDeleteResponse {
 /** GET /api/agents/available[?refresh=1] (UI) — which agent CLIs are on the server's PATH (cached ~10 s; `refresh` looks again). */
 export interface AgentsAvailableResponse {
   agents: AgentCliInfo[];
+  /**
+   * *(M7, zip; spec §11.6, §13.15 Agent files)* Hosted project servers only, and only while the project holds an
+   * agent-files record: it was imported (from a `.zip` or from GitHub) with agent files that differ from halugraph's
+   * own. A local server never sends it. Untrusted on the page: shape-check it (`asAgentFilesInfo`, zipRules.ts).
+   */
+  agentFiles?: AgentFilesInfo;
+}
+/**
+ * *(M7, zip; spec §13.15 Agent files)* Agent files (settings, MCP configuration, rules, instructions, the procedures and
+ * the client) that differ from every version halugraph has seeded. `changed`: at most 20 project paths in path order;
+ * `count`: all of them. On a hosted page (`AgentsAvailableResponse.agentFiles`) also where the project came from, and
+ * `unknown: true` when the record exists but cannot be read (then `changed` is empty and `count` 0). Also the download
+ * check's `CloudZipCheckResponse.agentFiles` (src/shared/cloudApi.ts), without `source`.
+ */
+export interface AgentFilesInfo {
+  changed: string[];
+  count: number;
+  source?: 'upload' | 'github';
+  unknown?: true;
+}
+/**
+ * *(M7, zip; spec §11.6)* POST /api/agents/agent-files/dismiss `{}` (UI, hosted only; the launcher's guard) — **Hide this
+ * note**: removes the project's agent-files record. A local server answers 404.
+ */
+export interface AgentFilesDismissResponse {
+  ok: true;
 }
 /**
  * POST /api/agents/launch (UI) — open a terminal running the agent CLI with the standard first prompt

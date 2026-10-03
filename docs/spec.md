@@ -2337,8 +2337,8 @@ show while any status is `busy` or a compile is queued/running. They never block
 * menu bar: **Push** (`data-tour="push-button"`, test id `push-button`) between Save and Compile — the
   `git.push` command; disabled with the reason as tooltip without git, a repository or a commit; a spinner
   while a push / pull runs. **File** gains *Push* after *Save with message…* and, in the cloud only
-  (`Command.visible`), *Dashboard* and *Restart workspace…* at the end (dividers next to hidden items
-  collapse).
+  (`Command.visible`), *Publish…*, *(M7, zip)* *Download project as .zip…* (§13.15), *Dashboard* and *Restart
+  workspace…* at the end (dividers next to hidden items collapse).
 * status bar: `↑N` after the git head (test id `status-git`, click = Push) while saved commits are not
   pushed, *Pushing…* / *Pulling…* while one runs; in the cloud *Signed out* / *Access removed* /
   *Workspace stopped* (test id `status-session`, click shows the dialog again) instead of *Reconnecting…*.
@@ -3048,8 +3048,10 @@ Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Sh
   group (with macOS variants).
 * *(M7)* Commands (§13.6, §13.8): category **Git** has *Push* (`git.push`, also **File → Push** and the
   toolbar button) and *Pull and merge* (`git.pull`), no default keys, enabled when git, a repository and a
-  commit exist and nothing runs; **File** gains *Dashboard* (`cloud.dashboard`) and *Restart workspace…*
-  (`cloud.restartWorkspace`), visible only in the cloud. `Command.visible` (new) hides a command of the other
+  commit exist and nothing runs; **File** gains *Publish…* (`cloud.publish`, §13.13), *(M7, zip)* *Download
+  project as .zip…* (`cloud.downloadZip`, §13.15), *Dashboard* (`cloud.dashboard`) and *Restart workspace…*
+  (`cloud.restartWorkspace`), visible only in the cloud; `cloud.downloadZip` has no default key and is refused
+  after the session ended (§13.6 item 3). `Command.visible` (new) hides a command of the other
   mode from menus, the palette and its keys.
 * **Keyboard shortcuts** (Ctrl+/ or Help): a searchable dialog of every registry command with keys
   (canvas-scoped ones merged with the static canvas keys) plus groups for the mouse gestures, lists,
@@ -3887,6 +3889,15 @@ is installed; the shells keep the real PATH). Verified against the real CLIs: Cl
 *(OpenCode)* `opencode` 1.18.34 (Linux, npm; Windows, npm's `opencode.cmd`) current, and a Windows npm install
 without its install script (`--ignore-scripts`) refused with the reinstall hint.
 
+*(M7, zip)* **Imported agent files** (hosted mode only). A hosted project server (§13.1) adds `agentFiles:
+{changed, count, source, unknown?}` to `GET /api/agents/available` while the project holds an **agent-files record**:
+it was imported — from a `.zip` or from GitHub — with agent files that differ from halugraph's own (§13.15 *Agent
+files*). It reads the record with the detection (at most once per ~10 s, again on `?refresh=1`) through the function
+the supervisor's project-server entry hands it (`HostedStartOptions.agentFiles`); a record that exists but cannot be
+read gives `{changed: [], count: 0, unknown: true}`. `POST /api/agents/agent-files/dismiss {}` — behind the same
+guard as the launcher's other routes — removes the record (`HostedStartOptions.dismissAgentFiles`) → `{ok: true}`. A
+local server has neither function: it never sends the field and answers the dismiss route 404.
+
 *(OpenCode)* OpenCode prints a bare version (`1.18.34`): a line that is only `v?X.Y.Z…` (never a number inside
 other text). Major `0` → `outdated: true` — `0.0.x` is the archived Go program that also installs `opencode`
 (continued as Crush; it reads `.opencode.json`, not this project's files), `0.x` a pre-1.0 OpenCode — with the
@@ -4032,6 +4043,30 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   (same slot: under Start, in the progress and in tutorial step 10) is about the **model** instead:
   `OPENCODE_MODEL_NOTE`. The 25 s hint covers an OpenCode that waits for its first model choice. The look:
   icon `HubOutlined` (generic, no logos), accent `#5b8def`.
+
+  *(M7, zip)* **Imported agent files (hosted pages only).** On a hosted page (`useHostedPage()`), while `agentFiles`
+  is present, the notes under Start, in the progress and in tutorial step 10 do **not** say "It is your project, so
+  choose …". They say (`<from>` is "from a .zip" or "from GitHub"; `<paths>` up to 5 paths, each escaped with
+  `escapeSitePath` and set as one inline code span, then ", and N more"):
+  * Claude Code: "This project was imported <from> with agent files that differ from halugraph's own: <paths>. They
+    decide what your agent may run without asking. Choose **Yes, I trust this folder** only if you trust them — for
+    example, because you changed them yourself."
+  * Codex: the same with "Choose **1. Trust and continue** only if you trust them …".
+  * OpenCode: "This project was imported <from> with agent files that differ from halugraph's own: <paths>. OpenCode
+    loads them as it starts, without asking, and they decide what it may run. Start it only if you trust them — for
+    example, because you changed them yourself." The model note (`OPENCODE_MODEL_NOTE`) follows.
+  * With `unknown`, the first sentence is "halugraph could not read which of this project's agent files differ from
+    its own."; the rest is the same.
+  * Tutorial step 10 (hosted) ends its trust sentence with "— this project was imported with agent files that differ
+    from halugraph's own: read the Agent panel's note before you choose yes" instead of "it is your project, so
+    choose yes".
+
+  Under the note (`launcher-agent-files`), **Hide this note** (`agent-files-dismiss`) sends the dismiss
+  (`api.agentFilesDismiss()`, with the terminal token like the launcher's other calls) and looks again
+  (`?refresh=1`); tutorial step 10 follows the note's data as it arrives. The note informs and guards nothing:
+  **Start**, the status bar's **Start agent**, tutorial step 10's **Do it for me**, **Try again** and the restart of
+  an ended agent tab work as without it — matching agent files would not make a project safe either (§13.15 *What it
+  cannot judge*). Locally, and on a hosted page without the field, every text is exactly as above.
 
 ### 11.7 Codex compatibility
 
@@ -4775,7 +4810,8 @@ npm, generated apps). Every workspace is treated as hostile, and four invariants
 1. **Nothing privileged touches what a workspace controls.** No process outside a workspace opens, walks,
    renames, deletes, executes or `connect()`s a path inside a user's volume, runs git on a user's repository,
    or serves bytes from a workspace as active content on the main origin (published sites are served from the
-   gateway's own copy, on the publish domain only, §13.13). Host-side operations on user data
+   gateway's own copy, on the publish domain only, §13.13; *(M7, zip)* a project's `.zip` streams from the workspace
+   to its owner's browser as an attachment, which the gateway neither parses nor lets render, §13.15). Host-side operations on user data
    are block-level (the image file) and `statfs` only. Everything a workspace sends (HTTP, WebSocket frames,
    bundles, exit codes) is attacker-controlled input.
 2. **No secret enters a workspace** that is not the user's own: no GitHub token, no session cookie, no
@@ -4885,11 +4921,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   never writes into a volume), `--skel <dir>` / `--no-skel` (default `/etc/skel`), and `--exit-with-stdin`
   (process backend only). Control answers are JSON (`GET /control/projects` → `{projects: […]}`); refusals
   carry `code`: `too-many-projects` (with `running`), `running-elsewhere` (with `pid`), `not-running`,
-  `exists`, `not-found`, `start-failed`, `bad-request`, and the `GitErrorCode`s passed through from a pull
-  (`dirty`, `merge-conflict`, `not-a-project` …). The supervisor never normalises the path after `/p/<slug>`
-  or `/pv/<slug>` (a normalising hop would expose `/control/*`). In usage, `bytes` is the whole project folder
-  and `compilesBytes` the part under `agents/compiles`; its own activity covers create, import, rename, trash
-  and empty trash, and a running compile counts as now.
+  `exists`, `not-found`, `start-failed`, `bad-request`, *(M7, zip)* `cancelled`, `busy`, `upload-missing` (§13.15),
+  and the `GitErrorCode`s passed through from a pull (`dirty`, `merge-conflict`, `not-a-project` …). The supervisor
+  never normalises the path after `/p/<slug>` or `/pv/<slug>` (a normalising hop would expose `/control/*`). In
+  usage, `bytes` is the whole project folder and `compilesBytes` the part under `agents/compiles`; its own activity
+  covers create, import, rename, trash and empty trash, and a running compile counts as now.
 * **A project server** is the §5 server for one project, started by the supervisor as
   `node /opt/halugraph/dist/server/cloud.mjs project-server <spec.json>`, which calls
   `startServer({ root, host: '127.0.0.1', port: 0, previewPort: 0, open: false, uiDir: null,
@@ -4975,7 +5011,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 | `GET /_/signin?return=<path>` | *(`auth: password`)* the sign-in page (the dashboard build) |
 | `POST /_/auth/password` | *(`auth: password`)* JSON `{login, password, return?}` → a new session (§13.3 Password sign-in) |
 | `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
-| `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only |
+| `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only. *(M7, zip)* Two answers are not JSON: `GET /_/api/downloads/<token>` answers a `.zip`, and `PUT /_/api/operations/<id>/upload` takes one (§13.15) |
 | `GET /_/preview-handoff?id=&h=&r=` | the preview hand-off's main-site step (§13.7 Preview access) |
 | `POST /_/api/preview-handoff` | the Preview panel's completion of a hand-off → `{url}` |
 | `/_/ui/<version>/…` | the project UI's static files, served by the gateway from its own install; immutable |
@@ -5225,8 +5261,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 * **Request checks** on the public host, before routing:
   * Mutating methods need `Origin` equal to the public origin; a missing Origin is refused (there are no
     non-browser clients on the public side).
-  * Mutating methods need `Content-Type: application/json`; the only exception is the raw asset upload
-    `PUT …/api/assets` (§5.3's rule).
+  * Mutating methods need `Content-Type: application/json`. The exceptions: the raw asset upload
+    `PUT …/api/assets` (§5.3's rule) and *(M7, zip)* the `.zip` upload `PUT /_/api/operations/<id>/upload`, whose
+    type must be exactly `application/zip` (else 415: a form type can never upload; §13.15).
   * `Sec-Fetch-Site`, when present, must be `same-origin`, except a top-level navigation
     (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`) to a page (`/`, `/<login>/`,
     `/<login>/<slug>/`), never to `/_/api/…` or `…/api/…`; and a frame navigation (`Sec-Fetch-Dest: iframe` or
@@ -5256,8 +5293,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   50 requests/s per session (burst 200; also every proxied project API call); at most 32 open WebSockets per
   session (a count kept by the core) and at most 32 upgrades per minute per session (burst 32);
   unauthenticated 404s 120 per minute per IP; preview hand-offs and completions 30 a minute per session (burst
-  30); published-site requests and answer bytes per IP and also per network, like login (§13.13 Serving). The
-  client IP is
+  30); published-site requests and answer bytes per IP and also per network, like login (§13.13 Serving);
+  *(M7, zip)* downloads 20 an hour per user (burst 20, bucket `download`) and `limits.download_gb_per_day` (10 GB) of
+  downloaded bytes per user, refilled evenly over 24 hours (bucket `download-bytes`, in MB: checked at the mint and
+  charged as the stream sends, §13.15 *Slots and budget*); `.zip` uploads 10 an hour per user (burst 10, bucket
+  `upload`). The client IP is
   `X-Halugraph-Client-IP` (set by Apache from `CF-Connecting-IP`, §13.9), used only for rate limits and the
   audit log, never for identity; a missing or unparsable value counts as the bucket `unknown`.
 * **Admins** (`role: admin`, pinned by id) see `/_/admin/`: users, usage, running workspaces, host memory and
@@ -5501,7 +5541,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   before dockerd and before the images are unmounted (`halugraph-workspaces.service`, §13.9).
 * **Idle.**
   * **User activity** (seen by the gateway, trusted): a proxied request with a method other than GET / HEAD,
-    a client-to-server data frame on a proxied terminal WebSocket, or a load of the project page.
+    a client-to-server data frame on a proxied terminal WebSocket, or a load of the project page; *(M7, zip)* and
+    every 60 s while one of the user's downloads streams or a `.zip` upload is being received
+    (`noteUserActivity`, §13.15).
   * **Workspace activity** (reported by the supervisor from `GET /api/activity` of each project server
     every 60 s; untrusted): terminal input or output, a queued or running compile, an agent request other
     than `hello`, `ping`, `wait`, `list_events` and `wait_for_event` (CLI or MCP).
@@ -6643,10 +6685,14 @@ the workspace (a token or an SSH key).
   a planted `build/latest/k → ~/.claude/.credentials.json` serves nothing. The cost of one request is bounded
   by the real tree: a request path over 4096 characters or 64 segments is a 404 before any file system call,
   a missing file costs `lstat` calls down to its first missing component plus one `realpath`, and on POSIX a
-  decoded segment holding a backslash is a 404. The repository becomes the project's target.
+  decoded segment holding a backslash is a 404. The repository becomes the project's target. *(M7, zip)* Before
+  the clone is renamed into place, the supervisor runs the agent-files check over the commit's paths and, when they
+  differ from halugraph's own, writes the agent-files record (§13.15 *Agent files*), so the hosted launcher shows
+  its note (§11.6). The import is not refused for it.
 * **New project from a template** (both `auth` kinds). cloud.yaml `project_templates` (§13.9) lists template
-  repositories; the dashboard's **New project** shows them under **Template**, after the built-in **Empty
-  project** (always first, the default: `halugraph init` as before). A project from a template is a **git clone**
+  repositories; the dashboard's **New project** shows them under **Start from**, after the built-in **Empty
+  project** (always first, the default: `halugraph init` as before) and before *(M7, zip)* **Upload a .zip**
+  (§13.15). A project from a template is a **git clone**
   of the template's repository into `~/projects/<slug>` — its history, no tags, no submodules — with **no
   remote** (the clone's `origin` is removed), so the first Push asks where to send it (`auth: password`: a remote
   URL; `auth: github`: the target picker). The repository is **untrusted** however it was configured (it can
@@ -6723,6 +6769,7 @@ the workspace (a token or an SSH key).
     operation (`cancelled`) and the next start sweeps the staging folder.
 * An installation removed on GitHub, or a lost push permission → `repo-missing` ("reconnect the repository")
   and the target is unbound.
+* *(M7, zip)* **Download .zip** and **New project from a .zip** (both `auth` kinds): §13.15.
 * **Process backend.** Jobs run as child processes of the gateway (`halugraph-cloud job`, same stdin
   protocol, a temporary folder) against the fake GitHub's smart HTTP (`github.git_url`).
 
@@ -6806,7 +6853,7 @@ capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_av
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }
 sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
-project_templates:                      # New project → Template (§13.8); Empty project is always first
+project_templates:                      # New project → Start from (§13.8); Empty project is always first
   - { id: haluworld, title: haluworld, description: "The halugraph showcase: four audiovisual worlds with an attract mode.",
       repo: "https://github.com/halugraph/haluworld.git" }   # halugraph's public showcase; delete or add your own
 ```
@@ -6821,7 +6868,15 @@ holding `<` or `>` is refused as a placeholder not filled in; §13.8 New project
 owner's decision (2026-10-02), and the default stays `acl`. Two more keys exist for development
 and special setups: `preview_port` (the port added to preview origins; `0` = the gateway's own port when
 `listen` is `<host>:0`) and `docker.wsd_socket` (default `/run/halugraph-wsd/wsd.sock`). A `public_url` with
-port 0 needs `insecure_dev` and `listen: <host>:0`.
+port 0 needs `insecure_dev` and `listen: <host>:0`. *(M7, zip)* Two optional `limits` keys, not in the example
+above: `max_zip_upload_mb` (MiB, default 95, 1 … 95: Cloudflare refuses bodies over 100 MB; New project → Upload a
+.zip; published as `CloudLimits.maxZipUploadBytes`) and `download_gb_per_day` (GB, default 10, 1 … 1000; the Download
+.zip budget per user, §13.15; published as `CloudLimits.downloadBytesPerDay`), both whole numbers. Neither is an ACL
+override (§13.3 lists those, and an entry naming one is invalid), nor part of an ACL decision's limits
+(`effectiveLimits`: they go to wsd, whose `ensure_workspace` takes exactly its own keys): `GET /_/api/me` adds both
+to the user's `limits` (`zipLimits(config)`, `src/cloud/auth/acl.ts`). A release older than this feature
+refuses them as unknown keys, so a rollback goes after removing them (as for publishing, §13.13 *Upgrades and
+rollbacks*). The limits of one download (200 000 entries, 2 GB) and of one upload's content are not configurable.
 
 **Secrets** are systemd credentials (`LoadCredential=`, read from `$CREDENTIALS_DIRECTORY`), never in
 `cloud.yaml`, never in an environment variable (children and `/proc/<pid>/environ` would see them), never
@@ -6985,7 +7040,8 @@ keep their image and get the new one at their next start (the UI offers "Restart
 `current` at the previous release: `release.sh --rollback <version>-<sha7>` (each release names its own image and holds its own `og/`, so nothing is re-tagged or copied). Before it switches, `--rollback` runs the target release's own `doctor --no-probe --json` on the installed configuration (under `timeout 300`) and refuses, naming the reason, when that release's `config` or `acl` finding fails or is missing: a key it does not know (`publish_domain`, `publishing`, `project_templates`, …) would stop its gateway, and an ACL entry key it does not know (`publish`) would make it deny every login (§13.13 Upgrades and rollbacks). `profile.json` has a `schema` number that only migrates
 forward; a gateway that finds a newer schema refuses to start.
 
-**Backups** are not in M7. The dashboard says "halugraph.com keeps no backups — Push is your backup".
+**Backups** are not in M7. The dashboard says "halugraph.com keeps no backups — Push or Download .zip is your
+backup".
 `data_dir/sites/` is not backed up either; how to copy it consistently, and why `users/` must come with it, is in
 §13.13 Disk.
 
@@ -7033,8 +7089,11 @@ in `deploy/ornio/`.
   admin, acl, shutdown, outdated, user, restart) / `workspace-refused` (capacity, firewall, store, maintenance) /
   `workspace-failed`; `volume-created` / `volume-grown` (reported by wsd in its `ensure_workspace` answer) /
   `volume-check-failed` / `volume-retired`; host-CLI stops and the host CLI's site takedowns (`sites unpublish`,
-  `block`, `unblock`, §13.13) leave a host-audit record the gateway writes; `usage-threshold`; `project-created` (from a template the reason ends in ` (template <id>)`, §13.8) /
-  `project-renamed` / `project-trashed`; `trash-emptied`; `preview-rotated`; `terminal-opened` /
+  `block`, `unblock`, §13.13) leave a host-audit record the gateway writes; `usage-threshold`; `project-created` (from a template the reason ends in ` (template <id>)`, §13.8; *(M7, zip)* from a `.zip` in
+  ` (upload)` or ` (upload, <rule>)`, §13.15) / `project-renamed` / `project-trashed`; *(M7, zip)* `project-downloaded`
+  (target the slug; `started (with history | without history)` before the download link is given, then
+  `done (…, <n> bytes)` / `cut (…, browser | slow | silent | too long | budget)` / `failed (…, upstream | project changed)`,
+  §13.15); `trash-emptied`; `preview-rotated`; `terminal-opened` /
   `terminal-closed` (ids only); `target-bound` / `target-unbound`; `push` / `pull` / `import` (repo, branch,
   old → new, result); `publish` (target, compile, result) / `site-unpublished` / `site-default-set` /
   `site-blocked` / `site-unblocked` / `site-orphaned` / `site-reattached` / `site-host-changed` (§13.13 Audit);
@@ -7056,7 +7115,8 @@ in `deploy/ornio/`.
   line from a crash is cut before the next write. Token-like strings and long mixed-case base64url runs are
   redacted.
 * Never logged: tokens, cookies, `code`, `state`, the workspace key, terminal input or output, request
-  bodies, preview hand-off tokens and state hashes, the preview access and state cookies.
+  bodies, preview hand-off tokens and state hashes, the preview access and state cookies, *(M7, zip)* download
+  tokens (a `request-refused` line writes `/_/api/downloads/…`), uploaded file names and paths inside a `.zip`.
 * Kept 12 months. Lines wait in a bounded queue (2000): past it a write fails at once, and the action it would
   record is refused like any failed write (best-effort lines — `request-refused`, aggregated starts and
   refused callbacks — back off long before that and are counted instead). A failure to write the audit log refuses the action it would have recorded (logins and
@@ -7205,6 +7265,72 @@ in `deploy/ornio/`.
   the two OpenCode lines, and a smoke without them (or with `opencode autoupdate: ON`, a 0.x, a placeholder) stops
   the release. `local.test.ts` and `harness.test.ts`: the OpenCode guards reach a workspace, a model sign-in never
   does.
+* *(M7, zip)* **Project archives** (§13.15):
+  * **Codec** (`src/cloud/zip/*.test.ts`): the writer's output read for structure by Python's `zipfile`
+    (`pythonCommand()`: flags, `create_system`, `external_attr`, methods, `testzip()`) and by our reader, and
+    unpacked by Info-ZIP `unzip` (missing → the test fails with a message) to check modes and links: Unicode and NFD
+    names, the UTF-8 flag, empty files, exec bits, links, > 65 535 entries with the zip64 end records, CRCs.
+    Archives of real tools read by ours, made at runtime where the tool is present (Info-ZIP `zip`, `git archive`,
+    Python, `7z`) and a small committed corpus (`src/cloud/zip/corpus/`, benign, each ≤ 32 KiB, a README naming tool
+    and version) for Windows PowerShell 5.1 `Compress-Archive`, Explorer's *Send to → Compressed folder* and 7-Zip
+    where `7z` is missing. Every hostile fixture is built at runtime (`testZips.ts`), never committed. A seeded
+    fuzz (`makeRng`) of byte flips, truncations and splices raises only `ZipRefusal`s, never writes outside its
+    folder and stays within the counters' caps (bytes inflated, entries read; no clock budget). Optional on real
+    Windows: `unpack.test.ts` through `scripts/win-test.mjs` (`tar.exe -xf`).
+  * **Download** (supervisor, real git in temp folders): the listing (tracked, untracked, ignored; links not
+    followed; nested repositories, special files and unsafe names skipped and listed; Windows-only names written
+    and counted), every history problem, the snapshot order under a concurrent commit, a `git gc --prune=now`
+    mid-download (the `.zip` still passes `git fsck`), a vanished loose object regenerated, limits, headers-first
+    streaming, a client that goes away, a rename or trash that cuts it; the snapshot read by path (HEAD, a ref and
+    the index replaced by rename, a `pack-refs` with no `packed-refs` listed, `refs/heads` swapped for a link, HEAD
+    gone or a link → cut); a listed path with a `.git` segment skipped, and a crafted index that tracks
+    `.git/hooks/post-checkout` (or names a non-UTF-8 path, or cannot be read) left out — the snapshot's copy is
+    checked, never the live index, and git in the unpacked copy runs no marker. **The `.git` allowlist:** a project
+    whose `config` sets `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `filter.*`, `include.path` and a remote
+    `https://u:tok@host/x`, with an executable `hooks/pre-commit` and `post-commit`, a `modules/` folder and a
+    `rebase-merge/git-rebase-todo` holding `exec`, downloads, unpacks (Info-ZIP `unzip`), then `git status`, `git
+    commit`, `git rebase --continue` and a local halugraph save run in it with no marker; its `config` holds only
+    the allowlisted keys and the remote `https://host/x`; no `hooks/`.
+  * **Agent files:** the known ids hold the current template's ids as stored **and as checked out** (the CRLF
+    `.cmd`); `agentFilesKnown.json` equals the generator's output (needs the history: skipped in a shallow clone, the
+    reason in the title); a seeded project → none; a changed, an added, a linked, an unreadable file (non-root; as
+    root the test names why it is skipped), a nested `.claude/` and `graphs/CLAUDE.md`, an `.opencode/` folder and a
+    missing `opencode.json` are listed; the placeholder line folds; an upload and a GitHub import write the record,
+    a template does not; `GET /api/agents/available` carries `agentFiles` on a hosted server while the record exists
+    (`unknown` for a broken one), the dismiss removes it, and a local server has neither.
+  * **Upload:** every hostile fixture through the supervisor's `projects/zip`, with nothing left in `~/projects`
+    or `~/.halugraph-tmp`; a poisoned `.git` (`config` with `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`,
+    `filter.*`, `include.path`, `diff.external`, `core.pager`, `uploadpack.packObjectsHook`; executable `hooks/`;
+    `alternates`, `shallow`, `commondir`, `reftable/`, `*.promisor`) refused or ignored — after the import, `git
+    status`, `log`, `add`, `commit` and `checkout` run in the new project and no marker appears; several packs in
+    either order; more than 256 packs refused; loose-object and delta bombs refused within the memory cap while the
+    supervisor stays up; a hostile HEAD refused (only HEAD's tree is checked); ignored files and `node_modules/` not
+    written (`ignored-skipped`), tracked ones written; the no-history import with a global git-lfs-style filter
+    whose marker never appears; a round trip (download → upload) keeps files byte for byte, the history, the
+    uncommitted changes and the exec bits, also when the `.zip` is rewritten without Unix modes.
+  * **Gateway:** check / download / token (single use, 60 s, the session, the project), the mint reusing a check
+    of the last 10 minutes, 429 (count, and a daily budget checked without taking), the budget charged per 64 MiB
+    sent and the cut below zero (a workspace that reports `bytes: 0` still pays), `busy` (2 per user, 6 in all), the
+    silence / throughput-floor / duration cuts with an injected clock, activity recorded while streaming and
+    uploading, the audit lines, the redacted token path, the upload's create checks, the `GET /control/zip` probe
+    (`outdated` before the `PUT`), the `PUT`'s content type and length rules (no `Content-Length`: counted),
+    `upload-missing` at 20 minutes, `cancelled` on a workspace stop, a structured refusal turned into the
+    gateway's sentence (an unknown rule → the generic one; paths with control, bidi, zero-width and U+2028
+    characters escaped). A local server answers 404 under `/api/project/zip`; `cli.mjs`'s esbuild metafile has no
+    input under `src/cloud/`.
+  * **integration** (`src/cloud/integration/zip.test.ts`, the real gateway, the `process` backend, the real
+    supervisor and codec; requests as the browser sends them): the round trip — project A with a history (a branch,
+    tags, a pack and a loose commit), an exec script, a link and uncommitted changes of every kind → Download .zip →
+    unpacked by Info-ZIP `unzip` (`git fsck --strict`, the same log and status, no ignored files, no hooks) → New
+    project from it as B, equal (staged changes unstaged, no remote, no warning, no record), again with the `.zip`
+    rewritten without Unix modes; nothing of A's `.git` runs on the user's computer (`core.fsmonitor`,
+    `core.hooksPath`, an `include.path`, a filter, hooks, a rebase's `exec` lines; the remote keeps no password);
+    hostile uploads (`name-dotdot`, `link-outside`, a HEAD whose last commit has a link out of the project) refused
+    with their sentence and nothing left; a poisoned `.git` imported without any of it — no marker after the import,
+    after B's project server opened and after a save; agent files (the check names them, the upload warns, B's
+    hosted `GET /api/agents/available` carries the record until the dismiss); two held downloads fill the user's
+    slots (the mint and a third token → 409 `busy`, the token kept); a workspace whose check reports `bytes: 0` is
+    still charged what streamed; a rename or a trash while a download streams → `failed (…, project changed)`.
 * **Platform split.** Gateway, wsd and supervisor tests skip on Windows with "cloud mode is Linux-only (spec
   §13)" in the title; the counterpart, `cloudPlatformProblem('win32')`, runs everywhere.
 
@@ -7218,8 +7344,8 @@ layouts kept apart per project; attachments; a terminal; the launcher with the f
 the fake agent; the preview on its own origin, which cannot navigate the top window), `cloud-push` (bind a target →
 push → up to date → remote moved ahead → pull and merge, and push as a new branch; import), `cloud-session` (an
 admin ends a session → signed-out dialog; ACL removal → 4403; logout clears storage), `cloud-idle` (a short idle
-setting → stopped → "Starting…" → back), `cloud-template` (`startCloud({ templates })`: New project → Template
-lists Empty project, haluworld and Broken; Broken fails in the dialog with the not-a-project message and leaves
+setting → stopped → "Starting…" → back), `cloud-template` (`startCloud({ templates })`: New project → Start from
+lists Empty project, haluworld, Broken and *(M7, zip)* Upload a .zip; Broken fails in the dialog with the not-a-project message and leaves
 nothing; haluworld shows its progress in the dialog, becomes a clone with the template's history plus the `.hlg`
 commit, no remote and no remote-tracking refs, and opens with the dialog's title; with `auth: password` the first
 Push of such a project asks where to send it), `cloud-preview` (the owner sees the Preview panel's build without
@@ -7231,7 +7357,13 @@ everywhere end access; rotation; a build's service worker retires itself; the ag
 origin), `cloud-publish` (*§13.13*: a compile by the fake MCP agent → Publish → the dialog sends the build it shows →
 the site opens on `cloud.siteOrigin(login)` with no console error, cannot read the API with the visitor's cookies and
 keeps no cookie; the default at `/`; Unpublish → 404; the dashboard's site link, Copy link, default switch and
-Unpublish; the admin page's Unpublish with a reason, Block publishing and Unblock), and `local-push` (local mode).
+Unpublish; the admin page's Unpublish with a reason, Block publishing and Unblock),
+`cloud-zip` (`e2e/cloud/cloud-zip.spec.ts`, *§13.15*: the dashboard's ⋮ Download .zip… → the file unpacked by
+Info-ZIP `unzip` passes `git fsck --strict` with `git status` as on the server; New project → Upload a .zip → the
+phases → done → History shows the source's commits; the hosted File → Download project as .zip…; a hostile `.zip`
+fails in the dialog with its sentence and nothing created; a `.zip` with a changed `.claude/settings.json` → done
+with the `agent-files` warning, the hosted launcher shows the note, **Hide this note** removes it; no CSP
+violation), and `local-push` (local mode).
 `cloud-password` also publishes once in password mode, and its sign-in screen names the only host that asks for
 the password.
 
@@ -7249,7 +7381,7 @@ bob/first-app — for trying cloud mode on a development machine (the wip build'
 page shows a picture (from the sources there is none by default, §13.14). With
 `--auth password` it signs in with passwords instead (alice / `alice-demo`, bob / `bob-demo`, printed at the
 start; no fake GitHub; the banner suggests `git init --bare ~/hlg-demo.git` for Push), and Push goes to a bare
-repository on the machine the user names (§13.8 password mode). In both modes New project → Template offers
+repository on the machine the user names (§13.8 password mode). In both modes New project → Start from offers
 **haluworld**, a sample project the harness serves over anonymous, read-only smart HTTP on loopback
 (`DEV_TEMPLATES`; the banner's `Template:` line; the harness's `startCloudHarness({templates})`, e2e's
 `startCloud({templates})`) — the real one on GitHub is configured on ornio. A data folder first used with the other
@@ -7326,6 +7458,13 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | *(OpenCode)* image size with `opencode-ai` (arm64) and the cold build time it adds | §13.9 | — |
 | *(OpenCode)* `opencode auth login` with a device code inside a workspace (Copilot, ChatGPT headless with the device-code setting on) | §13.4 Agents, the hint's wording | — |
 | *(OpenCode)* OpenCode's first start in a workspace: its in-process plugin install into `~/.config/opencode` through the firewall; the TUI in the browser terminal through Cloudflare; its `bash` tool's PATH (a login bash) keeps `~/.local/bin` first | §11.10 | — |
+| *(zip)* Does Cloudflare buffer a 95 MiB `PUT` before forwarding it, and how long does it take from a home connection? | the `PUT` deadline (20 min) and the gateway's 15-minute request timeout assume it may | — |
+| *(zip)* When the origin resets a streaming download, does the browser report a failed download, or does Cloudflare / Apache end the response cleanly? | a clean end would show a "finished" `.zip` without its end record; docs/user would add "open the .zip once" | — |
+| *(zip)* A download that pauses 100–120 s mid-stream (the supervisor's cold listing) through Cloudflare: cut or not? | the gateway's 120 s silence rule vs Cloudflare's idle limit | — |
+| *(zip)* Time to the first byte and throughput of a 2 GB download through Cloudflare and Apache | §13.15 *Order* (the first byte at once); the daily budget | — |
+| *(zip)* The supervisor's first pass over a 200 000-entry project on a cold loop-mounted volume | the check's 95 s (§13.6) | — |
+| *(zip)* A delta-bomb `.zip` imported in a real workspace: `cappedGit` dies, the supervisor, agent and project servers live | §13.15 *History* (`cappedGit`) | — |
+| *(zip)* A browser's `PUT` of a 95 MiB body (HTTP/2 to Cloudflare): does it reach the origin with `Content-Length` or chunked? | §13.15 API step 2: the gateway counts the body either way; the progress text | — |
 
 ### 13.13 Published sites *(M7, publishing — implemented; first deployment pending)*
 
@@ -8418,7 +8557,7 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 | how 3 | `<strong>Compile.</strong> Your agent writes the code and builds the app; the Preview shows it at once.` (where the site has a publish domain, §13.13, it ends `…at once, and Publish puts it online for everyone.`: `landingHowText`) | same |
 | workspace h2 | `Your own workspace` | same |
 | workspace text | `Each invited account gets a private workspace in the cloud: your projects, terminals, Claude Code and Codex, and browsers to test with. Push sends a project to your own GitHub repository.` | `Each account gets a private workspace in the cloud: your projects, terminals, Claude Code and Codex, and browsers to test with. Push sends a project to a git repository of yours.` |
-| footer notice | `Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.` | same |
+| footer notice | `Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph.com keeps no backups — Push or Download .zip is your backup.` | same |
 
 * The title is 56 characters, under the ≈60 that search results show.
 * The description is 128 characters, under the ≈155 that search results show.
@@ -9037,6 +9176,696 @@ docker rm -f "$_og_container" >/dev/null 2>&1 || true
   would mean an extra tag that browsers might also apply. §13.12 records what Discord shows.
 * **Link previews of preview links:** a preview opens only for its owner (§13.7); a card for an app is Publish's.
 
+### 13.15 Project archives (.zip) *(M7, zip — implemented; first deployment pending)*
+
+A user can **download** a project as a `.zip` and make a **new project from a .zip**. Both exist in cloud mode
+only; local mode has neither (unpack a `.zip` yourself and run `halugraph <folder>`; zip a folder with your
+system's tools).
+
+* **Download .zip:** the dashboard's project ⋮ menu (**Download .zip…**) and the hosted project page's **File →
+  Download project as .zip…** open the same dialog. The `.zip` holds the project's files as git sees them and, by
+  default, its history: the `.git` folder without hooks, with its settings reduced to remotes and branches.
+* **New project from a .zip:** the dashboard's New project → **Start from** → **Upload a .zip**. There is no upload
+  into an existing project.
+* **Security stance** (§13 invariants hold):
+  * The gateway never parses a `.zip`. A download streams from the workspace to its owner's browser as an
+    attachment (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy:
+    sandbox; default-src 'none'`), so its bytes never render on the main origin. An upload streams from the browser
+    into the owner's workspace, where it is parsed — as **hostile**, whoever uploads it.
+  * An uploaded `.git` is never used as a repository, and no file of it is read as configuration.
+  * A downloaded `.git` carries no hooks and a configuration rewritten from an allowlist, so nothing the workspace
+    wrote into `.git` runs on the user's computer through git (*What a download holds*). The project's own files — scripts, agent
+    settings — are the user's, as with Push; the dialog names agent files that differ from halugraph's own.
+  * Every git of an import runs under a memory cap as the out-of-memory killer's first pick, and an import never
+    writes ignored files (*Ignored files are not written*).
+  * A project whose agent files differ from halugraph's own is announced at upload (a warning), in the download
+    dialog, and — for a project imported that way — in the hosted launcher (§11.6). The check is a hint, not a
+    boundary: matching agent files do not make a `.zip` safe (*Agent files*).
+* **Code:** the codec `src/cloud/zip/` (`write.ts`, `read.ts`, `extract.ts`, `names.ts`, `format.ts`, `crc32.ts`);
+  the supervisor's side `src/cloud/workspace/projectZip.ts` (download), `zipImport.ts` (upload), `agentFiles.ts`,
+  `gitExec.ts` `cappedGit`; the gateway's `src/cloud/gateway/zipRoutes.ts`; pure rules `src/shared/zipRules.ts`,
+  sentences `src/shared/zipText.ts`, types `src/shared/cloudApi.ts`.
+
+#### Download .zip
+
+* **The dialog** (`ZipDownloadDialog`, `zip-download-dialog`; title "Download <slug> as .zip" in the dashboard,
+  "Download project as .zip" on the project page):
+  1. On the project page it first flushes pending edits. With unsaved edits it asks: "You have unsaved changes.
+     The .zip holds what is saved." with **Cancel** · **Download saved files** · **Save and download** (`file.save`,
+     stopping when anything is still unsaved: Push's `saveFirst`). After the session ended it is refused (§13.6
+     item 3).
+  2. It calls the check (`POST /_/api/projects/<slug>/download/check`; on the project page the slug comes from
+     the page, `pageProject()`). Meanwhile an indeterminate bar with "Counting files…" — in the dashboard "Starting
+     your workspace…" while `GET /_/api/me` says the workspace is not running (the check starts it). Then:
+     * "The .zip holds your project's files except what git ignores (node_modules, builds, runtime files)."
+     * The checkbox **Include history (.git)** (`zip-history`), checked by default, with the helper text "Every
+       commit, branch and tag — also commits you undid (amend, reset). The .zip is a complete git repository,
+       without hooks and with only its remotes and branch settings (passwords and tokens in remote addresses are
+       removed)."
+       When the history is unavailable it is unchecked and disabled, and the helper says why:
+
+       | `historyProblem` | text |
+       |---|---|
+       | `no-git` | "This project has no git repository." |
+       | `nested` | "This project is part of a larger repository; its history cannot be taken on its own." |
+       | `gitfile` | "This project's history is stored outside its folder (a worktree or a submodule)." |
+       | `alternates` | "This project's repository borrows objects from another repository." |
+       | `outside` | "This project's .git folder is a link." |
+       | `reftable` | "This project's repository uses the reftable format, which halugraph cannot pack yet." |
+       | `git-metadata` | "This project's git metadata (references, index and logs) is too large to download with its history." |
+
+     * The size before compression: "143 files · 12.3 MB", with history "143 files · 12.3 MB + history 2 274 files
+       · 35.7 MB" (`zip-size`). A count past the limit reads "more than 200 000 files". Sizes are decimal MB / GB
+       with one decimal.
+     * When `skippedCount > 0` (`zip-skipped`): "Not in the .zip (<n>):" and the list (each path escaped, one code
+       span, then "and N more"), each with its reason: `nested-repository` "a git repository of its own — push it
+       separately"; `special-file` "not a regular file"; `unsafe-name` "its name cannot be unpacked safely on other
+       systems".
+     * When `windowsNames > 0`: "<n> files have names Windows cannot store (such as `a:b` or `con.txt`). Unpacked
+       on Windows, they are skipped or refused." (`zip-windows-names`; one: "1 file has a name Windows cannot store
+       (…). Unpacked on Windows, it is skipped or refused.")
+     * When `reflogsOmitted` and the history is checked: "The undo log of branch moves (reflog) is too large and is
+       left out; commits, branches and tags are complete."
+     * Over the limit for the chosen setting: "Too large: a download holds at most 200 000 files and 2 GB." with
+       **Download** disabled (`zip-too-large`); when only the history makes it too large, also "Without history it
+       fits."
+     * When `agentFiles` is present (count > 0), a warning (`zip-agent-files`): "<n> agent files differ from
+       halugraph's own: <up to 5 paths, each escaped, one code span>[, and N more]. They decide what an agent may run
+       without asking — on your computer too, once you trust the unpacked folder." (one: "1 agent file differs …";
+       the download holds them either way: they are the project's own files.)
+     * "To unpack it on Windows, extract it into a short folder such as C:\p — Windows refuses paths over 260
+       characters."
+     * **Cancel** · **Download** (primary, `zip-download-button`).
+  3. **Download** sends `POST /_/api/projects/<slug>/download {history}` and gets `{url, file}`. The page clicks a
+     detached `<a download href="<url>">`, taking `url` only when it starts with `/_/api/downloads/` and resolving it
+     on the page's origin. It is a browser download, never `fetch` + Blob: the page holds nothing. The dialog closes
+     with the info toast "Downloading <file> — your browser saves it." A refusal stays in the dialog (`zip-error`)
+     with the gateway's message and hint — each shown as a sentence: the first letter upper-cased, a final period
+     added when it has none —, and the choice is kept: `zip-too-large`, `history-unavailable`, `busy` ("another
+     download is still running — try again when it is done"; the site's 6 streams taken: "halugraph is busy with
+     other downloads — try again in a minute"), 429 "Too many downloads — try again in <n> minutes." or "Your
+     downloads for today are used up (<limit> GB a day) — try again in <n> hours.", 503 "Your workspace is starting
+     — try again in a moment.", 503 `outdated`, 504 "Counting the files took too long — try again." A download the
+     budget runs out of while it streams is cut; the browser reports it as failed (docs/user says why).
+* **API** (JSON with §13.3's request checks unless said otherwise; types in `src/shared/cloudApi.ts`):
+
+  | route | does |
+  |---|---|
+  | `POST /_/api/projects/<slug>/download/check {}` | → 200 `CloudZipCheckResponse` `{file, tree: {entries, bytes}, history: {entries, bytes} \| null, historyProblem?, reflogsOmitted?, skipped?, skippedCount?, windowsNames?, agentFiles?, limits}`. The workspace is made ready as for any dashboard action (`readySupervisor`, 30 s; past that 503 "your workspace is starting — try again in a moment"); the project server need not run. 404 no such project; 503 `outdated` (the supervisor has no zip routes); 502 an invalid answer; 504 after the gateway's 95 s. The gateway keeps the newest checked answer per user and project id for 10 minutes (in memory; `ZIP_STREAM_LIMITS.checkReuseMs`) for the mint. `no-store` |
+  | `POST /_/api/projects/<slug>/download {history}` | `history` a boolean (else 400). In order: (1) the user's check of this project from the last 10 minutes — none (or a gateway restart) → the check runs now, under the check route's rules —, and the limits applied by the gateway to its numbers (409 `zip-too-large` / `history-unavailable`, in the gateway's words); (2) the stream slots (409 `busy`); (3) `download-bytes` must hold the check's size in MB (`tree.bytes`, plus `history.bytes` with history), at most its capacity — **checked, not taken** (`peek`) —, and then one token of the user's `download` bucket is taken (the budget is peeked first, so a budget refusal costs no download token); either short → 429 `cloud-rate-limited` with `Retry-After`; (4) the audit start line (a failed write → 503 `audit-failed`; the `download` token of step 3 stays taken, as for Publish). → 200 `{url, file}`, `no-store`, `url` = `/_/api/downloads/<token>` |
+  | `GET /_/api/downloads/<token>` | the `.zip`, streamed from the workspace. A navigation from the page: §13.3's checks of a `/_/api/` GET apply, so a cross-site navigation is refused. The token: 32 random bytes in base64url, single use, valid for 60 s, bound to the user, the session, the project id, `history` and the file name (fixed at the mint). Another session, or a used, expired, unknown or malformed token, or a project no longer there → 404 `{error:'this download link has expired', hint:'Start the download again.'}`. Slots full → 409 `busy` (the token is not spent). `HEAD` or another method → 405. The answer: `200`, the gateway's base headers, `Content-Type: application/zip`, `Content-Disposition: attachment; filename="<stem>.zip"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, no `Content-Length`; the headers are sent at once, before the first byte of the `.zip` |
+
+  * **The file name** is the gateway's, never the workspace's: `<stem>.zip`, `<stem>` = `<slug part>-<yyyymmdd>-<hhmm>`
+    from the gateway's clock in UTC, the slug part being the slug cut to 32 characters with a trailing `-` removed
+    (`ZIP_STEM_RE` = `^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?-[0-9]{8}-[0-9]{4}$`). Slugs are ASCII (§13.2), so the
+    header needs no `filename*`.
+  * **Tokens in the path:** Apache and Cloudflare may log it; a logged token is worthless (single use, 60 s,
+    the session). The gateway's journal and its `request-refused` lines write `/_/api/downloads/…`.
+* **The gateway does not parse the `.zip`.** It checks: status 200 and exactly `application/zip` before the browser's
+  headers are sent (else 502 JSON); at most the content limit + 512 MiB of bytes (headers, descriptors and the central directory of up to 200 000 entries take up to ~430 MB); silence — no upstream byte
+  for 120 s **while the browser side accepts data**; too slow — fewer than 32 MiB sent to the browser in a 10-minute
+  period, counted from the first byte (a download that ends sooner is never measured); at most 6 hours; the budget —
+  see below. Each of these cuts it. An upstream failure after the first byte destroys the browser's response (no
+  clean chunked end: browsers report a failed download), and the end record is written last, so a cut download is
+  never a valid `.zip`. The check's JSON is untrusted: `asZipCheck` keeps only known fields of the right types —
+  numbers safe non-negative integers, `historyProblem` and every `why` one of the values above, `skipped` and
+  `agentFiles.changed` at most 20 paths of at most 1024 characters. While a stream runs, the gateway records user activity every 60 s (§13.4).
+  The workspace's bandwidth caps (§13.4) do not apply: the stream is host ↔ workspace traffic.
+* **Slots and budget** (`ZIP_STREAM_LIMITS`): at most 2 streams per user and 6 in all; 20 downloads an hour
+  (bucket `download`, burst 20). The bucket `download-bytes` holds `download_gb_per_day` × 1000 MB, refilled evenly
+  over 24 hours. The mint only **checks** it (`RateLimiter.peek`: it must hold min(the check's size, its capacity)).
+  The stream **charges** it with what it sends: each time another 64 MiB reached the browser, 64 MiB (67.108864 MB)
+  are taken unconditionally (`RateLimiter.charge`, a debt allowed), and the rest when the stream ends, however it
+  ends. A charge that leaves the bucket below zero cuts the download (`cut (…, budget)`), so a day's downloads pass
+  the budget by at most 64 MiB per stream — whatever sizes the workspace reports, and a broken download costs only
+  what it sent. Holding a slot with a slow reader costs at least 32 MiB every 10 minutes (about 4.8 GB a day). Kept
+  in memory: a gateway restart forgets them.
+* **In the workspace** (`SupervisorClient.zipProbe` / `zipCheck` / `zip`). Both project routes run git with the
+  workspace's environment (the user's repository and configuration) plus `-c core.fsmonitor=false
+  -c core.hooksPath=/dev/null -c core.quotePath=false`.
+  * `GET /control/zip` → `{zip: 1}` (a supervisor without it answers 404 → `outdated`).
+  * `POST /control/projects/<slug>/zip/check {}` → the check.
+  * `POST /control/projects/<slug>/zip {history, folder}` streams the `.zip`. `folder` is the gateway's stem and
+    must match `ZIP_STEM_RE` (else 400). It answers the headers and the top folder at once (*Order* below), then streams like
+    `/bundle`: backpressure, and the reading stops when the gateway's request closes. Refusals before the first
+    byte are JSON (≤ 1 MiB), in this order: 404, 409 `busy` (more than 2 streams), 409 `history-unavailable`. A
+    limit passed while streaming cuts it.
+  * The stream does not take the project's lock (a download never holds up a start or a rename). Each slug has an
+    `AbortController` for its streams: the rename and trash routes abort them first, which cuts the downloads
+    (audit `failed (project changed)`). A stream takes its slot and registers its `AbortController` **before** the
+    history check (`historyProblemOf`) awaits: two requests inside that check fill both slots (a third → 409
+    `busy`), and a rename or trash meanwhile cuts the download even before its first byte — the supervisor closes
+    the connection without an answer (what the check saw of a folder that moved says nothing); so does a gateway
+    request that closes meanwhile. The gateway's rename and trash routes mark the project's running downloads
+    before they ask the workspace (`markZipStreamsChanged`, `ServicesState.zipStreams`), so a stream the workspace
+    cuts for them is audited `project changed` although the profile changes only afterwards; a rename or trash the
+    workspace refuses clears the marks it set, so a later, unrelated failure is audited `upstream` again.
+* **Audit:** `project-downloaded`, target the slug, reason `started (with history)` / `started (without history)`
+  written before the token is given (a failed write refuses), then when the stream ends `done (…, <n> bytes)`,
+  `cut (…, browser | slow | silent | too long | budget)` or `failed (…, upstream | project changed)`. A download
+  that fails before its first byte — the workspace refused it, answered something else than a `.zip`, or cut it
+  during its history check — is audited `failed (…, project changed)` when a rename or trash marked it
+  (`zipRoutes.ts`), else `failed (…, upstream)`, and the browser gets the refusal as JSON (no `.zip` headers were
+  sent yet). A token never used leaves only the start line.
+
+#### What a download holds (`projectZip.ts`)
+
+* **One top-level folder** `<stem>/` (the file name without `.zip`): unpacking never scatters files or overwrites a
+  folder named like the project.
+* **The working tree as git sees it.** Two listings in the project folder:
+  * `git ls-files -z -s`: tracked paths with their index mode;
+  * `git ls-files -z --others --exclude-standard`: untracked paths git does not ignore.
+
+  A nested project (§2.2) lists only itself. What the project ignores is never included: `node_modules/`,
+  `agents/compiles/build/`, `agents/tmp/*`, `util/instance.json`, `util/*.sock`, an ignored `.env`.
+* **Each listed path** is checked from the project root down: every folder component is `lstat`ed (once per folder
+  per pass), then the path itself. The root's own ancestors are not examined.
+  * a folder component that is a link → the path is skipped (a link to a folder is itself stored as a link, and git
+    never lists below it);
+  * gone (`ENOENT`, `ENOTDIR`) → skipped silently (deleted meanwhile);
+  * a folder that git lists (an untracked nested repository `sub/`, a gitlink of mode 160000) → skipped and listed
+    (`nested-repository`);
+  * a regular file → a file entry, **executable** when its index mode is 100755 or any execute bit is set;
+  * a symbolic link → a link entry holding its target, never followed;
+  * anything else (FIFO, socket, device) → skipped and listed (`special-file`);
+  * a name that fails a `name-*` rule (*Reading* below: a `\`, a control character, a `.` / `..` segment, a `.git`
+    alias, too long …) — checked as `<stem>/<path>` with the longest stem (`NAME_CHECK_STEM`, 46 characters), as the
+    writer checks it, so a path that passes here passes the writer —, a path with a `.git` segment (a crafted index
+    can track `.git/hooks/post-checkout`: only the history's allowlist writes into a `.git`), or a name that is not
+    UTF-8 → skipped and listed (`unsafe-name`).
+
+  Names Windows cannot hold (`a:b`, `con.txt`, a trailing dot or space) are written: they are real files here, as an upload writes them;
+  checked below the top folder, a top-level `a:b` is no drive (*Reading*, names). `windowsNames` counts them.
+  `skipped` holds at most 20 `{path, why}` in path order, `skippedCount` the total.
+* **Without a repository** (the folder is in no git work tree, or git refuses it): the untracked listing runs
+  against an empty temporary repository (`git --git-dir=<tmp> --work-tree=<project> ls-files -z --others
+  --exclude-standard`), removed afterwards, so the project's own `.gitignore` files decide as git would. History:
+  `no-git`.
+* **History** (`history: true`, the default): the repository's `.git` folder. Offered only when `.git` is a real
+  folder at the project's root and the repository's top level is the project folder; otherwise `historyProblem`
+  says why:
+
+  | `historyProblem` | when |
+  |---|---|
+  | `no-git` | no repository |
+  | `nested` | the project lies inside a larger repository (§2.2) |
+  | `gitfile` | `.git` is a file (a worktree or a submodule) |
+  | `alternates` | `.git/objects/info/alternates` exists |
+  | `outside` | `.git`, `.git/objects` or `.git/refs` is a link |
+  | `reftable` | `.git/reftable/` exists |
+  | `git-metadata` | the snapshot of `.git` passes 64 MiB even without the reflogs (*A consistent history while git works*, step 1) |
+
+  **What of `.git` goes in — an allowlist** (everything else is left out):
+
+  | taken | how |
+  |---|---|
+  | `HEAD`, `packed-refs`, `refs/**`, `index`, `shallow`, `logs/**` | as they are (the snapshot below); `index` is left out when it names a path git must not write, a path that is not UTF-8 or a path below a link, or git cannot read it (*A consistent history*, step 2) — `git reset` in the unpacked folder rebuilds one |
+  | `ORIG_HEAD`, `MERGE_HEAD`, `MERGE_MSG`, `MERGE_MODE` | as they are: a merge in progress can be finished on the user's computer |
+  | `info/exclude`, `info/attributes` | as they are |
+  | `objects/**` | as they are (also `.keep`, `.promisor`, `.mtimes`), except temporary files (`objects/pack/tmp_*`, `objects/tmp_*`, `objects/incoming-*`) and git's derived caches (`objects/info/commit-graph`, `objects/info/commit-graphs/`, `objects/info/packs`, `objects/pack/multi-pack-index*`, `objects/pack/*.bitmap`, `objects/pack/*.rev`) |
+  | `config` | **rewritten** (below), never copied |
+
+  Never in the `.zip`, among the rest: `hooks/` (every hook, also `*.sample`), `config.worktree`, `modules/`
+  (submodules' repositories, with their own configuration and hooks), `worktrees/`, `rebase-merge/`,
+  `rebase-apply/`, `sequencer/` (an unfinished rebase's or cherry-pick's steps can `exec` commands),
+  `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_*`, `FETCH_HEAD`, `COMMIT_EDITMSG`, `description`, `lfs/`,
+  `rr-cache/`, `*.lock`, `gc.pid`, `gc.log`, `fsmonitor--daemon*`, the agent-files record (*Agent files*), sockets, FIFOs,
+  links.
+* **The configuration** (`.git/config`, ≤ 1 MiB; larger → only the format keys) is read with `git config --file
+  .git/config --null --list` (a file given with `--file` never follows `include.path`) and written anew by halugraph
+  with exactly these keys, in their order:
+  * `core.repositoryformatversion`, `core.filemode`, `core.bare`, `core.logallrefupdates`, `core.symlinks`,
+    `core.ignorecase`, `core.precomposeunicode` — the format keys `git init` writes;
+  * every `extensions.*` key (git refuses a repository whose extensions it lacks; `objectformat` decides how the
+    objects read);
+  * per remote: `url` and `pushurl` — kept only for `https://`, `http://`, `ssh://`, `git://` and scp-like
+    `[user@]host:path` addresses; an `http(s)://` address loses its user name and password (a token often stands
+    there), an `ssh://` address its password; any other form (a local path, `file://`, `ext::`, `fd::`,
+    `<transport>::…`) is left out —, `fetch`, `promisor`, `partialclonefilter`;
+  * per branch: `remote`, `merge`.
+
+  Section and subsection names and values are quoted and escaped as git reads them; a subsection name holding a
+  line break or NUL drops its section. Nothing else survives — no `core.fsmonitor`, `core.hooksPath`,
+  `core.sshCommand`, `core.pager`, `core.editor`, `filter.*`, `diff.*`, `include*`, `url.*`, `http.*`,
+  `credential.*`, `alias.*`, `submodule.*`, `lfs.*` — so nothing the workspace set runs in the user's git, and no
+  password or token in it reaches the `.zip`.
+* **Agent files** (*Agent files* below) are checked over the paths the `.zip` will hold (`agentFiles` in the check):
+  the dialog names those that differ from halugraph's own. They are the project's files and go into the `.zip` either
+  way.
+
+#### A consistent history while git works
+
+No lock is taken: a save, a commit or a compile goes on during a download. The order is fixed:
+
+1. **Snapshot** (into memory, before anything under `objects/` is listed): `HEAD`, `packed-refs`, every file under
+   `refs/`, `index`, `shallow`, the rewritten `config`, the merge files and `info/` files of the allowlist, and every
+   file under `logs/`, at most 64 MiB together (the listed sizes are added up first: a huge index is never read).
+   When the reflogs would pass it, `logs/` is left out (`reflogsOmitted`); when the rest alone passes it, the history
+   cannot go in (`zip-too-large`, rule `git-metadata`): the check says so (`history: null`, `historyProblem`
+   `git-metadata`) — the dialog offers the download without history, and no size is made up for it —, the mint
+   refuses a download with history with the `git-metadata` sentence (409 `zip-too-large`, "the project's git
+   metadata (references, index and logs) is too large to download with its history" ·
+   "Download it without history."), and a stream that meets it anyway (the metadata grew after the check) is cut.
+   git only adds objects, so the snapshot never names an object missing from the `.zip`.
+
+   The files are read **by path** when their turn comes — git replaces `HEAD`, refs, `packed-refs` and `index` by
+   rename, so no inode is matched —, opened `O_NOFOLLOW`, a regular file, and where it was asked for
+   (`/proc/self/fd` names that path: no link on the way); anything else is left out. The order: the listed loose
+   refs, then `packed-refs` (read whether the listing showed it or not: a `pack-refs` meanwhile moves a ref into
+   `packed-refs` before it deletes the loose one, so no ref is lost), then `HEAD` — gone or not a regular file cuts
+   the download —, then the rest, then `logs/`. The snapshot's `index` is checked in step 2.
+2. **Listings:** the working tree (*What a download holds*), then — with history — the index check below, then
+   `objects/`. Every listed `.pack` and its `.idx` is opened now (at most 256
+   files; beyond that, when streamed): a `repack -d` or `prune-packed` that deletes them leaves them readable.
+
+   **The index** is checked before it goes in (`indexIsSafe`), after the working-tree listing: the check needs the
+   links the `.zip` holds. git reads the snapshot's copy — never the live index, which the workspace may have swapped
+   back meanwhile — as the index of a scratch repository (`git init --template=` in the workspace repository's object
+   format, from `git rev-parse --show-object-format`; removed afterwards), and `git ls-files -z -s` lists its paths
+   with their modes. The index is left out when git cannot read it, or when it names a path that is not UTF-8, a
+   path git must not write (`gitMustNotWrite`: empty, absolute, a `\`, an empty, `.` or `..` segment, a `.git`
+   segment or alias — inside `.git`, or leaving the project) or a path **below a link**: a link the index itself
+   tracks (mode 120000) or a link of the working tree the `.zip` holds, whatever the entries' order. Paths are
+   compared as the user's file system may see them (`linkKey`, segment by segment): ignoring letter case (upper-,
+   then lower-cased: `ß` is `ss`), Unicode form (NFC) and the code points HFS+ ignores, and without trailing dots
+   and spaces (Windows). The supervisor's journal says "zip: the index of <folder> names a path git must not write
+   (inside .git, below a link, or leaving the project); left out". git checks no path of an index it reads, so
+   `git checkout -- .` in the unpacked folder would write `.git/hooks/post-checkout` for an entry inside `.git`; and
+   through a link `s → .git`, `git checkout` would write `s/hooks/post-checkout` into `.git` unless the user's git
+   stops it (its own check for a path below a link) — a download does not rely on that. Without the index,
+   `git status` there shows every file staged as deleted until `git reset` rebuilds it.
+3. **Streaming**, in the order below. A loose object that is gone (or no longer the listed file) when its turn comes
+   is **regenerated**: `git cat-file --batch` (one process per download, started on first need) gives its type and
+   content, and `"<type> <size>\0" + content`, zlib-deflated, is a valid loose object of the same name. A pack that
+   is gone or no longer the listed file (beyond the 256 held) cuts the download.
+
+Working-tree files that vanish are skipped (`ENOENT`, `ENOTDIR`). A file that changes is stored as read (the data
+descriptor carries its real size and CRC). Any other read error cuts the download; the reason goes to the
+supervisor's journal.
+
+#### Order, limits, concurrency
+
+* **Order:** (1) the top folder, sent with the headers at once (a cold first pass over 200 000 entries can approach Cloudflare's 100 s); (2) the working tree in byte order of paths;
+  (3) the folders `.git/`, `refs/`, `refs/heads/`, `refs/tags/`, `objects/`, `objects/info/`, `objects/pack/` and every
+  other folder that holds a taken file, so that empty ones exist after unpacking (git does not open a repository
+  without `refs/`); (4) `objects/`; (5) the snapshot;
+  (6) the central directory and the end records.
+* **Limits** (`ZIP_DOWNLOAD_LIMITS`): at most **200 000 entries** (files, links, `.git`'s folders) and **2 GB** of
+  content (file sizes before compression plus link targets). The check counts them with `lstat` only (no file is
+  read) and stops one past the limit; the mint refuses (409 `zip-too-large`: "the project with its history is 2.4 GB;
+  a download holds at most 2 GB"); streaming counts again from the bytes actually read and cuts past a limit. The
+  dialog offers the download without history when that fits.
+* **Concurrency:** at most 2 streams per supervisor (409 `busy`). A gateway request that closes stops the reading at
+  once: no file handle stays open, the `cat-file` process ends.
+
+#### The format (`src/cloud/zip/write.ts`)
+
+* PKWARE APPNOTE 6.3. Each entry is a local header, its data and a data descriptor (general-purpose bit 3, with
+  the signature 0x08074b50), then the central directory and the end record.
+* **Names** are `/`-separated, the top folder first, folders ending in `/`. Bit 11 (UTF-8) is set when a name has a
+  byte over 0x7f. Names keep their bytes (no Unicode normalization). Every name passes `names.ts`'s `name-*` rules;
+  the writer refuses one that does not, a name written already, and an entry below a link or a file entry already
+  written (an internal error that cuts the stream).
+* **Version made by** `3 << 8 | 63` (Unix, 6.3); **version needed** 20 (45 in the zip64 end record).
+* **External attributes:** file `(0o100000 | 0o644 or 0o755) << 16`; folder `(0o040000 | 0o755) << 16 | 0x10`
+  (the MS-DOS folder bit); link `(0o120000 | 0o777) << 16`, its data the target (UTF-8 bytes, stored). setuid,
+  setgid and sticky are never written.
+* **Time:** the DOS date and time fields in UTC (workspaces run in UTC), clamped to 1980-01-01 … 2107-12-31, plus
+  the extended-timestamp field (0x5455, flag 1, the mtime as Unix seconds) in every local and central header.
+* **Methods:** 0 (stored) for content that is compressed already (names ending in `.zip .gz .tgz .bz2 .xz .zst .7z
+  .rar .png .jpg .jpeg .gif .webp .avif .heic .mp3 .mp4 .m4a .m4v .mov .webm .ogg .oga .opus .flac .woff .woff2 .pack`,
+  case-insensitive), git's loose objects, links and empty files; 8 (raw deflate, level 6) for everything else.
+  CRC-32 from `zlib.crc32`, else a table (a test checks that both agree).
+* **zip64:** only the end records (the zip64 end of central directory record and its locator, with `0xFFFF` /
+  `0xFFFFFFFF` in the classic end record), written above 65 535 entries. The limits keep every size and offset
+  below 4 GiB; the writer refuses an entry that would need a zip64 extra field (an internal error that cuts the
+  stream, never a wrong file).
+* **Streaming:** a byte stream with backpressure; apart from the held packs, at most one file is open at a time,
+  opened with `O_NOFOLLOW`. A working-tree file and a file under `objects/` must match the listing's `lstat` by its
+  `fstat` (`dev`, `ino`, type): else the working-tree entry is skipped, a loose object regenerated, a pack cuts the
+  download. The snapshot's files are read by path instead (*A consistent history*, step 1). The writer gives the
+  event loop a turn at least once per MiB written, so a fast source and a fast consumer never keep the supervisor
+  to themselves.
+* **Readers:** written for Info-ZIP `unzip`, bsdtar (Windows `tar.exe`), Windows Explorer, Python's `zipfile` and
+  halugraph's own reader. Explorer and `tar.exe` ignore Unix modes; Explorer writes a link as a small text file
+  holding its target, which git with `core.symlinks=false` expects. Windows `tar.exe` (bsdtar 3.8.8, Windows 11)
+  passes names through the ANSI code page: names outside it (CJK, emoji) are skipped ("Archive entry has empty or
+  unreadable filename") and NFD names come out as NFC — also for archives of PowerShell and 7-Zip —, while Explorer's
+  **Extract all** and `Expand-Archive` unpack our archives correctly; so `unpack.test.ts`'s `tar.exe` half uses
+  Latin-1 names only.
+* **Unpacking on Windows** (docs/user): unpack with Explorer's **Extract all** or 7-Zip, not `tar -xf`; extract
+  into a short folder (`C:\p\`); run `git config core.fileMode false`
+  in the unpacked folder before opening it with halugraph (the repository was made on Linux and says
+  `core.filemode = true`). docs/user gives no blanket "Unblock the .zip" advice: Windows' mark on downloaded files
+  is a guard worth keeping for a file whose scripts came from a workspace.
+
+#### New project from a .zip
+
+* **Dashboard.** New project's choice list is always shown, labelled **Start from** (`DASH_LABELS.startFrom`, it was
+  **Template**): (1) **Empty project**; (2) the configured templates; (3) **Upload a .zip** (`template-option` like
+  the others), described as "A halugraph project as a .zip — one you saved with Download .zip, or any .zip with a
+  .hlg file at its top. Its history comes along when the .zip holds the .git folder. Its scripts and agent settings
+  run when you or your agent use it: upload only a .zip you trust." (docs/user adds that halugraph's check of the
+  agent files is a hint: a `.zip` whose agent files all match can still run code.) While it is chosen, its last
+  sentence ("Its scripts and agent settings run … upload only a .zip you trust.", `UPLOAD_TRUST_TEXT`) also stands
+  under the list (`upload-trust`): the list scrolls, and on a phone its end may be out of view.
+  * Choosing it shows **Choose .zip…** (`<input type="file" accept=".zip,application/zip">`, `zip-file`), then the
+    file's name and size (`zip-file-name`). A file over the limit is refused at once ("This file is 120.3 MB; an
+    upload can be at most 95 MB."), so is a name not ending in `.zip` ("Choose a .zip file.") and an empty file
+    ("This file is empty."), each under the picker (`zip-file-problem`). **Units:** both numbers of that sentence
+    (and of the gateway's `upload-bytes` sentence) are MiB written "MB", as §13.9's `max_*_mb` keys are; the file's
+    size is rounded **up** to one decimal (`zipMiB`), so a file over the limit never reads as within it.
+  * An empty Project name is filled from the file name (`slugFromZipName(file, taken)`, pure):
+    1. the base name: the part after the last `/` or `\`, without a final `.zip` (any case), then without a
+       trailing `-yyyymmdd-hhmm` (halugraph's own stem);
+    2. lower case; every run of characters other than `a`–`z` and `0`–`9` → `-`; leading and trailing `-` removed;
+       empty → `project`;
+    3. cut to 40 characters, trailing `-` removed again;
+    4. candidates in order: the base, then `<base cut to 40 − len(suffix), trailing - removed>-2`, `-3` … `-999`; the
+       first that `isValidSlug` accepts (so `con`, `nul` … are skipped) and `taken` does not wins; none → `''` (the
+       field stays empty).
+  * Title and Description help: "Leave it empty to keep the .zip's."
+  * Create follows the operation in the dialog: "Starting your workspace…" → "Uploading <file>… 42 %" (a determinate
+    bar from the XHR's progress events) → "Unpacking and checking <file>…" (`new-project-progress`, its `data-phase`
+    `starting`, `uploading` or `unpacking`). **Hide** is disabled from "Starting your workspace…" until the bytes are
+    sent ("Hide when the upload is done": nobody else could send the file); leaving the page then makes the upload
+    fail, so the browser asks first (`beforeunload`).
+  * A failure shows the gateway's message and hint and keeps the fields and the file, so **Create** retries. Done
+    with warnings keeps the dialog open (`new-project-done`: "Created <slug>", the warnings, **Open** · **Close**);
+    done without warnings closes it as for a template. The gateway's sentences (the warnings, a failure's message
+    and hint) set each path as one monospace span (`SpanText`, from `zipTextParts`).
+* **API** (types additive in `src/shared/cloudApi.ts`):
+  1. `POST /_/api/projects {slug, name?, description?, upload: {file, bytes}}`. `upload` must be an object (else
+     400): `file` the browser's file name, 1–255 characters ending in `.zip` (any case), without control characters,
+     `/` or `\`; `bytes` a whole number from 1 to `maxZipUploadBytes` (over → 413 `zip-too-large` before a byte is
+     sent). Not together with `template` or `fromRepoId` (400). Then the checks of every new project (507 `full`,
+     409 `max-projects`, 409 `exists`, a name being made → 409 `exists`); one slow create per user — a template or a
+     `.zip` (409 `busy`: "another new project from a template or a .zip is still being made — wait for it to
+     finish"); the user's `upload` bucket (429); the audit start line. → 202 operation of kind `create` with `source:
+     'upload'`.
+  2. **The operation starts the workspace** and probes `GET /control/zip` (404 → the operation fails `outdated`
+     before a byte is sent). Then it sets `uploadUrl: '/_/api/operations/<id>/upload'` and the progress "Waiting for
+     the upload…". The dashboard sends `PUT <uploadUrl>` with `Content-Type: application/zip` and the file as the body
+     (XHR). §13.3's request checks apply with the content-type exception. Then: the operation must be the user's
+     (else 404) and waiting for its upload (else 409 `not-waiting`); a `Content-Length`, when the request has one,
+     must equal `bytes` (else 400) — none is required (through Cloudflare the body may arrive chunked); the
+     gateway **counts** the body as it streams it to the supervisor (`POST /control/uploads`, sent with
+     `Content-Length: <bytes>`) with backpressure, never buffered: past `bytes` it is cut, and a body that ends
+     short of `bytes` fails the upload (`upload-failed`); the progress becomes
+     "Uploading <file>…" (in the progress lines `<file>` is escaped, `escapeSitePath`); user activity is recorded
+     every 60 s. The gateway's request timeout (15 minutes) bounds
+     the `PUT` (95 MiB needs about 0.9 Mbit/s). Once the workspace saved the body → 200 `{operation}`, progress
+     "Unpacking and checking <file>…". The waiter is taken when the `PUT` starts, so a second `PUT` → 409
+     `not-waiting`. The `PUT`'s own refusal of a body: 400 `upload-failed` (413 when it passed `bytes`) "the upload
+     broke off (or ended before the size the dashboard announced)", and the connection is closed after the answer
+     (the rest of the body is not read); the workspace full while it saves the body → 507 `full` "your workspace is
+     full", as the operation says.
+  3. **No upload or a broken one.** No `PUT` within **20 minutes** of `uploadUrl` → `upload-missing`. A body that
+     breaks off, ends short of `bytes`, stays silent for 120 s or passes the request timeout → `upload-failed`.
+     Either way the name is free again.
+  4. **Unpacking:** `POST /control/projects/zip {slug, name?, description?, upload, file}`; the workspace has 5
+     minutes, the client waits 7. The gateway then reconciles the projects as for a template. Done: the operation
+     carries `project` and up to 20 `warnings` (`string[]`, the gateway's sentences from the supervisor's
+     structured warnings, *Warnings* below).
+* **In the workspace:**
+  * `GET /control/zip` → `{zip: 1}`.
+  * `POST /control/uploads` (the raw `.zip`, `Content-Type: application/zip`, else 415) saves it with `saveBody` to
+    `~/.halugraph-tmp/upload-XXXXXX/in.zip` (0600, counted by the quota: 507 `full`; over 95 MiB, announced or
+    counted → 413, the structured refusal `zip-too-large` · `upload-bytes` with `limit`) →
+    `{upload: 'upload-XXXXXX', bytes}`. A failed or cut save removes its folder at once (`finally`). Unclaimed
+    uploads are removed after 15 minutes and at start (the sweep's pattern covers `upload-…`).
+  * `POST /control/projects/zip`: `upload` must match `^upload-[A-Za-z0-9]{6}$` and exist (gone — swept, or the
+    workspace restarted → 404 `upload-missing`); the name is checked like a template's (409 `exists` at once while
+    that name is being made: the supervisor's "making" set, which the template's `cloning` becomes); the work runs
+    under the slug's lock in the staging folder
+    `~/projects/.upload-<slug>-<12 hex>` (`STAGING_RE` gains `upload`; swept at start), renamed into place at the
+    end and removed on any failure; the upload is removed in every case. The answer is `SupervisorProject` plus
+    `warnings?: ZipWarning[]` (at most 20) and `warningsTotal?: number` (how many there were in all, only when more);
+    shutdown stops it (`cancelled`).
+  * `SupervisorErrorCode` gains `cancelled` (an import stopped by a shutdown), `busy` (a third download stream) and
+    `upload-missing`. A supervisor's `outdated` — a zip route's 404 or 405 without a `code` (the probe
+    `GET /control/zip`: its 404) — is the gateway's 503 `outdated`.
+* **Reading** (`src/cloud/zip/read.ts` `openZip`, on the saved file). Every rule is decided from the central
+  directory and the local headers before anything is written, except the rules that need the data (sizes, CRC),
+  checked while inflating. A refusal is a `ZipRefusal {code, rule, path?, path2?, target?, reason?, count?,
+  limit?}` (`ZIP_RULES`, `src/shared/zipRules.ts`).
+
+  | area | rule |
+  |---|---|
+  | end record | The **last** end-of-central-directory signature whose comment reaches exactly the end of the file. The comment must not hold another end signature, and nothing may follow it (`structure`). With a zip64 locator, the zip64 end record must lie right before it and agree with the classic record wherever that is not `0xFFFF` / `0xFFFFFFFF`. Disk numbers are 0, and the entries on this disk equal the total (`structure`). |
+  | central directory | It ends exactly where the end records begin: no gap, no prepended data, so a self-extracting archive is refused (`structure`). At most 32 MiB (`zip-too-large` `central-directory`). Exactly the announced number of records, at most **50 000** (`zip-too-large` `entries`). Per record: name ≤ 1024 raw bytes, extra field ≤ 4096, comment ≤ 4096 (`structure`). A zip64 extra field (0x0001) is read only for the fields that are `0xFFFFFFFF`, in the APPNOTE order, and must be long enough (`structure`). |
+  | flags, methods | Bit 0 (encrypted), bit 6 (strong encryption) and bit 13 (masked directory) → `encrypted`. Method 99 (AES, extra 0x9901) → `encrypted`. Any method but 0 and 8 → `method`. Stored entries: compressed size = size (`size-mismatch`). |
+  | local headers | At each record's offset the signature 0x04034b50. Compared with the central record (`header-mismatch`) only where safety depends on it: the name **bytes**, the method, flag bits 0, 3, 6 and 13, and — when the local header carries them (bit 3 clear, or non-zero values with bit 3 set) — the CRC and both sizes. Version needed and the other flag bits may differ. With bit 3: after the data a descriptor (signature optional, 32- or 64-bit by the zip64 field) equal to the central record's CRC and sizes (`header-mismatch`). The local extra field is ≤ 4096 bytes. |
+  | overlap | The ranges `[local header, end of data + descriptor)`, sorted, must not overlap, and the last must end at or before the central directory (`overlap`). The first starts at offset 0: data before it — prepended data, a self-extracting stub, also one whose offsets were adjusted — → `structure`. Gaps are allowed. |
+  | sizes | The sum of the declared sizes ≤ **1 GiB** (`zip-too-large` `uncompressed-bytes`), checked before writing. An inflate counts its output and stops one byte past the declared size (`size-mismatch`). It must end exactly at the declared size (`size-mismatch`), consume exactly the compressed size with the deflate stream's end at its last byte (`truncated` / `size-mismatch`), and match the CRC (`crc`); deflate data that cannot be inflated → `crc`. An entry read whole (`readBuffer`: `.hlg`, HEAD, refs, `.gitignore` files) that declares more than the caller's maximum → `zip-too-large` `uncompressed-bytes` (the callers check the size first and choose their own rule). Entries not taken (below) are never inflated. |
+  | name decoding | Bit 11 → strict UTF-8 (`name-encoding` when invalid). Without it: valid UTF-8 is read as UTF-8; otherwise CP437, with the warning `name-codepage` (once, with the count). The extra field 0x7075 is ignored. **Separators:** when the made-by host is 0 (MS-DOS / FAT), 10 (NTFS) or 14 (VFAT) and the name holds no `/`, every `\` is read as `/` (PowerShell 5.1 `Compress-Archive`); then the name rules apply. |
+  | names | Refused, naming the entry: an empty name (`name-empty`); a leading `/` or a leading drive letter `<letter>:` — `C:x`, and so also a top-level `a:b` (`name-absolute`); a `\` left after decoding (`name-backslash`); a `.` or `..` segment, an empty segment (`name-dots` / `name-empty`); NUL, C0 controls or DEL (`name-control`); a segment over 255 bytes, more than 64 segments, or a decoded name over 1024 UTF-8 bytes (`name-long`; a CP437 name grows in decoding, its raw bytes are the central directory's rule); a segment that git with `core.protectNTFS` / `core.protectHFS` reads as `.git` but that is not exactly `.git` (`.GIT`, `.git.`, `.git `, `git~1`, HFS-ignorable code points, `.git::$INDEX_ALLOCATION`) (`name-git`). A trailing `/` marks a folder. |
+  | paths to create | The distinct paths the extraction would create — files, links, folders named by entries **and folders implied by entry names** — at most **50 000** (`zip-too-large` `entries`), counted before anything is written. |
+  | duplicates | Two records with the same name (`duplicate`). Two names equal after NFC (`unicode-duplicate`, naming both). A name used as a file or link and as a folder of another entry (`type-conflict`). Names equal after NFC + lower-casing are **warnings** (`case-collision`), and both are written. |
+  | entry types | From the Unix mode when the made-by host is 3 (Unix) or 19 (OS X) and the type bits are set: `S_IFREG`, `S_IFDIR`, `S_IFLNK`; `S_IFCHR`, `S_IFBLK`, `S_IFIFO`, `S_IFSOCK` → `special-file`. Otherwise from the name (`/` → folder), with the MS-DOS folder bit 0x10 agreeing — so a link in a `.zip` without Unix modes arrives as a file holding its target. A type that disagrees with the trailing `/` → `entry-type`. A folder has size 0 (`size-mismatch`). **Modes:** a file with a Unix mode and any execute bit is written 0755, otherwise 0644; a file **without** a Unix mode is 0755 when HEAD's tree has its path as 100755 (with history), or, without history, when its path lies under `tools/cmd/` (the template's executables, §2.1); folders 0755; setuid, setgid, sticky and group / other write are never kept. |
+  | links | More links than `checkTreeLinks` takes (`MAX_TREE_LINKS`) → `links` before any target is read. Targets are inflated (≤ 4095 bytes, else `link`; size, CRC and the stream's end checked). All the `.zip`'s links go together through `checkTreeLinks` (names and targets as UTF-8 byte strings), relative to the archive's one top folder when every entry outside a top-level `__MACOSX/` lies in one (the root the layout then takes, below), else to its top: §13.8's symlink rule → `link` (`path → target (reason)`, plus "and N more") or `links` (refused as a whole). A link anywhere under `.git/` → `link`. |
+  | Windows | Names Windows cannot hold (reserved device names, a trailing dot or space, `< > : " \| ? *`) are written and reported as warnings (`windows-name`) — below a folder: a name that starts with `<letter>:` is `name-absolute` (above), so `a:b` holds only inside the top folder, as halugraph's downloads put it. |
+
+* **Layout** (`src/cloud/workspace/zipImport.ts`): entries under a top-level `__MACOSX/` are skipped. **The root** is
+  where `.hlg` is: at the top, or, when every other entry lies in one top-level folder, in that folder (the prefix is
+  stripped: halugraph's own `<stem>/`, GitHub's `<repo>-<branch>/`); otherwise `not-a-project` `no-hlg` (an `.hlg`
+  in more than one top-level folder: `several-roots`). `.hlg` must be a regular file entry of at most 1 MiB that
+  `parseHlgYaml` reads without an error (`hlg-invalid`; a folder `.hlg/` too); it is inflated and parsed **before
+  anything is written**. Entries outside the root → `several-roots`. `<root>/.git/…` is the history (below), never
+  written as files. Any other `.git` segment → `nested-git`. A file `<root>/.git` →
+  `history-worktree`. A server's runtime files (`util/instance.json`, `util/*.sock`) are skipped.
+* **Ignored files are not written.** After the layout (and, with history, after step 8 below), every file or
+  link entry that HEAD's tree does not hold is left out when a segment of its path is `node_modules`, or when the
+  `.zip`'s own `.gitignore` files ignore it — decided as git decides: the `.gitignore` entries alone are first
+  written into a scratch folder and `git check-ignore -z --stdin --no-index` runs there against an empty temporary
+  repository, with the import's environment (no `info/exclude`, no global excludes; removed afterwards). The warning
+  `ignored-skipped` counts them. halugraph's own downloads never hold ignored files, so a round trip loses nothing.
+  `.hlg` is never left out: it is the project's marker, read and checked before anything else (and committed with
+  the import without history). The `.gitignore` files are read in entry order up to 10 000 files and 16 MiB in all
+  (`gitignoreFiles`, `gitignoreBytes`: they are held in memory and written to the scratch folder), each at most
+  1 MiB; past that the rest are not used (logged), and none below a `node_modules` segment is read (every path there
+  is left out anyway). Folders below `node_modules`, and folders that would hold only ignored files, are not made.
+* **Writing the working tree** (`src/cloud/zip/extract.ts`), into the fresh staging folder (with history it already
+  holds the new repository's `.git`, which no entry reaches: the layout keeps `.git` entries out): folders first
+  (`mkdir`, one level at a time, never `recursive`), then files, then links; every component is made by the extractor
+  itself, so no write goes through a link; files opened `O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY`, then `fchmod` 0644 /
+  0755; links via `symlink`; bytes counted against the 1 GiB again; `ENOSPC` / `EDQUOT` → 507 `full` (the
+  extractor's `ExtractFullError`, `code: 'full'`); times are not restored.
+* **History** — `<root>/.git/`. git never runs with the `.zip`'s `.git` as its repository, and **no file of it is read
+  as configuration**:
+
+  | taken | how |
+  |---|---|
+  | `HEAD` | ≤ 4 KiB. Exactly `ref: refs/heads/<b>\n` with `isValidBranchName(b)`, or a detached `<40 hex>\n` (`history-head`) |
+  | `packed-refs` | ≤ 16 MiB. Lines `<40 hex> <ref>`, `^<40 hex>` peel lines and `#` comments only |
+  | `refs/heads/**`, `refs/tags/**`, `refs/stash` | ≤ 4 KiB each, content `<40 hex>\n`. A loose ref wins over a packed one. Names pass `git check-ref-format` (`history-ref`). At most 10 000 refs (more → `zip-too-large` `history-size`). Other refs (`refs/remotes/*`, notes, `refs/original/*` …) are dropped (warning `refs-dropped`). A 64-hex value → `history-sha256` |
+  | `objects/xx/<38 hex>` (lower-case hex) | the first ≤ 64 bytes inflated in-process: the header must be `<blob\|tree\|commit\|tag> <size>\0` with a size ≤ 1 GiB, and the declared sizes of all loose objects together ≤ 4 GiB (`zip-too-large` `history-size`); else `history-objects`. Then copied byte for byte into the new repository's `objects/` (`O_EXCL`, 0444); `fsck` verifies its hash |
+  | `objects/pack/pack-<40 hex>.pack` | at most 256 (more → `zip-too-large` `history-size`); after the loose objects, in any order: inflated straight into `cappedGit index-pack --stdin --fsck-objects --threads=1 --max-input-size=<its size>` with `-c core.bigFileThreshold=16m`, in the new repository. git names the pack and rebuilds the `.idx` (the `.zip`'s is never trusted). Connectivity is checked by `fsck`. A thin pack ("pack has N unresolved deltas") → `history-objects`. A pack entry the reader refuses while it streams into `index-pack` (its CRC or size) → that refusal (`crc`, `size-mismatch` …), never a `history-*` rule |
+
+  **Everything else under `<root>/.git/` is ignored: never written, never read** — among it `config`, `hooks/`,
+  `info/`, `index`, `logs/`, `description`, `FETCH_HEAD` / `ORIG_HEAD` / `MERGE_HEAD` …, `COMMIT_EDITMSG`,
+  `objects/info/*` (but see below), `objects/pack/*.idx / .rev / .bitmap / .keep / .mtimes`, `modules/`,
+  `worktrees/`, `lfs/`, `rr-cache/`, `sequencer/`, `rebase-*/`, loose objects not named in lower-case hex, packs not
+  named `pack-<40 hex>.pack`, the agent-files record. Refused: `shallow` → `history-shallow`; `objects/info/alternates` or `http-alternates`
+  → `history-alternates`; `commondir`, `gitdir`, or a `.git` file → `history-worktree`; `reftable/` →
+  `history-reftable`; `objects/pack/*.promisor` → `history-partial`.
+
+  **`cappedGit`** (`src/cloud/workspace/gitExec.ts`) runs every git of the import as `sh -c 'ulimit -v 2097152; echo
+  1000 > /proc/self/oom_score_adj; exec git "$@"' git <args>`: at most 2 GiB of address space, and the first process
+  the out-of-memory killer picks. It adds `-c core.packedGitWindowSize=32m -c core.packedGitLimit=256m
+  -c core.bigFileThreshold=16m -c core.deltaBaseCacheLimit=64m -c pack.threads=1`, `gitBaseEnv` (HOME=/nonexistent,
+  no system or global configuration), `templateGitConfig(false)` and `-c core.fsmonitor=false`. A git that reports
+  it ran out of memory, fails to map a pack, or dies by a signal → `zip-too-large` `history-size`; one that reports
+  "No space left on device" or "Disk quota exceeded" → 507 `full`.
+
+  Steps: (1) `git init --quiet --template=` in the staging folder; (2) the loose objects, then the packs;
+  (3) `git cat-file --batch-all-objects --batch-check='%(objecttype) %(objectsize)'`: at most 200 000 objects, none
+  over 1 GiB, at most 4 GiB in all (`history-size`); (4) the refs (`git update-ref --stdin`, `create` lines; a ref
+  naming a missing object → `history-objects`) and HEAD (`git symbolic-ref` or `git update-ref --no-deref`; a
+  detached HEAD naming a missing object → `history-head`); (5) `git count-objects -v`: at most 512 MiB on disk
+  (`history-size`); (6) `git fsck --no-progress --no-dangling --strict` (`history-objects` "objects are missing or
+  damaged"); (7) **HEAD's tree** (as for an import from GitHub, older commits and other refs are not checked; HEAD
+  must name a commit, else `history-head`): within 50 000 entries and 1 GiB of blobs, its links inside the project
+  — else `zip-too-large` `history-tree` or `zip-invalid` `history-link`; links `checkTreeLinks` refuses as a whole
+  (more than `MAX_TREE_LINKS`, too much work, or a link whose name is too long) are `history-link` too, never `links`, so the hint is the history's
+  (leave `.git` out of the `.zip`). The import counts as `checkTreeSize` does
+  (`git ls-tree -r -t -l -z`) and reads the links as `treeLinks` does (`LsTreeLinkReader`, `BlobBatchReader`,
+  `checkTreeLinks`), but every git through `cappedGit` (`checkTreeSize` and `treeLinks` spawn git uncapped; they
+  stay exported from `templates.ts` / `gitOps.ts` for the template and GitHub paths, as does `countObjects`, used in
+  step 5); (8) `git read-tree <sha>` (a path git refuses → `history-path`); (9) the working tree over it (ignored
+  files left out, above).
+
+  `git status` then shows exactly the `.zip`'s uncommitted changes; staged changes come back unstaged. There is no
+  remote, so the first Push asks where to send the project. A `.git` with no commit at all — neither HEAD nor a
+  reference, or a HEAD naming a branch while no reference is kept (branches, tags, `refs/stash`) — is imported as
+  *without history* with the warning `history-empty`. A HEAD that is missing while references exist, or that names
+  a branch that does not exist while other refs exist → `history-head`.
+* **Without history:** `git init -b <branch>` (the user's `init.defaultBranch` when it passes `isValidBranchName`,
+  else `main`); the working tree; `git add -A` and one commit `Imported from upload <file>` (`<file>` escaped with
+  `escapeSitePath`, at most 100 characters). git runs with `gitBaseEnv` + `templateGitConfig(false)` + `-c
+  core.fsmonitor=false -c core.hooksPath=/dev/null`; the identity and `init.defaultBranch` are read beforehand with
+  `git config --global --get` under the workspace's environment and passed as `GIT_AUTHOR_*` / `GIT_COMMITTER_*`
+  (else `halugraph <halugraph@localhost>`) and `-b`. Ignored files were not written (above), so `git add -A`
+  commits every file there is.
+* **`.hlg`:** `name` becomes the dialog's Title when one is given (else the `.zip`'s name stays, the slug when it has
+  none); `description` the dialog's when it is not blank; every other key stays. Rewritten (`serializeHlgYaml`) only
+  when that changes it, and committed with the same environment and identity: without history in the import commit;
+  with history alone ("halugraph: new project <slug> from an uploaded .zip") **only when** the `.zip`'s `.hlg` equals
+  HEAD's (`git hash-object` against `HEAD:.hlg`); otherwise it stays uncommitted with the `.zip`'s other changes.
+* **Agent files:** after the working tree is written, `agentFilesCheck(staging, {paths})` over the paths written
+  (below); `count > 0` → the warning `agent-files` and the agent-files record in the staging folder's `.git` (*Agent files*).
+  The project is created either way.
+* **Bounds:** 5 minutes in all (504 `timeout`); about 1.6 GiB of the volume while it runs (95 MiB uploaded, 1 GiB
+  unpacked, 512 MiB of objects); each git at most 2 GiB of address space; the volume quota is the kernel's last bound
+  (507 `full`: from the file system, the extractor or git's own words). The 5 minutes stop every git and every read
+  and extraction; a shutdown gives 503 `cancelled`.
+* **What the user reads.** The supervisor's messages are untrusted and go to the journal only, through `journalText`.
+  The operation's `error.message` is the gateway's sentence, chosen by `code` + `rule` (`src/shared/zipText.ts`; an
+  unknown rule reads "the .zip did not pass halugraph's checks"). A path, target or file name in a sentence is
+  escaped (`escapeSitePath`) and set as one monospace span in the dashboard.
+
+  | code · rule | message | hint |
+  |---|---|---|
+  | `zip-too-large` · `upload-bytes` | the file is <n> MB; an upload can be at most <limit> MB (both MiB, `<n>` rounded up: `zipMiB`) | Leave out node_modules, builds and other generated folders — Download .zip does. Larger projects: push them to GitHub and use New project from GitHub. |
+  | `zip-too-large` · `entries` | the .zip holds more than <limit> files and folders | (the same) |
+  | `zip-too-large` · `uncompressed-bytes` | the .zip unpacks to more than 1 GB | (the same) |
+  | `zip-too-large` · `central-directory` | the .zip's table of contents is too large | (the same) |
+  | `zip-too-large` · `history-size` / `history-tree` | the history in the .zip is larger than halugraph accepts (<an object over 1 GB \| over 4 GB of objects \| more than 200 000 objects \| over 512 MB packed \| more than 256 packs \| more memory than an import may use \| its last commit has more than 50 000 files or 1 GB>) | Remove the .git folder from the .zip to import the files without their history. |
+  | `zip-invalid` · `not-a-zip`, `structure` | the file is not a .zip halugraph can read | Make the .zip again (Download .zip, or your system's "Compress"). |
+  | `zip-invalid` · `encrypted` | the .zip is password-protected (<path>) | Make it again without a password. |
+  | `zip-invalid` · `method` | <path> is compressed in a way halugraph does not read | Use ordinary (deflate) compression. |
+  | `zip-invalid` · `header-mismatch`, `overlap`, `size-mismatch`, `crc`, `truncated` | the .zip is damaged at <path> (<its entries overlap \| its sizes do not match \| its checksum does not match \| it ends too early>) | Make the .zip again. |
+  | `zip-invalid` · `name-*` | the .zip holds a path halugraph does not unpack: <path> (<an absolute path \| it leaves its folder \| a backslash \| a control character \| an empty part \| too long \| it names git's own folder \| not valid UTF-8>) | — |
+  | `zip-invalid` · `duplicate` / `unicode-duplicate` / `type-conflict` / `entry-type` | the .zip holds <path> twice \| <path> and <path2> are the same name in two Unicode forms \| <path> is both a file and a folder \| <path> is marked as a folder and a file | — |
+  | `zip-invalid` · `special-file` | <path> is a device, pipe or socket | — |
+  | `zip-invalid` · `link` / `links` | the .zip has a symbolic link halugraph does not unpack: <path> → <target> (<reason>) [and N more] \| its symbolic links cannot be checked (<reason>) | Links in a project must point to files inside it. |
+  | `zip-invalid` · `nested-git` | the .zip holds a git repository inside the project: <path> | Remove that .git folder from the .zip. |
+  | `zip-invalid` · `history-*` | the history in the .zip cannot be used: <HEAD names no branch or commit \| <ref> is not a valid reference \| it is a shallow clone \| it borrows objects from another repository \| it uses SHA-256 object names \| it uses the reftable format \| it is a partial clone \| objects are missing or damaged \| it belongs to a worktree or a submodule \| its last commit has a symbolic link that leaves the project \| its last commit has a path git refuses> | Remove the .git folder from the .zip to import the files without their history, or push the repository to GitHub and use New project from GitHub. |
+  | `not-a-project` · `no-hlg` / `several-roots` | the .zip holds no halugraph project (there is no .hlg file at its top or in its one top-level folder) | A halugraph project has a .hlg file at its top. |
+  | `not-a-project` · `hlg-invalid` | the .zip's .hlg file cannot be read | Open the project with halugraph on your computer to see why. |
+  | `upload-missing` | the .zip did not arrive | Try again, and keep the page open until the upload is done. |
+  | `upload-failed` | the upload broke off (or ended before the size the dashboard announced) | Try again. An upload must finish within 15 minutes: on a slow connection, make the .zip smaller (without node_modules or builds). |
+  | `timeout` | unpacking the .zip took too long | Try again later, or with a smaller .zip. |
+  | `outdated` | your workspace runs an older halugraph that cannot unpack a .zip | Restart your workspace in the dashboard, then try again. |
+  | `exists`, `full`, `busy`, `cancelled`, `failed` | as for a template | |
+
+  The parenthesis of `history-size` / `history-tree` is chosen by the workspace's `reason`, a key
+  (`ZIP_HISTORY_SIZE_REASONS`) — never the workspace's own words, which go to its journal: `object`, `total`,
+  `objects`, `packed`, `packs`, `memory`, `tree`, in the order of the alternatives above (`history-tree` without a
+  `reason`: `tree`); any other `reason` → no parenthesis. `links` reads
+  "the .zip has a symbolic link halugraph does not unpack: its symbolic links cannot be checked (<reason>)". A link's
+  `reason` is shown only when it is one of the sentences `checkTreeLinks` gives (`zipKnownLinkReason`), else left out.
+  `full` reads "your workspace is full".
+
+* **Warnings** (`ZipWarning {rule, path?, path2?, why?, count?, paths?}` → the gateway's sentences; at most 20, then
+  "and N more"). The workspace sends at most 20 (`mergeWarnings`: in `ZIP_WARNING_RULES` order, `agent-files`
+  first; past 20 it drops the reader's per-path warnings — `case-collision`, `windows-name` —, never a warning that
+  carries a count) and, when it had more, how many there were in all (`warningsTotal`). The gateway shows at most
+  20 lines: with more than 20 warnings in all (those sent and those dropped), 19 sentences and
+  "and N more warnings." (N: all of them but the 19 shown):
+  * `agent-files` (listed first): "<n> agent files differ from halugraph's own: <up to 5 paths>[, and N more]. They
+    decide what your agent may run without asking. Start an agent in this project only if you trust where the .zip
+    came from." (one: "1 agent file differs …") The hosted launcher repeats it until **Hide this note** (§11.6).
+  * `case-collision`: "<a> and <b> differ only in letter case: on Windows and macOS only one of them can exist."
+  * `windows-name`: "<path> cannot be stored on Windows (<a reserved device name \| it ends with a dot or a space \|
+    it holds a character Windows does not allow>)."
+  * `name-codepage`: "<n> names in the .zip are not UTF-8 and were read as the old DOS code page: names with
+    non-Latin letters may be garbled. Make the .zip with 7-Zip or halugraph's Download .zip to keep them."
+  * `refs-dropped`: "<n> references were left out: remote-tracking branches, notes and other references that are
+    not branches or tags."
+  * `ignored-skipped`: "<n> files the .zip's .gitignore ignores (or under node_modules) were not unpacked: halugraph
+    never unpacks ignored files — reinstall dependencies with npm."
+  * `history-empty`: "The .zip's .git folder holds no commit: the files were imported as a new history."
+* **Audit:** `project-created`, target the slug, reasons `started (upload)`, `done (upload)`, and `<code> (upload,
+  <rule>)` (a rule of the fixed list; never a path, never the file name) or `<code> (upload)`. The result is
+  `refused` for a refusal of the `.zip` (a structured `code` + `rule`) and for `outdated`, `failed` otherwise.
+
+#### Agent files (`src/cloud/workspace/agentFiles.ts`)
+
+`agentFilesCheck(root, {paths})` → `{changed: string[] (≤ 20, path order), count}` lists the files among `paths` (a
+listing the caller already has: the `.zip`'s written entries, the download's listing, the imported commit's `git
+ls-tree -r --name-only`; no walk of its own) that steer an agent and differ from every version halugraph has seeded.
+It is a **hint, not a boundary** (*What it cannot judge*).
+
+* **Which files:**
+  * everything under a folder named `.claude`, `.codex` or `.opencode`, at the root or deeper;
+  * everything under `process/`, `tools/cmd/` and `tools/doc/` at the root;
+  * files named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `opencode.json` or `opencode.jsonc`
+    in any folder, and `.mcp.json` at the root.
+
+  These are what the agents load as settings, permissions, hooks, MCP servers, rules, skills, commands, plugins and
+  instructions (Claude Code `.claude/`, `.mcp.json`, `CLAUDE*.md` — a subfolder's too, when it works there; Codex
+  `.codex/`, `AGENTS*.md` from the git root down to its folder; *(OpenCode)* `opencode.json(c)`, `.opencode/`,
+  `AGENTS.md`), plus what the manual tells the agent to follow and run (`process/`, `tools/`). Paths are the project's
+  (`_claude` → `.claude` etc., §2.1). The list holds every project file the pinned CLIs (`deploy/workspace/versions.env`:
+  Claude Code, Codex, OpenCode) load at start; a pin update checks it again (`agentFiles.ts`'s header names the
+  versions checked).
+* **Differ:** a file is changed when it is not a regular file (a link counts as changed, also a link where a folder
+  of the list is), when it **cannot be read** (`EACCES`, an I/O error), or when its git blob id (SHA-1 of `blob <n>\0`
+  + its bytes, computed in-process; no git) is not among the known ids for its path. A file the template never had
+  (`.claude/hooks/x.sh`, `.claude/settings.local.json`, `.opencode/plugin/x.js`, `tools/cmd/run`, `opencode.jsonc`,
+  `graphs/CLAUDE.md`) counts as changed. Files the template has and the project lacks do not — except **`opencode.json`**:
+  when neither `opencode.json` nor `opencode.jsonc` is at the root, `opencode.json` is listed (without it OpenCode
+  runs every command without asking, §11.6 `OPENCODE_NO_CONFIG_HINT`).
+* **Placeholder lines.** A seeded file whose template has placeholders (§2.1; today only `AGENTS.md`, whose
+  `**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}` line holds the project's name and description) differs
+  per project. For such a path the known list stores, per template version, the blob id of the template's own text
+  and its placeholder lines. The check folds the file first: every line that matches one of that version's
+  placeholder lines, each placeholder standing for any text without a line break, is replaced by the placeholder
+  line itself; then it hashes. The text in a placeholder is the project's own words, like its graphs: not judged.
+* **Known ids** (`src/cloud/workspace/agentFilesKnown.json`, made by `scripts/agent-files-known.mjs`): every version of
+  each agent file of `templates/project/` since the rebrand (d40f3a4), **as checked out**. For each commit that
+  touched `templates/project/` since d40f3a4, the generator records the blob id of the stored blob (`git ls-tree`) and
+  of the bytes `git cat-file --filters <commit>:<path>` gives — the line endings `.gitattributes` gives a checkout
+  (CRLF for `*.cmd`, as `initProject` seeds them) — when they differ (one `cat-file --filters` call per version: git
+  2.43's `--batch --filters` fails with "missing path"); plus the template files the change itself modifies (`git
+  diff --name-only HEAD -- templates/project`) and the new ones it adds (untracked, not ignored: without them the
+  seeded-project test cannot pass before a commit), hashed as on disk. Deterministic, not append-only:
+  a test pins that the JSON equals the generator's output (it needs the history back to d40f3a4 and is skipped in a
+  shallow clone, naming that reason in its title); a second test, needing no history, pins that every agent file of a
+  project made by `initProject` from the current template has a known id. So a template change regenerates the list in
+  the same change, and a reverted local experiment leaves nothing behind.
+* **Bounds:** at most 2 000 files and 16 MiB are read; past that the rest counts as changed (counted, not read).
+* **The record.** An import whose check finds `count > 0` — a `.zip` (with the warning `agent-files`) or a
+  GitHub import (`POST /control/projects/import`, §13.8) — writes `<project>/.git/halugraph-agent-files.json` =
+  `{"v": 1, "source": "upload" | "github", "changed": [...], "count": n}` (≤ 64 KiB, 0644) before the project is
+  renamed into place. An uploaded `.git` is never written as files and a download never carries the record (*What a
+  download holds*), so neither a `.zip` nor a Push sets or clears it. A project made empty or from a template has none
+  (the operator vouches for templates, §13.8); the user's own later edits never write one. The hosted project server
+  reads it through `HostedStartOptions.agentFiles` (`.git` a real folder; the file opened `O_NOFOLLOW`, ≤ 64 KiB,
+  parsed and shape-checked like any workspace answer): missing → no `agentFiles`; present but unreadable or invalid →
+  `{changed: [], count: 0, unknown: true}`. **Hide this note** removes it (`HostedStartOptions.dismissAgentFiles`,
+  §11.6).
+* **Users:** the upload's warning `agent-files` and record; the GitHub import's record; the download check's
+  `agentFiles` (over the files the `.zip` will hold); the hosted launcher's note while the record exists (§11.6). A
+  local server never runs any of it.
+* **What it cannot judge — matching agent files do not make a `.zip` safe.** Code also runs from
+  `agents/compiles/package.json` (`postinstall`, run by the `npm install` the manual asks for; the agent changes the
+  file as it adds libraries, so it is not on the list), an `.npmrc`, the project's own scripts that the permitted
+  commands run (`node *`, `npm run *`), and the files an agent reads as content — graphs, node types,
+  `agents/memory.md` — which can hold instructions. The upload's description, docs/user and the warning say so.
+
+#### Not in this version
+
+* **Local mode:** neither a download nor an upload (owner decision 2026-10-02).
+* **Upload:** into an existing project (restore, merge, overwrite); from a URL; over 95 MiB (Cloudflare's limit: push
+  to GitHub and use New project from GitHub); **Reset agent files to halugraph's** after an `agent-files` warning;
+  ignored files; a check of older commits or other refs of an uploaded history.
+* **Agent files:** a guard on Start (the note informs only, §11.6); a record for projects made from a template; a
+  record of the user's own later edits.
+* **Formats:** other archive formats (`.tar.gz`, `.7z`, `.rar`); split archives; encryption either way; methods other
+  than store and deflate; the Info-ZIP Unicode path field (0x7075); comments (ignored).
+* **Downloads:** over 2 GB or 200 000 entries; a progress percentage (no `Content-Length`); resumable downloads
+  (`Range`); a checksum or signature; ignored files and the files of nested repositories (listed as left out);
+  hooks, settings other than remotes and branches, submodules' repositories, linked worktrees, an unfinished rebase,
+  cherry-pick or bisect; reftable history; scheduled backups; an agent command (client or MCP) for either
+  direction; a per-user budget in the ACL.
+* **What an upload does not restore:** staged changes (they come back unstaged); reflogs, stash entries but the
+  newest, `.git/config` (remotes, upstreams, settings), hooks, `info/exclude`, `info/attributes`; notes and
+  remote-tracking refs; submodule contents; ignored files; file times.
+* **History formats:** SHA-256; shallow clones; reftable; partial clones.
+* **Administrators:** no download of a user's project by an administrator (§13.3: admins never see contents).
+
 ## Appendix A — Diagnostic codes
 
 A `Diagnostic` (`src/shared/types.ts`) has `id`, `severity` (`error` | `warning` | `info`), `code`,
@@ -9198,3 +10027,15 @@ template codes above (`PUBLISH_ERROR_CODES` in `src/shared/cloudApi.ts`): `not-p
 `publish-not-allowed`, `publish-blocked`, `too-many-sites`, `busy`, `sites-full`, `sites-unavailable`,
 `audit-failed`, and the operation's `nothing-built`, `no-such-build`, `too-large`, `refused-content`,
 `preview-link`, `changed`, `interrupted`, `outdated`, `cancelled`, `timeout` and `failed`.
+
+*(M7, zip)* Download .zip and New project from a `.zip` (§13.15) add API codes (`ZIP_ERROR_CODES` in
+`src/shared/cloudApi.ts`). Like the template codes they answer the editor and the dashboard and end the
+`project-created` / `project-downloaded` reasons; they are not refusals of this table: `zip-too-large` (409 for a
+download, 413 or a failed operation for an upload, with a `rule`), `history-unavailable` (409: `no-git`, `nested`,
+`gitfile`, `alternates`, `outside`, `reftable`; the check's `historyProblem` can also be `git-metadata`, which the
+mint answers as `zip-too-large` `git-metadata`), `busy` (409), `audit-failed` (503, as for Publish; the workspace's
+own `starting` / `busy` / `full` answers stay what they are), `zip-invalid` and `not-a-project` (with a rule of
+`ZIP_RULES`, `src/shared/zipRules.ts`), `upload-missing`, `upload-failed`, `not-waiting` (409: a `PUT` for an
+operation that does not wait for one), `timeout` and `outdated`. A download token that cannot be used is a plain
+404. The warnings are `ZIP_WARNING_RULES` (`agent-files`, `case-collision`, `windows-name`, `name-codepage`,
+`refs-dropped`, `ignored-skipped`, `history-empty`).

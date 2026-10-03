@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { HALUGRAPH_VERSION } from '../shared/version';
-import { CloudConfigError, cloudConfigProblem, INERT_GITHUB, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, releaseName, resolveListenPort, sameSite } from './config';
+import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
+import { CloudConfigError, cloudConfigProblem, downloadBytesPerDay, INERT_GITHUB, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, releaseName, resolveListenPort, sameSite, zipUploadMaxBytes } from './config';
 import type { CloudConfig } from './contracts';
 
 const MIN = `
@@ -811,5 +812,54 @@ limits_max: { net_down_mbit: 1000, net_up_mbit: 500 }
     expect(cloudConfigProblem({ ...c, firewall: { extraBlocked: [], extraBlockedHosts: ['Not A Host'] } })).toMatch(/extra_blocked_hosts/);
     expect(cloudConfigProblem({ ...c, firewall: { extraBlocked: [] } })).toBeNull();
     expect(cloudConfigProblem({ ...c, limits: { ...c.limits, netDownMbit: 100, netUpMbit: 50 } })).toBeNull();
+  });
+});
+
+describe('limits.max_zip_upload_mb and limits.download_gb_per_day (spec §13.9, §13.15)', () => {
+  it('are optional: absent → not set, and the effective numbers are the defaults (95 MiB, 10 GB a day)', () => {
+    const c = parse(MIN);
+    expect(c.limits).not.toHaveProperty('maxZipUploadMb');
+    expect(c.limits).not.toHaveProperty('downloadGbPerDay');
+    expect(zipUploadMaxBytes(c.limits)).toBe(95 * 1024 * 1024);
+    expect(downloadBytesPerDay(c.limits)).toBe(10 * 1e9);
+  });
+
+  it('read with their bounds: 1 … 95 MiB and 1 … 1000 GB, whole numbers', () => {
+    const c = parse(`${MIN}\nlimits: { max_zip_upload_mb: 20, download_gb_per_day: 1000 }`);
+    expect(c.limits).toMatchObject({ maxZipUploadMb: 20, downloadGbPerDay: 1000 });
+    expect(zipUploadMaxBytes(c.limits)).toBe(20 * 1024 * 1024);
+    expect(downloadBytesPerDay(c.limits)).toBe(1000 * 1e9);
+    expect(parse(`${MIN}\nlimits: { max_zip_upload_mb: 1, download_gb_per_day: 1 }`).limits).toMatchObject({ maxZipUploadMb: 1, downloadGbPerDay: 1 });
+    expect(parse(`${MIN}\nlimits: { max_zip_upload_mb: 95 }`).limits.maxZipUploadMb).toBe(95);
+  });
+
+  it.each([
+    [`${MIN}\nlimits: { max_zip_upload_mb: 96 }`, /"limits\.max_zip_upload_mb" must be at most 95/],
+    [`${MIN}\nlimits: { max_zip_upload_mb: 0 }`, /"limits\.max_zip_upload_mb" must be at least 1/],
+    [`${MIN}\nlimits: { max_zip_upload_mb: 10.5 }`, /"limits\.max_zip_upload_mb" must be a whole number/],
+    [`${MIN}\nlimits: { max_zip_upload_mb: "95" }`, /"limits\.max_zip_upload_mb" must be a number/],
+    [`${MIN}\nlimits: { download_gb_per_day: 1001 }`, /"limits\.download_gb_per_day" must be at most 1000/],
+    [`${MIN}\nlimits: { download_gb_per_day: 0 }`, /"limits\.download_gb_per_day" must be at least 1/],
+    [`${MIN}\nlimits: { download_gb_per_day: 2.5 }`, /"limits\.download_gb_per_day" must be a whole number/],
+    // not ACL overrides, so not in limits_max either
+    [`${MIN}\nlimits_max: { max_zip_upload_mb: 95 }`, /unknown key "limits_max\.max_zip_upload_mb"/],
+    [`${MIN}\nlimits_max: { download_gb_per_day: 10 }`, /unknown key "limits_max\.download_gb_per_day"/],
+  ])('refuses %#', (text, re) => {
+    expect(refusal(text)).toMatch(re);
+  });
+
+  it('cloudConfigProblem holds a configuration built in code to the same bounds', () => {
+    const c = parse(MIN);
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, maxZipUploadMb: 96 } })).toMatch(/max_zip_upload_mb/);
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, maxZipUploadMb: 0 } })).toMatch(/max_zip_upload_mb/);
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, downloadGbPerDay: 1001 } })).toMatch(/download_gb_per_day/);
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, downloadGbPerDay: 0.5 } })).toMatch(/download_gb_per_day/);
+    expect(cloudConfigProblem({ ...c, limits: { ...c.limits, maxZipUploadMb: 95, downloadGbPerDay: 10 } })).toBeNull();
+  });
+
+  it('the defaults are the shared constants (zipRules.ts)', () => {
+    expect(MAX_ZIP_UPLOAD_MB).toBe(95);
+    expect(DEFAULT_DOWNLOAD_GB_PER_DAY).toBe(10);
+    expect(MAX_DOWNLOAD_GB_PER_DAY).toBe(1000);
   });
 });

@@ -19,6 +19,7 @@ import { Markdown } from '../components/Markdown';
 import { useUi } from '../state/ui';
 import { useStore } from '../state/store';
 import { useTerminalShellPref } from '../state/terminalShell';
+import { useLauncher } from '../launcher/state';
 import {
   bootTutorial,
   dismissInvitation,
@@ -605,7 +606,9 @@ function RunningTutorial() {
   // the connect step's commands follow the remembered Windows shell (state/terminalShell.ts): a new view
   // re-renders the card when the user switches it
   const windowsShell = useTerminalShellPref((s) => s.windows);
-  const view = useMemo<StoreView>(() => ({ graphs, selection, server }), [graphs, selection, server, windowsShell]);
+  // *(M7, zip; spec §11.6)* the connect step's trust sentence follows the launcher's imported agent files (hosted)
+  const agentFiles = useLauncher((s) => s.agentFiles);
+  const view = useMemo<StoreView>(() => ({ graphs, selection, server }), [graphs, selection, server, windowsShell, agentFiles]);
   const steps = tutorialSteps();
   const step = steps[index] ?? null;
   const motion = !useMediaQuery('(prefers-reduced-motion: reduce)', { noSsr: true });

@@ -4,6 +4,7 @@
  * `CloudConfig`, a manual clock, and `invokeRoute` (calls a `GatewayRoute` the way the gateway core's router does,
  * with a recording response). Never imported by production code.
  */
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { GitPullResult, GitRemoteInfo } from '../../shared/api';
@@ -30,6 +31,7 @@ import type {
   SupervisorClient,
   SupervisorProject,
   SupervisorStartOptions,
+  SupervisorZipCreate,
   UserProfile,
   UserStore,
   UserTokenVault,
@@ -38,7 +40,9 @@ import type {
   WsdApi,
   WsdStatusRow,
 } from '../contracts';
+import { ZipWorkspaceError } from '../contracts';
 import { HttpError, sendHttpError } from '../gateway/respond';
+import { ZIP_DOWNLOAD_LIMITS } from '../../shared/zipRules';
 
 const GIB = 1024 ** 3;
 
@@ -348,7 +352,27 @@ export interface FakeSupervisor extends SupervisorClient {
     pull?: (slug: string, branch: string, bundle: Buffer) => Promise<unknown>;
     importBundle?: (slug: string, branch: string, bundle: Buffer) => Promise<unknown>;
     usage?: () => Promise<unknown>;
+    /*
+     * *(M7, zip; spec §13.15)* Project archives. Each hook replaces the default answer (an answer is untrusted: the
+     * gateway checks it); throw a `ZipWorkspaceError` (with a `refusal`) for a refusal, a `FakeHttpFailure` for others.
+     */
+    /** GET /control/zip: default true (`preZip`: false, a supervisor without the zip routes). */
+    zipProbe?: () => Promise<boolean>;
+    /** The download check (default `defaultZipCheck()`; e.g. one that reports `bytes: 0` for a large stream). */
+    zipCheck?: (slug: string, signal?: AbortSignal) => Promise<unknown>;
+    /** The `.zip` stream (default a few bytes; `generatedStream` for large ones, `heldStream` for stalls and cuts). */
+    zip?: (slug: string, o: { history: boolean; folder: string }, signal: AbortSignal) => Promise<Readable>;
+    /** Saving an upload (default: drains and counts the body without keeping it, `uploads`). */
+    saveUpload?: (body: Readable, bytes: number, signal: AbortSignal) => Promise<unknown>;
+    /**
+     * Before a project from an uploaded `.zip` is made (a slow unpack, or a refusal): a value it returns is the answer
+     * (after the project is made); undefined → the default answer.
+     */
+    createFromZip?: (r: SupervisorZipCreate, signal?: AbortSignal) => Promise<unknown>;
   };
+  /** *(M7, zip)* The uploads saved (bytes counted and hashed, never kept) and the stream requests. */
+  uploads: { upload: string; bytes: number; sha256: string; claimed: boolean }[];
+  zipRequests: { slug: string; history: boolean; folder: string }[];
   pulled: { slug: string; branch: string; bytes: Buffer }[];
   imported: { slug: string; branch: string; bytes: Buffer }[];
   tracking: { slug: string; branch: string; sha: string }[];
@@ -361,7 +385,64 @@ async function drain(r: Readable): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {}): FakeSupervisor {
+/** *(M7, zip)* The fake's default download check: 3 files, 3 KB; history 10 entries, 5 KB. */
+export function defaultZipCheck(): Record<string, unknown> {
+  return { tree: { entries: 3, bytes: 3000 }, history: { entries: 10, bytes: 5000 }, limits: { ...ZIP_DOWNLOAD_LIMITS } };
+}
+
+/**
+ * *(M7, zip)* A stream of `bytes` bytes made as it is read (one buffer reused: a 1.5 GB stream holds `chunk` bytes), so a
+ * test can stream gigabytes; `onRead(total)` after each chunk; destroyed when `signal` aborts.
+ */
+export function generatedStream(bytes: number, o: { chunk?: number; signal?: AbortSignal; onRead?: (sent: number) => void } = {}): Readable {
+  const chunk = Buffer.alloc(o.chunk ?? 1024 * 1024, 0x5a);
+  let sent = 0;
+  const r = new Readable({
+    highWaterMark: chunk.length,
+    read() {
+      if (sent >= bytes) return void this.push(null);
+      const n = Math.min(chunk.length, bytes - sent);
+      sent += n;
+      this.push(n === chunk.length ? chunk : chunk.subarray(0, n));
+      o.onRead?.(sent);
+    },
+  });
+  o.signal?.addEventListener('abort', () => r.destroy(), { once: true });
+  return r;
+}
+
+/**
+ * *(M7, zip)* A stream the test drives: `push(bytes)` sends, `end()` ends, `fail()` breaks it (an upstream cut),
+ * nothing sent → silent. `aborted` turns true when the reader gave up (the gateway's request closed).
+ */
+export function heldStream(signal?: AbortSignal): { stream: Readable; push(b: Buffer | number): void; end(): void; fail(): void; readonly aborted: boolean } {
+  let aborted = false;
+  const stream = new Readable({ read() {} });
+  signal?.addEventListener(
+    'abort',
+    () => {
+      aborted = true;
+      stream.destroy();
+    },
+    { once: true },
+  );
+  return {
+    stream,
+    push: (b) => void stream.push(typeof b === 'number' ? Buffer.alloc(b, 0x41) : b),
+    end: () => void stream.push(null),
+    fail: () => void stream.destroy(new Error('the workspace went away')),
+    get aborted() {
+      return aborted;
+    },
+  };
+}
+
+export interface FakeSupervisorOptions {
+  /** *(M7, zip)* A supervisor older than project archives: `zipProbe` false, every zip route a 404 without a code. */
+  preZip?: boolean;
+}
+
+export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {}, fo: FakeSupervisorOptions = {}): FakeSupervisor {
   const projectsBySlug = new Map<string, FakeProject>(
     Object.entries(initial).map(([slug, p]) => [slug, { running: false, token: token43(slug), ...p }]),
   );
@@ -385,6 +466,8 @@ export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {
     imported: [],
     tracking: [],
     emptied: 0,
+    uploads: [],
+    zipRequests: [],
     async projects() {
       s.calls.push({ method: 'projects', args: [] });
       if (s.hooks.projects) return (await s.hooks.projects()) as SupervisorProject[];
@@ -496,6 +579,60 @@ export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {
     },
     async shutdown() {
       s.calls.push({ method: 'shutdown', args: [] });
+    },
+    async zipProbe() {
+      s.calls.push({ method: 'zipProbe', args: [] });
+      if (s.hooks.zipProbe) return s.hooks.zipProbe();
+      return !fo.preZip;
+    },
+    async zipCheck(slug, signal) {
+      s.calls.push({ method: 'zipCheck', args: [slug] });
+      if (fo.preZip) throw new ZipWorkspaceError('outdated', 404);
+      if (s.hooks.zipCheck) return (await s.hooks.zipCheck(slug, signal)) as Awaited<ReturnType<NonNullable<SupervisorClient['zipCheck']>>>;
+      if (!projectsBySlug.has(slug)) throw new ZipWorkspaceError('not-found', 404);
+      return defaultZipCheck() as unknown as Awaited<ReturnType<NonNullable<SupervisorClient['zipCheck']>>>;
+    },
+    async zip(slug, o, signal) {
+      s.calls.push({ method: 'zip', args: [slug, structuredClone(o)] });
+      s.zipRequests.push({ slug, history: o.history, folder: o.folder });
+      if (fo.preZip) throw new ZipWorkspaceError('outdated', 404);
+      if (s.hooks.zip) return s.hooks.zip(slug, o, signal);
+      if (!projectsBySlug.has(slug)) throw new ZipWorkspaceError('not-found', 404);
+      const r = Readable.from([Buffer.from(`PK\u0003\u0004 ${o.folder}/ of ${slug}${o.history ? ' with history' : ''}`)]);
+      signal.addEventListener('abort', () => r.destroy(), { once: true });
+      return r;
+    },
+    async saveUpload(body, bytes, signal) {
+      s.calls.push({ method: 'saveUpload', args: [bytes] });
+      if (fo.preZip) {
+        body.destroy();
+        throw new ZipWorkspaceError('outdated', 404);
+      }
+      if (s.hooks.saveUpload) return (await s.hooks.saveUpload(body, bytes, signal)) as { upload: string; bytes: number };
+      const hash = createHash('sha256');
+      let n = 0;
+      for await (const c of body) {
+        n += (c as Buffer).length;
+        hash.update(c as Buffer);
+        if (n > bytes) throw new FakeHttpFailure(413, 'too large', 'zip-too-large');
+      }
+      if (n !== bytes) throw new FakeHttpFailure(400, 'the body ended early', 'upload-failed');
+      const upload = `upload-${String(s.uploads.length).padStart(6, 'a')}`.slice(0, 13);
+      s.uploads.push({ upload, bytes: n, sha256: hash.digest('hex'), claimed: false });
+      return { upload, bytes: n };
+    },
+    async createFromZip(r, signal) {
+      s.calls.push({ method: 'createFromZip', args: [structuredClone(r)] });
+      if (fo.preZip) throw new ZipWorkspaceError('outdated', 404);
+      const answer = s.hooks.createFromZip ? await s.hooks.createFromZip(r, signal) : undefined;
+      const up = s.uploads.find((u) => u.upload === r.upload);
+      if (up && !s.hooks.createFromZip) {
+        if (up.claimed) throw new ZipWorkspaceError('bad-request', 400);
+        up.claimed = true;
+      }
+      if (projectsBySlug.has(r.slug)) throw new ZipWorkspaceError('exists', 409);
+      projectsBySlug.set(r.slug, { name: r.name?.trim() || r.slug, running: false, token: token43(r.slug) });
+      return (answer ?? sp(r.slug)) as Awaited<ReturnType<NonNullable<SupervisorClient['createFromZip']>>>;
     },
   };
   return s;
@@ -647,6 +784,10 @@ export interface InvokeOptions {
   body?: unknown;
   project?: ProjectRecord;
   clientIp?: string;
+  /** Request headers (lower-case names). */
+  headers?: Record<string, string>;
+  /** A raw body (routes with `body: 'raw'` read `req` themselves). */
+  rawBody?: Buffer | Readable;
 }
 
 /** Find the route like the core's router (method + path pattern + scope) and run it; HttpError → ApiError answer. */
@@ -669,9 +810,13 @@ export async function invokeRoute(routes: GatewayRoute[], o: InvokeOptions): Pro
     sendHttpError(res, new HttpError(404, 'not found'));
     return done;
   }
-  const req = Readable.from([]) as unknown as IncomingMessage;
+  const raw = o.rawBody === undefined ? Readable.from([]) : Buffer.isBuffer(o.rawBody) ? Readable.from([o.rawBody]) : o.rawBody;
+  const req = raw as unknown as IncomingMessage;
   (req as { method?: string }).method = o.method;
-  (req as { headers?: Record<string, string> }).headers = {};
+  (req as { headers?: Record<string, string> }).headers = { ...o.headers };
+  // like an IncomingMessage: complete once the body was read to its end
+  (req as { complete?: boolean }).complete = false;
+  raw.once('end', () => ((req as { complete?: boolean }).complete = true));
   try {
     await route.handle({
       req,

@@ -7,7 +7,7 @@ import { useStore } from '../state/store';
 import { resetTerminalShellForTests } from '../state/terminalShell';
 import { resetUiForTests } from '../state/ui';
 import { resetWorkbenchForTests } from '../state/workbench';
-import { flushPromises, makeProject, makeServerState } from '../test/fixtures';
+import { flushPromises, makeHosted, makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { AgentLauncher, AgentTerminalButton } from './AgentLauncher';
 import { LAUNCH_OPEN_TIMEOUT_MS, LAUNCH_SLOW_HELLO_MS, OPENCODE_TYPE_PROMPT, loadChoice, saveChoice } from './model';
@@ -683,5 +683,157 @@ describe('AgentLauncher — a ready CLI that needs a sign-in (M7, spec §11.7 ho
     renderLauncher();
     await screen.findByRole('button', { name: /Start Claude Code/ });
     expect(screen.queryByTestId('launcher-sign-in')).toBeNull();
+  });
+});
+
+// *(M7, zip; spec §11.6 Imported agent files, §13.15 Agent files)* hosted pages only, while the record exists
+describe('AgentLauncher — imported agent files (hosted, spec §11.6)', () => {
+  const FILES = { changed: ['.claude/settings.json', '.mcp.json', 'AGENTS.md', 'tools/cmd/x‮', 'opencode.json', 'process/a.md'], count: 9, source: 'upload' as const };
+  /** Today's local notes, written out literally (not the module's constants): local mode must stay byte for byte. */
+  const LOCAL_TRUST_HTML = {
+    claude: '<b>The first time only:</b> Claude Code asks whether you trust this folder. It is your project, so in its terminal tab choose <b>Yes, I trust this folder</b> with the arrow keys, then press Enter.',
+    codex: '<b>The first time only:</b> Codex asks <i>Trust this folder?</i> It is your project, so in its terminal tab choose <b>1. Trust and continue</b> — that also turns on halugraph’s settings for Codex.',
+  };
+  let meta: HTMLMetaElement | null = null;
+  function hosted() {
+    meta = document.createElement('meta');
+    meta.setAttribute('name', 'halugraph-storage-scope');
+    meta.setAttribute('content', '1234567.p1');
+    document.head.appendChild(meta);
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: ROOT, terminal: { available: true }, hosted: makeHosted() }) }) });
+  }
+  afterEach(() => {
+    meta?.remove();
+    meta = null;
+  });
+  /** The launcher's requests: the availability (with `agentFiles` while `record` holds one) and the dismiss. */
+  function serveRecord(record: { current: unknown }) {
+    const seen: string[] = [];
+    const f = vi.fn(async (url: string, init?: RequestInit) => {
+      seen.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url.includes('/api/agents/agent-files/dismiss')) {
+        record.current = undefined;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ agents: [cli('claude'), cli('codex'), cli('opencode')], ...(record.current ? { agentFiles: record.current } : {}) }), { status: 200 });
+    });
+    setLauncherFetchForTests(f);
+    return seen;
+  }
+  const note = () => screen.getByTestId('launcher-agent-files');
+
+  it('Claude Code: the note replaces "It is your project" — where it came from, five escaped paths in code spans, "and N more"', async () => {
+    hosted();
+    serveRecord({ current: FILES });
+    renderLauncher();
+    await waitFor(() => expect(note()).toBeInTheDocument());
+    expect(note()).toHaveTextContent(
+      "This project was imported from a .zip with agent files that differ from halugraph's own: .claude/settings.json, .mcp.json, AGENTS.md, tools/cmd/x\\u{202E}, opencode.json, and 4 more. They decide what your agent may run without asking. Choose Yes, I trust this folder only if you trust them — for example, because you changed them yourself.",
+    );
+    expect([...note().querySelectorAll('code')].map((c) => c.textContent)).toEqual(['.claude/settings.json', '.mcp.json', 'AGENTS.md', 'tools/cmd/x\\u{202E}', 'opencode.json']);
+    expect(within(note()).getByText('Yes, I trust this folder').tagName).toBe('B');
+    expect(launcher()).not.toHaveTextContent(/It is your project/);
+    expect(screen.queryByTestId('launcher-trust')).toBeNull();
+    expect(within(note()).getByRole('button', { name: 'Hide this note' })).toHaveAttribute('data-testid', 'agent-files-dismiss');
+  });
+
+  it('Codex and OpenCode have their own words; from GitHub; OpenCode keeps its model note after it', async () => {
+    const user = userEvent.setup();
+    hosted();
+    serveRecord({ current: { ...FILES, source: 'github' } });
+    renderLauncher();
+    await waitFor(() => expect(note()).toBeInTheDocument());
+    await user.click(option(/Codex/));
+    expect(note()).toHaveTextContent('This project was imported from GitHub with agent files');
+    expect(note()).toHaveTextContent('Choose 1. Trust and continue only if you trust them');
+    expect(launcher()).not.toHaveTextContent(/It is your project/);
+    await user.click(option(/OpenCode/));
+    expect(note()).toHaveTextContent('OpenCode loads them as it starts, without asking, and they decide what it may run. Start it only if you trust them — for example, because you changed them yourself.');
+    expect(screen.getByTestId('launcher-trust')).toHaveTextContent('Before the first start:');
+    // the model note follows the agent-files note
+    expect(note().compareDocumentPosition(screen.getByTestId('launcher-trust')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('unknown: halugraph could not read which files differ', async () => {
+    hosted();
+    serveRecord({ current: { changed: [], count: 0, unknown: true } });
+    renderLauncher();
+    await waitFor(() => expect(note()).toBeInTheDocument());
+    expect(note()).toHaveTextContent("halugraph could not read which of this project's agent files differ from its own. They decide what your agent may run without asking.");
+    expect(note().querySelectorAll('code')).toHaveLength(0);
+  });
+
+  it('Hide this note sends the dismiss, looks again (?refresh=1), and the note goes', async () => {
+    const user = userEvent.setup();
+    hosted();
+    const record = { current: FILES as unknown };
+    const seen = serveRecord(record);
+    renderLauncher();
+    await waitFor(() => expect(note()).toBeInTheDocument());
+    await user.click(screen.getByTestId('agent-files-dismiss'));
+    await waitFor(() => expect(screen.queryByTestId('launcher-agent-files')).toBeNull());
+    const dismiss = seen.findIndex((x) => x === 'POST /api/agents/agent-files/dismiss');
+    expect(dismiss).toBeGreaterThanOrEqual(0);
+    expect(seen.slice(dismiss + 1)).toContainEqual('GET /api/agents/available?refresh=1');
+    expect(screen.getByTestId('launcher-trust')).toHaveTextContent('It is your project');
+  });
+
+  it('a failed dismiss says so and keeps the note', async () => {
+    const user = userEvent.setup();
+    hosted();
+    const f = vi.fn(async (url: string) =>
+      url.includes('/dismiss') ? new Response(JSON.stringify({ error: 'no' }), { status: 500 }) : new Response(JSON.stringify({ agents: [cli('claude')], agentFiles: FILES }), { status: 200 }),
+    );
+    setLauncherFetchForTests(f);
+    renderLauncher();
+    await waitFor(() => expect(note()).toBeInTheDocument());
+    await user.click(screen.getByTestId('agent-files-dismiss'));
+    const { useUi } = await import('../state/ui');
+    await waitFor(() => expect(useUi.getState().notifications.map((n) => n.message).join('\n')).toMatch(/Could not hide the note/));
+    expect(note()).toBeInTheDocument();
+  });
+
+  it.each(['claude', 'opencode'] as const)('Start (%s) starts at once — the note guards nothing; the progress repeats the note', async (agent) => {
+    const user = userEvent.setup();
+    hosted();
+    serveRecord({ current: FILES });
+    const launch = fakeLaunch();
+    renderLauncher();
+    await waitFor(() => expect(note()).toBeInTheDocument());
+    if (agent === 'opencode') await user.click(option(/OpenCode/));
+    await user.click(screen.getByRole('button', { name: agent === 'claude' ? 'Start Claude Code' : 'Start OpenCode' }));
+    await waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const progress = await screen.findByTestId('launcher-progress');
+    expect(within(progress).getByTestId('launcher-agent-files')).toBeInTheDocument();
+    expect(progress).not.toHaveTextContent(/It is your project/);
+  });
+
+  it('hosted without the field: today’s notes', async () => {
+    hosted();
+    serveRecord({ current: undefined });
+    renderLauncher();
+    await screen.findByRole('button', { name: 'Start Claude Code' });
+    await waitFor(() => expect(option(/Claude Code/)).toHaveTextContent('Ready'));
+    expect(screen.queryByTestId('launcher-agent-files')).toBeNull();
+    expect(screen.getByTestId('launcher-trust').innerHTML).toBe(LOCAL_TRUST_HTML.claude);
+  });
+
+  it('local mode with a forged field: the notes are byte for byte today’s (a literal copy), no Hide this note', async () => {
+    const user = userEvent.setup();
+    serveRecord({ current: FILES });
+    renderLauncher();
+    await waitFor(() => expect(option(/Claude Code/)).toHaveTextContent('Ready'));
+    expect(screen.queryByTestId('launcher-agent-files')).toBeNull();
+    expect(screen.queryByTestId('agent-files-dismiss')).toBeNull();
+    expect(screen.getByTestId('launcher-trust').innerHTML).toBe(LOCAL_TRUST_HTML.claude);
+    await user.click(option(/Codex/));
+    expect(screen.getByTestId('launcher-trust').innerHTML).toBe(LOCAL_TRUST_HTML.codex);
+    // and in the progress
+    await user.click(option(/Claude Code/));
+    await user.click(screen.getByRole('button', { name: 'Start Claude Code' }));
+    const progress = await screen.findByTestId('launcher-progress');
+    expect(within(progress).queryByTestId('launcher-agent-files')).toBeNull();
+    expect(progress.innerHTML).toContain(LOCAL_TRUST_HTML.claude);
   });
 });

@@ -11,9 +11,11 @@ import crypto from 'node:crypto';
 import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../../shared/api';
 import { isValidBranchName, isValidSlug, LOGIN_RE } from '../../shared/cloudNames';
 import type { HostedInfo } from '../../shared/types';
-import type { SupervisorActivity, SupervisorClient, SupervisorProject, SupervisorStartOptions } from '../contracts';
+import type { CloudZipPartSize } from '../../shared/cloudApi';
+import { AGENT_FILES_LIMITS, MAX_ZIP_UPLOAD_MB, ZIP_HISTORY_PROBLEMS, ZIP_SKIP_REASONS, asAgentFilesInfo, type ZipHistoryProblem, type ZipSkipReason } from '../../shared/zipRules';
+import type { SupervisorActivity, SupervisorClient, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
 
-export { WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
+export { WORKSPACE_KEY_HEADER, ZIP_CONTENT_TYPE } from '../../shared/cloudApi';
 
 /** `~/projects/<slug>/` (spec §13.1). */
 export const PROJECTS_DIR = 'projects';
@@ -61,7 +63,12 @@ export type SupervisorErrorCode =
   | 'template-too-large'
   | 'template-invalid'
   | 'timeout'
-  | 'full';
+  | 'full'
+  /** *(M7, zip)* a running import stopped by a shutdown; a third download stream of a supervisor. */
+  | 'cancelled'
+  | 'busy'
+  /** *(M7, zip)* `POST /control/projects/zip`: the upload is gone (swept, or the workspace restarted). */
+  | 'upload-missing';
 
 // ---------------------------------------------------------------------------
 // The workspace key
@@ -370,4 +377,56 @@ export function asStartOptions(v: unknown, slug: string): { ok: true; value: Sta
 /** A branch from a request or an answer (spec §13.8). */
 export function checkBranch(v: unknown): v is string {
   return typeof v === 'string' && isValidBranchName(v);
+}
+
+// ---------------------------------------------------------------------------
+// *(M7, zip; spec §13.15)* Project archives
+// ---------------------------------------------------------------------------
+
+/** The largest upload the supervisor saves (`POST /control/uploads`): `MAX_ZIP_UPLOAD_MB` MiB. */
+export const MAX_ZIP_UPLOAD_BYTES = MAX_ZIP_UPLOAD_MB * 1024 * 1024;
+/** A saved upload's id (`~/.halugraph-tmp/upload-XXXXXX`, `mkdtemp`'s six characters). */
+export const UPLOAD_ID_RE = /^upload-[A-Za-z0-9]{6}$/;
+/** A refusal of a zip route is JSON of at most this many bytes. */
+export const MAX_ZIP_REFUSAL_BYTES = 1024 * 1024;
+
+const isPathText = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 1024;
+
+function asPartSize(v: unknown): CloudZipPartSize | null {
+  return isObj(v) && isCount(v.entries) && isCount(v.bytes) ? { entries: v.entries, bytes: v.bytes } : null;
+}
+
+/**
+ * The supervisor's download check (`POST /control/projects/<slug>/zip/check`), untrusted: only known fields of the
+ * right types — numbers safe non-negative integers, `historyProblem` and every `why` one of their values, `skipped` and
+ * `agentFiles.changed` at most 20 paths of at most 1024 characters (`agentFiles` without `source`, the check has none).
+ * `tree` and `limits` are required, `history` null or a size; anything else wrong → null.
+ */
+export function asZipCheck(v: unknown): SupervisorZipCheck | null {
+  if (!isObj(v)) return null;
+  const tree = asPartSize(v.tree);
+  const limits = asPartSize(v.limits);
+  if (!tree || !limits) return null;
+  let history: CloudZipPartSize | null = null;
+  if (v.history !== null) {
+    history = asPartSize(v.history);
+    if (!history) return null;
+  }
+  const out: SupervisorZipCheck = { tree, history, limits };
+  if (typeof v.historyProblem === 'string' && (ZIP_HISTORY_PROBLEMS as readonly string[]).includes(v.historyProblem)) out.historyProblem = v.historyProblem as ZipHistoryProblem;
+  if (v.reflogsOmitted === true) out.reflogsOmitted = true;
+  if (Array.isArray(v.skipped)) {
+    const skipped: { path: string; why: ZipSkipReason }[] = [];
+    for (const s of v.skipped) {
+      if (skipped.length >= AGENT_FILES_LIMITS.listed) break;
+      if (isObj(s) && isPathText(s.path) && typeof s.why === 'string' && (ZIP_SKIP_REASONS as readonly string[]).includes(s.why)) skipped.push({ path: s.path, why: s.why as ZipSkipReason });
+    }
+    if (skipped.length > 0) out.skipped = skipped;
+  }
+  if (isCount(v.skippedCount)) out.skippedCount = Math.max(v.skippedCount, out.skipped?.length ?? 0);
+  else if (out.skipped) out.skippedCount = out.skipped.length;
+  if (isCount(v.windowsNames)) out.windowsNames = v.windowsNames;
+  const files = v.agentFiles === undefined ? null : asAgentFilesInfo(v.agentFiles);
+  if (files && files.count > 0 && !files.unknown) out.agentFiles = { changed: files.changed, count: files.count };
+  return out;
 }

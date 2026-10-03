@@ -648,3 +648,123 @@ describe('successful password sign-ins: 20 per login per 10 minutes (spec §13.3
     expect(s.size()).toBeLessThanOrEqual(3);
   });
 });
+
+describe('project archives (spec §13.15 Slots and budget): download, download-bytes and upload, peek and charge', () => {
+  const MIB_MB = (2 ** 20) / 1e6;
+
+  it('has the numbers of the spec: 20 downloads an hour, 10 GB a day in MB, 10 uploads an hour', () => {
+    expect(RATE_RULES.download.capacity).toBe(20);
+    expect(RATE_RULES.download.refillPerSec * 3600).toBeCloseTo(20);
+    expect(RATE_RULES['download-bytes'].capacity).toBe(10_000);
+    expect(RATE_RULES['download-bytes'].refillPerSec * 86_400).toBeCloseTo(10_000);
+    expect(RATE_RULES.upload.capacity).toBe(10);
+    expect(RATE_RULES.upload.refillPerSec * 3600).toBeCloseTo(10);
+  });
+
+  it('the three are keyed by the user id as given (not client IPs)', () => {
+    const rl = createRateLimiter(fakeClock());
+    for (let i = 0; i < 20; i++) expect(rl.take('download', '7').ok).toBe(true);
+    expect(rl.take('download', '7')).toEqual({ ok: false, retryAfterSec: 180 });
+    expect(rl.take('download', '8').ok).toBe(true);
+    for (let i = 0; i < 10; i++) expect(rl.take('upload', '7').ok).toBe(true);
+    expect(rl.take('upload', '7').ok).toBe(false);
+  });
+
+  it('the gateway sets download-bytes from download_gb_per_day through rules', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock, { rules: { 'download-bytes': { capacity: 1000, refillPerSec: 1000 / 86_400 } } });
+    expect(rl.peek!('download-bytes', '7', 1000)).toEqual({ ok: true });
+    expect(rl.peek!('download-bytes', '7', 1000.5)).toEqual({ ok: true }); // a cost above the capacity: the bucket is full
+    rl.charge!('download-bytes', '7', 1);
+    expect(rl.peek!('download-bytes', '7', 1000).ok).toBe(false);
+  });
+
+  it('peek never changes a bucket and agrees with take, before and after (seeded costs and clock steps)', () => {
+    const rng = makeRng(0x7a1b);
+    const clock = fakeClock();
+    const a = createRateLimiter(clock);
+    const b = createRateLimiter(clock);
+    for (let i = 0; i < 400; i++) {
+      const cost = rng.int(4000) + (rng.chance(0.3) ? 0.5 : 0);
+      clock.advance(rng.int(60_000));
+      // the same answers from a limiter that is only peeked many times and one that never is
+      const p1 = a.peek!('download-bytes', 'u', cost);
+      const p2 = a.peek!('download-bytes', 'u', cost);
+      expect(p2, `seed 0x7a1b step ${i}`).toEqual(p1);
+      const ta = a.take('download-bytes', 'u', cost);
+      const tb = b.take('download-bytes', 'u', cost);
+      expect(ta, `seed 0x7a1b step ${i}`).toEqual(p1);
+      expect(tb, `seed 0x7a1b step ${i}`).toEqual(ta);
+    }
+  });
+
+  it('peek of a key never seen creates nothing; take after many peeks still finds a full bucket', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock);
+    for (let i = 0; i < 1000; i++) expect(rl.peek!('download-bytes', `u${i}`, 10_000).ok).toBe(true);
+    expect(rl.size()).toBe(0);
+    for (let i = 0; i < 20; i++) expect(rl.take('download', 'x').ok).toBe(true);
+    expect(rl.peek!('download', 'x')).toEqual({ ok: false, retryAfterSec: 180 });
+    expect(rl.peek!('download', 'x', 0)).toEqual({ ok: true });
+  });
+
+  it('charge always takes, returns what is left, may go below zero; the refill pays the debt first', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock, { rules: { 'download-bytes': { capacity: 1000, refillPerSec: 1 } } });
+    const chunk = 64 * MIB_MB; // 67.108864 MB
+    let left = 1000;
+    for (let i = 0; i < 14; i++) {
+      const r = rl.charge!('download-bytes', '7', chunk);
+      left -= chunk;
+      expect(r.left).toBeCloseTo(left, 6);
+    }
+    expect(left).toBeLessThan(80);
+    const below = rl.charge!('download-bytes', '7', chunk);
+    expect(below.left).toBeCloseTo(left - chunk, 6);
+    expect(below.left).toBeLessThan(0);
+    // charging goes on whatever is left (a download already sent those bytes)
+    expect(rl.charge!('download-bytes', '7', 500).left).toBeCloseTo(left - chunk - 500, 6);
+    expect(rl.take('download-bytes', '7', 0).ok).toBe(false);
+    expect(rl.peek!('download-bytes', '7', 1).ok).toBe(false);
+    // the debt is paid back before anything passes again
+    const debt = -(left - chunk - 500);
+    clock.advance(Math.floor(debt * 1000) - 1000);
+    expect(rl.peek!('download-bytes', '7', 0).ok).toBe(false);
+    clock.advance(2_000);
+    expect(rl.peek!('download-bytes', '7', 0).ok).toBe(true);
+    clock.advance(1_000);
+    expect(rl.peek!('download-bytes', '7', 1).ok).toBe(true);
+    // never above the capacity, a charge of 0 changes nothing
+    clock.advance(10_000_000);
+    expect(rl.charge!('download-bytes', '7', 0).left).toBe(1000);
+  });
+
+  it('charge refuses a cost that is not a finite number ≥ 0 (a programming error)', () => {
+    const rl = createRateLimiter(fakeClock());
+    for (const cost of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => rl.charge!('download-bytes', '7', cost)).toThrow(RangeError);
+      expect(() => rl.peek!('download-bytes', '7', cost)).toThrow(RangeError);
+    }
+  });
+
+  it('peek and charge work at every level of a hierarchical bucket, like take', () => {
+    const clock = fakeClock();
+    const rl = createRateLimiter(clock);
+    // two clients of one IPv4 /24: their /24 aggregate holds 10 × 512 MiB of site-bytes
+    expect(rl.charge!('site-bytes', '198.51.100.1', 512).left).toBe(0);
+    expect(rl.peek!('site-bytes', '198.51.100.1', 1).ok).toBe(false);
+    expect(rl.peek!('site-bytes', '198.51.100.2', 512).ok).toBe(true);
+    // the aggregate went down by 512 too: nine more full clients spend it
+    for (let i = 3; i < 12; i++) rl.charge!('site-bytes', `198.51.100.${i}`, 512);
+    const agg = rl.peek!('site-bytes', '198.51.100.200', 1);
+    expect(agg.ok).toBe(false);
+    // left is the lowest level after the charge (what the next take would see): here the /24, not the address's own 502
+    expect(rl.charge!('site-bytes', '198.51.100.201', 10).left).toBe(-10);
+  });
+
+  it('a limiter without peek and charge (a test fake) is allowed by the contract: the caller treats peek as passing', () => {
+    const fake: Pick<ReturnType<typeof createRateLimiter>, 'take'> & { peek?: unknown; charge?: unknown } = { take: () => ({ ok: true }) };
+    expect(fake.peek).toBeUndefined();
+    expect(fake.charge).toBeUndefined();
+  });
+});

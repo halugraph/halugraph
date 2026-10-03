@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AlreadyRunningError, StartupError, startServer, type RunningServer, type StartOptions } from '../../server/server';
 import { removeTree } from '../../server/testSpawn';
+import { readAgentFilesRecord, removeAgentFilesRecord, writeAgentFilesRecord } from './agentFiles';
 import { hostedStartOptions, parseProjectServerSpec, runProjectServer } from './projectServer';
 import type { ProjectServerSpec } from './runner';
 
@@ -87,9 +88,23 @@ describe('the project-server spec (spec §13.1)', () => {
       uiDir: null,
       allowOrigins: ['https://halugraph.com'],
       maxAttachmentMb: 50,
-      hosted: { info: s.hosted, previewBaseUrl: s.previewBaseUrl, codexSandbox: 'none' },
+      hosted: { info: s.hosted, previewBaseUrl: s.previewBaseUrl, codexSandbox: 'none', agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord },
       log,
     });
+  });
+  it('(M7, zip) hands the project server the agent-files record: read and Hide this note (spec §11.6, §13.15)', async () => {
+    const parsed = parseProjectServerSpec(spec());
+    if (typeof parsed === 'string') throw new Error(parsed);
+    const hosted = hostedStartOptions(parsed, () => undefined).hosted!;
+    expect(hosted.agentFiles).toBe(readAgentFilesRecord);
+    expect(hosted.dismissAgentFiles).toBe(removeAgentFilesRecord);
+    const root = path.join(dir, 'p');
+    await fsp.mkdir(path.join(root, '.git'), { recursive: true });
+    expect(await hosted.agentFiles!(root)).toBeNull();
+    await writeAgentFilesRecord(root, { changed: ['.mcp.json'], count: 1 }, 'github');
+    expect(await hosted.agentFiles!(root)).toEqual({ changed: ['.mcp.json'], count: 1, source: 'github' });
+    await hosted.dismissAgentFiles!(root);
+    expect(await hosted.agentFiles!(root)).toBeNull();
   });
   it('passes the push mode on to startServer (auth: password: Push runs in the workspace, spec §13.8)', () => {
     const base = spec();
@@ -176,7 +191,8 @@ describe('runProjectServer', () => {
       err: () => undefined,
       forceExit: false,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    // the ready line comes after reading the spec file: waited for, never a fixed pause (a busy machine)
+    await vi.waitFor(() => expect(out).toHaveLength(1));
     expect(out).toEqual([JSON.stringify({ ready: { port: 41234, previewPort: 41235, terminalToken: TOKEN } })]);
     expect(opts).toMatchObject({ host: '127.0.0.1', port: 0, uiDir: null });
     await server.close();
@@ -184,8 +200,10 @@ describe('runProjectServer', () => {
   });
   it('stops on SIGTERM', async () => {
     const server = fakeServer();
-    const run = runProjectServer([await specFile(spec())], { start: async () => server, out: () => undefined, err: () => undefined, forceExit: false });
-    await new Promise((r) => setTimeout(r, 20));
+    const out: string[] = [];
+    const run = runProjectServer([await specFile(spec())], { start: async () => server, out: (l) => out.push(l), err: () => undefined, forceExit: false });
+    // the signal handlers are installed right after the ready line
+    await vi.waitFor(() => expect(out).toHaveLength(1));
     process.emit('SIGTERM', 'SIGTERM');
     expect(await run).toBe(0);
     expect(server.closeCalls).toBe(1);

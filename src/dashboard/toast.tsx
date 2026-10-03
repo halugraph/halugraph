@@ -2,6 +2,7 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Button, Snackbar } from '@mui/material';
 import { CloudApiError } from './api';
+import { SpanText } from './components';
 
 export type ToastSeverity = 'success' | 'info' | 'warning' | 'error';
 
@@ -75,8 +76,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               ) : undefined
             }
           >
-            {current.message}
-            {current.hint ? <div style={{ opacity: 0.85, marginTop: 2 }}>{current.hint}</div> : null}
+            <SpanText text={current.message} />
+            {current.hint ? (
+              <div style={{ opacity: 0.85, marginTop: 2 }}>
+                <SpanText text={current.hint} />
+              </div>
+            ) : null}
           </Alert>
         ) : undefined}
       </Snackbar>

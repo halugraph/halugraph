@@ -7,7 +7,7 @@ import path from 'node:path';
 import { makeRng } from '../../shared/testHelpers';
 import type { AclLoad } from '../contracts';
 import { parseWsdRequest } from '../wsd/protocol';
-import { ACL_LIMIT_MIN, aclEntryFingerprint, createAclSource, decideAcl, effectiveLimits, parseAcl, readAclFile, yamlProblemText } from './acl';
+import { ACL_LIMIT_MIN, aclEntryFingerprint, createAclSource, decideAcl, effectiveLimits, parseAcl, readAclFile, yamlProblemText, zipLimits } from './acl';
 import { hashPasswordSync, PASSWORD_ID_BASE } from './passwords';
 import { testConfig } from './testConfig';
 import { manualTimers } from './testTimers';
@@ -970,5 +970,29 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     expect(s.current()).toBe(last);
     expect(last).toMatchObject({ ok: true, acl: { users: [] } });
     s.close();
+  });
+});
+
+describe('project archives (spec §13.9, §13.15): site-wide limits, never ACL keys', () => {
+  it('an ACL entry with max_zip_upload_mb or download_gb_per_day is invalid (not an override)', () => {
+    expect(bad('version: 1\nusers:\n  - github: a\n    download_gb_per_day: 20\n').error).toMatch(/^4:5: unknown key "download_gb_per_day"/);
+    expect(bad('version: 1\nusers:\n  - github: a\n    max_zip_upload_mb: 50\n').error).toMatch(/^4:5: unknown key "max_zip_upload_mb"/);
+  });
+
+  it('zipLimits publishes both from cloud.yaml (bytes), the defaults when absent', () => {
+    expect(zipLimits(config)).toEqual({ maxZipUploadBytes: 95 * MIB, downloadBytesPerDay: 10e9 });
+    expect(zipLimits({ limits: { ...config.limits, maxZipUploadMb: 20, downloadGbPerDay: 1 } })).toEqual({ maxZipUploadBytes: 20 * MIB, downloadBytesPerDay: 1e9 });
+  });
+
+  it('effectiveLimits leaves them out: the decision goes to wsd, whose ensure_workspace takes exactly its own keys', () => {
+    const c = { ...config, limits: { ...config.limits, maxZipUploadMb: 20, downloadGbPerDay: 1 } };
+    const limits = effectiveLimits(c, {});
+    expect(limits).not.toHaveProperty('maxZipUploadBytes');
+    expect(limits).not.toHaveProperty('downloadBytesPerDay');
+    const line = JSON.stringify({ verb: 'ensure_workspace', user: 7, seq: 1, login: 'a', limits: { ...limits, tmpBytes: 1024 * 1024 }, version: '0.7.0-dev' });
+    expect(parseWsdRequest(line)).toMatchObject({ ok: true });
+    // what the gateway must never do: hand them to wsd
+    const wrong = JSON.stringify({ verb: 'ensure_workspace', user: 7, seq: 1, login: 'a', limits: { ...limits, ...zipLimits(c), tmpBytes: 1024 * 1024 }, version: '0.7.0-dev' });
+    expect(parseWsdRequest(wrong)).toMatchObject({ ok: false });
   });
 });

@@ -16,6 +16,11 @@
  *   A ready CLI's server hint (hosted sign-in; OpenCode: no `opencode.json`, older than checked, no model) shows
  *   above Start as text with code spans only.
  * - Terminals unavailable → only the manual instructions, with the reason.
+ * - *(M7, zip; spec §11.6 Imported agent files)* On a hosted page (`useHostedPage()`), while the server says the project
+ *   was imported with agent files that differ from halugraph's own (`agentFiles`), the notes under Start and in the
+ *   progress say so (`launcher-agent-files`, `agentFilesNote`) instead of "It is your project, so choose …", with
+ *   **Hide this note** (`agent-files-dismiss`). A note only: Start, Try again and the one-click paths are unchanged.
+ *   Locally the field is ignored and every text is exactly as before (`TRUST_NOTE`).
  */
 import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, CircularProgress, LinearProgress, Typography, type SxProps, type Theme } from '@mui/material';
@@ -35,6 +40,7 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
+import { useHostedPage } from '../cloud/hosted';
 import { SESSION_END_TEXT, useCloudSession } from '../cloud/session';
 import { AGENT_INSTRUCTION, AgentConnectCard } from '../components/AgentConnectCard';
 import { CopyButton } from '../components/CopyButton';
@@ -44,9 +50,11 @@ import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { monoFont } from '../theme';
 import {
+  AGENT_FILES_HIDE,
   AGENT_LABEL,
   CHOICE_LABEL,
   OPENCODE_MODEL_NOTE,
+  agentFilesNote,
   OPENCODE_TYPE_PROMPT,
   agentTerminals,
   cliStatus,
@@ -60,7 +68,7 @@ import {
   type LaunchPhase,
   type LauncherChoice,
 } from './model';
-import { dismissLaunch, openAgentTerminal, refreshAgents, startAgent, useAgentsAvailable, useAgentTerminals, useLauncher, useLauncherChoice } from './state';
+import { dismissAgentFiles, dismissLaunch, openAgentTerminal, refreshAgents, startAgent, useAgentsAvailable, useAgentTerminals, useLauncher, useLauncherChoice } from './state';
 
 export const LAUNCHER_MAX_WIDTH = 620;
 
@@ -105,6 +113,70 @@ const TRUST_NOTE: Record<AgentCli, ReactNode> = {
   ),
   opencode: <NoteText text={OPENCODE_MODEL_NOTE} />,
 };
+
+/** *(M7, zip; spec §11.6)* The imported agent files to warn about: on a hosted page only, while the server reports them. */
+function useImportedAgentFiles() {
+  const hostedPage = useHostedPage();
+  const files = useLauncher((s) => s.agentFiles);
+  return hostedPage ? files : null;
+}
+
+/**
+ * *(M7, zip)* The note that replaces "It is your project, so choose …" on a hosted page whose project was imported
+ * with agent files that differ from halugraph's own: the paths (escaped, from the untrusted workspace) as code spans,
+ * and **Hide this note**. OpenCode's model note follows it (in the trust-note slot, unchanged).
+ */
+function AgentFilesNote({ agent }: { agent: AgentCli }) {
+  const files = useImportedAgentFiles();
+  const dismissing = useLauncher((s) => s.dismissing);
+  if (!files) return null;
+  const n = agentFilesNote(agent, files);
+  return (
+    <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-agent-files">
+      <Typography variant="body2" component="div" sx={{ overflowWrap: 'anywhere' }}>
+        {n.lead}
+        {n.paths.map((p, i) => (
+          <span key={i}>
+            {i > 0 ? ', ' : ''}
+            <Box component="code" sx={(t) => ({ fontFamily: monoFont, fontSize: '0.92em', px: 0.5, py: 0.125, borderRadius: 0.5, bgcolor: alpha(t.palette.text.primary, 0.08) })}>
+              {p}
+            </Box>
+          </span>
+        ))}
+        {n.more > 0 ? `, and ${n.more} more` : ''}
+        {n.afterPaths}
+        {n.text}
+        {n.option ? <b>{n.option}</b> : null}
+        {n.end}
+      </Typography>
+      <Box>
+        <Button size="small" variant="outlined" data-testid="agent-files-dismiss" disabled={dismissing} onClick={() => void dismissAgentFiles()}>
+          {AGENT_FILES_HIDE}
+        </Button>
+      </Box>
+    </Note>
+  );
+}
+
+/**
+ * The note under Start and in the progress: the local `TRUST_NOTE` (byte for byte); *(M7, zip)* on a hosted page with
+ * imported agent files the agent-files note instead — and, for OpenCode, its model note after it.
+ */
+function TrustNoteSlot({ agent, testId }: { agent: AgentCli; testId?: string }) {
+  const files = useImportedAgentFiles();
+  const caption = (
+    <Typography data-testid={testId} variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
+      {TRUST_NOTE[agent]}
+    </Typography>
+  );
+  if (!files) return caption;
+  return (
+    <>
+      <AgentFilesNote agent={agent} />
+      {agent === 'opencode' ? caption : null}
+    </>
+  );
+}
 
 function statusText(status: CliStatus, info: AgentCliInfo | undefined): string {
   const v = info?.version ? ` · ${info.version}` : '';
@@ -465,11 +537,7 @@ function LaunchProgress({ onManual }: { onManual(): void }) {
           </Box>
         ))}
       </Box>
-      {(p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started') && !typePrompt && (
-        <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
-          {TRUST_NOTE[pending.agent]}
-        </Typography>
-      )}
+      {(p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started') && !typePrompt && <TrustNoteSlot agent={pending.agent} />}
       {typePrompt && !slow && (
         <Note tone="info" icon={<InfoOutlined />}>
           <TypePrompt testId="launcher-type-prompt" />
@@ -730,9 +798,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
               >
                 {connected || runningHere ? `Start another ${AGENT_LABEL[selectedCli]}` : `Start ${AGENT_LABEL[selectedCli]}`}
               </Button>
-              <Typography data-testid="launcher-trust" variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
-                {TRUST_NOTE[selectedCli]}
-              </Typography>
+              <TrustNoteSlot agent={selectedCli} testId="launcher-trust" />
             </Box>
           )}
 

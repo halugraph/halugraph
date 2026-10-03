@@ -84,8 +84,8 @@ takes you there; **Sign out** is at its top right. It has these cards:
 * **Projects** — every project with its size and its push target. **Open** opens one; **New project**
   and **New project from GitHub** start one ([Projects](#projects)). A project's **⋮** menu has
   **Rename…**, **Stop** (while it runs), **Preview link…**, **Published site…** (where your site offers
-  [publishing](#publishing)), **Push target…** and **Move to trash…**. A published project shows its public
-  address, and **default** marks your default site.
+  [publishing](#publishing)), **Download .zip…** ([Download .zip](#download-zip)), **Push target…** and
+  **Move to trash…**. A published project shows its public address, and **default** marks your default site.
 * **Workspace** — whether your workspace is running, since when, and its halugraph version; **Stop
   workspace** and **Restart workspace**.
 * **Storage** — how much of your disk is used (project files, compiles), the trash, and **Empty
@@ -94,7 +94,8 @@ takes you there; **Sign out** is at its top right. It has these cards:
   published and how much they hold, your default, and sites whose project is gone
   ([Publishing](#publishing)).
 * **Sessions** — where you are signed in, with **End** and **Sign out everywhere**.
-* **About your data** — what the person who runs halugraph.com can see, and that there are no backups.
+* **About your data** — what the person who runs halugraph.com can see, and that there are no backups:
+  Push or Download .zip is your backup.
 
 ## Projects
 
@@ -102,8 +103,9 @@ takes you there; **Sign out** is at its top right. It has these cards:
   characters (e.g. `night-synth`), and optionally a title and a description (what the app should
   become — the agent reads it). **Create** makes it; the project opens at
   `https://halugraph.com/<login>/night-synth/`.
-* When halugraph.com offers templates, **New project** also has a **Template** choice: **Empty project** (the
-  default — halugraph's starter files) or a ready-made project such as **haluworld**. A project made from a
+* **New project** asks what to **Start from**: **Empty project** (the default — halugraph's starter files), the
+  ready-made projects halugraph.com offers as templates, such as **haluworld**, or **Upload a .zip**
+  ([New project from a .zip](#new-project-from-a-zip)). A project made from a
   template is a copy of the template's repository with its whole history, but without a remote: your first
   **Push** asks where to send it (with GitHub, the push target picker). Copying takes a few seconds — the dialog
   shows the progress, and **Hide** lets it finish in the background (the Projects card shows it). If the template
@@ -121,6 +123,81 @@ takes you there; **Sign out** is at its top right. It has these cards:
   (`halugraph init ~/projects/my-idea`) shows up on the dashboard too.
 * Up to 20 projects, of which 4 can be open (running) at the same time; opening a fifth closes the one
   you used least recently (or, when all four are busy, asks which one to close).
+
+### Download .zip
+
+A project's **⋮ → Download .zip…** on the dashboard, and **File → Download project as .zip…** on the project
+page, save the project on your computer as `<name>-<yyyymmdd>-<hhmm>.zip` (the time in UTC), with one folder
+inside named the same.
+
+* On the project page, unsaved changes come first: *You have unsaved changes. The .zip holds what is saved.* —
+  **Download saved files** or **Save and download**.
+* The dialog counts the files first (*Counting files…* — on the dashboard *Starting your workspace…* while your
+  workspace is stopped), then says what the `.zip` holds: *The .zip holds your project's files except what git
+  ignores (node_modules, builds, runtime files).* — and how many files and how much, before compression.
+* **Include history (.git)** is on by default: *Every commit, branch and tag — also commits you undid (amend,
+  reset). The .zip is a complete git repository, without hooks and with only its remotes and branch settings
+  (passwords and tokens in remote addresses are removed).* Nothing your workspace wrote into `.git` — hooks,
+  other git settings, an unfinished rebase — comes along, so nothing from it runs on your computer when you use
+  git there. When a project has no history of its own (or it lives inside a larger repository) the box is off,
+  and the dialog says why. An undo log of branch moves (reflog) that is very large is left out; commits,
+  branches and tags stay complete.
+* **Left out, and listed:** a git repository inside the project (*a git repository of its own — push it
+  separately*), pipes and devices (*not a regular file*), and names that cannot be unpacked safely on other
+  systems. Names Windows cannot store (such as `a:b` or `con.txt`) are in the `.zip`; the dialog counts them,
+  because Windows skips or refuses them.
+* **Agent files:** when the project's agent files differ from halugraph's own, the dialog names them — they
+  decide what an agent may run without asking, on your computer too once you trust the unpacked folder
+  ([The agent in your workspace](#the-agent-in-your-workspace)).
+* **Download** starts an ordinary browser download: the browser shows its progress and saves the file.
+  A download holds at most 2 GB and 200 000 files (without history it may fit). You can start 20 downloads an
+  hour and download 10 GB a day, counted as the bytes arrive: a download that runs out of the day's amount
+  stops, and the browser reports it as failed. A download must also keep moving — at least 32 MB every 10
+  minutes (about 56 KB/s) — or it stops too
+  ([A download or an upload fails](troubleshooting.md#a-download-or-an-upload-fails-halugraphcom)).
+* **On Windows:** *To unpack it on Windows, extract it into a short folder such as C:\p — Windows refuses paths
+  over 260 characters.* Unpack it with Explorer's **Extract all** (right-click the `.zip`) or 7-Zip: `tar -xf` in a
+  terminal skips names with letters your Windows code page lacks (Chinese, emoji …). Before you open it with
+  halugraph, run `git config core.fileMode false` in the unpacked folder (the repository was made on Linux).
+
+To open it on your computer, unpack it and run `halugraph <folder>`; to bring it back to halugraph.com, upload it
+([New project from a .zip](#new-project-from-a-zip)).
+
+### New project from a .zip
+
+**New project → Start from → Upload a .zip** makes a new project from a `.zip` on your computer: one you saved
+with **Download .zip…**, or any `.zip` with a `.hlg` file at its top (or in its one folder, as GitHub's *Download
+ZIP* makes it). Nothing is uploaded into an existing project.
+
+* Choose **Upload a .zip**, then **Choose .zip…**. An empty **Project name** is filled from the file's name
+  (`my-synth-20261002-1200.zip` → `my-synth`, or `my-synth-2` when that name is taken). Leave the title and the
+  description empty to keep the `.zip`'s.
+* **Create** shows the steps in the dialog: *Starting your workspace…*, *Uploading <file>… 42 %*, *Unpacking
+  and checking <file>…*. Keep the page open until the upload is done: **Hide** waits for it (*Hide when the
+  upload is done*); after that the Projects card follows the rest. If something is wrong the dialog says why,
+  nothing is created, and **Create** tries again with the same file.
+* A `.zip` can be at most **95 MB** (a larger one is refused before it is sent) and must arrive within 15
+  minutes; it may hold 50 000 files and folders and unpack to 1 GB. Leave out `node_modules`, builds and other
+  generated folders — **Download .zip…** does. Larger projects: push them to GitHub and use **New project from
+  GitHub**.
+* **What comes along:** the files with their exec bits, symbolic links that stay inside the project, and — when
+  the `.zip` holds the `.git` folder — the history: commits, branches, tags and your uncommitted changes (staged
+  ones come back unstaged). **What does not:** files the `.zip`'s own `.gitignore` ignores and anything under
+  `node_modules` (reinstall dependencies with npm), the remote and every other setting of `.git/config`, hooks,
+  reflogs, remote-tracking branches and notes, file times. The new project has no remote: the first **Push** asks
+  where to send it.
+* halugraph checks the whole `.zip` before it writes a file: a damaged or password-protected `.zip`, a path that
+  leaves its folder, a symbolic link that points outside the project, a `.git` folder inside the project, or a
+  history it cannot use is refused. Names that differ only in letter case, or that Windows cannot store, are
+  kept; the dialog lists them as warnings when it is done (**Open** · **Close**). Hidden after the upload, the
+  Projects card keeps them at its top until you close them.
+* **Upload only a .zip you trust.** Its scripts and agent settings run when you or your agent use it. halugraph
+  compares its agent files — `.claude/`, `.codex/`, `.opencode/`, `CLAUDE.md`, `AGENTS.md`, `opencode.json`,
+  `.mcp.json`, `process/` and `tools/` — with its own; when they differ, the dialog ends with a warning that
+  names them, and the **Agent** panel shows a note until you press **Hide this note**
+  ([The agent in your workspace](#the-agent-in-your-workspace)). That check is only a hint: a `.zip` whose agent
+  files all match can still run code — through `agents/compiles/package.json` (the manual has the agent run
+  `npm install`), an `.npmrc`, the project's own scripts, or instructions hidden in its graphs.
 
 ## Your workspace
 
@@ -209,6 +286,16 @@ never puts any key of its own into your workspace:
 Sign-ins are kept in your workspace (`~/.claude`, `~/.codex`, `~/.local/share/opencode`), so you do
 this once.
 
+**A project imported with different agent files.** When a project came from a `.zip` (or from GitHub) with
+agent files that differ from halugraph's own, the **Agent** panel says so where it usually says *It is your
+project*: *This project was imported from a .zip with agent files that differ from halugraph's own:* and up to
+five of them. *They decide what your agent may run without asking. Choose **Yes, I trust this folder** only if
+you trust them — for example, because you changed them yourself.* (Codex: **1. Trust and continue**; OpenCode
+asks nothing and loads them as it starts, so the note says to start it only if you trust them.) Tutorial step 10
+sends you to that note too. **Hide this note** removes it for this project once you have looked. The note
+informs, it does not stop anything: **Start** works as always — and files that match halugraph's own do not make
+a project safe either ([New project from a .zip](#new-project-from-a-zip)).
+
 ## Push targets and the GitHub App
 
 On halugraph.com, **Push** sends a project to **one GitHub repository** you choose for it — its push
@@ -280,6 +367,8 @@ and revoke it when the demo is over.
 | projects | 20, of which 4 open at the same time |
 | one attachment | 50 MB |
 | published sites | 10, each up to 100 MB and 5000 files (where your site offers publishing) |
+| upload a .zip | 95 MB, 50 000 files and folders, sent within 15 minutes; 10 an hour |
+| download .zip | 2 GB and 200 000 files each; 20 an hour and 10 GB a day |
 
 The network speed counts what your workspace downloads and uploads on the internet — package installs, git,
 your agent — not the editor, previews or downloads from the dashboard, which stay fast. A new limit applies
@@ -426,8 +515,9 @@ offline and it cannot publish until they **Unblock** it.
   agents' sign-ins. Do not keep anything there you would not show them.
 * Administrators can see your disk use and stop your workspace, but halugraph gives them no way to open
   your projects, terminals or files from the app.
-* **halugraph.com keeps no backups — Push is your backup.** Push your projects to GitHub regularly; a
-  project that only lives in your workspace is lost if the disk is.
+* **halugraph.com keeps no backups — Push or Download .zip is your backup.** Push your projects to GitHub
+  regularly, or download them ([Download .zip](#download-zip)); a project that only lives in your workspace is
+  lost if the disk is.
 * When your invitation is withdrawn the page says **Your access was removed**: your workspace stops,
   your data stays.
 

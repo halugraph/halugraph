@@ -760,7 +760,7 @@ describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
     git.resetGitForTests();
   });
 
-  it('File menu: Push after Save; Dashboard and Restart workspace only in the cloud, without a dangling divider locally', async () => {
+  it('File menu: Push after Save; Download .zip, Dashboard and Restart workspace only in the cloud, without a dangling divider locally', async () => {
     const { fixtures, menus } = await load();
     const file = MENUS.find((m) => m.id === 'file')!;
     expect(file.items.indexOf('git.push')).toBe(file.items.indexOf('file.saveWithMessage') + 1);
@@ -768,11 +768,27 @@ describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
     const local = menus.shownMenuItems(file.items, byId);
     expect(local).not.toContain('cloud.dashboard');
     expect(local).not.toContain('cloud.restartWorkspace');
+    expect(local).not.toContain('cloud.downloadZip');
     expect(local[local.length - 1]).toBe('attachments.cleanup');
+    // *(M7, zip)* local mode's File menu is exactly what it was before Download .zip (spec §13.15: cloud only)
+    expect(local).toEqual([
+      'file.newGraph',
+      'file.newAppGraph',
+      'file.newNodeType',
+      DIVIDER,
+      'file.quickOpen',
+      'file.openMain',
+      DIVIDER,
+      'file.save',
+      'file.saveWithMessage',
+      'git.push',
+      DIVIDER,
+      'attachments.cleanup',
+    ]);
     expect(isCommandEnabled(getCommand('cloud.dashboard')!)).toBe(false);
     useStore.setState({ server: fixtures.makeServerState({ project: fixtures.makeProject({ hosted: fixtures.makeHosted() }) }) });
     const cloud = menus.shownMenuItems(file.items, byId);
-    expect(cloud.slice(-3)).toEqual([DIVIDER, 'cloud.dashboard', 'cloud.restartWorkspace']);
+    expect(cloud.slice(-4)).toEqual([DIVIDER, 'cloud.downloadZip', 'cloud.dashboard', 'cloud.restartWorkspace']);
     expect(isCommandEnabled(getCommand('cloud.dashboard')!)).toBe(true);
     expect(getCommand('cloud.dashboard')!.title).toBe('Dashboard');
   });
@@ -802,7 +818,9 @@ describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
     const usage = await import('../cloud/usage');
     const publish = await import('../cloud/publish');
     const file = MENUS.find((m) => m.id === 'file')!;
-    expect(file.items.indexOf('cloud.publish')).toBe(file.items.indexOf('cloud.dashboard') - 1);
+    // *(M7, zip)* Publish…, then Download project as .zip…, then Dashboard
+    expect(file.items.indexOf('cloud.publish')).toBe(file.items.indexOf('cloud.downloadZip') - 1);
+    expect(file.items.indexOf('cloud.downloadZip')).toBe(file.items.indexOf('cloud.dashboard') - 1);
     expect(getCommand('cloud.publish')).toMatchObject({ title: 'Publish…', category: 'File' });
     expect(getCommand('cloud.publish')!.keys).toBeUndefined();
     const byId = new Map(getCommands().map((c) => [c.id, c]));
@@ -813,7 +831,7 @@ describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
       useStore.setState({ server: fixtures.makeServerState({ project: fixtures.makeProject({ hosted: fixtures.makeHosted({ publishUrl: 'https://skmp.halugraph.cc/my-synth/' }) }) }) });
       expect(menus.shownMenuItems(file.items, byId)).not.toContain('cloud.publish'); // HostedInfo alone never decides
       usage.useCloudMe.setState({ me: fixtures.makeCloudMe({ publish: info }), error: null });
-      expect(menus.shownMenuItems(file.items, byId).slice(-4)).toEqual([DIVIDER, 'cloud.publish', 'cloud.dashboard', 'cloud.restartWorkspace']);
+      expect(menus.shownMenuItems(file.items, byId).slice(-5)).toEqual([DIVIDER, 'cloud.publish', 'cloud.downloadZip', 'cloud.dashboard', 'cloud.restartWorkspace']);
       expect(isCommandEnabled(getCommand('cloud.publish')!)).toBe(true);
       await runCommand('cloud.publish');
       expect(publish.usePublish.getState().open).toBe(true);
@@ -832,6 +850,37 @@ describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
       session.resetCloudSessionForTests();
       usage.resetCloudMeForTests();
       publish.resetPublishForTests();
+    }
+  });
+
+  it('(M7, zip; spec §13.15) cloud.downloadZip "Download project as .zip…": no key, hosted pages only (the meta or hosted), off after the session ended', async () => {
+    const { fixtures, menus } = await load();
+    const session = await import('../cloud/session');
+    const file = MENUS.find((m) => m.id === 'file')!;
+    const byId = new Map(getCommands().map((c) => [c.id, c]));
+    const cmd = getCommand('cloud.downloadZip')!;
+    expect(cmd).toMatchObject({ title: 'Download project as .zip…', category: 'File' });
+    expect(cmd.keys).toBeUndefined();
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'halugraph-storage-scope');
+    meta.setAttribute('content', '1234567.p1');
+    try {
+      // local: no storage-scope meta, no hosted → invisible (menus, palette, keys)
+      expect(menus.shownMenuItems(file.items, byId)).not.toContain('cloud.downloadZip');
+      expect(isCommandEnabled(cmd)).toBe(false);
+      // the gateway's meta alone (the project not loaded yet, or hosted left out by the workspace) → visible
+      document.head.appendChild(meta);
+      expect(menus.shownMenuItems(file.items, byId)).toContain('cloud.downloadZip');
+      expect(isCommandEnabled(cmd)).toBe(true);
+      meta.remove();
+      useStore.setState({ server: fixtures.makeServerState({ project: fixtures.makeProject({ hosted: fixtures.makeHosted() }) }) });
+      expect(menus.shownMenuItems(file.items, byId)).toContain('cloud.downloadZip');
+      expect(isCommandEnabled(cmd)).toBe(true);
+      session.reportSessionEnd('signed-out');
+      expect(isCommandEnabled(cmd)).toBe(false);
+    } finally {
+      meta.remove();
+      session.resetCloudSessionForTests();
     }
   });
 

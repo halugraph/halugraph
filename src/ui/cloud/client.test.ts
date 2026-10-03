@@ -208,6 +208,39 @@ describe('cloud client (the gateway API, spec §13.2)', () => {
     });
   });
 
+  /** *(M7, zip; spec §13.15 Download .zip)* the check and the mint; the download itself is a navigation, never fetched. */
+  describe('Download .zip (spec §13.15)', () => {
+    const check = { file: 'my-synth-20261002-1200.zip', tree: { entries: 3, bytes: 10 }, history: null, historyProblem: 'no-git', limits: { entries: 200_000, bytes: 2_000_000_000 } };
+
+    it('downloadCheck(slug) POSTs {} to downloadCheck; download(slug, {history}) POSTs only {history} to download', async () => {
+      const { calls, fetchImpl } = mockFetch([{ body: check }, { body: { url: '/_/api/downloads/abc', file: 'x.zip' } }, { body: { url: '/_/api/downloads/def', file: 'y.zip' } }]);
+      const c = createCloudClient({ fetch: fetchImpl });
+      await expect(c.downloadCheck('my-synth')).resolves.toEqual(check);
+      await expect(c.download('my-synth', { history: true, extra: 1 } as never)).resolves.toEqual({ url: '/_/api/downloads/abc', file: 'x.zip' });
+      await c.download('a b', { history: false });
+      expect(calls[0]).toMatchObject({ url: '/_/api/projects/my-synth/download/check', method: 'POST', body: {}, credentials: 'same-origin' });
+      expect(calls[1]).toMatchObject({ url: '/_/api/projects/my-synth/download', method: 'POST', body: { history: true } });
+      expect(calls[2]).toMatchObject({ url: '/_/api/projects/a%20b/download', body: { history: false } });
+      for (const call of calls) expect(call.headers['content-type']).toBe('application/json');
+      expect(CLOUD_ROUTES.downloadCheck).toBe('POST /_/api/projects/<slug>/download/check');
+      expect(CLOUD_ROUTES.download).toBe('POST /_/api/projects/<slug>/download');
+    });
+
+    it('a refusal keeps the gateway’s words, code and hint; a 401 ends the session', async () => {
+      const onUnauthorized = vi.fn();
+      const { fetchImpl } = mockFetch([
+        { status: 409, body: { error: 'another download is still running', code: 'busy' } },
+        { status: 401, body: { error: 'signed out' } },
+      ]);
+      const c = createCloudClient({ fetch: fetchImpl, onUnauthorized });
+      const busy = (await c.download('a', { history: true }).catch((x: unknown) => x)) as ApiRequestError;
+      expect(busy).toBeInstanceOf(ApiRequestError);
+      expect([busy.status, busy.message, busy.code]).toEqual([409, 'another download is still running', 'busy']);
+      await c.downloadCheck('a').catch(() => {});
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('operationOf accepts {operation} or the operation itself, and refuses anything else', () => {
     const op = { id: 'x', kind: 'restart', state: 'running', startedAt: 't' };
     expect(operationOf({ operation: op })).toEqual(op);

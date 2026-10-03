@@ -1,0 +1,225 @@
+{
+ "v": 1,
+ "since": "d40f3a4",
+ "files": {
+  ".claude/settings.json": {
+   "ids": [
+    "4ffcde7e1a50557f732194fd4d6ff06f3a5e0af1",
+    "caabf46bf5471f5d1500be5f9faa81a509e66816",
+    "ed03c5f0729bdb88911f41e1d4af2134a6932ee1"
+   ]
+  },
+  ".codex/config.toml": {
+   "ids": [
+    "4794f0ce57c0c1e5020878ad2b364a9d1f8195ce",
+    "50e9e49a3d10f36d468e93fd12d246191e14b2bf"
+   ]
+  },
+  ".codex/rules/halugraph.rules": {
+   "ids": [
+    "c70820bcac6d243e57d7634df393d1e62f89a33c"
+   ]
+  },
+  ".mcp.json": {
+   "ids": [
+    "c658cd1371f654f0551f4551e2d69bfe93071174"
+   ]
+  },
+  "AGENTS.md": {
+   "folded": [
+    {
+     "id": "506b58daad43552fe99bdfa67791a77f51feff03",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
+     "id": "58e4b022f1521b3f9226e61e321d4e3d4e888817",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
+     "id": "58ff52bf33f2a588c68c9e247952bae8a8c3bd41",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
+     "id": "83dbdb0183784c6f32c2ef56c8fce8e909a007df",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
+     "id": "85488146b486bedde1e8048ac8168ae2e24871e7",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
+     "id": "acde1e8311ec83afdcc3993bcb1496429eadbd0d",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
+     "id": "b850763d187bfa7fc343d03f44922f69043b3c62",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    }
+   ]
+  },
+  "CLAUDE.md": {
+   "ids": [
+    "6cf3469990b4bcf891c1bed06880419ba5709489"
+   ]
+  },
+  "opencode.json": {
+   "ids": [
+    "155d14e2310d4b2d0f8dca28e8895c01bafc1f2e"
+   ]
+  },
+  "process/compile.md": {
+   "ids": [
+    "12a48236205dfc7ee080dad58fcf733d15a6f2c7",
+    "3f0c971dc98a6123c2cff16190e2ae9a7a47fd01",
+    "67f90340a1c4d51987ca34f882e1fac0ae7ecba2",
+    "7b529421cac7906a803c0fd54f18d226146f4b70",
+    "adca569f474b5b16ef5e8047cf27d49d846d5bcc",
+    "b77dbc183226aa6eb032bc446319e9bac141c30b",
+    "cb2f9f40ad86ea706c8f76ef573fa11e0e3d6004"
+   ]
+  },
+  "process/node-authoring.md": {
+   "ids": [
+    "51e2556c00a527b62b3d650719291d977331db42"
+   ]
+  },
+  "process/review.md": {
+   "ids": [
+    "8b9aa0746af0aefbc96083a6ee14e6e89efa0ed5"
+   ]
+  },
+  "process/templates/vite-app/README.md": {
+   "ids": [
+    "3d8a8c7954058669717bd51fdb20d292ffde9a08",
+    "af27ca2dbe571f04530cffacba553a4adf4228c4",
+    "ea58b6dc7b0071008318db39548633c27e5cf39d",
+    "fc41f03525356a3101235c2ac2384633c60bbad3"
+   ]
+  },
+  "process/templates/vite-app/index.html": {
+   "ids": [
+    "98d203bbbccce046d03ea94088113d8ad18eb626",
+    "bdfe33f74088ecb8e35e248d956e09d3778fd714"
+   ]
+  },
+  "process/templates/vite-app/package.json": {
+   "ids": [
+    "f312459d8af3afbe239af9751c68eb8f1c72e566"
+   ]
+  },
+  "process/templates/vite-app/src/graphs/examples/hello-button.ts": {
+   "ids": [
+    "48e8a43ee8aadc208ba8704a8471716882a7d021"
+   ]
+  },
+  "process/templates/vite-app/src/hlg-runtime.ts": {
+   "ids": [
+    "a6be3b3f706b81901dc072e81ca5fe9dd008c533"
+   ]
+  },
+  "process/templates/vite-app/src/main.ts": {
+   "ids": [
+    "34ef7ef1ef4eef04ec21d46096ca7e5b96a03eee",
+    "c750235e2121a7a5e6c3d31e202a292ea7c52b1d"
+   ]
+  },
+  "process/templates/vite-app/src/nodes/examples/hello-button/app.ts": {
+   "ids": [
+    "073d081cbf484b6f69efe5950974b769355c9ca6",
+    "a61afff75ca036290ede4cae60b7214d5d8f7b2a"
+   ]
+  },
+  "process/templates/vite-app/src/nodes/examples/hello-button/button1.ts": {
+   "ids": [
+    "998465d21195a71884d0caf2bd10f05a3748a0b7"
+   ]
+  },
+  "process/templates/vite-app/src/nodes/examples/hello-button/label1.ts": {
+   "ids": [
+    "a377ec62fd79ef86139b7bf6e2f8bfb3a2d7faa1"
+   ]
+  },
+  "process/templates/vite-app/src/style.css": {
+   "ids": [
+    "de6f98e8f3c27cf4f5947f1c86d6610e3faaa69b",
+    "f59c21bc61b33ecbfd751e134591f5f9fbfaca8d"
+   ]
+  },
+  "process/templates/vite-app/src/vite-env.d.ts": {
+   "ids": [
+    "23766d63e0676adfe2f15131987ff9765556162c"
+   ]
+  },
+  "process/templates/vite-app/tsconfig.json": {
+   "ids": [
+    "8dca8d8f370448a9f048f7c236c73bec53be8d3a"
+   ]
+  },
+  "process/templates/vite-app/vite.config.ts": {
+   "ids": [
+    "5f4ca3a915b7a82b92b99d2fd28e02adbd138251"
+   ]
+  },
+  "tools/cmd/halugraph-client": {
+   "ids": [
+    "45766f6f42e9c5ed004c91ea4265934e341139b9",
+    "c6896977eac4e83b41ee354abf22c671d398011a",
+    "dcc2d634fc9e71a0c31496504c2e043f0ffa5371",
+    "fe019eaa691834300b5d01eba6bcf8d7545a0db0"
+   ]
+  },
+  "tools/cmd/halugraph-client.cmd": {
+   "ids": [
+    "04ea328aaadf94925d6d6ebe391d6c003f43c829",
+    "c80c35b2876b9b02a2f52dc5ec6ec414164335d8"
+   ]
+  },
+  "tools/cmd/halugraph-mcp.mjs": {
+   "ids": [
+    "ea2e056815249d9b2c104f807bdf1653d03bbd7f"
+   ]
+  },
+  "tools/cmd/halugraph-picture.mjs": {
+   "ids": [
+    "28c65a8f11519d303f2775b57838251e7522929b"
+   ]
+  },
+  "tools/doc/halugraph-client.md": {
+   "ids": [
+    "3e51bcebb7567205324629056a8d87d406c17d87",
+    "5b6b31aab21724f01f3cb33b7810f6e57ce12d0d",
+    "602167f14272dd7ef236ef9fd7a128ef0e9fc364",
+    "8db38b86377336d72dfee1e0b40da967c21e84df",
+    "c112f79575bcc4546bb51b92f28831e38a22a70d",
+    "f8b0e41a55f6fae214f88206cd8d9d8f7c617fa0"
+   ]
+  },
+  "tools/doc/halugraph-mcp.md": {
+   "ids": [
+    "39748f4f42f968641b8cebcdb49c7af700c59332",
+    "6f42483ca64e79eb468895c7ff6833f5a6870876",
+    "bda25acb726188d685e3c30921bf3ec5d00c916f",
+    "f165b39682a9dfc2e1b8473255a6427cc1677bd3"
+   ]
+  },
+  "tools/doc/halugraph-picture.md": {
+   "ids": [
+    "e1167ef03b8c7fafa2b4839e4a91b5b92fc75165"
+   ]
+  }
+ }
+}

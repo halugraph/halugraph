@@ -33,6 +33,7 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
 5. **Verify**
    ```bash
    npx vitest run templates/                     # all template tests (the slash excludes src/server/templates.test.ts)
+   node scripts/agent-files-known.mjs            # (M7, zip) an agent file changed (AGENTS.md, CLAUDE.md, _claude/, _codex/, _mcp.json, opencode.json, process/, tools/cmd/, tools/doc/): regenerate the known ids (spec §13.15; agentFiles.test.ts fails until you do)
    npx tsc --noEmit -p templates/tsconfig.json   # must print nothing
    npm run test:py                               # when tools/ changed (client/tests; finds a working python on any OS)
    # on real Windows (WSL interop, spec §10) — when commands, the client or file handling changed:

@@ -175,15 +175,16 @@ export function SessionsCard({
 }
 
 /**
- * What the operator can see, and that Push is the backup. *(auth: password)* `github` false: Push goes to a remote the
- * user adds, with a git sign-in set up in the workspace — which the operator can read too (spec §13.8).
+ * What the operator can see, and that Push or Download .zip is the backup (*(M7, zip)* the owner's sentence, spec
+ * §13.9 Backups). *(auth: password)* `github` false: Push goes to a remote the user adds, with a git sign-in set up in
+ * the workspace — which the operator can read too (spec §13.8).
  */
 export function AboutCard({ host, github = true }: { host: string; github?: boolean }) {
   return (
     <Section title={DASH_LABELS.aboutData} testId="about">
       <Stack spacing={1}>
         <Typography sx={{ fontSize: 12.5 }}>
-          <strong>{host} keeps no backups — Push is your backup.</strong>{' '}
+          <strong>{host} keeps no backups — Push or Download .zip is your backup.</strong>{' '}
           {github ? 'Connect each project to a GitHub repository and push often.' : 'Push asks each project for a git remote the first time — push often.'}
         </Typography>
         {github ? (

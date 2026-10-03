@@ -7,6 +7,8 @@ import {
   isOwnPreviewOrigin,
   filterResponseHeaders,
   isScriptingType,
+  isZipUploadPath,
+  loggedPath,
   proxiedResponse,
   previewResponseHeaders,
   proxyPathProblem,
@@ -510,5 +512,67 @@ describe('checkPublicRequest (spec §13.3)', () => {
       expect(checkPublicRequest(facts({ isPage: true, ...(isPublicFile === undefined ? {} : { isPublicFile }), headers: cross }))).toMatchObject({ status: 403, audit: 'fetch-site-cross-site' });
       expect(checkPublicRequest(facts({ isPage: true, ...(isPublicFile === undefined ? {} : { isPublicFile }), headers: { ...cross, 'sec-fetch-site': 'same-origin' } }))).toBeNull();
     }
+  });
+});
+
+describe('project archives (spec §13.3, §13.15): the .zip upload PUT and the download GET', () => {
+  const facts = (over: Partial<RequestFacts> & { headers?: IncomingHttpHeaders }): RequestFacts => ({
+    method: 'GET',
+    headers: {},
+    publicOrigin: ORIGIN,
+    isAssetUpload: false,
+    isApi: true,
+    isPage: false,
+    upgrade: false,
+    ...over,
+  });
+
+  it('isZipUploadPath: exactly PUT /_/api/operations/<id>/upload (the gateway scope rest), in the spellings the router matches', () => {
+    expect(isZipUploadPath('PUT', '/api/operations/op_abc/upload')).toBe(true);
+    expect(isZipUploadPath('PUT', '/api/operations/op_abc/upload/')).toBe(true);
+    expect(isZipUploadPath('PUT', '/API/Operations/op_abc/UPLOAD')).toBe(true);
+    for (const [m, rest] of [
+      ['POST', '/api/operations/op_abc/upload'],
+      ['GET', '/api/operations/op_abc/upload'],
+      ['PUT', '/api/operations/op_abc'],
+      ['PUT', '/api/operations//upload'],
+      ['PUT', '/api/operations/op_abc/upload/x'],
+      ['PUT', '/api/projects/op_abc/upload'],
+      ['PUT', '/api/assets'],
+    ] as const) expect(isZipUploadPath(m, rest), `${m} ${rest}`).toBe(false);
+  });
+
+  it('the upload PUT: the exact Origin, and the type exactly application/zip (else 415: a form type can never upload)', () => {
+    const o = { origin: ORIGIN };
+    expect(checkPublicRequest(facts({ method: 'PUT', isZipUpload: true, headers: { ...o, 'content-type': 'application/zip' } }))).toBeNull();
+    expect(checkPublicRequest(facts({ method: 'PUT', isZipUpload: true, headers: { ...o, 'content-type': ' Application/ZIP ' } }))).toBeNull();
+    for (const t of [undefined, 'text/plain', 'multipart/form-data; boundary=x', 'application/x-www-form-urlencoded', 'application/json', 'application/zip; charset=binary', 'application/x-zip-compressed', 'application/octet-stream']) {
+      const r = checkPublicRequest(facts({ method: 'PUT', isZipUpload: true, headers: { ...o, ...(t ? { 'content-type': t } : {}) } }));
+      expect(r?.status, String(t)).toBe(415);
+    }
+    expect(checkPublicRequest(facts({ method: 'PUT', isZipUpload: true, headers: { 'content-type': 'application/zip' } }))?.status).toBe(403);
+    expect(checkPublicRequest(facts({ method: 'PUT', isZipUpload: true, headers: { origin: 'https://evil.example', 'content-type': 'application/zip' } }))?.status).toBe(403);
+    // a cross-site request is refused even with the right type and Origin header
+    expect(checkPublicRequest(facts({ method: 'PUT', isZipUpload: true, headers: { ...o, 'content-type': 'application/zip', 'sec-fetch-site': 'cross-site' } }))?.status).toBe(403);
+    // application/zip is the upload's type only: any other mutating request still needs JSON
+    expect(checkPublicRequest(facts({ method: 'POST', headers: { ...o, 'content-type': 'application/zip' } }))?.status).toBe(415);
+    expect(checkPublicRequest(facts({ method: 'PUT', isAssetUpload: true, headers: { ...o, 'content-type': 'application/zip' } }))).toBeNull();
+  });
+
+  it('the download GET /_/api/downloads/<token> is an API path: a same-origin navigation passes, a cross-site one is refused', () => {
+    const nav = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    expect(checkPublicRequest(facts({ headers: { ...nav, 'sec-fetch-site': 'same-origin' } }))).toBeNull();
+    expect(checkPublicRequest(facts({ headers: { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'empty', 'sec-fetch-site': 'same-origin' } }))).toBeNull();
+    for (const site of ['cross-site', 'same-site', 'none']) expect(checkPublicRequest(facts({ headers: { ...nav, 'sec-fetch-site': site } }))).toMatchObject({ status: 403, audit: `fetch-site-${site}` });
+  });
+});
+
+describe('loggedPath: a download link\'s token never reaches a log or audit line (spec §13.10, §13.15)', () => {
+  it('writes every spelling of /_/api/downloads/<token> as /_/api/downloads/…', () => {
+    const tok = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcd';
+    for (const p of [`/_/api/downloads/${tok}`, `/_/API/Downloads/${tok}`, `//_//api//downloads/${tok}`, `/_/api/%64ownloads/${tok}`, `/_/api/downloads%2f${tok}`, '/_/api/downloads', `/_/api/downloads/${tok}/x`]) {
+      expect(loggedPath(p), p).toBe('/_/api/downloads/…');
+    }
+    for (const p of ['/_/api/me', '/alice/synth/api/downloads/x', '/_/api/downloadsx/y', '/_/api/projects/a/download']) expect(loggedPath(p), p).toBe(p);
   });
 });

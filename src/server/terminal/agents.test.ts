@@ -12,7 +12,7 @@ import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import WebSocket from 'ws';
-import { TERMINAL_TOKEN_HEADER } from '../../shared/api';
+import { TERMINAL_TOKEN_HEADER, type AgentFilesInfo } from '../../shared/api';
 import { makeRng } from '../../shared/testHelpers';
 import type { AgentCli, AgentCliInfo, TerminalInfo, TerminalShellKind } from '../../shared/types';
 import { HALUGRAPH_VERSION } from '../../shared/version';
@@ -1858,6 +1858,179 @@ describe('(OpenCode) hosted mode — the sign-in hint and the held-back prompt',
       const signedIn = (await available())[2];
       expect(signedIn.hint).toBeUndefined();
       expect(signedIn.firstPrompt).toBeUndefined();
+    });
+  });
+});
+
+describe('(M7, zip) imported agent files — the hosted seam (spec §11.6, §13.15 Agent files)', () => {
+  const INFO = { changed: ['.claude/settings.json', 'tools/cmd/x'], count: 3, source: 'upload' as const };
+
+  async function seamApp(o: { agentFiles?: () => Promise<unknown>; dismissAgentFiles?: () => Promise<void>; now?: () => number }) {
+    const dir = await tmp();
+    const { probe } = probeFor({});
+    const detector = new AgentDetector({ env: { PATH: dir }, probe });
+    const a = express();
+    a.use(express.json());
+    a.use(
+      '/api/agents',
+      registerAgentRoutes(express.Router(), {
+        detector,
+        platform: 'linux',
+        createSession: async () => {
+          throw new Error('no session in this test');
+        },
+        agentFiles: o.agentFiles as (() => Promise<AgentFilesInfo | null>) | undefined,
+        dismissAgentFiles: o.dismissAgentFiles,
+        now: o.now,
+      }),
+    );
+    a.use((_req, res) => void res.status(404).json({ error: 'unknown API route' }));
+    a.use(((err, _req, res, _next) => {
+      if (isStoreError(err)) res.status(err.status).json(err.hint ? { error: err.message, hint: err.hint } : { error: err.message });
+      else res.status(500).json({ error: String(err) });
+    }) as express.ErrorRequestHandler);
+    return a;
+  }
+
+  it('GET /available carries agentFiles while the function answers one; read at most once per ~10 s, again on ?refresh=1', async () => {
+    let calls = 0;
+    const answer: unknown = INFO;
+    let t = 0;
+    const a = await seamApp({ agentFiles: async () => (calls++, answer), now: () => t });
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual(INFO);
+    expect(calls).toBe(1);
+    t = 9_000;
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual(INFO);
+    expect(calls).toBe(1);
+    t = 10_001;
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual(INFO);
+    expect(calls).toBe(2);
+    void answer;
+  });
+
+  it('the cache: within 10 s the old answer, past it or with ?refresh=1 a new read; null → no field', async () => {
+    let calls = 0;
+    let answer: AgentFilesInfo | null = INFO;
+    let t = 0;
+    const a = await seamApp({ agentFiles: async () => (calls++, answer), now: () => t });
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual(INFO);
+    answer = null;
+    t = 5_000;
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual(INFO);
+    expect(calls).toBe(1);
+    expect((await request(a).get('/api/agents/available?refresh=1')).body).not.toHaveProperty('agentFiles');
+    expect(calls).toBe(2);
+    answer = INFO;
+    t = 14_000;
+    expect((await request(a).get('/api/agents/available')).body).not.toHaveProperty('agentFiles');
+    t = 16_000;
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual(INFO);
+    expect(calls).toBe(3);
+  });
+
+  it('a function that throws gives the unknown variant (never silence); a malformed answer is shape-checked', async () => {
+    const a = await seamApp({
+      agentFiles: async () => {
+        throw new Error('EIO');
+      },
+    });
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual({ changed: [], count: 0, unknown: true });
+    const b = await seamApp({ agentFiles: async () => ({ changed: 'x', count: 1 }) });
+    expect((await request(b).get('/api/agents/available')).body.agentFiles).toEqual({ changed: [], count: 0, unknown: true });
+    const c = await seamApp({ agentFiles: async () => ({ changed: Array.from({ length: 30 }, (_, i) => `p${i}`), count: 30, source: 'github', extra: 1 }) });
+    const got = (await request(c).get('/api/agents/available')).body.agentFiles as AgentFilesInfo;
+    expect(got.changed).toHaveLength(20);
+    expect(got).toMatchObject({ count: 30, source: 'github' });
+    expect(got).not.toHaveProperty('extra');
+  });
+
+  it('POST /agent-files/dismiss calls dismissAgentFiles, answers {ok: true}; the next look has no field; JSON object bodies only', async () => {
+    let record: AgentFilesInfo | null = INFO;
+    let dismissed = 0;
+    const a = await seamApp({ agentFiles: async () => record, dismissAgentFiles: async () => void (dismissed++, (record = null)) });
+    expect((await request(a).get('/api/agents/available')).body.agentFiles).toEqual(INFO);
+    const res = await request(a).post('/api/agents/agent-files/dismiss').send({});
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true });
+    expect(dismissed).toBe(1);
+    expect((await request(a).get('/api/agents/available')).body).not.toHaveProperty('agentFiles');
+    expect((await request(a).get('/api/agents/available?refresh=1')).body).not.toHaveProperty('agentFiles');
+    expect((await request(a).post('/api/agents/agent-files/dismiss').set('content-type', 'application/json').send('[1]')).status).toBe(400);
+    expect(dismissed).toBe(1);
+  });
+
+  it('without the functions (local mode): no agentFiles key and no dismiss route (404)', async () => {
+    const a = await seamApp({});
+    const body = (await request(a).get('/api/agents/available')).body as Record<string, unknown>;
+    expect(Object.keys(body)).toEqual(['agents']);
+    expect((await request(a).post('/api/agents/agent-files/dismiss').send({})).status).toBe(404);
+    // a dismiss without a reader: the route exists only with dismissAgentFiles
+    const b = await seamApp({ agentFiles: async () => INFO });
+    expect((await request(b).post('/api/agents/agent-files/dismiss').send({})).status).toBe(404);
+  });
+
+  describe('server.ts in hosted mode (real server): HostedStartOptions.agentFiles / dismissAgentFiles, the launcher guard', () => {
+    let s: RunningServer | undefined;
+    let root: string;
+    const seen: string[] = [];
+    let record: AgentFilesInfo | null = INFO;
+    const saved: Record<string, string | undefined> = {};
+    const KEYS = ['HALUGRAPH_AGENT_PATH', 'HALUGRAPH_HOME', 'HOME'];
+
+    beforeAll(async () => {
+      for (const k of KEYS) saved[k] = process.env[k];
+      const base = await tmp('hlg-agents-files-');
+      process.env.HALUGRAPH_AGENT_PATH = path.join(base, 'no agents');
+      process.env.HALUGRAPH_HOME = path.join(base, 'hlghome');
+      process.env.HOME = base;
+      const cfg = path.join(base, 'gitconfig');
+      await fsp.writeFile(cfg, '');
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+      root = path.join(base, 'proj ✨');
+      const HOSTED = {
+        publicUrl: 'https://halugraph.example/ada/my-synth/',
+        basePath: '/ada/my-synth',
+        storageScope: '12.p7',
+        login: 'ada',
+        project: 'my-synth',
+        dashboardUrl: 'https://halugraph.example/ada/',
+        signInUrl: 'https://halugraph.example/_/auth/login?return=%2Fada%2Fmy-synth%2F',
+        version: HALUGRAPH_VERSION,
+      };
+      s = await startServer({
+        root,
+        port: 0,
+        uiDir: null,
+        git: { env },
+        hosted: {
+          info: HOSTED,
+          previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/',
+          codexSandbox: 'none',
+          agentFiles: async (r) => (seen.push(`read ${r}`), record),
+          dismissAgentFiles: async (r) => void (seen.push(`dismiss ${r}`), (record = null)),
+        },
+      });
+    }, 60_000);
+    afterAll(async () => {
+      await s?.close();
+      for (const k of KEYS) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    });
+
+    it('the field while the record exists, the functions bound to the project root; the dismiss behind the token; then no field', async () => {
+      const get = async () => (await (await fetch(new URL('api/agents/available?refresh=1', s!.url), { headers: { [TERMINAL_TOKEN_HEADER]: s!.terminalToken } })).json()) as Record<string, unknown>;
+      expect((await get()).agentFiles).toEqual(INFO);
+      expect(seen.at(-1)).toBe(`read ${s!.root}`);
+      const noToken = await fetch(new URL('api/agents/agent-files/dismiss', s!.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      expect(noToken.status).toBe(403);
+      expect(record).toEqual(INFO);
+      const ok = await fetch(new URL('api/agents/agent-files/dismiss', s!.url), { method: 'POST', headers: { 'content-type': 'application/json', [TERMINAL_TOKEN_HEADER]: s!.terminalToken }, body: '{}' });
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ ok: true });
+      expect(seen.at(-1)).toBe(`dismiss ${s!.root}`);
+      expect(await get()).not.toHaveProperty('agentFiles');
     });
   });
 });

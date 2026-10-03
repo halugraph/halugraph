@@ -12,8 +12,8 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { removeTree } from '../../server/testSpawn';
 import type { SupervisorClient } from '../contracts';
-import { SiteArchiveError } from '../contracts';
-import { createSupervisorClient, SiteArchiveFailure, siteArchiveByteLimit, SupervisorError } from './client';
+import { SiteArchiveError, ZipWorkspaceError } from '../contracts';
+import { createSupervisorClient, SiteArchiveFailure, siteArchiveByteLimit, SupervisorError, ZipWorkspaceFailure } from './client';
 import { WORKSPACE_KEY_HEADER } from './protocol';
 import { startSupervisor, type RunningSupervisor } from './supervisor';
 import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
@@ -480,5 +480,168 @@ describe.skipIf(!POSIX)('createSupervisorClient (cloud mode is Linux-only, spec 
     const { client } = await fake((_req, res) => sendJson(res, 200, { projects: [] }));
     await client.projects();
     expect(fs.readdirSync(dir).sort()).toEqual(before);
+  });
+});
+
+describe.skipIf(!POSIX)('(M7, zip) the zip methods against a fake supervisor (spec §13.15; cloud mode is Linux-only)', () => {
+  const CHECK = { tree: { entries: 3, bytes: 30 }, history: null, historyProblem: 'no-git', limits: { entries: 200_000, bytes: 2_000_000_000 } };
+  const STEM = 'my-synth-20261003-1200';
+
+  async function readBody(req: http.IncomingMessage): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    return Buffer.concat(chunks);
+  }
+
+  it('zipProbe: {zip: 1} → true; 404 → false (an older supervisor); anything else is an error', async () => {
+    let answer: [number, unknown] = [200, { zip: 1 }];
+    const seen: string[] = [];
+    const { client } = await fake((req, res) => {
+      seen.push(`${req.method} ${req.url}`);
+      sendJson(res, answer[0], answer[1]);
+    });
+    expect(await client.zipProbe!()).toBe(true);
+    expect(seen).toEqual(['GET /control/zip']);
+    answer = [404, { error: 'not found' }];
+    expect(await client.zipProbe!()).toBe(false);
+    answer = [200, { zip: 2 }];
+    await expect(client.zipProbe!()).rejects.toMatchObject({ status: 502, code: 'invalid-answer' });
+    answer = [500, { error: 'x' }];
+    await expect(client.zipProbe!()).rejects.toMatchObject({ status: 500 });
+  });
+
+  it('zipCheck: POST …/zip/check {} → asZipCheck; refusals are ZipWorkspaceErrors (a 404 without a code: outdated); the free text only as journal', async () => {
+    let answer: [number, unknown] = [200, { ...CHECK, file: 'evil.zip', extra: 1 }];
+    const seen: string[] = [];
+    const { client } = await fake(async (req, res) => {
+      seen.push(`${req.method} ${req.url} ${req.headers['content-type']} ${(await readBody(req)).toString()}`);
+      sendJson(res, answer[0], answer[1]);
+    });
+    expect(await client.zipCheck!('my-synth')).toEqual(CHECK);
+    expect(seen).toEqual(['POST /control/projects/my-synth/zip/check application/json {}']);
+    answer = [200, { tree: 1 }];
+    await expect(client.zipCheck!('my-synth')).rejects.toMatchObject({ status: 502, code: 'invalid-answer' });
+    answer = [404, { error: 'not found' }];
+    let e = (await client.zipCheck!('my-synth').catch((x: unknown) => x)) as ZipWorkspaceFailure;
+    expect(e).toBeInstanceOf(ZipWorkspaceError);
+    expect([e.code, e.status, e.refusal, e.journal]).toEqual(['outdated', 503, undefined, 'not found']);
+    answer = [404, { error: 'no project named "x"', code: 'not-found' }];
+    e = (await client.zipCheck!('my-synth').catch((x: unknown) => x)) as ZipWorkspaceFailure;
+    expect([e.code, e.status]).toEqual(['not-found', 404]);
+    answer = [413, { error: 'free text <b>', code: 'zip-too-large', rule: 'git-metadata', limit: 67108864 }];
+    e = (await client.zipCheck!('my-synth').catch((x: unknown) => x)) as ZipWorkspaceFailure;
+    expect([e.code, e.status, e.refusal, e.journal]).toEqual(['zip-too-large', 413, { code: 'zip-too-large', rule: 'git-metadata', limit: 67108864 }, 'free text <b>']);
+    answer = [422, { error: 'x', code: 'zip-invalid', rule: 'no-such-rule' }];
+    await expect(client.zipCheck!('my-synth')).rejects.toMatchObject({ status: 502, code: 'invalid-answer' });
+    answer = [409, { error: 'x', code: 'some-new-code' }];
+    e = (await client.zipCheck!('my-synth').catch((x: unknown) => x)) as ZipWorkspaceFailure;
+    expect([e.code, e.status]).toEqual(['failed', 409]);
+    await expect(client.zipCheck!('Bad Slug')).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('zip: POST …/zip {history, folder}; exactly application/zip; refusals as JSON ≤ 1 MiB; an abort or a cut errors the stream; the folder is checked first', async () => {
+    let mode: 'ok' | 'type' | 'refuse' | 'huge' | 'cut' | 'slow' = 'ok';
+    const bodies: string[] = [];
+    const { client } = await fake(async (req, res) => {
+      bodies.push((await readBody(req)).toString());
+      if (mode === 'ok') {
+        res.writeHead(200, { 'content-type': 'application/zip' });
+        res.end(Buffer.from('PK\x03\x04zip bytes'));
+      } else if (mode === 'type') {
+        res.writeHead(200, { 'content-type': 'application/zip; charset=x' });
+        res.end('x');
+      } else if (mode === 'refuse') sendJson(res, 409, { error: 'x', code: 'history-unavailable', rule: 'gitfile' });
+      else if (mode === 'huge') sendJson(res, 409, { error: 'x'.repeat(2 * 1024 * 1024), code: 'busy' });
+      else if (mode === 'cut') {
+        res.writeHead(200, { 'content-type': 'application/zip' });
+        res.write('PK partial');
+        setTimeout(() => res.destroy(), 20);
+      } else {
+        res.writeHead(200, { 'content-type': 'application/zip' });
+        res.write('PK');
+      }
+    });
+    const ac = new AbortController();
+    expect((await collect(await client.zip!('my-synth', { history: true, folder: STEM }, ac.signal))).toString()).toBe('PK\x03\x04zip bytes');
+    expect(JSON.parse(bodies[0])).toEqual({ history: true, folder: STEM });
+    mode = 'type';
+    await expect(client.zip!('my-synth', { history: false, folder: STEM }, ac.signal)).rejects.toMatchObject({ status: 502, code: 'invalid-answer' });
+    mode = 'refuse';
+    const e = (await client.zip!('my-synth', { history: true, folder: STEM }, ac.signal).catch((x: unknown) => x)) as ZipWorkspaceError;
+    expect([e.code, e.status, e.refusal]).toEqual(['history-unavailable', 409, { code: 'history-unavailable', rule: 'gitfile' }]);
+    mode = 'huge';
+    await expect(client.zip!('my-synth', { history: true, folder: STEM }, ac.signal)).rejects.toMatchObject({ status: 502, code: 'invalid-answer' });
+    mode = 'cut';
+    await expect(collect(await client.zip!('my-synth', { history: true, folder: STEM }, ac.signal))).rejects.toThrow();
+    mode = 'slow';
+    const ac2 = new AbortController();
+    const s = await client.zip!('my-synth', { history: true, folder: STEM }, ac2.signal);
+    const done = collect(s);
+    setTimeout(() => ac2.abort(), 30);
+    await expect(done).rejects.toThrow();
+    const n = bodies.length;
+    for (const bad of ['my-synth-2026-1200', 'My-synth-20261003-1200', `${'a'.repeat(33)}-20261003-1200`, '../x-20261003-1200']) {
+      await expect(client.zip!('my-synth', { history: true, folder: bad }, ac.signal)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(bodies.length).toBe(n); // never sent
+  });
+
+  it('saveUpload: the raw body with application/zip and Content-Length; the answer checked (id shape, the same size)', async () => {
+    let answer: (bytes: number) => [number, unknown] = (bytes) => [200, { upload: 'upload-AbC123', bytes }];
+    const seen: { type?: string; length?: string; body: string }[] = [];
+    const { client } = await fake(async (req, res) => {
+      const body = await readBody(req);
+      seen.push({ type: req.headers['content-type'], length: req.headers['content-length'], body: body.toString() });
+      const [status, json] = answer(body.length);
+      sendJson(res, status, json);
+    });
+    const ac = new AbortController();
+    expect(await client.saveUpload!(Readable.from([Buffer.from('PK'), Buffer.from('\x03\x04')]), 4, ac.signal)).toEqual({ upload: 'upload-AbC123', bytes: 4 });
+    expect(seen[0]).toEqual({ type: 'application/zip', length: '4', body: 'PK\x03\x04' });
+    answer = () => [200, { upload: '../upload-AbC123', bytes: 4 }];
+    await expect(client.saveUpload!(Readable.from([Buffer.from('PK\x03\x04')]), 4, ac.signal)).rejects.toMatchObject({ status: 502 });
+    answer = () => [200, { upload: 'upload-AbC123', bytes: 5 }];
+    await expect(client.saveUpload!(Readable.from([Buffer.from('PK\x03\x04')]), 4, ac.signal)).rejects.toMatchObject({ status: 502 });
+    answer = () => [507, { error: 'the workspace is full', code: 'full' }];
+    await expect(client.saveUpload!(Readable.from([Buffer.from('PK\x03\x04')]), 4, ac.signal)).rejects.toMatchObject({ code: 'full', status: 507 });
+    answer = () => [413, { error: 'x', code: 'zip-too-large', rule: 'upload-bytes', limit: 99614720 }];
+    const e = (await client.saveUpload!(Readable.from([Buffer.from('PK\x03\x04')]), 4, ac.signal).catch((x: unknown) => x)) as ZipWorkspaceError;
+    expect(e.refusal).toEqual({ code: 'zip-too-large', rule: 'upload-bytes', limit: 99614720 });
+    for (const bad of [0, -1, 1.5, 95 * 1024 * 1024 + 1]) await expect(client.saveUpload!(Readable.from([]), bad, ac.signal)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('createFromZip: POST /control/projects/zip; the request checked locally; the project and its warnings (asZipWarnings)', async () => {
+    let answer: [number, unknown] = [200, { slug: 'b', running: false, name: 'B', warnings: [{ rule: 'agent-files', paths: ['.mcp.json'], count: 1 }, { rule: 'nope' }] }];
+    const bodies: unknown[] = [];
+    const { client } = await fake(async (req, res) => {
+      bodies.push(JSON.parse((await readBody(req)).toString()));
+      sendJson(res, answer[0], answer[1]);
+    });
+    const r = { slug: 'b', name: 'B', upload: 'upload-AbC123', file: 'my synth.ZIP' };
+    expect(await client.createFromZip!(r)).toEqual({ slug: 'b', running: false, name: 'B', warnings: [{ rule: 'agent-files', paths: ['.mcp.json'], count: 1 }] });
+    expect(bodies[0]).toEqual(r);
+    // warningsTotal (how many there were before the workspace's cap of 20): kept only as a whole number above the list
+    const twenty = Array.from({ length: 20 }, (_, i) => ({ rule: 'windows-name', path: `con.${i}`, why: 'reserved' }));
+    answer = [200, { slug: 'b', running: false, warnings: twenty, warningsTotal: 33 }];
+    expect(await client.createFromZip!(r)).toMatchObject({ warningsTotal: 33 });
+    expect((await client.createFromZip!(r)).warnings).toHaveLength(20);
+    for (const bad of [20, 3, -1, 1.5, '33', null, 2 ** 53]) {
+      answer = [200, { slug: 'b', running: false, warnings: twenty, warningsTotal: bad }];
+      expect([bad, 'warningsTotal' in (await client.createFromZip!(r))]).toEqual([bad, false]);
+    }
+    answer = [200, { slug: 'c', running: false }];
+    await expect(client.createFromZip!(r)).rejects.toMatchObject({ status: 502 });
+    answer = [422, { error: 'x', code: 'zip-invalid', rule: 'name-dots', path: '../x' }];
+    const e = (await client.createFromZip!(r).catch((x: unknown) => x)) as ZipWorkspaceError;
+    expect([e.code, e.status, e.refusal]).toEqual(['zip-invalid', 422, { code: 'zip-invalid', rule: 'name-dots', path: '../x' }]);
+    answer = [409, { error: 'x', code: 'exists' }];
+    await expect(client.createFromZip!(r)).rejects.toMatchObject({ code: 'exists', status: 409 });
+    answer = [404, { error: 'not found' }];
+    await expect(client.createFromZip!(r)).rejects.toMatchObject({ code: 'outdated' });
+    const n = bodies.length;
+    for (const bad of [{ ...r, slug: 'Bad' }, { ...r, upload: 'upload-x' }, { ...r, file: 'x.tar' }, { ...r, file: 'a/b.zip' }, { ...r, file: 'a\\b.zip' }, { ...r, file: 'a\u0001.zip' }, { ...r, file: `${'a'.repeat(252)}.zip` }, { ...r, file: '' }]) {
+      await expect(client.createFromZip!(bad)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(bodies.length).toBe(n);
   });
 });

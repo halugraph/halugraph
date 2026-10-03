@@ -154,6 +154,33 @@ describe('the tutorial steps (spec §7.8)', () => {
     for (const b of [local, cloud, cloudManual, manual]) expect(b).toMatch(/needs a model/);
   });
 
+  // *(M7, zip; spec §11.6 Imported agent files)* hosted step 10, while the project's agent-files record exists
+  it('(M7, zip) hosted with imported agent files: the trust sentence sends the user to the Agent panel’s note; without them, and locally, it is unchanged', async () => {
+    const { makeHosted } = await import('../test/fixtures');
+    const { resetLauncherForTests, useLauncher } = await import('../launcher/state');
+    const s = step('agent');
+    const body = (server: ReturnType<typeof makeServerState>) => (typeof s.body === 'function' ? s.body(view(undefined, { server }), ctx) : s.body);
+    const hosted = makeProject({ root: '/home/artist/projects/my-synth', platform: 'linux', hosted: makeHosted(), terminal: { available: true } });
+    const local = makeProject({ root: '/tmp/my project', terminal: { available: true } });
+    const IMPORTED = "whether you trust this folder — this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes.";
+    try {
+      resetLauncherForTests();
+      expect(body(makeServerState({ project: hosted }))).toContain('whether you trust this folder — it is your project, so choose yes.');
+      useLauncher.setState({ agentFiles: { changed: ['.claude/settings.json'], count: 1, source: 'upload' } });
+      const imported = body(makeServerState({ project: hosted }));
+      expect(imported).toContain(IMPORTED);
+      expect(imported).not.toMatch(/it is your project/i);
+      // the unknown variant too
+      useLauncher.setState({ agentFiles: { changed: [], count: 0, unknown: true } });
+      expect(body(makeServerState({ project: hosted }))).toContain(IMPORTED);
+      // locally a forged field changes nothing
+      expect(body(makeServerState({ project: local }))).toContain('It is your project, so choose yes in that tab');
+      expect(body(makeServerState({ project: local }))).not.toContain('imported');
+    } finally {
+      resetLauncherForTests();
+    }
+  });
+
   it('the agent step speaks the Windows shell the user picked (PowerShell by default)', async () => {
     resetTerminalShellForTests();
     const winServer = makeServerState({ project: makeProject({ root: 'C:\\Users\\Ada\\my synth', platform: 'win32' }) });

@@ -134,8 +134,17 @@ describe('LANDING_TEXT (spec §13.14 Texts)', () => {
     ],
     workspaceTitle: 'Your own workspace',
     notice:
-      "Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph keeps no backups — Push is your backup.",
+      "Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph.com keeps no backups — Push or Download .zip is your backup.",
   };
+
+  it('the footer notice is spec §13.14\'s row word for word: the owner\'s backups sentence (M7, zip)', () => {
+    const spec = repoFile('docs', 'spec.md');
+    const row = /^\| footer notice \| `([^`]+)` \| same \|$/m.exec(spec);
+    expect(row).not.toBeNull();
+    expect(LANDING_TEXT.github.notice).toBe(row![1]);
+    expect(LANDING_TEXT.password.notice).toBe(row![1]);
+    expect(row![1].endsWith('halugraph.com keeps no backups — Push or Download .zip is your backup.')).toBe(true);
+  });
 
   it('auth: github', () => {
     expect(LANDING_TEXT.github).toEqual({

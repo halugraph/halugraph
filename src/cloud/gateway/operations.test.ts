@@ -1,6 +1,6 @@
 import type { GitOperation } from '../../shared/api';
 import type { CloudOperation } from '../../shared/cloudApi';
-import { createJobSlots, createOperationStore, createPublishSlots, MAX_CONCURRENT_PUBLISHES, OPERATION_RETENTION_MS, PUBLISH_COOLDOWN_MS, servicesState } from './operations';
+import { createJobSlots, createOperationStore, createPublishSlots, MAX_CONCURRENT_PUBLISHES, OPERATION_RETENTION_MS, PUBLISH_COOLDOWN_MS, servicesState, type UploadWaiter } from './operations';
 
 function fakeClock(start = Date.parse('2026-10-01T10:00:00.000Z')) {
   let t = start;
@@ -145,5 +145,18 @@ describe('publish slots (spec §13.13 Concurrency: one per user, 3 in all, the c
     expect(slots.cooldownLeft(1, t + 1000)).toBe(PUBLISH_COOLDOWN_MS - 1000);
     expect(slots.cooldownLeft(2, t + 1000)).toBe(0);
     expect(slots.cooldownLeft(1, t + PUBLISH_COOLDOWN_MS)).toBe(0);
+  });
+});
+
+describe('the upload seam (spec §13.15 New project from a .zip; plan P18)', () => {
+  it('servicesState(deps).uploads: the waiting uploads by operation id, one map per gateway', () => {
+    const deps = { config: { capacity: { maxConcurrentJobs: 2 } } } as never;
+    const st = servicesState(deps);
+    expect(st.uploads).toBeInstanceOf(Map);
+    expect(st.uploads.size).toBe(0);
+    const w: UploadWaiter = { userId: 7, bytes: 10, file: 'a.zip', deliver: async () => ({ upload: 'upload-abcdef', bytes: 10 }) };
+    st.uploads.set('op_1', w);
+    expect(servicesState(deps).uploads.get('op_1')).toBe(w);
+    expect(servicesState({ config: { capacity: { maxConcurrentJobs: 2 } } } as never).uploads.size).toBe(0);
   });
 });

@@ -4,6 +4,9 @@
  * `parseCloudConfig(text, o)` is pure: strict YAML (unique keys, a bounded alias expansion), unknown keys refused with
  * the key's path (`limits.quota_gbb`), the defaults of §13.9, and the cross-field rules:
  *   - `limits.max_attachment_mb` ≤ 95 (Cloudflare refuses bodies over 100 MB) and every limit within `limits_max`;
+ *   - *(M7, zip; spec §13.9, §13.15)* `limits.max_zip_upload_mb` (whole MiB 1…95) and `limits.download_gb_per_day`
+ *     (whole GB 1…1000): optional, site-wide (not ACL keys, not in `limits_max`), absent = 95 MiB / 10 GB
+ *     (`zipUploadMaxBytes`, `downloadBytesPerDay`); a release older than this feature refuses them as unknown keys;
  *   - *(spec §13.4)* `limits.net_down_mbit` / `net_up_mbit`: optional bandwidth caps, whole Mbit/s 1…10000 (absent = no
  *     cap), within `limits_max.net_*_mbit` (default `NET_MAX_DEFAULTS`, 1000 / 500); `firewall.extra_blocked_hosts`:
  *     at most 50 host names (`normalizeBlockedHost` of wsd/blockedHosts.ts: lower-cased, a trailing dot dropped, two
@@ -58,6 +61,7 @@ import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
 import { isValidBranchName, isValidSlug, previewHostId } from '../shared/cloudNames';
 import { HALUGRAPH_VERSION } from '../shared/version';
+import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
 import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
@@ -77,6 +81,36 @@ export class CloudConfigError extends Error {
 export const MAX_CONFIG_BYTES = 256 * 1024;
 /** Cloudflare's free plan refuses request bodies over 100 MB (spec §13.6). */
 export const MAX_ATTACHMENT_MB = 95;
+
+/**
+ * *(M7, zip; spec §13.9, §13.15)* The largest `.zip` New project accepts, in bytes: `limits.max_zip_upload_mb` (MiB,
+ * 1 … 95) × 2^20, absent → 95 MiB. Site-wide: never an ACL override, never in `limits_max`.
+ */
+export function zipUploadMaxBytes(limits: Pick<LimitsConfig, 'maxZipUploadMb'>): number {
+  return (limits.maxZipUploadMb ?? MAX_ZIP_UPLOAD_MB) * MIB;
+}
+
+/** *(M7, zip)* The Download .zip budget per user and day, in bytes: `limits.download_gb_per_day` (GB, 1 … 1000) × 10^9, absent → 10 GB. */
+export function downloadBytesPerDay(limits: Pick<LimitsConfig, 'downloadGbPerDay'>): number {
+  return (limits.downloadGbPerDay ?? DEFAULT_DOWNLOAD_GB_PER_DAY) * 1e9;
+}
+
+/** The two optional `limits` keys of project archives: whole numbers within their bounds (absent → not set). */
+function optZipLimits(l: Obj): Pick<LimitsConfig, 'maxZipUploadMb' | 'downloadGbPerDay'> {
+  const out: Pick<LimitsConfig, 'maxZipUploadMb' | 'downloadGbPerDay'> = {};
+  if (l.max_zip_upload_mb !== undefined && l.max_zip_upload_mb !== null) out.maxZipUploadMb = num(l, 'max_zip_upload_mb', 'limits.max_zip_upload_mb', undefined, { min: 1, max: MAX_ZIP_UPLOAD_MB, int: true });
+  if (l.download_gb_per_day !== undefined && l.download_gb_per_day !== null) out.downloadGbPerDay = num(l, 'download_gb_per_day', 'limits.download_gb_per_day', undefined, { min: 1, max: MAX_DOWNLOAD_GB_PER_DAY, int: true });
+  return out;
+}
+
+/** `cloudConfigProblem`'s part for the two keys (a configuration built in code). */
+function zipLimitsProblem(l: LimitsConfig): string | null {
+  const v = l.maxZipUploadMb;
+  if (v !== undefined && !(Number.isInteger(v) && v >= 1 && v <= MAX_ZIP_UPLOAD_MB)) return `"limits.max_zip_upload_mb" must be a whole number from 1 to ${MAX_ZIP_UPLOAD_MB} (MiB)`;
+  const d = l.downloadGbPerDay;
+  if (d !== undefined && !(Number.isInteger(d) && d >= 1 && d <= MAX_DOWNLOAD_GB_PER_DAY)) return `"limits.download_gb_per_day" must be a whole number from 1 to ${MAX_DOWNLOAD_GB_PER_DAY} (GB)`;
+  return null;
+}
 export const DEFAULT_CONFIG_PATH = '/etc/halugraph/cloud.yaml';
 
 type Obj = Record<string, unknown>;
@@ -582,7 +616,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
   }
   const extraHosts = parseBlockedHosts(f.extra_blocked_hosts);
 
-  const LIMIT_KEYS = ['quota_gb', 'cpus', 'memory_gb', 'pids', 'tmp_gb', 'max_projects', 'max_running_projects', 'max_attachment_mb', 'net_down_mbit', 'net_up_mbit'] as const;
+  const LIMIT_KEYS = ['quota_gb', 'cpus', 'memory_gb', 'pids', 'tmp_gb', 'max_projects', 'max_running_projects', 'max_attachment_mb', 'net_down_mbit', 'net_up_mbit', 'max_zip_upload_mb', 'download_gb_per_day'] as const;
   const l = section(root, 'limits', 'limits', LIMIT_KEYS);
   const limits: LimitsConfig = {
     quotaGb: num(l, 'quota_gb', 'limits.quota_gb', 50, { min: 1, max: 100_000, int: true }),
@@ -596,6 +630,8 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     // absent = no cap (spec §13.4 Resources)
     ...optMbit(l, 'net_down_mbit', 'limits.net_down_mbit', 'netDownMbit'),
     ...optMbit(l, 'net_up_mbit', 'limits.net_up_mbit', 'netUpMbit'),
+    // (M7, zip) optional, site-wide: absent = the defaults (zipUploadMaxBytes, downloadBytesPerDay)
+    ...optZipLimits(l),
   };
   const lm = section(root, 'limits_max', 'limits_max', ['quota_gb', 'cpus', 'memory_gb', 'pids', 'max_projects', 'max_running_projects', 'net_down_mbit', 'net_up_mbit']);
   const limitsMax = {
@@ -726,7 +762,7 @@ function passwordEmailHostProblem(auth: CloudConfig['auth'], publicUrl: string):
 export function cloudConfigProblem(c: CloudConfig): string | null {
   if (!(AUTH_KINDS as readonly string[]).includes(c.auth)) return `"auth" must be one of ${AUTH_KINDS.join(', ')}`;
   if (!(c.limits.maxAttachmentMb > 0) || c.limits.maxAttachmentMb > MAX_ATTACHMENT_MB) return `"limits.max_attachment_mb" must be at most ${MAX_ATTACHMENT_MB}`;
-  const caps = netCapProblem(c) ?? limitsOverMax(c.limits, c.limitsMax) ?? blockedHostsProblem(c.firewall?.extraBlockedHosts);
+  const caps = netCapProblem(c) ?? zipLimitsProblem(c.limits) ?? limitsOverMax(c.limits, c.limitsMax) ?? blockedHostsProblem(c.firewall?.extraBlockedHosts);
   if (caps) return caps;
   let pub: URL;
   try {

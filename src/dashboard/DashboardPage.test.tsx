@@ -476,14 +476,14 @@ describe('DashboardPage — workspace, storage, sessions', () => {
     await loaded();
     expect(screen.getByTestId('notice')).toHaveTextContent('halugraph.com is full');
     const about = screen.getByTestId('about');
-    expect(about).toHaveTextContent(/keeps no backups/);
-    expect(about).toHaveTextContent(/Push is your backup/);
+    expect(about).toHaveTextContent(/halugraph\.com keeps no backups/);
+    expect(about).toHaveTextContent('keeps no backups — Push or Download .zip is your backup.');
     expect(about).toHaveTextContent(/~\/\.claude/);
     expect(about).toHaveTextContent(/halugraph\.com/);
   });
 
   it('a "no backups" notice is not repeated next to the same note', async () => {
-    const fake = makeFakeCloud({ me: makeMe({ notices: ['halugraph.com keeps no backups — Push is your backup'] }) });
+    const fake = makeFakeCloud({ me: makeMe({ notices: ['halugraph.com keeps no backups — Push or Download .zip is your backup'] }) });
     renderPage(fake);
     await loaded();
     expect(screen.queryByTestId('notice')).toBeNull();
@@ -562,8 +562,8 @@ describe('DashboardPage — password sign-in (auth: password)', () => {
     renderPage(fake);
     await loaded();
     const about = screen.getByTestId('about');
-    expect(about).toHaveTextContent(/keeps no backups/);
-    expect(about).toHaveTextContent(/Push is your backup/);
+    expect(about).toHaveTextContent(/halugraph\.com keeps no backups/);
+    expect(about).toHaveTextContent('keeps no backups — Push or Download .zip is your backup.');
     expect(about).toHaveTextContent(/git sign-in/);
     expect(about).not.toHaveTextContent(/GitHub token/);
     expect(about).not.toHaveTextContent(/Connect each project to a GitHub repository/);
@@ -923,5 +923,91 @@ describe('DashboardPage — published sites (spec §13.13)', () => {
     const { unmount } = renderPage(one);
     await waitFor(() => expect(screen.getAllByTestId('published-sites')[1]).toHaveTextContent('No default: https://alice.halugraph.cc/ lists your published projects.'));
     unmount();
+  });
+});
+
+// *(M7, zip; spec §13.15 Download .zip)* the project's ⋮ Download .zip… and its dialog against the fake gateway
+describe('DashboardPage — Download .zip (spec §13.15)', () => {
+  it('⋮ Download .zip… opens "Download <slug> as .zip": counts, shows the sizes, mints and follows the link; the toast says the browser saves it', async () => {
+    const fake = makeFakeCloud();
+    const clicked: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push(this.getAttribute('href') ?? '');
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const user = userEvent.setup();
+    try {
+      renderPage(fake);
+      await loaded();
+      await openMenu(user, 'my-synth', 'Download .zip…');
+      const dlg = await screen.findByTestId('zip-download-dialog');
+      expect(within(dlg).getByRole('dialog', { name: 'Download my-synth as .zip' })).toBeInTheDocument();
+      await waitFor(() => expect(dlg).toHaveAttribute('data-state', 'ready'));
+      expect(fake.api.downloadCheck).toHaveBeenCalledWith('my-synth');
+      expect(within(dlg).getByTestId('zip-size')).toHaveTextContent('143 files · 12.3 MB + history 2 274 files · 35.7 MB');
+      await user.click(within(dlg).getByTestId('zip-download-button'));
+      await waitFor(() => expect(screen.queryByTestId('zip-download-dialog')).toBeNull());
+      expect(fake.api.download).toHaveBeenCalledWith('my-synth', true);
+      expect(clicked).toEqual([`${window.location.origin}/_/api/downloads/AbC-_0123456789abcdefghijABCDEFGHIJ0123456`]);
+      expect(await screen.findByTestId('toast')).toHaveTextContent('Downloading my-synth-20261002-1200.zip — your browser saves it.');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('while the workspace is not running the dialog says it starts it', async () => {
+    const fake = makeFakeCloud({ me: makeMe({ workspace: { status: 'stopped', since: '2026-10-01T11:00:00Z', reason: 'idle' } }) });
+    let answer!: () => void;
+    const gate = new Promise<void>((r) => (answer = r));
+    const real = fake.api.downloadCheck.getMockImplementation()!;
+    fake.api.downloadCheck.mockImplementation(async (slug: string) => {
+      await gate;
+      return real(slug);
+    });
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'ideas', 'Download .zip…');
+    const dlg = await screen.findByTestId('zip-download-dialog');
+    expect(within(dlg).getByText('Starting your workspace…')).toBeInTheDocument();
+    await act(async () => answer());
+    await waitFor(() => expect(dlg).toHaveAttribute('data-state', 'ready'));
+  });
+
+  it("a refused mint stays in the dialog in the gateway's words (the day's budget), the choice kept", async () => {
+    const fake = makeFakeCloud();
+    fake.state.downloadOutcome = new CloudApiError(429, 'your downloads for today are used up (10 GB a day) — try again in 5 hours', undefined, 'cloud-rate-limited', 18000);
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await openMenu(user, 'my-synth', 'Download .zip…');
+    const dlg = await screen.findByTestId('zip-download-dialog');
+    await waitFor(() => expect(dlg).toHaveAttribute('data-state', 'ready'));
+    await user.click(within(dlg).getByRole('checkbox', { name: 'Include history (.git)' }));
+    await user.click(within(dlg).getByTestId('zip-download-button'));
+    await waitFor(() => expect(within(dlg).getByTestId('zip-error')).toHaveTextContent('Your downloads for today are used up (10 GB a day) — try again in 5 hours.'));
+    expect(fake.api.download).toHaveBeenCalledWith('my-synth', false);
+    expect(within(dlg).getByRole('checkbox', { name: 'Include history (.git)' })).not.toBeChecked();
+    await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('zip-download-dialog')).toBeNull());
+  });
+
+  it('New project passes the site’s upload limit to Upload a .zip', async () => {
+    const MiB = 2 ** 20;
+    const fake = makeFakeCloud();
+    fake.state.me.user.limits.maxZipUploadBytes = 10 * MiB;
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await user.click(screen.getByRole('button', { name: 'New project' }));
+    const dlg = await screen.findByRole('dialog', { name: 'New project' });
+    await user.click(within(dlg).getByRole('radio', { name: 'Upload a .zip' }));
+    const f = new File(['PK'], 'big.zip', { type: 'application/zip' });
+    Object.defineProperty(f, 'size', { value: 11 * MiB });
+    const { fireEvent } = await import('@testing-library/react');
+    fireEvent.change(within(dlg).getByTestId('zip-file'), { target: { files: [f] } });
+    expect(within(dlg).getByTestId('zip-file-problem')).toHaveTextContent('This file is 11 MB; an upload can be at most 10 MB.');
   });
 });

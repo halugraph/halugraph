@@ -8,8 +8,16 @@
  * list does not contain (an older server knows only `claude` and `codex`) is not offered once the list has
  * loaded (`offeredChoices`), and a remembered choice of it falls back to the automatic one. OpenCode's texts
  * (`OPENCODE_MODEL_NOTE`, `OPENCODE_TYPE_PROMPT`, `outdatedSentence`) live here so the docs tests can pin them.
+ *
+ * *(M7, zip; spec §11.6 Imported agent files)* On a hosted page, a project imported (from a `.zip` or from GitHub) with
+ * agent files that differ from halugraph's own carries `agentFiles` in `GET /api/agents/available`
+ * (`parseAgentFiles`); the launcher then replaces "It is your project, so choose …" with `agentFilesNote` and offers
+ * **Hide this note**. A note, never a guard. Locally the field is ignored (the launcher checks `useHostedPage()`).
  */
+import type { AgentFilesInfo } from '../../shared/api';
+import { escapeSitePath } from '../../shared/sitePaths';
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
+import { AGENT_FILES_LIMITS, asAgentFilesInfo } from '../../shared/zipRules';
 import { scopedKey } from '../state/storageScope';
 
 /** What the launcher can start: an agent CLI in a terminal tab, or the manual instructions. */
@@ -33,6 +41,63 @@ export const isChoice = (v: unknown): v is LauncherChoice => typeof v === 'strin
  */
 export const OPENCODE_MODEL_NOTE =
   '**Before the first start:** OpenCode asks no question, but it needs a model. Set one up once: type /connect in OpenCode, or run `opencode auth login` in a terminal tab. Until halugraph sees one, it starts OpenCode without the first prompt. Without a model of yours, OpenCode quietly uses a free trial model of OpenCode Zen, whose makers say they use this time to collect feedback and improve the model.';
+
+// ---------------------------------------------------------------------------
+// Imported agent files (M7, zip; spec §11.6, §13.15 Agent files) — hosted pages only
+// ---------------------------------------------------------------------------
+
+/** The button under the note: removes the project's agent-files record (`POST /api/agents/agent-files/dismiss`). */
+export const AGENT_FILES_HIDE = 'Hide this note';
+/** Tutorial step 10 (hosted) ends its trust sentence with this instead of "it is your project, so choose yes". */
+export const AGENT_FILES_TUTORIAL = "this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes";
+
+const AGENT_FILES_FROM: Record<NonNullable<AgentFilesInfo['source']>, string> = { upload: 'from a .zip', github: 'from GitHub' };
+/** The option each trust question offers (the same words as the local notes). */
+const TRUST_OPTION: Record<'claude' | 'codex', string> = { claude: 'Yes, I trust this folder', codex: '1. Trust and continue' };
+const DECIDE = 'They decide what your agent may run without asking. Choose ';
+const ONLY_IF = ' only if you trust them — for example, because you changed them yourself.';
+const OPENCODE_LOADS = 'OpenCode loads them as it starts, without asking, and they decide what it may run. Start it only if you trust them — for example, because you changed them yourself.';
+const UNKNOWN_FIRST = "halugraph could not read which of this project's agent files differ from its own.";
+
+/** `GET /api/agents/available`'s `agentFiles`, shape-checked (`asAgentFilesInfo`); null without one, or with nothing to say. */
+export function parseAgentFiles(body: unknown): AgentFilesInfo | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
+  const info = asAgentFilesInfo((body as { agentFiles?: unknown }).agentFiles);
+  if (!info || (!info.unknown && info.count === 0)) return null;
+  return info;
+}
+
+/**
+ * The note in parts (the paths escaped, each shown as one code span): `lead` + paths + ", and N more" + `afterPaths`,
+ * then `text`, then `option` in bold, then `end`.
+ */
+export interface AgentFilesNote {
+  lead: string;
+  paths: string[];
+  more: number;
+  /** "." after the path list ("" for the unknown variant, whose lead is a whole sentence). */
+  afterPaths: string;
+  text: string;
+  /** Claude Code's or Codex's option (bold); absent for OpenCode. */
+  option?: string;
+  end: string;
+}
+
+export function agentFilesNote(cli: AgentCli, info: AgentFilesInfo): AgentFilesNote {
+  const rest = cli === 'opencode' ? { text: OPENCODE_LOADS, end: '' } : { text: DECIDE, option: TRUST_OPTION[cli], end: ONLY_IF };
+  if (info.unknown) return { lead: UNKNOWN_FIRST, paths: [], more: 0, afterPaths: '', ...rest, text: ` ${rest.text}` };
+  const count = Math.max(info.count, info.changed.length);
+  const paths = info.changed.slice(0, AGENT_FILES_LIMITS.notePaths).map((p) => escapeSitePath(p));
+  const from = info.source ? ` ${AGENT_FILES_FROM[info.source]}` : '';
+  return { lead: `This project was imported${from} with agent files that differ from halugraph's own: `, paths, more: Math.max(0, count - paths.length), afterPaths: '.', ...rest, text: ` ${rest.text}` };
+}
+
+/** The note as one string — paths in backticks, the option in `**bold**` (tests and docs). */
+export function agentFilesNoteText(cli: AgentCli, info: AgentFilesInfo): string {
+  const n = agentFilesNote(cli, info);
+  const more = n.more > 0 ? `, and ${n.more} more` : '';
+  return `${n.lead}${n.paths.map((p) => `\`${p}\``).join(', ')}${more}${n.afterPaths}${n.text}${n.option ? `**${n.option}**` : ''}${n.end}`;
+}
 
 /** *(OpenCode)* The launch progress when OpenCode started without the first prompt (`AgentCliInfo.firstPrompt: false`); the prompt follows, with a copy button. */
 export const OPENCODE_TYPE_PROMPT = 'OpenCode started without the first prompt. Set up a model in it (type /connect), then type:';

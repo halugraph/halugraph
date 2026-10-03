@@ -891,15 +891,30 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
     for (const f of files) expect(text, f).toContain(`\`${f}\``);
   });
 
-  it('both manual checklists try a real New project → Template → haluworld (only production clones it from GitHub)', () => {
+  it('both manual checklists try a real New project → Start from → haluworld (only production clones it from GitHub)', () => {
     const text = read('README.md');
     const checklists = [...text.matchAll(/\*\*(?:Manual checklist|Checklist)\*\*[^\n]*\n\n((?:- \[ \][^\n]*\n(?: {6}[^\n]*\n)*)+)/g)].map((m) => m[1].replace(/\s+/g, ' '));
     expect(checklists).toHaveLength(2);
     for (const list of checklists) {
-      expect(list).toMatch(/New project → Template → haluworld/);
+      expect(list).toMatch(/New project → Start from → haluworld/);
+      expect(list).not.toMatch(/New project → Template/);
       expect(list).toMatch(/`git remote` prints nothing/);
       expect(list).toMatch(/the first Push asks where to send it/);
     }
+  });
+
+  it('(zip, spec §13.15) both checklists try Download .zip and Upload a .zip, the backups line is the owner\'s sentence, and Explorer\'s Extract all is checked by hand', () => {
+    const text = read('README.md');
+    const checklists = [...text.matchAll(/\*\*(?:Manual checklist|Checklist)\*\*[^\n]*\n\n((?:- \[ \][^\n]*\n(?: {6}[^\n]*\n)*)+)/g)].map((m) => m[1].replace(/\s+/g, ' '));
+    for (const list of checklists) {
+      expect(list).toMatch(/Download \.zip…/);
+      expect(list).toMatch(/New project → Start from → Upload a \.zip/);
+    }
+    expect(text).toContain('"halugraph.com keeps no backups — Push or Download .zip is your backup."');
+    expect(text).not.toMatch(/Push is your backup|Push is every user's backup/);
+    expect(text).toMatch(/Explorer[^\n]*\*\*Extract all\*\*/);
+    // the open questions of spec §13.12's zip rows, each named in the runbook's measurement list
+    for (const fact of ['95 MiB `PUT`', 'origin reset', '100–120 s', '2 GB download', '200 000-entry', 'delta-bomb', '`Content-Length` or chunked']) expect(text, fact).toContain(fact);
   });
 
   it('every block that runs sudo is marked "Needs the host owner\'s approval." right before it', () => {

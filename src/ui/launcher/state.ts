@@ -18,11 +18,15 @@
  *   prompt): that answer sets or drops the flag (a model removed or set up since the last check); right after the
  *   launch the CLIs are checked once more (`?refresh=1`), so the card shows the new state. Later checks never
  *   take it away (a model set up in OpenCode with /connect still needs the typed prompt).
+ * - *(M7, zip; spec §11.6 Imported agent files)* the same answer's `agentFiles` (hosted project servers, while the
+ *   project holds an agent-files record; shape-checked, `parseAgentFiles`) — the launcher shows it only on a hosted page.
+ *   `dismissAgentFiles()` (**Hide this note**) sends `POST /api/agents/agent-files/dismiss` and looks again
+ *   (`?refresh=1`).
  */
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import { ApiRequestError, api, createApiClient, type ApiClient, type FetchLike } from '../api/client';
-import type { AgentLaunchResponse } from '../../shared/api';
+import type { AgentFilesInfo, AgentLaunchResponse } from '../../shared/api';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { refuseAfterSessionEnd, sessionEnded } from '../cloud/session';
 import { emitUiEvent } from '../state/events';
@@ -37,6 +41,7 @@ import {
   cliStatus,
   launchPhase,
   loadChoice,
+  parseAgentFiles,
   parseAgentsAvailable,
   quickStartBlocker,
   saveChoice,
@@ -61,9 +66,13 @@ interface LauncherState {
   /** Picks made in this page, by project root (they are also saved to localStorage). */
   picks: Record<string, LauncherChoice>;
   pending: LaunchPending | null;
+  /** *(M7, zip)* The imported agent files of the last good check (hosted servers only; null: none). */
+  agentFiles: AgentFilesInfo | null;
+  /** *(M7, zip)* **Hide this note** is being sent. */
+  dismissing: boolean;
 }
 
-const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null };
+const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, dismissing: false };
 
 export const useLauncher = create<LauncherState>()(() => ({ ...INITIAL }));
 
@@ -100,14 +109,47 @@ function withRefresh(f: FetchLike): FetchLike {
  * again" right after installing a CLI).
  */
 export async function fetchAgentsAvailable(fetchImpl: FetchLike | null = fetchOverride, opts: { refresh?: boolean } = {}): Promise<AgentCliInfo[]> {
+  return (await fetchAgentsAnswer(fetchImpl, opts)).agents;
+}
+
+/** {@link fetchAgentsAvailable} with *(M7, zip)* the answer's `agentFiles` (null: none, or not well-formed). */
+export async function fetchAgentsAnswer(fetchImpl: FetchLike | null = fetchOverride, opts: { refresh?: boolean } = {}): Promise<{ agents: AgentCliInfo[]; agentFiles: AgentFilesInfo | null }> {
   // TODO(ui-terminal): `api.agentsAvailable({ refresh })` would make the fetch wrapper unnecessary.
   const base: FetchLike | null = opts.refresh ? withRefresh(fetchImpl ?? ((url, init) => fetch(url, init))) : fetchImpl;
   const client: Pick<ApiClient, 'agentsAvailable'> = base ? createApiClient({ fetch: base }) : api;
   try {
-    return parseAgentsAvailable(await client.agentsAvailable());
+    const body = await client.agentsAvailable();
+    return { agents: parseAgentsAvailable(body), agentFiles: parseAgentFiles(body) };
   } catch (e) {
     if (e instanceof ApiRequestError && e.hint) throw new Error(`${e.message} — ${e.hint}`);
     throw e;
+  }
+}
+
+/**
+ * *(M7, zip; spec §11.6)* **Hide this note**: `POST /api/agents/agent-files/dismiss` (the launcher's guard: the terminal
+ * token), then the CLIs are checked again without the server's cache, so the note goes once the record is gone. A
+ * failure says so in a notification and keeps the note. Nothing after the cloud session ended.
+ */
+export async function dismissAgentFiles(): Promise<void> {
+  if (refuseAfterSessionEnd() || useLauncher.getState().dismissing) return;
+  useLauncher.setState({ dismissing: true });
+  try {
+    const client: Pick<ApiClient, 'agentFilesDismiss'> = fetchOverride ? createApiClient({ fetch: fetchOverride }) : api;
+    await client.agentFilesDismiss();
+  } catch (e) {
+    const why = e instanceof ApiRequestError && e.hint ? `${e.message} — ${e.hint}` : e instanceof Error ? e.message : String(e);
+    notify(`Could not hide the note: ${why}`, 'error', { title: 'Agent files' });
+    useLauncher.setState({ dismissing: false });
+    return;
+  }
+  // the record is gone on the server: the note goes now, and a fresh check (not one already in flight) confirms it
+  useLauncher.setState({ agentFiles: null });
+  try {
+    if (inFlight) await inFlight;
+    await refreshAgents({ force: true });
+  } finally {
+    useLauncher.setState({ dismissing: false });
   }
 }
 
@@ -129,8 +171,8 @@ export function refreshAgents(opts: { force?: boolean } = {}): Promise<void> {
   });
   const run = (async () => {
     try {
-      const list = await Promise.race([fetchAgentsAvailable(fetchOverride, { refresh: !!opts.force }), timeout]);
-      useLauncher.setState({ agents: list, error: null });
+      const answer = await Promise.race([fetchAgentsAnswer(fetchOverride, { refresh: !!opts.force }), timeout]);
+      useLauncher.setState({ agents: answer.agents, agentFiles: answer.agentFiles, error: null });
     } catch (e) {
       useLauncher.setState({ error: e instanceof Error ? e.message : String(e) });
     } finally {

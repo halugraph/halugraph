@@ -32,7 +32,8 @@ import {
 import type { StepContext, StepEnv, StoreView, TargetContext, TutorialStep } from './engine';
 import { deleteTutorialGraph } from './scratch';
 import { terminalsOf } from '../launcher/model';
-import { quickStartAgent, refreshAgents } from '../launcher/state';
+import { quickStartAgent, refreshAgents, useLauncher } from '../launcher/state';
+import { AGENT_FILES_TUTORIAL } from '../launcher/model';
 import { HOSTED_CODEX_LINE, hostedOf } from '../cloud/hosted';
 import { byTour, canvasNodes, graphEditor, graphNodeElement, inspectorAction, libraryItem } from './targets';
 
@@ -326,7 +327,9 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
               `*${AGENT_PROMPT}*\n\n${hostedRunLine(s, 'Or run this in a terminal tab')}\n\nthen tell it the same. ${HOSTED_CODEX_HINT}\n\n`
             : `${hostedRunLine(s, 'Run this in a terminal tab')}\n\nthen tell it: *${AGENT_PROMPT}* ${HOSTED_CODEX_HINT}\n\n`) +
           '**The first time only**, Claude Code and Codex ask you to log in to your Claude (or ChatGPT) account and whether you trust this folder — ' +
-          'it is your project, so choose yes.\n\n' +
+          // *(M7, zip; spec §11.6)* a project imported with agent files that differ from halugraph's own: the Agent
+          // panel's note says which, instead of "it is your project"
+          (useLauncher.getState().agentFiles ? `${AGENT_FILES_TUTORIAL}.\n\n` : 'it is your project, so choose yes.\n\n') +
           // *(OpenCode, spec §11.6)* no trust question: its first-time note is about the model
           'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.\n\n' +
           'This step goes on by itself once the agent is connected — or press Next and connect it later.'

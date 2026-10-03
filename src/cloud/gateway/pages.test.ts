@@ -155,7 +155,7 @@ describe('the landing page (spec §13.14 The landing page)', () => {
     expect(p.body).toMatch(/<a class="brand" href="\/"><svg [^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg><span>halugraph<\/span><\/a>/);
     // the operator and backup notice is kept
     expect(p.body).toMatch(/operator \(root\)/);
-    expect(p.body).toMatch(/Push is your backup/);
+    expect(p.body).toContain('halugraph.com keeps no backups — Push or Download .zip is your backup.');
     expect(p.headers['strict-transport-security']).toBe('max-age=31536000; includeSubDomains');
   });
 

@@ -370,7 +370,7 @@ per project. Local mode is untouched; cloud mode is a second binary, `halugraph-
 | gateway | `src/cloud/gateway/*`, `src/cloud/auth/*`, `src/cloud/config.ts` | `halugraph` (systemd socket from Apache) | everything web-facing; asks wsd for anything privileged, reaches a workspace only over TCP with its key |
 | dashboard | `src/dashboard` → `dist/dashboard` | the browser | `/<login>/` and `/_/admin/`; talks only to `/_/api/…` (`CLOUD_ROUTES`) |
 | wsd | `src/cloud/wsd/*`, `src/cloud/job/*` | root | the only privileged component; fixed verbs (`ensure_workspace`, `stop_workspace`, `usage`, `job`, `firewall_check` …); never connects to a workspace, never `docker exec` |
-| supervisor | `src/cloud/workspace/*` | the user, inside the container | project lifecycle (create, rename, trash, start ≤ `max_running_projects`), proxies `/p/` and `/pv/`, activity, bundles |
+| supervisor | `src/cloud/workspace/*` | the user, inside the container | project lifecycle (create, rename, trash, start ≤ `max_running_projects`), proxies `/p/` and `/pv/`, activity, bundles, *(zip)* the `.zip` stream and import (`projectZip.ts`, `zipImport.ts`, the codec `src/cloud/zip/`) |
 | project server | `src/server` with `StartOptions.hosted` | the user, inside the container | the §5 server unchanged, plus `ProjectInfo.hosted`, the public preview URL (for the artist's browser), its own preview listener for the agent (`hosted.localPreviewBaseUrl`, `http://127.0.0.1:<previewPort>/preview/`: the agent texts and the API listener's `/preview*` redirect name it), a bundle as pull source |
 | job | `src/cloud/job/job.ts` | nobody (65534) in a fresh container | one `git fetch` / `git push` with an installation token for one repository |
 | process backend | `src/cloud/wsd/local.ts`, `src/cloud/testing/*` | the developer | no Docker, no root: the supervisor and jobs are child processes; `halugraph-cloud dev` and every test |
@@ -425,6 +425,32 @@ with the token and the bundle on stdin → the job fetches the bundle into a fre
 → wsd revokes the token and audits → the gateway records `refs/remotes/github/<branch>` in the workspace. Pull
 and import run the same job the other way (a bundle out of the job, into the supervisor, merged by the project
 server under its save lock). User-controlled git metadata never reaches a process that holds a token.
+
+**The archive paths** *(zip, spec §13.15; cloud only — `cli.mjs` holds no `src/cloud/` module, the UI's dialog is a
+lazy chunk only hosted pages import)*. **Download .zip**: the dashboard's ⋮ or the project page's File menu →
+`POST /_/api/projects/<slug>/download/check` → the gateway makes the workspace ready and asks the supervisor
+(`zipCheck`: two `git ls-files` listings, `lstat` only, the history's allowlist, `agentFilesCheck`), keeps only the
+fields `asZipCheck` accepts and remembers the answer 10 minutes → `POST …/download {history}`: the limits on that
+answer, the stream slots (2 per user, 6 in all), the hourly `download` bucket, a **peek** at `download-bytes`, the
+audit start line → a single-use 60 s token bound to the session → the browser navigates to `GET
+/_/api/downloads/<token>` (a download, never `fetch` + Blob) → the gateway streams the supervisor's `POST
+/control/projects/<slug>/zip` (`projectZip.ts` → `src/cloud/zip/write.ts`: one top folder, the working tree as git
+sees it, the `.git` allowlist with a rewritten `config` and no hooks, the end record last) as an attachment under
+`sandbox; default-src 'none'`, **never parsing it**: it counts bytes, cuts on silence, a throughput floor, 6 hours, the
+content limit + 512 MiB and the budget, which it **charges** with what it sent (every 64 MiB and at the end), so the
+workspace's numbers never decide the cost; a cut destroys the response (no valid end record). **New project →
+Upload a .zip**: `POST /_/api/projects {upload: {file, bytes}}` → an operation that starts the workspace, probes
+`GET /control/zip`, then sets `uploadUrl` → the browser's raw `PUT /_/api/operations/<id>/upload` (the second
+exception to "mutating requests are JSON") is counted and streamed, never buffered, into `POST /control/uploads` (a
+0600 file in `~/.halugraph-tmp/upload-*`) → `POST /control/projects/zip` (`zipImport.ts`, in a staging folder
+`~/projects/.upload-<slug>-<hex>` under the slug's lock): `openZip` decides every rule from the central directory and
+the local headers before a byte is written, the layout finds `.hlg`, `extract.ts` writes only through folders it made
+itself (`O_EXCL | O_NOFOLLOW`), ignored files and `node_modules` are left out, an uploaded `.git` is never used as a
+repository — its loose objects and packs go into a fresh `git init --template=` through `cappedGit` (2 GiB address
+space, the OOM killer's first pick), refs and HEAD are written by halugraph, `fsck --strict` and HEAD's tree checked —
+→ the agent-files record when its agent files differ → renamed into place; the gateway turns the structured
+refusals and warnings into its own sentences (`src/shared/zipText.ts`). The hosted launcher reads the record through
+`HostedStartOptions.agentFiles` and shows its note until **Hide this note**.
 
 **Development and tests.** `halugraph-cloud dev` (`src/cloud/dev.ts`, `npm run dev:cloud`) starts the fake
 GitHub (`src/cloud/testing/fakeGithub.ts`, with smart HTTP) and a gateway with the process backend on
