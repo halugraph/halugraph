@@ -14,7 +14,7 @@ import { isValidBranchName } from '../../shared/cloudNames';
 import { BlobBatchReader, LsTreeLinkReader, bytesToText, checkTreeLinks, type TreeLink } from '../../shared/treeLinks';
 import { rmrf } from '../../server/fsutil';
 import { agentFilesCheck, writeAgentFilesRecord, type AgentFilesCheck } from './agentFiles';
-import { gitErrorLine, killGit, runGit, spawnGit, type GitRunResult } from './gitExec';
+import { gitErrorLine, gitObjectProblem, killGit, runGit, spawnGit, type GitRunResult } from './gitExec';
 import { ProjectError } from './projects';
 import { isSha } from './protocol';
 import path from 'node:path';
@@ -147,6 +147,8 @@ export async function verifyAndCheckout(o: VerifyOptions): Promise<string> {
  * (`treeLinks`: `git ls-tree -r` + `git cat-file --batch`, then `checkTreeLinks`: a link that is absolute or leaves the
  * project, or *(round 5)* whose name or target has a part over 255 bytes → 400 naming it; a tree with too many links,
  * or too tangled to check in bounded time → 400), and only then is the commit checked out (`git reset --hard <sha>`).
+ * A git that checks a bundle's objects while it clones it (2.53) refuses the clone instead; `gitObjectProblem` finds
+ * the failed check in its stderr, so both refuse with "the bundle is not valid: <the check>".
  */
 export async function cloneBundle(o: { bundle: string; branch: string; dest: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }): Promise<string> {
   if (!isValidBranchName(o.branch)) throw new ProjectError(400, 'invalid branch name', 'bad-request');
@@ -159,7 +161,11 @@ export async function cloneBundle(o: { bundle: string; branch: string; dest: str
       env: o.env,
       timeoutMs,
     });
-    if (clone.code !== 0) throw new ProjectError(400, `the bundle cannot be imported: ${gitErrorLine(clone.stderr)}`, 'bad-request');
+    if (clone.code !== 0) {
+      // a git that checks a bundle's objects itself (2.53) refuses it here, in the same words as the fsck below (2.43)
+      const problem = gitObjectProblem(clone.stderr);
+      throw new ProjectError(400, problem ? `the bundle is not valid: ${problem}` : `the bundle cannot be imported: ${gitErrorLine(clone.stderr)}`, 'bad-request');
+    }
     const fetchedSha = await verifyAndCheckout({
       dest: o.dest,
       env: o.env,

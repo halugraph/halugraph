@@ -113,6 +113,20 @@ export function gitErrorLine(stderr: string): string {
   return (lines.at(-1) ?? 'git failed').slice(0, 300);
 }
 
+/**
+ * The first line of git's stderr that names a failed object check (an fsck message id, e.g. `badDateOverflow`), at
+ * most 300 characters; null when there is none. Its last line may say nothing about it: git 2.53 refuses a bundle
+ * while it clones it (`error: object <sha>: <id>: …` … `fatal: remote transport reported error`), git 2.43 clones it
+ * unchecked and `git fsck` refuses it after (`error in <type> <sha>: <id>: …`). Warnings do not count.
+ */
+export function gitObjectProblem(stderr: string): string | null {
+  for (const raw of stderr.split('\n')) {
+    const line = raw.trim();
+    if (/^error(?: in [a-z]+ [0-9a-f]{4,64}|: object [0-9a-f]{4,64}): [a-z][A-Za-z]*: /.test(line)) return line.slice(0, 300);
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // *(M7, zip; spec §13.15 History)* every git of a .zip's import: memory-capped, the OOM killer's first pick
 // ---------------------------------------------------------------------------

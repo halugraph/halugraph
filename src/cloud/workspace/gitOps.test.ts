@@ -168,6 +168,40 @@ describe('cloneBundle: every object checked (git ≤ 2.47 ignores transfer.fsckO
     expect(fs.readdirSync(projects)).toEqual([]);
   });
 
+  /** `env` with a `git` first on the PATH: a shell script that runs `script`, then the real git. */
+  async function gitShim(name: string, script: string): Promise<NodeJS.ProcessEnv> {
+    const real = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim();
+    const bin = path.join(dir, name);
+    await fsp.mkdir(bin);
+    await fsp.writeFile(path.join(bin, 'git'), `#!/bin/sh\n${script}\nexec '${real.replace(/'/g, "'\\''")}' "$@"\n`, { mode: 0o755 });
+    return { ...env, PATH: `${bin}${path.delimiter}${env.PATH ?? ''}` };
+  }
+
+  it.skipIf(process.platform === 'win32')('both gits refuse a bad-date bundle with the same words: git 2.43 (the image\'s) clones it unchecked and fsck refuses it, git 2.53 refuses it while it clones (POSIX: the shims are sh scripts; cloud mode is Linux-only, spec §13)', async () => {
+    const { bundle, bad } = await badDateBundle('both gits');
+    const projects = path.join(dir, 'projects');
+    await fsp.mkdir(projects);
+    // git 2.43: transfer.fsckObjects does nothing for a bundle — the shim drops it, so any git clones unchecked
+    const git243 = await gitShim('git 2.43', 'if [ "$1" = -c ] && [ "$2" = transfer.fsckObjects=true ]; then shift 2; fi');
+    // git 2.53: the clone fails with its own words (recorded), whatever git runs this test
+    const said253 = `error: object ${bad}: badDateOverflow: invalid author/committer line - date causes integer overflow\nfatal: fsck error in packed object\nerror: index-pack died\nfatal: remote transport reported error`;
+    const git253 = await gitShim('git 2.53', `for a in "$@"; do if [ "$a" = clone ]; then printf '%s\\n' '${said253}' >&2; exit 128; fi; done`);
+    for (const [which, shimmed, why] of [
+      ['2.43', git243, `error in commit ${bad}: badDateOverflow`],
+      ['2.53', git253, `error: object ${bad}: badDateOverflow`],
+    ] as const) {
+      const dest = path.join(projects, `.import-${which}`);
+      const e = await cloneBundle({ bundle, branch: 'main', dest, env: shimmed }).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(e, which).toBeInstanceOf(ProjectError);
+      expect(e, which).toMatchObject({ status: 400, code: 'bad-request', message: expect.stringContaining(`the bundle is not valid: ${why}: invalid author/committer line`) });
+      expect(fs.existsSync(dest), which).toBe(false);
+    }
+    expect(fs.readdirSync(projects)).toEqual([]);
+  });
+
   it('a clean bundle passes the check and is checked out after it', async () => {
     const src = path.join(dir, 'clean');
     const head = await repo(src, { '.hlg': 'name: x\n', 'graphs/main.yml': 'nodes: []\n', 'ü ñ.txt': 'ünï' }, 'feature/ä');

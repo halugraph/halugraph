@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { removeTree } from '../../server/testSpawn';
-import { CAPPED_ADDRESS_SPACE_KIB, cappedGit, gitEnv, gitErrorLine, runGit } from './gitExec';
+import { CAPPED_ADDRESS_SPACE_KIB, cappedGit, gitEnv, gitErrorLine, gitObjectProblem, runGit } from './gitExec';
 
 let dir: string;
 beforeEach(async () => {
@@ -57,6 +57,26 @@ describe('gitExec', () => {
     expect(gitErrorLine('hint: a\nfatal: the real problem\n\n')).toBe('fatal: the real problem');
     expect(gitErrorLine('')).toBe('git failed');
     expect(gitErrorLine('x'.repeat(1000))).toHaveLength(300);
+  });
+  it('gitObjectProblem names the object check that failed, whatever line git ends with (git 2.43 and 2.53), at most 300 characters', () => {
+    const sha = '46150c732339915d6679d5b5fd744ed53912b148';
+    const why = 'badDateOverflow: invalid author/committer line - date causes integer overflow';
+    // git 2.53 refuses the bundle while it clones it (transfer.fsckObjects): its last line says nothing
+    const clone253 = `error: object ${sha}: ${why}\nfatal: fsck error in packed object\nerror: index-pack died\nfatal: remote transport reported error\n`;
+    expect(gitObjectProblem(clone253)).toBe(`error: object ${sha}: ${why}`);
+    expect(gitErrorLine(clone253)).toBe('fatal: remote transport reported error');
+    // git 2.53 over a pack transport; git 2.43 over a pack transport (the template clone's text)
+    expect(gitObjectProblem(`error: object ${sha}: ${why}\nfatal: fsck error in packed object\nfatal: fetch-pack: invalid index-pack output\n`)).toBe(`error: object ${sha}: ${why}`);
+    expect(gitObjectProblem('error: object 1234: badTimezone: invalid author/committer line - bad time zone\nfatal: fsck error in packed object\nfatal: index-pack failed\n')).toBe('error: object 1234: badTimezone: invalid author/committer line - bad time zone');
+    // git fsck --strict (git 2.43 clones a bundle unchecked, fsck finds it after): the first problem
+    expect(gitObjectProblem(`error in commit ${sha}: ${why}\nerror in tree ${'a'.repeat(64)}: zeroPaddedFilemode: contains zero-padded file modes\n`)).toBe(`error in commit ${sha}: ${why}`);
+    // a warning does not fail anything; a failure that is no object check → null (the caller keeps gitErrorLine)
+    expect(gitObjectProblem(`warning: object ${sha}: missingSpaceBeforeDate: invalid author/committer line\nfatal: remote transport reported error\n`)).toBeNull();
+    expect(gitObjectProblem('fatal: remote transport reported error\n')).toBeNull();
+    expect(gitObjectProblem("fatal: unable to access 'https://x/': Could not resolve host: x\n")).toBeNull();
+    expect(gitObjectProblem('error: object file .git/objects/ab/cdef is empty\nfatal: loose object abcdef is corrupt\n')).toBeNull();
+    expect(gitObjectProblem('')).toBeNull();
+    expect(gitObjectProblem(`  error: object ${sha}: ${why} ${'x'.repeat(1000)}\r\n`)).toHaveLength(300);
   });
 });
 
