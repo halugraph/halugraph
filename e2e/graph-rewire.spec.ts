@@ -300,8 +300,29 @@ test('wheel zooms the canvas', async ({ page, hlg }) => {
   expect(scale(await viewportTransform(canvas))).toBeGreaterThan(scale(t0));
 });
 
+/**
+ * Zoom out (at most 4 steps) until every node lies `margin` px inside the canvas: a box selection that comes
+ * within 40 px of the canvas edge auto-pans the view (xyflow's autoPanOnSelection), and a small canvas (the
+ * taller bottom panel) frames the graph that close to the edge.
+ */
+async function insetNodes(page: Page, canvas: Locator, ids: string[], margin: number): Promise<void> {
+  for (let step = 0; ; step++) {
+    const c = (await canvas.boundingBox())!;
+    const boxes = await Promise.all(ids.map(async (id) => (await canvas.locator(`.react-flow__node[data-id="${id}"]`).boundingBox())!));
+    const inside = boxes.every((b) => b.x - c.x >= margin && b.y - c.y >= margin && c.x + c.width - (b.x + b.width) >= margin && c.y + c.height - (b.y + b.height) >= margin);
+    if (inside) return;
+    if (step === 4) throw new Error(`nodes ${ids.join(', ')} stay within ${margin} px of the canvas edge`);
+    const t0 = await viewportTransform(canvas);
+    await canvas.locator('.react-flow__controls-zoomout').click();
+    await expect.poll(() => viewportTransform(canvas)).not.toBe(t0);
+    await page.waitForTimeout(100);
+  }
+}
+
 test('box select on an empty drag; Shift adds to the selection', async ({ page, hlg }) => {
   const canvas = await openGraph(page, hlg);
+  // the drags below start and end up to 20 px outside a node: keep them clear of the auto-pan edge
+  await insetNodes(page, canvas, ['s1', 's2', 'app'], 70);
   const s1 = (await canvas.locator('.react-flow__node[data-id="s1"]').boundingBox())!;
   const s2 = (await canvas.locator('.react-flow__node[data-id="s2"]').boundingBox())!;
   const app = (await canvas.locator('.react-flow__node[data-id="app"]').boundingBox())!;
