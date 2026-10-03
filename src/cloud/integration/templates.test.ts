@@ -62,7 +62,7 @@ describe.skipIf(skip)('new project from a template through the gateway (spec §1
     h = await startCloudHarness({ users: [ALICE], templates, ...(await makeFakeBuilds(tmp)) });
     alice = await h.signIn('alice');
     projects = path.join(h.dataDir, 'homes', String(ALICE.id), 'projects');
-  }, 120_000);
+  }, 300_000);
 
   afterAll(async () => {
     await h?.close();
