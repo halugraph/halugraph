@@ -67,7 +67,9 @@
  * with `users.list()`; it never delays a request.
  *
  * `close()` takes ≤ 3 s and never stops a workspace; in what is left of it the audit limiters (`request-refused`, and the
- * login lines of `loginStartAudit.ts`) first wait for their lines in flight (≤ 2 s), then write their last summaries.
+ * login lines of `loginStartAudit.ts`) first wait for their lines in flight (≤ 2 s), then write their last summaries;
+ * the revocation work in flight (the ACL's line at start, a sweep) ends, and then the audit log writes what it still
+ * holds (`auditIdle`), so within the budget no audit line is written after `close()` returns.
  */
 import { randomBytes } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -78,6 +80,8 @@ import type { Duplex } from 'node:stream';
 import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
 import { PREVIEW_HANDOFF_PATH, WORKSPACE_KEY_HEADER } from '../../shared/cloudApi';
 import { normalizeLogin, parseCloudPath, previewHostId, type CloudPath } from '../../shared/cloudNames';
+import { auditIdle } from '../auth/audit';
+import type { RevocationHandle } from '../auth/revoke';
 import { readCookie, sessionCookieName } from '../auth/cookies';
 import { zipMiB } from '../../shared/zipRules';
 import { CloudConfigError, cloudConfigProblem, DEFAULT_CONFIG_PATH, downloadBytesPerDay, loadCloudConfig, loadGatewaySecrets, resolveListenPort, zipUploadMaxBytes } from '../config';
@@ -559,7 +563,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       }),
     );
   }
-  let stopRevocation: (() => void) | null = null;
+  let stopRevocation: RevocationHandle | null = null;
   if (!built.aclInjected) {
     const { startRevocation } = await import('../auth/revoke').catch(failStart);
     stopRevocation = startRevocation(deps);
@@ -1142,10 +1146,13 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     stopRevocation?.();
     // what is left of the 2.9 s, for the closers side by side: the audit limiters (request-refused here, the login
     // lines in the audit closer) first wait for their lines in flight (≤ 2 s, round 6), so their last summaries reach
-    // the audit log rather than the journal, and keep CLOSE_WRITE_MS to write them
+    // the audit log rather than the journal, and keep CLOSE_WRITE_MS to write them. Meanwhile the revocation work in
+    // flight ends (the ACL's line at start, a sweep); then the audit log writes what it still holds (terminal-closed,
+    // those summaries): within the budget, no line is written after close() returns
     const left = Math.max(100, 2_900 - (performance.now() - began));
     const wait = { waitMs: Math.min(REFUSAL_CLOSE_WAIT_MS, Math.max(0, left - CLOSE_WRITE_MS)) };
-    await waitAtMost(Promise.allSettled([refusals.close(wait), ...built.closers.map((c) => Promise.resolve().then(() => c(wait)))]), left);
+    const closers = Promise.allSettled([refusals.close(wait), ...built.closers.map((c) => Promise.resolve().then(() => c(wait))), stopRevocation?.idle()]);
+    await waitAtMost(closers.then(() => auditIdle(deps.audit)), left);
   };
 
   return {

@@ -178,9 +178,11 @@ contacted (a failed write refuses the upgrade with 503), `terminal-closed` when 
 journal).
 
 `close()` (≤ 3 s) closes the proxied WebSockets with 1001, the listener and the connections, and the dependencies the
-gateway created itself (never injected ones). It never stops a workspace with the `docker` backend (wsd's client only
-closes its socket); with the `process` backend the supervisors are the gateway's own child processes, and the local
-wsd stops them so nothing outlives a development gateway or a test.
+gateway created itself (never injected ones); within the same budget it waits for the revocation work in flight (the
+ACL's line at start, a sweep) and then for the audit log to write what it still holds (`auditIdle`), so no audit line
+is written after it returns (a test's temp folder can go). It never stops a workspace with the `docker` backend (wsd's
+client only closes its socket); with the `process` backend the supervisors are the gateway's own child processes, and
+the local wsd stops them so nothing outlives a development gateway or a test.
 
 ## Preview access (spec §13.7 Preview access)
 

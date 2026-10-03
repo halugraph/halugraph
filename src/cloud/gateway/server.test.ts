@@ -5,11 +5,13 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { WorkspaceUnavailable, type GatewayModule } from '../contracts';
+import { WorkspaceUnavailable, type GatewayDeps, type GatewayModule } from '../contracts';
 import { sendJson } from './respond';
 import { PARENT_WATCH_URL, forceKill } from '../../server/testSpawn';
 import { routeModulesFor, runGateway, startGateway } from './server';
-import { manualClock, memoryUserStore } from '../testing/serviceFakes';
+import { manualClock, memoryAudit, memoryUserStore } from '../testing/serviceFakes';
+import { freePort, harnessConfig } from '../testing/harness';
+import { createSessionStore } from '../auth/sessions';
 import { DASH_HTML, INDEX_HTML, TOKEN, cloudConfig, closedWith, ogHash, ogPng, openWs, request, startKit, type Answer, type Kit } from './serverTestKit';
 import { INERT_GITHUB } from '../config';
 import { makeRng } from '../../shared/testHelpers';
@@ -886,6 +888,100 @@ describe.skipIf(process.platform === 'win32')('gateway lifecycle — cloud mode 
     } finally {
       await k.sup.close();
       await fs.rm(k.dir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * A gateway on its own factories (the real ACL source, audit log and revocation sweep) whose first revocation sweep
+   * is held at its last step (the expired sessions) until `release()`.
+   */
+  async function heldSweepGateway(audit?: GatewayDeps['audit']) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg gw close ü-'));
+    const config = harnessConfig({ port: await freePort(), dataDir: path.join(dir, 'data'), aclPath: path.join(dir, 'acl.yaml'), githubUrl: 'http://127.0.0.1:9' });
+    const real = createSessionStore({ dataDir: config.dataDir, clock: { now: () => Date.now() }, config });
+    const order: string[] = [];
+    let open!: () => void;
+    const held = new Promise<void>((r) => (open = r));
+    const sessions = {
+      ...real,
+      sweepExpired: async () => {
+        order.push('sweep held');
+        await held;
+        const n = await real.sweepExpired();
+        order.push('sweep done');
+        return n;
+      },
+    };
+    const gw = await startGateway({ config, secrets: { githubClientSecret: 's', sessionKey: new Uint8Array(32) }, deps: { sessions, ...(audit ? { audit } : {}) }, uiDir: null, dashboardDir: null, log: () => {} });
+    await expect.poll(() => order).toEqual(['sweep held']);
+    const release = () => {
+      order.push('released');
+      open();
+    };
+    return { dir, gw, order, release };
+  }
+
+  it('close() waits for the revocation sweep and the audit lines still in flight: the audit log is whole when it returns, and nothing is written after it', async () => {
+    const { dir, gw, order, release } = await heldSweepGateway();
+    try {
+      const closing = gw.close().then(() => order.push('closed'));
+      setTimeout(release, 150);
+      await closing;
+      expect(order).toEqual(['sweep held', 'released', 'sweep done', 'closed']);
+      // the ACL's line at start (no acl.yaml: acl-invalid) and its head are written; nothing changes after close()
+      const auditDir = path.join(dir, 'data', 'gateway', 'audit');
+      const snapshot = async () => Object.fromEntries(await Promise.all((await fs.readdir(auditDir)).sort().map(async (f) => [f, await fs.readFile(path.join(auditDir, f), 'utf8')] as const)));
+      const atClose = await snapshot();
+      expect(Object.keys(atClose)).toEqual([expect.stringMatching(/^audit-\d{4}-\d{2}\.jsonl$/), 'audit-head.json']);
+      const jsonl = Object.values(atClose)[0];
+      expect(jsonl.trim().split('\n').map((l) => JSON.parse(l) as unknown)).toEqual([expect.objectContaining({ event: 'acl-invalid', reason: expect.stringMatching(/^at start: /) })]);
+      expect(JSON.parse(atClose['audit-head.json'])).toMatchObject({ line: 1 });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await snapshot()).toEqual(atClose);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('close() waits, after its closers, for the audit log to be idle (lines written without waiting: terminal-closed, the last summaries)', async () => {
+    const k = await startKit({ limits: { shutdownGraceMs: 100 } });
+    try {
+      const order: string[] = [];
+      let open!: () => void;
+      const held = new Promise<void>((r) => (open = r));
+      Object.assign(k.audit, {
+        idle: async () => {
+          order.push('idle asked');
+          await held;
+          order.push('idle');
+        },
+      });
+      const closing = k.gw.close().then(() => order.push('closed'));
+      setTimeout(() => {
+        order.push('released');
+        open();
+      }, 150);
+      await closing;
+      expect(order).toEqual(['idle asked', 'released', 'idle', 'closed']);
+    } finally {
+      await k.sup.close();
+      await fs.rm(k.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('close() still takes at most 3 s when the revocation sweep and the audit log never finish', async () => {
+    const audit = Object.assign(memoryAudit(), { idle: () => new Promise<void>(() => {}) });
+    const { dir, gw, order, release } = await heldSweepGateway(audit);
+    try {
+      const t0 = performance.now();
+      await gw.close();
+      expect(performance.now() - t0).toBeLessThan(3000);
+      expect(order).toEqual(['sweep held']);
+    } finally {
+      release();
+      // the sweep ends before its folder goes
+      await expect.poll(() => order.at(-1)).toBe('sweep done');
+      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 

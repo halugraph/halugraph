@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRng } from '../../shared/testHelpers';
-import { auditBacklog, auditFileName, createAuditLog, IDENTITY_AUDIT_EVENTS, redactSecrets } from './audit';
+import { auditBacklog, auditFileName, auditIdle, createAuditLog, IDENTITY_AUDIT_EVENTS, redactSecrets } from './audit';
 import { fakeClock } from './testTimers';
 
 const WIN = process.platform === 'win32';
@@ -264,6 +264,33 @@ describe.skipIf(WIN)('audit log (spec §13.10) — cloud mode is Linux-only (spe
     expect(await log.verify()).toEqual({ ok: true, lines: 51 });
     expect(auditBacklog(log)).toBe(0);
     expect(auditBacklog({ write: async () => {}, read: async () => ({ entries: [] }), verify: async () => ({ ok: true, lines: 0 }) })).toBe(0);
+  });
+
+  it('idle() settles once every line accepted so far, and every line accepted while it waits, is written with its head (the gateway\'s close() waits for it)', async () => {
+    const log = createAuditLog({ dataDir, key: KEY, clock: fakeClock() });
+    await log.idle(); // nothing waiting: at once
+    const writes = Array.from({ length: 20 }, (_, i) => log.write({ event: 'request-refused', actor: null, target: `t${i}`, result: 'refused' }));
+    // a refused line does not hold it up
+    const refused = log.write({ event: 'x', actor: null, result: 'maybe' as 'ok' }).then(
+      () => null,
+      (e: Error) => e,
+    );
+    const idle = log.idle();
+    const late = log.write({ event: 'late', actor: null, result: 'ok' });
+    await idle;
+    expect(log.pending()).toBe(0);
+    const [file] = fs.readdirSync(auditDir()).filter((f) => f.endsWith('.jsonl'));
+    expect(lines(file).map((l) => JSON.parse(l).event)).toEqual([...Array.from({ length: 20 }, () => 'request-refused'), 'late']);
+    expect(JSON.parse(fs.readFileSync(path.join(auditDir(), 'audit-head.json'), 'utf8'))).toMatchObject({ file, line: 21 });
+    await Promise.all([...writes, late]);
+    expect(await refused).toBeInstanceOf(Error);
+    expect(await log.verify()).toEqual({ ok: true, lines: 21 });
+    // auditIdle: the same for a log that says, at once for one that does not
+    let asked = 0;
+    const saying = { ...log, idle: async () => void asked++ };
+    await auditIdle(saying);
+    expect(asked).toBe(1);
+    await auditIdle({ write: async () => {}, read: async () => ({ entries: [] }), verify: async () => ({ ok: true, lines: 0 }) });
   });
 
   it('a torn last line (a crash mid-write) is cut before the next write', async () => {

@@ -1,7 +1,7 @@
 import type { AuditEntry } from '../../shared/cloudApi';
 import { cpuMs } from '../../shared/testHelpers';
 import type { AuditLog } from '../contracts';
-import { AuditBusyError, auditBacklog } from './audit';
+import { AuditBusyError, auditBacklog, auditIdle } from './audit';
 import { aggregateLoginStarts, LOGIN_START_LINES_PER_MINUTE, LOGIN_STARTS_PER_MINUTE, PASSWORD_REFUSAL_KINDS } from './loginStartAudit';
 import { fakeClock } from './testTimers';
 
@@ -199,6 +199,28 @@ describe('login-started lines are aggregated per network above a threshold (roun
     backlog = 0;
     expect(auditBacklog(a)).toBe(0);
     expect(auditBacklog(aggregateLoginStarts(memory().audit, { clock: fakeClock(), log: () => undefined }))).toBe(0);
+  });
+
+  it('passes the audit log\'s idle() through (the gateway\'s close() waits for the lines in flight behind the wrapper)', async () => {
+    const m = memory();
+    const order: string[] = [];
+    let open!: () => void;
+    const held = new Promise<void>((r) => (open = r));
+    const inner = Object.assign(m.audit, {
+      idle: async () => {
+        order.push('asked');
+        await held;
+      },
+    });
+    const a = aggregateLoginStarts(inner, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
+    const idle = auditIdle(a).then(() => order.push('idle'));
+    await Promise.resolve();
+    expect(order).toEqual(['asked']);
+    order.push('released');
+    open();
+    await idle;
+    expect(order).toEqual(['asked', 'released', 'idle']);
+    await auditIdle(aggregateLoginStarts(memory().audit, { clock: fakeClock(), log: () => undefined })); // a log without idle(): at once
   });
 
   it('a counted start costs O(1) (a flood is cheap to count)', async () => {

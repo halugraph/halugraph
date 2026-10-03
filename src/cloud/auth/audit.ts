@@ -24,6 +24,8 @@
  *   unbounded chain of promises; a caller that must refuse its action (a login start) refuses it, and a best-effort
  *   line (`request-refused`, gateway/refusalAudit.ts) is counted instead, keeping well below the bound through
  *   `pending()` (`auditBacklog`).
+ * * **`idle()`** (`auditIdle`) settles when no line waits or is being written, including lines accepted while it
+ *   waits: the gateway's `close()` waits for it, within its budget, so no line is written after it returns.
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -60,6 +62,12 @@ export class AuditBusyError extends Error {
 export function auditBacklog(audit: AuditLog): number {
   const pending = (audit as { pending?: () => number }).pending;
   return typeof pending === 'function' ? pending.call(audit) : 0;
+}
+
+/** Settles when `audit` has no line waiting or being written (`idle()`; at once for a log that does not say). */
+export async function auditIdle(audit: AuditLog): Promise<void> {
+  const idle = (audit as { idle?: () => Promise<void> }).idle;
+  if (typeof idle === 'function') await idle.call(audit);
 }
 
 /**
@@ -112,7 +120,7 @@ function field(v: unknown, max: number): string | undefined {
   return Array.from(redactSecrets(t)).slice(0, max).join('');
 }
 
-export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string; pending(): number } {
+export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string; pending(): number; idle(): Promise<void> } {
   if (!(o.key instanceof Uint8Array) || o.key.length === 0) throw new Error('the audit log needs the session key');
   const dir = path.join(o.dataDir, 'gateway', 'audit');
   const retention = o.retentionMonths ?? 12;
@@ -248,6 +256,13 @@ export function createAuditLog(o: AuditLogOptions): AuditLog & { dir: string; pe
   return {
     dir,
     pending: () => queued,
+    async idle() {
+      // the queue's tail, again while lines were accepted meanwhile
+      for (let tail = queue; ; tail = queue) {
+        await tail;
+        if (queue === tail) return;
+      }
+    },
     write(entry) {
       if (queued >= maxQueued) return Promise.reject(new AuditBusyError(`audit: ${queued} lines are waiting to be written; this one is refused`));
       queued++;

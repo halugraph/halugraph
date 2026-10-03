@@ -41,11 +41,12 @@
  * * Bounded: at most `maxNetworks` (10 000) networks are counted at once — past that the oldest is summed up early.
  *   Counting a start is O(1) and synchronous.
  *
- * Every other event, `read`, `verify` and `pending` (the audit log's backlog, `auditBacklog`) pass through unchanged.
+ * Every other event, `read`, `verify`, `pending` (the audit log's backlog, `auditBacklog`) and `idle` (`auditIdle`)
+ * pass through unchanged.
  */
 import type { AuditLog, Clock } from '../contracts';
 import { createRefusalAudit, type RefusalAudit, type RefusalAuditOptions } from '../gateway/refusalAudit';
-import { auditBacklog } from './audit';
+import { auditBacklog, auditIdle } from './audit';
 import { ipHierarchy } from './rateLimit';
 
 export const LOGIN_STARTS_PER_MINUTE = 5;
@@ -83,6 +84,8 @@ export type AggregatingAuditLog = AuditLog & {
   networks(): number;
   /** Lines the wrapped audit log has waiting to be written (`auditBacklog`). */
   pending(): number;
+  /** Settles when the wrapped audit log has nothing waiting or being written (`auditIdle`). */
+  idle(): Promise<void>;
 };
 
 interface Window {
@@ -290,6 +293,7 @@ export function aggregateLoginStarts(audit: AuditLog, o: LoginStartAuditOptions)
     read: (before, limit) => audit.read(before, limit),
     verify: () => audit.verify(),
     pending: () => auditBacklog(audit),
+    idle: () => auditIdle(audit),
     async flush() {
       await Promise.all([writeAll(takeDue(false)), ...[...callbacks.values()].map((c) => c.flush())]);
       arm();
