@@ -12,4 +12,6 @@
  */
 import type { ReleaseKey } from './desktop';
 
-export const RELEASE_KEYS: readonly ReleaseKey[] = [];
+export const RELEASE_KEYS: readonly ReleaseKey[] = [
+  { id: '6173ea065d7af2a0', publicKey: 'W3BMvZewT70/MeWfcNZgzKtKLgrgvrj0zMmyyYZwijY=' },
+];
