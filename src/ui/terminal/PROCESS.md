@@ -40,7 +40,8 @@ tab, contrast in light mode).
 
 What an artist or the agent does with the tab, against a real PTY on Linux and real Windows: fast typing
 (a checksum of 589 characters), a 2 MiB paste (300 KiB on Windows — ConPTY takes ~7 KB/s), vim / less
-(alternate screen back afterwards), X10 mouse reporting, a 40-step splitter drag (debounced to 1–2 resize
+(alternate screen back afterwards; vim is `vim`, else a `vi` that is Vim — Ubuntu's vim-tiny —, as the session's
+shell finds it, and the vim test is skipped, saying so, on a machine with neither), X10 mouse reporting, a 40-step splitter drag (debounced to 1–2 resize
 messages), a reload during 700 KB of coloured output with queries in the replay, two browser tabs, Ctrl+C /
 Ctrl+D (a nested `bash -i`: no race with a program start) / Ctrl+Z with an undoable edit in the editor, copy
 + menu paste, a server restart with the page kept open (stale token), screen reader mode + leaving with

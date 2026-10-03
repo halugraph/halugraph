@@ -12,7 +12,8 @@
  *  - no leaks after opening and closing 50 terminals (sockets, observers, listeners, heap).
  *
  * Runs on Linux (the user's $SHELL) and real Windows (Git Bash). Programs that Git Bash does not ship
- * (htop) are not used; vim and less come with Git for Windows.
+ * (htop) are not used; vim and less come with Git for Windows. On Linux the vim test runs `vim`, else `vi` when it
+ * is Vim (Ubuntu's vim-tiny ships only `vi`), as the session's shell finds them; with neither it is skipped, saying so.
  */
 import type { Page, WebSocket as PwWebSocket } from '@playwright/test';
 import type { TerminalInfo } from '../src/shared/types';
@@ -184,11 +185,23 @@ test('a 2 MiB paste arrives complete, in frames of at most 1 MiB, without droppi
   await expect(page.getByTestId('terminal-state')).toHaveText('Running');
 });
 
-test('full-screen programs: vim edits a file, less pages, the screen comes back afterwards', async ({ page, hlg }) => {
+/** The Vim the session's shell finds: `vim`, else `vi` when it is Vim (Ubuntu's vim-tiny), else null. */
+async function vimOf(page: Page, id: string): Promise<'vim' | 'vi' | null> {
+  const said = /^editor-42=(vim|vi|none)$/;
+  await run(page, id, `if command -v vim >/dev/null; then e=vim; elif vi --version 2>/dev/null | head -n 1 | grep -q '^VIM'; then e=vi; else e=none; fi; echo "editor-$((40+2))=$e"`, /editor-42=/);
+  const found = (await rowsOf(page, id)).map((r) => said.exec(r.trim())?.[1]).find(Boolean);
+  expect(found, 'the shell said which Vim it finds').toBeDefined();
+  return found === 'none' ? null : (found as 'vim' | 'vi');
+}
+
+test('full-screen programs: vim edits a file, the screen comes back afterwards (vim, or a vi that is Vim; skipped, saying so, where the shell finds neither)', async ({ page, hlg }) => {
   await ready(page, hlg.url);
   const id = await openTerminal(page);
+  const vim = await vimOf(page, id);
+  test.skip(vim === null, 'no Vim on this machine: the shell finds neither `vim` nor a `vi` that is Vim (install vim or vim-tiny)');
+  test.info().annotations.push({ type: 'vim', description: `ran as \`${vim}\`` });
   await run(page, id, 'echo before-vim-$((3*3))', 'before-vim-9');
-  await page.keyboard.type('vim -u NONE -N vim-test.txt');
+  await page.keyboard.type(`${vim} -u NONE -N vim-test.txt`);
   await page.keyboard.press('Enter');
   await expect(screenOf(page, id)).toContainText('~', SLOW); // vim's empty-line markers (alternate screen)
   await expect(screenOf(page, id)).not.toContainText('before-vim-9');
@@ -198,7 +211,11 @@ test('full-screen programs: vim edits a file, less pages, the screen comes back 
   await page.keyboard.press('Enter');
   await expect(screenOf(page, id)).toContainText('before-vim-9', SLOW); // the normal screen is back
   await run(page, id, 'cat vim-test.txt', 'hello from vim ✨');
+});
 
+test('full-screen programs: less pages, the shell comes back afterwards', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
+  const id = await openTerminal(page);
   await page.keyboard.type('seq 1 5000 | less');
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await rowsOf(page, id))[0], SLOW).toBe('1');
