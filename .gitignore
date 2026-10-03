@@ -15,3 +15,6 @@ __pycache__/
 
 # the release's link-preview pictures when running from a bundle in the checkout (spec §13.14 og_dir)
 /og/
+
+# Working notes of the AI agents that build halugraph (designs, handoff notes, session copies) — never committed
+/agents/
