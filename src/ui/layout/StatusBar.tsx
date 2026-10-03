@@ -22,8 +22,14 @@
  * *(Publishing, spec §13.13)* After the preview link, `status-site`: "Published" with a globe while this project is
  * published and served — a new-tab link to the site (`safeHttpUrl`), its build in the tooltip. From the gateway's
  * `me.publish` (`cloud/publish.ts`), never from the workspace's `HostedInfo`.
+ *
+ * *(installers, spec §7.7, §14.5, §14.7)* After File → Stop halugraph… (`commands/stop.ts`) the item `status-stopped`
+ * says `stoppedStatus` with the root quoted for the user's shell, in place of `Reconnecting…` (Start agent and `↑N` go:
+ * both would only fail); when the connection comes
+ * back after it dropped (the project was started again) the page is live again (`nextStopped`). An installed copy whose
+ * `current` moved on (`ProjectInfo.install`) gets the `updateReady` info toast once per page load.
  */
-import { useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { Box, ButtonBase, CircularProgress, Divider, LinearProgress, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Tooltip } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
@@ -39,6 +45,7 @@ import CodeOutlined from '@mui/icons-material/CodeOutlined';
 import HubOutlined from '@mui/icons-material/HubOutlined';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
+import PowerSettingsNew from '@mui/icons-material/PowerSettingsNew';
 import MarkChatUnreadOutlined from '@mui/icons-material/MarkChatUnreadOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
@@ -50,14 +57,46 @@ import { useHosted } from '../cloud/hosted';
 import { PUBLISH_TEXT, usePublishView } from '../cloud/publish';
 import { SESSION_END_TEXT, setSessionDialogHidden, useCloudSession } from '../cloud/session';
 import { runCommand } from '../commands/registry';
+import { nextStopped, stoppedText, useStopped } from '../commands/stop';
+import { updateReadyText } from '../panels/welcome/model';
+import { useTerminalShell } from '../state/terminalShell';
 import { aheadItem } from '../git/model';
 import { useGit } from '../git/state';
 import { shownTransport, transportSentence } from '../panels/agent/transport';
 import { allProblems, isBusy, latestPreviewUrl, presenceLabel, presenceOf, problemCounts, splitDialogs, visibleStatuses, waitingDialogs } from '../state/selectors';
 import { safeHttpUrl } from '../state/safeUrl';
 import { useStore } from '../state/store';
-import { useUi } from '../state/ui';
+import { notify, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
+
+/** *(installers)* The update-ready toast was shown on this page (spec §14.7: once per page load). */
+let updateNoticeShown = false;
+
+/** Tests: the page is fresh again. */
+export function resetUpdateNoticeForTests(): void {
+  updateNoticeShown = false;
+}
+
+/** *(installers, spec §14.7)* `updateReady` once per page load when the installed copy's `current` moved on. */
+function useUpdateNotice(): void {
+  const text = useStore((s) => updateReadyText(s.server?.project.install));
+  useEffect(() => {
+    if (!text || updateNoticeShown) return;
+    updateNoticeShown = true;
+    notify(text, 'info');
+  }, [text]);
+}
+
+/** *(installers, spec §14.5)* The stopped line (after File → Stop halugraph…), or null; follows the connection. */
+function useStoppedLine(wsConnected: boolean): string | null {
+  const stopped = useStopped((s) => s.stopped);
+  const { shell } = useTerminalShell();
+  useEffect(() => {
+    const next = nextStopped(useStopped.getState().stopped, wsConnected);
+    if (next !== useStopped.getState().stopped) useStopped.setState({ stopped: next });
+  }, [wsConnected, stopped]);
+  return stopped ? stoppedText(stopped.root, shell) : null;
+}
 
 /**
  * Hover overlay for clickable status bar items: light on the dark bar and on the accent (busy)
@@ -364,6 +403,9 @@ export function StatusBar() {
   // (Publishing) this project's site, from the gateway's me.publish (never HostedInfo)
   const site = usePublishView()?.site ?? null;
   const siteHref = site?.url ? safeHttpUrl(site.url) : null;
+  // *(installers)* stopped from this page; an update ready
+  const stoppedLine = useStoppedLine(wsConnected);
+  useUpdateNotice();
 
   return (
     <Box
@@ -418,7 +460,7 @@ export function StatusBar() {
         {presenceLabel(server?.agent)}
         {transport === 'mcp' && <TransportTag />}
       </Item>
-      {server && !ended && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
+      {server && !ended && !stoppedLine && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
 
       {ended && (
         <Item testId="status-session" color={busy ? undefined : 'error.main'} tooltip={SESSION_END_TEXT[ended].title} onClick={() => setSessionDialogHidden(false)} data={{ 'data-ended': ended }}>
@@ -432,7 +474,15 @@ export function StatusBar() {
           {hosted ? 'Cannot reach your workspace' : 'Cannot reach the halugraph server'}
         </Item>
       )}
-      {ready && !wsConnected && !loadError && !ended && (
+      {stoppedLine && !ended && (
+        <Item testId="status-stopped" tooltip={stoppedLine} color={busy ? undefined : 'text.secondary'}>
+          <PowerSettingsNew />
+          <Box component="span" sx={{ maxWidth: 'min(720px, 60vw)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {stoppedLine}
+          </Box>
+        </Item>
+      )}
+      {ready && !wsConnected && !loadError && !ended && !stoppedLine && (
         <Item tooltip={hosted ? 'Lost the connection to your workspace — live updates are paused until it is back' : 'Live updates are paused until the connection is back'}>
           <CloudOff />
           Reconnecting…
@@ -481,7 +531,7 @@ export function StatusBar() {
           {server.head}
         </Item>
       )}
-      {!ended && <GitItem busy={busy} />}
+      {!ended && !stoppedLine && <GitItem busy={busy} />}
 
       {preview && (
         <Item href={preview} tooltip={`Open the latest build: ${preview}`} ariaLabel="Open preview in a new tab" testId="status-preview">

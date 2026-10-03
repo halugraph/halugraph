@@ -311,7 +311,7 @@ describe("bin/halugraph-cloud.js — libuv's thread pool: 8 for the gateway and 
     });
   }
 
-  const IN_WORKSPACE_OR_HOST = ['workspace', 'project-server', 'job', 'wsd', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'volume', 'sites'];
+  const IN_WORKSPACE_OR_HOST = ['workspace', 'project-server', 'job', 'wsd', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'volume', 'sites', 'downloads'];
 
   it('gateway and dev get UV_THREADPOOL_SIZE=8 (an empty value counts as unset); a value the environment gives is kept', async () => {
     const [gateway, dev, empty, given] = await Promise.all([launch('gateway'), launch('dev'), launch('gateway', { UV_THREADPOOL_SIZE: '' }), launch('dev', { UV_THREADPOOL_SIZE: '3' })]);

@@ -1,0 +1,116 @@
+#!/bin/sh
+# halugraph's launcher on Linux and macOS (docs/spec.md §14.4): <B>/halugraph, which ~/.local/bin/halugraph, the
+# app entry and the macOS app run. `uninstall` needs no Node; everything else runs
+# <B>/versions/<current>/bin/halugraph.js with the first Node.js 22 or newer it finds. The build writes the texts in,
+# install.sh (or the updater) <B> and <H>.
+
+hlg_B=@@B@@
+hlg_H=@@H@@
+hlg_t_nodeMissingTitle=@@TEXT_nodeMissingTitle@@
+hlg_t_nodeMissingText=@@TEXT_nodeMissingText@@
+hlg_t_nodeLink=@@TEXT_nodeLink@@
+hlg_t_nodeNeededCli=@@TEXT_nodeNeededCli@@
+hlg_t_installDamaged=@@TEXT_installDamaged@@
+hlg_node_url='https://nodejs.org/en/download'
+hlg_origin='https://halugraph.com'
+
+# ---- shared with uninstall.sh (a test keeps these functions equal) ----
+
+# hlg_newer <a> <b>: whether version a (x.y.z) is newer than b
+hlg_newer() {
+  _a=$1 _b=$2
+  while [ -n "$_a$_b" ]; do
+    _x=${_a%%.*} _y=${_b%%.*}
+    [ "${_x:-0}" -eq "${_y:-0}" ] 2>/dev/null || { [ "${_x:-0}" -gt "${_y:-0}" ] 2>/dev/null; return; }
+    case $_a in *.*) _a=${_a#*.} ;; *) _a= ;; esac
+    case $_b in *.*) _b=${_b#*.} ;; *) _b= ;; esac
+  done
+  return 1
+}
+
+# hlg_find_node: hlg_node = the first Node.js 22 or newer, in spec §14.4's order; 1 when there is none
+hlg_find_node() {
+  hlg_node= _nvm= _nv=
+  for _c in "$HOME"/.nvm/versions/node/v*/bin/node; do
+    _w=${_c%/bin/node} _w=${_w##*/v}
+    [ -x "$_c" ] && { [ -z "$_nvm" ] || hlg_newer "$_w" "$_nv"; } && _nvm=$_c _nv=$_w
+  done
+  for _c in "${HALUGRAPH_NODE-}" "$(command -v node 2>/dev/null)" "$(cat "$hlg_B/node-path" 2>/dev/null)" \
+    /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.volta/bin/node" "$_nvm" \
+    "$HOME/.local/share/fnm/aliases/default/bin/node" "$HOME/.asdf/shims/node" "$HOME/.local/bin/node" /usr/bin/node; do
+    [ -n "$_c" ] && [ -f "$_c" ] && [ -x "$_c" ] || continue
+    _w=$("$_c" -e 'process.stdout.write(process.versions.node)' 2>/dev/null) || continue
+    case $_w in [0-9]*) ;; *) continue ;; esac
+    [ "${_w%%.*}" -ge 22 ] 2>/dev/null && { hlg_node=$_c; return 0; }
+  done
+  return 1
+}
+
+# ---- the launcher only ----
+
+# hlg_find_app: hlg_app = <B>/versions/<current>, or else the newest complete version folder
+hlg_find_app() {
+  hlg_app=
+  _r=$(cat "$hlg_B/current" 2>/dev/null)
+  case $_r in '' | .* | -* | *[!0-9A-Za-z.+-]*) _r= ;; esac
+  for _d in "$hlg_B/versions/$_r" "$hlg_B"/versions/*; do
+    _n=${_d##*/}
+    case $_n in '' | .* | -* | *[!0-9A-Za-z.+-]*) continue ;; esac
+    [ -f "$_d/bin/halugraph.js" ] && [ -f "$_d/dist/server/cli.mjs" ] || continue
+    [ "$_d" = "$hlg_B/versions/$_r" ] && { hlg_app=$_d; return 0; }
+    [ -z "$hlg_app" ] || [ "$_d" -nt "$hlg_app" ] && hlg_app=$_d
+  done
+  [ -n "$hlg_app" ]
+}
+
+# hlg_node_dialog: tells the user, in a window, that Node.js is missing (osascript; zenity or kdialog when a display
+# is reachable, spec §14.5 step 3 — without one zenity can wait forever)
+hlg_node_dialog() {
+  if [ -n "${WAYLAND_DISPLAY-}${DISPLAY-}" ] || [ -e "${XDG_RUNTIME_DIR-/nonexistent}/wayland-0" ]; then _disp=1; else _disp=; fi
+  if command -v osascript >/dev/null 2>&1; then
+    _a=$(osascript -e 'on run argv' -e 'activate' \
+      -e 'display dialog (item 2 of argv) with title (item 1 of argv) buttons {"OK", item 3 of argv} default button 2 with icon caution' \
+      -e 'end run' -- "$hlg_t_nodeMissingTitle" "$hlg_t_nodeMissingText" "$hlg_t_nodeLink" 2>/dev/null)
+    case $_a in *"$hlg_t_nodeLink"*) open "$hlg_node_url" ;; esac
+  elif [ -n "$_disp" ] && command -v zenity >/dev/null 2>&1; then
+    _a=$(zenity --error --no-markup --title="$hlg_t_nodeMissingTitle" --text="$hlg_t_nodeMissingText" --extra-button="$hlg_t_nodeLink" 2>/dev/null)
+    [ "$_a" != "$hlg_t_nodeLink" ] || xdg-open "$hlg_node_url"
+  elif [ -n "$_disp" ] && command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "$hlg_t_nodeMissingTitle" --yes-label "$hlg_t_nodeLink" --no-label OK --warningyesno "$hlg_t_nodeMissingText" 2>/dev/null &&
+      xdg-open "$hlg_node_url"
+  fi
+}
+
+main() {
+  case ${1-} in uninstall) shift; exec sh "$hlg_B/uninstall.sh" "$@" ;; esac
+  _desktop=
+  if [ "${1-}" = --desktop ]; then
+    _desktop=1
+    shift
+    mkdir -p "$hlg_H/desktop/logs" 2>/dev/null
+    _log=$hlg_H/desktop/logs/desktop-$(date +%Y%m%d).log
+    (: >>"$_log") 2>/dev/null || _log=/dev/null
+  fi
+  if ! hlg_find_node; then
+    if [ -n "$_desktop" ]; then
+      printf '%s\n' "$hlg_t_nodeNeededCli" >>"$_log"
+      hlg_node_dialog >/dev/null 2>&1 </dev/null
+    else
+      printf '%s\n' "$hlg_t_nodeNeededCli" >&2
+    fi
+    exit 1
+  fi
+  if ! hlg_find_app; then
+    _m=$hlg_t_installDamaged
+    _m="halugraph: ${_m%%<P>*}$hlg_origin${_m#*<P>}"
+    if [ -n "$_desktop" ]; then printf '%s\n' "$_m" >>"$_log"; else printf '%s\n' "$_m" >&2; fi
+    exit 2
+  fi
+  if [ -n "$_desktop" ]; then
+    cd "$HOME" 2>/dev/null || cd /
+    HALUGRAPH_LAUNCHER=$hlg_B/halugraph exec "$hlg_node" "$hlg_app/bin/halugraph.js" --desktop --detach "$@" </dev/null >>"$_log" 2>&1
+  fi
+  exec "$hlg_node" "$hlg_app/bin/halugraph.js" "$@"
+}
+
+main "$@"

@@ -10,6 +10,7 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 | the workspace image and its pins | [deploy/workspace/README.md](deploy/workspace/README.md), [deploy/workspace/versions.env](deploy/workspace/versions.env) |
 | the contracts (config keys, vhosts, units, release) | [docs/spec.md](docs/spec.md) §13.9 (configuration, deployment, releases), §13.12 (facts to measure), §13.4 (the image), §13.13 (published sites: keys, vhosts, the owner's DNS, the order of the steps), §13.14 (the public pages and the release's editor screenshot) |
 | the release's editor screenshot (link previews, the landing page) | [deploy/workspace/README.md](deploy/workspace/README.md) (`og-shot.mjs`), [deploy/ornio/README.md](deploy/ornio/README.md) step 7 |
+| *(installers)* the desktop packages (Windows installer, `install.sh`, updates) and how they are built and signed | [packaging/README.md](packaging/README.md), [docs/spec.md](docs/spec.md) §14 |
 | local use for people | [docs/user/getting-started.md](docs/user/getting-started.md) |
 
 ## Local mode (one person, one machine)
@@ -21,6 +22,15 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
   `dist/server/cloud.mjs`, the PTY packages for six platforms in `dist/server/node_modules/`).
 * **Run:** `bin/halugraph.js <project folder>` (Windows: `bin\halugraph.cmd`). Work-in-progress builds for trying
   out are made with `npm run wip` (`wip/<timestamp>/README.md` says how to run each).
+* *(installers)* **Desktop packages** (spec §14): halugraph.com serves, per release, a Windows installer
+  (per user, no admin, Start menu + Desktop icon, user PATH, Apps & features uninstall) and the one-liner
+  `curl -fsSL https://halugraph.com/install.sh | sh` for Linux and macOS (macOS: a preview until tested on a Mac;
+  `~/.local/bin/halugraph`, an app-menu entry and desktop icon, `~/Applications/halugraph.app`). They contain
+  halugraph only (about 2–3 MB each; budgets 3.8 MB for Windows — node-pty's bundled ConPTY included —, 2.6 MB for
+  macOS and Linux) and install nothing else; Node.js ≥ 22, git and python ≥ 3.8 are checked and linked. Installed
+  copies update themselves (at most daily, at a start, side by side, signed manifests with a rising `seq`;
+  `halugraph update --off`). A wip build carries a **test-key** set (`npm run wip -- --test-key <key>`): its README
+  says how to try it against `npm run dev:cloud -- --downloads-dir <dir>` with `HALUGRAPH_UPDATE_KEYS`.
 
 ## Dependencies
 
@@ -31,6 +41,33 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 * **Optional:** `@lydell/node-pty` (terminals; else `node-pty`, else the python helper — spec §11).
 * **Agent side, no dependencies:** `templates/project/tools/cmd/halugraph-client` (python stdlib) and the MCP relay
   `halugraph-mcp.mjs` (Node ≥ 18, no packages). They are frozen into every project: the server stays compatible.
+* *(installers)* **Build machine only, for `npm run package`** (never on ornio) — nothing is downloaded by the
+  build itself (`npm run build` before it fetches the six PTY prebuild packages from the npm registry, as always, or
+  takes them from `HALUGRAPH_PTY_CACHE`):
+  * **GNU tar ≥ 1.28 and gzip**: already on Ubuntu.
+  * **NSIS ≥ 3.08** (`makensis`; the development machine has 3.10): Ubuntu `sudo apt install nsis` (a host package
+    of the build machine — its owner approves it once), or without root: `apt-get download nsis nsis-common &&
+    dpkg -x nsis_*.deb ~/.cache/nsis && dpkg -x nsis-common_*.deb ~/.cache/nsis`, then
+    `HALUGRAPH_MAKENSIS=~/.cache/nsis/usr/bin/makensis NSISDIR=~/.cache/nsis/usr/share/nsis`.
+  * **zig 0.17.0** (the Windows launcher `halugraph.exe`, C; pinned in `packaging/toolchain.json` with the tarball's
+    URL `https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz` and SHA-256
+    `1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026`): the `zig` on the PATH when `zig version`
+    says 0.17.0 (the development machine has it in `~/zig/`), else `HALUGRAPH_ZIG=<path>`. To install it without
+    root: download the pinned tarball, check its SHA-256, unpack it into `~/zig/` and put that folder on the PATH.
+  * `npm run package -- --only linux,macos` needs neither makensis nor zig (tests, a quick local try; never a
+    release: the gateway serves only a set with all five files).
+* *(installers)* **The release signing key** (spec §14.9) `~/.config/halugraph/release-signing.key` on the build
+  machine: ed25519, encrypted PKCS#8 (`0600`), made once by the owner with `npm run sign-release -- --new-key` **at a
+  terminal**, which prints a generated passphrase **once**, there only — keep it in a password manager — and the
+  public key and key id for `src/shared/releaseKeys.ts` (committed; until then `RELEASE_KEYS` is empty and every
+  `downloads --check` refuses). **Back the key file up offline** too: without key + passphrase no update reaches
+  installed copies; a new key reaches them only through a release signed with the old one that lists both.
+  **Only a person at a terminal signs** (`npm run sign-release` reads the passphrase from `/dev/tty` and refuses
+  without one): **at every release** the owner runs it after `npm run package`; agents never do, and no environment
+  variable or file carries the key's passphrase. Signed manifests are kept in `~/.config/halugraph/manifests/`
+  (for `--resign`). Tests and wip builds sign with throwaway **test keys** (`--signing-key`, `channel: "test"`),
+  which installed release copies never trust.
+* *(installers)* No new npm dependency (ed25519, gzip and SHA-256 are Node built-ins; tar is the system's).
 * **Tests only:** vitest, Playwright (+ its browsers), `@modelcontextprotocol/client` (a test driver, never at
   runtime), TypeScript, Vite, esbuild.
 * Adding a dependency needs a reason in the commit message (AGENTS.md).
@@ -55,8 +92,10 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
   **No Cloudflare rule may cache a preview host** (no "Cache Everything", no Edge TTL that overrides the origin):
   previews open only for their owner, which rests on their `Cache-Control: private, no-store` — Cloudflare's cache key
   ignores cookies (spec §13.7 Preview access; runbook step 8, and step 10's checklist tests it).
-  The **cache rule** bypasses the cache for everything except `halugraph.com/_/ui/*`, `/_/dash/*` and `/_/og/*` (the
-  editor screenshot: its URL names its content, so caching it is always safe). **Off:** the features that rewrite
+  The **cache rule** bypasses the cache for everything except `halugraph.com/_/ui/*`, `/_/dash/*`, `/_/og/*` and
+  *(installers)* `/_/dl/*` (the editor screenshot: its URL names its content, so caching it is always safe; the
+  desktop packages: their URLs name their content too; the manifest and `install.sh` stay `no-store`). Until the
+  owner adds `/_/dl/*`, every download comes from ornio (2–4 MB each). **Off:** the features that rewrite
   HTML (Rocket Loader, Email Obfuscation, Server-Side Excludes, Early Hints, Speed Brain, Always Online), Bot Fight
   Mode (it also challenges link-preview bots), and every feature that injects a script into the landing page — Web
   Analytics' automatic setup (the RUM beacon), Zaraz, JavaScript detections; `doctor`'s `e2e-public` fails when one of
@@ -64,6 +103,14 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
   evaluates the robots.txt it gets; spec §13.14): the preview hosts answer `Disallow: /` and `Disallow: /*`, which is
   longer than the managed `Allow: /` and wins, so previews stay closed to crawlers also where they share the public
   host's zone (ornio: `*.halugraph.com`; `doctor`'s `e2e-preview` checks it).
+* *(installers)* **Cloudflare's terms.** Its CDN terms for Free / Pro / Business (checked 2026-10-03) say that
+  "Cloudflare offers specific Paid Services (e.g., the Developer Platform, Images, and Stream) that you must use in
+  order to serve video and other large files via the CDN", and that it may restrict a site serving "a
+  disproportionate percentage of pictures, audio files, or other large files". The packages are 2–4 MB, a few per
+  release, downloaded rarely next to the pages: we judge this fine, and they are far below the 512 MB cacheable
+  limit. **If downloads grow** (or Cloudflare objects): serve `/_/dl/<16 hex>/…` from GitHub Releases (if the
+  repository becomes public) or an R2 bucket, and keep the manifest, `install.sh` and the page on halugraph.com — the
+  manifest's SHA-256 values make the file host interchangeable. Re-check the terms when the plan changes.
 * **Configuration:** `/etc/halugraph/cloud.yaml` (spec §13.9), `/etc/halugraph/acl.yaml` (the password file:
   `sudo halugraph-cloud acl passwd <login>`), credentials per runbook step 4.
 * **Network limits and blocked names** (spec §13.4; runbook "Network limits and blocked names on a running install",
@@ -152,11 +199,20 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
   `Disallow: /`. The picture is `<release>/og/editor.png` (+ `editor@2x.png` for high-density screens), served at
   `/_/og/editor-<16 hex of its SHA-256>.png`: each release takes it itself (below), so link previews follow the editor
   as it evolves. Nothing to configure; the gateway reads the release's `og/` at start.
+  *(installers)* The landing page starts with the downloads (then "or", then the sign-in), `/_/download` lists every
+  file, `/install.sh` is the one-liner's script; the gateway reads the release's `dist/downloads/` at start (spec
+  §13.14 Downloads), and serves none when it is missing or refused (`gateway: no downloads (<reason>)` in its
+  journal) — nothing to configure; `doctor`'s `downloads` row and `release.sh` check it. Elsewhere:
+  `halugraph-cloud gateway --downloads-dir <dir>`, and locally `npm run dev:cloud -- --downloads-dir <dir>` with a
+  test-key set (`npm run package -- --out <dir> --signing-key <test key>`) and `HALUGRAPH_UPDATE_KEYS=<its public
+  key>` — test keys count only from the sources or with `insecure_dev`, never in a bundled production gateway.
 
 ### A release
 
 ```sh
 npm run build                                                    # dist/build-info.json names the commit
+npm run package                                                  # (installers) dist/downloads/: packages, install.sh, unsigned latest.json
+npm run sign-release                                             # (installers) YOU, at a terminal: the passphrase → latest.json.sig
 rsync -a --delete bin dist deploy templates package.json ornio:halugraph-build/
 # on ornio, with the owner's approval (root):
 sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build   # image, smoke test, switch, restart, health
@@ -168,6 +224,26 @@ browser opens a page, the `chromium` / `firefox` wrappers start), takes the **ed
 switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
 keep the old image until they restart (**Restart workspace** in the UI, or `sudo halugraph-cloud workspaces stop
 <login>`). A pin changes only with a release: edit `deploy/workspace/versions.env`, commit, build, release.
+
+*(installers)* **The desktop packages.** In its step 1 `release.sh` refuses a build without `dist/downloads/latest.json`,
+`latest.json.sig` and the files they name, and runs the build's own `halugraph-cloud downloads --check
+dist/downloads --release <name>` (through `bin/halugraph-cloud.js`, the gateway's reader with the keys built into that
+release): a release never goes live with downloads its gateway would drop. It stops with *dist/downloads/ would be
+refused: <reason> — run npm run package and npm run sign-release (DEPLOY.md)*. **`--no-downloads`** is the owner's
+explicit way past this: `sudo sh ~/halugraph-build/deploy/ornio/release.sh --no-downloads ~/halugraph-build` releases
+without `dist/downloads/` (not copied; the landing page shows no downloads, `doctor`'s `downloads` row warns, and
+installed copies get a 404 for `/_/dl/latest.json`, which they count as "nothing new", not as a failed check — spec
+§14.7 step 2) — every release before the first packaged one (while `RELEASE_KEYS` is empty every check refuses), and a
+cloud hotfix. The
+first release with packages needs the build tools and the signing key of "Dependencies" above, the owner's manual
+Windows check of a wip build (spec §14.10), and the owner's Cloudflare step (`/_/dl/*` in the cache rule's
+exceptions). **After each release with packages**, submit the Windows installer and `halugraph.exe` to Microsoft's
+false-positive form (https://www.microsoft.com/en-us/wdsi/filesubmission, "software developer", free for unsigned
+files): every release's files are new to SmartScreen and Defender.
+**A rollback** serves the older release's packages to new installs, but installed copies keep their newer
+release (its manifest's `seq` is lower). To move desktops back too — rarely right —: `npm run sign-release --
+--resign <R> --out <dir>` on the build machine (the owner, at a terminal), then the owner copies `<dir>/latest.json*`
+into `/opt/halugraph/releases/<R>/dist/downloads/` before `release.sh --rollback <R>`.
 
 **The editor screenshot** (spec §13.14 The release step): after the smoke test, `release.sh` runs the candidate image
 twice more (the 1× and the 2× picture), offline, unprivileged and read-only, with only

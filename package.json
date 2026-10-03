@@ -25,7 +25,9 @@
     "test:py": "node scripts/test-py.mjs",
     "test:e2e": "playwright test",
     "test:all": "npm run typecheck && npm test && npm run test:py && npm run build && npm run test:e2e",
-    "wip": "node scripts/make-wip.mjs"
+    "wip": "node scripts/make-wip.mjs",
+    "package": "node scripts/package.mjs",
+    "sign-release": "node scripts/sign-release.mjs"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.2",

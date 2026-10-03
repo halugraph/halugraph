@@ -482,12 +482,15 @@ export function opencodeAuthPath(base: string): string {
 /**
  * The environment of a test server in the world `base` (see the module header): `baseEnv` with its own
  * `HALUGRAPH_HOME`, git configuration (`<base>/gitconfig`) and `HOME`, the XDG folders inside the world, the
- * OpenCode guards (no `*_API_KEY`, no `OPENCODE_*` of the developer's), and none of `STRIPPED_VARS`.
+ * OpenCode guards (no `*_API_KEY`, no `OPENCODE_*` of the developer's), `HALUGRAPH_NO_UPDATE=1`, and none of
+ * `STRIPPED_VARS` (`BROWSER` among them: the servers start with `--no-open`).
  */
 export function worldEnv(base: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = withOpencodeGuards({
     ...baseEnv,
     HALUGRAPH_HOME: join(base, 'home'),
+    // (installers, spec §14.10) no automatic update check in any test world (a checkout never updates anyway)
+    HALUGRAPH_NO_UPDATE: '1',
     GIT_CONFIG_GLOBAL: join(base, 'gitconfig'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),

@@ -5,13 +5,16 @@ AI agent, patch a first graph, save, compile and try the result.
 
 ## What you need
 
-| | why | check with |
-|---|---|---|
-| **Node.js 22** or newer | runs halugraph, builds your apps and runs the agent's MCP connection to halugraph | `node --version` |
-| **git** | every save is a git commit | `git --version` |
-| **Python 3.8** or newer | the agent's command-line tool for halugraph is a small Python program — the way in when MCP is not available, and one step of every compile that updates an earlier app | `python3 --version` (Windows: `python --version`) |
-| **Claude Code**, **Codex** or **OpenCode** | the AI agent that compiles your graphs (halugraph shows how to install it) | `claude --version`, `codex --version` or `opencode --version` |
-| a modern browser | Chrome or Edge recommended (Web MIDI, camera, microphone); Firefox and Safari work for most apps | |
+| | why | check with | get it |
+|---|---|---|---|
+| **Node.js 22** or newer | runs halugraph, builds your apps and runs the agent's MCP connection to halugraph | `node --version` | [nodejs.org](https://nodejs.org/en/download) — on Linux your distribution's package may be older than 22: use nodejs.org's packages or a version manager |
+| **git** | every save is a git commit | `git --version` | [git-scm.com](https://git-scm.com/downloads); Windows: [Git for Windows](https://git-scm.com/downloads/win); macOS: Apple's Command Line Tools (`xcode-select --install`) are enough |
+| **Python 3.8** or newer | the agent's command-line tool for halugraph is a small Python program — the way in when MCP is not available, and one step of every compile that updates an earlier app | `python3 --version` (Windows: `python --version`) | [python.org](https://www.python.org/downloads/); Windows: [python.org's Python install manager](https://www.python.org/downloads/windows/); macOS: the Command Line Tools' `python3` is enough |
+| **Claude Code**, **Codex** or **OpenCode** | the AI agent that compiles your graphs (halugraph shows how to install it) | `claude --version`, `codex --version` or `opencode --version` | [Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli), [OpenCode](https://opencode.ai/docs/) |
+| a modern browser | Chrome or Edge recommended (Web MIDI, camera, microphone); Firefox and Safari work for most apps | | |
+
+halugraph installs none of these for you: its installer, `halugraph check` and the **Missing on this computer**
+card on the Welcome page tell you what is missing and link these official pages.
 
 halugraph runs on **Linux, macOS and Windows 10 / 11**. On Windows you also need **Git for Windows**
 (it brings Git Bash, the shell Claude Code and OpenCode run their commands in and halugraph's terminals use) — see [Windows](#windows) below for
@@ -19,6 +22,40 @@ the installs and the three Windows shells. The first compile of a project downlo
 (Vite) with npm, so you need an internet connection once.
 
 ## Install halugraph
+
+### Download
+
+[halugraph.com](https://halugraph.com/_/download) has a small package for each system (about 2–4 MB). It installs
+halugraph for your user only — no administrator rights — and nothing else:
+
+> It needs Node.js 22 or newer, Git and Python 3.8 or newer, and an AI agent — Claude Code, Codex or OpenCode. The installer checks them and links each one; it installs none of them.
+
+* **Windows 10 / 11:** **Download for Windows** on `https://halugraph.com/_/download` gives you
+  `halugraph-<version>-windows-setup.exe`. Your browser and Windows warn about it the first time — it is not
+  code-signed ([what to click](troubleshooting.md#the-browser-says-the-file-isnt-commonly-downloaded)). The installer
+  shows what halugraph needs, with a **Get …** link for anything missing and **Check again**; then it installs into
+  `%LOCALAPPDATA%\Programs\halugraph` with a Start menu entry, a desktop icon (untick *Put halugraph on the desktop*
+  if you don't want one), the `halugraph` command for new terminals, and an entry in *Settings → Apps → Installed apps*.
+  Its last page offers *Open halugraph now*. More in [Windows](#windows) below.
+* **Linux and macOS:** run this in a terminal, as your own user (not with `sudo`):
+
+  ```bash
+  curl -fsSL https://halugraph.com/install.sh | sh
+  ```
+
+  It installs halugraph into `~/.local/share/halugraph` (macOS: `~/Library/Application Support/halugraph`), the
+  `halugraph` command into `~/.local/bin`, an app-menu entry and a desktop icon (macOS: `~/Applications/halugraph.app`,
+  which Spotlight finds), and then prints what halugraph needs on this computer. When `~/.local/bin` is not on your
+  PATH yet, it prints the one line that adds it for your shell. Options go after `sh -s --`, for example
+  `curl -fsSL https://halugraph.com/install.sh | sh -s -- --no-desktop-icon`.
+* **macOS** is a preview: the script says *macOS support is a preview: it has not been tested on a Mac yet*.
+
+An installed halugraph **updates itself**: when it starts it asks halugraph.com at most once a day for a newer release
+and installs it next to the running one; `halugraph update --off` turns that off
+([Updates](troubleshooting.md#updates)). `halugraph check` lists what halugraph needs and what is missing, and
+`halugraph uninstall` removes it again — your projects stay where they are ([Uninstall](troubleshooting.md#uninstall)).
+
+### From a checkout
 
 From a checkout of the halugraph repository:
 
@@ -31,9 +68,31 @@ npm link            # optional: makes the `halugraph` command available everywhe
 Without `npm link`, run it as `node /path/to/halugraph/bin/halugraph.js` instead of `halugraph`
 (on Windows also `C:\path\to\halugraph\bin\halugraph.cmd` from Command Prompt or PowerShell).
 Work-in-progress builds (`wip/<timestamp>/halugraph/`) need no install at all:
-`node wip/<timestamp>/halugraph/bin/halugraph.js <folder>`.
+`node wip/<timestamp>/halugraph/bin/halugraph.js <folder>`. A checkout never updates itself (`git pull`, then
+`npm run build`).
 
 ## Start a project
+
+### From the icon
+
+Installed from halugraph.com, double-click the **halugraph** icon (Windows: the Start menu or the desktop; Linux: the
+app menu or the desktop; macOS: `halugraph` in Spotlight or `~/Applications`). A folder window opens, titled
+*Choose a halugraph project, or an empty folder for a new one*:
+
+* choose a **project** (or a folder inside one) to open it;
+* choose an **empty folder** — or make a new one in the window — to start a new project there;
+* choose a folder that already holds files, and halugraph asks *Make this folder a halugraph project?*: it would add
+  its project files and commit everything in the folder with git. **Make it a project** goes on, **Choose another
+  folder** brings the folder window back;
+* your home folder itself, and Desktop, Documents or Downloads themselves, are refused (*halugraph does not use your
+  home folder as a project. Choose or create a folder inside it.*) — a folder inside them is fine.
+
+Then halugraph starts the project and opens it in your browser. Double-click again for another project: each one runs
+on its own and gets its own browser tab; a project that already runs just gets its tab again. There is no window to
+close: **File → Stop halugraph…** stops a project, and a project started from the icon stops by itself after 30
+minutes without a browser tab, terminal, agent or compile ([more](troubleshooting.md#halugraph-stopped-by-itself)).
+
+### From a terminal
 
 Pick a folder for your project — it does not have to exist yet — and start halugraph on it:
 
@@ -71,6 +130,15 @@ Good to know:
   project, without starting it. `halugraph --help` lists every option.
 * Starting halugraph in a folder that is already running just tells you where it runs (and opens the
   browser there).
+* `halugraph` **without a folder** starts the project you are in (the current folder or one above it). Anywhere
+  else it opens the folder window of [From the icon](#from-the-icon) — it never turns the current folder into a
+  project by itself — and where no window can open it says:
+
+  ```
+  halugraph: no project here — start one with: halugraph <folder>   (halugraph . makes this folder a project)
+  ```
+
+  `halugraph .` makes the current folder a project. `halugraph stop` without a folder stops the project you are in.
 
 ## Connect the agent
 
@@ -180,6 +248,12 @@ Code fits in. Keyboard shortcuts use `Ctrl`, as on Linux.
 
 ### Install on Windows
 
+The easiest way is the installer: **Download for Windows** on [halugraph.com](https://halugraph.com/_/download)
+([above](#download)). It installs halugraph into `%LOCALAPPDATA%\Programs\halugraph` for your user only, puts
+**halugraph** in the Start menu and on the desktop, and adds the `halugraph` command for Command Prompt, PowerShell and
+Git Bash. Its last page reminds you: *Terminals that are open now do not know the halugraph command yet; new ones do.*
+It installs none of the tools below; its second page shows which are missing, with a link to each.
+
 | install | from | good to know |
 |---|---|---|
 | **Node.js 22** or newer | [nodejs.org](https://nodejs.org/) (LTS) or `winget install OpenJS.NodeJS.LTS` | the installer puts `node` and `npm` on the PATH |
@@ -190,8 +264,8 @@ Code fits in. Keyboard shortcuts use `Ctrl`, as on Linux.
 
 Open a **new** terminal afterwards (a terminal only sees programs installed before it started) and
 check `node --version`, `git --version`, `python --version` and `claude --version` (or `codex --version`,
-`opencode --version`). Then install
-halugraph as [above](#install-halugraph) — `npm install`, `npm run build` and `npm link` work in every
+`opencode --version`). From a checkout, install
+halugraph as [above](#from-a-checkout) — `npm install`, `npm run build` and `npm link` work in every
 Windows shell; in PowerShell type `npm.cmd` instead of `npm` if it answers *running scripts is
 disabled* ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
 
@@ -207,7 +281,10 @@ is fine; the synced `Documents` or `Desktop` folders are not ([why](troubleshoot
 
 ### Start halugraph on Windows
 
-Use the shell you like:
+Installed with the installer, double-click **halugraph** in the Start menu or on the desktop: the folder window
+opens, as in [From the icon](#from-the-icon), and no console window stays open. In a terminal, use the shell you
+like. (Installed with the installer, plain `halugraph` works in PowerShell too: the installer adds no PowerShell
+script. `halugraph.cmd` below is for `npm link`.)
 
 | shell | start the project in `C:\Users\you\art\my first app` |
 |---|---|

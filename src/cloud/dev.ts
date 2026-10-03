@@ -4,6 +4,7 @@
  * two fake users: alice (admin) and bob. Never a real GitHub, no Docker, no root, no isolation.
  *
  *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]
+ *                       [--downloads-dir <dir>]
  *
  * `--preview-same-site` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>` — the public host's own
  * site, as halugraph.com's previews are (`preview_same_site: true`) — instead of a site of their own; so the Preview
@@ -24,6 +25,11 @@
  * `--og-dir <dir>` *(spec §13.14)*: the release's link-preview pictures (`editor.png`, `editor@2x.png`, e.g. from
  * `node deploy/workspace/og-shot.mjs --out <dir>`) for the landing page, the share tags and `/_/og/…`; from the sources
  * the gateway has no default, so without it there is no picture.
+ *
+ * `--downloads-dir <dir>` *(installers, spec §13.14 Downloads)*: a `dist/downloads/` folder (`npm run package -- --out
+ * <dir> … --signing-key <test key>`) for the landing page's downloads, `/_/download`, `/install.sh` and `/_/dl/…`; from
+ * the sources there is no default. A test-key set is trusted through `HALUGRAPH_UPDATE_KEYS` (dev runs with
+ * `insecure_dev`), so `install.sh` can be tried against it (`HALUGRAPH_DOWNLOAD_URL=http://hlg.localhost:<port>`).
  *
  * `--data-dir <dir>` keeps the state; the folder stays with the `--auth` of its first use (`<dir>/dev-auth`, written
  * once the gateway started; a folder from before it is told by its profiles' ids): GitHub's alice is not the
@@ -106,6 +112,10 @@ export interface DevHarnessOptions {
   previewSameSite?: boolean;
   /** `--og-dir`: the gateway's `ogDir` (spec §13.14), the link-preview pictures; absent: the gateway's default. */
   ogDir?: string;
+  /** *(installers)* `--downloads-dir`: the gateway's `downloadsDir` (spec §13.14 Downloads); absent: the gateway's default. */
+  downloadsDir?: string;
+  /** The gateway's and the workspaces' log lines; dev shows only the verdict on `--downloads-dir` (C-F3). */
+  log?: (line: string) => void;
 }
 
 export interface DevHarness {
@@ -178,7 +188,7 @@ export interface DevDeps {
 }
 
 export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
-                           [--og-dir <dir>]
+                           [--og-dir <dir>] [--downloads-dir <dir>]
 
 Cloud mode on this machine for trying it out: a gateway with the process backend on
 http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
@@ -192,9 +202,12 @@ sign-in) — development only (no isolation).
                     instead of <id>.hlgpv.localhost, a site of their own
   --og-dir <dir>    the landing page's editor screenshot: editor.png (1200 × 630) and editor@2x.png
                     in <dir>, e.g. from node deploy/workspace/og-shot.mjs --out <dir> (default: none)
+  --downloads-dir <dir>  the desktop packages for the landing page and /_/download: a dist/downloads/
+                    folder (npm run package; default: none); a test-key set needs its public key in
+                    HALUGRAPH_UPDATE_KEYS
   -h, --help        this text`;
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null };
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
@@ -202,6 +215,7 @@ function parseArgs(argv: readonly string[]): Parsed | string {
   let auth: AuthKind = 'github';
   let previewSameSite = false;
   let ogDir: string | null = null;
+  let downloadsDir: string | null = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -221,11 +235,15 @@ function parseArgs(argv: readonly string[]): Parsed | string {
       const v = argv[++i];
       if (v === undefined || v === '') return '--og-dir wants a folder';
       ogDir = resolve(v);
+    } else if (a === '--downloads-dir') {
+      const v = argv[++i];
+      if (v === undefined || v === '') return '--downloads-dir wants a folder';
+      downloadsDir = resolve(v);
     } else if (a === '--preview-same-site') previewSameSite = true;
     else if (a.startsWith('-')) return `unknown option ${a}`;
     else return `unexpected argument ${a}`;
   }
-  return { help: false, port, dataDir, auth, previewSameSite, ogDir };
+  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir };
 }
 
 function waitForSignal(): Promise<void> {
@@ -315,7 +333,19 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     templates: structuredClone([...DEV_TEMPLATES]),
     ...(parsed.previewSameSite ? { previewSameSite: true } : {}),
     ...(parsed.ogDir !== null ? { ogDir: parsed.ogDir } : {}),
+    ...(parsed.downloadsDir !== null ? { downloadsDir: parsed.downloadsDir } : {}),
   };
+  // (installers) the gateway's verdict on --downloads-dir is shown: a set it refuses (a test key not in
+  // HALUGRAPH_UPDATE_KEYS, say) would otherwise only show as 404s for /install.sh and /_/download
+  let downloadsRefused: string | null = null;
+  if (parsed.downloadsDir !== null) {
+    options.log = (line) => {
+      const m = /^gateway: (no downloads \((.*)\)|HALUGRAPH_UPDATE_KEYS .*)$/.exec(line);
+      if (!m) return;
+      if (m[2] !== undefined) downloadsRefused = m[2];
+      err(`halugraph-cloud dev: ${m[1]}`);
+    };
+  }
 
   let harness: DevHarness;
   try {
@@ -358,6 +388,13 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   out(`  Sites:    http://alice.${DEV_PUBLISH_DOMAIN}:${port}/ — alice's published projects (bob's at http://bob.${DEV_PUBLISH_DOMAIN}:${port}/); everyone may publish`);
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);
+  if (parsed.downloadsDir !== null) {
+    out(
+      downloadsRefused === null
+        ? `  Downloads: ${parsed.downloadsDir} — served (signed with a release key, or a test key in HALUGRAPH_UPDATE_KEYS)`
+        : `  Downloads: ${parsed.downloadsDir} — not served: ${downloadsRefused} (a set signed with a test key needs its public key in HALUGRAPH_UPDATE_KEYS: npm run package printed it)`,
+    );
+  }
   if (parsed.dataDir !== null) out(`  Data:     ${parsed.dataDir}`);
   out('  Stop:     Ctrl+C (stops the workspaces and project servers it started)');
   out('');

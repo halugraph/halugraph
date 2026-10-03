@@ -14,6 +14,7 @@
  *   cloud gateway), so asset URLs and the token refresh follow it. A 401 calls `onUnauthorized` — the app's client
  *   asks the gateway (`GET /_/api/me`) and ends the cloud session when it agrees (`cloud/session.ts`). An error's `code` (e.g. a
  *   `GitErrorCode`) is kept. Push / pull: `gitRemote`, `setGitRemote`, `gitPush`, `gitPull`, `gitOperation`.
+ * - *(installers, spec §14.2)* `dependencies(refresh?)`: `GET /api/dependencies[?refresh=1]` (local mode; 404 hosted).
  */
 import {
   AGENT_CLIENT_HEADER,
@@ -36,6 +37,7 @@ import {
   type CompileProgressRequest,
   type CompileRequest,
   type CompileResponse,
+  type DependencyReport,
   type DiagnosticsPostRequest,
   type DiagnosticsResponse,
   type DialogAnswerRequest,
@@ -408,6 +410,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
     answerDialog: (id: string, body: DialogAnswerRequest) => done(post(`/api/dialogs/${seg(id)}/answer`, body)),
     // ---- lifecycle
     shutdown: () => done(post('/api/shutdown', {})),
+    // ---- what halugraph needs on this computer (installers, spec §14.2): `refresh` checks again (`?refresh=1`)
+    dependencies: (refresh?: boolean) => get<DependencyReport>('/api/dependencies', refresh ? { refresh: 1 } : undefined),
     // ---- attachments / assets (M3, spec §12)
     uploadAsset,
     listAssets: () => get<AssetListResponse>('/api/assets'),

@@ -48,6 +48,12 @@
  * at start; a refusal is logged (`gateway: no link-preview picture (…)`) and never stops the start. With `auth:
  * password` `/_/signin` is the dashboard template with the share tags right after its `<meta charset>` and the title
  * `Sign in — halugraph`, rewritten once (its inline-script hashes stay the dashboard's).
+ * *(installers, spec §13.14 Downloads)* The release's desktop packages (`downloadsDir`: `<app>/dist/downloads` from the
+ * bundle — then also checked to be this release —, none from the sources; `--downloads-dir`), read and verified once
+ * at start by `downloads.ts` (a refusal is logged, `gateway: no downloads (<reason>)`, and never stops the start): the
+ * public files `/install.sh`, `/_/dl/latest.json(.sig)`, `/_/dl/<16 hex>/<name>` and the page `/_/download`, the landing
+ * page's downloads section, and the data block `#hlg-downloads` after the sign-in page's share tags — also in the
+ * dashboard pages, whose account card links `/_/download` only then; each page's CSP hashes the final HTML.
  *
  * With `auth: password` (spec §13.3 Password sign-in, §13.8): `GET /_/signin` is the dashboard build (its sign-in
  * screen, no session needed, the dashboard CSP — like `/_/admin/`); its `POST /_/auth/password` (identity's route)
@@ -102,17 +108,19 @@ import {
 import { appRoot, runningFromSource } from '../entry';
 import { clientIp as clientIpFn } from './clientIp';
 import { inlineScriptHashes, pageCsp, uiPageHeaders } from './csp';
-import { accessRemovedPage, errorPage, landingPage, notFoundPage, sendPage, workspaceUnavailablePage, type Page } from './pages';
+import { accessRemovedPage, downloadsPage, errorPage, landingPage, notFoundPage, sendPage, workspaceUnavailablePage, type Page } from './pages';
 import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, isZipUploadPath, loggedPath, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
 import { bindPreviewService, createPreviewService, handlePreviewHandoff, handlePreviewRequest } from './previewHost';
 import { buildPublicFiles, defaultOgDir, publicFileFor, readOgImages, type OgImages, type PublicAnswer } from './publicFiles';
+import { downloadsBlock, downloadsSource, downloadsView, readDownloads, trustedDownloadKeys, type Downloads } from './downloads';
+import type { ReleaseKey } from '../../shared/desktop';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
 import { createSiteHost, siteHostKind, type SiteHost, type SiteHostKind } from './siteHost';
 import { startSiteSweeps } from './sites';
 import { githubNotAvailable, HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
 import { createRefusalAudit, REFUSAL_CLOSE_WAIT_MS, type RefusalAuditStats } from './refusalAudit';
 import { RouteTable } from './router';
-import { NOINDEX, ogImagePath, shareTags } from './site';
+import { downloadsDataBlock, NOINDEX, ogImagePath, shareTags } from './site';
 import { createStaticFiles, injectAfterCharset, installUiBuilds, replaceTitle, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
 import { usageGate } from './usage';
 import { proxyWebSocket, rejectUpgrade, type ProxiedSocket, type WsLimits } from './ws';
@@ -160,6 +168,16 @@ export interface StartGatewayOptions {
    * bundle, none from the sources; null: none). Read once at start; a refusal is logged and the gateway starts anyway.
    */
   ogDir?: string | null;
+  /**
+   * *(installers, spec §13.14 Downloads)* The release's desktop packages (`dist/downloads/`; default `<app>/dist/downloads`
+   * from the bundle — then the manifest must be this release —, none from the sources; null: none). Read once at start;
+   * a refusal is logged and the gateway starts anyway.
+   */
+  downloadsDir?: string | null;
+  /** *(installers)* The keys the downloads' signature may be by (default `trustedDownloadKeys`; tests pass test keys). */
+  downloadKeys?: readonly ReleaseKey[];
+  /** *(installers)* The environment `trustedDownloadKeys` reads `HALUGRAPH_UPDATE_KEYS` from (default `process.env`). */
+  env?: Readonly<Record<string, string | undefined>>;
   log?: (line: string) => void;
   limits?: GatewayLimits;
   /** The default workspace manager's idle / reconcile loop (default 60 s; development and e2e: a fast idle test). */
@@ -476,7 +494,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const dashFiles: StaticFiles | null = dashDir === null ? null : createStaticFiles(dashDir);
   type DashTemplate = { html: string; hashes: string[] };
   let dashTemplate: Promise<DashTemplate | null> | null = null;
-  const dashboardPage = () => {
+  /** The dashboard build's index.html with its URLs under `/_/dash/` (read once; again after a failed read). */
+  const dashboardTemplate = () => {
     if (dashDir === null) return Promise.resolve(null);
     if (!dashTemplate) {
       dashTemplate = fsp
@@ -506,17 +525,50 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   }
   const publicBase = publicUrl.replace(/\/+$/, '');
   const ogUrls = og ? { url: `${publicBase}${ogImagePath(og.x1.hash)}`, ...(og.x2 ? { url2x: `${publicBase}${ogImagePath(og.x2.hash)}` } : {}) } : null;
-  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls, publish: Boolean(config.publish) };
-  const publicFiles = buildPublicFiles({ publicUrl, auth: config.auth, og });
+  // (installers) the release's desktop packages (spec §13.14 Downloads), read once; never a reason not to start
+  const fromSource = runningFromSource();
+  const dlSource = downloadsSource({ given: o.downloadsDir, appRoot: appRoot(), fromSource, version: config.version });
+  let downloads: Downloads | null = null;
+  if (dlSource.dir !== null) {
+    let keys = o.downloadKeys;
+    if (!keys) {
+      const trusted = trustedDownloadKeys({ fromSource, insecureDev: config.insecureDev, env: o.env ?? process.env });
+      if (trusted.problem) log(`gateway: ${trusted.problem}`);
+      keys = trusted.keys;
+    }
+    const read = await readDownloads(dlSource.dir, { keys, ...(dlSource.release !== undefined ? { release: dlSource.release } : {}) });
+    if (read.ok) downloads = read.downloads;
+    else log(`gateway: no downloads (${read.reason})`);
+  }
+  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls, publish: Boolean(config.publish), downloads: downloads ? downloadsView(downloads, publicUrl) : null };
+  const publicFiles = buildPublicFiles({
+    publicUrl,
+    auth: config.auth,
+    og,
+    downloads: downloads && pageCtx.downloads ? { downloads, page: downloadsPage({ ...pageCtx, downloads: pageCtx.downloads }) } : null,
+  });
+  // (installers) the data block of the downloads (spec §13.14 The sign-in page), in every page of the dashboard build
+  const dlBlock = downloads ? downloadsDataBlock(downloadsBlock(downloads, publicUrl)) : null;
+  /** The dashboard and admin pages: the template, with the data block right after its <meta charset> when downloads exist. */
+  let dashPage: { from: DashTemplate; page: DashTemplate } | null = null;
+  const dashboardPage = async (): Promise<DashTemplate | null> => {
+    const t = await dashboardTemplate();
+    if (!t) return null;
+    if (dashPage?.from !== t) {
+      const html = dlBlock ? injectAfterCharset(t.html, dlBlock) : t.html;
+      dashPage = { from: t, page: { html, hashes: inlineScriptHashes(html) } };
+    }
+    return dashPage.page;
+  };
   // auth: password — the sign-in page: the dashboard template with its own title and the share tags right after its
-  // <meta charset> (nothing scripted: the inline-script hashes stay the dashboard's), rewritten once per template
+  // <meta charset> (nothing scripted), then (installers) the data block; its hashes are the final page's
   const signInTags = shareTags({ publicUrl, ogImageUrl: ogUrls?.url ?? null, page: 'signin' });
   let signIn: { from: DashTemplate; page: DashTemplate } | null = null;
   const signInPage = async (): Promise<DashTemplate | null> => {
-    const t = await dashboardPage();
+    const t = await dashboardTemplate();
     if (!t) return null;
     if (signIn?.from !== t) {
-      const html = injectAfterCharset(replaceTitle(t.html, SIGN_IN_PAGE_TITLE), signInTags);
+      const html = injectAfterCharset(replaceTitle(t.html, SIGN_IN_PAGE_TITLE), dlBlock ? `${signInTags}\n${dlBlock}` : signInTags);
       signIn = { from: t, page: { html, hashes: inlineScriptHashes(html) } };
     }
     return signIn.page;
@@ -1197,13 +1249,14 @@ function waitAtMost(p: Promise<unknown>, ms: number): Promise<void> {
 
 function usage(): string {
   return [
-    'usage: halugraph-cloud gateway [--config <cloud.yaml>] [--ui-dir <dir>] [--dashboard-dir <dir>] [--og-dir <dir>]',
+    'usage: halugraph-cloud gateway [--config <cloud.yaml>] [--ui-dir <dir>] [--dashboard-dir <dir>] [--og-dir <dir>] [--downloads-dir <dir>]',
     '',
     'The cloud gateway (spec §13.1): login, dashboard, the UI files, routing and the proxy to the workspaces.',
     `  --config <file>        cloud.yaml (default ${DEFAULT_CONFIG_PATH})`,
     '  --ui-dir <dir>         the project UI build (default <app>/dist/ui)',
     '  --dashboard-dir <dir>  the dashboard build (default <app>/dist/dashboard)',
     '  --og-dir <dir>         the link-preview pictures editor.png / editor@2x.png (default <app>/og; none from the sources)',
+    '  --downloads-dir <dir>  the desktop packages and their signed latest.json (default <app>/dist/downloads; none from the sources)',
     'Secrets come from $CREDENTIALS_DIRECTORY (systemd LoadCredential=), never from the configuration.',
   ].join('\n');
 }
@@ -1225,6 +1278,7 @@ export async function runGateway(argv: string[], io: RunGatewayIo = {}): Promise
   let uiDir: string | undefined;
   let dashboardDir: string | undefined;
   let ogDir: string | undefined;
+  let downloadsDir: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -1241,6 +1295,7 @@ export async function runGateway(argv: string[], io: RunGatewayIo = {}): Promise
       else if (a === '--ui-dir') uiDir = value();
       else if (a === '--dashboard-dir') dashboardDir = value();
       else if (a === '--og-dir') ogDir = value();
+      else if (a === '--downloads-dir') downloadsDir = value();
       else {
         err(`halugraph-cloud gateway: unknown option ${JSON.stringify(a)}`);
         err(usage());
@@ -1258,7 +1313,7 @@ export async function runGateway(argv: string[], io: RunGatewayIo = {}): Promise
     // the dev secrets never reach a child process
     delete env.HALUGRAPH_DEV_GITHUB_CLIENT_SECRET;
     delete env.HALUGRAPH_DEV_SESSION_KEY;
-    handle = await startGateway({ config, secrets, uiDir, dashboardDir, ...(ogDir !== undefined ? { ogDir } : {}), log: out });
+    handle = await startGateway({ config, secrets, uiDir, dashboardDir, ...(ogDir !== undefined ? { ogDir } : {}), ...(downloadsDir !== undefined ? { downloadsDir } : {}), env, log: out });
     const where = config.listen.kind === 'tcp' ? `${config.listen.host}:${handle.port}` : config.listen.kind === 'unix' ? `unix:${config.listen.path}` : 'the systemd socket';
     out(`halugraph-cloud gateway ${config.version} listening on ${where} — ${handle.url}`);
   } catch (e) {

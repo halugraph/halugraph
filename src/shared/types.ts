@@ -606,6 +606,11 @@ export interface ProjectInfo {
    * the container; `previewBaseUrl` is the project's public preview origin (spec §13.7).
    */
   hosted?: HostedInfo;
+  /**
+   * *(installers, spec §14.7)* Present only when this server runs from an installed copy (`<B>/versions/<R>/`): the
+   * release it runs, the release new starts use, and the update state — for Welcome's footer and the "ready" toast.
+   */
+  install?: InstallInfo;
   pid: number;
 }
 
@@ -717,6 +722,27 @@ export interface AgentCliInfo {
    * the artist sets one up and types the prompt); absent: it does.
    */
   firstPrompt?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Desktop packages (installers, spec §14)
+// ---------------------------------------------------------------------------
+
+/** *(installers)* `ProjectInfo.install`: an installed copy and its updates (spec §14.7 What the editor shows). */
+export interface InstallInfo {
+  /** The release this server runs (`<app>/desktop/release.json`). */
+  release: string;
+  /** The release `<B>/current` names: what the next start uses. Differs from `release` when an update is ready. */
+  current: string;
+  /** `install.json` `autoUpdate` (`halugraph update --on` / `--off`). */
+  autoUpdate: boolean;
+  /** ISO time of the last update check (`update-state.json`). */
+  lastCheck?: string;
+  lastResult?: 'current' | 'installed' | 'failed';
+  /** Failed checks in a row; the footer names the error from 3 on. */
+  failures?: number;
+  /** The last failure's one-line reason. */
+  lastError?: string;
 }
 
 // ---------------------------------------------------------------------------

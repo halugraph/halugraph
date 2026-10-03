@@ -13,7 +13,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HALUGRAPH_VERSION } from '../shared/version';
-import { createSignalHandler, main, parseCli, terminalLines } from './cli';
+import { createSignalHandler, main, parseCli, terminalLines, type CliDeps } from './cli';
+import { DESKTOP_TEXT, DOWNLOAD_ORIGIN, fillText } from '../shared/desktop';
+import type { DependencyReport } from '../shared/api';
+import type { DesktopHooks } from './desktop/hooks';
 import { chooseSocketPath, instanceFile, readInstance, registryFile } from './instance';
 import { agentStartLine, stopSignals, userShellQuote } from './platform';
 import { forceKill, gracefulStopSignal, removeTree, signalChild, spawnNodeWatched } from './testSpawn';
@@ -50,9 +53,11 @@ beforeAll(async () => {
     GIT_CONFIG_NOSYSTEM: '1',
     HOME: home,
     GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()),
+    // (installers) every test world: no automatic update check (spec §14.10)
+    HALUGRAPH_NO_UPDATE: '1',
   };
-  for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_POLL', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_MAX_ATTACHMENT_MB', 'HALUGRAPH_NO_TERMINAL', 'BROWSER']) delete env[k];
-  Object.assign(process.env, { HALUGRAPH_HOME: env.HALUGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
+  for (const k of ['HALUGRAPH_DIALOGS', 'HALUGRAPH_LAUNCHER', 'XDG_ACTIVATION_TOKEN', 'DESKTOP_STARTUP_ID', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE', 'HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_POLL', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_MAX_ATTACHMENT_MB', 'HALUGRAPH_NO_TERMINAL', 'BROWSER']) delete env[k];
+  Object.assign(process.env, { HALUGRAPH_NO_UPDATE: '1', HALUGRAPH_HOME: env.HALUGRAPH_HOME, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: env.GIT_CEILING_DIRECTORIES });
 });
 afterAll(async () => {
   for (const c of children) if (c.exitCode === null && c.signalCode === null) forceKill(c);
@@ -651,4 +656,415 @@ describe('halugraph as a process', () => {
     const p = cli(['--definitely-not-an-option']);
     expect(await p.exit).toBe(1);
   });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// (installers) the desktop commands, the no-path rules, --desktop, --detach (spec §5.1, §14)
+// ---------------------------------------------------------------------------------------------------
+
+describe('(installers) parseCli', () => {
+  it('no path → pathGiven false (path "."); "." → pathGiven true', () => {
+    expect(parseCli([], {})).toMatchObject({ command: 'start', path: '.', pathGiven: false });
+    expect(parseCli(['.'], {})).toMatchObject({ command: 'start', path: '.', pathGiven: true });
+    expect(parseCli(['stop'], {})).toMatchObject({ command: 'stop', pathGiven: false });
+  });
+
+  it('check, update, uninstall are commands only as the first word; ./update is a folder; they take no path', () => {
+    expect(parseCli(['check', '--json'], {})).toMatchObject({ command: 'check', json: true });
+    expect(parseCli(['update'], {})).toMatchObject({ command: 'update', updateMode: 'now' });
+    expect(parseCli(['update', '--on'], {})).toMatchObject({ updateMode: 'on' });
+    expect(parseCli(['update', '--off'], {})).toMatchObject({ updateMode: 'off' });
+    expect(parseCli(['update', '--auto'], {})).toMatchObject({ updateMode: 'auto' });
+    expect(parseCli(['uninstall', '--yes'], {})).toMatchObject({ command: 'uninstall', yes: true });
+    expect(parseCli(['./update'], {})).toMatchObject({ command: 'start', path: './update' });
+    expect(parseCli(['init', 'check'], {})).toMatchObject({ command: 'init', path: 'check' });
+    for (const c of ['check', 'update', 'uninstall']) expect(() => parseCli([c, 'x'], {}), c).toThrow(/takes no path/);
+  });
+
+  it('--desktop implies --open (--no-open wins); --detach; stop --all [--app-under]', () => {
+    expect(parseCli(['--desktop'], {}, false)).toMatchObject({ desktop: true, open: true, pathGiven: false });
+    expect(parseCli(['--desktop', '--no-open'], {}, true)).toMatchObject({ desktop: true, open: false });
+    expect(parseCli(['--desktop', '--detach', '/p'], {})).toMatchObject({ desktop: true, detach: true, path: '/p', pathGiven: true });
+    expect(parseCli(['stop', '--all'], {})).toMatchObject({ command: 'stop', all: true });
+    expect(parseCli(['stop', '--all', '--app-under', '/B'], {})).toMatchObject({ all: true, appUnder: '/B' });
+  });
+
+  it('flags of another command, --app-under without --all, a path with --all, two update modes → usage errors', () => {
+    expect(() => parseCli(['--all'], {})).toThrow(/--all works only with: halugraph stop/);
+    expect(() => parseCli(['stop', '--app-under', '/B'], {})).toThrow(/needs --all/);
+    expect(() => parseCli(['stop', 'x', '--all'], {})).toThrow(/not both/);
+    expect(() => parseCli(['--yes'], {})).toThrow(/uninstall/);
+    expect(() => parseCli(['init', '--desktop'], {})).toThrow(/--desktop/);
+    expect(() => parseCli(['check', '--on'], {})).toThrow(/update/);
+    expect(() => parseCli(['update', '--on', '--off'], {})).toThrow(/one of/);
+  });
+
+  it('--help names the new commands and --desktop', async () => {
+    const h = capture();
+    expect(await main(['--help'], h.io)).toBe(0);
+    for (const word of ['check', 'update', 'uninstall', '--all', '--app-under', '--desktop', 'HALUGRAPH_NO_UPDATE']) expect(h.out.join('\n')).toContain(word);
+  });
+});
+
+const report: DependencyReport = { rows: [], ok: true, os: 'linux', checkedAt: '2026-10-03T00:00:00.000Z' };
+function fakeHooks(calls: string[] = []): DesktopHooks {
+  return {
+    runUpdate: async (o) => (calls.push(`update ${o.mode}`), 0),
+    maybeStartBackgroundUpdate: async () => (calls.push('bg'), false),
+    dependencyReport: async () => report,
+    formatReport: (_r, info) => `first line: ${info.install === null ? 'not installed' : 'installed'} ${info.release}`,
+    startStartPage: async () => {
+      throw new Error('no start page in these tests');
+    },
+  };
+}
+
+describe('(installers) main: check, update, uninstall in a checkout', () => {
+  it('check: the report for a checkout (install: null), exit 0; --json the report', async () => {
+    const c = capture();
+    expect(await main(['check'], c.io, { hooks: fakeHooks() })).toBe(0);
+    expect(c.out.join('\n')).toMatch(/^first line: not installed /);
+    const j = capture();
+    expect(await main(['check', '--json'], j.io, { hooks: fakeHooks() })).toBe(0);
+    expect(JSON.parse(j.out.join('\n'))).toEqual(report);
+  });
+
+  it('update / uninstall in a checkout: the messages, exit 1, nothing run', async () => {
+    const calls: string[] = [];
+    const u = capture();
+    expect(await main(['update'], u.io, { hooks: fakeHooks(calls) })).toBe(1);
+    expect(u.err).toEqual([fillText(DESKTOP_TEXT.notInstalledUpdate, { P: DOWNLOAD_ORIGIN })]);
+    const off = capture();
+    expect(await main(['update', '--off'], off.io, { hooks: fakeHooks(calls) })).toBe(1);
+    const x = capture();
+    expect(await main(['uninstall', '--yes'], x.io, { hooks: fakeHooks(calls), runUninstaller: async () => (calls.push('uninstaller'), 0) })).toBe(1);
+    expect(x.err).toEqual([DESKTOP_TEXT.notInstalledUninstall]);
+    expect(calls).toEqual([]);
+  });
+
+  it('init refuses a new project inside $HALUGRAPH_HOME (refusedOther, exit 1, nothing written); an existing project there is fine', async () => {
+    const hh = path.join(await tmp('hlg-cli-hh-'), 'hh');
+    await fsp.mkdir(hh);
+    const c = capture();
+    const target = path.join(hh, 'p');
+    expect(await main(['init', target], c.io, { env: { ...process.env, HALUGRAPH_HOME: hh } })).toBe(1);
+    expect(c.err[0]).toBe(`halugraph: error: ${fillText(DESKTOP_TEXT.refusedOther, { path: target })}`);
+    expect(fs.existsSync(target)).toBe(false);
+  });
+});
+
+describe('(installers) main with the real update and deps modules (wiring)', () => {
+  it('check in this checkout: the first line is reportNotInstalled for the repository', async () => {
+    const { appRelease } = await import('./desktop/commands');
+    const c = capture();
+    const code = await main(['check'], c.io);
+    expect([0, 1]).toContain(code); // whatever this machine has
+    expect(c.out.join('\n').split('\n')[0]).toBe(fillText(DESKTOP_TEXT.reportNotInstalled, { R: await appRelease(REPO), app: REPO }));
+  });
+
+  it('update --off / --on in a fake installed copy: install.json autoUpdate flips, updateOff / updateOn printed', async () => {
+    const base = path.join(await tmp('hlg-cli-upd-'), 'halugraph');
+    const app = path.join(base, 'versions', '0.1.0-1a4dd61');
+    await fsp.mkdir(path.join(app, 'desktop'), { recursive: true });
+    await fsp.writeFile(path.join(app, 'desktop', 'release.json'), JSON.stringify({ release: '0.1.0-1a4dd61', seq: 1, channel: 'release' }));
+    await fsp.writeFile(path.join(base, 'current'), '0.1.0-1a4dd61\n');
+    await fsp.writeFile(path.join(base, 'install.json'), JSON.stringify({ schema: 1, source: DOWNLOAD_ORIGIN, autoUpdate: true, installer: 'install.sh', home: path.join(base, 'h'), desktopIcon: true }));
+    const off = capture();
+    expect(await main(['update', '--off'], off.io, { appDir: app })).toBe(0);
+    expect(off.out.concat(off.err)).toContain(DESKTOP_TEXT.updateOff);
+    expect(JSON.parse(fs.readFileSync(path.join(base, 'install.json'), 'utf8')).autoUpdate).toBe(false);
+    const on = capture();
+    expect(await main(['update', '--on'], on.io, { appDir: app })).toBe(0);
+    expect(on.out.concat(on.err)).toContain(DESKTOP_TEXT.updateOn);
+    expect(JSON.parse(fs.readFileSync(path.join(base, 'install.json'), 'utf8')).autoUpdate).toBe(true);
+  });
+});
+
+describe('(installers) main: stop without a path, stop --all', () => {
+  it('stop without a path outside a project → stopNoProject, exit 1; inside a project\'s subfolder → that project', async () => {
+    const home = await tmp('hlg-cli-stophome-');
+    const outside = path.join(home, 'nothing here');
+    await fsp.mkdir(outside);
+    const c = capture();
+    expect(await main(['stop'], c.io, { cwd: outside, env: { ...process.env, HOME: home } })).toBe(1);
+    expect(c.err).toEqual([DESKTOP_TEXT.stopNoProject]);
+    const proj = path.join(home, 'proj ✨');
+    await fsp.mkdir(path.join(proj, 'graphs', 'deep'), { recursive: true });
+    await fsp.writeFile(path.join(proj, '.hlg'), 'name: p\n');
+    const d = capture();
+    expect(await main(['stop'], d.io, { cwd: path.join(proj, 'graphs', 'deep'), env: { ...process.env, HOME: home } })).toBe(1);
+    expect(d.err).toEqual([`halugraph: not running for ${proj}`]);
+  });
+
+  it('stop --all with nothing running → stopAllNothing, exit 0', async () => {
+    const hh = await tmp('hlg-cli-stopall-none-');
+    const saved = process.env.HALUGRAPH_HOME;
+    process.env.HALUGRAPH_HOME = hh;
+    try {
+      const c = capture();
+      expect(await main(['stop', '--all'], c.io)).toBe(0);
+      expect(c.out).toEqual([DESKTOP_TEXT.stopAllNothing]);
+    } finally {
+      process.env.HALUGRAPH_HOME = saved;
+    }
+  });
+});
+
+describe('(installers) main: --detach (POSIX launchers)', () => {
+  it('re-spawns with the same arguments, stdio on the day\'s desktop log, and exits 0 at once', async () => {
+    const hh = await tmp('hlg-cli-detach-');
+    const seen: { argv: readonly string[]; logFile: string }[] = [];
+    const c = capture();
+    const code = await main(['--desktop', '--detach', '/p ✨'], c.io, {
+      env: { ...process.env, HALUGRAPH_HOME: hh },
+      platform: 'linux',
+      now: () => new Date(2026, 9, 3, 12).getTime(),
+      detach: (o) => (seen.push(o), 4242),
+    });
+    expect(code).toBe(0);
+    expect(seen).toEqual([{ argv: ['--desktop', '--detach', '/p ✨'], logFile: path.join(hh, 'desktop', 'logs', 'desktop-20261003.log'), env: expect.anything() }]);
+    expect(c.out).toEqual([]);
+  });
+
+  it('Windows ignores --detach (halugraph.exe already returned): the flow runs', async () => {
+    const seen: string[] = [];
+    const c = capture();
+    const deps: CliDeps = {
+      platform: 'win32',
+      env: { ...process.env, USERPROFILE: 'C:\\Users\\Ada', HALUGRAPH_HOME: 'C:\\Users\\Ada\\.halugraph' },
+      detach: () => (seen.push('detached'), 1),
+      flow: { pick: async () => ({ kind: 'cancel', backend: 'program' }) },
+    };
+    expect(await main(['--desktop', '--detach'], c.io, deps)).toBe(1);
+    expect(seen).toEqual([]);
+    expect(c.err).toContain(DESKTOP_TEXT.noFolderChosen);
+  });
+});
+
+describe('(installers) Windows: an installed copy started from a terminal finds its own halugraph.exe (C-F10)', () => {
+  it('HALUGRAPH_LAUNCHER unset → <B>\\halugraph.exe before the picker runs, so the modern dialog is used; a checkout or a set value is left alone', async () => {
+    const base = await tmp('hlg-cli-launcher-B-');
+    const app = path.join(base, 'versions', '0.1.0-1a4dd61');
+    await fsp.mkdir(app, { recursive: true });
+    await fsp.writeFile(path.join(base, 'current'), '0.1.0-1a4dd61\n');
+    await fsp.writeFile(path.join(base, 'install.json'), JSON.stringify({ installer: 'setup.exe' }));
+    await fsp.writeFile(path.join(base, 'halugraph.exe'), 'MZ');
+    const cwd = await tmp('hlg-cli-launcher-cwd-');
+    const run = async (appDir: string, launcher?: string) => {
+      const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: 'C:\\Users\\Ada', HALUGRAPH_HOME: 'C:\\Users\\Ada\\.halugraph' };
+      delete env.HALUGRAPH_LAUNCHER;
+      if (launcher !== undefined) env.HALUGRAPH_LAUNCHER = launcher;
+      let seen: string | undefined = 'not asked';
+      const c = capture();
+      const code = await main(['--no-open'], c.io, { platform: 'win32', env, appDir, cwd, flow: { pick: async () => ((seen = env.HALUGRAPH_LAUNCHER), { kind: 'cancel', backend: 'halugraph.exe' }) } });
+      expect(code).toBe(1);
+      return seen;
+    };
+    expect(await run(app)).toBe(path.join(base, 'halugraph.exe'));
+    expect(await run(app, 'D:\\other\\halugraph.exe')).toBe('D:\\other\\halugraph.exe');
+    expect(await run(cwd)).toBeUndefined(); // not an installed copy
+  });
+});
+
+/** A fake dialog program (HALUGRAPH_DIALOGS): answers the picker with `folder`, records its calls. */
+async function fakeDialogs(dir: string, folder: string | null): Promise<{ prog: string; calls: () => string[][] }> {
+  const log = path.join(dir, 'dialog-calls.jsonl');
+  const prog = path.join(dir, 'fake-dialogs.mjs');
+  await fsp.writeFile(
+    prog,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+if (args[0] === '--pick-folder') {
+  ${folder === null ? 'process.exit(1);' : `process.stdout.write(${JSON.stringify(`${folder}\n`)}); process.exit(0);`}
+}
+process.exit(0);
+`,
+  );
+  return { prog, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []) };
+}
+
+/** A fake browser ($BROWSER): records the URLs it was asked to open. */
+async function fakeBrowser(dir: string): Promise<{ browser: string; urls: () => string[] }> {
+  const file = path.join(dir, 'opened.txt');
+  const script = path.join(dir, 'fake-browser.mjs');
+  await fsp.writeFile(script, `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(file)}, process.argv[2] + '\\n');\n`);
+  return { browser: `"${process.execPath}" "${script}" %s`, urls: () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : []) };
+}
+
+/** The env of a desktop test world: no display, the fake dialogs and browser, HOME / HALUGRAPH_HOME inside it. */
+function desktopEnv(world: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const e: NodeJS.ProcessEnv = { ...env, HOME: world, HALUGRAPH_HOME: path.join(world, '.halugraph'), XDG_RUNTIME_DIR: world, ...extra };
+  for (const k of ['DISPLAY', 'WAYLAND_DISPLAY']) delete e[k];
+  return e;
+}
+
+describe('(installers) halugraph without a path, and --desktop, as processes', () => {
+  const tsx = pathToFileURL(path.join(REPO, 'node_modules', 'tsx', 'dist', 'loader.mjs')).href;
+  function cliIn(cwd: string, args: string[], e: NodeJS.ProcessEnv): Proc {
+    const child = spawnNodeWatched(['--import', tsx, CLI, ...args], { cwd, env: e });
+    children.push(child);
+    let all = '';
+    let out = '';
+    child.stdout!.setEncoding('utf8').on('data', (d: string) => ((all += d), (out += d)));
+    child.stderr!.setEncoding('utf8').on('data', (d: string) => (all += d));
+    const exit = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)));
+    return { child, output: () => all, stdout: () => out, exit };
+  }
+
+  it('inside a project\'s subfolder: starts that project (no dialog, nothing initialized there)', async () => {
+    const world = await tmp('hlg-cli-nopath-');
+    const proj = path.join(world, 'proj ✨');
+    await main(['init', proj], capture().io);
+    await fsp.mkdir(path.join(proj, 'graphs', 'sub'), { recursive: true });
+    const p = cliIn(path.join(proj, 'graphs', 'sub'), ['--port', '0', '--no-open'], desktopEnv(world, { HALUGRAPH_DIALOGS: 'none' }));
+    const url = await started(p);
+    expect(p.stdout()).toContain(`project "proj ✨" at ${proj}`);
+    expect(fs.existsSync(path.join(proj, 'graphs', 'sub', '.hlg'))).toBe(false);
+    await (await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).body?.cancel();
+    expect(await p.exit).toBe(0);
+  });
+
+  it('outside a project with no picker (HALUGRAPH_DIALOGS=none, no display): the exact message, exit 1, the folder untouched', async () => {
+    const world = await tmp('hlg-cli-noproj-');
+    const here = path.join(world, 'some folder');
+    await fsp.mkdir(here);
+    await fsp.writeFile(path.join(here, 'mine.txt'), 'x');
+    const p = cliIn(here, ['--port', '0', '--no-open'], desktopEnv(world, { HALUGRAPH_DIALOGS: 'none' }));
+    expect(await p.exit).toBe(1);
+    expect(p.output().trim().split('\n')).toContain(DESKTOP_TEXT.noProjectHere);
+    expect(fs.readdirSync(here)).toEqual(['mine.txt']);
+  });
+
+  it('outside a project with a picker: the picked folder starts; "." still initializes the current folder as before', async () => {
+    const world = await tmp('hlg-cli-picked-');
+    const here = path.join(world, 'here');
+    await fsp.mkdir(here);
+    const target = path.join(world, 'picked new ✨');
+    const dialogs = await fakeDialogs(world, target);
+    const p = cliIn(here, ['--port', '0', '--no-open'], desktopEnv(world, { HALUGRAPH_DIALOGS: dialogs.prog }));
+    const url = await started(p);
+    expect(p.stdout()).toContain(`at ${target}`);
+    expect(dialogs.calls()[0]).toEqual(['--pick-folder', '--title', DESKTOP_TEXT.pickerTitle, '--start', world]);
+    await (await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).body?.cancel();
+    expect(await p.exit).toBe(0);
+    const dot = cliIn(here, ['.', '--port', '0', '--no-open'], desktopEnv(world, { HALUGRAPH_DIALOGS: 'none' }));
+    const url2 = await started(dot);
+    expect(fs.existsSync(path.join(here, '.hlg'))).toBe(true);
+    await (await fetch(`${url2}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).body?.cancel();
+    expect(await dot.exit).toBe(0);
+  });
+
+  it('--desktop: the picker (never the current folder), the browser opens, recent.json, the idle stop is on; a second --desktop on it → its URL, exit 3', async () => {
+    const world = await tmp('hlg-cli-desktop-');
+    const proj = path.join(world, 'synth');
+    const dialogs = await fakeDialogs(world, proj);
+    const browser = await fakeBrowser(world);
+    const e = desktopEnv(world, { HALUGRAPH_DIALOGS: dialogs.prog, BROWSER: browser.browser, XDG_ACTIVATION_TOKEN: 'tok-1' });
+    const p = cliIn(world, ['--desktop', '--port', '0'], e);
+    const url = await started(p);
+    await waitFor(() => browser.urls().includes(url), 10_000, 'the browser');
+    expect(JSON.parse(fs.readFileSync(path.join(world, '.halugraph', 'desktop', 'recent.json'), 'utf8'))).toEqual({ folders: [proj] });
+    const second = cliIn(world, ['--desktop', '--port', '0'], e);
+    expect(await second.exit).toBe(3);
+    // the browser is launched detached: wait for the fake to record it
+    await waitFor(() => browser.urls().filter((u) => u === url).length === 2, 10_000, 'the second browser launch');
+    await (await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).body?.cancel();
+    expect(await p.exit).toBe(0);
+  });
+
+  it('--desktop with no native picker (HALUGRAPH_DIALOGS=none): the start page; a new folder opened there → this process serves it, its exit code', async () => {
+    const world = await tmp('hlg-cli-startpage-');
+    const browser = await fakeBrowser(world);
+    const p = cliIn(world, ['--desktop', '--port', '0'], desktopEnv(world, { HALUGRAPH_DIALOGS: 'none', BROWSER: browser.browser }));
+    await waitFor(() => browser.urls().length > 0 || p.child.exitCode !== null, 20_000, 'the start page URL');
+    const tokenUrl = browser.urls()[0];
+    expect(tokenUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/start\/[A-Za-z0-9_-]+\/$/);
+    const landing = await fetch(tokenUrl, { redirect: 'manual' });
+    expect(landing.status).toBe(303);
+    const cookie = landing.headers.get('set-cookie')!.split(';')[0];
+    const open = await fetch(new URL('/start/api/open', tokenUrl), { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ path: world, newFolder: 'my synth ✨' }) });
+    expect(open.status).toBe(200);
+    const { url } = (await open.json()) as { url: string };
+    const info = (await (await fetch(new URL('api/project', url))).json()) as { root: string };
+    expect(info.root).toBe(path.join(world, 'my synth ✨'));
+    expect(JSON.parse(fs.readFileSync(path.join(world, '.halugraph', 'desktop', 'recent.json'), 'utf8')).folders).toEqual([info.root]);
+    await (await fetch(`${url}api/shutdown`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).body?.cancel();
+    expect(await p.exit).toBe(0);
+  }, 60_000);
+
+  it('--desktop, the picker cancelled: exit 1, noFolderChosen in the log, nothing started, no message dialog', async () => {
+    const world = await tmp('hlg-cli-desktop-cancel-');
+    const dialogs = await fakeDialogs(world, null);
+    const browser = await fakeBrowser(world);
+    const p = cliIn(world, ['--desktop', '--port', '0'], desktopEnv(world, { HALUGRAPH_DIALOGS: dialogs.prog, BROWSER: browser.browser }));
+    expect(await p.exit).toBe(1);
+    expect(p.output()).toContain(DESKTOP_TEXT.noFolderChosen);
+    expect(dialogs.calls().map((c) => c[0])).toEqual(['--pick-folder']);
+    expect(browser.urls()).toEqual([]);
+  });
+
+  // POSIX only: Windows has no world-writable mode bits; its rule (no search above the folder outside home) is pure, classify.test.ts
+  it.skipIf(process.platform === 'win32')('in a subfolder of a shared folder (1777, like /tmp) holding a planted .hlg: no project is adopted (S-SEC-1), exit 1, nothing started', async () => {
+    const world = await tmp('hlg-cli-shared-');
+    const shared = path.join(world, 'sharedtmp');
+    await fsp.mkdir(path.join(shared, 'scratch'), { recursive: true });
+    await fsp.writeFile(path.join(shared, '.hlg'), 'name: planted\n');
+    await fsp.writeFile(path.join(shared, 'opencode.json'), '{}');
+    await fsp.chmod(shared, 0o1777);
+    const p = cliIn(path.join(shared, 'scratch'), ['--port', '0', '--no-open'], desktopEnv(world, { HALUGRAPH_DIALOGS: 'none' }));
+    expect(await p.exit).toBe(1);
+    expect(p.output().trim().split('\n')).toContain(DESKTOP_TEXT.noProjectHere);
+    expect(p.output()).not.toContain('listening on');
+  });
+
+  it('--desktop <Documents> (a folder dropped on the Windows icon): refused with its message, then the picker — nothing initialized (C-F1)', async () => {
+    const world = await tmp('hlg-cli-dropped-');
+    const docs = path.join(world, 'Documents');
+    await fsp.mkdir(docs);
+    await fsp.writeFile(path.join(docs, 'taxes.txt'), 'private');
+    const dialogs = await fakeDialogs(world, null);
+    const browser = await fakeBrowser(world);
+    const p = cliIn(world, ['--desktop', docs, '--port', '0'], desktopEnv(world, { HALUGRAPH_DIALOGS: dialogs.prog, BROWSER: browser.browser }));
+    expect(await p.exit).toBe(1);
+    const calls = dialogs.calls();
+    expect(calls.map((c) => c[0])).toEqual(['--message', '--pick-folder']);
+    expect(calls[0]).toContain(fillText(DESKTOP_TEXT.refusedUserFolder, { path: docs }));
+    expect(calls[1]).toEqual(['--pick-folder', '--title', DESKTOP_TEXT.pickerTitle, '--start', docs]);
+    expect(fs.readdirSync(docs)).toEqual(['taxes.txt']);
+    expect(browser.urls()).toEqual([]);
+  });
+
+  it('a new folder inside $HALUGRAPH_HOME given explicitly → startServer refuses it (refusedOther), exit 1, nothing created', async () => {
+    const world = await tmp('hlg-cli-refuse-');
+    const target = path.join(world, '.halugraph', 'proj');
+    const p = cliIn(world, [target, '--port', '0', '--no-open'], desktopEnv(world));
+    expect(await p.exit).toBe(1);
+    expect(p.output()).toContain(fillText(DESKTOP_TEXT.refusedOther, { path: target }));
+    expect(fs.existsSync(target)).toBe(false);
+  });
+});
+
+describe('(installers) halugraph stop --all as processes', () => {
+  it('stops every live instance in parallel (one line each); --app-under stops only those running from inside <dir>', async () => {
+    const hh = await tmp('hlg-cli-stopall-');
+    const e = { HALUGRAPH_HOME: hh };
+    const roots = await Promise.all([1, 2, 3].map(async (i) => path.join(await tmp(`hlg-cli-sa${i}-`), `p${i}`)));
+    const procs = roots.map((r) => cli([r, '--port', '0', '--no-open'], e));
+    await Promise.all(procs.map((p) => started(p)));
+    // these servers run from this checkout (app = the repository): a foreign <dir> leaves them all running, named
+    const other = await tmp('hlg-cli-other-B-');
+    const none = cli(['stop', '--all', '--app-under', other], e);
+    expect(await none.exit).toBe(0);
+    const lines = none.stdout().trim().split('\n');
+    expect(lines[0]).toBe(DESKTOP_TEXT.stopAllNothing);
+    expect(lines.slice(1).sort()).toEqual(procs.map((p, i) => fillText(DESKTOP_TEXT.stopAllLeft, { root: roots[i], pid: p.child.pid!, dir: other })).sort());
+    const all = cli(['stop', '--all', '--app-under', REPO], e);
+    expect(await all.exit).toBe(0);
+    expect(all.stdout().trim().split('\n').sort()).toEqual(procs.map((p, i) => `halugraph: stopped ${roots[i]} (pid ${p.child.pid})`).sort());
+    for (const p of procs) expect(await p.exit).toBe(0);
+    const again = cli(['stop', '--all'], e);
+    expect(await again.exit).toBe(0);
+    expect(again.stdout().trim()).toBe(DESKTOP_TEXT.stopAllNothing);
+  }, 60_000);
 });

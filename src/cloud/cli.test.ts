@@ -18,7 +18,7 @@ function io(over: Partial<RunOptions> = {}) {
 
 describe('halugraph-cloud (spec §13.1)', () => {
   it('lists every subcommand of the spec', () => {
-    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'audit', 'dev', 'doctor', 'gateway', 'job', 'project-server', 'sites', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
+    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'audit', 'dev', 'doctor', 'downloads', 'gateway', 'job', 'project-server', 'sites', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
   });
 
   it.each(CLOUD_SUBCOMMANDS.map((s) => [s]))('dispatches %s with the rest of the arguments and returns its exit code', async (sub) => {
@@ -79,6 +79,27 @@ describe('halugraph-cloud (spec §13.1)', () => {
   it('the default loaders name modules that exist', async () => {
     const { DEFAULT_LOADERS } = await import('./cli');
     expect(Object.keys(DEFAULT_LOADERS).sort()).toEqual([...CLOUD_SUBCOMMANDS].sort());
+  });
+
+  it('(installers) downloads loads `downloads --check` (spec §13.9, §13.14 Downloads): exit 1 for a folder that is not there, 2 without --check', async () => {
+    const { DEFAULT_LOADERS } = await import('./cli');
+    const runner = await DEFAULT_LOADERS.downloads();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await runner(['--check', '/nonexistent/halugraph downloads ✨'])).toBe(1);
+      expect(log).toHaveBeenCalledWith('downloads: refused — the folder /nonexistent/halugraph downloads ✨ does not exist');
+      expect(await runner([])).toBe(2);
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('the usage names downloads --check', async () => {
+    const t = io();
+    await run(['--help'], t.o);
+    expect(t.out.join('\n')).toMatch(/ downloads +downloads --check <dir> \[--release <R>\]: /);
   });
 
   it('sites loads the host CLI of published sites (spec §13.13), whose --help prints its usage', async () => {

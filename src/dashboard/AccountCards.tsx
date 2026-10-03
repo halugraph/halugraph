@@ -2,13 +2,16 @@
  * The dashboard's side cards: workspace, storage, sessions, what the operator can see (spec §13.3–§13.5), and
  * *(spec §13.13)* the **Published sites** card (while the site has a publish domain). *(OpenCode, spec §13.4)* The
  * agents' sign-ins the operator can read include OpenCode's (`~/.local/share/opencode`); the stop dialog names
- * `opencode --continue` next to `claude --continue`.
+ * `opencode --continue` next to `claude --continue`. *(installers, spec §13.14 Downloads)* The Workspace card links
+ * **Run halugraph on your computer** → `/_/download` while the release's desktop packages are installed (the gateway's
+ * `#hlg-downloads` block is on the page; without it `/_/download` is the 404 page, so no link).
  */
 import { useState } from 'react';
 import { Alert, Box, Button, Chip, Link, Stack, Tooltip, Typography } from '@mui/material';
 import type { CloudPublishInfo, CloudSessionInfo, CloudSite, CloudWorkspace } from '../shared/cloudApi';
 import type { CloudUsage } from '../shared/types';
 import { ConfirmDialog, Section, UsageBar } from './components';
+import { DOWNLOAD_LINK_TEXT, readDownloadsBlock } from './Downloads';
 import { formatBytes, formatDateTime, formatRelative, safeSiteUrl, workspaceStatusLabel } from './format';
 import { DASH_LABELS } from './labels';
 
@@ -22,6 +25,8 @@ const STATUS_COLOR: Record<CloudWorkspace['status'], 'success' | 'info' | 'defau
 
 export function WorkspaceCard({ workspace, now, busy, onStop, onRestart }: { workspace: CloudWorkspace; now: number; busy: boolean; onStop: () => Promise<void>; onRestart: () => void }) {
   const [confirm, setConfirm] = useState(false);
+  // (installers) read once: the gateway's downloads of this release, if any
+  const [downloads] = useState(() => readDownloadsBlock());
   const stopped = workspace.status === 'stopped' || workspace.status === 'failed';
   return (
     <Section title={DASH_LABELS.workspace} testId="workspace">
@@ -43,6 +48,13 @@ export function WorkspaceCard({ workspace, now, busy, onStop, onRestart }: { wor
       <Typography color="text.secondary" sx={{ fontSize: 12, mt: 1 }}>
         Your own computer in the cloud: projects, terminals and agents run here. It starts when you open a project and stops after a while without activity.
       </Typography>
+      {downloads ? (
+        <Typography sx={{ fontSize: 12, mt: 0.75 }}>
+          <Link href={downloads.all} underline="hover">
+            {DOWNLOAD_LINK_TEXT}
+          </Link>
+        </Typography>
+      ) : null}
       <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
         <Button variant="outlined" size="small" disabled={busy || stopped || workspace.status === 'stopping'} onClick={() => setConfirm(true)}>
           {DASH_LABELS.stopWorkspace}

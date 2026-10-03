@@ -14,6 +14,8 @@ import { resetCompileFocusForTests, useCompileFocus } from '../compiles/focus';
 import { onUiEvent, type UiEvents } from '../../state/events';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../../terminal/terminals';
+import { DESKTOP_TEXT, dependencyRow } from '../../../shared/desktop';
+import { resetDependenciesForTests, setDependenciesFetchForTests } from './DependenciesCard';
 
 const tutorial = vi.hoisted(() => ({ startTutorial: vi.fn() }));
 vi.mock('../../tutorial', () => ({ startTutorial: tutorial.startTutorial, stopTutorial: vi.fn(), TutorialOverlay: () => null }));
@@ -67,6 +69,9 @@ beforeEach(() => {
   vi.runOnlyPendingTimers(); // let the store's debounced validation run now
   vi.useRealTimers();
   tutorial.startTutorial.mockReset();
+  // *(installers)* the Missing on this computer card asks the server; no answer unless a test gives one
+  resetDependenciesForTests();
+  setDependenciesFetchForTests(async () => Promise.reject(new Error('no dependency report in this test')));
 });
 afterEach(() => {
   resetDialogHistoryForTests();
@@ -380,5 +385,47 @@ describe('WelcomePanel — robustness', () => {
     renderPanel('light');
     expect(document.querySelector('[data-tour="welcome"]')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('halugraph');
+  });
+});
+
+describe('WelcomePanel — (installers) Missing on this computer, the footer (spec §7.5, §14.2, §14.7)', () => {
+  afterEach(() => {
+    setDependenciesFetchForTests(null);
+    resetDependenciesForTests();
+  });
+
+  it('the card sits above the agent box when something is missing', async () => {
+    resetDependenciesForTests();
+    setDependenciesFetchForTests(async () => ({ rows: [dependencyRow('git', 'linux', { status: 'missing' })], ok: false, os: 'linux', checkedAt: '2026-10-03T12:00:00.000Z' }));
+    renderPanel();
+    const card = await screen.findByRole('region', { name: DESKTOP_TEXT.missingCardTitle });
+    const agent = screen.getByRole('region', { name: 'Agent' });
+    expect(card.compareDocumentPosition(agent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card).toHaveClass('w-missing');
+  });
+
+  it('nothing missing → no card', async () => {
+    resetDependenciesForTests();
+    setDependenciesFetchForTests(async () => ({ rows: [dependencyRow('git', 'linux', { status: 'ok', found: '2.44.0' })], ok: true, os: 'linux', checkedAt: '2026-10-03T12:00:00.000Z' }));
+    renderPanel();
+    await act(async () => undefined);
+    expect(screen.queryByRole('region', { name: DESKTOP_TEXT.missingCardTitle })).toBeNull();
+  });
+
+  it('an installed copy: the footer says the release and whether updates are automatic; a checkout has none', async () => {
+    resetDependenciesForTests();
+    setDependenciesFetchForTests(async () => Promise.reject(new Error('not here')));
+    const hlg = makeHlg({ name: 'My Synth ✨' });
+    useStore.setState({ server: makeServerState({ project: makeProject({ hlg, install: { release: '0.1.0-1a4dd61', current: '0.1.0-1a4dd61', autoUpdate: true } }) }) });
+    const first = renderPanel();
+    expect(screen.getByTestId('welcome-install-footer')).toHaveTextContent('halugraph 0.1.0-1a4dd61 · updates automatic');
+    first.unmount();
+    useStore.setState({ server: makeServerState({ project: makeProject({ hlg, install: { release: 'R-1', current: 'R-1', autoUpdate: false, lastResult: 'failed', failures: 3, lastError: 'offline' } }) }) });
+    const second = renderPanel('light');
+    expect(screen.getByTestId('welcome-install-footer')).toHaveTextContent('halugraph R-1 · updates off — halugraph update --on · the last update check failed (offline)');
+    second.unmount();
+    useStore.setState({ server: makeServerState({ project: makeProject({ hlg }) }) });
+    renderPanel();
+    expect(screen.queryByTestId('welcome-install-footer')).toBeNull();
   });
 });

@@ -10,6 +10,8 @@ import { buildPublicFiles, defaultOgDir, OG_FILE, OG_FILE_2X, publicFileFor, PUB
 import { NOINDEX, ogImagePath, robotsTxt, sitemapXml } from './site';
 import { APPLE_TOUCH_ICON_PNG_BASE64, FAVICON_ICO_BASE64, SITE_ICON_SVG } from './siteIconData';
 import { ogPng } from './serverTestKit';
+import { readDownloads, type Downloads } from './downloads';
+import { writeTestDownloads, type TestDownloads } from './downloadsTestKit';
 
 const MIB = 1024 * 1024;
 const P = 'https://halugraph.com';
@@ -265,5 +267,87 @@ describe('publicFileFor (spec §13.14 What is public, Fetch Metadata and routing
     const f = buildPublicFiles({ publicUrl: 'http://hlg.localhost:4321/', auth: 'github', og });
     expect(at('/robots.txt', f).body.toString('utf8')).toContain('Sitemap: http://hlg.localhost:4321/sitemap.xml\n');
     expect(at('/sitemap.xml', f).body.toString('utf8')).toContain(`<image:loc>http://hlg.localhost:4321/_/og/editor-${H1}.png</image:loc>`);
+  });
+});
+
+describe('(installers) the downloads as public files (spec §13.14 What is public, Downloads: Answers)', () => {
+  const PAGE = { headers: { 'content-type': 'text/html; charset=utf-8', 'x-robots-tag': NOINDEX, 'cache-control': 'no-store' }, body: '<!doctype html><title>Download halugraph</title>' };
+  let t: TestDownloads;
+  let d: Downloads;
+  let files: PublicFiles;
+  beforeAll(async () => {
+    t = await writeTestDownloads(path.join(root, 'downloads ✨'));
+    const r = await readDownloads(t.dir, { keys: [t.key.key] });
+    if (!r.ok) throw new Error(r.reason);
+    d = r.downloads;
+    files = buildPublicFiles({ publicUrl: P, auth: 'github', og: null, downloads: { downloads: d, page: PAGE } });
+  });
+  const at = (p: string, f: PublicFiles = files) => {
+    const a = publicFileFor(p, f);
+    if (!a) throw new Error(`no answer for ${p}`);
+    return a;
+  };
+
+  it('/install.sh: the script as text, inline, nosniff, no-store, noindex', () => {
+    const a = at('/install.sh');
+    expect([a.status, a.body.equals(t.files[4].bytes)]).toEqual([200, true]);
+    expect(a.headers).toEqual({ 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'inline', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'x-robots-tag': NOINDEX });
+  });
+
+  it('the manifest and its signature: their exact bytes, no-store, noindex', () => {
+    const m = at('/_/dl/latest.json');
+    expect([m.status, m.body.equals(t.manifestBytes)]).toEqual([200, true]);
+    expect(m.headers).toEqual({ 'content-type': 'application/json', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'x-robots-tag': NOINDEX });
+    const s = at('/_/dl/latest.json.sig');
+    expect([s.status, s.body.toString('utf8')]).toEqual([200, t.signature]);
+    expect(s.headers).toEqual({ 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': NOINDEX });
+  });
+
+  it('each package under /_/dl/<16 hex>/<name>: an attachment by its name, its type, immutable, noindex', () => {
+    for (const f of t.files.filter((x) => x.kind !== 'install-sh')) {
+      const a = at(`/_/dl/${f.sha256.slice(0, 16)}/${f.name}`);
+      expect([f.kind, a.status, a.body.equals(f.bytes)]).toEqual([f.kind, 200, true]);
+      expect(a.headers, f.kind).toEqual({
+        'content-type': f.kind === 'windows-setup' ? 'application/vnd.microsoft.portable-executable' : 'application/gzip',
+        'content-disposition': `attachment; filename="${f.name}"`,
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'public, max-age=31536000, immutable',
+        'x-robots-tag': NOINDEX,
+      });
+    }
+  });
+
+  it('/_/download: the rendered page as given', () => {
+    const a = at('/_/download');
+    expect([a.status, a.body.toString('utf8')]).toEqual([200, PAGE.body]);
+    expect(a.headers).toEqual(PAGE.headers);
+  });
+
+  it('any other path under /_/dl/ → 302 /_/download (no-store): an older release\'s file, another hash, install.sh by hash, a near miss', () => {
+    const setup = t.files[0];
+    for (const p of [
+      `/_/dl/0000000000000000/${setup.name}`,
+      `/_/dl/${setup.sha256.slice(0, 16)}/halugraph-0.6.0-abc0000-windows-setup.exe`,
+      `/_/dl/${t.files[4].sha256.slice(0, 16)}/install.sh`,
+      `/_/dl/${setup.sha256.slice(0, 16)}/${setup.name}/`,
+      `/_/dl/${setup.sha256.slice(0, 16).toUpperCase()}/${setup.name}`,
+      '/_/dl/',
+      '/_/dl/latest.json/',
+      '/_/dl/../download',
+      '/_/dl/x',
+    ]) {
+      const a = at(p);
+      expect([p, a.status, a.body.length]).toEqual([p, 302, 0]);
+      expect(a.headers, p).toEqual({ location: '/_/download', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': NOINDEX });
+    }
+    // not under /_/dl/: not a public file
+    for (const p of ['/_/dl', '/_/dlx/a', '/_/download/', '/_/Download', '/install.sh/', '/INSTALL.SH', '/_/install.sh']) expect(publicFileFor(p, files), p).toBeNull();
+  });
+
+  it('without downloads: none of these paths is a public file (the 404 page), and the other files stay', () => {
+    const none = buildPublicFiles({ publicUrl: P, auth: 'github', og: null });
+    for (const p of ['/install.sh', '/_/dl/latest.json', '/_/dl/latest.json.sig', `/_/dl/${t.files[0].sha256.slice(0, 16)}/${t.files[0].name}`, '/_/dl/x', '/_/download']) expect(publicFileFor(p, none), p).toBeNull();
+    expect(publicFileFor('/robots.txt', none)).not.toBeNull();
+    expect(buildPublicFiles({ publicUrl: P, auth: 'github', og: null, downloads: null }).byPath.has('/install.sh')).toBe(false);
   });
 });

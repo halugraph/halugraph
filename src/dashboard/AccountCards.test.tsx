@@ -7,6 +7,8 @@ import { render as rtlRender, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { AboutCard, WorkspaceCard } from './AccountCards';
+import { DOWNLOAD_LINK_TEXT } from './Downloads';
+import { DOWNLOADS_BLOCK_ID } from '../shared/desktop';
 import { DASH_LABELS } from './labels';
 import { ThemeModeProvider } from './themeMode';
 
@@ -45,5 +47,24 @@ describe('WorkspaceCard', () => {
       expect(code.tagName).toBe('CODE');
       expect(getComputedStyle(code).whiteSpace).toBe('nowrap');
     }
+  });
+});
+
+describe('(installers) WorkspaceCard: the link to run halugraph on your computer (spec §13.14 Downloads)', () => {
+  const BLOCK = { windows: { href: '/_/dl/0123456789abcdef/halugraph-0.7.0-abc1234-windows-setup.exe', size: 3_412_345 }, installSh: 'https://halugraph.com/install.sh', all: '/_/download', macosPreview: true };
+  afterEach(() => document.getElementById(DOWNLOADS_BLOCK_ID)?.remove());
+  const card = () => render(<WorkspaceCard workspace={{ status: 'running', since: '2026-10-01T12:00:00Z' }} now={Date.parse('2026-10-01T12:05:00Z')} busy={false} onStop={async () => {}} onRestart={() => {}} />);
+
+  it('with the gateway\'s downloads on the page: "Run halugraph on your computer" → /_/download', () => {
+    document.head.insertAdjacentHTML('beforeend', `<script type="application/json" id="${DOWNLOADS_BLOCK_ID}">${JSON.stringify(BLOCK)}</script>`);
+    card();
+    const link = within(screen.getByTestId('workspace')).getByRole('link', { name: DOWNLOAD_LINK_TEXT });
+    expect(DOWNLOAD_LINK_TEXT).toBe('Run halugraph on your computer');
+    expect(link).toHaveAttribute('href', '/_/download');
+  });
+
+  it('without them (a release without packages: /_/download is the 404 page): no link', () => {
+    card();
+    expect(screen.queryByRole('link', { name: DOWNLOAD_LINK_TEXT })).toBeNull();
   });
 });

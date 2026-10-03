@@ -29,6 +29,7 @@
     "e2e",
     "client",
     "scripts",
+    "packaging",
     "vite.config.ts",
     "vite.dashboard.config.ts",
     "vitest.config.ts",

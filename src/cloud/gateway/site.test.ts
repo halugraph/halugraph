@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { cpuMs, makeRng } from '../../shared/testHelpers';
 import {
+  downloadsDataBlock,
   jsonLd,
   LANDING_TEXT,
   landingHowText,
@@ -124,7 +125,7 @@ describe('the texts and constants (spec §13.14 Texts)', () => {
 
 describe('LANDING_TEXT (spec §13.14 Texts)', () => {
   const shared = {
-    lede: 'halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code or Codex — writes the code, builds the app and shows it in the Preview.',
+    lede: 'halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code, Codex or OpenCode — writes the code, builds the app and shows it in the Preview.',
     signInNote: 'For invited users only.',
     howTitle: 'How it works',
     how: [
@@ -136,6 +137,14 @@ describe('LANDING_TEXT (spec §13.14 Texts)', () => {
     notice:
       "Your projects live in an isolated workspace; the host's operator (root) can technically read every workspace's data, including the agents' credentials. halugraph.com keeps no backups — Push or Download .zip is your backup.",
   };
+
+  it('(installers) the lede is spec §13.14\'s row word for word: it names OpenCode too', () => {
+    const row = /^\| lede \| `([^`]+)` \| same \|$/m.exec(repoFile('docs', 'spec.md'));
+    expect(row).not.toBeNull();
+    expect(LANDING_TEXT.github.lede).toBe(row![1]);
+    expect(LANDING_TEXT.password.lede).toBe(row![1]);
+    expect(row![1]).toContain('— Claude Code, Codex or OpenCode —');
+  });
 
   it('the footer notice is spec §13.14\'s row word for word: the owner\'s backups sentence (M7, zip)', () => {
     const spec = repoFile('docs', 'spec.md');
@@ -779,6 +788,26 @@ describe('jsonLd (spec §13.14 JSON-LD)', () => {
   });
 });
 
+describe('(installers) downloadsDataBlock (spec §13.14 The sign-in page: the data block)', () => {
+  const block = { windows: { href: '/_/dl/0123456789abcdef/halugraph-0.7.0-abc1234-windows-setup.exe', size: 3412345 }, installSh: 'https://halugraph.com/install.sh', all: '/_/download', macosPreview: true };
+
+  it('is the spec\'s element: <script type="application/json" id="hlg-downloads">, one line of JSON in the spec\'s key order', () => {
+    expect(downloadsDataBlock(block)).toBe(
+      '<script type="application/json" id="hlg-downloads">{"windows":{"href":"/_/dl/0123456789abcdef/halugraph-0.7.0-abc1234-windows-setup.exe","size":3412345},"installSh":"https://halugraph.com/install.sh","all":"/_/download","macosPreview":true}</script>',
+    );
+    const spec = repoFile('docs', 'spec.md');
+    expect(spec).toContain('`<script type="application/json" id="hlg-downloads">{"windows":{"href":"/_/dl/<16 hex>/<name>","size":<bytes>},"installSh":"<P>/install.sh","all":"/_/download","macosPreview":true}</script>`');
+  });
+
+  it('escaped like the JSON-LD: < > & U+2028 U+2029 cannot end the element or open a comment; the JSON parses back', () => {
+    const nasty = '</script><!--x-->&\u2028\u2029"\\';
+    const out = downloadsDataBlock({ ...block, installSh: `https://a.test/${nasty}` });
+    const inner = /^<script type="application\/json" id="hlg-downloads">([\s\S]*)<\/script>$/.exec(out)![1];
+    expect(inner).not.toMatch(/[<>&\u2028\u2029\n\r]/);
+    expect(JSON.parse(inner).installSh).toBe(`https://a.test/${nasty}`);
+  });
+});
+
 describe('shareTags (spec §13.14 The share tags, The sign-in page)', () => {
   const landing = [
     `<meta name="description" content="${DESCRIPTION}">`,
@@ -906,10 +935,10 @@ describe('shareTags (spec §13.14 The share tags, The sign-in page)', () => {
 });
 
 describe('site.ts stays pure (no I/O, no node:*; doctor and the gateway share it)', () => {
-  it('imports nothing but the escaping helper', () => {
+  it('imports nothing but the escaping helper and (installers) the pure desktop rules', () => {
     const src = repoFile('src', 'cloud', 'gateway', 'site.ts');
     const imports = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
-    expect(imports).toEqual(['../../server/html']);
+    expect(imports).toEqual(['../../server/html', '../../shared/desktop']);
     expect(src).not.toMatch(/from ['"]node:|\brequire\(|\bprocess\.|Date\.now|Math\.random|localeCompare|new Date\(/);
     // there is no PNG code here: the gateway and doctor use sniffAsset
     expect(src).not.toMatch(/IHDR|inflate|zlib/);

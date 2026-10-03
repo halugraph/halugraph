@@ -21,12 +21,27 @@
  * link-preview picture (<reason>)`, `gateway: no 2× picture (<reason>)`); it never stops the start.
  * `defaultOgDir`: `<app>/og` from the bundle (ornio: the release's own folder), none from the sources — tests and
  * `npm run dev:cloud` show a picture only with `--og-dir`.
+ *
+ * *(installers, spec §13.14 Downloads)* With the release's downloads accepted (`downloads.ts` `readDownloads`):
+ *
+ * | path | type | other headers | `Cache-Control` | `X-Robots-Tag` |
+ * |---|---|---|---|---|
+ * | `/install.sh` | text/plain | `content-disposition: inline`, nosniff | `no-store` | `noindex, nofollow` |
+ * | `/_/dl/latest.json` | application/json | nosniff | `no-store` | `noindex, nofollow` |
+ * | `/_/dl/latest.json.sig` | text/plain | — | `no-store` | `noindex, nofollow` |
+ * | `/_/dl/<16 hex>/<name>` (the installer, the three archives) | `application/vnd.microsoft.portable-executable` / `application/gzip` | `content-disposition: attachment; filename="<name>"`, nosniff | `public, max-age=31536000, immutable` | `noindex, nofollow` |
+ * | `/_/download` | the page (`pages.ts` `downloadsPage`, rendered once at start) | its own | `no-store` | `noindex, nofollow` |
+ *
+ * Any other path under `/_/dl/` → 302 `/_/download` (`no-store`). Without downloads none of these is a public file
+ * (the caller's 404 page).
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { SNIFF_HEAD_BYTES, sniffAsset } from '../../server/assetSniff';
+import { DOWNLOAD_PAGE_PATH, MANIFEST_PATH, SIGNATURE_PATH } from '../../shared/desktop';
+import type { Downloads } from './downloads';
 import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, ogImagePath, robotsTxt, sitemapXml } from './site';
 import { APPLE_TOUCH_ICON_PNG_BASE64, FAVICON_ICO_BASE64, SITE_ICON_SVG } from './siteIconData';
 
@@ -58,6 +73,8 @@ export interface PublicAnswer {
 
 export interface PublicFiles {
   readonly byPath: ReadonlyMap<string, PublicAnswer>;
+  /** *(installers)* Whether the release's downloads are installed (then any other `/_/dl/…` path is a 302). */
+  readonly downloads: boolean;
   /** The installed pictures by hash (empty without a picture). */
   readonly og: ReadonlyMap<string, PublicAnswer>;
   /** The 1× picture's path (the 302's target), or null without a picture. */
@@ -144,9 +161,36 @@ const ICON_SVG = Buffer.from(SITE_ICON_SVG, 'utf8');
 const PRIVATE_TEXT = { 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin', 'x-robots-tag': NOINDEX };
 const ICON = { 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin' };
 const OG = { 'content-type': 'image/png', 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin' };
+const DL_PREFIX = '/_/dl/';
+
+/** *(installers)* The release's downloads and its rendered `/_/download` page. */
+export interface DownloadsInput {
+  downloads: Downloads;
+  page: { headers: Record<string, string>; body: string };
+}
+
+/** *(installers)* The answers of the downloads (see the module header), by exact path. */
+function downloadAnswers(i: DownloadsInput): [string, PublicAnswer][] {
+  const NOSTORE = { 'cache-control': 'no-store', 'x-robots-tag': NOINDEX };
+  const out: [string, PublicAnswer][] = [
+    [MANIFEST_PATH, { status: 200, headers: { 'content-type': 'application/json', 'x-content-type-options': 'nosniff', ...NOSTORE }, body: i.downloads.manifestBytes }],
+    [SIGNATURE_PATH, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', ...NOSTORE }, body: i.downloads.signatureBytes }],
+  ];
+  for (const f of i.downloads.files) {
+    if (f.kind === 'install-sh') {
+      out.push([f.path, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'inline', 'x-content-type-options': 'nosniff', ...NOSTORE }, body: f.bytes }]);
+      continue;
+    }
+    const type = f.kind === 'windows-setup' ? 'application/vnd.microsoft.portable-executable' : 'application/gzip';
+    // the name is `halugraph-<release>-<kind>.<ext>` (parseManifest), its release name of [0-9A-Za-z.+-]: safe in quotes
+    out.push([f.path, { status: 200, headers: { 'content-type': type, 'content-disposition': `attachment; filename="${f.name}"`, 'x-content-type-options': 'nosniff', 'cache-control': 'public, max-age=31536000, immutable', 'x-robots-tag': NOINDEX }, body: f.bytes }]);
+  }
+  out.push([DOWNLOAD_PAGE_PATH, { status: 200, headers: { ...i.page.headers }, body: Buffer.from(i.page.body, 'utf8') }]);
+  return out;
+}
 
 /** Every public answer of this gateway, built once at start (`publicUrl` and `auth` from the configuration). */
-export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'password'; og: OgImages | null }): PublicFiles {
+export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'password'; og: OgImages | null; downloads?: DownloadsInput | null }): PublicFiles {
   const base = o.publicUrl.replace(/\/+$/, '');
   const ogPath = o.og ? ogImagePath(o.og.x1.hash) : null;
   const text = (type: string, body: string): PublicAnswer => ({ status: 200, headers: { 'content-type': type, ...PRIVATE_TEXT }, body: Buffer.from(body, 'utf8') });
@@ -158,18 +202,22 @@ export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'passw
     ['/favicon.ico', icon('image/x-icon', ICON_ICO)],
     ['/apple-touch-icon.png', icon('image/png', ICON_TOUCH)],
     ['/apple-touch-icon-precomposed.png', icon('image/png', ICON_TOUCH)],
+    ...(o.downloads ? downloadAnswers(o.downloads) : []),
   ]);
   const og = new Map<string, PublicAnswer>();
   if (o.og) for (const p of [o.og.x1, o.og.x2]) if (p) og.set(p.hash, { status: 200, headers: { ...OG }, body: p.bytes });
-  return { byPath, og, ogPath };
+  return { byPath, og, ogPath, downloads: Boolean(o.downloads) };
 }
 
 const EMPTY = Buffer.alloc(0);
+/** *(installers)* Any other path under `/_/dl/`: an older release's file, an unknown name. */
+const TO_DOWNLOAD_PAGE: PublicAnswer = { status: 302, headers: { location: DOWNLOAD_PAGE_PATH, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': NOINDEX }, body: EMPTY };
 
 /** The public answer for `rawPath` (the raw path without its query), or null when it is not a public file. */
 export function publicFileFor(rawPath: string, files: PublicFiles): PublicAnswer | null {
   const file = files.byPath.get(rawPath);
   if (file) return file;
+  if (files.downloads && rawPath.startsWith(DL_PREFIX)) return TO_DOWNLOAD_PAGE;
   if (files.ogPath === null) return null;
   const m = OG_PATH_RE.exec(rawPath);
   if (!m) return null;

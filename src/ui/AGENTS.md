@@ -118,6 +118,10 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   `data-tour="push-button"`), `status-git` (`data-state` = `ahead` / `running`), `history-pushed`,
   `status-session` (`data-ended`), `session-dialog` (`data-ended`), `cloud-usage-banner` (`data-level`),
   `cloud-outdated-banner`, `launcher-sign-in` (the launcher's sign-in hint for a ready CLI).
+* *(installers)* **Desktop test ids** (screenshots, e2e): `welcome-missing` (the Missing on this computer card, local
+  mode only; one `li[data-row]` per missing row, `data-row` = `node` / `git` / `python` / `agent`),
+  `welcome-install-footer` (an installed copy's release and update setting), `status-stopped` (after File → Stop
+  halugraph…, in place of `Reconnecting…`; the command id is `file.stopHalugraph`).
 * **Bottom panel** (auto-collapse, spec §7.1): the workbench root `[data-testid="workbench"]` carries
   `data-bottom-panel="collapsed" | "expanded"`; the bottom area's tabs (`role="tab"`) carry `aria-expanded` while
   View → Auto-collapse bottom panel is on; the View menu item is a `menuitemcheckbox` (`aria-checked`).

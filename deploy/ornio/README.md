@@ -229,10 +229,16 @@ the break at the replacement).
 On the development machine (no root): build and copy `bin dist deploy templates package.json` to the host.
 
 ```sh
-npm ci && npm run build
+npm ci && npm run build && npm run package    # (installers) npm run package needs makensis and zig 0.17.0 (DEPLOY.md)
+npm run sign-release                          # (installers) the owner, at a terminal: the passphrase → dist/downloads/latest.json.sig
 cat dist/build-info.json                      # the release name is <version>-<commit>
 rsync -a --delete bin dist deploy templates package.json ornio.nilware.io:halugraph-build/
 ```
+
+*(installers)* `npm run package` writes `dist/downloads/` (spec §14.9: the desktop packages, `install.sh` and an
+unsigned `latest.json`); then the owner, at a terminal, runs `npm run sign-release`, which signs it with the release
+key (agents never do; it refuses without a terminal). The rsync carries both. Before the first packaged release —
+while `src/shared/releaseKeys.ts` lists no key — skip both and release with `--no-downloads` (step 7).
 
 The workspace image is built from `deploy/workspace/Dockerfile` on the host by `release.sh` (step 7) — natively
 for arm64, never pulled from a registry.
@@ -345,7 +351,10 @@ Then put the same values into the repository's `deploy/workspace/versions.env` a
 changes only with a release (edit the file, commit, build, release); `release.sh` passes every pin to the image
 build as a `--build-arg`, and the Dockerfile checks each against its copy of the file.
 
-**The release.** **Needs the host owner's approval.** `release.sh` checks the build and the pins, copies it to
+**The release.** **Needs the host owner's approval.** `release.sh` checks the build and the pins,
+*(installers)* that `dist/downloads/` is complete and signed — it runs the build's own `halugraph-cloud downloads
+--check` and stops on "refused" (*dist/downloads/ would be refused: <reason> — run npm run package and npm run
+sign-release (DEPLOY.md)*) —, copies it to
 `/opt/halugraph/releases/<version>-<sha7>/`, builds the workspace image natively (the first time 5–10 minutes),
 runs a smoke container (the CLIs answer — OpenCode as `opencode <version>`, version 1 or later, and
 `opencode autoupdate: off`, else the release stops —, a project is created, Playwright's Chromium, Firefox and WebKit
@@ -358,6 +367,14 @@ deleted.
 ```sh
 sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build
 sudo systemctl start halugraph-workspaces.service
+```
+
+*(installers)* A release without desktop packages — every release before the first packaged one, or a cloud hotfix
+— says so explicitly; `dist/downloads/` is then not copied, the landing page shows no downloads and `doctor`'s
+`downloads` row warns. **Needs the host owner's approval.**
+
+```sh
+sudo sh ~/halugraph-build/deploy/ornio/release.sh --no-downloads ~/halugraph-build
 ```
 
 Later releases are the same first line. Running workspaces keep their image until their next start (the UI offers
@@ -450,7 +467,9 @@ sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha
 ```
 
 Each release keeps its own `og/`: after a rollback the gateway serves that release's picture (its URL comes back as
-it was).
+it was). *(installers)* The same for `dist/downloads/`: the rolled-back release serves its own packages and manifest
+to new installs. Installed copies do **not** follow (their manifest `seq` is newer); to move them back, see DEPLOY.md
+"A release" (`--resign`, an owner step).
 
 ---
 
@@ -487,10 +506,13 @@ sites, is at the end of this step):
   setup (the RUM beacon), Zaraz and JavaScript detections. `doctor`'s `e2e-public` notices any of them in the landing
   page (spec §13.14).
 * **Cache Rules**: one rule "bypass cache" in `halugraph.com` for
-  `not (http.host eq "halugraph.com" and (starts_with(http.request.uri.path, "/_/ui/") or starts_with(http.request.uri.path, "/_/dash/") or starts_with(http.request.uri.path, "/_/og/")))`,
-  and one in the preview zone for everything (`true`). The gateway marks only `/_/ui/…`, `/_/dash/…` and the editor
-  screenshot `/_/og/…` cacheable; `/_/og/` URLs name their content, so caching them is always safe (`doctor`'s `e2e-og`
-  warns when the second fetch is not a `HIT`).
+  `not (http.host eq "halugraph.com" and (starts_with(http.request.uri.path, "/_/ui/") or starts_with(http.request.uri.path, "/_/dash/") or starts_with(http.request.uri.path, "/_/og/") or starts_with(http.request.uri.path, "/_/dl/")))`,
+  and one in the preview zone for everything (`true`). The gateway marks only `/_/ui/…`, `/_/dash/…`, the editor
+  screenshot `/_/og/…` and *(installers)* the desktop packages `/_/dl/<16 hex>/…` cacheable; `/_/og/` and
+  `/_/dl/<16 hex>/` URLs name their content, so caching them is always safe (`doctor`'s `e2e-og` warns when the
+  second fetch is not a `HIT`); `/_/dl/latest.json` is `no-store`, which Cloudflare honours. Until `/_/dl/` is in the
+  rule, every download comes from ornio. *(installers)* Cloudflare's terms on large files: DEPLOY.md "Cloudflare's
+  terms" (the packages are 2–4 MB; GitHub Releases or R2 if downloads grow).
 * **robots.txt and AI crawlers**: Cloudflare's managed robots.txt and its AI-crawler settings are the owner's choice
   in both zones (also when previews are `*.halugraph.com`, as on ornio's cf-ranges demo). Cloudflare puts its groups
   in front of halugraph's, which does not change what the file means: on `halugraph.com` for the landing page, the
@@ -640,7 +662,15 @@ OG=$(curl -s https://halugraph.com/ | sed -n 's/.*<meta property="og:image" cont
 curl -sI "$OG" | grep -iE '^(HTTP|content-type|cache-control|cross-origin-resource-policy|x-robots-tag|cf-cache-status)'   # 200 image/png, immutable, cross-origin, no x-robots-tag; run it twice: HIT
 curl -s https://abcdefghijklmnop.halugraph-preview.com/robots.txt                         # User-agent: * / Disallow: / / Disallow: /* (any id, no lookup; Cloudflare's managed groups may come first)
 curl -s https://abcdefghijklmnop.halugraph.com/robots.txt                                 # the same with previews on the main domain (ornio's cf-ranges demo)
+curl -fsS https://halugraph.com/install.sh | head -n 5                                  # (installers) the script; it names this release
+curl -fsS https://halugraph.com/_/dl/latest.json; echo                                  # the manifest: seq, release, files, sizes
+curl -fsS https://halugraph.com/_/dl/latest.json.sig                                    # ed25519 <key id> <signature>
+U=$(curl -s https://halugraph.com/ | sed -n 's/.*href="\(\/_\/dl\/[0-9a-f]\{16\}\/[^"]*-windows-setup\.exe\)".*/\1/p' | head -n 1); echo "$U"
+curl -sI "https://halugraph.com$U" | grep -iE '^(HTTP|content-type|content-length|cache-control|cf-cache-status)'   # 200, immutable; twice: HIT
 ```
+
+*(installers)* A release made with `--no-downloads` answers 404 to these (and the landing page has no downloads);
+installed copies count a 404 for `latest.json` as "nothing new" (spec §14.7 step 2), so their update checks do not fail.
 
 Published sites (spec §13.13), read-only:
 
@@ -711,6 +741,13 @@ afterwards.
 - [ ] Signed out, `https://halugraph.com/` shows what halugraph is, the editor screenshot and one **Sign in with
       GitHub** link, in the system's colour scheme from the first frame; the link pasted into Slack, X or Discord
       shows a card with the picture (spec §13.14).
+- [ ] *(installers)* The landing page shows **Run it on your computer** first (Windows, macOS with its preview label,
+      Linux), then "or", then the one sign-in link; **Download for Windows** downloads
+      `halugraph-<R>-windows-setup.exe`; on a Linux machine, as an ordinary user, the one-liner installs,
+      `halugraph check` lists the dependencies, and `halugraph uninstall --yes` removes it; `/_/download` lists every
+      file with its SHA-256. In password mode the same order is on `/_/signin`.
+- [ ] *(installers)* The Windows installer and `halugraph.exe` of this release were submitted to Microsoft's
+      false-positive form (https://www.microsoft.com/en-us/wdsi/filesubmission, "software developer").
 - [ ] Sign in with GitHub as the admin; the dashboard shows "halugraph.com keeps no backups — Push or Download .zip is your backup."
 - [ ] `/_/admin/` shows the host, the ACL as loaded (valid, its SHA-256) and the audit log.
 - [ ] A user who is not in the ACL is refused; an edit of `acl.yaml` takes effect at the next sign-in, without a

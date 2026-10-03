@@ -159,6 +159,10 @@ describe('api client — URLs, methods, bodies', () => {
       body: { action: 'Yes', text: 'ok' },
     },
     { name: 'shutdown', call: (a) => a.shutdown(), method: 'POST', url: '/api/shutdown', body: {} },
+    // *(installers, spec §14.2)* the dependency report; `refresh` asks the server to check again
+    { name: 'dependencies', call: (a) => a.dependencies(), method: 'GET', url: '/api/dependencies' },
+    { name: 'dependencies refresh', call: (a) => a.dependencies(true), method: 'GET', url: '/api/dependencies?refresh=1' },
+    { name: 'dependencies no refresh', call: (a) => a.dependencies(false), method: 'GET', url: '/api/dependencies' },
     { name: 'listAssets', call: (a) => a.listAssets(), method: 'GET', url: '/api/assets' },
     { name: 'cleanupAssets', call: (a) => a.cleanupAssets(), method: 'POST', url: '/api/assets/cleanup', body: {} },
     {

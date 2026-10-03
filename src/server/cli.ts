@@ -4,10 +4,21 @@
  *   halugraph [path] [options]              init (if needed) + start the server for the project at path
  *   halugraph init [path] [--name N] [--description D]
  *   halugraph list [--json]
- *   halugraph stop [path]
+ *   halugraph stop [path | --all [--app-under <dir>]]
+ *   halugraph check [--json] · update [--on | --off] · uninstall [--yes]      (installers, spec §14)
  *   halugraph --version | --help        (also bare `help` / `version`; a folder of that name: ./help)
  *
- * Exit codes: 0 normal shutdown · 1 usage / startup error · 3 already running for this project.
+ * *(installers)* Without a path (`NO_PATH_INSIDE_PROJECT`, `STOP_NO_PATH` of `src/shared/desktop.ts`): `halugraph`
+ * starts the project the current folder is in (`projectContaining`; never home or a root), else runs the folder
+ * picker of the desktop flow (`desktop/flow.ts`; without one: `noProjectHere`, exit 1); `halugraph stop` stops the
+ * project the current folder is in (home and roots included). `--desktop` (the launchers) always runs the flow: the
+ * picker, the login shell's PATH, error dialogs, the background update check and the idle stop; `--detach` (POSIX
+ * launchers) re-spawns the process detached first (`desktop/detach.ts`) and exits 0. `check`, `update`, `uninstall`
+ * and `stop --all` are `desktop/commands.ts`; the updater, the dependency report and the start page come through
+ * `DesktopHooks` (`desktop/hooks.ts`, injected by the tests through `main(argv, io, deps)`).
+ *
+ * Exit codes: 0 normal shutdown · 1 usage / startup error (also a cancelled folder picker, `check` with a required
+ * dependency missing, a failed `update`) · 3 already running for this project.
  * The start command prints four lines (the e2e tests parse "listening on <url>"), then
  * "halugraph: previews on <previewBaseUrl>" and optional lines (polling, initialized, UI not built; on
  * stderr the terminal warning / unavailability, `terminalLines`),
@@ -21,12 +32,22 @@
  * bin/halugraph.js and when this file is executed directly (tsx or the bundled dist/server/cli.mjs).
  */
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { DESKTOP_TEXT, NO_PATH_INSIDE_PROJECT, STOP_NO_PATH, installPaths } from '../shared/desktop';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_MB } from './assets';
+import { projectContaining } from './desktop/classify';
+import { runCheck, runStopAll, runUninstall, runUpdateCommand, stopInstance } from './desktop/commands';
+import { detachSelf } from './desktop/detach';
+import { runDesktop, type DesktopFlowOptions, type StartOutcome } from './desktop/flow';
+import { defaultDesktopHooks, type DesktopHooks } from './desktop/hooks';
+import { appDir, initRefusal, installedCopy } from './desktop/install';
+import { desktopLogFile } from './desktop/logs';
 import { initProject, isProject } from './init';
-import { detectRunningInstance, instanceFile, listInstances } from './instance';
+import { detectRunningInstance, listInstances } from './instance';
 import { openBrowser } from './open';
 import { canonicalRoot, isStoreError } from './paths';
 import { agentStartLine, stopSignals, userShellQuote } from './platform';
@@ -37,17 +58,32 @@ import type { ProjectInfo } from '../shared/types';
 export const EXIT_OK = 0;
 export const EXIT_ERROR = 1;
 export const EXIT_ALREADY_RUNNING = 3;
-/** `halugraph stop` waits this long for the server process to go away. */
-const STOP_TIMEOUT_MS = 5000;
 /** Repeated stop signals within this window count as one (see createSignalHandler). */
 export const DUPLICATE_SIGNAL_MS = 1000;
 
-export type Command = 'start' | 'init' | 'list' | 'stop' | 'help' | 'version';
+export type Command = 'start' | 'init' | 'list' | 'stop' | 'check' | 'update' | 'uninstall' | 'help' | 'version';
+
+/** Commands only as the first word (a folder of that name is `./init`, spec §5.1). */
+const COMMAND_WORDS: readonly Command[] = ['init', 'list', 'stop', 'check', 'update', 'uninstall'];
 
 export interface CliOptions {
   command: Command;
-  /** Project folder (start / init / stop). */
+  /** Project folder (start / init / stop); `.` when none was given. */
   path: string;
+  /** *(installers)* Whether a path was given (the no-path rules of spec §5.1). */
+  pathGiven: boolean;
+  /** *(installers)* `--desktop`: the launchers' start (spec §14.5); implies --open unless --no-open. */
+  desktop: boolean;
+  /** *(installers)* `--detach` (POSIX launchers, internal): re-spawn detached, exit 0. */
+  detach: boolean;
+  /** *(installers)* `stop --all`. */
+  all: boolean;
+  /** *(installers)* `stop --all --app-under <dir>`. */
+  appUnder?: string;
+  /** *(installers)* `uninstall --yes`. */
+  yes: boolean;
+  /** *(installers)* `update`: now (no flag), `--on`, `--off`, `--auto` (internal). */
+  updateMode: 'now' | 'on' | 'off' | 'auto';
   port: number;
   /** --port or HALUGRAPH_PORT given → no auto-increment. */
   explicitPort: boolean;
@@ -88,12 +124,19 @@ export class UsageError extends Error {
 export const HELP = `halugraph ${HALUGRAPH_VERSION} — patch nodes into graphs; an AI agent compiles them into a web app.
 
 Usage:
-  halugraph [path] [options]        initialize (if needed) and start the server for the project at path
-                                    (default: the current folder)
+  halugraph [path] [options]        initialize (if needed) and start the server for the project at path;
+                                    without a path: the project this folder is in, else choose a folder
+                                    ("halugraph ." makes this folder a project)
   halugraph init [path] [--name N] [--description D]
                                     initialize a project only (no server)
   halugraph list [--json]           list running halugraph servers
-  halugraph stop [path]             stop the server of the project at path
+  halugraph stop [path]             stop the server of the project at path (without a path: the project this
+                                    folder is in)
+  halugraph stop --all [--app-under <dir>]
+                                    stop every running halugraph server (only those running from inside <dir>)
+  halugraph check [--json]          what halugraph needs on this computer, and what is missing
+  halugraph update [--on | --off]   update an installed halugraph now, or turn automatic updates on / off
+  halugraph uninstall [--yes]       remove an installed halugraph (your projects stay)
   halugraph --version | --help      (also: halugraph help / halugraph version)
 
 Options:
@@ -113,6 +156,8 @@ Options:
   --no-terminal         no terminals in the web UI (they run commands as you; on by default when --host is
                         this machine only)
   --allow-remote-terminal  allow terminals although --host is reachable from other machines (dangerous)
+  --desktop             what the desktop icon passes: choose a folder, open the browser, show errors in a window,
+                        stop after 30 minutes without use
 
 Environment:
   HALUGRAPH_HOME        registry of running servers (default ~/.halugraph)
@@ -122,8 +167,10 @@ Environment:
   HALUGRAPH_UI_DIR      UI build folder (like --ui-dir)
   HALUGRAPH_MAX_ATTACHMENT_MB  attachment size limit (like --max-attachment-mb)
   HALUGRAPH_NO_TERMINAL 1: no terminals (like --no-terminal)
+  HALUGRAPH_NO_UPDATE   1: no automatic update check (installed copies)
 
-Exit codes: 0 stopped normally · 1 usage or startup error · 3 already running for this project.`;
+Exit codes: 0 stopped normally · 1 usage or startup error (also: no folder chosen, check found a required tool
+missing, update failed) · 3 already running for this project.`;
 
 function parsePort(value: string, source: string): number {
   if (!/^\d+$/.test(value.trim())) throw new UsageError(`${source} must be a port number between 0 and 65535 (got ${JSON.stringify(value)})`);
@@ -173,6 +220,14 @@ function parseRaw(argv: string[]) {
         'no-terminal': { type: 'boolean' },
         'allow-remote-terminal': { type: 'boolean' },
         json: { type: 'boolean' },
+        desktop: { type: 'boolean' },
+        detach: { type: 'boolean' },
+        all: { type: 'boolean' },
+        'app-under': { type: 'string' },
+        yes: { type: 'boolean' },
+        on: { type: 'boolean' },
+        off: { type: 'boolean' },
+        auto: { type: 'boolean' },
         version: { type: 'boolean', short: 'v' },
         help: { type: 'boolean', short: 'h' },
       },
@@ -189,8 +244,8 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
   const { values, positionals } = parseRaw(argv);
   let command: Command = 'start';
   let rest = positionals;
-  if (positionals[0] === 'init' || positionals[0] === 'list' || positionals[0] === 'stop') {
-    command = positionals[0];
+  if ((COMMAND_WORDS as readonly string[]).includes(positionals[0])) {
+    command = positionals[0] as Command;
     rest = positionals.slice(1);
   } else if (positionals.length === 1 && (positionals[0] === 'help' || positionals[0] === 'version')) {
     // `halugraph help` would otherwise create and start a project folder named "help" (use ./help for that)
@@ -198,6 +253,24 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
     rest = [];
   }
   if (command === 'list' && rest.length) throw new UsageError('list takes no path');
+  for (const c of ['check', 'update', 'uninstall'] as const) if (command === c && rest.length) throw new UsageError(`${c} takes no path`);
+  // *(installers)* flags of one command only
+  const only: [keyof typeof values, Command[]][] = [
+    ['desktop', ['start']],
+    ['detach', ['start']],
+    ['all', ['stop']],
+    ['app-under', ['stop']],
+    ['yes', ['uninstall']],
+    ['on', ['update']],
+    ['off', ['update']],
+    ['auto', ['update']],
+  ];
+  for (const [flag, commands] of only) {
+    if (values[flag] !== undefined && !commands.includes(command)) throw new UsageError(`--${String(flag)} works only with: halugraph ${commands[0] === 'start' ? '[path]' : commands[0]}`);
+  }
+  if (values['app-under'] !== undefined && !values.all) throw new UsageError('--app-under needs --all (halugraph stop --all --app-under <dir>)');
+  if (values.all && rest.length) throw new UsageError('stop takes a path or --all, not both');
+  if ([values.on, values.off, values.auto].filter(Boolean).length > 1) throw new UsageError('update takes one of --on, --off');
   if (rest.length > 1) throw new UsageError(`too many arguments: ${rest.map((a) => JSON.stringify(a)).join(' ')} (quote paths that contain spaces)`);
   if (values.help) command = 'help';
   else if (values.version) command = 'version';
@@ -225,13 +298,21 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
   else if (values.poll) poll = true;
   else if (env.HALUGRAPH_POLL) poll = parseSwitch(env.HALUGRAPH_POLL, 'HALUGRAPH_POLL');
 
+  const desktop = values.desktop ?? false;
   const options: CliOptions = {
     command,
     path: rest[0] ?? '.',
+    pathGiven: rest.length > 0,
+    desktop,
+    detach: values.detach ?? false,
+    all: values.all ?? false,
+    yes: values.yes ?? false,
+    updateMode: values.on ? 'on' : values.off ? 'off' : values.auto ? 'auto' : 'now',
     port,
     explicitPort,
     host: values.host?.trim() || DEFAULT_HOST,
-    open: values['no-open'] ? false : values.open ? true : isTTY,
+    // --desktop means --open (spec §14.5); --no-open still wins (tests)
+    open: values['no-open'] ? false : values.open || desktop ? true : isTTY,
     allowOrigins: values['allow-origin'] ?? [],
     json: values.json ?? false,
     terminal: !(values['no-terminal'] || (env.HALUGRAPH_NO_TERMINAL ? parseSwitch(env.HALUGRAPH_NO_TERMINAL, 'HALUGRAPH_NO_TERMINAL') : false)),
@@ -243,7 +324,77 @@ export function parseCli(argv: string[], env: NodeJS.ProcessEnv = process.env, i
   if (values['ui-dir'] !== undefined) options.uiDir = values['ui-dir'];
   if (values.name !== undefined) options.name = values.name;
   if (values.description !== undefined) options.description = values.description;
+  if (values['app-under'] !== undefined) options.appUnder = values['app-under'];
   return options;
+}
+
+/**
+ * *(installers)* What the CLI reaches beyond its arguments — injected by the in-process tests (`main(argv, io, deps)`);
+ * every field defaults to the real thing.
+ */
+export interface CliDeps {
+  /** The updater, the dependency report, the start page (`desktop/hooks.ts`). */
+  hooks?: DesktopHooks;
+  /** The environment (default `process.env`; the desktop flow removes the activation token and sets PATH in it). */
+  env?: NodeJS.ProcessEnv;
+  /** The folder the no-path rules look at (default `process.cwd()`). */
+  cwd?: string;
+  platform?: NodeJS.Platform;
+  /** The app folder (default `appDir()`). */
+  appDir?: string;
+  now?: () => number;
+  /** Opens the browser (default `openBrowser`). */
+  open?: (url: string) => void;
+  /** The desktop flow's dialogs, login shell, classify and start page (tests). */
+  flow?: Partial<Pick<DesktopFlowOptions, 'pick' | 'confirm' | 'message' | 'loginPath' | 'classify' | 'git' | 'startPage'>>;
+  /** `--detach` (default `detachSelf`). */
+  detach?: (o: { argv: readonly string[]; logFile: string; env: NodeJS.ProcessEnv }) => number;
+  /** `halugraph uninstall`'s uninstaller run (default: inherited stdio). */
+  runUninstaller?: (command: string, args: string[]) => Promise<number>;
+}
+
+/** The resolved CliDeps of one run. */
+interface Ctx {
+  hooks: DesktopHooks;
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  platform: NodeJS.Platform;
+  appDir: () => string | undefined;
+  now: () => number;
+  open: (url: string) => void;
+  deps: CliDeps;
+}
+
+function context(deps: CliDeps): Ctx {
+  let app: string | undefined | null = deps.appDir ?? null;
+  return {
+    hooks: deps.hooks ?? defaultDesktopHooks(),
+    env: deps.env ?? process.env,
+    cwd: deps.cwd ?? process.cwd(),
+    platform: deps.platform ?? process.platform,
+    appDir: () => {
+      if (app === null) {
+        try {
+          app = appDir();
+        } catch {
+          app = undefined;
+        }
+      }
+      return app;
+    },
+    now: deps.now ?? Date.now,
+    open: deps.open ?? ((url) => void openBrowser(url)),
+    deps,
+  };
+}
+
+/** The user's home folder and the desktop files of `<H>` (spec §14 notation). */
+function desktopPaths(ctx: Ctx): { home: string; halugraphHome: string; logsDir: string; recentFile: string } {
+  const ip = installPaths(ctx.platform, ctx.env);
+  const home = ip?.userHome ?? os.homedir();
+  const hh = ctx.env.HALUGRAPH_HOME ?? '';
+  const h = ip?.home ?? (hh || path.join(home, '.halugraph'));
+  return { home, halugraphHome: hh, logsDir: ip?.logsDir ?? path.join(h, 'desktop', 'logs'), recentFile: ip?.recentFile ?? path.join(h, 'desktop', 'recent.json') };
 }
 
 function reportError(err: unknown, io: CliIO): number {
@@ -256,10 +407,13 @@ function reportError(err: unknown, io: CliIO): number {
   return EXIT_ERROR;
 }
 
-async function runInit(opts: CliOptions, io: CliIO): Promise<number> {
-  const root = canonicalRoot(opts.path);
+async function runInit(opts: CliOptions, io: CliIO, ctx: Ctx): Promise<number> {
+  const root = canonicalRoot(path.resolve(ctx.cwd, opts.path));
   try {
     const wasProject = await isProject(root);
+    // *(installers, spec §5.1)* never a new project inside an install folder or $HALUGRAPH_HOME
+    const refused = wasProject ? null : await initRefusal(root, ctx.env.HALUGRAPH_HOME ?? '');
+    if (refused) return reportError(new StartupError(refused, undefined, 'init-refused'), io);
     const res = await initProject(root, { name: opts.name, description: opts.description });
     if (wasProject) {
       io.out(`halugraph: ${root} is already a halugraph project${res.created.length ? ` (restored ${res.created.length} missing template files)` : ''}`);
@@ -289,44 +443,32 @@ async function runList(opts: CliOptions, io: CliIO): Promise<number> {
   return EXIT_OK;
 }
 
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
+async function runStop(opts: CliOptions, io: CliIO, ctx: Ctx): Promise<number> {
+  if (opts.all) return runStopAll(opts.appUnder, io, { list: () => listInstances(), stop: (i) => stopInstance(i), platform: ctx.platform });
+  let root: string;
+  if (!opts.pathGiven && STOP_NO_PATH === 'project') {
+    // *(installers, spec §5.1)* the project this folder is in — home and roots looked at too (stopping commits nothing)
+    const found = await projectContaining(ctx.cwd, { home: desktopPaths(ctx).home, platform: ctx.platform, includeHomeAndRoot: true });
+    if (!found) {
+      io.err(DESKTOP_TEXT.stopNoProject);
+      return EXIT_ERROR;
+    }
+    root = found;
+  } else {
+    root = canonicalRoot(path.resolve(ctx.cwd, opts.path));
   }
-}
-
-async function runStop(opts: CliOptions, io: CliIO): Promise<number> {
-  const root = canonicalRoot(opts.path);
   const { running } = await detectRunningInstance(root);
   if (!running) {
     io.err(`halugraph: not running for ${root}`);
     return EXIT_ERROR;
   }
-  try {
-    const res = await fetch(new URL('api/shutdown', running.url), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: '{}',
-      signal: AbortSignal.timeout(STOP_TIMEOUT_MS),
-    });
-    await res.body?.cancel();
-  } catch (err) {
-    io.err(`halugraph: could not reach the server at ${running.url}: ${(err as Error).message}`);
-    return EXIT_ERROR;
+  const result = await stopInstance(running);
+  if (result === 'stopped') {
+    io.out(`halugraph: stopped ${root} (pid ${running.pid})`);
+    return EXIT_OK;
   }
-  const until = Date.now() + STOP_TIMEOUT_MS;
-  while (pidAlive(running.pid) && fs.existsSync(instanceFile(root))) {
-    if (Date.now() > until) {
-      io.err(`halugraph: ${root} did not stop within ${STOP_TIMEOUT_MS / 1000} s (pid ${running.pid})`);
-      return EXIT_ERROR;
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  io.out(`halugraph: stopped ${root} (pid ${running.pid})`);
-  return EXIT_OK;
+  io.err(result === 'timeout' ? `halugraph: ${root} did not stop within 5 s (pid ${running.pid})` : `halugraph: could not reach the server at ${running.url}: ${result.slice('unreachable: '.length)}`);
+  return EXIT_ERROR;
 }
 
 export interface SignalHandlerOptions {
@@ -359,11 +501,16 @@ export function createSignalHandler(opts: SignalHandlerOptions): (signal: NodeJS
   };
 }
 
-async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
+/**
+ * Start the server for `root` as `halugraph <root>` does (spec §5.1): the startup lines, the signal handlers, the
+ * browser when `open`; for a server started from a terminal, the background update check after the lines (a desktop
+ * start does it once the folder is chosen, §14.7). A startup error is printed here. Never throws.
+ */
+async function startProjectServer(opts: CliOptions, root: string, io: CliIO, ctx: Ctx, x: { open: boolean; desktop: boolean }): Promise<StartOutcome> {
   let server;
   try {
     server = await startServer({
-      root: opts.path,
+      root,
       port: opts.port,
       host: opts.host,
       explicitPort: opts.explicitPort,
@@ -375,15 +522,22 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
       allowOrigins: opts.allowOrigins,
       maxAttachmentMb: opts.maxAttachmentMb,
       terminal: { enabled: opts.terminal, allowRemote: opts.allowRemoteTerminal },
+      halugraphHome: ctx.env.HALUGRAPH_HOME ?? '',
+      // *(installers, spec §14.5)* a desktop server stops itself after 30 minutes without use
+      ...(x.desktop ? { idleStop: {} } : {}),
       log: io.err,
     });
   } catch (err) {
-    if (err instanceof AlreadyRunningError) {
-      io.err(err.message);
-      if (opts.open) openBrowser(err.url);
-      return EXIT_ALREADY_RUNNING;
-    }
-    return reportError(err, io);
+    if (err instanceof AlreadyRunningError) return { kind: 'running', url: err.url, message: err.message };
+    reportError(err, io);
+    const hint = err instanceof StartupError || isStoreError(err) ? err.hint : undefined;
+    return {
+      kind: 'error',
+      error: err,
+      message: (err as Error)?.message ?? String(err),
+      ...(hint !== undefined ? { hint } : {}),
+      gitMissing: err instanceof StartupError && err.code === 'git-missing',
+    };
   }
   // before anything is printed: whoever waits for "listening on" may signal right away, and a signal
   // without a handler kills the process without cleanup (instance.json, registry entry)
@@ -412,12 +566,79 @@ async function runStart(opts: CliOptions, io: CliIO): Promise<number> {
   if (server.initialized) io.out(`halugraph: initialized a new project (${server.initialized.created.length} files${server.initialized.commit ? `, committed ${server.initialized.commit.slice(0, 7)}` : ''})`);
   if (!server.uiDir) io.out('halugraph: UI not built — run "npm run build" in the halugraph checkout (the browser shows a placeholder page)');
   for (const line of terminalLines(info.terminal, server.remoteTerminals, opts.host)) io.err(line);
-  if (opts.open) openBrowser(server.url);
+  if (x.open) ctx.open(server.url);
+  if (!x.desktop) backgroundUpdate(ctx);
+  const closed = server.closed.then(() => {
+    for (const s of signals) process.off(s, onSignal);
+    io.out('halugraph: stopped');
+    return EXIT_OK;
+  });
+  return { kind: 'started', url: server.url, closed };
+}
 
-  await server.closed;
-  for (const s of signals) process.off(s, onSignal);
-  io.out('halugraph: stopped');
-  return EXIT_OK;
+/**
+ * *(installers, spec §14.7)* Spawn `update --auto` when this is an installed copy and an update check is due. Checkouts
+ * never load the updater. Never throws, never waits.
+ */
+function backgroundUpdate(ctx: Ctx): void {
+  void (async () => {
+    const app = ctx.appDir();
+    if (!app || !(await installedCopy(app))) return;
+    await ctx.hooks.maybeStartBackgroundUpdate(app, ctx.env, ctx.now());
+  })().catch(() => undefined);
+}
+
+/**
+ * *(installers, spec §14.5 step 3)* Windows: an installed copy started from a terminal (`bin\halugraph.cmd`, Git
+ * Bash's `bin/halugraph`) has no `HALUGRAPH_LAUNCHER`, which only `halugraph.exe` sets — so the picker and the dialogs
+ * would fall back to PowerShell. Point it at `<B>\halugraph.exe` when that exists (the server's environment, as a
+ * desktop start has it: its terminals inherit it). A set value, a checkout and other platforms are left alone.
+ */
+async function useInstalledLauncher(ctx: Ctx): Promise<void> {
+  if (ctx.platform !== 'win32' || ctx.env.HALUGRAPH_LAUNCHER) return;
+  const app = ctx.appDir();
+  const copy = app ? await installedCopy(app).catch(() => null) : null;
+  if (!copy) return;
+  const exe = path.join(copy.base, 'halugraph.exe');
+  if (fs.existsSync(exe)) ctx.env.HALUGRAPH_LAUNCHER = exe;
+}
+
+async function runStart(opts: CliOptions, io: CliIO, ctx: Ctx): Promise<number> {
+  const startAndWait = async (root: string): Promise<number> => {
+    const outcome = await startProjectServer(opts, root, io, ctx, { open: opts.open, desktop: false });
+    if (outcome.kind === 'started') return outcome.closed;
+    if (outcome.kind === 'running') {
+      io.err(outcome.message);
+      if (opts.open) ctx.open(outcome.url);
+      return EXIT_ALREADY_RUNNING;
+    }
+    return EXIT_ERROR;
+  };
+  if (!opts.desktop && opts.pathGiven) return startAndWait(path.resolve(ctx.cwd, opts.path));
+  const paths = desktopPaths(ctx);
+  await useInstalledLauncher(ctx);
+  if (!opts.desktop && NO_PATH_INSIDE_PROJECT === 'start') {
+    // *(installers, spec §5.1)* without a path: the project this folder is in (never home or a root)
+    const root = await projectContaining(ctx.cwd, { home: paths.home, platform: ctx.platform });
+    if (root) return startAndWait(root);
+  }
+  return runDesktop({
+    desktop: opts.desktop,
+    ...(opts.desktop && opts.pathGiven ? { folder: canonicalRoot(path.resolve(ctx.cwd, opts.path)) } : {}),
+    platform: ctx.platform,
+    env: ctx.env as Record<string, string | undefined>,
+    home: paths.home,
+    halugraphHome: paths.halugraphHome,
+    logsDir: paths.logsDir,
+    recentFile: paths.recentFile,
+    now: ctx.now,
+    log: io.err,
+    open: ctx.open,
+    openBrowser: opts.open,
+    start: (folder, so) => startProjectServer(opts, folder, io, ctx, { open: so.open, desktop: opts.desktop }),
+    backgroundUpdate: () => backgroundUpdate(ctx),
+    ...ctx.deps.flow,
+  });
 }
 
 /**
@@ -439,17 +660,28 @@ const defaultIO: CliIO = {
   isTTY: Boolean(process.stdout.isTTY),
 };
 
-/** Run one command; resolves with the exit code (for `start`: once the server stopped). */
-export async function main(argv: string[], io: CliIO = defaultIO): Promise<number> {
+/** Run one command; resolves with the exit code (for `start`: once the server stopped). `deps`: tests. */
+export async function main(argv: string[], io: CliIO = defaultIO, deps: CliDeps = {}): Promise<number> {
+  const ctx = context(deps);
   let opts: CliOptions;
   try {
-    opts = parseCli(argv, process.env, io.isTTY);
+    opts = parseCli(argv, ctx.env, io.isTTY);
   } catch (err) {
     if (!(err instanceof UsageError)) throw err;
     io.err(`halugraph: ${err.message}`);
     io.err('Run "halugraph --help" for usage.');
     return EXIT_ERROR;
   }
+  // *(installers, spec §14.4)* --detach (POSIX launchers): the same command again, detached, stdio on the day's log
+  if (opts.command === 'start' && opts.detach && ctx.platform !== 'win32') {
+    try {
+      (deps.detach ?? ((o) => detachSelf(o)))({ argv, logFile: desktopLogFile(desktopPaths(ctx).logsDir, new Date(ctx.now())), env: ctx.env });
+      return EXIT_OK;
+    } catch (err) {
+      return reportError(err, io);
+    }
+  }
+  const commandDeps = () => ({ hooks: ctx.hooks, appDir: ctx.appDir() ?? '', platform: ctx.platform, env: ctx.env, now: ctx.now, ...(deps.runUninstaller ? { runUninstaller: deps.runUninstaller } : {}) });
   switch (opts.command) {
     case 'version':
       io.out(`halugraph ${HALUGRAPH_VERSION}`);
@@ -458,13 +690,19 @@ export async function main(argv: string[], io: CliIO = defaultIO): Promise<numbe
       io.out(HELP);
       return EXIT_OK;
     case 'init':
-      return runInit(opts, io);
+      return runInit(opts, io, ctx);
     case 'list':
       return runList(opts, io);
     case 'stop':
-      return runStop(opts, io);
+      return runStop(opts, io, ctx);
+    case 'check':
+      return runCheck(opts.json, io, commandDeps());
+    case 'update':
+      return runUpdateCommand(opts.updateMode, io, commandDeps());
+    case 'uninstall':
+      return runUninstall(opts.yes, io, commandDeps());
     case 'start':
-      return runStart(opts, io);
+      return runStart(opts, io, ctx);
   }
 }
 

@@ -32,6 +32,8 @@ import {
   type FileInfo,
 } from './doctor';
 import { jsonLd, NOINDEX, OG_WARN_BYTES, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, SITE_TITLE, sitemapXml } from './gateway/site';
+import { readDownloads, type DownloadsResult } from './gateway/downloads';
+import { REALISTIC_PACKAGE_SIZES, testReleaseKey, writeTestDownloads } from './gateway/downloadsTestKit';
 import { startFakeDocker, type FakeDocker } from './testing/fakeDocker';
 import type { WsdCore } from './wsd/core';
 import { createDockerClient, workspaceNetworkSpec } from './wsd/docker';
@@ -73,6 +75,24 @@ const PNG1 = png(1200, 630, 171_000);
 const PNG2 = png(2400, 1260, 430_000);
 const P = 'https://halugraph.example';
 const OG_URL = `${P}/_/og/editor-${hash16(PNG1)}.png`;
+/** *(installers)* The release's verified downloads, as `readDownloads` returns them (spec §13.14 Downloads). */
+const DL_FILES = [
+  ['windows-setup', 'halugraph-0.7.0-abc1234-windows-setup.exe', 3_412_345],
+  ['windows', 'halugraph-0.7.0-abc1234-windows.tar.gz', 3_356_789],
+  ['macos', 'halugraph-0.7.0-abc1234-macos.tar.gz', 2_101_234],
+  ['linux', 'halugraph-0.7.0-abc1234-linux.tar.gz', 2_098_765],
+  ['install-sh', 'install.sh', 14_321],
+] as const;
+const DOWNLOADS_OK: DownloadsResult = {
+  ok: true,
+  downloads: {
+    manifest: { schema: 1, seq: 1_791_012_345, release: '0.7.0-abc1234', version: '0.7.0', commit: 'abc1234', node: 22, files: DL_FILES.map(([kind, name, size]) => ({ kind, name, size, sha256: 'a'.repeat(64) })) },
+    manifestBytes: Buffer.from('{}'),
+    signatureBytes: Buffer.from('ed25519 …\n'),
+    keyId: '0123456789abcdef',
+    files: DL_FILES.map(([kind, name, size]) => ({ kind, name, size, sha256: 'a'.repeat(64), bytes: Buffer.alloc(0), path: `/_/dl/aaaaaaaaaaaaaaaa/${name}` })),
+  },
+};
 /** The landing page as the gateway writes it (the share tags and the JSON-LD of site.ts). */
 function landingHtml(o: { ogUrl?: string | null; head?: string; body?: string } = {}): string {
   const ogUrl = o.ogUrl === undefined ? OG_URL : o.ogUrl;
@@ -290,6 +310,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       }) as typeof fetch,
       readBytes: async (f, max) => (f in bytes && bytes[f] ? bytes[f]!.subarray(0, max) : null),
       appRoot: APP,
+      readDownloads: async () => DOWNLOADS_OK,
       githubApp: () => ({ appInfo: async () => ({ id: 42, slug: 'halugraph' }) }) as never,
       firewallCheck: async () => ({ ok: true, missing: [] }),
       wsdPing: async () => ({ version: '0.7.0', maintenance: [] }),
@@ -329,7 +350,7 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(r.exitCode).toBe(0);
     expect(r.findings.find((f) => f.id === 'probe:net-limits')?.status).toBe('pass');
     expect(r.findings.map((f) => f.id)).toEqual(
-      expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'maintenance', 'store', 'mounts', 'updatedb', 'memory', 'tls-public', 'tls-preview', 'aop', 'og-file', 'e2e-health', 'e2e-cache', 'e2e-preview', 'e2e-public', 'e2e-og', 'probe:CapEff is 0']),
+      expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'maintenance', 'store', 'mounts', 'updatedb', 'memory', 'tls-public', 'tls-preview', 'aop', 'og-file', 'e2e-health', 'e2e-cache', 'e2e-preview', 'e2e-public', 'e2e-og', 'downloads', 'probe:CapEff is 0']),
     );
     // spec §13.12 / §13.14: the picture's facts (the fonts from og/shot.json, Cloudflare's cache on the second fetch)
     expect(r.facts.og).toEqual({ source: 'shot', bytes: PNG1.length, bytes2x: PNG2.length, fonts: [{ family: 'DejaVu Sans', glyphs: 72 }], cfCacheStatus: 'HIT' });
@@ -960,6 +981,67 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       expect(await read(dir, 10)).toBeNull();
       expect(await read(path.join(dir, 'missing.png'), 10)).toBeNull();
       expect(realDoctorDeps().appRoot).toBe(path.resolve(__dirname, '..', '..'));
+    });
+  });
+
+  describe('(installers) the desktop downloads (spec §13.14 doctor: downloads)', () => {
+    const run = (over: Parameters<typeof deps>[0] = {}) => doctor(deps(over), { configPath: '/x', probe: false });
+    const find = (r: Awaited<ReturnType<typeof doctor>>, id: string) => r.findings.find((f) => f.id === id)!;
+    const DIR = `${APP}/dist/downloads`;
+    const FIX = 'npm run package, then npm run sign-release at a terminal, then release again (DEPLOY.md)';
+
+    it('pass: <app>/dist/downloads read as the gateway reads it, checked to be this release; the detail names the release, seq, key and every file with its size', async () => {
+      const calls: [string, string][] = [];
+      const r = await run({ readDownloads: async (dir, release) => (calls.push([dir, release]), DOWNLOADS_OK) });
+      expect(calls).toEqual([[DIR, '0.7.0']]);
+      expect(find(r, 'downloads')).toEqual({
+        id: 'downloads',
+        status: 'pass',
+        title: `the desktop downloads ${DIR}`,
+        detail: `0.7.0-abc1234, seq 1791012345, key 0123456789abcdef: halugraph-0.7.0-abc1234-windows-setup.exe 3.4 MB, halugraph-0.7.0-abc1234-windows.tar.gz 3.4 MB, halugraph-0.7.0-abc1234-macos.tar.gz 2.1 MB, halugraph-0.7.0-abc1234-linux.tar.gz 2.1 MB, install.sh 14 KB`,
+      });
+      // after e2e-og, before e2e-preview's neighbours: the spec's table order
+      const ids = r.findings.map((f) => f.id);
+      expect(ids.indexOf('downloads')).toBeGreaterThan(ids.indexOf('e2e-og'));
+    });
+
+    it('warn: no dist/downloads/ — the landing page shows no downloads (a release made with --no-downloads)', async () => {
+      const r = await run({ readDownloads: async () => ({ ok: false, missing: true, reason: `the folder ${DIR} does not exist` }) });
+      expect(find(r, 'downloads')).toEqual({ id: 'downloads', status: 'warn', title: `the desktop downloads ${DIR}`, detail: `no ${DIR}: the landing page shows no downloads`, fix: FIX });
+      expect(r.exitCode).toBe(2);
+    });
+
+    it('fail: present but refused — the reason; an unknown key names its key id', async () => {
+      const r = await run({ readDownloads: async () => ({ ok: false, reason: 'signed with an unknown key fedcba9876543210' }) });
+      expect(find(r, 'downloads')).toEqual({
+        id: 'downloads',
+        status: 'fail',
+        title: `the desktop downloads ${DIR}`,
+        detail: 'the gateway refuses them: signed with an unknown key fedcba9876543210',
+        fix: `${FIX}; the release key must be in src/shared/releaseKeys.ts (spec §14.9)`,
+      });
+      expect(r.exitCode).toBe(1);
+      const damaged = await run({ readDownloads: async () => ({ ok: false, reason: 'install.sh does not match its SHA-256 in the manifest' }) });
+      expect(find(damaged, 'downloads')).toMatchObject({ status: 'fail', detail: 'the gateway refuses them: install.sh does not match its SHA-256 in the manifest', fix: FIX });
+    });
+
+    it('the real reader on a real folder (test keys): pass for this release, fail for another release', async () => {
+      const app = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg doctor dl ü-'));
+      try {
+        const t = await writeTestDownloads(path.join(app, 'dist', 'downloads'), { release: '0.7.0-abc1234', sizes: REALISTIC_PACKAGE_SIZES, key: testReleaseKey('doctor') });
+        const reader = (dir: string, release: string) => readDownloads(dir, { keys: [t.key.key], release });
+        const config0 = await deps().loadConfig('/x');
+        const ok = await run({ appRoot: app, readDownloads: reader, loadConfig: async () => ({ ...config0, version: '0.7.0-abc1234' }) });
+        expect(find(ok, 'downloads')).toMatchObject({ status: 'pass', detail: expect.stringContaining(`key ${t.key.key.id}: halugraph-0.7.0-abc1234-windows-setup.exe 3.4 MB`) });
+        const other = await run({ appRoot: app, readDownloads: reader, loadConfig: async () => ({ ...config0, version: '0.7.1-def5678' }) });
+        expect(find(other, 'downloads')).toMatchObject({ status: 'fail', detail: 'the gateway refuses them: the manifest is for 0.7.0-abc1234, not for this release 0.7.1-def5678' });
+      } finally {
+        await fsp.rm(app, { recursive: true, force: true });
+      }
+    });
+
+    it('realDoctorDeps reads with the real reader', () => {
+      expect(typeof realDoctorDeps().readDownloads).toBe('function');
     });
   });
 

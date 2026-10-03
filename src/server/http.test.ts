@@ -8,14 +8,15 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import type { ActivityResponse } from '../shared/api';
+import type { ActivityResponse, DependencyReport } from '../shared/api';
+import { dependencyRow } from '../shared/desktop';
 import type { AgentEvent, CompileEvent, HostedInfo, MessageEvent, ProjectInfo } from '../shared/types';
 import { AgentActivity } from './activity';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { CompileManager, SEED_COPY_FAILED, compilePaths } from './compiles';
 import { Git } from './git';
-import { createApp, type AppContext } from './http';
+import { createApp, createInstallInfoSource, installInfoSource, type AppContext } from './http';
 import { initProject } from './init';
 import { userShell } from './platform';
 import { createPreviewApp } from './preview';
@@ -1819,5 +1820,148 @@ describe('compile updates (spec §6.4): log lines carry the compile', () => {
     spy.mockRestore();
     expect((await agent(h, '/api/agent/wait', { timeout: 1 })).body).toMatchObject({ type: 'compile', compileId: id });
     expect(await update(h)).toBe(id);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(installers)* GET /api/dependencies (spec §14.2) and ProjectInfo.install (spec §14.7)
+// ---------------------------------------------------------------------------
+
+describe('(installers) GET /api/dependencies', () => {
+  const report = (n: number): DependencyReport => ({
+    rows: [dependencyRow('node', 'linux', { status: 'ok', found: `22.${n}.0` }), dependencyRow('python', 'linux', { status: 'missing' })],
+    ok: false,
+    os: 'linux',
+    checkedAt: new Date(Date.UTC(2026, 9, 3, 12, n)).toISOString(),
+  });
+
+  it('computed once per server, again with ?refresh=1 (later requests get the new one); no-store', async () => {
+    let n = 0;
+    const dependencies = vi.fn(async () => report(++n));
+    const h = await setup({ extra: { dependencies } });
+    expect(dependencies).not.toHaveBeenCalled(); // not before the first request
+    const first = await h.api.get('/api/dependencies');
+    expect(first.status).toBe(200);
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(first.body).toEqual(report(1));
+    expect((await h.api.get('/api/dependencies')).body).toEqual(report(1));
+    expect(dependencies).toHaveBeenCalledTimes(1);
+    expect((await h.api.get('/api/dependencies?refresh=1')).body).toEqual(report(2));
+    expect((await h.api.get('/api/dependencies')).body).toEqual(report(2));
+    expect(dependencies).toHaveBeenCalledTimes(2);
+    for (const q of ['refresh=0', 'refresh=', 'other=1']) expect((await h.api.get(`/api/dependencies?${q}`)).body, q).toEqual(report(2));
+    expect(dependencies).toHaveBeenCalledTimes(2);
+  });
+
+  it('concurrent first requests share one computation', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const dependencies = vi.fn(async () => (await gate, report(7)));
+    const h = await setup({ extra: { dependencies } });
+    const a = h.api.get('/api/dependencies').then((r) => r);
+    const b = h.api.get('/api/dependencies').then((r) => r);
+    await waitFor(() => dependencies.mock.calls.length === 1);
+    release();
+    const [ra, rb] = await Promise.all([a, b]);
+    expect(ra.body).toEqual(report(7));
+    expect(rb.body).toEqual(report(7));
+    expect(dependencies).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed computation answers 500 and is not kept: the next request computes again', async () => {
+    let calls = 0;
+    const dependencies = vi.fn(async () => {
+      if (++calls === 1) throw new Error('probe exploded');
+      return report(calls);
+    });
+    const h = await setup({ extra: { dependencies } });
+    const bad = await h.api.get('/api/dependencies');
+    expect(bad.status).toBe(500);
+    expect(bad.body.error).toBeTruthy();
+    expect((await h.api.get('/api/dependencies')).body).toEqual(report(2));
+  });
+
+  it('cloud mode (ProjectInfo.hosted): 404 like an unknown route, nothing computed', async () => {
+    const dependencies = vi.fn(async () => report(1));
+    const hosted = { publicUrl: 'https://halugraph.com/skmp/x/', basePath: '/skmp/x', storageScope: '1.p1', login: 'skmp', project: 'x', dashboardUrl: 'https://halugraph.com/skmp/', signInUrl: 'https://halugraph.com/_/auth/login', version: '0.7.0' };
+    const h = await setup({ hosted: { info: hosted, previewBaseUrl: 'https://p1.halugraph.cc/preview/' }, extra: { dependencies } });
+    for (const url of ['/api/dependencies', '/api/dependencies?refresh=1']) {
+      const res = await h.api.get(url);
+      expect(res.status, url).toBe(404);
+      expect(res.body.error).toBe('unknown API route: GET /api/dependencies');
+      expect(res.body.hint).toBeTruthy();
+    }
+    expect(dependencies).not.toHaveBeenCalled();
+  });
+
+  it('behind the security guard: a foreign Origin or Host → 403, nothing computed', async () => {
+    const dependencies = vi.fn(async () => report(1));
+    const h = await setup({ extra: { dependencies } });
+    expect((await h.api.get('/api/dependencies').set('origin', 'https://evil.example')).status).toBe(403);
+    expect((await h.api.get('/api/dependencies').set('host', 'evil.example')).status).toBe(403);
+    expect(dependencies).not.toHaveBeenCalled();
+    expect((await h.api.post('/api/dependencies').set('content-type', 'application/json').send('{}')).status).toBe(404);
+  });
+});
+
+describe('(installers) ProjectInfo.install', () => {
+  /** A fake install folder `<B>` with release `R` installed and `current` naming `current`. */
+  async function installFolder(R: string, current: string, state?: object): Promise<{ base: string; app: string }> {
+    const base = path.join(await tmp('hlg install ✨-'), 'halugraph');
+    const app = path.join(base, 'versions', R);
+    await fsp.mkdir(path.join(app, 'desktop'), { recursive: true });
+    await fsp.mkdir(path.join(app, 'templates', 'project'), { recursive: true });
+    await fsp.writeFile(path.join(app, 'desktop', 'release.json'), JSON.stringify({ release: R, seq: 5, channel: 'release' }));
+    await fsp.writeFile(path.join(base, 'current'), `${current}\n`);
+    await fsp.writeFile(path.join(base, 'install.json'), JSON.stringify({ schema: 1, source: 'https://halugraph.com', autoUpdate: true, installer: 'install.sh', home: path.join(base, 'home'), desktopIcon: true }));
+    if (state) await fsp.writeFile(path.join(base, 'update-state.json'), JSON.stringify(state));
+    return { base, app };
+  }
+
+  it('an installed copy: /api/project and /api/state carry install, read again per request (an update that finished meanwhile shows)', async () => {
+    const { base, app } = await installFolder('0.1.0-aaaaaaa', '0.1.0-aaaaaaa');
+    const install = installInfoSource(app);
+    const h = await setup({ extra: { install } });
+    const p1 = (await h.api.get('/api/project')).body as ProjectInfo;
+    expect(p1.install).toEqual({ release: '0.1.0-aaaaaaa', current: '0.1.0-aaaaaaa', autoUpdate: true });
+    // the background updater installed B and wrote its state
+    await fsp.writeFile(path.join(base, 'current'), '0.2.0-bbbbbbb\n');
+    await fsp.writeFile(path.join(base, 'update-state.json'), JSON.stringify({ lastCheck: '2026-10-03T10:00:00.000Z', result: 'installed', seq: 9, failures: 0, release: '0.2.0-bbbbbbb' }));
+    const s = (await h.api.get('/api/state')).body as { project: ProjectInfo };
+    expect(s.project.install).toEqual({ release: '0.1.0-aaaaaaa', current: '0.2.0-bbbbbbb', autoUpdate: true, lastCheck: '2026-10-03T10:00:00.000Z', lastResult: 'installed', failures: 0 });
+    expect(install.get()).toEqual(s.project.install); // kept for info() (the WebSocket states)
+    expect(((await h.api.get('/api/project')).body as ProjectInfo).install?.current).toBe('0.2.0-bbbbbbb');
+  });
+
+  it('three failures in a row: lastError and failures pass through', async () => {
+    const { app } = await installFolder('0.1.0-aaaaaaa', '0.1.0-aaaaaaa', { lastCheck: '2026-10-03T10:00:00.000Z', result: 'failed', seq: 5, failures: 3, error: 'the download is damaged' });
+    const h = await setup({ extra: { install: installInfoSource(app) } });
+    expect(((await h.api.get('/api/project')).body as ProjectInfo).install).toMatchObject({ lastResult: 'failed', failures: 3, lastError: 'the download is damaged' });
+  });
+
+  it('a checkout (not an installed copy), or no source: no install key at all', async () => {
+    const checkout = path.join(await tmp('hlg checkout-'), 'halugraph');
+    await fsp.mkdir(path.join(checkout, 'templates', 'project'), { recursive: true });
+    const h = await setup({ extra: { install: installInfoSource(checkout) } });
+    for (const res of [await h.api.get('/api/project'), await h.api.get('/api/state')]) {
+      const project = (res.body.project ?? res.body) as ProjectInfo;
+      expect('install' in project).toBe(false);
+    }
+    const plain = await setup();
+    expect('install' in (await plain.api.get('/api/project')).body).toBe(false);
+  });
+
+  it('a failing read keeps the last answer (never a 500 for the project)', async () => {
+    let fail = false;
+    const install = createInstallInfoSource(async () => {
+      if (fail) throw new Error('EIO');
+      return { release: 'R-1', current: 'R-2', autoUpdate: false };
+    });
+    const h = await setup({ extra: { install } });
+    expect(((await h.api.get('/api/project')).body as ProjectInfo).install?.current).toBe('R-2');
+    fail = true;
+    const res = await h.api.get('/api/project');
+    expect(res.status).toBe(200);
+    expect((res.body as ProjectInfo).install?.current).toBe('R-2');
   });
 });

@@ -1325,6 +1325,20 @@ function stubLauncher(config: { status: 'pass' | 'fail'; detail?: string } | nul
   return [
     '#!/usr/bin/env node',
     "const fs = require('fs');",
+    // *(installers)* `downloads --check <dir> --release <R>` (spec §13.9, §14.9): logs its call and answers as
+    // STUB_DOWNLOADS says — ok (default), `refused:<reason>`, silent (exit 0, nothing printed), usage (an older
+    // halugraph-cloud without the subcommand: exit 2), crash (its ok line, then exit 3)
+    "if (process.argv[2] === 'downloads') {",
+    "  fs.appendFileSync(process.env.STUB_LOG, 'downloads ' + __filename + ' ' + process.argv.slice(3).join(' ') + '\\n');",
+    "  const mode = process.env.STUB_DOWNLOADS || 'ok';",
+    "  const release = process.argv[process.argv.indexOf('--release') + 1];",
+    "  if (mode === 'ok') { console.log('downloads: ok — ' + release + ', seq 1791012345, key 0123456789abcdef, halugraph-' + release + '-windows-setup.exe 3.4 MB, install.sh 26 KB'); process.exit(0); }",
+    "  if (mode === 'silent') process.exit(0);",
+    "  if (mode === 'crash') { console.log('downloads: ok — ' + release); process.exit(3); }",
+    "  if (mode === 'usage') { console.error('halugraph-cloud: unknown subcommand \"downloads\"'); process.exit(2); }",
+    "  console.log('downloads: refused — ' + mode.replace(/^refused:/, ''));",
+    '  process.exit(1);',
+    '}',
     "if (process.argv[2] === 'doctor') {",
     "  fs.appendFileSync(process.env.STUB_LOG, 'doctor ' + __filename + ' ' + process.argv.slice(3).join(' ') + '\\n');",
     config === null
@@ -1339,6 +1353,32 @@ function stubLauncher(config: { status: 'pass' | 'fail'; detail?: string } | nul
     '',
   ].join('\n');
 }
+
+/**
+ * *(installers)* A build's `dist/downloads/` as `npm run package` and `npm run sign-release` leave it (spec §14.8, §14.9):
+ * the one-line manifest naming the five files, its signature line, and the files (their bytes do not matter here: the
+ * stub `downloads --check` answers as STUB_DOWNLOADS says; the real reader has its own tests).
+ */
+const STUB_RELEASE_FILES = [
+  ['windows-setup', 'halugraph-0.1.0-abc1234-windows-setup.exe'],
+  ['windows', 'halugraph-0.1.0-abc1234-windows.tar.gz'],
+  ['macos', 'halugraph-0.1.0-abc1234-macos.tar.gz'],
+  ['linux', 'halugraph-0.1.0-abc1234-linux.tar.gz'],
+  ['install-sh', 'install.sh'],
+] as const;
+const STUB_DOWNLOADS: Record<string, string> = {
+  'dist/downloads/latest.json': `${JSON.stringify({
+    schema: 1,
+    seq: 1791012345,
+    release: '0.1.0-abc1234',
+    version: '0.1.0',
+    commit: 'abc1234',
+    node: 22,
+    files: STUB_RELEASE_FILES.map(([kind, name]) => ({ kind, name, size: name.length, sha256: '0'.repeat(64) })),
+  })}\n`,
+  'dist/downloads/latest.json.sig': `ed25519 0123456789abcdef ${Buffer.alloc(64, 7).toString('base64')}\n`,
+  ...Object.fromEntries(STUB_RELEASE_FILES.map(([, name]) => [`dist/downloads/${name}`, name])),
+};
 
 const MIB = 1024 * 1024;
 /**
@@ -1413,6 +1453,8 @@ async function stubbed(): Promise<Stubbed> {
     'deploy/workspace/versions.env': filledVersions(),
     'deploy/workspace/og-shot.mjs': '// the screenshot script (mounted read-only into the screenshot container)\n',
     'deploy/ornio/release.sh': '#!/bin/sh\n',
+    // *(installers)* `npm run package` + `npm run sign-release` (spec §14.9): the manifest, its signature, the five files
+    ...STUB_DOWNLOADS,
   };
   for (const [rel, body] of Object.entries(files)) {
     await fsp.mkdir(path.dirname(path.join(build, rel)), { recursive: true });
@@ -1925,11 +1967,170 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const s = await stubbed();
     const help = await s.run(['--help']);
     expect(help.code).toBe(0);
-    expect(help.out).toMatch(/release\.sh \[--force\] <dir>/);
+    expect(help.out).toMatch(/release\.sh \[--force\] \[--no-downloads\] <dir>/);
     expect(help.out).toMatch(/--force/);
+    expect(help.out).toMatch(/--no-downloads: release without the desktop packages/);
     expect(help.out).toMatch(/release\.sh --og <name> +take the editor screenshot of an installed release again/);
     expect((await s.run([])).code).toBe(2);
     expect((await s.run(['--bogus'])).code).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// *(installers)* release.sh step 1: the desktop packages (spec §14.9, §13.9 Releases, §13.14 Downloads)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The refusal of release.sh step 1 for `dist/downloads/` (the plan's words; spec §14.9). */
+const downloadsRefusal = (reason: string) => `release: dist/downloads/ would be refused: ${reason} — run npm run package and npm run sign-release (DEPLOY.md)\n`;
+
+describe('release.sh and the desktop packages (static)', () => {
+  it("checks through the build's launcher, never by running dist/server/cloud.mjs (a module: run directly it does nothing and exits 0)", () => {
+    const text = read('release.sh');
+    expect(text).toContain('"$NODE" "$1/bin/halugraph-cloud.js" downloads --check "$_dl" --release "$2"');
+    expect(text).not.toMatch(/"\$NODE"[^\n]*cloud\.mjs/);
+    // the check runs before anything is copied or built, and only for a new release
+    expect(text.indexOf('check_downloads "$src" "$name"')).toBeGreaterThan(text.indexOf('# 1. the build is complete'));
+    expect(text.indexOf('check_downloads "$src" "$name"')).toBeLessThan(text.indexOf('# 2. copy'));
+  });
+
+  it('the header names the check and the opt-out; the spec, DEPLOY.md and the runbook name the same command', () => {
+    const text = read('release.sh');
+    const header = text.slice(0, text.indexOf('\nset -eu\n')).replace(/\n#\s*/g, ' ').replace(/\s+/g, ' ');
+    expect(header).toContain('dist/downloads/');
+    expect(header).toContain('halugraph-cloud downloads --check');
+    expect(header).toContain('--no-downloads');
+    const deploy = fs.readFileSync(path.join(REPO, 'DEPLOY.md'), 'utf8').replace(/\s+/g, ' ');
+    const runbook = read('README.md').replace(/\s+/g, ' ');
+    const spec = SPEC.replace(/\s+/g, ' ');
+    for (const [name, doc] of [['spec', spec], ['DEPLOY.md', deploy], ['runbook', runbook]] as const) {
+      expect(doc, name).toContain('--no-downloads');
+      expect(doc, name).toContain('downloads --check');
+      expect(doc, name).not.toMatch(/node [^ ]*dist\/server\/cloud\.mjs downloads/);
+    }
+    expect(spec).toContain('dist/downloads/ would be refused: <reason> — run npm run package and npm run sign-release (DEPLOY.md)');
+  });
+});
+
+describe.skipIf(LINUX_ONLY)('release.sh and the desktop packages, against stubs (cloud mode is Linux-only (spec §13))', () => {
+  it("passes a complete, signed set: the build's own check runs with the release name before anything is copied, its line is printed, and dist/downloads/ is part of the release", async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build]);
+    expect(r.code, r.out).toBe(0);
+    const calls = s.calls();
+    const check = calls.findIndex((c) => c.startsWith('downloads '));
+    expect(calls[check]).toBe(`downloads ${s.build}/bin/halugraph-cloud.js --check ${s.build}/dist/downloads --release 0.1.0-abc1234`);
+    expect(check).toBeLessThan(calls.findIndex((c) => c.startsWith('docker build')));
+    expect(check).toBeLessThan(calls.findIndex((c) => c.startsWith('systemctl')));
+    // under the host's time limit (timeout's arguments as the stub logs them)
+    expect(calls[check - 1]).toMatch(/^timeout 120 /);
+    expect(r.out).toContain('release: downloads: ok — 0.1.0-abc1234, seq 1791012345, key 0123456789abcdef, ');
+    const copied = path.join(releasesOf(s), '0.1.0-abc1234', 'dist', 'downloads');
+    expect(fs.readdirSync(copied).sort()).toEqual(['latest.json', 'latest.json.sig', ...STUB_RELEASE_FILES.map(([, n]) => n)].sort());
+  });
+
+  it('refuses a build without latest.json, without its signature, or without a file it names — in step 1, before docker or systemctl, nothing copied', async () => {
+    const s = await stubbed();
+    const dl = path.join(s.build, 'dist', 'downloads');
+    const nothingHappened = () => {
+      expect(s.calls().filter((c) => /^(docker|systemctl|downloads)/.test(c))).toEqual([]);
+      expect(fs.existsSync(releasesOf(s))).toBe(false);
+    };
+    await fsp.rm(path.join(dl, 'halugraph-0.1.0-abc1234-macos.tar.gz'));
+    const noFile = await s.run([s.build]);
+    expect(noFile.code).toBe(1);
+    expect(noFile.out).toContain(downloadsRefusal('dist/downloads/halugraph-0.1.0-abc1234-macos.tar.gz is missing (latest.json names it)'));
+    await fsp.rm(path.join(dl, 'latest.json.sig'));
+    const unsigned = await s.run([s.build]);
+    expect(unsigned.code).toBe(1);
+    expect(unsigned.out).toContain(downloadsRefusal('latest.json is not signed (no dist/downloads/latest.json.sig)'));
+    await fsp.rm(dl, { recursive: true });
+    const none = await s.run([s.build]);
+    expect(none.code).toBe(1);
+    expect(none.out).toContain(downloadsRefusal('there is no dist/downloads/latest.json'));
+    nothingHappened();
+  });
+
+  it('refuses a manifest it cannot read, or one that names a path instead of a file — before the check runs', async () => {
+    const s = await stubbed();
+    const manifest = path.join(s.build, 'dist', 'downloads', 'latest.json');
+    await fsp.writeFile(manifest, '{"schema":1,"files":[');
+    const broken = await s.run([s.build]);
+    expect(broken.code).toBe(1);
+    expect(broken.out).toContain(downloadsRefusal('latest.json is not JSON'));
+    await fsp.writeFile(manifest, JSON.stringify({ schema: 1, files: [{ kind: 'linux', name: '../../package.json' }] }));
+    const escaped = await s.run([s.build]);
+    expect(escaped.code).toBe(1);
+    expect(escaped.out).toContain(downloadsRefusal('latest.json names a file that is not a plain name'));
+    await fsp.writeFile(manifest, JSON.stringify({ schema: 1, release: '0.1.0-abc1234' }));
+    const noFiles = await s.run([s.build]);
+    expect(noFiles.code).toBe(1);
+    expect(noFiles.out).toContain(downloadsRefusal('latest.json lists no files'));
+    expect(s.calls().filter((c) => /^(docker|systemctl|downloads)/.test(c))).toEqual([]);
+  });
+
+  it("stops on the check's refusal with its reason, and also when the check answers nothing or is not there (an older halugraph-cloud) — current never changes", async () => {
+    const s = await stubbed();
+    const refused = await s.run([s.build], { STUB_DOWNLOADS: 'refused:signed with an unknown key 0123456789abcdef' });
+    expect(refused.code).toBe(1);
+    expect(refused.out).toContain(downloadsRefusal('signed with an unknown key 0123456789abcdef'));
+    // exit 0 without its "downloads: ok" line is no pass
+    const silent = await s.run([s.build], { STUB_DOWNLOADS: 'silent' });
+    expect(silent.code).toBe(1);
+    expect(silent.out).toContain(downloadsRefusal('its check did not answer ()'));
+    const usage = await s.run([s.build], { STUB_DOWNLOADS: 'usage' });
+    expect(usage.code).toBe(1);
+    expect(usage.out).toContain(downloadsRefusal('its check did not answer (halugraph-cloud: unknown subcommand "downloads")'));
+    // an ok line is no pass without exit 0 either
+    const crash = await s.run([s.build], { STUB_DOWNLOADS: 'crash' });
+    expect(crash.code).toBe(1);
+    expect(crash.out).toContain(downloadsRefusal('its check did not answer (downloads: ok — 0.1.0-abc1234)'));
+    expect(s.calls().filter((c) => c.startsWith('downloads '))).toHaveLength(4);
+    expect(s.calls().filter((c) => /^(docker|systemctl)/.test(c))).toEqual([]);
+    expect(fs.existsSync(releasesOf(s))).toBe(false);
+    expect(fs.existsSync(path.join(s.root, 'host', 'opt', 'current'))).toBe(false);
+  });
+
+  it("--no-downloads: the owner's way past the check — no check, dist/downloads/ is not copied (also when present), and it says so; also with --force, in either order", async () => {
+    const s = await stubbed();
+    await fsp.rm(path.join(s.build, 'dist', 'downloads', 'latest.json.sig'));
+    const r = await s.run(['--no-downloads', s.build]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('release: --no-downloads: this release has no desktop packages — dist/downloads/ is not copied; halugraph.com shows no downloads (the gateway logs "gateway: no downloads", doctor\'s downloads row warns)\n');
+    expect(s.calls().filter((c) => c.startsWith('downloads '))).toEqual([]);
+    const dest = path.join(releasesOf(s), '0.1.0-abc1234');
+    expect(fs.existsSync(path.join(dest, 'dist', 'downloads'))).toBe(false);
+    expect(fs.existsSync(path.join(dest, 'dist', 'server', 'cloud.mjs'))).toBe(true);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+    // no downloads folder at all, and --force before or after it
+    await fsp.rm(path.join(s.build, 'dist', 'downloads'), { recursive: true });
+    await commit(s, 'bbbbbbb');
+    expect((await s.run(['--force', '--no-downloads', s.build])).code).toBe(0);
+    await commit(s, 'ccccccc');
+    expect((await s.run(['--no-downloads', '--force', s.build])).code).toBe(0);
+    expect(currentOf(s)).toBe('0.1.0-ccccccc');
+    expect(fs.existsSync(path.join(releasesOf(s), '0.1.0-ccccccc', 'dist', 'downloads'))).toBe(false);
+  });
+
+  it('--no-downloads goes with a new release only: with --rollback or --og it is refused before anything happens', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    for (const args of [['--no-downloads', '--rollback', '0.1.0-abc1234'], ['--no-downloads', '--og', '0.1.0-abc1234']]) {
+      const r = await s.run(args);
+      expect(r.code, args.join(' ')).toBe(1);
+      expect(r.out).toContain('release: --no-downloads goes with a new release only (release.sh --no-downloads <dir>)\n');
+    }
+  });
+
+  it('--rollback checks no downloads: each release keeps and serves its own dist/downloads/ (or none)', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'bbbbbbb');
+    expect((await s.run(['--no-downloads', s.build])).code).toBe(0);
+    const before = s.calls().length;
+    const r = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(r.code, r.out).toBe(0);
+    expect(s.calls().slice(before).filter((c) => c.startsWith('downloads '))).toEqual([]);
+    expect(fs.existsSync(path.join(releasesOf(s), '0.1.0-abc1234', 'dist', 'downloads', 'latest.json.sig'))).toBe(true);
   });
 });
 

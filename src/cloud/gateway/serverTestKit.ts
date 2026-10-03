@@ -7,7 +7,8 @@
  * `fakeSupervisor`), so a route module that needs the workspace runs behind the real core. *(spec §13.13)* The fake
  * supervisor also answers the site-archive route
  * (`FakeSupervisor.siteArchive`: an archive — honest or built hostile with `siteArchiveBytes` —, dripped, cut, reset,
- * under another content type, or a JSON refusal). Never imported by production code.
+ * under another content type, or a JSON refusal). *(installers)* `downloadsDir`, `downloadKeys` and `env` (the gateway's
+ * downloads; the kit never passes the test process's own environment). Never imported by production code.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -18,6 +19,7 @@ import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type { CloudUsage } from '../../shared/types';
+import type { ReleaseKey } from '../../shared/desktop';
 import type { CloudLimits, CloudWorkspace } from '../../shared/cloudApi';
 import { fakeAcl, fakeGithubApi, memoryAudit, memoryTokens, memoryUserStore, profile } from '../testing/serviceFakes';
 import {
@@ -510,6 +512,12 @@ export interface KitOptions {
   ogDir?: string | null;
   /** The dashboard build's index.html (default `DASH_HTML`; e.g. the real src/dashboard/index.html). */
   dashHtml?: string;
+  /** *(installers, spec §13.14 Downloads)* The downloads folder (`downloadsTestKit.ts`); default: none (as from the sources). */
+  downloadsDir?: string | null;
+  /** *(installers)* The keys the downloads may be signed by (default: the gateway's `trustedDownloadKeys` of `env`). */
+  downloadKeys?: readonly ReleaseKey[];
+  /** *(installers)* The environment the gateway reads `HALUGRAPH_UPDATE_KEYS` from (default: none — never the test's own). */
+  env?: Record<string, string | undefined>;
 }
 
 /** skmp (id 1, admin) with projects synth + drums; anna (id 2) with project synth; eve (3) is denied by the ACL. */
@@ -574,6 +582,9 @@ export async function startKit(o: KitOptions = {}): Promise<Kit> {
     limits: o.limits,
     ...(o.clock ? { clock: o.clock } : {}),
     ...(o.ogDir !== undefined ? { ogDir: o.ogDir } : {}),
+    ...(o.downloadsDir !== undefined ? { downloadsDir: o.downloadsDir } : {}),
+    ...(o.downloadKeys !== undefined ? { downloadKeys: o.downloadKeys } : {}),
+    env: o.env ?? {},
   });
   const pub = new URL(gw.url);
   return {

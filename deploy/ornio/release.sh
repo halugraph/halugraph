@@ -1,19 +1,26 @@
 #!/bin/sh
 # halugraph release on ornio (spec §13.9 "Releases"). Run as root, from the copied build:
 #
-#   sudo deploy/ornio/release.sh [--force] <dir>              install the build in <dir> as a new release, switch to it
+#   sudo deploy/ornio/release.sh [--force] [--no-downloads] <dir>
+#                                                             install the build in <dir> as a new release, switch to it
 #   sudo deploy/ornio/release.sh [--force] --rollback <name>  switch to /opt/halugraph/releases/<name> (an older one, or
 #                                                             one a refused switch left installed)
 #   sudo deploy/ornio/release.sh --og <name>                  take the editor screenshot of an installed release again
 #   deploy/ornio/release.sh --help
 #   --force: restart wsd even while it runs volume maintenance (its stop then waits for it, up to 6 h)
+#   --no-downloads: release without the desktop packages (dist/downloads/ is not copied; spec §14.9) — before the first
+#                   packaged release, or a cloud hotfix
 #
 # <dir> holds `npm run build`'s output plus the files it needs: bin/ dist/ deploy/ templates/ package.json
 # (dist/build-info.json names the release <version>-<sha7>). The release name is the version everything runs
 # under (spec §13.9): the gateway's and wsd's config.version, the image wsd starts (halugraph-workspace:<name>), the
 # workspace containers' label, data_dir/ui/<name>/ and what /_/health reports. The script:
 #   1. checks the build (cloud bundle, UI, dashboard, launcher, templates, the workspace Dockerfile, the screenshot
-#      script) and the pins of deploy/workspace/versions.env (none UNSET: fill them in first, README.md step 7);
+#      script), (installers) the desktop packages of `npm run package` + `npm run sign-release` — dist/downloads/
+#      latest.json, latest.json.sig and every file it names, then the build's own `halugraph-cloud downloads --check`
+#      (the gateway's reader, spec §13.14 Downloads), so a release never goes live with downloads its gateway would
+#      drop (--no-downloads skips this) — and the pins of deploy/workspace/versions.env (none UNSET: fill them in
+#      first, README.md step 7);
 #   2. copies it, root-owned, to /opt/halugraph/releases/.<version>-<sha7>.partial/;
 #   3. builds the workspace image natively with every pin as a --build-arg: halugraph-workspace:candidate-<name>
 #      (cold 5–10 min; a release-only rebuild < 1 min, the halugraph layer is last);
@@ -56,9 +63,10 @@ NODE=/usr/bin/node
 OG_LIMIT_1=300
 OG_LIMIT_2=180
 FORCE=0
+NO_DOWNLOADS=0
 
 usage() {
-  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -224,6 +232,42 @@ release: sudo $NODE $_cli doctor --no-probe --config $CONFIG" ;;
   esac
 }
 
+# (installers) The desktop packages of the build in $1 for the release $2 (spec §14.9): dist/downloads/latest.json, its
+# signature and every file it names, then the build's own `halugraph-cloud downloads --check` — the gateway's reader
+# (spec §13.14 Downloads), with the trusted keys built into that release. Through its launcher, never by running
+# dist/server/cloud.mjs: that bundle is a module, and run directly it does nothing (exit 0, no output).
+downloads_refused() {
+  die "dist/downloads/ would be refused: $1 — run npm run package and npm run sign-release (DEPLOY.md)"
+}
+
+check_downloads() {
+  _dl="$1/dist/downloads"
+  [ -f "$_dl/latest.json" ] || downloads_refused "there is no dist/downloads/latest.json"
+  [ -f "$_dl/latest.json.sig" ] || downloads_refused "latest.json is not signed (no dist/downloads/latest.json.sig)"
+  # the names latest.json lists, one per line: plain file names only (never a path), checked here before any is used
+  _names=$("$NODE" -e '
+let m = null;
+try { m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { console.log("latest.json is not JSON"); process.exit(3); }
+if (!m || !Array.isArray(m.files) || m.files.length === 0) { console.log("latest.json lists no files"); process.exit(3); }
+for (const f of m.files) {
+  const n = f && typeof f.name === "string" ? f.name : "";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/.test(n)) { console.log("latest.json names a file that is not a plain name"); process.exit(3); }
+  console.log(n);
+}
+' "$_dl/latest.json") || downloads_refused "$_names"
+  for _f in $_names; do
+    [ -f "$_dl/$_f" ] || downloads_refused "dist/downloads/$_f is missing (latest.json names it)"
+  done
+  _status=0
+  _out=$(timeout 120 "$NODE" "$1/bin/halugraph-cloud.js" downloads --check "$_dl" --release "$2" 2>&1) || _status=$?
+  _line=$(printf '%s\n' "$_out" | grep '^downloads: ' | tail -n 1 || true)
+  case "$_status:$_line" in
+    "0:downloads: ok — "*) echo "release: $_line" ;;
+    "1:downloads: refused — "*) downloads_refused "${_line#downloads: refused — }" ;;
+    *) downloads_refused "its check did not answer ($(printf '%s\n' "$_out" | LC_ALL=C tr -d '\000-\011\013-\037\177' | tail -n 3 | LC_ALL=C cut -c 1-300 | tr '\n' ' ' | sed 's/ *$//'))" ;;
+  esac
+}
+
 warn_changed_units() {
   for _unit in "$1"/deploy/ornio/systemd/*; do
     _uname=$(basename "$_unit")
@@ -377,10 +421,14 @@ og_fallback() {
   chmod 0644 "$_og_out"/* || true
 }
 
-if [ "${1:-}" = --force ]; then
-  FORCE=1
+while :; do
+  case "${1:-}" in
+    --force) FORCE=1 ;;
+    --no-downloads) NO_DOWNLOADS=1 ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 
 case "${1:-}" in
   -h | --help)
@@ -389,6 +437,7 @@ case "${1:-}" in
     ;;
   --rollback)
     need_root
+    [ "$NO_DOWNLOADS" = 0 ] || die "--no-downloads goes with a new release only (release.sh --no-downloads <dir>)"
     [ $# -eq 2 ] || die "usage: release.sh --rollback <version>-<sha7>"
     name=$2
     valid_name "$name" || die "not a release name: $name"
@@ -407,6 +456,7 @@ case "${1:-}" in
     # take the editor screenshot of an installed release again (spec §13.14): its own image and og-shot.mjs; the new
     # og/ replaces the old one only when the shot passes (the operator asked for it: a failure is an error here)
     need_root
+    [ "$NO_DOWNLOADS" = 0 ] || die "--no-downloads goes with a new release only (release.sh --no-downloads <dir>)"
     [ $# -eq 2 ] || die "usage: release.sh --og <version>-<sha7>"
     name=$2
     valid_name "$name" || die "not a release name: $name"
@@ -460,6 +510,13 @@ valid_name "$name" || die "not a release name: $name"
 if grep -q '"dirty": *true' "$src/dist/build-info.json"; then
   echo "release: warning: this build had uncommitted changes ($name names the commit, not the files)" >&2
 fi
+# (installers) the desktop packages (spec §14.9): complete, signed and accepted by this build's own gateway reader;
+# --no-downloads is the owner's explicit way past this (the release then has none)
+if [ "$NO_DOWNLOADS" = 1 ]; then
+  echo "release: --no-downloads: this release has no desktop packages — dist/downloads/ is not copied; halugraph.com shows no downloads (the gateway logs \"gateway: no downloads\", doctor's downloads row warns)"
+else
+  check_downloads "$src" "$name"
+fi
 # the pins of deploy/workspace/versions.env become the image build's arguments: "$@" = --build-arg KEY=VALUE …
 # (file order; the Dockerfile checks each against its copy of the file). Every value must be filled in and plain
 # (letters, digits, . _ : + -): it becomes one word of docker's argv, never shell text.
@@ -496,6 +553,9 @@ install -d -m 0755 "$tmp"
 for part in bin dist deploy templates package.json; do
   cp -R "$src/$part" "$tmp/"
 done
+if [ "$NO_DOWNLOADS" = 1 ]; then
+  rm -rf "$tmp/dist/downloads"
+fi
 chown -R root:root "$tmp"
 chmod -R u+rwX,go+rX,go-w "$tmp"
 echo "release: copied to $tmp"

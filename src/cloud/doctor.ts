@@ -37,6 +37,9 @@
  * picture or the second fetch is not a Cloudflare `HIT`; `e2e-preview`: a random preview host reaches the gateway —
  * its 401 "open this preview from halugraph" page (owner-only previews; a 404 from an older gateway) — and its
  * robots.txt disallows `/`, also behind Cloudflare's managed robots.txt, which the gateway's `Disallow: /*` outranks);
+ * *(installers, spec §13.14 Downloads)* `downloads`: `<app>/dist/downloads/` read as the gateway reads it
+ * (`gateway/downloads.ts` `readDownloads`: a signature by a trusted key, every file's size and SHA-256, this release) —
+ * pass names the release, seq, key and files; none warns (the landing page shows no downloads); refused fails;
  * and a probe workspace (two containers with the workspace options) that must not reach the
  * host, the LAN, the other probe or port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0,
  * NoNewPrivs 1, Seccomp 2, its own uid, a read-only /usr, and a failing mount / unshare -U.
@@ -82,7 +85,9 @@ import tls from 'node:tls';
 import { sniffAsset, SNIFF_HEAD_BYTES } from '../server/assetSniff';
 import { publishLoginProblem } from '../shared/cloudNames';
 import type { BlockedHostRow, CloudConfig } from './contracts';
-import { appRoot } from './entry';
+import { appRoot, runningFromSource } from './entry';
+import { readDownloads, trustedDownloadKeys, type DownloadsResult } from './gateway/downloads';
+import { formatSize } from '../shared/desktop';
 import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitemaps, robotsTxt, robotsVerdict } from './gateway/site';
 import { siteBlocksTextProblem, siteIndexTextProblem } from './gateway/sites';
 import { createWsdClient } from './wsd/client';
@@ -188,6 +193,11 @@ export interface DoctorDeps {
   readBytes?(file: string, maxBytes: number): Promise<Uint8Array | null>;
   /** *(spec §13.14)* The release doctor runs from (its `og/` holds the editor screenshot). Default: this build's folder. */
   appRoot?: string;
+  /**
+   * *(installers, spec §13.14 Downloads)* `<app>/dist/downloads` read as the gateway reads it, checked to be `release`.
+   * Default: `readDownloads` with the keys this doctor trusts (`trustedDownloadKeys`: `RELEASE_KEYS` from the bundle).
+   */
+  readDownloads?(dir: string, release: string): Promise<DownloadsResult>;
   /**
    * *(spec §13.13 sites-dir)* A gateway-owned file (`sites/index.json`, `blocks.json`) opened
    * `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (a link is never followed, a FIFO never waited on) and read only when `fstat`
@@ -1314,6 +1324,19 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     if (warns.length) return warn('e2e-og', `end to end: ${url}`, warns.map((w) => w.detail).join('; '), warns.map((w) => w.fix).join('; '));
     pass('e2e-og', `end to end: ${url}`, `${bytes.length} bytes, immutable, cross-origin, cached by Cloudflare`);
   });
+  // (installers, spec §13.14 Downloads) the release's desktop packages, as the gateway reads them at its start
+  await guard('downloads', 'the desktop downloads', async () => {
+    const dir = path.join(app, 'dist', 'downloads');
+    const title = `the desktop downloads ${dir}`;
+    const fix = 'npm run package, then npm run sign-release at a terminal, then release again (DEPLOY.md)';
+    const read = deps.readDownloads ?? ((d: string, release: string) => readDownloads(d, { keys: trustedDownloadKeys({ fromSource: runningFromSource(), insecureDev: false, env: process.env }).keys, release }));
+    const r = await read(dir, config.version);
+    if (!r.ok && r.missing) return warn('downloads', title, `no ${dir}: the landing page shows no downloads`, fix);
+    if (!r.ok) return fail('downloads', title, `the gateway refuses them: ${r.reason}`, r.reason.startsWith('signed with an unknown key') ? `${fix}; the release key must be in src/shared/releaseKeys.ts (spec §14.9)` : fix);
+    const d = r.downloads;
+    pass('downloads', title, `${d.manifest.release}, seq ${d.manifest.seq}, key ${d.keyId}: ${d.files.map((f) => `${f.name} ${formatSize(f.size)}`).join(', ')}`);
+  });
+
   // (spec §13.13) the publish domain through Cloudflare: the apex redirects, the doctor's probe host is never cached
   if (!pub) {
     skip('e2e-publish-apex', 'end to end: the publish domain', PUBLISH_OFF);
@@ -1581,6 +1604,7 @@ export function realDoctorDeps(): DoctorDeps {
     now: () => Date.now(),
     readBytes: readBytesNoFollow,
     appRoot: appRoot(),
+    readDownloads: (dir, release) => readDownloads(dir, { keys: trustedDownloadKeys({ fromSource: runningFromSource(), insecureDev: false, env: process.env }).keys, release }),
     readGatewayFile: readGatewayFileNoFollow,
     listDir: listDirNoFollow,
     treeBytes: treeBytesNoFollow,

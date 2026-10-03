@@ -1,8 +1,14 @@
 /**
  * Welcome page helpers (pure): the examples gallery (graphs under `examples/`) and the tiny graph
- * thumbnails drawn on its cards.
+ * thumbnails drawn on its cards. *(installers)* The **Missing on this computer** card (spec §7.5, §14.2:
+ * `missingRows`, `missingDetail`, `missingLinks`), the footer of an installed copy (`installFooter`) and the
+ * "update ready" toast (`updateReadyText`, spec §14.7) — every word from `DESKTOP_TEXT` / the report's rows.
  */
 import { COMMENT_TYPE, OUTPUT_TYPE, getEdges, type GraphDoc, type NodeTypeDef } from '../../../shared';
+import type { DependencyReport, DependencyRow } from '../../../shared/api';
+import { DESKTOP_TEXT, fillText } from '../../../shared/desktop';
+import type { InstallInfo } from '../../../shared/types';
+import { safeHttpUrl } from '../../state/safeUrl';
 
 /** "examples/hello-button" → "Hello button". */
 export function humanizeName(name: string): string {
@@ -100,4 +106,65 @@ export function thumbnail(graph: GraphDoc, nodeTypes: Record<string, NodeTypeDef
     wires.push({ x1: s.x + s.w, y1: s.y + s.h / 2, x2: t.x, y2: t.y + t.h / 2 });
   }
   return { nodes: out, wires };
+}
+
+// ---------------------------------------------------------------------------
+// *(installers)* the Missing on this computer card, the footer, the update toast
+// ---------------------------------------------------------------------------
+
+const isRow = (r: unknown): r is DependencyRow => {
+  if (typeof r !== 'object' || r === null) return false;
+  const o = r as Record<string, unknown>;
+  return typeof o.id === 'string' && typeof o.label === 'string' && typeof o.status === 'string' && typeof o.why === 'string' && typeof o.required === 'boolean' && Array.isArray(o.links);
+};
+
+/**
+ * The rows the Welcome card lists (spec §7.5, §14.2): every required row and the agent row that is not ok, in the
+ * report's order. Empty (no card) for no report, a malformed one (an older server) or nothing missing.
+ */
+export function missingRows(report: DependencyReport | null | undefined): DependencyRow[] {
+  const rows: unknown = typeof report === 'object' && report !== null ? (report as { rows?: unknown }).rows : undefined;
+  if (!Array.isArray(rows)) return [];
+  return rows.filter(isRow).filter((r) => (r.required || r.id === 'agent') && r.status !== 'ok');
+}
+
+/** The line under a row's label: its problem (Git Bash), `<found> is too old`, or why halugraph needs it. */
+export function missingDetail(row: DependencyRow): string {
+  if (row.problem) return row.problem;
+  if (row.status === 'old' && row.found) return `${row.found} is too old`;
+  return row.why;
+}
+
+/**
+ * A row's links as the card shows them: `Get Node.js` (the row's own label), for the agent row `Get Claude Code`,
+ * `Get Codex`, `Get OpenCode` (`getLink`). Only absolute https URLs: every link opens an official page (spec §14.2).
+ */
+export function missingLinks(row: DependencyRow): { label: string; href: string }[] {
+  const out: { label: string; href: string }[] = [];
+  for (const l of row.links) {
+    if (typeof l?.url !== 'string' || typeof l.label !== 'string' || !/^https:\/\//i.test(l.url) || safeHttpUrl(l.url) === null) continue;
+    out.push({ label: row.id === 'agent' ? fillText(DESKTOP_TEXT.getLink, { name: l.label }) : l.label, href: l.url });
+  }
+  return out;
+}
+
+/** Failed checks in a row from which the footer names the error (spec §14.7). */
+export const FOOTER_FAILURES = 3;
+
+/**
+ * Welcome's footer for an installed copy (spec §14.7): `footerAuto` / `footerOff` with the release this server runs,
+ * plus ` · footerFailed` after `FOOTER_FAILURES` failed checks in a row. null when not installed.
+ */
+export function installFooter(install: InstallInfo | undefined): string | null {
+  if (!install) return null;
+  const base = fillText(install.autoUpdate ? DESKTOP_TEXT.footerAuto : DESKTOP_TEXT.footerOff, { R: install.release });
+  if (install.lastResult !== 'failed' || (install.failures ?? 0) < FOOTER_FAILURES) return base;
+  const failed = install.lastError ? fillText(DESKTOP_TEXT.footerFailed, { error: install.lastError }) : DESKTOP_TEXT.footerFailed.replace(/ \(<error>\)$/, '');
+  return `${base} · ${failed}`;
+}
+
+/** The info toast of an installed copy whose `current` moved on (`updateReady` naming it), else null (spec §14.7). */
+export function updateReadyText(install: InstallInfo | undefined): string | null {
+  if (!install || install.current === install.release) return null;
+  return fillText(DESKTOP_TEXT.updateReady, { R: install.current });
 }

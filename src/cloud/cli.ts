@@ -3,6 +3,9 @@
  * `dist/server/cloud.mjs`). Each subcommand lives in its own module, loaded on demand (a `workspace` or `job` child
  * never loads the gateway). Every `runX(argv)` returns the exit code.
  *
+ * *(installers)* `downloads --check <dir> [--release <R>]` (`gateway/downloads.ts` `runDownloads`): reads a
+ * `dist/downloads/` folder exactly as the gateway would; it takes no `--config`.
+ *
  * Windows: exit 1 with `cloudPlatformProblem` (cloud mode runs on Linux; the process backend also on macOS). An unknown
  * subcommand → exit 2.
  */
@@ -11,7 +14,7 @@ import { cloudPlatformProblem } from '../shared/cloudNames';
 type Runner = (argv: string[]) => Promise<number>;
 type Loader = () => Promise<Runner>;
 
-export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'sites', 'volume', 'dev'] as const;
+export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'sites', 'volume', 'downloads', 'dev'] as const;
 export type CloudSubcommand = (typeof CLOUD_SUBCOMMANDS)[number];
 
 /** Literal dynamic imports (the bundler follows them). */
@@ -28,6 +31,7 @@ export const DEFAULT_LOADERS: Record<CloudSubcommand, Loader> = {
   workspaces: async () => (await import('./gateway/workspacesCli')).runWorkspacesCli,
   sites: async () => (await import('./gateway/sitesCli')).runSitesCli,
   volume: async () => (await import('./wsd/volumeCli')).runVolumeCli,
+  downloads: async () => (await import('./gateway/downloads')).runDownloads,
   dev: async () => (await import('./dev')).runDev,
 };
 
@@ -44,6 +48,7 @@ const DESCRIPTIONS: Record<CloudSubcommand, string> = {
   workspaces: 'workspaces {list,stop,stop-all}',
   sites: 'sites {list,unpublish,block,unblock,rebuild-index}: published sites and their takedowns (spec §13.13)',
   volume: 'volume {check,shrink}',
+  downloads: 'downloads --check <dir> [--release <R>]: check the desktop packages as the gateway reads them (spec §13.14); release.sh runs it',
   dev: 'a development gateway on hlg.localhost with two fake users: a fake GitHub, or passwords with --auth password',
 };
 
@@ -53,7 +58,7 @@ export function cloudUsage(): string {
     'usage: halugraph-cloud <subcommand> [options]',
     '',
     'Cloud mode (spec §13). Every subcommand takes --config <cloud.yaml> (default /etc/halugraph/cloud.yaml)',
-    'except workspace and project-server. Subcommands:',
+    'except workspace, project-server and downloads. Subcommands:',
     ...CLOUD_SUBCOMMANDS.map((s) => `  ${s.padEnd(width)}  ${DESCRIPTIONS[s]}`),
   ].join('\n');
 }

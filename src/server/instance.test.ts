@@ -16,6 +16,7 @@ import {
   isLocalAddress,
   isLocalUrl,
   listInstances,
+  liveInstancesUnder,
   readInstance,
   register,
   registryDir,
@@ -439,5 +440,44 @@ describe('registry', () => {
 
   it('listInstances with no registry folder → []', async () => {
     expect(await listInstances()).toEqual([]);
+  });
+});
+
+describe('(installers) app: the folder the server runs from (spec §5.2)', () => {
+  it('is written and read back; absent in files of older servers; a non-string is dropped', async () => {
+    const root = await tmp('hlg-inst-app-');
+    const i = { ...info(root, 'http://127.0.0.1:4747/'), app: '/home/ada/.local/share/halugraph/versions/0.1.0-1a4dd61' };
+    await writeInstance(i);
+    expect(await readInstance(root)).toEqual(i);
+    const { app: _, ...old } = i;
+    await fsp.writeFile(instanceFile(root), JSON.stringify(old));
+    expect(await readInstance(root)).toEqual(old);
+    expect('app' in (await readInstance(root))!).toBe(false);
+    await fsp.writeFile(instanceFile(root), JSON.stringify({ ...old, app: 42 }));
+    expect(await readInstance(root)).toEqual(old);
+  });
+
+  it('liveInstancesUnder: inside = app inside <dir> (canonical: a <B> behind a symbolic link matches); outside = the others, those without app included', async () => {
+    const base = await tmp('hlg inst B ü-');
+    const b = path.join(base, 'B');
+    const appA = path.join(b, 'versions', '0.1.0-aaaaaaa');
+    await fsp.mkdir(appA, { recursive: true });
+    const link = path.join(base, 'B-link');
+    await fsp.symlink(b, link);
+    const [r1, r2, r3, r4] = await Promise.all([tmp('hlg-reg-1-'), tmp('hlg-reg-2-'), tmp('hlg-reg-3-'), tmp('hlg-reg-4-')]);
+    const inB = { ...info(r1, await projectServer(r1)), app: appA };
+    const viaLink = { ...info(r2, await projectServer(r2)), app: path.join(link, 'versions', '0.1.0-bbbbbbb') };
+    const checkout = { ...info(r3, await projectServer(r3)), app: path.join(base, 'B-other') }; // a name that merely starts like <B>
+    const older = info(r4, await projectServer(r4)); // no app
+    await Promise.all([inB, viaLink, checkout, older].map((i) => register(i)));
+    const res = await liveInstancesUnder(b);
+    expect(res.inside.map((i) => i.root).sort()).toEqual([r1, r2].sort());
+    expect(res.outside.map((i) => i.root).sort()).toEqual([r3, r4].sort());
+    // the other way round: asked through the link
+    expect((await liveInstancesUnder(link)).inside.map((i) => i.root).sort()).toEqual([r1, r2].sort());
+  });
+
+  it('liveInstancesUnder with nothing running → both empty', async () => {
+    expect(await liveInstancesUnder(await tmp())).toEqual({ inside: [], outside: [] });
   });
 });

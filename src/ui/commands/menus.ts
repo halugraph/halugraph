@@ -34,6 +34,9 @@ export const MENUS: MenuDef[] = [
       'cloud.downloadZip',
       'cloud.dashboard',
       'cloud.restartWorkspace',
+      // (installers) local mode only: invisible in the cloud (Command.visible)
+      DIVIDER,
+      'file.stopHalugraph',
     ],
   },
   { id: 'edit', label: 'Edit', items: ['edit.undo', 'edit.redo', DIVIDER, 'edit.commandPalette'] },

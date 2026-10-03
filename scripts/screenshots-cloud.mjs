@@ -28,6 +28,11 @@
  *   `uploadUrl` and the raw `PUT` (variants `upload-small`: a 1 MB limit, `upload-hold`: the upload never answers,
  *   `upload-unpack`, `upload-warn`: done with warnings — in the dialog, and after Hide in the Projects card —,
  *   `upload-fail`: a refusal in the gateway's words).
+ *   *(installers, spec §13.14 Downloads)* The mock also serves the gateway's own pages from src/cloud/gateway/pages.ts
+ *   under their headers: the landing page `/` (scenes `landing`: without downloads, as today; `landing-downloads`:
+ *   with them) and `/_/download` (`download-page`); the variants `downloads` / `password-downloads` put the gateway's
+ *   `#hlg-downloads` data block into the dashboard template (`signin-downloads`: the password sign-in page with the
+ *   downloads card; `dashboard-downloads`: the Workspace card's "Run halugraph on your computer").
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -48,6 +53,12 @@ register();
 const span = (p) => `\u2068${p}\u2069`;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { inlineScriptHashes, pageCsp, uiPageHeaders } = await import(join(REPO, 'src', 'cloud', 'gateway', 'csp.ts'));
+// (installers) the gateway's landing page, /_/download and the sign-in page's data block (spec §13.14 Downloads)
+const { downloadsPage, landingPage } = await import(join(REPO, 'src', 'cloud', 'gateway', 'pages.ts'));
+const { downloadsDataBlock } = await import(join(REPO, 'src', 'cloud', 'gateway', 'site.ts'));
+const { injectAfterCharset } = await import(join(REPO, 'src', 'cloud', 'gateway', 'uiStatic.ts'));
+const { FAVICON_ICO_BASE64, SITE_ICON_SVG } = await import(join(REPO, 'src', 'cloud', 'gateway', 'siteIconData.ts'));
+const { MACOS_PREVIEW } = await import(join(REPO, 'src', 'shared', 'desktop.ts'));
 
 const USAGE = `usage: node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844]
                                          [--dash-dir <built dashboard>] [--only <regex>]`;
@@ -184,7 +195,7 @@ function fixture(variant) {
     me.workspace = { status: 'stopped', since: iso(60_000) };
   }
   if (variant === 'unauthorized') me.githubAuthorized = false;
-  if (variant === 'password' || variant === 'password-empty') {
+  if (variant === 'password' || variant === 'password-empty' || variant === 'password-downloads') {
     // auth: password (spec §13.3): no GitHub App, no push targets; projects push to remotes of their own
     me.auth = 'password';
     me.githubAuthorized = false;
@@ -257,7 +268,8 @@ function fixture(variant) {
   // a create from a template: `hold` stays at "Downloading the template …", `fail` ends as an unreachable repository
   const templateMode = variant === 'template-hold' ? 'hold' : variant === 'template-fail' ? 'fail' : null;
   if (variant === 'zip-slow') me.workspace = { status: 'stopped', since: iso(3_600_000), reason: 'idle' };
-  return { me, sessions, repos, overview, audit, adminSites, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail', variant };
+  const downloads = variant === 'downloads' || variant === 'password-downloads';
+  return { me, sessions, repos, overview, audit, adminSites, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail', variant, downloads };
 }
 
 /** Each project's `site` from `me.publish.sites` (by project id; the address follows the slug), and the bytes used. */
@@ -281,6 +293,22 @@ function syncSites(me) {
 
 const MIME = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 
+/** (installers) A release's downloads as the gateway shows them (`downloadsView`): realistic sizes, fixed checksums. */
+const DL_RELEASE = '0.7.0-abc1234';
+const dlFile = (kind, name, size) => {
+  const sha256 = Array.from({ length: 64 }, (_, i) => '0123456789abcdef'[(i * 7 + name.length + size) % 16]).join('');
+  return { kind, name, size, sha256, href: kind === 'install-sh' ? '/install.sh' : `/_/dl/${sha256.slice(0, 16)}/${name}` };
+};
+const DL_FILES = [
+  dlFile('windows-setup', `halugraph-${DL_RELEASE}-windows-setup.exe`, 3_412_345),
+  dlFile('windows', `halugraph-${DL_RELEASE}-windows.tar.gz`, 3_356_789),
+  dlFile('macos', `halugraph-${DL_RELEASE}-macos.tar.gz`, 2_101_234),
+  dlFile('linux', `halugraph-${DL_RELEASE}-linux.tar.gz`, 2_098_765),
+  dlFile('install-sh', 'install.sh', 14_321),
+];
+const dlView = (publicUrl) => ({ release: DL_RELEASE, windows: { href: DL_FILES[0].href, size: DL_FILES[0].size }, installSh: `${publicUrl}/install.sh`, macosPreview: MACOS_PREVIEW, files: DL_FILES });
+const dlBlock = (publicUrl) => ({ windows: { href: DL_FILES[0].href, size: DL_FILES[0].size }, installSh: `${publicUrl}/install.sh`, all: '/_/download', macosPreview: MACOS_PREVIEW });
+
 function startMock(dashDir) {
   let state = fixture('default');
   let port = 0;
@@ -303,7 +331,9 @@ function startMock(dashDir) {
     });
   const page = (res) => {
     const publicUrl = `http://hlg.localhost:${port}`;
-    const html = readFileSync(join(dashDir, 'index.html'), 'utf8');
+    const raw = readFileSync(join(dashDir, 'index.html'), 'utf8');
+    // (installers) the gateway's data block, as it adds it to the dashboard template's pages when downloads exist
+    const html = state.downloads ? injectAfterCharset(raw, downloadsDataBlock(dlBlock(publicUrl))) : raw;
     // the gateway allows the template's inline script (the theme painter) by its hash, as here
     const csp = pageCsp({ publicUrl, previewDomain: 'hlgpv.localhost', previewPort: port, scriptPath: '/_/dash/', scriptHashes: inlineScriptHashes(html) });
     res.writeHead(200, { ...uiPageHeaders({ publicUrl }, csp), 'content-type': 'text/html; charset=utf-8' });
@@ -550,6 +580,23 @@ function startMock(dashDir) {
         return res.end(readFileSync(file));
       }
       if (path === '/alice/' || path === '/_/admin/' || path === '/_/signin') return page(res);
+      // (installers) the gateway's own public pages, rendered by pages.ts under their own headers
+      const publicUrl = `http://hlg.localhost:${port}`;
+      const ctx = { publicUrl, auth: state.me.auth === 'password' ? 'password' : 'github', version: DL_RELEASE, og: null, downloads: state.downloads ? dlView(publicUrl) : null };
+      const send = (p) => {
+        res.writeHead(p.status, { ...p.headers, 'content-length': String(Buffer.byteLength(p.body)) });
+        return res.end(p.body);
+      };
+      if (path === '/') return send(landingPage(ctx));
+      if (path === '/_/download' && ctx.downloads) return send(downloadsPage(ctx));
+      if (path === '/favicon.svg') {
+        res.writeHead(200, { 'content-type': 'image/svg+xml' });
+        return res.end(SITE_ICON_SVG);
+      }
+      if (path === '/favicon.ico') {
+        res.writeHead(200, { 'content-type': 'image/x-icon' });
+        return res.end(Buffer.from(FAVICON_ICO_BASE64, 'base64'));
+      }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
     } catch (e) {
@@ -905,6 +952,22 @@ const SCENES = [
       await shot();
     },
   ],
+  // (installers, spec §13.14 Downloads) the public pages without and with the release's downloads
+  ['landing', 'default', '/', async (p, shot) => shot({ fullPage: true })],
+  ['landing-downloads', 'downloads', '/', async (p, shot) => shot({ fullPage: true })],
+  ['landing-downloads-password', 'password-downloads', '/', async (p, shot) => shot({ fullPage: true })],
+  ['download-page', 'downloads', '/_/download', async (p, shot) => shot({ fullPage: true })],
+  [
+    'signin-downloads',
+    'password-downloads',
+    '/_/signin?return=%2Falice%2F',
+    async (p, shot) => {
+      await p.getByRole('heading', { name: 'Sign in to halugraph' }).waitFor();
+      await p.getByTestId('downloads').waitFor();
+      await shot({ fullPage: true });
+    },
+  ],
+  ['dashboard-downloads', 'downloads', '/alice/', async (p, shot) => shot({ fullPage: true })],
   // (auth: password, spec §13.3) the sign-in page and the dashboard without GitHub
   [
     'signin',

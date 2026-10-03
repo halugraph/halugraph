@@ -1,0 +1,28 @@
+#!/bin/sh
+# halugraph for Git Bash and other sh on Windows: <B>\bin\halugraph of an installed copy (spec §14.3), the sibling of
+# bin\halugraph.cmd with the same rules: `uninstall` works without Node and is refused inside halugraph's own
+# terminal; otherwise the command is Node on versions/<current>/bin/halugraph.js, run by `exec` as the last thing this
+# script does (an update renames this file aside, so a running copy is never rewritten under sh).
+B=$(cd "$(dirname "$0")/.." && { pwd -W 2>/dev/null || pwd; })
+if [ "${1-}" = uninstall ]; then
+  if [ "${TERM_PROGRAM-}" = halugraph ]; then
+    printf '%s\n' 'halugraph cannot remove itself from its own terminal: stopping halugraph closes this terminal. Use Settings → Apps → Installed apps → halugraph → Uninstall, or run halugraph uninstall in a terminal outside halugraph.' >&2
+    exit 1
+  fi
+  # Git Bash would turn the /S switch into a path: no argument conversion for the uninstaller
+  MSYS_NO_PATHCONV=1
+  MSYS2_ARG_CONV_EXCL='*'
+  export MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+  if [ "${2-}" = --yes ]; then
+    # the silent uninstaller copies itself to %TEMP% and returns at once; it shows nothing
+    printf '%s\n' 'halugraph is being removed in the background; Settings → Apps → Installed apps shows when it is gone.'
+    exec "$B/uninstall.exe" /S
+  fi
+  exec "$B/uninstall.exe"
+fi
+R=$(tr -d '\r\n' < "$B/current")
+if ! command -v node >/dev/null 2>&1; then
+  printf '%s\n' 'halugraph: Node.js 22 or newer is needed — https://nodejs.org/en/download' >&2
+  exit 1
+fi
+exec node "$B/versions/$R/bin/halugraph.js" "$@"

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=halugraph
+GenericName=Node editor for apps
+Comment=Patch nodes, let an AI agent be the compiler
+Exec=@@EXEC@@ --desktop
+TryExec=@@TRYEXEC@@
+Icon=halugraph
+Terminal=false
+StartupNotify=true
+Categories=Development;
+Keywords=node;graph;patch;agent;vibe;

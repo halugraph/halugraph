@@ -8,7 +8,8 @@ M3: node attachments — content-addressed `assets/`, uploads, the sketch pad, s
 M4: Windows support — see [Platform layer](#platform-layer-m4); M5: terminal tabs and the agent launcher —
 see [Terminal layer](#terminal-layer-m5); M6: the agent protocol over MCP — see
 [MCP layer](#mcp-layer-m6); M7: cloud mode, many users on one host behind a gateway — see
-[Cloud mode](#cloud-mode-m7)).
+[Cloud mode](#cloud-mode-m7); *(installers)* desktop packages, halugraph installed without a checkout — see
+[Desktop packages](#desktop-packages-installers)).
 
 ```
         ┌─────────────────────────────────── browser ──────────────────────────────────────────────┐
@@ -459,6 +460,60 @@ GitHub (`src/cloud/testing/fakeGithub.ts`, with smart HTTP) and a gateway with t
 (`src/cloud/contracts.ts`); a fake Docker Engine records wsd's requests; e2e specs in `e2e/cloud/` drive real
 browsers through the harness. What needs Docker, loop devices or the real network runs only on ornio, opt-in
 (spec §13.11).
+
+## Desktop packages (installers)
+
+halugraph can be installed without a checkout (spec §14). The packages hold **only halugraph** — the same tree as a
+checkout's built files (`bin/`, `dist/server/cli.mjs`, `dist/ui/`, the PTY prebuilds of one OS, `templates/`) plus a
+`desktop/` folder of launchers and templates — so `findTemplatesDir` / `findUiDir` work unchanged, and a server
+started from an installed copy is the same program as from a checkout. Node.js, git, Python and the agents are
+checked and linked, never installed.
+
+```
+ dev machine (never ornio)                                  ornio                          a user's computer
+ npm run build ─▶ npm run package ─▶ npm run sign-release ─▶ release.sh ─▶ gateway ─────▶ setup.exe / install.sh
+                  scripts/package.mjs  (the owner, at a      downloads     /_/download,      │
+                  zig: halugraph.exe   terminal: the         --check       /_/dl/…,          ▼
+                  makensis: setup.exe  release key)          (step 1)      /install.sh   <B>/versions/<R>/  current
+                  tar+gzip: 3 archives                                                   <B>/halugraph(.exe)  ─┐
+                  dist/downloads/latest.json(.sig)                                       install.json          │
+                                                                                                               ▼
+                                     the icon ─▶ launcher ─▶ node <B>/versions/<R>/bin/halugraph.js --desktop
+                                                              picker ─▶ classifyFolder ─▶ startServer ─▶ browser
+                                                              update --auto (daily, detached) ─▶ versions/<R2>/
+```
+
+* **Shared rules** (`src/shared/desktop.ts`, pure): the dependency table, every text (`DESKTOP_TEXT`,
+  `DOWNLOADS_TEXT`), install paths per platform (`installPaths`), the manifest and signature formats
+  (`parseManifest`, `parseSignatureLine`, `keyIdOf`), templates (`renderTemplate`, `installTimeValues`, the quoting
+  of sh / Desktop Entry / NSIS / cmd), `updateDue`, `idleStep`; `src/shared/releaseKeys.ts` holds the trusted public
+  keys. Spec tables are parsed against them (`desktop.test.ts`).
+* **Node side** (`src/server/desktop/`): `install.ts` (what an install folder is, `install.json`, `current`,
+  `appDir`), `classify.ts` (the folder rules), `flow.ts` (`--desktop`: logs, the login-shell PATH of `shellEnv.ts` in
+  parallel with the picker of `picker.ts`, the verdict, the dialogs of `dialogs.ts`, the start, `recent.ts`),
+  `startPage.ts` (the browser fallback when no native picker exists), `detach.ts` (`--detach`, POSIX), `idle.ts` (the
+  30-minute stop), `deps.ts` (`halugraph check`, `GET /api/dependencies`), the updater `update.ts` with `lock.ts`,
+  `manifest.ts`, `unpack.ts` (the system `tar`) and `versions.ts` (switch, stable files, clean-up), and
+  `commands.ts` (`check`, `update`, `uninstall`, `stop --all --app-under`). `cli.ts` reaches the heavy parts through
+  `hooks.ts` (tests inject fakes there); `instance.json` records `app`, the canonical app folder.
+* **Native and shell parts** (`packaging/`): `windows/launcher.c` → `halugraph.exe` (a GUI-subsystem launcher that
+  also is the folder picker, the dialogs, the PATH editor, the dependency checker, the shortcut reader and the
+  `install.json` reader / writer for NSIS), `windows/installer.nsi` (per user, an allow-list uninstaller),
+  `windows/halugraph.cmd`; `posix/install.sh` (the one-liner), `posix/halugraph` (the POSIX launcher),
+  `posix/uninstall.sh`, the Linux `.desktop` entry and the macOS `.app`. Nothing there repeats a text: placeholders
+  are filled from `desktop.ts` at the build.
+* **Side by side.** An install folder `<B>` holds `versions/<R>/` payloads, a `current` pointer and stable launchers
+  outside them. The updater never writes into an existing version folder or the one a live server runs from: a new
+  release starts with the next start of a project, and the clean-up keeps every folder a live instance's `app` lies
+  in (none at all while an instance has no `app`).
+* **Trust.** The first install trusts halugraph.com (HTTPS; the SHA-256 values only catch damage). Updates are
+  ed25519-signed manifests with a rising `seq` (no downgrade; a freeze is possible), verified with the keys built into
+  the running copy; the key is encrypted on the build machine and used only by the owner at a terminal. No check of
+  a download outside halugraph.com exists while the repository is private (spec §14.11).
+* **On halugraph.com** (`src/cloud/gateway/downloads.ts`): the gateway reads the release's `dist/downloads/` once at
+  start and serves it from memory — accepted only as a whole (signature, manifest, every file's size and SHA-256,
+  this release) — on the landing page, `/_/download`, the password sign-in page and the dashboard's account link;
+  `release.sh` runs the same reader (`halugraph-cloud downloads --check`) before a release goes live.
 
 ## Key flows
 

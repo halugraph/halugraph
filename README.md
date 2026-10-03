@@ -26,8 +26,9 @@ agent replaces the compiler.
 > launcher for Claude Code or Codex), M6 (halugraph as MCP tools for the agent) and M7 (a Push button, and a
 > multi-user **cloud mode** for halugraph.com — built and tested on a development machine, not yet deployed)
 > are done: you can patch, sketch, attach, save, start the agent, compile, preview and push entirely in the
-> browser, on Linux or Windows. Next: integration (M8) — see [`PROCESS.md`](PROCESS.md) and
-> [`CHANGELOG.md`](CHANGELOG.md).
+> browser, on Linux or Windows. **Desktop packages** — a Windows installer and a one-line install for Linux and
+> macOS (a preview there), with signed automatic updates — are built; the first release with them is pending.
+> Next: integration (M8) — see [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
 
@@ -85,6 +86,27 @@ agent replaces the compiler.
   Documentation) and the shortcuts overview (Ctrl+/). Dark and light themes.
 
 ## Quick start
+
+**Download** halugraph from [https://halugraph.com/_/download](https://halugraph.com/_/download) — for your user
+only, no administrator rights, about 2–4 MB:
+
+* **Windows 10 / 11:** **Download for Windows** (an installer: Start menu, desktop icon, the `halugraph` command,
+  uninstall in *Settings → Apps*). The installer is not code-signed, so the browser and SmartScreen warn about it
+  the first time ([what to click](docs/user/troubleshooting.md#the-browser-says-the-file-isnt-commonly-downloaded)).
+* **Linux and macOS** (macOS: a preview, not yet tested on a Mac), in a terminal:
+
+  ```bash
+  curl -fsSL https://halugraph.com/install.sh | sh
+  ```
+
+The packages hold halugraph only: they check for Node.js 22+, Git, Python 3.8+ and an AI agent and link the
+official installers (`halugraph check` lists them again). Double-click the **halugraph** icon and choose a folder:
+an empty one becomes a new project, a project opens. Installed copies update themselves (at most once a day, signed;
+`halugraph update --off`), and `halugraph uninstall` removes them — projects stay. The checksums on the download page
+catch a damaged download; there is no check of a download outside halugraph.com yet (the repository is private):
+see [what the checks protect](docs/user/troubleshooting.md#what-the-checks-protect).
+
+**From a checkout** instead:
 
 ```bash
 npm install && npm run build
@@ -147,9 +169,13 @@ Useful commands (`halugraph` = `node bin/halugraph.js` unless you `npm link` it)
 
 ```bash
 halugraph <folder>             # init if needed + start (one server per project; port 4747, +1… when busy)
+halugraph                      # the project this folder is in; elsewhere: choose a folder
 halugraph init <folder>        # init only
 halugraph list                 # running servers on this machine
-halugraph stop <folder>        # stop the server of that project
+halugraph stop <folder>        # stop the server of that project (stop --all: every one)
+halugraph check                # what halugraph needs on this computer, and what is missing
+halugraph update [--on|--off]  # an installed copy: update now, or turn automatic updates on / off
+halugraph uninstall            # remove an installed copy (projects stay)
 halugraph --help               # all options (--port, --preview-port, --host, --no-open, --poll, --max-attachment-mb, --no-terminal, …)
 ```
 
@@ -233,3 +259,11 @@ The files land in `/tmp/hlg-shots/<theme>-<W>x<H>/<nn>-<scene>.png`, with a list
 
 Requirements: Node ≥ 22, git (on Windows: Git for Windows), python ≥ 3.8 (for the agent client). Linux and
 Windows are tested; macOS should work but has not been tried yet.
+
+The desktop packages are built with `npm run package` (needs `makensis` and zig 0.17.0) and signed by the owner
+with `npm run sign-release` — see [`packaging/README.md`](packaging/README.md), [`DEPLOY.md`](DEPLOY.md) and
+[spec §14](docs/spec.md).
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

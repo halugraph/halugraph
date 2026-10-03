@@ -14,12 +14,16 @@
  * - `robotsTxt` (the public host), `PREVIEW_ROBOTS_TXT` (every preview host), `sitemapXml`, `jsonLd` (one line that
  *   cannot end its `<script>` element), `shareTags` (the landing page's and the sign-in page's head tags, in the
  *   spec's order, every attribute escaped).
+ * - *(installers)* `downloadsDataBlock`: the password sign-in page's `#hlg-downloads` data block (a `DownloadsBlock` of
+ *   `src/shared/desktop.ts` as one line of JSON, escaped like the JSON-LD); the words of the downloads are
+ *   `DOWNLOADS_TEXT` there (shared with the dashboard).
  * - `robotsVerdict` evaluates a robots.txt the way RFC 9309 says (the groups naming an agent merge, else the `*`
  *   groups apply; the longest match wins and Allow wins a tie; `*` and a final `$`; octets compared percent-encoded),
  *   so doctor checks what a file **means** — Cloudflare's managed robots.txt may put its own groups in front of ours.
  *   It never throws and is linear in the path for each rule (no regular expression is built from the file).
  */
 import { escapeHtml } from '../../server/html';
+import { DOWNLOADS_BLOCK_ID, type DownloadsBlock } from '../../shared/desktop';
 
 export const SITE_NAME = 'halugraph';
 export const SITE_TITLE = 'halugraph — patch nodes, let an AI agent be the compiler';
@@ -30,7 +34,7 @@ export const OG_IMAGE_ALT =
   "The halugraph editor: nodes wired together on a dark canvas, the node Library on the left, and the Inspector on the right with the selected node's action in plain words.";
 
 const LANDING_SHARED = {
-  lede: 'halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code or Codex — writes the code, builds the app and shows it in the Preview.',
+  lede: 'halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code, Codex or OpenCode — writes the code, builds the app and shows it in the Preview.',
   /** Muted, next to the sign-in link. */
   signInNote: 'For invited users only.',
   howTitle: 'How it works',
@@ -340,7 +344,22 @@ export function jsonLd(o: { publicUrl: string; version: string; ogImageUrl: stri
       },
     ],
   };
-  return JSON.stringify(data).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return scriptSafeJson(data);
+}
+
+/** `JSON.stringify` with `<`, `>`, `&`, U+2028 and U+2029 as `\u` escapes: it can neither end its element nor open a comment. */
+function scriptSafeJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/**
+ * *(installers, spec §13.14 The sign-in page)* The password sign-in page's data block, after the share tags:
+ * `<script type="application/json" id="hlg-downloads">{…}</script>` — the spec's keys in its order, escaped like the
+ * JSON-LD. A browser never runs it; `SignInPage` reads it with `parseDownloadsBlock`.
+ */
+export function downloadsDataBlock(block: DownloadsBlock): string {
+  const ordered = { windows: { href: block.windows.href, size: block.windows.size }, installSh: block.installSh, all: block.all, macosPreview: block.macosPreview };
+  return `<script type="application/json" id="${DOWNLOADS_BLOCK_ID}">${scriptSafeJson(ordered)}</script>`;
 }
 
 /** The sign-in page's title in link previews: the dashboard's `SIGN_IN_TEXT.title` (a test compares them). */

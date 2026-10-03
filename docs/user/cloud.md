@@ -27,6 +27,11 @@ Everything in the other pages of this guide works here too. This page is about w
 * Open `https://halugraph.com`: the page says what halugraph is and shows a picture of the editor. Choose
   **Sign in with GitHub** there. GitHub asks once whether halugraph may know who you are; then you land on your
   dashboard.
+* The same page starts with **Run it on your computer**: **Download for Windows**, and the one line to paste into a
+  terminal on macOS (a preview there) and Linux — halugraph on your own computer, without halugraph.com
+  ([Download](getting-started.md#download)). Then comes *or*, then the sign-in link. **All downloads and
+  checksums** (`https://halugraph.com/_/download`) lists every file with its size and SHA-256, what halugraph needs,
+  how updates work and how to uninstall.
 * A link to `https://halugraph.com` that you post or send shows a card with that picture in chat apps and social
   sites. The picture is a screenshot of the editor itself, taken again with every update of halugraph.com, so it
   always shows halugraph as it is now. Search engines are asked to leave everything else of halugraph.com — your
@@ -54,7 +59,8 @@ Some halugraph sites — a demo, a workshop, a trial on a small server — are n
 person who runs one gives you a login and a password instead.
 
 * Open the site — its front page says what halugraph is — and choose **Sign in**. The page *Sign in to
-  halugraph* asks for your **Login** and **Password**; press **Sign in** and you land on your dashboard (or
+  halugraph* asks for your **Login** and **Password** (when the site offers halugraph for your own computer, the
+  page shows **Run it on your computer** first, then *or*, then the form); press **Sign in** and you land on your dashboard (or
   back on the page you came from). It names the only address that ever asks for your password — *halugraph
   asks for your password only on <the site's address>.* — so a published site (which anyone can make look
   like anything, [Publishing](#publishing)) cannot pass for it.
@@ -87,7 +93,8 @@ takes you there; **Sign out** is at its top right. It has these cards:
   [publishing](#publishing)), **Download .zip…** ([Download .zip](#download-zip)), **Push target…** and
   **Move to trash…**. A published project shows its public address, and **default** marks your default site.
 * **Workspace** — whether your workspace is running, since when, and its halugraph version; **Stop
-  workspace** and **Restart workspace**.
+  workspace** and **Restart workspace**. Where the site offers downloads, **Run halugraph on your computer** leads
+  to them (`/_/download`).
 * **Storage** — how much of your disk is used (project files, compiles), the trash, and **Empty
   trash**.
 * **Published sites** — where your site offers publishing: your public address, how many sites you have

@@ -5,6 +5,9 @@
  * *(M5)* Without an agent (or while a launch is in progress) the Agent section is the agent launcher
  * (`src/ui/launcher/`); a connected agent's box links to its terminal tab. *(M6)* The box says, subtly, how
  * the agent is connected ("via MCP" / "via the command-line client", `agent/transport.tsx`).
+ * *(installers, spec §7.5, §14.2, §14.7)* Above the Agent section the **Missing on this computer** card
+ * (`welcome/DependenciesCard.tsx`; local mode only, only when something is missing); in an installed copy a footer
+ * with the release and the update setting (`installFooter`, test id `welcome-install-footer`).
  */
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, Chip, Typography } from '@mui/material';
@@ -38,8 +41,9 @@ import { TransportNote } from './agent/transport';
 import { CompileStateChip, useNow } from './compiles/CompileStateChip';
 import { showCompile } from './compiles/focus';
 import { showBuildInPreview } from './preview/previewState';
+import { DependenciesCard } from './welcome/DependenciesCard';
 import { InlineEdit } from './welcome/InlineEdit';
-import { listExamples } from './welcome/model';
+import { installFooter, listExamples } from './welcome/model';
 import { GraphThumbnail, HowItWorks } from './welcome/visuals';
 
 const NO_COMPILES: CompileRecord[] = [];
@@ -278,6 +282,8 @@ export function WelcomePanel() {
   const main = useStore((s) => s.hlg?.main);
   const hasMain = useStore((s) => !!s.hlg?.main && !!s.graphs[s.hlg.main]);
   const setHlg = useStore((s) => s.setHlg);
+  // *(installers)* an installed copy's release and update setting (spec §14.7)
+  const footer = useStore((s) => installFooter(s.server?.project.install));
 
   useEffect(() => ensureDialogTracking(), []);
 
@@ -295,10 +301,11 @@ export function WelcomePanel() {
         '& .welcome-grid': { display: 'flex', flexDirection: 'column', gap: 3.5 },
         '& .welcome-col': { display: 'contents' },
         '& .w-start': { order: 1 },
-        '& .w-agent': { order: 2 },
-        '& .w-how': { order: 3 },
-        '& .w-examples': { order: 4 },
-        '& .w-recent': { order: 5 },
+        '& .w-missing': { order: 2 },
+        '& .w-agent': { order: 3 },
+        '& .w-how': { order: 4 },
+        '& .w-examples': { order: 5 },
+        '& .w-recent': { order: 6 },
         '@container (min-width: 920px)': {
           '& .welcome-grid': { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 340px', gap: 3.5 },
           '& .welcome-col': { display: 'flex', flexDirection: 'column', gap: 3.5, minWidth: 0 },
@@ -407,12 +414,24 @@ export function WelcomePanel() {
           </Box>
 
           <Box className="welcome-col">
+            <DependenciesCard className="w-missing" />
             <Section title="Agent" className="w-agent">
               <AgentBox />
             </Section>
             <RecentCompiles />
           </Box>
         </Box>
+
+        {footer && (
+          <Typography
+            component="footer"
+            variant="caption"
+            data-testid="welcome-install-footer"
+            sx={(t) => ({ color: 'text.secondary', pt: 1.5, borderTop: `1px solid ${t.palette.hlg.border}`, overflowWrap: 'anywhere' })}
+          >
+            {footer}
+          </Typography>
+        )}
       </Box>
     </Box>
   );

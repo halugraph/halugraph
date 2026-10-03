@@ -51,6 +51,7 @@ import type {
   StatusState,
   HlgFile,
 } from './types';
+import type { DependencyStatus, DesktopOs } from './desktop';
 
 export interface ApiError {
   error: string;
@@ -719,6 +720,80 @@ export interface ActivityResponse {
   compileActive: boolean;
   /** Open UI WebSocket connections (`/ws`). */
   uiClients: number;
+}
+
+// ---------------------------------------------------------------------------
+// Desktop packages (installers, spec §14)
+// ---------------------------------------------------------------------------
+
+/** *(installers)* A link to an official page (spec §14.2: every link opens it; nothing is downloaded or run). */
+export interface DependencyLink {
+  /** `Get Node.js`, or for the agent row the agent's name (`Claude Code`). */
+  label: string;
+  url: string;
+}
+
+/** *(installers)* One row of the dependency report (spec §14.2): `node`, `git`, `python`, or the one `agent` row. */
+export interface DependencyRow {
+  id: 'node' | 'git' | 'python' | 'agent';
+  /** `Node.js 22 or newer`, `Git`, `Python 3.8 or newer`, `an AI agent` (`dependencyLabel`, `DESKTOP_TEXT.agentRowLabel`). */
+  label: string;
+  /** true for node / git / python; false for the agent row (recommended, not required). */
+  required: boolean;
+  /** `ok`, `missing`, or `old` (below the minimum). */
+  status: DependencyStatus;
+  /** What was found: a version (`22.20.0`); for the agent row the agents found (`Claude Code 2.1.76, Codex 0.159.3`). */
+  found?: string;
+  /** Why halugraph needs it (§14.2 "why"). */
+  why: string;
+  /** A problem beyond missing / old, e.g. `DESKTOP_TEXT.gitBashMissing`; the row is then `missing`. */
+  problem?: string;
+  /** The official pages for this computer's OS (`dependencyLink`): one, or three for the agent row. */
+  links: DependencyLink[];
+}
+
+/** *(installers)* GET /api/dependencies[?refresh=1] and `halugraph check --json` (spec §14.2). */
+export interface DependencyReport {
+  /** node, git, python, agent — in this order. */
+  rows: DependencyRow[];
+  /** Every required row is ok (`halugraph check` exits 0). */
+  ok: boolean;
+  /** The OS the links and notes were chosen for. */
+  os: DesktopOs;
+  /** ISO time of the check (once per server start, again with `?refresh=1`). */
+  checkedAt: string;
+}
+
+/** *(installers)* The start page (spec §14.6): GET /start/api/folders?path=<abs> — subfolders only, sorted. */
+export interface StartFoldersResponse {
+  path: string;
+  /** null at a file-system root. */
+  parent: string | null;
+  folders: string[];
+}
+
+/** *(installers)* GET /start/api/recent — the folders of `recent.json` that still exist, newest first. */
+export interface StartRecentResponse {
+  folders: string[];
+}
+
+/** *(installers)* POST /start/api/open. */
+export interface StartOpenRequest {
+  path: string;
+  /** A folder to create inside `path` first (§10's portable-name rules). */
+  newFolder?: string;
+  /** The user answered the question (`confirmYes`). */
+  confirm?: true;
+}
+
+/** *(installers)* POST /start/api/open → 200: the project's URL (also of an instance already running). */
+export interface StartOpenResponse {
+  url: string;
+}
+
+/** *(installers)* POST /start/api/open → 409: the folder needs the question; `ask` is the filled confirm text. 400 is an `ApiError`. */
+export interface StartOpenAsk {
+  ask: string;
 }
 
 // ---------------------------------------------------------------------------

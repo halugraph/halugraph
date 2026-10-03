@@ -4,6 +4,50 @@
 
 ### Follow-ups after the first deployment
 
+- **Desktop packages: install halugraph on Windows, Linux and macOS** (asked for: "a Windows desktop installer that
+  checks the dependencies … and makes a desktop shortcut", "a Linux / macOS install script as a one-liner", "i want
+  the packages to be small and it is fine if they have dependencies, offer links to their installer don't install
+  them", "in halugraph, offer first the downloads, then a separator/OR line, then the login", "add a desktop icon /
+  application entry for linux and as appropriate for mac, and show a 'select folder' dialog in all platforms if open
+  w/o a folder path"; owner answers: served by halugraph.com, unsigned for now, automatic updates, an uninstall, the
+  owner signs each release, MIT). Spec §14.
+  - **Packages** (about 2–3.7 MB; Node, git, Python and the agents are checked and linked, never installed):
+    **Windows** `setup.exe` (NSIS, per user, no admin: `%LOCALAPPDATA%\Programs\halugraph`, Start menu + desktop
+    shortcuts, the user PATH, an Apps & features entry) with `halugraph.exe`, a small C launcher built with zig 0.17.0
+    (no console window; the folder picker, dialogs, PATH editing, the dependency check, `install.json` edits);
+    **Linux / macOS** `curl -fsSL https://halugraph.com/install.sh | sh` (`~/.local/share/halugraph` or
+    `~/Library/Application Support/halugraph`, a `.desktop` entry + icons + a desktop icon, or
+    `~/Applications/halugraph.app`; macOS marked "preview — not yet tested on a Mac"). Each release sits side by side
+    in `versions/<R>/` behind a `current` pointer.
+  - **Opening without a path:** the icon and `halugraph` outside a project show a native folder picker (halugraph.exe
+    / PowerShell, `osascript`, zenity / kdialog), else a one-time-token start page in the browser. Home, drive roots,
+    Desktop / Documents / Downloads, the install folder and `~/.halugraph` are refused; an empty folder becomes a
+    project; any other folder is asked about first (what git will commit). `halugraph` inside a project starts it as
+    before; `halugraph stop` stops the current folder's project. Servers started from the icon stop after 30 idle
+    minutes; File → Stop halugraph.
+  - **Updates:** checked at most daily, installed side by side, only from a manifest signed with the owner's ed25519
+    key (`npm run sign-release`, a passphrase at a terminal — agents never sign) and with a higher `seq` (no
+    downgrade or replay); `halugraph update [--on|--off]`, `HALUGRAPH_NO_UPDATE`. §14.11 says exactly what this
+    protects (not the first download; the repository is private, so no out-of-band check exists yet).
+  - **Uninstall** (Apps & features, `halugraph uninstall`): an allow list of what the installer made, never a project
+    (a folder holding `.hlg` is kept and named), never through a link or junction.
+  - **halugraph.com:** "Run halugraph on your computer" first (Windows, macOS preview, Linux, with what each needs and
+    an honest unsigned-installer note), then "or", then the sign-in; the same on the password sign-in page;
+    `/_/download` lists every file with its checksum. The gateway serves `dist/downloads/` from memory under hashed
+    `/_/dl/` URLs; `release.sh` refuses a release whose downloads are unsigned or wrong (`--no-downloads` to opt out);
+    doctor has a `downloads` row. Without packages the pages are as before.
+  - **The editor:** a Welcome card lists missing dependencies with their links (`GET /api/dependencies`,
+    `halugraph check`), an installed copy shows its release and update state.
+  - **Build:** `npm run package` (zig + makensis on the build machine, nothing downloaded; budgets enforced; byte-
+    reproducible archives), `npm run sign-release`, `npm run wip -- --test-key` for test-channel packages; `LICENSE`
+    (MIT) and `THIRD_PARTY_NOTICES.txt` in every package.
+  - Built on a machine without Windows: node-pty's bundled ConPTY stays (the Windows archive is at about 98 % of its
+    3.8 MB budget), the real-Windows suites skip with that reason, and the owner's manual Windows check of the wip
+    build is the real test. Designed with a critique round; contracts first with a review; eight builders in
+    parallel; an integrator; a security and a correctness / UX review (24 findings, 23 fixed); a fixer; a verifier
+    (74 mutations, 70 caught at first — the four gaps closed after) who also fixed a wrong NSIS retry; e2e
+    `install-sh.spec.ts` (dash and busybox), `desktop-start.spec.ts`, `cloud-downloads.spec.ts`.
+
 - **Project .zip: download a backup, start a new project from a .zip (cloud only)** (asked for: "an option to backup
   the repo as a zip the user can download, and also upload to work without git", "the upload only on new project",
   "don't have this feature in non cloud builds"). **Download .zip…** sits in the dashboard's project ⋮ menu and in a

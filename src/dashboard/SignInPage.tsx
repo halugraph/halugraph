@@ -9,11 +9,18 @@
  * password is cleared and focused), 429 / 503 with when to try again, 503 `cloud-acl-invalid` with the gateway's hint,
  * no connection. One attempt at a time. The password is never stored or logged. The page names its own host as the only
  * one that asks for the password (spec §13.13: published sites, on another domain, can look like anything).
+ *
+ * *(installers, spec §13.14 The sign-in page)* With the gateway's data block `#hlg-downloads` on the page (the release's
+ * desktop packages are installed), it renders, in this order and in its first render: the downloads card
+ * (`Downloads.tsx`), a divider with "or", then the sign-in card as before — the Login field then is not focused at the
+ * start, which would scroll the downloads out of view. Without the block the page is unchanged.
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Alert, Box, Button, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Divider, Paper, Stack, TextField, Typography } from '@mui/material';
+import { DOWNLOADS_TEXT } from '../shared/desktop';
 import { CloudApiError } from './api';
 import { Header, Logo } from './components';
+import { DownloadsCard, readDownloadsBlock } from './Downloads';
 import { useDashEnv } from './env';
 import { DASH_LABELS } from './labels';
 import { returnFromSearch, safeRedirect } from './route';
@@ -42,6 +49,8 @@ export function SignInPage() {
   const inFlight = useRef(false);
   const ret = useMemo(() => returnFromSearch(env.location.search), [env.location.search]);
   const ready = login.trim() !== '' && password !== '';
+  // (installers) read once, in the first render: nothing appears afterwards
+  const [downloads] = useState(() => readDownloadsBlock());
 
   useEffect(() => {
     document.title = 'Sign in — halugraph';
@@ -71,7 +80,13 @@ export function SignInPage() {
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
       <Header />
-      <Box component="main" sx={{ maxWidth: 400, mx: 'auto', px: 2, pt: { xs: 5, sm: 10 }, pb: 6 }}>
+      <Box component="main" sx={{ maxWidth: 400, mx: 'auto', px: 2, pt: downloads ? { xs: 3, sm: 6 } : { xs: 5, sm: 10 }, pb: 6 }}>
+        {downloads ? (
+          <>
+            <DownloadsCard block={downloads} />
+            <Divider sx={{ my: 2.5, color: 'text.secondary', fontSize: 13 }}>{DOWNLOADS_TEXT.or}</Divider>
+          </>
+        ) : null}
         <Paper variant="outlined" sx={{ bgcolor: (t) => t.palette.hlg.sidebar, borderColor: 'divider', px: { xs: 2.5, sm: 3.5 }, py: { xs: 3, sm: 3.5 } }}>
           <Stack spacing={0.75} sx={{ alignItems: 'center', textAlign: 'center', mb: 2.5 }}>
             <Logo size={34} />
@@ -96,7 +111,8 @@ export function SignInPage() {
                 value={login}
                 onChange={(e) => setLogin(e.target.value)}
                 autoComplete="username"
-                autoFocus
+                // (installers) with the downloads above, focusing the form would scroll them out of view at the start
+                autoFocus={downloads === null}
                 fullWidth
                 size="small"
                 slotProps={{ htmlInput: { autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false, maxLength: 200 } }}

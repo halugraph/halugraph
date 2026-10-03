@@ -175,6 +175,8 @@ describe('(OpenCode) worldEnv: a test server\'s environment (spec §11.9)', () =
       KEEP_ME: 'yes ✨',
       HOME: base,
       HALUGRAPH_HOME: path.join(base, 'home'),
+      // (installers, spec §14.10) every test world turns the update check off, checkouts included
+      HALUGRAPH_NO_UPDATE: '1',
       GIT_CONFIG_GLOBAL: path.join(base, 'gitconfig'),
       GIT_CONFIG_NOSYSTEM: '1',
       XDG_CONFIG_HOME: path.join(base, '.config'),

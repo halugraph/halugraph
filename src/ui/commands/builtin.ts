@@ -1,9 +1,11 @@
 /**
  * Built-in global commands (spec §7.7) — everything reachable from the menu bar, the command
  * palette and the global keyboard shortcuts. `registerBuiltinCommands()` is called once at startup.
+ * *(installers)* File → Stop halugraph… (`file.stopHalugraph`, local mode only): the flow is `stop.ts`.
  */
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import type { AgentMessageRequest } from '../../shared/api';
+import { DESKTOP_TEXT } from '../../shared/desktop';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { fallbackPreviewBase } from '../api/base';
 import { attachmentTarget, cleanupUnusedAttachments, runForSelected } from '../attachments/actions';
@@ -28,6 +30,7 @@ import { workbench } from '../state/workbench';
 import { newTerminal, setTerminalScreenReader, toggleTerminal, useTerminalUi } from '../terminal/terminals';
 import { startTutorial } from '../tutorial';
 import { registerCommand, reportError, type Command } from './registry';
+import { stopHalugraph, stopVisible, useStopped } from './stop';
 
 const NAME_HELP = 'Letters, digits, `_`, `-` and `.`; use `/` for folders (e.g. `synth/voice`).';
 
@@ -416,6 +419,16 @@ export function builtinCommands(): Command[] {
       visible: isHosted,
       when: workspaceReachable,
       run: () => restartWorkspace(),
+    },
+    // *(installers, spec §7.7, §14.5)* a desktop-started server has no console: the editor can stop it (local mode only)
+    {
+      id: 'file.stopHalugraph',
+      title: DESKTOP_TEXT.stopMenu,
+      category: 'File',
+      description: 'Stop the halugraph server of this project',
+      visible: stopVisible,
+      when: () => useStopped.getState().stopped === null,
+      run: () => stopHalugraph(),
     },
     // Edit
     {

@@ -11,7 +11,8 @@ import { loadChoice } from '../launcher/model';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
 import { createAppTheme } from '../theme';
-import { StatusBar, statusHoverColor } from './StatusBar';
+import { StatusBar, resetUpdateNoticeForTests, statusHoverColor } from './StatusBar';
+import { resetStoppedForTests, useStopped } from '../commands/stop';
 import type { CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
 import { resetCloudMeForTests, useCloudMe } from '../cloud/usage';
 import { T0, makeCloudMe, makeHosted } from '../test/fixtures';
@@ -26,9 +27,9 @@ function fakeLaunch(terminalId = 't-new') {
 }
 
 const initial = useStore.getState();
-const renderBar = () =>
+const renderBar = (mode: 'dark' | 'light' = 'dark') =>
   render(
-    <ThemeProvider theme={createAppTheme('dark')}>
+    <ThemeProvider theme={createAppTheme(mode)}>
       <StatusBar />
     </ThemeProvider>,
   );
@@ -556,5 +557,76 @@ describe('the published site (Publishing, spec §13.13)', () => {
     useCloudMe.setState({ me: makeCloudMe({ publish: info([site()]) }) });
     renderBar();
     expect(screen.queryByTestId('status-site')).toBeNull();
+  });
+});
+
+describe('StatusBar — (installers) stopped from the editor, an update ready (spec §7.7, §14.5, §14.7)', () => {
+  beforeEach(() => {
+    resetStoppedForTests();
+    resetUpdateNoticeForTests();
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: '/home/ada/my synth', platform: 'linux' }) }) });
+  });
+
+  it('once stopped: the stopped line with the root quoted for the shell, never "Reconnecting…"; cleared when the server is back', () => {
+    act(() => useStopped.setState({ stopped: { root: '/home/ada/my synth', disconnected: false } }));
+    renderBar();
+    const item = screen.getByTestId('status-stopped');
+    expect(item).toHaveTextContent("halugraph stopped. Open it again from the halugraph icon, or run: halugraph '/home/ada/my synth'");
+    // the socket closes after the answer
+    act(() => useStore.setState({ wsConnected: false }));
+    expect(screen.getByTestId('status-stopped')).toBeInTheDocument();
+    expect(within(bar()).queryByText('Reconnecting…')).toBeNull();
+    expect(useStopped.getState().stopped?.disconnected).toBe(true);
+    // started again (halugraph <root>): the page reconnects and is live again
+    act(() => useStore.setState({ wsConnected: true }));
+    expect(screen.queryByTestId('status-stopped')).toBeNull();
+    expect(useStopped.getState().stopped).toBeNull();
+    act(() => useStore.setState({ wsConnected: false }));
+    expect(within(bar()).getByText('Reconnecting…')).toBeInTheDocument();
+  });
+
+  it('once stopped, Start agent and ↑N are gone (both would only fail)', async () => {
+    const git = await import('../git/state');
+    const fx = await import('../test/fixtures');
+    useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: true } }) }) });
+    git.useGit.setState({ info: fx.makeGitRemoteInfo({ ahead: 2 }) });
+    renderBar();
+    expect(screen.getByTestId('status-start-agent')).toBeInTheDocument();
+    expect(screen.getByTestId('status-git')).toHaveTextContent('↑2');
+    act(() => useStopped.setState({ stopped: { root: '/home/ada/my synth', disconnected: false } }));
+    expect(screen.queryByTestId('status-start-agent')).toBeNull();
+    expect(screen.queryByTestId('status-git')).toBeNull();
+    git.resetGitForTests();
+  });
+
+  it('a Windows server: the root as the remembered Windows shell types it', () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: 'C:\\Users\\Ada\\my synth', platform: 'win32' }) }) });
+    act(() => useStopped.setState({ stopped: { root: 'C:\\Users\\Ada\\my synth', disconnected: true } }));
+    useStore.setState({ wsConnected: false });
+    renderBar('light');
+    expect(screen.getByTestId('status-stopped').textContent).toMatch(/run: halugraph ('C:\\Users\\Ada\\my synth'|"C:\\Users\\Ada\\my synth")$/);
+  });
+
+  it('an installed copy with an update ready: one info toast per page load naming the new release', () => {
+    const install = { release: '0.1.0-aaaaaaa', current: '0.2.0-bbbbbbb', autoUpdate: true };
+    useStore.setState({ server: makeServerState({ project: makeProject({ install }) }) });
+    const r = renderBar();
+    const toasts = () => useUi.getState().toasts.filter((t) => t.message.startsWith('halugraph 0.2.0'));
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toMatchObject({ level: 'info', message: 'halugraph 0.2.0-bbbbbbb is ready. It starts when this project starts again (File → Stop halugraph, then open it again).' });
+    // a new state (the WebSocket), a remount: still one
+    act(() => useStore.setState({ server: makeServerState({ project: makeProject({ install: { ...install } }) }) }));
+    r.unmount();
+    renderBar();
+    expect(toasts()).toHaveLength(1);
+  });
+
+  it('no toast without an update (current = release), without an install, or in a checkout', () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ install: { release: 'R-1', current: 'R-1', autoUpdate: true } }) }) });
+    const r = renderBar();
+    r.unmount();
+    useStore.setState({ server: makeServerState() });
+    renderBar();
+    expect(useUi.getState().toasts.filter((t) => t.message.includes('is ready'))).toEqual([]);
   });
 });

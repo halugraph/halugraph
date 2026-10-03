@@ -52,6 +52,10 @@
  * nothing at the URL) and lists them in cloud.yaml `project_templates` (http:// on loopback, as `insecure_dev` allows);
  * `cloud.templateGitUrl` is that server (null without templates).
  *
+ * `startCloud({ downloadsDir, downloadKeys })` *(installers, spec §13.14 Downloads)*: the gateway serves that
+ * `dist/downloads/` folder (`--downloads-dir`); `downloadKeys` (base64 public keys, comma-separated — test keys only)
+ * reach it as `HALUGRAPH_UPDATE_KEYS`, which a gateway running from the sources trusts.
+ *
  * The gateway process runs with `UV_THREADPOOL_SIZE=8`, as in production (spec §13.3: password checks never hold up
  * its file I/O); `startCloud` checks the ready line says so. Workspaces never get it.
  *
@@ -181,6 +185,13 @@ export interface StartCloudOptions {
    * (anonymous smart HTTP on 127.0.0.1) and puts them into cloud.yaml `project_templates`, in this order.
    */
   templates?: HarnessTemplate[];
+  /**
+   * *(installers, spec §13.14 Downloads)* A `dist/downloads/` folder the gateway serves (`--downloads-dir`; e.g. made by
+   * `src/cloud/gateway/downloadsTestKit.ts`), and the public keys it is signed with (base64, comma-separated): the
+   * gateway runs from the sources with `insecure_dev`, so they reach it as `HALUGRAPH_UPDATE_KEYS` (test keys only).
+   */
+  downloadsDir?: string;
+  downloadKeys?: string;
   /** The run's leftover ledger (default `HALUGRAPH_E2E_LEDGER`) and the test's title (named when something leaks). */
   ledger?: string;
   label?: string;
@@ -327,6 +338,7 @@ interface ServeSpec {
   idleIntervalMs?: number;
   templates?: HarnessTemplate[];
   previewSameSite?: boolean;
+  downloadsDir?: string;
 }
 
 /** What the gateway process reports once it listens. */
@@ -519,6 +531,8 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     // first use — so it is set before the process starts, never inside it (whatever the runner's environment says).
     // The process backend never passes it on to a workspace (src/cloud/wsd/local.ts childEnv).
     env.UV_THREADPOOL_SIZE = GATEWAY_THREADPOOL_SIZE;
+    // (installers) the test keys of the downloads, after the clean-up of HALUGRAPH_* (never the runner's own)
+    if (opts.downloadKeys !== undefined) env.HALUGRAPH_UPDATE_KEYS = opts.downloadKeys;
     const fake = installFakeAgents(fakeAgentsDir, opts.fakeAgents ?? {}, env);
     Object.assign(env, fake.env);
     fakeAgents = fake.agents;
@@ -534,6 +548,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       ...(opts.idleIntervalMs !== undefined ? { idleIntervalMs: opts.idleIntervalMs } : {}),
       ...(opts.templates !== undefined ? { templates: opts.templates } : {}),
       ...(opts.previewSameSite !== undefined ? { previewSameSite: opts.previewSameSite } : {}),
+      ...(opts.downloadsDir !== undefined ? { downloadsDir: opts.downloadsDir } : {}),
     };
     const specFile = join(world, 'spec.json');
     writeFileSync(specFile, JSON.stringify(spec, null, 2));
@@ -1115,6 +1130,7 @@ async function serve(specFile: string): Promise<void> {
       ...(spec.idleIntervalMs !== undefined ? { idleIntervalMs: spec.idleIntervalMs } : {}),
       ...(spec.templates !== undefined ? { templates: spec.templates } : {}),
       ...(spec.previewSameSite !== undefined ? { previewSameSite: spec.previewSameSite } : {}),
+      ...(spec.downloadsDir !== undefined ? { downloadsDir: spec.downloadsDir } : {}),
       log,
     };
     // (two calls: the harness's type says whether there is a fake GitHub)

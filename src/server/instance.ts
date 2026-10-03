@@ -8,6 +8,9 @@
  *    case-folded). A pipe disappears with the process listening on it, so it is never deleted.
  *  - Registry: `$HALUGRAPH_HOME/instances/<sha1(root)[0:16]>.json` (default `~/.halugraph`), same content,
  *    for `halugraph list`.
+ *  - *(installers)* `InstanceInfo.app`: the folder the server's code runs from, canonical (spec §5.2);
+ *    `liveInstancesUnder(dir)` splits the live instances by it (`halugraph stop --all --app-under`, the updater's
+ *    clean-up): an instance without `app` (an older server) is never inside.
  *
  * Roots are used as given (resolved to absolute); pass a canonical root (paths.canonicalRoot) so the
  * same folder always hashes the same.
@@ -24,7 +27,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWrite, rmrf, sha1 } from './fsutil';
-import { INSTANCE_FILE, SOCKET_FILE } from './paths';
+import { INSTANCE_FILE, SOCKET_FILE, canonicalRoot, isInside } from './paths';
 import { pipePath, rootKey } from './platform';
 
 /** Maximum socket path length in bytes before falling back to the tmp dir. */
@@ -48,6 +51,13 @@ export interface InstanceInfo {
   version: string;
   /** ISO timestamp. */
   startedAt: string;
+  /**
+   * *(installers, spec §5.2, §14.7)* The folder the server's code runs from (the one holding `bin/halugraph.js`,
+   * `dist/` and `templates/`; an installed copy's `<B>/versions/<R>`), canonical: `appDir()` of
+   * `src/server/desktop/install.ts`. Absent in files of older servers. The updater never removes a version folder a
+   * live instance runs from, and `stop --all --app-under <dir>` selects by it (both sides canonical).
+   */
+  app?: string;
 }
 
 function absRoot(root: string): string {
@@ -87,6 +97,8 @@ function asInstanceInfo(value: unknown): InstanceInfo | null {
     socket: typeof v.socket === 'string' ? v.socket : null,
     version: typeof v.version === 'string' ? v.version : '',
     startedAt: typeof v.startedAt === 'string' ? v.startedAt : '',
+    // *(installers)* absent in files of older servers (and dropped when it is not a string)
+    ...(typeof v.app === 'string' && v.app ? { app: v.app } : {}),
   };
 }
 
@@ -322,4 +334,23 @@ export async function listInstances(opts: AliveOptions = {}): Promise<InstanceIn
       }),
   );
   return checked.filter((i): i is InstanceInfo => i !== null).sort((a, b) => (a.root < b.root ? -1 : a.root > b.root ? 1 : 0));
+}
+
+/**
+ * *(installers, spec §5.1, §14.7)* The live instances (`listInstances`) split by `app`: `inside` runs from inside
+ * `dir`, `outside` does not — an instance without `app` (an older server) included there. Both sides are compared
+ * canonically (`canonicalRoot`: a `dir` or an `app` behind a symbolic link matches) by the platform's rules.
+ */
+export async function liveInstancesUnder(
+  dir: string,
+  opts: AliveOptions & { platform?: NodeJS.Platform } = {},
+): Promise<{ inside: InstanceInfo[]; outside: InstanceInfo[] }> {
+  const platform = opts.platform ?? process.platform;
+  const base = canonicalRoot(dir, platform);
+  const inside: InstanceInfo[] = [];
+  const outside: InstanceInfo[] = [];
+  for (const i of await listInstances(opts)) {
+    (i.app !== undefined && isInside(canonicalRoot(i.app, platform), base, platform) ? inside : outside).push(i);
+  }
+  return { inside, outside };
 }

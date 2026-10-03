@@ -174,9 +174,10 @@ wait. Without the `environment` line halugraph does not know OpenCode's limit an
 ## The agent says Python is missing
 
 The agent's tool ends with exit code **127** and *no python 3.8 or newer found (tried python3, python
-and py -3)*. Install Python 3.8 or newer — on Windows from [python.org](https://www.python.org/downloads/windows/)
-with *Add python.exe to PATH* ticked — then **restart Claude Code** (it only sees programs installed
-before it started) and tell it to continue. If Python is installed somewhere unusual, point the tool at
+and py -3)*. Install Python 3.8 or newer — on Windows with [python.org's Python install manager](https://www.python.org/downloads/windows/)
+(afterwards `py` or `python` must answer in a new terminal; with the classic installer, tick *Add python.exe to
+PATH*) — then **restart Claude Code** (it only sees programs installed
+before it started) and tell it to continue. `halugraph check` shows whether halugraph finds it now. If Python is installed somewhere unusual, point the tool at
 it before you start `claude`: `export HALUGRAPH_PYTHON=/opt/python3.12/bin/python3` (Linux, macOS, Git
 Bash), `$env:HALUGRAPH_PYTHON = 'C:\Python312\python.exe'` (PowerShell) or
 `set HALUGRAPH_PYTHON=C:\Python312\python.exe` (Command Prompt). The Windows form also works for the
@@ -453,6 +454,182 @@ Windows both spellings are the same file or folder, so the save could lose it. R
 * **Saved changes** are never lost: every save is a git commit — see
   [Git and history](git-and-history.md#going-back-in-time-with-git).
 
+## Installing, updating and uninstalling
+
+halugraph from halugraph.com's packages ([Download](getting-started.md#download)): the Windows installer, and the
+one-liner `curl -fsSL https://halugraph.com/install.sh | sh` for Linux and macOS (a preview on macOS). `halugraph check`
+prints what halugraph needs on this computer, what it found and where to get what is missing:
+
+```
+halugraph 0.2.0-1a4dd61 — installed in /home/you/.local/share/halugraph (updates automatic)
+  ok       Node.js 22 or newer      22.20.0
+  ok       Git                      2.44.0
+  MISSING  Python 3.8 or newer      the agent's command-line tool for halugraph — https://www.python.org/downloads/
+  ok       an AI agent              Claude Code 2.1.76
+halugraph installs none of these. Install what is missing, then start halugraph again.
+```
+
+The Welcome page shows the same as a **Missing on this computer** card, with **Check again**.
+
+### The browser says the file isn't commonly downloaded
+
+halugraph's packages are not code-signed, and every release is a new file, so browsers do not know it yet.
+**Edge** and **Chrome** say the installer *isn't commonly downloaded*: open the download's **…** menu, choose
+**Keep**, then **Keep anyway**. **Firefox** has a similar check. Download only from
+`https://halugraph.com/_/download` (or the page's **Download for Windows** button). Updates of an installed
+halugraph never meet this warning: halugraph downloads them itself, and they are signed ([Updates](#updates)).
+
+### Windows protected your PC
+
+When you open the installer, SmartScreen says *Windows protected your PC*: it judges a program by how many people ran
+the very same file, so every new halugraph release starts unknown. Choose **More info**, check that the file name is
+`halugraph-<version>-windows-setup.exe`, then **Run anyway**. halugraph's own updates are not stopped by SmartScreen.
+
+### Smart App Control blocked halugraph
+
+Windows 11's **Smart App Control** blocks every program that is not code-signed — halugraph's installer and its
+`halugraph.exe` too — and has no exception for one program. On such a computer, use halugraph
+[from a checkout](getting-started.md#from-a-checkout) instead: it runs with Node.js, which is signed.
+
+### The folder window does not appear
+
+Double-clicking the icon opens a folder window (the folder picker); when it seems to do nothing:
+
+* **It opened behind another window.** On Windows it may show only as a flashing taskbar button; on Linux (GNOME on
+  Wayland) it may open behind the window you were using. Look in the taskbar or the overview.
+* **Linux:** halugraph uses `zenity` (GNOME and most desktops) or `kdialog` (KDE). Without either — or without a
+  display, as in WSL without WSLg — it opens a **start page** in your browser instead: the same choice as a web page
+  (the folders, **Up**, **New folder…**, your recent projects, **Open**). That page works once and only on this
+  computer; double-click the icon again for a new one. Install `zenity` to get the window.
+* **From a terminal**, `halugraph` without a folder opens the same window; where none can open it says
+  `halugraph: no project here …` ([halugraph asks for a folder](#halugraph-asks-for-a-folder)).
+
+### halugraph does not start from the icon
+
+* **No Node.js:** halugraph shows *halugraph needs Node.js 22 or newer to run. Install it from nodejs.org, then open
+  halugraph again.* with an **Open nodejs.org** button. On Linux and macOS halugraph looks for Node.js on the PATH
+  and in the usual places (Homebrew, nvm, Volta, fnm, asdf, `~/.local/bin`). Installed Node.js somewhere else? Run the
+  one-liner again: it repairs the install and remembers the Node.js it finds.
+* **What it did:** every start from the icon writes to a log, one file per day, kept 14 days:
+  `~/.halugraph/desktop/logs/desktop-<yyyymmdd>.log` (Windows: `%USERPROFILE%\.halugraph\desktop\logs`). A project
+  that could not start also says so in a window, ending with the log's name.
+* **What is missing:** run `halugraph check` in a terminal.
+* **GNOME's desktop icon** may need **Allow Launching** (right-click it) once.
+* *halugraph is damaged — install it again from https://halugraph.com/_/download*: run the installer or the one-liner
+  again; it repairs the install and keeps your settings.
+
+### halugraph asks for a folder
+
+`halugraph` without a folder starts the project the current folder is in (the folder itself or one above it). It
+never looks above the current folder into one other people can write to — `/tmp`, `C:\Users\Public`, and on
+Windows any folder outside your home folder — so a project somebody left there is never picked up by accident; give
+such a project's folder by name (`halugraph <folder>`). Anywhere else it asks for a folder — it never makes the current folder a project by itself, because that would
+commit every file in it with git. Where no folder window can open, it says:
+
+```
+halugraph: no project here — start one with: halugraph <folder>   (halugraph . makes this folder a project)
+```
+
+`halugraph .` makes the current folder a project on purpose. `halugraph stop` without a folder stops the project the
+current folder is in; outside one it says:
+
+```
+halugraph: no project here — stop one with: halugraph stop <folder>, or every running one with: halugraph stop --all
+```
+
+### halugraph stopped by itself
+
+A project started **from the icon** stops after **30 minutes without use**: no browser tab open on it, no terminal
+still running in it (a terminal keeps running when you close the browser tab — a dev server or an agent in it keeps
+the project going), no agent activity, no compile. Its log says
+`halugraph: stopped after 30 minutes without use (no browser tab, terminal, agent or compile)`. Open it again from the
+icon (that also starts an update that was waiting). A project started from a terminal keeps running until you stop it.
+
+When you stop a project yourself with **File → Stop halugraph…**, the status bar says
+*halugraph stopped. Open it again from the halugraph icon, or run: halugraph /home/you/art/my-first-app* instead of
+reconnecting.
+
+### Updates
+
+> Installed copies update themselves: when halugraph starts it asks halugraph.com at most once a day whether a newer release is out, and installs it next to the running one; it takes effect the next time halugraph starts. Updates are signed; turn them off with halugraph update --off.
+
+* A running project keeps its version. When a new one is ready, the editor says
+  *halugraph 0.2.1-9c0ffee is ready. It starts when this project starts again (File → Stop halugraph, then open it
+  again).* The Welcome page's footer shows the version and whether updates are automatic.
+* `halugraph update` checks now and says what it did: `halugraph: up to date (0.2.0-1a4dd61)`, or
+  `halugraph: installed 0.2.1-9c0ffee — it starts the next time a project starts`, or why it failed. While another
+  check runs it says `halugraph: an update is already running`.
+* `halugraph update --off` turns the daily check off (`halugraph: automatic updates are off — run halugraph update to
+  check by hand`); `halugraph update --on` turns it on again (`halugraph: automatic updates are on`). The variable
+  `HALUGRAPH_NO_UPDATE=1` also stops the daily check.
+* **What the check sends:** at most once a day, halugraph asks halugraph.com for its list of the newest release and
+  that list's signature; halugraph.com sees your address and the version you run, nothing else.
+* **Signed:** an update is installed only when it is signed with halugraph's release key, and only when it is newer
+  than what you have. If halugraph.com goes back to an older release, that does not move you back: you keep yours
+  until a newer one comes out.
+* Behind a proxy the check cannot reach halugraph.com; install the new release with the installer or the one-liner.
+* halugraph from a checkout, a wip build or `npm link` never updates itself:
+  `halugraph: this halugraph was not installed with the installer — it does not update itself. Update it the way you
+  got it (a checkout: git pull, then npm run build), or install halugraph from https://halugraph.com/_/download.`
+
+### Uninstall
+
+* Windows: Settings → Apps → Installed apps → halugraph → Uninstall, or halugraph uninstall
+* macOS and Linux: halugraph uninstall
+* Your projects stay where they are.
+
+The Windows uninstaller asks *Remove halugraph from this computer? Your projects stay where they are.*; on Linux and
+macOS `halugraph uninstall` asks in the terminal
+`Remove halugraph (/home/you/.local/share/halugraph, the command, the app entry)? Your projects stay where they are. [y/N]`
+— `halugraph uninstall --yes` does not ask. Running projects of this install are stopped first; projects of another
+halugraph keep running. On Windows `halugraph uninstall --yes` returns at once and says
+*halugraph is being removed in the background; Settings → Apps → Installed apps shows when it is gone.*: the
+uninstaller goes on by itself and shows nothing more.
+
+It removes only what the installer made: halugraph's own files, the command, the Start menu and desktop icons, the
+app-menu entry, halugraph's entries in the PATH and in Settings → Apps, and the desktop logs. It never deletes a
+project. A project you saved inside halugraph's own folder is kept, and the uninstaller names it
+(`kept <path>: it holds a halugraph project`). It ends with:
+
+```
+Not removed (halugraph cannot): a taskbar or Dock item you pinned, GNOME's trust mark for the desktop icon.
+Your projects were not touched.
+```
+
+* In a **terminal tab of halugraph** on Windows it refuses — stopping halugraph would close that very terminal:
+  *halugraph cannot remove itself from its own terminal: stopping halugraph closes this terminal. Use Settings →
+  Apps → Installed apps → halugraph → Uninstall, or run halugraph uninstall in a terminal outside halugraph.* On Linux
+  and macOS it goes on in the background and that terminal closes when halugraph stops.
+* A file still in use on Windows (a project that could not be stopped) stays until you sign in again; the last page
+  says so.
+* halugraph from a checkout has nothing to uninstall: *halugraph: this halugraph was not installed with the installer —
+  there is nothing to uninstall. Delete its folder yourself when you no longer need it.*
+
+### What the checks protect
+
+> The checksums catch a damaged or truncated download. They come from the same server as the files, so they cannot show that a file is genuine. Updates of an installed copy are signed with halugraph's release key. There is no check of a download outside halugraph.com yet.
+
+* **HTTPS** protects a download on its way to you, nothing more.
+* **The first install trusts halugraph.com:** whoever controls halugraph.com at that moment decides what you install.
+  The SHA-256 values on `/_/download` and in `install.sh` catch a damaged download, not a forged one.
+* **Updates are signed** with halugraph's release key, which halugraph.com does not hold: taking over halugraph.com
+  cannot make an installed halugraph run code that was never signed, nor move it to an older release. It could only
+  keep updates from arriving.
+
+### Check a download yourself
+
+There is no check of a download outside halugraph.com yet: halugraph's repository is not public, so there is no
+second place to compare a download or halugraph's release key with. What you can check is that the download is
+complete — compare its SHA-256 with the one `/_/download` lists:
+
+| system | command |
+|---|---|
+| Windows (PowerShell) | `Get-FileHash .\halugraph-<version>-windows-setup.exe` |
+| Linux | `sha256sum halugraph-<version>-linux.tar.gz` |
+| macOS | `shasum -a 256 halugraph-<version>-macos.tar.gz` |
+
+`install.sh` does this itself for the archive it downloads.
+
 ## Windows
 
 halugraph runs natively on Windows 10 and 11; [Getting started › Windows](getting-started.md#windows)
@@ -557,9 +734,10 @@ New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name
   a program listens beyond this computer. halugraph listens on `127.0.0.1` unless you start it with
   `--host 0.0.0.0` (to open previews on your phone); then allow **private** networks only.
 * **SmartScreen** (*Windows protected your PC*) warns about programs downloaded from the internet that
-  it does not know. halugraph itself is not an `.exe` — it runs with Node — so you only meet SmartScreen
-  when installing Node.js, Git or Python. Their official installers are signed; if SmartScreen warns
-  about one, download it again from the official site.
+  it does not know. halugraph's own installer is one of them: it is not code-signed — what to click is in
+  [Windows protected your PC](#windows-protected-your-pc). halugraph from a checkout is not an `.exe` — it runs
+  with Node — so there you only meet SmartScreen when installing Node.js, Git or Python. Their official
+  installers are signed; if SmartScreen warns about one, download it again from the official site.
 
 ### "Port … is reserved by Windows"
 

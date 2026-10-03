@@ -310,8 +310,43 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(await run2).toBe(0);
   });
 
+  it('(installers) --downloads-dir <dir> passes the desktop packages\' folder to the gateway (spec §13.14 Downloads), resolved, and names the test keys; none by default', async () => {
+    const f = fakeDeps();
+    const run = runDev(['--downloads-dir', 'my downloads ✨'], f.deps);
+    await vi.waitFor(() => expect(f.started).toHaveLength(1));
+    expect(f.started[0].downloadsDir).toBe(path.resolve('my downloads ✨'));
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain(`Downloads: ${path.resolve('my downloads ✨')} — served (signed with a release key, or a test key in HALUGRAPH_UPDATE_KEYS)`));
+    f.stop();
+    expect(await run).toBe(0);
+    const plain = fakeDeps();
+    const run2 = runDev([], plain.deps);
+    await vi.waitFor(() => expect(plain.started).toHaveLength(1));
+    expect('downloadsDir' in plain.started[0]).toBe(false);
+    expect(plain.out.join('\n')).not.toContain('Downloads:');
+    plain.stop();
+    expect(await run2).toBe(0);
+  });
+
+  it('(installers) --downloads-dir that the gateway refuses: its reason on stderr and in the banner, with the hint for a test-key set (C-F3); other gateway lines stay quiet', async () => {
+    const f = fakeDeps({
+      startHarness: async (o: DevHarnessOptions) => {
+        o.log?.('gateway: listening on http://127.0.0.1:43123');
+        o.log?.('gateway: no downloads (signed with an unknown key 6a0ce2f2b3fb5579)');
+        return { url: 'http://hlg.localhost:43123', close: async () => undefined };
+      },
+    });
+    const run = runDev(['--downloads-dir', 'dl'], f.deps);
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain('Downloads:'));
+    expect(f.err).toEqual(['halugraph-cloud dev: no downloads (signed with an unknown key 6a0ce2f2b3fb5579)']);
+    expect(f.out.join('\n')).toContain(
+      `Downloads: ${path.resolve('dl')} — not served: signed with an unknown key 6a0ce2f2b3fb5579 (a set signed with a test key needs its public key in HALUGRAPH_UPDATE_KEYS: npm run package printed it)`,
+    );
+    f.stop();
+    expect(await run).toBe(0);
+  });
+
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {
-    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', '']]) {
+    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', ''], ['--downloads-dir'], ['--downloads-dir', '']]) {
       const f = fakeDeps();
       expect(await runDev(argv, f.deps), argv.join(' ')).toBe(2);
       expect(f.err.join('\n'), argv.join(' ')).toMatch(/usage: halugraph-cloud dev/);
@@ -326,6 +361,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(f.out.join('\n')).toMatch(/--auth password/);
     expect(f.out.join('\n')).toMatch(/--preview-same-site +previews on <id>\.hlg\.localhost/);
     expect(f.out.join('\n')).toMatch(/--og-dir <dir> +the landing page's editor screenshot/);
+    expect(f.out.join('\n')).toMatch(/--downloads-dir <dir> +the desktop packages/);
     // a data folder stays with the --auth of its first use
     expect(f.out.join('\n')).toMatch(/--data-dir <dir>[\s\S]*first use/);
     expect(f.started).toHaveLength(0);

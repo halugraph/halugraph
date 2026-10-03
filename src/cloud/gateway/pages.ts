@@ -7,6 +7,12 @@
  * *(spec §13.14)* The **landing page** (`landingPage`) is the public host's one public page: indexable, with the share
  * tags, the JSON-LD data block (its only `<script>`, never run) and the editor screenshot, under `PUBLIC_PAGE_CSP`;
  * its first paint is final (colours by `prefers-color-scheme`, the picture's box reserved, no web font).
+ * *(installers, spec §13.14 Downloads)* With the release's downloads installed (`LandingContext.downloads`) it shows,
+ * between the lede and the sign-in link, the section **Run it on your computer** (Windows, macOS, Linux in this fixed
+ * order, none highlighted; the macOS preview tag; the needs line with each dependency linked to its official page;
+ * the link to `/_/download`) and the "or" line; without them the page is exactly as before. `downloadsPage` is
+ * `/_/download` (no script, not indexed): the same section, what halugraph needs (spec §14.2), updates, uninstall,
+ * the files with their sizes and SHA-256, and what the checksums protect — every word from `DOWNLOADS_TEXT`.
  *
  * Preview access (spec §13.7 Pages and answers): `asPreviewPage` gives a page the headers of a preview host (framed by
  * the public origin only, `private, no-store`, no-referrer …) — the 404, asleep, 429, 405 and proxy-error pages there,
@@ -22,8 +28,9 @@
  */
 import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
+import { DESKTOP_DEPENDENCIES, dependencyLabel, DOWNLOAD_PAGE_PATH, DOWNLOADS_TEXT, fillText, formatMb, formatSize, needsSegments, oneLinerPieces, type DesktopOs, type PackageKind } from '../../shared/desktop';
 import type { WorkspaceUnavailable } from '../contracts';
-import { CLEAR_SITE_DATA, handoffPageHeaders, plainPageHeaders, previewPageHeaders, publicPageHeaders, sitePageHeaders } from './csp';
+import { CLEAR_SITE_DATA, handoffPageHeaders, plainPageHeaders, previewPageHeaders, PUBLIC_PAGE_CSP, publicPageHeaders, sitePageHeaders } from './csp';
 import { jsonLd, LANDING_TEXT, landingHowText, OG_IMAGE_ALT, OG_SIZES, shareTags, SITE_TITLE } from './site';
 
 export interface Page {
@@ -91,6 +98,22 @@ export interface LandingContext extends PageContext {
   og: { url: string; url2x?: string } | null;
   /** *(spec §13.13)* The site has a publish domain: "how 3" says so (`landingHowText`). */
   publish?: boolean;
+  /** *(installers, spec §13.14 Downloads)* The release's downloads; absent or null: none (no section, no "or"). */
+  downloads?: DownloadsView | null;
+}
+
+/** *(installers)* What the pages show of the release's downloads (`downloads.ts` `downloadsView`). */
+export interface DownloadsView {
+  /** `<R>`. */
+  release: string;
+  /** The Windows installer: `/_/dl/<16 hex>/halugraph-<R>-windows-setup.exe` and its size in bytes. */
+  windows: { href: string; size: number };
+  /** `<P>/install.sh` (the one-liner's URL). */
+  installSh: string;
+  /** The macOS preview tag (`MACOS_PREVIEW`). */
+  macosPreview: boolean;
+  /** Every file, in the manifest's order, for `/_/download`'s table (`href`: where the gateway serves it). */
+  files: { kind: PackageKind; name: string; href: string; size: number; sha256: string }[];
 }
 
 /** The halugraph mark (src/ui/index.html's favicon), inline: the CSP loads no image for it. */
@@ -103,8 +126,8 @@ const MARK_SVG =
  * when it loads. Two columns for How it works / Your own workspace, one below 40rem.
  */
 const LANDING_STYLE = `
-  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #d4d4d4; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; --line: #3c3c3c; --accent: #8a7cf0; }
-  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; --line: #dcdcdc; --accent: #6b5bd6; } }
+  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #d4d4d4; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; --line: #3c3c3c; --accent: #8a7cf0; --card: #252526; --code: #181818; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; --line: #dcdcdc; --accent: #6b5bd6; --card: #fff; --code: #f0f0f0; } }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); overflow-wrap: break-word; }
@@ -129,6 +152,19 @@ const LANDING_STYLE = `
   li::marker { color: var(--accent); font-weight: 700; }
   li strong { color: var(--strong); }
   .workspace p { margin: 0; }
+  .downloads, .or { grid-column: 1 / -1; }
+  .downloads { margin: 0 0 1.5rem; }
+  .platforms { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+  .platforms li { margin: 0; padding: 1rem 1.1rem; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+  .platforms li strong { color: var(--strong); font-size: 1.05rem; }
+  .platforms .muted { display: block; margin-top: .5rem; }
+  .platforms a.button { padding: .55rem 1.1rem; }
+  code.cmd { display: block; margin: .6rem 0 0; padding: .5rem .7rem; border-radius: 6px; background: var(--code); color: var(--strong); font: .85rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
+  .tag { display: inline-block; margin-left: .4rem; padding: 0 .55rem; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .75rem; line-height: 1.6; vertical-align: .1em; }
+  .needs, .all { margin: 0 0 .5rem; }
+  .or { display: flex; align-items: center; gap: 1rem; margin: 0 0 1.5rem; color: var(--muted); }
+  .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+  @media (min-width: 56rem) { .platforms { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
   footer { padding-top: 1.5rem; padding-bottom: 2.5rem; }
   footer p { margin: 0 0 .5rem; max-width: 52rem; }
   footer::before { content: ""; display: block; border-top: 1px solid var(--line); margin-bottom: 1.5rem; }
@@ -170,7 +206,7 @@ ${shareTags({ publicUrl: ctx.publicUrl, ogImageUrl, page: 'landing' })}
 <main>
 <h1>${escapeHtml(SITE_TITLE)}</h1>
 <p class="lede">${escapeHtml(t.lede)}</p>
-<p class="cta"><a class="button" href="/_/auth/login?return=%2F" rel="nofollow">${escapeHtml(t.signIn)}</a> <span class="muted">${escapeHtml(t.signInNote)}</span></p>
+${ctx.downloads ? `${downloadsSection(ctx.downloads, { heading: true })}\n<p class="or"><span>${escapeHtml(DOWNLOADS_TEXT.or)}</span></p>\n` : ''}<p class="cta"><a class="button" href="/_/auth/login?return=%2F" rel="nofollow">${escapeHtml(t.signIn)}</a> <span class="muted">${escapeHtml(t.signInNote)}</span></p>
 ${img}<section class="how"><h2>${escapeHtml(t.howTitle)}</h2><ol>
 ${t.how.map((h) => `<li><strong>${escapeHtml(h.term)}</strong> ${escapeHtml(landingHowText(h.text, ctx.publish === true))}</li>`).join('\n')}
 </ol></section>
@@ -181,6 +217,134 @@ ${t.how.map((h) => `<li><strong>${escapeHtml(h.term)}</strong> ${escapeHtml(land
 </html>
 `;
   return { status: 200, headers: { ...publicPageHeaders(ctx), 'content-type': 'text/html; charset=utf-8' }, body, indexable: true };
+}
+
+/** The OS names of the platforms (not texts: product names). */
+const OS_NAME: Readonly<Record<DesktopOs, string>> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+
+/** `DOWNLOADS_TEXT.needs` with each dependency's name linked to its official page (`needsSegments`). */
+function needsHtml(): string {
+  return needsSegments()
+    .map((s) => (s.href ? `<a href="${escapeHtml(s.href)}">${escapeHtml(s.text)}</a>` : escapeHtml(s.text)))
+    .join('');
+}
+
+/**
+ * *(installers)* The downloads section (spec §13.14 The landing page, item 3): with `heading` the landing page's (an
+ * `<h2 id="dl">` without "halugraph", the link to `/_/download`); without it `/_/download`'s own (no h2, no link to
+ * itself). The three platforms always in the order Windows, macOS, Linux, none highlighted.
+ */
+function downloadsSection(d: DownloadsView, o: { heading: boolean }): string {
+  // the line may break only between oneLinerPieces (after the scheme, before the script's name): never inside install.sh
+  const cmd = `<code class="cmd">${oneLinerPieces(d.installSh).map(escapeHtml).join('<wbr>')}</code>`;
+  const tag = d.macosPreview ? ` <span class="tag">${escapeHtml(DOWNLOADS_TEXT.macosPreview)}</span>` : '';
+  return [
+    o.heading ? '<section class="downloads" aria-labelledby="dl">' : '<section class="downloads">',
+    ...(o.heading ? [`<h2 id="dl">${escapeHtml(DOWNLOADS_TEXT.heading)}</h2>`] : []),
+    '<ul class="platforms">',
+    `<li class="windows"><a class="button" href="${escapeHtml(d.windows.href)}" download>${escapeHtml(DOWNLOADS_TEXT.windowsButton)}</a> <span class="muted">${escapeHtml(fillText(DOWNLOADS_TEXT.windowsNote, { size: formatMb(d.windows.size) }))}</span> <span class="muted">${escapeHtml(DOWNLOADS_TEXT.windowsUnsigned)}</span></li>`,
+    `<li class="macos"><strong>${OS_NAME.macos}</strong>${tag} ${cmd} <span class="muted">${escapeHtml(DOWNLOADS_TEXT.macosNote)}</span></li>`,
+    `<li class="linux"><strong>${OS_NAME.linux}</strong> ${cmd} <span class="muted">${escapeHtml(DOWNLOADS_TEXT.linuxNote)}</span></li>`,
+    '</ul>',
+    `<p class="needs">${needsHtml()}</p>`,
+    ...(o.heading ? [`<p class="all"><a href="${DOWNLOAD_PAGE_PATH}">${escapeHtml(DOWNLOADS_TEXT.allDownloads)}</a></p>`] : []),
+    '</section>',
+  ].join('\n');
+}
+
+/** `/_/download`'s own style, after the landing page's: one column of sections, the two tables stack on a phone. */
+const DOWNLOAD_PAGE_STYLE = `
+  main.page { display: block; padding-top: 2rem; }
+  main.page h1 { margin-bottom: 1.5rem; }
+  main.page > section { margin: 0 0 2.25rem; }
+  main.page > section > p { margin: 0 0 .6rem; max-width: 46rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { text-align: left; vertical-align: top; padding: .6rem .75rem .6rem 0; border-top: 1px solid var(--line); }
+  tr:last-child th, tr:last-child td { border-bottom: 1px solid var(--line); }
+  table.deps th { color: var(--strong); font-weight: 600; white-space: nowrap; }
+  table.deps .note { display: block; margin-top: .25rem; color: var(--muted); font-size: .85rem; }
+  table.files td.size { white-space: nowrap; color: var(--muted); }
+  table.files code, table.files .sha { font: .8rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; word-break: break-all; }
+  table.files .sha { color: var(--fg); }
+  table.files .sha .muted { font-family: system-ui, sans-serif; font-size: .75rem; margin-right: .4rem; }
+  @media (max-width: 40rem) {
+    table, tbody, tr, th, td { display: block; }
+    tr { border-top: 1px solid var(--line); padding: .5rem 0; }
+    tr:last-child { border-bottom: 1px solid var(--line); }
+    th, td, tr:last-child th, tr:last-child td { border: 0; padding: .15rem 0; }
+  }
+`;
+
+/**
+ * *(installers)* `/_/download` (spec §13.14 Downloads): no script, not indexed (`plainPageHeaders` with
+ * `PUBLIC_PAGE_CSP`), the same signed in or out. The landing page's header and footer; the h1 `pageTitle`; the
+ * downloads section without its h2; **Windows warnings** (the installer is not code-signed: the browser's warning,
+ * SmartScreen's, Smart App Control); **What it needs** (spec §14.2: the label, why, the official link, the OS notes);
+ * **Updates**; **Uninstall**; **Files of <R>** (each name a link, its size, all 64 hex digits of its SHA-256;
+ * `install.sh` with "view the script"); **What the checksums protect**. Rendered once at start.
+ */
+export function downloadsPage(ctx: LandingContext & { downloads: DownloadsView }): Page {
+  const t = LANDING_TEXT[ctx.auth === 'password' ? 'password' : 'github'];
+  const d = ctx.downloads;
+  const link = (url: string) => `<a href="${escapeHtml(url)}">${escapeHtml(url.replace(/^https:\/\//, ''))}</a>`;
+  const deps = DESKTOP_DEPENDENCIES.map((dep) => {
+    const notes = (Object.keys(OS_NAME) as DesktopOs[])
+      .filter((os) => dep.os[os])
+      .map((os) => {
+        const n = dep.os[os]!;
+        return `<span class="note">${OS_NAME[os]}: ${n.url ? `${link(n.url)} — ` : ''}${escapeHtml(n.note)}</span>`;
+      })
+      .join('');
+    return `<tr><th scope="row">${escapeHtml(dependencyLabel(dep))}</th><td>${escapeHtml(dep.why)}${notes}</td><td>${link(dep.url)}</td></tr>`;
+  });
+  const files = d.files.map((f) => {
+    const name = f.kind === 'install-sh' ? `<code>install.sh</code> <a href="${escapeHtml(f.href)}">${escapeHtml(DOWNLOADS_TEXT.viewScript)}</a>` : `<a href="${escapeHtml(f.href)}" download>${escapeHtml(f.name)}</a>`;
+    return `<tr><td class="name">${name}</td><td class="size">${escapeHtml(formatSize(f.size))}</td><td class="sha"><span class="muted">SHA-256</span>${escapeHtml(f.sha256)}</td></tr>`;
+  });
+  const title = DOWNLOADS_TEXT.pageTitle;
+  const body = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>${escapeHtml(title)}</title>
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>${LANDING_STYLE}${DOWNLOAD_PAGE_STYLE}</style>
+</head>
+<body>
+<header class="top"><a class="brand" href="/">${MARK_SVG}<span>halugraph</span></a></header>
+<main class="page">
+<h1>${escapeHtml(title)}</h1>
+${downloadsSection(d, { heading: false })}
+<section><h2>${escapeHtml(DOWNLOADS_TEXT.warningsHeading)}</h2>
+<p>${escapeHtml(DOWNLOADS_TEXT.warningsBrowser)}</p>
+<p>${escapeHtml(DOWNLOADS_TEXT.warningsSmartScreen)}</p>
+<p>${escapeHtml(DOWNLOADS_TEXT.warningsSac)}</p></section>
+<section><h2>${escapeHtml(DOWNLOADS_TEXT.needsHeading)}</h2>
+<table class="deps"><tbody>
+${deps.join('\n')}
+</tbody></table></section>
+<section><h2>${escapeHtml(DOWNLOADS_TEXT.updatesHeading)}</h2>
+<p>${escapeHtml(DOWNLOADS_TEXT.updatesText)}</p></section>
+<section><h2>${escapeHtml(DOWNLOADS_TEXT.uninstallHeading)}</h2>
+<p>${escapeHtml(DOWNLOADS_TEXT.uninstallWindows)}</p>
+<p>${escapeHtml(DOWNLOADS_TEXT.uninstallPosix)}</p>
+<p>${escapeHtml(DOWNLOADS_TEXT.uninstallKeep)}</p></section>
+<section><h2>${escapeHtml(fillText(DOWNLOADS_TEXT.filesHeading, { R: d.release }))}</h2>
+<table class="files"><tbody>
+${files.join('\n')}
+</tbody></table></section>
+<section><h2>${escapeHtml(DOWNLOADS_TEXT.checksHeading)}</h2>
+<p>${escapeHtml(DOWNLOADS_TEXT.checksText)}</p></section>
+</main>
+<footer><p class="muted">${escapeHtml(t.notice)}</p><p class="muted">halugraph ${escapeHtml(ctx.version)}</p></footer>
+</body>
+</html>
+`;
+  return { status: 200, headers: { ...plainPageHeaders(ctx), 'content-security-policy': PUBLIC_PAGE_CSP, 'content-type': 'text/html; charset=utf-8' }, body };
 }
 
 /** "Starting your workspace…" — 200, refreshes every 2 s (spec §13.4). */

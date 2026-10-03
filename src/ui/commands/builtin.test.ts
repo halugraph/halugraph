@@ -732,6 +732,40 @@ describe('helpers', () => {
   });
 });
 
+describe('(installers) File → Stop halugraph… (spec §7.7, §14.5)', () => {
+  it('a File command at the end of the File menu, only in local mode with a loaded project; off once stopped', async () => {
+    const fixtures = await import('../test/fixtures');
+    const menus = await import('./menus');
+    const stop = await import('./stop');
+    stop.resetStoppedForTests();
+    const cmd = getCommand('file.stopHalugraph')!;
+    expect(cmd).toMatchObject({ title: 'Stop halugraph…', category: 'File' });
+    expect(cmd.keys).toBeUndefined();
+    const file = MENUS.find((m) => m.id === 'file')!;
+    const byId = new Map(getCommands().map((c) => [c.id, c]));
+    expect(menus.shownMenuItems(file.items, byId)).not.toContain('file.stopHalugraph'); // not loaded yet
+    useStore.setState({ server: fixtures.makeServerState() });
+    expect(menus.shownMenuItems(file.items, byId).slice(-3)).toEqual(['attachments.cleanup', DIVIDER, 'file.stopHalugraph']);
+    expect(isCommandEnabled(cmd)).toBe(true);
+    stop.useStopped.setState({ stopped: { root: '/r', disconnected: false } });
+    expect(isCommandEnabled(cmd)).toBe(false);
+    stop.resetStoppedForTests();
+    useStore.setState({ server: fixtures.makeServerState({ project: fixtures.makeProject({ hosted: fixtures.makeHosted() }) }) });
+    const cloud = menus.shownMenuItems(file.items, byId);
+    expect(cloud).not.toContain('file.stopHalugraph');
+    expect(cloud[cloud.length - 1]).toBe('cloud.restartWorkspace');
+  });
+
+  it('running it asks first (the confirmation of stop.ts)', async () => {
+    const fixtures = await import('../test/fixtures');
+    useStore.setState({ server: fixtures.makeServerState() });
+    const run = runCommand('file.stopHalugraph');
+    await answerNextDialog('Cancel');
+    expect(await run).toBe(true);
+    expect(useUi.getState().localDialogs).toEqual([]);
+  });
+});
+
 describe('push, pull and the cloud commands (M7, spec §13.6, §13.8)', () => {
   // imported here: the git and cloud state are only touched by these tests
   const load = async () => ({

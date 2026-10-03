@@ -28,6 +28,13 @@
  * lines about a compile (requested, prepared, the seed-copy warning, cancelled, `Build … ready` / `failed`) carry
  * `compileId` — `Compile <id> deleted` stays an ordinary line. `POST /api/agent/log` passes only `text` and `level`:
  * an agent cannot name the compile itself.
+ *
+ * *(installers, spec §14.2, §14.7)* `GET /api/dependencies[?refresh=1]`: the dependency report
+ * (`desktop/deps.ts` `dependencyReport`, or `AppContext.dependencies`), computed at the first request, kept, and
+ * computed again with `refresh=1`; a failed computation is not kept; in cloud mode (`ProjectInfo.hosted`) the route
+ * answers like an unknown one (404). `ProjectInfo.install` (an installed copy only): `AppContext.install`
+ * (`installInfoSource(appDir)`) is read again before `GET /api/project` and `GET /api/state` answer — the background
+ * updater may have installed a release since — and keeps its last answer for `info()` (the WebSocket states).
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -39,6 +46,7 @@ import {
   MCP_UPGRADE_PROTOCOL,
   type ActivityResponse,
   type AgentMessageResponse,
+  type DependencyReport,
   type CompileCancelResponse,
   type CompileDeleteResponse,
   type DeleteEntityResponse,
@@ -58,7 +66,7 @@ import {
 } from '../shared/api';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
-import type { CompileEvent, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, MessageEvent, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
+import type { CompileEvent, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, InstallInfo, MessageEvent, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
@@ -68,6 +76,8 @@ import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, preview
 import type { Git } from './git';
 import { GitRemoteService, gitRouter } from './gitRoutes';
 import { htmlPage, injectMeta } from './html';
+import { dependencyReport } from './desktop/deps';
+import { installInfo } from './desktop/install';
 import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions } from './instructions';
 import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
@@ -123,6 +133,45 @@ export interface AppContext {
    * and the open `/ws` connections. Omitted → a tracker of its own and 0 UI clients.
    */
   activity?: { agent: AgentActivity; uiClients: () => number };
+  /**
+   * *(installers, spec §14.2)* Computes `GET /api/dependencies` (default `dependencyReport()` with the process's
+   * environment). Called at the first request and for each `?refresh=1`.
+   */
+  dependencies?: () => Promise<DependencyReport>;
+  /**
+   * *(installers, spec §14.7)* `ProjectInfo.install` (`installInfoSource(appDir())` in server.ts, which also puts
+   * `install.get()` into `info()`). Omitted → no `install` from these routes.
+   */
+  install?: InstallInfoSource;
+}
+
+/** *(installers, spec §14.7)* `ProjectInfo.install` of a server: the last reading, and a fresh one on demand. */
+export interface InstallInfoSource {
+  /** The last reading (undefined: not an installed copy, or not read yet). */
+  get(): InstallInfo | undefined;
+  /** Read again; a failing read keeps the last answer. Never rejects. */
+  refresh(): Promise<InstallInfo | undefined>;
+}
+
+/** An `InstallInfoSource` over `read` (null = not an installed copy). */
+export function createInstallInfoSource(read: () => Promise<InstallInfo | null>): InstallInfoSource {
+  let last: InstallInfo | undefined;
+  return {
+    get: () => last,
+    async refresh() {
+      try {
+        last = (await read()) ?? undefined;
+      } catch {
+        // keep the last answer: the project's routes never fail over an unreadable install folder
+      }
+      return last;
+    },
+  };
+}
+
+/** `ProjectInfo.install` for a server whose code runs from `app` (`appDir()`): `installInfo` (an installed copy only). */
+export function installInfoSource(app: string, platform: NodeJS.Platform = process.platform): InstallInfoSource {
+  return createInstallInfoSource(() => installInfo(app, platform));
 }
 
 // ---------------------------------------------------------------------------
@@ -345,13 +394,21 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   // ---- project & files ------------------------------------------------------
 
-  api.get('/project', (_req, res) => {
-    res.json(ctx.info());
+  /** *(installers)* `info()` with `install` read again (an installed copy only; spec §14.7). */
+  const freshInfo = async (): Promise<ProjectInfo> => {
+    if (!ctx.install) return ctx.info();
+    const install = await ctx.install.refresh();
+    const { install: _old, ...info } = ctx.info();
+    return install ? { ...info, install } : info;
+  };
+
+  api.get('/project', async (_req, res) => {
+    res.json(await freshInfo());
   });
 
   api.get('/state', async (_req, res) => {
-    await Promise.all([head.refresh(), store.assets.list()]);
-    const state = buildServerState({ info: ctx.info(), bridge, compiles, head: head.get(), assets: store.assets.current() });
+    const [info] = await Promise.all([freshInfo(), head.refresh(), store.assets.list()]);
+    const state = buildServerState({ info, bridge, compiles, head: head.get(), assets: store.assets.current() });
     if (ctx.terminals) state.terminals = ctx.terminals.access.manager.list();
     res.json(state);
   });
@@ -707,6 +764,26 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   });
 
   api.use('/git', gitRouter(ctx.gitRemote ?? new GitRemoteService({ root: ctx.root, store, hosted: ctx.info().hosted, onChange: () => void head.refresh() })));
+
+  // ---- dependencies (installers, §14.2) ----------------------------------------------
+
+  let dependencies: Promise<DependencyReport> | null = null;
+  api.get('/dependencies', async (req, res, next) => {
+    if (ctx.info().hosted) {
+      next(); // cloud mode: the unknown-route 404 below
+      return;
+    }
+    if (dependencies === null || queryParam(req, 'refresh') === '1') {
+      const computing = (ctx.dependencies ?? (() => dependencyReport()))();
+      dependencies = computing;
+      // a failed computation is not kept: the next request tries again
+      computing.catch(() => {
+        if (dependencies === computing) dependencies = null;
+      });
+    }
+    const report = await dependencies;
+    res.set('Cache-Control', 'no-store').json(report);
+  });
 
   // ---- lifecycle ----------------------------------------------------------------
 

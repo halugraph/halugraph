@@ -48,6 +48,14 @@
  * are local mode's (add a remote, push / pull with the user's own credentials in the workspace, the sign-in hint
  * names a terminal tab) and `ProjectInfo.hosted.push` says `workspace`.
  *
+ * *(installers, spec §5.1, §5.2, §14.5)* A folder that is not a project yet is never initialized inside an install folder or
+ * inside `$HALUGRAPH_HOME` (`initRefusal`: a `StartupError` with code `init-refused`; an existing project there still
+ * opens); instance.json carries `app` (`appDir()`, the folder this server's code runs from); a server started with
+ * `idleStop` (`--desktop`) stops itself after 30 minutes without use (`desktop/idle.ts` over the values of
+ * `GET /api/activity`, logging `idleStop`); `ProjectInfo.install` (local mode, a server whose
+ * `app` is an installed copy's version folder: `installInfoSource`, read once at the start and again by
+ * `GET /api/project` / `GET /api/state`, so `info()` and the WebSocket states carry the last reading).
+ *
  * `close()` (idempotent, < 3 s): shutdown events to blocked waiters (HTTP and *(M6)* MCP — the MCP sessions
  * answer what is in flight, then their sockets end, ≤ 2 s), stop the watcher, the WebSocket
  * hub, every terminal's process tree (≤ ~2.2 s) and running seed copies (`CompileManager.close()`), close all three servers (idle connections at once, busy ones forced after 1.5 s), remove
@@ -61,15 +69,18 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AgentFilesInfo, SaveResponse } from '../shared/api';
 import type { AssetInfo, CompileRecord, FileChange, HostedInfo, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
+import { DESKTOP_TEXT } from '../shared/desktop';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
 import { AgentActivity } from './activity';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
+import { activityReading, startIdleStop, type IdleStop } from './desktop/idle';
+import { appDir, initRefusal } from './desktop/install';
 import { sha1 } from './fsutil';
 import { Git, type GitOptions } from './git';
 import { GitRemoteService } from './gitRoutes';
-import { createAgentOps, createApp } from './http';
+import { createAgentOps, createApp, installInfoSource } from './http';
 import { initProject, isProject, type InitResult } from './init';
 import { chooseSocketPath, detectRunningInstance, readInstance, register, removeInstance, unregister, writeInstance, type InstanceInfo } from './instance';
 import { isPlaywrightVersion } from './instructions';
@@ -212,6 +223,18 @@ export interface StartOptions {
   mcp?: { progressIntervalMs?: number; maxLineBytes?: number; maxSessions?: number; initTimeoutMs?: number };
   /** *(M7)* Hosted mode (a project server in a cloud workspace, spec §13.1); omitted = local mode. */
   hosted?: HostedStartOptions;
+  /**
+   * *(installers, spec §5.1)* `$HALUGRAPH_HOME` for the refusal to initialize inside it (default the environment's;
+   * `''` = not set, `~/.halugraph`).
+   */
+  halugraphHome?: string;
+  /** *(installers, spec §5.2)* instance.json's `app` (default `appDir()`; null: none). */
+  app?: string | null;
+  /**
+   * *(installers, spec §14.5)* The idle stop of a `--desktop` server: on when given (a terminal start never has one).
+   * `now` and `timer` are injected in tests; `now` is also the clock of the agent activity it reads.
+   */
+  idleStop?: { now?: () => number; timer?: (fn: () => void, ms: number) => { cancel(): void }; checkMs?: number };
 }
 
 export interface RunningServer {
@@ -249,6 +272,8 @@ export interface RunningServer {
   terminalToken: string;
   /** *(M7)* Push / pull (spec §13.8). */
   gitRemote: GitRemoteService;
+  /** *(installers)* The idle stop (`StartOptions.idleStop`), else undefined. */
+  idleStop?: IdleStop;
   /** Resolves once the server has fully stopped (close() or POST /api/shutdown). */
   closed: Promise<void>;
   close(): Promise<void>;
@@ -272,11 +297,14 @@ export class AlreadyRunningError extends Error {
 /** The server cannot start (CLI exit code 1); `hint` says what to do. */
 export class StartupError extends Error {
   readonly hint?: string;
+  /** *(installers)* A machine-readable reason: `git-missing` (the desktop's Get Git link), `init-refused` (§5.1). */
+  readonly code?: 'git-missing' | 'init-refused';
 
-  constructor(message: string, hint?: string) {
+  constructor(message: string, hint?: string, code?: 'git-missing' | 'init-refused') {
     super(message);
     this.name = 'StartupError';
     if (hint !== undefined) this.hint = hint;
+    if (code !== undefined) this.code = code;
   }
 }
 
@@ -580,6 +608,15 @@ function checkHosted(h: HostedStartOptions): void {
   }
 }
 
+/** *(installers)* `appDir()`, or undefined when this halugraph has no templates folder (it could not start a project anyway). */
+function ownAppDir(): string | undefined {
+  try {
+    return appDir();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Start the halugraph server for a project. See the module header for the steps. */
 export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const log = opts.log ?? (() => undefined);
@@ -587,7 +624,7 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   const host = opts.host ?? DEFAULT_HOST;
   const git = new Git(root, opts.git);
   if (!(await git.isAvailable())) {
-    throw new StartupError('git is not installed (or not on PATH)', 'halugraph commits every save with git. Install git (https://git-scm.com/downloads) and start halugraph again.');
+    throw new StartupError('git is not installed (or not on PATH)', 'halugraph commits every save with git. Install git (https://git-scm.com/downloads) and start halugraph again.', 'git-missing');
   }
   const st = await fsp.stat(root).catch(() => null);
   if (st && !st.isDirectory()) throw new StartupError(`${root} is not a folder`, 'Give halugraph a folder path (it is created when missing).');
@@ -596,7 +633,13 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
   return withStartLock(root, async () => {
     let initialized: InitResult | null = null;
     try {
-      if (!(await isProject(root))) initialized = await initProject(root, { name: opts.name, description: opts.description, git: opts.git });
+      if (!(await isProject(root))) {
+        // *(installers, spec §5.1)* never a new project inside an install folder or $HALUGRAPH_HOME (the uninstallers
+        // delete an allow list there); asked before anything is written
+        const refused = await initRefusal(root, opts.halugraphHome ?? process.env.HALUGRAPH_HOME ?? '');
+        if (refused) throw new StartupError(refused, undefined, 'init-refused');
+        initialized = await initProject(root, { name: opts.name, description: opts.description, git: opts.git });
+      }
     } catch (err) {
       if (isStoreError(err)) throw new StartupError(err.message, err.hint);
       throw err;
@@ -634,6 +677,11 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   const hosted = opts.hosted;
   // *(M7, auth: password)* the published hosted info carries the push mode (`workspace`: git routes as locally)
   const hostedInfo = hosted ? publishedHostedInfo(hosted) : undefined;
+  // *(installers, spec §5.2, §14.7)* the folder this server's code runs from (instance.json's `app`), and
+  // ProjectInfo.install when that is an installed copy's version folder (local mode only; read again by the routes)
+  const appFolder = opts.app === undefined ? ownAppDir() : (opts.app ?? undefined);
+  const install = !hosted && appFolder ? installInfoSource(appFolder) : undefined;
+  await install?.refresh();
   const info = (): ProjectInfo => ({
     root,
     hlg,
@@ -650,6 +698,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     // *(M7, spec §13.7 Preview access)* the preview listener inside the workspace, where the agent tests builds: set by
     // this server only (a value in the supervisor's info is replaced), once listening; its port changes with a restart
     ...(hostedInfo ? { hosted: { ...hostedInfo, ...(previewBaseUrl ? { localPreviewBaseUrl: previewBaseUrl } : {}) } } : {}),
+    ...(install?.get() ? { install: install.get() } : {}),
   });
   const security: SecurityOptions = { host, port: () => port, allowOrigins: opts.allowOrigins ?? [] };
 
@@ -666,7 +715,8 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     onChange: () => void head.refresh(),
     log: (text, level) => bridge.log({ source: 'server', level, text }),
   });
-  const agentActivity = new AgentActivity();
+  // *(installers)* a desktop server's idle stop reads this activity with its own (injected) clock
+  const agentActivity = new AgentActivity(opts.idleStop?.now);
   let hubRef: WsHub | null = null;
   // *(M7)* hosted: Codex without its own sandbox unless `native`, and the sign-in hints (Codex's device auth,
   // *(OpenCode)* OpenCode's sign-in while no model is set up — spec §13.4); both modes: the project root (§11.6)
@@ -698,6 +748,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     terminals: { access: terminalAccess, plugins: opts.terminalPlugins ?? [launcher] },
     gitRemote,
     activity: { agent: agentActivity, uiClients: () => hubRef?.clientCount ?? 0 },
+    ...(install ? { install } : {}),
   });
 
   const tcp = http.createServer(app);
@@ -813,7 +864,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     );
     await withTimeout(watcher.ready, WATCHER_READY_TIMEOUT_MS);
 
-    const instance: InstanceInfo = { pid: process.pid, root, url, host, port, previewPort, socket, version: HALUGRAPH_VERSION, startedAt: new Date().toISOString() };
+    const instance: InstanceInfo = { pid: process.pid, root, url, host, port, previewPort, socket, version: HALUGRAPH_VERSION, startedAt: new Date().toISOString(), ...(appFolder ? { app: appFolder } : {}) };
     await writeInstance(instance);
     await register(instance);
   } catch (err) {
@@ -826,8 +877,10 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let resolveClosed!: () => void;
   const closed = new Promise<void>((r) => (resolveClosed = r));
   let closing: Promise<void> | null = null;
+  let idleStop: IdleStop | undefined;
   const close = (): Promise<void> => {
     closing ??= (async () => {
+      idleStop?.stop();
       await teardown();
       // only remove what is ours (same pid AND url — tests run several servers in one process)
       const current = await readInstance(root);
@@ -839,6 +892,28 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     return closing;
   };
   requestShutdown = () => void close();
+
+  if (opts.idleStop) {
+    // *(installers, spec §14.5)* the values of GET /api/activity and the running terminals, read every minute
+    const now = opts.idleStop.now ?? Date.now;
+    idleStop = startIdleStop({
+      read: () =>
+        activityReading({
+          terminals,
+          lastAgentActivityAt: () => agentActivity.lastAt(),
+          compiles: () => compiles.list(),
+          uiClients: () => hub.clientCount,
+        }),
+      startedAt: now(),
+      now,
+      onIdle: () => {
+        log(DESKTOP_TEXT.idleStop);
+        void close();
+      },
+      ...(opts.idleStop.timer ? { timer: opts.idleStop.timer } : {}),
+      ...(opts.idleStop.checkMs !== undefined ? { checkMs: opts.idleStop.checkMs } : {}),
+    });
+  }
 
   if (opts.open) openBrowser(url);
 
@@ -861,6 +936,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     previewPort: previewPort!,
     terminalToken: terminalAccess.token,
     gitRemote,
+    ...(idleStop ? { idleStop } : {}),
     closed,
     close,
   };

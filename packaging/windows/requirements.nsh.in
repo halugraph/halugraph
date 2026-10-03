@@ -1,0 +1,41 @@
+; requirements.nsh — rendered at the build (scripts/package.mjs, through packaging/windows/render.mjs
+; `renderRequirementsNsh`) from packaging/windows/requirements.nsh.in: spec §14.9 Templates. Every value is an
+; nsisString, unfilled: the installer fills <B>, <path> and <name> at run time (WordReplace).
+!define HLG_RELEASE @@HLG_RELEASE@@
+!define HLG_ORIGIN @@HLG_ORIGIN@@
+!define HLG_NODE_MIN @@HLG_NODE_MIN@@
+; the texts of §14.4 the installer and the uninstaller show, and two of §14.5 (the needs page)
+!define HLG_TEXT_installWelcome @@HLG_TEXT_installWelcome@@
+!define HLG_TEXT_installNeedsNote @@HLG_TEXT_installNeedsNote@@
+!define HLG_TEXT_installDesktopIcon @@HLG_TEXT_installDesktopIcon@@
+!define HLG_TEXT_installOpenNow @@HLG_TEXT_installOpenNow@@
+!define HLG_TEXT_installPathNote @@HLG_TEXT_installPathNote@@
+!define HLG_TEXT_installForeign @@HLG_TEXT_installForeign@@
+!define HLG_TEXT_installBaseRefused @@HLG_TEXT_installBaseRefused@@
+!define HLG_TEXT_installNeedsHeading @@HLG_TEXT_installNeedsHeading@@
+!define HLG_TEXT_uninstallConfirmWindows @@HLG_TEXT_uninstallConfirmWindows@@
+!define HLG_TEXT_uninstallInTerminal @@HLG_TEXT_uninstallInTerminal@@
+!define HLG_TEXT_uninstallKeptProject @@HLG_TEXT_uninstallKeptProject@@
+!define HLG_TEXT_uninstallInUse @@HLG_TEXT_uninstallInUse@@
+!define HLG_TEXT_uninstallLeftovers @@HLG_TEXT_uninstallLeftovers@@
+!define HLG_TEXT_uninstallDone @@HLG_TEXT_uninstallDone@@
+!define HLG_TEXT_getLink @@HLG_TEXT_getLink@@
+!define HLG_TEXT_checkAgain @@HLG_TEXT_checkAgain@@
+; the needs page's rows (§14.2 labels)
+!define HLG_ROW_node_LABEL @@HLG_ROW_node_LABEL@@
+!define HLG_ROW_git_LABEL @@HLG_ROW_git_LABEL@@
+!define HLG_ROW_python_LABEL @@HLG_ROW_python_LABEL@@
+!define HLG_ROW_agent_LABEL @@HLG_ROW_agent_LABEL@@
+; each dependency's name and Windows link (§14.2)
+!define HLG_NAME_node @@HLG_NAME_node@@
+!define HLG_NAME_git @@HLG_NAME_git@@
+!define HLG_NAME_python @@HLG_NAME_python@@
+!define HLG_NAME_claude @@HLG_NAME_claude@@
+!define HLG_NAME_codex @@HLG_NAME_codex@@
+!define HLG_NAME_opencode @@HLG_NAME_opencode@@
+!define HLG_LINK_node @@HLG_LINK_node@@
+!define HLG_LINK_git @@HLG_LINK_git@@
+!define HLG_LINK_python @@HLG_LINK_python@@
+!define HLG_LINK_claude @@HLG_LINK_claude@@
+!define HLG_LINK_codex @@HLG_LINK_codex@@
+!define HLG_LINK_opencode @@HLG_LINK_opencode@@

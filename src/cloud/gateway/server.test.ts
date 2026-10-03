@@ -15,8 +15,10 @@ import { createSessionStore } from '../auth/sessions';
 import { DASH_HTML, INDEX_HTML, TOKEN, cloudConfig, closedWith, ogHash, ogPng, openWs, request, startKit, type Answer, type Kit } from './serverTestKit';
 import { INERT_GITHUB } from '../config';
 import { makeRng } from '../../shared/testHelpers';
-import { PUBLIC_PAGE_CSP } from './csp';
-import { NOINDEX, ogImagePath, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, sitemapXml } from './site';
+import { inlineScriptHashes, PUBLIC_PAGE_CSP } from './csp';
+import { downloadsDataBlock, NOINDEX, ogImagePath, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, sitemapXml } from './site';
+import { REALISTIC_PACKAGE_SIZES, testReleaseKey, writeTestDownloads, type TestDownloads } from './downloadsTestKit';
+import { MACOS_PREVIEW, parseDownloadsBlock } from '../../shared/desktop';
 import { APPLE_TOUCH_ICON_PNG_BASE64, FAVICON_ICO_BASE64, SITE_ICON_SVG } from './siteIconData';
 
 const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
@@ -544,10 +546,13 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
     expect(await runGateway(['--help'], io)).toBe(0);
     expect(out.join('\n')).toMatch(/--config/);
     expect(out.join('\n')).toMatch(/--og-dir <dir> +the link-preview pictures/);
+    expect(out.join('\n')).toMatch(/--downloads-dir <dir> +the desktop packages and their signed latest\.json \(default <app>\/dist\/downloads; none from the sources\)/);
     expect(await runGateway(['--bogus'], io)).toBe(2);
     expect(await runGateway(['--config'], io)).toBe(2);
     expect(await runGateway(['--og-dir'], io)).toBe(2);
     expect(err.join('\n')).toMatch(/--og-dir needs a value/);
+    expect(await runGateway(['--downloads-dir'], io)).toBe(2);
+    expect(err.join('\n')).toMatch(/--downloads-dir needs a value/);
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg run gw ü-'));
     try {
       expect(await runGateway(['--config', path.join(dir, 'missing.yaml')], io)).toBe(1);
@@ -586,7 +591,10 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
       const png = ogPng(1200, 630, 7);
       await fs.mkdir(ogDir);
       await fs.writeFile(path.join(ogDir, 'editor.png'), png);
-      const done = runGateway(['--config', path.join(dir, 'cloud.yaml'), '--ui-dir', ui, '--dashboard-dir', path.join(dir, 'no dash'), '--og-dir', ogDir], { stdout: (l) => out.push(l), stderr: (l) => out.push(l), env, stopSignal });
+      // (installers) --downloads-dir with a test-key set: trusted through HALUGRAPH_UPDATE_KEYS of the given environment
+      const dl = await writeTestDownloads(path.join(dir, 'downloads ✨'));
+      env.HALUGRAPH_UPDATE_KEYS = dl.key.key.publicKey;
+      const done = runGateway(['--config', path.join(dir, 'cloud.yaml'), '--ui-dir', ui, '--dashboard-dir', path.join(dir, 'no dash'), '--og-dir', ogDir, '--downloads-dir', dl.dir], { stdout: (l) => out.push(l), stderr: (l) => out.push(l), env, stopSignal });
       await expect.poll(() => out.find((l) => l.includes('listening on'))).toBeTruthy();
       const url = /— (http:\/\/hlg\.localhost:\d+)/.exec(out.find((l) => l.includes('listening on'))!)![1];
       const port = Number(new URL(url).port);
@@ -609,6 +617,10 @@ describe.skipIf(process.platform === 'win32')('runGateway — cloud mode is Linu
       expect((await get(ogPath)).status).toBe(200);
       expect((await get('/')).body).toContain(`${url}${ogPath}`);
       expect((await get('/robots.txt')).body).toContain(`Sitemap: ${url}/sitemap.xml\n`);
+      // the downloads given with --downloads-dir
+      expect((await get('/install.sh')).body).toBe(dl.files[4].bytes.toString('utf8'));
+      expect((await get('/')).body).toContain(`<code class="cmd">curl -fsSL ${url.replace('://', '://<wbr>')}<wbr>/install.sh | sh</code>`);
+      expect(out.filter((l) => /download/i.test(l))).toEqual([]);
       // a preview without the owner's preview cookie (spec §13.7 Preview access): the same 401 for every id, no lookup
       const anon = await get('/', 'zzzzzzzzzzzzzzzz.hlgpv.localhost:' + port);
       expect(anon.status).toBe(401);
@@ -1431,5 +1443,267 @@ describe.skipIf(process.platform === 'win32')('the password-mode sign-in page\'s
 
   it('robots.txt allows /_/signin in password mode', async () => {
     expect((await request(k, { path: '/robots.txt' })).text).toBe(robotsTxt({ publicUrl: 'https://halugraph.test', auth: 'password' }));
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('(installers) the downloads (spec §13.14 Downloads, What is public) — cloud mode is Linux-only (spec §13)', () => {
+  const P = 'https://halugraph.test';
+  let root: string;
+  let t: TestDownloads;
+  let k: Kit;
+  beforeAll(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg gw downloads ü-'));
+    t = await writeTestDownloads(path.join(root, 'downloads ✨'), { sizes: REALISTIC_PACKAGE_SIZES });
+    k = await startKit({ modules: [testModule], downloadsDir: t.dir, downloadKeys: [t.key.key] });
+  });
+  afterAll(async () => {
+    await k.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  beforeEach(() => {
+    k.sup.seen.length = 0;
+    k.rateRefuse.clear();
+  });
+
+  const pkg = (kind: string) => t.files.find((f) => f.kind === kind)!;
+  const dlPath = (f: { sha256: string; name: string }) => `/_/dl/${f.sha256.slice(0, 16)}/${f.name}`;
+  const rows = () => [
+    { path: '/install.sh', body: pkg('install-sh').bytes, headers: { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'inline', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } },
+    { path: '/_/dl/latest.json', body: t.manifestBytes, headers: { 'content-type': 'application/json', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } },
+    { path: '/_/dl/latest.json.sig', body: Buffer.from(t.signature!), headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } },
+    ...['windows-setup', 'windows', 'macos', 'linux'].map((kind) => ({
+      path: dlPath(pkg(kind)),
+      body: pkg(kind).bytes,
+      headers: {
+        'content-type': kind === 'windows-setup' ? 'application/vnd.microsoft.portable-executable' : 'application/gzip',
+        'content-disposition': `attachment; filename="${pkg(kind).name}"`,
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'public, max-age=31536000, immutable',
+      },
+    })),
+  ];
+
+  it('every row of the Answers table: its type and headers, content-length, noindex, HSTS, no cookie; no session is read', async () => {
+    const before = k.sessions.calls.get;
+    for (const row of rows()) {
+      const r = await request(k, { path: row.path });
+      expect([row.path, r.status, r.body.equals(row.body)]).toEqual([row.path, 200, true]);
+      expect(without(r.headers), row.path).toEqual({
+        ...row.headers,
+        'content-length': String(row.body.length),
+        'x-robots-tag': NOINDEX,
+        'strict-transport-security': 'max-age=31536000; includeSubDomains',
+      });
+    }
+    expect(k.sessions.calls.get).toBe(before);
+    expect(k.sup.seen).toEqual([]);
+  });
+
+  it('/_/download: the page (no script, PUBLIC_PAGE_CSP, noindex, no-store), the same signed in or out; it lists every file with its SHA-256', async () => {
+    const out = await request(k, { path: '/_/download' });
+    const inn = await request(k, { path: '/_/download', cookie: 'anna-cookie' });
+    expect([out.status, inn.status]).toEqual([200, 200]);
+    expect(inn.text).toBe(out.text);
+    expect(out.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(out.headers['content-security-policy']).toBe(PUBLIC_PAGE_CSP);
+    expect(out.headers['x-robots-tag']).toBe(NOINDEX);
+    expect(out.headers['cache-control']).toBe('no-store');
+    expect(out.text).not.toMatch(/<script/i);
+    for (const f of t.files) expect(out.text, f.name).toContain(f.sha256);
+    expect(out.text).toContain(`<a href="${dlPath(pkg('windows-setup'))}" download>${pkg('windows-setup').name}</a>`);
+    expect(out.text).toContain('Files of 0.7.0-abc1234');
+  });
+
+  it('HEAD: the same headers, no body; the query is ignored; another method → 405 Allow: GET, HEAD', async () => {
+    for (const row of [...rows(), { path: '/_/download', body: null }]) {
+      const get = await request(k, { path: row.path });
+      const head = await request(k, { method: 'HEAD', path: row.path });
+      expect([row.path, head.status, head.body.length]).toEqual([row.path, 200, 0]);
+      expect(without(head.headers), row.path).toEqual(without(get.headers));
+      const q = await request(k, { path: `${row.path}?utm_source=readme` });
+      expect([row.path, q.status, q.body.equals(get.body)]).toEqual([row.path, 200, true]);
+      const post = await request(k, { method: 'POST', path: row.path, headers: { origin: k.origin, 'content-type': 'application/json' }, body: '{}' });
+      expect([row.path, post.status, post.headers.allow]).toEqual([row.path, 405, 'GET, HEAD']);
+    }
+  });
+
+  it('a link from another site downloads (Fetch Metadata: a public file), a POST from there is still refused', async () => {
+    const setup = dlPath(pkg('windows-setup'));
+    for (const h of [
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+      { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'empty' },
+      { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+    ]) {
+      const r = await request(k, { path: setup, headers: h });
+      expect([h['sec-fetch-mode'], r.status, r.body.equals(pkg('windows-setup').bytes)]).toEqual([h['sec-fetch-mode'], 200, true]);
+      expect((await request(k, { path: '/install.sh', headers: h })).status).toBe(200);
+    }
+    const post = await request(k, { method: 'POST', path: setup, headers: { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example', 'content-type': 'application/json' }, body: '{}' });
+    expect(post.status).toBe(403);
+  });
+
+  it('any other path under /_/dl/ → 302 /_/download, no-store (an older release\'s file, another hash, install.sh by hash)', async () => {
+    for (const p of [`/_/dl/0000000000000000/${pkg('linux').name}`, '/_/dl/0123456789abcdef/halugraph-0.6.0-0ld0000-linux.tar.gz', dlPath(pkg('install-sh')), '/_/dl/nothing']) {
+      const r = await request(k, { path: p });
+      expect([p, r.status, r.headers.location, r.headers['cache-control']]).toEqual([p, 302, '/_/download', 'no-store']);
+      expect(r.body.length).toBe(0);
+    }
+  });
+
+  it('the landing page shows the downloads, and its Windows link serves the bytes the manifest names', async () => {
+    const r = await request(k, { path: '/' });
+    expect(r.status).toBe(200);
+    expect(r.headers['content-security-policy']).toBe(PUBLIC_PAGE_CSP);
+    expect(r.text).toContain('<section class="downloads" aria-labelledby="dl">');
+    expect(r.text).toContain(`<code class="cmd">curl -fsSL ${P.replace('://', '://<wbr>')}<wbr>/install.sh | sh</code>`);
+    expect(r.text).toContain('Windows 10 / 11 · 3.4 MB · installs for your user, no admin rights');
+    const href = /<a class="button" href="([^"]+)" download>/.exec(r.text)![1];
+    const manifest = JSON.parse(t.manifestBytes.toString('utf8')) as { files: { kind: string; sha256: string; size: number }[] };
+    const setup = manifest.files.find((f) => f.kind === 'windows-setup')!;
+    const got = await request(k, { path: href });
+    expect([got.status, got.body.length, createHash('sha256').update(got.body).digest('hex')]).toEqual([200, setup.size, setup.sha256]);
+    expect(r.text.indexOf('class="downloads"')).toBeLessThan(r.text.indexOf('<p class="or">'));
+    expect(r.text.indexOf('<p class="or">')).toBeLessThan(r.text.indexOf('<p class="cta">'));
+  });
+
+  it('nothing to say on a good start; the default folder is named in no log line', () => {
+    expect(k.logs.filter((l) => /download/i.test(l))).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('(installers) the downloads refused or absent (spec §13.14 Downloads) — cloud mode is Linux-only (spec §13)', () => {
+  let root: string;
+  beforeAll(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg gw no downloads ü-'));
+  });
+  afterAll(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const PATHS = ['/_/download', '/install.sh', '/_/dl/latest.json', '/_/dl/latest.json.sig', '/_/dl/0123456789abcdef/halugraph-0.7.0-abc1234-windows-setup.exe', '/_/dl/x'];
+
+  async function expectNone(k: Kit, t: TestDownloads | null) {
+    for (const p of [...PATHS, ...(t ? t.files.map((f) => `/_/dl/${f.sha256.slice(0, 16)}/${f.name}`) : [])]) {
+      const r = await request(k, { path: p });
+      expect([p, r.status]).toEqual([p, 404]);
+      expect(r.headers['x-robots-tag'], p).toBe(NOINDEX);
+      expect(r.text, p).toContain('There is nothing here.');
+    }
+    const l = await request(k, { path: '/' });
+    expect(l.text).not.toMatch(/class="downloads"|class="or"|install\.sh|\/_\/download/);
+  }
+
+  it('none from the sources (no --downloads-dir): exactly today\'s pages, no log line', async () => {
+    const k = await startKit({});
+    try {
+      await expectNone(k, null);
+      expect(k.logs.filter((l) => /download/i.test(l))).toEqual([]);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('a refused folder (a key that is not trusted): the reason in the log, nothing served, the landing page as without', async () => {
+    const t = await writeTestDownloads(path.join(root, 'untrusted'), { signWith: testReleaseKey('a key nobody trusts') });
+    const k = await startKit({ downloadsDir: t.dir, downloadKeys: [t.key.key] });
+    try {
+      expect(k.logs).toContainEqual(`gateway: no downloads (signed with an unknown key ${testReleaseKey('a key nobody trusts').key.id})`);
+      await expectNone(k, t);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('a damaged file: the reason in the log; a missing folder that was named: the reason', async () => {
+    const t = await writeTestDownloads(path.join(root, 'damaged'));
+    await fs.writeFile(path.join(t.dir, t.files[3].name), 'short');
+    const k = await startKit({ downloadsDir: t.dir, downloadKeys: [t.key.key] });
+    try {
+      expect(k.logs).toContainEqual(`gateway: no downloads (${t.files[3].name} has 5 bytes, the manifest says ${t.files[3].size})`);
+      await expectNone(k, t);
+    } finally {
+      await k.close();
+    }
+    const missing = path.join(root, 'no such ✨ folder');
+    const k2 = await startKit({ downloadsDir: missing, downloadKeys: [t.key.key] });
+    try {
+      expect(k2.logs).toContainEqual(`gateway: no downloads (the folder ${missing} does not exist)`);
+    } finally {
+      await k2.close();
+    }
+  });
+
+  it('the keys by default: RELEASE_KEYS, plus HALUGRAPH_UPDATE_KEYS from the sources (the gateway runs from them here)', async () => {
+    const t = await writeTestDownloads(path.join(root, 'by env'));
+    const k = await startKit({ downloadsDir: t.dir, env: { HALUGRAPH_UPDATE_KEYS: t.key.key.publicKey } });
+    try {
+      expect(k.logs.filter((l) => /download/i.test(l))).toEqual([]);
+      expect((await request(k, { path: '/install.sh' })).status).toBe(200);
+    } finally {
+      await k.close();
+    }
+    const k2 = await startKit({ downloadsDir: t.dir, env: {} });
+    try {
+      expect(k2.logs).toContainEqual(`gateway: no downloads (signed with an unknown key ${t.key.key.id})`);
+    } finally {
+      await k2.close();
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('(installers) the password sign-in page\'s data block (spec §13.14 The sign-in page) — cloud mode is Linux-only (spec §13)', () => {
+  const REAL_DASH = fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'index.html'), 'utf8');
+  let root: string;
+  let t: TestDownloads;
+  let k: Kit;
+  let plain: Kit;
+  beforeAll(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'hlg gw signin dl ü-'));
+    t = await writeTestDownloads(path.join(root, 'downloads'));
+    const pw = { config: { auth: 'password' as const, github: { ...INERT_GITHUB } }, defaultDeps: ['github' as const], dashHtml: await REAL_DASH };
+    k = await startKit({ ...pw, downloadsDir: t.dir, downloadKeys: [t.key.key] });
+    plain = await startKit(pw);
+  });
+  afterAll(async () => {
+    await k.close();
+    await plain.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const hashesOf = (r: Answer) => String(r.headers['content-security-policy']).match(/'sha256-[^']+'/g) ?? [];
+  const block = () => {
+    const setup = t.files[0];
+    return downloadsDataBlock({ windows: { href: `/_/dl/${setup.sha256.slice(0, 16)}/${setup.name}`, size: setup.size }, installSh: 'https://halugraph.test/install.sh', all: '/_/download', macosPreview: MACOS_PREVIEW });
+  };
+
+  it('once, right after the share tags; the share tags still right after <meta charset>', async () => {
+    const r = await request(k, { path: '/_/signin?return=%2F' });
+    expect(r.status).toBe(200);
+    const charset = '<meta charset="UTF-8" />';
+    const tags = shareTags({ publicUrl: 'https://halugraph.test', ogImageUrl: null, page: 'signin' });
+    expect(r.text).toContain(`${charset}${tags}\n${block()}`);
+    expect(r.text.split('id="hlg-downloads"')).toHaveLength(2);
+    // what the page reads back is a DownloadsBlock
+    const json = /<script type="application\/json" id="hlg-downloads">([^<]*)<\/script>/.exec(r.text)![1];
+    expect(parseDownloadsBlock(JSON.parse(json))).not.toBeNull();
+  });
+
+  it('the CSP is computed after the injection: inlineScriptHashes of the final page, one hash more than without', async () => {
+    const withDl = await request(k, { path: '/_/signin' });
+    const without_ = await request(plain, { path: '/_/signin' });
+    expect(hashesOf(withDl)).toEqual(inlineScriptHashes(withDl.text));
+    expect(hashesOf(withDl)).toHaveLength(hashesOf(without_).length + 1);
+    expect(hashesOf(withDl)).toEqual(expect.arrayContaining(hashesOf(without_)));
+    // without downloads the sign-in page is exactly as before: no block
+    expect(without_.text).not.toContain('hlg-downloads');
+  });
+
+  it('the dashboard pages carry the same block (the account card\'s link to /_/download shows only with downloads), hashed the same way', async () => {
+    const dash = await request(k, { path: '/skmp/', cookie: 'skmp-cookie' });
+    expect(dash.status).toBe(200);
+    expect(dash.text.split('id="hlg-downloads"')).toHaveLength(2);
+    expect(dash.text).toContain(block());
+    expect(dash.text).not.toContain('og:title');
+    expect(hashesOf(dash)).toEqual(inlineScriptHashes(dash.text));
+    const plainDash = await request(plain, { path: '/skmp/', cookie: 'skmp-cookie' });
+    expect(plainDash.text).not.toContain('hlg-downloads');
   });
 });

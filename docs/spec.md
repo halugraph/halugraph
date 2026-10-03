@@ -13,6 +13,9 @@
 > backend, a fake GitHub); its first deployment on ornio and the opt-in Docker / loop / network suites are
 > still to come (§13.11, §13.12). Some tables and texts are **parsed by tests** (§3.4, §4, §4.3,
 > §6.1, §6.2, §6.5 — see §9.1): keep their shape.
+> *(installers)* Desktop packages (§14: a Windows installer, a one-line install for Linux and macOS, a desktop
+> entry with a folder picker, signed automatic updates, downloads on halugraph.com) are implemented and tested on
+> Linux; the first release with them is pending (the owner's signing key, the manual Windows check, §14.10).
 
 ## 1. Vision
 
@@ -552,10 +555,16 @@ template test checks this with a rendered-size model.
 ### 5.1 CLI (`bin/halugraph.js` → `src/server/cli.ts`)
 
 ```
-halugraph [path] [options]          init (if needed) + start the server for the project at path (default ".")
+halugraph [path] [options]          init (if needed) + start the server for the project at path; without a path:
+                                    the project this folder is in, else choose a folder (§14.5)
 halugraph init [path] [--name N] [--description D]    init only, no server
 halugraph list [--json]             list running instances (from the registry)
-halugraph stop [path]               stop the instance for that project
+halugraph stop [path | --all [--app-under <dir>]]
+                                    stop the instance for that project (without a path: the project this folder
+                                    is in), or every running one (only those running from inside <dir>)
+halugraph check [--json]            (installers) what halugraph needs on this computer (§14.2)
+halugraph update [--on | --off]     (installers) update an installed copy now, or turn automatic updates on / off (§14.7)
+halugraph uninstall [--yes]         (installers) remove an installed copy (§14.3, §14.4)
 halugraph --version | --help        (also -v / -h, and bare `halugraph version` / `halugraph help`)
 options: --port <n> (default 4747; auto-increments up to +20 when busy unless given explicitly; 0 = ephemeral)
          --preview-port <n> (the preview origin, §5.3; default: the first free port after --port)
@@ -566,14 +575,22 @@ options: --port <n> (default 4747; auto-increments up to +20 when busy unless gi
          --max-attachment-mb <n> (M3: largest file that can be attached to a node, in MB; default 50)
          --no-terminal (M5: no terminals in the web UI, §11.4)
          --allow-remote-terminal (M5: terminals although --host is reachable from other machines; warns)
+         --desktop (installers: what the desktop launchers pass — choose a folder, open the browser, show errors
+                    in a window, stop when idle; §14.5)
 env: HALUGRAPH_HOME (default ~/.halugraph), HALUGRAPH_PORT (counts as an explicit port),
      HALUGRAPH_PREVIEW_PORT (like --preview-port), HALUGRAPH_POLL (1/true/yes/on or 0/false/no/off, any
      case; empty = auto; anything else → usage error; --poll / --no-poll win), HALUGRAPH_UI_DIR,
      HALUGRAPH_MAX_ATTACHMENT_MB (M3: like --max-attachment-mb; the flag wins; empty = not set),
      HALUGRAPH_NO_TERMINAL (M5: 1/true/yes/on = --no-terminal; 0/false/no/off or empty = not set; any
      case; anything else → usage error), HALUGRAPH_AGENT_PATH (M5, tests: a PATH used only to FIND claude /
-     codex / opencode, §11.6)
+     codex / opencode, §11.6), HALUGRAPH_NO_UPDATE (installers: 1/true/yes/on = no automatic update check;
+     every test world sets it), HALUGRAPH_DIALOGS (installers, tests: none = no native dialogs, or a program
+     that stands in for them), HALUGRAPH_UPDATE_URL / HALUGRAPH_UPDATE_KEYS (installers: test-key packages
+     only, §14.7)
 ```
+
+*(installers)* `--detach` (the POSIX launchers, §14.4) and `update --auto` (§14.7) are internal and not listed.
+`--desktop --no-open` is accepted: `--no-open` wins (tests).
 
 *(M5)* Terminals (§11.4) are on by default when the server listens on loopback only. `--no-terminal` (or
 `HALUGRAPH_NO_TERMINAL=1`; either one turns them off) wins over everything. With a non-loopback `--host`
@@ -611,9 +628,25 @@ searches (main port +1 … +20, the preview port) skip them without counting the
 explicit `--port` / `--preview-port` inside one is a startup error whose hint names that `netsh` command.
 On POSIX an EACCES is a privileged port and stays an error (“Use a port above 1024”).
 
-`init`, `list` and `stop` are commands only as the first word; a folder with such a name is `./init`.
+`init`, `list`, `stop` and *(installers)* `check`, `update` and `uninstall` are commands only as the first word; a
+folder with such a name is `./init`.
 Bare `help` / `version` print help / version instead of creating a project folder of that name (`./help`
 does that). Options are parsed strictly (unknown option → usage error, exit 1).
+
+*(installers)* **Without a path** `halugraph` starts the project the current folder is in: the folder itself or the
+nearest parent with `.hlg`, searched as §14.5's rule 3 searches (`projectContaining`; never the home folder or a
+file-system root). When there is none, it does not initialize the current folder (it would commit every file in
+it): it opens the folder picker of §14.5, and without a picker it prints `noProjectHere` (§14.5 Texts) on stderr
+and exits 1. An explicit path, `.` included, initializes as before. A no-path start never starts a project rooted
+at the home folder or a file-system root (§14.5 rule 2); `halugraph ~` still opens a project there, explicitly, but
+never initializes one (below). `halugraph stop`
+without a path stops the project the current folder is in, found the same way except that the home folder and a
+file-system root are looked at too, since stopping initializes and commits nothing (`includeHomeAndRoot`); with none
+it prints `stopNoProject` and exits 1. The search never adopts a project another user could have planted: it stops
+at a folder writable by everyone or owned by someone else (POSIX), and on Windows goes above the current folder only
+inside the home folder (§14.5 rule 3). (Decided
+on 2026-10-03: `NO_PATH_INSIDE_PROJECT = 'start'` and `STOP_NO_PATH = 'project'` in `src/shared/desktop.ts`; the
+alternatives — always the picker, and `stop` meaning `.` — are one-line changes.)
 
 On successful start it prints (the e2e tests parse the second line):
 
@@ -653,6 +686,14 @@ i.e. `halugraph stop`) ends with `halugraph: stopped`. The lines are
 printed only once the server is fully started (listening, watcher ready, instance.json and registry
 written).
 
+* *(installers)* `halugraph [path]` and `halugraph init [path]` refuse to **initialize** a project inside an
+  install folder of §14 (a folder that holds `current` and an `install.json` with `installer`, found by walking up
+  from the path; `insideInstallFolder`) or inside `$HALUGRAPH_HOME`, nor in a folder that holds the home folder,
+  `$HALUGRAPH_HOME` or the default install folder (`installPaths`; the home folder itself included — its first commit
+  would take all of them), with `refusedOther` of §14.5 (`halugraph does
+  not make <path> a project. Choose or create a folder for the project.`; a `StartupError`, exit 1; `initRefusal`
+  in `src/server/desktop/install.ts`). An existing project there still opens. The uninstallers delete an allow
+  list inside those folders (§14.3, §14.4), and this keeps a new project out of them on every start path.
 * `halugraph init` prints what it created, `halugraph: created a git repository for it` / `halugraph:
   committed <sha7> "halugraph: initialize project"` when applicable, and `Start it with:  halugraph <root>`
   — *(M4)* the root quoted for the user's shell when needed (POSIX / Git Bash `'…'`, cmd.exe `"…"` with `%`
@@ -661,7 +702,22 @@ written).
   instances`); `--json` prints the instance records.
 * `halugraph stop` sends `POST /api/shutdown`, waits ≤ 5 s for the process / instance.json to go and prints
   `halugraph: stopped <root> (pid <pid>)`; with nothing running it prints `halugraph: not running for
-  <root>` and exits 1.
+  <root>` and exits 1. *(installers)* `--all` stops every live instance of the registry (§5.2) in parallel, one
+  line each, and prints `stopAllNothing` (§14.5 Texts) when there is none; exit 0, or 1 when one of them did not
+  stop within 5 s or could not be reached. With `--app-under
+  <dir>` it stops only instances whose `app` (§5.2) lies inside `<dir>` (both canonical, compared by the platform's
+  rules: a `<B>` behind a symbolic link matches), and names each other one it left running
+  (`stopAllLeft`; instances without `app` included) — the uninstallers use it, because the registry is shared with
+  checkouts and other installs. With nothing inside `<dir>` it prints `stopAllNothing`, then the ones it left.
+* *(installers)* `halugraph check [--json]` prints what halugraph needs and what is missing, with the official
+  links (§14.2); exit 1 when a required one is missing.
+* *(installers)* `halugraph update` and `halugraph uninstall` work in an installed copy only (§14.7); elsewhere
+  they print `notInstalledUpdate` / `notInstalledUninstall` (§14.5 Texts) and exit 1. The installed launchers run
+  `uninstall` without Node (§14.3, §14.4), and refuse it inside halugraph's own terminal on Windows (POSIX runs it
+  detached there). Node's own `uninstall` in an installed copy (`node <B>/versions/<R>/bin/halugraph.js uninstall`)
+  hands over to the install's uninstaller with the same rules: POSIX `sh <B>/uninstall.sh [--yes]`, Windows — after
+  the same `TERM_PROGRAM` refusal (`uninstallInTerminal`) — `<B>\uninstall.exe` (`/S` with `--yes`), stdio inherited,
+  and exits with its exit code.
 * **Signals**: the first SIGINT / SIGTERM / SIGHUP stops gracefully; further signals within 1 s are the
   same Ctrl+C delivered twice (terminal process group + a forwarding parent such as npm or
   `scripts/dev.mjs`) and are ignored; a later one forces exit 1. *(M2)* The handlers are installed
@@ -679,20 +735,30 @@ written).
   command path may be double-quoted (`"C:\Program Files\…\firefox.exe" --new-window %s`). For cmd.exe
   the URL's `& | < > ^` are escaped with `^` and *(M4)* every `%` becomes `%^`, so `%NAME%` never expands.
 * `bin/halugraph.js` runs the bundled `dist/server/cli.mjs` when it exists, else the TypeScript sources
-  through tsx (`HALUGRAPH_FROM_SOURCE=1` forces the sources). *(M4)* `bin/halugraph.cmd` (CRLF) runs
+  through tsx (`HALUGRAPH_FROM_SOURCE=1` forces the sources). *(installers)* Before anything else it checks
+  `process.versions.node`: below 22 it prints `nodeTooOldCli` (§14.5 Texts) and exits 1. So that this check runs
+  on old Node, the file has no top-level `await` and no syntax newer than Node 12.17 understands (no `?.`, `??` or
+  class fields); it loads the rest with `import()` (`scripts/bin-entry.test.ts` compiles it with esbuild for
+  `node12.17` and for `esnext`: any difference is syntax newer than Node 12.17). Below 12.17 only
+  the launchers' own `node -e` checks speak (§14.3, §14.4). *(M4)* `bin/halugraph.cmd` (CRLF) runs
   `node "%~dp0halugraph.js" %*` for cmd.exe / PowerShell and passes the exit code through (exit 1 with a
   hint when `node` is not on the PATH); Git Bash runs `node bin/halugraph.js`. The self-contained server
   bundle runs on Windows Node, also one built on Linux (`scripts.test.ts` runs the bundle and the `.cmd`
   from an installed folder with a space and unicode in its path on Windows).
 
-Exit codes: 0 normal shutdown, 1 usage/startup error (also `stop` when nothing is running), 3 already
+Exit codes: 0 normal shutdown, 1 usage/startup error (also `stop` when nothing is running, *(installers)* a
+cancelled folder picker, `check` with a required dependency missing, a failed `update`), 3 already
 running for this project (prints `halugraph: already running for <root> at <url> (pid <pid>)` on stderr and,
 when `--open` applies, opens the browser at the running instance).
 
 ### 5.2 Instances — one per project, many per machine
 
-* `util/instance.json`: `{pid, root, url, host, port, previewPort, socket, version, startedAt}`
-  (`previewPort` *(M2)*; `null` in files of older servers).
+* `util/instance.json`: `{pid, root, url, host, port, previewPort, socket, version, startedAt, app}`
+  (`previewPort` *(M2)*; `null` in files of older servers; *(installers)* `app` = the folder the server's code runs
+  from — the one holding `bin/halugraph.js`, `dist/` and `templates/`, an installed copy's `<B>/versions/<R>` —, as
+  its canonical path (`canonicalRoot`, §10; `appDir` in `src/server/desktop/install.ts`); the updater never removes
+  a version folder a live instance runs from, §14.7, and `stop --all --app-under` selects by it; absent in older
+  files).
 * On start: if instance.json exists, its pid is alive and `GET /api/project` on its url answers with the
   same root within 1 s → already running (exit 3). Otherwise stale: delete instance.json and the socket file.
   *(M2)* The probe only ever contacts **this machine** (`isLocalUrl`): `localhost`, loopback / unspecified
@@ -858,7 +924,8 @@ contract left open are given here.
 
 | Method & path | Who | Semantics → response |
 |---|---|---|
-| `GET /api/project` | any | ProjectInfo (*(M4)* with `platform` = the server's `process.platform`, as in every ProjectInfo: the state, the WebSocket state, the `hello` answer) |
+| `GET /api/project` | any | ProjectInfo (*(M4)* with `platform` = the server's `process.platform`, as in every ProjectInfo: the state, the WebSocket state, the `hello` answer); *(installers)* `install?` — `InstallInfo` for an installed copy (§14.7) |
+| `GET /api/dependencies[?refresh=1]` | any | *(installers, §14.2)* `DependencyReport`: what halugraph needs on this computer; computed once per server start, again with `refresh=1`; local mode only (hosted: 404) |
 | `GET /api/state` | UI | full ServerState (refreshes the cached HEAD first; *(M3)* with `assets`, re-listed first) |
 | `GET /api/all` | UI | `hlg` + every graph + node type (parsed + text + diagnostics); `.hlg` defaults when missing; *(M3)* `assets` |
 | `GET /api/graphs`, `GET /api/nodes` | any | `{graphs: EntryInfo[]}` / `{nodes: (EntryInfo & {category})[]}` (sorted by name) |
@@ -2931,6 +2998,12 @@ per-node upload rows with cancel.
   three-step “How halugraph works”, an examples gallery with SVG thumbnails, the agent status or connect
   card (*(M5)* the agent launcher; a connected agent's box has **Open its terminal**; *(M6)* and the
   **Connected via …** line of the Agent panel) and the five most recent compiles.
+  *(installers)* A **Missing on this computer** card above the agent box when `GET /api/dependencies` reports a
+  required row or the agent row missing (§14.2): one row per item — the label; under it the row's problem (Git
+  Bash), `<found> is too old` (the report's detail without its link) or why it is needed; its **Get …** links
+  (`getLink`: `Get Node.js` …, for the agent row `Get Claude Code`, `Get Codex`, `Get OpenCode`; https only, in a new
+  tab) — and **Check again** (`?refresh=1`); never in cloud mode. In an installed copy the footer shows `footerAuto`
+  (or `footerOff`, §14.7 Texts) and a pending update as an info toast (`updateReady`), at most once per page load.
 * **Node type editor** (`node:<name>`): header (icon tile, name, description, category and usage-count
   chips, Unsaved / New, undo / redo, a split “Add to <graph>” button, ⋯ Rename / Duplicate / Copy YAML /
   Discard / Delete — the built-in types cannot be deleted, case-only names are refused). **Definition**
@@ -3009,6 +3082,13 @@ Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Sh
   compile (targets the running compile, else the newest queued one), Run → Open preview in new tab,
   Run → Turn preview off / on, Run → Message the agent…, Run → Clear agent problems, View → one entry per panel, View → Toggle light /
   dark theme (also a button in the menu bar), Help → About.
+  *(installers)* File → **Stop halugraph…** (`stopMenu`; local mode only — not with `ProjectInfo.hosted`): a
+  confirmation (`stopConfirmTitle`, `stopConfirm`, `stopConfirmButton`; §14.5 Texts), then `POST /api/shutdown`;
+  the status bar then shows `stoppedStatus` instead of `Reconnecting…` (`src/ui/layout/StatusBar.tsx`). Unsaved
+  changes are saved first — the confirmation then adds `Your unsaved changes are saved first.` (`STOP_SAVES_FIRST`,
+  `src/ui/commands/stop.ts`), and a failed save stops nothing. Once stopped the item is disabled, **Start agent** and
+  `↑N` are hidden, and `stoppedStatus` names the root quoted for the user's shell; all of it clears when the
+  connection comes back (the project was started again).
 
 *(M2)* As implemented:
 
@@ -3269,6 +3349,10 @@ change to these tables needs the matching code / template change **in the same c
   verdict table (computed from the file's rules) and the merge table (the opt-in run).
 * *(OpenCode)* `src/server/mcp/waitCaps.test.ts` — §6.5: the `| client | cap |` table equals the table in
   `waitCaps.ts`'s header, row for row (the *(tags)* aside).
+* *(installers)* `src/shared/desktop.test.ts` — §14.2: the `| id | needs |` table equals `DESKTOP_DEPENDENCIES`
+  row for row (ids, names, required, minimum, why, the links and the per-OS notes); the `| key | where | text |`
+  tables of §14 (§14.4, §14.5, §14.7) together equal `DESKTOP_TEXT`, and the one of §13.14 Downloads equals
+  `DOWNLOADS_TEXT`, key for key and word for word.
 
 ### 9.2 Conventions
 
@@ -3352,6 +3436,8 @@ case-insensitive disk like Windows) but has never been run — CHANGELOG known g
 platform: Node ≥ 22, git (on Windows: Git for Windows, which also brings Git Bash) and python ≥ 3.8 for
 the agent client (on Windows from python.org; the Microsoft Store `python3` stub is skipped, see
 Launchers). Claude Code on Windows needs Git for Windows for its Bash tool.
+*(installers)* The desktop packages (§14) bundle none of these: their installers, `halugraph check` and the editor
+show what is missing with links to the official installers (§14.2).
 
 Rules for all code (everything built later — terminal M5, MCP M6 — must follow them too):
 
@@ -3434,6 +3520,15 @@ junctions → 404; §5.3).
   `root` ignoring letter case, exits on Ctrl+Break (SIGBREAK) as on end of stdin, and `relay.test.ts`
   checks every relay a test started is gone from `Win32_Process`. The e2e leftover guard records the relay's
   pid, because its command line names no path and Windows does not expose a process's environment.
+* *(installers)* **Desktop starts** (§14.3): `halugraph.exe`, a GUI-subsystem launcher, starts `node … --desktop`
+  with `CREATE_NO_WINDOW` — Node gets a hidden console that git, ConPTY and node-pty's helper inherit, so no window
+  opens — its output appended to a log file, the working folder `%USERPROFILE%`. It finds Node on its PATH, else on
+  the PATH read again from the registry; a shim's version is asked from the shim. Its other modes are the native
+  folder picker (`IFileOpenDialog`), two dialogs, the user PATH edit (`REG_EXPAND_SZ` kept, no length limit), the
+  installer's dependency checks and a shortcut reader. Its manifest declares Common-Controls 6.0 (`TaskDialog`).
+  The installed `bin\halugraph.cmd` / `bin\halugraph` (Git Bash) read `<B>\current`; the `.cmd` runs Node and
+  `exit /b` on one line, so the updater may replace it while it runs; no `.ps1` is shipped, so PowerShell's
+  execution policy never applies. Updates unpack with `%SystemRoot%\System32\tar.exe`.
 
 **Commands for the user's shell** (`src/shared/shellCommands.ts`, pure, shared by the server and the UI):
 POSIX `cd '<root>' && claude`; Windows cmd.exe `cd /d "<root>" && claude` (`%` outside the quotes as
@@ -3579,6 +3674,13 @@ Store stub (this machine's `python3` is a working Store Python; stubs exiting 90
 local Windows user against the pipe (its access rules are read from a live pipe instead); a network share
 owned by another user (git may refuse it as “dubious ownership” — add it to `safe.directory`); a machine
 with `LongPathsEnabled=0`; an interactive Git Bash (mintty) Ctrl+C.
+
+*(installers)* The desktop packages' Windows parts are to be verified on real Windows through `scripts/win-test.mjs`
+(§14.10), with every system change and `$HALUGRAPH_HOME` redirected to a test root; where no Windows machine is
+reachable those suites skip with the reason, and the owner's manual checklist on a wip build stands in. The
+browser's and SmartScreen's warnings, the picker's foreground and the Apps & features entry are checked by hand.
+The macOS parts (the `.app`, osascript, the login-shell PATH, `--detach`, Gatekeeper with `curl`) have not run
+yet, and halugraph.com labels macOS a preview until they have.
 
 ## 11. Integrated terminal & agent launcher *(M5 — implemented)*
 
@@ -4856,8 +4958,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `halugraph cloud` already starts the project in `./cloud` (§5.1). Subcommands: `gateway`, `wsd`,
   `workspace` (the supervisor), `project-server` (internal), `doctor`, `acl check [file]`,
   `users {list,revoke,rebind,retire}`, `workspaces {list,stop,stop-all}`, `volume {check,shrink}`,
-  `audit verify`, `dev` (§13.11). Every subcommand takes `--config <cloud.yaml>` (default
-  `/etc/halugraph/cloud.yaml`) except `workspace` and `project-server`.
+  `audit verify`, `dev` (§13.11), *(installers)* `downloads --check <dir> [--release <R>]` (§13.9). Every subcommand
+  takes `--config <cloud.yaml>` (default `/etc/halugraph/cloud.yaml`) except `workspace`, `project-server` and
+  *(installers)* `downloads`.
 * **The gateway** owns everything web-facing: login, the ACL, sessions, the dashboard, the UI's static files,
   the public pages (§13.14), routing, the response policy, preview hosts, operations (push, pull, import,
   workspace start), rate limits and the audit log. It runs as the system user `halugraph`, which is **not** in the `docker` group, and it
@@ -6969,12 +7072,20 @@ shared one, which any Cloudflare customer can present); WebSockets on; Rocket Lo
 Server-Side Excludes, Early Hints, Speed Brain, Always Online and Bot Fight Mode off (they rewrite HTML or
 break the CSP; Bot Fight Mode also challenges link-preview bots), and so are the features that inject scripts into
 HTML: Web Analytics' automatic setup (the RUM beacon), Zaraz and JavaScript detections (`doctor`'s `e2e-public`
-notices any of them, §13.14); a Cache Rule "bypass cache" for everything except `halugraph.com/_/ui/*`, `/_/dash/*`
-and `/_/og/*` (`/_/og/` URLs are named by their content, so caching them is always safe); the free plan's 100 MB
+notices any of them, §13.14); a Cache Rule "bypass cache" for everything except `halugraph.com/_/ui/*`, `/_/dash/*`,
+`/_/og/*` and *(installers)* `/_/dl/*` (`/_/og/` and `/_/dl/<16 hex>/` URLs are named by their content, so caching
+them is always safe; the manifest and its signature say `no-store`); the free plan's 100 MB
 request limit (hence `max_attachment_mb` ≤ 95) and 100 s response limit (hence §13.6's 95 s). Cloudflare's managed
 robots.txt and its AI-crawler settings are the owner's choice in both zones: `doctor` evaluates the robots.txt it
 gets rather than comparing it, and the preview hosts' `Disallow: /*` is longer than the managed `Allow: /`, so previews
 stay closed to crawlers also where they share the public host's zone, as on ornio (§13.14).
+
+*(installers)* **`halugraph-cloud downloads --check <dir> [--release <R>]`** reads `<dir>` exactly as the gateway
+would (§13.14 Downloads, `readDownloads`; with `--release`, the manifest must name `<R>`) and prints `downloads:
+ok — <R>, seq <n>, key <id>, <files and sizes>` (exit 0) or `downloads: refused — <reason>` (exit 1; 2 for a usage
+error). It takes no `--config` (it needs none; its usage says so) and never counts `insecure_dev`: test keys of
+`HALUGRAPH_UPDATE_KEYS` count only when it runs from the sources. `release.sh` runs the candidate release's own copy
+of it (`bin/halugraph-cloud.js`) before anything is switched (§14.9).
 
 **`halugraph-cloud doctor [--json] [--slow] [--no-probe]`** (exit 0 all pass, 2 warnings only, 1 any
 failure; every finding names its fix; checks that cannot be automated — the App's callback URL, the 150 s
@@ -7006,7 +7117,10 @@ must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its own uid
 failing `mount` and `unshare -U`.
 
 **Releases.** `npm run build` (it writes `dist/build-info.json` `{version, commit, dirty}`; `commit` is 7 hex
-or `nogit`), copy `bin dist deploy templates package.json` to the host (`halugraph init` in a workspace needs
+or `nogit`), *(installers)* then `npm run package` and, by the owner at a terminal, `npm run sign-release` (§14.9:
+`dist/downloads/` — the desktop packages, `install.sh` and the signed manifest; `release.sh` refuses a build
+without them unless the owner passes `--no-downloads`, and runs the candidate's `halugraph-cloud downloads --check`,
+so downloads the gateway would refuse never go live), copy `bin dist deploy templates package.json` to the host (`halugraph init` in a workspace needs
 `templates/`), fill in `deploy/workspace/versions.env` once (its header says how; the image build refuses
 `UNSET`), then `sudo deploy/ornio/release.sh <dir>`: copies to `/opt/halugraph/releases/<version>-<sha7>/`,
 builds `halugraph-workspace:candidate-<version>-<sha7>` natively with the pins as build arguments (cold ≈ 5–10 min, a
@@ -8460,8 +8574,9 @@ opened).
 
 ### 13.14 Public pages, search engines and link previews
 
-halugraph.com has **one public page**: the landing page. Beside it are the few files that crawlers and link previewers
-need. Everything else on the public host is private and says so.
+halugraph.com has **one indexable page**, the landing page, and *(installers)* one more public page that is not
+indexed, the downloads page `/_/download`. Beside them are the few files that crawlers and link previewers need.
+Everything else on the public host is private and says so.
 
 The public pages follow the same rules the App node gives generated apps (`templates/project/nodes/output.yaml`,
 "Sharing" and "Search engines"):
@@ -8485,6 +8600,8 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 * `<OG>` = `<P>/_/og/editor-<H>.png`; `<OG2>` = `<P>/_/og/editor-<H2>.png`;
 * `<TITLE>`, `<DESCRIPTION>` and `<ALT>` = the title, the description and the picture's alt text of the table under
   "Texts" (`SITE_TITLE`, `SITE_DESCRIPTION`, `OG_IMAGE_ALT`).
+* *(installers)* `<D>` = the downloads of the running release (Downloads, below): the files of §14.1 and their
+  `/_/dl/<16 hex>/<name>` paths, or none.
 
 #### What is public
 
@@ -8496,9 +8613,17 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 | `GET /favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark | none | `public, max-age=86400` |
 | `GET /_/og/editor-<16 hex>.png` | an editor screenshot of this release | none | `public, max-age=31536000, immutable` |
 | `GET /_/signin` (`auth: password` only) | the sign-in page with share tags, not indexable | `noindex, nofollow` | `no-store` |
+| *(installers)* `GET /_/download` | the downloads page: every file of `<D>`, size, SHA-256, what halugraph needs, updates, uninstall, what the checksums protect | `noindex, nofollow` | `no-store` |
+| *(installers)* `GET /install.sh` | the release's install script (§14.4), `text/plain; charset=utf-8` | `noindex, nofollow` | `no-store` |
+| *(installers)* `GET /_/dl/latest.json`, `/_/dl/latest.json.sig` | the manifest and its signature (§14.7, §14.8) | `noindex, nofollow` | `no-store` |
+| *(installers)* `GET /_/dl/<16 hex>/<name>` | a package of `<D>`, `content-disposition: attachment` | `noindex, nofollow` | `public, max-age=31536000, immutable` |
 
 * These answers accept GET and HEAD only, and ignore the query string.
 * `/` with an admitted session still answers 302 `/<login>/`, as before.
+* *(installers)* `/_/download` answers the same signed in or out. Any other path under `/_/dl/` (an older release's
+  file, an unknown name) answers 302 `/_/download` with `no-store`, `x-robots-tag: noindex, nofollow` and `nosniff`;
+  without downloads installed, `/_/download`,
+  `/install.sh` and `/_/dl/…` are the 404 page.
 * **Every other answer of the public host is private** (Private answers, below).
 
 #### The landing page
@@ -8529,16 +8654,37 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
   1. `<h1>`, the page's only h1. It contains "halugraph", and **no other heading does**. The e2e tests find the page
      by `getByRole('heading', { name: 'halugraph' })`, which matches a substring and must match exactly one element.
   2. `<p class="lede">`.
-  3. `<p class="cta">`: **the page's only sign-in link**,
+  3. *(installers)* `<section class="downloads" aria-labelledby="dl">`, only when `<D>` is installed (the words are
+     `DOWNLOADS_TEXT`, Downloads below):
+     * `<h2 id="dl">` with `heading` (no "halugraph": the h1 rule above);
+     * `<ul class="platforms">` with three `<li>` in this fixed order — Windows, macOS, Linux — none highlighted:
+       * Windows: `<a class="button" href="/_/dl/<16 hex>/halugraph-<R>-windows-setup.exe" download>` with
+         `windowsButton`, then `<span class="muted">` with `windowsNote` and another with `windowsUnsigned` (the
+         installer is not code-signed: what the browser and Windows will say, before the user meets it);
+       * macOS and Linux: `<strong>` with the name (macOS: followed by `<span class="tag">` with `macosPreview`
+         while `MACOS_PREVIEW` is true, until §14.10's Mac run has passed), `<code class="cmd">curl -fsSL
+         <P>/install.sh | sh</code>` (`user-select: all`, so one click selects it; a `<wbr>` between the pieces of
+         `oneLinerPieces` — after the scheme, and before `/install.sh` — so a narrow screen breaks the line only
+         there, never inside `install.sh`; the dashboard's card does the same), then `<span class="muted">`
+         with `macosNote` / `linuxNote`;
+     * `<p class="needs">`: `needs`, each dependency name a link to its official page (§14.2; `needsSegments` in
+       `src/shared/desktop.ts`, which the sign-in page's downloads card uses too);
+     * `<p class="all"><a href="/_/download">` with `allDownloads`.
+  4. *(installers)* `<p class="or"><span>or</span></p>` (`or`), only with the downloads section — a line on both
+     sides of the word, drawn in CSS.
+  5. `<p class="cta">`: **the page's only sign-in link**,
      `<a class="button" href="/_/auth/login?return=%2F" rel="nofollow">…</a>`, then `<span class="muted">`.
      The e2e tests click it by its role and name, so a second sign-in link would make them ambiguous.
-  4. The picture, only when one is installed:
+     *(installers)* No download link may be named "Sign in".
+  6. The picture, only when one is installed:
      `<img class="shot" src="<OG>" srcset="<OG> 1200w, <OG2> 2400w" sizes="(min-width: 70rem) 68rem, calc(100vw - 2rem)" width="1200" height="630" alt="<ALT>" fetchpriority="high">`.
      * `srcset` and `sizes` appear only when `editor@2x.png` is installed too.
      * High-density screens then get the 2400 × 1260 picture, so the editor's small text stays sharp.
-  5. `<section class="how">`: an `<h2>` and an `<ol>` of three `<li>`.
-  6. `<section class="workspace">`: an `<h2>` and a `<p>`.
+  7. `<section class="how">`: an `<h2>` and an `<ol>` of three `<li>`.
+  8. `<section class="workspace">`: an `<h2>` and a `<p>`.
 * `<footer>`: the operator and backup notice as `<p class="muted">`, then `<p class="muted">halugraph <V></p>`.
+
+*(installers)* The page keeps `vary` as today: nothing on it depends on the visitor's browser.
 
 **Texts** (`LANDING_TEXT`). Password mode never says "GitHub", anywhere in the page, the tags or the JSON-LD
 (tested).
@@ -8548,7 +8694,8 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 | `<title>`, `og:title`, `twitter:title` | `halugraph — patch nodes, let an AI agent be the compiler` | same |
 | description (`<meta name="description">`, `og:description`, `twitter:description`, JSON-LD) | `A node editor for apps: wire nodes, describe each in plain words, and an AI coding agent turns the graph into a working web app.` | same |
 | h1 | `halugraph — patch nodes, let an AI agent be the compiler` | same |
-| lede | `halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code or Codex — writes the code, builds the app and shows it in the Preview.` | same |
+| lede | `halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code, Codex or OpenCode — writes the code, builds the app and shows it in the Preview.` | same |
+| *(installers)* the downloads section and the "or" line | `DOWNLOADS_TEXT` (Downloads, below) | same |
 | sign-in link | `Sign in with GitHub` | `Sign in` |
 | next to it (muted) | `For invited users only.` | same |
 | `<ALT>` (the `img` alt, `og:image:alt`, `twitter:image:alt`) | `The halugraph editor: nodes wired together on a dark canvas, the node Library on the left, and the Inspector on the right with the selected node's action in plain words.` | same |
@@ -8569,6 +8716,9 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 * The picture has `display: block; width: 100%; height: auto; border-radius: 8px; border: 1px solid` a muted line
   colour.
 * Below 40rem everything stacks in one column.
+* *(installers)* The three platforms sit in one row of three from 56rem and stack below; `code.cmd` wraps anywhere
+  (`overflow-wrap: anywhere`) and never scrolls the page; `.tag` is a small muted pill; the "or" line is the muted
+  line colour with the word in `--muted`. The checks in dark and light at 1280 and 375 px cover the downloads.
 * Must be checked visually in dark and light, at 1280 and 375 px wide.
 
 #### The share tags (landing page `<head>`, in this order)
@@ -8680,8 +8830,20 @@ not edit" header.
   * `og:type`, `og:site_name`, `og:locale`, `og:title` = `Sign in to halugraph` (`SIGN_IN_TEXT.title`, kept equal by a
     test), `og:description`, `og:url` = `<P>/_/signin`, the `og:image*` tags
   * the `twitter:*` tags, with the same title.
+* *(installers)* With `<D>` installed, after the share tags, one data block
+  `<script type="application/json" id="hlg-downloads">{"windows":{"href":"/_/dl/<16 hex>/<name>","size":<bytes>},"installSh":"<P>/install.sh","all":"/_/download","macosPreview":true}</script>`
+  (`DownloadsBlock`, `DOWNLOADS_BLOCK_ID`; the page shape-checks it with `parseDownloadsBlock`), escaped like the
+  JSON-LD (`<`, `>`, `&`, U+2028, U+2029). `inlineScriptHashes` hashes every inline script without `src`, whatever
+  its `type`, and the sign-in page's hashes are computed after the injection, so the page CSP gains this block's
+  hash. That is harmless: a browser never runs a data block, and the hash allows only a script whose text is this
+  JSON, which is not valid script.
+* *(installers)* The dashboard and admin pages carry the same data block (right after their `<meta charset>`, no
+  share tags; their hashes, too, are the final page's): the dashboard's **Workspace** card then links **Run halugraph
+  on your computer** (`DOWNLOAD_LINK_TEXT`, `src/dashboard/AccountCards.tsx`) to `/_/download`. Without the block
+  there is no link, as `/_/download` is the 404 page then.
 * No canonical, no `color-scheme` tag, no icon link but the touch icon, and no JSON-LD.
-* Nothing scripted is added, so the inline-script hashes do not change.
+* Nothing scripted is added, so the inline-script hashes do not change (*(installers)* but for the data block
+  above).
 * Without a `<meta charset>` in the template the tags go right after `<head …>`, and with neither at the start
   (`injectAfterCharset`; a charset in a comment, a script or an attribute value does not count); `replaceTitle`
   replaces the first `<title>` only. The page `<title>` is `SIGN_IN_PAGE_TITLE`
@@ -8694,6 +8856,11 @@ not edit" header.
   (`src/dashboard/indexHtml.test.ts`).
 * The gateway already allows the template's inline scripts by hash (§13.6), so the policy stays as strict.
 * The form then mounts into the page. Nothing is shown and then hidden.
+  *(installers)* `SignInPage` reads `#hlg-downloads` at mount and, when it is there, renders in this order: the
+  downloads card (`src/dashboard/Downloads.tsx`: the landing page's texts and three platforms in the same fixed
+  order), a divider with `or`, then the sign-in card as before. Without the block the page is unchanged. Everything
+  renders in the first mount, so nothing appears afterwards. With the downloads shown, **Login** is not focused at
+  mount (focusing it would scroll the downloads out of view on a 1280 × 800 screen).
 
 **robots.txt** allows `/_/signin`, so that Twitterbot, which obeys robots.txt, can build a card for a shared sign-in
 link. The `noindex` keeps the page out of search results.
@@ -8825,13 +8992,17 @@ Sitemap: <P>/sitemap.xml
   **before the session is read**, so a crawler's request never touches the session store. They are:
   * `/robots.txt`, `/sitemap.xml`;
   * `/favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png`;
-  * `/_/og/editor-*.png`.
+  * `/_/og/editor-*.png`;
+  * *(installers)* `/install.sh`, `/_/dl/latest.json`, `/_/dl/latest.json.sig` and `/_/dl/<16 hex>/<name>` (the
+    downloads), and the page `/_/download` (rendered once at start from memory).
 * `parseCloudPath` cannot confuse them with users: a login has no dot.
 * They have no rate limit, because the answers come from memory. A miss goes through the existing `not-found` bucket.
 
 **Fetch Metadata.**
 * `RequestFacts` gains an optional `isPublicFile`, which is additive. For GET/HEAD of a public file, §13.3's
   `Sec-Fetch-Site` rule does not apply: a chat app's page may show the picture from its own origin.
+  *(installers)* The downloads are public files too, so a link from another site (a README, a chat) downloads
+  instead of answering 403.
 * Mutating methods still meet the Origin check first.
 * Everything else keeps the rule.
 
@@ -9136,6 +9307,90 @@ docker rm -f "$_og_container" >/dev/null 2>&1 || true
   serves that release's picture under its hash.
 * Nothing goes to `data_dir`.
 
+#### Downloads *(installers)*
+
+**Source.** `<downloads_dir>/` — by default `<app>/dist/downloads` **only when the gateway runs from the bundle**
+(ornio: the release's own folder); from the sources there is no default, and `halugraph-cloud gateway
+--downloads-dir <dir>` / `halugraph-cloud dev --downloads-dir <dir>` set it (`src/cloud/gateway/downloads.ts`).
+
+**Read once at start**, into memory (at most about 13 MB, the budgets of §14.1), and accepted only as a whole
+(`readDownloads`, which `halugraph-cloud downloads --check` and doctor's `downloads` row call too):
+* `latest.json` ≤ 64 KiB and `latest.json.sig`, both regular files (lstat, `O_NOFOLLOW`); the signature's key id
+  is in `RELEASE_KEYS` and the signature verifies (§14.8); `parseManifest` accepts the manifest and it names all
+  five kinds;
+* every file it names is a regular file in the folder whose size and SHA-256 match;
+* the manifest's `release` equals the gateway's own `config.version` — checked for the default folder only; an
+  explicit `--downloads-dir` (development, tests: the gateway then runs as `<version>-dev`) skips this check;
+* extra keys from `HALUGRAPH_UPDATE_KEYS` (test keys, §14.7) count only when the gateway runs from the sources or
+  with `insecure_dev` (§13.9); a bundled production gateway trusts `RELEASE_KEYS` alone. A malformed variable adds
+  no key and is logged (`gateway: HALUGRAPH_UPDATE_KEYS is not a list of base64 ed25519 public keys — ignored`).
+
+Otherwise the gateway logs `gateway: no downloads (<reason>)` and runs without them: the landing page has no
+downloads section and no "or" line, the sign-in page no data block, and the paths of "What is public" are the
+404 page. (`release.sh` runs the same check first, so this happens only outside releases, or in a release made
+with `--no-downloads`, §14.9.)
+
+**Answers** (GET / HEAD only; other methods 405 `allow: GET, HEAD`; no session, no rate limit — from memory):
+
+| path | type | other headers |
+|---|---|---|
+| `/install.sh` | `text/plain; charset=utf-8` | `content-disposition: inline`, `x-content-type-options: nosniff` |
+| `/_/dl/latest.json` | `application/json` | `x-content-type-options: nosniff` |
+| `/_/dl/latest.json.sig` | `text/plain; charset=utf-8` | — |
+| `/_/dl/<16 hex>/…-windows-setup.exe` | `application/vnd.microsoft.portable-executable` | `content-disposition: attachment; filename="<name>"`, `x-content-type-options: nosniff`, `content-length` |
+| `/_/dl/<16 hex>/….tar.gz` | `application/gzip` | the same |
+| `/_/download` | `text/html; charset=utf-8` | `plainPageHeaders` + `PUBLIC_PAGE_CSP` |
+
+`<16 hex>` is the first 16 hex digits of the file's SHA-256 (`manifestFilePath`), so the path changes exactly when
+the bytes do, as for the og picture. A rollback restarts the gateway on the older release, which serves its own
+files and manifest: new installs get that release, while installed copies keep theirs, because its manifest's
+`seq` is lower (§14.7). A desktop rollback needs a re-signed manifest (§14.9 `--resign`).
+
+**The downloads page** `/_/download` (`pages.ts` `downloadsPage`, no script): the header and footer of the landing
+page; an h1 `pageTitle`; the landing page's downloads section without its h2 and without its `allDownloads` link
+(to this page itself); `warningsHeading` — `warningsBrowser`, `warningsSmartScreen`, `warningsSac` (the three
+dialogs an unsigned installer meets, §14.3); `needsHeading` — the §14.2 table (the label, why, the link, and the rows' OS notes, each with
+its OS's link); `updatesHeading` — `updatesText`; `uninstallHeading` — `uninstallWindows`, `uninstallPosix`, then
+`uninstallKeep`; `filesHeading` — a table of name (a link), size (`formatSize`) and SHA-256 (all 64 hex digits after
+a muted `SHA-256` label), and `install.sh` with `viewScript`; `checksHeading` — `checksText`, the short form of
+§14.11.
+
+**Caching.** Behind Cloudflare the packages are cacheable (`immutable`, their own URL per content); the manifest,
+the script and the page are `no-store`. The cache rule's exceptions gain `/_/dl/` (§13.9, DEPLOY.md) — the owner's
+step; without it every download comes from ornio (about 2–4 MB each).
+
+**Texts** (`DOWNLOADS_TEXT`, `src/shared/desktop.ts`; the landing page, the downloads page and the password sign-in
+page share them; §9.1). `<size>` is `formatMb` of the installer's size, `<R>` the release:
+
+| key | where | text |
+|---|---|---|
+| `heading` | the landing page's downloads h2 | `Run it on your computer` |
+| `windowsButton` | the Windows button | `Download for Windows` |
+| `windowsNote` | next to it | `Windows 10 / 11 · <size> · installs for your user, no admin rights` |
+| `windowsUnsigned` | under it (the landing page, `/_/download`, the sign-in card) | `not code-signed: the browser and Windows warn the first time — Keep, then More info → Run anyway; Smart App Control blocks it` |
+| `macosNote` | under the macOS one-liner | `in Terminal · Apple silicon and Intel` |
+| `macosPreview` | the macOS tag, while `MACOS_PREVIEW` is true | `preview — not yet tested on a Mac` |
+| `linuxNote` | under the Linux one-liner | `in a terminal · x64 and arm64` |
+| `needs` | the needs line | `It needs Node.js 22 or newer, Git and Python 3.8 or newer, and an AI agent — Claude Code, Codex or OpenCode. The installer checks them and links each one; it installs none of them.` |
+| `allDownloads` | the link to `/_/download` | `All downloads and checksums` |
+| `or` | the separator before the sign-in link | `or` |
+| `pageTitle` | `/_/download`: its title and h1 | `Download halugraph` |
+| `warningsHeading` | its h2, right after the downloads | `Windows warnings` |
+| `warningsBrowser` | under it | `The installer is not code-signed, and every release is a new file. Edge and Chrome say it “isn't commonly downloaded”: open the download's … menu, choose Keep, then Keep anyway. Firefox has a similar check.` |
+| `warningsSmartScreen` | under it | `When you open it, SmartScreen says “Windows protected your PC”: choose More info, check the file name, then Run anyway. Updates of an installed copy meet neither warning.` |
+| `warningsSac` | under it | `Smart App Control (Windows 11) blocks every program that is not code-signed, with no exception for one program: on such a computer the installer cannot run.` |
+| `needsHeading` | its h2 | `What it needs` |
+| `updatesHeading` | its h2 | `Updates` |
+| `updatesText` | under it | `Installed copies update themselves: when halugraph starts it asks halugraph.com at most once a day whether a newer release is out, and installs it next to the running one; it takes effect the next time halugraph starts. Updates are signed; turn them off with halugraph update --off.` |
+| `uninstallHeading` | its h2 | `Uninstall` |
+| `uninstallWindows` | under it | `Windows: Settings → Apps → Installed apps → halugraph → Uninstall, or halugraph uninstall` |
+| `uninstallPosix` | under it | `macOS and Linux: halugraph uninstall` |
+| `uninstallKeep` | under it | `Your projects stay where they are.` |
+| `filesHeading` | its h2 | `Files of <R>` |
+| `viewScript` | next to `install.sh` | `view the script` |
+| `checksHeading` | its h2 | `What the checksums protect` |
+| `checksText` | under it | `The checksums catch a damaged or truncated download. They come from the same server as the files, so they cannot show that a file is genuine. Updates of an installed copy are signed with halugraph's release key. There is no check of a download outside halugraph.com yet.` |
+
 #### doctor
 
 | id | checks | result |
@@ -9146,6 +9401,7 @@ docker rm -f "$_og_container" >/dev/null 2>&1 || true
 | | `GET /sitemap.xml` | 200, lists `<P>/`. |
 | | `/_/health` | carries `x-robots-tag: noindex, nofollow`, so the default deny survives Apache and Cloudflare. |
 | `e2e-og` | the landing page's `og:image` URL, fetched twice | 200; `image/png`; `sniffAsset` finds 1200 × 630; `cache-control` contains `immutable`; `cross-origin-resource-policy: cross-origin`; no `x-robots-tag`.<br>**warn:** its hash is not the start of the SHA-256 of `<app>/og/editor.png` ("the gateway serves another picture than this release holds"; fix: `sudo systemctl restart halugraph-gateway.service`).<br>**warn:** the second fetch is not a Cloudflare `HIT` (fix: add `halugraph.com/_/og/*` to the cache rule's exceptions, §13.9).<br>**skipped:** `og-file` found no picture, or the landing page names no `og:image` (`e2e-public` says why). |
+| *(installers)* `downloads` | `<app>/dist/downloads/` through `readDownloads` (Downloads, above) | **pass:** the manifest verifies, every file matches, `release` = this release; the detail names the files, sizes and the key id.<br>**warn:** no `dist/downloads/` ("the landing page shows no downloads"; fix: `npm run package`, `npm run sign-release`, release again).<br>**fail:** present but refused (the reason; an unknown key names its key id). |
 | `e2e-preview` (extended) | a random preview host's `/`, then its `/robots.txt` | `/` reaches the gateway: 401 (no cookie, §13.7), or 404 from a gateway before owner-only previews. robots.txt: 200, and `robotsVerdict` disallows `/` for `*`, also with Cloudflare's managed groups in front (fail fix: restart the gateway if it runs an older release, else remove the rule in front of it that replaces or extends the preview hosts' robots.txt). |
 
 * The URL comes from what the gateway serves, not from doctor's own build: doctor may run from another build than
@@ -9173,6 +9429,8 @@ docker rm -f "$_og_container" >/dev/null 2>&1 || true
   * search-console verification tags (the owner can use a DNS TXT record instead).
 * **Crawlers:** `llms.txt` and per-crawler rules (Cloudflare's AI-crawler settings are the owner's choice).
 * **Caching:** a cached landing page (it depends on the session cookie and stays `no-store`).
+* *(installers)* **Downloads:** older releases' files (their URLs 302 to `/_/download`); download counts; a
+  per-platform landing page or a highlighted "your computer" platform.
 * **Theme colour for Discord:** Discord uses the first `theme-color` (`#1e1e1e`) as its embed stripe. Changing that
   would mean an extra tag that browsers might also apply. §13.12 records what Discord shows.
 * **Link previews of preview links:** a preview opens only for its owner (§13.7); a card for an app is Publish's.
@@ -9866,6 +10124,1313 @@ It is a **hint, not a boundary** (*What it cannot judge*).
   remote-tracking refs; submodule contents; ignored files; file times.
 * **History formats:** SHA-256; shallow clones; reftable; partial clones.
 * **Administrators:** no download of a user's project by an administrator (§13.3: admins never see contents).
+
+## 14. Desktop packages *(installers — implemented; first release pending)*
+
+halugraph can be installed on a computer without a checkout. halugraph.com serves three small packages for each
+release: a Windows installer, and one `.tar.gz` each for macOS and Linux, installed by a one-line script. The
+packages hold halugraph and nothing else. Node.js, git, Python and the agent CLIs are checked and linked, never
+installed (§14.2). An installed copy has a desktop icon or app entry that opens a **folder picker** (§14.5). It
+**updates itself** in the background (§14.7), and it can be uninstalled without touching anything it did not make.
+§14.11 says what the packages' checks protect and what they do not.
+
+**Decided on 2026-10-03** (the owner's answers to the design's open questions):
+* `halugraph` without a path, inside a project, starts that project; `halugraph stop` without a path stops the
+  project the current folder is in (§5.1; the constants `NO_PATH_INSIDE_PROJECT = 'start'` and `STOP_NO_PATH =
+  'project'` in `src/shared/desktop.ts`, so either rule is a one-line change with its tests).
+* The Windows payload keeps node-pty's bundled ConPTY: leaving it out needs a check on real Windows that has not
+  run yet (§14.1, §14.12).
+* The GitHub repository is private, so there is no check of a download outside halugraph.com yet (§14.11).
+* macOS is offered as a **preview** ("not yet tested on a Mac"), with no CI run (§14.10).
+* halugraph is MIT-licensed (`LICENSE` at the repository root); every package carries `LICENSE` and
+  `THIRD_PARTY_NOTICES.txt` (§14.1, §14.9).
+* The owner signs every release at a terminal; agents never use the release key (§14.9).
+* Servers started from the desktop stop after 30 idle minutes (§14.5).
+
+**Notation** in this section:
+* `<R>` = a release name, `<version>-<sha7>` (§13.9; `dist/build-info.json`).
+* `<B>` = the install folder (the base):
+  * Windows: `%LOCALAPPDATA%\Programs\halugraph`
+  * Linux: `<XDG data>/halugraph`, where `<XDG data>` is `$XDG_DATA_HOME` when that is an absolute path, else
+    `$HOME/.local/share` (the XDG rule: a relative value is ignored — `installPaths` and `install.sh` alike)
+  * macOS: `$HOME/Library/Application Support/halugraph`
+* `<H>` = `$HALUGRAPH_HOME` (default `~/.halugraph`, §5.1). The installers record it in `install.json` (`home`), and
+  the uninstallers use the recorded value, never the environment of the moment.
+* `<P>` = the download origin, `https://halugraph.com` (`DOWNLOAD_ORIGIN`; §13.14; recorded at install, §14.7).
+* **An install folder** = a folder that holds both `current` and an `install.json` with `"installer"` (§14.7).
+* MB = 10⁶ bytes; KiB and MiB = 2¹⁰ and 2²⁰ bytes.
+
+The pure rules and the texts of this section's tables live in `src/shared/desktop.ts` (the release keys in
+`src/shared/releaseKeys.ts`; the few lines that are not in a table say where they live). The
+Node side is `src/server/desktop/`. The native and shell parts live in `packaging/`; the build is
+`scripts/package.mjs`, and signing is `scripts/sign-release.mjs`. `installPaths(platform, env)` computes `<B>`, `<H>`
+and the other paths of this section for each platform; nothing is resolved against the working folder, so a relative
+`HOME` / `USERPROFILE` counts as no home folder and a relative `LOCALAPPDATA` or `XDG_DATA_HOME` as unset.
+
+### 14.1 Packages
+
+| file | for | holds | budget |
+|---|---|---|---|
+| `halugraph-<R>-windows-setup.exe` | Windows 10 / 11, x64 and arm64 (the installer is NSIS's 32-bit x86 stub, `halugraph.exe` x64 code; arm64 emulates both) | the NSIS installer (§14.3) with the Windows payload | ≤ 3.8 MB |
+| `halugraph-<R>-windows.tar.gz` | the Windows updater (§14.7) | the Windows payload | ≤ 3.8 MB |
+| `halugraph-<R>-macos.tar.gz` | macOS 11 or later, Apple silicon and Intel — **preview** until a Mac run passes (§14.10) | the macOS payload | ≤ 2.6 MB |
+| `halugraph-<R>-linux.tar.gz` | Linux, x64 and arm64 (the PTY prebuilds need glibc; on musl, terminals use the python helper, §11.5) | the Linux payload | ≤ 2.6 MB |
+| `install.sh` | the one-liner for Linux and macOS (§14.4) | POSIX sh; the release name and the SHA-256 of both archives are written into it | ≤ 32 KiB |
+| `latest.json`, `latest.json.sig` | the manifest and its ed25519 signature (§14.7, §14.8) | the release, its `seq`, every file's name, kind, size and SHA-256 | — |
+
+`scripts/package.mjs` writes all of them into `dist/downloads/` (§14.9), the manifest unsigned; `npm run
+sign-release` adds `latest.json.sig`. The build fails when a file is over its budget (`PACKAGE_BUDGETS`), and the
+Windows launcher `halugraph.exe` has its own budget of 128 KiB. The Windows budgets include node-pty's bundled ConPTY
+(about 1.2 MB unpacked): without it they would be 3.0 MB. Dropping it waits for a check on real Windows (§14.12), and
+`packaging/README.md` records the measured sizes.
+
+**A payload** is one tree, with the same layout as a checkout's built files, so `findTemplatesDir` and `findUiDir`
+work unchanged (§5.1). The entries sit at the top level of the archive, with no folder around them:
+
+| path | what |
+|---|---|
+| `bin/halugraph.js` | the launcher of §5.1 (and `bin/halugraph.cmd` in the Windows payload) |
+| `dist/server/cli.mjs` | the local server and CLI bundle |
+| `dist/server/node_modules/@lydell/node-pty/` | the PTY main package |
+| `dist/server/node_modules/@lydell/node-pty-<os>-x64/`, `…-<os>-arm64/` | the two prebuilds of this OS (`<os>` = `win32`, `darwin`, `linux`), as `npm run build` ships them; the Windows ones keep their `conpty/` folder, although halugraph uses the inbox ConPTY (§11.5) |
+| `dist/ui/` | the web UI |
+| `dist/build-info.json` | `{version, commit, dirty: false}` |
+| `templates/project/` | the project template |
+| `package.json` | `{"name": "halugraph", "version": "<version>", "type": "module", "private": true, "license": "MIT"}` |
+| `LICENSE` | halugraph's own license (MIT) |
+| `THIRD_PARTY_NOTICES.txt` | the license texts of the runtime dependencies (§14.9) |
+| `desktop/` | this OS's launchers, icons and templates (§14.3, §14.4); the installer and the updater copy them out of the version folder |
+| `desktop/release.json` | `{"release": "<R>", "seq": <n>, "channel": "release" \| "test"}` — the package's name, its manifest's `seq` (the floor for a fresh install, §14.7) and whether it trusts test keys (§14.9) |
+
+* **Not in a payload:** `dist/server/cloud.mjs`, `dist/dashboard/`, `docs/`, `deploy/`, `src/`, the other four
+  PTY prebuilds, tests, source maps, `.pdb` files.
+* **Names:** every path is ASCII and shorter than 200 characters (a build check; today every candidate path is ASCII
+  **[M]**). Windows' bsdtar then never meets a code-page question.
+* **Modes:** a file that is executable in the build is `0755` in the archive, every other file `0644`, folders
+  `0755`, owner and group `0` / `0`. Executable files include `bin/halugraph.js`, node-pty's `spawn-helper`,
+  `templates/project/tools/cmd/halugraph-client` and the POSIX launchers.
+* **The archives are made by GNU tar** (`--sort=name --format=pax --mtime=@<commit time> --owner=0 --group=0
+  --numeric-owner --mode=…`, `--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime`) piped through `gzip -n -9`; `<commit time>` is
+  the build commit's time, or `seq` when git does not know the commit. The same `dist/` gives the same bytes (a test
+  builds twice). There is no tar code of our own.
+* **Unpacking** (`src/server/desktop/unpack.ts`; `install.sh` repeats it in sh) uses the system `tar`: on POSIX
+  `tar -xzf <archive>` from the PATH, on Windows `%SystemRoot%\System32\tar.exe` by absolute path (bsdtar,
+  present since Windows 10 1803; bsdtar 3.8.8 on the test machine **[M]**), with `windowsHide`; on both the target is
+  the working folder, never `-C <dir>` (GNU tar reads backslash escapes in that argument, so a `<B>` holding a `\`
+  would fail). Then a walk with `lstat` refuses a symbolic link, a device, a FIFO or socket, more than 20 000
+  entries or more than 64 MiB, and deletes the folder. Archives are verified before they are unpacked (§14.7), so
+  these checks catch our own build mistakes; they are not the security boundary.
+
+### 14.2 What halugraph needs
+
+`DESKTOP_DEPENDENCIES` (`src/shared/desktop.ts`) is this table. `src/shared/desktop.test.ts` parses it and compares
+it row by row (§9.1). A cell of an OS column is a note for that OS; when it starts with a link, that link replaces
+"get it" there:
+
+| id | needs | required | minimum | why | get it | Windows | macOS | Linux |
+|---|---|---|---|---|---|---|---|---|
+| `node` | Node.js | yes | 22 | runs halugraph, builds your apps and runs the agent's connection to halugraph | https://nodejs.org/en/download | — | — | your distribution's package may be older than 22 — use nodejs.org's packages or a version manager |
+| `git` | Git | yes | — | every save is a git commit | https://git-scm.com/downloads | https://git-scm.com/downloads/win — Git for Windows; it brings Git Bash, which Claude Code and OpenCode run their commands in | Apple's Command Line Tools (`xcode-select --install`) are enough | — |
+| `python` | Python | yes | 3.8 | the agent's command-line tool for halugraph | https://www.python.org/downloads/ | https://www.python.org/downloads/windows/ — python.org's Python install manager; afterwards `py` or `python` must answer in a new terminal | the Command Line Tools' `python3` is enough | — |
+| `claude` | Claude Code | one agent | — | an AI agent that compiles your graphs | https://code.claude.com/docs/en/setup | — | — | — |
+| `codex` | Codex | one agent | — | an AI agent that compiles your graphs | https://developers.openai.com/codex/cli | — | — | — |
+| `opencode` | OpenCode | one agent | — | an AI agent that compiles your graphs | https://opencode.ai/docs/ | — | — | — |
+
+* **"one agent"**: at least one of the three is recommended. The report has one row for them, labelled `an AI
+  agent`. halugraph runs without an agent, but nothing compiles.
+* **Labels:** a row's label is its name, followed by ` <minimum> or newer` when it has a minimum (`Node.js 22 or
+  newer`, `Git`; `dependencyLabel`).
+* On 2026-10-03, Ubuntu 24.04 shipped Node.js 18.19 and Debian 12 shipped 18.20 **[M]**: hence the Linux note.
+* **Every link opens the official page. Nothing is downloaded or run.** That holds for the installer, the script,
+  the CLI and the editor.
+
+**How each is detected** (`src/server/desktop/deps.ts`, Node; the Windows installer through `halugraph.exe
+--check-deps`, §14.3; `install.sh` repeats the simple cases, §14.4):
+
+| id | check | notes |
+|---|---|---|
+| `node` | `process.versions.node` (Node side); `node --version` (installer, script) | major ≥ 22 |
+| `git` | `git --version` through `findExecutable`, the way the server finds git | On **macOS**, when the git found is `/usr/bin/git`, `/usr/bin/xcode-select -p` (by its absolute path, once per report) is asked first. If it exits non-zero, git is reported missing **without running `/usr/bin/git`**, which would pop up the Command Line Tools installer. On **Windows**, Git Bash must also be found (`findGitBash`, §10). Without it the row is missing with the problem `gitBashMissing` (Texts, §14.5); a missing git is just missing (Git Bash is not checked then). |
+| `python` | the first of `$HALUGRAPH_PYTHON`, `python3`, `python` and (Windows) `py -3` that runs `-S -c "<PYTHON_PROBE>"` with exit 0 within 5 s. The probe (`src/server/desktop/deps.ts`) prints the version and exits 0 for 3.8 or newer, else 1: when none passes, the first version printed makes the row `TOO OLD` (`3.7.9 is too old — <link>`), else it is missing | the same order and exit rule as `tools/cmd/halugraph-client` (§10 Launchers), so a Microsoft Store stub is skipped; the probe holds no `"` or `%`, so a `.cmd` shim runs it safely through cmd.exe. macOS `/usr/bin/python3` is guarded by `xcode-select -p` like git. |
+| agents | `detectAgent` (§11.6) for `claude`, `codex` and `opencode` | the version it reports; the row is ok when any of the three is found, also an outdated one — the Agent panel shows that, and OpenCode's own problems |
+
+**`halugraph check [--json]`** prints the report:
+
+```
+halugraph 0.1.0-1a4dd61 — installed in /home/ada/.local/share/halugraph (updates automatic)
+  ok       Node.js 22 or newer      22.20.0
+  ok       Git                      2.44.0
+  MISSING  Python 3.8 or newer      the agent's command-line tool for halugraph — https://www.python.org/downloads/
+  ok       an AI agent              Claude Code 2.1.76
+halugraph installs none of these. Install what is missing, then start halugraph again.
+```
+
+* The first line is `reportInstalled` / `reportInstalledOff` for an installed copy, and `reportNotInstalled` for a
+  checkout, a wip build or `npm link` (Texts, §14.5). The last line is `reportFooter`.
+* **A row** (`reportLine`): two spaces, the status padded to 9 characters (`ok`, `MISSING`, `TOO OLD`), the label
+  padded to 25, then the detail: what was found (`22.20.0`; for the agent row the agents found, `Claude Code 2.1.76,
+  Codex 0.159.3`); for a missing row `<why> — <link>`; for an old one `<found> is too old — <link>`; for a missing
+  agent row `none found — Claude Code <link>, Codex <link> or OpenCode <link>`; for a row with a problem (Git Bash)
+  `<problem>: <link>`. Links are this OS's (the table above). The rows and their details are built once, in
+  `src/shared/desktop.ts` (`dependencyRow`, `reportDetail`): `halugraph check`, the Welcome card and `install.sh`
+  (rendered at the build, §14.9 Templates) use them; the texts' minimums (`Node.js 22`, `Python 3.8`) are tested
+  against this table.
+* `--json` prints the `DependencyReport` (`src/shared/api.ts`).
+* Exit 0 when every required row is ok, else 1.
+
+**In the editor:** `GET /api/dependencies` returns the `DependencyReport`. It is computed once per server start,
+and again with `?refresh=1`. The Welcome tab shows a **Missing on this computer** card when a required row or the
+agent row is missing (§7.5). In cloud mode (`ProjectInfo.hosted`) the card is never shown, and the route answers 404.
+
+### 14.3 Windows
+
+**What the installer does.** `halugraph-<R>-windows-setup.exe` is an NSIS 3 installer (`Unicode true`,
+`RequestExecutionLevel user`, `SetCompressor /SOLID lzma`, `SetDateSave off`, `ManifestDPIAware true`). It never
+asks for administrator rights. Its words are the **Texts** of §14.4.
+
+1. **Welcome.** `installWelcome`.
+2. **What halugraph needs** (an nsDialogs page). There is one row per entry of §14.2: the label, then
+   `found <version>`, `too old (<version>)` or `missing`, and a **Get …** link (`getLink`) for a missing or old one
+   (`ExecShell open <url>`, this OS's link). The page also has a **Check again** button, the sentence
+   `installNeedsNote`, and one checkbox, on: `installDesktopIcon`.
+
+   **The checks run in `halugraph.exe --check-deps <file>`**, which the installer extracts into its temp folder
+   (`$PLUGINSDIR`) first. NSIS only reads `<file>` (one line per row, below); it never handles the PATH, because
+   its strings hold 1024 characters (`NSIS_MAX_STRLEN=1024` in Ubuntu's build **[M]**). `halugraph.exe` reads
+   `Path` from `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment` and from `HKCU\Environment`,
+   expands `REG_EXPAND_SZ` values with the current environment, joins them (machine first, as Windows does) with no
+   length limit, and runs every probe with that PATH, `CREATE_NO_WINDOW` and a 10 s limit each. So **Check again**
+   sees a Node installed while the installer was open.
+
+   | row | the check in `halugraph.exe` | line in `<file>` |
+   |---|---|---|
+   | Node.js | `node --version` → `v<major>.…`, major ≥ 22 | `node ok 22.20.0`, `node old 20.11.1`, `node missing` |
+   | Git | `git --version`, exit 0 | `git ok 2.44.0` / `git missing` |
+   | Python | the probe of §14.2 with `py -3`, `python`, `python3` in that order | `python ok 3.12.3` / `python missing` |
+   | an AI agent | `SearchPathW` with `PATHEXT` for `claude`, `codex`, `opencode` | `agent ok claude, codex` (every one found) / `agent missing` |
+
+   Git Bash is left to the app's own check (§14.2).
+3. **Install.** The installer:
+   * **checks `<B>`**: when it exists, is not empty and holds no `install.json`, the installer stops with
+     `installForeign` (with `/S`: exit code 2, nothing written). It also refuses a drive root, `%USERPROFILE%`
+     itself and a folder inside `<H>`, with `installBaseRefused`. This is what makes the uninstaller's allow list
+     safe with `/D=`;
+   * extracts the payload into `<B>\versions\.<R>.partial\` and renames that to `<B>\versions\<R>\`. The rename is
+     tried again every 250 ms for up to 30 s (`RenameRetrying`): Windows refuses to rename a folder while any file in it
+     is open, and a scanner such as Defender holds files just written for a moment (the updater's
+     `renameRetrying` waits for the same reason); then it stops with exit code 2. If
+     `<B>\versions\<R>\bin\halugraph.js` already exists, that release is not extracted again: it may be running, and
+     Windows keeps its `.node` files locked (§14.7);
+   * copies the stable files out of `desktop\`. A stable file that exists is deleted first, and when that fails (in
+     use) it is **renamed aside** to `<name>.old-<n>`, as the updater does: a running `halugraph.exe` (a picker still
+     closing takes 1.3–7.3 s **[M]**) can be renamed but not overwritten;
+   * writes `<B>\current` (`<R>` + LF; delete, then rename a temp file — retried the same way; a failure stops the
+     install with exit code 2);
+   * writes `<B>\install.json` (§14.7, with `home` = `<H>`) through `halugraph.exe --install-json … set` (below:
+     NSIS has no UTF-8 writer and no JSON reader). A re-install keeps the file's `autoUpdate` and every key it does
+     not set;
+   * writes the shortcuts, the PATH and the uninstall entry.
+4. **Finish.** A checkbox `installOpenNow`, on only when Node.js was found. It runs `<B>\halugraph.exe`, which reads
+   the PATH from the registry again when the installer's own PATH has no Node ("Starting halugraph" step 1). The
+   page says `installPathNote`.
+
+**Layout of `<B>`:**
+
+| path | what |
+|---|---|
+| `halugraph.exe` | the launcher and dialog helper (below); the shortcuts' target |
+| `halugraph.ico` | 16, 20, 24, 32, 40, 48, 64 and 256 px |
+| `bin\halugraph.cmd` | the command on the PATH (CRLF, below) |
+| `bin\halugraph` | the same for Git Bash (sh). No `.ps1` is shipped: PowerShell then uses the `.cmd`, and "running scripts is disabled" cannot happen |
+| `versions\<R>\` | payloads (§14.1) |
+| `current`, `install.json`, `update-state.json`, `update.lock` | §14.7 |
+| `*.old-<n>` | stable files renamed aside while in use; removed by the next update's cleanup or the uninstaller |
+| `uninstall.exe` | the NSIS uninstaller |
+
+**`bin\halugraph.cmd`** (`packaging/windows/halugraph.cmd`). cmd.exe re-reads a batch file by name at a byte offset
+after each line, and the updater may replace this file while it runs (§14.7). So every path that runs Node ends on
+the line that runs it: cmd parses the whole line, `&` chain included, before running it (a parenthesised block
+would break on an unquoted `)` in an argument). The file is ASCII (cmd.exe reads it in the console's code page),
+so its two texts are their ASCII forms (`cmdEchoText`: `—` → `-`, `→` → `>`, and cmd's characters escaped with `^` —
+a bare `>` would redirect the echo into a file). `current` is read with `for /f`, which takes an LF-ended line as it
+stands:
+
+```bat
+@echo off
+setlocal
+set "NoDefaultCurrentDirectoryInExePath=1"
+set "HLG_B=%~dp0.."
+if /i "%~1"=="uninstall" goto uninstall
+for /f "usebackq delims=" %%R in ("%HLG_B%\current") do set "HLG_R=%%R"
+where node >nul 2>nul || (echo halugraph: Node.js 22 or newer is needed - https://nodejs.org/en/download 1>&2& exit /b 1)
+node "%HLG_B%\versions\%HLG_R%\bin\halugraph.js" %* & exit /b
+:uninstall
+if /i "%TERM_PROGRAM%"=="halugraph" (echo halugraph cannot remove itself from its own terminal: stopping halugraph closes this terminal. Use Settings ^> Apps ^> Installed apps ^> halugraph ^> Uninstall, or run halugraph uninstall in a terminal outside halugraph. 1>&2& exit /b 1)
+if /i "%~2"=="--yes" (echo halugraph is being removed in the background; Settings ^> Apps ^> Installed apps shows when it is gone.& "%HLG_B%\uninstall.exe" /S& exit /b) else ("%HLG_B%\uninstall.exe"& exit /b)
+```
+
+A test compares `packaging/windows/halugraph.cmd` with this block, line for line (CRLF in the file).
+
+* `NoDefaultCurrentDirectoryInExePath` makes cmd.exe look for `where` and `node` on the PATH only, never in the
+  current folder first: `halugraph .` in a folder that holds a `node.cmd` (an unpacked project, say) must not run it.
+* `halugraph uninstall --yes` is therefore `uninstall.exe /S`, after the line `uninstallBackground` (§14.4): without
+  `_?=` an NSIS uninstaller copies itself to `%TEMP%`, the started one exits at once, and in silent mode the copy
+  shows nothing, so the command returns before the removal ends. Without `--yes` the uninstaller shows its
+  confirmation and its last page. `bin\halugraph` (Git Bash) and `halugraph uninstall --yes` through Node print the
+  same line.
+
+**Shortcuts:**
+* `$SMPROGRAMS\halugraph.lnk` and, unless unticked, `$DESKTOP\halugraph.lnk`.
+* Both target `<B>\halugraph.exe`, with no arguments, the working folder `%USERPROFILE%`, and the icon
+  `<B>\halugraph.ico`.
+* NSIS resolves `$DESKTOP` through the shell's known folder, so a Desktop redirected to OneDrive gets the icon
+  (seen on the test machine: `C:\Users\<u>\OneDrive\Desktop` **[M]**).
+
+**PATH.** `halugraph.exe --path add "<B>\bin"` edits `HKCU\Environment` `Path`:
+* It reads the value raw (`RegGetValueW` with `RRF_NOEXPAND`), appends `;<B>\bin` when no entry equals it (ignoring
+  case and a trailing `\`), and writes it back with its type (`REG_EXPAND_SZ` stays so; a missing value becomes
+  `REG_EXPAND_SZ`).
+* It has no length limit. It then broadcasts `WM_SETTINGCHANGE` "Environment" (`SendMessageTimeoutW`, 5 s; only for
+  the real `Environment` key).
+* It appends `;<B>\bin` even after a trailing `;`, so `--path remove` removes exactly that entry and restores the
+  value as it was.
+* `--key` takes `HKCU\…` or the bare subkey; a `--key` without a value is refused (exit 2), never the real PATH by
+  accident.
+
+**The uninstall entry** is `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\halugraph`, with these values:
+* `DisplayName` `halugraph`, `DisplayVersion` `<R>`, `Publisher` `halugraph`;
+* `DisplayIcon` `<B>\halugraph.ico`, `InstallLocation` `<B>`;
+* `UninstallString` `"<B>\uninstall.exe"` and `QuietUninstallString` `"<B>\uninstall.exe" /S`;
+* `NoModify` 1, `NoRepair` 1;
+* `EstimatedSize` (KiB) and `URLInfoAbout` `<P>/_/download`.
+
+The updater rewrites `DisplayVersion` (§14.7).
+
+**`halugraph.exe`** (`packaging/windows/launcher.c` + `launcher.rc`, GUI subsystem, built with zig, ≤ 128 KiB).
+`launcher.rc` embeds the icon, the version info and an `RT_MANIFEST` that declares `asInvoker`, the dependency
+`Microsoft.Windows.Common-Controls` 6.0.0.0 (`TaskDialog` is imported statically and exists only in ComCtl32 v6
+**[M]** **[D]**: without the dependency Windows would refuse to load the exe at every start) and PerMonitorV2 DPI
+awareness. Its modes:
+
+| invocation | does | exit |
+|---|---|---|
+| `halugraph.exe` (no mode, any further arguments passed on) | starts halugraph (below) | 0 started, 1 Node missing or too old, 2 the installation is broken |
+| `--pick-folder --title <t> --start <dir>` | the modern folder dialog (`IFileOpenDialog`, `FOS_PICKFOLDERS \| FOS_FORCEFILESYSTEM`, the OK label `Open`, the start folder preset) | 0 + the folder as UTF-8 and LF on stdout, flushed **before** the dialog is torn down; 1 cancelled (no output); 2 failed (a reason on stderr) |
+| `--confirm --title <t> --text <s> --yes <label> --no <label>` | a task dialog with two command buttons | 0 yes, 1 no or closed |
+| `--message --title <t> --text <s> [--link <label>]` | a task dialog with OK and, with `--link`, a second button | 0 OK, 3 the link button (the caller opens the URL) |
+| `--path add\|remove <dir> [--key <HKCU subkey>]` | the PATH edit above; `--key` targets another key (tests) | 0 done or nothing to do, 2 failed |
+| `--check-deps <file>` | the installer's checks (page 2) with the registry PATH, written to `<file>` as UTF-8 lines | 0 written, 2 failed |
+| `--lnk-target <file.lnk> [--out <file>]` | the shortcut's target path (`IShellLinkW::GetPath`) as UTF-8 and LF on stdout; with `--out`, as UTF-16LE into `<file>` for NSIS's `FileReadUTF16LE` (nsExec would read the output in a code page) | 0, 1 not a readable shortcut |
+| `--install-json <file> set <key> <value> [<key> <value> …]` | `install.json` for NSIS: reads `<file>` (UTF-8, a byte order mark skipped; missing = `{}`), sets each key — `true` / `false` for `autoUpdate` and `desktopIcon`, a decimal integer for `schema`, a JSON string for every other key —, keeps every other key with its value byte for byte, and writes UTF-8 without a byte order mark (a temp file, then a rename) | 0 written, 2 failed (not JSON, not an object, a bad value) |
+| `--install-json <file> get <key> <out>` | writes the key's value to `<out>` as UTF-16LE without a byte order mark or line end, for NSIS's `FileReadUTF16LE`: a string as it stands, `true` / `false` / a number as its text | 0 written, 1 no such key (or no file), 2 failed (not JSON, not an object, the value `null`, an object or array, longer than 1023 characters — NSIS's string limit — or holding a control character U+0000–U+001F, which NSIS would cut short) |
+| `--run-node --limit <ms> --out <file> [--] <args…>` | the uninstaller's `stop --all` (Uninstall, step 2): Node found as a start finds it ("Starting halugraph" steps 1–2), run hidden with `<args…>`, its output as UTF-16LE into `<file>` | Node's exit code, 124 at the limit, 125 no Node, 2 usage |
+
+* Every dialog mode calls `CoInitializeEx(COINIT_APARTMENTTHREADED)`. It owns its dialog with an invisible
+  top-most window that it brings to the foreground. Before it exits it calls `AllowSetForegroundWindow(ASFW_ANY)`,
+  so that the next dialog, or the browser, may come to the front.
+* Arguments arrive as UTF-16, and output is UTF-8. A folder named `pick ü日本` arrives byte for byte **[M]**.
+* The caller reads the first stdout line and never waits for the exit. After a cancel, the helper's exit took
+  1.3–7.3 s **[M]**.
+
+**Starting halugraph** (`halugraph.exe` with no mode):
+1. **Find `node.exe`**: `SearchPathW` on this process's PATH. When that finds nothing, read the PATH from the
+   registry again (as `--check-deps` does) and search it; then try `%ProgramFiles%\nodejs\node.exe`. A launch from
+   the installer's Finish page or from a program started before Node was installed has a stale PATH; this step is
+   why it still works. When the registry PATH was needed, the child gets it as its PATH.
+2. **Its version.** When the file's version resource has `ProductName` `Node.js`, its `ProductVersion` is the
+   version. Otherwise the file is a shim (Volta, Scoop, mise …) whose resource describes the shim **[A]**, so the
+   launcher asks the Node itself: `node -p process.versions.node` with `CREATE_NO_WINDOW`, stdout read, a 10 s limit.
+   That works for every Node version and every shim. Below 22, or no Node at all: a message (`nodeMissingTitle`
+   with `nodeMissingText` or `nodeTooOldText`) with the link button `nodeLink`, exit 1. No answer within 10 s: go
+   on; `bin/halugraph.js` checks again (§5.1).
+3. Read `<B>\current`. When `versions\<R>\bin\halugraph.js` is missing, it takes the newest complete version
+   folder by its write time, and logs it. When none exists: the message `installDamaged`, exit 2.
+4. `AllowSetForegroundWindow(ASFW_ANY)`.
+5. `CreateProcessW("<node>" "<B>\versions\<R>\bin\halugraph.js" --desktop <args…>)` with
+   `CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT`:
+   * the working folder is `%USERPROFILE%`, never a version folder;
+   * stdin is `NUL`;
+   * stdout and stderr are appended to `<H>\desktop\logs\desktop-<yyyymmdd>.log` (shared read and write);
+   * the environment gains `HALUGRAPH_LAUNCHER=<path of halugraph.exe>`, so Node finds the dialog helper;
+   * when the Node was found outside the child's PATH (the `%ProgramFiles%` fallback), its folder is **appended**
+     to the child's PATH, so terminals, the agent's MCP relay (`node …`, §6.5) and `npm` find the same Node.
+6. Exit 0 at once. It does not wait.
+
+**Uninstall** (Apps & features, the Start menu's context menu, or `halugraph uninstall`):
+0. **Not from halugraph's own terminal.** When `TERM_PROGRAM` is `halugraph` (§11: halugraph's terminals set it),
+   `bin\halugraph.cmd`, `bin\halugraph` and `uninstall.exe` refuse with `uninstallInTerminal` and exit 1.
+1. A confirmation: `uninstallConfirmWindows`. Silent with `/S`.
+2. **What `install.json` says.** The uninstaller reads `home`, `uninstallKey`, `pathKey` and `runOnceKey` with
+   `<B>\halugraph.exe --install-json <B>\install.json get` (a missing key means its default: `%USERPROFILE%\.halugraph`
+   and the keys above). Without a working `halugraph.exe`, or when `install.json` cannot be used (not JSON, a `home`
+   that is not absolute, a key that is not `HKCU\<subkey>`), it changes no registry value — not even the RunOnce
+   value of step 6 — and removes only the files in `<B>` (step 5); its last page then says `Left in place …`: the PATH
+   entry, the two shortcuts and the entry in Settings → Apps, to be removed by hand.
+
+   **Stop this install's servers.** Through `halugraph.exe --run-node --limit 15000 --out <file> --
+   "<B>\versions\<current>\bin\halugraph.js" stop --all --app-under "<B>"` (Node found as in step 1 of "Starting
+   halugraph"; NSIS cannot read UTF-8 output), with `HALUGRAPH_HOME` = `install.json`'s `home` (§5.1). Servers from
+   checkouts, other installs, or older servers without `app` keep running; the command names them, and the last page
+   lists its lines that start with `halugraph: left running ` (`stopAllLeft`).
+3. `halugraph.exe --path remove "<B>\bin"` (the key `install.json` names).
+4. **Shortcuts:** each of `$SMPROGRAMS\halugraph.lnk` and `$DESKTOP\halugraph.lnk` is deleted only when
+   `halugraph.exe --lnk-target` prints `<B>\halugraph.exe` (compared ignoring case). The uninstall key (the one
+   `install.json` names) is deleted only when it is this install's entry: its `DisplayName` is `halugraph` and its
+   `InstallLocation` is `<B>` (else it is kept and named), so a damaged `install.json` cannot make it delete another
+   key.
+5. **Files — an allow list, never a tree it did not make:**
+   * each `versions\<R>\` that halugraph made (it holds `bin\halugraph.js` and `dist\server\cli.mjs`; another folder
+     with a release-like name is kept and named) and each `versions\.<R>.partial\` leftover is removed recursively
+     only when no `.hlg` exists anywhere below it; one that has one (a project somebody saved there) is kept and named
+     on the last page (`uninstallKeptProject`). A junction or symlink is never followed, and when `versions\` itself is
+     one (moved to another disk and linked back) nothing in it is removed and `versions\` stays, named on the last
+     page;
+   * `bin\halugraph.cmd`, `bin\halugraph`, `halugraph.exe`, `halugraph.ico`, `current`, `install.json`,
+     `update-state.json`, `update.lock`, every `*.old-<n>` and `*.download` / `.*.partial` leftover, and
+     `uninstall.exe` (NSIS runs the uninstaller from a temp copy);
+   * then `RMDir` without `/r` of `versions\`, `bin\` and `<B>`: each goes only when empty;
+   * inside `<home>\desktop\`: `logs\desktop-*.log`, `recent.json`, then the folders `logs\` and `desktop\` when
+     empty.
+6. **Files in use** (a server that could not be stopped keeps its `.node` files locked). NSIS's `/REBOOTOK` cannot
+   help: `MOVEFILE_DELAY_UNTIL_REBOOT` needs administrator rights **[D]**. Instead the uninstaller writes
+   `%TEMP%\halugraph-cleanup-<n>.cmd`, which deletes the same allow list (the paths written into it, relative to
+   `<B>`, which it gets as its argument; nothing found by a wildcard outside it; a version folder is checked for a
+   `.hlg` again before `rmdir /s`) and then itself. The script is ASCII. And a
+   `HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce` value `halugraph-cleanup` =
+   `"<Windows folder>\System32\cmd.exe" /d /c ""<that file>" "<B>""`, written with the Windows folder expanded
+   (RunOnce commands stay under 260 characters **[D]**: a longer one is left out). The last page says
+   `uninstallInUse`. A console window may flash once at that sign-in. Without a working `halugraph.exe` (step 2) the
+   RunOnce value is not written — its key is `install.json`'s, and the default would be the real key even in a
+   `/TEST-ROOT` run —, and the last page names the script and its argument instead.
+7. It never touches projects, `<H>\instances\`, or anything outside the allow list, the two shortcuts, the PATH
+   entry, the uninstall key and the RunOnce value.
+
+**Download warnings, SmartScreen and Smart App Control** (the packages are not code-signed):
+* The browser warns first: Edge and Chrome say the file "isn't commonly downloaded" (*…* → *Keep* → *Keep
+  anyway*); Firefox has a similar check.
+* SmartScreen judges reputation per file hash, so every release starts at zero. A downloaded unsigned installer
+  shows "Windows protected your PC" → *More info* → *Run anyway*.
+* Smart App Control blocks every unsigned exe with no per-app override. This includes the installer and
+  `halugraph.exe`.
+* Files the updater downloads carry no Mark of the Web, so updates are not stopped by SmartScreen.
+* `docs/user/troubleshooting.md` covers all three. Each release's files are submitted to Microsoft's
+  false-positive form (the release checklist, DEPLOY.md).
+
+**Options for tests** (also documented in `packaging/README.md`):
+* `/S` is silent, and `/D=<dir>` sets `<B>` (refused into a non-empty folder without `install.json`, step 3).
+* `/TEST-ROOT="<dir>"` (NSIS's `GetOptions` reads a quoted value after the `=`, not a quoted option: Node's quoting
+  `"/TEST-ROOT=<dir with a space>"` is not seen) redirects every system change and `<H>`:
+  * shortcuts go to `<dir>\Desktop` and `<dir>\StartMenu`;
+  * the uninstall entry goes to `HKCU\Software\halugraph-test\<leaf of dir>\Uninstall\halugraph`;
+  * the PATH edit goes to `HKCU\Software\halugraph-test\<leaf of dir>\Environment`;
+  * the RunOnce value goes to `HKCU\Software\halugraph-test\<leaf of dir>\RunOnce`;
+  * `<H>` is `<dir>\home`;
+  * `install.json` records all of them, so the updater and the uninstaller use them too — but not the shortcut
+    folders: the uninstaller takes `/TEST-ROOT="<dir>"` again for those.
+* `/CHECKS="<file>"` runs `halugraph.exe --check-deps <file>` and exits.
+* `/SOURCE=<url>` replaces `<P>` in `install.json`.
+* Tests run the uninstaller with `_?=<B>`, so it runs in place instead of from a temp copy.
+* `HALUGRAPH_TEST_PATH_KEY=<HKCU subkey>` (test-only, `halugraph.exe`): that key's `MachinePath` and `Path` values
+  stand for the registry PATH (a start and `--check-deps`), so a test never depends on the machine's PATH.
+* `HLG_NO_COMPRESS` (a test-only `!define`): the installer is stored, not compressed, so a test can read its strings.
+* The installer's lines that are not texts of §14.4 — a write failure (`halugraph: cannot write <path>`, `halugraph:
+  cannot add <B>\bin to the PATH`) — and the uninstaller's `kept <path>: …`, `Left in place …` and `Some files were
+  in use and stay …` lines are plain English in `installer.nsi`.
+
+### 14.4 Linux and macOS
+
+**The one-liner** (shown on halugraph.com, §13.14):
+
+```sh
+curl -fsSL https://halugraph.com/install.sh | sh
+curl -fsSL https://halugraph.com/install.sh | sh -s -- --uninstall      # options after `sh -s --`
+```
+
+`install.sh` (`packaging/posix/install.sh`; `scripts/package.mjs` fills in `<R>`, `<P>`, the two archives' names,
+sizes and SHA-256, and the texts) is POSIX sh. It is tested under dash and bash, and under busybox sh when present.
+
+* **The body runs only if the whole file arrived.** Everything is inside `main() { … }`, and the last line is
+  `main "$@"`.
+* **Options:**
+  * `--no-desktop-icon`
+  * `--uninstall` (below)
+  * `--file <archive>`: install from a downloaded archive; its SHA-256 must still match
+  * `--yes`: with `--uninstall`, passed on to `uninstall.sh` (no question)
+  * `--help`
+* **Environment:** `HALUGRAPH_DOWNLOAD_URL` replaces `<P>` (tests, wip builds). Accepted: `https://…`, or a
+  loopback `http:` URL by a strict text rule that `install.sh`'s `case` and Node share (`LOOPBACK_HTTP_URL_RE`,
+  `isLoopbackHttpUrl`): `http://` in lower case, then exactly `localhost`, `127.0.0.1`, `[::1]` or
+  `<name>.localhost` (lower-case letters, digits, `.`, `-`; starting with a letter or digit), an optional
+  `:<port>`, and an optional path of `/`, letters, digits, `.`, `_`, `~`, `-` — no user info, `\`, `%`, `?`, `#`,
+  space, upper case or other spelling of an address (`127.1`, `0x7f000001`), which a URL parser would normalise
+  but curl may read otherwise. `curl` gets `--proto '=https' --tlsv1.2` for `https:` and `--proto '=http'` for those
+  loopback URLs. (`*.localhost` names go through the resolver on macOS and musl: test channel only.)
+
+**Steps** (every refusal prints its text with `halugraph: ` in front, on stderr, and exits 1; so do the notices —
+the macOS preview, WSL, another command —, which do not stop it):
+1. Refuse to run as root: `id -u` is 0 → `installRoot`.
+2. Find the OS with `uname -s`:
+   * `Linux` uses the Linux archive.
+   * `Darwin` uses the macOS archive and prints `installMacosPreview` until a Mac run passes (§14.10).
+   * Anything else: `installWindowsOs`.
+   * Inside WSL (`uname -r` or `/proc/version` names Microsoft), it adds `installWsl` and goes on.
+3. Find `curl`, else `wget`, else exit 1. Find `sha256sum`, else `shasum -a 256`, else exit 1. `tar` and `gzip`
+   must exist.
+4. Download the archive into `mktemp -d` (removed by a `trap`), and compare its SHA-256 with the value written into
+   the script. On a mismatch: `installChecksum`. This catches a damaged download, not a forged one (§14.11).
+5. **Check `<B>`**: when it exists, is not empty and holds no `install.json`, stop with `installForeign`. Note which
+   of these folders do not exist yet: `<B>`, `~/.local/bin`, the XDG `applications` folder, each hicolor
+   `…/<size>/apps` folder, `~/Applications`, `<H>`, `<H>/desktop`, `<H>/desktop/logs` — and each missing folder
+   above one of them; they go into `install.json` `created` (merged with an earlier install's list), so the
+   uninstaller removes exactly those when they are empty and `HOME` is as before.
+6. If `<B>/versions/<R>/bin/halugraph.js` exists, keep that release (this is a repair). Otherwise:
+   * unpack into `<B>/versions/.<R>.partial/` (`cd` into it, then `tar -xzf <archive>` — never `-C`, §14.1 —, as
+     the user, so no owner is applied; then `chmod -R u+w`);
+   * `find <partial> ! -type f ! -type d` must print nothing (no links, devices or FIFOs);
+   * check `bin/halugraph.js`, `dist/server/cli.mjs`, `dist/ui/index.html`, `templates/project/AGENTS.md`, and that
+     `desktop/release.json` names `<R>`;
+   * `mv` the folder to `<B>/versions/<R>/`.
+7. Write `<B>/current` (a temp file, then `mv`) and `<B>/install.json` (§14.7).
+8. Write `<B>/halugraph` (the POSIX launcher) and `<B>/uninstall.sh` from `desktop/`, with `<B>` and `<H>` written
+   into them (`@@B@@`, `@@H@@`, quoted: Templates, §14.9). Make the symlink `~/.local/bin/halugraph` →
+   `<B>/halugraph`:
+   * create `~/.local/bin` when missing;
+   * if `~/.local/bin/halugraph` exists and is not that symlink (an `npm link`, for example), leave it and print
+     `installOtherCommand`.
+9. Add the desktop integration (below).
+10. Record the Node it found (`command -v node` with major ≥ 22) in `<B>/node-path`, for the launcher.
+11. Print the summary and the dependency report (§14.2: Node via `node --version`, Git via `git --version` —
+    guarded on macOS by `xcode-select -p` —, Python via the probe, agents via `command -v`), then exit 0, also
+    when something is missing.
+
+```
+halugraph 0.1.0-1a4dd61 is installed in /home/ada/.local/share/halugraph
+  command:       ~/.local/bin/halugraph
+  app menu:      halugraph
+  desktop icon:  ~/Desktop/halugraph.desktop
+  updates:       automatic — halugraph checks halugraph.com once a day when it starts (turn off: halugraph update --off)
+
+What halugraph needs on this computer — halugraph installs none of these:
+  ok       Node.js 22 or newer      22.20.0
+  MISSING  Git                      every save is a git commit — https://git-scm.com/downloads
+  ok       Python 3.8 or newer      3.12.3
+  ok       an AI agent              claude
+
+Open halugraph from your app menu, or run:  halugraph <folder>
+```
+
+The lines are `installSummary`; four lines of two spaces, a label padded to 15 characters and a value
+(`installCommand`, `installAppMenu`, `installDesktopIconLine`, `installUpdatesLine` with `installUpdates`; a line
+whose thing was not made is left out — also `updates:` when a re-run keeps automatic updates off, which has no
+text —; on macOS `app menu:` names `~/Applications/halugraph.app`); `installNeedsHeading`; the report rows (§14.2
+`reportLine`); and `installOpen`.
+When `~/.local/bin` is not on the PATH, it adds the line for the user's `$SHELL`:
+* zsh: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`
+* bash on macOS: `~/.bash_profile`
+* bash elsewhere: `~/.profile`
+* fish: `fish_add_path ~/.local/bin`
+
+**`install.sh --uninstall`** never works out `<B>` from today's environment alone. It looks at the default `<B>` and
+at the folder the `~/.local/bin/halugraph` symlink points into, and runs `sh "<X>/uninstall.sh"` only for an
+`<X>` that is an install folder (`install.json` and `current`). With none: `uninstallNotFound`, exit 1.
+
+**The POSIX launcher `<B>/halugraph`** (`packaging/posix/halugraph`, sh, `<B>` written in):
+* `uninstall` as its first word → `exec sh "<B>/uninstall.sh" "$@"`. This works without Node.
+* **Find Node** with major ≥ 22 (`node -e 'process.stdout.write(process.versions.node)'`, which any Node answers).
+  The first that answers wins:
+  1. `$HALUGRAPH_NODE`
+  2. `node` on the PATH
+  3. `<B>/node-path`
+  4. `/opt/homebrew/bin/node`
+  5. `/usr/local/bin/node`
+  6. `$HOME/.volta/bin/node`
+  7. the highest `$HOME/.nvm/versions/node/v*/bin/node`
+  8. `$HOME/.local/share/fnm/aliases/default/bin/node`
+  9. `$HOME/.asdf/shims/node`
+  10. `$HOME/.local/bin/node`
+  11. `/usr/bin/node`
+* **None found:**
+  * with `--desktop`: `nodeNeededCli` in the log and a dialog (`nodeMissingTitle`, `nodeMissingText`) with the
+    button `nodeLink`, through `osascript`, or `zenity` or `kdialog` when a display is reachable (§14.5 step 3),
+    whichever exists, else only the log;
+  * otherwise it prints `nodeNeededCli` on stderr;
+  * exit 1.
+* `app=<B>/versions/$(cat <B>/current)`. If its `bin/halugraph.js` is missing, it uses the newest complete version
+  folder, as on Windows; when there is none, `installDamaged` (`halugraph: ` in front, `<P>` = `https://halugraph.com`)
+  on stderr (with `--desktop`: in the log) and exit 2.
+* **With `--desktop`:** `cd "$HOME"`, then
+  `HALUGRAPH_LAUNCHER="<B>/halugraph" exec "$node" "$app/bin/halugraph.js" --desktop --detach "$@" </dev/null >>"<H>/desktop/logs/desktop-$(date +%Y%m%d).log" 2>&1`.
+  **`--detach`** (POSIX only, only from the launchers): Node spawns itself again — `process.execPath`, the same
+  arguments without `--detach` — with `detached: true` (libuv calls `setsid()`, a new session **[D]**), stdio on the
+  log file, `unref()`, and exits 0. The server is then in no process group or session of the app, the `.desktop`
+  launch or a terminal. This frees the double-click at once: on macOS an app that kept running would only be
+  re-activated by the next double-click, and the picker would not open.
+* **Without it:** `exec "$node" "$app/bin/halugraph.js" "$@"`.
+
+**Linux desktop integration** (skipped with a printed line when `<XDG data>` cannot be written):
+* `<XDG data>/applications/halugraph.desktop`:
+
+  ```ini
+  [Desktop Entry]
+  Type=Application
+  Version=1.5
+  Name=halugraph
+  GenericName=Node editor for apps
+  Comment=Patch nodes, let an AI agent be the compiler
+  Exec="/home/ada/.local/share/halugraph/halugraph" --desktop
+  TryExec=/home/ada/.local/share/halugraph/halugraph
+  Icon=halugraph
+  Terminal=false
+  StartupNotify=true
+  Categories=Development;
+  Keywords=node;graph;patch;agent;vibe;
+  ```
+
+  * The `Exec` path is quoted and escaped as the Desktop Entry Specification says (`"`, `` ` ``, `$`, `\`). A `<B>`
+    holding a `%` or a control character gets no entry (a printed line says why): the specification doubles a `%`,
+    but GLib looks for the program before it expands `%%`, so GNOME would never show or launch it **[M]**.
+  * `StartupNotify=true`: the desktop then passes `XDG_ACTIVATION_TOKEN` (Wayland) / `DESKTOP_STARTUP_ID` (X11).
+    The first dialog uses it to come to the front, which also ends the busy cursor (§14.5) **[A — manual check on
+    GNOME / Wayland]**. Without a token, GNOME on Wayland may open the picker behind other windows.
+  * `desktop-file-validate` passes **[M]**.
+* Icons: `<XDG data>/icons/hicolor/scalable/apps/halugraph.svg`, plus `48x48`, `128x128` and `256x256`
+  `apps/halugraph.png`.
+* **The desktop icon:** a copy of the entry at `$(xdg-user-dir DESKTOP)/halugraph.desktop` (`xdg-user-dir` missing →
+  `$HOME/Desktop`), only when that folder exists **and is not `$HOME`** (`XDG_DESKTOP_DIR="$HOME"` is a common way
+  to turn the desktop off, and `xdg-user-dir` then prints `$HOME` **[M]**). It is `chmod +x` (KDE, Xfce), and `gio
+  set <file> metadata::trusted true` runs when `gio` exists (GNOME's desktop icons; failures ignored).
+  `--no-desktop-icon` skips it.
+* Under **WSLg** the entry works inside Linux but does not reach the Windows Start menu, because WSLg mirrors only
+  `/usr/share/applications` **[M]**. The script says so (step 2).
+
+**macOS integration:** `~/Applications/halugraph.app`, **written once** by `install.sh` (again only when its bytes
+differ) and never by an update: the bundle only calls `<B>/halugraph`, so it never needs to change, and a background
+process that edits an app bundle may meet macOS 13+ App Management **[A]**.
+
+| path | content |
+|---|---|
+| `Contents/Info.plist` | `CFBundleName` and `CFBundleDisplayName` `halugraph`; `CFBundleIdentifier` `com.halugraph.desktop`; `CFBundleExecutable` `halugraph`; `CFBundleIconFile` `halugraph`; `CFBundlePackageType` `APPL`; `CFBundleShortVersionString` and `CFBundleVersion` `1` (the bundle's own format, not the release); `LSMinimumSystemVersion` `11.0`; `LSUIElement` true |
+| `Contents/MacOS/halugraph` | `#!/bin/sh` + `exec "<B>/halugraph" --desktop` (the path quoted: `desktop/app.sh.in` has `exec @@B@@/halugraph --desktop`), `0755` |
+| `Contents/Resources/halugraph.icns` | 16 – 1024 px, the mark on a rounded `#1f1f1f` square |
+
+* After writing it, `install.sh` runs `lsregister -f <app>` (`/System/Library/Frameworks/CoreServices.framework/
+  Frameworks/LaunchServices.framework/Support/lsregister`, best effort), so Spotlight and `open -a` know it at once.
+* The executable is a shell script, so no unsigned Mach-O has to pass Gatekeeper, and `curl` sets no quarantine
+  **[D]**. node-pty's `spawn-helper` is unquarantined for the same reason.
+* `LSUIElement` gives it no Dock icon, and it exits at once (`--detach`, above).
+* Spotlight finds it. It can be kept in the Dock by dragging.
+* `/Applications` is not used: the install is per user, and the bundle points into `~/Library`, which other
+  accounts cannot read.
+
+**`<B>/uninstall.sh`** (also `install.sh --uninstall`; `halugraph uninstall [--yes]`), with `<B>` and `<H>` written in
+at install time (Templates, §14.9):
+1. It refuses unless `<B>/install.json` exists: `uninstallNotInstall`, exit 1.
+2. Without `--yes` it asks on the terminal: `uninstallConfirmPosix`. With no terminal and no `--yes`, it refuses
+   with exit 1.
+3. **Inside halugraph's own terminal** (`TERM_PROGRAM=halugraph`): stopping halugraph would kill this terminal and
+   the uninstaller with it. So, after the answer, it re-runs itself detached through Node (a server is running, so
+   a Node is there): `"$node" -e '<spawn sh "<B>/uninstall.sh" --yes --detached, detached: true, stdio to the log; unref>'`,
+   prints `uninstallDetached` and exits 0. The log is a new file `mktemp` makes,
+   `${TMPDIR:-/tmp}/halugraph-uninstall-XXXXXXXXXX` (mode 0600, an unpredictable name: a predictable one in a shared
+   `/tmp` could be a link another user planted). Without a Node, or when `mktemp` fails, it goes on in the
+   foreground.
+4. **Stop this install's servers:** `halugraph stop --all --app-under "<B>"` (§5.1) when Node is found, with a 15 s
+   limit (`HALUGRAPH_TEST_STOP_LIMIT=<s>` in tests) and `HALUGRAPH_HOME="<H>"`. Others keep running and are named.
+5. **Remove an allow list**, each item only when it is halugraph's:
+   * each `<B>/versions/<R>/` that halugraph made (`desktop/release.json` names `<R>`, or it holds `bin/halugraph.js`
+     and `dist/server/cli.mjs`; another folder is kept and named) without a `.hlg` anywhere below it (one with a
+     `.hlg` is kept and named, `uninstallKeptProject`) — never through a symbolic link: when `<B>/versions` is one
+     (moved to another disk and linked back), nothing in it is removed, and it is named;
+   * `<B>/halugraph`, `<B>/uninstall.sh`, `<B>/current`, `<B>/install.json`, `<B>/update-state.json`,
+     `<B>/update.lock`, `<B>/node-path`, `<B>/*.old-*`, and `.download` / `.partial` leftovers in `<B>/versions`;
+   * the `~/.local/bin/halugraph` symlink, if it points into `<B>`;
+   * the `.desktop` entry and the desktop icon, if they contain the line `Exec=@@EXEC@@ --desktop` as rendered for
+     this `<B>` (Templates, §14.9);
+   * the hicolor icons named `halugraph` in the four folders above;
+   * `~/Applications/halugraph.app`, if its executable names `<B>` (`lsregister -u` first);
+   * inside `<H>/desktop/`: `logs/desktop-*.log` and `recent.json`;
+   * then `rmdir` (never `rm -r`, errors ignored) of `<B>/versions`, `<B>`, and every folder of `install.json`
+     `created`, deepest first: each goes only when empty.
+6. It prints what it removed, what it kept and why (a folder with a project, a folder not empty, another
+   halugraph's command), then `uninstallLeftovers` and `uninstallDone`.
+
+**Texts** of the installers, `install.sh`, the launchers and the uninstallers (`DESKTOP_TEXT`, `src/shared/desktop.ts`;
+§9.1). `<B>`, `<P>`, `<R>`, `<path>` and `<log>` are filled in; `<folder>` in `installOpen` is printed as it stands.
+The scripts' other lines are plain English in the scripts and not in this table: `--help`, an unknown option, a
+`HOME` that is not absolute, a relative `HALUGRAPH_HOME` (refused), a refused `HALUGRAPH_DOWNLOAD_URL`, a missing
+`curl` / `wget` / SHA-256 tool / `tar` / `gzip`, a failed `mktemp` or download, an incomplete archive, a path "in the
+way" or not writable, no app entry, the PATH hint's first line, `uninstall.sh` without a terminal, and the
+uninstallers' `removed …` and `kept …: <why>` lines:
+
+| key | where | text |
+|---|---|---|
+| `installWelcome` | the Windows installer's first page | `halugraph is a node editor for apps: wire nodes, describe each in plain words, and an AI coding agent turns the graph into a working web app. This installs halugraph for your Windows user only — no administrator rights. It installs nothing else: the next page shows what halugraph needs and where to get it. Installed, halugraph checks halugraph.com for a new version once a day when it starts (turn this off with halugraph update --off).` |
+| `installNeedsNote` | the Windows installer's needs page | `halugraph installs either way; it runs once the required ones are there.` |
+| `installDesktopIcon` | its checkbox | `Put halugraph on the desktop` |
+| `installOpenNow` | the last page's checkbox | `Open halugraph now` |
+| `installPathNote` | the last page | `Terminals that are open now do not know the halugraph command yet; new ones do.` |
+| `installForeign` | both installers, `<B>` not theirs | `<B> already holds other files. Choose an empty folder — nothing was installed.` |
+| `installBaseRefused` | the Windows installer, `/D=` a drive root, `%USERPROFILE%` or a folder inside `<H>` | `<B> cannot hold halugraph: choose a folder of its own — nothing was installed.` |
+| `installDamaged` | `halugraph.exe`, no complete version | `halugraph is damaged — install it again from <P>/_/download` |
+| `installRoot` | `install.sh` as root | `run this as your own user — halugraph installs into your home folder` |
+| `installWindowsOs` | `install.sh` on another system | `Windows: download the installer from <P>/_/download` |
+| `installWsl` | `install.sh` inside WSL | `On Windows itself, the Windows installer is the better fit: <P>/_/download` |
+| `installMacosPreview` | `install.sh` on macOS | `macOS support is a preview: it has not been tested on a Mac yet` |
+| `installChecksum` | `install.sh`, a SHA-256 mismatch | `the download is damaged (SHA-256 differs) — nothing was installed` |
+| `installOtherCommand` | `install.sh`, a foreign `~/.local/bin/halugraph` | `~/.local/bin/halugraph is another halugraph — leaving it; this one is <B>/halugraph` |
+| `installSummary` | `install.sh`, the summary's first line | `halugraph <R> is installed in <B>` |
+| `installCommand` | the summary's labels | `command:` |
+| `installAppMenu` | the summary's labels | `app menu:` |
+| `installDesktopIconLine` | the summary's labels | `desktop icon:` |
+| `installUpdatesLine` | the summary's labels | `updates:` |
+| `installUpdates` | the summary, after `updates:` | `automatic — halugraph checks halugraph.com once a day when it starts (turn off: halugraph update --off)` |
+| `installNeedsHeading` | above the report | `What halugraph needs on this computer — halugraph installs none of these:` |
+| `installOpen` | the last line | `Open halugraph from your app menu, or run:  halugraph <folder>` |
+| `uninstallConfirmWindows` | the Windows uninstaller | `Remove halugraph from this computer? Your projects stay where they are.` |
+| `uninstallConfirmPosix` | `uninstall.sh` | `Remove halugraph (<B>, the command, the app entry)? Your projects stay where they are. [y/N]` |
+| `uninstallInTerminal` | inside halugraph's own terminal (Windows) | `halugraph cannot remove itself from its own terminal: stopping halugraph closes this terminal. Use Settings → Apps → Installed apps → halugraph → Uninstall, or run halugraph uninstall in a terminal outside halugraph.` |
+| `uninstallBackground` | `halugraph uninstall --yes` on Windows (the silent uninstaller goes on by itself and shows nothing) | `halugraph is being removed in the background; Settings → Apps → Installed apps shows when it is gone.` |
+| `uninstallDetached` | inside halugraph's own terminal (POSIX) | `halugraph is being removed in the background; this terminal closes when halugraph stops. Log: <log>` |
+| `uninstallNotInstall` | `uninstall.sh` without `install.json` | `<B> is not a halugraph installation — nothing removed` |
+| `uninstallNotFound` | `install.sh --uninstall` | `no halugraph installation found — nothing removed` |
+| `uninstallKeptProject` | a version folder holding a project | `kept <path>: it holds a halugraph project` |
+| `uninstallInUse` | the Windows uninstaller's last page | `Some files were in use and stay until you sign in again: <path>` |
+| `uninstallLeftovers` | both uninstallers, at the end | `Not removed (halugraph cannot): a taskbar or Dock item you pinned, GNOME's trust mark for the desktop icon.` |
+| `uninstallDone` | both uninstallers, the last line | `Your projects were not touched.` |
+
+### 14.5 Opening a project from the desktop
+
+The desktop launchers start `halugraph --desktop`: Windows' `halugraph.exe`, the Linux `.desktop` entry and the
+macOS app. A terminal `halugraph` without a path follows the same steps when the current folder is not in a
+project (§5.1). `src/server/desktop/flow.ts` holds the flow.
+
+**`--desktop`** means:
+* `--open`;
+* no path given means the picker, never the current folder;
+* errors are shown in a window as well as on stderr (which goes to the log);
+* on POSIX, the login shell's PATH (below, in parallel with the picker);
+* the background update check (§14.7);
+* the idle stop (below).
+
+`--desktop <path>` is classified first, as a picked folder (step 4): a project or a new folder starts without the
+picker; a refusal shows its message and then the picker, and a question is asked (with no dialog, the start page).
+On Windows, a folder dropped on the halugraph shortcut arrives this way (`halugraph.exe <folder>` passes it on), so
+the rules decide, not the drop.
+
+**Steps:**
+1. Remove `<H>/desktop/logs/desktop-*.log` files older than 14 days, by the date in their name; a name that does not
+   parse, or anything but a file, is kept.
+2. **Start two things together:** the picker (step 3) and, on Linux and macOS, the **login-shell PATH**. The server
+   starts (step 5) when both are done; a slow rc file (nvm, conda, oh-my-zsh) never delays the dialog.
+
+   The login-shell PATH: run `$SHELL` with `-i -l -c` (csh and tcsh: `-i -c`, because tcsh is a login shell only
+   with `-l` alone) and a command that makes **Node** print a marker, `process.env.PATH` and the marker again:
+   `'<node>' -e '<script>'` for sh, bash, zsh, fish and csh; `^'<node>' -e '<script>'` for nu (as VS Code does).
+   The node path is quoted for that shell (a `'` inside it is escaped).
+   * The shell's stdin is `/dev/null`, its stdout and stderr are captured, and the limit is 10 s, after which its
+     process group is killed.
+   * The PATH between the markers comes first, then the server's own entries, then the folder of
+     `process.execPath`.
+   * When it fails, the PATH stays as it was, plus that folder, and a log line names why.
+   * The answer is taken as soon as the second marker arrives (an rc file may leave a daemon holding the pipe).
+   * A node path the shell cannot take safely — one with a line break, or for csh / tcsh one with a `!` — skips the
+     step, and the log says why. For nu, a path with a `'` goes into double quotes (`\` and `"` escaped).
+
+   Agent detection (§11.6) and terminals then see what the user's terminal sees.
+3. **The picker.** Its title (macOS: its prompt) is `pickerTitle`. It opens on the most recent of
+   `<H>/desktop/recent.json`'s folders that still exists, else on the home folder:
+
+   | platform | first | then |
+   |---|---|---|
+   | Windows | `$HALUGRAPH_LAUNCHER --pick-folder …` (when it is a `halugraph.exe`; `halugraph.exe` sets it for a desktop start, and an installed copy started from a terminal — `bin\halugraph.cmd`, Git Bash's `bin/halugraph` — sets it to `<B>\halugraph.exe` in its own environment before the picker, `useInstalledLauncher`, so terminals and desktop starts get the same dialogs) | Windows PowerShell 5.1: `powershell.exe -NoProfile -NonInteractive -STA -EncodedCommand <base64 of a fixed script>` with `HLG_TITLE` and `HLG_START` in its environment. The script reads only `$env:HLG_*` — never arguments, which PowerShell would join into the command text **[D]** — sets `[Console]::OutputEncoding` to UTF-8 and shows `System.Windows.Forms.FolderBrowserDialog` (the old dialog; it fails in ConstrainedLanguage) |
+   | macOS | `osascript -e 'on run argv' -e 'activate' -e 'POSIX path of (choose folder with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)))' -e 'end run' -- <prompt> <start>` — values only as `argv`; the result's trailing `/` is dropped; error -128 is a cancel | — |
+   | Linux, when a display is reachable | `zenity --file-selection --directory --title=<t> --filename=<start>/` | `kdialog --getexistingdirectory <start> --title <t>` |
+
+   * **A display is reachable** when `WAYLAND_DISPLAY` or `DISPLAY` is set, or `$XDG_RUNTIME_DIR/wayland-0` exists.
+     Under WSLg zenity opens a window even with both variables unset **[M]**.
+   * **The activation token** (Linux): when the server's environment has `XDG_ACTIVATION_TOKEN` or
+     `DESKTOP_STARTUP_ID` (the `.desktop` launch, §14.4), the **first** dialog process gets them and the server
+     removes them from its own environment: a token is good for one window, and terminals must not inherit it.
+   * **The answer:** the first stdout line is the folder. Exit 1 with nothing printed is a **cancel** (osascript
+     says error -128 on stderr). But zenity and kdialog exit 1 also when they cannot open a display **[M]**, and
+     osascript when no user session can show a dialog (-1713) **[A]**. So exit 1 with a stderr line matching
+     `/cannot open display|failed to open display|no display|-1713|no user interaction/i` is **unavailable**. A
+     program that cannot be started, exits otherwise, prints nothing within 10 min, or whose first line is not an
+     absolute path is unavailable too.
+   * **Unavailable** tries the next picker. When none is left: with `--desktop`, the start page (§14.6); from a
+     terminal, `noProjectHere` on stderr, exit 1. The same holds for the question of step 4: from a terminal with no
+     dialog to ask it, halugraph prints the question and `noProjectHere` on stderr, starts nothing and exits 1.
+   * **A cancel** ends the run: exit 1, with the log line `noFolderChosen`. With `--desktop` nothing else is shown.
+4. **The folder** (`classifyFolder`, `src/server/desktop/classify.ts`; the canonical path, §10). The first rule that
+   matches wins:
+
+   | # | the folder | then |
+   |---|---|---|
+   | 1 | is an install folder or inside one (found by walking up), or is `<H>` or inside it | **refused** (`refusedOther`) |
+   | 2 | is the home folder or a file-system root (`/`, `C:\`, `\\server\share\`) — even when it holds `.hlg` (saves would commit everything in it); or holds the home folder, `<H>` or the default install folder (`installPaths`), such as `/home` or `C:\Users` | **refused** (`refusedHome`, `refusedOther`) |
+   | 3 | has `.hlg`, or a parent folder has one — searching up to the home folder (inside it) or the file-system root (outside it), never looking at either, and only through folders no other user can write (`searchVerdict`): on POSIX the folder itself unless it is a shared temp folder (writable by everyone, with the sticky bit: `/tmp`, `/Users/Shared`), a parent only when the user owns it and it is not writable by everyone; on Windows, above the folder itself only inside the home folder (`C:\Users\Public` and a drive's folders are writable by every user). The search stops at the first folder that fails | open that project (the nearest one) |
+   | 4 | is Desktop, Documents or Downloads in the home folder, the matching `XDG_DESKTOP_DIR`, `XDG_DOCUMENTS_DIR` or `XDG_DOWNLOAD_DIR` of `user-dirs.dirs` (Linux), or `%OneDrive%`, `%OneDriveConsumer%`, `%OneDriveCommercial%` or their `Desktop` / `Documents` (Windows) | **refused** (`refusedUserFolder`) — a folder *inside* them is fine |
+   | 5 | does not exist; or holds nothing but `.DS_Store`, `.localized`, `desktop.ini`, `Thumbs.db`, `.directory` (`isIgnorableEntry`); or only those and a `.git` whose repository has no commit | a **new project** there (§5.1 init) |
+   | 6 | anything else (a `.git` with history counts as content) | **ask** (`confirmTitle`; `confirmText`, or `confirmTextRepo` when the folder is inside a git repository): `confirmYes` → a new project there; `confirmNo` → back to the picker; closing the window counts as the second |
+
+   A path that is a file (`refusedNotFolder`) or a folder that cannot be listed (`refusedUnreadable`) is refused
+   too. Folder names compare by the platform's rules (Windows and macOS: ignoring letter case). A refusal shows its
+   message (a message dialog titled `halugraph`, `REFUSAL_TITLE`), then the picker again.
+5. **Start** as `halugraph <folder> --open` does (§5.1): init when needed, start the server, open the browser.
+   * `startServer` itself refuses to **initialize** a project inside an install folder or inside `<H>` (§5.1), for
+     every start path — the picker, the start page and an explicit `halugraph <path>` alike.
+   * The folder is added to the front of `recent.json` (at most 10, no duplicates, compared as §5.2 compares
+     roots). `<H>/desktop/recent.json` is `{"folders": ["<canonical folder>", …]}`, newest first, written atomically
+     as `JSON.stringify(value, null, 2)` + LF; a missing or unusable file, or a non-string entry, reads as nothing
+     (`parseRecentJson`, `addRecentFolder` in `src/shared/desktop.ts`).
+   * **Already running** (§5.2): the browser opens at the running instance's URL, and the run ends with exit 3.
+     That is how a second double-click on a running project behaves. `recent.json` gets that folder too.
+   * **A startup error**: a message (`errorTitle`) with the error and its hint, and the link button `getGit` when
+     git is missing. Its last line is `errorDetails`. Exit 1.
+6. The process then is that project's server. It stops through **File → Stop halugraph** (§7.7), `halugraph stop
+   <folder>`, `halugraph stop --all`, the idle stop, or a sign-out or shutdown of the computer.
+
+**The idle stop** (`--desktop` servers only; `idleStep` in `src/shared/desktop.ts`): every 60 s (`IDLE_CHECK_MS`)
+the server reads its own activity, the values of `GET /api/activity` (§5.4 and §13.4: open UI WebSockets, the last
+terminal I/O, the last agent request, a compile queued or running), and how many terminal sessions still run
+(`activityReading`, `terminalsRunning`). It keeps the **last use**: the server's start at first, then the newest of
+the reading's own time when a UI WebSocket is open, a terminal still runs (a silent dev server, a build, an agent
+waiting for input: closing the browser tab does not end a terminal) or a compile is queued or running, the last
+terminal I/O and the last agent request. When the last use is **30 minutes** (`IDLE_STOP_MS`) or more before a
+reading, it logs `idleStop` and shuts down as `POST /api/shutdown` does. So a tab closed after hours of editing, or a
+reload that falls on a reading, stops the server no sooner than 30 minutes after the tab was last seen. Reopening
+the project from the icon starts it again (and picks up an installed update). A server started from a terminal keeps
+today's behaviour.
+
+**Several projects:** each pick starts its own server (§5.2: one per project, ports from 4747 up). There is no
+switcher. Each browser tab is one project.
+
+**Dialogs** (`src/server/desktop/dialogs.ts`): confirm and message through the same backends as the picker, values
+passed the same way (Windows PowerShell: the environment; macOS: `argv`; Linux: plain arguments, never a shell):
+
+| platform | confirm | message |
+|---|---|---|
+| Windows | `halugraph.exe --confirm`, else PowerShell `[System.Windows.Forms.MessageBox]::Show(…, 'YesNo')` | `halugraph.exe --message`, else PowerShell `MessageBox` (OK; the link as text) |
+| macOS | `osascript` `display dialog … buttons {"<no>", "<yes>"} default button 2 with icon caution` | `display dialog … buttons {"OK"}` (+ the link button) |
+| Linux | `zenity --question --ok-label=<yes> --cancel-label=<no>`, else `kdialog --yesno … --yes-label --no-label` | `zenity --error` / `kdialog --error` (the link as text) |
+
+zenity's dialogs also get `--no-markup` (a folder name is never Pango markup) and `--width=520`; the osascript
+dialogs print `yes` / `no` (confirm) and `ok` / `link` (message), which decide the answer.
+With no backend: a confirm goes to the start page (§14.6), and a message only to the log.
+`HALUGRAPH_DIALOGS=none` (tests) turns every native picker and dialog off. `HALUGRAPH_DIALOGS=<program>` (tests)
+runs that program with the arguments of `halugraph.exe`'s modes instead (a `.js`, `.mjs` or `.cjs` program with this
+Node).
+
+**Texts** of the desktop start, the CLI's desktop commands and the editor (`DESKTOP_TEXT`, `src/shared/desktop.ts`;
+`docs/user` quotes them, and `src/shared/desktop.test.ts` compares the table with the constant, §9.1). `<name>` is
+the folder's name, `<items>` is `1 item` or `<n> items` (the folder's own entries but `isIgnorableEntry` ones, not
+recursively), `<repo>` is the repository's top folder; `<folder>` in `noProjectHere` and `stopNoProject` is
+printed as it stands:
+
+| key | where | text |
+|---|---|---|
+| `pickerTitle` | the picker's title, or its prompt | `Choose a halugraph project, or an empty folder for a new one` |
+| `confirmTitle` | the question's title | `Make this folder a halugraph project?` |
+| `confirmText` | the question, no repository | `“<name>” is not a halugraph project and is not empty (<items>). halugraph will add its project files (AGENTS.md, graphs/, nodes/ …), make the folder a git repository and commit everything in it. After that, every save commits every change in the folder.` |
+| `confirmTextRepo` | the question, inside a repository | `“<name>” is not a halugraph project and is not empty (<items>). It is in the git repository <repo>. halugraph will add its project files and commit them there. After that, every save commits every change in this folder, including your own uncommitted changes.` |
+| `confirmYes` | its first button | `Make it a project` |
+| `confirmNo` | its second button | `Choose another folder` |
+| `refusedHome` | rule 2, the home folder | `halugraph does not use your home folder as a project. Choose or create a folder inside it.` |
+| `refusedUserFolder` | rule 4 | `halugraph does not make <path> a project: it holds your other files. Choose or create a folder inside it.` |
+| `refusedOther` | rules 1 and 2 (a root, an install folder, `<H>`, a folder that holds the home folder); `startServer` (§5.1) | `halugraph does not make <path> a project. Choose or create a folder for the project.` |
+| `refusedNotFolder` | a path that is a file | `<path> is a file, not a folder. Choose or create a folder for the project.` |
+| `refusedUnreadable` | a folder that cannot be listed | `halugraph cannot read <path>. Choose or create another folder for the project.` |
+| `errorTitle` | a startup error's title | `halugraph could not open <name>` |
+| `errorDetails` | its last line | `Details: <log>` |
+| `getGit` | its link button when git is missing | `Get Git` |
+| `nodeMissingTitle` | the launchers, no usable Node | `halugraph needs Node.js` |
+| `nodeMissingText` | no Node | `halugraph needs Node.js 22 or newer to run. Install it from nodejs.org, then open halugraph again.` |
+| `nodeTooOldText` | an older Node | `halugraph needs Node.js 22 or newer to run. This computer has Node.js <v>. Install a newer one from nodejs.org, then open halugraph again.` |
+| `nodeLink` | their link button (https://nodejs.org/en/download) | `Open nodejs.org` |
+| `nodeNeededCli` | the POSIX launcher and `bin\halugraph.cmd`, no Node | `halugraph: Node.js 22 or newer is needed — https://nodejs.org/en/download` |
+| `nodeTooOldCli` | `bin/halugraph.js` on an older Node (§5.1) | `halugraph: Node.js 22 or newer is needed (this is <v>) — https://nodejs.org/en/download` |
+| `noProjectHere` | `halugraph` without a path, no project, no picker | `halugraph: no project here — start one with: halugraph <folder>   (halugraph . makes this folder a project)` |
+| `stopNoProject` | `halugraph stop` without a path, no project | `halugraph: no project here — stop one with: halugraph stop <folder>, or every running one with: halugraph stop --all` |
+| `noFolderChosen` | a cancelled picker (the log) | `halugraph: no folder chosen` |
+| `idleStop` | the idle stop (the log) | `halugraph: stopped after 30 minutes without use (no browser tab, terminal, agent or compile)` |
+| `stopAllNothing` | `halugraph stop --all`, nothing running | `halugraph: nothing running` |
+| `stopAllLeft` | `--app-under`, an instance left running | `halugraph: left running <root> (pid <pid>): it does not run from <dir>` |
+| `notInstalledUpdate` | `halugraph update` outside an installed copy | `halugraph: this halugraph was not installed with the installer — it does not update itself. Update it the way you got it (a checkout: git pull, then npm run build), or install halugraph from <P>/_/download.` |
+| `notInstalledUninstall` | `halugraph uninstall` outside an installed copy | `halugraph: this halugraph was not installed with the installer — there is nothing to uninstall. Delete its folder yourself when you no longer need it.` |
+| `reportInstalled` | `halugraph check`, the first line | `halugraph <R> — installed in <B> (updates automatic)` |
+| `reportInstalledOff` | the same, updates off | `halugraph <R> — installed in <B> (updates off)` |
+| `reportNotInstalled` | the same, not installed | `halugraph <R> — from <app> (not installed with the installer; no automatic updates)` |
+| `reportFooter` | the report's last line | `halugraph installs none of these. Install what is missing, then start halugraph again.` |
+| `agentRowLabel` | the report's agent row | `an AI agent` |
+| `gitBashMissing` | the Git row on Windows without Git Bash | `Git Bash not found — install Git for Windows` |
+| `missingCardTitle` | the Welcome card (§7.5) | `Missing on this computer` |
+| `getLink` | a dependency's link | `Get <name>` |
+| `checkAgain` | the card's and the installer's button | `Check again` |
+| `stopMenu` | File menu (§7.7) | `Stop halugraph…` |
+| `stopConfirmTitle` | its confirmation's title | `Stop halugraph?` |
+| `stopConfirm` | its confirmation | `Stop halugraph for <project>? Terminals and a running compile end, and the agent's connection closes.` |
+| `stopConfirmButton` | its button | `Stop` |
+| `stoppedStatus` | the status bar afterwards | `halugraph stopped. Open it again from the halugraph icon, or run: halugraph <root>` |
+
+**Logs:**
+* The launchers append every desktop start's output to `<H>/desktop/logs/desktop-<yyyymmdd>.log`, named by the
+  **local** date (sh `date +%Y%m%d`, `halugraph.exe`'s `GetLocalTime`, Node's `desktopLogName`).
+* Step 1 keeps 14 days.
+* `docs/user/troubleshooting.md` names the folder.
+
+**Foreground.**
+* Windows: `halugraph.exe` (started by the user's click) and every dialog mode hand on the foreground right
+  (`AllowSetForegroundWindow(ASFW_ANY)`). A dialog that still opens behind the browser shows as a flashing taskbar
+  button **[A — manual check, §14.10]**.
+* macOS: `activate` brings osascript's dialog forward without an Automation (TCC) prompt **[A]**.
+* Linux: the activation token (step 3) **[A — manual check on GNOME / Wayland, §14.10]**.
+
+### 14.6 The start page
+
+This is the fallback when no native picker can run: Linux without zenity or kdialog, a dialog program that fails,
+WSL without WSLg. It runs only for `--desktop`. On Windows it practically never runs (`halugraph.exe` always has its
+own picker), so it has no Windows-only features. `src/server/desktop/startPage.ts` serves it; its JSON types are
+`src/shared/api.ts`'s `Start*`.
+
+* **The listener:** `127.0.0.1` on an ephemeral port (the project's own server then still gets 4747). TCP only,
+  behind §5.3's Host / Origin guard and Fetch Metadata check (`security.ts`); a request they refuse never spends the
+  token.
+* **The one-time token.** The browser opens `GET /start/<token>/`, where `<token>` is 32 random bytes in base64url
+  (§5.1 opener). The first such request answers 303 to `/start/` and sets the cookie
+  `hlg_start_<port>=<32 random bytes>; HttpOnly; SameSite=Strict; Path=/start/` (no `Secure`: plain loopback). The
+  URL token is then spent: a second request with it answers 404. Every other request needs the cookie; without it,
+  404. So a token read from the browser's command line (`/proc/<pid>/cmdline` is readable by other local users on
+  Linux) is worth nothing once the browser used it.
+* **The page** is `GET /start/`: one HTML page with one inline script and one inline style, and the CSP
+  `default-src 'none'; script-src 'sha256-…'; style-src 'sha256-…'; img-src data:; connect-src 'self'; base-uri
+  'none'; form-action 'none'; frame-ancestors 'none'` (`START_PAGE_CSP`) and `X-Frame-Options: DENY`; the UI's
+  colours, dark and light by `prefers-color-scheme`. Every answer has `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`.
+* **Routes** (JSON, all under `/start/api/`, all need the cookie):
+  * `GET folders?path=<abs>` → `StartFoldersResponse` `{path, parent, folders: [names]}`. Only subfolders, sorted
+    ignoring letter case, names starting with `.` last. A typed path must be absolute (Windows: a drive or a
+    `\\server\share`).
+    Unreadable entries are skipped (`EPERM` on legacy junctions **[M]**). Without `path`, it lists the home folder.
+  * `GET recent` → `StartRecentResponse`: the folders of `recent.json` that exist.
+  * `POST open` `StartOpenRequest` `{path, newFolder?: name, confirm?: true}`:
+    * runs step 4 of §14.5 on `path` (or on `path/newFolder`; the name follows §3.2's portable names,
+      `nonPortableNameProblem`, and holds no `/`, `\`, `< > : " | ? *` or control character; nor is it `.`, `..`, a name
+      ending with a space or longer than 255 bytes of UTF-8). A new folder is never
+      created before the verdict: a **new** verdict starts the project there, and the start creates it (§5.1 init);
+      a refusal or a question leaves nothing behind;
+    * answers 409 `StartOpenAsk` `{ask: <confirm text>}` when the folder needs the question and `confirm` is not
+      set, and 400 `ApiError` `{error: <refused text>}` when refused;
+    * otherwise starts the project server in this process and answers 200 `StartOpenResponse` `{url}`; a failed
+      start answers 500 `{error: "<errorTitle>: <message>", hint?}` and the page stays; a second open while one
+      starts answers 503.
+  * Other methods answer 405, a body over 64 KiB 413, and one that is not `application/json` 415.
+    * The page then navigates to `url`, and the start listener closes once that answer is flushed. Already
+      running → 200 with that instance's URL, and the process exits after the answer with exit code 3 (§14.5
+      step 5).
+* **The page shows:** a path field (the home folder at first; any absolute path can be typed, `C:\…` included);
+  **Up** and the list of subfolders; **New folder…** (a name, then open it); the recent folders; **Open** for the
+  shown folder. The question and the refusals use the texts of §14.5.
+* **Lifetime:** the process exits (exit code 1) when no project was opened 15 min after the last request that
+  carried the cookie (or spent the token); requests without the cookie do not keep it alive, a start in progress
+  does.
+* **Its own words** (`START_TEXT` in `startPage.ts`, `START_PAGE_WORDS` in `startPageHtml.ts`): a path that is not a
+  full one, a folder that does not exist, the new folder's name rules, "already opening a project", the 404 page,
+  and the page's labels (Recent, Create and open, Cancel, Opening `<url>` …). The question and the refusals are
+  §14.5's texts.
+* **What the token does not do:** another process of the same user can still read the browser's cookie store or the
+  file system itself, and a local process can race the browser for the first use of the token. That is the same
+  model as §11.4.
+
+### 14.7 Automatic updates
+
+**Files in `<B>`** (their readers ignore unknown keys and keep them when they rewrite a file; `parseInstallJson`,
+`parseReleaseJson`, `parseUpdateState` in `src/shared/desktop.ts`, the file I/O in `src/server/desktop/install.ts`).
+The JSON files are UTF-8 without a byte order mark. Node writes them as `JSON.stringify(value, null, 2)` + LF; the
+Windows installer and uninstaller go through `halugraph.exe --install-json` (§14.3). Readers skip a byte order mark
+that an editor added.
+* `current`: `<R>` + LF, the release new starts use. Written by a rename (Windows: delete and retry on EPERM, as
+  §10's `transientRetryDelay`).
+* `install.json`:
+  `{"schema": 1, "source": "<P>", "autoUpdate": true, "installer": "setup.exe" | "install.sh", "home": "<H>", "desktopIcon": true, "created"?: ["<folder>", …], "base"?: "<B>", "uninstallKey"?: "<HKCU path>", "pathKey"?: "<HKCU path>", "runOnceKey"?: "<HKCU path>"}`.
+  The installer writes it. `halugraph update --on` / `--off` change `autoUpdate`. The updater reads `source`. `home`,
+  `base` and every `created` entry are absolute paths; a file with a relative one is unusable (`parseInstallJson`).
+  `base` (`install.sh`) is `<B>` as written into the launcher and the uninstaller, symbolic links not resolved: the
+  updater renders them with it again (step 9), so a `<B>` reached through a link (`~/.local/share` on another disk)
+  keeps matching the command's symlink and the app entry the uninstaller looks for.
+* `update-state.json`:
+  `{"lastCheck": "<ISO time>", "result": "current" | "installed" | "failed", "seq": <highest accepted>, "failures": <n in a row>, "release"?: "<R>", "error"?: "<one line>"}`.
+  Missing or unreadable, it counts as `seq` 0; step 4's floor still holds.
+* `update.lock`: `{"pid": <n>, "startedAt": "<ISO time>"}`, created with `O_EXCL`. Stale when older than 30 min
+  or when its pid is not alive.
+
+**An installed copy** is one whose app folder is `<B>/versions/<R>/`, inside an install folder (`installedCopy`,
+`src/server/desktop/install.ts`). Checkouts, wip builds and `npm link` are never updated. `halugraph update` tells
+them so (`notInstalledUpdate`, exit 1).
+
+**Test overrides.** `HALUGRAPH_UPDATE_URL` (replaces `source`) and `HALUGRAPH_UPDATE_KEYS` (adds public keys: the
+base64 of each 32-byte raw key, separated by commas; `parseUpdateKeys`) are honoured only when the running payload's
+`desktop/release.json` says `"channel": "test"` — packages made with a test key (§14.9). A production copy trusts
+`RELEASE_KEYS` and its recorded `source` alone. Unit tests pass keys and URLs as arguments instead.
+
+**When:**
+* After a start of an installed copy has printed its startup lines (or, with `--desktop`, once the folder is
+  chosen), halugraph spawns `node <app>/bin/halugraph.js update --auto`. It is detached, `windowsHide`, with its
+  output appended to the day's desktop log, when all of these hold (`updateDue`):
+  * `autoUpdate` is true;
+  * `HALUGRAPH_NO_UPDATE` is not on (`1/true/yes/on`, any case) — **every test world sets it** (§14.10);
+  * the last check is 24 h old or more, lies in the future, or is missing.
+* `--auto` ends itself after **10 minutes** whatever it is doing (a timer that calls `process.exit`, after removing
+  its `.partial` and `.download` and the lock).
+* `halugraph update` checks at once, in the foreground, and says what it did.
+* A server that keeps running never checks again by itself (the idle stop, §14.5, makes desktop servers restart).
+
+**What `update` does** (`src/server/desktop/update.ts`):
+1. Take `update.lock` (writing its pid). If it is held and not stale, stop with exit 0 (`updateRunning`).
+2. **Fetch** `<source>/_/dl/latest.json` and `latest.json.sig` with Node's `fetch`: `redirect: 'error'`, 15 s each,
+   `User-Agent: halugraph-updater/<R>`. Only `https:`, or a loopback `http:` URL by §14.4's rule (test channel
+   only; `isLoopbackHttpUrl`), is accepted. The bodies are read as streams and cut off at 64 KiB and 1 KiB: a longer body fails.
+   A `latest.json` that answers **404** — the source serves no downloads, as after `release.sh --no-downloads` (§14.9)
+   — means nothing new: `result` `current` with the floor's `seq`, no failure counted, `halugraph update` prints
+   `updateUpToDate`, and `--auto`'s log says `<source> serves no update (latest.json: HTTP 404)`. A cloud hotfix then
+   never shows on the Welcome footer as a broken update channel. Any other HTTP error, and a 404 for
+   `latest.json.sig` beside a manifest, is a failure.
+3. **Verify:** `latest.json.sig` is one line `ed25519 <keyId> <base64 of 64 bytes>` (`parseSignatureLine`).
+   `<keyId>` selects the key in `RELEASE_KEYS` (`src/shared/releaseKeys.ts`; test channel: plus
+   `HALUGRAPH_UPDATE_KEYS`); an unknown id fails with `updateUnknownKey`. The signature must verify over the
+   manifest's exact bytes. Then `parseManifest` (§14.8). A failure is `failed` with the reason, and nothing else
+   changes.
+4. **Compare** the manifest's `seq` with the **floor**: the highest of the state's `seq`, the running payload's
+   `desktop/release.json` `seq` and that of the payload `current` names — so an old or missing state file never lets
+   a replay move a re-installed copy back:
+   * lower or equal → `result` `current`. When the manifest's `release` differs from `current`, `--auto`'s log says
+     `updateNotNewer` (a server rollback, or a replay); `halugraph update` prints `updateUpToDate`;
+   * higher, same `release` as `current` → record the new `seq`, `result` `current`;
+   * higher, another release → go on.
+5. `node`: an installed copy whose Node is older than the manifest's `node` does not update. Its state becomes
+   `failed`, with `updateNeedsNode`.
+6. If `<B>/versions/<release>/` is complete (the step-8 checks), switch to it without downloading. An incomplete one
+   (an interrupted extraction) is removed first when the clean-up rules of step 10 allow it, else the update fails.
+7. **Download** this OS's archive (`windows`, `macos` or `linux`) from `<source>/_/dl/<sha256[0:16]>/<name>`
+   (`manifestFileUrl`): `redirect: 'error'`, a 5 min limit, the body cut off at the manifest's `size`, the SHA-256
+   computed while streaming. The body is read into memory and written to `<B>/versions/.<release>.download` only
+   when it is complete and matches; a mismatch writes nothing and ends as `failed`. The reader waits for nothing but
+   the next chunk: one that awaited a disk write per chunk paused undici's parser, and a server that closes the
+   connection right after the body (HTTP/1.0, python's `http.server`) then made Node 22 throw an uncaught assertion
+   **[M]**.
+8. **Unpack** with the system `tar` (§14.1 Unpacking) into `<B>/versions/.<release>.partial/`, then check:
+   * the walk of §14.1 (no links, devices, caps);
+   * `bin/halugraph.js`, `dist/server/cli.mjs`, `dist/ui/index.html` and `templates/project/AGENTS.md` exist;
+   * `desktop/release.json` names `<release>`;
+   * `node <partial>/bin/halugraph.js --version` exits 0 within 10 s.
+
+   Every process the updater starts gets `windowsHide`. On Windows the detached updater has no console, so without
+   it each child would open a window.
+
+   Then rename the folder to `<B>/versions/<release>/`.
+9. **Switch:** the stable files are rendered and compared **before** `current` is written (a template without a value
+   fails the update with `current` unchanged), and written after it:
+   * write `current`;
+   * refresh the stable files from `versions/<release>/desktop/` where their bytes differ:
+     * Windows: `halugraph.exe`, `halugraph.ico`, `bin\halugraph.cmd` and `bin\halugraph`, each renamed aside to
+       `*.old-<n>` first (a running copy is locked; cmd.exe may be reading the `.cmd`, which is why its Node line
+       ends the run, §14.3);
+     * POSIX: `halugraph` and `uninstall.sh` (rendered with `<B>` and `<H>` as `install.sh` renders them,
+       `installTimeValues`: §14.9 Templates — `<B>` being `install.json`'s `base` when that names this install folder,
+       else the canonical one), on Linux the hicolor icons that exist and the `.desktop` entry (only
+       when it carries this `<B>`'s `Exec=… --desktop` line; a `<B>` with a control character or a `%` gets none), each
+       written to a temp file in the same folder and renamed over the old one — never rewritten in place;
+     * **not** the macOS `.app` (§14.4);
+   * on Windows, set the uninstall entry's `DisplayVersion` (`reg.exe add <uninstallKey> /v DisplayVersion /d <R> /f`,
+     `windowsHide`, best effort);
+   * state `installed`, `seq` = the manifest's.
+10. **Clean up:**
+    * Remove the `*.old-<n>` files of `<B>` and `<B>/bin` (whatever their age), `.download` and `.partial` leftovers
+      older than 1 h, and version folders that are none of these: current, the one current replaced, and the folder
+      of a **live instance** (this updater's own app folder counts as one). A leftover's name holds a release name
+      (`.<R>.download`, `.<R>.partial`).
+    * A version folder is removed only when halugraph made it (`isVersionFolder`: its `desktop/release.json` names it,
+      or it holds `bin/halugraph.js` and `dist/server/cli.mjs`): `photos` or `backup-2024` match `RELEASE_NAME_RE`
+      too. A link inside `versions/` is never followed, and when `<B>/versions` itself is a link or junction (moved to
+      another disk), nothing in it is removed (the log names it).
+    * A live instance is a registry entry of §5.2 whose `app` (§5.2) lies inside the folder, both canonical
+      (`installedCopy` answers with canonical paths).
+    * **When any live instance has no `app`** (a server older than this section), no version folder is removed. It
+      is conservative (AGENTS.md).
+    * A version folder that contains a `.hlg` anywhere below it is never removed.
+    * On Windows, `EBUSY` / `EPERM` while removing means "in use": skip it, and try again at the next update.
+
+**An exception nothing catches** during steps 1–10 (`crashGuard`) is recorded as `failed` with `the update stopped:
+<message>`; the run's `.download` / `.partial` and the lock are removed, `updateFailed` is printed, and the process
+exits 1 — never a stack trace that leaves the lock behind.
+
+**Never under a running server:** steps 1–10 never write into an existing version folder, and never into the folder
+a running server was started from. The new release starts with the next start of a project. A running server keeps
+its release.
+
+**What the editor shows** (`ProjectInfo.install`, `InstallInfo` in `src/shared/types.ts`, additive; only for an
+installed copy): `{release: <running R>, current: <R in current>, autoUpdate, lastCheck?, lastResult?, failures?,
+lastError?}` (`installInfo`, `src/server/desktop/install.ts`).
+* Welcome's footer has `footerAuto` (or `footerOff`).
+* When `current` ≠ `release`, there is an info toast once per page load: `updateReady` with `<R>` = `current`.
+* After 3 `failed` results in a row, the footer adds ` · ` and `footerFailed`.
+
+**`halugraph update [--on | --off]`:**
+* No flag: steps 1–10 in the foreground. It prints `updateUpToDate` or `updateInstalled` on stdout, or
+  `updateFailed` on stderr (exit 1). The reasons in `updateFailed` and `update-state.json` `error`, and the log's
+  other lines ("the update stopped itself after 10 minutes", `kept <path>: <why>`, "could not refresh …"), are
+  plain English in `update.ts`, not texts of the table below.
+* `--on` / `--off`: set `autoUpdate` and print `updateOn` / `updateOff`.
+* `--auto`: the background check (internal). It is silent except in the log, and it respects the 24 h rule, the
+  opt-outs and its 10-minute limit.
+
+**Texts** of updates (`DESKTOP_TEXT`; §9.1). `<R>` is a release, `<served>` the manifest's release, `<current>` the
+release `current` names:
+
+| key | where | text |
+|---|---|---|
+| `updateUpToDate` | `halugraph update` | `halugraph: up to date (<R>)` |
+| `updateInstalled` | `halugraph update` | `halugraph: installed <R> — it starts the next time a project starts` |
+| `updateFailed` | `halugraph update` | `halugraph: update failed — <reason>` |
+| `updateRunning` | another update holds the lock | `halugraph: an update is already running` |
+| `updateOn` | `halugraph update --on` | `halugraph: automatic updates are on` |
+| `updateOff` | `halugraph update --off` | `halugraph: automatic updates are off — run halugraph update to check by hand` |
+| `updateNotNewer` | the log, a lower or equal `seq` | `halugraph.com serves <served>, which is not newer than <current>; keeping <current>` |
+| `updateNeedsNode` | the state's error | `the next halugraph needs Node.js <n> or newer` |
+| `updateUnknownKey` | the state's error | `signed with an unknown key <id>` |
+| `updateTooNew` | `parseManifest`, a larger `schema` | `this halugraph is too old to read the update — install it again from <P>/_/download` |
+| `updateReady` | the editor's toast | `halugraph <R> is ready. It starts when this project starts again (File → Stop halugraph, then open it again).` |
+| `footerAuto` | Welcome's footer | `halugraph <R> · updates automatic` |
+| `footerOff` | Welcome's footer | `halugraph <R> · updates off — halugraph update --on` |
+| `footerFailed` | Welcome's footer, after 3 failures | `the last update check failed (<error>)` |
+
+### 14.8 Downloads on halugraph.com
+
+The gateway serves the files of §14.1 from the release that runs. §13.14 has the details: what is public, the
+landing page, the sign-in page and `doctor`. The manifest's format is this section's.
+
+**`latest.json`** (`parseManifest`, `src/shared/desktop.ts`; at most 64 KiB):
+
+```json
+{"schema":1,"seq":1791012345,"release":"0.1.0-1a4dd61","version":"0.1.0","commit":"1a4dd61","node":22,
+ "files":[
+  {"kind":"windows-setup","name":"halugraph-0.1.0-1a4dd61-windows-setup.exe","size":3412345,"sha256":"<64 hex>"},
+  {"kind":"windows","name":"halugraph-0.1.0-1a4dd61-windows.tar.gz","size":3356789,"sha256":"<64 hex>"},
+  {"kind":"macos","name":"halugraph-0.1.0-1a4dd61-macos.tar.gz","size":2101234,"sha256":"<64 hex>"},
+  {"kind":"linux","name":"halugraph-0.1.0-1a4dd61-linux.tar.gz","size":2098765,"sha256":"<64 hex>"},
+  {"kind":"install-sh","name":"install.sh","size":14321,"sha256":"<64 hex>"}]}
+```
+
+* **Growth:** unknown keys, at any level, are ignored; so are entries of unknown `kind` (an entry must still be an
+  object with a string `kind`). The bytes are signed, so ignoring extras cannot be abused. `schema` stays 1 for
+  additions; it changes only when an older reader would do the wrong thing, and a larger `schema` is refused with
+  `updateTooNew`.
+* The bytes are UTF-8 JSON without a byte order mark.
+* `seq`: an integer, 1 ≤ `seq` ≤ 2^53 − 1; the signing time in seconds at packaging (§14.9). Readers compare it
+  (§14.7 step 4).
+* `release` matches `^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$` (`RELEASE_NAME_RE`: never `.`, `..`, an option or a
+  `.<R>.partial` name) and starts with `<version>-`. `version` (non-empty) and `commit` are informational. `current`
+  and the version folders' names follow the same rule.
+* `node` is the minimum Node major the release needs (§14.7 step 5), an integer from 1 to 999.
+* `files`: for each known kind at most one entry (a duplicate is refused). The updater needs its own OS's kind, the
+  gateway needs all five. `name` is `halugraph-<release>-<kind>.<ext>` (`.exe` for `windows-setup`, `.tar.gz` for
+  the archives; `install.sh` for `install-sh`; `packageFileName`). `size` is 1 B – 16 MiB, and `sha256` is 64
+  lowercase hex.
+* `package.mjs` writes it in one line in this key order; readers do not depend on the order.
+
+**`latest.json.sig`**: one line, `ed25519 <keyId> <base64 of the 64-byte signature>` + LF (at most 1 KiB; standard
+base64 with its padding). `<keyId>` is the first 16 hex digits of the SHA-256 of the 32-byte raw public key
+(`keyIdOf`); `RELEASE_KEYS` lists `{id, publicKey}` pairs, `publicKey` being the base64 of those 32 bytes.
+
+### 14.9 The build
+
+**`npm run package`** (`scripts/package.mjs`) runs on the development machine after `npm run build`, in the clean
+worktree a release is built from (DEPLOY.md). Agents may run it. Steps:
+
+1. **Inputs:** `dist/` (or `--dist <dir>`) must hold `cli.mjs`, `dist/ui` and all six PTY packages
+   (`ptyShipProblems` of `scripts/build.mjs`). `dist/build-info.json` must say `dirty: false`, unless
+   `--allow-dirty` (local tries, tests, wip; `release.sh` refuses dirty builds anyway). Test flags:
+   `--release-name <R>` (a second release without a commit), `--seq <n>` (instead of the time: reproducible
+   archives, a second release with a higher `seq`), `--only windows,macos,linux` (skips what needs makensis or zig),
+   `--out <dir>` (instead of `<dist>/downloads/`). `--out` is refused unless it is empty or a set this script wrote
+   (only the files of a downloads folder, `latest.json` among them): replacing it is a delete (AGENTS.md).
+2. **Tools** — the build never downloads one:
+   * GNU tar ≥ 1.28 and `gzip` (the build machine's own).
+   * `makensis` ≥ 3.08: `HALUGRAPH_MAKENSIS`, else the PATH (`NSISDIR` passed through).
+   * zig at the version pinned in `packaging/toolchain.json` (0.17.0: the version, the tarball URL
+     `https://ziglang.org/download/0.17.0/zig-x86_64-linux-0.17.0.tar.xz` and its SHA-256): `HALUGRAPH_ZIG`, else
+     `zig` on the PATH when `zig version` equals the pin (0.17.0 on the build machine today **[M]**).
+   * A missing or other-version tool stops the build and names what provides it (DEPLOY.md): for zig, the
+     tarball's name, URL and SHA-256 and "unpack it anywhere (no root) and put it on the PATH, or set
+     HALUGRAPH_ZIG".
+3. **Icons** from `scripts/desktopIconData.mjs` (generated by `scripts/desktop-icons.mjs` from the favicon mark,
+   §13.14 Icons): `halugraph.ico`, `halugraph.icns`, `halugraph.svg`, `halugraph-48.png`, `halugraph-128.png`,
+   `halugraph-256.png` (the payloads' names; the updater's `LINUX_ICONS`).
+4. **Stage** the three payload trees (§14.1) in a temp folder:
+   * copy only the allowed paths (the payload table is an allow list, and a test compares); refuse a non-ASCII
+     path;
+   * write `package.json`, `LICENSE` (the repository's) and `THIRD_PARTY_NOTICES.txt` (the `LICENSE*` / `NOTICE*`
+     / `COPYING*` files of every non-dev package in `package-lock.json`, sorted by name — the other platforms' PTY
+     packages read from `<dist>/server/node_modules` —, then the packages that ship no license file, with the license
+     their package declares);
+   * choose `seq` (now, in seconds; `--seq <n>` in tests) and write `desktop/release.json` `{release, seq, channel}`
+     (`channel` is `test` with `--signing-key`, else `release`);
+   * add `desktop/`:
+     * Windows: `halugraph.exe`, `halugraph.ico`, `halugraph.cmd`, `halugraph`;
+     * Linux: `halugraph`, `uninstall.sh`, `halugraph.desktop.in`, `halugraph.svg` and the three PNGs;
+     * macOS: `halugraph`, `uninstall.sh`, `Info.plist.in`, `app.sh.in`, `halugraph.icns`.
+5. **Build `halugraph.exe`** in a temp copy of `packaging/windows/` with `halugraph.ico` written next to
+   `launcher.rc` and `launcher.manifest` (`launcher.rc` names the icon without a path; zig 0.17.0's cache ignores an
+   icon its resource compiler found in the working folder when `launcher.rc` lies elsewhere, so a changed icon would
+   not reach the build **[M]**), there:
+   `zig cc -target x86_64-windows-gnu -Os -s -municode -Wl,--subsystem,windows launcher.c launcher.rc -lole32 -lshell32 -lcomctl32 -luuid -lversion -o halugraph.exe`
+   (`zig cc` compiles `.rc` files; zig 0.17.0 refuses `-Wl,--no-insert-timestamp`, and its output is byte-identical
+   across builds without it **[M]**). It must be x86-64 with the GUI subsystem, import Windows system DLLs only (the
+   UCRT's `api-ms-win-crt-*` included; `packaging/windows/pe.mjs` reads it). Its size is checked (≤ 128 KiB: 0.17.0's
+   mingw CRT adds about 40 KB **[M]**), and so is its `RT_MANIFEST` (the Common-Controls 6.0 dependency).
+6. **Archives:** the three `.tar.gz` with GNU tar and `gzip -n` (§14.1).
+7. **The installer:** generate `requirements.nsh` (`<R>`, `<P>`, the requirement rows of §14.2 and the texts of
+   §14.4 as `!define`s: Templates, below), then, in the folder of step 5, `makensis -V2 -INPUTCHARSET UTF8
+   -DHLG_REQUIREMENTS=<requirements.nsh> -DHLG_PAYLOAD=<the staged Windows payload> -DHLG_OUTFILE=<the setup.exe>
+   installer.nsi`. Its bytes need not be reproducible; makensis warns (9000) about a file name ending in `setup.exe`
+   (Windows' compatibility shims) — the name stays.
+8. **`install.sh`:** rendered from `packaging/posix/install.sh` (Templates, below). It must pass `sh -n`.
+9. **The manifest:** `latest.json` (§14.8), unsigned. With `--signing-key <file>` (an unencrypted **test** key: tests,
+   wip builds) it also writes `latest.json.sig`, and the payloads say `channel: "test"` (step 4).
+10. **Budgets** (§14.1). The output folder is replaced as a whole: written to a fresh folder of the run's own next
+    to it (`<out>.partial-<random>`, `mkdtemp`), then renamed; the earlier set moves aside under a random name and
+    goes once the new one is in place. A folder that is there already, such as someone's `<out>.partial`, is never
+    deleted (AGENTS.md).
+11. The log line `package: <R> seq <seq> (makensis <v>, zig <v>) — <sizes>`.
+
+**Templates** (`renderTemplate`, `src/shared/desktop.ts`). A placeholder is `@@NAME@@` (letters, digits, `_`). Every
+placeholder needs a value — a missing one stops the build, or the install, and is named — and a value is inserted as
+given, never filled again. Each value is already encoded for its file: `shQuote` for sh, `desktopEntryExec` /
+`desktopEntryString` for a Desktop Entry, `nsisString` for NSIS.
+
+| file | placeholders | rendered by |
+|---|---|---|
+| `packaging/posix/install.sh` | `@@RELEASE@@` (`<R>`), `@@ORIGIN@@` (`<P>`); `@@LINUX_NAME@@`, `@@LINUX_SIZE@@`, `@@LINUX_SHA256@@`, `@@MACOS_NAME@@`, `@@MACOS_SIZE@@`, `@@MACOS_SHA256@@`; `@@NODE_MIN@@` (`22`), `@@PYTHON_MIN@@` (`3.8`); `@@MACOS_PREVIEW@@` (`1` while `MACOS_PREVIEW`, else empty); `@@TEXT_<key>@@` for each `DESKTOP_TEXT` text it prints, unfilled (`install.sh` fills `<B>`, `<P>`, `<R>`, `<path>`); `@@ROW_<id>_LABEL@@` and `@@ROW_<id>_MISSING_<os>@@` for `<id>` = `node`, `git`, `python`, `agent` and `<os>` = `linux`, `macos`, and `@@ROW_<id>_OLD_<os>@@` for `node` and `python` (`reportDetail`, §14.2, with `<found>` left for `install.sh`) — every value `shQuote`d | `scripts/package.mjs` (`renderInstallSh`) |
+| the payloads' `desktop/halugraph`, `desktop/uninstall.sh` (POSIX) and `desktop/app.sh.in` (macOS) | at the build `@@TEXT_<key>@@` (`shQuote`d, unfilled); at install `@@B@@` and `@@H@@` (`<B>`, `<H>`, `shQuote`d) | the build, with `keep` = `INSTALL_TIME_PLACEHOLDERS`; then `install.sh` (sh) at install and the updater (Node, `installTimeValues`) at a switch — byte for byte the same |
+| `desktop/halugraph.desktop.in` (Linux), and the line `uninstall.sh` looks for | `@@EXEC@@` = `desktopEntryExec("<B>/halugraph")`, `@@TRYEXEC@@` = `desktopEntryString("<B>/halugraph")` | the same |
+| `requirements.nsh` (included by `packaging/windows/installer.nsi`) | `!define`s, each value an `nsisString`: `HLG_RELEASE`, `HLG_ORIGIN`, `HLG_NODE_MIN`; `HLG_TEXT_<key>` for each text of §14.4 the installer shows; `HLG_ROW_<id>_LABEL` (`<id>` = `node`, `git`, `python`, `agent`); `HLG_LINK_<dep>` and `HLG_NAME_<dep>` for each id of §14.2 (the Windows link, the name); `HLG_TEXT_getLink` and `HLG_TEXT_checkAgain` (§14.5) | `scripts/package.mjs` |
+
+* `install.sh`'s sh rendering is tested against `installTimeValues` with hostile paths (spaces, `'`, `$`, `` ` ``,
+  `"`, `\`, `%`, unicode). A `<B>` with a control character or a `%` gets no desktop entry (`installTimeValues` then
+  has no `EXEC` / `TRYEXEC`): `install.sh` prints a line, as when the folder cannot be written.
+* `halugraph.exe`'s words (`nodeMissingTitle`, `nodeMissingText`, `nodeTooOldText`, `nodeLink`, `installDamaged`)
+  come from `DESKTOP_TEXT` the same way: a C header generated from it, which a test keeps equal.
+* `bin\halugraph.cmd` carries its three texts as the ASCII forms of §14.3 (`cmdEchoText`), checked by a test.
+
+**`npm run sign-release`** (`scripts/sign-release.mjs`) — **the owner at a terminal, never an agent**:
+* `--new-key` (once): makes an ed25519 key, a passphrase of 26 base32 characters (≈130 bits, from
+  `crypto.randomBytes`), and writes `~/.config/halugraph/release-signing.key` as an encrypted PKCS#8 PEM
+  (`cipher: 'aes-256-cbc'`, mode `0600`; it refuses to overwrite). It needs a terminal as well (`/dev/tty`; without
+  one it refuses, as below), and prints there only: the passphrase, once ("keep it in your password manager; it is
+  stored nowhere"), the public key, its key id, and the line for `releaseKeys.ts` — so no agent can make the real
+  key and read its passphrase.
+* Default: reads `dist/downloads/latest.json` (or `--dir <dir>`), checks every file's size and SHA-256 again,
+  refuses a test set — an archive whose `desktop/release.json` (`tar -xzOf`) says `"channel": "test"` or names
+  another release, or a `latest.json.sig` already made with a key that is not in `RELEASE_KEYS` ("run npm run package
+  again without --signing-key"): copies installed from a test set would honour `HALUGRAPH_UPDATE_URL` / `_KEYS`, asks
+  for the passphrase on `/dev/tty` with echo off — **without a terminal it refuses**: "signing needs you at a
+  terminal — agents never sign releases" —, checks that the key's id is in `RELEASE_KEYS`, writes
+  `latest.json.sig`, and keeps a copy of the signed manifest as `~/.config/halugraph/manifests/<seq>-<R>.json`.
+* `--resign <R> --out <dir>`: a deliberate desktop rollback. It takes the kept manifest of `<R>`, gives it a new
+  `seq` (now), signs it, and writes `latest.json` + `latest.json.sig` into `<dir>`; putting them into that
+  release's `dist/downloads/` on ornio is the owner's step (DEPLOY.md).
+* No environment variable and no file holds the passphrase; there is no environment-variable path for the real key.
+  Agents never run `npm run sign-release` with the real key: tests, integration runs and wip builds sign with a
+  test key (`--signing-key`, `channel: "test"`).
+
+`release.sh` requires `dist/downloads/latest.json`, `latest.json.sig` and the files it names, and runs the
+candidate's own `node <src>/bin/halugraph-cloud.js downloads --check <src>/dist/downloads --release <R>` (the
+gateway's reader, §13.14 Downloads, with the keys built into that release; never `node dist/server/cloud.mjs`, a
+module that does nothing when run directly) under a 120 s limit; anything but exit 0 with its `downloads: ok — …`
+line stops the release ("release: dist/downloads/ would be refused: <reason> — run npm run package and npm run
+sign-release (DEPLOY.md)"), so a release never goes live with downloads its gateway drops. **`--no-downloads`** is the
+owner's explicit way past this: the release goes out without `dist/downloads/` (it is not copied; the gateway logs
+`gateway: no downloads`, doctor's `downloads` row warns, `/_/dl/latest.json` answers 404 — which installed copies
+count as nothing new, §14.7 step 2), and `release.sh` says so. That is how releases go out before the first packaged one — while
+`RELEASE_KEYS` is still empty (owner step S4) every check refuses — and how a cloud hotfix goes out without
+packages. The workspace image keeps copying `dist/` as today.
+`npm run wip` copies `dist/downloads/` into the wip build when it exists (test-key signed); its README then gives
+the test public key (`npm run wip -- --test-key <file>`, the key `npm run package -- --signing-key` used; `--dist` and
+`--wip-root` are for tests) and the lines of §14.10's manual update check: with `--update-set <dir>` (a second set,
+same test key, a higher `seq`, another release; `updateSetProblem`) it lays that set out in `update-test/` as the
+`/_/dl/` files of an origin, for a plain static server on 127.0.0.1 (`py -m http.server`, `python3 -m http.server`) —
+the development gateway answers only its own host name (any other gets 421) and Windows does not resolve
+`*.localhost` —, then `setx` (undone with `reg delete`), the Windows installer's `/SOURCE=http://127.0.0.1:8765`, and
+the 24-hour rule (delete `update-state.json`, or run `halugraph update`). Its Linux lines put the test key in front of
+`npm run dev:cloud` (`HALUGRAPH_UPDATE_KEYS=<key>`): the development gateway serves a test-key set only then, and its
+banner says `served` or `not served: <reason>`.
+
+### 14.10 Tests
+
+Every test world (`worldEnv` in e2e, the server tests' env, the real-Windows env) sets `HALUGRAPH_NO_UPDATE=1`,
+`HALUGRAPH_HOME`, `HOME` / `USERPROFILE` and the OpenCode guards, and either sets `BROWSER` to a fake opener that
+records the URL or removes it (`worldEnv`: its servers start with `--no-open`).
+No test contacts halugraph.com. No test commits in the working tree or writes the shared `dist/`.
+
+**Without a reachable Windows machine** (the development machine since 2026-10-03 has no WSL), the real-Windows
+suites are skipped with the reason in the test's title (AGENTS.md: never a silent skip). Windows behaviour is then
+covered by the pure helpers with a `platform` argument and by static checks of the built `halugraph.exe` (PE
+headers, the GUI subsystem, the imported DLLs, `RT_MANIFEST`); the owner's manual Windows checklist on a wip build
+is the real check.
+
+| where | what |
+|---|---|
+| Linux, `npm test` | `src/shared/desktop.test.ts`: §14.2 and the **Texts** tables of §14.4, §14.5, §14.7 and §13.14 Downloads parsed against the constants; `installPaths` for three platforms and their env variants; `parseManifest` with hostile inputs, unknown keys and kinds **ignored**, a duplicate kind refused, `seq` bounds, schema 2; `parseSignatureLine`; `keyIdOf`; `updateDue`; `isLoopbackHttpUrl`; the texts' placeholders. `src/server/desktop/*.test.ts`: picker and dialog command builders for all three platforms (pure, `platform` argument), the PowerShell script reading only `$env:HLG_*` with values holding `$(…)`, `'`, `"`, `;` and backticks (the script text is fixed, so it never contains them); the runner against fake programs (prints, cancels, "cannot open display", hangs, slow exit after printing — **asserted by order**: the answer is used before the fake exits, the fake waits on a file the test writes only after the answer); `classifyFolder` on temp folders (every row of §14.5 step 4: install folder, `<H>`, home with and without `.hlg`, root, a folder that holds home, `<H>` or the install folder, the user folders and their subfolders, a project and its sub-sub-folder, a `.hlg` above home ignored, a `.hlg` planted in a 1777 or world-writable parent ignored, `searchVerdict`, the Windows rule as pure paths, empty, ignorable entries, `.git` without and with a commit, non-empty; spaces and unicode); `insideInstallFolder`; the flow with fake dialogs (the loop, already running, errors, `--desktop <path>` classified like a picked folder: home and Documents refused, a non-empty folder asked); `shellEnv` with fake shells (noisy rc, a hang → killed at the **injected** limit, fish / nu / csh command forms) and the picker started **before** the shell finished; `deps` with fake PATHs (fake `node`, `git`, `python3`, Store-stub exit 9009, the macOS `xcode-select` guard); `update` against a local HTTP server with injected keys and URL (good, bad, unknown-key and missing signature; a redirect refused; a manifest of 64 KiB + 1 cut while streaming; SHA-256 mismatch; truncated; a lower `seq` (replay) kept out; equal; higher with the same release; the lock with a live and a dead pid; opt-outs; the 10-minute self-timeout with an injected clock; test overrides ignored in a `release` channel payload; cleanup with live instances with and without `app`, a version folder holding `.hlg` kept, a release-like folder halugraph did not make kept, nothing removed through a linked `<B>/versions`; a 404 for `latest.json` is nothing new; an uncaught exception during a run recorded as `failed` with the lock released; `install.json`'s `base` used for the stable files; a 16 MB download from a server that closes the connection after the body, in a child process); `unpack` with the real system `tar` (a link in the archive refused, caps); the idle stop with an injected clock and fake activity; the start page's routes, one-time token, cookie and guard; `cli.test.ts` (the no-path rules, `--desktop`, `--detach` spawns detached and exits, `check`, `update`, `uninstall` in a checkout, `stop --all` and `--app-under`, `startServer` refusing init inside an install folder and `<H>` and in a folder that holds them or home; a planted `.hlg` in a 1777 parent never adopted by a no-path start; `--desktop <Documents>` refused, then the picker; an installed Windows copy started from a terminal using its `halugraph.exe`). `packaging/windows.test.ts` reads `installer.nsi` for the rules no Windows run checks here: the reparse-point and identity checks before `RMDir /r`, the uninstall key's `DisplayName` / `InstallLocation`, the retried renames, the broken-`halugraph.exe` path (`Left in place`, no RunOnce), `installBaseRefused`. `bin/halugraph.js` (`scripts/bin-entry.test.ts`): compiled with esbuild for `node12.17` and for `esnext`, which must give the same output (any difference is newer syntax), no top-level `await`, no `?.` / `??` / class fields (it must load on Node 12.17+). `packaging/*.test.ts`: `install.sh` under dash and bash (busybox when present), with a temp `HOME` / `XDG_DATA_HOME`, a loopback HTTP server and fake `node` / `git` / `python3` / `xdg-user-dir` on the PATH: the layout, the symlink, the entry (`desktop-file-validate` when present), the desktop icon only when the folder exists and is not `$HOME`, `created` recorded, PATH hints, the report, refusals (root, SHA-256 mismatch, a non-empty foreign `<B>`, an `http://` non-loopback URL), no app entry for a `<B>` with a control character or a `%`, `install.json`'s `base`, re-runs, a newer release side by side; `uninstall.sh`: `HOME` byte-for-byte as before the install (a recursive snapshot with modes, including folders the install created), a `.hlg` under `<B>` kept, a release-like folder halugraph did not make kept and named, nothing removed through a linked `<B>/versions`, a foreign `~/.local/bin/halugraph` kept, refusal without `install.json`, the detached path inside a fake halugraph terminal (order: the job outlives the parent; its log a `mktemp` file, 0600); the launcher: the Node search order, and `--desktop` **returns before the fake node finishes** (the fake node waits on a file the test writes after the launcher exited); the macOS branch with a faked `uname` (the `.app` layout, `Info.plist` parsed, a fake `lsregister` called); `sh -n` of every script, shellcheck when present. `scripts/package.test.ts` (always `--dist <tmp> --out <tmp> --allow-dirty`, `--only linux,macos` unless the tools exist): the staging allow list per OS, ASCII paths, budgets, the manifest and a test-key signature, `release.json`, two runs give the same archive bytes, notices; the zig build and its static checks (PE headers, subsystem, imports, `RT_MANIFEST`), and the NSIS compile, when the tools are there (a skipped test names the missing tool in its title). `scripts/sign-release.test.ts`: `--new-key` into a temp `HOME` (encrypted PEM, `0600`, refuses to overwrite), signing through a pseudo-terminal answer and refusal without a TTY, `--resign`, a test-channel set (or one already signed by another key) refused before the passphrase. `scripts/desktop-icons.test.ts`: the icon files decode, their sizes, the nodes' colours. Gateway, dashboard and UI: §13.14 and §7 tests. |
+| Linux, e2e | `e2e/desktop-start.spec.ts`: `halugraph --desktop` with `HALUGRAPH_DIALOGS=none` and the fake `BROWSER` → the start page (the one-time URL, then the clean URL); a new folder → the project opens; a non-empty folder → the question → opens; home refused; a running project → its URL. `e2e/cloud/cloud-downloads.spec.ts`: the landing page in both auth modes (downloads, "or", the one sign-in link; the Windows link downloads the bytes the manifest names), `/_/download`, the password sign-in page's order. `e2e/install-sh.spec.ts`: the real `install.sh` against `halugraph-cloud dev --downloads-dir <tmp>` with packages from `npm run package -- --dist <tmp> --out <tmp> --allow-dirty --signing-key <test key> --release-name <R> --seq <n>` over `scripts/build.mjs --server-only --no-cloud --outdir <tmp>` — the full set, because the gateway serves only a set that names all five kinds (§13.14 Downloads), so the file skips, naming the missing tool, without zig 0.17.0 or makensis —, in a temp `HOME` (under dash, and again under busybox sh when present); the installed `halugraph` starts a project (`--no-open`) and stops; `halugraph update` against a second set (`--release-name`, a higher `seq`) switches `current`; then the first set served again does **not** switch back; `halugraph uninstall --yes` leaves `HOME` as before. The updater's pid (from `update.lock`) is recorded for the leftover guard. |
+| Real Windows (`scripts/win-test.mjs --key installers-<package>`; skipped, with the reason, when no Windows machine is reachable) | Every run's env: `USERPROFILE`, `HALUGRAPH_HOME`, `BROWSER`, the OpenCode guards and `HALUGRAPH_NO_UPDATE=1` in the test world; every dialog title carries the run key. `halugraph.exe`: a desktop start opens **no** window — the probe enumerates top-level windows **of the started process tree only** — while the server saves (git), opens a terminal (the inbox ConPTY; the payload's bundled `conpty/` stays unused) and runs a fake agent; the log gets the output; no Node → the message (the probe answers it by its run-keyed title); a shim `node.exe` without `ProductName` Node.js → the `node -p` probe; a Node found only by the `%ProgramFiles%` fallback → on the child's PATH. `--pick-folder` with a unicode `--start`: the probe presses OK and the folder comes back as UTF-8; Esc → exit 1, and the line is read before the exit. `--confirm` / `--message` exit codes. `--check-deps` with a 4000-character PATH in a test key and fake `node.cmd` / `git.cmd` / `py.cmd`. `--lnk-target`. `--path` against a test key: `REG_EXPAND_SZ` kept, idempotent, ignores case, a 4000-character PATH survives, `remove` removes only ours. The PE carries `RT_MANIFEST` and loads. The installer, silent with `/D` and `/TEST-ROOT` in a temp folder: the files, the shortcuts' targets and icons, the test uninstall key, the test PATH key, `current`, `install.json`; `/D=` into a non-empty foreign folder → exit 2 and nothing written; the installed `bin\halugraph.cmd --version` in cmd and Windows PowerShell 5.1, `bin/halugraph --version` in Git Bash; the `.cmd` replaced while it runs (it still exits with node's code); a project starts and stops from the installed copy; `/CHECKS`; uninstall `/S` with a server running from the install and one from a checkout → only the first stopped; a project folder saved under `versions\` kept; a locked file → the test RunOnce value and the cleanup script, which removes only the allow list when run; the temp root otherwise left as before. Updates: a server from version A runs, an update installs B, A's files are untouched, `current` names B, cleanup skips A (in use), and removes it after `halugraph stop`; unpacking uses `System32\tar.exe`. No test writes the real uninstall key, PATH, RunOnce, Desktop, Start menu or `%USERPROFILE%\.halugraph`. |
+| By hand, Windows (the owner, on a wip build) | A browser download → the browser's warning → SmartScreen → *More info* → *Run anyway*. The Apps & features entry (name, version, size, icon) uninstalls. The icon is on a OneDrive Desktop. Double-click → the picker **in front** of the browser; a non-empty folder → the question; the browser opens; a second double-click on the same project → its tab; two projects side by side; File → Stop halugraph; the idle stop after 30 min. An update is applied at the next start: the wip build is test-key signed, so the second set (`npm run wip -- --update-set`) is served from the wip folder by a plain static server on the Windows PC itself (`py -m http.server 8765 --bind 127.0.0.1`: a loopback URL, as the test channel requires; no tunnel to the build machine), the installer is run with `/SOURCE=http://127.0.0.1:8765` (or `setx HALUGRAPH_UPDATE_URL http://127.0.0.1:8765` before the first start), and `setx HALUGRAPH_UPDATE_KEYS <test public key>` reaches desktop starts (Explorer passes it on); a start checks at most once a day, a failed check included, so `update-state.json` is deleted before the icon route, or `halugraph update` is run; the wip README gives the lines, and `setx` is undone afterwards (`reg delete HKCU\Environment /v …`). With Smart App Control on (a machine that allows it): the block matches the docs. **Until the real-Windows suites have run once**, it also covers what only they would: the installer's pages (the needs page with a missing Node, **Check again** after installing it), a silent `/S` install and uninstall, the PATH entry in a new Command Prompt, PowerShell (plain `halugraph`) and Git Bash, `halugraph check`, a desktop start that opens no console window and writes the log, the picker with a unicode folder name, a project's terminal (the inbox ConPTY), an update that replaces `halugraph.exe` and `bin\halugraph.cmd` while they run, the older version kept as the one `current` replaced (a third release removes it once its server stopped), uninstalling with a project running from the install (stopped) and one from a checkout (kept, named), with a file still in use (the RunOnce clean-up at the next sign-in), and refused inside halugraph's own terminal. |
+| By hand, macOS (none of it has run yet: the landing page says **preview**; no CI runs it) | The one-liner on Apple silicon (zsh; Node from Homebrew, then from nvm). `~/Applications/halugraph.app` in Spotlight; the picker in front; the browser opens; the Agent panel finds `claude` (the login-shell PATH). The TCC prompt for a project in `~/Documents/…`. The server survives the app's exit (`--detach`). `halugraph uninstall`. An Intel Mac, or Rosetta Node (`darwin-x64` PTY). When it passes, `MACOS_PREVIEW` becomes false. |
+| By hand, Linux | GNOME (Ubuntu 24.04) **on Wayland and on X11**: the app grid entry, the picker in front (the activation token) and no lingering busy cursor; the desktop icon (trusted). KDE: the kdialog picker. A desktop without zenity / kdialog: the start page. WSLg: zenity and `wslview`. |
+
+### 14.11 What the checks protect
+
+halugraph's packages are not code-signed. What each check protects:
+
+* **HTTPS** protects a download against attackers on the network path, and nothing more. Cloudflare ends TLS and
+  can rewrite any response; ornio holds the files; DNS decides where `halugraph.com` is.
+* **The SHA-256 values** in `install.sh` and on `/_/download` come from the same origin as the files. They catch a
+  truncated or damaged download and a stale or mixed-up CDN copy. They do **not** protect against anyone who
+  controls ornio, the Cloudflare account, Cloudflare itself or DNS: that party serves the script, the list and the
+  files together. The pages call them checksums, not security.
+* **The first install trusts halugraph.com.** Whoever controls the origin at that moment controls what is
+  installed.
+* **Updates are signed:** taking over ornio, Cloudflare or DNS cannot make installed copies run code that was never
+  signed with the release key, and cannot move them to an older release (`seq`, §14.7). It **can** withhold updates
+  by serving one manifest forever (a freeze); nothing in this version detects that.
+* **No check outside halugraph.com exists yet.** The release key's public half is built into halugraph
+  (`src/shared/releaseKeys.ts`), but the GitHub repository is private, so there is no second, independent place to
+  read the key or a download's checksum from. Until there is one, a user who does not trust halugraph.com cannot
+  check a download end to end, and `docs/user/troubleshooting.md` and `/_/download` say so.
+* **The release key** is encrypted on the build machine and used only by the owner at a terminal (§14.9). If the key
+  and its passphrase leak together, an attacker who also controls the origin can push code to every installed copy;
+  the answer then is a release signed with the old key that lists only a new one (`RELEASE_KEYS`).
+
+`docs/user/troubleshooting.md` and `/_/download` carry a short form of this section.
+
+### 14.12 Not in this version
+
+* Code signing (Authenticode, Apple notarization), and a Homebrew tap, winget or Scoop manifest. They come later,
+  and need signing first.
+* An MSI, enterprise or all-users installs, and installs that need admin rights.
+* Bundling Node.js, git or Python, or installing them for the user.
+* Leaving node-pty's bundled ConPTY out of the Windows payload (the Windows budgets would drop to 3.0 MB): it needs
+  a check on real Windows first.
+* A check of a download outside halugraph.com (the release key's fingerprint and a recipe in a public place), while
+  the repository is private.
+* A CI run on macOS.
+* A tray or menu-bar icon, and a project switcher.
+* Opening a folder by dropping it on the app icon, or "Open with halugraph" in a file manager.
+* A user-side rollback of an update (`halugraph update --rollback`); a desktop rollback is a re-signed manifest
+  (§14.9 `--resign`).
+* Detecting a freeze (manifests that expire), delta updates, and proxies for the update check (Node's `fetch`
+  ignores `HTTPS_PROXY`). Background checks while a server keeps running.
+* Linux distribution packages (`.deb`, `.rpm`, Flatpak, AppImage), and other CPU architectures. They would run
+  terminals through the python helper (§11.5), and `install.sh` warns.
+* A highlighted "your computer" platform on the landing page (the fixed order is enough).
 
 ## Appendix A — Diagnostic codes
 

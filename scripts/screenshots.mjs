@@ -37,6 +37,11 @@
  *   routed back to the local server (`GET /api/agents/available` gains an `agentFiles` record), so the File menu's
  *   Download project as .zip…, its dialog (ready; the gateway's refusals 409 `busy` and 429; agent files) and the
  *   launcher's agent-files note render as on halugraph.com.
+ * - *(installers, spec §14.2, §14.7, §7.7)* **`welcome-missing`** answers `GET /api/dependencies` with a report of this
+ *   OS where Git is missing, Python too old and no agent found (the Missing on this computer card); **`welcome-installed`**
+ *   sets `ProjectInfo.install` in the store (an installed copy whose `current` moved on: the footer and the update
+ *   toast; then three failed checks); **`stop-halugraph`** — always last, it stops this combination's server — runs
+ *   File → Stop halugraph…, its question and the stopped status bar.
  * - **Scenes.** Each scene gets a fresh browser context (clean localStorage → default layout; theme and
  *   "tutorial invitation dismissed" preset), drives the UI through `window.__halugraph` and real mouse /
  *   keyboard input, and writes one or more PNGs. Server state (commits, compiles, problems) builds up
@@ -58,6 +63,8 @@ import { chromium } from '@playwright/test';
 register();
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { startProject, runClient, TUTORIAL_STORAGE_KEY } = await import(join(REPO, 'e2e', 'project.ts'));
+// *(installers)* the dependency rows and texts of the desktop scenes
+const { DESKTOP_TEXT, dependencyRow } = await import(join(REPO, 'src', 'shared', 'desktop.ts'));
 
 // (OpenCode) nothing of the developer's own model setup reaches the servers this script starts (they inherit
 // this process's environment): an API key or OpenCode's own variables would make the launcher see a model.
@@ -243,6 +250,53 @@ const SCENES = [
       await s.open();
       await s.shot();
       await s.panelShot('welcome');
+    },
+  },
+  // ---- (installers, spec §14.2) the Missing on this computer card: Git missing, Python too old, no agent
+  {
+    name: 'welcome-missing',
+    async run(s) {
+      const os = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux';
+      const rows = [
+        dependencyRow('node', os, { status: 'ok', found: process.versions.node }),
+        dependencyRow('git', os, { status: 'missing' }),
+        dependencyRow('python', os, { status: 'old', found: '3.7.9' }),
+        dependencyRow('agent', os, { status: 'missing' }),
+      ];
+      const report = { rows, ok: false, os, checkedAt: new Date().toISOString() };
+      await s.page.route(/\/api\/dependencies(\?|$)/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(report) }));
+      await s.open();
+      const welcome = s.panel('welcome');
+      const card = welcome.getByTestId('welcome-missing');
+      await card.waitFor();
+      await card.scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.shot();
+      await s.panelShot('welcome');
+    },
+  },
+  // ---- (installers, spec §14.7) an installed copy: the footer and the "update ready" toast, then failed checks
+  {
+    name: 'welcome-installed',
+    async run(s) {
+      await s.open();
+      const setInstall = (install) =>
+        s.hlg((h, inst) => {
+          const st = h.store.getState();
+          h.store.setState({ server: { ...st.server, project: { ...st.server.project, install: inst } } });
+        }, install);
+      await setInstall({ release: '0.1.0-1a4dd61', current: '0.1.0-2b5ee72', autoUpdate: true, lastCheck: new Date().toISOString(), lastResult: 'installed', failures: 0 });
+      const footer = s.panel('welcome').getByTestId('welcome-install-footer');
+      await footer.waitFor();
+      await footer.scrollIntoViewIfNeeded();
+      await s.page.getByText(DESKTOP_TEXT.updateReady.replace('<R>', '0.1.0-2b5ee72').slice(0, 40)).first().waitFor({ timeout: 5000 }).catch(() => {});
+      await s.settle(300);
+      await s.shot('update-ready');
+      await s.panelShot('welcome', 'footer');
+      await setInstall({ release: '0.1.0-1a4dd61', current: '0.1.0-1a4dd61', autoUpdate: true, lastCheck: new Date().toISOString(), lastResult: 'failed', failures: 3, lastError: 'halugraph.com could not be reached' });
+      await s.settle(300);
+      await footer.scrollIntoViewIfNeeded();
+      await s.panelShot('welcome', 'footer-failed');
     },
   },
   {
@@ -1283,6 +1337,28 @@ const SCENES = [
       await welcome.getByTestId('launcher-trust').scrollIntoViewIfNeeded();
       await s.settle(300);
       await s.panelShot('welcome', 'hosted-agent-files-opencode');
+    },
+  },
+  // ---- (installers, spec §7.7, §14.5) File → Stop halugraph…: the question, then the stopped status bar. LAST: it
+  // stops this combination's server (dispose() then finds it gone)
+  {
+    name: 'stop-halugraph',
+    async run(s) {
+      await s.open();
+      await s.page.getByRole('navigation', { name: 'Main menu' }).getByRole('button', { name: 'File' }).click();
+      const item = s.page.getByRole('menuitem', { name: DESKTOP_TEXT.stopMenu });
+      await item.waitFor();
+      await s.settle(250);
+      await s.shot('menu');
+      await item.click();
+      const dialog = s.page.getByRole('dialog', { name: DESKTOP_TEXT.stopConfirmTitle });
+      await dialog.waitFor();
+      await s.settle(250);
+      await s.shot('confirm');
+      await dialog.getByRole('button', { name: DESKTOP_TEXT.stopConfirmButton, exact: true }).click();
+      await s.page.getByTestId('status-stopped').waitFor({ timeout: 15_000 });
+      await s.settle(1500);
+      await s.shot('stopped');
     },
   },
 ];

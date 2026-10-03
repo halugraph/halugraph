@@ -65,6 +65,7 @@ import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
 import { devReleaseName, INERT_GITHUB, publishConfig } from '../config';
 import { siteOriginOf } from '../../shared/cloudNames';
+import type { ReleaseKey } from '../../shared/desktop';
 import { initProject } from '../../server/init';
 import { PREVIEW_CALLBACK_PATH, PREVIEW_COOKIE_DEV, PREVIEW_COOKIE_SECURE, PREVIEW_HANDOFF_PATH, PREVIEW_STATE_COOKIE_DEV, PREVIEW_STATE_COOKIE_SECURE } from '../../shared/cloudApi';
 import { createFakeGitHttp, startAnonymousGitServer, type AnonymousGitServer } from './fakeGitHttp';
@@ -193,6 +194,13 @@ export interface CloudHarnessOptions {
    * dev --og-dir`. Absent: the gateway's default (none from the sources); null: none.
    */
   ogDir?: string | null;
+  /**
+   * *(installers, spec §13.14 Downloads)* The gateway's `downloadsDir` (`halugraph-cloud dev --downloads-dir`, the cloud
+   * e2e). Absent: the gateway's default (none from the sources); null: none.
+   */
+  downloadsDir?: string | null;
+  /** *(installers)* The keys the downloads may be signed by (default: the gateway's — `HALUGRAPH_UPDATE_KEYS` counts here). */
+  downloadKeys?: readonly ReleaseKey[];
 }
 
 export interface HarnessResponse {
@@ -631,6 +639,8 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
         ...(o.uiDir !== undefined ? { uiDir: o.uiDir } : {}),
         ...(o.dashboardDir !== undefined ? { dashboardDir: o.dashboardDir } : {}),
         ...(o.ogDir !== undefined ? { ogDir: o.ogDir } : {}),
+        ...(o.downloadsDir !== undefined ? { downloadsDir: o.downloadsDir } : {}),
+        ...(o.downloadKeys !== undefined ? { downloadKeys: o.downloadKeys } : {}),
         ...(o.idleIntervalMs !== undefined ? { idleIntervalMs: o.idleIntervalMs } : {}),
         ...(o.usageIntervalMs !== undefined ? { usageIntervalMs: o.usageIntervalMs } : {}),
         ...(o.siteSweepIntervalMs !== undefined ? { siteSweepIntervalMs: o.siteSweepIntervalMs } : {}),
