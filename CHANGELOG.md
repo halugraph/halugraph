@@ -83,7 +83,7 @@
   class; installed with the bridge, checked every 60 s (one retry, then the workspace is stopped — never uncapped),
   removed with it. doctor: names and their addresses, the drops, the qdiscs per running workspace, a kernel-module
   preflight, and a probe that installs the caps on its own bridge. ornio's example: fg.nilware.io, tkd.nilware.io,
-  100 / 50. One builder, a reviewer (13 findings), a fixer and a verifier (a startup race fixed; 74 mutation runs);
+  100 / 20 (the owner lowered the uplink from 50 to 20 on 2026-10-03). One builder, a reviewer (13 findings), a fixer and a verifier (a startup race fixed; 74 mutation runs);
   `net.real.test.ts` gains opt-in root tests (a real resolver, real blocks, a measured 20 / 10 cap).
 - **Publish to halugraph.cc** (asked for: "a publish button for the cloud implementation. it publishes the final
   build to halugraph.cc", "<login>.halugraph.cc/project and the user should be able to select a project as their

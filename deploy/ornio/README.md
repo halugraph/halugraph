@@ -277,7 +277,7 @@ The admin's numeric GitHub id for `acl.yaml` (no login needed): `curl -fsS https
 `cloud.yaml`. `firewall.extra_blocked_hosts` names hosts the workspaces must not reach by DNS name — ornio's
 `fg.nilware.io` (a dynamic address) and `tkd.nilware.io` (the home's own public address): wsd looks them up every 60 s
 and drops their current addresses (spec §13.4). `limits.net_down_mbit` / `net_up_mbit` cap each workspace's network
-(Mbit/s to / from it; ornio: 100 / 50 on a 1000 / 500 line; the editor and previews are not counted); delete the two
+(Mbit/s to / from it; ornio: 100 / 20 on a 1000 / 500 line; the editor and previews are not counted); delete the two
 keys for no cap. On an install that already runs, see "Network limits and blocked names on a running install" below.
 
 **Docker `live-restore`** (recommended: a dockerd upgrade then does not stop every workspace; spec §13.4). It
@@ -857,7 +857,7 @@ sudo halugraph-cloud sites list
 ## Network limits and blocked names on a running install
 
 What it does (spec §13.4): every workspace gets at most `net_down_mbit` from the internet and `net_up_mbit` to it
-(ornio: 100 / 50 Mbit/s on its 1000 / 500 line), shaped with `tc` on its bridge `hlg<n>` and, for the uplink, an IFB
+(ornio: 100 / 20 Mbit/s on its 1000 / 500 line), shaped with `tc` on its bridge `hlg<n>` and, for the uplink, an IFB
 device `hlgup<n>`; the traffic between the host and a workspace — the editor, previews, downloads, publishing — is not
 counted. And no workspace reaches the current addresses of `firewall.extra_blocked_hosts` (`fg.nilware.io`,
 `tkd.nilware.io`): wsd looks them up every 60 s, follows a dynamic address that moves (one journal line
@@ -887,7 +887,7 @@ image) — the owner's call, not a step of this install.
 
 Then the configuration, and wsd and the gateway restarted (workspaces keep running).
 **Needs the host owner's approval.** In `/etc/halugraph/cloud.yaml` add `extra_blocked_hosts: [fg.nilware.io, tkd.nilware.io]` to `firewall:`
-(keep `extra_blocked`), `net_down_mbit: 100, net_up_mbit: 50` to `limits:` and `net_down_mbit: 1000, net_up_mbit: 500`
+(keep `extra_blocked`), `net_down_mbit: 100, net_up_mbit: 20` to `limits:` and `net_down_mbit: 1000, net_up_mbit: 500`
 to `limits_max:` (as in `deploy/ornio/cloud.yaml`); `doctor --no-probe` checks the file before the restart:
 
 ```sh

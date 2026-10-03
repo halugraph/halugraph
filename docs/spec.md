@@ -5478,7 +5478,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` on ornio), so the host's other services keep about 7 GB
   and 2 cores whatever the workspaces do. Per workspace (cloud.yaml `limits`; ACL overrides within
   `limits_max`): 4 CPUs, 6 GiB memory (tmpfs and `/dev/shm` included; no swap), 2048 processes, 2 GiB `/tmp`,
-  20 projects, 4 running project servers; on ornio 100 Mbit/s to and 50 Mbit/s from the workspace (its line is
+  20 projects, 4 running project servers; on ornio 100 Mbit/s to and 20 Mbit/s from the workspace (its line is
   1000 / 500). `oom-score-adj 500` makes a workspace the kernel's first choice in a host-wide OOM.
 * **Network speed** (cloud.yaml `limits.net_down_mbit` — to the workspace — and `limits.net_up_mbit` — from it —, whole
   Mbit/s 1–10000; unset = no cap; ACL overrides like `cpus`, within `limits_max`, whose defaults are 1000 / 500).
@@ -5516,8 +5516,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   applies at the workspace's next start. What the caps do not cover: push / pull / import jobs run on the shared
   `hlgjobs` bridge, which is not capped (with `auth: password` there are none); previews and published sites reach the
   internet through the gateway, i.e. through the unlimited host class, so `net_up_mbit` does not bound what a workspace
-  serves publicly; and there is no cap across all workspaces (ornio's 6 running workspaces at 100 / 50 Mbit/s take
-  at most 600 / 300 of its 1000 / 500, which the gateway shares). `doctor`: `net-modules` (`tc -V`; `modprobe -n` of `sch_htb`, `sch_fq_codel`,
+  serves publicly; and there is no cap across all workspaces (ornio's 6 running workspaces at 100 / 20 Mbit/s take
+  at most 600 / 120 of its 1000 / 500, which the gateway shares). `doctor`: `net-modules` (`tc -V`; `modprobe -n` of `sch_htb`, `sch_fq_codel`,
   `sch_ingress`, `cls_u32`, `act_mirred`, `ifb`), `net-limits` (every running workspace's bridge against its caps; a
   running workspace without caps while cloud.yaml sets them warns: restart it) and, in the probe workspace,
   `probe:net-limits` (wsd's install and check on the probe's own bridge: this host's real `tc` read by wsd's parser,
@@ -6844,7 +6844,7 @@ firewall: { extra_blocked: [],          # e.g. the host's public address when it
                                         # extra_blocked_hosts: DNS names (≤ 50) whose current IPv4 addresses no workspace may
                                         # reach; wsd looks them up every 60 s and keeps the last ones when a lookup fails (§13.4)
 limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
-              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 50 }
+              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 20 }
                                         # max_attachment_mb ≤ 95; net_*_mbit: Mbit/s per workspace, to / from it (unset = no
                                         # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500
 limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8,
