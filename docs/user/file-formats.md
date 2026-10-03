@@ -25,7 +25,9 @@ my-project/
   util/                  files of the running server (socket, instance.json) — not in git
   .mcp.json              the MCP server Claude Code starts for this project: halugraph's (Codex: .codex/config.toml)
   .claude/  .codex/      settings for Claude Code and Codex: allowed commands and tools, Codex's sandbox
-  .gitignore  .gitattributes
+  opencode.json          the same for OpenCode: halugraph's MCP server, its shell, the commands and edits it may
+                         do without asking
+  .gitignore  .gitattributes    (.gitignore also leaves out .opencode/plans/: the plans of OpenCode's plan mode)
 ```
 
 ## Names

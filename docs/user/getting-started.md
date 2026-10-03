@@ -10,11 +10,11 @@ AI agent, patch a first graph, save, compile and try the result.
 | **Node.js 22** or newer | runs halugraph, builds your apps and runs the agent's MCP connection to halugraph | `node --version` |
 | **git** | every save is a git commit | `git --version` |
 | **Python 3.8** or newer | the agent's command-line tool for halugraph is a small Python program — the way in when MCP is not available, and one step of every compile that updates an earlier app | `python3 --version` (Windows: `python --version`) |
-| **Claude Code** or **Codex** | the AI agent that compiles your graphs (halugraph shows how to install it) | `claude --version` or `codex --version` |
+| **Claude Code**, **Codex** or **OpenCode** | the AI agent that compiles your graphs (halugraph shows how to install it) | `claude --version`, `codex --version` or `opencode --version` |
 | a modern browser | Chrome or Edge recommended (Web MIDI, camera, microphone); Firefox and Safari work for most apps | |
 
 halugraph runs on **Linux, macOS and Windows 10 / 11**. On Windows you also need **Git for Windows**
-(it brings Git Bash, the shell Claude Code runs its commands in and halugraph's terminals use) — see [Windows](#windows) below for
+(it brings Git Bash, the shell Claude Code and OpenCode run their commands in and halugraph's terminals use) — see [Windows](#windows) below for
 the installs and the three Windows shells. The first compile of a project downloads the build tools
 (Vite) with npm, so you need an internet connection once.
 
@@ -74,23 +74,26 @@ Good to know:
 
 ## Connect the agent
 
-The agent is Claude Code or Codex, running **in your project folder**. halugraph starts it for you:
-the Welcome page shows the **Start the compiler agent** card (so do the Agent panel and **Start agent**
+The agent is Claude Code, Codex or OpenCode, running **in your project folder**. halugraph starts it for
+you: the Welcome page shows the **Start the compiler agent** card (so do the Agent panel and **Start agent**
 in the status bar).
 
-1. Pick **Claude Code** or **Codex**. Not installed yet? The card shows the command that installs it,
-   and **Open a terminal** opens a terminal for it ([more](terminal-and-agents.md#install-claude-code-or-codex)).
-2. Press **Start Claude Code** (or **Start Codex**). A terminal tab opens at the bottom of the window,
-   and halugraph starts the agent there with the words *Read AGENTS.md and strictly follow it.*
+1. Pick **Claude Code**, **Codex** or **OpenCode**. Not installed yet? The card shows the command that installs
+   it, and **Open a terminal** opens a terminal for it ([more](terminal-and-agents.md#install-claude-code-codex-or-opencode)).
+2. Press **Start Claude Code** (or **Start Codex**, **Start OpenCode**). A terminal tab opens at the bottom of
+   the window, and halugraph starts the agent there with the words *Read AGENTS.md and strictly follow it.*
 3. **The first time only,** the agent asks in that tab whether you trust this folder. It is your
    project, so say yes: in Claude Code select **Yes, I trust this folder** with the arrow keys, then
    press `Enter` (newer versions select *No, exit* first, so `Enter` alone may close it); in Codex choose **1. Trust and continue**. The very
-   first time on this computer it also asks you to sign in.
+   first time on this computer it also asks you to sign in. OpenCode asks nothing, but the first time it needs a
+   model: until you set one up, halugraph starts it without those words — type `/connect` in its tab, sign in,
+   then type the sentence the card shows ([more](terminal-and-agents.md#opencode-set-up-a-model-first)).
 
 `AGENTS.md` is the agent's operating manual — halugraph put it into your project. The agent
 introduces itself to halugraph and then *waits for work*. In the browser the agent chip in the menu
 bar turns green, and the **Agent** panel shows it as connected — *Connected via MCP*: trusting the
-folder also let Claude Code or Codex use halugraph's tools directly, with nothing for you to set up
+folder also let Claude Code or Codex use halugraph's tools directly (OpenCode reads the project's
+`opencode.json` for that), with nothing for you to set up
 ([Connected via MCP](agent.md#connected-via-mcp)). From now on you don't need to watch
 its terminal: everything it has to say appears in halugraph (status bar, notifications, questions,
 the Problems panel). See [The AI agent](agent.md) for the details, and
@@ -105,7 +108,7 @@ cd ~/art/my-first-app
 claude
 ```
 
-(`codex` for Codex) and tell it:
+(`codex` for Codex, `opencode` for OpenCode) and tell it:
 
 > Read AGENTS.md and strictly follow it.
 
@@ -183,9 +186,11 @@ Code fits in. Keyboard shortcuts use `Ctrl`, as on Linux.
 | **Git for Windows** | [git-scm.com](https://git-scm.com/downloads/win) or `winget install Git.Git` | brings **Git Bash** — Claude Code runs its commands in it, so it is required |
 | **Python 3.8** or newer | [python.org](https://www.python.org/downloads/windows/) or `winget install Python.Python.3.12` | tick *Add python.exe to PATH*; the `py` launcher it installs works too |
 | **Claude Code** (or **Codex**) | Claude Code's Windows installer (see its setup page), or `npm install -g @anthropic-ai/claude-code`; Codex: `npm i -g @openai/codex@latest` | Claude Code finds Git Bash by itself |
+| **OpenCode** (instead) | `npm i -g opencode-ai@latest` (npm must run its install script), `scoop install opencode` or `choco install opencode` | runs its commands in Git Bash: the project's `opencode.json` says so, and halugraph's terminals tell it where Git Bash is |
 
 Open a **new** terminal afterwards (a terminal only sees programs installed before it started) and
-check `node --version`, `git --version`, `python --version` and `claude --version`. Then install
+check `node --version`, `git --version`, `python --version` and `claude --version` (or `codex --version`,
+`opencode --version`). Then install
 halugraph as [above](#install-halugraph) — `npm install`, `npm run build` and `npm link` work in every
 Windows shell; in PowerShell type `npm.cmd` instead of `npm` if it answers *running scripts is
 disabled* ([more](troubleshooting.md#running-scripts-is-disabled-on-this-system)).
@@ -244,8 +249,10 @@ networks — allow **private** networks only ([more](troubleshooting.md#a-firewa
 
 ### Connect Claude Code on Windows
 
-With **Start agent** there is nothing to type: halugraph starts Claude Code (or Codex) in a terminal
-tab running Git Bash — PowerShell when Git for Windows is missing ([more](terminal-and-agents.md#what-runs-in-it)).
+With **Start agent** there is nothing to type: halugraph starts Claude Code (or Codex, OpenCode) in a
+terminal tab running Git Bash — PowerShell when Git for Windows is missing ([more](terminal-and-agents.md#what-runs-in-it)).
+OpenCode, too, runs its own commands in Git Bash; started from a terminal of your own, it may need to be told
+where Git Bash is ([more](troubleshooting.md#opencode-runs-its-commands-in-powershell-or-wsl)).
 The rest of this section is for starting it in a terminal window of your own (**Manual instructions**).
 
 Start Claude Code in the project folder from any of the three shells. Whichever you use, Claude Code

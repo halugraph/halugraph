@@ -1,6 +1,6 @@
 /**
  * *(M6, spec §6.5)* How the connected agent talks to halugraph — `AgentPresence.transport`: `mcp` (the
- * project's MCP relay, `tools/cmd/halugraph-mcp.mjs`, started by Claude Code / Codex) or `cli` (the python
+ * project's MCP relay, `tools/cmd/halugraph-mcp.mjs`, started by Claude Code / Codex / *(OpenCode)* OpenCode) or `cli` (the python
  * client `tools/cmd/halugraph-client`). Shown subtly where presence is shown — the Agent panel's presence
  * card, the Welcome page's agent box (`<TransportNote/>`) and the status bar's agent item (a tiny tag +
  * the tooltip, `transportSentence` / `transportExplanation`) — with a plain-words explanation in a tooltip.
@@ -42,7 +42,7 @@ export function transportSentence(transport: AgentTransport, name: string | unde
 export function transportExplanation(transport: AgentTransport, name: string | undefined): string {
   const who = nameOf(name);
   return transport === 'mcp'
-    ? `${who} is connected via MCP, the tool connection built into agents like Claude Code and Codex: it uses halugraph's tools directly — waiting for your compiles, asking you questions, looking at your reference pictures.`
+    ? `${who} is connected via MCP, the tool connection built into Claude Code, Codex and OpenCode: it uses halugraph's tools directly — waiting for your compiles, asking you questions, looking at your reference pictures.`
     : `${who} is connected via the command-line client: it runs tools/cmd/halugraph-client in its terminal to talk to halugraph. That works just the same — MCP is only a more direct way to the same tools.`;
 }
 

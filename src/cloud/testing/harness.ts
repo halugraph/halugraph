@@ -40,6 +40,12 @@
  * (`startAnonymousGitServer`), and the configuration's `project_templates` lists them in order (`http://` on loopback,
  * as `insecure_dev` allows) — in both `auth` kinds. An explicit `config.projectTemplates` wins (tests of odd URLs).
  *
+ * *(OpenCode, spec §11.9, §13.11)* The local wsd gets this process's environment with the OpenCode guards
+ * (`withOpencodeGuards`, ./opencodeGuards.ts): no model sign-in (`*_API_KEY`, `OPENCODE_AUTH_CONTENT`) and no OpenCode
+ * setting of the developer's, plus `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1` and OpenCode Zen
+ * disabled — which it passes on to every workspace (`WORKSPACE_ENV_PASSTHROUGH`), so a real `opencode` in a workspace
+ * of a test or of `halugraph-cloud dev` never talks to OpenCode Zen and never updates itself. Read once, at the start.
+ *
  * Test-only (and `halugraph-cloud dev`): never imported by product code.
  */
 import { execFileSync } from 'node:child_process';
@@ -63,6 +69,7 @@ import { initProject } from '../../server/init';
 import { PREVIEW_CALLBACK_PATH, PREVIEW_COOKIE_DEV, PREVIEW_COOKIE_SECURE, PREVIEW_HANDOFF_PATH, PREVIEW_STATE_COOKIE_DEV, PREVIEW_STATE_COOKIE_SECURE } from '../../shared/cloudApi';
 import { createFakeGitHttp, startAnonymousGitServer, type AnonymousGitServer } from './fakeGitHttp';
 import { startFakeGithub, type FakeGithub, type FakeInstallation } from './fakeGithub';
+import { withOpencodeGuards } from './opencodeGuards';
 
 export interface HarnessUser {
   /** The (fake) GitHub id; ignored with `auth: 'password'` (password users get ids from 2^50 + n at their first sign-in). */
@@ -612,7 +619,8 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
       config.github = { ...INERT_GITHUB };
     }
     const githubApp = gh ? createGithubApp({ appId, privateKeyPem: appPrivatePem, apiUrl: gh.url, clock }) : undefined;
-    const wsd = createLocalWsd({ config, clock, log, ...(githubApp ? { githubApp } : {}) });
+    // the OpenCode guards (spec §11.9): the workspaces inherit them, never a model sign-in of the developer's
+    const wsd = createLocalWsd({ config, clock, log, env: withOpencodeGuards(process.env), ...(githubApp ? { githubApp } : {}) });
     localWsd = wsd;
     try {
       startOptions = {

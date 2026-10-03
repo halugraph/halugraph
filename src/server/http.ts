@@ -321,7 +321,7 @@ export function createApp(ctx: AppContext): Express {
     res.setHeader('Upgrade', MCP_UPGRADE_PROTOCOL);
     res.status(426).json({
       error: `${MCP_PATH} is the MCP endpoint: it needs "Connection: Upgrade" and "Upgrade: ${MCP_UPGRADE_PROTOCOL}"`,
-      hint: 'Agents connect through the project\'s relay: node tools/cmd/halugraph-mcp.mjs (configured in .mcp.json and .codex/config.toml).',
+      hint: 'Agents connect through the project\'s relay: node tools/cmd/halugraph-mcp.mjs (configured in .mcp.json, .codex/config.toml and opencode.json).',
     });
   });
   app.use('/preview', previewRedirect(ctx));

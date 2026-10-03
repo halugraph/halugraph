@@ -50,6 +50,7 @@ a `wait` is cut short or times out: undelivered events stay queued for the next 
 |---|---|
 | Claude Code | Bash tool `timeout: 600000` for `wait`, `ask`, `dialog`, `dialog-wait` and `ping --wait 540`; the defaults (540 s) fit. |
 | Codex | `wait --timeout 280` (likewise `ask … --timeout 280`, `ping --wait 280`). Codex hands a command back after ~10 s as *Process running with session ID N* and then polls that session (up to 300 s per poll): keep polling **that** session until it exits — never start a second `wait` meanwhile. Codex needs the project folder trusted once (see *Codex sandbox* in [Troubleshooting](#troubleshooting)). |
+| OpenCode | bash tool `timeout: 600000` for `wait`, `ask`, `dialog`, `dialog-wait` and `ping --wait 540` (its `timeout` is in milliseconds and has no maximum); the defaults (540 s) fit. |
 | other tools | a `--timeout` a little below the tool's own command limit, e.g. `wait --timeout 100` under 2 minutes. |
 
 ## Connection and project discovery
@@ -200,7 +201,7 @@ own origin (the same host on another port), so a compile's `previewUrl` path res
 
 | flag | meaning |
 |---|---|
-| `--name N` | your name as shown in the UI: `"Claude Code"`, or `Codex` — the name also picks how the `instructions` tell you to wait (Codex: `wait --timeout 280`) |
+| `--name N` | your name as shown in the UI: `"Claude Code"`, `Codex` or `OpenCode` — the name also picks how the `instructions` tell you to wait (Codex: `wait --timeout 280`) |
 
 ```bash
 tools/cmd/halugraph-client hello --name "Claude Code"

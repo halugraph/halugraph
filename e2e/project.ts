@@ -14,11 +14,18 @@
  * removes the temp folder (`parent-watch.mjs`; the process handling is shared with the vitest suites:
  * src/server/testSpawn.ts). Runs on Linux and on real Windows (e2e/README.md "Windows").
  *
- * *(M5)* `fakeAgents` puts fake `claude` / `codex` CLIs (e2e/fake-agents/) first on the server's PATH —
- * so the agent launcher finds them and the terminal session's shell runs them — and points
- * `HALUGRAPH_AGENT_PATH` (detection only, src/server/terminal/agents.ts) at them, so a CLI left out
- * (`claude: false`) counts as missing even when a real one is installed. `extraPath` / `env` are the
+ * *(M5)* `fakeAgents` puts fake `claude` / `codex` / *(OpenCode)* `opencode` CLIs (e2e/fake-agents/; all three
+ * unless one is `false`) first on the server's PATH — so the agent launcher finds them and the terminal session's
+ * shell runs them — and points `HALUGRAPH_AGENT_PATH` (detection only, src/server/terminal/agents.ts) at them, so a
+ * CLI left out (`claude: false`) counts as missing even when a real one is installed. `extraPath` / `env` are the
  * general form (folders prepended to PATH, extra variables).
+ *
+ * *(OpenCode, spec §11.9)* Every server runs with the OpenCode guards (`worldEnv`: `withOpencodeGuards` of
+ * src/cloud/testing/opencodeGuards.ts — no `*_API_KEY` or `OPENCODE_*` of the developer's, no update check, no models
+ * download, OpenCode Zen off) and with the four `XDG_*` folders inside the world, absolute: OpenCode and the
+ * launcher's model check read its config and `auth.json` there (on Windows they would otherwise use the developer's
+ * `USERPROFILE`, which `HOME` does not replace). So a real `opencode` reached by mistake talks to no model, and the
+ * launcher sees "no model set up" until a test writes `<XDG_DATA_HOME>/opencode/auth.json` (`opencodeAuthPath`).
  *
  * *(M6)* `restart()` stops the server and starts it again on the same project, world, arguments and
  * environment — on the same port and preview port when they are free (an open page reconnects by itself),
@@ -31,11 +38,13 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withOpencodeGuards } from '../src/cloud/testing/opencodeGuards';
 import { forceKill, pythonCommand, removeTreeSync, spawnNodeWatched } from '../src/server/testSpawn';
+import type { AgentCli } from '../src/shared/types';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(REPO, 'src', 'server', 'cli.ts');
-/** The fake agent CLIs (fake-agent.mjs + `claude` / `codex` wrappers for sh and cmd.exe). */
+/** The fake agent CLIs (fake-agent.mjs + `claude` / `codex` / `opencode` wrappers for sh and cmd.exe). */
 export const FAKE_AGENTS_DIR = join(REPO, 'e2e', 'fake-agents');
 const START_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 5000;
@@ -98,20 +107,36 @@ export interface RestartResult {
   samePort: boolean;
 }
 
-/** What `fakeAgents` installs: per CLI the `--version` answer, or false = not installed. */
+/** What `fakeAgents` installs: per CLI the `--version` answer, or false = not installed. All three by default. */
 export interface FakeAgentsOptions {
   /** Default "2.1.285 (Claude Code)". */
   claude?: string | false;
   /** Default "codex-cli 0.159.2"; "0.1.2504251709" is the obsolete CLI (the launcher refuses it). */
   codex?: string | false;
+  /**
+   * *(OpenCode)* Default "1.18.34"; "0.0.55" is the archived Go `opencode` (outdated: the launcher refuses it),
+   * "opencode-ai's postinstall script was not run" a broken npm install (outdated, the reinstall hint).
+   */
+  opencode?: string | false;
 }
 
+/** The fake CLIs `installFakeAgents` knows, in the launcher's order. */
+export const FAKE_AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex', 'opencode'];
+
 export interface LaunchRecord {
-  agent: 'claude' | 'codex';
-  /** The arguments the CLI was started with (the prompt: ["Read AGENTS.md and strictly follow it."]). */
+  agent: AgentCli;
+  /**
+   * The arguments the CLI was started with (the prompt: ["Read AGENTS.md and strictly follow it."]; *(OpenCode)*
+   * `["--prompt", "Read AGENTS.md and strictly follow it."]`, or `[]` while no model is set up).
+   */
   args: string[];
   /** Its working folder (the project root). */
   cwd: string;
+  /**
+   * *(OpenCode)* The fake refused the line as the real one does: a bare positional that is not a folder (a prompt
+   * passed without `--prompt`) — "Error: Failed to change directory to …", exit 0.
+   */
+  refused?: true;
 }
 
 export interface FakeAgents {
@@ -129,7 +154,7 @@ export function installFakeAgents(dir: string, opts: FakeAgentsOptions = {}, bas
   mkdirSync(dir, { recursive: true });
   copyFileSync(join(FAKE_AGENTS_DIR, 'fake-agent.mjs'), join(dir, 'fake-agent.mjs'));
   const env: NodeJS.ProcessEnv = { HLG_FAKE_NODE: process.execPath, HALUGRAPH_AGENT_PATH: dir, HLG_FAKE_AGENT_LOG: join(dir, 'launches.jsonl') };
-  for (const agent of ['claude', 'codex'] as const) {
+  for (const agent of FAKE_AGENT_CLIS) {
     const version = opts[agent];
     if (version === false) continue;
     for (const f of [agent, `${agent}.cmd`]) copyFileSync(join(FAKE_AGENTS_DIR, f), join(dir, f)); // copyFile keeps the sh wrapper's mode
@@ -398,7 +423,7 @@ export interface StartProjectOptions {
   extraPath?: string[];
   /** *(M5)* Extra environment variables for the server. */
   env?: Record<string, string>;
-  /** *(M5)* Fake `claude` / `codex` CLIs for the agent launcher (see the module header). */
+  /** *(M5)* Fake `claude` / `codex` / *(OpenCode)* `opencode` CLIs for the agent launcher (see the module header). */
   fakeAgents?: FakeAgentsOptions;
   /** The leftover ledger and the test's title (see `LaunchOptions`). */
   ledger?: string;
@@ -433,22 +458,53 @@ function running(launched: Awaited<ReturnType<typeof launchServer>>): Running {
   };
 }
 
+/** Variables of the developer's environment a test server never sees (they would change what it does). */
+const STRIPPED_VARS = ['HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_POLL', 'HALUGRAPH_MAX_ATTACHMENT_MB', 'HALUGRAPH_NO_TERMINAL', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_AGENT_PATH', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER'];
+
+/** *(OpenCode)* The four XDG folders of a world (absolute, inside it), where OpenCode keeps its config, data, cache, state. */
+export function worldXdg(base: string): Record<'XDG_CONFIG_HOME' | 'XDG_DATA_HOME' | 'XDG_CACHE_HOME' | 'XDG_STATE_HOME', string> {
+  return {
+    XDG_CONFIG_HOME: join(base, '.config'),
+    XDG_DATA_HOME: join(base, '.local', 'share'),
+    XDG_CACHE_HOME: join(base, '.cache'),
+    XDG_STATE_HOME: join(base, '.local', 'state'),
+  };
+}
+
+/**
+ * *(OpenCode)* Where `opencode auth login` would leave its sign-ins in the world `base` (`<XDG_DATA_HOME>/opencode/
+ * auth.json`): a test writes it to tell the launcher a model is set up (spec §11.6 *A model set up?*).
+ */
+export function opencodeAuthPath(base: string): string {
+  return join(worldXdg(base).XDG_DATA_HOME, 'opencode', 'auth.json');
+}
+
+/**
+ * The environment of a test server in the world `base` (see the module header): `baseEnv` with its own
+ * `HALUGRAPH_HOME`, git configuration (`<base>/gitconfig`) and `HOME`, the XDG folders inside the world, the
+ * OpenCode guards (no `*_API_KEY`, no `OPENCODE_*` of the developer's), and none of `STRIPPED_VARS`.
+ */
+export function worldEnv(base: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = withOpencodeGuards({
+    ...baseEnv,
+    HALUGRAPH_HOME: join(base, 'home'),
+    GIT_CONFIG_GLOBAL: join(base, 'gitconfig'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),
+    HOME: base,
+    ...worldXdg(base),
+  });
+  for (const k of STRIPPED_VARS) delete env[k];
+  return env;
+}
+
 /** Start a server for a fresh temp project; resolves once "listening on <url>" was printed. */
 export async function startProject(opts: StartProjectOptions): Promise<HlgProject & { dispose(): Promise<void> }> {
   const base = realpathSync(mkdtempSync(join(opts.tmpRoot ?? tmpdir(), 'hlg-e2e-')));
   const root = join(base, 'e2e project ✨');
   const name = opts.name ?? 'E2E Project ✨';
-  const gitconfig = join(base, 'gitconfig');
-  writeFileSync(gitconfig, '');
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    HALUGRAPH_HOME: join(base, 'home'),
-    GIT_CONFIG_GLOBAL: gitconfig,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),
-    HOME: base,
-  };
-  for (const k of ['HALUGRAPH_PORT', 'HALUGRAPH_PREVIEW_PORT', 'HALUGRAPH_POLL', 'HALUGRAPH_MAX_ATTACHMENT_MB', 'HALUGRAPH_NO_TERMINAL', 'HALUGRAPH_UI_DIR', 'HALUGRAPH_AGENT_PATH', 'GIT_DIR', 'GIT_WORK_TREE', 'BROWSER']) delete env[k];
+  writeFileSync(join(base, 'gitconfig'), '');
+  const env = worldEnv(base);
   Object.assign(env, withPath(env, opts.extraPath ?? []), opts.env ?? {});
   let fakeAgents: FakeAgents | undefined;
   if (opts.fakeAgents) {

@@ -17,11 +17,11 @@
 #   2. copies it, root-owned, to /opt/halugraph/releases/.<version>-<sha7>.partial/;
 #   3. builds the workspace image natively with every pin as a --build-arg: halugraph-workspace:candidate-<name>
 #      (cold 5–10 min; a release-only rebuild < 1 min, the halugraph layer is last);
-#   4. runs a smoke container (no network, read-only, every capability dropped): halugraph, node, git, claude and
-#      codex answer --version, halugraph init creates a project, Playwright's Chromium, Firefox and WebKit each
-#      open a page (deploy/workspace/playwright-check.cjs), and the `chromium` / `firefox` wrappers on the PATH answer
-#      --version; only then the image is tagged halugraph-workspace:<name> (what wsd starts) and the copy becomes the
-#      release;
+#   4. runs a smoke container (no network, read-only, every capability dropped): halugraph, node, git, claude, codex
+#      and opencode answer --version (opencode: a 1.x, with its update check off), halugraph init creates a project,
+#      Playwright's Chromium, Firefox and WebKit each open a page (deploy/workspace/playwright-check.cjs), and the
+#      `chromium` / `firefox` wrappers on the PATH answer --version; only then the image is tagged
+#      halugraph-workspace:<name> (what wsd starts) and the copy becomes the release;
 #   4b. (before the tag) takes the editor screenshot for halugraph.com's link previews (spec §13.14): the release's
 #      deploy/workspace/og-shot.mjs, mounted read-only into two more containers of the candidate (the smoke's
 #      restrictions plus --init and --shm-size, a host time limit each), prints a 1200 × 630 and a 2400 × 1260 PNG on
@@ -507,12 +507,18 @@ docker build --pull=false -f "$tmp/deploy/workspace/Dockerfile" -t "$candidate" 
 # 4. smoke container: no network, read-only, every capability dropped, nobody
 smoke=$(docker run --rm --runtime runc --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \
   --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 1024 --memory 2g \
-  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version && halugraph init /tmp/smoke-project >/dev/null && test -f /tmp/smoke-project/.hlg && echo "project: created" && playwright --version && { chromium --version || true; } && { firefox --version || true; } && node /usr/local/share/halugraph/playwright-check.cjs') \
+  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version && echo "opencode $(opencode --version)" && { [ "${OPENCODE_DISABLE_AUTOUPDATE:-}" = 1 ] && echo "opencode autoupdate: off" || echo "opencode autoupdate: ON"; } && halugraph init /tmp/smoke-project >/dev/null && test -f /tmp/smoke-project/.hlg && echo "project: created" && playwright --version && { chromium --version || true; } && { firefox --version || true; } && node /usr/local/share/halugraph/playwright-check.cjs') \
   || die "the smoke container failed:
 $smoke"
 echo "$smoke" | sed 's/^/release: smoke: /'
 echo "$smoke" | grep -qx "halugraph $version" || die "the image reports another halugraph version (expected $version)"
 echo "$smoke" | grep -qx "project: created" || die "the image cannot create a project (halugraph init; is templates/project in the image?)"
+# OpenCode (spec §13.9): `opencode --version` prints a bare version; a placeholder of an install without its install
+# script prints no version (and its failure does not end the smoke: it is inside the echo), the archived Go program 0.x
+echo "$smoke" | grep -Eqx 'opencode [1-9][0-9]*\.[0-9]+\.[0-9]+.*' \
+  || die "the image's opencode does not start or is not OpenCode 1.x (opencode --version)"
+echo "$smoke" | grep -qx 'opencode autoupdate: off' \
+  || die "the image lets OpenCode check for updates: ENV OPENCODE_DISABLE_AUTOUPDATE=1 is missing"
 for browser in chromium firefox webkit; do
   echo "$smoke" | grep -qx "playwright $browser: ok" || die "the image's Playwright $browser does not open a page"
 done

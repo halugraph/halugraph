@@ -298,10 +298,10 @@ sudo docker info --format 'LiveRestore={{.LiveRestoreEnabled}}'
 ## 7. The first release (and every later one)
 
 **The pins of the workspace image (once).** `deploy/workspace/versions.env` pins every version that goes into
-`halugraph-workspace` (the Ubuntu digest, Node and its checksums, Claude Code, Codex). In the repository they are
-`UNSET` until this first deployment; the image build and `release.sh` refuse an `UNSET` pin. Look each one up on
-the host, as the file's header says, and write it into the copied build's
-`~/halugraph-build/deploy/workspace/versions.env`.
+`halugraph-workspace` (the Ubuntu digest, Node and its checksums, Claude Code, Codex, OpenCode, Playwright). In the
+repository they are `UNSET` until this first deployment — except `OPENCODE_VERSION` (below); the image build and
+`release.sh` refuse an `UNSET` pin. Look each one up on the host, as the file's header says, and write it into the
+copied build's `~/halugraph-build/deploy/workspace/versions.env`.
 
 The Ubuntu digest needs Docker. **Needs the host owner's approval.** (`docker pull` downloads the public
 `ubuntu:24.04` image; nothing else changes.)
@@ -325,11 +325,20 @@ grep " node-v$V-linux-arm64.tar.xz\$" SHASUMS256.txt                # → NODE_S
 grep " node-v$V-linux-x64.tar.xz\$" SHASUMS256.txt                  # → NODE_SHA256_X64
 npm view @anthropic-ai/claude-code version                          # → CLAUDE_CODE_VERSION
 npm view @openai/codex version                                      # → CODEX_VERSION
+npm view opencode-ai version                                        # the newest OpenCode: OPENCODE_VERSION stays as it is (below)
 npm view @playwright/test version                                   # → PLAYWRIGHT_VERSION
 npx --yes playwright@1.63.0 install --dry-run chromium firefox webkit   # that version: its browsers exist for this host (aarch64)
 nano ~/halugraph-build/deploy/workspace/versions.env                # replace every UNSET: UBUNTU_DIGEST, NODE_VERSION, NODE_SHA256_ARM64, NODE_SHA256_X64, CLAUDE_CODE_VERSION, CODEX_VERSION, PLAYWRIGHT_VERSION
 grep -n UNSET ~/halugraph-build/deploy/workspace/versions.env       # must print nothing
 ```
+
+**OpenCode's pin** (`OPENCODE_VERSION`) is filled in already: it must be one of `OPENCODE_CHECKED_VERSIONS`
+(`src/server/terminal/agents.ts`), the versions halugraph's opt-in suite passed with, and
+`src/cloud/wsd/workspaceImage.test.ts` refuses any other. OpenCode ignores settings it does not know, so a version
+that renamed one would silently lose halugraph's tools, its shell or its permissions. To move to a newer OpenCode
+(`npm view opencode-ai version`), run the opt-in suite with that version first, on a development machine
+(`HALUGRAPH_TEST_OPENCODE`; `templates/PROCESS.md` says how), then add it to `OPENCODE_CHECKED_VERSIONS` before you
+change `OPENCODE_VERSION` — in the repository, like every pin.
 
 Then put the same values into the repository's `deploy/workspace/versions.env` and commit them: step 5's
 `rsync --delete` copies the repository's file, so the next build would bring `UNSET` back. From then on a pin
@@ -338,8 +347,9 @@ build as a `--build-arg`, and the Dockerfile checks each against its copy of the
 
 **The release.** **Needs the host owner's approval.** `release.sh` checks the build and the pins, copies it to
 `/opt/halugraph/releases/<version>-<sha7>/`, builds the workspace image natively (the first time 5–10 minutes),
-runs a smoke container (the CLIs answer, a project is created, Playwright's Chromium, Firefox and WebKit each open a
-page), only then names it `halugraph-workspace:<version>-<sha7>`, switches
+runs a smoke container (the CLIs answer — OpenCode as `opencode <version>`, version 1 or later, and
+`opencode autoupdate: off`, else the release stops —, a project is created, Playwright's Chromium, Firefox and WebKit
+each open a page), only then names it `halugraph-workspace:<version>-<sha7>`, switches
 `/opt/halugraph/current`, (re)starts wsd and the gateway and checks that `/_/health` reports the release name.
 The release name `<version>-<sha7>` is the version everything runs under: the image wsd starts, the workspace
 containers' label (an older one is "outdated"), `data_dir/ui/<version>-<sha7>/` (never rewritten). Nothing is
@@ -712,6 +722,9 @@ afterwards.
       target picker).
 - [ ] Claude Code signs in inside the workspace (its sign-in URL, the code pasted back) and Codex with
       `codex login --device-auth`.
+- [ ] OpenCode signs in inside the workspace with a device code: `opencode auth login` in a terminal tab (GitHub
+      Copilot, or "ChatGPT Pro/Plus (headless)" with device-code login turned on in ChatGPT's settings); the
+      launcher's hint goes away within about 10 s, and the next Start passes the prompt (`opencode --prompt …`).
 - [ ] A compile runs; its preview opens in the Preview panel and on a phone after signing in there; another account
       gets 404; rotating makes the old link 404; a hashed preview asset fetched without the cookie answers 401 with
       `cf-cache-status` DYNAMIC or BYPASS: in the browser that shows the build, copy a hashed asset's URL from the

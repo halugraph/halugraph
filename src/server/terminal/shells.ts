@@ -16,7 +16,11 @@
  *
  * `terminalEnv` builds the environment: the server's own + HALUGRAPH_URL / HALUGRAPH_ROOT, TERM
  * xterm-256color, COLORTERM truecolor, TERM_PROGRAM halugraph, the shell's own variables, and on POSIX
- * LANG=C.UTF-8 when no locale is set (else unicode would not survive readline).
+ * LANG=C.UTF-8 when no locale is set (else unicode would not survive readline). *(OpenCode, spec §10)* On
+ * Windows also `OPENCODE_GIT_BASH_PATH` = the Git Bash halugraph found (the session's own bash.exe in a Git
+ * Bash session, else `findGitBash`), unless the environment already has it in any spelling: OpenCode's `bash`
+ * tool (`"shell": "bash"` in the seeded opencode.json) takes Git Bash from git's own folder and otherwise
+ * falls back to the first `bash` on the PATH — WSL's `System32\bash.exe` on many machines.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -192,8 +196,20 @@ export function resolveShell(kind: TerminalShellKind | undefined, sys: ShellSyst
   );
 }
 
-/** The environment of a terminal (see the module header). */
-export function terminalEnv(base: NodeJS.ProcessEnv, shell: ResolvedShell, vars: { url: string; root: string }, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+/** *(OpenCode)* The variable that tells OpenCode which bash.exe its `bash` tool runs on Windows. */
+export const OPENCODE_GIT_BASH_VAR = 'OPENCODE_GIT_BASH_PATH';
+
+/**
+ * The environment of a terminal (see the module header). `exists` is the file check of the Git Bash lookup
+ * (`ShellSystem.exists`; default: the real files).
+ */
+export function terminalEnv(
+  base: NodeJS.ProcessEnv,
+  shell: ResolvedShell,
+  vars: { url: string; root: string },
+  platform: NodeJS.Platform = process.platform,
+  exists: (file: string) => boolean = currentShellSystem().exists,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   // test-only switches of the server process must not leak into the user's shell
   delete env.HALUGRAPH_E2E_ORPHAN_RM;
@@ -203,6 +219,10 @@ export function terminalEnv(base: NodeJS.ProcessEnv, shell: ResolvedShell, vars:
   env.HALUGRAPH_URL = vars.url;
   env.HALUGRAPH_ROOT = vars.root;
   if (platform !== 'win32' && !env.LC_ALL && !env.LC_CTYPE && !env.LANG) env.LANG = 'C.UTF-8';
+  if (platform === 'win32' && envGet(env, OPENCODE_GIT_BASH_VAR, platform) === undefined) {
+    const gitBash = shell.kind === 'gitbash' ? shell.file : findGitBash({ platform, env: base, exists });
+    if (gitBash) env[OPENCODE_GIT_BASH_VAR] = gitBash;
+  }
   Object.assign(env, shell.env ?? {});
   return env;
 }

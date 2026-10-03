@@ -1,6 +1,6 @@
 # The AI agent
 
-The agent is **Claude Code** or **Codex**, running in your project folder next to halugraph —
+The agent is **Claude Code**, **Codex** or **OpenCode**, running in your project folder next to halugraph —
 usually in a terminal tab that halugraph opens for it. It is your compiler: it turns graphs into apps. It is also a collaborator: it answers questions about your patch, edits
 graphs and node types when you ask, and tells you when something does not add up.
 
@@ -15,27 +15,32 @@ graphs and node types when you ask, and tells you when something does not add up
                             └─────────────────────┘           └─────────────────────────┘
 ```
 
-1. Pick **Claude Code** or **Codex** on the **Start the compiler agent** card — in the Agent panel or on
-   the Welcome page — and press **Start Claude Code** (or **Start Codex**); or use **Start agent** at the
-   left of the status bar. halugraph opens a terminal tab in the project folder and
+1. Pick **Claude Code**, **Codex** or **OpenCode** on the **Start the compiler agent** card — in the Agent
+   panel or on the Welcome page — and press **Start Claude Code** (or **Start Codex**, **Start OpenCode**); or
+   use **Start agent** at the left of the status bar. halugraph opens a terminal tab in the project folder and
    starts the agent there with **"Read AGENTS.md and strictly follow it."** The first time, answer its
-   trust question in that tab. See [Terminal and agent launcher](terminal-and-agents.md).
-   Or start it yourself (**Manual instructions**): in the project folder run `claude` (or `codex`) and
-   say the same sentence. halugraph prints this line when it starts, and the card has copy buttons for
+   trust question in that tab (OpenCode asks none, but needs a model first:
+   [set one up](terminal-and-agents.md#opencode-set-up-a-model-first)). See
+   [Terminal and agent launcher](terminal-and-agents.md).
+   Or start it yourself (**Manual instructions**): in the project folder run `claude` (or `codex`,
+   `opencode`) and say the same sentence. halugraph prints this line when it starts, and the card has copy buttons for
    it — on Windows for the shell you pick: PowerShell, Command Prompt or Git Bash; see
    [Getting started › Windows](getting-started.md#connect-claude-code-on-windows).
 2. `AGENTS.md` is the agent's operating manual, created with your project. It tells the agent how
-   to talk to halugraph — through **halugraph's MCP tools**, which Claude Code and Codex find in their
-   tool list by themselves ([Connected via MCP](#connected-via-mcp)), or else through the small
+   to talk to halugraph — through **halugraph's MCP tools**, which Claude Code, Codex and OpenCode find in
+   their tool list by themselves ([Connected via MCP](#connected-via-mcp)), or else through the small
    command-line tool `tools/cmd/halugraph-client` — and what it may touch.
 3. The agent says hello with its name, reads its memory (`agents/memory.md`), sets its status to
    *Ready* and starts **the wait loop**. On the command-line tool, Codex introduces itself with
-   `tools/cmd/halugraph-client hello --name Codex` (`AGENTS.md` tells it to); the name tells halugraph
+   `tools/cmd/halugraph-client hello --name Codex` and OpenCode with
+   `tools/cmd/halugraph-client hello --name OpenCode` (`AGENTS.md` tells them to); the name tells halugraph
    how to explain the waiting to this agent. Over MCP halugraph knows the agent from its connection.
 
 **On Windows** Claude Code runs the procedures' commands in **Git Bash** — its *Bash tool*, which
 needs Git for Windows. `AGENTS.md` tells it to use that tool rather than its PowerShell tool, where
-those commands break. Each call of `tools/cmd/halugraph-client` takes 0.6 to 1 second there
+those commands break. OpenCode runs them in Git Bash too: the project's `opencode.json` tells it to
+(`"shell": "bash"`), and halugraph's terminals tell it where Git Bash is
+([more](troubleshooting.md#opencode-runs-its-commands-in-powershell-or-wsl)). Each call of `tools/cmd/halugraph-client` takes 0.6 to 1 second there
 (Git Bash and Python starting up); setting `HALUGRAPH_PYTHON` to your `python.exe` saves a little.
 Over MCP the agent's calls to halugraph skip that start-up.
 To run the tool yourself, use `tools/cmd/halugraph-client ping` in Git Bash and
@@ -96,8 +101,8 @@ and the status bar has **Start agent**.
 
 ## Connected via MCP
 
-**MCP** — the *Model Context Protocol* — is the standard way for AI agents such as Claude Code and Codex
-to use the tools of another program. halugraph offers its tools to the agent that way: wait for your
+**MCP** — the *Model Context Protocol* — is the standard way for AI agents such as Claude Code, Codex and
+OpenCode to use the tools of another program. halugraph offers its tools to the agent that way: wait for your
 compiles and messages, ask you a question, show a status or a notification, report a problem, read a
 graph — and look at the pictures you attached to a node directly, as pictures.
 
@@ -108,12 +113,16 @@ There is nothing to set up. Every new project carries what the agents need:
 * `.mcp.json` and `.claude/settings.json` — tell Claude Code to start it, allow its tools, and keep
   halugraph's long waits in the foreground;
 * `.codex/config.toml` — the same for Codex (its MCP server runs outside Codex's sandbox: it only
-  talks to halugraph on this computer).
+  talks to halugraph on this computer);
+* `opencode.json` — the same for OpenCode: halugraph's MCP server, the shell for its commands (Git Bash on
+  Windows), and what it may do without asking ([OpenCode's permissions](#opencodes-permissions)).
 
 Claude Code and Codex read these settings once you **trusted the project folder** — the one question
 they ask the first time ([The first time: trust the folder](terminal-and-agents.md#the-first-time-trust-the-folder)).
+OpenCode asks nothing: it reads `opencode.json` as soon as it starts in the project folder.
 From then on the agent picks up halugraph's tools by itself every time it starts in the project
-folder; **Start agent** always starts it there.
+folder; **Start agent** always starts it there. (In OpenCode the tools are named `halugraph_…`, in its
+`/` menu halugraph adds `/halugraph:compile` and `/halugraph:review`.)
 
 **What you see.** While the agent is connected, the Agent panel and the Welcome page say
 *Connected via MCP* under its name (hover it for what that means), the status bar shows a small
@@ -127,7 +136,7 @@ every agent connected before — and the Agent panel says *Connected via the com
 works the same: same events, same questions, same compiles; MCP is only the more direct way to the same
 tools. That happens in a project made with an older halugraph (it has no `.mcp.json`), when the agent
 was started outside the project folder or before halugraph ran, when you told Claude Code not to use
-halugraph's MCP server, and with an agent other than Claude Code or Codex. The command-line tool is a Python
+halugraph's MCP server, and with an agent other than Claude Code, Codex or OpenCode. The command-line tool is a Python
 program, and one step of every compile that updates an earlier app still uses it, so keep Python installed
 either way. Expected MCP and got the command-line client? See
 [Troubleshooting › The agent is not connected via MCP](troubleshooting.md#the-agent-is-not-connected-via-mcp).
@@ -270,13 +279,15 @@ toast in the corner instead.
 
 **Splitting a big compile.** When a compile is big (about 15 or more nodes to write) or has several heavy
 nodes to write (three or more shaders, 3D scenes, audio engines, drum machines), an agent that can start
-**subagents** (Claude Code can, Codex cannot) may offer to split the work: *"4 worlds as separate subgraphs
+**subagents** (Claude Code and OpenCode can, Codex cannot) may offer to split the work: *"4 worlds as separate subgraphs
 plus 3 shaders: 4 subagents in parallel (faster, uses more of your plan's usage) or one by one?"* Answer
 **In parallel** or **One by one**. It asks once and remembers your answer in `agents/memory.md` (under
 *User preferences*); to change it, tell the agent or edit that line. It waits 100 seconds for your answer: without
 one it goes one by one this time, and an answer you give later counts from the next compile. In parallel, each
 subagent writes its own nodes' code while the agent itself wires them together and keeps posting the compile's
-updates — you see one compile, as always.
+updates — you see one compile, as always. OpenCode runs its subagents in the foreground: it starts them all
+at once and posts an update before and after, but none while they work — and a **Cancel** reaches it only when
+they are back.
 
 ## Problems
 
@@ -299,7 +310,7 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 |---|---|---|
 | `graphs/`, `nodes/` | you | edits them **only when you ask** in a message |
 | `assets/` | you (halugraph adds the files you attach) | reads them; never changes, renames or deletes them |
-| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json` | you | reads them; changes them only when asked |
+| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json`, `opencode.json` | you | reads them; changes them only when asked |
 | `agents/compiles/<id>/input/` | halugraph | never touches it (the compile's snapshot) |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | the agent | writes them during a compile |
 | `agents/compiles/build/<id>/` | the agent's build | written by the build |
@@ -315,14 +326,179 @@ work without asking your permission for every step in its terminal. For Codex, `
 keeps it in its sandbox (it may change files in the project; its commands have no network), lets it
 use halugraph's MCP tools without asking, and `.codex/rules/` lets the halugraph client out of the
 sandbox; anything else that needs more, Codex asks you first. Both read their settings only after you
-trusted the folder ([more](terminal-and-agents.md#the-first-time-trust-the-folder)).
+trusted the folder ([more](terminal-and-agents.md#the-first-time-trust-the-folder)). OpenCode has no sandbox:
+`opencode.json` decides what it does without asking — below.
+
+## OpenCode's permissions
+
+OpenCode asks in its terminal tab before it runs a command or edits a file, unless the project's
+`opencode.json` allows it. The rules follow `.claude/settings.json`, so OpenCode works like Claude Code
+does here:
+
+* **halugraph's tools** (`halugraph_…`) run without asking.
+* **Commands that run without asking:** the halugraph client
+  (`tools/cmd/halugraph-client …`, on Windows also `tools/cmd/halugraph-client.cmd …`), `npm install`,
+  `npm run build`, `npx vite build`, `node …`, `ls …`, `cat …`, `grep …`, `find …`, `git status`,
+  `git diff`, `git log …`, and a few everyday commands, such as `uname -s`, `pwd` and `echo …`. These are not
+  a fence: like `node …` and `cp …` (which Claude Code runs without asking too), they can still write files —
+  OpenCode checks a command as a whole, so `echo … > notes.txt` runs without asking as well.
+* **Commands that ask first:** everything else — for example `curl …`, `git push`, `git commit -m …`,
+  `rm -rf …`, `sed …` or `xargs …`.
+* **Files it edits without asking:** `agents/…` (its memory, notes and compiles), `graphs/…` and
+  `nodes/…` (when you ask it to).
+* **Files it never edits:** a compile's snapshot `agents/compiles/<id>/input/…` and its
+  `agents/compiles/<id>/compile.json`, and your attachments in `assets/…`.
+* **Files it asks before editing:** any other, such as `AGENTS.md`, `opencode.json` or `process/compile.md`.
+* These file rules cover OpenCode's edit tools, not what a command writes (see the commands above).
+* Web pages it wants to fetch or search ask first too.
+
+**Subagents and plan mode.** OpenCode's *explore* subagent only reads and searches files. Its *general*
+subagent writes code like the agent, but gets no halugraph tool and may not run the halugraph client, so it
+never takes the agent's compiles and messages. In *plan* mode OpenCode edits nothing but its plan, which it
+keeps in `.opencode/plans/` in the project — the project's `.gitignore` leaves those files out of your saves.
+
+**Tools of your other MCP servers** stay allowed, as everywhere in OpenCode (Claude Code asks for them).
+
+**Your own OpenCode settings** (`~/.config/opencode/opencode.json`) come first, the project's rules on top:
+
+* `"permission": "ask"` (ask for everything) still holds for everything the project does not allow.
+* Your rules for single commands or for edits do not hold in a halugraph project, because the project's
+  rules come after them: with `"bash": { "git push *": "deny" }` a `git push` asks instead of being refused,
+  and with `"edit": "ask"` edits in `agents/` still run. A deny that must hold everywhere goes under
+  `agent.build.permission` (and `agent.plan.permission`), which OpenCode applies after the project's rules:
+
+```json
+{ "agent": { "build": { "permission": { "bash": { "git push *": "deny" } } } } }
+```
+
+* An ask-for-everything there (`"bash": "ask"`) makes every command ask — the loop then stops at every
+  step ([troubleshooting](troubleshooting.md#opencode-asks-before-every-command)).
+* A custom agent of your own gets the project's rules, halugraph's tools included: deny `halugraph_*` in
+  its own `permission` if it is a subagent, so it never takes the agent's events.
+
+A project **inside a larger git repository** (a folder of it, not its own repository): OpenCode applies the
+edit rules relative to that repository, so every edit asks. That is safe, but asks a lot.
+
+### A project with its own opencode.json
+
+A project made before halugraph supported OpenCode has no `opencode.json` (the launcher's card says so).
+Run `halugraph init .` in a terminal tab of the project: it adds the template files the project is missing —
+`opencode.json` among them, and any example graph you deleted (delete it again) — and changes no file. Add
+the line `.opencode/plans/` to the project's `.gitignore` yourself.
+
+If the project already has an `opencode.json` of its own, `init` leaves it alone. Add halugraph's parts to
+it by hand — `mcp`, `shell`, `permission` and `agent` (merge them with what is there; the order of the rules
+matters: OpenCode uses the **last** rule that matches):
+
+```json
+{
+  "mcp": {
+    "halugraph": {
+      "type": "local",
+      "command": ["node", "tools/cmd/halugraph-mcp.mjs"],
+      "timeout": 600000,
+      "environment": { "HALUGRAPH_MCP_TOOL_TIMEOUT_SEC": "600" }
+    }
+  },
+  "shell": "bash",
+  "permission": {
+    "halugraph_*": "allow",
+    "bash": {
+      "*": "ask",
+      "tools/cmd/halugraph-client *": "allow",
+      "./tools/cmd/halugraph-client *": "allow",
+      "python3 tools/cmd/halugraph-client *": "allow",
+      "python tools/cmd/halugraph-client *": "allow",
+      "tools/cmd/halugraph-client.cmd *": "allow",
+      "./tools/cmd/halugraph-client.cmd *": "allow",
+      "npm install *": "allow",
+      "npm ci *": "allow",
+      "npm run *": "allow",
+      "npm exec *": "allow",
+      "npx vite *": "allow",
+      "node *": "allow",
+      "cd *": "allow",
+      "mkdir *": "allow",
+      "cp *": "allow",
+      "rsync *": "allow",
+      "diff *": "allow",
+      "ls *": "allow",
+      "cat *": "allow",
+      "head *": "allow",
+      "tail *": "allow",
+      "wc *": "allow",
+      "find *": "allow",
+      "grep *": "allow",
+      "command -v *": "allow",
+      "tee *": "allow",
+      "test *": "allow",
+      "pwd": "allow",
+      "git status *": "allow",
+      "git diff *": "allow",
+      "git log *": "allow",
+      "git show *": "allow",
+      "echo *": "allow",
+      "printf *": "allow",
+      "which *": "allow",
+      "uname *": "allow",
+      "sort *": "allow",
+      "uniq *": "allow",
+      "basename *": "allow",
+      "dirname *": "allow",
+      "realpath *": "allow",
+      "stat *": "allow",
+      "file *": "allow",
+      "du *": "allow",
+      "rg *": "allow",
+      "true": "allow"
+    },
+    "edit": {
+      "*": "ask",
+      "agents/*": "allow",
+      "graphs/*": "allow",
+      "nodes/*": "allow",
+      "agents/compiles/????????-??????/input/*": "deny",
+      "agents/compiles/????????-??????-?/input/*": "deny",
+      "agents/compiles/????????-??????-??/input/*": "deny",
+      "agents/compiles/????????-??????/compile.json": "deny",
+      "agents/compiles/????????-??????-?/compile.json": "deny",
+      "agents/compiles/????????-??????-??/compile.json": "deny",
+      "assets/*": "deny"
+    },
+    "webfetch": "ask",
+    "websearch": "ask"
+  },
+  "agent": {
+    "explore": {
+      "permission": {
+        "*": "deny",
+        "read": { "*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example": "allow" },
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow"
+      }
+    },
+    "general": {
+      "permission": {
+        "halugraph_*": "deny",
+        "bash": { "*halugraph-client*": "deny" }
+      }
+    },
+    "plan": {
+      "permission": {
+        "edit": { "*": "deny", ".opencode/plans/*.md": "allow" }
+      }
+    }
+  }
+}
+```
 
 ## Memory
 
 `agents/memory.md` is the agent's long-term memory: what the project is, your taste ("likes neon on
 black"), decisions ("cutoff sliders are logarithmic") and lessons ("Safari needs a click before
 audio"). The agent updates it after every compile or meaningful task and reads it when it starts —
-so a new session (of Claude Code or of Codex) picks up where the last one left off. It is a normal file: read it,
+so a new session (of Claude Code, Codex or OpenCode) picks up where the last one left off. It is a normal file: read it,
 edit it, tell the agent to forget something.
 
 ## Changing how the agent works
@@ -342,7 +518,7 @@ running agent to re-read `AGENTS.md` afterwards.
 * Starting a second agent on the same project works but is rarely useful: events go to whichever
   waits first.
 * If the agent's session ends (you closed its terminal, the context filled up), press **Start agent**
-  again — or **Restart** in its ended tab, or start `claude` / `codex` yourself and say the same
+  again — or **Restart** in its ended tab, or start `claude` / `codex` / `opencode` yourself and say the same
   sentence. Queued events are not lost.
 * If halugraph stops, an agent running in one of **its** terminals stops too: the terminals end with
   halugraph. Start halugraph again and press **Start agent**. An agent in a terminal window of your own

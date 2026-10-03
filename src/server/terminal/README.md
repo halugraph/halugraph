@@ -1,7 +1,7 @@
 # src/server/terminal — integrated terminals & the agent launcher (M5)
 
 The server side of spec §11: pseudo-terminal sessions in the project root that the web UI shows with
-xterm.js, and the launcher that starts Claude Code / Codex inside one. A terminal is arbitrary code
+xterm.js, and the launcher that starts Claude Code / Codex / *(OpenCode)* OpenCode inside one. A terminal is arbitrary code
 execution by design, so everything here is guarded several times (see "Security").
 
 ## Module map
@@ -10,7 +10,7 @@ execution by design, so everything here is guarded several times (see "Security"
 |---|---|
 | `backend.ts` | `loadPtyBackend()` — the PTY backend, loaded lazily (`createRequire(import.meta.url)`): `@lydell/node-pty` → `node-pty` → the python helper (POSIX) → unavailable with every reason. `PtyProcess` / `PtyBackend`: one small interface over all of them (bytes out, pid read lazily, exit as `{ exitCode, signal name }`, late `onExit` still called); `nodePtyBackend`, `probePython`, `signalName`; `pendingInput` (input not yet taken by the OS) and `patchUnixWriteStream` (node-pty's POSIX write queue backs off on EAGAIN instead of spinning; Windows: an 'error' listener on node-pty's input pipe) |
 | `pyhelper.ts` | `PY_HELPER_SOURCE` + `pythonPtyBackend(python)` — a stdlib python pty relay (fd 0/1 bytes, fd 3/4 JSON control: resize, signals, pid, exit); non-blocking pty input (a big paste never deadlocks), SIGPIPE / SIGXFSZ reset in the child, hangs the shell up when the server dies |
-| `shells.ts` | `resolveShell(kind, sys)` (pure, system injected) — POSIX `$SHELL -l` / `/bin/sh -l`, `bash` / `zsh` / `sh` / `pwsh` from PATH; Windows Git Bash (`--login -i`, `CHERE_INVOKING=1`; never WSL's `bash.exe`) else PowerShell else cmd; `availableShells`, `findGitBash`, `which`, `terminalEnv` (HALUGRAPH_URL / HALUGRAPH_ROOT, TERM, COLORTERM, TERM_PROGRAM, LANG=C.UTF-8 when no locale) |
+| `shells.ts` | `resolveShell(kind, sys)` (pure, system injected) — POSIX `$SHELL -l` / `/bin/sh -l`, `bash` / `zsh` / `sh` / `pwsh` from PATH; Windows Git Bash (`--login -i`, `CHERE_INVOKING=1`; never WSL's `bash.exe`) else PowerShell else cmd; `availableShells`, `findGitBash`, `which`, `terminalEnv` (HALUGRAPH_URL / HALUGRAPH_ROOT, TERM, COLORTERM, TERM_PROGRAM, LANG=C.UTF-8 when no locale; *(OpenCode)* on Windows `OPENCODE_GIT_BASH_PATH` = the Git Bash found, unless set) |
 | `stream.ts` | `Utf8Splitter` (frames never split a character), `OscTitleParser` (OSC 0 / 2, streamed), `ReplayBuffer` (last N bytes, never starts mid-character, framed ≤ 64 KiB), `sanitizeTitle` |
 | `sessions.ts` | `TerminalManager` (`createSession`, `list`, `get`, `delete`, `close`, `'change'`) and `TerminalSession` (`attach` / `detach` clients, `input`, `control`, `resize`, `kill`); replay, titles, flow control, the typed `initialCommand`, the cap |
 | `reaper.ts` | `startReaper()` (POSIX; null on Windows) — a detached `node -e` helper per server that holds the shells' pids and ends their trees when its stdin pipe closes, i.e. when the server dies **however** it dies (SIGKILL, crash). Started with the first session; `close()` on a graceful shutdown |
@@ -18,11 +18,11 @@ execution by design, so everything here is guarded several times (see "Security"
 | `token.ts` | `createTerminalToken` (32 random bytes, base64url), `tokenMatches` (constant time) |
 | `config.ts` | `prepareTerminals(host, { enabled, allowRemote, load, lookup })` — on / off at startup (`TERMINAL_OFF_REASON`); a loopback host NAME must also resolve to loopback addresses only |
 | `routes.ts` | `terminalApi(access, plugins)` (`/api/terminals*`, plugins at `/api/agents`), `terminalGuard`, `attachTerminalWebSocket` (`/ws/terminal/<id>?token=`), `TerminalRoutePlugin` |
-| `agents.ts` | the agent launcher (`agentLauncher()` — a `TerminalRoutePlugin`: `GET /api/agents/available`, `POST /api/agents/launch`) — see its header; *(M7)* hosted mode: `agentLauncher({ codexArgs: CODEX_HOSTED_SANDBOX_ARGS, codexLoginHint: true })` — the Codex line `codex --sandbox danger-full-access "…"` (`agentLaunchCommand(…, args)`, quoted per shell like the prompt) and `CODEX_DEVICE_AUTH_HINT` while `codexAuthFile(env)` (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) is missing |
+| `agents.ts` | the agent launcher (`agentLauncher({ projectRoot })` — a `TerminalRoutePlugin`: `GET /api/agents/available`, `POST /api/agents/launch`) — see its header; *(M7)* hosted mode: `agentLauncher({ codexArgs: CODEX_HOSTED_SANDBOX_ARGS, loginHints: true, projectRoot })` — the Codex line `codex --sandbox danger-full-access "…"` (`agentLaunchCommand(…, args)`, quoted per shell like the prompt) and `CODEX_DEVICE_AUTH_HINT` while `codexAuthFile(env)` (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) is missing; *(OpenCode)* see "OpenCode" below |
 | `testTerminal.ts` | test-only: `Recorder` (a recording client), per-shell command `Dialect`s (sh / bash, cmd, PowerShell, Git Bash), `pidsWithCommandLine` (ps / Win32_Process), `waitFor`, `stripAnsi` |
 
 Wiring (outside this folder): `server.ts` calls `prepareTerminals`, creates the `TerminalManager` and the
-token, passes `{ access, plugins: [agentLauncher()] }` (*(M7)* hosted: with the Codex options above) to `createApp` (http.ts: the routes, the token in the
+token, passes `{ access, plugins: [agentLauncher({ projectRoot: root })] }` (*(M7)* hosted: with the Codex options and `loginHints` above) to `createApp` (http.ts: the routes, the token in the
 served index.html and in the "UI not built" page, `ServerState.terminals` in `GET /api/state`), attaches
 `attachTerminalWebSocket` to the main TCP server only, turns `'change'` into state broadcasts and closes
 the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this module. `cli.ts` has
@@ -133,9 +133,30 @@ the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this modul
 * The python helper: SIGPIPE must be reset in the child (else `yes | head` prints "Broken pipe"); its pty
   input must be non-blocking (a 1 MB paste into a program that echoes it deadlocked otherwise).
 
+## OpenCode *(spec §11.6, §11.10)*
+
+| what | rule (`agents.ts` unless named) |
+|---|---|
+| detection | `opencode` on the PATH: npm installs `opencode.cmd` + an sh shim + `.ps1` on Windows (the `.cmd` is found), Scoop / Chocolatey / a zip `opencode.exe` |
+| version | `--version` prints a bare `X.Y.Z` (only a line that is just a version counts); major 0 → outdated (`OPENCODE_OUTDATED_HINT`: the archived Go `opencode` or a pre-1.0 OpenCode) — except a preview build, `0.0.0-<channel>-<YYYYMMDDHHMM>` (npm's `beta` / `next` / `dev`, a build from source; the channel starts with a letter, so never a Go pseudo-version): current, with `opencodePreviewHint(v)` |
+| broken install | npm's `opencode-ai` without its install script leaves a placeholder text file: its text (Linux), `ENOEXEC`, on Windows cmd.exe's "This version of … is not compatible with the version of Windows you're running" through npm's `opencode.cmd` and Node's `spawn UNKNOWN` for the `.exe` itself (both measured on real Windows), "not a valid Win32 application" / "cannot execute the specified program" / exit 193 / `EFTYPE` → outdated with `OPENCODE_REINSTALL_HINT` (`OPENCODE_BROKEN_PATTERNS`; a non-English Windows prints another text: then "printed no version — may still work") |
+| checked versions | `OPENCODE_CHECKED_VERSIONS` (the opt-in suite passed with them; the workspace image's `OPENCODE_VERSION` must be one — `src/cloud/wsd/workspaceImage.test.ts`); below `OPENCODE_TESTED_VERSION` (the oldest) → `opencodeOlderHint(v)`, never a block |
+| no `opencode.json` | the project root (`projectRoot`, from server.ts in both modes) has neither `opencode.json` nor `opencode.jsonc` as a regular file → `OPENCODE_NO_CONFIG_HINT` (re-checked with the detection) |
+| a model set up? | `opencodeModelSetUp(env, readText, platform, projectRoot)`, pure: `OPENCODE_AUTH_CONTENT`; OpenCode's `auth.json` (`opencodeAuthFile`: `$XDG_DATA_HOME/opencode/` — absolute only —, else `<home>/.local/share/opencode/`; home = `USERPROFILE` then `HOME` on Windows) with an entry (not empty, not `{}`); a `"model"` / `"provider"` key in `OPENCODE_CONFIG_CONTENT`, the `OPENCODE_CONFIG` file, `<config>/opencode/{config.json,opencode.json,opencode.jsonc}` or the project's `opencode.json(c)`; a provider's key with a value — only `OPENCODE_PROVIDER_KEY_VARS` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, …: providers OpenCode loads before OpenCode Zen), never any `*_API_KEY` (`TAVILY_API_KEY` is no provider: OpenCode would pick Zen's free model). Files are read with `readTextFile` (first MiB; a folder / unreadable file = none) |
+| held-back prompt | no model → `AgentCliInfo.firstPrompt: false` + `OPENCODE_NO_MODEL_HINT` (local) / `OPENCODE_SIGN_IN_HINT` (hosted, `loginHints`); the launch types plain `opencode`, so nothing goes to OpenCode Zen's free model by accident. The launch route checks again (`AgentDetector.modelSetUp`), drops the cached list when the answer changed, and answers `{terminal, firstPrompt: false}` when it launched without the prompt (absent: with it) |
+| launch line | `opencode --prompt "Read AGENTS.md and strictly follow it."` (`PROMPT_ARGS`: a bare argument is the folder to open), or `opencode`; Windows program words as for Codex (`opencode.cmd` in PowerShell, Git Bash: the sh shim or `cmd //c opencode.cmd`); hosted: unchanged (no sandbox flag) |
+| hint order | no-config → version (older / preview / unreadable) → no-model / sign-in; missing and outdated get only their own hint |
+| Git Bash | `shells.ts` `terminalEnv` sets `OPENCODE_GIT_BASH_PATH` on Windows (the session's own bash.exe in Git Bash, else `findGitBash`), unless the environment has it: `"shell": "bash"` in opencode.json would otherwise fall back to WSL's `bash.exe` or PowerShell when `git` is not on the PATH (measured on Windows 11, spec §11.10) |
+
 ## Testing the launcher
 
 * Only with the fake CLIs (`e2e/fake-agents/`, or `fakeAgentCli` in `agents.test.ts`) — never a real agent.
+* *(OpenCode)* A test server runs with the OpenCode guard environment (`applyOpenCodeGuard` in `agents.test.ts`;
+  spec §11.9): `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`,
+  `OPENCODE_CONFIG_CONTENT={"disabled_providers":["opencode"]}`, and none of the developer's `*_API_KEY`,
+  `OPENCODE_AUTH_CONTENT`, `OPENCODE_CONFIG` or `XDG_*` folders — they would also flip the model check. The
+  real-server test launches the fake `opencode` with no model (plain line: no argument), then writes an
+  `auth.json` into the test world's home and launches again (`--prompt` and the prompt, two arguments).
 * *(M6)* A test server that starts shells runs with `HOME` = the test's own empty folder: a user's
   `~/.bashrc` put `~/.local/bin` (with the real `claude`) before the fakes, and `agents.test.ts` once started
   the REAL Claude Code (it stopped at its trust question; nothing was written). Before it launches, the
@@ -143,4 +164,5 @@ the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this modul
   `terminalEnv`, login and interactive) — where it finds the CLI (`shellFinds`), and refuses unless it is the
   fake. Server AGENTS.md rule 36.
 * The launch line does not change for MCP (M6): the CLI starts the project's relay itself from `.mcp.json` /
-  `.codex/config.toml` in the folder it was started in, which the launcher makes the project root.
+  `.codex/config.toml` / *(OpenCode)* `opencode.json` in the folder it was started in, which the launcher makes the
+  project root.

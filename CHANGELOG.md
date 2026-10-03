@@ -4,6 +4,31 @@
 
 ### Follow-ups after the first deployment
 
+- **OpenCode support** (asked for: "can you add opencode support?"). OpenCode (1.x; checked with 1.18.34) is the
+  third agent next to Claude Code and Codex: the launcher's order is Claude Code, Codex, OpenCode, Manual (the first
+  ready one is preselected, so nothing changes for anyone who has Claude Code or Codex). New projects get
+  `opencode.json`: halugraph's MCP server through the same frozen relay (a 600 s tool timeout, so `wait_for_event`
+  blocks 540 s; 50 s without a reported limit), `"shell": "bash"` (Git Bash on Windows; halugraph's terminals set
+  `OPENCODE_GIT_BASH_PATH`), and permissions measured against the real binary: the commands and edits
+  `.claude/settings.json` allows plus a short list of everyday ones, ask for every other command and edit, deny the
+  compile snapshots, `compile.json` and `assets/`; per-agent blocks keep OpenCode's subagents off the loop
+  (`explore` reads only; `general` gets no halugraph tool and no client command; `plan` keeps its no-edit rule).
+  Detection: `0.x` (the archived Go `opencode`) and npm placeholders are "outdated"; versions below the checked
+  ones start with a hint; preview builds count as current. The first prompt is withheld until a model is set up
+  (an auth file, a configured model / provider, or one of 13 provider key variables — never a wildcard); the
+  launcher, Manual and connect cards say how (`/connect`). MCP: clientInfo `opencode` gets its own wait cap; the
+  prompts are `/halugraph:compile` and `/halugraph:review`; `hello --name OpenCode`. Compile fan-out: OpenCode's
+  subagents run in the foreground, which the compile text now says. `.gitignore` ignores `.opencode/plans/`;
+  AGENTS.md stays under its budget (19,700, one constant in `templates/agentsMdBudget.ts`). Cloud: the workspace
+  image installs OpenCode at a pinned version (`OPENCODE_VERSION`, which must be one of the checked versions) with
+  `OPENCODE_DISABLE_AUTOUPDATE`, and the release smoke runs `opencode --version`. Tests: a fake `opencode` CLI for
+  the launcher and the TUI e2e, the permission rules checked with a copy of OpenCode's matcher
+  (`templates/opencodeRules.ts`) against its config schema, an opt-in run of the real binary against a fake model
+  (`HALUGRAPH_TEST_OPENCODE`). Researched by running the real 1.18.34 against a stub MCP server and a fake
+  model, a spec with a critique round, builders in parallel, a reviewer (5 findings, all fixed: the key-variable
+  wildcard, preview builds, model warnings on the Manual / connect cards, the foreground-subagent clause, docs
+  that called the extras read-only), and a verifier (13 mutation checks; the full suite, the python client tests,
+  e2e and cloud e2e). Not yet run: the real OpenCode on Windows.
 - **"Agent says", and graphs that follow changes on disk** (asked for: "'agent asks' should also have an option to
   say 'agent says' for agent modals, and the graphs should be reloaded if the file on disk changes"). Dialogs get
   `kind: ask | say` (client `ask` / `dialog --say`, the MCP tools, `POST /api/dialogs`): a "say" dialog shows

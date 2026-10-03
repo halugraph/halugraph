@@ -18,6 +18,12 @@
  * works. An agent with another (or no) name gets both rules, each named for its agent (hello), or is told
  * to wait the same way as before (timeout events).
  *
+ * *(OpenCode, spec §6.2)* OpenCode says `hello --name OpenCode` (AGENTS.md §1) and waits like Claude Code: its shell
+ * tool is called `bash` and takes `timeout` in milliseconds with no maximum, so its hello step 2 and its timeout text
+ * name "bash tool timeout 600000 ms" (`OPENCODE_WAIT`). A name that matches more than one family (`OpenCode (Claude
+ * Sonnet)`, `Codex via OpenCode`) is unknown, as before. The `claude`, `codex` and unknown texts and every `mcp` text
+ * are byte for byte what they were (instructions.test.ts).
+ *
  * *(M7, spec §13.7 Preview access)* In a hosted workspace the public preview URL (`previewBaseUrl`) opens only in the
  * artist's signed-in browser; the agent, curl and Playwright test builds at the project server's own preview listener,
  * `ProjectInfo.hosted.localPreviewBaseUrl`. With that address (`InstructionContext.localPreviewBaseUrl` for compile
@@ -44,7 +50,8 @@
  * heavy work that splits cleanly may go to subagents; the agent asks the artist once (the client's `ask`, MCP `ask_user`,
  * the same question, answers and a 100 s wait) and remembers the answer in agents/memory.md; subagents get the module
  * conventions and write their listed module files only, started in the background so the lead keeps posting updates and
- * sees a cancel. Test speed: a hosted workspace renders WebGL in software, so the hosted step 9 (with
+ * sees a cancel — *(OpenCode, review)* except OpenCode, whose `task` tool refuses `background: true` without an
+ * experimental flag: one clause tells it to start them all in one message, with an update before and after. Test speed: a hosted workspace renders WebGL in software, so the hosted step 9 (with
  * `localPreviewBaseUrl`) gains one line after its sentence — build the cheap test mode `?hlg-quality=low` into heavy
  * visual nodes, test at a small viewport at device scale 1 with it, short waits — the same in both dialects; the step 9 sentence itself stays as spec §13.7 quotes it, and local texts never get the
  * line (they say nothing about testing). Without these lines every text is byte for byte what it was (the pinned
@@ -86,19 +93,29 @@ export interface InstructionContext {
   attachments?: { reference: number; embed: number };
 }
 
-/** Which agent the hello name names (see the module header); `unknown` for anything else, or both. */
-export type AgentFamily = 'claude' | 'codex' | 'unknown';
+/** Which agent the hello name names (see the module header); `unknown` for anything else, or more than one. */
+export type AgentFamily = 'claude' | 'codex' | 'opencode' | 'unknown';
+
+/** Each family's word in a hello name: a whole word, any case (`opencode-ai` counts: `-` ends a word). */
+const FAMILY_WORDS: readonly [Exclude<AgentFamily, 'unknown'>, RegExp][] = [
+  ['claude', /\bclaude\b/i],
+  ['codex', /\bcodex\b/i],
+  ['opencode', /\bopencode\b/i],
+];
 
 export function agentFamily(name?: string): AgentFamily {
   const n = name ?? '';
-  const claude = /\bclaude\b/i.test(n);
-  const codex = /\bcodex\b/i.test(n);
-  if (claude === codex) return 'unknown';
-  return claude ? 'claude' : 'codex';
+  const named = FAMILY_WORDS.filter(([, word]) => word.test(n));
+  return named.length === 1 ? named[0][0] : 'unknown';
 }
 
 /** Claude Code's way to wait (AGENTS.md §2). */
 const CLAUDE_WAIT = `${CLIENT} wait   (Bash tool timeout 600000 ms)`;
+/**
+ * *(OpenCode)* OpenCode's way to wait: Claude Code's, with its tool's name (`bash`, timeout in ms, no maximum). Exported
+ * so the docs tests can pin the per-agent wait rows against it.
+ */
+export const OPENCODE_WAIT = `${CLIENT} wait   (bash tool timeout 600000 ms)`;
 /** Codex's way to wait (AGENTS.md §12). */
 const CODEX_WAIT = `${CLIENT} wait --timeout 280`;
 const CODEX_POLL = `when it comes back as "Process running with session ID N", keep polling that session until it exits — never start a second wait (AGENTS.md §12)`;
@@ -222,7 +239,7 @@ function fanOutLines(w: Vocabulary): string[] {
   return [
     `   Big or heavy work (about 15 or more new or changed modules, or a small or dense graph with 3 or more new or changed heavy nodes: shaders, 3D scenes, audio engines, drum machines, state-machine directors; count from your reuse decisions, with a previous compile from the diff of step 5) that splits cleanly? Offer subagents (process/compile.md Step 4) unless agents/memory.md (User preferences) already holds the artist's answer: ask with ${w.askSplit} and write the answer there; no answer in time (pending): one by one this time, and write a later answer there for next time. Not when the pieces need constant coordination or the work is small; if you cannot start subagents (Codex), write the modules one by one without asking.`,
     '   Split by subgraph first (one per subagent), then by groups of heavy nodes of a similar kind; nodes coupled through shared state or a hand-made protocol (a director and what it drives) stay together, with you or in one subagent. Dense wiring is no obstacle: modules meet only at their ports, and you write every wiring file, main.ts and app/package.json; before you start them, write in the plan what every port that crosses between pieces carries (its kind and Outputs type, process/compile.md §6).',
-    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (${w.noHalugraph}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work and peek at ${w.events} (on a cancel, stop them first); when all have reported back, type-check and build as usual.`,
+    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (${w.noHalugraph}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work and peek at ${w.events} (on a cancel, stop them first) — OpenCode: its subagents run in the foreground only, so start them all in one message and post an update before you start them and when they are back; when all have reported back, type-check and build as usual.`,
   ];
 }
 
@@ -463,6 +480,8 @@ export function timeoutInstructions(agentName?: string, ctx: Pick<InstructionCon
   switch (agentFamily(agentName)) {
     case 'claude':
       return `Nothing happened. Call ${CLIENT} wait again right now (Bash tool timeout 600000 ms). ${tail}`;
+    case 'opencode':
+      return `Nothing happened. Call ${CLIENT} wait again right now (bash tool timeout 600000 ms). ${tail}`;
     case 'codex':
       return `Nothing happened. Call ${CODEX_WAIT} again right now; ${CODEX_POLL}. ${tail}`;
     default:
@@ -487,6 +506,8 @@ function helloWaitLines(family: AgentFamily, dialect: Dialect | undefined): stri
   switch (family) {
     case 'claude':
       return [`2. ${CLAUDE_WAIT}`];
+    case 'opencode':
+      return [`2. ${OPENCODE_WAIT}`];
     case 'codex':
       return [`2. ${CODEX_WAIT}   (Codex: ${CODEX_POLL})`];
     default:
@@ -542,6 +563,8 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
 /**
  * *(M6)* The MCP server `instructions` (initialize, spec §6.5): a short version of the agent loop. Codex
  * shows it as the description of its halugraph tool namespace, Claude Code with the server's tools.
+ * *(OpenCode)* OpenCode puts it into the system prompt (`<mcp_instructions>`) of every agent that may use at least
+ * one halugraph tool — so not of the subagents the seeded opencode.json denies them (`general`, `explore`).
  */
 export function mcpServerInstructions(p: { projectName: string }): string {
   return [

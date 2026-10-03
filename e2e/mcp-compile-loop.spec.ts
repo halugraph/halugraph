@@ -17,7 +17,11 @@
  *    message typed in the Agent panel reaches it;
  *  - the agent's stdin closes (it closes its relay) → the presence drops at once (its last MCP pipe
  *    closed: the agent quit — no 90 s §6.4 window for it);
- *  - for comparison, an agent on the command-line client shows "via the command-line client".
+ *  - for comparison, an agent on the command-line client shows "via the command-line client";
+ *  - *(OpenCode)* the loop once more as OpenCode connects (spec §6.5): `clientInfo.name` `opencode`, the relay's
+ *    environment read from the seeded `opencode.json` (the 540 s cap), a late `notifications/cancelled` after every
+ *    tool call, the prompts fetched with the `$1` placeholder before `hello` and between waits, and `hello` without a
+ *    name — the UI shows "OpenCode" connected via MCP, the compile finishes, a message arrives exactly once.
  */
 import { createHash } from 'node:crypto';
 import type { Page } from '@playwright/test';
@@ -36,9 +40,9 @@ test.afterEach(async () => {
   await Promise.all(agents.splice(0).map((a) => a.stop()));
 });
 
-function startAgent(hlg: HlgProject, args: string[] = []): McpAgent {
+function startAgent(hlg: HlgProject, args: string[] = [], client?: 'opencode'): McpAgent {
   // the label names the test should the agent or its relay outlive it (the leftover guard has their pids)
-  const agent = startMcpAgent({ root: hlg.root, args: ['--name', AGENT_NAME, ...args], label: `mcp-compile-loop.spec.ts › ${test.info().title}` });
+  const agent = startMcpAgent({ root: hlg.root, args: ['--name', AGENT_NAME, ...args], label: `mcp-compile-loop.spec.ts › ${test.info().title}`, ...(client ? { client } : {}) });
   agents.push(agent);
   return agent;
 }
@@ -56,10 +60,10 @@ async function ready(page: Page, url: string) {
 }
 
 /** The Agent panel's presence card, the status bar item and the Welcome box agree: connected via MCP. */
-async function expectViaMcp(page: Page) {
+async function expectViaMcp(page: Page, name = AGENT_NAME) {
   await showPanel(page, 'agent');
   const presence = page.locator('[data-tour="agent"]').getByTestId('agent-presence');
-  await expect(presence).toContainText(AGENT_NAME, SLOW);
+  await expect(presence).toContainText(name, SLOW);
   await expect(presence).toHaveAttribute('data-presence', 'waiting', SLOW);
   await expect(presence.getByTestId('agent-transport')).toHaveText(/connected via MCP/i);
   await expect(presence).toHaveAttribute('data-transport', 'mcp');
@@ -69,7 +73,7 @@ async function expectViaMcp(page: Page) {
   // the menu bar's agent chip: same label as before, the transport in its tooltip
   const chip = page.getByTestId('agent-chip');
   await expect(chip).toHaveAttribute('data-transport', 'mcp');
-  await expect(chip).toHaveText(`${AGENT_NAME} waiting`);
+  await expect(chip).toHaveText(`${name} waiting`);
 }
 
 /**
@@ -246,4 +250,80 @@ test('an agent on the command-line client shows "via the command-line client" (n
     await hlg.api.post('/api/agent/message', { text: 'done' }).catch(() => undefined);
     await waiting;
   }
+});
+
+test('(OpenCode) the loop as OpenCode connects: named "OpenCode" via MCP from its clientInfo, placeholder prompts, late cancels — the compile finishes and a message arrives once', async ({ page, hlg }) => {
+  await ready(page, hlg.url);
+  // clientInfo "opencode", the relay environment of the seeded opencode.json, --late-cancel, --placeholder-prompts;
+  // hello without a name: halugraph names the agent from its clientInfo (OpenCode sends no title)
+  const agent = startAgent(hlg, ['--no-hello-name'], 'opencode');
+  const connected = await agent.waitFor((s) => s.step === 'connected', { ...STEP, what: 'the MCP handshake' });
+  expect(connected.protocolVersion).toBe('2025-11-25');
+
+  // OpenCode reads its commands before anything else, always with the placeholder (spec §6.5): halugraph looks
+  // nothing up and states the empty case in prose — never "There is no compile", never the placeholder in JSON
+  const atStart = await agent.waitFor((s) => s.step === 'prompts' && s.when === 'start', STEP);
+  expect(atStart.names).toEqual(expect.arrayContaining(['compile', 'review']));
+  const prompt = async (name: string) => agent.waitFor((s) => s.step === 'prompt' && s.when === 'start' && s.name === name, STEP);
+  const compilePrompt = await prompt('compile');
+  expect(compilePrompt.arguments).toEqual({ compile_id: '$1' });
+  expect(compilePrompt.firstLine).toBe('Work on compile "$1" (empty quotes: the next compile event).');
+  const reviewPrompt = await prompt('review');
+  expect(reviewPrompt.firstLine).toBe('Review graph "$1" (empty quotes: the main graph, "main").');
+  for (const p of [compilePrompt, reviewPrompt]) {
+    const text = String(p.text);
+    expect(text.split('$1').length - 1, text).toBe(1);
+    expect(text).not.toContain('There is no compile');
+    expect(text).not.toMatch(/\{[^{}]*"\$1"[^{}]*\}/);
+  }
+
+  // hello {} → the presence is named from clientInfo: "OpenCode", connected via MCP
+  const hello = await agent.waitFor(isCalled('hello'), STEP);
+  expect(hello.arguments).toEqual({});
+  await expectViaMcp(page, 'OpenCode');
+
+  // F5 → the compile event → the build → done (late cancels after every call change nothing)
+  await page.locator('[data-tour="welcome"]').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('F5');
+  const compile = await agent.waitFor(isEvent('compile'), { ...STEP, what: 'the compile event' });
+  const id = (compile.event as { compileId: string }).compileId;
+  // between the first two waits it reads its commands again: still no greeting, the compile goes on
+  await agent.waitFor((s) => s.step === 'prompt' && s.when === 'between waits' && s.name === 'compile', STEP);
+  const done = await agent.waitFor(isCalled('compile_done'), STEP);
+  expect(done.isError).toBe(false);
+  await expect(page.getByText(`Build ${id} ready — built over MCP`).first()).toBeVisible(SLOW);
+  await showPanel(page, 'preview');
+  await expect(page.frameLocator('[data-tour="preview"] iframe[title="App preview"]').locator('h1')).toHaveText('Hello over MCP ✨', SLOW);
+  const { compiles } = (await hlg.api.get('/api/compiles')) as { compiles: { id: string; state: string }[] };
+  expect(compiles.find((c) => c.id === id)).toMatchObject({ state: 'succeeded' });
+  // every finished call got its late cancel (the compile's calls included), and none of them failed
+  await agent.waitFor((s) => s.step === 'late-cancel' && s.tool === 'compile_done', STEP);
+  const lateTools = new Set(agent.steps().filter((s) => s.step === 'late-cancel').map((s) => s.tool));
+  for (const tool of ['hello', 'wait_for_event', 'compile_start', 'compile_progress', 'get_graph', 'compile_done']) expect(lateTools, tool).toContain(tool);
+  expect(agent.steps().filter((s) => s.step === 'call-error' || s.step === 'late-cancel-error')).toEqual([]);
+
+  // a message typed in the Agent panel reaches it exactly once: the late cancel of the wait that delivered it
+  // re-queues nothing — so the next message is the next event, and nothing comes twice
+  await expect(page.getByTestId('status-agent')).toContainText('OpenCode waiting', SLOW);
+  await showPanel(page, 'agent');
+  const box = page.locator('[data-tour="agent"]').getByRole('textbox', { name: 'Message to the agent' });
+  const messages = () => agent.steps().filter((s) => s.step === 'event' && (s.event as { type?: string }).type === 'message').map((s) => (s.event as { text: string }).text);
+  for (const text of ['Only once, OpenCode ✨', 'And the next one ✨']) {
+    const from = agent.steps().length;
+    await box.fill(text);
+    await box.press('Enter');
+    const message = await agent.waitFor(isEvent('message'), { ...STEP, from, what: `the message event "${text}"` });
+    expect((message.event as { text: string }).text).toBe(text);
+    await expect(page.getByText(`fake MCP agent got: ${text}`).first()).toBeVisible(SLOW);
+    // the wait that delivered it and the notify got their late cancels (sent, in that order); a new wait blocks
+    await agent.waitFor((s) => s.step === 'late-cancel' && s.tool === 'notify', { ...STEP, from: agent.steps().indexOf(message), what: 'the late cancel after notify' });
+    await expect(page.getByTestId('status-agent')).toContainText('OpenCode waiting', SLOW);
+  }
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.pendingEvents), SLOW).toBe(0);
+  expect(messages()).toEqual(['Only once, OpenCode ✨', 'And the next one ✨']);
+
+  const closedAt = performance.now();
+  agent.closeStdin();
+  expect(await agent.exited()).toBe(0);
+  await expectPresenceDrops(page, closedAt);
 });

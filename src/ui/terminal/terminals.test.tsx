@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { ThemeProvider } from '@mui/material/styles';
 import type { DockviewApi } from 'dockview-react';
-import type { ServerState, TerminalInfo } from '../../shared/types';
+import type { AgentCli, ServerState, TerminalInfo } from '../../shared/types';
 import { ApiRequestError } from '../api/client';
 import { Workbench } from '../layout/Workbench';
 import { terminalPanelOptions } from '../layout/placement';
@@ -12,6 +12,7 @@ import { getDockApi, resetWorkbenchForTests, workbench } from '../state/workbenc
 import { makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { FakeFitAddon, FakeTerminal, resetFakeXterm } from './fakeXterm';
+import { sessionLabel } from './TerminalView';
 import { reportSessionEnd, resetCloudSessionForTests, setSessionDialogHidden, useCloudSession } from '../cloud/session';
 import {
   closeTerminal,
@@ -110,7 +111,7 @@ beforeEach(() => {
   fakeApi = {
     createTerminal: vi.fn(async (body: { cols: number; rows: number; shell?: string }) => ({ terminal: info(`n${++seq}`, { cols: body.cols, rows: body.rows, shell: (body.shell as TerminalInfo['shell']) ?? 'bash' }) })),
     deleteTerminal: vi.fn(async (id: string) => ({ deleted: id })),
-    launchAgent: vi.fn(async (body: { agent: 'claude' | 'codex'; cols: number; rows: number }) => ({ terminal: info(`a${++seq}`, { kind: 'agent', agent: body.agent, title: body.agent }) })),
+    launchAgent: vi.fn(async (body: { agent: AgentCli; cols: number; rows: number }) => ({ terminal: info(`a${++seq}`, { kind: 'agent', agent: body.agent, title: body.agent }) })),
   };
   const deps: Partial<TerminalDeps> = {
     api: fakeApi as unknown as TerminalDeps['api'],
@@ -146,6 +147,22 @@ describe('displayTitle', () => {
     expect(t('claude', { kind: 'agent', agent: 'claude' })).toBe('Claude Code');
     expect(t('', { kind: 'agent', agent: 'codex' })).toBe('Codex');
     expect(t('✳ Fixing the synth', { kind: 'agent', agent: 'claude' })).toBe('✳ Fixing the synth');
+    expect(t('opencode', { kind: 'agent', agent: 'opencode' })).toBe('OpenCode');
+    expect(t('', { kind: 'agent', agent: 'opencode' })).toBe('OpenCode');
+    expect(t('OC | Build the synth', { kind: 'agent', agent: 'opencode' })).toBe('OC | Build the synth');
+  });
+
+  it('an agent this UI does not know (a newer server): a plain agent terminal with a generic title, never a crash', () => {
+    const unknown = (title: string) => displayTitle({ title, kind: 'agent', agent: 'gemini' as AgentCli });
+    expect(unknown('')).toBe('Agent');
+    expect(unknown('gemini')).toBe('gemini');
+    expect(unknown('Working on it')).toBe('Working on it');
+    // names of Object.prototype are not agents
+    expect(displayTitle({ title: '', kind: 'agent', agent: 'constructor' as AgentCli })).toBe('Agent');
+    expect(displayTitle({ title: 'toString', kind: 'agent', agent: 'toString' as AgentCli })).toBe('toString');
+    // the view's status strip label too
+    expect(sessionLabel(info('t1', { kind: 'agent', agent: 'gemini' as AgentCli, shell: 'bash' }))).toBe('Agent · bash');
+    expect(sessionLabel(info('t1', { kind: 'agent', agent: 'opencode', shell: 'bash' }))).toBe('OpenCode · bash');
   });
 });
 
@@ -388,6 +405,48 @@ describe('openTerminal event (the launcher)', () => {
     await act(async () => emitUiEvent('openTerminal', { agent: 'codex' }));
     await waitFor(() => expect(useUi.getState().toasts.at(-1)!.title).toBe('Start Codex'));
     expect(useUi.getState().toasts.at(-1)!.message).toContain('npm i -g @openai/codex@latest');
+  });
+
+  it('(OpenCode) launches OpenCode: tab "OpenCode", a refusal toasts as "Start OpenCode"', async () => {
+    await renderWorkbench();
+    setState([]);
+    await act(async () => emitUiEvent('openTerminal', { agent: 'opencode' }));
+    await waitFor(() => expect(fakeApi.launchAgent).toHaveBeenCalledWith({ agent: 'opencode', cols: 80, rows: 24 }));
+    await waitFor(() => expect(dock().getPanel('terminal:a1')?.title).toBe('OpenCode'));
+    fakeApi.launchAgent.mockRejectedValueOnce(new ApiRequestError(409, { error: 'OpenCode 0.0.55 at /usr/bin/opencode is outdated', hint: 'npm i -g opencode-ai@latest' }));
+    await act(async () => emitUiEvent('openTerminal', { agent: 'opencode' }));
+    await waitFor(() => expect(useUi.getState().toasts.at(-1)!.title).toBe('Start OpenCode'));
+    expect(useUi.getState().toasts.at(-1)!.message).toContain('npm i -g opencode-ai@latest');
+  });
+
+  it('(OpenCode) launchAgentTerminal hands the launch answer to the caller (whether the line had the first prompt)', async () => {
+    await renderWorkbench();
+    setState([]);
+    fakeApi.launchAgent.mockResolvedValueOnce({ terminal: info('a7', { kind: 'agent', agent: 'opencode', title: 'OpenCode' }), firstPrompt: false });
+    const answers: unknown[] = [];
+    let opened: unknown;
+    await act(async () => void (opened = await launchAgentTerminal('opencode', undefined, (r) => answers.push(r))));
+    expect(opened).toMatchObject({ id: 'a7' });
+    expect(answers).toEqual([{ terminal: expect.objectContaining({ id: 'a7' }), firstPrompt: false }]);
+  });
+
+  it('a terminal of an agent this UI does not know (a newer server): its tab opens with a generic title; closing it asks without a name', async () => {
+    await renderWorkbench();
+    setState([info('t9', { kind: 'agent', agent: 'gemini' as AgentCli, title: '' })]);
+    expect(dock().getPanel('terminal:t9')!.title).toBe('Agent');
+    confirmAnswer = 'Cancel';
+    await act(async () => expect(await closeTerminal('t9')).toBe(false));
+    expect(confirms).toEqual(['Close terminal?']);
+    expect(tabIds()).toEqual(['terminal:t9']);
+  });
+
+  it('restarting a terminal of an agent this UI does not know: the server knows it — the launch is asked for that agent, titled generically', async () => {
+    await renderWorkbench();
+    setState([info('t9', { kind: 'agent', agent: 'gemini' as AgentCli, title: 'gemini', running: false, exitCode: 0 })]);
+    fakeApi.launchAgent.mockRejectedValueOnce(new ApiRequestError(400, { error: 'bad agent' }));
+    await act(async () => void (await restartTerminal('t9')));
+    expect(fakeApi.launchAgent).toHaveBeenCalledWith({ agent: 'gemini', cols: 80, rows: 24 });
+    await waitFor(() => expect(useUi.getState().toasts.at(-1)!.title).toBe('Start the agent'));
   });
 });
 

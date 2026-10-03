@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
-import type { Diagnostic } from '../../shared/types';
+import type { AgentCli, Diagnostic } from '../../shared/types';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
@@ -18,7 +18,7 @@ import { T0, makeCloudMe, makeHosted } from '../test/fixtures';
 
 /** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
 function fakeLaunch(terminalId = 't-new') {
-  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+  const launchAgent = vi.fn((req: { agent: AgentCli }) =>
     Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
   );
   setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
@@ -278,6 +278,7 @@ describe('StatusBar — Start agent (M5)', () => {
     serveAgents([
       { id: 'claude', found: true, version: '2.1.285' },
       { id: 'codex', found: true, version: '0.1.2504251709', outdated: true },
+      { id: 'opencode', found: true, version: '1.18.34', firstPrompt: false },
     ]);
   });
   afterEach(() => {
@@ -307,6 +308,35 @@ describe('StatusBar — Start agent (M5)', () => {
     expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' }));
     expect(seen).toEqual([]);
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('(OpenCode) the menu lists Claude Code, Codex, OpenCode and Manual instructions…, in that order; a ready OpenCode starts', async () => {
+    const user = userEvent.setup();
+    renderBar();
+    await user.click(screen.getByTestId('status-start-agent'));
+    const menu = await screen.findByRole('menu', { name: 'Start agent' });
+    await waitFor(() => expect(within(menu).getByRole('menuitem', { name: /OpenCode/ })).toHaveTextContent('Ready · 1.18.34'));
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
+      expect.stringMatching(/^Claude Code/),
+      expect.stringMatching(/^Codex/),
+      expect.stringMatching(/^OpenCode/),
+      'Manual instructions…',
+    ]);
+    await user.click(within(menu).getByRole('menuitem', { name: /OpenCode/ }));
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode' }));
+  });
+
+  it('(OpenCode) an older server (no OpenCode in its list): the menu has no OpenCode', async () => {
+    const user = userEvent.setup();
+    serveAgents([
+      { id: 'claude', found: true, version: '2.1.285' },
+      { id: 'codex', found: true, version: '0.159.2' },
+    ]);
+    renderBar();
+    await user.click(screen.getByTestId('status-start-agent'));
+    const menu = await screen.findByRole('menu', { name: 'Start agent' });
+    await waitFor(() => expect(within(menu).getByRole('menuitem', { name: /Codex/ })).toHaveTextContent('Ready · 0.159.2'));
+    expect(within(menu).queryByRole('menuitem', { name: /OpenCode/ })).toBeNull();
   });
 
   it('a ready agent already running in a terminal tab (not connected yet): shows that tab instead of starting a second one', async () => {
@@ -371,6 +401,13 @@ describe('StatusBar — Start agent (M5)', () => {
     seen.length = 0;
     await user.click(item);
     expect(seen).toEqual([{ id: 't6' }]);
+  });
+
+  it('(OpenCode) while its launch runs: "Starting OpenCode…"', async () => {
+    await startAgent('opencode');
+    withTerminals({ terminals: [{ id: 't6', title: 'opencode', kind: 'agent', agent: 'opencode', shell: 'default', cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' }] });
+    renderBar();
+    expect(screen.getByTestId('status-start-agent')).toHaveTextContent('Starting OpenCode…');
   });
 
   it('a launch that failed says so; a click shows the Agent panel', async () => {

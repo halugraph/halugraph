@@ -4,6 +4,9 @@
  * through `spawnNodeWatched`, so it never outlives the test run), driven by the official MCP client over its
  * stdio. Covers: tools, an image, resources + a subscription, the relay's environment header (the wait cap),
  * an auto-negotiating client, a health check, offline start, restart, and the relay's exit on end of stdin.
+ * *(OpenCode)* An OpenCode-shaped client (its `initialize`, the placeholder prompt fetches, a progress token on every
+ * call, the late `notifications/cancelled` ~0.3 s after every result) with the environment of the seeded
+ * `opencode.json`: the 540 s cap, nothing cancelled by the late cancels — also right after a reconnect.
  * The relay's own behaviour against a scripted fake server is tested in templates/mcp-relay.test.ts.
  */
 import type { ChildProcess } from 'node:child_process';
@@ -291,6 +294,102 @@ describe.skipIf(!hasRelay)('the seeded relay ↔ the real server (skipped only w
     expect(lines.some((l) => l.error !== undefined || l.result?.isError)).toBe(false);
     await relay.close();
   });
+
+  it('(OpenCode) an opencode client with the seeded opencode.json environment: the 540 s cap; its late cancel after every result, also right after a reconnect, cancels nothing; the relay exits with it', async () => {
+    const root = await project('relay ✨ opencode');
+    let s = await startOn(root);
+    // the environment OpenCode adds to its own (mcp.halugraph.environment), read from the seeded file — never copied here
+    const config = JSON.parse(await fsp.readFile(path.join(root, 'opencode.json'), 'utf8')) as { mcp: { halugraph: { command: string[]; environment: Record<string, string> } } };
+    expect(config.mcp.halugraph.command).toEqual(['node', RELAY.split(path.sep).join('/')]); // what RelayStdio starts, in the project folder
+    const relay = new RelayStdio(root, config.mcp.halugraph.environment);
+    type Line = { id?: unknown; method?: string; params?: Record<string, any>; result?: Record<string, any>; error?: unknown };
+    const lines: Line[] = [];
+    relay.onmessage = (m) => void lines.push(m as Line);
+    await relay.start();
+    const send = (msg: Record<string, unknown>) => relay.send({ jsonrpc: '2.0', ...msg } as JSONRPCMessage);
+    let nextId = 0; // the MCP SDK numbers its requests from 0
+    const request = async (method: string, params: Record<string, unknown>): Promise<number> => {
+      const id = nextId++;
+      await send({ id, method, params });
+      return id;
+    };
+    const reply = (id: number) => waitFor(() => lines.find((l) => l.id === id && ('result' in l || 'error' in l)), 15_000, `the reply to ${id}`);
+    /** OpenCode: every call carries a progress token (so progress restarts its timeout), and its step's abort cancels it ~0.3 s after the result. */
+    const callTool = (name: string, args: Record<string, unknown> = {}) => request('tools/call', { name, arguments: args, _meta: { progressToken: nextId } });
+    const lateCancel = async (id: number) => {
+      await new Promise((r) => setTimeout(r, 300));
+      await send({ method: 'notifications/cancelled', params: { requestId: id, reason: 'AbortError: The operation was aborted.' } });
+    };
+    const totalOf = (id: number) => waitFor(() => lines.find((l) => l.method === 'notifications/progress' && l.params?.progressToken === id), 10_000, `progress of ${id}`).then((l) => l.params!.total);
+    const post = async (urlPath: string, body: unknown) => {
+      const res = await fetch(new URL(urlPath, s.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      expect(res.status, urlPath).toBe(200);
+    };
+    const delivered = (text: string) => lines.filter((l) => l.result?.structuredContent?.text === text);
+
+    // the handshake as OpenCode 1.18.34 sends it, and what its TUI reads at start
+    expect((await reply(await request('initialize', { protocolVersion: '2025-11-25', capabilities: { roots: {} }, clientInfo: { name: 'opencode', version: '1.18.34' } }))).result?.protocolVersion).toBe('2025-11-25');
+    await send({ method: 'notifications/initialized' });
+    for (const [method, params] of [
+      ['tools/list', {}],
+      ['resources/list', {}],
+      ['prompts/list', {}],
+      ['prompts/get', { name: 'compile', arguments: { compile_id: '$1' } }],
+      ['prompts/get', { name: 'review', arguments: { graph: '$1' } }],
+    ] as const) {
+      expect((await reply(await request(method, params))).error, method).toBeUndefined();
+    }
+    expect(s.bridge.presence().connected).toBe(false); // reads never connect the agent
+
+    const hello = await callTool('hello', { name: 'OpenCode' });
+    expect((await reply(hello)).result?.structuredContent?.project?.root).toBe(root);
+    await lateCancel(hello);
+    expect(s.bridge.presence()).toMatchObject({ connected: true, name: 'OpenCode', transport: 'mcp' });
+
+    // a wait: the cap from the reported limit (600 → 540), seen as the progress total
+    const w1 = await callTool('wait_for_event');
+    expect(await totalOf(w1)).toBe(540);
+    await post('/api/agent/message', { text: 'one ✨' });
+    expect((await reply(w1)).result?.structuredContent).toMatchObject({ type: 'message', text: 'one ✨' });
+    // the next wait may go out before the late cancel of the previous one: the cancel touches neither
+    const w2 = await callTool('wait_for_event');
+    await waitFor(() => s.bridge.waiting === 1, 5000, 'w2 blocks');
+    await lateCancel(w1);
+    const afterCancel = lines.length;
+    await waitFor(() => lines.slice(afterCancel).some((l) => l.method === 'notifications/progress' && l.params?.progressToken === w2), 10_000, 'w2 still progressing after the cancel');
+    expect(s.bridge.waiting).toBe(1);
+    expect(s.bridge.peek()).toEqual([]);
+    await post('/api/agent/message', { text: 'two ✨' });
+    expect((await reply(w2)).result?.structuredContent).toMatchObject({ type: 'message', text: 'two ✨' });
+    await lateCancel(w2);
+    expect(s.bridge.peek()).toEqual([]);
+
+    // halugraph restarts: the blocked wait gets the shutdown event; the relay reconnects and replays initialize
+    const w3 = await callTool('wait_for_event');
+    await waitFor(() => s.bridge.waiting === 1, 5000, 'w3 blocks');
+    const changedBefore = lines.filter((l) => l.method === 'notifications/tools/list_changed').length;
+    await s.close();
+    expect((await reply(w3)).result?.structuredContent?.type).toBe('shutdown');
+    s = await startOn(root);
+    await waitFor(() => lines.filter((l) => l.method === 'notifications/tools/list_changed').length > changedBefore, 20_000, 'list_changed after the restart');
+    await lateCancel(w3); // right after the reconnect: an id the new server never saw
+    const w4 = await callTool('wait_for_event');
+    expect(await totalOf(w4)).toBe(540); // the relay reported its environment again
+    await waitFor(() => s.bridge.waiting === 1, 5000, 'w4 blocks');
+    expect(s.bridge.presence()).toMatchObject({ connected: true, name: 'OpenCode', transport: 'mcp' }); // named from clientInfo, no hello
+    await post('/api/agent/message', { text: 'three ✨' });
+    expect((await reply(w4)).result?.structuredContent).toMatchObject({ type: 'message', text: 'three ✨' });
+    await lateCancel(w4);
+    expect(s.bridge.peek()).toEqual([]);
+    for (const text of ['one ✨', 'two ✨', 'three ✨']) expect(delivered(text), text).toHaveLength(1);
+    expect(lines.filter((l) => l.error !== undefined || l.result?.isError)).toEqual([]);
+
+    // OpenCode quits: end of stdin → the relay exits by itself, the agent drops at once
+    relay.child.stdin!.end();
+    expect(await relay.exited).toBe(0);
+    await waitFor(() => s.mcp.sessions.length === 0, 5000, 'the session closed');
+    expect(s.bridge.presence()).toMatchObject({ connected: false, waiting: false });
+  }, 60_000);
 
   it('every relay of this file exited by itself on end of stdin (never force-killed) and is gone from the OS process table', async () => {
     await Promise.all(relays.splice(0).map((r) => r.close()));

@@ -12,10 +12,17 @@
  *   the server cache, so a CLI missing / outdated since the last check shows its install hint). Until the
  *   answer, the terminals that existed before tell the new one apart. `launchPhase` (model.ts) follows it
  *   until the agent says hello.
+ * - *(OpenCode, spec §11.6)* a launch of a CLI whose check said `firstPrompt: false` (OpenCode without a model)
+ *   is recorded so (`pending.firstPrompt`): the progress shows the prompt to type. The server checks the model
+ *   again at launch time and its answer says how it launched (`AgentLaunchResponse.firstPrompt: false` = no
+ *   prompt): that answer sets or drops the flag (a model removed or set up since the last check); right after the
+ *   launch the CLIs are checked once more (`?refresh=1`), so the card shows the new state. Later checks never
+ *   take it away (a model set up in OpenCode with /connect still needs the typed prompt).
  */
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import { ApiRequestError, api, createApiClient, type ApiClient, type FetchLike } from '../api/client';
+import type { AgentLaunchResponse } from '../../shared/api';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { refuseAfterSessionEnd, sessionEnded } from '../cloud/session';
 import { emitUiEvent } from '../state/events';
@@ -118,7 +125,7 @@ export function refreshAgents(opts: { force?: boolean } = {}): Promise<void> {
   useLauncher.setState({ loading: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('Checking for Claude Code and Codex took too long.')), AGENTS_TIMEOUT_MS);
+    timer = setTimeout(() => reject(new Error('Checking for the agents took too long.')), AGENTS_TIMEOUT_MS);
   });
   const run = (async () => {
     try {
@@ -227,7 +234,14 @@ export async function startAgent(agent: AgentCli): Promise<void> {
   const server = useStore.getState().server;
   if (!terminalsOf(server?.project).available) return;
   rememberChoice(server?.project.root, agent);
-  const pending: LaunchPending = { agent, startedAt: Date.now(), knownIds: (server?.terminals ?? []).map((t) => t.id), wasConnected: !!server?.agent.connected };
+  const noPrompt = useLauncher.getState().agents?.find((a) => a.id === agent)?.firstPrompt === false;
+  const pending: LaunchPending = {
+    agent,
+    startedAt: Date.now(),
+    knownIds: (server?.terminals ?? []).map((t) => t.id),
+    wasConnected: !!server?.agent.connected,
+    ...(noPrompt ? { firstPrompt: false as const } : {}),
+  };
   useLauncher.setState({ pending });
   watchLaunch();
   // The terminal feature ignores a request while another terminal is still opening — silently.
@@ -236,8 +250,9 @@ export async function startAgent(agent: AgentCli): Promise<void> {
     return;
   }
   let info: TerminalInfo | null = null;
+  const got: { answer?: AgentLaunchResponse } = {};
   try {
-    info = await launchAgentTerminal(agent);
+    info = await launchAgentTerminal(agent, undefined, (a) => (got.answer = a));
   } catch (e) {
     console.error('halugraph: agent launch failed', e); // launchAgentTerminal reports its own errors
   }
@@ -246,12 +261,32 @@ export async function startAgent(agent: AgentCli): Promise<void> {
   const current = useLauncher.getState().pending!;
   const requestEndedAt = Date.now();
   if (info) {
-    useLauncher.setState({ pending: { ...current, terminalId: info.id, requestEndedAt } });
+    // *(OpenCode)* the server checked the model again at launch time: its answer says whether the line had the
+    // first prompt (a model set up or removed since the last check), so the progress shows "type the prompt" or not
+    const { firstPrompt: _was, ...rest } = current;
+    const typed = got.answer ? got.answer.firstPrompt === false : noPrompt;
+    useLauncher.setState({ pending: { ...rest, ...(typed ? { firstPrompt: false as const } : {}), terminalId: info.id, requestEndedAt } });
+    if (noPrompt) void recheckFirstPrompt(pending.startedAt, agent);
     return;
   }
   useLauncher.setState({ pending: { ...current, failure: 'error', requestEndedAt } });
   // 409 missing / outdated → the launcher shows the install / update hint once the CLIs were re-checked
   void refreshAgents({ force: true });
+}
+
+/**
+ * *(OpenCode)* The server checked the model again at launch time: ask once more (bypassing its cache) and drop
+ * the launch's "type the prompt" when a model is set up now (the line then carried `--prompt`). Only for the
+ * launch that asked (`startedAt`, `agent`).
+ */
+async function recheckFirstPrompt(startedAt: number, agent: AgentCli): Promise<void> {
+  await refreshAgents({ force: true });
+  const { pending, agents } = useLauncher.getState();
+  if (!pending || pending.startedAt !== startedAt || pending.agent !== agent || pending.firstPrompt !== false) return;
+  const info = agents?.find((a) => a.id === agent);
+  if (!info || info.firstPrompt === false) return;
+  const { firstPrompt: _dropped, ...rest } = pending;
+  useLauncher.setState({ pending: rest });
 }
 
 export function dismissLaunch(): void {

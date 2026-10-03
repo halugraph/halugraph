@@ -2,7 +2,8 @@
  * *(M7)* The cloud and push parts of the user documentation quote the product word for word:
  * `docs/user/cloud.md` (halugraph.com), `git-and-history.md` › Push and `troubleshooting.md` › A preview does not
  * open (halugraph.com). The sentences, button labels and limits below come from the modules that show them; reword
- * one there and this test fails until the docs follow.
+ * one there and this test fails until the docs follow. *(OpenCode)* The workspace's three agents, OpenCode's sign-in
+ * (spec §13.4) and where it keeps it.
  *
  * Test-only (reads the repository with node:fs).
  */
@@ -192,6 +193,28 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
 
     it("the project page's labels", () => {
       for (const q of [PUBLISH_TEXT.buttonLabel, PUBLISH_TEXT.makeDefault, PUBLISH_TEXT.statusLabel, PUBLISH_TEXT.unpublish, PUBLISH_TEXT.republishLatest]) expect(sec, q).toContain(q);
+    });
+  });
+
+  // *(OpenCode, spec §13.4)* the third agent of the workspace: how it signs in, where it keeps that, how it continues
+  describe('the agents in your workspace (OpenCode)', () => {
+    it('the workspace has all three agents; Claude Code and OpenCode continue after a stop', () => {
+      const ws = oneLine(section(read('cloud'), 'Your workspace'));
+      expect(ws).toContain('the agents (`claude`, `codex`, `opencode`)');
+      expect(ws).toContain('Claude Code picks up where it was with `claude --continue`, OpenCode with `opencode --continue`');
+    });
+
+    it("OpenCode's sign-in: opencode auth login, a device code (ChatGPT's setting first) or an API key, no browser sign-in, the first prompt withheld until a model is set up", () => {
+      const sec = flat(section(read('cloud'), 'The agent in your workspace'));
+      expect(sec).toContain('For OpenCode run `opencode`');
+      expect(sec).toContain('run `opencode auth login` in a terminal tab');
+      expect(sec).toContain('“ChatGPT Pro/Plus (headless)”');
+      expect(sec).toMatch(/sign in with a device code \(for ChatGPT, turn on device-code login in ChatGPT's settings first/);
+      expect(sec).toMatch(/other providers take an API key/);
+      expect(sec).toMatch(/A sign-in in the browser cannot work here: its page calls back to your own computer/);
+      expect(sec).toMatch(/starts it without the first prompt/);
+      expect(sec).toMatch(/free trial model of OpenCode Zen/);
+      expect(sec).toContain('Sign-ins are kept in your workspace (`~/.claude`, `~/.codex`, `~/.local/share/opencode`)');
     });
   });
 

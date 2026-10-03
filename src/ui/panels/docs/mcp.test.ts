@@ -5,7 +5,9 @@
  * `.codex/config.toml`, `tools/cmd/halugraph-mcp.mjs`), the presence rule (an MCP agent drops at once, a
  * client agent after the §6.4 window), the wait lengths those settings give, and the numbers quoted for the
  * "moved to the background" and Codex time-out troubles — read from the sources that produce them. A change
- * to one of them fails here until the docs follow.
+ * to one of them fails here until the docs follow. *(OpenCode)* Also `opencode.json` (its MCP server, its numbers
+ * against `waitCapSeconds('opencode', …)`) and OpenCode's own troubles (`opencode mcp list`, `MCP error -32001`,
+ * every command asking).
  *
  * Claude Code's and Codex's own words (the MCP approval question, `✔ Connected`, *timed out awaiting
  * tools/call*) cannot be read from this repository; they were read from the real CLIs (Claude Code 2.1.286's
@@ -17,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PRESENCE_WINDOW_MS } from '../../../server/bridge';
-import { MAX_CAP_S, waitCapSeconds } from '../../../server/mcp/waitCaps';
+import { MAX_CAP_S, OPENCODE_DEFAULT_CAP_S, TOOL_TIMEOUT_MARGIN_S, waitCapSeconds } from '../../../server/mcp/waitCaps';
 import { agentChipTip } from '../../layout/MenuBar';
 import { TRANSPORT_TEXT, transportSentence } from '../agent/transport';
 import { DOC_PAGES, DOC_PAGE_IDS } from './content';
@@ -79,6 +81,10 @@ function codexNumbers(): { toolTimeout: string; envTimeout: string } {
   };
 }
 
+/** *(OpenCode)* The seeded `opencode.json` (the template file has its real name). */
+const opencodeJson = () =>
+  JSON.parse(source('templates/project/opencode.json')) as { mcp: { halugraph: { command: string[]; timeout: number; environment: Record<string, string> } } };
+
 describe('docs/user on MCP (M6)', () => {
   const agent = () => md('agent').markdown;
   const mcp = () => section(agent(), new RegExp(`^${MCP_HEADING}$`));
@@ -105,7 +111,9 @@ describe('docs/user on MCP (M6)', () => {
 
   it('names the files every new project carries for it, and the template seeds exactly those', () => {
     const code = codeTexts(mcp());
-    for (const f of ['.mcp.json', 'tools/cmd/halugraph-mcp.mjs', '.claude/settings.json', '.codex/config.toml']) expect(code, f).toContain(f);
+    for (const f of ['.mcp.json', 'tools/cmd/halugraph-mcp.mjs', '.claude/settings.json', '.codex/config.toml', 'opencode.json']) expect(code, f).toContain(f);
+    // (OpenCode) its own file starts the same relay
+    expect(opencodeJson().mcp.halugraph.command).toEqual(['node', 'tools/cmd/halugraph-mcp.mjs']);
     // the template's `_name` files become `.name` in a project (src/server/templates.ts)
     const mcpJson = JSON.parse(source('templates/project/_mcp.json')) as { mcpServers: Record<string, { command: string; args: string[] }> };
     expect(mcpJson.mcpServers.halugraph).toMatchObject({ command: 'node', args: ['tools/cmd/halugraph-mcp.mjs'] });
@@ -163,11 +171,13 @@ describe('docs/user on MCP (M6)', () => {
     for (const p of DOC_PAGES) expect(p.markdown, p.id).not.toMatch(/only through the small command-line tool/);
   });
 
-  it("over MCP both agents wait up to nine minutes with the project's settings", () => {
+  it("over MCP every agent waits up to nine minutes with the project's settings", () => {
     const { envTimeout } = codexNumbers();
     expect(MAX_CAP_S).toBe(9 * 60);
     expect(waitCapSeconds('claude-code', { autoBackgroundMs: settings().env?.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS })).toBe(MAX_CAP_S);
     expect(waitCapSeconds('codex-mcp-client', { toolTimeoutSec: envTimeout })).toBe(MAX_CAP_S);
+    // (OpenCode) its clientInfo name is `opencode`; opencode.json reports the limit to the relay
+    expect(waitCapSeconds('opencode', { toolTimeoutSec: opencodeJson().mcp.halugraph.environment.HALUGRAPH_MCP_TOOL_TIMEOUT_SEC })).toBe(MAX_CAP_S);
     const loop = plain(section(agent(), /^The wait loop$/));
     expect(loop).toContain('nine minutes');
     expect(loop).toMatch(/MCP/);
@@ -186,7 +196,7 @@ describe('docs/user on MCP (M6)', () => {
     const t = section(trouble(), /^The agent is not connected via MCP$/);
     expect(t).not.toBe('');
     const code = codeTexts(t);
-    for (const c of ['claude mcp list', 'codex mcp list', 'claude mcp reset-project-choices', '.mcp.json']) expect(code, c).toContain(c);
+    for (const c of ['claude mcp list', 'codex mcp list', 'opencode mcp list', 'claude mcp reset-project-choices', '.mcp.json', 'opencode.json', 'halugraph init .']) expect(code, c).toContain(c);
     // the same words as the agent's own reference in every project
     const ref = source('templates/project/tools/doc/halugraph-mcp.md');
     for (const w of ['✔ Connected', '⏸ Pending approval']) {
@@ -231,6 +241,40 @@ describe('docs/user on MCP (M6)', () => {
     const loop = section(doc, /^The loop over MCP$/);
     expect(plain(loop)).toMatch(/Events are never lost/);
     expect(plain(loop)).toMatch(/Codex never cancels a call it gives up on/);
+  });
+
+  it('(OpenCode) troubleshooting.md: "MCP error -32001" quotes both numbers of opencode.json, which agree with the wait cap', () => {
+    const t = section(trouble(), /MCP error -32001/);
+    expect(t).not.toBe('');
+    const { timeout, environment } = opencodeJson().mcp.halugraph;
+    const reported = environment.HALUGRAPH_MCP_TOOL_TIMEOUT_SEC;
+    expect(timeout / 1000).toBe(Number(reported));
+    // the two lines of opencode.json's `mcp.halugraph`, as they stand in the file
+    const code = [...codeTexts(t)].map((c) => c.replace(/,$/, ''));
+    const file = source('templates/project/opencode.json').split('\n').map((l) => l.trim().replace(/,$/, ''));
+    for (const line of [`"timeout": ${timeout}`, `"environment": { "HALUGRAPH_MCP_TOOL_TIMEOUT_SEC": "${reported}" }`]) {
+      expect(file, line).toContain(line);
+      expect(code, line).toContain(line);
+    }
+    // halugraph ends each wait a minute before the reported limit; without one, after 50 s
+    expect(waitCapSeconds('opencode', { toolTimeoutSec: reported })).toBe(Math.min(MAX_CAP_S, timeout / 1000 - TOOL_TIMEOUT_MARGIN_S));
+    expect(waitCapSeconds('opencode', {})).toBe(OPENCODE_DEFAULT_CAP_S);
+    expect(plain(t)).toMatch(/a minute before/);
+    expect(plain(t)).toContain(`${OPENCODE_DEFAULT_CAP_S} seconds`);
+    expect(plain(t)).toMatch(/nothing is lost/i);
+    expect(source('templates/project/tools/doc/halugraph-mcp.md')).toContain('MCP error -32001: Request timed out');
+  });
+
+  it('(OpenCode) troubleshooting.md: every command asks — your own rules come first, agent.build.permission comes last', () => {
+    const t = section(trouble(), /^OpenCode asks before every command$/);
+    expect(t).not.toBe('');
+    const code = codeTexts(t);
+    expect(code).toContain('agent.build.permission');
+    expect(code).toContain('OPENCODE_PERMISSION');
+    expect(code).toContain('~/.config/opencode/opencode.json');
+    // the agent's reference names the same causes
+    const ref = source('templates/project/tools/doc/halugraph-mcp.md');
+    for (const w of ['agent.build.permission', 'OPENCODE_PERMISSION']) expect(ref, w).toContain(w);
   });
 
   it('getting-started.md and faq.md know MCP', () => {

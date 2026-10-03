@@ -16,9 +16,9 @@ Run every command from the **project root** (the folder containing this file).
 
 ## 1. Startup — do this now
 
-halugraph's MCP tools in your tool list (`mcp__halugraph__…`)? Then do all of this with them (§13).
+halugraph's MCP tools in your tool list (`mcp__halugraph__…`, `halugraph_…`)? Then do all of this with them (§13).
 
-- [ ] `tools/cmd/halugraph-client hello --name "Claude Code"` (Codex: `--name Codex`) — registers you; prints the project and how to wait.
+- [ ] `tools/cmd/halugraph-client hello --name "Claude Code"` (Codex: `--name Codex`; OpenCode: `--name OpenCode`) — registers you; prints the project and how to wait.
 - [ ] Read `agents/memory.md` (your long-term memory: project understanding, user preferences, decisions, lessons).
 - [ ] `tools/cmd/halugraph-client status agent "Ready" --state idle`
 - [ ] `tools/cmd/halugraph-client notify "Agent ready" --level success`
@@ -169,7 +169,7 @@ The graph is the program and the action texts are its source code — review the
 |---|---|---|
 | `graphs/`, `nodes/` | the user | edit **only** when a `message` asks for it |
 | `assets/` | the user (the UI adds files) | read; never edit, rename or delete (content-addressed attachments) |
-| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json` | the user | read; change only when asked |
+| `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json`, `opencode.json` | the user | read; change only when asked |
 | `agents/compiles/<id>/input/` | halugraph (snapshot) | read only — **never touch** |
 | `agents/compiles/<id>/compile.json` | halugraph | never touch |
 | `agents/compiles/<id>/plan.md`, `app/`, `build.log` | you | write (`app/` may be pre-seeded: `seededFrom`) |
@@ -256,7 +256,7 @@ pre-approved): `playwright screenshot …`, `chromium --headless …`. Never ins
 
 ## 11. Windows
 
-Run every command here and in `process/` with Claude Code's **Bash tool** (Git Bash): unchanged, same
+Run every command here and in `process/` with your **Bash tool** (Git Bash): unchanged, same
 timeouts — not the PowerShell tool, where `cp a b dir/`, `diff`, `grep` and `node -e '…'` break. No Bash
 tool → ask the user to install Git for Windows. cmd.exe / PowerShell users: `tools\cmd\halugraph-client.cmd`.
 Exit code `127` = no python 3.8+: ask the user to install it (python.org) or to set `HALUGRAPH_PYTHON`.
@@ -279,8 +279,8 @@ If you are Codex rather than Claude Code:
 
 ## 13. MCP tools
 
-If your tool list has halugraph's MCP tools (Claude Code: `mcp__halugraph__…`; Codex: `mcp__halugraph`),
-use them instead of the client — same events and rules, no shell timeouts:
+If your tool list has halugraph's MCP tools (Claude Code: `mcp__halugraph__…`; Codex: `mcp__halugraph`;
+OpenCode: `halugraph_…`), use them instead of the client — same events and rules, no shell timeouts:
 
 - `hello`, then THE LOOP with `wait_for_event`: it blocks by itself and returns `{"type": "timeout"}`
   before your tool limit — call it again at once. Never two `wait_for_event` calls at the same time.

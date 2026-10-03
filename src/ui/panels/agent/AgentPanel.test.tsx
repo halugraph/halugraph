@@ -14,14 +14,14 @@ import { AgentPanel } from '../AgentPanel';
 import { onUiEvent, type UiEvents } from '../../state/events';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../../terminal/terminals';
-import type { TerminalInfo } from '../../../shared/types';
+import type { AgentCli, TerminalInfo } from '../../../shared/types';
 import { makeProject } from '../../test/fixtures';
 import { resetDialogHistoryForTests } from './dialogHistory';
 import { DRAFT_STORAGE_KEY } from './Composer';
 
 /** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
 function fakeLaunch(terminalId = 't-new') {
-  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+  const launchAgent = vi.fn((req: { agent: AgentCli }) =>
     Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
   );
   setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });

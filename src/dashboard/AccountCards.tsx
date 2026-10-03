@@ -1,6 +1,8 @@
 /**
  * The dashboard's side cards: workspace, storage, sessions, what the operator can see (spec §13.3–§13.5), and
- * *(spec §13.13)* the **Published sites** card (while the site has a publish domain).
+ * *(spec §13.13)* the **Published sites** card (while the site has a publish domain). *(OpenCode, spec §13.4)* The
+ * agents' sign-ins the operator can read include OpenCode's (`~/.local/share/opencode`); the stop dialog names
+ * `opencode --continue` next to `claude --continue`.
  */
 import { useState } from 'react';
 import { Alert, Box, Button, Chip, Link, Stack, Tooltip, Typography } from '@mui/material';
@@ -52,7 +54,14 @@ export function WorkspaceCard({ workspace, now, busy, onStop, onRestart }: { wor
       <ConfirmDialog open={confirm} title="Stop your workspace?" confirmLabel="Stop" danger onClose={() => setConfirm(false)} onConfirm={onStop}>
         <Typography sx={{ fontSize: 13 }}>
           Its terminals and agents end, and open project pages say the workspace stopped. Your files stay. Claude Code continues later with{' '}
-          <code>claude --continue</code>.
+          <Box component="code" sx={{ whiteSpace: 'nowrap' }}>
+            claude --continue
+          </Box>
+          , OpenCode with{' '}
+          <Box component="code" sx={{ whiteSpace: 'nowrap' }}>
+            opencode --continue
+          </Box>
+          .
         </Typography>
       </ConfirmDialog>
     </Section>
@@ -180,12 +189,14 @@ export function AboutCard({ host, github = true }: { host: string; github?: bool
         {github ? (
           <Typography sx={{ fontSize: 12.5 }} color="text.secondary">
             Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of
-            Claude Code and Codex (<code>~/.claude</code>, <code>~/.codex</code>). halugraph never gives your workspace a GitHub token.
+            Claude Code, Codex and OpenCode (<code>~/.claude</code>, <code>~/.codex</code>, <code>~/.local/share/opencode</code>). halugraph never gives
+            your workspace a GitHub token.
           </Typography>
         ) : (
           <Typography sx={{ fontSize: 12.5 }} color="text.secondary">
             Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of
-            Claude Code and Codex (<code>~/.claude</code>, <code>~/.codex</code>) and the git sign-in you set up for Push (<code>~/.git-credentials</code>,{' '}
+            Claude Code, Codex and OpenCode (<code>~/.claude</code>, <code>~/.codex</code>, <code>~/.local/share/opencode</code>) and the git sign-in you
+            set up for Push (<code>~/.git-credentials</code>,{' '}
             <code>~/.ssh</code>). Use a token that can reach only the repositories you push to.
           </Typography>
         )}

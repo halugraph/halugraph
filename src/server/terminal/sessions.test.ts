@@ -912,6 +912,23 @@ describe('fake backend — rules', () => {
     expect(calls[1].images).toEqual([]); // cmd starts nothing suspended: no suspended pass
   });
 
+  it('(OpenCode) Windows: a terminal tells OpenCode where Git Bash is, found with the injected shell system (the same lookup as the shells)', () => {
+    const f = fakeBackend();
+    const bash = 'D:\\Tools\\Git\\bin\\bash.exe';
+    const winEnv = { ProgramFiles: 'D:\\Tools', ComSpec: 'C:\\Windows\\System32\\cmd.exe', PATH: '' };
+    const sys = { platform: 'win32' as const, env: winEnv, exists: (p: string) => p === bash || /cmd\.exe$/i.test(p) };
+    // only the simulated machine's variables (on real Windows the developer's own `ProgramFiles` — in whatever
+    // letter case — would point the lookup at the real Git; the fake backend starts nothing)
+    const m = manager(f.backend, { platform: 'win32', shellSystem: sys, env: () => ({ ...winEnv }) });
+    m.createSession({ shell: 'cmd', cols: 80, rows: 24 });
+    expect(f.spawns[0].env.OPENCODE_GIT_BASH_PATH).toBe(bash);
+    // no Git Bash in that system: nothing set (never one of the real machine's)
+    const g = fakeBackend();
+    const none = manager(g.backend, { platform: 'win32', shellSystem: { ...sys, exists: (p: string) => /cmd\.exe$/i.test(p) }, env: () => ({ ...winEnv }) });
+    none.createSession({ shell: 'cmd', cols: 80, rows: 24 });
+    expect(g.spawns[0].env).not.toHaveProperty('OPENCODE_GIT_BASH_PATH');
+  });
+
   it('Windows: the kill is done once the shell\'s process is gone — it never waits for node-pty\'s late exit event (~1 s after, measured)', async () => {
     const f = fakeBackend();
     const m = manager(f.backend, { platform: 'win32' });

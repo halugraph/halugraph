@@ -15,7 +15,9 @@
  *  - Refusals: 403 (Host / Origin / a browser), 405 (not GET), 400 (another `Upgrade` protocol), 503
  *    (shutting down, or `maxSessions` connections open — the relay retries a 503), each with a JSON
  *    `{error, hint}` body and `Connection: close`. A connection that sends no `initialize` within
- *    `initTimeoutMs` is closed (session.ts), so idle sockets cannot hold the slots.
+ *    `initTimeoutMs` is closed (session.ts), so idle sockets cannot hold the slots. The browser refusal's hint
+ *    (like http.ts's 426 for a plain request) names the relay and the files the agent CLIs start it from:
+ *    `.mcp.json`, `.codex/config.toml`, *(OpenCode)* `opencode.json`.
  *  - Change notifications: `filesChanged` (store + watcher), `compileChanged` / `compileRemoved`,
  *    `assetsChanged`, `projectChanged` → `notifications/resources/updated` for every subscription that
  *    addresses the changed thing (matched by meaning, whatever spelling the client subscribed with — a
@@ -122,7 +124,7 @@ export function createMcpHub(opts: McpHubOptions): McpHub {
     if (rejection) return refuse(socket, rejection.status, 'Forbidden', rejection.error, rejection.hint);
     const browser = browserHeader(req);
     if (browser) {
-      return refuse(socket, 403, 'Forbidden', `forbidden: ${MCP_PATH} is for agents, not browsers (the request has ${browser})`, 'Agents connect through the project\'s relay: node tools/cmd/halugraph-mcp.mjs (configured in .mcp.json and .codex/config.toml).');
+      return refuse(socket, 403, 'Forbidden', `forbidden: ${MCP_PATH} is for agents, not browsers (the request has ${browser})`, 'Agents connect through the project\'s relay: node tools/cmd/halugraph-mcp.mjs (configured in .mcp.json, .codex/config.toml and opencode.json).');
     }
     const protocol = String(req.headers.upgrade ?? '').trim().toLowerCase();
     if (protocol !== MCP_UPGRADE_PROTOCOL) {

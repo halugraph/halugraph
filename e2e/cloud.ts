@@ -22,7 +22,10 @@
  *
  * By default every browser context of the test (`context`, and `newContext()` for another person's browser) starts
  * with the first-visit tutorial invitation dismissed for the user of each project page (`tutorialInvitation: true`
- * opts out), and the workspaces see only the fake `claude` / `codex` (e2e/fake-agents), never the machine's real ones.
+ * opts out), and the workspaces see only the fake `claude` / `codex` / `opencode` (e2e/fake-agents), never the machine's
+ * real ones. *(OpenCode, spec §11.9)* The gateway runs with the OpenCode guards (`withOpencodeGuards` of
+ * src/cloud/testing/opencodeGuards.ts: no model sign-in or OpenCode setting of the developer's; no update check, no
+ * models download, OpenCode Zen off), which the process backend passes on to every workspace.
  *
  * `startCloud({ previewSameSite: true })` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>/` instead —
  * the same site as the public host, like ornio (`preview_same_site: true`); `cloud.previewHost` / `previewOrigin` /
@@ -69,6 +72,7 @@ import { hashPasswordSync } from '../src/cloud/auth/passwords';
 import type { CloudConfig } from '../src/cloud/contracts';
 import type { FakeGithub, FakeInstallation } from '../src/cloud/testing/fakeGithub';
 import type { CloudHarness, HarnessTemplate } from '../src/cloud/testing/harness';
+import { withOpencodeGuards } from '../src/cloud/testing/opencodeGuards';
 import { removeTreeSync } from '../src/server/testSpawn';
 import { STORAGE_SCOPE_META } from '../src/shared/api';
 import { TUTORIAL_STORAGE_KEY, installFakeAgents, launchServer, requestStop, waitForExit, type FakeAgents, type FakeAgentsOptions, type LaunchRecord } from './project';
@@ -157,12 +161,13 @@ export interface StartCloudOptions {
   /** The dashboard build (default: built once per run, `dashboardBuild()`). */
   dashboardDir?: string;
   /**
-   * The fake `claude` / `codex` CLIs the workspaces see (e2e/fake-agents) — always installed: a workspace never sees
-   * the machine's real ones. Default `{}` (both, default versions); `{ claude: false }` leaves Claude Code missing
-   * even when one is installed for real. Their folder goes first on the workspaces' PATH and into
-   * `HALUGRAPH_AGENT_PATH` (the PATH the project server uses only to find agent CLIs), the versions, the node and the
-   * launch log into `HLG_FAKE_*` — the process backend passes exactly those on to workspaces (src/cloud/wsd/local.ts
-   * `WORKSPACE_ENV_PASSTHROUGH`; never to jobs).
+   * The fake `claude` / `codex` / `opencode` CLIs the workspaces see (e2e/fake-agents) — always installed: a workspace
+   * never sees the machine's real ones (a real `opencode` without a sign-in would talk to OpenCode Zen). Default `{}`
+   * (all three, default versions); `{ claude: false }` leaves Claude Code missing even when one is installed for real.
+   * Their folder goes first on the workspaces' PATH and into `HALUGRAPH_AGENT_PATH` (the PATH the project server uses
+   * only to find agent CLIs), the versions, the node and the launch log into `HLG_FAKE_*` — the process backend passes
+   * exactly those (and the OpenCode guards) on to workspaces (src/cloud/wsd/local.ts `WORKSPACE_ENV_PASSTHROUGH`; never
+   * to jobs).
    */
   fakeAgents?: FakeAgentsOptions;
   /**
@@ -299,7 +304,7 @@ export interface Cloud {
   seedRepo(fullName: string, files: Record<string, string>, branch?: string): string;
   /** git with a clean environment (no user configuration; an identity for commits). */
   git(cwd: string, args: string[]): string;
-  /** The folder of the fake `claude` / `codex` the workspaces see (first on their PATH, `HALUGRAPH_AGENT_PATH`). */
+  /** The folder of the fake `claude` / `codex` / `opencode` the workspaces see (first on their PATH, `HALUGRAPH_AGENT_PATH`). */
   fakeAgentsDir: string;
   /** The fake CLIs' launches so far, oldest first (`--version` calls are not launches). */
   fakeAgentLaunches(): LaunchRecord[];
@@ -494,10 +499,10 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
   const aclPath = join(world, 'acl.yaml');
   const home = join(world, 'home');
   let launched: Awaited<ReturnType<typeof launchServer>>;
-  // never the machine's real claude / codex (e2e/fake-agents, as for `hlg`): the fakes' folder is first on the PATH
-  // every workspace inherits and the only folder its project servers look for agent CLIs in (HALUGRAPH_AGENT_PATH, set
-  // after the clean-up of HALUGRAPH_* below); the process backend passes that and the fakes' HLG_FAKE_* variables to
-  // workspaces (src/cloud/wsd/local.ts WORKSPACE_ENV_PASSTHROUGH)
+  // never the machine's real claude / codex / opencode (e2e/fake-agents, as for `hlg`): the fakes' folder is first on
+  // the PATH every workspace inherits and the only folder its project servers look for agent CLIs in
+  // (HALUGRAPH_AGENT_PATH, set after the clean-up of HALUGRAPH_* below); the process backend passes that, the fakes'
+  // HLG_FAKE_* variables and the OpenCode guards to workspaces (src/cloud/wsd/local.ts WORKSPACE_ENV_PASSTHROUGH)
   const fakeAgentsDir = join(world, 'fake agents');
   let fakeAgents: FakeAgents;
   try {
@@ -505,7 +510,9 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     mkdirSync(home, { recursive: true });
     const gitconfig = join(world, 'gitconfig');
     writeFileSync(gitconfig, '');
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()) };
+    // (OpenCode, spec §11.9) no model sign-in or OpenCode setting of the developer's, and the guards (the harness inside
+    // the gateway applies them again for its workspaces)
+    const env: NodeJS.ProcessEnv = withOpencodeGuards({ ...process.env, HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()) });
     for (const k of Object.keys(env)) if (/^HALUGRAPH_(?!E2E_)/.test(k) || k === 'GIT_DIR' || k === 'GIT_WORK_TREE' || k === 'BROWSER') delete env[k];
     // the gateway runs with libuv's pool of 8, as halugraph-gateway.service and bin/halugraph-cloud.js give it (spec
     // §13.3 Password sign-in): this process is the gateway without the launcher, and libuv sizes the pool once, at its

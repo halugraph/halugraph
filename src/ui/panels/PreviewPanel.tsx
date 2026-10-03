@@ -3,7 +3,7 @@
  * specific succeeded compile), device presets (scaled frame), reload, the on / off toggle, open in a new tab,
  * and the full testing URL with a copy button. Reloads by itself when a new build succeeds; explains how to
  * compile when there is nothing to show yet — *(M5)* without an agent, the agent launcher comes first there
- * (`src/ui/launcher/`: start Claude Code / Codex in a terminal tab, or the manual instructions) and
+ * (`src/ui/launcher/`: start Claude Code / Codex / *(OpenCode)* OpenCode in a terminal tab, or the manual instructions) and
  * Compile becomes the secondary button.
  *
  * Off (`usePreviewUi.enabled`, remembered; the toolbar toggle — named *Run the app in the Preview*, `aria-pressed`

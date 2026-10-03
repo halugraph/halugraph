@@ -228,6 +228,8 @@ comes later, write that answer into `agents/memory.md` for next time.
 - Start them **in the background**, so you keep posting the updates for the artist (§2) while they work —
   one as each reports back — and peek at `events`; on a `cancel`, stop them before you go idle (§5).
   When all have reported back, type-check (Step 8) and build (Step 9) as usual.
+- OpenCode: its subagents run in the foreground only — start them all in one message, and post your update before
+  you start them and when they are back.
 
 ### Step 5 — Toolchain (once per project)
 

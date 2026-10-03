@@ -15,8 +15,8 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 ## Local mode (one person, one machine)
 
 * **Needs:** Node.js ≥ 22 (`package.json` `engines`), git; python ≥ 3.8 for the agent's command-line client
-  (stdlib only); optionally Claude Code (`claude`) or Codex (`codex`) for the agent. Linux, macOS and Windows
-  (spec §10).
+  (stdlib only); optionally Claude Code (`claude`), Codex (`codex`) or OpenCode (`opencode`, npm `opencode-ai`) for
+  the agent. Linux, macOS and Windows (spec §10).
 * **Build:** `npm ci && npm run build` → `dist/` (`dist/ui`, `dist/dashboard`, `dist/server/cli.mjs`,
   `dist/server/cloud.mjs`, the PTY packages for six platforms in `dist/server/node_modules/`).
 * **Run:** `bin/halugraph.js <project folder>` (Windows: `bin\halugraph.cmd`). Work-in-progress builds for trying
@@ -130,9 +130,10 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
     apache2` for every site at once.
 * **The workspace image** `halugraph-workspace:<version>-<sha7>`, built on the host from `deploy/workspace/Dockerfile`
   with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.287,
-  Codex 0.160.0, Playwright 1.63.0 with Chromium, Firefox and WebKit (`chromium` and `firefox` on the PATH: wrappers
-  of Playwright's own browsers, resolved at build time, Chromium with `--no-sandbox`); git, python3, build-essential,
-  ripgrep.
+  Codex 0.160.0, OpenCode 1.18.34 (npm `opencode-ai`, a version of `OPENCODE_CHECKED_VERSIONS`: a newer one needs a
+  passing opt-in run first; its update check off, `OPENCODE_DISABLE_AUTOUPDATE=1`), Playwright 1.63.0 with
+  Chromium, Firefox and WebKit (`chromium` and `firefox` on the PATH: wrappers of Playwright's own browsers, resolved
+  at build time, Chromium with `--no-sandbox`); git, python3, build-essential, ripgrep.
 * **Public pages** (spec §13.14): `https://halugraph.com/` signed out is an indexable landing page with link-preview
   tags and a picture of the editor; `/robots.txt`, `/sitemap.xml` and the icons are public; every other answer of the
   public host carries `X-Robots-Tag: noindex, nofollow`, and every preview host answers `/robots.txt` with

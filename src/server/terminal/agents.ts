@@ -1,13 +1,14 @@
 /**
- * Agent launcher (M5, spec §11): which agent CLIs (`claude`, `codex`) are on the SERVER's PATH, their
- * versions, and the command that starts one inside a terminal session.
+ * Agent launcher (M5, spec §11): which agent CLIs (`claude`, `codex`, *(OpenCode)* `opencode`) are on the SERVER's
+ * PATH, their versions, and the command that starts one inside a terminal session.
  *
  *  - Detection (`findExecutable`) is a PATH lookup like the shell's: POSIX — the first executable regular
  *    file `<dir>/<name>` over the absolute PATH entries (relative / empty entries are skipped: the server's
  *    working directory is arbitrary); Windows — `where`-like: each PATH entry (split at `;` outside double
  *    quotes, quotes dropped, `%VAR%` expanded) tried with each PATHEXT extension in order (default
- *    `.COM;.EXE;.BAT;.CMD`), matched without regard to case and reported with the file's real spelling. The native installs are `claude.exe` /
- *    `codex.exe`; npm installs `codex.cmd` (+ an extensionless sh shim for Git Bash and a `.ps1`).
+ *    `.COM;.EXE;.BAT;.CMD`), matched without regard to case and reported with the file's real spelling. The native
+ *    installs are `claude.exe` / `codex.exe` / `opencode.exe` (Scoop, Chocolatey, a release zip); npm installs
+ *    `codex.cmd` / `opencode.cmd` (+ an extensionless sh shim for Git Bash and a `.ps1`).
  *    An extensionless file is never a match on Windows (cmd / PowerShell cannot run it).
  *  - Version (`probeVersion`): `<cli> --version` with a short timeout (5 s), stdin closed, output capped at
  *    64 KB. A `.cmd` / `.bat` runs through `cmd.exe /d /s /c` (Node refuses to spawn batch files directly).
@@ -16,25 +17,45 @@
  *    an exit (POSIX) only the process group is killed — the reaped pid itself may already be reused.
  *  - Parsing (`parseAgentVersion`): Claude Code prints `2.1.285 (Claude Code)`. Codex prints
  *    `codex-cli X.Y.Z` (the current Rust CLI); a bare `0.1.…` is the obsolete 2025 TypeScript CLI (reads
- *    codex.md, not AGENTS.md; no sandbox) → `outdated: true`.
+ *    codex.md, not AGENTS.md; no sandbox) → `outdated: true`. *(OpenCode)* OpenCode prints a bare `X.Y.Z` (a line
+ *    that is only a version, never a number inside other text); major 0 → `outdated: true` (the archived Go
+ *    `opencode`, now Crush, or a pre-1.0 OpenCode; `OPENCODE_OUTDATED_HINT`). A broken npm install (no install
+ *    script: pnpm, `--ignore-scripts` — a placeholder text file where the executable belongs) → `outdated: true`
+ *    with `OPENCODE_REINSTALL_HINT` (`opencodeBrokenInstall`, `OPENCODE_BROKEN_PATTERNS`). A version below
+ *    `OPENCODE_TESTED_VERSION`, the oldest of `OPENCODE_CHECKED_VERSIONS` (the opt-in suite passed with them; the
+ *    workspace image's pin must be one), is current with `opencodeOlderHint` — the version never blocks. A preview
+ *    build (`0.0.0-<channel>-<YYYYMMDDHHMM>`: npm's beta / next / dev, a build from source) is current with
+ *    `opencodePreviewHint`, never 0.x.
+ *  - *(OpenCode)* Per detection, for a found, current OpenCode: `OPENCODE_NO_CONFIG_HINT` while the project root
+ *    (`projectRoot`) has neither `opencode.json` nor `opencode.jsonc` as a regular file; and the model check
+ *    `opencodeModelSetUp` (pure; `OPENCODE_AUTH_CONTENT`, OpenCode's auth.json, a `"model"` / `"provider"` key in
+ *    `OPENCODE_CONFIG_CONTENT`, the `OPENCODE_CONFIG` file, the global config or the project's, a provider's API
+ *    key variable of `OPENCODE_PROVIDER_KEY_VARS`) — without a model `firstPrompt: false` and
+ *    `OPENCODE_NO_MODEL_HINT` (local) / `OPENCODE_SIGN_IN_HINT` (hosted, `loginHints`): halugraph never sends the
+ *    project to OpenCode Zen's free model by accident. Hints are joined: no-config → version → model.
  *  - `AgentDetector` caches the result for ~10 s and shares one probe between concurrent callers.
  *    `HALUGRAPH_AGENT_PATH` (tests: the e2e harness's fake CLIs) replaces PATH for the lookup only.
  *  - `agentLaunchCommand`: the line typed into the session's shell — `claude "Read AGENTS.md and strictly
- *    follow it."` — quoted for that shell (double quotes when the text is literal inside them there, else
- *    shared/shellCommands.ts). On Windows the program word avoids known traps: PowerShell + an npm `.cmd`
- *    install types `codex.cmd` (the `.ps1` shim next to it fails under the default execution policy); Git
- *    Bash + a `.cmd` types the plain name when npm's extensionless sh shim is next to it, else
- *    `cmd //c codex.cmd` (bash does not use PATHEXT, and bash starting a `.cmd` whose folder has a space
- *    fails: cmd.exe strips the quotes around the path — both measured on real Windows).
+ *    follow it."`, *(OpenCode)* `opencode --prompt "…"` (`PROMPT_ARGS`: OpenCode takes a bare argument as the
+ *    folder to open), or plain `opencode` with `firstPrompt: false` — quoted for that shell (double quotes when
+ *    the text is literal inside them there, else shared/shellCommands.ts). On Windows the program word avoids
+ *    known traps: PowerShell + an npm `.cmd` install types `codex.cmd` / `opencode.cmd` (the `.ps1` shim next to
+ *    it fails under the default execution policy); Git Bash + a `.cmd` types the plain name when npm's
+ *    extensionless sh shim is next to it, else `cmd //c codex.cmd` (bash does not use PATHEXT, and bash starting
+ *    a `.cmd` whose folder has a space fails: cmd.exe strips the quotes around the path — both measured on real
+ *    Windows).
  *  - *(M7, spec §13.4)* Hosted mode: the Codex line gains `--sandbox danger-full-access` (`codexArgs` =
  *    `CODEX_HOSTED_SANDBOX_ARGS`; the container is the sandbox) unless `codex_sandbox: native`, and the detector's
- *    `codexLoginHint` gives a found Codex the hint `codex login --device-auth` while `codexAuthFile(env)`
- *    (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) is missing — a plain `codex login` cannot call back.
+ *    `loginHints` gives a found Codex the hint `codex login --device-auth` while `codexAuthFile(env)`
+ *    (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`) is missing — a plain `codex login` cannot call back —
+ *    and *(OpenCode)* a found OpenCode without a model `OPENCODE_SIGN_IN_HINT`. OpenCode's line is unchanged.
  *  - `agentLauncher()` — a `TerminalRoutePlugin` (routes.ts) adding `GET /api/agents/available[?refresh=1]`
  *    and `POST /api/agents/launch {agent, cols, rows}` behind the terminal guard (TCP only + token). Launch
  *    → `TerminalManager.createSession({kind: 'agent', agent, title, cols, rows, initialCommand})`, where
  *    `initialCommand` is computed for the shell the session really runs; 409 when the CLI is missing or
- *    outdated (re-checked without the cache first, so a CLI installed a moment ago counts).
+ *    outdated (re-checked without the cache first, so a CLI installed a moment ago counts). *(OpenCode)* The
+ *    launch checks the model again (`AgentDetector.modelSetUp`): one set up since the cached detection gets
+ *    `--prompt`, and a changed answer drops the cache so the launcher's next look shows the new card.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -51,9 +72,40 @@ import { MAX_TERMINAL_SIZE, type CreateSessionOptions } from './sessions';
 import type { ResolvedShell } from './shells';
 
 /** The agent CLIs, in the order the launcher lists them. */
-export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex'];
+export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex', 'opencode'];
 
-export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+
+/**
+ * *(OpenCode, spec §11.6)* The OpenCode versions the opt-in suite (`HALUGRAPH_TEST_OPENCODE`, spec §6.5) passed
+ * with. A version is added only after a passing opt-in run with it; the workspace image's `OPENCODE_VERSION` must
+ * be one of them (`src/cloud/wsd/workspaceImage.test.ts`).
+ */
+export const OPENCODE_CHECKED_VERSIONS: readonly string[] = ['1.18.34'];
+
+/**
+ * Compare two versions `X.Y.Z[-pre][+build]` numerically (negative: `a` is older). A pre-release sorts before
+ * its release; build metadata is ignored; a missing part counts as 0.
+ */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string) => {
+    const [core, pre] = v.replace(/^v/, '').split('+')[0].split(/-(.*)/s);
+    return { nums: core.split('.').map((n) => Number.parseInt(n, 10) || 0), pre: pre ?? '' };
+  };
+  const x = split(a);
+  const y = split(b);
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    const d = (x.nums[i] ?? 0) - (y.nums[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  if (x.pre === y.pre) return 0;
+  if (x.pre === '') return 1;
+  if (y.pre === '') return -1;
+  return x.pre < y.pre ? -1 : 1;
+}
+
+/** *(OpenCode)* The oldest checked version: an OpenCode below it gets `opencodeOlderHint` (the version never blocks). */
+export const OPENCODE_TESTED_VERSION: string = [...OPENCODE_CHECKED_VERSIONS].sort(compareVersions)[0];
 
 export const CLAUDE_INSTALL_HINT =
   'Install Claude Code (https://docs.anthropic.com/en/docs/claude-code/setup), e.g. `npm install -g @anthropic-ai/claude-code`. ' +
@@ -71,6 +123,68 @@ export const CODEX_DEVICE_AUTH_HINT =
   'Sign in to Codex first: run `codex login --device-auth` in a terminal tab (turn on device-code login in ChatGPT\'s settings first), or `codex login --with-api-key`. ' +
   'A plain `codex login` cannot work here: its sign-in page calls back to your own computer.';
 
+/** The words of a launch line that go directly before the prompt (any other flags go before them). */
+export const PROMPT_ARGS: Record<AgentCli, readonly string[]> = { claude: [], codex: [], opencode: ['--prompt'] };
+
+/** *(OpenCode)* A missing `opencode`. */
+export const OPENCODE_INSTALL_HINT =
+  'Install OpenCode: `npm i -g opencode-ai@latest` (https://opencode.ai/docs/; npm must run its install script — not pnpm, not --ignore-scripts). ' +
+  'Still not found afterwards? Restart halugraph from a new terminal, so it sees the new PATH.';
+/** *(OpenCode)* `opencode --version` says 0.x: a pre-1.0 OpenCode, or the archived Go program of the same name. */
+export const OPENCODE_OUTDATED_HINT =
+  'This `opencode` is version 0.x: an OpenCode from before 1.0, or the archived Go program of the same name (now Crush). ' +
+  'halugraph needs the current OpenCode: `npm i -g opencode-ai@latest` — if this one still comes first afterwards, uninstall it.';
+/** *(OpenCode)* npm's package installed without its install script: a placeholder where the executable belongs. */
+export const OPENCODE_REINSTALL_HINT =
+  'This OpenCode was installed without its install script (pnpm or --ignore-scripts), so `opencode` cannot start. Install it again with npm: `npm i -g opencode-ai@latest`.';
+/** *(OpenCode)* A version below the oldest checked one: it still starts (the version never blocks). */
+export function opencodeOlderHint(version: string): string {
+  return (
+    `OpenCode ${version} is older than the versions halugraph was checked with (from ${OPENCODE_TESTED_VERSION}). ` +
+    "OpenCode ignores settings it does not know, so if halugraph's tools are missing or it asks before every command, update it (`opencode upgrade` or `npm i -g opencode-ai@latest`)."
+  );
+}
+/**
+ * *(OpenCode)* A preview build (`0.0.0-<channel>-<timestamp>`: npm's `beta`, `next`, `dev`, or built from source): it
+ * starts, but halugraph was checked with releases only.
+ */
+export function opencodePreviewHint(version: string): string {
+  return (
+    `OpenCode ${version} is a preview build (beta, next or dev), and halugraph was checked with releases (from ${OPENCODE_TESTED_VERSION}). ` +
+    "OpenCode ignores settings it does not know, so if halugraph's tools are missing or it asks before every command, install the release: `npm i -g opencode-ai@latest`."
+  );
+}
+/** *(OpenCode)* The project has no opencode.json / opencode.jsonc (made before OpenCode support). Both modes. */
+export const OPENCODE_NO_CONFIG_HINT =
+  'This project has no opencode.json yet (it was made before halugraph supported OpenCode): without it OpenCode gets no halugraph tools and runs every command without asking. ' +
+  'Add it with `halugraph init .` in a terminal tab here — it adds the template files the project is missing and changes none.';
+/** *(OpenCode)* Local mode, no model set up (`opencodeModelSetUp`): the launch line has no first prompt. */
+export const OPENCODE_NO_MODEL_HINT =
+  'No model is set up for OpenCode yet, so halugraph starts it without the first prompt — nothing goes to a model before you choose one. ' +
+  `In OpenCode, type /connect and sign in to your provider (or run \`opencode auth login\` in a terminal tab first), then type: ${AGENT_PROMPT}`;
+/** *(OpenCode)* Hosted mode, no model set up: how to sign in from a workspace (no browser callback). */
+export const OPENCODE_SIGN_IN_HINT =
+  'Sign in to a model provider first: run `opencode auth login` in a terminal tab and pick yours (GitHub Copilot, and ChatGPT with “ChatGPT Pro/Plus (headless)”, sign in with a code — ' +
+  "for ChatGPT, turn on device-code login in ChatGPT's settings first; others take an API key). A browser sign-in cannot work here: its page calls back to your own computer. " +
+  'Until then halugraph starts OpenCode without the first prompt.';
+
+/**
+ * *(OpenCode)* What a broken npm install (no install script: the placeholder `opencode.exe` is a text file)
+ * shows when probed: the placeholder's text (Linux runs it through /bin/sh), a spawn error `ENOEXEC`, and on
+ * Windows the loader's texts (measured through npm's `opencode.cmd` on real Windows: cmd.exe prints "This version
+ * of …\opencode.exe is not compatible with the version of Windows you're running …" and exits 1; an English
+ * Windows — another language falls back to "printed no version"), exit code 193 (`ERROR_BAD_EXE_FORMAT`), or a
+ * spawn error `UNKNOWN` (measured: Node spawning the placeholder `opencode.exe` directly) / `EFTYPE` (libuv's name
+ * for 193 in versions that map it).
+ */
+export const OPENCODE_BROKEN_PATTERNS = {
+  text: /postinstall script was not run/i,
+  errno: ['ENOEXEC'] as readonly string[],
+  windowsText: /not a valid Win32 application|cannot execute the specified program|is not compatible with the version of Windows/i,
+  windowsCode: 193,
+  windowsErrno: ['UNKNOWN', 'EFTYPE'] as readonly string[],
+} as const;
+
 /** *(M7)* Where Codex keeps its login: `$CODEX_HOME/auth.json`, else `~/.codex/auth.json`; null without a home folder. */
 export function codexAuthFile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | null {
   const p = platform === 'win32' ? path.win32 : path.posix;
@@ -78,6 +192,158 @@ export function codexAuthFile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform 
   if (codexHome) return p.join(codexHome, 'auth.json');
   const home = platform === 'win32' ? envValue(env, 'USERPROFILE', platform) || envValue(env, 'HOME', platform) : env.HOME;
   return home ? p.join(home, '.codex', 'auth.json') : null;
+}
+
+const INSTALL_HINTS: Record<AgentCli, string> = { claude: CLAUDE_INSTALL_HINT, codex: CODEX_INSTALL_HINT, opencode: OPENCODE_INSTALL_HINT };
+
+// ---------------------------------------------------------------------------
+// *(OpenCode)* a model set up? (spec §11.6) — pure: the environment and the file reader are injected
+// ---------------------------------------------------------------------------
+
+/** An absolute folder from the environment (an XDG variable or a home), else null — a relative one is ignored. */
+function absoluteDir(value: string | undefined, platform: NodeJS.Platform): string | null {
+  if (!value) return null;
+  return (platform === 'win32' ? path.win32 : path.posix).isAbsolute(value) ? value : null;
+}
+
+/** The home folder OpenCode's XDG paths default to: `HOME`; Windows `USERPROFILE`, then `HOME`. */
+function opencodeHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | null {
+  if (platform === 'win32') return absoluteDir(envValue(env, 'USERPROFILE', platform), platform) ?? absoluteDir(envValue(env, 'HOME', platform), platform);
+  return absoluteDir(env.HOME, platform);
+}
+
+/**
+ * *(OpenCode)* Where OpenCode keeps its credentials: `$XDG_DATA_HOME/opencode/auth.json` (an absolute
+ * `XDG_DATA_HOME` only), else `<home>/.local/share/opencode/auth.json`; null without a home folder.
+ */
+export function opencodeAuthFile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | null {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const data = absoluteDir(envValue(env, 'XDG_DATA_HOME', platform), platform);
+  if (data) return p.join(data, 'opencode', 'auth.json');
+  const home = opencodeHome(env, platform);
+  return home ? p.join(home, '.local', 'share', 'opencode', 'auth.json') : null;
+}
+
+/** OpenCode's global config folder: `$XDG_CONFIG_HOME/opencode` (absolute only), else `<home>/.config/opencode`. */
+function opencodeConfigDir(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | null {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const config = absoluteDir(envValue(env, 'XDG_CONFIG_HOME', platform), platform);
+  if (config) return p.join(config, 'opencode');
+  const home = opencodeHome(env, platform);
+  return home ? p.join(home, '.config', 'opencode') : null;
+}
+
+/** A `"model"` or `"provider"` key in an OpenCode config text (JSON or JSONC). */
+const OPENCODE_MODEL_KEY = /"(?:model|provider)"\s*:/;
+
+/**
+ * *(OpenCode, spec §11.6)* The API key variables that count as a model set up: each is a provider's variable in the
+ * catalogue OpenCode 1.18.34 loads (models.dev: anthropic, openai, openrouter, google — `GEMINI_API_KEY` and
+ * `GOOGLE_GENERATIVE_AI_API_KEY` —, groq, xai, deepseek, mistral, togetherai, fireworks-ai, cerebras, deepinfra).
+ * OpenCode loads a provider whose variable is set before its own OpenCode Zen, so its default model is that
+ * provider's (provider.ts `defaultModel`: the first provider loaded). Never a `*_API_KEY` wildcard:
+ * other tools' keys (`TAVILY_API_KEY`, `LANGSMITH_API_KEY`, …) are no provider, and OpenCode would then take Zen's
+ * free model. A key not listed only means the artist types the first prompt once; OpenCode Zen's own
+ * `OPENCODE_API_KEY` is left out on purpose.
+ */
+export const OPENCODE_PROVIDER_KEY_VARS: readonly string[] = [
+  'ANTHROPIC_API_KEY',
+  'OPENAI_API_KEY',
+  'OPENROUTER_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_GENERATIVE_AI_API_KEY',
+  'GROQ_API_KEY',
+  'XAI_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'MISTRAL_API_KEY',
+  'TOGETHER_API_KEY',
+  'FIREWORKS_API_KEY',
+  'CEREBRAS_API_KEY',
+  'DEEPINFRA_API_KEY',
+];
+/** The global config file names OpenCode reads, in its order. */
+const OPENCODE_GLOBAL_CONFIGS = ['config.json', 'opencode.json', 'opencode.jsonc'];
+/** The project's own config file names. */
+export const OPENCODE_PROJECT_CONFIGS: readonly string[] = ['opencode.json', 'opencode.jsonc'];
+
+/** Text files the model check reads are read up to this size. */
+const TEXT_CAP = 1024 * 1024;
+
+/** A regular file's text (its first MiB), or null: missing, a folder, unreadable. Never throws. */
+export function readTextFile(file: string): string | null {
+  let fd: number | undefined;
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return null;
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(Math.min(st.size, TEXT_CAP));
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, n).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // already closed
+      }
+    }
+  }
+}
+
+/**
+ * *(OpenCode, spec §11.6)* Is a model set up for OpenCode? True when any of these holds: `OPENCODE_AUTH_CONTENT` is
+ * non-empty; OpenCode's auth.json (`opencodeAuthFile`) is a regular file with an entry (non-empty, and not an
+ * empty `{}` — what `opencode auth logout` of the last provider leaves); the text of `OPENCODE_CONFIG_CONTENT`, of
+ * the file `OPENCODE_CONFIG`, of the user's global config (`<config>/opencode/{config.json,opencode.json,
+ * opencode.jsonc}`) or of the project's `opencode.json` / `opencode.jsonc` (with `projectRoot`) has a `"model"` or
+ * `"provider"` key; or one of `OPENCODE_PROVIDER_KEY_VARS` has a value (any letter case on Windows, where it is one
+ * variable) — never any other `*_API_KEY`. `readText` returns a file's text or null (a throw counts as null). Without
+ * one OpenCode would quietly use OpenCode Zen's free model, so the launcher holds the first prompt back.
+ */
+export function opencodeModelSetUp(
+  env: NodeJS.ProcessEnv,
+  readText: (file: string) => string | null,
+  platform: NodeJS.Platform = process.platform,
+  projectRoot?: string,
+): boolean {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const read = (file: string): string | null => {
+    try {
+      return readText(file);
+    } catch {
+      return null;
+    }
+  };
+  const filled = (v: string | undefined) => v !== undefined && v.trim() !== '';
+  if (filled(envValue(env, 'OPENCODE_AUTH_CONTENT', platform))) return true;
+  if (OPENCODE_PROVIDER_KEY_VARS.some((name) => filled(envValue(env, name, platform)))) return true;
+  const authFile = opencodeAuthFile(env, platform);
+  const auth = authFile ? read(authFile) : null;
+  if (auth !== null && auth.trim() !== '' && !/^\{\s*\}$/.test(auth.trim())) return true;
+  const texts: (string | null | undefined)[] = [envValue(env, 'OPENCODE_CONFIG_CONTENT', platform)];
+  const configFile = envValue(env, 'OPENCODE_CONFIG', platform);
+  if (configFile) {
+    // a relative path is OpenCode's own working folder: the project root, where the launcher starts it
+    const file = p.isAbsolute(configFile) ? configFile : projectRoot ? p.join(projectRoot, configFile) : null;
+    if (file) texts.push(read(file));
+  }
+  const globalDir = opencodeConfigDir(env, platform);
+  if (globalDir) for (const name of OPENCODE_GLOBAL_CONFIGS) texts.push(read(p.join(globalDir, name)));
+  if (projectRoot) for (const name of OPENCODE_PROJECT_CONFIGS) texts.push(read(p.join(projectRoot, name)));
+  return texts.some((t) => typeof t === 'string' && OPENCODE_MODEL_KEY.test(t));
+}
+
+/** *(OpenCode)* Does the project root have an opencode.json / opencode.jsonc that is a regular file? */
+function hasOpenCodeConfig(projectRoot: string): boolean {
+  return OPENCODE_PROJECT_CONFIGS.some((name) => {
+    try {
+      return fs.statSync(path.join(projectRoot, name)).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -223,6 +489,8 @@ export interface VersionOutput {
   timedOut: boolean;
   /** Spawning failed (ENOENT, EACCES, …). */
   error?: string;
+  /** The error's code when spawning failed (`ENOENT`, `ENOEXEC`, `EFTYPE`, …). */
+  errno?: string;
 }
 
 /** Remove ANSI escape sequences (colours, OSC titles) from CLI output. */
@@ -278,7 +546,8 @@ export function probeVersion(file: string, opts: { timeoutMs?: number; env?: Nod
         child = spawn(file, ['--version'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
       }
     } catch (err) {
-      resolve({ output: '', code: null, timedOut: false, error: (err as Error).message });
+      const errno = (err as NodeJS.ErrnoException).code;
+      resolve({ output: '', code: null, timedOut: false, error: (err as Error).message, ...(errno ? { errno } : {}) });
       return;
     }
     let output = '';
@@ -301,7 +570,7 @@ export function probeVersion(file: string, opts: { timeoutMs?: number; env?: Nod
       killTree(child.pid);
       finish({ code: null, timedOut: true });
     }, timeoutMs);
-    child.once('error', (err) => finish({ code: null, timedOut: false, error: err.message }));
+    child.once('error', (err: NodeJS.ErrnoException) => finish({ code: null, timedOut: false, error: err.message, ...(err.code ? { errno: err.code } : {}) }));
     child.once('exit', (code) => {
       // give the pipes a moment to deliver what was written right before exiting
       setTimeout(() => finish({ code, timedOut: false }), 50);
@@ -324,12 +593,34 @@ const CLAUDE_VERSION_SHAPES = [
   new RegExp(String.raw`^${SEMVER}$`),
 ];
 
-/** The version (and for Codex, whether it is the obsolete CLI) in `<cli> --version` output. */
-export function parseAgentVersion(agent: AgentCli, output: string): { version?: string; outdated?: boolean } {
+/** *(OpenCode)* OpenCode prints the bare version: a line that is only `v?X.Y.Z…`. */
+const OPENCODE_VERSION_LINE = new RegExp(String.raw`^${SEMVER}$`);
+/**
+ * *(OpenCode)* A preview build: `0.0.0-<channel>-<YYYYMMDDHHMM>` (OpenCode's packages/script/src/index.ts — the npm
+ * dist-tags `beta`, `next`, `dev`, and any build from source, whose channel is its git branch, `/` included). The
+ * channel starts with a letter, so a Go pseudo-version (`v0.0.0-<14 digits>-<commit>`) is never one.
+ */
+const OPENCODE_PREVIEW_LINE = /^v?(0\.0\.0-[A-Za-z]\S*-\d{12})$/;
+
+/**
+ * The version (and for Codex / OpenCode, whether it is outdated) in `<cli> --version` output. *(OpenCode)* only a
+ * line that is just a version counts; major 0 is outdated (a pre-1.0 OpenCode, or the archived Go `opencode`) — except
+ * a preview build (`OPENCODE_PREVIEW_LINE`: `preview: true`, current).
+ */
+export function parseAgentVersion(agent: AgentCli, output: string): { version?: string; outdated?: boolean; preview?: boolean } {
   const lines = stripAnsi(output)
     .split(/\r?\n|\r/)
     .map((l) => l.trim())
     .filter((l) => l !== '');
+  if (agent === 'opencode') {
+    for (const line of lines) {
+      const preview = OPENCODE_PREVIEW_LINE.exec(line);
+      if (preview) return { version: preview[1], outdated: false, preview: true };
+      const m = OPENCODE_VERSION_LINE.exec(line);
+      if (m) return { version: m[1], outdated: /^0\./.test(m[1]) };
+    }
+    return {};
+  }
   if (agent === 'codex') {
     for (const line of lines) {
       const m = /^codex(?:-cli)?\s+v?(\d+\.\d+\.\d+\S*)/i.exec(line);
@@ -350,38 +641,86 @@ export function parseAgentVersion(agent: AgentCli, output: string): { version?: 
   return {};
 }
 
+/** *(OpenCode)* Does a `--version` probe show the broken npm install (`OPENCODE_BROKEN_PATTERNS`)? */
+export function opencodeBrokenInstall(out: VersionOutput, platform: NodeJS.Platform = process.platform): boolean {
+  const text = `${stripAnsi(out.output)}\n${out.error ?? ''}`;
+  const P = OPENCODE_BROKEN_PATTERNS;
+  if (P.text.test(text) || (out.errno !== undefined && P.errno.includes(out.errno))) return true;
+  if (platform !== 'win32') return false;
+  return P.windowsText.test(text) || out.code === P.windowsCode || (out.errno !== undefined && P.windowsErrno.includes(out.errno));
+}
+
 export interface DetectOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   timeoutMs?: number;
   /** Replaces `probeVersion` (tests). */
   probe?: (file: string, opts: { timeoutMs: number; env: NodeJS.ProcessEnv }) => Promise<VersionOutput>;
-  /** *(M7)* Hosted mode: a found, current Codex without a login gets `CODEX_DEVICE_AUTH_HINT`. */
-  codexLoginHint?: boolean;
+  /**
+   * *(M7)* Hosted mode's sign-in hints: a found, current Codex without a login gets `CODEX_DEVICE_AUTH_HINT`;
+   * *(OpenCode)* a found, current OpenCode without a model gets `OPENCODE_SIGN_IN_HINT` (else `OPENCODE_NO_MODEL_HINT`).
+   */
+  loginHints?: boolean;
+  /**
+   * *(OpenCode)* The project root: a found, current OpenCode gets `OPENCODE_NO_CONFIG_HINT` while it has neither
+   * `opencode.json` nor `opencode.jsonc` as a regular file, and its config counts for the model check.
+   */
+  projectRoot?: string;
+  /** *(OpenCode)* Reads a text file for the model check (default `readTextFile`; tests). */
+  readText?: (file: string) => string | null;
 }
 
-/** Find one agent CLI and read its version. */
+/**
+ * Find one agent CLI and read its version. A found, current CLI's hints are joined in this order: *(OpenCode)*
+ * no opencode.json → the version (older than checked, or unreadable) → no model (local) / sign in (hosted);
+ * Codex: the version → its device-auth hint (hosted). Missing and outdated CLIs get only their own hint.
+ */
 export async function detectAgent(agent: AgentCli, opts: DetectOptions = {}): Promise<AgentCliInfo> {
   const env = opts.env ?? process.env;
+  const platform = opts.platform ?? process.platform;
   const agentPath = env[AGENT_PATH_VAR];
-  const searchEnv = agentPath === undefined ? env : { PATH: agentPath, PATHEXT: envValue(env, 'PATHEXT', opts.platform ?? process.platform) };
+  const searchEnv = agentPath === undefined ? env : { PATH: agentPath, PATHEXT: envValue(env, 'PATHEXT', platform) };
   const file = await findExecutable(agent, { env: searchEnv, platform: opts.platform });
-  if (!file) return { id: agent, found: false, hint: agent === 'claude' ? CLAUDE_INSTALL_HINT : CODEX_INSTALL_HINT };
+  if (!file) return { id: agent, found: false, hint: INSTALL_HINTS[agent] };
   const out = await (opts.probe ?? probeVersion)(file, { timeoutMs: opts.timeoutMs ?? VERSION_TIMEOUT_MS, env });
   const parsed = parseAgentVersion(agent, out.output);
   const info: AgentCliInfo = { id: agent, found: true, path: file };
   if (parsed.version) info.version = parsed.version;
   if (parsed.outdated) {
     info.outdated = true;
-    info.hint = CODEX_OUTDATED_HINT;
-  } else if (!parsed.version) {
+    info.hint = agent === 'opencode' ? OPENCODE_OUTDATED_HINT : CODEX_OUTDATED_HINT;
+    return info;
+  }
+  if (!parsed.version && agent === 'opencode' && opencodeBrokenInstall(out, platform)) {
+    info.outdated = true;
+    info.hint = OPENCODE_REINSTALL_HINT;
+    return info;
+  }
+  let versionHint: string | undefined;
+  if (!parsed.version) {
     const why = out.timedOut ? `\`${agent} --version\` did not answer within ${Math.round((opts.timeoutMs ?? VERSION_TIMEOUT_MS) / 1000)} s` : out.error ? `\`${agent} --version\` failed: ${out.error}` : `\`${agent} --version\` printed no version`;
-    info.hint = `${why}. It may still work — try it in a terminal.`;
+    versionHint = `${why}. It may still work — try it in a terminal.`;
+  } else if (agent === 'opencode' && parsed.preview) {
+    versionHint = opencodePreviewHint(parsed.version);
+  } else if (agent === 'opencode' && compareVersions(parsed.version, OPENCODE_TESTED_VERSION) < 0) {
+    versionHint = opencodeOlderHint(parsed.version);
   }
-  if (agent === 'codex' && opts.codexLoginHint && !info.outdated) {
-    const auth = codexAuthFile(env, opts.platform ?? process.platform);
-    if (!auth || !fs.existsSync(auth)) info.hint = info.hint ? `${info.hint} ${CODEX_DEVICE_AUTH_HINT}` : CODEX_DEVICE_AUTH_HINT;
+  const hints: string[] = [];
+  if (agent === 'opencode') {
+    if (opts.projectRoot !== undefined && !hasOpenCodeConfig(opts.projectRoot)) hints.push(OPENCODE_NO_CONFIG_HINT);
+    if (versionHint) hints.push(versionHint);
+    if (!opencodeModelSetUp(env, opts.readText ?? readTextFile, platform, opts.projectRoot)) {
+      info.firstPrompt = false;
+      hints.push(opts.loginHints ? OPENCODE_SIGN_IN_HINT : OPENCODE_NO_MODEL_HINT);
+    }
+  } else {
+    if (versionHint) hints.push(versionHint);
+    if (agent === 'codex' && opts.loginHints) {
+      const auth = codexAuthFile(env, platform);
+      if (!auth || !fs.existsSync(auth)) hints.push(CODEX_DEVICE_AUTH_HINT);
+    }
   }
+  if (hints.length > 0) info.hint = hints.join(' ');
   return info;
 }
 
@@ -415,6 +754,16 @@ export class AgentDetector {
   /** One agent CLI. */
   async get(agent: AgentCli, refresh = false): Promise<AgentCliInfo> {
     return (await this.available(refresh)).find((a) => a.id === agent)!;
+  }
+
+  /** Drop the cached result: the next look probes again. */
+  invalidate(): void {
+    this.cached = null;
+  }
+
+  /** *(OpenCode)* `opencodeModelSetUp` now, with this detector's environment and project root (the launch re-checks). */
+  modelSetUp(): boolean {
+    return opencodeModelSetUp(this.opts.env ?? process.env, this.opts.readText ?? readTextFile, this.opts.platform ?? process.platform, this.opts.projectRoot);
   }
 }
 
@@ -476,7 +825,11 @@ export function programWord(agent: AgentCli, shell: TerminalShellKind, file: str
   return agent;
 }
 
-/** The line typed into the session's shell to start the agent (no line ending); `args` go before the prompt. */
+/**
+ * The line typed into the session's shell to start the agent (no line ending): the program, `args`, then
+ * `PROMPT_ARGS[agent]` and the prompt — *(OpenCode)* `opencode --prompt "…"`. `firstPrompt` false leaves the
+ * prompt (and its flag) out: OpenCode without a model set up starts plain.
+ */
 export function agentLaunchCommand(
   agent: AgentCli,
   shell: TerminalShellKind,
@@ -484,8 +837,10 @@ export function agentLaunchCommand(
   platform: NodeJS.Platform = process.platform,
   exists?: (p: string) => boolean,
   args: readonly string[] = [],
+  firstPrompt = true,
 ): string {
-  return [programWord(agent, shell, file, platform, exists), ...args.map((a) => quoteArgFor(shell, a, platform)), quoteArgFor(shell, AGENT_PROMPT, platform)].join(' ');
+  const words = [...args, ...(firstPrompt ? [...PROMPT_ARGS[agent], AGENT_PROMPT] : [])];
+  return [programWord(agent, shell, file, platform, exists), ...words.map((a) => quoteArgFor(shell, a, platform))].join(' ');
 }
 
 // ---------------------------------------------------------------------------
@@ -517,13 +872,16 @@ function sizeField(body: Record<string, unknown>, field: 'cols' | 'rows', max: n
   return v;
 }
 
+/** The hint of a bad launch body: `Send {"agent": "claude" | "codex" | "opencode", …}`. */
+const LAUNCH_BODY_HINT = `Send {"agent": ${AGENT_CLIS.map((a) => JSON.stringify(a)).join(' | ')}, "cols": 80, "rows": 24}.`;
+
 /** Validate a POST /api/agents/launch body. */
 export function parseLaunchRequest(body: unknown): AgentLaunchRequest {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new StoreError(400, 'the request body must be a JSON object', 'Send {"agent": "claude" | "codex", "cols": 80, "rows": 24}.');
+    throw new StoreError(400, 'the request body must be a JSON object', LAUNCH_BODY_HINT);
   }
   const b = body as Record<string, unknown>;
-  if (!isAgentCli(b.agent)) throw new StoreError(400, `"agent" must be one of ${AGENT_CLIS.join(', ')}`, 'Send {"agent": "claude"} or {"agent": "codex"}.');
+  if (!isAgentCli(b.agent)) throw new StoreError(400, `"agent" must be one of ${AGENT_CLIS.join(', ')}`, LAUNCH_BODY_HINT);
   return { agent: b.agent, cols: sizeField(b, 'cols', MAX_TERMINAL_COLS), rows: sizeField(b, 'rows', MAX_TERMINAL_ROWS) };
 }
 
@@ -552,8 +910,18 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
       if (!info.found || info.outdated) info = await deps.detector.get(request.agent, true);
       const name = AGENT_NAMES[request.agent];
       if (!info.found) throw new StoreError(409, `${name} (\`${request.agent}\`) was not found on the PATH of the halugraph server`, info.hint);
-      if (info.outdated) throw new StoreError(409, `${name} ${info.version ?? ''} at ${info.path} is outdated`.replace(/\s+/g, ' '), info.hint);
+      if (info.outdated) {
+        // (OpenCode) a broken install has no version: it is not old, it cannot start
+        throw new StoreError(409, info.version ? `${name} ${info.version} at ${info.path} is outdated` : `${name} at ${info.path} cannot be used`, info.hint);
+      }
       const platform = deps.platform ?? process.platform;
+      // *(OpenCode)* the model is checked again now (set up or removed since the cached detection); a changed
+      // answer drops the cached list, so the launcher's next look shows the new card
+      let firstPrompt = true;
+      if (request.agent === 'opencode') {
+        firstPrompt = deps.detector.modelSetUp();
+        if (firstPrompt !== (info.firstPrompt !== false)) deps.detector.invalidate();
+      }
       const terminal = await deps.createSession({
         kind: 'agent',
         agent: request.agent,
@@ -561,9 +929,9 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
         cols: request.cols,
         rows: request.rows,
         // typed into the shell the session really runs (resolved by the terminal manager)
-        initialCommand: (shell: ResolvedShell) => agentLaunchCommand(request.agent, shell.kind, info.path, platform, undefined, request.agent === 'codex' ? (deps.codexArgs ?? []) : []),
+        initialCommand: (shell: ResolvedShell) => agentLaunchCommand(request.agent, shell.kind, info.path, platform, undefined, request.agent === 'codex' ? (deps.codexArgs ?? []) : [], firstPrompt),
       });
-      const body: AgentLaunchResponse = { terminal };
+      const body: AgentLaunchResponse = { terminal, ...(firstPrompt ? {} : { firstPrompt: false as const }) };
       res.json(body);
     } catch (err) {
       next(err);
@@ -574,10 +942,14 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
 
 /**
  * The agent launcher as a terminal route plugin (routes.ts `TerminalRoutePlugin`): pass
- * `terminalPlugins: [agentLauncher()]` to the server. One detector (and its cache) per plugin.
+ * `terminalPlugins: [agentLauncher()]` to the server. One detector (and its cache) per plugin. `loginHints`:
+ * hosted mode's sign-in hints (`DetectOptions.loginHints`); `projectRoot`: *(OpenCode)* the project's
+ * opencode.json check and its model setting (server.ts passes both modes' root).
  */
-export function agentLauncher(opts: { detector?: AgentDetector; platform?: NodeJS.Platform; codexArgs?: readonly string[]; codexLoginHint?: boolean } = {}): TerminalRoutePlugin {
-  const detector = opts.detector ?? new AgentDetector({ codexLoginHint: opts.codexLoginHint });
+export function agentLauncher(
+  opts: { detector?: AgentDetector; platform?: NodeJS.Platform; codexArgs?: readonly string[]; loginHints?: boolean; projectRoot?: string } = {},
+): TerminalRoutePlugin {
+  const detector = opts.detector ?? new AgentDetector({ loginHints: opts.loginHints, projectRoot: opts.projectRoot });
   return (agents, access) => {
     registerAgentRoutes(agents, { detector, platform: opts.platform, codexArgs: opts.codexArgs, createSession: (o) => access.manager.createSession(o) });
   };

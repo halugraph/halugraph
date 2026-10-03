@@ -357,6 +357,13 @@ describe('seeding like halugraph init (spec §2)', () => {
     expect(fs.readFileSync(path.join(project.root, 'tools/cmd/halugraph-client'), 'latin1')).not.toContain('\r');
   });
 
+  it('*(OpenCode)* seeds opencode.json at the root under its own name, unchanged by substitution (it has no placeholder)', () => {
+    for (const values of AWKWARD) expect(substitute(fs.readFileSync(path.join(TEMPLATE, 'opencode.json'), 'utf8'), values)).toBe(fs.readFileSync(path.join(TEMPLATE, 'opencode.json'), 'utf8'));
+    expect(isTextTemplate('opencode.json')).toBe(true); // substituted like every .json — so it must never contain {{
+    expect(fs.readFileSync(path.join(project.root, 'opencode.json'), 'utf8')).toBe(fs.readFileSync(path.join(TEMPLATE, 'opencode.json'), 'utf8'));
+    expect(fs.existsSync(path.join(project.root, '.opencode'))).toBe(false);
+  });
+
   it('seeds .hlg, graphs/ and nodes/ into a project path with spaces and unicode', () => {
     expect(fs.existsSync(path.join(project.root, '.hlg'))).toBe(true);
     expect(graphNames()).toEqual(GRAPH_NAMES);

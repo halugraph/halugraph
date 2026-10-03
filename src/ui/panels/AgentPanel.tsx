@@ -4,7 +4,7 @@
  * a timeline of log entries, notifications and answered questions with a message composer.
  *
  * *(M5, spec §11)* Without an agent the info column shows the agent launcher (`src/ui/launcher/`: start
- * Claude Code / Codex in a terminal tab, or the manual instructions); a launch stays visible until a moment
+ * Claude Code / Codex / *(OpenCode)* OpenCode in a terminal tab, or the manual instructions); a launch stays visible until a moment
  * after its agent said hello. The presence card links to the agent's terminal tab when there is one.
  * *(M6)* It also says, subtly, how the agent is connected — "via MCP" or "via the command-line client"
  * (`AgentPresence.transport`, `agent/transport.tsx`), with a plain-words tooltip.

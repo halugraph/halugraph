@@ -12,7 +12,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY, assertNoLeftovers, dismissTutorialInvitation, findLeftovers, launchServer, prepareRun, readLedger, recordProcess, requestStop, startProject, uiLoadProblem, waitForExit, type LedgerEntry } from '../../e2e/project';
+import {
+  BROWSER_ARGS,
+  TUTORIAL_STORAGE_KEY,
+  assertNoLeftovers,
+  dismissTutorialInvitation,
+  findLeftovers,
+  launchServer,
+  opencodeAuthPath,
+  prepareRun,
+  readLedger,
+  recordProcess,
+  requestStop,
+  startProject,
+  uiLoadProblem,
+  waitForExit,
+  worldEnv,
+  type LedgerEntry,
+} from '../../e2e/project';
+import { OPENCODE_GUARD_ENV } from '../cloud/testing/opencodeGuards';
+import { opencodeAuthFile, opencodeModelSetUp, readTextFile } from './terminal/agents';
 import { startMcpAgent, type McpAgent } from '../../e2e/fake-agents/mcp-agent-driver';
 import { forceKill, pythonCommand, removeTree } from './testSpawn';
 
@@ -126,6 +145,72 @@ describe('launchServer', () => {
     } finally {
       await new Promise((r) => server.close(r));
     }
+  });
+});
+
+describe('(OpenCode) worldEnv: a test server\'s environment (spec §11.9)', () => {
+  const developer: NodeJS.ProcessEnv = {
+    PATH: '/usr/bin',
+    HOME: '/home/dev',
+    USERPROFILE: 'C:\\Users\\dev',
+    ANTHROPIC_API_KEY: 'sk-dev',
+    openai_api_key: 'sk-dev-lower',
+    OPENCODE_AUTH_CONTENT: '{"anthropic":{"type":"api","key":"x"}}',
+    OPENCODE_CONFIG: '/home/dev/oc.json',
+    Opencode_Config_Content: '{"model":"anthropic/x"}',
+    XDG_CONFIG_HOME: 'relative/config',
+    XDG_DATA_HOME: '/home/dev/.local/share',
+    HALUGRAPH_PORT: '4747',
+    HALUGRAPH_AGENT_PATH: '/real/agents',
+    GIT_DIR: '/x/.git',
+    BROWSER: 'firefox',
+    KEEP_ME: 'yes ✨',
+  };
+
+  it('keeps the rest, puts HOME, HALUGRAPH_HOME, git and the four XDG folders into the world (absolute)', () => {
+    const base = path.join(os.tmpdir(), 'hlg-e2e-world ✨');
+    const env = worldEnv(base, developer);
+    expect(env).toMatchObject({
+      PATH: '/usr/bin',
+      KEEP_ME: 'yes ✨',
+      HOME: base,
+      HALUGRAPH_HOME: path.join(base, 'home'),
+      GIT_CONFIG_GLOBAL: path.join(base, 'gitconfig'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      XDG_CONFIG_HOME: path.join(base, '.config'),
+      XDG_DATA_HOME: path.join(base, '.local', 'share'),
+      XDG_CACHE_HOME: path.join(base, '.cache'),
+      XDG_STATE_HOME: path.join(base, '.local', 'state'),
+    });
+    for (const k of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME']) expect(path.isAbsolute(env[k]!), k).toBe(true);
+    for (const k of ['HALUGRAPH_PORT', 'HALUGRAPH_AGENT_PATH', 'GIT_DIR', 'BROWSER']) expect(env, k).not.toHaveProperty(k);
+    // the developer's environment is left alone
+    expect(developer.ANTHROPIC_API_KEY).toBe('sk-dev');
+  });
+
+  it('the OpenCode guards: no model sign-in and no OpenCode setting of the developer\'s (any letter case), no update, no Zen', () => {
+    const env = worldEnv(path.join(os.tmpdir(), 'w'), developer);
+    for (const k of Object.keys(env)) {
+      expect(k.toUpperCase().endsWith('_API_KEY'), k).toBe(false);
+      if (k.toUpperCase().startsWith('OPENCODE_')) expect(OPENCODE_GUARD_ENV, k).toHaveProperty(k);
+    }
+    expect(env).toMatchObject(OPENCODE_GUARD_ENV);
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({ disabled_providers: ['opencode'] });
+  });
+
+  it('the launcher sees no model in a fresh world; opencodeAuthPath is the auth.json it looks for (Linux and Windows: this OS)', async () => {
+    const base = await tmp('hlg-e2e-world-');
+    // a developer's own sign-in in their real home must not count: on Windows the model check reads USERPROFILE,
+    // which the world does not replace — the absolute XDG_DATA_HOME inside the world wins over it
+    const home = await tmp('hlg-e2e-developer-');
+    await fsp.mkdir(path.join(home, '.local', 'share', 'opencode'), { recursive: true });
+    await fsp.writeFile(path.join(home, '.local', 'share', 'opencode', 'auth.json'), '{"anthropic":{"type":"api","key":"x"}}');
+    const env = worldEnv(base, { ...developer, HOME: home, USERPROFILE: home });
+    expect(opencodeAuthFile(env)).toBe(opencodeAuthPath(base));
+    expect(opencodeModelSetUp(env, readTextFile)).toBe(false);
+    await fsp.mkdir(path.dirname(opencodeAuthPath(base)), { recursive: true });
+    await fsp.writeFile(opencodeAuthPath(base), '{"github-copilot":{"type":"oauth","refresh":"x"}}');
+    expect(opencodeModelSetUp(env, readTextFile)).toBe(true);
   });
 });
 

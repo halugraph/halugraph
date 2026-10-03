@@ -12,14 +12,17 @@
  *     App picture and the shipped app never use it.
  *
  * Every command these parts name is pre-approved by the seeded `.claude/settings.json` (a local Claude Code never
- * stalls on a permission prompt); the documented client line also parses with the real client (docs-client.test.ts
- * runs every documented line; the test here pins this one).
+ * stalls on a permission prompt) and *(OpenCode)* allowed by the seeded `opencode.json` (checked with a copy of
+ * OpenCode's matcher, opencodeRules.ts); the documented client line also parses with the real client
+ * (docs-client.test.ts runs every documented line; the test here pins this one).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AGENTS_MD_BUDGET } from './agentsMdBudget';
+import { bashVerdict, fileRules, type OpencodeConfigRules } from './opencodeRules';
 import { findPython } from './testPlatform';
 
 vi.setConfig({ testTimeout: 60000 });
@@ -35,6 +38,7 @@ const MEMORY_MD = read(PROJECT, 'agents', 'memory.md');
 const CLIENT_DOC = read(PROJECT, 'tools', 'doc', 'halugraph-client.md');
 const MCP_DOC = read(PROJECT, 'tools', 'doc', 'halugraph-mcp.md');
 const SETTINGS = JSON.parse(read(PROJECT, '_claude', 'settings.json')) as { permissions: { allow: string[] } };
+const OPENCODE = JSON.parse(read(PROJECT, 'opencode.json')) as OpencodeConfigRules;
 const SPEC = read(REPO, 'docs', 'spec.md');
 const USER_COMPILING = read(REPO, 'docs', 'user', 'compiling-and-preview.md');
 const USER_AGENT = read(REPO, 'docs', 'user', 'agent.md');
@@ -53,6 +57,13 @@ const blockLines = (text: string, lang = 'bash') => [...text.matchAll(new RegExp
 
 /** Step 4's fan-out part: from its heading to Step 5. */
 const fanOut = () => between(COMPILE_MD, '#### Big or heavy work: offer subagents', '### Step 5');
+/** *(OpenCode)* The subagent rules' line for OpenCode (its subagents run in the foreground only). */
+const opencodeLine = () => {
+  const part = fanOut();
+  const at = part.indexOf('- OpenCode: ');
+  expect(at, 'the OpenCode line of the subagent rules').toBeGreaterThan(0);
+  return part.slice(at); // the last rule: up to Step 5
+};
 /** Step 7's paragraph for a compile with subagents. */
 const step7Subagents = () => between(between(COMPILE_MD, '### Step 7', '### Step 8'), '**With subagents**', '\n\n');
 /** Step 11's browser-test part: from its paragraph to Step 12 (it closes Step 11). */
@@ -168,6 +179,8 @@ describe('fan-out to subagents (process/compile.md Step 4)', () => {
       // in the foreground the lead could neither post nor see a cancel (finding 3)
       'Start them **in the background**, so you keep posting the updates for the artist (§2) while they work — one as each reports back — and peek at `events`; on a `cancel`, stop them before you go idle (§5).',
       'When all have reported back, type-check (Step 8) and build (Step 9) as usual.',
+      // *(OpenCode)* its `task` tool has no background mode without an experimental flag (spec §6.2, §11.10)
+      '- OpenCode: its subagents run in the foreground only — start them all in one message, and post your update before you start them and when they are back.',
     ]) {
       expect(rules, needle).toContain(needle);
     }
@@ -200,7 +213,7 @@ describe('fan-out to subagents (process/compile.md Step 4)', () => {
     const row = AGENTS_MD.split('\n').find((l) => l.startsWith('| `compile` |'))!;
     expect(row).toContain('Big or heavy work: offer subagents (its Step 4).');
     expect(AGENTS_MD.match(/subagent/g)).toHaveLength(1);
-    expect(Buffer.byteLength(AGENTS_MD, 'utf8')).toBeLessThan(19500);
+    expect(Buffer.byteLength(AGENTS_MD, 'utf8')).toBeLessThan(AGENTS_MD_BUDGET);
   });
 
   it('AGENTS.md §4: the toast example still reminds the user that Ctrl+S saves an edit (agents copy examples literally; review finding 11)', () => {
@@ -378,6 +391,28 @@ describe('every command the new parts name is pre-approved by .claude/settings.j
     expect(commands(fanOut())).toContain(ASK_LINE);
     expect(matches(ASK_LINE)).toBe(true);
   });
+
+  // *(OpenCode)* the same commands run without a question under the seeded opencode.json (its build agent: the root
+  // rules; a question in OpenCode's terminal would stall the compile like a Claude Code prompt)
+  const opencodeRules = fileRules(OPENCODE, 'build');
+  it.each([
+    ['Step 4 (fan-out)', () => fanOut()],
+    ['Step 7 (with subagents)', () => step7Subagents()],
+    ['Step 11 (testing in a browser)', () => testing()],
+    ['§7 (the cheap test mode)', () => qualityBullet()],
+    ['the vite-app README (the cheap test mode)', () => readmeQuality()],
+  ])('%s — also allowed by opencode.json', (_name, part) => {
+    const found = commands(part());
+    expect(found.filter((c) => bashVerdict(c, opencodeRules) !== 'allow')).toEqual([]);
+    expect(found.filter((c) => bashVerdict(c, opencodeRules, 'win32') !== 'allow')).toEqual([]);
+  });
+
+  it('the OpenCode subagent line names no command outside both files', () => {
+    const line = opencodeLine();
+    expect(line).toMatch(/^- OpenCode: /);
+    expect(commands(line).filter((c) => !matches(c) || bashVerdict(c, opencodeRules) !== 'allow')).toEqual([]);
+    expect(bashVerdict(ASK_LINE, opencodeRules)).toBe('allow');
+  });
 });
 
 const python = findPython();
@@ -420,7 +455,7 @@ describe('the user docs and the spec say both', () => {
     const s62 = flat(between(SPEC, '### 6.2 Events delivered by `wait`', '### 6.3 Dialogs'));
     const part = s62.slice(s62.indexOf('*(Fan-out and test speed)*'));
     expect(part.length).toBeGreaterThan(100);
-    for (const needle of ['15 or more new or changed modules', '3 or more new or changed heavy nodes', 'agents/memory.md', '--choice "In parallel" --choice "One by one" --timeout 100', '"choices": ["In parallel", "One by one"], "timeout_s": 100', 'no answer in time', 'disjoint list of module files', '§4.1, §4.3–§4.4, §6 and §7', 'writes only its listed files', 'never runs npm or the build', 'in the background', 'Codex', '`hosted.localPreviewBaseUrl`', 'gives heavy visual nodes a cheap test mode', '640×360', 'device scale 1', '`?hlg-quality=low`', 'byte for byte']) {
+    for (const needle of ['15 or more new or changed modules', '3 or more new or changed heavy nodes', 'agents/memory.md', '--choice "In parallel" --choice "One by one" --timeout 100', '"choices": ["In parallel", "One by one"], "timeout_s": 100', 'no answer in time', 'disjoint list of module files', '§4.1, §4.3–§4.4, §6 and §7', 'writes only its listed files', 'never runs npm or the build', 'in the background', 'Codex', 'OpenCode: its subagents run in the foreground only', '`hosted.localPreviewBaseUrl`', 'gives heavy visual nodes a cheap test mode', '640×360', 'device scale 1', '`?hlg-quality=low`', 'byte for byte']) {
       expect(part, needle).toContain(needle);
     }
   });

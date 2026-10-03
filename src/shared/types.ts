@@ -659,8 +659,12 @@ export interface TerminalAvailability {
 /** A shell the server can start a terminal with. */
 export type TerminalShellKind = 'default' | 'bash' | 'zsh' | 'sh' | 'gitbash' | 'cmd' | 'powershell' | 'pwsh';
 
-/** The agent CLIs the launcher knows. */
-export type AgentCli = 'claude' | 'codex';
+/**
+ * The agent CLIs the launcher knows. *(OpenCode)* `opencode` was added later (spec §11.6, §11.10): an older UI drops
+ * ids it does not know from the availability list and shows a terminal whose `agent` it does not know as a plain
+ * agent terminal.
+ */
+export type AgentCli = 'claude' | 'codex' | 'opencode';
 
 /** One server-side PTY session. */
 export interface TerminalInfo {
@@ -689,14 +693,30 @@ export interface TerminalInfo {
 export interface AgentCliInfo {
   id: AgentCli;
   found: boolean;
-  /** Parsed from `<cli> --version` (Claude Code: `X.Y.Z (Claude Code)`; Codex: `codex-cli X.Y.Z`). */
+  /**
+   * Parsed from `<cli> --version` (Claude Code: `X.Y.Z (Claude Code)`; Codex: `codex-cli X.Y.Z`; *(OpenCode)*
+   * OpenCode: a bare `X.Y.Z`).
+   */
   version?: string;
   /** Absolute path of the executable. */
   path?: string;
-  /** true when the CLI is too old to follow AGENTS.md (e.g. the 2025 TypeScript `codex` 0.1.x, which reads codex.md). */
+  /**
+   * true when the CLI is too old to follow AGENTS.md (e.g. the 2025 TypeScript `codex` 0.1.x, which reads codex.md;
+   * *(OpenCode)* an `opencode` 0.x — a pre-1.0 OpenCode or the archived Go program of that name — or an OpenCode
+   * installed without its install script, whose placeholder cannot start; spec §11.6).
+   */
   outdated?: boolean;
-  /** Install / update hint when missing or outdated. */
+  /**
+   * Install / update hint when missing or outdated; also a note for a found, current CLI (Codex hosted: the
+   * sign-in; *(OpenCode)* no `opencode.json` in the project, an OpenCode older than the checked versions, no model
+   * set up — spec §11.6).
+   */
   hint?: string;
+  /**
+   * *(OpenCode)* false: the launch line carries no first prompt (OpenCode while no model is set up, spec §11.6 —
+   * the artist sets one up and types the prompt); absent: it does.
+   */
+  firstPrompt?: boolean;
 }
 
 // ---------------------------------------------------------------------------

@@ -31,7 +31,7 @@ Code's Bash tool on Windows — always run `tools/cmd/<name>` itself.
 |---|---|
 | [`halugraph-client`](doc/halugraph-client.md) | talks to the running halugraph server: receive events (`wait`), report compile progress, ask the user questions, show notifications/statuses, report problems, read graphs and node types. Python ≥ 3.8, standard library only; it finds a working python by itself (`python3`, `python` or `py -3`). |
 | [`halugraph-picture`](doc/halugraph-picture.md) | the pictures of an app's link preview (the App node, `nodes/output.yaml`): `node tools/cmd/halugraph-picture.mjs app <id>` screenshots the build into `public/og-image.png`, `icon <id>` turns `public/icon.svg` into `apple-touch-icon.png`. Needs `playwright` on the PATH; without it, skip the picture — never install anything for it. Node, no dependencies. |
-| [`halugraph-mcp`](doc/halugraph-mcp.md) | the same protocol as MCP tools: halugraph's MCP server for this project. Claude Code and Codex start it themselves (`.mcp.json`, `.codex/config.toml`) — you never run it; you call its tools (AGENTS.md §13). Node, no dependencies. |
+| [`halugraph-mcp`](doc/halugraph-mcp.md) | the same protocol as MCP tools: halugraph's MCP server for this project. Claude Code, Codex and OpenCode start it themselves (`.mcp.json`, `.codex/config.toml`, `opencode.json`) — you never run it; you call its tools (AGENTS.md §13). Node, no dependencies. |
 
 ## Adding a tool
 

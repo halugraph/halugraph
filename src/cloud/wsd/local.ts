@@ -12,8 +12,9 @@
  *    the gateway's own variables, so no `HALUGRAPH_DEV_*` secret reaches a workspace (spec §13 invariant 2), and
  *    neither does the `UV_THREADPOOL_SIZE` the launcher sets for `halugraph-cloud dev` / `gateway` (spec §13.3: never
  *    for what runs in a workspace — every Node program in its terminals would make that many pool threads).
- *    A workspace also gets `HALUGRAPH_AGENT_PATH` and the variables of e2e/fake-agents
- *    (`WORKSPACE_ENV_PASSTHROUGH`), so e2e runs give it the fake agent CLIs; a job never does.
+ *    A workspace also gets `HALUGRAPH_AGENT_PATH`, the variables of e2e/fake-agents and *(OpenCode)* the OpenCode
+ *    guards of the test servers (`WORKSPACE_ENV_PASSTHROUGH`), so e2e runs give it the fake agent CLIs, and a real
+ *    `opencode` reached by mistake neither talks to OpenCode Zen nor updates itself; a job never does.
  *  - Children end when the gateway ends: the supervisor watches its stdin pipe (`--exit-with-stdin`) and
  *    stops its project servers; `stopWorkspace` is SIGTERM, ≤ 10 s, then the whole process tree.
  *  - `usage` walks the home (st_blocks, hard links once), at most every 10 minutes per user; the "total" is the
@@ -56,9 +57,23 @@ export const CHILD_ENV_ALLOWLIST: readonly string[] = ['PATH', 'LANG', 'LANGUAGE
 /**
  * Also passed to a workspace (never to a job): where its project servers look for agent CLIs
  * (`HALUGRAPH_AGENT_PATH`, src/server/terminal/agents.ts) and what the fake CLIs of e2e/fake-agents read — so an
- * e2e run gives workspaces the fakes instead of the machine's real `claude` / `codex`. None is a secret.
+ * e2e run gives workspaces the fakes instead of the machine's real `claude` / `codex` / `opencode` — and *(OpenCode,
+ * spec §11.9)* the OpenCode guards every test server runs with (`OPENCODE_GUARD_ENV` of
+ * src/cloud/testing/opencodeGuards.ts, which the harness sets in place of a developer's own values): a real
+ * `opencode` reached by mistake then neither talks to OpenCode Zen nor updates itself. None is a secret; a model
+ * sign-in (`*_API_KEY`, `OPENCODE_AUTH_CONTENT`) is never passed.
  */
-export const WORKSPACE_ENV_PASSTHROUGH: readonly string[] = ['HALUGRAPH_AGENT_PATH', 'HLG_FAKE_NODE', 'HLG_FAKE_AGENT_LOG', 'HLG_FAKE_CLAUDE_VERSION', 'HLG_FAKE_CODEX_VERSION'];
+export const WORKSPACE_ENV_PASSTHROUGH: readonly string[] = [
+  'HALUGRAPH_AGENT_PATH',
+  'HLG_FAKE_NODE',
+  'HLG_FAKE_AGENT_LOG',
+  'HLG_FAKE_CLAUDE_VERSION',
+  'HLG_FAKE_CODEX_VERSION',
+  'HLG_FAKE_OPENCODE_VERSION',
+  'OPENCODE_DISABLE_AUTOUPDATE',
+  'OPENCODE_DISABLE_MODELS_FETCH',
+  'OPENCODE_CONFIG_CONTENT',
+];
 
 export interface LocalWsdOptions {
   config: CloudConfig;

@@ -1,8 +1,8 @@
 # Agent launcher (`src/ui/launcher`)
 
-"Start the compiler agent" (spec §11 *Agent launcher*, M5): the artist picks **Claude Code**, **Codex** or
-**Manual instructions**, presses **Start**, and the agent runs in a terminal tab of the app — no separate
-terminal window, no commands to copy.
+"Start the compiler agent" (spec §11 *Agent launcher*, M5): the artist picks **Claude Code**, **Codex**,
+*(OpenCode)* **OpenCode** or **Manual instructions**, presses **Start**, and the agent runs in a terminal tab of
+the app — no separate terminal window, no commands to copy.
 
 ## Where it shows
 
@@ -10,7 +10,7 @@ terminal window, no commands to copy.
 |---|---|
 | Agent panel (`panels/AgentPanel.tsx`) | the info column, `dense`, while no agent is connected, while a launch runs, and on **How to connect**; the presence card has **Open its terminal** when an agent terminal exists |
 | Welcome (`panels/WelcomePanel.tsx`) | the Agent section while no agent is connected (or a launch runs); a connected agent's box has **Open its terminal** |
-| Status bar (`layout/StatusBar.tsx`) | **Start agent** (no agent): a menu with Claude Code / Codex (their state; a ready one starts — or, already running in a tab, shows that tab —, a missing / outdated one opens the Agent panel on it) and *Manual instructions…*; during a launch *Starting Claude Code…* (click → its terminal) or *… did not start* (click → Agent panel). Terminals off → **Connect agent** (Agent panel) |
+| Status bar (`layout/StatusBar.tsx`) | **Start agent** (no agent): a menu with Claude Code / Codex / *(OpenCode)* OpenCode (the CLIs the server lists; their state; a ready one starts — or, already running in a tab, shows that tab —, a missing / outdated one opens the Agent panel on it) and *Manual instructions…*; during a launch *Starting Claude Code…* / *Starting OpenCode…* (click → its terminal) or *… did not start* (click → Agent panel). Terminals off → **Connect agent** (Agent panel) |
 | Tutorial step 10 (`tutorial/steps.ts`, id `agent`) | the Agent panel (spotlighted) shows the launcher; **Do it for me** = `quickStartAgent({ explain: true })` (when it cannot start by itself, a notification says why: not installed, needs an update, manual chosen, terminals off). Terminals off → the manual commands, as before |
 | Preview empty state (`panels/PreviewPanel.tsx`) | no agent: the launcher first, then **Compile** as the secondary button |
 
@@ -18,7 +18,7 @@ terminal window, no commands to copy.
 
 | file | what |
 |---|---|
-| `model.ts` | **pure**: options and labels, `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11), `parseAgentsAvailable` (defensive), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `halugraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, and `launchPhase` |
+| `model.ts` | **pure**: options and labels (`AGENT_CLIS` = claude, codex, opencode; `isAgentCli` / `isChoice` derived from the lists), `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11; *(OpenCode)* `npm i -g opencode-ai@latest` for both), `outdatedSentence` (per agent), `parseAgentsAvailable` (defensive; keeps `firstPrompt`), *(OpenCode)* `offeredChoices` (the options listed), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `halugraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, `launchPhase`, and OpenCode's texts `OPENCODE_MODEL_NOTE` / `OPENCODE_TYPE_PROMPT` (exact, for the docs tests) |
 | `state.ts` | zustand `useLauncher`: the CLIs found (`refreshAgents`, `useAgentsAvailable`), the per-project pick (`useLauncherChoice`, `chooseLauncherOption`), the launch in progress (`startAgent`, `dismissLaunch`, `quickStartAgent`), `openAgentTerminal`, `useAgentTerminals` |
 | `AgentLauncher.tsx` | `<AgentLauncher dense? />` (the card) and `<AgentTerminalButton />` |
 
@@ -27,24 +27,36 @@ terminal window, no commands to copy.
 * **Availability**: `api.agentsAvailable()` (`GET /api/agents/available`, with the terminal token). One request
   at a time; a result younger than 10 s is reused; re-checked when the window gets the focus back (the user
   may just have installed one) and with **Check again** — which sends `?refresh=1`, so the server looks again
-  instead of answering from its own ~10 s cache (a CLI installed a moment ago shows at once); gives up after 15 s. Never called while terminals
+  instead of answering from its own ~10 s cache (a CLI installed a moment ago shows at once); gives up after 15 s
+  (*Checking for the agents took too long.*). Never called while terminals
   are unavailable (the route answers 503). Each CLI: *Checking…*, *Ready · 2.1.285*, *Not installed*,
   *Needs an update · 0.1.…* or *Unknown — could not check* (Start stays possible: the server re-checks).
+* *(OpenCode)* **Which options**: all four (Claude Code, Codex, OpenCode, Manual) until the server's list has
+  loaded; then only the CLIs that list contains, plus Manual (`offeredChoices`) — an older server knows only
+  `claude` and `codex`, so it gets no OpenCode row (the arrow-key ring skips it, the status bar menu too). A
+  loaded list with nothing usable keeps every option.
 * **Missing / outdated**: the npm command to install / update (copyable), **Open a terminal** (a plain shell
   tab to paste it into: `openTerminal {}`), **Check again**, and the tip to restart halugraph from a new terminal
   window when it is still not found (worded without "PATH"). A server hint that says more
-  than the command is shown under it.
+  than the command is shown under it. The outdated sentence is per agent (`outdatedSentence`): Codex — *the old
+  2025 Codex … cannot follow AGENTS.md*; *(OpenCode)* — *This `opencode` (0.0.55) is an old or different
+  program, or its installation did not finish: halugraph cannot use it. Install OpenCode again in a terminal:*
+  (the archived Go `opencode`, a pre-1.0 OpenCode, or an npm install without its install script).
 * *(M7, spec §11.7)* **Ready, but not signed in** (hosted mode): a found, current CLI whose
   `AgentCliInfo.hint` is set (Codex without a login: "Sign in to Codex first: run `codex login --device-auth`
   in a terminal tab …") shows that hint above the Start button (text with `` `code` `` only — `<InlineCodeText>`, never Markdown: in
   the cloud the hint comes from the untrusted workspace; test id `launcher-sign-in`) with
-  **Open a terminal**; Start stays possible.
+  **Open a terminal**; Start stays possible. *(OpenCode, spec §11.6)* The same note carries OpenCode's hints,
+  locally too: no `opencode.json` in the project (`halugraph init .`), an OpenCode older than the checked
+  versions, no model set up (local: `/connect` / `opencode auth login`, then type the prompt; hosted: the sign-in
+  with a device code) — joined by the server in that order.
 * *(M7)* **The cloud session ended** (signed out, access removed, workspace stopped): Start is off and the card
   says why (`launcher-session-ended`, the session dialog's title); `startAgent` / `quickStartAgent` send nothing
   and show the session dialog again; `refreshAgents` checks nothing; the status bar has no **Start agent**.
 * **Choice**: remembered per project root (localStorage, per browser; *(M7)* per user in the cloud, `scopedKey`) as soon as it is picked, shared by all
-  placements. Before any pick: Claude Code if ready, else Codex if ready, else Claude Code (with its install
-  hint). Terminals unavailable → only the manual card, with `ProjectInfo.terminal.reason`.
+  placements. Before any pick: the first ready of Claude Code, Codex, OpenCode, else Claude Code (with its
+  install hint). A remembered CLI the server does not list (an older server) falls back the same way.
+  Terminals unavailable → only the manual card, with `ProjectInfo.terminal.reason`.
 * **Launch**: `startAgent(cli)` calls the terminal feature's `launchAgentTerminal(cli)` (`src/ui/terminal`:
   `POST /api/agents/launch`, opens + focuses the tab, reports a failure in a notification) and keeps its
   **explicit result**: the new session's id (`pending.terminalId`), or `failure: 'error'` — then the CLIs are
@@ -71,6 +83,10 @@ terminal window, no commands to copy.
   *(M6)* The same answer turns MCP on (the project settings approve the `halugraph` server; no second
   question in Claude Code 2.1.286 on Linux — whether every version skips Claude's *New MCP server found in
   this project* question is unverified, so `docs/user/terminal-and-agents.md` names the answer to give).
+  *(OpenCode)* OpenCode asks nothing (it loads `opencode.json` at once): the same slot carries its **model
+  note** (`OPENCODE_MODEL_NOTE`: set a model up once with /connect or `opencode auth login`; until halugraph sees
+  one it starts OpenCode without the first prompt; without one OpenCode uses a free OpenCode Zen trial model).
+  Look: `HubOutlined` (generic), accent `#5b8def`.
 * **Already connected**: a warning (a second agent would compete for the same work) and *Start another …*.
   A running agent terminal without a connected agent (e.g. after a page reload) is offered with **Open its
   terminal** before starting another; the one-click paths (status bar, **Do it for me**) show that tab
@@ -84,13 +100,18 @@ npx vitest run src/ui/launcher src/ui/panels src/ui/layout/StatusBar.test.tsx sr
 npx playwright test e2e/launcher.spec.ts --workers=3 --output <private dir>
 ```
 
-`model.test.ts` (pure, incl. a seeded LRU property test), `state.test.ts` (fetch through a fake
+`model.test.ts` (pure, incl. a seeded LRU property test; *(OpenCode)* order, install command, outdated
+sentences, `offeredChoices`, the fallback of a remembered unlisted CLI, the texts), `state.test.ts` (fetch through a fake
 `fetch` → the real API client, token header, `?refresh=1`, dedupe, freshness, focus, timeout, the launch
 request faked through `setTerminalDepsForTests` — its explicit result, refusal, busy, stale answers —,
-quick start), `AgentLauncher.test.tsx` (every state: checking, none found, Claude only, Codex outdated,
+quick start; *(OpenCode)* `firstPrompt` recorded, set or dropped by the launch answer (`AgentLaunchResponse.firstPrompt:
+false` = the line had no prompt: a model removed / set up just before Start), dropped by the re-check after the launch,
+kept afterwards),
+`AgentLauncher.test.tsx` (every state: checking, none found, Claude only, Codex outdated,
 both, check failed, launching / slow / exited / failed / connected, already connected, running terminal,
-terminals unavailable, keyboard). `e2e/launcher.spec.ts` drives the real server with fake `claude` /
-`codex` CLIs on its PATH (Linux and real Windows): start → connected, status bar, Preview, a refused launch
+terminals unavailable, keyboard; *(OpenCode)* four rows, the ring, an older server's list, the model note,
+missing / outdated, each server hint as text with code only, the type-the-prompt progress and its 25 s hint). `e2e/launcher.spec.ts` drives the real server with fake `claude` /
+`codex` / *(OpenCode)* `opencode` CLIs on its PATH (Linux and real Windows): start → connected, status bar, Preview, a refused launch
 (the real 8-terminal cap → fails at once, says why), **Check again** after installing a CLI (`?refresh=1`),
 outdated Codex, none installed, `--no-terminal`.
 

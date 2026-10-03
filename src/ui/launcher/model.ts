@@ -3,6 +3,11 @@
  * what state, the per-project remembered choice (localStorage, bounded), the install / update commands,
  * the defensive parse of `GET /api/agents/available`, and the phase of a launch in progress (derived
  * from `ServerState.terminals` + the agent presence, so every placement shows the same progress).
+ *
+ * *(OpenCode, spec §11.6)* Three CLIs: Claude Code, Codex, OpenCode (that order everywhere). A CLI the server's
+ * list does not contain (an older server knows only `claude` and `codex`) is not offered once the list has
+ * loaded (`offeredChoices`), and a remembered choice of it falls back to the automatic one. OpenCode's texts
+ * (`OPENCODE_MODEL_NOTE`, `OPENCODE_TYPE_PROMPT`, `outdatedSentence`) live here so the docs tests can pin them.
  */
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
 import { scopedKey } from '../state/storageScope';
@@ -10,12 +15,27 @@ import { scopedKey } from '../state/storageScope';
 /** What the launcher can start: an agent CLI in a terminal tab, or the manual instructions. */
 export type LauncherChoice = AgentCli | 'manual';
 
-export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex'];
-export const LAUNCHER_CHOICES: readonly LauncherChoice[] = ['claude', 'codex', 'manual'];
+export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex', 'opencode'];
+export const LAUNCHER_CHOICES: readonly LauncherChoice[] = [...AGENT_CLIS, 'manual'];
 
 /** The names artists see. */
-export const AGENT_LABEL: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const AGENT_LABEL: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 export const CHOICE_LABEL: Record<LauncherChoice, string> = { ...AGENT_LABEL, manual: 'Manual instructions' };
+
+/** One of the CLIs this UI knows (an own key of the list: never `constructor` & co.). */
+export const isAgentCli = (v: unknown): v is AgentCli => typeof v === 'string' && (AGENT_CLIS as readonly string[]).includes(v);
+/** One of the launcher's options. */
+export const isChoice = (v: unknown): v is LauncherChoice => typeof v === 'string' && (LAUNCHER_CHOICES as readonly string[]).includes(v);
+
+/**
+ * *(OpenCode, spec §11.6)* The note in the trust-note slot for OpenCode (under Start, in the progress, the docs):
+ * OpenCode asks no trust question, but it needs a model. `**…**` and `` `…` `` are rendered (bold lead, code).
+ */
+export const OPENCODE_MODEL_NOTE =
+  '**Before the first start:** OpenCode asks no question, but it needs a model. Set one up once: type /connect in OpenCode, or run `opencode auth login` in a terminal tab. Until halugraph sees one, it starts OpenCode without the first prompt. Without a model of yours, OpenCode quietly uses a free trial model of OpenCode Zen, whose makers say they use this time to collect feedback and improve the model.';
+
+/** *(OpenCode)* The launch progress when OpenCode started without the first prompt (`AgentCliInfo.firstPrompt: false`); the prompt follows, with a copy button. */
+export const OPENCODE_TYPE_PROMPT = 'OpenCode started without the first prompt. Set up a model in it (type /connect), then type:';
 
 // ---------------------------------------------------------------------------
 // Terminals
@@ -56,10 +76,27 @@ export function cliStatus(info: AgentCliInfo | undefined, loading: boolean): Cli
  */
 export function installCommand(id: AgentCli, status: 'missing' | 'outdated'): string {
   if (id === 'codex') return 'npm i -g @openai/codex@latest';
+  // *(OpenCode)* npm runs its install script, which picks the platform's program (not pnpm, not --ignore-scripts)
+  if (id === 'opencode') return 'npm i -g opencode-ai@latest';
   return status === 'outdated' ? 'npm install -g @anthropic-ai/claude-code@latest' : 'npm install -g @anthropic-ai/claude-code';
 }
 
-const isAgentCli = (v: unknown): v is AgentCli => v === 'claude' || v === 'codex';
+/**
+ * What the launcher says about an outdated CLI, before the update command (spec §11.6 Launcher UI). Codex: the
+ * 2025 TypeScript CLI; *(OpenCode)* `opencode` 0.x — a pre-1.0 OpenCode or the archived Go program of that name —
+ * or an install without its install script. `` `…` `` is shown as code.
+ */
+export function outdatedSentence(id: AgentCli, version?: string): string {
+  const v = version?.trim() ? ` (${version.trim()})` : '';
+  switch (id) {
+    case 'codex':
+      return `This is the old 2025 Codex${v}: it cannot follow AGENTS.md. Update it in a terminal:`;
+    case 'opencode':
+      return `This \`opencode\`${v} is an old or different program, or its installation did not finish: halugraph cannot use it. Install OpenCode again in a terminal:`;
+    default:
+      return `This ${AGENT_LABEL[id] ?? 'agent'}${v} is too old for halugraph. Update it in a terminal:`;
+  }
+}
 
 /** The body of `GET /api/agents/available`, checked field by field (unknown ids and bad fields dropped). */
 export function parseAgentsAvailable(body: unknown): AgentCliInfo[] {
@@ -75,6 +112,7 @@ export function parseAgentsAvailable(body: unknown): AgentCliInfo[] {
     if (typeof r.path === 'string') info.path = r.path;
     if (typeof r.outdated === 'boolean') info.outdated = r.outdated;
     if (typeof r.hint === 'string') info.hint = r.hint;
+    if (typeof r.firstPrompt === 'boolean') info.firstPrompt = r.firstPrompt;
     byId.set(r.id, info);
   }
   return AGENT_CLIS.flatMap((id) => {
@@ -84,13 +122,25 @@ export function parseAgentsAvailable(body: unknown): AgentCliInfo[] {
 }
 
 /**
+ * *(OpenCode)* The options the launcher lists, in its order: every one until the server's list has loaded
+ * (`loaded`: a check succeeded at least once); then only the CLIs that list contains, and Manual. An older server
+ * knows only `claude` and `codex`, so it gets no OpenCode row. A loaded list with nothing usable in it (empty)
+ * keeps every option rather than leave Manual alone (their states then read "Unknown").
+ */
+export function offeredChoices(agents: readonly AgentCliInfo[] | null, loaded: boolean): LauncherChoice[] {
+  if (!loaded || !agents || agents.length === 0) return [...LAUNCHER_CHOICES];
+  return LAUNCHER_CHOICES.filter((c) => c === 'manual' || agents.some((a) => a.id === c));
+}
+
+/**
  * The option selected before the user picks one: Manual when terminals are off; else the remembered
- * choice (a remembered CLI that is missing now shows its install hint); else the first ready CLI
- * (Claude Code, then Codex); else Claude Code (with its install hint once the check is done).
+ * choice (a remembered CLI that is missing now shows its install hint; *(OpenCode)* one the server does not
+ * list at all — an older server — is not offered and falls back); else the first ready CLI (Claude Code, then
+ * Codex, then OpenCode); else Claude Code (with its install hint once the check is done).
  */
 export function autoChoice(remembered: LauncherChoice | null, agents: readonly AgentCliInfo[] | null, terminalsAvailable: boolean): LauncherChoice {
   if (!terminalsAvailable) return 'manual';
-  if (remembered) return remembered;
+  if (remembered && offeredChoices(agents, agents !== null).includes(remembered)) return remembered;
   const ready = AGENT_CLIS.find((id) => cliStatus(agents?.find((a) => a.id === id), false) === 'ready');
   return ready ?? 'claude';
 }
@@ -134,8 +184,6 @@ function defaultStorage(): StorageLike | null {
     return null;
   }
 }
-
-const isChoice = (v: unknown): v is LauncherChoice => v === 'claude' || v === 'codex' || v === 'manual';
 
 /** `[root, choice]` pairs, least recently chosen first (an array: object keys would reorder "123"). */
 function readEntries(storage: StorageLike | null): [string, LauncherChoice][] {
@@ -186,6 +234,12 @@ export interface LaunchPending {
   startedAt: number;
   /** Terminal ids that existed before the launch (so the new one can be told apart). */
   knownIds: readonly string[];
+  /**
+   * *(OpenCode)* false: the launch line carries no first prompt (`AgentCliInfo.firstPrompt` at Start; checked
+   * once more right after the launch, as the server checks again at launch time) — the progress says what to
+   * type. Absent: it does.
+   */
+  firstPrompt?: false;
   /** An agent was already connected when the launch started (its hello cannot be told apart). */
   wasConnected: boolean;
   /** ms when the terminal feature's launch request finished (success or not); unset while it runs. */

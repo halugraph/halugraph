@@ -13,6 +13,7 @@ import { CLAUDE_BACKGROUND_CAP_S } from './mcp/waitCaps';
 import {
   CLIENT,
   MCP_PROCESS_NOTE,
+  OPENCODE_WAIT,
   agentFamily,
   mcpCall,
   mcpServerInstructions,
@@ -345,6 +346,14 @@ describe('hello instructions', () => {
     for (const other of [undefined, '', '   ', 'test', 'Aider', 'Claudette', 'codexy']) expect(agentFamily(other), String(other)).toBe('unknown');
   });
 
+  it('(OpenCode) agentFamily: "OpenCode" (AGENTS.md §1) is its own family, whole words, any case; two families named → unknown', () => {
+    for (const name of ['OpenCode', 'opencode', 'OPENCODE', ' OpenCode ', 'Fake OpenCode', 'opencode-ai', 'OpenCode 1.18.34']) expect(agentFamily(name), name).toBe('opencode');
+    for (const name of ['OpenCode (Claude Sonnet)', 'Codex via OpenCode', 'Claude Code + Codex', 'opencodex', 'open code', 'OpenCoder']) expect(agentFamily(name), name).toBe('unknown');
+    // the other families are unchanged
+    for (const name of ['Claude Code', 'Fake Claude Code', 'claude']) expect(agentFamily(name), name).toBe('claude');
+    for (const name of ['Codex', 'Fake Codex', 'OpenAI Codex']) expect(agentFamily(name), name).toBe('codex');
+  });
+
   it('(M5) Claude Code: wait with the Bash tool timeout 600000 ms; nothing about Codex', () => {
     const text = helloInstructions({ project, pendingEvents: 0, agentName: 'Claude Code' });
     expect(text).toContain(`${CLIENT} wait   (Bash tool timeout 600000 ms)`);
@@ -370,6 +379,46 @@ describe('hello instructions', () => {
     }
   });
 
+  it('(OpenCode) OpenCode: wait with its bash tool timeout at 600000 ms (its tool is called bash); nothing about Codex', () => {
+    for (const agentName of ['OpenCode', 'Fake OpenCode']) {
+      const lines = helloInstructions({ project, pendingEvents: 0, agentName }).split('\n');
+      expect(lines.filter((l) => l.startsWith('2. ')), agentName).toEqual([`2. ${CLIENT} wait   (bash tool timeout 600000 ms)`]);
+      expect(OPENCODE_WAIT).toBe(`${CLIENT} wait   (bash tool timeout 600000 ms)`); // the spec's constant, exact
+      const text = lines.join('\n');
+      expect(text, agentName).not.toMatch(/codex|--timeout 280|Other tools/i);
+      expect(text, agentName).not.toContain('Bash tool');
+    }
+  });
+
+  it('(OpenCode) every other line of the hello text is the Claude Code one (only step 2 differs), with and without pending events and dialogs', () => {
+    for (const extra of [{ pendingEvents: 0 }, { pendingEvents: 2, openDialogs: 1 }]) {
+      const claude = helloInstructions({ project, ...extra, agentName: 'Claude Code' }).split('\n');
+      const opencode = helloInstructions({ project, ...extra, agentName: 'OpenCode' }).split('\n');
+      expect(opencode).toHaveLength(claude.length);
+      const differ = claude.map((l, i) => (l === opencode[i] ? -1 : i)).filter((i) => i >= 0);
+      expect(differ.map((i) => claude[i].slice(0, 3))).toEqual(['2. ']);
+    }
+  });
+
+  it('(OpenCode) the timeout event: wait again with the bash tool timeout — exactly; the Claude Code, Codex and unknown texts are byte for byte what they were', () => {
+    expect(timeoutInstructions('OpenCode')).toBe(`Nothing happened. Call ${CLIENT} wait again right now (bash tool timeout 600000 ms). Do not change your status and do not log anything.`);
+    expect(timeoutInstructions('Fake OpenCode')).toBe(timeoutInstructions('OpenCode'));
+    expect(timeoutInstructions('Claude Code')).toBe(`Nothing happened. Call ${CLIENT} wait again right now (Bash tool timeout 600000 ms). Do not change your status and do not log anything.`);
+    expect(timeoutInstructions('Codex')).toBe(
+      `Nothing happened. Call ${CLIENT} wait --timeout 280 again right now; when it comes back as "Process running with session ID N", keep polling that session until it exits — never start a second wait (AGENTS.md §12). Do not change your status and do not log anything.`,
+    );
+    for (const other of [undefined, 'Aider', 'OpenCode (Claude Sonnet)']) {
+      expect(timeoutInstructions(other), String(other)).toBe(`Nothing happened. Call ${CLIENT} wait again right now, the same way as before (the same tool timeout and --timeout). Do not change your status and do not log anything.`);
+    }
+  });
+
+  it('(OpenCode) an agent that names itself otherwise gets the unknown-agent rules (an older AGENTS.md has no OpenCode hello name)', () => {
+    const text = helloInstructions({ project, pendingEvents: 0, agentName: 'OpenCode (Claude Sonnet)' });
+    expect(text).toBe(helloInstructions({ project, pendingEvents: 0 }));
+    expect(text).toMatch(/Claude Code[^\n]*600000/);
+    expect(text).toContain('Other tools: wait --timeout a little below');
+  });
+
   it('mentions pending events and open dialogs', () => {
     const text = helloInstructions({ project, pendingEvents: 3, openDialogs: 2 });
     expect(text).toContain('3 events');
@@ -387,6 +436,8 @@ describe('(M5) agent-aware instructions reach the agent (server wiring)', () => 
       expect((await b.wait(0).promise).instructions).toContain(`${CLIENT} wait --timeout 280`);
       b.hello('Claude Code');
       expect((await b.wait(0).promise).instructions).toContain('600000');
+      b.hello('OpenCode');
+      expect((await b.wait(0).promise).instructions).toBe(timeoutInstructions('OpenCode'));
     } finally {
       b.dispose();
     }
@@ -408,6 +459,11 @@ describe('(M5) agent-aware instructions reach the agent (server wiring)', () => 
       expect(codex).not.toContain('600000');
       expect(await hello({})).toContain(`${CLIENT} wait --timeout 280`); // still Codex
       expect(await hello({ name: 'Claude Code' })).toContain(`${CLIENT} wait   (Bash tool timeout 600000 ms)`);
+      // *(OpenCode)* AGENTS.md §1: hello --name OpenCode
+      const opencode = await hello({ name: 'OpenCode' });
+      expect(opencode).toContain(`2. ${CLIENT} wait   (bash tool timeout 600000 ms)`);
+      expect(opencode).not.toContain('--timeout 280');
+      expect(await hello({})).toContain('(bash tool timeout 600000 ms)'); // still OpenCode
     } finally {
       await s.close();
       if (saved === undefined) delete process.env.HALUGRAPH_HOME;
@@ -494,6 +550,8 @@ describe('(M6) the mcp dialect: the same steps, named as MCP tool calls', () => 
     expect(cancel).toContain('via list_events');
     // the server caps the wait per client: no agent-specific waiting rules
     expect(timeoutInstructions('Codex', { dialect: 'mcp' })).toBe(timeoutInstructions('Claude Code', { dialect: 'mcp' }));
+    expect(timeoutInstructions('OpenCode', { dialect: 'mcp' })).toBe(timeoutInstructions('Claude Code', { dialect: 'mcp' })); // *(OpenCode)*
+    expect(helloInstructions({ project, pendingEvents: 1, openDialogs: 2, agentName: 'OpenCode', dialect: 'mcp' })).toBe(helloInstructions({ project, pendingEvents: 1, openDialogs: 2, agentName: 'Codex', dialect: 'mcp' }));
     expect(timeoutInstructions(undefined, { dialect: 'mcp' })).toMatch(/^Nothing happened\. Call wait_for_event again right now/);
     expect(shutdownInstructions({ dialect: 'mcp' })).toContain('do not call wait_for_event again');
     const hello = helloInstructions({ project, pendingEvents: 1, openDialogs: 2, agentName: 'Codex', dialect: 'mcp' });
@@ -1037,7 +1095,7 @@ describe('fan-out and test speed: the compile text carries both guidelines', () 
   const fanOutLines = (dialect: 'cli' | 'mcp') => [
     `   Big or heavy work (about 15 or more new or changed modules, or a small or dense graph with 3 or more new or changed heavy nodes: shaders, 3D scenes, audio engines, drum machines, state-machine directors; count from your reuse decisions, with a previous compile from the diff of step 5) that splits cleanly? Offer subagents (process/compile.md Step 4) unless agents/memory.md (User preferences) already holds the artist's answer: ask with ${ASK[dialect]} and write the answer there; no answer in time (pending): one by one this time, and write a later answer there for next time. Not when the pieces need constant coordination or the work is small; if you cannot start subagents (Codex), write the modules one by one without asking.`,
     "   Split by subgraph first (one per subagent), then by groups of heavy nodes of a similar kind; nodes coupled through shared state or a hand-made protocol (a director and what it drives) stay together, with you or in one subagent. Dense wiring is no obstacle: modules meet only at their ports, and you write every wiring file, main.ts and app/package.json; before you start them, write in the plan what every port that crosses between pieces carries (its kind and Outputs type, process/compile.md §6).",
-    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (no ${dialect === 'cli' ? `${CLIENT} commands` : 'halugraph tools'}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work and peek at ${EVENTS[dialect]} (on a cancel, stop them first); when all have reported back, type-check and build as usual.`,
+    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (no ${dialect === 'cli' ? `${CLIENT} commands` : 'halugraph tools'}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work and peek at ${EVENTS[dialect]} (on a cancel, stop them first) — OpenCode: its subagents run in the foreground only, so start them all in one message and post an update before you start them and when they are back; when all have reported back, type-check and build as usual.`,
   ];
   /** The hosted step 9's second line — the same in both dialects. */
   const TEST_LIGHT =
@@ -1093,9 +1151,14 @@ describe('fan-out and test speed: the compile text carries both guidelines', () 
       'when all have reported back, type-check and build as usual',
       'Not when the pieces need constant coordination or the work is small',
       'if you cannot start subagents (Codex), write the modules one by one without asking',
+      // (OpenCode, review) its task tool fails `background: true` without an experimental flag (tool/task.ts): every
+      // compile text says so next to the background rule, as process/compile.md Step 4 does
+      'OpenCode: its subagents run in the foreground only, so start them all in one message and post an update before you start them and when they are back',
     ]) {
       expect(text, needle).toContain(needle);
     }
+    // the same clause in the MCP text (it names an agent, never the client)
+    expect(fanOutLines('mcp').join('\n')).toContain('OpenCode: its subagents run in the foreground only');
     expect(text).not.toContain('whose types the plan fixes');
   });
 

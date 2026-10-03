@@ -602,7 +602,8 @@ export class TerminalManager extends EventEmitter {
       throw new StoreError(409, `too many terminals (${running} running; at most ${this.maxSessions})`, 'Close a terminal tab (or exit its shell) and try again.');
     }
     const platform = this.opts.platform ?? process.platform;
-    const env = terminalEnv(this.opts.env?.() ?? process.env, shell, { url: this.opts.url(), root: this.opts.root }, platform);
+    // (OpenCode) the Git Bash for OPENCODE_GIT_BASH_PATH is looked up with the same file check as the shell
+    const env = terminalEnv(this.opts.env?.() ?? process.env, shell, { url: this.opts.url(), root: this.opts.root }, platform, this.opts.shellSystem?.exists);
     const pty = backend.spawn(shell.file, shell.args, { cols, rows, cwd: this.opts.root, env });
     const id = `t${++this.counter}-${crypto.randomBytes(3).toString('hex')}`;
     const kind = opts.kind ?? 'shell';

@@ -40,6 +40,13 @@
  *   --probe-previews       after `compile_done`: `project_info`, then GET `<hosted.localPreviewBaseUrl>latest/`
  *                          and `<previewBaseUrl>latest/` as curl would (no Fetch Metadata, no cookie; a
  *                          `*.localhost` name on 127.0.0.1) → one `probe` step each (spec §13.7 Preview access)
+ *   --late-cancel          *(OpenCode)* ~300 ms after every tool call's answer (a result or an error), send a
+ *                          `notifications/cancelled` for that finished call, as OpenCode 1.18.34 does (measured; the
+ *                          server must ignore it: nothing re-queued, no answer turned into an event)
+ *   --placeholder-prompts  *(OpenCode)* `prompts/list`, then `prompts/get` of every prompt with each argument set to
+ *                          its positional placeholder (`{"compile_id": "$1"}`) — before `hello` and again between the
+ *                          first two waits, as OpenCode's TUI reads its commands (spec §6.5 placeholder arguments)
+ *   --no-hello-name        `hello {}` without a name: the server names the agent from `clientInfo` (OpenCode → "OpenCode")
  *   --on-shutdown resume|exit   what a `shutdown` event does [default resume]
  *   --max-events N         stop after handling N events (timeouts not counted) [default: never]
  *   --log FILE             also append the JSON lines to FILE [HLG_MCP_AGENT_LOG]
@@ -47,6 +54,8 @@
  * Output: one JSON object per line on stdout, `{"t": <seconds since start>, "step": "...", …}` — `started`,
  * `relay` (its pid, as soon as it runs: the driver records it for the e2e leftover guard),
  * `connected` (server info, negotiated version, capabilities, instructions), `tools` (names), `hello`,
+ * *(OpenCode)* `prompts` (`when`: `start` / `between waits`, the names) and `prompt` (`when`, `name`, `arguments`,
+ * `firstLine`, `text`), `late-cancel` (`tool`, `requestId`, `afterMs`: since its answer),
  * `event`, `called` (every tool call: tool, arguments, `structuredContent`, `isError`, and for images
  * `images: [{mimeType, bytes, sha256}]`), `call-error` (a JSON-RPC error: code, message), `progress`,
  * `list_changed`, `build` (the file written; `extras` with --build-extras), `probe` (--probe-previews: `which`
@@ -78,6 +87,8 @@ const DEFAULT_RELAY = 'tools/cmd/halugraph-mcp.mjs';
 const NOT_RUNNING = -32000;
 /** Longest blocking call we expect (a wait / an ask) + slack; the client's own default is only 60 s. */
 const LONG_CALL_MS = 3_700_000;
+/** *(OpenCode)* How long after a tool call's answer OpenCode sends its late `notifications/cancelled` (measured ~0.3 s). */
+const LATE_CANCEL_MS = 300;
 
 // ---------------------------------------------------------------------------------------------------------
 // options
@@ -106,6 +117,9 @@ function parseArgs(argv, env) {
     attachments: false,
     buildExtras: false,
     probePreviews: false,
+    lateCancel: false,
+    placeholderPrompts: false,
+    helloName: true,
     onShutdown: 'resume',
     maxEvents: Infinity,
     log: env.HLG_MCP_AGENT_LOG || undefined,
@@ -173,6 +187,15 @@ function parseArgs(argv, env) {
       case '--probe-previews':
         o.probePreviews = true;
         break;
+      case '--late-cancel':
+        o.lateCancel = true;
+        break;
+      case '--placeholder-prompts':
+        o.placeholderPrompts = true;
+        break;
+      case '--no-hello-name':
+        o.helloName = false;
+        break;
       case '--on-shutdown':
         o.onShutdown = value();
         if (o.onShutdown !== 'resume' && o.onShutdown !== 'exit') usage(`--on-shutdown must be resume or exit, got "${o.onShutdown}"`);
@@ -226,11 +249,15 @@ let stopping = null;
 const abort = new AbortController();
 let client = null;
 let listChangedWaiters = [];
+/** *(OpenCode)* `--late-cancel` timers not fired yet (a stopping agent sends no more). */
+const lateCancels = new Set();
 
 /** Stop once: abort the calls in flight, close the client (ends the relay's stdin), exit with `code`. */
 function stop(reason, code = 0) {
   if (stopping) return stopping;
   out('stopping', { reason });
+  for (const t of lateCancels) clearTimeout(t);
+  lateCancels.clear();
   abort.abort(new Error(`stopping: ${reason}`));
   for (const w of listChangedWaiters) w(false);
   listChangedWaiters = [];
@@ -310,6 +337,54 @@ async function call(name, args = {}) {
       if (info.code !== NOT_RUNNING) throw err;
       if (!(await nextListChanged())) throw err;
     }
+  }
+}
+
+/**
+ * *(OpenCode)* `--late-cancel` at the transport: remember the id of every outgoing `tools/call`; ~300 ms after its
+ * answer arrives, send `notifications/cancelled` for it — what OpenCode 1.18.34 does after every call. Called once
+ * the client is connected (the client sets the transport's `onmessage` in `connect`).
+ */
+function lateCancelAfterEveryCall(transport) {
+  const pending = new Map(); // request id → tool name
+  const send = transport.send.bind(transport);
+  transport.send = (message, ...rest) => {
+    if (message?.method === 'tools/call' && message.id !== undefined) pending.set(message.id, String(message.params?.name ?? ''));
+    return send(message, ...rest);
+  };
+  const receive = transport.onmessage;
+  transport.onmessage = (message, ...rest) => {
+    if (message && message.id !== undefined && pending.has(message.id) && ('result' in message || 'error' in message)) {
+      const tool = pending.get(message.id);
+      pending.delete(message.id);
+      const answeredAt = performance.now();
+      const timer = setTimeout(() => {
+        lateCancels.delete(timer);
+        if (stopping) return;
+        send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: message.id, reason: 'late cancel after the result (OpenCode)' } }).then(
+          () => out('late-cancel', { tool, requestId: message.id, afterMs: Math.round(performance.now() - answeredAt) }),
+          (err) => out('late-cancel-error', { tool, requestId: message.id, ...errorInfo(err) }),
+        );
+      }, LATE_CANCEL_MS);
+      lateCancels.add(timer);
+    }
+    return receive?.(message, ...rest);
+  };
+}
+
+/**
+ * *(OpenCode)* `--placeholder-prompts`: what OpenCode's TUI does when it reads its commands — `prompts/list`, then
+ * `prompts/get` of each prompt with every argument set to its positional placeholder (`$1`, `$2`, …), never what the
+ * user typed (OpenCode substitutes that later).
+ */
+async function fetchPlaceholderPrompts(when) {
+  const { prompts } = await client.listPrompts(undefined, { signal: abort.signal, cacheMode: 'bypass' });
+  out('prompts', { when, names: prompts.map((p) => p.name) });
+  for (const p of prompts) {
+    const args = Object.fromEntries((p.arguments ?? []).map((a, i) => [a.name, `$${i + 1}`]));
+    const r = await client.getPrompt({ name: p.name, arguments: args }, { signal: abort.signal });
+    const text = (r.messages ?? []).map((m) => (m?.content?.type === 'text' ? m.content.text : '')).join('\n');
+    out('prompt', { when, name: p.name, arguments: args, firstLine: text.split('\n')[0], text });
   }
 }
 
@@ -507,15 +582,19 @@ async function main() {
     instructions: client.getInstructions?.() ?? null,
   });
   out('tools', { names: (await client.listTools({}, { signal: abort.signal })).tools.map((t) => t.name) });
+  if (opts.lateCancel) lateCancelAfterEveryCall(transport);
+  if (opts.placeholderPrompts) await fetchPlaceholderPrompts('start');
 
-  await call('hello', { name: opts.name });
+  await call('hello', opts.helloName ? { name: opts.name } : {});
 
   let handled = 0;
+  let waits = 0;
   while (!stopping) {
     // "not running" is retried inside call() (once the relay announces halugraph again); anything else is fatal
     let event = sc(await call('wait_for_event', opts.waitTimeout !== undefined ? { timeout_s: opts.waitTimeout } : {}));
     if (event.event && typeof event.event === 'object' && !event.type) event = event.event;
     out('event', { event });
+    if (opts.placeholderPrompts && ++waits === 1) await fetchPlaceholderPrompts('between waits');
     switch (event.type) {
       case 'timeout':
         continue;
@@ -534,7 +613,7 @@ async function main() {
         // once the relay says halugraph is back (tools/list_changed after its replayed handshake) it
         // greets again, as an agent asked to "Read AGENTS.md and strictly follow it." again would
         if (!(await nextListChanged())) return;
-        await call('hello', { name: opts.name });
+        await call('hello', opts.helloName ? { name: opts.name } : {});
         continue;
       default:
         // answer / cancel: nothing to do in a fake

@@ -21,6 +21,7 @@
  */
 import type { DockviewApi, IDockviewPanel } from 'dockview-react';
 import { create } from 'zustand';
+import type { AgentLaunchResponse } from '../../shared/api';
 import type { AgentCli, ServerState, TerminalInfo, TerminalShellKind } from '../../shared/types';
 import { api as defaultApi, ApiRequestError, type ApiClient } from '../api/client';
 import { refuseAfterSessionEnd } from '../cloud/session';
@@ -34,7 +35,16 @@ import { getDockApi, workbench } from '../state/workbench';
 import { readTerminalToken } from './token';
 
 /** Agent CLI display names. */
-export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+
+/**
+ * The display name of an agent CLI, or null for an id this UI does not know (*(OpenCode)* the contract may
+ * gain CLIs: a newer server's agent terminal shows as a plain agent terminal; own keys only — never
+ * `constructor` & co.).
+ */
+export function agentName(agent: string | undefined): string | null {
+  return agent !== undefined && Object.hasOwn(AGENT_NAMES, agent) ? AGENT_NAMES[agent as AgentCli] : null;
+}
 
 /** Why a terminal request was refused when the page carries no terminal token. */
 export const NO_TOKEN_HINT =
@@ -218,8 +228,9 @@ function terminalPanels(api: DockviewApi): IDockviewPanel[] {
  */
 export function displayTitle(info: Pick<TerminalInfo, 'title' | 'kind' | 'agent'>): string {
   const raw = info.title.trim();
-  if (info.kind === 'agent' && info.agent && (!raw || raw === info.agent)) return AGENT_NAMES[info.agent];
-  if (!raw) return 'Terminal';
+  const name = info.kind === 'agent' ? agentName(info.agent) : null;
+  if (name && (!raw || raw === info.agent)) return name;
+  if (!raw) return info.kind === 'agent' ? 'Agent' : 'Terminal';
   const path = /^(?:(?:MINGW(?:32|64)|MSYS|UCRT64|CLANG(?:32|64|ARM64)):)?((?:[A-Za-z]:)?[\\/].*)$/.exec(raw);
   if (!path) return raw;
   const parts = path[1].split(/[\\/]+/).filter(Boolean);
@@ -386,9 +397,21 @@ export function newTerminal(opts: { shell?: TerminalShellKind; nextTo?: string }
   );
 }
 
-/** Start an agent CLI in a new terminal (the launcher's `openTerminal {agent}`). */
-export function launchAgentTerminal(agent: AgentCli, nextTo?: string): Promise<TerminalInfo | null> {
-  return createSession(async (size) => (await deps.api.launchAgent({ agent, ...size })).terminal, `Start ${AGENT_NAMES[agent]}`, nextTo);
+/**
+ * Start an agent CLI in a new terminal (the launcher's `openTerminal {agent}`). `onAnswer` gets the server's answer
+ * (*(OpenCode)* its `firstPrompt: false` says the line had no first prompt).
+ */
+export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?: (answer: AgentLaunchResponse) => void): Promise<TerminalInfo | null> {
+  const name = agentName(agent);
+  return createSession(
+    async (size) => {
+      const answer = await deps.api.launchAgent({ agent, ...size });
+      onAnswer?.(answer);
+      return answer.terminal;
+    },
+    name ? `Start ${name}` : 'Start the agent',
+    nextTo,
+  );
 }
 
 /** Show (activate + focus) a session's tab; false when the session does not exist. */
@@ -450,7 +473,8 @@ function leaveTerminal(api: DockviewApi): void {
 /** Ask before ending a running session; true = go ahead. */
 async function confirmClose(info: TerminalInfo | undefined): Promise<boolean> {
   if (!info?.running) return true;
-  const what = info.kind === 'agent' && info.agent ? `${AGENT_NAMES[info.agent]} is still running in **${titleOf(info)}**` : `**${titleOf(info)}** is still running`;
+  const name = info.kind === 'agent' ? agentName(info.agent) : null;
+  const what = name ? `${name} is still running in **${titleOf(info)}**` : `**${titleOf(info)}** is still running`;
   const action = await deps.confirm({
     title: 'Close terminal?',
     markdown: `${what}. Closing the terminal ends it and everything started in it.`,

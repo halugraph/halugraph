@@ -919,6 +919,20 @@ describe('(M6) event texts per dialect', () => {
     expect(b.inDialect(shutdown, 'mcp').instructions).toContain("'/home/a b'");
   });
 
+  it('(OpenCode) a CLI hello --name OpenCode: the timeout event tells it to wait with its bash tool timeout (600000 ms); a blank hello keeps it', async () => {
+    const b = make();
+    b.hello('OpenCode');
+    const timeout = await b.wait(0).promise;
+    expect(timeout.instructions).toBe('Nothing happened. Call tools/cmd/halugraph-client wait again right now (bash tool timeout 600000 ms). Do not change your status and do not log anything.');
+    expect(b.inDialect(timeout, 'mcp').instructions).toMatch(/^Nothing happened\. Call wait_for_event again/);
+    b.hello();
+    expect((await b.wait(0).promise).instructions).toContain('(bash tool timeout 600000 ms)');
+    b.hello('Codex');
+    expect((await b.wait(0).promise).instructions).toContain('tools/cmd/halugraph-client wait --timeout 280');
+    b.hello('Fake OpenCode'); // the e2e fake's name
+    expect((await b.wait(0).promise).instructions).toContain('(bash tool timeout 600000 ms)');
+  });
+
   it('noEvent(): what a wait that ends without an event returns — a fresh timeout event (shutdown once shut down) — touching neither the queue nor the presence', async () => {
     const b = make();
     b.hello('Codex');

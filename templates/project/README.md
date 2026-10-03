@@ -3,9 +3,9 @@
 {{PROJECT_DESCRIPTION}}
 
 This folder is a **halugraph project**: you build a web app by patching nodes into graphs — like VVVV or
-plugdata — and describing in plain words what each node should do. An AI agent (Claude Code or Codex) is
-the compiler: it reads your graph and writes a real single-page web app, which you try right away in the
-Preview.
+plugdata — and describing in plain words what each node should do. An AI agent (Claude Code, Codex or
+OpenCode) is the compiler: it reads your graph and writes a real single-page web app, which you try right away
+in the Preview.
 
 ## Start working
 
@@ -17,17 +17,18 @@ Preview.
    ```
 
 2. **Start the agent.** In the editor, **Start agent** (Agent panel or status bar) opens a terminal tab
-   running Claude Code or Codex for you. Or start it yourself in a second terminal, in this folder:
+   running Claude Code, Codex or OpenCode for you. Or start it yourself in a second terminal, in this folder:
 
    ```bash
-   claude          # or: codex
+   claude          # or: codex, opencode
    ```
 
    and tell it: **Read AGENTS.md and strictly follow it.**
    The agent then waits for work; its status shows in the editor (bottom bar and Agent panel). You
    don't need to watch its terminal. The first time, Claude Code and Codex ask whether you trust this
    folder — answer yes: that turns on this folder's settings (`.claude/`, `.codex/`, `.mcp.json`), which let
-   the agent reach halugraph directly.
+   the agent reach halugraph directly. OpenCode asks no trust question but needs a model (`opencode auth login`,
+   or `/connect` inside OpenCode); it reads this folder's `opencode.json` at once.
 
 3. **Patch → save → compile.** Edit a graph, press **Ctrl+S** to save (every save is a git commit you
    can go back to), press **F5** to compile. The result appears in the **Preview** panel and at
@@ -48,10 +49,11 @@ built-in sound).
 | `agents/` | the agent's workspace: memory, notes, every compile and its build | the agent |
 | `agents/compiles/build/` | built apps, one folder per compile, `latest/` = the newest | the agent + halugraph |
 | `process/` | the procedures the agent follows (how to compile, review, write node types) | read it; change it to change how the agent works |
-| `tools/` | the agent's connection to halugraph — its command-line client and the MCP server Claude Code and Codex start (`tools/cmd/`) — and their docs (`tools/doc/`) | halugraph |
+| `tools/` | the agent's connection to halugraph — its command-line client and the MCP server Claude Code, Codex and OpenCode start (`tools/cmd/`) — and their docs (`tools/doc/`) | halugraph |
 | `util/` | files of the running halugraph server | halugraph |
 | `AGENTS.md` | the agent's operating manual | you, if you want different agent behaviour |
 | `.claude/`, `.codex/`, `.mcp.json` | settings for Claude Code and Codex in this folder (which commands the agent may run without asking, and how it connects to halugraph) | you, if you want to change them |
+| `opencode.json` | settings for OpenCode in this folder: how it connects to halugraph, which commands and edits run without asking (the rest asks; tools of your other MCP servers stay allowed, as everywhere in OpenCode) | you, if you want to change them |
 | `.hlg` | marks this folder as a halugraph project (name, description, main graph) | halugraph (e.g. “Set as main graph” in the editor) |
 
 ## Good to know
@@ -69,8 +71,8 @@ built-in sound).
   project with one file per node).
 - Sound, microphone, camera and MIDI need a click and/or permission in the browser — the apps ask for
   them when needed.
-- **On Windows** the agent needs Git for Windows (Claude Code runs the procedures in Git Bash, its
-  Bash tool) and Python 3.8 or newer (python.org — tick *Add python.exe to PATH*). The project's `.gitattributes`
+- **On Windows** the agent needs Git for Windows (Claude Code and OpenCode run the procedures in Git Bash,
+  their Bash tool) and Python 3.8 or newer (python.org — tick *Add python.exe to PATH*). The project's `.gitattributes`
   keeps every file's line endings the same on Windows, macOS and Linux.
 
 Created with halugraph {{HALUGRAPH_VERSION}} on {{CREATED}}.

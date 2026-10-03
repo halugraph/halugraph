@@ -33,13 +33,15 @@ const here = new URL('.', import.meta.url);
 const script = JSON.parse(readFileSync(new URL('stub-script.json', here), 'utf8'));
 const LOG = new URL('stub-log.jsonl', here);
 const log = (entry) => appendFileSync(LOG, JSON.stringify(entry) + '\n');
-log({ dir: 'start', pid: process.pid, mark: process.env.STUB_MARK ?? null, cwd: process.cwd() });
+log({ dir: 'start', pid: process.pid, mark: process.env.STUB_MARK ?? null, toolTimeoutSec: process.env.HALUGRAPH_MCP_TOOL_TIMEOUT_SEC ?? null, cwd: process.cwd() });
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n');
 const result = (sc, extra = {}) => ({ content: [{ type: 'text', text: JSON.stringify(sc) }], structuredContent: sc, ...extra });
 const TOOLS = ['hello', 'wait_for_event', 'notify', 'ask_user', 'report_error', 'compile_start', 'compile_progress', 'compile_done', 'get_graph', 'get_attachment', 'project_info'];
 const events = [...(script.events ?? [])];
 const failures = { ...(script.failOnce ?? {}) };
 const listChanged = (ms) => setTimeout(() => send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }), ms);
+// (OpenCode) the two prompts, as halugraph lists them
+const PROMPTS = [{ name: 'compile', arguments: [{ name: 'compile_id', required: false }] }, { name: 'review', arguments: [{ name: 'graph', required: false }] }];
 createInterface({ input: process.stdin }).on('line', (line) => {
   const msg = JSON.parse(line);
   log({ dir: 'in', msg });
@@ -48,7 +50,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const fail = (code, message) => send({ jsonrpc: '2.0', id: msg.id, error: { code, message } });
   switch (msg.method) {
     case 'initialize':
-      return reply({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'stub', version: '0' }, instructions: 'stub instructions' });
+      return reply({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: { listChanged: true }, prompts: {} }, serverInfo: { name: 'stub', version: '0' }, instructions: 'stub instructions' });
+    case 'prompts/list':
+      return reply({ prompts: PROMPTS });
+    case 'prompts/get':
+      return reply({ messages: [{ role: 'user', content: { type: 'text', text: 'prompt ' + msg.params.name + ' ' + JSON.stringify(msg.params.arguments ?? {}) + '\nsecond line' } }] });
     case 'tools/list':
       return reply({ tools: TOOLS.map((name) => ({ name, inputSchema: { type: 'object' } })) });
     case 'ping':
@@ -90,8 +96,9 @@ interface StubLogEntry {
   dir: 'start' | 'in' | 'end';
   pid?: number;
   mark?: string | null;
+  toolTimeoutSec?: string | null;
   cwd?: string;
-  msg?: { id?: number | string; method: string; params?: { name?: string; arguments?: Record<string, unknown>; requestId?: number | string } };
+  msg?: { id?: number | string; method: string; params?: { name?: string; arguments?: Record<string, unknown>; requestId?: number | string; clientInfo?: { name: string } } };
 }
 
 interface Stub {
@@ -133,9 +140,9 @@ function makeStub(script: Record<string, unknown>, { withRelay = true } = {}): S
   };
 }
 
-function start(stub: Stub, args: string[] = []): McpAgent {
+function start(stub: Stub, args: string[] = [], client?: 'opencode'): McpAgent {
   // recorded in the run's ledger with the test's title: the leftover guard watches the agent and its stub relay
-  const agent = startMcpAgent({ root: stub.root, world: stub.world, args, label: `mcp-fake-agent.spec.ts › ${test.info().title}` });
+  const agent = startMcpAgent({ root: stub.root, world: stub.world, args, label: `mcp-fake-agent.spec.ts › ${test.info().title}`, ...(client ? { client } : {}) });
   agents.push(agent);
   return agent;
 }
@@ -406,6 +413,82 @@ test('no relay in the project (an old project): it says so and exits 1 at once',
   expect(await agent.exited()).toBe(1);
   expect(agent.steps().map((s) => s.step)).toEqual(expect.arrayContaining(['started', 'connect-error', 'stopping', 'exit']));
   expect(agent.stderr()).toMatch(/relay: .*(Cannot find module|ERR_MODULE_NOT_FOUND)/);
+});
+
+/** The stub's incoming messages (requests and notifications) in order, with the time they were logged. */
+const incoming = (stub: Stub) => stub.log().flatMap((e) => (e.dir === 'in' && e.msg ? [e.msg] : []));
+
+test('(OpenCode) --late-cancel: ~300 ms after every finished tool call a notifications/cancelled for it, never for a call still running', async () => {
+  const stub = makeStub({ events: [{ event: { type: 'message', text: 'once ✨', instructions: 'do it' } }] });
+  const agent = start(stub, ['--late-cancel']);
+  // hello, the first wait (the message) and notify finished; the second wait blocks (no more events)
+  await agent.waitFor((s) => s.step === 'late-cancel' && s.tool === 'notify', { what: 'the late cancel of notify' });
+  await expect.poll(() => stub.calls().filter((c) => c.name === 'wait_for_event').length).toBe(2);
+  const msgs = incoming(stub);
+  const calls = msgs.filter((m) => m.method === 'tools/call');
+  const [hello, wait1, notify, wait2] = calls;
+  expect(calls.map((c) => c.params!.name)).toEqual(['hello', 'wait_for_event', 'notify', 'wait_for_event']);
+  const cancels = () => incoming(stub).filter((m) => m.method === 'notifications/cancelled').map((m) => m.params!.requestId);
+  expect(cancels()).toEqual([hello.id, wait1.id, notify.id]);
+  // each cancel came after its call (and its answer: the agent logs when it sent it, ≥ 250 ms after the result)
+  for (const c of [hello, wait1, notify]) expect(msgs.findIndex((m) => m.method === 'notifications/cancelled' && m.params!.requestId === c.id)).toBeGreaterThan(msgs.indexOf(c));
+  const late = agent.steps().filter((s) => s.step === 'late-cancel');
+  expect(late.map((s) => [s.tool, s.requestId])).toEqual([
+    ['hello', hello.id],
+    ['wait_for_event', wait1.id],
+    ['notify', notify.id],
+  ]);
+  for (const s of late) expect(Number(s.afterMs)).toBeGreaterThanOrEqual(250);
+  // the blocked second wait is not cancelled while it runs …
+  await new Promise((r) => setTimeout(r, 700));
+  expect(cancels()).not.toContain(wait2.id);
+  // … only by the stop (the client's own cancel), once
+  expect(await agent.stop()).toBe(0);
+  expect(cancels().filter((id) => id === wait2.id)).toHaveLength(1);
+});
+
+test('(OpenCode) --placeholder-prompts: prompts/list and prompts/get with "$1" for every argument, before hello and between two waits', async () => {
+  const stub = makeStub({ events: [{ event: { type: 'message', text: 'hi', instructions: 'do it' } }] });
+  const agent = start(stub, ['--placeholder-prompts']);
+  await expect.poll(() => stub.calls().filter((c) => c.name === 'wait_for_event').length).toBe(2);
+  const methods = incoming(stub)
+    .filter((m) => m.id !== undefined && m.method !== 'initialize' && m.method !== 'tools/list')
+    .map((m) => (m.method === 'tools/call' ? m.params!.name : m.method === 'prompts/get' ? `get ${m.params!.name} ${JSON.stringify(m.params!.arguments)}` : m.method));
+  const fetch = ['prompts/list', 'get compile {"compile_id":"$1"}', 'get review {"graph":"$1"}'];
+  expect(methods).toEqual([...fetch, 'hello', 'wait_for_event', ...fetch, 'notify', 'wait_for_event']);
+  const prompts = agent.steps().filter((s) => s.step === 'prompt');
+  expect(prompts.map((s) => [s.when, s.name, s.arguments, s.firstLine])).toEqual([
+    ['start', 'compile', { compile_id: '$1' }, 'prompt compile {"compile_id":"$1"}'],
+    ['start', 'review', { graph: '$1' }, 'prompt review {"graph":"$1"}'],
+    ['between waits', 'compile', { compile_id: '$1' }, 'prompt compile {"compile_id":"$1"}'],
+    ['between waits', 'review', { graph: '$1' }, 'prompt review {"graph":"$1"}'],
+  ]);
+  expect(prompts[0].text).toBe('prompt compile {"compile_id":"$1"}\nsecond line');
+  expect(await agent.stop()).toBe(0);
+});
+
+test('(OpenCode) --no-hello-name: hello without a name (the server names the agent from clientInfo)', async () => {
+  const stub = makeStub({ events: [] });
+  const agent = start(stub, ['--no-hello-name', '--client-name', 'opencode']);
+  await agent.waitFor(isCalled('hello'));
+  expect(stub.calls()[0]).toEqual({ name: 'hello', arguments: {} });
+  expect(incoming(stub).find((m) => m.method === 'initialize')!.params!.clientInfo!.name).toBe('opencode');
+  expect(await agent.stop()).toBe(0);
+});
+
+test('(OpenCode) the driver\'s client "opencode": clientInfo "opencode", the relay environment read from the project\'s opencode.json, late cancels, placeholder prompts', async () => {
+  const stub = makeStub({ events: [] });
+  // a project's opencode.json as seeded (only what the driver reads matters here)
+  writeFileSync(join(stub.root, 'opencode.json'), JSON.stringify({ mcp: { halugraph: { type: 'local', command: ['node', 'tools/cmd/halugraph-mcp.mjs'], timeout: 600000, environment: { HALUGRAPH_MCP_TOOL_TIMEOUT_SEC: '612' } } } }));
+  const agent = start(stub, [], 'opencode');
+  await agent.waitFor((s) => s.step === 'late-cancel' && s.tool === 'hello', { what: 'the late cancel of hello' });
+  expect(incoming(stub).find((m) => m.method === 'initialize')!.params!.clientInfo!.name).toBe('opencode');
+  expect(stub.log().find((e) => e.dir === 'start')!.toolTimeoutSec).toBe('612');
+  expect(agent.steps().filter((s) => s.step === 'prompt' && s.when === 'start').map((s) => s.name)).toEqual(['compile', 'review']);
+  expect(await agent.stop()).toBe(0);
+  // without an opencode.json the preset refuses (a project made before OpenCode support): no agent starts
+  const old = makeStub({ events: [] });
+  expect(() => start(old, [], 'opencode')).toThrow(/opencode\.json/);
 });
 
 test.describe('usage errors exit 2 with the reason', () => {

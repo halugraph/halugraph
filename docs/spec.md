@@ -28,10 +28,10 @@ Actors:
   git commits, the agent event queue, previews.
 * **Agent** — Claude Code started by the user in the project folder with “read AGENTS.md and strictly follow it”.
   It talks to the server exclusively through `tools/cmd/halugraph-client` (python ≥ 3.8) and edits files.
-  *(M5)* It can also be Codex, and the UI's launcher can start either in a terminal tab of the app (§11).
-  *(M6)* Both can instead use halugraph's **MCP tools** — the same protocol, served through the project's
-  relay `tools/cmd/halugraph-mcp.mjs`, which the agent CLI starts from `.mcp.json` / `.codex/config.toml`
-  (§6.5); the client stays the fallback.
+  *(M5)* It can also be Codex, or *(OpenCode)* OpenCode, and the UI's launcher can start any of them in a
+  terminal tab of the app (§11). *(M6)* They can instead use halugraph's **MCP tools** — the same protocol,
+  served through the project's relay `tools/cmd/halugraph-mcp.mjs`, which the agent CLI starts from
+  `.mcp.json` / `.codex/config.toml` / *(OpenCode)* `opencode.json` (§6.5); the client stays the fallback.
 
 Glossary: *graph* (a YAML file in `graphs/`), *node type* (a YAML file in `nodes/`), *node* (an instance of a
 type inside a graph), *port* (named input/output on a node), *wire/link* (connection between ports),
@@ -54,6 +54,8 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   .codex/config.toml          # (M5) Codex: workspace-write sandbox, on-request approvals, network off (§11.7);
                               #   (M6) [mcp_servers.halugraph] (§6.5)
   .codex/rules/halugraph.rules  # (M5) Codex: run tools/cmd/halugraph-client outside its sandbox (§11.7)
+  opencode.json               # (OpenCode) OpenCode: halugraph's MCP server, the shell, permissions like
+                              #   .claude/settings.json (§6.5, §11.10)
   graphs/                     # user graphs (*.yml), nested folders allowed
     main.yml                  # starter graph (Output node + a comment)
     examples/…                # example graphs (see §4.3)
@@ -127,6 +129,14 @@ so a project created on Windows has an executable client when cloned on Linux / 
   through halugraph only, §12). *(M6)* It also enables the project's MCP server (`"enabledMcpjsonServers":
   ["halugraph"]`), allows its tools (`mcp__halugraph`) and sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` to
   `"0"` (§6.5).
+* *(OpenCode)* `opencode.json` sits at the project root with its real name (no `_` mapping: it is not a dot
+  file) and gets placeholder substitution like every `.json` (it has none; OpenCode's own `{env:…}` uses
+  single braces). It configures OpenCode for the project (§6.5 has the literal and the rules): halugraph's MCP
+  server, `"shell": "bash"`, permissions that allow the commands of `.claude/settings.json` (plus a few
+  everyday ones) and its edits and ask for every other command and edit, and per-agent blocks that keep
+  OpenCode's subagents and plan mode as limited as OpenCode makes them. The template never ships a
+  `.opencode/` folder (OpenCode installs a package into every `.opencode/` folder it finds); `.gitignore`
+  ignores `.opencode/plans/`.
 * *(M3)* Binary template files (the example's PNG and WAV in `assets/`) are copied verbatim — placeholder
   substitution applies to the text extensions only.
 
@@ -135,7 +145,8 @@ Project `.gitignore` must include: `node_modules/`, `util/*.sock`, `util/instanc
 already had its own `.gitignore` (so the template's was skipped), every missing rule of this list is
 appended under a `# halugraph: …` comment; the user's lines are never changed and CRLF files stay CRLF.
 The seeded `.gitignore` also ignores `agents/compiles/*/app/dist/` (an `npm run build` inside an app
-folder) and OS / editor noise; those lines are not topped up.
+folder), *(OpenCode)* `.opencode/plans/` (OpenCode's plan mode writes its plans into the project, §11.10) and
+OS / editor noise; those lines are not topped up.
 
 ### 2.2 Git policy
 
@@ -561,7 +572,7 @@ env: HALUGRAPH_HOME (default ~/.halugraph), HALUGRAPH_PORT (counts as an explici
      HALUGRAPH_MAX_ATTACHMENT_MB (M3: like --max-attachment-mb; the flag wins; empty = not set),
      HALUGRAPH_NO_TERMINAL (M5: 1/true/yes/on = --no-terminal; 0/false/no/off or empty = not set; any
      case; anything else → usage error), HALUGRAPH_AGENT_PATH (M5, tests: a PATH used only to FIND claude /
-     codex, §11.6)
+     codex / opencode, §11.6)
 ```
 
 *(M5)* Terminals (§11.4) are on by default when the server listens on loopback only. `--no-terminal` (or
@@ -1243,6 +1254,8 @@ defaults and gives its Bash tool a 600000 ms timeout; Codex returns from a comma
 it (each poll ≤ 300 s), so it uses `wait --timeout 280` (also on `ask` / `dialog`, and `ping --wait 280`)
 and keeps polling a running `wait` — the seeded AGENTS.md §12. Another tool should pass a `--timeout` a
 little below its own command limit. `hello --name` is what tells the server which agent is speaking (§6.2).
+*(OpenCode)* OpenCode waits like Claude Code: its shell tool is `bash`, whose `timeout` (milliseconds) has no
+maximum, so it keeps the defaults with `timeout: 600000`. The table is unchanged.
 
 *(M6)* The table is unchanged. The same commands are also offered as **MCP tools** (§6.5: `snake_case`, the
 options as arguments, plus `get_attachment`); the client stays the reference, the fallback when the tools
@@ -1291,14 +1304,20 @@ fix every error until it prints nothing — the same command as compile.md Step 
 pendingEvents}`, where the instructions summarize the loop and anything already pending.
 
 *(M5)* **How to wait depends on the agent** (`instructions.ts` `agentFamily`): the `hello` name decides —
-whole words, any case: `claude` → Claude Code, `codex` → Codex; neither or both → unknown. A blank name
-keeps the previous one; the bridge remembers the name of the last `hello` for the `timeout` event. Claude
-Code is told step 2 = `tools/cmd/halugraph-client wait   (Bash tool timeout 600000 ms)`; Codex `wait
---timeout 280`, and when it comes back as “Process running with session ID N”, keep polling that session
-until it exits — never start a second wait (AGENTS.md §12); an unknown agent gets both rules, each named
-for its agent, plus “Other tools: wait --timeout a little below your tool's own command limit”. The
-`timeout` event's text follows the same name (an unknown agent: wait again “the same way as before”).
-The seeded AGENTS.md has Claude Code say `hello --name "Claude Code"` and Codex `hello --name Codex`.
+whole words, any case: `claude` → Claude Code, `codex` → Codex, *(OpenCode)* `opencode` → OpenCode; none or
+more than one → unknown. A blank name keeps the previous one; the bridge remembers the name of the last
+`hello` for the `timeout` event. Claude Code is told step 2 =
+`tools/cmd/halugraph-client wait   (Bash tool timeout 600000 ms)`; *(OpenCode)* OpenCode
+`tools/cmd/halugraph-client wait   (bash tool timeout 600000 ms)` (its tool is called `bash`; the timeout
+event: “… (bash tool timeout 600000 ms)”); Codex `wait --timeout 280`, and when it comes back as “Process
+running with session ID N”, keep polling that session until it exits — never start a second wait (AGENTS.md
+§12); an unknown agent gets the Claude Code and Codex rules, each named for its agent, plus “Other tools: wait
+--timeout a little below your tool's own command limit” (unchanged: an OpenCode that names itself otherwise
+follows “Other tools” or the Claude Code rule, both of which work). The `timeout` event's text follows the
+same name (an unknown agent: wait again “the same way as before”). The seeded AGENTS.md has Claude Code say
+`hello --name "Claude Code"`, Codex `hello --name Codex` and *(OpenCode)* OpenCode `hello --name OpenCode`
+(OpenCode's system prompt names it “OpenCode”, so it can tell which line is its own). The client texts for
+`claude`, `codex` and unknown are unchanged byte for byte.
 
 *(M6)* Over MCP the same events are read with `wait_for_event` / `list_events` (§6.5): the same fields, but
 `instructions` written in the **MCP dialect** — tool calls with their JSON arguments instead of
@@ -1354,7 +1373,16 @@ carried by the compile text for projects that keep an older `process/compile.md`
   subagent's files or halugraph (the `cli` text says no client commands, the `mcp` text no halugraph tools). The lead
   installs the libraries, writes the shared helpers and the wiring, starts the subagents in the background and keeps
   posting the updates (and peeking at the queue: a cancel stops them too). Not for small or tightly coupled work, nor
-  where the agent cannot start subagents (Codex: one by one, no question).
+  where the agent cannot start subagents (Codex: one by one, no question). *(OpenCode)* OpenCode starts
+  subagents with its `task` tool **in the foreground** (several in one message run together; its `background`
+  option fails without an experimental flag halugraph does not set), so `process/compile.md` tells OpenCode in
+  one line to start them all in one message and to post its update before and after — *(review)* and so does
+  the compile text, in one clause after its background rule (both dialects: "OpenCode: its subagents run in the
+  foreground only, so start them all in one message and post an update before you start them and when they are
+  back"), for projects whose `compile.md` predates it. While they run the lead
+  posts no update and sees a `cancel` only when they have reported back — later, never lost. The seeded
+  `opencode.json` keeps them off the loop (§6.5): the `general` subagent has no halugraph tool and may run no
+  `halugraph-client` command; `explore` only reads.
 * **Test speed.** A hosted workspace renders WebGL in software (no GPU, about 4 CPUs). With
   `hosted.localPreviewBaseUrl`, step 9 gains one line after its sentence (which stays as §13.7 quotes it), the same
   in both dialects: test light — the agent gives heavy visual nodes a cheap test mode (when
@@ -1439,17 +1467,18 @@ AgentBridge, store, compile manager and agent operations (`createAgentOps` in `h
 lifecycle with its status and notifications, resolved graphs, agent diagnostics) that the HTTP routes call —
 one implementation, two transports. The HTTP API and the python CLI client stay as they are; they remain the
 reference and the fallback. The design comes from experiments with real Claude Code (2.1.286 Linux, 2.1.76
-Windows) and Codex (0.159.3 Linux and Windows) against a mock model; no run with a real model yet (M8). The
-server side is described in full in `src/server/mcp/README.md`; the agent's reference is the seeded
-`tools/doc/halugraph-mcp.md`.
+Windows) and Codex (0.159.3 Linux and Windows) against a mock model; *(OpenCode)* OpenCode 1.18.34 was
+measured on Linux against a stub server and a fake OpenAI-compatible model (§11.10). No run with a real model
+yet (M8). The server side is described in full in `src/server/mcp/README.md`; the agent's reference is the
+seeded `tools/doc/halugraph-mcp.md`.
 
 ```
-Claude Code / Codex ──stdio──▶ node tools/cmd/halugraph-mcp.mjs   (the project's relay: a byte pipe)
-                                  │ GET /mcp  Connection: Upgrade, Upgrade: halugraph-mcp
-                                  ▼ (agent socket / named pipe, else TCP to this machine)
-                 endpoint.ts ─101─▶ session.ts ─ framing.ts ─ protocol.ts ─ tools / resources / prompts
-                                                                             │
-                                          AgentBridge · ProjectStore · CompileManager · AgentOps
+Claude Code / Codex / OpenCode ──stdio──▶ node tools/cmd/halugraph-mcp.mjs   (the project's relay: a byte pipe)
+                                             │ GET /mcp  Connection: Upgrade, Upgrade: halugraph-mcp
+                                             ▼ (agent socket / named pipe, else TCP to this machine)
+                            endpoint.ts ─101─▶ session.ts ─ framing.ts ─ protocol.ts ─ tools / resources / prompts
+                                                                                        │
+                                                     AgentBridge · ProjectStore · CompileManager · AgentOps
 ```
 
 **Transport — the relay.**
@@ -1457,11 +1486,15 @@ Claude Code / Codex ──stdio──▶ node tools/cmd/halugraph-mcp.mjs   (the
 * **The relay** is `tools/cmd/halugraph-mcp.mjs`, a dependency-free Node ES module (Node ≥ 18; its suites also
   pass on Node 18.20.8, on Linux), seeded into every project — about 930 lines with comments (the design
   estimated ~150; the client's trust rules, byte-exact piping, back-pressure in both directions, the
-  watchdog and limits and the offline handshake are the rest). The agent CLI starts it as `node
-  tools/cmd/halugraph-mcp.mjs`, with a relative path: neither Claude Code nor Codex sets a project-folder
-  variable when it reads its config, and both start the server in the folder the agent was started in (the
-  launcher, §11, starts it at the project root). This works without a shell on Linux, macOS and Windows;
-  there is no `.cmd` wrapper (§10).
+  watchdog and limits and the offline handshake are the rest). The agent CLI starts it as
+  `node tools/cmd/halugraph-mcp.mjs`, with a relative path: none of the agent CLIs sets a project-folder
+  variable when it reads its config (*(OpenCode)* OpenCode has `{env:…}` and `{file:…}` only), and all of them
+  start the server in the folder the agent was started in (the launcher, §11, starts it at the project root;
+  OpenCode finds a project's `opencode.json` from a subfolder too — it walks up to the git root —, but the
+  relative relay path then fails: “start the agent in the project folder” holds for all three). This works
+  without a shell on Linux, macOS and Windows; there is no `.cmd` wrapper (§10). *(OpenCode)* The relay is
+  unchanged for OpenCode (it is frozen in every project): it already reports `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`
+  from its environment, which is all OpenCode needs.
 * It finds its project from its **own location** (`tools/cmd/../..` must contain `.hlg` — first for the path
   the CLI started, so a link stays a link, then for its real file), not from the working folder. It trusts
   `util/instance.json` exactly as the client does (§6.1): only a **regular file of at most 1 MiB** whose
@@ -1545,8 +1578,8 @@ Claude Code / Codex ──stdio──▶ node tools/cmd/halugraph-mcp.mjs   (the
   growth, no CPU — until it reads or its end of the pipe closes (EPIPE then ends the relay); if the CLI died
   while another process keeps that end open, the relay waits there for good. A dead parent's pid reused on
   Windows within the 2 s look goes unnoticed (end of stdin still ends the relay). An agent CLI that started
-  the relay through a launcher that exits at once would see it end within 2 s (Claude Code and Codex start
-  it directly).
+  the relay through a launcher that exits at once would see it end within 2 s (Claude Code, Codex and
+  *(OpenCode)* OpenCode start it directly).
 
 **Transport — the endpoint** (`src/server/mcp/endpoint.ts`).
 
@@ -1667,7 +1700,13 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   artist speaking. The project template therefore sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` (below), and
   AGENTS.md §13 says what to do if a call still comes back "moved to the background" (end the turn; treat the
   task notification as the event). Codex cuts a tool call after `tool_timeout_sec` (default 300 s), sends no
-  cancel, and does not send progress tokens.
+  cancel, and does not send progress tokens. *(OpenCode)* OpenCode cuts a call after its per-server `timeout`
+  (`opencode.json` `mcp.halugraph.timeout`, milliseconds), else `experimental.mcp_timeout`, else the MCP SDK's
+  60 s; it always sends a `progressToken`, and every progress notification restarts that timer (no overall
+  maximum: a 545 s call with progress every 15 s completed under the 60 s default, measured). On its timeout
+  it sends `notifications/cancelled` (so the wait is withdrawn and nothing is lost), and ~0.3 s after
+  **every** completed call it sends a late `notifications/cancelled` for that call too, which the server
+  ignores (the request is done).
 * The relay reports `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` and `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` from its
   environment in the `x-halugraph-mcp-env` header. With the `clientInfo.name` from `initialize` (any letter
   case), the server caps the wait (the default and the maximum of `timeout_s`):
@@ -1677,11 +1716,19 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   | `claude-code`, auto-background turned off (`0`) | 540 s |
   | `claude-code` otherwise | 100 s |
   | `codex-mcp-client` | `min(540, toolTimeoutSec − 60)` (a limit under 70 s: half of it, at least 1 s), else 240 s |
+  | *(OpenCode)* `opencode` | `min(540, toolTimeoutSec − 60)` (a limit under 70 s: half of it, at least 1 s), else 50 s |
   | any other client | 50 s |
 
   The header is untrusted input: at most 1 KB, a repeated header ignored, only the keys `autoBackgroundMs`
   and `toolTimeoutSec`, each a number or a string of at most 64 characters (the relay cuts at 64, so they
   agree); anything malformed counts as nothing reported.
+
+  *(OpenCode)* The seeded `opencode.json` sets `timeout: 600000` and
+  `environment: {HALUGRAPH_MCP_TOOL_TIMEOUT_SEC: "600"}` (OpenCode passes its whole environment plus that
+  table to the relay), so a template project gets 540 s, inside OpenCode's limit even if progress stopped
+  resetting it. Without a reported limit (a hand-written config) OpenCode gets 50 s: below the SDK's 60 s
+  default without relying on progress. Progress stays at 15 s (`PROGRESS_INTERVAL_MS`; a test keeps it at most
+  30 s, half of OpenCode's default).
 * **The dialog tools share the cap.** `ask_user`, `show_dialog` (unless `wait:false`) and `dialog_wait` block
   at most the same limit with the same progress — an answer delivered into a call the client already gave up
   would be lost. Cut short, `ask_user` returns `{status: "pending", dialogId}` and `show_dialog` /
@@ -1722,6 +1769,10 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
   call still goes into the abandoned call and is lost to the agent — halugraph cannot see a time-out the
   client keeps to itself. Only matching limits prevent that: the seeded numbers (600 / 600) must stay equal,
   and the agent's reference and the user docs say so.
+* *(OpenCode)* No such gap: OpenCode cancels the calls it gives up on. A `timeout` lowered in `opencode.json`
+  below the reported limit only makes calls end early with `MCP error -32001: Request timed out` while
+  progress arrives slower than that timeout (it never does at 15 s unless the timeout is under 15 s); the
+  cancel puts any event back in the queue.
 
 **Events in the agent's own terms.** Events read over MCP carry **MCP-dialect instructions**: the same steps
 as the client texts (§6.2), naming tool calls with their JSON arguments (`compile_start
@@ -1747,7 +1798,28 @@ connected: <name> (MCP)”.
   path is a foreign URI (-32602), an unknown entity -32002.
 * Prompts: `compile {compile_id?}` and `review {graph?}`, thin wrappers that point at `process/compile.md`
   and `process/review.md` with the matching tool calls (`/mcp__halugraph__compile` and
-  `/mcp__halugraph__review` in Claude Code).
+  `/mcp__halugraph__review` in Claude Code; *(OpenCode)* `/halugraph:compile` and `/halugraph:review` in
+  OpenCode).
+* *(OpenCode)* **Placeholder arguments.** OpenCode never sends the argument the user typed: whenever it reads a
+  command's text (at least on every use) it calls `prompts/get` with each argument set to a positional placeholder
+  (`{"compile_id": "$1"}`, `{"graph": "$1"}`), then replaces `$1` with what the user typed after the command (the
+  last placeholder gets all remaining words, quotes trimmed; nothing typed → empty). An argument that is exactly
+  `$` followed by digits is therefore a **placeholder**, whatever the client: the prompt looks nothing up and
+  returns a text that works for any value put in later. The placeholder appears **exactly once**, in a prose
+  sentence that also states the empty case, and never inside a JSON sample (an empty value would read
+  `{"name":""}`): `compile`: `Work on compile "$1" (empty quotes: the next compile event).` followed by the steps
+  with "that compile" — `list_compiles` to find its graph, and the "no such compile → the next compile event" rule
+  spelled out instead of decided; `review`: `Review graph "$1" (empty quotes: the main graph, "<main>").` followed
+  by samples that say "that graph". A real id (Claude Code passes what the user typed) is looked up as before.
+  Every prompt text, in every mode, contains no `` !` `` (OpenCode runs `` !`command` `` in a command template
+  through the shell), no `$ARGUMENTS`, no `$` + digits other than the one placeholder it was given, and no `@` at
+  the start of a word (OpenCode attaches `@path` as a file) — a test checks all of these over every prompt with
+  real and placeholder arguments. `prompts/get` is a read: OpenCode's fetches never greet or connect the agent
+  (Presence).
+* *(OpenCode)* OpenCode shows resources through its own `list_mcp_resources` / `read_mcp_resource` tools
+  (checked against its `read` permission, allowed by default), never subscribes, and puts the server
+  `instructions` into its system prompt (`<mcp_instructions>`) — only for an agent that may use at least one
+  halugraph tool (so not for the `explore` and `general` subagents, §6.5 Project template).
 * Dialogs stay in the halugraph UI (no MCP elicitation), because the artist watches the UI, not the
   terminal.
 
@@ -1767,7 +1839,8 @@ connected: <name> (MCP)”.
 * Naming: `hello {name}` names the agent as over HTTP. `hello` without a name, and a `wait_for_event` while
   the agent has no name yet (an agent resuming without `hello`, e.g. its relay reconnecting after a crash),
   name it after its client (`clientInfo` from `initialize`): `claude-code` → “Claude Code”,
-  `codex-mcp-client` → “Codex”, otherwise `clientInfo.title`, otherwise `clientInfo.name` (at most 100
+  `codex-mcp-client` → “Codex”, *(OpenCode)* `opencode` → “OpenCode” (OpenCode sends no `title`; the panel
+  would otherwise say “opencode”), otherwise `clientInfo.title`, otherwise `clientInfo.name` (at most 100
   characters). A wait never renames an agent that has a name.
 
 **Project template.**
@@ -1793,7 +1866,13 @@ connected: <name> (MCP)”.
   changes an existing `.claude/settings.json`, `.codex/config.toml` or `AGENTS.md` (§2.1: existing files are
   skipped): Claude Code then asks its own “New MCP server found” question and its waits keep the 100 s cap,
   Codex has no `[mcp_servers.halugraph]` at all, and AGENTS.md has no §13 (checked in the docs check). An
-  upgrade path is not specified yet.
+  upgrade path is not specified yet. *(OpenCode)* A project made before OpenCode support has no
+  `opencode.json`; OpenCode then starts there with **no** halugraph tools and its permissive defaults (it asks
+  for nothing). The launcher says so (§11.6). `halugraph init <folder>` creates the missing `opencode.json` —
+  like every missing template file, also ones the artist deleted on purpose (an example graph: delete it
+  again) — and never changes an existing one or the `.gitignore`; a project that has its own `opencode.json`
+  keeps it, and the user adds halugraph's `mcp.halugraph`, `permission` and `agent` entries by hand
+  (`docs/user/agent.md` shows them). A project made before M6 also lacks the relay: `init` restores both.
 * `.codex/config.toml` gains `[mcp_servers.halugraph]` with:
   * `command = "node"`, `args = ["tools/cmd/halugraph-mcp.mjs"]`;
   * `startup_timeout_sec = 20`, `tool_timeout_sec = 600`;
@@ -1803,13 +1882,198 @@ connected: <name> (MCP)”.
 
   Codex runs MCP servers outside its sandbox, so the relay needs no rules exception (the CLI client still
   does).
+* *(OpenCode)* `opencode.json` (seeded verbatim from `templates/project/opencode.json`; `templates/opencode.test.ts`
+  requires the seeded file to equal this literal, key order included — OpenCode applies the **last** matching
+  permission rule, and per-agent rules after the project's):
+
+  ```json
+  {
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+      "halugraph": {
+        "type": "local",
+        "command": ["node", "tools/cmd/halugraph-mcp.mjs"],
+        "timeout": 600000,
+        "environment": { "HALUGRAPH_MCP_TOOL_TIMEOUT_SEC": "600" }
+      }
+    },
+    "shell": "bash",
+    "permission": {
+      "halugraph_*": "allow",
+      "bash": {
+        "*": "ask",
+        "tools/cmd/halugraph-client *": "allow",
+        "./tools/cmd/halugraph-client *": "allow",
+        "python3 tools/cmd/halugraph-client *": "allow",
+        "python tools/cmd/halugraph-client *": "allow",
+        "tools/cmd/halugraph-client.cmd *": "allow",
+        "./tools/cmd/halugraph-client.cmd *": "allow",
+        "npm install *": "allow",
+        "npm ci *": "allow",
+        "npm run *": "allow",
+        "npm exec *": "allow",
+        "npx vite *": "allow",
+        "node *": "allow",
+        "cd *": "allow",
+        "mkdir *": "allow",
+        "cp *": "allow",
+        "rsync *": "allow",
+        "diff *": "allow",
+        "ls *": "allow",
+        "cat *": "allow",
+        "head *": "allow",
+        "tail *": "allow",
+        "wc *": "allow",
+        "find *": "allow",
+        "grep *": "allow",
+        "command -v *": "allow",
+        "tee *": "allow",
+        "test *": "allow",
+        "pwd": "allow",
+        "git status *": "allow",
+        "git diff *": "allow",
+        "git log *": "allow",
+        "git show *": "allow",
+        "echo *": "allow",
+        "printf *": "allow",
+        "which *": "allow",
+        "uname *": "allow",
+        "sort *": "allow",
+        "uniq *": "allow",
+        "basename *": "allow",
+        "dirname *": "allow",
+        "realpath *": "allow",
+        "stat *": "allow",
+        "file *": "allow",
+        "du *": "allow",
+        "rg *": "allow",
+        "true": "allow"
+      },
+      "edit": {
+        "*": "ask",
+        "agents/*": "allow",
+        "graphs/*": "allow",
+        "nodes/*": "allow",
+        "agents/compiles/????????-??????/input/*": "deny",
+        "agents/compiles/????????-??????-?/input/*": "deny",
+        "agents/compiles/????????-??????-??/input/*": "deny",
+        "agents/compiles/????????-??????/compile.json": "deny",
+        "agents/compiles/????????-??????-?/compile.json": "deny",
+        "agents/compiles/????????-??????-??/compile.json": "deny",
+        "assets/*": "deny"
+      },
+      "webfetch": "ask",
+      "websearch": "ask"
+    },
+    "agent": {
+      "explore": {
+        "permission": {
+          "*": "deny",
+          "read": { "*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example": "allow" },
+          "glob": "allow",
+          "grep": "allow",
+          "list": "allow"
+        }
+      },
+      "general": {
+        "permission": {
+          "halugraph_*": "deny",
+          "bash": { "*halugraph-client*": "deny" }
+        }
+      },
+      "plan": {
+        "permission": {
+          "edit": { "*": "deny", ".opencode/plans/*.md": "allow" }
+        }
+      }
+    }
+  }
+  ```
+
+  * `mcp.halugraph.command` is `.mcp.json`'s `command` + `args` (a test compares them, like
+    `.codex/config.toml`'s). `timeout` is milliseconds and covers the start-up handshake too (harmless: the relay
+    answers it itself while halugraph is down); `timeout / 1000` equals `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (a test).
+    No `enabled` (true by default) and no other key.
+  * **OpenCode ignores keys it does not know** (1.18.34 decodes its config with `onExcessProperty: "ignore"`;
+    measured: a bogus key at the root and inside `mcp.<server>` loads with exit 0 and is dropped). A misspelt key,
+    or one a later OpenCode renames, therefore fails **silently**: no halugraph tools (`mcp`), PowerShell instead of
+    Git Bash on Windows (`shell`), or OpenCode's allow-everything defaults (`permission`, `agent`). So the opt-in
+    run (Tests below) asserts the **effective** config and the **effective** per-agent rules that OpenCode prints,
+    and runs again against every new OpenCode version halugraph pins or names as checked (`templates/PROCESS.md`;
+    `OPENCODE_CHECKED_VERSIONS`, §11.6); the vendored schema subset only catches typos in the default test run.
+    OpenCode is also moving to a v2 config (`opencode2`, a `permissions` key, per-server timeouts split in three):
+    1.18.34 lowers v1 files and refuses v2's `permissions` in a v1 run; the seeded file stays v1 until a checked
+    version needs otherwise.
+  * OpenCode's matcher (1.18.34, `core/src/util/wildcard.ts`): `*` matches anything **including `/` and spaces**,
+    `?` exactly one character (also `/`), a pattern ending in `" *"` also matches the bare command (`ls *` matches
+    `ls`), `\` counts as `/`, and on Windows letter case is ignored; the permission key is a pattern too. Rules are
+    evaluated last-match-wins, so `"*"` comes first and the denies last. A bash command line is split into its
+    commands and each must pass (`cd` is never asked); the pattern is the command with its redirections.
+  * **What the rules do** (each verdict measured with `opencode debug agent …`, §11.10 has the table):
+    * `"halugraph_*": "allow"` — the halugraph tools run without a question, also for a user whose own OpenCode
+      config asks for every tool (`"permission": "ask"`). OpenCode merges the project's rules over **every**
+      agent's built-in rules, so the agent blocks below take them away from the subagents again.
+    * `bash` — `"*": "ask"` first (it also replaces a global `"*": "allow"` of the user for bash), then every
+      command `.claude/settings.json` allows (each `Bash(x *)` → `"x *"`, each `Bash(x)` without a `Bash(x *)` →
+      `"x"`, each `PowerShell(…)` client rule → its `/` spelling), then **a named list of everyday commands**
+      Claude Code runs without asking by itself when they only read (`echo`, `printf`, `which`, `uname`, `sort`,
+      `uniq`, `basename`, `dirname`, `realpath`, `stat`, `file`, `du`, `rg`, `true`), so OpenCode does not stop
+      the loop for them — every question blocks the terminal tab, which the artist does not watch. They are
+      **not read-only in OpenCode**: Claude Code checks their flags and redirections, OpenCode matches the whole
+      command, redirections included, and path-checks only a few file commands (`rm`, `cp`, `mv`, `mkdir`,
+      `touch`, `chmod`, `chown`, `cat`, `cd`; `tool/shell.ts`) — so `echo x > AGENTS.md`, `printf … >> f`,
+      `sort -o f`, `uniq in out` (writes) and `rg --pre <program>` (runs one) run without a question too, and
+      the edit rules below cover OpenCode's edit tools, not what a command writes (a test records these
+      verdicts; `docs/user/agent.md` says so). `xargs`, `sed` and `env` stay asked (their everyday use is to run
+      or rewrite something). The list is not a security boundary (`node *`, `cp *` and `tee *` are allowed, as
+      for Claude Code); it decides what runs without a question. A test requires Claude's set ⊆ OpenCode's set
+      and the difference to equal the named list (`OPENCODE_EXTRA_BASH` in `templates/opencode.test.ts`).
+    * `edit` — `"*": "ask"` first, `agents/`, `graphs/`, `nodes/` allowed, then Claude's denies. Because `*`
+      crosses `/`, Claude's `Edit(agents/compiles/*/input/**)` cannot be written as `agents/compiles/*/input/*`:
+      that would also deny `app/src/input/keys.ts` of every compile. The denies name the compile id's shape instead
+      (`YYYYMMDD-HHMMSS`, optionally `-N`, `src/server/timestamp.ts`): suffixes up to two digits are covered — an
+      id with a suffix of three or more digits (100 compiles in one second) is not, and `timestamp.ts` allows any
+      length; a test generates ids with `isCompileId` and checks every verdict, and records that `?` also matches
+      `/` (`agents/compiles/abc/defg-hijklm/input/x` is denied too: no such path exists). Edit patterns are
+      relative to the **git work tree root**: a project nested in a larger repository (§2.2) matches none of the
+      allow or deny rules, so every edit there asks (safe and noisy; the docs say so). `*/`-prefixed rules would
+      cover it but `*/assets/*` would also deny a compile app's own `src/assets/`, so there are none.
+    * `webfetch`, `websearch` ask (as Claude Code's WebFetch).
+    * `agent.explore` — `"*": "deny"`, then `read` (OpenCode's own `.env` rules), `glob`, `grep`, `list`: the
+      read-only subagent reads and searches only. OpenCode's own `explore` may run **any** command without asking;
+      the project's rules would otherwise give it the allowed commands, the edits under `agents/` and the halugraph
+      tools.
+    * `agent.general` — `"halugraph_*": "deny"` (the tools are hidden, and OpenCode then also leaves halugraph's
+      instructions out of its system prompt) and `"*halugraph-client*": "deny"` for bash (every spelling: relative,
+      absolute, `python3 …`, `.cmd`; also a `cat` or `grep` of a file with that name — the subagent reads those with
+      its read tool): a subagent that waited would take the lead's events. Its other commands and edits follow the
+      project's rules; OpenCode itself denies it `todowrite`, `question` and (for every subagent) `task`.
+    * `agent.plan` — plan mode's own rule back: no edits except its plan file `.opencode/plans/*.md` (OpenCode
+      writes plans into the work tree of a git project; `.gitignore` ignores them). Its commands follow the
+      project's rules (OpenCode's own plan mode runs any command).
+    * Not set, so OpenCode's defaults apply: `read` (with `.env` asks), `glob`, `grep`, `list`, `task`,
+      `todowrite`, `question`, `skill` allowed; `external_directory` asked except OpenCode's own temp and output
+      folders; `doom_loop` asked; **other MCP servers' tools allowed** (Claude Code asks for those; a catch-all
+      rule here was measured and rejected, §11.10; the docs say so).
+    * A custom agent the user defines gets the project's rules, including `halugraph_*` (the docs say: deny it
+      there for a subagent of your own).
+  * **The user's own OpenCode config** merges **before** the project's (measured; §11.10 has the cases). A global
+    `"permission": "ask"` is kept: everything the project does not allow asks. A global rule for `bash` or `edit`
+    is merged under the project's: a global deny of a command or path the project allows, a global `"bash":
+    "deny"` (replaced by the project's object) or a global `"edit": "ask"` no longer holds in a halugraph project;
+    a deny that must hold everywhere goes under `agent.build.permission` (and `agent.plan.permission`) in the user's
+    own config, which OpenCode applies after the project's rules (measured: `git push` then stays denied).
+  * No `instructions` key: OpenCode reads `AGENTS.md` by itself (and `CLAUDE.md` only when there is no
+    `AGENTS.md`, so the manual is not loaded twice).
 * `AGENTS.md` **§13 MCP tools** (appended, so §1–§12 keep their numbers; §1 points to it before any client
   command): when the halugraph MCP tools are present (`mcp__halugraph__…` in Claude Code, the
-  `mcp__halugraph` tools in Codex), the agent uses them instead of the client (`hello`, then the
-  `wait_for_event` loop, never two waits at once, the "moved to the background" rule); shell pipelines in
-  `process/` keep the client, and the client stays the fallback. AGENTS.md stays under its 19000-byte budget
-  (18941 bytes). Details live in **`tools/doc/halugraph-mcp.md`**: one row per tool with its client command,
-  results and errors (`{error, hint, status}`), resources and prompts, the wait limits per agent (the dialog
+  `mcp__halugraph` tools in Codex, *(OpenCode)* `halugraph_…` in OpenCode), the agent uses them instead of the
+  client (`hello`, then the `wait_for_event` loop, never two waits at once, the "moved to the background"
+  rule); shell pipelines in `process/` keep the client, and the client stays the fallback. AGENTS.md stays
+  under its 19700-byte budget (19569 bytes; `AGENTS_MD_BUDGET` in `templates/agentsMdBudget.ts`, checked by
+  `templates.test.ts`, `mcp-template.test.ts` and `compile-guidelines.test.ts`). Details live
+  in **`tools/doc/halugraph-mcp.md`**: one row per tool with its client command, results and errors
+  (`{error, hint, status}`), resources and prompts, the wait limits per agent (the dialog
   tools included), how the relay finds halugraph, setup checks and troubleshooting.
   `process/compile.md` maps the commands onto the tools and has the agent look at reference pictures with
   `get_attachment`.
@@ -1820,6 +2084,11 @@ connected: <name> (MCP)”.
   linear time as a `cpuMs` budget), argument schemas, the caps table and the header as untrusted input,
   every method and error code, the version table, batches, ids, progress, cancellation, resources,
   prompts, logging, results and hints in MCP terms (with a source guard over the shared services' hints).
+  *(OpenCode)* Also: the `opencode` rows of the caps table (also `OpenCode`, a limit under 70 s, nothing
+  reported → 50), `PROGRESS_INTERVAL_MS ≤ 30 000`, `agentNameFor({name: 'opencode'})`, and `prompts.test.ts`:
+  placeholder arguments (`$1`, `$12`) never look anything up and never produce the "There is no compile" text,
+  the placeholder appears exactly once and never inside a JSON sample (`{…"$1"…}`), real ids still look up,
+  and the forbidden forms (`` !` ``, `$ARGUMENTS`, a foreign `$N`, a word-initial `@`) never appear.
 * `session.test.ts` — an in-memory duplex with the real bridge, store and compiles: health check, presence
   hold and the drop at once, naming, activity, the seeded cancel / event and close / event races
   (“answered or queued, exactly once”), an HTTP long-poll and an MCP wait at once, dialog answers exactly
@@ -1827,7 +2096,10 @@ connected: <name> (MCP)”.
   held at that very moment, a poll, the dialog and cross-tool variants, calls that do not wait supersede
   nothing, other connections and an HTTP long-poll untouched, a seeded race of new calls / events /
   answers / cancels / close: exactly once, never into a superseded call), the caps, shutdown, the
-  `initialize` deadline, oversized lines, a stuck reader.
+  `initialize` deadline, oversized lines, a stuck reader. *(OpenCode)* Also: a late `notifications/cancelled`
+  ~0.3 s after every result (the OpenCode pattern) never re-queues an event, never turns a delivered dialog
+  answer into an `answer` event, and never touches a newer call; a `prompts/list` +
+  `prompts/get {"compile_id":"$1"}` before `hello` neither greets nor connects the agent.
 * `integration.test.ts` — the real server in-process, driven over the agent socket (Windows: named pipe) by
   the official client `@modelcontextprotocol/client` (a pinned devDependency; its zod schemas are the
   conformance check, and results are validated against each tool's `outputSchema`): every tool, the seeded
@@ -1840,8 +2112,10 @@ connected: <name> (MCP)”.
   → the 540 s cap, a health check, presence dropped when stdin ends, offline start, restart (the agent named
   from `clientInfo`), Codex dropping calls without a cancel (a raw line client: the next `wait_for_event`
   supersedes them; a message and a dialog answer each arrive once), and every relay exits by itself and is
-  gone from the OS process table (`ps` / `Win32_Process`). `server.test.ts`: a server child process with an MCP wait blocked shuts down, closes the
-  pipe and exits by itself.
+  gone from the OS process table (`ps` / `Win32_Process`). *(OpenCode)* Also: an `opencode` client behind the
+  seeded relay with the environment of the seeded `opencode.json` (read from the file, not copied) → the 540 s
+  cap; the late cancel after a result, also right after a relay reconnect, cancels nothing. `server.test.ts`:
+  a server child process with an MCP wait blocked shuts down, closes the pipe and exits by itself.
 * `templates/mcp-relay.test.ts` — the relay's helpers as a library and the real relay process against a fake
   halugraph (`templates/mcpRelayHarness.ts`): byte-exact piping, big lines, unicode, junk lines, offline
   start, the replay with private ids, in-flight failures, the reconnect storm, refused upgrades, the trust
@@ -1857,12 +2131,53 @@ connected: <name> (MCP)”.
   and against a halugraph that drops every connection).
   `templates/mcp-template.test.ts` — the template's files against this section (it parses the `.mcp.json`
   literal and the tool table above, and checks that `tools/doc/halugraph-mcp.md` lists exactly these tools,
-  resources and limits), a seeded project, and the seeded relay started as each CLI starts it. Opt-in, with
-  a scratch home and no model: `HALUGRAPH_TEST_CLAUDE=<claude>` runs `claude mcp list` (untrusted /
-  trusted, and with halugraph running: the settings' environment reaches the relay → the 540 s cap);
-  `HALUGRAPH_TEST_CODEX=<codex>` runs `codex mcp get halugraph --json` and `codex debug prompt-input` (the
-  tools listed through the relay). `HALUGRAPH_TEST_RELAY_NODE=<node>` runs the relay suites on another Node
-  (18.20.8: green on Linux).
+  resources and limits), a seeded project, and the seeded relay started as each CLI starts it. *(OpenCode)*
+  The seeded relay started from `opencode.json` exactly as OpenCode starts it (`command[0]` with
+  `command.slice(1)`, cwd = the project, the environment merged over the test's own) answers `initialize` from
+  `clientInfo {name: "opencode"}` and reports `{"toolTimeoutSec":"600"}`;
+  `timeout / 1000 − 60 ≥ waitCapSeconds('opencode', …)`. Opt-in, with a scratch home and no model:
+  `HALUGRAPH_TEST_CLAUDE=<claude>` runs `claude mcp list` (untrusted / trusted, and with halugraph running:
+  the settings' environment reaches the relay → the 540 s cap); `HALUGRAPH_TEST_CODEX=<codex>` runs
+  `codex mcp get halugraph --json` and `codex debug prompt-input` (the tools listed through the relay).
+  `HALUGRAPH_TEST_RELAY_NODE=<node>` runs the relay suites on another Node (18.20.8: green on Linux).
+* *(OpenCode)* **`templates/opencode.test.ts`** — the file against the literal above and a vendored subset of
+  OpenCode 1.18.34's config schema (`templates/opencode-schema.json`: the root keys, `McpLocalConfig`, the
+  permission keys, the agent keys; a typo guard only), the bash mapping (Claude's set ⊆ the file's set, the
+  difference = `OPENCODE_EXTRA_BASH`), the agent blocks (explore's first rule `"*": "deny"`, general's two
+  denies, plan's edit rule), and the verdicts of the §11.10 table for build, plan, explore and general
+  computed from the file's own rules with a copy of OpenCode's matcher (`templates/opencodeRules.ts`, POSIX
+  and Windows matching; seeded compile ids from `isCompileId`).
+* *(OpenCode)* **Opt-in, `HALUGRAPH_TEST_OPENCODE=<opencode>`**, run with an **allowlisted environment** (only
+  `PATH`, `TERM`, `LANG`, on Windows `SystemRoot`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`; never the developer's
+  `*_API_KEY`, `OPENCODE_*` or `XDG_*`), a scratch home (`HOME` / `USERPROFILE` and the four `XDG_*` folders
+  in a temp dir), `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, and **a fake
+  OpenAI-compatible model** injected with `OPENCODE_CONFIG_CONTENT` (`enabled_providers: ["fake"]`,
+  `disabled_providers: ["opencode"]`, `model` `fake/m`; no models catalogue is needed — measured; the seeded
+  file is never edited), so nothing reaches OpenCode Zen or a real model:
+  * `opencode --version` parses as a checked version (`OPENCODE_CHECKED_VERSIONS`);
+  * `opencode debug config` in a seeded project prints the **effective** values: `mcp.halugraph` (command,
+    `timeout` 600000, the `environment`), `shell` `"bash"`, the permission keys in file order, `bash["*"]`
+    `"ask"`, every deny present, `agent.explore` / `general` / `plan` present;
+  * `opencode debug agent build|plan|explore|general` — the printed rule lists, evaluated with
+    `opencodeRules.ts` (last match; a tool is hidden when its last matching rule is `*` / deny), give the
+    §11.10 verdict table, and explore's tool list is exactly `read`, `glob`, `grep`; repeated with each global
+    config of the §11.10 merge table in the scratch home (the verdicts listed there);
+  * `opencode mcp list` shows halugraph connected, also while halugraph is not running;
+  * `opencode run --format json` with a scripted fake model (`templates/opencodeFakeModel.ts`) in a seeded
+    project against a real in-process halugraph (`run` rejects every question, so only what the project allows
+    happens): the build request lists the `halugraph_<tool>` names and carries `AGENTS.md` and the
+    `<mcp_instructions>`; `halugraph_hello` connects "OpenCode" via MCP with the 540 s cap; **three identical
+    `halugraph_wait_for_event {}` calls in a row** (each in its own step) raise no `doom_loop` question (it
+    would be rejected visibly); a message queued during a wait is returned exactly once (after OpenCode's late
+    cancel the queue is empty); `bash` runs `tools/cmd/halugraph-client status agent …`, `uname -s` and `pwd`
+    (Windows: `MINGW…` and a POSIX path — `/c/…`, or `/tmp/…` for a folder under `%TEMP%`, which Git for
+    Windows mounts there —, which proves Git Bash) while `curl …` is refused; an edit of
+    `agents/memory.md` is applied, one of `AGENTS.md` and one of a compile's `input/` file are refused, one of
+    `app/src/input/keys.ts` is applied; a `task` to `general` whose step runs
+    `tools/cmd/halugraph-client wait` is refused, and that request lists no `halugraph_*` tool and no
+    `<mcp_instructions>`; `prompts/get` arrived with `$1`; afterwards no `opencode`, relay, `node` or `npm`
+    process is left (OpenCode installs its plugin package in-process, into the scratch config folder; its
+    failure offline is harmless).
 * e2e: `e2e/mcp-compile-loop.spec.ts` — the compile loop over MCP with a scripted fake agent
   (`e2e/fake-agents/mcp-agent.mjs`: the official client's `StdioClientTransport` starting the project's
   relay): connected *via MCP* in the UI → F5 → `wait_for_event` → `compile_start` / `compile_progress` →
@@ -1871,12 +2186,19 @@ connected: <name> (MCP)”.
   quits; a server restart mid-wait (`shutdown` event, the relay reconnects, a message reaches the agent); an
   agent on the python client shows *via the command-line client*. `e2e/mcp-fake-agent.spec.ts` tests the
   fake agent against a stub server. The e2e leftover guard records the fake agent's and its relay's pids
-  (the relay's command line names no path, and Windows cannot read a process's environment).
+  (the relay's command line names no path, and Windows cannot read a process's environment). *(OpenCode)*
+  `mcp-compile-loop.spec.ts` runs the loop once more as OpenCode (`startMcpAgent({client: 'opencode'})`:
+  `clientInfo.name` `opencode`, the relay environment read from the seeded `opencode.json`, a late cancel
+  after every result, the placeholder prompt fetch at start and between two waits, `hello` without a name):
+  connected *via MCP* as "OpenCode" (named from its `clientInfo`), the compile finishes, each message arrives
+  exactly once. `mcp-fake-agent.spec.ts` pins the fake's `--late-cancel` (never for a call still running),
+  `--placeholder-prompts` and `--no-hello-name`.
 * Everything above runs on Linux and real Windows (named pipe, Windows Node, the Windows process table);
   the opt-in CLI checks ran with Claude Code 2.1.286 / Codex 0.159.3 on Linux and Claude Code 2.1.76 /
-  Codex 0.159.3 on Windows.
-* Not automated yet: a real-model smoke test with Claude Code and Codex (M8) — whether the agents keep the
-  `wait_for_event` loop going and follow the "moved to the background" rule.
+  Codex 0.159.3 on Windows; *(OpenCode)* `HALUGRAPH_TEST_OPENCODE` with OpenCode 1.18.34 on Linux and
+  1.18.34 on Windows 11 (npm's `opencode.cmd`; 42 of 42).
+* Not automated yet: a real-model smoke test with Claude Code, Codex and *(OpenCode)* OpenCode (M8) — whether
+  the agents keep the `wait_for_event` loop going and follow the "moved to the background" rule.
 
 M6 results (fresh runs at the end of the milestone, after the two final fixes — superseded calls and the
 relay's watchdog —, same machine as §10, one suite after the other; the opt-in rows are from the docs check
@@ -2516,15 +2838,19 @@ per-node upload rows with cancel.
   chip, quick prompts **Check before I compile** (a review of the main graph without file changes — never a
   compile), **Explain this graph**, **Suggest improvements**.
   *(M5)* While no agent is connected (and during a launch, and on *How to connect*) the info column shows
-  the **agent launcher** instead of the bare connect card (§11.6: Claude Code / Codex / Manual
-  instructions — Manual is the connect card above); the presence card gets **Open its terminal** when the
-  agent runs in a terminal tab. The panel's key is **Ctrl+Shift+Y** (was Ctrl+`).
+  the **agent launcher** instead of the bare connect card (§11.6: Claude Code / Codex / *(OpenCode)* OpenCode
+  / Manual instructions — Manual is the connect card above, which also says “Using Codex? Run `codex`
+  instead.” and *(OpenCode)* “Using OpenCode? Run `opencode` instead. It needs a model first: type `/connect` in
+  it (or run `opencode auth login`) before you tell it the sentence.” — by hand nothing holds the first prompt
+  back (§11.6), so the card, the terminals-off tutorial step and the docs' Manual instructions say it —, test ids
+  `agent-connect-codex`, `agent-connect-opencode`); the presence card gets **Open its terminal** when the agent runs in a terminal
+  tab. The panel's key is **Ctrl+Shift+Y** (was Ctrl+`).
   *(M6)* The presence card of a connected agent has a subtle line **Connected via MCP** / **Connected via
   the command-line client** (an icon, a dotted underline; focusable, `role="note"`, test id
   `agent-transport` with `data-transport`) whose tooltip explains it in plain words (MCP: the tool
-  connection built into Claude Code and Codex, used directly; the client: `tools/cmd/halugraph-client` in
-  its terminal — “That works just the same”). Hidden in the panel's narrow-and-short layout; nothing without
-  a connected agent (§7.1).
+  connection built into Claude Code, Codex and OpenCode, used directly; the client:
+  `tools/cmd/halugraph-client` in its terminal — “That works just the same”). Hidden in the panel's
+  narrow-and-short layout; nothing without a connected agent (§7.1).
   *(Compile updates)* Every compile with log lines (§6.4) is one **compile card** in the timeline (test id
   `timeline-compile` with `data-compile-id` and `data-state`; `role="group"` named “Compile of <graph>
   (<id>), <state>”). While the compile is queued or running its card is **live**: it stays below every
@@ -2908,7 +3234,9 @@ JavaScript left):
   server, behind the seeded relay spawned the way the CLIs start it (`relay.test.ts`), against a fake
   halugraph (`templates/mcp-relay.test.ts`, `templates/mcpRelayHarness.ts`), and end to end by a scripted
   fake MCP agent (`e2e/fake-agents/mcp-agent.mjs`, `e2e/mcp-compile-loop.spec.ts`). Real `claude` / `codex`
-  checks without a model are opt-in (`HALUGRAPH_TEST_CLAUDE`, `HALUGRAPH_TEST_CODEX`) — §6.5 Tests.
+  / *(OpenCode)* `opencode` checks without a real model are opt-in (`HALUGRAPH_TEST_CLAUDE`,
+  `HALUGRAPH_TEST_CODEX`, `HALUGRAPH_TEST_OPENCODE` — the last one with a fake model, so it runs a whole agent
+  loop; it runs again for every OpenCode version added to `OPENCODE_CHECKED_VERSIONS`) — §6.5 Tests.
 * *(M4)* **Every suite also runs on real Windows** (§10 Verification): `node scripts/win-test.mjs --key <k>
   [--shell bash] [--playwright] -- <command>` from WSL runs a command in a Windows-side checkout with
   Windows Node, Git for Windows and Python. `scripts/repo-hygiene.test.ts` (node project) keeps the
@@ -2933,6 +3261,12 @@ change to these tables needs the matching code / template change **in the same c
   only tool forms), and every backticked `halugraph://…` resource (listed in the doc).
   `templates/mcp-relay.test.ts` — the relay's -32000 message appears in §6.5 word for word, in
   `("…")`.
+* *(OpenCode)* `templates/opencode.test.ts` — §6.5: the `opencode.json` literal (the first `json` code block
+  after “`opencode.json` (seeded verbatim”, indented two spaces as part of its list item): the seeded file
+  must equal it byte for byte once that indentation is removed, key order included; §11.10: the cells of the
+  verdict table (computed from the file's rules) and the merge table (the opt-in run).
+* *(OpenCode)* `src/server/mcp/waitCaps.test.ts` — §6.5: the `| client | cap |` table equals the table in
+  `waitCaps.ts`'s header, row for row (the *(tags)* aside).
 
 ### 9.2 Conventions
 
@@ -3069,6 +3403,30 @@ junctions → 404; §5.3).
   PowerShell resolves `tools/cmd/halugraph-client` to the `.cmd`, so `.claude/settings.json` pre-approves
   the client (and only the client) as `PowerShell(…)` rules too (§2.1). Measured cost of one client call
   through Git Bash on Windows: 0.6–1 s (the MSYS spawn plus the probe; `HALUGRAPH_PYTHON` saves ~0.4 s).
+* *(OpenCode)* **OpenCode on Windows** (native: npm, Scoop, Chocolatey or a release zip; npm installs
+  `opencode.cmd`, an sh shim and a `.ps1` around a native `opencode.exe`). Its `bash` tool would use
+  PowerShell first, so the seeded `opencode.json` sets `"shell": "bash"`: OpenCode then takes Git Bash from
+  git's own folder (`<git.exe>\..\..\bin\bash.exe`); when that file does not exist (Scoop's git shim) or no
+  `git` is on the PATH, it falls back to the first `bash` on the PATH when that is a regular file — WSL's
+  `System32\bash.exe`, the trap of §10 — and else to PowerShell (its `core/src/shell.ts`; measured on Windows
+  11, where the first `bash.exe` is WSL's app alias in `WindowsApps`: without Git on the PATH `uname -s` ran in
+  PowerShell 7). So
+  halugraph's terminals on Windows set `OPENCODE_GIT_BASH_PATH` to the Git Bash halugraph itself found
+  (`findGitBash`, unless the variable is already set; `terminalEnv`, a test for both platforms); started from
+  another terminal OpenCode uses its own rule, and the troubleshooting docs name the variable. The procedures
+  then run unchanged, and AGENTS.md §11 holds. Its permission rules ignore letter case and treat `\` as `/` on
+  Windows, so `"tools/cmd/halugraph-client.cmd *"` also covers `.\tools\cmd\halugraph-client.cmd …`. Measured
+  on real Windows 11 with `npm i -g opencode-ai@1.18.34` (§11.10 *Windows* has the numbers): the shim layout,
+  the launch line through npm's real shims in cmd, Windows PowerShell 5.1, PowerShell 7 and Git Bash, `--version`
+  well within 5 s, Git Bash selection with and without the variable, the XDG folders under `%USERPROFILE%`, the
+  broken-install output (§11.6), the launch line typed by a real server through cmd, PowerShell and Git Bash to
+  the fake `opencode` (exactly two arguments, or none), and the opt-in fake-model run (§6.5 Tests).
+* *(OpenCode)* **macOS** (not verified): with `"shell": "bash"` OpenCode runs commands in a login `/bin/bash`
+  (3.2) that sources `~/.bashrc`; macOS's `/etc/profile` (`path_helper`) puts `/usr/bin` before Homebrew, and
+  a PATH set up only in `~/.zprofile` / `~/.zshrc` is not read, so `python3` and `git` may be Apple's (they
+  work with the Command Line Tools, which Homebrew requires). The docs say: put the PATH setup into
+  `~/.bash_profile` too. Linux is unaffected (Ubuntu's `/etc/profile`, also the workspace image's, keeps the
+  PATH).
 * *(M6)* The MCP relay needs no `.cmd`: the agent CLIs start it as `node tools/cmd/halugraph-mcp.mjs`
   without a shell (checked on Windows with Claude Code 2.1.76 and Codex 0.159.3). It compares instance.json's
   `root` ignoring letter case, exits on Ctrl+Break (SIGBREAK) as on end of stdin, and `relay.test.ts`
@@ -3154,8 +3512,9 @@ an external `unlink`.
 (§7.5, §7.8); “Copy folder path” with backslashes on a Windows server; names Windows cannot store refused
 in every dialog (§7.2); keyboard labels stay Ctrl.
 
-**Compile process.** The documented commands run verbatim in Git Bash (Claude Code's Bash tool) with
-Windows Node; nothing needs `tee` / `diff` to be avoided — Git for Windows ships them (§8).
+**Compile process.** The documented commands run verbatim in Git Bash (Claude Code's Bash tool; *(OpenCode)*
+OpenCode's `bash` tool with the seeded `"shell": "bash"`) with Windows Node; nothing needs `tee` / `diff` to
+be avoided — Git for Windows ships them (§8).
 
 **Repository.** The repo's own `.gitattributes` (`* text=auto eol=lf`, CRLF for `*.[cC][mM][dD]` /
 `*.[bB][aA][tT]`, binary media, `templates/project/assets/**` binary) keeps a Windows clone with
@@ -3222,8 +3581,9 @@ with `LongPathsEnabled=0`; an interactive Git Bash (mintty) Ctrl+C.
 ## 11. Integrated terminal & agent launcher *(M5 — implemented)*
 
 Artists should not need a separate terminal window to run the compiler agent. The web UI has terminal tabs
-(real shells on the server's machine, in the project root), and a launcher that starts Claude Code or Codex
-in one of them. Verified on Linux and on real Windows 11 (ConPTY: cmd, Windows PowerShell and Git Bash).
+(real shells on the server's machine, in the project root), and a launcher that starts Claude Code, Codex or
+*(OpenCode)* OpenCode in one of them. Verified on Linux and on real Windows 11 (ConPTY: cmd, Windows
+PowerShell and Git Bash).
 
 Where it lives: the server side in `src/server/terminal/` (PTY backends, sessions, kill, token, routes, the
 agent launcher — [README](../src/server/terminal/README.md)); the terminal UI in `src/ui/terminal/`; the
@@ -3246,8 +3606,8 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   View → Terminal show the bare `terminal` tab: *The terminal is not available*, the server's reason
   (`ProjectInfo.terminal.reason`) and the manual connect card, or a *New terminal* button.
 * **Titles** follow `TerminalInfo.title` (OSC 0 / 2 from the program). Agent tabs read *Claude Code* /
-  *Codex* until the program sets a title; a bare path (Git Bash's `MINGW64:/c/…/project`, an executable's
-  path) is shortened to its last segment (`displayTitle`); the tooltip shows the full title.
+  *Codex* / *OpenCode* until the program sets a title; a bare path (Git Bash's `MINGW64:/c/…/project`, an
+  executable's path) is shortened to its last segment (`displayTitle`); the tooltip shows the full title.
 * **Keys** (VS Code's convention; §7.7): `` Ctrl+` `` (`view.terminal`) shows the terminal — the last one
   used, a new one when none is open; `` Ctrl+Shift+` `` (`terminal.new`) opens a new one; the Agent panel
   moved from `` Ctrl+` `` to **Ctrl+Shift+Y**. Inside a focused terminal the view is a **modal key scope**
@@ -3299,9 +3659,9 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   **Restart** opens a new session with the same shell or agent in the same group and removes the old one.
 * **`openTerminal` UI event**: `{}` a new shell, `{id}` show that session (a toast when it ended),
   `{agent}` launch the agent (`POST /api/agents/launch`; a refusal becomes a toast titled *Start Claude
-  Code* / *Start Codex* with the server's hint). Also `newTerminal()`, `launchAgentTerminal(agent)` (its
-  explicit result: the new session's id or a failure), `showTerminal(id)`,
-  `terminalAvailability(server)` (`src/ui/terminal/terminals.ts`).
+  Code* / *Start Codex* / *Start OpenCode* with the server's hint; `agent` is any `AgentCli`). Also
+  `newTerminal()`, `launchAgentTerminal(agent)` (its explicit result: the new session's id or a failure),
+  `showTerminal(id)`, `terminalAvailability(server)` (`src/ui/terminal/terminals.ts`).
 * **Token refresh.** A restarted server has a new token while an open page keeps the old one: a 403 from a
   terminal route makes the API client read `GET /` (the server's page) again, put its token into the
   page's meta tag and retry once (only when the token changed) — Restart, New terminal and the launcher
@@ -3324,7 +3684,10 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   usually WSL's), else Windows PowerShell (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`),
   else cmd (`%ComSpec%`). The session runs in the project root with the server's environment plus
   `HALUGRAPH_URL`, `HALUGRAPH_ROOT`, `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=halugraph`
-  and, on POSIX without any locale variable, `LANG=C.UTF-8`.
+  and, on POSIX without any locale variable, `LANG=C.UTF-8`; *(OpenCode)* on Windows also
+  `OPENCODE_GIT_BASH_PATH` = the Git Bash found as above, unless the server's environment already has it
+  (`terminalEnv`: OpenCode's `bash` tool would otherwise fall back to the first `bash` on the PATH, or to
+  PowerShell, §10).
 * **Ids** are `t<n>-<6 hex>` (`TerminalInfo.id` is opaque), never reused across server starts, so a stale
   tab cannot reattach to another session after a restart. The pid is read lazily (node-pty 1.2-beta reports
   0 right after spawn).
@@ -3403,10 +3766,14 @@ Types in `src/shared/api.ts`. REST (all behind §11.4's guard; JSON, §5.3):
 * `DELETE /api/terminals/<id>` → `{deleted: id}` once the tree is dead; 404 unknown.
 * `GET /api/agents/available[?refresh=1]` → `{agents: AgentCliInfo[]}` (`Cache-Control: no-store`);
   `refresh` (`1`, `true` or empty) bypasses the ~10 s cache (§11.6).
-* `POST /api/agents/launch {agent, cols, rows}` → `{terminal}` (200; `cols` and `rows` 1…1000 like a session, else
+* `POST /api/agents/launch {agent, cols, rows}` → `{terminal}` — *(OpenCode)* `{terminal, firstPrompt: false}` when the
+  typed line carries no first prompt (OpenCode without a model at launch time, §11.6; the UI then shows the prompt
+  to type) — (200; `cols` and `rows` 1…1000 like a session, else
   400); 409 “Claude Code (`claude`) was not found on the PATH of the halugraph server” / “Codex 0.1.… at
-  <path> is outdated” with the install / update command as hint (re-checked without the cache first); then the session's own errors
-  (409 cap, 503 unavailable).
+  <path> is outdated” / *(OpenCode)* “OpenCode 0.0.55 at <path> is outdated” / “OpenCode at <path> cannot be used”
+  (a broken install: no version) with the install / update command as hint (re-checked without the cache first); then the session's own errors (409 cap, 503 unavailable). A
+  body whose `agent` is not an `AgentCli` → 400 (`"agent" must be one of claude, codex, opencode`; the hint
+  names all three).
 * `ServerState.terminals` (oldest first, exited ones until deleted) is in `GET /api/state` and every
   `{type:'state'}`; every change (opened, exited, title, size, closed) schedules a state broadcast.
   `ProjectInfo.terminal` = `{available, backend?, reason?}`.
@@ -3496,39 +3863,103 @@ A terminal is arbitrary code execution as the user, by design, so it is guarded 
 
 ### 11.6 Agent launcher
 
-**Detection** (`terminal/agents.ts`; `GET /api/agents/available`): for `claude` and `codex`, a PATH lookup
-like the shell's on the **server's** PATH — POSIX: the first executable regular file over the absolute
-PATH entries; Windows: `where`-like, each PATH entry (split at `;` outside double quotes, quotes dropped,
-`%VAR%` expanded) tried with each PATHEXT extension in order (default `.COM;.EXE;.BAT;.CMD`), case-insensitive,
-reported with the file's real spelling; an extensionless file never counts on Windows (the native installs
-are `claude.exe` / `codex.exe`; npm installs `codex.cmd` plus an sh shim and a `.ps1`). Then `<cli>
---version` (5 s timeout, stdin closed, output capped at 64 KB; a `.cmd` / `.bat` through `cmd.exe /d /s
-/c`; on timeout the whole tree is killed — POSIX the probe's process group, Windows `taskkill /T /F`; the
-probe never waits for pipes a grandchild holds). Parsing: Claude Code only in the shapes `X.Y.Z (Claude
-Code)`, `Claude Code X.Y.Z` or a line that is only a version (never a number inside an error message);
-Codex `codex-cli X.Y.Z` is the current Rust CLI, a bare `0.1.…` is the obsolete 2025 TypeScript CLI (reads
-`codex.md`, not AGENTS.md; no sandbox) → `outdated: true` with the hint `npm i -g @openai/codex@latest`.
-A missing CLI gets an install hint (Claude Code: `npm install -g @anthropic-ai/claude-code` and the setup
-URL; Codex: `npm i -g @openai/codex@latest`), both ending with "restart halugraph from a new terminal, so it
-sees the new PATH"; a version that cannot be read gets a hint saying why ("It may still work"). Results are
-cached ~10 s and concurrent callers share one probe; `?refresh=1` looks again. `HALUGRAPH_AGENT_PATH`
-replaces PATH **for the lookup only** (tests: makes a CLI "missing" although a real one is installed; the
-shells keep the real PATH). Verified against the real CLIs: Claude Code 2.1.285 (Linux) and 2.1.76
-(`claude.exe`, Windows), codex-cli 0.159.2 current, `/usr/bin/codex 0.1.2504251709` outdated.
+**Detection** (`terminal/agents.ts`; `GET /api/agents/available`): for `claude`, `codex` and *(OpenCode)*
+`opencode`, a PATH lookup like the shell's on the **server's** PATH — POSIX: the first executable regular file
+over the absolute PATH entries; Windows: `where`-like, each PATH entry (split at `;` outside double quotes,
+quotes dropped, `%VAR%` expanded) tried with each PATHEXT extension in order (default `.COM;.EXE;.BAT;.CMD`),
+case-insensitive, reported with the file's real spelling; an extensionless file never counts on Windows (the
+native installs are `claude.exe` / `codex.exe` / `opencode.exe`; npm installs `codex.cmd` / `opencode.cmd`
+plus an sh shim and a `.ps1`). Then `<cli> --version` (5 s timeout, stdin closed, output capped at 64 KB; a
+`.cmd` / `.bat` through `cmd.exe /d /s /c`; on timeout the whole tree is killed — POSIX the probe's process
+group, Windows `taskkill /T /F`; the probe never waits for pipes a grandchild holds). Parsing: Claude Code
+only in the shapes `X.Y.Z (Claude Code)`, `Claude Code X.Y.Z` or a line that is only a version (never a number
+inside an error message); Codex `codex-cli X.Y.Z` is the current Rust CLI, a bare `0.1.…` is the obsolete 2025
+TypeScript CLI (reads `codex.md`, not AGENTS.md; no sandbox) → `outdated: true` with the hint
+`npm i -g @openai/codex@latest`. A missing CLI gets an install hint (Claude Code:
+`npm install -g @anthropic-ai/claude-code` and the setup URL; Codex: `npm i -g @openai/codex@latest`;
+*(OpenCode)* OpenCode: `npm i -g opencode-ai@latest` and https://opencode.ai/docs/, saying that npm must run
+its install script — not pnpm, not `--ignore-scripts`), each ending with "restart halugraph from a new
+terminal, so it sees the new PATH"; a version that cannot be read gets a hint saying why ("It may still
+work"). Results are cached ~10 s and concurrent callers share one probe; `?refresh=1` looks again.
+`HALUGRAPH_AGENT_PATH` replaces PATH **for the lookup only** (tests: makes a CLI "missing" although a real one
+is installed; the shells keep the real PATH). Verified against the real CLIs: Claude Code 2.1.285 (Linux) and
+2.1.76 (`claude.exe`, Windows), codex-cli 0.159.2 current, `/usr/bin/codex 0.1.2504251709` outdated;
+*(OpenCode)* `opencode` 1.18.34 (Linux, npm; Windows, npm's `opencode.cmd`) current, and a Windows npm install
+without its install script (`--ignore-scripts`) refused with the reinstall hint.
+
+*(OpenCode)* OpenCode prints a bare version (`1.18.34`): a line that is only `v?X.Y.Z…` (never a number inside
+other text). Major `0` → `outdated: true` — `0.0.x` is the archived Go program that also installs `opencode`
+(continued as Crush; it reads `.opencode.json`, not this project's files), `0.x` a pre-1.0 OpenCode — with the
+hint `OPENCODE_OUTDATED_HINT`. **A broken install** — npm's package without its install script (pnpm,
+`--ignore-scripts`) leaves a placeholder `opencode.exe` that is a shell script — is `outdated: true` with
+`OPENCODE_REINSTALL_HINT` when the probe shows any of: the placeholder's text (*postinstall script was not
+run*; Linux, where the system runs it through `/bin/sh`), a spawn error `ENOEXEC` (likely macOS), or on
+Windows — measured on real Windows: through npm's `opencode.cmd` cmd.exe prints *This version of
+…\opencode.exe is not compatible with the version of Windows you're running* and exits 1 (an English Windows;
+another language prints its own text, which falls back to the "printed no version — it may still work" hint),
+and Node spawning the placeholder `opencode.exe` directly fails with the spawn error `UNKNOWN` — also exit /
+error 193, *not a valid Win32 application*, *cannot execute the specified program* and `EFTYPE` (libuv's name
+for 193 in versions that map it; not observed). The same texts came from a real `npm i -g --ignore-scripts
+opencode-ai@1.18.34` (Windows PowerShell through `opencode.cmd` prints cmd.exe's text; Git Bash through npm's sh
+shim runs the placeholder as a script and prints its text — neither is the probe's way). `OPENCODE_CHECKED_VERSIONS` lists the versions the opt-in suite (§6.5) passed with
+(1.18.34 now); a version below its oldest entry is current but gets the hint `opencodeOlderHint(v)` — OpenCode
+ignores settings it does not know, so an old one may silently lack halugraph's tools or permissions; the
+version alone never blocks. A newer version than any checked one gets no hint (the recurring opt-in run, §6.5,
+watches). *(review)* **A preview build** — OpenCode versions them `0.0.0-<channel>-<YYYYMMDDHHMM>`
+(`packages/script/src/index.ts`: the npm dist-tags `beta`, `next` and `dev`, e.g. `0.0.0-beta-202608110357`, and any
+build from source, whose channel is its git branch) — is not `0.x`: a line `v?0.0.0-<channel>-<12 digits>` whose
+channel starts with a letter (so never a Go pseudo-version, `v0.0.0-<14 digits>-<commit>`) is current, with the
+hint `opencodePreviewHint(v)` instead of the older one (halugraph was checked with releases); plain `0.0.0`,
+`0.0.0-beta.1` or a `0.1.0-…` stay outdated.
+
+*(OpenCode)* **A project without `opencode.json`.** The detector knows the project root (`projectRoot`): while
+neither `opencode.json` nor `opencode.jsonc` is a regular file there, a found, current OpenCode gets
+`OPENCODE_NO_CONFIG_HINT` (re-checked with the detection, ~10 s). The file's content is not checked. Start
+stays possible.
+
+*(OpenCode)* **A model set up?** (`opencodeModelSetUp(env, readText, platform, projectRoot)`, pure, both modes)
+— true when any of these holds: `OPENCODE_AUTH_CONTENT` is non-empty; OpenCode's `auth.json` (`opencodeAuthFile`)
+is a regular file with an entry (non-empty, and not an empty `{}` — what logging out of the last provider
+leaves); the text of `OPENCODE_CONFIG_CONTENT`, of the file `OPENCODE_CONFIG` (a relative path is resolved
+against the project root, OpenCode's working folder), of the user's global OpenCode config
+(`<config>/opencode/{config.json,opencode.json,opencode.jsonc}`, `<config>` = `$XDG_CONFIG_HOME`, else
+`~/.config`) or of the project's `opencode.json` / `opencode.jsonc` has a `"model"` or `"provider"` key
+(`/"(?:model|provider)"\s*:/`); or a provider's API key variable has a value in the server's environment (any
+letter case on Windows, where a variable's name has none; exactly elsewhere) — *(review)* only the variables of
+`OPENCODE_PROVIDER_KEY_VARS` (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`,
+`GOOGLE_GENERATIVE_AI_API_KEY`, `GROQ_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`,
+`TOGETHER_API_KEY`, `FIREWORKS_API_KEY`, `CEREBRAS_API_KEY`, `DEEPINFRA_API_KEY`: providers of the catalogue
+OpenCode 1.18.34 loads, which it loads before OpenCode Zen, so its default model is theirs), never any other
+`*_API_KEY`: another tool's key (`TAVILY_API_KEY`, `LANGSMITH_API_KEY`, …) is no provider, and OpenCode would then
+pick Zen's free model. A provider key not listed (and OpenCode Zen's own `OPENCODE_API_KEY`) only means the artist
+types the prompt once. Without one, a
+found, current OpenCode gets `firstPrompt: false` and the hint `OPENCODE_NO_MODEL_HINT` (local) /
+`OPENCODE_SIGN_IN_HINT` (hosted); the check runs again at launch time, and an answer that changed since the
+detection clears its cache (the next `available` shows it). A found, current OpenCode's hints are joined in
+this order: no `opencode.json` → the version (older than checked, a preview build, or unreadable) → no model / sign in. It
+cannot see a key set only in the user's shell profile: then the artist types the prompt once — nothing is
+lost. A configured model can still be OpenCode Zen's when the user picked it; the model note says so.
 
 **Launch** (`POST /api/agents/launch`): refused with 409 for a missing / outdated CLI; otherwise a session
-`{kind:'agent', agent, title:'Claude Code' | 'Codex'}` in the **default shell** whose `initialCommand`
+`{kind:'agent', agent, title:'Claude Code' | 'Codex' | 'OpenCode'}` in the **default shell** whose `initialCommand`
 (§11.2) is computed for the shell the session really runs:
 
 * the prompt in double quotes when it is literal inside them in that shell, else the shell's own quoting
-  (`shared/shellCommands.ts`) — for the standard prompt exactly `claude "Read AGENTS.md and strictly follow
-  it."` / `codex "Read AGENTS.md and strictly follow it."`;
+  (`shared/shellCommands.ts`) — for the standard prompt exactly
+  `claude "Read AGENTS.md and strictly follow it."` / `codex "Read AGENTS.md and strictly follow it."` /
+  *(OpenCode)* `opencode --prompt "Read AGENTS.md and strictly follow it."` — or, while no model is set up,
+  just `opencode` (the artist sets one up with `/connect` and types the prompt; the launcher shows it with a
+  copy button). OpenCode takes a bare argument as **the folder to open** (`opencode "Read …"` prints *Error:
+  Failed to change directory to …/Read AGENTS.md and strictly follow it.* and exits 0 — measured);
+  `--prompt <text>` fills its input and submits it once its model is ready. The prompt flag is always the last
+  word before the prompt (`PROMPT_ARGS`; any other flags of a line go before it);
 * Windows program word: PowerShell with an npm `.cmd` install types `codex.cmd` (the `.ps1` shim next to it
   fails under the default execution policy); Git Bash with a `.cmd` types the plain name when npm's sh shim
   is next to it, else `cmd //c codex.cmd` (bash does not use PATHEXT, and bash starting a `.cmd` from a
   folder with a space fails — cmd.exe strips the quotes; measured);
 * the typed line is checked through real sh, bash, zsh, cmd, PowerShell and Git Bash (with and without the
-  sh shim), with the CLI in `npm global ✨ 100% & (x86) $HOME` and the project in `my project ✨ $x %y%`.
+  sh shim), with the CLI in `npm global ✨ 100% & (x86) $HOME` and the project in `my project ✨ $x %y%`
+  (*(OpenCode)* for OpenCode: exactly two arguments, `--prompt` and the prompt, or none).
 
 The command uses the bare CLI name, so a login shell whose profile changes PATH could start another copy
 than the one detected (known gap).
@@ -3539,15 +3970,21 @@ flag words go before the prompt and follow the same per-shell rules; `native` ke
 Code's line never changes). While Codex has no login — `$CODEX_HOME/auth.json`, else `~/.codex/auth.json`
 (`%USERPROFILE%` on Windows), is missing — a found, current Codex gets the hint "Sign in to Codex first: run
 `codex login --device-auth` in a terminal tab …" (`AgentCliInfo.hint`; re-checked with the detection, ~10 s).
-Local mode has neither.
+*(OpenCode)* OpenCode's line is the same as locally — it has no sandbox of its own, and asks per its
+permission rules; the container is the sandbox. While no model is set up (above), a found, current OpenCode
+gets `OPENCODE_SIGN_IN_HINT` (device code for GitHub Copilot and ChatGPT, with ChatGPT's device-code setting
+turned on first as for Codex — OpenCode's "ChatGPT Pro/Plus (headless)" uses the Codex sign-in; API keys for
+the rest). Local mode has neither the sandbox flag nor the sign-in hints (OpenCode gets the no-model hint
+there instead; the no-`opencode.json` hint applies in both modes).
 
-**Launcher UI** (`src/ui/launcher/`, `<AgentLauncher dense? />`): the choice **Claude Code**, **Codex** or
-**Manual instructions** (the connect card of §7.5, `AgentConnectCard embedded`, plus "Using Codex? Run
-`codex` instead"). Placements: the Agent panel's info column (while no agent is connected, during a launch,
-and on *How to connect*); Welcome's Agent section; the **Preview** empty state (the launcher first while no
-agent is connected; *Compile* becomes the secondary button); the status bar (**Start agent** menu: a ready
-CLI starts — or, when its agent terminal already runs, shows that tab —, a missing / outdated one opens
-the Agent panel on it, *Manual instructions…*; during a launch *Starting Claude Code…* or *… did not
+**Launcher UI** (`src/ui/launcher/`, `<AgentLauncher dense? />`): the choice **Claude Code**, **Codex**,
+*(OpenCode)* **OpenCode** or **Manual instructions** (the connect card of §7.5, `AgentConnectCard embedded`,
+plus "Using Codex? Run `codex` instead" and "Using OpenCode? Run `opencode` instead"). Placements: the Agent
+panel's info column (while no agent is connected, during a launch, and on *How to connect*); Welcome's Agent
+section; the **Preview** empty state (the launcher first while no agent is connected; *Compile* becomes the
+secondary button); the status bar (**Start agent** menu: a ready CLI starts — or, when its agent terminal
+already runs, shows that tab —, a missing / outdated one opens the Agent panel on it, *Manual instructions…*;
+during a launch *Starting Claude Code…* (*Starting Codex…*, *Starting OpenCode…*) or *… did not
 start*; with terminals off **Connect agent**); tutorial step 10 (the spotlighted Agent panel shows the
 launcher; **Do it for me** = `quickStartAgent({explain: true})`, which says in a notification why it
 cannot start: not installed, needs an update, manual chosen, terminals off).
@@ -3556,11 +3993,17 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   could not check* (Start stays possible: the server re-checks). One availability request at a time,
   reused for 10 s, re-checked when the window gets the focus back and with **Check again** (which sends
   `?refresh=1`), given up after 15 s; never asked while terminals are unavailable (503).
-* Missing / outdated: the npm command to copy, **Open a terminal** (a plain shell tab to paste it into),
-  Check again, and the tip to quit halugraph and start it again from a new terminal window.
+* Missing / outdated: the npm command to copy (`installCommand`; *(OpenCode)* `npm i -g opencode-ai@latest`
+  for both), **Open a terminal** (a plain shell tab to paste it into), Check again, and the tip to quit
+  halugraph and start it again from a new terminal window. The outdated sentence is per agent (Codex: “This is
+  the old 2025 Codex (version): it cannot follow AGENTS.md. Update it in a terminal:”; *(OpenCode)* OpenCode:
+  “This `opencode` (version) is an old or different program, or its installation did not finish: halugraph
+  cannot use it. Install OpenCode again in a terminal:”).
 * The choice is remembered per project root, per browser (localStorage `halugraph.launcher.v1`, at most
-  50 projects), shared by every placement. Before any choice: Claude Code if ready, else Codex if ready,
-  else Claude Code. Terminals unavailable → only the manual card, with the server's reason.
+  50 projects), shared by every placement. Before any choice: the first ready of Claude Code, Codex, OpenCode
+  (in that order), else Claude Code. *(OpenCode)* A CLI the server's list does not contain (an older server,
+  which knows only `claude` and `codex`) is not offered once the list has loaded; a remembered choice of it
+  falls back like a missing one. Terminals unavailable → only the manual card, with the server's reason.
 * **Start** calls `launchAgentTerminal(cli)` and keeps its explicit result. Phases: `opening` → `starting`
   (its tab runs; after **25 s** without a hello: "it may be asking you something, or it may have stopped
   — look at its terminal tab" + Try again) → `connected` (the agent's `hello`, §6.4 — *(M6)* also its MCP
@@ -3569,7 +4012,10 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   `error` (the server refused — e.g. the cap — the CLIs are re-checked with `?refresh=1` and the install /
   update help shows in the failed card), `busy` (another terminal is still opening), `gone` (its tab closed
   at once), `timeout` (no answer in 20 s). An answer that arrives after Hide or a newer launch is ignored.
-  A launch while an agent was already connected cannot see a new hello and ends at `started`.
+  A launch while an agent was already connected cannot see a new hello and ends at `started`. *(OpenCode)*
+  With `firstPrompt: false` (no model set up) the `starting` progress reads `OPENCODE_TYPE_PROMPT` (“OpenCode
+  started without the first prompt. Set up a model in it (type /connect), then type:”) with the prompt and a
+  copy button, and the 25 s hint repeats it.
 * **Already connected**: a warning (a second agent would compete for the same work) and *Start another …*.
   A running agent terminal without a connected agent (e.g. after a reload) is offered with **Open its
   terminal**; the one-click paths (status bar, Do it for me) show that tab instead of starting a second
@@ -3582,6 +4028,10 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   Linux lists *No, exit* first and selected — Enter alone quits —, 2.1.76 on Windows lists *1. Yes, I trust
   this folder* first and selected; so the notes always say to select Yes with the arrow keys); Codex asks *Trust this folder?* — **1. Trust and continue** (this loads `.codex/`). An agent CLI
   that exits while its login shell stays (*No, exit*) is invisible to the UI; the 25 s hint covers it.
+  *(OpenCode)* OpenCode asks nothing: it loads `opencode.json` and starts its MCP server at once. Its note
+  (same slot: under Start, in the progress and in tutorial step 10) is about the **model** instead:
+  `OPENCODE_MODEL_NOTE`. The 25 s hint covers an OpenCode that waits for its first model choice. The look:
+  icon `HubOutlined` (generic, no logos), accent `#5b8def`.
 
 ### 11.7 Codex compatibility
 
@@ -3589,13 +4039,13 @@ Verified with `@openai/codex` 0.159.2 against a mock model (no account) and a re
 Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.3 is, and ran there).
 
 * AGENTS.md is read natively (the first 32 KiB; the seeded AGENTS.md is 18654 bytes — *(M6)* 18941 with §13
-  MCP tools —, kept under 19000 by a test). Its §12 *Codex*: `hello --name Codex`; `wait --timeout 280` (also on `ask` / `dialog`, and
-  `ping --wait 280`); when a command comes back as "Process running with session ID N", keep polling
-  **that** session until it exits — never start a second `wait`; exit 2 "cannot reach halugraph from inside
-  the Codex sandbox" means the folder is not trusted yet. AGENTS.md §1 / §2, compile.md Step 13, the
-  client reference's `--name` row and `hello --help` point Codex there. Codex returns from a command after
-  ~10 s and then polls its session (each poll ≤ 300 s); nothing is killed. The server's own instructions
-  are agent-aware too (§6.2).
+  MCP tools, *(OpenCode)* 19569 with OpenCode's names —, kept under 19700 by a test). Its §12 *Codex*:
+  `hello --name Codex`; `wait --timeout 280` (also on `ask` / `dialog`, and `ping --wait 280`); when a command
+  comes back as "Process running with session ID N", keep polling **that** session until it exits — never
+  start a second `wait`; exit 2 "cannot reach halugraph from inside the Codex sandbox" means the folder is not
+  trusted yet. AGENTS.md §1 / §2, compile.md Step 13, the client reference's `--name` row and `hello --help`
+  point Codex there. Codex returns from a command after ~10 s and then polls its session (each poll ≤ 300 s);
+  nothing is killed. The server's own instructions are agent-aware too (§6.2).
 * **Sandbox.** Codex's default `workspace-write` sandbox blocks 127.0.0.1 **and** unix sockets (loopback
   cannot be allowed alone). The template ships `.codex/rules/halugraph.rules` (`prefix_rule(…,
   decision="allow")` for `tools/cmd/halugraph-client` and `./…`, `python3` / `python` + either spelling,
@@ -3645,8 +4095,10 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
 * The python helper: SIGPIPE must be reset in the child (else `yes | head` prints "Broken pipe"); its pty
   input must be non-blocking.
 * Not verified: macOS (the PTY packages ship with `spawn-helper` executable, the python helper's `ps`
-  listing is untested), Chrome / Edge real-key capture on Windows and macOS, a real Claude Code or Codex
-  session with a real model (needs an account), Codex on Windows.
+  listing is untested), Chrome / Edge real-key capture on Windows and macOS, a real Claude Code, Codex or
+  OpenCode session with a real model (needs an account), Codex on Windows, *(OpenCode)* OpenCode's TUI in a
+  halugraph terminal on Windows (its launch line, detection, shell and opt-in fake-model run are measured there,
+  §11.10), OpenCode on macOS, and OpenCode's TUI in xterm.js beyond the opt-in screenshots (Linux).
 
 ### 11.9 Tests
 
@@ -3663,7 +4115,22 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
 * Agents: PATH lookup and version tables, the typed launch line through real shells, a real server + PTY +
   login shell with fake CLIs in a folder with spaces and unicode; `templates/codex.test.ts` ties the
   template's Codex names to `agentFamily` and runs `codex execpolicy check` when a current Codex is given
-  (`HALUGRAPH_TEST_CODEX`, else a named skip).
+  (`HALUGRAPH_TEST_CODEX`, else a named skip). *(OpenCode)* Also: `opencode` in the PATH lookup (npm `.cmd` +
+  sh shim + `.ps1`, `.exe`), the version table (`1.18.34`, `v1.18.34`, ANSI, a warning line first, `0.0.55`
+  and `0.9.1` outdated, the preview builds `0.0.0-beta-…` / `-next-…` / `-dev-…` current with their hint and
+  launched (a Go pseudo-version, `0.0.0` and `0.0.0-beta.1` still outdated), the broken install by text, by
+  `ENOEXEC` and by the Windows texts / error 193, a version below the oldest checked one, a seeded random-input
+  test over the three agents), the typed line
+  `opencode --prompt "…"` and `opencode` through every real shell (exactly two arguments, or none),
+  `opencodeModelSetUp` (each signal alone, none, a relative `XDG_*` ignored, Windows `USERPROFILE`;
+  `disabled_providers` alone is not a model; each of `OPENCODE_PROVIDER_KEY_VARS` alone counts, another tool's
+  `TAVILY_API_KEY` / `LANGSMITH_API_KEY` / … does not; an `auth.json` of `{}`; a relative `OPENCODE_CONFIG`), `firstPrompt`
+  and the hint order (no-config → the version (older, preview, or unreadable) → no-model / sign-in; never for a missing /
+  outdated OpenCode), the launch route re-checking at launch time,
+  `terminalEnv` on Windows (`OPENCODE_GIT_BASH_PATH` set to the found Git Bash, an existing value kept,
+  nothing on Linux / macOS), and a real server + PTY + login shell launching the fake `opencode` (after
+  `shellFinds` shows the session's shell finds the fake first; the server's environment has no `*_API_KEY`, no
+  `OPENCODE_AUTH_CONTENT`, and the guards below).
 * UI (jsdom): xterm and the socket faked (`fakeXterm.ts`: asynchronous parse, answers CPR / DA queries) —
   replay gate, resize debounce (a seeded property test), input framing (a seeded property test), reconnect,
   token refresh, keys, theme, links, the tab manager, layout; the launcher's model, state and every card
@@ -3674,11 +4141,36 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   2 MiB paste (300 KiB on Windows), vim / less, mouse reporting, a splitter-drag resize storm, a reload during
   heavy output, two browser tabs, Ctrl+C / D / Z, copy / paste, a server restart with the page open, screen
   reader mode, no leaks after 50 terminals), `launcher.spec.ts` with the **fake agent CLIs**.
-* **Fake agents** (`e2e/fake-agents/`: one Node fake + sh and CRLF `.cmd` wrappers): `startProject({
-  fakeAgents: {claude?, codex?: version | false} })` / `test.use({ fakeAgents })` puts them first on the
-  server's PATH and sets `HALUGRAPH_AGENT_PATH`; a launch logs its arguments (`hlg.fakeAgents.launches()`),
-  then runs the project's real client (`hello --name "Fake Claude Code"`, a `wait` loop answering messages).
-  Tested by `client/tests/fake-agents.test.ts` on Linux and Windows.
+* **Fake agents** (`e2e/fake-agents/`: one Node fake + sh and CRLF `.cmd` wrappers):
+  `startProject({ fakeAgents: {claude?, codex?, opencode?: version | false} })` (all three installed by
+  default, so no e2e ever detects a real one) / `test.use({ fakeAgents })` puts them first on the server's
+  PATH and sets `HALUGRAPH_AGENT_PATH`; a launch logs its arguments (`hlg.fakeAgents.launches()`), then runs
+  the project's real client (`hello --name "Fake Claude Code"` / “Fake Codex” / “Fake OpenCode”, a `wait` loop
+  answering messages). Tested by `client/tests/fake-agents.test.ts` on Linux and Windows. *(OpenCode)* Every
+  test server (unit, e2e, cloud harness) runs with `OPENCODE_DISABLE_AUTOUPDATE=1`,
+  `OPENCODE_DISABLE_MODELS_FETCH=1` and `OPENCODE_CONFIG_CONTENT` `{"disabled_providers":["opencode"]}`,
+  without the developer's `*_API_KEY` and `OPENCODE_AUTH_CONTENT` (`withOpencodeGuards`,
+  `src/cloud/testing/opencodeGuards.ts`: every `*_API_KEY` and `OPENCODE_*` variable, any letter case), so a real
+  `opencode` reached by mistake can neither talk to OpenCode Zen nor update itself; e2e servers also get the
+  four `XDG_*` folders inside their world, absolute (`worldEnv` in `e2e/project.ts` — on Windows OpenCode and the
+  model check would otherwise read the developer's `USERPROFILE`), so the launcher sees no model until a test
+  writes `opencodeAuthPath(<world>)`. The e2e launcher test checks where the session's shell finds `opencode`
+  (`command -v` in a terminal tab) before it clicks Start; it launches plain `opencode` without a model (the
+  test types the prompt into the tab) and `opencode --prompt "…"` with an `auth.json`. The fake `opencode` keeps the real argument contract, parsed like
+  OpenCode's yargs: `--version`; `--prompt <text>` (other flags before it are accepted); the first leftover
+  positional must be an existing folder — else it prints *Error: Failed to change directory to <cwd>/<arg>*,
+  exits **0** like the real one and logs `refused: true`, so a launch line that passes the prompt bare fails
+  the e2e; with no prompt it waits for a line on its input (the test types the prompt), then says hello.
+  `HLG_FAKE_OPENCODE_VERSION` (default `1.18.34`) is printed verbatim (the placeholder text simulates a broken
+  install). *(OpenCode)* `e2e/opencode-tui.spec.ts`, opt-in with `HALUGRAPH_TEST_OPENCODE`: the real OpenCode
+  started by the launcher in a halugraph terminal against the fake model (the server's environment carries
+  `OPENCODE_CONFIG_CONTENT` with the fake provider, `enabled_providers: ["fake"]`,
+  `disabled_providers: ["opencode"]`; `HOME` is the test's empty world): it connects via MCP as "OpenCode",
+  the TUI renders (screenshots dark and light, attached), Shift-drag selects text (`Ctrl+Shift+C` copies it,
+  Shift held: OpenCode asks for every key event, and input clears a selection), and closing the tab leaves no
+  `opencode`, relay, `node` or `npm` process. Measured with 1.18.34 on Linux: all of it holds; OpenCode keeps
+  the colours it chose at start (it asks the terminal's background once), so a theme switch does not repaint
+  its TUI.
 * **Leftover guard**: e2e servers are recorded in a ledger (`HALUGRAPH_E2E_LEDGER`: pid, temp world, test
   title); global teardown (`assertNoLeftovers`) finds anything still alive — by command line, on Linux by
   environment (terminal children), on Windows by an orphaned pseudo console of a recorded server — and
@@ -3696,6 +4188,156 @@ Windows Playwright run from the steward's pass the same day):
 | vitest (node + ui projects) | 7639 passed, 39 skipped (246 files + 1 skipped) | 7637 passed, 40 skipped (246 files + 1 skipped); an earlier run under load from concurrent Linux suites had 5 time-budget failures in `http.test.ts`, `server.test.ts`, `terminal/sessions.test.ts`, which pass alone |
 | python client tests (`npm run test:py`) | 330 run, 15 skipped | 330 run, 20 skipped |
 | Playwright (whole suite, 36 spec files) | 230 passed (`--workers=3`, 5.9 min) | 229 passed, 1 skipped (Linux-only sound-server check; `--workers=2`, 17.5 min) |
+
+### 11.10 OpenCode compatibility *(OpenCode — implemented)*
+
+Verified with `opencode-ai` 1.18.34 on Linux (the source at its tag, the real binary against a stub MCP server
+and a fake OpenAI-compatible model, its TUI in a PTY, `opencode debug config` / `debug agent` for the permission
+rules) and on Windows 11 (the *Windows* bullet below); no real model, no account. OpenCode is
+<https://opencode.ai> (repository `anomalyco/opencode`, formerly `sst/opencode`; npm `opencode-ai`; one native
+executable per platform, installed by the package's install script). It is not the archived Go `opencode` (`opencode-ai/opencode`, continued as Charm's Crush), whose
+`--version` prints `0.0.x` (§11.6: outdated).
+
+* **Manual and config.** OpenCode reads `AGENTS.md` from the start folder up to the git root natively (it falls
+  back to `CLAUDE.md` only when there is none, so the seeded pair is read once), and the project's
+  `opencode.json` (§6.5) found the same way. It asks no trust question: the project's MCP servers start at once.
+  It never reads `.mcp.json`, `.claude/` or `.codex/`. It **ignores config keys it does not know** (§6.5).
+* **What it writes.** Into `~/.config/opencode` (a `.gitignore`, and an in-process install of its plugin package),
+  `~/.local/share/opencode` (sessions, `auth.json`, undo snapshots of the work tree), `~/.cache/opencode`,
+  `~/.local/state/opencode` and its temp folder. Into the **project** only when plan mode saves a plan: in a git
+  project that is `<work tree>/.opencode/plans/*.md`; from then on every start also writes `.opencode/.gitignore`
+  (ignoring `node_modules`, `package.json`, `package-lock.json`, `bun.lock` and itself) and installs its plugin
+  package into `.opencode/` (in-process, no child process). The seeded `.gitignore` ignores `.opencode/plans/`, so
+  halugraph's saves never commit a plan; the rest of a `.opencode/` folder (agents or commands an artist writes)
+  stays committable. halugraph never creates `.opencode/`.
+* **Waiting.** Over the client: its `bash` tool takes `timeout` in milliseconds with no maximum (default 2 min),
+  so the Claude Code rule applies (`timeout: 600000`; §6.2 gives OpenCode its own wording). Over MCP: §6.5 (the
+  `opencode` cap, progress resets, the late cancel). OpenCode's repeated-call check (`doom_loop`) compares the
+  last three parts of one model step, so the `wait_for_event` loop — one call per step — never trips it (the
+  opt-in run makes three identical calls in a row).
+* **Tool names.** OpenCode names MCP tools `<server>_<tool>` (`halugraph_wait_for_event`); AGENTS.md §1 and §13
+  name that form (`halugraph_…`). Prompts are `/halugraph:compile` and `/halugraph:review` (§6.5 placeholder
+  rule).
+* **Permissions instead of a sandbox.** OpenCode has no sandbox. Its permission system allows everything by
+  default; the seeded `opencode.json` (§6.5) narrows commands and edits to what `.claude/settings.json` allows
+  (plus the everyday extras of §6.5, which can write files too) and keeps the subagents and plan mode limited. Measured verdicts (1.18.34, no
+  global config of the user):
+
+  | | build | plan | explore | general |
+  |---|---|---|---|---|
+  | halugraph tools (`halugraph_*`) | allow | allow | hidden | hidden |
+  | another MCP server's tools | allow | allow | hidden | allow |
+  | `tools/cmd/halugraph-client wait` (any spelling) | allow | allow | no bash | deny |
+  | `uname -s`, `pwd`, `npm run build` | allow | allow | no bash | allow |
+  | `curl …`, `git push`, `rm -rf x`, `xargs …`, `sed …` | ask | ask | no bash | ask |
+  | edit `agents/memory.md`, `graphs/main.yml`, a compile's `app/src/input/keys.ts` | allow | deny | no edit | allow |
+  | edit `AGENTS.md`, `opencode.json` | ask | deny | no edit | ask |
+  | edit a compile's `input/…` or `compile.json`, `assets/…` | deny | deny | no edit | deny |
+  | edit `.opencode/plans/<plan>.md` | ask | allow | no edit | ask |
+  | read `.env` files | ask | ask | ask | ask |
+  | OpenCode's temp folder (`external_directory`) | allow | allow | deny | allow |
+  | `task` / `todowrite` / `question` / `skill` | allow | allow (no `general`) | hidden | hidden / hidden / hidden / allow |
+
+  The *general* column is *general* as a subagent — the only way the lead starts it: OpenCode's `task` tool
+  then adds session denies for `todowrite` and `task` (and `question`, for every subagent), so its request has
+  none of them (the opt-in run checks it); `opencode debug agent general` alone still lists `task` as allowed.
+
+  **Merged with the user's own (global) OpenCode config** (measured, same tool):
+
+  | the user's global config | in a halugraph project |
+  |---|---|
+  | `"permission": "ask"` (or `{"*": "ask"}`) | kept: everything not allowed above asks; the halugraph tools and the listed commands and edits run |
+  | `"bash": "deny"` (a string) | replaced by the project's object: the listed commands run, the rest asks |
+  | `"bash": {"git push *": "deny"}`, `"edit": "ask"` | merged under the project's rules: `git push` asks, edits under `agents/` run |
+  | `"github_*": "allow"` (another server) | kept |
+  | `"agent": {"build": {"permission": {"bash": {"git push *": "deny"}}}}` | kept: `git push` is denied (per-agent rules come after the project's) |
+
+  Rejected (measured): a root `"*": "ask"` (Claude Code asks for other servers' tools) — a user's global key
+  keeps its earlier place, so with any global `bash` rule every loop command asked; `"*_*": "ask"` (all MCP tools)
+  — it also matches `external_directory` and asks for OpenCode's temp folder, which its bash tool tells the model
+  to use. In hosted mode the container is the sandbox and the line is unchanged (no flag). `opencode --auto`
+  (approve everything not denied) is never used. Without an `opencode.json` (an older project) nothing is asked at
+  all: the launcher warns.
+* **Models and sign-in.** Any provider: `opencode auth login` (`/connect` in the TUI); GitHub Copilot and ChatGPT
+  ("ChatGPT Pro/Plus (headless)", the Codex sign-in: turn on device-code login in ChatGPT's settings first) sign in
+  with a device code, most others with an API key, and Anthropic only with an API key (OpenCode dropped Claude
+  subscription sign-in in 1.3.0). Credentials: `~/.local/share/opencode/auth.json` (mode 0600). **Without any
+  sign-in OpenCode uses a free OpenCode Zen model** ("Big Pickle"), whose makers say they collect feedback with it.
+  So halugraph withholds the first prompt while it sees no model set up (§11.6): the artist chooses first. halugraph
+  does not turn Zen off (an artist may choose it); the model note and the docs say it, and how to turn it off
+  (`"disabled_providers": ["opencode"]` in the user's own `~/.config/opencode/opencode.json`).
+* **Updates.** OpenCode checks for a new version at every start and installs patch releases by itself when it
+  knows how it was installed (npm, Homebrew, Scoop …) unless `OPENCODE_DISABLE_AUTOUPDATE=1` or a **global**
+  `"autoupdate": false` (a project file's value is ignored). Locally that is the user's business; the workspace
+  image sets the variable (§13.4).
+* **Subagents.** Its `task` tool starts subagents (they read AGENTS.md) in the foreground; several in one message
+  run together. Background subagents exist only behind `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS`, which halugraph
+  does not set (the `background` option fails without it — `process/compile.md` says so for OpenCode). The
+  `general` subagent writes code like the lead but has no halugraph tool, no halugraph instructions and no client
+  command; `explore` only reads (§6.5). Subagents cannot start subagents (`subagent_depth` 1).
+* **TUI in a halugraph terminal.** OpenTUI, full screen: alternate screen, any-event mouse tracking (wheel
+  scrolling in its views; **Shift-drag** selects text in xterm.js on Linux and Windows — on macOS xterm.js forces a
+  selection only with Option and `macOptionClickForcesSelection`, which halugraph does not set; not verified there),
+  bracketed paste, synchronized output, the kitty keyboard query, OSC title and colour queries — it starts and
+  auto-submits `--prompt` also when nothing answers those queries (measured in a PTY). It sets the tab title
+  (OSC 0).
+* **Shell.** `"shell": "bash"` → a login bash (`bash -l -c`, sourcing `~/.bashrc`) on every OS: Git Bash on
+  Windows (§10: `OPENCODE_GIT_BASH_PATH` from halugraph's terminals), `/bin/bash` on macOS (§10: Apple's
+  `/usr/bin` first), the system bash on Linux (Ubuntu's `/etc/profile` keeps the PATH, also in the workspace
+  image).
+* **Windows** (§10): the npm shim words of §11.6 apply (`opencode.cmd` in PowerShell, the sh shim or `cmd //c
+  opencode.cmd` in Git Bash). Measured on real Windows 11 (`scripts/win-test.mjs`; Node 22.20, npm 11.12,
+  `npm i -g --prefix <scratch> opencode-ai@1.18.34`, x64):
+  * **The install.** npm writes `opencode.cmd`, an extensionless sh shim and `opencode.ps1` into the prefix, all
+    running `node_modules\opencode-ai\bin\opencode.exe` (the install script links it to the 180 MB binary of
+    `opencode-windows-x64`; npm also installs `opencode-windows-x64-baseline`); `findExecutable` picks the `.cmd`.
+  * **The launch line through npm's real shims** (an argument printer built with Windows PowerShell 5.1's
+    `Add-Type` in place of `opencode.exe`, OpenCode never ran; the prefix in `npm global ✨ 100% (x86) $HOME`, the
+    project in `my project ✨ $x %y%`): cmd `opencode --prompt "…"`, Windows PowerShell 5.1 and PowerShell 7
+    `opencode.cmd --prompt "…"`, Git Bash `opencode --prompt "…"` (the sh shim) and, with the sh shim removed,
+    `cmd //c opencode.cmd --prompt "…"` — each reached `opencode.exe` as exactly `["--prompt", "<prompt>"]`, and the
+    plain line as `[]`. **npm's limit:** a prefix whose path contains `&` breaks npm's own `.cmd` shim (its
+    `SET dp0=%~dp0` is unquoted: cmd.exe says *… was unexpected at this time.*) on every route through it; only
+    Git Bash with the sh shim (and PowerShell's `.ps1`) still start it. npm writes that line into the `.cmd` of
+    every CLI it installs (Codex's too); halugraph does not work around it.
+  * **`opencode --version`** through `opencode.cmd`: 0.85 s warm, 0.95 s for a never-run copy of the binary —
+    well within the 5 s probe.
+  * **Folders** (`opencode debug paths`, scratch `USERPROFILE`, no `XDG_*`): home `%USERPROFILE%` (also when
+    `HOME` differs), data `%USERPROFILE%\.local\share\opencode` (so `auth.json` is where `opencodeAuthFile`
+    looks; an absolute `XDG_DATA_HOME` moves it), config `%USERPROFILE%\.config\opencode`, cache
+    `…\.cache\opencode`, state `…\.local\state\opencode`, temp `%TEMP%\opencode`.
+  * **The shell of its `bash` tool** (`opencode debug agent build --tool bash` in a seeded project): with Git's
+    `cmd` folder on the PATH, Git Bash with or without `OPENCODE_GIT_BASH_PATH` (`uname -s` → `MINGW64_NT-10.0-…`,
+    `pwd` → `/c/…`); without Git on the PATH, PowerShell 7 (`uname` unknown) unless the variable is set — then
+    Git Bash again (§10).
+  * **The opt-in fake-model run** (`HALUGRAPH_TEST_OPENCODE=<prefix>\opencode.cmd`, §6.5 Tests): green, with the
+    Windows spelling of the rules, `MINGW…` from `uname -s`, and `pwd` in Git Bash's form (`/tmp/…` for the test's
+    folder under `%TEMP%`); no `opencode`, relay or `node` process left.
+  * The broken install: §11.6. Not run on Windows: OpenCode's TUI in a halugraph terminal (`opencode-tui.spec.ts`
+    ran on Linux), Scoop and Chocolatey installs, Windows on arm64.
+* **Where a wrong assumption shows.** Loud: the launch argument contract (the fake refuses a bare prompt), the
+  version shape (the parse table, the opt-in `--version`), the tool naming and client name (the opt-in run), the
+  permission semantics (a question in the tab or a refused edit; matcher copy pinned to 1.18.34). **Silent** — a
+  config key OpenCode no longer knows is dropped: no halugraph tools, PowerShell on Windows, or no permission
+  rules. Those are caught only by the opt-in run's effective-config and per-agent assertions, which run again for
+  every version added to `OPENCODE_CHECKED_VERSIONS` and at least monthly against `npm view opencode-ai version`
+  (`templates/PROCESS.md`); an artist with an older OpenCode gets `opencodeOlderHint`.
+
+**Not in this version** *(OpenCode)*:
+
+* naming OpenCode on the public landing page, its share tags and JSON-LD (§13.14 keeps "Claude Code or Codex";
+  the owner decides);
+* turning off OpenCode Zen's free model or session sharing in the template or the image;
+* asking for other MCP servers' tools (§6.5); keeping a user's global deny of a command the project allows (the
+  docs show `agent.build.permission`); edit rules for a project nested in a larger repository (every edit asks);
+  keeping `halugraph_*` from a custom agent the user defines;
+* background subagents; denying OpenCode's own `question` tool for the lead (it asks in the terminal, where the
+  artist does not look; Claude Code's question tool is not denied either);
+* checking the content of a project's own `opencode.json` (only its presence); upgrading an existing
+  `opencode.json`, `.gitignore` or AGENTS.md;
+* `OPENCODE_DISABLE_MOUSE`, a model picker in the launcher, `opencode --continue` as a button;
+  `opencode serve` / `web` / `acp` (only the terminal TUI);
+* a real-model smoke test (templates/PROCESS.md: manual), macOS verification.
 
 ## 12. Node attachments *(M3 — implemented)*
 
@@ -4169,7 +4811,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
        ├ /control/*       project lifecycle, activity, usage, bundles
        ├ /p/<slug>/*  ──▶ 127.0.0.1:<port>   project server (the §5 server, hosted)  agent socket, MCP, terminals
        └ /pv/<slug>/* ──▶ 127.0.0.1:<pport>  its preview listener (§5.3)
-     terminals, agents (claude / codex), git, npm, compiles, the MCP relay — all inside the container
+     terminals, agents (claude / codex / opencode), git, npm, compiles, the MCP relay — all inside the container
    job container hlg-job-<n>-<k>   one per push / pull / import; no volume; token on stdin; removed afterwards
 ```
 
@@ -4265,7 +4907,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     started with;
   * `POST /api/git/pull` also accepts a bundle file as its source (§13.8), from a loopback peer only;
   * the Codex launch line adds `--sandbox danger-full-access` unless `codex_sandbox: native` (§13.4), and a
-    found Codex gets the hint `codex login --device-auth` while its `auth.json` is missing (§11.6).
+    found Codex gets the hint `codex login --device-auth` while its `auth.json` is missing; *(OpenCode)* a found
+    OpenCode gets the hint `opencode auth login` and starts without the first prompt while no model is set up
+    (§11.6) — its launch line is otherwise unchanged.
 
   Everything else is unchanged: `ProjectInfo.url` stays `http://127.0.0.1:<port>/`, and `HALUGRAPH_URL`,
   `instance.json`, the python client and the MCP relay use it inside the container; the agent socket, the
@@ -4315,8 +4959,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `~/projects/.import-*` / `.creating-*`, old `~/.halugraph-tmp/bundle-*`) are listed before it listens and
   removed in the background afterwards. Bundles for pull and import are saved in `~/.halugraph-tmp/bundle-*/`
   (0700, on the home volume: the `/tmp` tmpfs is smaller than a bundle may be; a full volume → 507 `full`).
-  With the process backend a workspace (never a job) also inherits `HALUGRAPH_AGENT_PATH` and the
-  `HLG_FAKE_*` variables of e2e/fake-agents (`WORKSPACE_ENV_PASSTHROUGH`).
+  With the process backend a workspace (never a job) also inherits `HALUGRAPH_AGENT_PATH`, the
+  `HLG_FAKE_*` variables of e2e/fake-agents (*(OpenCode)* `HLG_FAKE_OPENCODE_VERSION` too) and *(OpenCode)* the
+  OpenCode guards of §11.9 (`OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`,
+  `OPENCODE_CONFIG_CONTENT`; the harness sets them in place of the developer's own) — never a model sign-in
+  (`WORKSPACE_ENV_PASSTHROUGH`).
 
 ### 13.2 URLs and routing
 
@@ -4676,7 +5323,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `artist:x:<uid>:<uid>:<login>:/home/artist:/bin/bash`.
   * **The image** `halugraph-workspace:<version>` (`deploy/workspace/Dockerfile`, versions pinned in
     `deploy/workspace/versions.env`): Ubuntu 24.04 by digest, Node 22 from nodejs.org (checksum-verified),
-    git, python3 + venv, build-essential, ripgrep, `claude` and `codex` at pinned versions, Playwright
+    git, python3 + venv, build-essential, ripgrep, `claude`, `codex` and *(OpenCode)* `opencode` (npm
+    `opencode-ai`, `OPENCODE_VERSION`; its install script must run — it picks the platform's native binary, about
+    185 MB on arm64 — and the build checks `opencode --version` prints exactly the pin, run with a throw-away
+    `HOME`; the pin must be one of `OPENCODE_CHECKED_VERSIONS`, a test — so a pin bump needs a passing opt-in run
+    first) at pinned versions, Playwright
     (`@playwright/test` at `PLAYWRIGHT_VERSION`, globally, with Chromium, Firefox and WebKit and their system
     libraries in `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright`: read-only, shared by every workspace, never in a
     user's volume; `HALUGRAPH_PLAYWRIGHT_VERSION` names the version, so a project that installs
@@ -4688,10 +5339,13 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     and the container is the sandbox; nothing is linked into `~/.cache/ms-playwright`, nothing is written into
     the home; the smoke container of `release.sh` runs `chromium --version` and `firefox --version`), halugraph's
     `bin/` + `dist/` + `templates/project/` at `/opt/halugraph` (`halugraph init` finds the template above
-    `dist/server`); `ENV DISABLE_AUTOUPDATER=1
+    `dist/server`); `ENV DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1
     NPM_CONFIG_PREFIX=/home/artist/.local PATH=/home/artist/.local/bin:…`, so `npm i -g` works into the user's
-    home and a CLI the user installs wins. Built natively on the host (arm64 on ornio), never pulled from a
-    registry.
+    home and a CLI the user installs wins. *(OpenCode)* `OPENCODE_DISABLE_AUTOUPDATE=1` stops OpenCode's update
+    check at every start and its update notices for the pinned version. (The image's own OpenCode would not update
+    itself anyway — its install-method check finds no `opencode-ai` under the user's npm prefix and gives up —,
+    but an OpenCode a user installs with `npm i -g` into `~/.local` would.) Built natively on the host (arm64 on
+    ornio), never pulled from a registry.
   * The first start seeds an empty home: `/etc/skel` and `~/.gitconfig` with `user.name` (GitHub name or
     login) and `user.email`: `<id>+<login>@users.noreply.github.com` for a GitHub user, `<login>@<public
     host>` for a password user (the supervisor's `--public-host`, which wsd passes with `auth: password`, else
@@ -4856,19 +5510,29 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   * No user activity for `idle.unattended_max_h` (8) → stopped, whatever the workspace reports (an agent
     working alone gets 8 hours).
   * Stopping ends terminals and agents. Open pages get WebSocket close 4503 and say "Your workspace stopped
-    — reload to start it". Claude Code resumes with `claude --continue` (its history is in `~/.claude`).
-* **Agents.** The CLIs' credentials live on the user's volume (`~/.claude`, `~/.codex`), and the dashboard
-  says that the host's operator can technically read them.
+    — reload to start it". Claude Code resumes with `claude --continue` (its history is in `~/.claude`),
+    *(OpenCode)* OpenCode with `opencode --continue` (in `~/.local/share/opencode`).
+* **Agents.** The CLIs' credentials live on the user's volume (`~/.claude`, `~/.codex`, *(OpenCode)*
+  `~/.local/share/opencode`), and the dashboard says that the host's operator can technically read them.
   * Claude Code: its first start prints a sign-in URL; the artist signs in and pastes the code back into the
     terminal.
   * Codex: `codex login --device-auth` (the artist enables device-code login in ChatGPT's settings) or
     `codex login --with-api-key`. A plain `codex login` cannot work (its callback is `localhost:1455` on the
     artist's own computer); in hosted mode the launcher's Codex card shows the device-auth command while
     `~/.codex/auth.json` is missing (`AgentCliInfo.hint`).
+  * *(OpenCode)* OpenCode: `opencode auth login` in a terminal tab — GitHub Copilot or ChatGPT ("ChatGPT
+    Pro/Plus (headless)"; turn on device-code login in ChatGPT's settings first, as for Codex) with a device code,
+    or an API key (Anthropic, OpenRouter, …). Its browser sign-in cannot work (it calls back to `localhost` on the
+    artist's computer). In hosted mode the launcher's OpenCode card shows the hint and halugraph withholds the
+    first prompt while no model is set up (`AgentCliInfo.hint`, `firstPrompt`). The artist may still choose
+    OpenCode Zen's free model (§11.10); the operator does not block that.
   * The agents' own sandboxes (bwrap, Landlock) may not work inside the container; nothing is ever loosened
     (no capability, no seccomp or AppArmor change) to make them work. The container is the sandbox: unless
     the ornio measurement (§13.12) shows Codex's sandbox works there (`codex_sandbox: native`), hosted mode
-    launches `codex --sandbox danger-full-access "Read AGENTS.md and strictly follow it."`.
+    launches `codex --sandbox danger-full-access "Read AGENTS.md and strictly follow it."`. *(OpenCode)*
+    OpenCode has no sandbox to lose: hosted mode launches
+    `opencode --prompt "Read AGENTS.md and strictly follow it."` (or `opencode` without a model) as locally, under
+    `opencode.json`'s permissions.
   * The operator never provides a shared model API key.
 * **Operator access.** root on the host can read every workspace's data; the landing page says so.
 
@@ -5072,7 +5736,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   the UI puts into its own Markdown (the nested repository path, a graph name) are inserted as one inline
   code span (a fence longer than any backtick run, line breaks as spaces); `AgentCliInfo.hint` is plain text
   in which only code spans are formatted, never a link. The hosted connect card and tutorial step 10 also say
-  "Using Codex? Run `codex --sandbox danger-full-access` instead of `claude`." The UI re-reads
+  "Using Codex? Run `codex --sandbox danger-full-access` instead of `claude`." and *(OpenCode)* "Using
+  OpenCode? Run `opencode` instead of `claude`." (the card adds "It needs a model first: run `opencode auth login`
+  in a terminal tab before you tell it the sentence."; step 10 says the same sign-in in its own words). The UI re-reads
   `GET <base>/api/git/remote` right before Push or Pull decides and when the tab regains focus, so a target
   bound or an authorization given in the dashboard tab counts without a reload; `github.targetUrl` is
   informational — the target picker link is built from the page (`/<login>/?target=<slug>`, the first two
@@ -6289,7 +6955,10 @@ or `nogit`), copy `bin dist deploy templates package.json` to the host (`halugra
 `UNSET`), then `sudo deploy/ornio/release.sh <dir>`: copies to `/opt/halugraph/releases/<version>-<sha7>/`,
 builds `halugraph-workspace:candidate-<version>-<sha7>` natively with the pins as build arguments (cold ≈ 5–10 min, a
 release-only rebuild < 1 min: the halugraph layer is last), runs a smoke container (`halugraph --version`,
-node, git, `claude --version`, `codex --version`, `halugraph init` of a project, `playwright --version` and
+node, git, `claude --version`, `codex --version`, *(OpenCode)* `opencode --version` (printed as
+`opencode <version>`; it must be a 1.x or later, offline and read-only with `HOME=/tmp`) and
+`opencode autoupdate: off` (the image's `OPENCODE_DISABLE_AUTOUPDATE` is `1`, else the release stops),
+`halugraph init` of a project, `playwright --version` and
 `deploy/workspace/playwright-check.cjs`: Chromium, Firefox and WebKit each open a page, offline; the `chromium` and
 `firefox` wrappers answer `--version`), then takes the **editor screenshot** (§13.14): a second container of the
 candidate runs with the smoke container's restrictions plus `--init`, `--shm-size 256m` and the release's
@@ -6527,6 +7196,15 @@ in `deploy/ornio/`.
     and no workspace text in the operation or the audit; an unpublish during a slow publish → `cancelled`; a gateway
     restart mid-publish → the sites served, the operation 404, its staging swept; `access: acl` with and without
     `publish: true`, in password mode; `ps` shows nothing left running.
+* *(OpenCode)* **The workspace image and the release:** `src/cloud/wsd/workspaceImage.test.ts`: `OPENCODE_VERSION`
+  is `X.Y.Z` and one of `OPENCODE_CHECKED_VERSIONS`, installed in the agents' `npm install` line without
+  `--ignore-scripts`, checked with `grep -qx "${OPENCODE_VERSION}"` under a throw-away `HOME` (the step itself runs
+  under bash against fake CLIs: only exactly the pin passes, and the `HOME` is gone afterwards), and
+  `OPENCODE_DISABLE_AUTOUPDATE=1` is in the image's `ENV`. `scripts/deploy-blocks.test.ts`: the runbook's
+  `npm view opencode-ai version` and its "run the opt-in suite with that version first" step, the smoke stub prints
+  the two OpenCode lines, and a smoke without them (or with `opencode autoupdate: ON`, a 0.x, a placeholder) stops
+  the release. `local.test.ts` and `harness.test.ts`: the OpenCode guards reach a workspace, a model sign-in never
+  does.
 * **Platform split.** Gateway, wsd and supervisor tests skip on Windows with "cloud mode is Linux-only (spec
   §13)" in the title; the counterpart, `cloudPlatformProblem('win32')`, runs everywhere.
 
@@ -6603,15 +7281,18 @@ as root, after the deploy: every current address of those names is in `HLG-HOSTS
 host address, while the bridge's own address (the host ↔ workspace traffic) is not capped. On a machine without Docker access
 these suites skip with the named reason ("not in the docker group").
 **Manual checklist** (`deploy/ornio/README.md`): the real GitHub App, a push to a real private repository,
-Claude Code and Codex login inside a workspace, a new project from the real haluworld template (cloned from GitHub
+Claude Code, Codex and *(OpenCode)* OpenCode login inside a workspace (OpenCode: a device code through
+`opencode auth login`; the launcher's hint disappears within ~10 s after, and the next Start passes the prompt), a
+new project from the real haluworld template (cloned from GitHub
 through the workspace's firewall: no remote, its history plus the `.hlg` commit, the first Push asks where), the
 Cloudflare settings.
 
 **e2e details.** The cloud fixtures dismiss the first-visit tutorial invitation per user on project pages
-(opt-out `tutorialInvitation: true`); workspaces always get the fake claude / codex (an e2e workspace never
-detects or starts the machine's real agent CLIs); `cloud-idle` uses `idle.stop_after_min` 0.25 and a 1 s
-loop and asserts the stop comes no earlier than the idle time after the last user activity and within 20 s
-after it; `cloud-push` also covers a commit from GitHub on top of an existing branch → Pull and merge
+(opt-out `tutorialInvitation: true`); workspaces always get the fake claude / codex / opencode (an e2e workspace
+never detects or starts the machine's real agent CLIs; a real `opencode` without a sign-in would talk to OpenCode
+Zen), and the harness runs with the OpenCode guard variables of §11.9; `cloud-idle` uses `idle.stop_after_min`
+0.25 and a 1 s loop and asserts the stop comes no earlier than the idle time after the last user activity and
+within 20 s after it; `cloud-push` also covers a commit from GitHub on top of an existing branch → Pull and merge
 fast-forwards → a change saved on top pushes as a fast-forward.
 
 ### 13.12 Facts to measure on ornio
@@ -6642,6 +7323,9 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | `data_dir`'s file system, free space and inodes | §13.13 Disk: the disk gate | — |
 | a published page through Cloudflare: latency, `cf-cache-status` (`DYNAMIC` or `BYPASS`, never `HIT`), 304s on reload | §13.13 Headers, the Cache Rule | — |
 | site serving under load: requests per second at the answer cap, the thread pool's wait | §13.13 Serving: `MAX_SITE_RESPONSES`, `UV_THREADPOOL_SIZE` | — |
+| *(OpenCode)* image size with `opencode-ai` (arm64) and the cold build time it adds | §13.9 | — |
+| *(OpenCode)* `opencode auth login` with a device code inside a workspace (Copilot, ChatGPT headless with the device-code setting on) | §13.4 Agents, the hint's wording | — |
+| *(OpenCode)* OpenCode's first start in a workspace: its in-process plugin install into `~/.config/opencode` through the firewall; the TUI in the browser terminal through Cloudflare; its `bash` tool's PATH (a login bash) keeps `~/.local/bin` first | §11.10 | — |
 
 ### 13.13 Published sites *(M7, publishing — implemented; first deployment pending)*
 

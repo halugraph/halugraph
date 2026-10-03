@@ -39,8 +39,8 @@ import { columnMapper, findProjectLinks, type CellLike } from './links';
 import { loadXterm } from './loadXterm';
 import { ReplayGate } from './replayGate';
 import {
-  AGENT_NAMES,
   STATUS_STRIP_HEIGHT,
+  agentName,
   closeTerminal,
   newTerminal,
   noteTerminalFocused,
@@ -77,7 +77,8 @@ function binaryStringToBytes(s: string): Uint8Array {
 /** Human label of a session's shell / agent. */
 export function sessionLabel(info: TerminalInfo | undefined): string {
   if (!info) return 'Terminal';
-  if (info.kind === 'agent' && info.agent) return `${AGENT_NAMES[info.agent]} · ${shellLabel(info.shell)}`;
+  // *(OpenCode)* an agent this UI does not know (a newer server) reads "Agent"
+  if (info.kind === 'agent' && info.agent) return `${agentName(info.agent) ?? 'Agent'} · ${shellLabel(info.shell)}`;
   return shellLabel(info.shell);
 }
 

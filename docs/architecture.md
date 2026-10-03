@@ -34,7 +34,7 @@ see [Terminal layer](#terminal-layer-m5); M6: the agent protocol over MCP — se
 │   ├─ instructions: the imperative text of every agent event (agent-aware waiting, M5)                 │
 │   ├─ WebSocket hub: state on connect, coalesced state broadcasts (≤ 1 / 50 ms), relays                │
 │   ├─ terminal/ (M5, TCP only + token): TerminalManager → PTY sessions (login shell / Git Bash) in the │
-│   │            root, replay, kill trees; agent launcher (detect claude / codex, type the prompt)      │
+│   │            root, replay, kill trees; agent launcher (claude / codex / opencode, type the prompt)  │
 │   ├─ mcp/ (M6, TCP + agent socket; never the preview): GET /mcp upgrade → session → MCP core → tools, │
 │   │       resources, prompts — over the same AgentBridge / store / compiles / AgentOps as /api       │
 │   └─ / (dist/ui, SPA; the page carries the terminal token) · /preview/* → 302 to the preview origin   │
@@ -47,8 +47,8 @@ see [Terminal layer](#terminal-layer-m5); M6: the agent protocol over MCP — se
  tools/cmd/halugraph-client                      tools/cmd/halugraph-mcp.mjs (M6: the project's relay —
  (python ≥ 3.8; sh launcher / .cmd)              Node ≥ 18, no dependencies, a byte pipe)
                ▲ Bash tool                                     ▲ stdio, started from .mcp.json /
-               │                                               │ .codex/config.toml
-                Claude Code or Codex agent (follows AGENTS.md, process/compile.md; the MCP tools when
+               │                                               │ .codex/config.toml / opencode.json
+                Claude Code, Codex or OpenCode agent (follows AGENTS.md, process/compile.md; the MCP tools when
                 present, else the client) — in a terminal tab of the UI (a PTY of the server) or in the
                 user's own terminal
                                                 │ writes
@@ -163,15 +163,15 @@ User documentation lives in `docs/user/*.md` (an index and 14 pages, *(M5)* `ter
 
 | path | role |
 |---|---|
-| `templates/project/` | seeded into every project: agent manual (*(M5)* §12 Codex, *(M6)* §13 MCP tools), `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `hlg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json`, *(M5)* `.codex/config.toml` + `.codex/rules/halugraph.rules`, *(M6)* `.mcp.json` (from `_mcp.json`) ([`templates/README.md`](../templates/README.md)) |
+| `templates/project/` | seeded into every project: agent manual (*(M5)* §12 Codex, *(M6)* §13 MCP tools), `process/*.md`, 75 node types (8 with an attachment hint), 9 graphs, `assets/` (the example's sketch PNG and WAV + a README for artists), the Vite + TypeScript app template (`process/templates/vite-app`, typed `hlg-runtime.ts` 2.1.0 with `ctx.attachment`), `.claude/settings.json`, *(M5)* `.codex/config.toml` + `.codex/rules/halugraph.rules`, *(M6)* `.mcp.json` (from `_mcp.json`), *(OpenCode)* `opencode.json` (MCP server, `"shell": "bash"`, permissions like `.claude/settings.json`, subagent limits) ([`templates/README.md`](../templates/README.md)) |
 | `templates/example-assets.ts` | *(M3)* deterministic generator of the seeded example's `assets/` files (a sketch-pad PNG with its iTXt chunk, a WAV) — `npx tsx templates/example-assets.ts` |
 | `templates/project/tools/cmd/halugraph-client` | the agent client (python ≥ 3.8, stdlib only); *(M4)* its first lines are its own sh launcher (finds a working python, converts Git Bash paths), `halugraph-client.cmd` next to it for cmd.exe / PowerShell; reference doc `tools/doc/halugraph-client.md` |
 | `templates/project/tools/cmd/halugraph-mcp.mjs` | *(M6)* the MCP relay (Node ≥ 18, no dependencies): finds its project from its own location, trusts `util/instance.json` like the client, upgrades `GET /mcp` on the agent socket / pipe (else local TCP) and copies the bytes both ways; answers the handshake itself while halugraph is down, reconnects with backoff, replays the session and sends `list_changed`; reference doc `tools/doc/halugraph-mcp.md` (spec §6.5) |
 | `templates/testPlatform.ts` | *(M4)* test helpers for the template tests on both OSes: Git Bash via `git --exec-path`, a command-verbatim `sh()`, `findPython()`, junctions, a `copyDir` that avoids `fs.cpSync` |
-| `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables — run through Git Bash on Windows; *(M4)* opt-in `toolchain-install.test.ts`: a real `npm install` of the agent toolchain; *(M6)* `mcp-relay.test.ts` — the relay against a fake halugraph (`mcpRelayHarness.ts`) — and `mcp-template.test.ts` — the MCP config files against spec §6.5, opt-in real `claude` / `codex` without a model) |
+| `templates/*.test.ts` | template tests (seeding like init, validation against `src/shared`, spec tables, runtime, a real tsc + vite build, the compile procedure's commands and error tables — run through Git Bash on Windows; *(M4)* opt-in `toolchain-install.test.ts`: a real `npm install` of the agent toolchain; *(M6)* `mcp-relay.test.ts` — the relay against a fake halugraph (`mcpRelayHarness.ts`) — and `mcp-template.test.ts` — the MCP config files against spec §6.5, opt-in real `claude` / `codex` without a model; *(OpenCode)* `opencode.test.ts` — `opencode.json` against the spec literal, a schema subset and the §11.10 verdicts (`opencodeRules.ts`: OpenCode's matcher, copied with its MIT notice), opt-in a real `opencode` against a scripted fake model (`opencodeFakeModel.ts`)) |
 | `client/tests/` | python unittest suite of the client (*(M4)* `test_launcher.py`: the sh / `.cmd` launchers with fake and real interpreters, real Git Bash / cmd.exe / PowerShell on Windows; `test_platform.py`) + `client-server.test.ts` (vitest, real server) ([`client/tests/README.md`](../client/tests/README.md)) |
 | `client/client.integration.test.ts` | every client command against an in-process server, incl. a scripted fake-agent compile loop |
-| `e2e/` | Playwright: `global-setup.ts` (UI build once per run; *(M5)* the leftover guard at teardown; *(M6)* `prepareRun`: a failed build leaves no temp folders), `fixtures.ts` (`hlg` fixture, tutorial invitation dismissed, *(M5)* `fakeAgents`), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`; *(M6)* `hlg.restart()`, `recordProcess`), `parent-watch.mjs` (servers stop when their runner dies; main thread only), *(M5)* `fake-agents/` (fake `claude` / `codex` CLIs; *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts`: a scripted MCP agent on the official client, through the project's relay), *(M6)* `transient.ts` (`recordTexts`: short-lived texts recorded in the page), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` / *(M5)* `terminal.spec.ts`, `terminal-real-use.spec.ts`, `launcher.spec.ts` / *(M6)* `mcp-compile-loop.spec.ts`, `mcp-fake-agent.spec.ts` ([`e2e/README.md`](../e2e/README.md)) |
+| `e2e/` | Playwright: `global-setup.ts` (UI build once per run; *(M5)* the leftover guard at teardown; *(M6)* `prepareRun`: a failed build leaves no temp folders), `fixtures.ts` (`hlg` fixture, tutorial invitation dismissed, *(M5)* `fakeAgents`), `project.ts` (harness, unit-tested in `src/server/e2e-project.test.ts`; *(M6)* `hlg.restart()`, `recordProcess`), `parent-watch.mjs` (servers stop when their runner dies; main thread only), *(M5)* `fake-agents/` (fake `claude` / `codex` / *(OpenCode)* `opencode` CLIs; *(M6)* `mcp-agent.mjs` + `mcp-agent-driver.ts`: a scripted MCP agent on the official client, through the project's relay — *(OpenCode)* also as OpenCode connects), *(OpenCode)* every server with the OpenCode guards (`worldEnv`), *(M6)* `transient.ts` (`recordTexts`: short-lived texts recorded in the page), one spec per panel plus `journey.spec.ts` / `tutorial-real.spec.ts` / *(M5)* `terminal.spec.ts`, `terminal-real-use.spec.ts`, `launcher.spec.ts` / *(M6)* `mcp-compile-loop.spec.ts`, `mcp-fake-agent.spec.ts` / *(OpenCode)* opt-in `opencode-tui.spec.ts` (the real OpenCode in a terminal tab, against a fake model) ([`e2e/README.md`](../e2e/README.md)) |
 
 ## Platform layer (M4)
 
@@ -199,6 +199,9 @@ everything else calls them. Binding details: [spec §10](spec.md#10-platform-sup
 
 The agent (Claude Code) runs its commands in **Git Bash** on Windows (its Bash tool), so the seeded
 procedures stay POSIX shell commands; the seeded AGENTS.md §11 keeps it off the PowerShell tool.
+*(OpenCode)* OpenCode too: the seeded `opencode.json` sets `"shell": "bash"`, and halugraph's terminals set
+`OPENCODE_GIT_BASH_PATH` to the Git Bash they found (`terminalEnv`), so OpenCode never falls back to WSL's
+`bash`.
 
 Verification runs on real Windows from WSL: `scripts/win-test.mjs` syncs the working tree to a
 Windows-side checkout per `--key`, installs with Windows Node and runs any command there (cmd.exe or Git
@@ -208,7 +211,7 @@ Bash; `--playwright` for e2e). Test harnesses are Windows-aware (`src/server/tes
 ## Terminal layer (M5)
 
 Terminal tabs are real shells on the server's machine, in the project root, shown with xterm.js; the agent
-launcher starts Claude Code or Codex in one. A terminal is code execution as the user, so every way in is
+launcher starts Claude Code, Codex or *(OpenCode)* OpenCode in one. A terminal is code execution as the user, so every way in is
 guarded several times. Binding details: [spec §11](spec.md#11-integrated-terminal--agent-launcher-m5--implemented).
 
 ```
@@ -217,9 +220,9 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
  │ terminal/terminals.ts         │ POST /api/terminals    │ security guard (Host / Origin / Fetch Metadata) │
  │  tab manager ◀── state.       │ DELETE /api/terminals/ │ terminalGuard: TCP only (404) → token (403) →   │
  │  terminals (/ws state)        │ ──────────────────────▶│   available? (503; not for /api/agents/*)       │
- │ launcher/ ── POST /api/agents/│ x-halugraph-terminal-  │ agents.ts: find claude / codex (PATH, --version,│
- │  launch, GET …/available      │ token (from the page's │   10 s cache) → createSession({initialCommand}) │
- │ TerminalView (xterm, lazy)    │ <meta>; 403 → re-read) │ TerminalManager (sessions.ts) ── 'change' ──▶   │
+ │ launcher/ ── POST /api/agents/│ x-halugraph-terminal-  │ agents.ts: find claude / codex / opencode (PATH,│
+ │  launch, GET …/available      │ token (from the page's │   --version, model?, 10 s cache) → createSession│
+ │ TerminalView (xterm, lazy)    │ <meta>; 403 → re-read) │   ({initialCommand}) · TerminalManager ─ change▶│
  │  connection.ts ◀────────────▶ │ /ws/terminal/<id>      │   state broadcast (ServerState.terminals)       │
  │  binary = PTY bytes,          │  ?token=  (TCP only)   │  session: PtyProcess (backend.ts)               │
  │  text = control (resize,      │                        │    @lydell/node-pty / node-pty / python helper  │
@@ -245,8 +248,10 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
 * **Launch the agent**: launcher Start → `launchAgentTerminal(cli)` → `POST /api/agents/launch` →
   detection (cached, re-checked before a 409) → `createSession({kind:'agent', initialCommand})` → the
   login shell starts → first output + 200 ms quiet → the server types `claude "Read AGENTS.md and strictly
-  follow it."` (quoted and program word chosen for that shell) → the agent CLI asks its trust question once
-  (answered in the tab) → it runs `hello --name …` → presence → the launcher shows *connected*.
+  follow it."` (quoted and program word chosen for that shell; *(OpenCode)* `opencode --prompt "…"`, or plain
+  `opencode` while no model is set up — `opencodeModelSetUp`, checked again at launch; the UI then shows the
+  prompt to type) → the agent CLI asks its trust question once (answered in the tab; OpenCode asks none and
+  loads `opencode.json`) → it runs `hello --name …` → presence → the launcher shows *connected*.
 * **Reload / second tab**: the page reloads → the state lists the sessions → tabs come back → each attaches
   → `replay start` + the whole buffer (≤ 64 KiB frames) + `replay end` (+ `exit` for an ended session) →
   the replay gate drops xterm's answers until xterm has parsed the replay.
@@ -265,21 +270,21 @@ guarded several times. Binding details: [spec §11](spec.md#11-integrated-termin
 
 ## MCP layer (M6)
 
-The agent protocol of §6 is also served over the Model Context Protocol, so Claude Code and Codex see
-halugraph's operations as their own tools. It is a **second adapter, not a second implementation**: every
+The agent protocol of §6 is also served over the Model Context Protocol, so Claude Code, Codex and
+*(OpenCode)* OpenCode see halugraph's operations as their own tools. It is a **second adapter, not a second implementation**: every
 tool calls the function the HTTP route of its client command calls. Binding details:
 [spec §6.5](spec.md#65-mcp-transport-m6--implemented); the server side in full:
 [`src/server/mcp/README.md`](../src/server/mcp/README.md).
 
 ```
- agent CLI (Claude Code / Codex)        project folder                halugraph server (one process)
+ agent CLI (Claude / Codex / OpenCode)  project folder                halugraph server (one process)
  ┌───────────────────────────┐   stdio  ┌──────────────────────┐      ┌───────────────────────────────────────────┐
  │ MCP client                │ ───────▶ │ tools/cmd/           │ GET  │ endpoint.ts: /mcp on TCP + agent socket   │
  │  .mcp.json / .codex/      │ ◀─────── │  halugraph-mcp.mjs   │ /mcp │  checkUpgrade + no Origin / Sec-Fetch-*,  │
- │  config.toml: `node tools/│ JSON-RPC │  (the relay: a byte  │ ───▶ │  ≤ 64 sessions → 101                      │
- │  cmd/halugraph-mcp.mjs`   │  lines   │  pipe; offline hand- │ 101  │ session.ts: framing (11 MB lines) ↔       │
- └───────────────────────────┘          │  shake, reconnect,   │ ◀─── │  protocol.ts (JSON-RPC, lifecycle, tools, │
-                                        │  replay, -32000)     │      │  progress, cancel, resources, prompts)    │
+ │  config.toml / opencode.  │ JSON-RPC │  (the relay: a byte  │ ───▶ │  ≤ 64 sessions → 101                      │
+ │  json: `node tools/cmd/   │  lines   │  pipe; offline hand- │ 101  │ session.ts: framing (11 MB lines) ↔       │
+ │  halugraph-mcp.mjs`       │          │  shake, reconnect,   │ ◀─── │  protocol.ts (JSON-RPC, lifecycle, tools, │
+ └───────────────────────────┘          │  replay, -32000)     │      │  progress, cancel, resources, prompts)    │
                                         └──────────────────────┘      │ tools.ts / resources.ts / prompts.ts      │
                                           util/instance.json ─▶ which │   └▶ AgentBridge · ProjectStore ·          │
                                           socket / url to use         │      CompileManager · AgentOps (http.ts)  │
@@ -354,7 +359,7 @@ per project. Local mode is untouched; cloud mode is a second binary, `halugraph-
   read-only root, no capabilities, cgroup limits under halugraph-ws.slice
     supervisor (src/cloud/workspace; :7070) ── /p/<slug>/* ──▶ project server (the §5 server, hosted mode)
                                             ── /pv/<slug>/* ─▶ its preview listener
-    terminals, agents (claude / codex), git, npm, compiles, the MCP relay — all inside
+    terminals, agents (claude / codex / opencode), git, npm, compiles, the MCP relay — all inside
   job container hlg-job-<n>-<k>: one push / pull / import; no volume; the token on stdin; removed afterwards
 ```
 
@@ -522,7 +527,8 @@ browsers through the harness. What needs Docker, loop devices or the real networ
   connection a new waiting call (`wait_for_event`, or a waiting `ask_user` / `show_dialog` / `dialog_wait`)
   supersedes the call still blocked there: that call answers its time-is-up result and gives back what it
   held, so a call a client abandoned without a cancel (Codex) never takes the next event (spec §6.5
-  "Superseded calls"). The relay in the project bounds its own buffers and ends with its agent (a 2 s
+  "Superseded calls"); *(OpenCode)* a late `notifications/cancelled` for a call already answered (OpenCode
+  sends one after every call) changes nothing. The relay in the project bounds its own buffers and ends with its agent (a 2 s
   watchdog: parent gone, a stalled stdout or halugraph, memory over 1 GiB).
 * **Questions**: `ask` → `POST /api/dialogs {wait}` → open dialog in `ServerState.dialogs` → the UI shows it
   (or the user postpones it with Later / Esc; the Agent panel lists it) → `POST /api/dialogs/:id/answer` →

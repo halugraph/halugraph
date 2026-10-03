@@ -36,6 +36,7 @@ import {
   type HarnessTemplate,
 } from './harness';
 import type { FakeGithub } from './fakeGithub';
+import { OPENCODE_GUARD_ENV } from './opencodeGuards';
 
 const linuxOnly = process.platform === 'win32';
 
@@ -159,6 +160,37 @@ describe.skipIf(linuxOnly)('the harness — cloud mode is Linux-only (spec §13)
     }
     expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
   }, 60_000);
+
+  // (OpenCode, spec §11.9, §13.11) the workspace server — and so every project server and terminal it starts, which
+  // inherit its environment — runs with the OpenCode guards, without the developer's model sign-ins or OpenCode settings
+  it('a workspace runs with the OpenCode guards and no model sign-in or OpenCode setting of the developer\'s', async () => {
+    const developer = { HLG_TEST_DEVELOPER_API_KEY: 'sk-of-the-developer', OPENCODE_AUTH_CONTENT: 'auth-of-the-developer', OPENCODE_CONFIG_CONTENT: '{"model":"of/the-developer"}', OPENCODE_DISABLE_AUTOUPDATE: '0' };
+    const saved = Object.fromEntries(Object.keys(developer).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, developer);
+    let h: CloudHarness<FakeGithub | null>;
+    try {
+      h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }] });
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    try {
+      await h.signIn('alice');
+      h.gateway.deps.workspaces.start((await h.gateway.deps.users.get(1001))!);
+      await eventually(async () => (h.gateway.deps.workspaces.status(1001).status === 'running' ? true : undefined), 60_000);
+      const keyFile = path.join(h.dataDir, 'run', '1001', 'workspace.key');
+      const supervisor = descendantProcesses().find((p) => p.args.includes(keyFile));
+      expect(supervisor, 'the workspace supervisor').toBeDefined();
+      const environ = fs.readFileSync(`/proc/${supervisor!.pid}/environ`, 'utf8').split('\0');
+      for (const [k, v] of Object.entries(OPENCODE_GUARD_ENV)) expect(environ).toContain(`${k}=${v}`);
+      expect(environ.filter((e) => /^[^=]*_API_KEY=/i.test(e) || /^OPENCODE_AUTH_CONTENT=/i.test(e))).toEqual([]);
+      expect(environ.join('\n')).not.toMatch(/of-the-developer|of\/the-developer|OPENCODE_DISABLE_AUTOUPDATE=0/);
+    } finally {
+      await h.close();
+    }
+  }, 90_000);
 });
 
 /** One GET through a real http client on `url`, every name resolved to 127.0.0.1 (`loopbackLookup`). */

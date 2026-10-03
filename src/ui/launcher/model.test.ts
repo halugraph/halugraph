@@ -1,9 +1,14 @@
-import type { AgentCliInfo, AgentPresence, TerminalInfo } from '../../shared/types';
+import type { AgentCli, AgentCliInfo, AgentPresence, TerminalInfo } from '../../shared/types';
 import { makeRng } from '../../shared/testHelpers';
 import {
   quickStartBlocker,
   AGENT_CLIS,
+  AGENT_LABEL,
+  CHOICE_LABEL,
   CHOICE_LIMIT,
+  LAUNCHER_CHOICES,
+  OPENCODE_MODEL_NOTE,
+  OPENCODE_TYPE_PROMPT,
   LAUNCHER_KEY,
   LAUNCH_OPEN_TIMEOUT_MS,
   LAUNCH_SETTLE_MS,
@@ -14,6 +19,8 @@ import {
   installCommand,
   launchPhase,
   loadChoice,
+  offeredChoices,
+  outdatedSentence,
   parseAgentsAvailable,
   saveChoice,
   terminalsOf,
@@ -32,7 +39,7 @@ function memStorage(init: Record<string, string> = {}): StorageLike & { data: Re
   };
 }
 
-const cli = (id: 'claude' | 'codex', patch: Partial<AgentCliInfo> = {}): AgentCliInfo => ({ id, found: true, version: '1.0.0', path: `/usr/bin/${id}`, ...patch });
+const cli = (id: AgentCli, patch: Partial<AgentCliInfo> = {}): AgentCliInfo => ({ id, found: true, version: '1.0.0', path: `/usr/bin/${id}`, ...patch });
 const term = (id: string, patch: Partial<TerminalInfo> = {}): TerminalInfo => ({
   id,
   title: id,
@@ -97,6 +104,43 @@ describe('installCommand', () => {
   it('an outdated Claude Code updates the same way', () => {
     expect(installCommand('claude', 'outdated')).toBe('npm install -g @anthropic-ai/claude-code@latest');
   });
+  it('(OpenCode) one npm command for missing and outdated: npm runs its install script (spec §11.6)', () => {
+    expect(installCommand('opencode', 'missing')).toBe('npm i -g opencode-ai@latest');
+    expect(installCommand('opencode', 'outdated')).toBe('npm i -g opencode-ai@latest');
+  });
+});
+
+describe('outdatedSentence (per agent, spec §11.6 Launcher UI)', () => {
+  it('Codex: the old 2025 Codex', () => {
+    expect(outdatedSentence('codex', '0.1.2504251709')).toBe('This is the old 2025 Codex (0.1.2504251709): it cannot follow AGENTS.md. Update it in a terminal:');
+    expect(outdatedSentence('codex')).toBe('This is the old 2025 Codex: it cannot follow AGENTS.md. Update it in a terminal:');
+  });
+  it('(OpenCode) an old or different program, or a broken install', () => {
+    expect(outdatedSentence('opencode', '0.0.55')).toBe(
+      'This `opencode` (0.0.55) is an old or different program, or its installation did not finish: halugraph cannot use it. Install OpenCode again in a terminal:',
+    );
+    expect(outdatedSentence('opencode')).toBe(
+      'This `opencode` is an old or different program, or its installation did not finish: halugraph cannot use it. Install OpenCode again in a terminal:',
+    );
+  });
+  it('Claude Code: never the Codex sentence', () => {
+    expect(outdatedSentence('claude', '0.2.0')).not.toMatch(/Codex/);
+    expect(outdatedSentence('claude', '0.2.0')).toContain('Claude Code (0.2.0)');
+  });
+  it('a blank version reads like none', () => {
+    expect(outdatedSentence('opencode', '  ')).toBe(outdatedSentence('opencode'));
+  });
+});
+
+describe('(OpenCode) the texts of the model note and the type-the-prompt progress (spec "Constants and texts")', () => {
+  it('the model note: before the first start, /connect, no first prompt until a model is seen, the free trial model', () => {
+    expect(OPENCODE_MODEL_NOTE).toBe(
+      '**Before the first start:** OpenCode asks no question, but it needs a model. Set one up once: type /connect in OpenCode, or run `opencode auth login` in a terminal tab. Until halugraph sees one, it starts OpenCode without the first prompt. Without a model of yours, OpenCode quietly uses a free trial model of OpenCode Zen, whose makers say they use this time to collect feedback and improve the model.',
+    );
+  });
+  it('the type-the-prompt progress', () => {
+    expect(OPENCODE_TYPE_PROMPT).toBe('OpenCode started without the first prompt. Set up a model in it (type /connect), then type:');
+  });
 });
 
 describe('parseAgentsAvailable', () => {
@@ -112,6 +156,19 @@ describe('parseAgentsAvailable', () => {
   it('drops non-string optional fields instead of trusting them', () => {
     const [a] = parseAgentsAvailable({ agents: [{ id: 'claude', found: true, version: 3, path: {}, hint: ['x'], outdated: 'no' }] });
     expect(a).toEqual({ id: 'claude', found: true });
+  });
+  it('(OpenCode) keeps opencode in claude, codex, opencode order, with firstPrompt', () => {
+    const r = parseAgentsAvailable({ agents: [cli('opencode', { firstPrompt: false, hint: 'no model' }), cli('codex'), cli('claude'), { id: 'foo', found: true }] });
+    expect(r.map((a) => a.id)).toEqual(['claude', 'codex', 'opencode']);
+    expect(r[2]).toMatchObject({ id: 'opencode', firstPrompt: false, hint: 'no model' });
+  });
+  it('(OpenCode) firstPrompt is kept only as a boolean', () => {
+    const [a, b] = parseAgentsAvailable({ agents: [{ id: 'opencode', found: true, firstPrompt: 'no' }, { id: 'claude', found: true, firstPrompt: true }] });
+    expect(a).toEqual({ id: 'claude', found: true, firstPrompt: true });
+    expect(b).toEqual({ id: 'opencode', found: true });
+  });
+  it('drops ids that only look like a CLI (case, prototype names)', () => {
+    expect(parseAgentsAvailable({ agents: [{ id: 'OpenCode', found: true }, { id: 'constructor', found: true }, { id: '__proto__', found: true }] })).toEqual([]);
   });
   it('throws on a body that is not the contract', () => {
     for (const bad of [null, 1, 'x', {}, { agents: 'no' }, []]) expect(() => parseAgentsAvailable(bad), JSON.stringify(bad)).toThrow(/agents/);
@@ -134,6 +191,11 @@ describe('remembered choice (per project root)', () => {
     expect(loadChoice('__proto__', s)).toBe('claude');
     expect(loadChoice('toString', s)).toBeNull();
     expect(({} as Record<string, unknown>).claude).toBeUndefined();
+  });
+  it('(OpenCode) remembers OpenCode', () => {
+    const s = memStorage();
+    saveChoice('/home/ada/synth', 'opencode', s);
+    expect(loadChoice('/home/ada/synth', s)).toBe('opencode');
   });
   it('no root → nothing remembered, nothing written', () => {
     const s = memStorage();
@@ -184,7 +246,7 @@ describe('remembered choice (per project root)', () => {
     const rng = makeRng(seed);
     const s = memStorage();
     const model = new Map<string, string>();
-    const choices = ['claude', 'codex', 'manual'] as const;
+    const choices = ['claude', 'codex', 'opencode', 'manual'] as const;
     for (let i = 0; i < 400; i++) {
       const root = `/r${rng.int(70)}`;
       if (rng.next() < 0.6) {
@@ -216,8 +278,45 @@ describe('autoChoice (what is selected before the user picks)', () => {
     expect(autoChoice(null, null, true)).toBe('claude');
     expect(autoChoice(null, [], true)).toBe('claude');
   });
-  it('knows both CLIs', () => {
-    expect(AGENT_CLIS).toEqual(['claude', 'codex']);
+  it('(OpenCode) the first ready of Claude Code, Codex, OpenCode — only OpenCode ready → OpenCode', () => {
+    expect(autoChoice(null, [cli('claude', { found: false }), cli('codex', { found: false }), cli('opencode')], true)).toBe('opencode');
+    expect(autoChoice(null, [cli('claude', { found: false }), cli('codex'), cli('opencode')], true)).toBe('codex');
+    expect(autoChoice(null, [cli('claude'), cli('codex'), cli('opencode')], true)).toBe('claude');
+    // an outdated OpenCode is not ready
+    expect(autoChoice(null, [cli('claude', { found: false }), cli('codex', { found: false }), cli('opencode', { outdated: true, version: '0.0.55' })], true)).toBe('claude');
+    // ready without a model is still ready (it starts without the first prompt)
+    expect(autoChoice(null, [cli('claude', { found: false }), cli('opencode', { firstPrompt: false })], true)).toBe('opencode');
+  });
+  it('(OpenCode) a remembered CLI the server does not list (an older server) falls back to the automatic choice', () => {
+    const older = [cli('claude', { found: false }), cli('codex')];
+    expect(autoChoice('opencode', older, true)).toBe('codex');
+    expect(autoChoice('opencode', [cli('claude'), cli('codex')], true)).toBe('claude');
+    // before the list has loaded it stays (the server may know it)
+    expect(autoChoice('opencode', null, true)).toBe('opencode');
+    // listed but missing: stays, with its install hint (as for the other CLIs)
+    expect(autoChoice('opencode', [cli('claude'), cli('codex'), cli('opencode', { found: false })], true)).toBe('opencode');
+  });
+  it('knows the three CLIs, in the order the launcher lists them', () => {
+    expect(AGENT_CLIS).toEqual(['claude', 'codex', 'opencode']);
+    expect(LAUNCHER_CHOICES).toEqual(['claude', 'codex', 'opencode', 'manual']);
+    expect(AGENT_LABEL).toEqual({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' });
+    expect(CHOICE_LABEL.opencode).toBe('OpenCode');
+  });
+});
+
+describe('(OpenCode) offeredChoices — what the launcher lists', () => {
+  it('all four before the list has loaded (checking, or the first check failed)', () => {
+    expect(offeredChoices(null, false)).toEqual(['claude', 'codex', 'opencode', 'manual']);
+  });
+  it('after a load: the listed CLIs + Manual — an older server knows no OpenCode', () => {
+    expect(offeredChoices([cli('claude'), cli('codex')], true)).toEqual(['claude', 'codex', 'manual']);
+    expect(offeredChoices([cli('claude'), cli('codex', { found: false }), cli('opencode', { found: false })], true)).toEqual(['claude', 'codex', 'opencode', 'manual']);
+  });
+  it('a loaded list says nothing usable (empty): every option, rather than Manual alone', () => {
+    expect(offeredChoices([], true)).toEqual(['claude', 'codex', 'opencode', 'manual']);
+  });
+  it('always in the launcher order, whatever order the list has', () => {
+    expect(offeredChoices([cli('opencode'), cli('claude')], true)).toEqual(['claude', 'opencode', 'manual']);
   });
 });
 
@@ -246,6 +345,11 @@ describe('launchPhase', () => {
   });
   it('a new terminal for another CLI does not count', () => {
     expect(launchPhase(pending(), [term('t2', { agent: 'codex' })], none, 2000).phase).toBe('opening');
+    expect(launchPhase(pending(), [term('t2', { agent: 'opencode' })], none, 2000).phase).toBe('opening');
+  });
+  it('(OpenCode) follows an OpenCode launch like any other', () => {
+    const t2 = term('t2', { agent: 'opencode' });
+    expect(launchPhase(pending({ agent: 'opencode', firstPrompt: false }), [t2], none, 2000)).toEqual({ phase: 'starting', terminal: t2, slow: false });
   });
   it('failed when no terminal opened in time', () => {
     expect(launchPhase(pending(), [], none, 1000 + LAUNCH_OPEN_TIMEOUT_MS - 1).phase).toBe('opening');
@@ -309,6 +413,11 @@ describe('quickStartBlocker (why one click cannot start the agent)', () => {
     expect(quickStartBlocker('manual', null, true)).toBe('You chose to start the agent yourself. The Agent panel shows how.');
     expect(quickStartBlocker('claude', 'unknown', true)).toBe('halugraph could not check which agents are installed. The Agent panel has more.');
     expect(quickStartBlocker('claude', 'ready', false)).toBe('halugraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.');
+  });
+  it('(OpenCode) names OpenCode', () => {
+    expect(quickStartBlocker('opencode', 'missing', true)).toBe('OpenCode is not installed yet. The Agent panel shows how to install it.');
+    expect(quickStartBlocker('opencode', 'outdated', true)).toBe('OpenCode needs an update first. The Agent panel shows how.');
+    expect(quickStartBlocker('opencode', 'ready', true)).toBeNull();
   });
   it('nothing to say when it can start', () => {
     expect(quickStartBlocker('claude', 'ready', true)).toBeNull();

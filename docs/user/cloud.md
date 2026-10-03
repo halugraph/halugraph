@@ -125,8 +125,8 @@ takes you there; **Sign out** is at its top right. It has these cards:
 ## Your workspace
 
 Your workspace is yours alone: no other user can see your files, terminals or builds. Its home folder
-is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Python, both agents
-(`claude`, `codex`) and Playwright with its browsers (Chromium, Firefox, WebKit) are installed.
+is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Python, the agents
+(`claude`, `codex`, `opencode`) and Playwright with its browsers (Chromium, Firefox, WebKit) are installed.
 
 * **Starting.** It starts when you open a project (*Starting your workspace…* — usually a few seconds,
   up to a minute the first time).
@@ -134,7 +134,7 @@ is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Pyt
   compile, no agent work — it stops, and starts again the next time you open a project. An agent
   working alone keeps it running for up to 8 hours. Stopping ends terminals and agents; your files
   stay. An open page then says **Your workspace stopped — reload to start it**. Claude Code picks up
-  where it was with `claude --continue`.
+  where it was with `claude --continue`, OpenCode with `opencode --continue`.
 * **Updates.** When halugraph.com was updated, a running workspace keeps the old version until it
   restarts. The project page offers **halugraph was updated — Restart workspace** (also **File → Restart
   workspace…**, and **Restart workspace** on the dashboard): terminals and agents stop, your unsaved
@@ -184,7 +184,9 @@ usual ([Terminal and agent launcher](terminal-and-agents.md)), or open a termina
 (`` Ctrl+Shift+` ``) and run `claude` there yourself — the connect card (**Manual
 instructions**) says ``Run this in a terminal tab (Ctrl+Shift+`)`` and shows the line to paste. For
 Codex run `codex --sandbox danger-full-access`, as the launcher does: your workspace is already a
-sandbox of its own, and Codex's built-in one may not work inside it.
+sandbox of its own, and Codex's built-in one may not work inside it. For OpenCode run `opencode`, as
+locally: it has no sandbox to lose, and the project's `opencode.json` says what it may do without
+asking.
 
 The first start asks you to **sign in to your own account** — halugraph.com never provides one, and
 never puts any key of its own into your workspace:
@@ -195,8 +197,17 @@ never puts any key of its own into your workspace:
   computer: run `codex login --device-auth` in a terminal tab (first allow device code login in
   ChatGPT's security settings), or `codex login --with-api-key`. The launcher reminds you while Codex is
   not signed in.
+* **OpenCode** needs a model provider of yours: run `opencode auth login` in a terminal tab and pick
+  it. GitHub Copilot, and ChatGPT with “ChatGPT Pro/Plus (headless)”, sign in with a device code (for
+  ChatGPT, turn on device-code login in ChatGPT's settings first, as for Codex); other providers take
+  an API key. A sign-in in the browser cannot work here: its page calls back to your own computer.
+  Until OpenCode has a model, the launcher reminds you and starts it without the first prompt, so
+  nothing goes to a model you did not choose — once you are signed in, start it again (or type the
+  prompt the launcher shows). Without a model of yours, OpenCode quietly uses a free trial model of
+  OpenCode Zen, whose makers say they use this time to collect feedback and improve the model.
 
-Sign-ins are kept in your workspace (`~/.claude`, `~/.codex`), so you do this once.
+Sign-ins are kept in your workspace (`~/.claude`, `~/.codex`, `~/.local/share/opencode`), so you do
+this once.
 
 ## Push targets and the GitHub App
 

@@ -1,14 +1,15 @@
 /**
  * The MCP side of the project template (spec §6.5 "Project template"): `.mcp.json`, the `.claude/settings.json`
- * and `.codex/config.toml` entries, the seeded relay `tools/cmd/halugraph-mcp.mjs`, AGENTS.md §13,
- * `tools/doc/halugraph-mcp.md` and the compile procedure's MCP notes.
+ * and `.codex/config.toml` entries, *(OpenCode)* `opencode.json`'s `mcp.halugraph` (the rest of that file:
+ * opencode.test.ts), the seeded relay `tools/cmd/halugraph-mcp.mjs`, AGENTS.md §13, `tools/doc/halugraph-mcp.md`
+ * and the compile procedure's MCP notes.
  *
  * Checked as files (exact keys, JSON / TOML that parse), against docs/spec.md §6.5 (the `.mcp.json` literal, the
  * tools table, the resources), through the REAL `halugraph init` copier (src/server/templates.ts: `_mcp.json` →
  * `.mcp.json`, the relay executable), and by starting the seeded relay exactly as each agent CLI would — the
- * command, arguments and working folder of `.mcp.json` / `.codex/config.toml`, the environment of
- * `.claude/settings.json` / Codex's `env` table — against a fake halugraph (mcpRelayHarness.ts), which then sees
- * the variables that size `wait_for_event`.
+ * command, arguments and working folder of `.mcp.json` / `.codex/config.toml` / `opencode.json`, the environment
+ * of `.claude/settings.json` / Codex's `env` table / OpenCode's `environment` — against a fake halugraph
+ * (mcpRelayHarness.ts), which then sees the variables that size `wait_for_event`.
  *
  * Opt-in with the real CLIs (no model, no login, scratch config folders — never the user's own ~/.claude* or
  * ~/.codex): HALUGRAPH_TEST_CLAUDE=<path to claude> runs `claude mcp list` in a seeded project (untrusted →
@@ -27,6 +28,7 @@ import { errorResult, halugraphTools, type McpServices } from '../src/server/mcp
 import { checkArguments } from '../src/server/mcp/schema';
 import { MAX_CAP_S, parseRelayEnv, waitCapSeconds } from '../src/server/mcp/waitCaps';
 import { forceKill, removeTree } from '../src/server/testSpawn';
+import { AGENTS_MD_BUDGET } from './agentsMdBudget';
 import { FakeHalugraph, IS_WINDOWS, RelayProcess } from './mcpRelayHarness';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -138,6 +140,8 @@ interface McpJson {
 const mcpJson = () => JSON.parse(read('_mcp.json')) as McpJson;
 const settings = () => JSON.parse(read('_claude/settings.json')) as { enabledMcpjsonServers?: string[]; enableAllProjectMcpServers?: boolean; env?: Record<string, string>; permissions: { allow: string[] } };
 const codexServer = () => parseToml(read('_codex/config.toml'))['mcp_servers.halugraph'];
+/** *(OpenCode)* `opencode.json`'s server entry (the whole file: opencode.test.ts). */
+const opencodeServer = () => (JSON.parse(read('opencode.json')) as { mcp: { halugraph: { type: string; command: string[]; timeout: number; environment: Record<string, string> } } }).mcp.halugraph;
 
 describe('.mcp.json (spec §6.5)', () => {
   it('is exactly the spec\'s server entry: node + the relative relay path, no ${…}, no timeout', () => {
@@ -223,7 +227,7 @@ describe('a seeded project (src/server/templates.ts materializeTemplate)', () =>
     if (base) await removeTree(base);
   });
 
-  it('has .mcp.json, the relay (byte for byte) and both CLI configs', () => {
+  it('has .mcp.json, the relay (byte for byte) and the three CLI configs', () => {
     expect(fs.readFileSync(path.join(project, '.mcp.json'), 'utf8')).toBe(read('_mcp.json'));
     expect(fs.existsSync(path.join(project, '_mcp.json'))).toBe(false);
     expect(fs.readFileSync(path.join(project, 'tools', 'cmd', 'halugraph-mcp.mjs')).equals(fs.readFileSync(path.join(ROOT, 'tools', 'cmd', 'halugraph-mcp.mjs')))).toBe(true);
@@ -233,6 +237,7 @@ describe('a seeded project (src/server/templates.ts materializeTemplate)', () =>
     expect(s.env).toEqual({ CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0' });
     expect(s.permissions.allow).toContain('mcp__halugraph');
     expect(parseToml(fs.readFileSync(path.join(project, '.codex', 'config.toml'), 'utf8'))['mcp_servers.halugraph']).toEqual(codexServer());
+    expect(fs.readFileSync(path.join(project, 'opencode.json'), 'utf8')).toBe(read('opencode.json'));
   });
 
   it.skipIf(IS_WINDOWS)('the relay is executable (POSIX; Windows has no permission bits — init commits tools/cmd/* as 100755 there, src/server/git.ts)', () => {
@@ -281,6 +286,23 @@ describe('a seeded project (src/server/templates.ts materializeTemplate)', () =>
     // …which is what earns Codex the longest wait, still 60 s inside its own tool_timeout_sec
     expect(waitCapSeconds('codex-mcp-client', parseRelayEnv(header))).toBe(MAX_CAP_S);
     expect(waitCapSeconds('codex-mcp-client', parseRelayEnv(header)) + 60).toBeLessThanOrEqual(Number(c.env.HALUGRAPH_MCP_TOOL_TIMEOUT_SEC));
+  });
+
+  it('OpenCode: opencode.json\'s command (command[0] + the rest) in the project folder, its whole environment + `environment` → halugraph hears the 600 s timeout', async () => {
+    const f = new FakeHalugraph(project);
+    cleanups.push(() => f.stop({ removeInstance: true }));
+    await f.start();
+    const oc = (JSON.parse(fs.readFileSync(path.join(project, 'opencode.json'), 'utf8')) as { mcp: { halugraph: ReturnType<typeof opencodeServer> } }).mcp.halugraph;
+    expect(oc.type).toBe('local');
+    // OpenCode spawns command[0] with command.slice(1), cwd = where it was started, env = its own + `environment`
+    const r = startAs(oc.command[0], oc.command.slice(1), { ...oc.environment });
+    const init = await r.request('initialize', { protocolVersion: '2025-11-25', capabilities: { roots: {} }, clientInfo: { name: 'opencode', version: '1.18.34' } });
+    expect((init.result as { protocolVersion: string }).protocolVersion).toBe('2025-11-25');
+    const header = String(f.upgrades[0].headers[MCP_ENV_HEADER]);
+    expect(JSON.parse(header)).toEqual({ toolTimeoutSec: '600' });
+    // …which earns OpenCode the longest wait, 60 s inside its own `timeout` (milliseconds)
+    expect(waitCapSeconds('opencode', parseRelayEnv(header))).toBe(MAX_CAP_S);
+    expect(oc.timeout / 1000 - 60).toBeGreaterThanOrEqual(waitCapSeconds('opencode', parseRelayEnv(header)));
   });
 
   it('halugraph not running: the seeded relay answers the handshake itself (what makes `claude mcp list` say Connected)', async () => {
@@ -421,6 +443,7 @@ describe('AGENTS.md §13: the MCP loop in a few lines, the details in tools/doc/
     expect(startup.indexOf('§13')).toBeGreaterThan(-1);
     expect(startup.indexOf('§13')).toBeLessThan(startup.indexOf('tools/cmd/halugraph-client hello'));
     expect(startup).toContain('mcp__halugraph__');
+    expect(startup).toContain('`halugraph_…`'); // OpenCode's names (spec §11.10)
   });
 
   it('§13: hello, the wait_for_event loop, never two waits, the mapping, the fallbacks', () => {
@@ -428,7 +451,7 @@ describe('AGENTS.md §13: the MCP loop in a few lines, the details in tools/doc/
     for (const needle of ['`hello`', '`wait_for_event`', '{"type": "timeout"}', 'Never two `wait_for_event` calls at the same time', 'tools/doc/halugraph-mcp.md', 'set_status', 'shell pipelines keep the client', '§9']) {
       expect(s13, needle).toContain(needle);
     }
-    expect(s13).toMatch(/Claude Code: `mcp__halugraph__…`; Codex: `mcp__halugraph`/);
+    expect(flat(s13)).toMatch(/Claude Code: `mcp__halugraph__…`; Codex: `mcp__halugraph`; OpenCode: `halugraph_…`\)/);
     // auto-background is off in the template; if a call still moves to the background, end the turn and
     // treat the notification as the event — the artist's message or answer
     expect(s13).toMatch(/"moved to the background" → end your turn/);
@@ -443,8 +466,8 @@ describe('AGENTS.md §13: the MCP loop in a few lines, the details in tools/doc/
   });
 
   it('stays inside the budget (it is loaded into every session)', () => {
-    // the same budget as templates.test.ts (M7: + the browser rule of §8)
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19500);
+    // the one budget of agentsMdBudget.ts (M7: + the browser rule of §8; + OpenCode's names)
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(AGENTS_MD_BUDGET);
   });
 });
 
@@ -478,6 +501,35 @@ describe('tools/doc/halugraph-mcp.md (the full reference)', () => {
     for (const needle of ['540 s', '100 s', '240 s', '50 s', '`tool_timeout_sec − 60`', 'CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', 'every 15 s']) expect(limits, needle).toContain(needle);
     expect(limits).toMatch(/moved to the background as task/);
     expect(limits).toMatch(/end your turn/);
+  });
+
+  it('*(OpenCode)* its wait row has the server\'s numbers (waitCaps.ts), and it says how OpenCode cuts and cancels a call', () => {
+    const row = section('## How long `wait_for_event` blocks').split('\n').find((l) => l.startsWith('| OpenCode |'));
+    expect(row).toBeDefined();
+    const oc = opencodeServer();
+    const withLimit = waitCapSeconds('opencode', { toolTimeoutSec: oc.environment.HALUGRAPH_MCP_TOOL_TIMEOUT_SEC });
+    const without = waitCapSeconds('opencode', {});
+    expect(row).toContain(`\`timeout − 60\` s (at most ${withLimit} s; \`opencode.json\` sets \`timeout: ${oc.timeout}\` ms and reports ${oc.environment.HALUGRAPH_MCP_TOOL_TIMEOUT_SEC}), else ${without} s`);
+    expect(withLimit).toBe(Math.min(MAX_CAP_S, oc.timeout / 1000 - 60));
+    expect(row).toMatch(/restarted by each progress, and then cancels it/);
+    expect(flat(section('## How long `wait_for_event` blocks'))).toContain('(Claude Code and OpenCode do)');
+  });
+
+  it('*(OpenCode)* names it where the agent looks: the intro, its tool names, its prompts, its late cancel, its setup check and its troubles', () => {
+    expect(flat(doc)).toContain('OpenCode from `opencode.json`, each as `node tools/cmd/halugraph-mcp.mjs`');
+    expect(flat(doc)).toContain('OpenCode as `halugraph_<tool>`');
+    expect(doc).toContain('OpenCode: {"name": "OpenCode"}');
+    expect(flat(section('## The loop over MCP'))).toMatch(/OpenCode cancels a call when its own timeout ends it[^.]*\), and ~0\.3 s after every call it also sends a late cancel for it, which halugraph ignores/);
+    expect(flat(section('## Resources and prompts'))).toContain('`/halugraph:compile` and `/halugraph:review` in OpenCode');
+    expect(flat(section('## Resources and prompts'))).toContain('`list_mcp_resources` / `read_mcp_resource`');
+    expect(section('## Checking the setup')).toMatch(/^opencode mcp list +# "✓ halugraph connected"/m);
+    const rows = section('## Troubleshooting').split('\n');
+    expect(rows.find((l) => l.startsWith('| no halugraph tools (OpenCode) |'))).toMatch(/outside the project folder[^|]*no `opencode.json`[^|]*does not know a key/);
+    expect(rows.find((l) => l.startsWith('| OpenCode: `MCP error -32001: Request timed out` |'))).toMatch(/nothing is lost/);
+    const asks = rows.find((l) => l.startsWith('| every command asks for permission (OpenCode) |'));
+    expect(asks).toMatch(/global `bash` \/ `edit` rule/);
+    expect(asks).toContain('`agent.build.permission`');
+    expect(flat(section('## How it finds halugraph'))).toContain('OpenCode passes its whole environment plus the `environment` table of `opencode.json`');
   });
 
   it('says that the waiting dialog tools share the wait limit, and what a call cut short returns', () => {
@@ -538,6 +590,7 @@ describe('tools/doc/halugraph-mcp.md (the full reference)', () => {
     expect(t.split('\n').filter((l) => l.startsWith('| ')).length).toBeGreaterThanOrEqual(8);
     expect(doc).toContain('claude mcp list');
     expect(doc).toContain('codex mcp list');
+    expect(doc).toContain('opencode mcp list');
     expect(doc).not.toMatch(/\bsleep \d/);
   });
 

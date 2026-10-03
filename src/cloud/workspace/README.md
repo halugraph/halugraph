@@ -121,7 +121,8 @@ Supervisors are children (with `auth: password` given `--public-host <host of pu
 an **allow-listed environment** (`CHILD_ENV_ALLOWLIST`: no `HALUGRAPH_DEV_*` secret, no token reaches a workspace;
 a workspace — never a job — also gets `WORKSPACE_ENV_PASSTHROUGH`: `HALUGRAPH_AGENT_PATH` and the `HLG_FAKE_*`
 variables of `e2e/fake-agents`, so an e2e run gives its project servers the fake agent CLIs instead of the
-machine's real ones) and `--exit-with-stdin`; `stopWorkspace` = SIGTERM, ≤ 10 s, then the tree. `usage` = a walk of the home, ≤ every
+machine's real ones, and *(OpenCode)* the three OpenCode guards of spec §11.9, which the harness sets — never a
+model sign-in) and `--exit-with-stdin`; `stopWorkspace` = SIGTERM, ≤ 10 s, then the tree. `usage` = a walk of the home, ≤ every
 10 min, totals from the quota (inodes `quota / 8192`). `job`: `verifyUserCanPush` → `installationToken` (the wsd
 area's `createGithubApp`, key in `HALUGRAPH_DEV_GITHUB_APP_KEY`) → `halugraph-cloud job --work-dir <temp>` with the
 `JobWireRequest` line (+ the bundle) on stdin (`writeJobInput` / `readJobOutput` of `../job/protocol.ts`); the
@@ -195,8 +196,9 @@ npx vitest run src/cloud/workspace src/cloud/wsd/local.test.ts
   shared starts, two users, the environment allow-list (`/proc/<pid>/environ`), stop / stopAll / shutdown with no
   process left, a supervisor ending with a SIGKILLed gateway, usage, push / pull / import plumbing (the token only on
   the job's stdin, revoked afterwards; `sourceBranch` on the job line only when given; the default branch of an
-  import as `outcome.branch`, no branch → a failure), verification first, `busy`, abort; `HALUGRAPH_AGENT_PATH` and
-  the fake agents' variables reach a workspace (`/proc/<pid>/environ`), never a job.
+  import as `outcome.branch`, no branch → a failure), verification first, `busy`, abort; `HALUGRAPH_AGENT_PATH`,
+  the fake agents' variables and the OpenCode guards reach a workspace (`/proc/<pid>/environ`), never a job, and a
+  model sign-in (`*_API_KEY`, `OPENCODE_AUTH_CONTENT`) never does.
 
 POSIX only: cloud mode is Linux-only (spec §13); the tests are `describe.skipIf(win32)` with that reason in the
 title, and `cloudPlatformProblem` is tested on every OS. Children are killed in `afterEach` and every suite

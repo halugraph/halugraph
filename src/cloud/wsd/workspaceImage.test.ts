@@ -6,6 +6,10 @@
  * (an agent once looked for a browser with `which chromium` and concluded there was none). (The image itself is built
  * on ornio only; here the files are checked, the wrappers run against a fake browser, the build's resolution runs
  * with the repository's @playwright/test, and the wrapper step itself runs under bash against fake browsers.)
+ * *(OpenCode)* OpenCode is the npm package `opencode-ai` at `OPENCODE_VERSION` — a version the opt-in suite passed with
+ * (`OPENCODE_CHECKED_VERSIONS`, so a pin bump needs that run first) —, installed with its install script (it puts the
+ * native binary in place), checked with `opencode --version` under a throw-away HOME (the step runs here under bash
+ * against fake CLIs), and the image turns its update check off (`OPENCODE_DISABLE_AUTOUPDATE=1`).
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,6 +18,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { OPENCODE_CHECKED_VERSIONS } from '../../server/terminal/agents';
 import { removeTree } from '../../server/testSpawn';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -62,6 +67,7 @@ const FORMATS: Record<string, RegExp> = {
   NODE_SHA256_X64: /^[0-9a-f]{64}$/,
   CLAUDE_CODE_VERSION: /^\d+\.\d+\.\d+$/,
   CODEX_VERSION: /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/,
+  OPENCODE_VERSION: /^\d+\.\d+\.\d+$/,
   PLAYWRIGHT_VERSION: /^\d+\.\d+\.\d+$/,
 };
 
@@ -117,6 +123,47 @@ describe('the workspace image (spec §13.4)', () => {
     expect(cli).toContain('"@openai/codex@${CODEX_VERSION}"');
     const apt = ins.find((i) => i.includes('apt-get install'))!;
     for (const p of ['git', 'python3', 'python3-venv', 'build-essential', 'ripgrep', 'ca-certificates']) expect(apt.split(' ')).toContain(p);
+  });
+
+  /** The RUN that installs the agent CLIs. */
+  const agentsRun = () => {
+    const runs = ins.filter((i) => i.startsWith('RUN ') && i.includes('npm install --global') && i.includes('claude-code'));
+    expect(runs).toHaveLength(1);
+    return runs[0];
+  };
+
+  it('(OpenCode) opencode-ai at OPENCODE_VERSION, a version the opt-in suite passed with (OPENCODE_CHECKED_VERSIONS), with its install script, in the agents\' npm install', () => {
+    const pin = env.get('OPENCODE_VERSION');
+    expect(pin).toMatch(/^\d+\.\d+\.\d+$/);
+    // the gate on every pin bump: a version enters OPENCODE_CHECKED_VERSIONS only after a passing opt-in run (spec §6.5)
+    expect(OPENCODE_CHECKED_VERSIONS, `OPENCODE_VERSION=${pin} is not in OPENCODE_CHECKED_VERSIONS (src/server/terminal/agents.ts)`).toContain(pin);
+    expect(ins).toContain('ARG OPENCODE_VERSION');
+    const run = agentsRun();
+    expect(run).toContain('"opencode-ai@${OPENCODE_VERSION}"');
+    // the same npm install as the other CLIs, into the image's own prefix (never the user's ~/.local)
+    expect(run).toMatch(/^RUN npm install --global --prefix \/usr\/local --no-audit --no-fund "@anthropic-ai\/claude-code@\$\{CLAUDE_CODE_VERSION\}" "@openai\/codex@\$\{CODEX_VERSION\}" "opencode-ai@\$\{OPENCODE_VERSION\}" && /);
+    // its install script picks the platform's native binary; without it `opencode` is a placeholder that cannot start
+    expect(dockerfile).not.toMatch(/ignore-scripts/i);
+    expect(ins.filter((i) => /^(ENV|ARG) /.test(i)).join('\n')).not.toMatch(/NPM_CONFIG_IGNORE_SCRIPTS/i);
+  });
+
+  it('(OpenCode) the build checks `opencode --version` prints exactly the pin, run with a throw-away HOME it removes afterwards', () => {
+    const run = agentsRun();
+    expect(run).toMatch(/&& claude --version && codex --version && probe_home="\$\(mktemp -d\)" && HOME="\$probe_home" opencode --version \| grep -qx "\$\{OPENCODE_VERSION\}" && rm -rf "\$probe_home"$/);
+  });
+
+  it('(OpenCode) versions.env says where the pin comes from and that it must be checked first', () => {
+    const header = versionsEnv
+      .split('\n')
+      .filter((l) => l.startsWith('#'))
+      .map((l) => l.replace(/^#\s*/, ''))
+      .join(' ')
+      .replace(/\s+/g, ' ');
+    expect(header).toContain('npm view opencode-ai version');
+    expect(header).toMatch(/add it to OPENCODE_CHECKED_VERSIONS first \(a passing opt-in run\b/);
+    expect(header).toContain('src/server/terminal/agents.ts');
+    // the npm package of OpenCode, not the archived Go program of the same command name
+    expect(header).toMatch(/opencode-ai[^.]*https:\/\/opencode\.ai[^.]*not the archived Go `opencode`/);
   });
 
   it('Playwright at the pinned version with Chromium, Firefox and WebKit and their libraries, shared read-only by every workspace', () => {
@@ -260,6 +307,23 @@ describe('the workspace image (spec §13.4)', () => {
     expect(envLine).toContain('HOME=/home/artist');
   });
 
+  it('(OpenCode) the final ENV turns OpenCode\'s update check off, and its comment says why', () => {
+    const envLine = ins.find((i) => i.startsWith('ENV DISABLE_AUTOUPDATER'))!;
+    expect(envLine.split(' ')).toContain('OPENCODE_DISABLE_AUTOUPDATE=1');
+    // the last ENV of the image: nothing after it sets the variable again
+    const later = ins.slice(ins.indexOf(envLine) + 1).join('\n');
+    expect(later).not.toContain('OPENCODE_DISABLE_AUTOUPDATE');
+    const raw = dockerfile.split('\n');
+    const at = raw.findIndex((l) => l.startsWith('ENV DISABLE_AUTOUPDATER'));
+    let start = at;
+    while (start > 0 && raw[start - 1].startsWith('#')) start--;
+    const why = raw.slice(start, at).join(' ').replace(/#\s*/g, '').replace(/\s+/g, ' ');
+    expect(why).toContain('OPENCODE_DISABLE_AUTOUPDATE');
+    expect(why).toMatch(/update check/);
+    expect(why).toMatch(/npm i -g/);
+    expect(why).toContain('spec §13.4');
+  });
+
   it('halugraph (bin/, dist/ and the project template at /opt/halugraph) is the last layer; no USER, VOLUME or EXPOSE', () => {
     // (the image's own files from deploy/workspace/ — versions.env, the browser check, the browser wrappers — come earlier)
     const copies = ins.filter((i) => i.startsWith('COPY ') && !i.startsWith('COPY deploy/workspace/'));
@@ -382,6 +446,72 @@ describe.skipIf(process.platform === 'win32')('the browser wrappers at work (sh;
   });
 });
 
+// *(OpenCode)* The agents' RUN itself, run by bash -euo pipefail (the Dockerfile's SHELL) with the pins as the build
+// arguments and fake npm / claude / codex / opencode first on the PATH (the image is Linux-only, spec §13): it passes
+// only when `opencode --version` prints exactly the pin and exits 0, and the probe's HOME is a fresh temp folder that
+// is gone afterwards (nothing lands in the build's own home).
+describe.skipIf(process.platform === 'win32')('(OpenCode) the agents step at work (bash; the workspace image is Linux-only, spec §13)', () => {
+  const tmpDirs: string[] = [];
+  afterAll(async () => {
+    await Promise.all(tmpDirs.map((d) => removeTree(d)));
+  });
+  const env = pins(versionsEnv);
+  const pin = env.get('OPENCODE_VERSION')!;
+
+  /** Runs the step with a fake `opencode` whose body is `opencode` (sh); it first records its HOME and writes into it. */
+  async function agentsStep(opencode: string) {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-agents-step-'));
+    tmpDirs.push(dir);
+    const [bin, home, tmp] = ['bin', 'home', 'tmp'].map((d) => path.join(dir, d));
+    for (const d of [bin, home, tmp]) await fsp.mkdir(d);
+    const log = path.join(dir, 'calls.log');
+    const fakes: Record<string, string> = {
+      npm: 'echo "npm $*" >> "$STEP_LOG"',
+      claude: 'echo "2.1.287 (Claude Code)"',
+      codex: 'echo "codex-cli 0.160.0"',
+      opencode: `echo "opencode HOME=$HOME" >> "$STEP_LOG"\nmkdir -p "$HOME/.local/share/opencode" && : > "$HOME/.local/share/opencode/opencode.db"\n${opencode}`,
+    };
+    for (const [name, body] of Object.entries(fakes)) await fsp.writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const run = instructions(dockerfile).find((i) => i.startsWith('RUN ') && i.includes('npm install --global') && i.includes('claude-code'))!;
+    const r = spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', run.slice('RUN '.length)], {
+      encoding: 'utf8',
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, TMPDIR: tmp, STEP_LOG: log, ...Object.fromEntries(env) },
+    });
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+    return { r, calls, home, tmp };
+  }
+
+  it('installs the three CLIs at their pins in one npm install, checks each, and probes OpenCode under a fresh HOME it removes', async () => {
+    const { r, calls, home, tmp } = await agentsStep(`echo "${pin}"`);
+    expect(r.status, r.stderr).toBe(0);
+    expect(calls[0]).toBe(`npm install --global --prefix /usr/local --no-audit --no-fund @anthropic-ai/claude-code@${env.get('CLAUDE_CODE_VERSION')} @openai/codex@${env.get('CODEX_VERSION')} opencode-ai@${pin}`);
+    expect(calls[1]).toBe('npm cache clean --force');
+    expect(calls[2]).toMatch(/^opencode HOME=/);
+    const probeHome = calls[2].slice('opencode HOME='.length);
+    expect(probeHome.startsWith(`${tmp}/`), probeHome).toBe(true);
+    expect(fs.existsSync(probeHome), 'the throw-away HOME is removed').toBe(false);
+    expect(fs.readdirSync(home), 'nothing in the build\'s own home').toEqual([]);
+    expect(calls).toHaveLength(3);
+  });
+
+  it('stops the build for another version, a decorated one, a placeholder of an install without its script, and a failing exit', async () => {
+    const cases: [string, string][] = [
+      ['another version', 'echo "0.0.55"'],
+      ['a decorated version', `echo "v${pin}"`],
+      ['a longer version', `echo "${pin}-beta.1"`],
+      ['the placeholder (installed without its install script)', 'echo "opencode-ai\'s postinstall script was not run" >&2; exit 1'],
+      ['the pin, but a failing exit', `echo "${pin}"; exit 1`],
+      ['nothing', 'true'],
+    ];
+    for (const [label, body] of cases) {
+      const { r, calls } = await agentsStep(body);
+      expect(r.status, label).not.toBe(0);
+      // the check comes last: everything before it ran
+      expect(calls.some((c) => c.startsWith('opencode HOME=')), label).toBe(true);
+    }
+  });
+});
+
 describe('the docs say `chromium` and `firefox` are on the PATH (spec §13.4, the user doc, the image README, DEPLOY.md)', () => {
   const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
   const flat = (s: string) => s.replace(/\s+/g, ' ');
@@ -418,5 +548,33 @@ describe('the docs say `chromium` and `firefox` are on the PATH (spec §13.4, th
     const image = read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'));
     expect(image).toBeDefined();
     expect(flat(image!)).toMatch(/`chromium` and `firefox` on the PATH/);
+  });
+});
+
+describe('(OpenCode) the docs name OpenCode in the image (spec §13.4, the image README, DEPLOY.md)', () => {
+  const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
+  const flat = (s: string) => s.replace(/\s+/g, ' ');
+  const pin = pins(versionsEnv).get('OPENCODE_VERSION')!;
+
+  it('spec §13.4, the image bullet: opencode-ai at OPENCODE_VERSION, its install script, the checked versions, the update check off', () => {
+    const spec = read('docs', 'spec.md');
+    const i = spec.indexOf('* **The image** `halugraph-workspace:<version>`');
+    const bullet = flat(spec.slice(i, spec.indexOf('\n  * The first start seeds', i)));
+    expect(bullet).toContain('`opencode`');
+    expect(bullet).toContain('`opencode-ai`');
+    expect(bullet).toContain('`OPENCODE_VERSION`');
+    expect(bullet).toMatch(/install script must run/);
+    expect(bullet).toContain('`OPENCODE_CHECKED_VERSIONS`');
+    expect(bullet).toMatch(/throw-away `HOME`/);
+    expect(bullet).toContain('OPENCODE_DISABLE_AUTOUPDATE=1');
+  });
+
+  it('deploy/workspace/README.md: OpenCode in the contents and the pins; DEPLOY.md\'s image line names it with its version', () => {
+    const readme = flat(read('deploy', 'workspace', 'README.md'));
+    expect(readme).toMatch(/`claude`, `codex` and `opencode` \(npm `opencode-ai`\) at pinned versions/);
+    expect(readme).toContain('OPENCODE_DISABLE_AUTOUPDATE=1');
+    expect(readme).toMatch(/`OPENCODE_VERSION`[^|]*`OPENCODE_CHECKED_VERSIONS`/);
+    const image = read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'))!;
+    expect(flat(image)).toContain(`OpenCode ${pin}`);
   });
 });

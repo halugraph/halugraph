@@ -1,7 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
-import type { GraphDoc } from '../../../shared/types';
+import type { AgentCli, GraphDoc } from '../../../shared/types';
 import { useStore, type GraphState } from '../../state/store';
 import { resetUiForTests, useUi } from '../../state/ui';
 import { resetWorkbenchForTests, workbench } from '../../state/workbench';
@@ -20,7 +20,7 @@ vi.mock('../../tutorial', () => ({ startTutorial: tutorial.startTutorial, stopTu
 
 /** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
 function fakeLaunch(terminalId = 't-new') {
-  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+  const launchAgent = vi.fn((req: { agent: AgentCli }) =>
     Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
   );
   setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
@@ -235,9 +235,21 @@ describe('WelcomePanel — agent launcher (M5)', () => {
     resetLauncherForTests();
     resetTerminalsForTests();
     launch = fakeLaunch();
-    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: false }, { id: 'codex', found: true, version: '0.159.2' }] }))));
+    setLauncherFetchForTests(() =>
+      Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'claude', found: false }, { id: 'codex', found: true, version: '0.159.2' }, { id: 'opencode', found: true, version: '1.18.34' }] }))),
+    );
   });
   afterEach(() => setLauncherFetchForTests(null));
+
+  it('(OpenCode) the launcher rows: Claude Code, Codex, OpenCode, Manual instructions', async () => {
+    useStore.setState({ server: makeServerState({ project: makeProject({ terminal: { available: true } }) }) });
+    renderPanel();
+    const section = screen.getByRole('region', { name: 'Agent' });
+    const group = within(section).getByRole('radiogroup', { name: 'Agent' });
+    expect(within(group).getAllByRole('radio').map((r) => r.getAttribute('data-choice'))).toEqual(['claude', 'codex', 'opencode', 'manual']);
+    await within(section).findByRole('button', { name: 'Start Codex' });
+    expect(within(group).getByRole('radio', { name: /OpenCode/ })).toHaveTextContent('Ready · 1.18.34');
+  });
 
   it('no agent, terminals available → the launcher in the Agent section; Start Codex', async () => {
     const user = userEvent.setup();

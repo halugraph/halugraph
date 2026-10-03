@@ -234,8 +234,8 @@ The agent's side of the conversation:
   **context chip** naming the graph and the selected nodes the message is about (click it to leave
   them out).
 
-When no agent is connected, the panel shows the **Start the compiler agent** card: pick **Claude Code**
-or **Codex** and press Start — halugraph runs it in a terminal tab — or choose **Manual instructions**
+When no agent is connected, the panel shows the **Start the compiler agent** card: pick **Claude Code**,
+**Codex** or **OpenCode** and press Start — halugraph runs it in a terminal tab — or choose **Manual instructions**
 for copyable commands (when halugraph runs on Windows, with buttons to pick the shell: **PowerShell**,
 **cmd**, **Git Bash**; remembered in this browser). While the agent runs in a terminal tab, **Open its
 terminal** shows it. See [The AI agent](agent.md) and
@@ -287,7 +287,7 @@ your project's node types — including your own.
 ## Status bar
 
 From left to right: the agent (● connected / waiting, with a small **MCP** tag when it is connected via
-MCP; with no agent, **Start agent** — a menu that starts Claude Code or Codex in a terminal tab), the busy indicator with the current status and
+MCP; with no agent, **Start agent** — a menu that starts Claude Code, Codex or OpenCode in a terminal tab), the busy indicator with the current status and
 progress, open questions (click to answer the ones you postponed), problem counts (click for the
 Problems panel), the current git commit, and the preview URL. A thin progress line at its top shows
 whenever something is working — it never blocks you.

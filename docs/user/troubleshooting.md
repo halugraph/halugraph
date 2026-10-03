@@ -9,7 +9,9 @@ The agent chip stays grey and the Agent panel says *no agent*.
 
 Started it with **Start agent**? Press **Open its terminal** and look: the first time, the agent asks
 there whether you trust the folder — in Claude Code select **Yes, I trust this folder** with the arrow
-keys (newer versions select *No, exit* first: `Enter` alone then closes it). See
+keys (newer versions select *No, exit* first: `Enter` alone then closes it). OpenCode asks no such question,
+but while no model is set up halugraph starts it without the first prompt: it waits for you to type `/connect`,
+sign in and type the sentence the card shows. See
 [Terminal and agent launcher › When something does not work](terminal-and-agents.md#when-something-does-not-work)
 for the launcher's own problems (terminal not available, *Not installed*, Codex's sandbox). Then:
 
@@ -24,12 +26,13 @@ for the launcher's own problems (terminal not available, *Not installed*, Codex'
 4. Is Python installed? The command-line client needs Python 3.8 or newer (`python3 --version`; on
    Windows `python --version`). Without one the agent reports exit code 127 — see
    [The agent says Python is missing](#the-agent-says-python-is-missing).
-5. Did the agent ask for permission in its terminal? `.claude/settings.json` (Claude Code) and
-   `.codex/config.toml` / `.codex/rules/` (Codex, once you trusted the folder) pre-approve halugraph's
-   MCP tools and the client, but if you changed them the agent may be waiting for you to allow a
-   command or a tool.
+5. Did the agent ask for permission in its terminal? `.claude/settings.json` (Claude Code),
+   `.codex/config.toml` / `.codex/rules/` (Codex, once you trusted the folder) and `opencode.json`
+   (OpenCode) pre-approve halugraph's MCP tools and the client, but if you changed them the agent may be
+   waiting for you to allow a command or a tool.
 6. On Windows: does Claude Code have Git Bash? It runs halugraph's commands with it — see
-   [The agent runs its commands in PowerShell](#the-agent-runs-its-commands-in-powershell).
+   [The agent runs its commands in PowerShell](#the-agent-runs-its-commands-in-powershell) (OpenCode:
+   [OpenCode runs its commands in PowerShell or WSL](#opencode-runs-its-commands-in-powershell-or-wsl)).
 
 The agent counts as connected once it said hello — connected via MCP, as long as it runs (it
 disappears at once when it quits); on the command-line client, while it is waiting for work and for 90
@@ -43,14 +46,30 @@ and `claude mcp list`, do not count as an agent.
   or wait for a permission prompt?
 * Pressed `Esc` in its terminal? That interrupts the agent, also while it waits for halugraph. In Claude
   Code nothing is lost (the event goes back to the queue): type *continue* in its terminal.
-* Start it again (**Start agent**, or `claude` / `codex` and the same sentence). Nothing is lost —
+* Start it again (**Start agent**, or `claude` / `codex` / `opencode` and the same sentence). Nothing is lost —
   events wait in the queue, and the agent's memory is in `agents/memory.md`.
 * If it forgot what it was doing, tell it: *"Re-read AGENTS.md and continue."*
 
+## OpenCode asks before every command
+
+The project's `opencode.json` lets OpenCode run the loop's commands without asking
+([OpenCode's permissions](agent.md#opencodes-permissions)). When it asks for every one, a rule that comes
+**after** the project's is in the way:
+
+* a `bash` (or `edit`) rule under `agent.build.permission` in your own OpenCode settings,
+  `~/.config/opencode/opencode.json` — `"bash": "ask"` there makes every command ask; keep only the single
+  commands you want to forbid there (`"git push *": "deny"`);
+* the variable `OPENCODE_PERMISSION` in the environment halugraph was started from: it replaces the
+  project's whole command list. Remove it.
+
+Your top-level `permission` rules (outside `agent`) come **before** the project's, so the project's win
+there — which also means a deny of yours for a command the project allows no longer holds in a halugraph
+project; put such a deny under `agent.build.permission`.
+
 ## MCP: the agent's direct connection
 
-Claude Code and Codex reach halugraph through its MCP tools — the Agent panel then says *Connected via
-MCP* ([what that means](agent.md#connected-via-mcp)). These are the MCP-specific surprises.
+Claude Code, Codex and OpenCode reach halugraph through its MCP tools — the Agent panel then says
+*Connected via MCP* ([what that means](agent.md#connected-via-mcp)). These are the MCP-specific surprises.
 
 ### The agent is not connected via MCP
 
@@ -58,7 +77,11 @@ The Agent panel says *Connected via the command-line client*. That is not an err
 same way. To get the direct connection back, find the reason:
 
 * **A project from an older halugraph.** Projects made before halugraph had MCP have no `.mcp.json`
-  and no `tools/cmd/halugraph-mcp.mjs`, so the agent uses the command-line client. Nothing to do.
+  and no `tools/cmd/halugraph-mcp.mjs`, so the agent uses the command-line client. Nothing to do. A project
+  made before halugraph supported OpenCode has no `opencode.json`: OpenCode then gets no halugraph tools —
+  and none of halugraph's permission rules, so it runs every command without asking. The launcher's card
+  says so; run `halugraph init .` in a terminal tab of the project to add the file (it adds only what is
+  missing and changes no file), then start OpenCode again.
 * **The agent started outside the project folder.** The agents start halugraph's MCP server only when
   they start in the project folder itself — the one with `.hlg`, not a folder inside it. **Start
   agent** always starts them there; in a terminal of your own, `cd` to the project folder first.
@@ -70,6 +93,7 @@ same way. To get the direct connection back, find the reason:
   ```
   claude mcp list
   codex mcp list
+  opencode mcp list
   ```
 
   For Claude Code, `halugraph: node tools/cmd/halugraph-mcp.mjs - ✔ Connected` is right (it says
@@ -77,7 +101,12 @@ same way. To get the direct connection back, find the reason:
   project's settings: the folder is not trusted yet — start Claude Code in the project folder and answer
   **Yes, I trust this folder**. For Codex, the list must have a `halugraph` row; *No MCP servers
   configured yet* means the folder is not trusted (then Codex cannot reach halugraph at all — see
-  [Codex cannot reach halugraph](terminal-and-agents.md#codex-cannot-reach-halugraph)).
+  [Codex cannot reach halugraph](terminal-and-agents.md#codex-cannot-reach-halugraph)). For OpenCode,
+  `halugraph` must be *connected* (also while halugraph is not running); no `halugraph` at all means the
+  folder has no `opencode.json` (see above), and a `halugraph` that is not connected in a folder inside the
+  project means OpenCode must start in the project folder itself (the relay's path is relative). An OpenCode
+  older than the versions halugraph was checked with may not know a setting of `opencode.json` and drop it
+  without a word — update it (`opencode upgrade`).
 * **You answered *Continue without using this MCP server*** when Claude Code asked about it. Undo that
   choice with `claude mcp reset-project-choices` in the project folder, then start Claude Code again.
 * **The agent cannot find `node`.** halugraph's MCP server runs with Node.js; the agent's terminal must
@@ -123,6 +152,24 @@ The agent's instructions tell it to wait again at once, and everything from that
 it. Only a compile or a message that arrived in the moment between Codex giving up and its next wait may
 not have reached the agent: when a compile stays at *Waiting for agent…*, cancel it and compile again;
 send a message again.
+
+### OpenCode says "MCP error -32001: Request timed out"
+
+OpenCode gives up on a tool call after the `timeout` of `opencode.json` (milliseconds; every progress
+message of halugraph's, every 15 seconds, starts it again), and halugraph ends each wait a minute before
+the limit it is told (`HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`; at most nine minutes). The project's
+`opencode.json` sets both, in its `mcp` › `halugraph` part:
+
+```
+"timeout": 600000,
+"environment": { "HALUGRAPH_MCP_TOOL_TIMEOUT_SEC": "600" }
+```
+
+If OpenCode's tab shows *MCP error -32001: Request timed out* for a halugraph tool, `timeout` was lowered
+(under 15 seconds even the progress cannot keep the call alive). Put it back to `600000` and start
+OpenCode again. Nothing is lost: OpenCode cancels the call, and halugraph keeps the event for the next
+wait. Without the `environment` line halugraph does not know OpenCode's limit and keeps each wait under
+50 seconds — that works too, it only wakes the agent more often.
 
 ## The agent says Python is missing
 
@@ -368,10 +415,10 @@ covers the installs and the shells. These are the Windows-only surprises.
 
 ### "running scripts is disabled on this system"
 
-PowerShell says this when you type `npm`, `claude` or `halugraph`: Node.js and the programs installed
-with npm come with a small PowerShell script, PowerShell prefers it, and on many computers (Windows'
-default setting) PowerShell refuses to run scripts. Type `npm.cmd` / `claude.cmd` / `halugraph.cmd`
-instead (same program, no script), or use Command Prompt —
+PowerShell says this when you type `npm`, `claude`, `opencode` or `halugraph`: Node.js and the programs
+installed with npm come with a small PowerShell script, PowerShell prefers it, and on many computers (Windows'
+default setting) PowerShell refuses to run scripts. Type `npm.cmd` / `claude.cmd` / `opencode.cmd` /
+`halugraph.cmd` instead (same program, no script), or use Command Prompt —
 pick **cmd** in the Agent panel's connect card. (Allowing scripts for your user,
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, also works, if you are comfortable changing
 that setting.)
@@ -400,6 +447,28 @@ PowerShell, so `AGENTS.md` tells the agent to use the Bash tool. If its terminal
 failing in PowerShell, tell it: *"Use your Bash tool for AGENTS.md and process/."* If it has no Bash
 tool, install **Git for Windows**, then restart Claude Code; if it still cannot find Git Bash, set
 `CLAUDE_CODE_GIT_BASH_PATH` to `C:\Program Files\Git\bin\bash.exe` before starting it.
+
+### OpenCode runs its commands in PowerShell or WSL
+
+The project's `opencode.json` tells OpenCode to run its commands in bash, which on Windows means Git Bash.
+OpenCode looks for it next to `git.exe`; where that is not Git for Windows' own folder (git installed with
+Scoop, say) or `git` is not on the PATH, it takes the first `bash` on the PATH — WSL's Linux shell — or else
+PowerShell. halugraph's own terminals (and **Start agent**) tell OpenCode where Git Bash is, so this happens
+only in a terminal of your own. There, set the variable `OPENCODE_GIT_BASH_PATH` to your Git Bash's
+`bin\bash.exe` — usually `C:\Program Files\Git\bin\bash.exe` — before you start OpenCode. In PowerShell:
+
+```powershell
+$env:OPENCODE_GIT_BASH_PATH = 'C:\Program Files\Git\bin\bash.exe'
+```
+
+In Command Prompt:
+
+```
+set "OPENCODE_GIT_BASH_PATH=C:\Program Files\Git\bin\bash.exe"
+```
+
+Check by asking OpenCode to run `uname -s`: Git Bash answers `MINGW64_NT-…`, WSL `Linux`, and PowerShell says it
+does not know `uname`.
 
 ### Another program is holding the file (antivirus, editors, sync)
 

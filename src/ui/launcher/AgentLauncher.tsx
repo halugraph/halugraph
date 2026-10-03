@@ -1,13 +1,20 @@
 /**
- * "Start the compiler agent" (spec §11 Agent launcher): pick Claude Code, Codex or the manual
- * instructions, press Start, and the agent runs in a terminal tab of the app. Shown in the Agent panel,
+ * "Start the compiler agent" (spec §11 Agent launcher): pick Claude Code, Codex, *(OpenCode)* OpenCode or the
+ * manual instructions, press Start, and the agent runs in a terminal tab of the app. Shown in the Agent panel,
  * on the Welcome page and (through the Agent panel) in tutorial step 10; the status bar has a menu with
  * the same options (`StartAgentStatusItem`).
  *
  * - Availability from `GET /api/agents/available` (found + version; missing → install command;
- *   outdated Codex → the update command), re-checked on focus and with "Check again".
+ *   outdated → the update command, with a sentence per agent), re-checked on focus and with "Check again".
+ *   *(OpenCode)* Only the CLIs the server lists are offered once the list has loaded (an older server: no
+ *   OpenCode row; `offeredChoices`).
  * - The choice is remembered per project; a launch shows its progress until the agent says hello, with
  *   the one-time trust question of each CLI explained; a failure or an early exit says so.
+ * - *(OpenCode, spec §11.6)* OpenCode asks no trust question: its note is about the model
+ *   (`OPENCODE_MODEL_NOTE`). Launched without the first prompt (`firstPrompt: false`: no model set up), the
+ *   progress shows `OPENCODE_TYPE_PROMPT` with the prompt and a copy button, and the 25 s hint repeats it.
+ *   A ready CLI's server hint (hosted sign-in; OpenCode: no `opencode.json`, older than checked, no model) shows
+ *   above Start as text with code spans only.
  * - Terminals unavailable → only the manual instructions, with the reason.
  */
 import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
@@ -17,6 +24,7 @@ import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded';
 import CodeOutlined from '@mui/icons-material/CodeOutlined';
 import ErrorOutlineOutlined from '@mui/icons-material/ErrorOutlineOutlined';
+import HubOutlined from '@mui/icons-material/HubOutlined';
 import InfoOutlined from '@mui/icons-material/InfoOutlined';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
@@ -28,7 +36,7 @@ import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { SESSION_END_TEXT, useCloudSession } from '../cloud/session';
-import { AgentConnectCard } from '../components/AgentConnectCard';
+import { AGENT_INSTRUCTION, AgentConnectCard } from '../components/AgentConnectCard';
 import { CopyButton } from '../components/CopyButton';
 import { InlineCodeText } from '../components/InlineCodeText';
 import { useNow } from '../panels/compiles/CompileStateChip';
@@ -38,11 +46,14 @@ import { monoFont } from '../theme';
 import {
   AGENT_LABEL,
   CHOICE_LABEL,
-  LAUNCHER_CHOICES,
+  OPENCODE_MODEL_NOTE,
+  OPENCODE_TYPE_PROMPT,
   agentTerminals,
   cliStatus,
   installCommand,
   launchPhase,
+  offeredChoices,
+  outdatedSentence,
   terminalsOf,
   type CliStatus,
   type LaunchFailure,
@@ -57,13 +68,27 @@ export const LAUNCHER_MAX_WIDTH = 620;
 const CHOICE_LOOK: Record<LauncherChoice, { icon: SvgIconComponent; accent: string }> = {
   claude: { icon: AutoAwesomeOutlined, accent: '#d97757' },
   codex: { icon: CodeOutlined, accent: '#10a37f' },
+  // *(OpenCode)* any provider: a generic "connections" icon, no logo (spec §11.6)
+  opencode: { icon: HubOutlined, accent: '#5b8def' },
   manual: { icon: MenuBookOutlined, accent: '#8a7cf0' },
 };
+
+/** A note written with a `**bold lead:**` and `` `code` `` (halugraph's own texts, e.g. `OPENCODE_MODEL_NOTE`). */
+function NoteText({ text }: { text: string }) {
+  const m = /^\*\*(.+?)\*\*\s*([\s\S]*)$/.exec(text);
+  if (!m) return <InlineCodeText text={text} />;
+  return (
+    <>
+      <b>{m[1]}</b> <InlineCodeText text={m[2]} />
+    </>
+  );
+}
 
 /**
  * The first-run question each CLI asks in a folder it has not seen (spec §11), with the exact option to
  * pick. Claude Code 2.1.285 lists "No, exit" first and focused, so Enter alone would close it (2.1.76 listed
- * "Yes" first): the note says to use the arrow keys. Codex numbers its options.
+ * "Yes" first): the note says to use the arrow keys. Codex numbers its options. *(OpenCode)* OpenCode asks
+ * nothing: the same slot carries its model note.
  */
 const TRUST_NOTE: Record<AgentCli, ReactNode> = {
   claude: (
@@ -78,6 +103,7 @@ const TRUST_NOTE: Record<AgentCli, ReactNode> = {
       <b>1. Trust and continue</b> — that also turns on halugraph&rsquo;s settings for Codex.
     </>
   ),
+  opencode: <NoteText text={OPENCODE_MODEL_NOTE} />,
 };
 
 function statusText(status: CliStatus, info: AgentCliInfo | undefined): string {
@@ -104,6 +130,8 @@ function StatusDot({ status }: { status: CliStatus }) {
 
 interface OptionRowProps {
   choice: LauncherChoice;
+  /** Tighter rows (the Agent panel: four rows fit its info column in a 1280×800 window). */
+  dense: boolean;
   selected: boolean;
   status: CliStatus | null;
   info?: AgentCliInfo;
@@ -112,7 +140,7 @@ interface OptionRowProps {
   buttonRef(el: HTMLButtonElement | null): void;
 }
 
-function OptionRow({ choice, selected, status, info, onSelect, onKeyDown, buttonRef }: OptionRowProps) {
+function OptionRow({ choice, dense, selected, status, info, onSelect, onKeyDown, buttonRef }: OptionRowProps) {
   const { icon: Icon, accent } = CHOICE_LOOK[choice];
   const sub = status ? statusText(status, info) : 'Copy the commands into your own terminal';
   return (
@@ -132,7 +160,7 @@ function OptionRow({ choice, selected, status, info, onSelect, onKeyDown, button
         gap: 1,
         width: '100%',
         px: 1,
-        py: 0.75,
+        py: dense ? 0.5 : 0.75,
         borderRadius: 1.25,
         textAlign: 'left',
         border: `1px solid ${selected ? t.palette.primary.main : t.palette.hlg.border}`,
@@ -260,9 +288,7 @@ function InstallHelp({ agent, status, info }: { agent: AgentCli; status: 'missin
           {status === 'outdated' ? `Update ${name}` : `${name} is not installed yet`}
         </Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-          {status === 'outdated'
-            ? `This is the old 2025 Codex${info?.version ? ` (${info.version})` : ''}: it cannot follow AGENTS.md. Update it in a terminal:`
-            : `Install it in a terminal (it uses Node.js, which halugraph already needs):`}
+          {status === 'outdated' ? <InlineCodeText text={outdatedSentence(agent, info?.version)} /> : `Install it in a terminal (it uses Node.js, which halugraph already needs):`}
         </Typography>
       </Box>
       <CommandLine command={command} />
@@ -291,6 +317,35 @@ function InstallHelp({ agent, status, info }: { agent: AgentCli; status: 'missin
         </Button>
       </Box>
     </Note>
+  );
+}
+
+/** *(OpenCode)* Started without the first prompt: what to type in its tab, with a copy button. */
+function TypePrompt({ lead, testId }: { lead?: string; testId: string }) {
+  return (
+    <Box data-testid={testId} sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, minWidth: 0 }}>
+      {lead && <span>{lead}</span>}
+      <span>{OPENCODE_TYPE_PROMPT}</span>
+      <Box
+        sx={(t) => ({
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.75,
+          minWidth: 0,
+          pl: 1,
+          pr: 0.25,
+          py: 0.25,
+          borderRadius: 1,
+          bgcolor: t.palette.hlg.editor,
+          border: `1px solid ${t.palette.hlg.border}`,
+        })}
+      >
+        <Box component="span" sx={{ flex: 1, minWidth: 0, fontSize: 12.5, fontStyle: 'italic', color: 'text.primary', userSelect: 'all', overflowWrap: 'anywhere' }}>
+          {AGENT_INSTRUCTION}
+        </Box>
+        <CopyButton text={AGENT_INSTRUCTION} label="the prompt" size={14} />
+      </Box>
+    </Box>
   );
 }
 
@@ -379,6 +434,9 @@ function LaunchProgress({ onManual }: { onManual(): void }) {
     [s3, 'Connect to halugraph'],
   ];
   const busy = p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started';
+  // *(OpenCode)* started without the first prompt: say what to type (the slow hint repeats it)
+  const typePrompt = pending.firstPrompt === false && (p.phase === 'starting' || p.phase === 'started');
+  const slow = p.phase === 'starting' && p.slow;
   return (
     <Box
       data-testid="launcher-progress"
@@ -407,14 +465,25 @@ function LaunchProgress({ onManual }: { onManual(): void }) {
           </Box>
         ))}
       </Box>
-      {(p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started') && (
+      {(p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started') && !typePrompt && (
         <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, lineHeight: 1.45 }}>
           {TRUST_NOTE[pending.agent]}
         </Typography>
       )}
-      {p.phase === 'starting' && p.slow && (
-        <Note tone="warning" icon={<WarningAmberOutlined />}>
-          Still waiting for {name} to connect. It may be asking you something, or it may have stopped — look at its terminal tab.
+      {typePrompt && !slow && (
+        <Note tone="info" icon={<InfoOutlined />}>
+          <TypePrompt testId="launcher-type-prompt" />
+        </Note>
+      )}
+      {slow && (
+        <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-slow">
+          {typePrompt ? (
+            <TypePrompt testId="launcher-type-prompt" lead={`Still waiting for ${name} to connect — look at its terminal tab.`} />
+          ) : (
+            <span>
+              Still waiting for {name} to connect. It may be asking you something, or it may have stopped — look at its terminal tab.
+            </span>
+          )}
         </Note>
       )}
       {p.phase === 'connected' && (
@@ -434,7 +503,7 @@ function LaunchProgress({ onManual }: { onManual(): void }) {
             Open its terminal
           </Button>
         )}
-        {(p.phase === 'exited' || p.phase === 'failed' || (p.phase === 'starting' && p.slow)) && (
+        {(p.phase === 'exited' || p.phase === 'failed' || slow) && (
           <Button size="small" variant={p.phase === 'starting' ? 'text' : 'contained'} startIcon={<RefreshOutlined />} onClick={() => void startAgent(pending.agent)}>
             Try again
           </Button>
@@ -476,19 +545,21 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
 
   const infoOf = (id: AgentCli) => agents?.find((a) => a.id === id);
   const statusOf = (id: AgentCli) => cliStatus(infoOf(id), loading || (!agents && !error));
+  // *(OpenCode)* once the server's list loaded: only the CLIs it knows (an older server has no OpenCode)
+  const choices = offeredChoices(agents, agents !== null);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    const i = LAUNCHER_CHOICES.indexOf(choice);
-    const n = LAUNCHER_CHOICES.length;
+    const i = choices.indexOf(choice);
+    const n = choices.length;
     const next =
       e.key === 'ArrowDown' || e.key === 'ArrowRight'
-        ? LAUNCHER_CHOICES[(i + 1) % n]
+        ? choices[(i + 1) % n]
         : e.key === 'ArrowUp' || e.key === 'ArrowLeft'
-          ? LAUNCHER_CHOICES[(i - 1 + n) % n]
+          ? choices[(i - 1 + n) % n]
           : e.key === 'Home'
-            ? LAUNCHER_CHOICES[0]
+            ? choices[0]
             : e.key === 'End'
-              ? LAUNCHER_CHOICES[n - 1]
+              ? choices[n - 1]
               : null;
     if (!next) return;
     e.preventDefault();
@@ -514,7 +585,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           bgcolor: t.palette.mode === 'dark' ? alpha(t.palette.common.white, 0.02) : alpha(t.palette.common.black, 0.015),
           display: 'flex',
           flexDirection: 'column',
-          gap: 1.25,
+          gap: dense ? 1 : 1.25,
           minWidth: 0,
           maxWidth: LAUNCHER_MAX_WIDTH,
         }),
@@ -576,11 +647,12 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
         />
       ) : terminals.available ? (
         <>
-          <Box role="radiogroup" aria-label="Agent" sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-            {LAUNCHER_CHOICES.map((c) => (
+          <Box role="radiogroup" aria-label="Agent" sx={{ display: 'flex', flexDirection: 'column', gap: dense ? 0.5 : 0.75 }}>
+            {choices.map((c) => (
               <OptionRow
                 key={c}
                 choice={c}
+                dense={dense}
                 selected={c === choice}
                 status={c === 'manual' ? null : statusOf(c)}
                 info={c === 'manual' ? undefined : infoOf(c)}
@@ -623,7 +695,8 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           )}
 
           {selectedCli && selectedStatus === 'ready' && infoOf(selectedCli)?.hint?.trim() && (
-            // (M7, spec §11.7) hosted mode: a found, current CLI without a login — e.g. `codex login --device-auth`
+            // (M7, spec §11.7) hosted mode: a found, current CLI without a login — e.g. `codex login --device-auth`;
+            // *(OpenCode, spec §11.6)* also locally: no opencode.json, older than checked, no model set up
             <Note tone="info" icon={<InfoOutlined />} testId="launcher-sign-in">
               {/* (M7) text with `code` only: the hint comes from the (untrusted) workspace — never links or markup */}
               <Typography variant="body2" component="div">

@@ -14,20 +14,41 @@ import request from 'supertest';
 import WebSocket from 'ws';
 import { TERMINAL_TOKEN_HEADER } from '../../shared/api';
 import { makeRng } from '../../shared/testHelpers';
-import type { AgentCliInfo, TerminalInfo, TerminalShellKind } from '../../shared/types';
+import type { AgentCli, AgentCliInfo, TerminalInfo, TerminalShellKind } from '../../shared/types';
+import { HALUGRAPH_VERSION } from '../../shared/version';
 import { StoreError, isStoreError } from '../paths';
 import { AGENT_PROMPT } from '../platform';
 import { startServer, type RunningServer } from '../server';
 import { removeTree } from '../testSpawn';
 import {
+  AGENT_CLIS,
+  AGENT_NAMES,
   AgentDetector,
   CLAUDE_INSTALL_HINT,
   CODEX_INSTALL_HINT,
   CODEX_DEVICE_AUTH_HINT,
   CODEX_HOSTED_SANDBOX_ARGS,
   CODEX_OUTDATED_HINT,
+  OPENCODE_BROKEN_PATTERNS,
+  OPENCODE_CHECKED_VERSIONS,
+  OPENCODE_INSTALL_HINT,
+  OPENCODE_NO_CONFIG_HINT,
+  OPENCODE_NO_MODEL_HINT,
+  OPENCODE_OUTDATED_HINT,
+  OPENCODE_PROVIDER_KEY_VARS,
+  OPENCODE_REINSTALL_HINT,
+  OPENCODE_SIGN_IN_HINT,
+  OPENCODE_TESTED_VERSION,
+  PROMPT_ARGS,
   agentLauncher,
   codexAuthFile,
+  compareVersions,
+  opencodeAuthFile,
+  opencodeBrokenInstall,
+  opencodeModelSetUp,
+  opencodeOlderHint,
+  opencodePreviewHint,
+  readTextFile,
   agentLaunchCommand,
   detectAgent,
   envValue,
@@ -84,6 +105,31 @@ async function until(fn: () => boolean, ms: number): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------------------
+
+describe('(OpenCode) the checked versions (spec §11.6; the workspace image pin must be one of them)', () => {
+  it('OPENCODE_CHECKED_VERSIONS are X.Y.Z, without duplicates; OPENCODE_TESTED_VERSION is the oldest of them', () => {
+    expect(OPENCODE_CHECKED_VERSIONS.length).toBeGreaterThan(0);
+    for (const v of OPENCODE_CHECKED_VERSIONS) expect(v).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(new Set(OPENCODE_CHECKED_VERSIONS).size).toBe(OPENCODE_CHECKED_VERSIONS.length);
+    expect(OPENCODE_CHECKED_VERSIONS).toContain('1.18.34');
+    const oldest = [...OPENCODE_CHECKED_VERSIONS].sort(compareVersions)[0];
+    expect(OPENCODE_TESTED_VERSION).toBe(oldest);
+    for (const v of OPENCODE_CHECKED_VERSIONS) expect(compareVersions(OPENCODE_TESTED_VERSION, v)).toBeLessThanOrEqual(0);
+  });
+
+  it.each([
+    ['1.18.34', '1.18.34', 0],
+    ['1.18.33', '1.18.34', -1],
+    ['1.9.0', '1.18.0', -1],
+    ['2.0.0', '1.99.99', 1],
+    ['1.18.34-beta.1', '1.18.34', -1],
+    ['1.18.34+build.5', '1.18.34', 0],
+    ['10.0.0', '9.0.0', 1],
+  ])('compareVersions(%s, %s) → %d (numeric parts; a pre-release sorts before its release)', (a, b, sign) => {
+    expect(Math.sign(compareVersions(a, b))).toBe(sign);
+    expect(Math.sign(compareVersions(b, a))).toBe(-sign || 0);
+  });
+});
 
 describe('envValue / pathEntries / pathExtensions', () => {
   it('reads PATH case-insensitively on Windows only', () => {
@@ -176,6 +222,21 @@ describe('findExecutable — Windows rules (simulated on every OS)', () => {
     expect(await findExecutable('codex', win({ PATH: npm, PATHEXT: '.PS1' }))).toBe(path.join(npm, 'codex.ps1'));
   });
 
+  it('(OpenCode) npm: opencode.cmd beside its sh shim and .ps1 → the .cmd; Scoop / Chocolatey / zip: opencode.exe; an extensionless opencode alone is never a match', async () => {
+    const base = await tmp();
+    const npm = path.join(base, 'npm global ✨ (x86)');
+    await file(path.join(npm, 'opencode'), '#!/bin/sh\n'); // npm's sh shim (Git Bash)
+    await file(path.join(npm, 'opencode.ps1'), '');
+    const cmd = await file(path.join(npm, 'opencode.cmd'), '@echo off\r\n');
+    expect(await findExecutable('opencode', win({ PATH: npm }))).toBe(cmd);
+    const scoop = path.join(base, 'scoop', 'shims');
+    const exe = await file(path.join(scoop, 'opencode.exe'), '');
+    expect(await findExecutable('opencode', win({ PATH: `${scoop};${npm}` }))).toBe(exe);
+    const shimOnly = path.join(base, 'shim only');
+    await file(path.join(shimOnly, 'opencode'), '#!/bin/sh\n');
+    expect(await findExecutable('opencode', win({ PATH: shimOnly }))).toBeNull();
+  });
+
   it('matches without regard to case and reports the real spelling; folders named like a match are skipped', async () => {
     const base = await tmp();
     const dir = path.join(base, 'Bin');
@@ -263,15 +324,62 @@ describe('stripAnsi / parseAgentVersion', () => {
     expect(parseAgentVersion('codex', out)).toEqual({});
   });
 
-  it('never throws on random input (seeded)', () => {
+  it.each([
+    ['1.18.34\n', { version: '1.18.34', outdated: false }],
+    ['v1.18.34', { version: '1.18.34', outdated: false }],
+    ['1.18.34\r\n', { version: '1.18.34', outdated: false }],
+    ['\u001b[0m1.18.34\u001b[0m\n', { version: '1.18.34', outdated: false }],
+    ['Warning: could not write the cache folder (EACCES)\n1.18.34', { version: '1.18.34', outdated: false }],
+    ['2.0.0-beta.1', { version: '2.0.0-beta.1', outdated: false }],
+    ['1.0.0', { version: '1.0.0', outdated: false }],
+    ['0.0.55\n', { version: '0.0.55', outdated: true }], // the archived Go `opencode` (now Crush)
+    ['0.9.1', { version: '0.9.1', outdated: true }], // a pre-1.0 OpenCode
+    ['v0.15.31', { version: '0.15.31', outdated: true }],
+    // (review) OpenCode's preview builds are `0.0.0-<channel>-<YYYYMMDDHHMM>` (packages/script/src/index.ts; the npm
+    // dist-tags beta / next / dev, and any build from source, whose channel is its git branch): current, never 0.x
+    ['0.0.0-beta-202608110357\n', { version: '0.0.0-beta-202608110357', outdated: false, preview: true }],
+    ['0.0.0-next-202606270058', { version: '0.0.0-next-202606270058', outdated: false, preview: true }],
+    ['0.0.0-dev-202610022056\r\n', { version: '0.0.0-dev-202610022056', outdated: false, preview: true }],
+    ['v0.0.0-dev-202610022056', { version: '0.0.0-dev-202610022056', outdated: false, preview: true }],
+    ['0.0.0-feat/mcp-timeouts-202610022056', { version: '0.0.0-feat/mcp-timeouts-202610022056', outdated: false, preview: true }],
+    // …but nothing else of version 0: no timestamp, a shorter one, a Go pseudo-version (digits first), plain 0.0.0
+    ['0.0.0', { version: '0.0.0', outdated: true }],
+    ['0.0.0-beta.1', { version: '0.0.0-beta.1', outdated: true }],
+    ['0.0.0-beta-2026081103', { version: '0.0.0-beta-2026081103', outdated: true }],
+    ['v0.0.0-20250101123456-123456789012', { version: '0.0.0-20250101123456-123456789012', outdated: true }],
+    ['0.1.0-beta-202608110357', { version: '0.1.0-beta-202608110357', outdated: true }],
+  ])('(OpenCode) opencode: %j → %j', (out, expected) => {
+    expect(parseAgentVersion('opencode', out)).toEqual(expected);
+  });
+
+  it.each([
+    '',
+    'opencode',
+    "opencode-ai's postinstall script was not run",
+    'Error: opencode 1.18.34 needs a newer glibc',
+    'upgrading to 1.18.35 …',
+    'opencode 1.18.34', // the real one prints the bare version only: a named version is not its shape
+    '1.18',
+    '1.18.34.5',
+    'version: 1.18.34',
+  ])('(OpenCode) opencode: no version in %j (never a number inside other text)', (out) => {
+    expect(parseAgentVersion('opencode', out)).toEqual({});
+  });
+
+  it('never throws on random input; an OpenCode version is always a whole line of its own (seeded)', () => {
     const seed = 5150;
     const rng = makeRng(seed);
-    const alphabet = 'codex-cli 0123456789.()\n\r\u001b[m ClaudeCodev-+';
-    for (let i = 0; i < 2000; i++) {
+    const alphabet = 'codex-cli opencode 0123456789.()\n\r\u001b[m ClaudeCodev-+';
+    for (let i = 0; i < 3000; i++) {
       const s = Array.from({ length: rng.int(41) }, () => alphabet[rng.int(alphabet.length)]).join('');
-      for (const agent of ['claude', 'codex'] as const) {
+      for (const agent of AGENT_CLIS) {
         const r = parseAgentVersion(agent, s);
-        if (r.version !== undefined) expect(r.version, `seed ${seed} input ${JSON.stringify(s)}`).toMatch(/^\d+\.\d+\.\d+/);
+        if (r.version !== undefined) expect(r.version, `seed ${seed} ${agent} input ${JSON.stringify(s)}`).toMatch(/^\d+\.\d+\.\d+/);
+        if (agent === 'opencode' && r.version !== undefined) {
+          const lines = stripAnsi(s).split(/\r?\n|\r/).map((l) => l.trim());
+          expect(lines.some((l) => l === r.version || l === `v${r.version}`), `seed ${seed}: ${JSON.stringify(s)} → ${r.version} from inside a line`).toBe(true);
+          expect(r.outdated, `seed ${seed}: ${JSON.stringify(s)}`).toBe(r.version.startsWith('0.'));
+        }
       }
     }
   });
@@ -325,10 +433,41 @@ describe('probeVersion (real processes)', () => {
     expect(parseAgentVersion('codex', out.output)).toEqual({ version: '0.159.2', outdated: false });
   });
 
-  it('a missing file answers with an error, never throws', async () => {
+  it('a missing file answers with an error (and its errno code), never throws', async () => {
     const out = await probeVersion(path.join(os.tmpdir(), 'hlg-surely-missing-⌘', WIN ? 'claude.exe' : 'claude'));
     expect(out.code).toBeNull();
     expect(out.error ?? '').not.toBe('');
+    expect(out.errno).toBe('ENOENT');
+  });
+
+  // *(OpenCode)* npm's opencode-ai installed without its install script (pnpm, --ignore-scripts) leaves a
+  // placeholder text file where the native `opencode` executable belongs (measured on Linux, 1.18.34)
+  const PLACEHOLDER = `echo "opencode-ai's postinstall script was not run" >&2\nexit 1\n`;
+
+  it.skipIf(WIN)('(OpenCode, POSIX; Windows counterpart below) the broken install — a placeholder text file as `opencode` — is recognised from a real probe: its text (Linux runs it through /bin/sh) or ENOEXEC', async () => {
+    const dir = path.join(await tmp(), 'npm global ✨');
+    await file(path.join(dir, 'opencode'), PLACEHOLDER);
+    const out = await probeVersion(path.join(dir, 'opencode'));
+    expect(opencodeBrokenInstall(out, process.platform), JSON.stringify(out)).toBe(true);
+    const info = await detectAgent('opencode', { env: { PATH: dir } });
+    expect(info).toMatchObject({ id: 'opencode', found: true, outdated: true, hint: OPENCODE_REINSTALL_HINT });
+    expect(info.version).toBeUndefined();
+  });
+
+  it.runIf(WIN)('(OpenCode, Windows) the broken install — a placeholder text file as `opencode.exe` — is recognised from a real probe, alone (Node: spawn UNKNOWN, measured) and behind npm\'s opencode.cmd shim (cmd.exe\'s message)', async () => {
+    const dir = path.join(await tmp(), 'npm global ✨');
+    await file(path.join(dir, 'opencode.exe'), PLACEHOLDER);
+    const out = await probeVersion(path.join(dir, 'opencode.exe'));
+    expect(opencodeBrokenInstall(out, 'win32'), JSON.stringify(out)).toBe(true);
+    const info = await detectAgent('opencode', { env: { PATH: dir, PATHEXT: '.EXE' } });
+    expect(info).toMatchObject({ id: 'opencode', found: true, outdated: true, hint: OPENCODE_REINSTALL_HINT });
+    // npm's layout: <prefix>\opencode.cmd runs <prefix>\node_modules\opencode-ai\bin\opencode.exe (the placeholder)
+    const npm = path.join(await tmp(), 'npm prefix ✨');
+    await file(path.join(npm, 'node_modules', 'opencode-ai', 'bin', 'opencode.exe'), PLACEHOLDER);
+    await file(path.join(npm, 'opencode.cmd'), '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe"   %*\r\n');
+    const viaCmd = await probeVersion(path.join(npm, 'opencode.cmd'));
+    expect(opencodeBrokenInstall(viaCmd, 'win32'), JSON.stringify(viaCmd)).toBe(true);
+    expect(await detectAgent('opencode', { env: { PATH: npm } })).toMatchObject({ found: true, outdated: true, hint: OPENCODE_REINSTALL_HINT });
   });
 
   it('caps a flood of output', async () => {
@@ -434,6 +573,347 @@ describe('detectAgent', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// *(OpenCode)* detection: versions, the broken install, the project's opencode.json, the model check (spec §11.6)
+// ---------------------------------------------------------------------------
+
+const PLACEHOLDER_TEXT = "opencode-ai's postinstall script was not run";
+
+/** A folder with a never-run `opencode`, an empty home, and a project with (or without) an opencode.json. */
+async function openCodeWorld(opts: { config?: boolean } = {}) {
+  const dir = await tmp('hlg oc ✨ ');
+  const home = path.join(dir, 'home');
+  const project = path.join(dir, 'my project');
+  await fsp.mkdir(home);
+  await fsp.mkdir(project);
+  if (opts.config !== false) await fsp.writeFile(path.join(project, 'opencode.json'), '{}\n');
+  const exe = await bin(dir, 'opencode');
+  const env: NodeJS.ProcessEnv = { PATH: dir, HOME: home, USERPROFILE: home };
+  return { dir, home, project, exe, env, withModel: { ...env, OPENCODE_AUTH_CONTENT: '{"anthropic":{"type":"api","key":"x"}}' } as NodeJS.ProcessEnv };
+}
+
+const ocProbe = (o: Partial<VersionOutput>) => probeFor({ opencode: o }).probe;
+
+describe('(OpenCode) detectAgent — versions and the broken install', () => {
+  it('missing → the install hint only (npm must run its install script), whatever the project or the model', async () => {
+    const w = await openCodeWorld({ config: false });
+    for (const loginHints of [false, true]) {
+      expect(await detectAgent('opencode', { env: { ...w.env, PATH: '' }, projectRoot: w.project, loginHints })).toEqual({ id: 'opencode', found: false, hint: OPENCODE_INSTALL_HINT });
+    }
+    expect(OPENCODE_INSTALL_HINT).toContain('npm i -g opencode-ai@latest');
+    expect(OPENCODE_INSTALL_HINT).toContain('https://opencode.ai/docs/');
+    expect(OPENCODE_INSTALL_HINT).toMatch(/not pnpm, not --ignore-scripts/);
+    expect(OPENCODE_INSTALL_HINT).toMatch(/Restart halugraph from a new terminal/);
+  });
+
+  it.each(['0.0.55', '0.9.1', 'v0.15.31'])('%s (the archived Go opencode, a pre-1.0 OpenCode) → outdated with its hint only: no model or config hint, no firstPrompt', async (out) => {
+    const w = await openCodeWorld({ config: false });
+    for (const loginHints of [false, true]) {
+      const info = await detectAgent('opencode', { env: w.env, probe: ocProbe({ output: `${out}\n` }), projectRoot: w.project, loginHints });
+      expect(info).toEqual({ id: 'opencode', found: true, path: w.exe, version: out.replace(/^v/, ''), outdated: true, hint: OPENCODE_OUTDATED_HINT });
+    }
+    expect(OPENCODE_OUTDATED_HINT).toContain('npm i -g opencode-ai@latest');
+    expect(OPENCODE_OUTDATED_HINT).toMatch(/archived Go program/);
+  });
+
+  it('OPENCODE_BROKEN_PATTERNS: the placeholder text, ENOEXEC, and on Windows the texts, error 193, UNKNOWN (measured) and EFTYPE', () => {
+    expect(OPENCODE_BROKEN_PATTERNS.text.test(PLACEHOLDER_TEXT)).toBe(true);
+    expect(OPENCODE_BROKEN_PATTERNS.errno).toContain('ENOEXEC');
+    expect(OPENCODE_BROKEN_PATTERNS.windowsText.test('%1 is not a valid Win32 application.')).toBe(true);
+    expect(OPENCODE_BROKEN_PATTERNS.windowsText.test('The system cannot execute the specified program.')).toBe(true);
+    expect(OPENCODE_BROKEN_PATTERNS.windowsText.test("This version of C:\\x\\opencode.exe is not compatible with the version of Windows you're running.")).toBe(true);
+    expect(OPENCODE_BROKEN_PATTERNS.windowsCode).toBe(193);
+    expect(OPENCODE_BROKEN_PATTERNS.windowsErrno).toEqual(['UNKNOWN', 'EFTYPE']);
+  });
+
+  const broken: [string, NodeJS.Platform, Partial<VersionOutput>][] = [
+    ['the placeholder text, exit 1 (linux)', 'linux', { output: `${PLACEHOLDER_TEXT}\n`, code: 1 }],
+    ['the placeholder text (darwin)', 'darwin', { output: PLACEHOLDER_TEXT, code: 1 }],
+    ['the placeholder text (win32)', 'win32', { output: PLACEHOLDER_TEXT, code: 1 }],
+    ['spawn ENOEXEC (darwin)', 'darwin', { output: '', code: null, error: 'spawn /usr/local/bin/opencode ENOEXEC', errno: 'ENOEXEC' }],
+    ['spawn ENOEXEC (linux)', 'linux', { output: '', code: null, error: 'spawn ENOEXEC', errno: 'ENOEXEC' }],
+    ['"not a valid Win32 application" (win32, cmd.exe)', 'win32', { output: "'C:\\npm\\node_modules\\opencode-ai\\bin\\opencode.exe' is not a valid Win32 application.\r\n", code: 1 }],
+    ['"cannot execute the specified program" (win32)', 'win32', { output: 'The system cannot execute the specified program.\r\n', code: 1 }],
+    ['cmd.exe through npm\'s opencode.cmd (win32, measured)', 'win32', { output: "This version of C:\\npm\\node_modules\\opencode-ai\\bin\\opencode.exe is not compatible with the version of Windows you're running. Check your computer's system information and then contact the software publisher.\r\n", code: 1 }],
+    ['exit 193 (win32)', 'win32', { output: '', code: 193 }],
+    ['spawn EFTYPE = error 193 (win32)', 'win32', { output: '', code: null, error: 'spawn EFTYPE', errno: 'EFTYPE' }],
+    ['spawn UNKNOWN (win32: Node spawning the placeholder .exe, measured)', 'win32', { output: '', code: null, error: 'spawn UNKNOWN', errno: 'UNKNOWN' }],
+  ];
+  it.each(broken)('the broken install — %s → outdated with the reinstall hint, no version', async (_label, platform, out) => {
+    const w = await openCodeWorld({ config: false });
+    // POSIX lookup rules need POSIX paths: on a Windows host the (platform-independent) POSIX forms are detected with
+    // the host's rules; the simulated platform's own rule is checked by opencodeBrokenInstall below
+    const lookup = WIN && platform !== 'win32' ? undefined : platform;
+    await file(path.join(w.dir, (lookup ?? process.platform) === 'win32' ? 'opencode.cmd' : 'opencode'), '');
+    const info = await detectAgent('opencode', { env: w.env, platform: lookup, probe: ocProbe(out), projectRoot: w.project });
+    expect(info).toMatchObject({ id: 'opencode', found: true, outdated: true, hint: OPENCODE_REINSTALL_HINT });
+    expect(info.version).toBeUndefined();
+    expect(info.firstPrompt).toBeUndefined();
+    expect(opencodeBrokenInstall({ output: '', code: 0, timedOut: false, ...out }, platform)).toBe(true);
+  });
+
+  it('(review) an OpenCode that printed its version runs: never the broken install, whatever else the probe shows', async () => {
+    const w = await openCodeWorld();
+    await file(path.join(w.dir, 'opencode.cmd'), '');
+    for (const [platform, out] of [
+      ['win32', { output: '1.18.34\r\n', code: 193 }],
+      ['linux', { output: `${PLACEHOLDER_TEXT} (an old warning)\n1.18.34\n`, code: 0 }],
+    ] as [NodeJS.Platform, Partial<VersionOutput>][]) {
+      // (POSIX lookup rules need POSIX paths: on a Windows host the host's rules)
+      const lookup = WIN && platform !== 'win32' ? undefined : platform;
+      if (lookup !== undefined && lookup !== 'win32') await file(path.join(w.dir, 'opencode'), '');
+      const info = await detectAgent('opencode', { env: w.withModel, platform: lookup, probe: ocProbe(out), projectRoot: w.project });
+      expect(info, platform).toMatchObject({ found: true, version: '1.18.34' });
+      expect(info.outdated, platform).toBeUndefined();
+      expect(info.hint, platform).toBeUndefined();
+    }
+  });
+
+  it('the Windows forms count only on win32; a version printed means it runs (never broken)', () => {
+    const none = { output: '', code: 0, timedOut: false };
+    expect(opencodeBrokenInstall({ ...none, output: 'The system cannot execute the specified program.' }, 'linux')).toBe(false);
+    expect(opencodeBrokenInstall({ ...none, code: 193 }, 'linux')).toBe(false);
+    expect(opencodeBrokenInstall({ ...none, errno: 'EFTYPE' }, 'darwin')).toBe(false);
+    expect(opencodeBrokenInstall({ ...none, code: null, errno: 'UNKNOWN', error: 'spawn UNKNOWN' }, 'linux')).toBe(false);
+    expect(opencodeBrokenInstall({ ...none, output: 'usage: opencode' }, 'win32')).toBe(false);
+    expect(opencodeBrokenInstall({ ...none, timedOut: true, code: null }, 'win32')).toBe(false);
+    expect(OPENCODE_REINSTALL_HINT).toContain('npm i -g opencode-ai@latest');
+    expect(OPENCODE_REINSTALL_HINT).toMatch(/pnpm or --ignore-scripts/);
+  });
+
+  it(`a version below the oldest checked one (${OPENCODE_TESTED_VERSION}) is current with the "older" hint; the checked one and newer ones get no version hint`, async () => {
+    const w = await openCodeWorld();
+    const older = await detectAgent('opencode', { env: w.withModel, probe: ocProbe({ output: '1.0.0\n' }), projectRoot: w.project });
+    expect(older).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.0.0', hint: opencodeOlderHint('1.0.0') });
+    expect(opencodeOlderHint('1.0.0')).toBe(
+      `OpenCode 1.0.0 is older than the versions halugraph was checked with (from ${OPENCODE_TESTED_VERSION}). OpenCode ignores settings it does not know, so if halugraph's tools are missing or it asks before every command, update it (\`opencode upgrade\` or \`npm i -g opencode-ai@latest\`).`,
+    );
+    for (const v of [OPENCODE_TESTED_VERSION, '1.18.35', '2.0.0', '2.0.0-beta.1']) {
+      expect(await detectAgent('opencode', { env: w.withModel, probe: ocProbe({ output: v }), projectRoot: w.project }), v).toEqual({ id: 'opencode', found: true, path: w.exe, version: v });
+    }
+    // a pre-release of the checked version is older than it
+    expect((await detectAgent('opencode', { env: w.withModel, probe: ocProbe({ output: `${OPENCODE_TESTED_VERSION}-beta.1` }), projectRoot: w.project })).hint).toBe(opencodeOlderHint(`${OPENCODE_TESTED_VERSION}-beta.1`));
+  });
+
+  it.each(['0.0.0-beta-202608110357', '0.0.0-next-202606270058', '0.0.0-dev-202610022056'])('(review) a preview build (%s: npm i -g opencode-ai@beta / next / dev) is current — it starts, with the preview hint (never "outdated", never "older")', async (v) => {
+    const w = await openCodeWorld();
+    const info = await detectAgent('opencode', { env: w.withModel, probe: ocProbe({ output: `${v}\n` }), projectRoot: w.project });
+    expect(info).toEqual({ id: 'opencode', found: true, path: w.exe, version: v, hint: opencodePreviewHint(v) });
+    expect(opencodePreviewHint(v)).toBe(
+      `OpenCode ${v} is a preview build (beta, next or dev), and halugraph was checked with releases (from ${OPENCODE_TESTED_VERSION}). OpenCode ignores settings it does not know, so if halugraph's tools are missing or it asks before every command, install the release: \`npm i -g opencode-ai@latest\`.`,
+    );
+    // the model and config checks run as for any current OpenCode
+    const bare = await openCodeWorld({ config: false });
+    const noModel = await detectAgent('opencode', { env: bare.env, probe: ocProbe({ output: v }), projectRoot: bare.project, loginHints: true });
+    expect(noModel).toMatchObject({ found: true, version: v, firstPrompt: false, hint: [OPENCODE_NO_CONFIG_HINT, opencodePreviewHint(v), OPENCODE_SIGN_IN_HINT].join(' ') });
+    expect(noModel.outdated).toBeUndefined();
+  });
+
+  it('--version timing out, failing or printing no version → current, with the "may still work" hint (and the model / config checks still run)', async () => {
+    const w = await openCodeWorld();
+    for (const o of [{ timedOut: true, code: null }, { error: 'spawn EACCES', errno: 'EACCES', code: null }, { output: 'usage: opencode [project]' }] as Partial<VersionOutput>[]) {
+      const info = await detectAgent('opencode', { env: w.withModel, probe: ocProbe(o), projectRoot: w.project, timeoutMs: 5000 });
+      expect(info).toMatchObject({ found: true });
+      expect(info.outdated).toBeUndefined();
+      expect(info.hint).toMatch(/^`opencode --version` .*It may still work — try it in a terminal\.$/);
+      const noModel = await detectAgent('opencode', { env: w.env, probe: ocProbe(o), projectRoot: w.project, timeoutMs: 5000 });
+      expect(noModel.firstPrompt).toBe(false);
+      expect(noModel.hint).toBe(`${info.hint} ${OPENCODE_NO_MODEL_HINT}`);
+    }
+  });
+});
+
+describe('(OpenCode) detectAgent — the project config, the model, firstPrompt and the hint order', () => {
+  const current = ocProbe({ output: '1.18.34\n' });
+
+  it('no model set up → firstPrompt false and the no-model hint (local) / the sign-in hint (hosted); a model → neither', async () => {
+    const w = await openCodeWorld();
+    expect(await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project })).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, hint: OPENCODE_NO_MODEL_HINT });
+    expect(await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project, loginHints: true })).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, hint: OPENCODE_SIGN_IN_HINT });
+    for (const loginHints of [false, true]) {
+      const info = await detectAgent('opencode', { env: w.withModel, probe: current, projectRoot: w.project, loginHints });
+      expect(info).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34' });
+      expect('firstPrompt' in info).toBe(false);
+    }
+    expect(OPENCODE_NO_MODEL_HINT).toMatch(/\/connect/);
+    expect(OPENCODE_NO_MODEL_HINT).toContain('Read AGENTS.md and strictly follow it.');
+    expect(OPENCODE_SIGN_IN_HINT).toContain('opencode auth login');
+    expect(OPENCODE_SIGN_IN_HINT).toMatch(/device-code login in ChatGPT's settings/);
+  });
+
+  it('a model set up in a real auth.json of the home folder (and gone again) is seen at the next detection', async () => {
+    const w = await openCodeWorld();
+    const dataDir = path.join(w.home, '.local', 'share', 'opencode');
+    await fsp.mkdir(dataDir, { recursive: true });
+    await fsp.writeFile(path.join(dataDir, 'auth.json'), '{"github-copilot":{"type":"oauth"}}');
+    expect((await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project })).firstPrompt).toBeUndefined();
+    await fsp.writeFile(path.join(dataDir, 'auth.json'), '{}'); // `opencode auth logout` of the last provider
+    expect((await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project })).firstPrompt).toBe(false);
+  });
+
+  it('the project has no opencode.json / opencode.jsonc (or a FOLDER of that name) → the no-config hint, local and hosted; a regular file of either name → none', async () => {
+    const w = await openCodeWorld({ config: false });
+    for (const loginHints of [false, true]) {
+      expect(await detectAgent('opencode', { env: w.withModel, probe: current, projectRoot: w.project, loginHints })).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', hint: OPENCODE_NO_CONFIG_HINT });
+    }
+    await fsp.mkdir(path.join(w.project, 'opencode.json'));
+    expect((await detectAgent('opencode', { env: w.withModel, probe: current, projectRoot: w.project })).hint).toBe(OPENCODE_NO_CONFIG_HINT);
+    await fsp.writeFile(path.join(w.project, 'opencode.jsonc'), '// mine\n{}\n');
+    expect((await detectAgent('opencode', { env: w.withModel, probe: current, projectRoot: w.project })).hint).toBeUndefined();
+    await fsp.rm(path.join(w.project, 'opencode.jsonc'));
+    await fsp.rmdir(path.join(w.project, 'opencode.json'));
+    await fsp.writeFile(path.join(w.project, 'opencode.json'), ''); // the content is not checked
+    expect((await detectAgent('opencode', { env: w.withModel, probe: current, projectRoot: w.project })).hint).toBeUndefined();
+    // without a project root (a launcher that does not know it) there is no check
+    await fsp.rm(path.join(w.project, 'opencode.json'));
+    expect((await detectAgent('opencode', { env: w.withModel, probe: current })).hint).toBeUndefined();
+    expect(OPENCODE_NO_CONFIG_HINT).toContain('halugraph init .');
+  });
+
+  it('the hint order: no-config → older (or the version could not be read) → no-model / sign-in', async () => {
+    const w = await openCodeWorld({ config: false });
+    const older = ocProbe({ output: '1.2.3' });
+    expect((await detectAgent('opencode', { env: w.env, probe: older, projectRoot: w.project })).hint).toBe([OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3'), OPENCODE_NO_MODEL_HINT].join(' '));
+    expect((await detectAgent('opencode', { env: w.env, probe: older, projectRoot: w.project, loginHints: true })).hint).toBe([OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3'), OPENCODE_SIGN_IN_HINT].join(' '));
+    const silent = await detectAgent('opencode', { env: w.env, probe: ocProbe({ output: '' }), projectRoot: w.project });
+    expect(silent.hint).toBe([OPENCODE_NO_CONFIG_HINT, '`opencode --version` printed no version. It may still work — try it in a terminal.', OPENCODE_NO_MODEL_HINT].join(' '));
+  });
+
+  it('Claude Code and Codex never get firstPrompt, the no-config or a model hint', async () => {
+    const w = await openCodeWorld({ config: false });
+    await bin(w.dir, 'claude');
+    await bin(w.dir, 'codex');
+    const { probe } = probeFor({ claude: { output: '2.1.285 (Claude Code)' }, codex: { output: 'codex-cli 0.159.2' } });
+    expect(await detectAgent('claude', { env: w.env, probe, projectRoot: w.project, loginHints: true })).toEqual({ id: 'claude', found: true, path: path.join(w.dir, WIN ? 'claude.exe' : 'claude'), version: '2.1.285' });
+    const codex = await detectAgent('codex', { env: w.env, probe, projectRoot: w.project });
+    expect(codex).toEqual({ id: 'codex', found: true, path: path.join(w.dir, WIN ? 'codex.exe' : 'codex'), version: '0.159.2' });
+  });
+});
+
+describe('(OpenCode) opencodeAuthFile / opencodeModelSetUp (pure; files injected)', () => {
+  const P = path.posix;
+  const W = path.win32;
+  const files = (m: Record<string, string>) => (f: string) => (Object.hasOwn(m, f) ? m[f] : null);
+  const HOME = '/home/ada lovelace';
+  const AUTH = P.join(HOME, '.local', 'share', 'opencode', 'auth.json');
+
+  it('opencodeAuthFile: $XDG_DATA_HOME/opencode/auth.json (absolute only), else ~/.local/share/opencode/auth.json; Windows: USERPROFILE, then HOME; null without a home', () => {
+    expect(opencodeAuthFile({ HOME }, 'linux')).toBe(AUTH);
+    expect(opencodeAuthFile({ HOME, XDG_DATA_HOME: '/data ✨' }, 'linux')).toBe(P.join('/data ✨', 'opencode', 'auth.json'));
+    expect(opencodeAuthFile({ HOME, XDG_DATA_HOME: 'relative/data' }, 'linux')).toBe(AUTH);
+    expect(opencodeAuthFile({ HOME, XDG_DATA_HOME: '' }, 'darwin')).toBe(AUTH);
+    expect(opencodeAuthFile({ USERPROFILE: 'C:\\Users\\Ada Lovelace', HOME: 'C:\\other' }, 'win32')).toBe(W.join('C:\\Users\\Ada Lovelace', '.local', 'share', 'opencode', 'auth.json'));
+    expect(opencodeAuthFile({ HOME: 'C:\\Users\\a' }, 'win32')).toBe(W.join('C:\\Users\\a', '.local', 'share', 'opencode', 'auth.json'));
+    expect(opencodeAuthFile({ userprofile: 'C:\\Users\\b', XDG_DATA_HOME: 'D:\\xdg' }, 'win32')).toBe(W.join('D:\\xdg', 'opencode', 'auth.json'));
+    expect(opencodeAuthFile({ USERPROFILE: 'C:\\Users\\b', XDG_DATA_HOME: 'xdg' }, 'win32')).toBe(W.join('C:\\Users\\b', '.local', 'share', 'opencode', 'auth.json'));
+    expect(opencodeAuthFile({}, 'linux')).toBeNull();
+    expect(opencodeAuthFile({ HOME: '' }, 'linux')).toBeNull();
+    expect(opencodeAuthFile({ HOME: 'relative' }, 'linux')).toBeNull();
+  });
+
+  it('nothing set up → false; disabled_providers alone (the test guard) is not a model', () => {
+    expect(opencodeModelSetUp({ HOME }, files({}), 'linux', '/p')).toBe(false);
+    expect(opencodeModelSetUp({}, files({}), 'linux')).toBe(false);
+    expect(opencodeModelSetUp({ HOME, OPENCODE_CONFIG_CONTENT: '{"disabled_providers":["opencode"]}', OPENCODE_DISABLE_AUTOUPDATE: '1' }, files({}), 'linux', '/p')).toBe(false);
+    expect(opencodeModelSetUp({ HOME, OPENCODE_CONFIG_CONTENT: '{"enabled_providers":["x"],"small_model":"x/y"}' }, files({}), 'linux')).toBe(false);
+  });
+
+  it.each<[string, NodeJS.ProcessEnv, Record<string, string>, NodeJS.Platform?, string?]>([
+    ['OPENCODE_AUTH_CONTENT', { HOME, OPENCODE_AUTH_CONTENT: '{"openai":{"type":"oauth"}}' }, {}],
+    ['auth.json in ~/.local/share/opencode', { HOME }, { [AUTH]: '{"anthropic":{"type":"api","key":"k"}}' }],
+    ['auth.json under an absolute XDG_DATA_HOME', { HOME, XDG_DATA_HOME: '/xdg data' }, { '/xdg data/opencode/auth.json': '{"x":{}}' }],
+    ['auth.json under USERPROFILE (Windows)', { USERPROFILE: 'C:\\Users\\Ada Lovelace' }, { 'C:\\Users\\Ada Lovelace\\.local\\share\\opencode\\auth.json': '{"x":{}}' }, 'win32'],
+    ['"model" in OPENCODE_CONFIG_CONTENT', { HOME, OPENCODE_CONFIG_CONTENT: '{"model": "anthropic/claude-sonnet-4-5"}' }, {}],
+    ['"provider" in OPENCODE_CONFIG_CONTENT', { HOME, OPENCODE_CONFIG_CONTENT: '{"provider" :{"ollama":{}}}' }, {}],
+    ['"model" in the OPENCODE_CONFIG file', { HOME, OPENCODE_CONFIG: '/etc/oc.json' }, { '/etc/oc.json': '{\n  "model": "x/y"\n}' }],
+    ['"model" in ~/.config/opencode/config.json', { HOME }, { [P.join(HOME, '.config', 'opencode', 'config.json')]: '{"model":"x/y"}' }],
+    ['"provider" in ~/.config/opencode/opencode.json', { HOME }, { [P.join(HOME, '.config', 'opencode', 'opencode.json')]: '{"provider":{}}' }],
+    ['"model" in ~/.config/opencode/opencode.jsonc', { HOME }, { [P.join(HOME, '.config', 'opencode', 'opencode.jsonc')]: '// mine\n{"model":"x/y"}' }],
+    ['"model" under an absolute XDG_CONFIG_HOME', { HOME, XDG_CONFIG_HOME: '/cfg' }, { '/cfg/opencode/opencode.json': '{"model":"x/y"}' }],
+    ['"model" in the global config under USERPROFILE (Windows)', { USERPROFILE: 'C:\\Users\\a' }, { 'C:\\Users\\a\\.config\\opencode\\opencode.json': '{"model":"x/y"}' }, 'win32'],
+    ['"model" in the project\'s opencode.json', { HOME }, { '/p ✨/opencode.json': '{"model":"x/y"}' }, 'linux', '/p ✨'],
+    ['"provider" in the project\'s opencode.jsonc', { HOME }, { '/p ✨/opencode.jsonc': '{"provider":{"x":{}}}' }, 'linux', '/p ✨'],
+    ['ANTHROPIC_API_KEY', { HOME, ANTHROPIC_API_KEY: 'sk-x' }, {}],
+    ['OPENROUTER_API_KEY', { HOME, OPENROUTER_API_KEY: 'x' }, {}],
+    ['a lower-case openai_api_key on Windows (one variable there)', { USERPROFILE: 'C:\\Users\\a', openai_api_key: 'x' }, {}, 'win32'],
+  ])('each signal alone → true: %s', (_label, env, m, platform = 'linux', root = undefined) => {
+    expect(opencodeModelSetUp(env, files(m), platform, root)).toBe(true);
+  });
+
+  it.each(OPENCODE_PROVIDER_KEY_VARS)('(review) the provider key %s alone → true (a provider of OpenCode\'s catalogue: OpenCode loads it before OpenCode Zen)', (name) => {
+    expect(opencodeModelSetUp({ HOME, [name]: 'k' }, files({}), 'linux')).toBe(true);
+    expect(opencodeModelSetUp({ USERPROFILE: 'C:\\Users\\a', [name.toLowerCase()]: 'k' }, files({}), 'win32')).toBe(true);
+    expect(opencodeModelSetUp({ HOME, [name]: ' ' }, files({}), 'linux')).toBe(false);
+  });
+
+  it('(review) only the named provider keys count: other *_API_KEY variables of AI tools are no OpenCode provider (the prompt would go to OpenCode Zen)', () => {
+    const others = ['TAVILY_API_KEY', 'LANGSMITH_API_KEY', 'PINECONE_API_KEY', 'LANGCHAIN_API_KEY', 'EXA_API_KEY', 'SENDGRID_API_KEY', 'MY_API_KEY'];
+    for (const name of others) {
+      expect(opencodeModelSetUp({ HOME, [name]: 'k' }, files({}), 'linux'), name).toBe(false);
+      expect(opencodeModelSetUp({ USERPROFILE: 'C:\\Users\\a', [name]: 'k' }, files({}), 'win32'), `${name} (win32)`).toBe(false);
+      expect(OPENCODE_PROVIDER_KEY_VARS, name).not.toContain(name);
+    }
+    expect(opencodeModelSetUp({ HOME, ...Object.fromEntries(others.map((n) => [n, 'k'])) }, files({}), 'linux')).toBe(false);
+    // the list: the major providers, each a single-variable provider of the catalogue OpenCode 1.18.34 loads (models.dev)
+    expect(OPENCODE_PROVIDER_KEY_VARS).toEqual(expect.arrayContaining(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'GROQ_API_KEY', 'XAI_API_KEY', 'DEEPSEEK_API_KEY', 'MISTRAL_API_KEY']));
+    for (const name of OPENCODE_PROVIDER_KEY_VARS) expect(name).toMatch(/^[A-Z][A-Z0-9_]*_API_KEY$/);
+    // OpenCode Zen's own key stays out (Zen is what the check keeps the first prompt from by accident): its owner
+    // types the prompt once
+    expect(OPENCODE_PROVIDER_KEY_VARS).not.toContain('OPENCODE_API_KEY');
+  });
+
+  it.each<[string, NodeJS.ProcessEnv, Record<string, string>, NodeJS.Platform?, string?]>([
+    ['an empty OPENCODE_AUTH_CONTENT', { HOME, OPENCODE_AUTH_CONTENT: '  ' }, {}],
+    ['an empty auth.json', { HOME }, { [AUTH]: '' }],
+    ['a blank auth.json', { HOME }, { [AUTH]: ' \n' }],
+    ['an auth.json without an entry (after the last logout)', { HOME }, { [AUTH]: '{ }\n' }],
+    ['auth.json under a RELATIVE XDG_DATA_HOME', { HOME, XDG_DATA_HOME: 'rel' }, { 'rel/opencode/auth.json': '{"x":{}}' }],
+    ['a global config under a RELATIVE XDG_CONFIG_HOME', { HOME, XDG_CONFIG_HOME: 'cfg' }, { 'cfg/opencode/opencode.json': '{"model":"x"}' }],
+    ['an empty *_API_KEY', { HOME, ANTHROPIC_API_KEY: '' }, {}],
+    ['a *_API_KEY of blanks', { HOME, ANTHROPIC_API_KEY: '   ' }, {}],
+    ['a name that only contains _API_KEY', { HOME, MY_API_KEYS: 'x', API_KEY_FILE: 'x' }, {}],
+    ['a lower-case *_api_key on POSIX (another variable there)', { HOME, anthropic_api_key: 'x' }, {}],
+    ['"model" only as part of another key', { HOME, OPENCODE_CONFIG_CONTENT: '{"small_model":"x/y","disabled_providers":["opencode"]}' }, {}],
+    ['a missing OPENCODE_CONFIG file', { HOME, OPENCODE_CONFIG: '/nowhere.json' }, {}],
+    ['the project config without a root given', { HOME }, { '/p/opencode.json': '{"model":"x"}' }, 'linux', undefined],
+    ['the project config of another root', { HOME }, { '/p/opencode.json': '{"model":"x"}' }, 'linux', '/q'],
+  ])('→ false: %s', (_label, env, m, platform = 'linux', root = undefined) => {
+    expect(opencodeModelSetUp(env, files(m), platform, root)).toBe(false);
+  });
+
+  it('a file reader that throws counts as "no file" — never a throw', () => {
+    const boom = () => {
+      throw new Error('EACCES');
+    };
+    expect(opencodeModelSetUp({ HOME, OPENCODE_CONFIG: '/x.json' }, boom, 'linux', '/p')).toBe(false);
+    expect(opencodeModelSetUp({ HOME, ANTHROPIC_API_KEY: 'k' }, boom, 'linux', '/p')).toBe(true);
+  });
+
+  it('readTextFile (the real reader): a regular file\'s text; null for a missing file, a folder of that name or an unreadable file', async () => {
+    const dir = await tmp('hlg oc read ✨ ');
+    await fsp.writeFile(path.join(dir, 'auth.json'), '{"x":{}}');
+    expect(readTextFile(path.join(dir, 'auth.json'))).toBe('{"x":{}}');
+    expect(readTextFile(path.join(dir, 'missing.json'))).toBeNull();
+    await fsp.mkdir(path.join(dir, 'folder.json'));
+    expect(readTextFile(path.join(dir, 'folder.json'))).toBeNull();
+    // a huge file is read only up to its first MiB
+    await fsp.writeFile(path.join(dir, 'big.json'), `{"model":"x"}${' '.repeat(3 * 1024 * 1024)}`);
+    expect(readTextFile(path.join(dir, 'big.json'))!.length).toBe(1024 * 1024);
+    if (!WIN && process.getuid?.() !== 0) {
+      await fsp.writeFile(path.join(dir, 'locked.json'), '{"model":"x"}', { mode: 0o000 });
+      await fsp.chmod(path.join(dir, 'locked.json'), 0o000);
+      expect(readTextFile(path.join(dir, 'locked.json'))).toBeNull();
+    }
+  });
+
+  it('with the real files: a folder named auth.json is no model', async () => {
+    const w = await openCodeWorld();
+    await fsp.mkdir(path.join(w.home, '.local', 'share', 'opencode', 'auth.json'), { recursive: true });
+    expect(opencodeModelSetUp(w.env, readTextFile, process.platform, w.project)).toBe(false);
+    expect((await detectAgent('opencode', { env: w.env, probe: ocProbe({ output: '1.18.34' }), projectRoot: w.project })).firstPrompt).toBe(false);
+  });
+});
+
 describe('HALUGRAPH_AGENT_PATH (detection-only PATH, for tests)', () => {
   it('replaces PATH for detection only, so a real CLI further down PATH can count as missing', async () => {
     const real = await tmp();
@@ -461,11 +941,14 @@ describe('AgentDetector', () => {
     return { dir, detector, calls, tick: (ms: number) => (clock += ms) };
   }
 
-  it('lists claude then codex and caches for the TTL', async () => {
+  it('lists claude, codex, opencode (AGENT_CLIS order) and caches for the TTL', async () => {
     const { detector, calls, tick } = await setup();
     const first = await detector.available();
-    expect(first.map((a) => a.id)).toEqual(['claude', 'codex']);
+    expect(AGENT_CLIS).toEqual(['claude', 'codex', 'opencode']);
+    expect(AGENT_NAMES).toEqual({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' });
+    expect(first.map((a) => a.id)).toEqual(['claude', 'codex', 'opencode']);
     expect(first[1]).toMatchObject({ found: false });
+    expect(first[2]).toEqual({ id: 'opencode', found: false, hint: OPENCODE_INSTALL_HINT });
     tick(9_999);
     expect(await detector.available()).toBe(first);
     expect(calls).toHaveLength(1);
@@ -482,6 +965,22 @@ describe('AgentDetector', () => {
     expect(calls).toHaveLength(1);
     await detector.available(true);
     expect(calls).toHaveLength(2);
+  });
+
+  it('(OpenCode) invalidate() drops the cache: the next look probes again', async () => {
+    const { detector, calls } = await setup();
+    await detector.available();
+    detector.invalidate();
+    await detector.available();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('(OpenCode) modelSetUp() checks the model now, with the detector\'s environment and project root', async () => {
+    const w = await openCodeWorld();
+    const detector = new AgentDetector({ env: w.env, projectRoot: w.project, probe: ocProbe({ output: '1.18.34' }) });
+    expect(detector.modelSetUp()).toBe(false);
+    await fsp.writeFile(path.join(w.project, 'opencode.json'), '{"model": "ollama/qwen3"}');
+    expect(detector.modelSetUp()).toBe(true);
   });
 
   it('sees a CLI installed after the first look once the cache expired', async () => {
@@ -523,6 +1022,43 @@ describe('launch command', () => {
   ])('%s (%s): the spec line — claude/codex "Read AGENTS.md and strictly follow it."', (shell, platform) => {
     expect(agentLaunchCommand('claude', shell, undefined, platform)).toBe(`claude ${PROMPT_DQ}`);
     expect(agentLaunchCommand('codex', shell, undefined, platform)).toBe(`codex ${PROMPT_DQ}`);
+  });
+
+  it.each<[TerminalShellKind, NodeJS.Platform]>([
+    ['bash', 'linux'],
+    ['zsh', 'darwin'],
+    ['sh', 'linux'],
+    ['default', 'linux'],
+    ['gitbash', 'win32'],
+    ['cmd', 'win32'],
+    ['powershell', 'win32'],
+    ['pwsh', 'win32'],
+  ])('(OpenCode) %s (%s): opencode --prompt "Read AGENTS.md and strictly follow it." — or plain opencode without the first prompt', (shell, platform) => {
+    expect(agentLaunchCommand('opencode', shell, undefined, platform)).toBe(`opencode --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', shell, undefined, platform, undefined, [], false)).toBe('opencode');
+    // the other CLIs take the prompt bare; without it they would start plain too (never asked for)
+    expect(agentLaunchCommand('claude', shell, undefined, platform, undefined, [], true)).toBe(`claude ${PROMPT_DQ}`);
+  });
+
+  it('(OpenCode) PROMPT_ARGS: the prompt flag is always the last word before the prompt; other flags of a line go before it', () => {
+    expect(PROMPT_ARGS).toEqual({ claude: [], codex: [], opencode: ['--prompt'] });
+    expect(agentLaunchCommand('opencode', 'bash', '/usr/bin/opencode', 'linux', undefined, ['--model', 'ollama/qwen3'])).toBe(`opencode --model ollama/qwen3 --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', 'bash', '/usr/bin/opencode', 'linux', undefined, ['--model', 'ollama/qwen3'], false)).toBe('opencode --model ollama/qwen3');
+    expect(agentLaunchCommand('codex', 'bash', '/usr/bin/codex', 'linux', undefined, CODEX_HOSTED_SANDBOX_ARGS)).toBe(`codex --sandbox danger-full-access ${PROMPT_DQ}`);
+  });
+
+  it('(OpenCode) Windows program words as for Codex: npm opencode.cmd → opencode.cmd in PowerShell; Git Bash: the sh shim, else cmd //c opencode.cmd; opencode.exe → opencode', () => {
+    const shim = (p: string) => p === 'C:\\npm\\opencode';
+    const none = () => false;
+    expect(agentLaunchCommand('opencode', 'powershell', 'C:\\npm\\opencode.cmd', 'win32', shim)).toBe(`opencode.cmd --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', 'pwsh', 'C:\\npm\\opencode.cmd', 'win32', shim, [], false)).toBe('opencode.cmd');
+    expect(agentLaunchCommand('opencode', 'default', 'C:\\npm\\opencode.cmd', 'win32', none)).toBe(`opencode.cmd --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', 'cmd', 'C:\\npm\\opencode.cmd', 'win32', none)).toBe(`opencode --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', 'gitbash', 'C:\\npm\\opencode.cmd', 'win32', shim)).toBe(`opencode --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', 'gitbash', 'C:\\npm\\opencode.cmd', 'win32', none)).toBe(`cmd //c opencode.cmd --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', 'gitbash', 'C:\\npm\\opencode.cmd', 'win32', none, [], false)).toBe('cmd //c opencode.cmd');
+    expect(agentLaunchCommand('opencode', 'powershell', 'C:\\Users\\a\\scoop\\shims\\opencode.exe', 'win32', none)).toBe(`opencode --prompt ${PROMPT_DQ}`);
+    expect(agentLaunchCommand('opencode', 'gitbash', 'C:\\ProgramData\\chocolatey\\bin\\opencode.exe', 'win32', none, [], false)).toBe('opencode');
   });
 
   it('Windows program: .exe → the name; npm .cmd → name.cmd in PowerShell; Git Bash: the sh shim when present, else cmd //c name.cmd', () => {
@@ -586,6 +1122,65 @@ describe('launch command', () => {
     }
   });
 
+  it.skipIf(WIN)('(OpenCode, POSIX; Windows counterpart below) the typed line reaches opencode in an awkward folder as exactly two arguments, --prompt and the prompt — or none — in real sh / bash / zsh', async () => {
+    const dir = path.join(await tmp(), AWKWARD);
+    const cli = await file(path.join(dir, 'opencode'), '#!/bin/sh\nprintf \'FAKE argc=%s arg1=[%s] arg2=[%s]\\n\' "$#" "$1" "$2"\n');
+    const shells = ['/bin/sh', '/bin/bash', '/bin/zsh', '/usr/bin/zsh'].filter((sh) => fs.existsSync(sh));
+    expect(shells.length).toBeGreaterThanOrEqual(2);
+    // the session runs in the project root
+    const project = path.join(await tmp(), 'my project ✨ $x %y%');
+    await fsp.mkdir(project);
+    for (const sh of shells) {
+      const kind = path.basename(sh) as TerminalShellKind;
+      const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+      const withPrompt = agentLaunchCommand('opencode', kind, cli, 'linux');
+      expect(withPrompt).toBe(`opencode --prompt ${PROMPT_DQ}`);
+      const out = spawnSync(sh, ['-c', withPrompt], { encoding: 'utf8', env, cwd: project });
+      expect(out.stdout, `${sh}: ${out.stderr}`).toBe(`FAKE argc=2 arg1=[--prompt] arg2=[${AGENT_PROMPT}]\n`);
+      const plain = agentLaunchCommand('opencode', kind, cli, 'linux', undefined, [], false);
+      const out0 = spawnSync(sh, ['-c', plain], { encoding: 'utf8', env, cwd: project });
+      expect(out0.stdout, `${sh}: ${out0.stderr}`).toBe('FAKE argc=0 arg1=[] arg2=[]\n');
+    }
+  });
+
+  it.runIf(WIN)('(OpenCode, Windows) the typed line runs an npm opencode.cmd install from an awkward folder with exactly --prompt and the prompt (or nothing) in real cmd, PowerShell and Git Bash (with and without the sh shim)', async () => {
+    const base = await tmp();
+    const dir = path.join(base, AWKWARD);
+    const project = path.join(base, 'my project ✨ $x %y%');
+    await fsp.mkdir(project);
+    const cmdFile = await file(path.join(dir, 'opencode.cmd'), '@echo off\r\necho FAKE-CMD arg1=[%~1] arg2=[%~2] arg3=[%~3]\r\n');
+    await file(path.join(dir, 'opencode.ps1'), 'Write-Output "PS1-WAS-RUN"\r\n');
+    const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path';
+    const env = { ...process.env, [pathKey]: `${dir};${process.env[pathKey] ?? ''}` };
+    const run = (label: string, exe: string, args: string[], expected: string, opts: object = {}) => {
+      const r = spawnSync(exe, args, { encoding: 'utf8', env, cwd: project, timeout: 30_000, windowsHide: true, ...opts });
+      const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+      expect(out, label).toContain(expected);
+      expect(out, label).not.toContain('PS1-WAS-RUN');
+    };
+    const two = `FAKE-CMD arg1=[--prompt] arg2=[${AGENT_PROMPT}] arg3=[]`;
+    const none = 'FAKE-CMD arg1=[] arg2=[] arg3=[]';
+    for (const [firstPrompt, expected] of [[true, two], [false, none]] as const) {
+      const cmdLine = agentLaunchCommand('opencode', 'cmd', cmdFile, 'win32', undefined, [], firstPrompt);
+      run(`cmd: ${cmdLine}`, 'cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], expected, { windowsVerbatimArguments: true });
+      const psLine = agentLaunchCommand('opencode', 'powershell', cmdFile, 'win32', undefined, [], firstPrompt);
+      expect(psLine).toBe(firstPrompt ? `opencode.cmd --prompt ${PROMPT_DQ}` : 'opencode.cmd');
+      run(`powershell: ${psLine}`, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psLine], expected);
+    }
+    const bash = findGitBash(currentShellSystem());
+    expect(bash, 'Git for Windows is installed on the Windows test machine (spec §10)').not.toBeNull();
+    for (const [firstPrompt, expected] of [[true, two], [false, none]] as const) {
+      const noShim = agentLaunchCommand('opencode', 'gitbash', cmdFile, 'win32', undefined, [], firstPrompt);
+      run(`gitbash: ${noShim}`, bash!, ['-c', noShim], expected);
+    }
+    await file(path.join(dir, 'opencode'), `#!/bin/sh\nexec cmd //c opencode.cmd "$@"\n`);
+    for (const [firstPrompt, expected] of [[true, two], [false, none]] as const) {
+      const withShim = agentLaunchCommand('opencode', 'gitbash', cmdFile, 'win32', undefined, [], firstPrompt);
+      expect(withShim).toBe(firstPrompt ? `opencode --prompt ${PROMPT_DQ}` : 'opencode');
+      run(`gitbash (shim): ${withShim}`, bash!, ['-c', withShim], expected);
+    }
+  }, 90_000);
+
   it.runIf(WIN)('(review, Windows) the typed line runs an npm .cmd install from an awkward folder with the prompt as ONE argument in real cmd, PowerShell and Git Bash (with and without the sh shim)', async () => {
     const base = await tmp();
     const dir = path.join(base, AWKWARD);
@@ -641,8 +1236,23 @@ describe('launch command', () => {
 // ---------------------------------------------------------------------------
 
 describe('parseLaunchRequest', () => {
-  it('accepts claude / codex with whole-number sizes', () => {
+  it('accepts claude / codex / opencode with whole-number sizes', () => {
     expect(parseLaunchRequest({ agent: 'codex', cols: 120, rows: 40, extra: 1 })).toEqual({ agent: 'codex', cols: 120, rows: 40 });
+    expect(parseLaunchRequest({ agent: 'opencode', cols: 80, rows: 24 })).toEqual({ agent: 'opencode', cols: 80, rows: 24 });
+  });
+  it('(OpenCode) an unknown agent → 400 whose message and hint name all three', () => {
+    for (const body of [{ agent: 'gemini', cols: 80, rows: 24 }, { agent: 'OpenCode', cols: 80, rows: 24 }, null]) {
+      let err: unknown;
+      try {
+        parseLaunchRequest(body);
+      } catch (e) {
+        err = e;
+      }
+      expect(isStoreError(err) && err.status).toBe(400);
+      const hint = (err as StoreError).hint ?? '';
+      expect(hint).toContain('"claude" | "codex" | "opencode"');
+      if (body) expect((err as Error).message).toBe('"agent" must be one of claude, codex, opencode');
+    }
   });
   it('accepts the same sizes as a terminal session (1…1000 for both), so a tall dock can launch an agent', () => {
     expect(parseLaunchRequest({ agent: 'claude', cols: 1000, rows: 1000 })).toEqual({ agent: 'claude', cols: 1000, rows: 1000 });
@@ -677,16 +1287,29 @@ describe('agent routes (registerAgentRoutes)', () => {
   const terminal: TerminalInfo = { id: 't1', title: 'Claude Code', kind: 'agent', agent: 'claude', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: '2026-09-30T00:00:00.000Z' };
   const shellOf = (kind: TerminalShellKind): ResolvedShell => ({ kind, file: '/bin/sh', args: [], title: kind });
 
-  async function app(opts: { claude?: Partial<VersionOutput> | 'missing'; codex?: Partial<VersionOutput> | 'missing'; shell?: TerminalShellKind; createSession?: (r: CreateSessionOptions) => Promise<TerminalInfo> } = {}) {
+  async function app(
+    opts: {
+      claude?: Partial<VersionOutput> | 'missing';
+      codex?: Partial<VersionOutput> | 'missing';
+      opencode?: Partial<VersionOutput> | 'missing';
+      env?: NodeJS.ProcessEnv;
+      projectRoot?: string;
+      loginHints?: boolean;
+      shell?: TerminalShellKind;
+      createSession?: (r: CreateSessionOptions) => Promise<TerminalInfo>;
+    } = {},
+  ) {
     const dir = await tmp();
     if (opts.claude !== 'missing') await bin(dir, 'claude');
     if (opts.codex !== 'missing') await bin(dir, 'codex');
+    if (opts.opencode !== 'missing') await bin(dir, 'opencode');
     const outputs: Record<string, Partial<VersionOutput>> = {
       claude: opts.claude && opts.claude !== 'missing' ? opts.claude : { output: '2.1.285 (Claude Code)' },
       codex: opts.codex && opts.codex !== 'missing' ? opts.codex : { output: 'codex-cli 0.159.2' },
+      opencode: opts.opencode && opts.opencode !== 'missing' ? opts.opencode : { output: '1.18.34' },
     };
     const { probe, calls } = probeFor(outputs);
-    const detector = new AgentDetector({ env: { PATH: dir }, probe });
+    const detector = new AgentDetector({ env: { PATH: dir, ...opts.env }, probe, projectRoot: opts.projectRoot, loginHints: opts.loginHints });
     const sessions: { opts: CreateSessionOptions; typed: string }[] = [];
     const a = express();
     a.use(express.json());
@@ -711,20 +1334,86 @@ describe('agent routes (registerAgentRoutes)', () => {
     return { app: a, sessions, calls, dir };
   }
 
-  it('GET /api/agents/available lists both CLIs, uncached by the browser; ?refresh=1 looks again', async () => {
+  it('GET /api/agents/available lists the three CLIs, uncached by the browser; ?refresh=1 looks again', async () => {
     const { app: a, calls } = await app({ codex: 'missing' });
     const res = await request(a).get('/api/agents/available');
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
     const agents = res.body.agents as AgentCliInfo[];
-    expect(agents.map((x) => [x.id, x.found, x.version])).toEqual([
-      ['claude', true, '2.1.285'],
-      ['codex', false, undefined],
+    expect(agents.map((x) => [x.id, x.found, x.version, x.firstPrompt])).toEqual([
+      ['claude', true, '2.1.285', undefined],
+      ['codex', false, undefined, undefined],
+      ['opencode', true, '1.18.34', false], // no model in this environment
     ]);
     await request(a).get('/api/agents/available');
-    expect(calls).toHaveLength(1);
-    await request(a).get('/api/agents/available?refresh=1');
     expect(calls).toHaveLength(2);
+    await request(a).get('/api/agents/available?refresh=1');
+    expect(calls).toHaveLength(4);
+  });
+
+  it('(OpenCode) a launch types `opencode --prompt "…"` with a model set up, plain `opencode` without one; titled OpenCode', async () => {
+    const withModel = await app({ env: { OPENCODE_AUTH_CONTENT: '{"x":{}}' } });
+    const res = await request(withModel.app).post('/api/agents/launch').send({ agent: 'opencode', cols: 90, rows: 25 });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.terminal).toMatchObject({ agent: 'opencode', title: 'OpenCode' });
+    expect(withModel.sessions[0].opts).toMatchObject({ kind: 'agent', agent: 'opencode', title: 'OpenCode', cols: 90, rows: 25 });
+    expect(withModel.sessions[0].typed).toBe(`opencode --prompt ${PROMPT_DQ}`);
+    // the answer says whether the line carried the first prompt (absent: it did)
+    expect(res.body).not.toHaveProperty('firstPrompt');
+    const noModel = await app({ shell: 'zsh' });
+    const plain = await request(noModel.app).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 });
+    expect(plain.status).toBe(200);
+    expect(noModel.sessions[0].typed).toBe('opencode');
+    expect(plain.body).toMatchObject({ terminal: { agent: 'opencode' }, firstPrompt: false });
+  });
+
+  it('(OpenCode) the model is checked again at launch time: one set up after detection gets --prompt (and the cached list is dropped), one removed gets the plain line', async () => {
+    const w = await openCodeWorld();
+    const { app: a, sessions, calls } = await app({ env: { HOME: w.home, USERPROFILE: w.home }, projectRoot: w.project });
+    const before = (await request(a).get('/api/agents/available')).body.agents as AgentCliInfo[];
+    expect(before[2]).toMatchObject({ id: 'opencode', firstPrompt: false, hint: OPENCODE_NO_MODEL_HINT });
+    // the artist runs `opencode auth login` in a terminal tab, then clicks Start within the cache's 10 s
+    const dataDir = path.join(w.home, '.local', 'share', 'opencode');
+    await fsp.mkdir(dataDir, { recursive: true });
+    await fsp.writeFile(path.join(dataDir, 'auth.json'), '{"github-copilot":{"type":"oauth"}}');
+    expect((await request(a).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 })).status).toBe(200);
+    expect(sessions[0].typed).toBe(`opencode --prompt ${PROMPT_DQ}`);
+    const probes = calls.length;
+    const after = (await request(a).get('/api/agents/available')).body.agents as AgentCliInfo[];
+    expect(calls.length, 'the stale list was dropped').toBeGreaterThan(probes);
+    expect(after[2].firstPrompt).toBeUndefined();
+    expect(after[2].hint).toBeUndefined();
+    // and back: the sign-in removed before Start → the plain line
+    await fsp.rm(path.join(dataDir, 'auth.json'));
+    expect((await request(a).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 })).status).toBe(200);
+    expect(sessions[1].typed).toBe('opencode');
+    expect(((await request(a).get('/api/agents/available')).body.agents as AgentCliInfo[])[2].firstPrompt).toBe(false);
+  });
+
+  it('(OpenCode) 409 with the hint for a missing, an outdated (0.0.55) and a broken OpenCode; nothing is started', async () => {
+    const missing = await app({ opencode: 'missing' });
+    const r1 = await request(missing.app).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 });
+    expect(r1.status).toBe(409);
+    expect(r1.body.error).toBe('OpenCode (`opencode`) was not found on the PATH of the halugraph server');
+    expect(r1.body.hint).toBe(OPENCODE_INSTALL_HINT);
+    const old = await app({ opencode: { output: '0.0.55' } });
+    const r2 = await request(old.app).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 });
+    expect(r2.status).toBe(409);
+    expect(r2.body.error).toMatch(/^OpenCode 0\.0\.55 at .*opencode(\.exe)? is outdated$/);
+    expect(r2.body.hint).toBe(OPENCODE_OUTDATED_HINT);
+    const broken = await app({ opencode: { output: PLACEHOLDER_TEXT, code: 1 } });
+    const r3 = await request(broken.app).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 });
+    expect(r3.status).toBe(409);
+    expect(r3.body.error).toMatch(/^OpenCode at .*opencode(\.exe)? cannot be used$/);
+    expect(r3.body.hint).toBe(OPENCODE_REINSTALL_HINT);
+    expect([...missing.sessions, ...old.sessions, ...broken.sessions]).toEqual([]);
+  });
+
+  it('(OpenCode, review) a preview build (0.0.0-beta-…) is not refused: the launch starts it', async () => {
+    const preview = await app({ opencode: { output: '0.0.0-beta-202608110357\n' }, env: { OPENCODE_AUTH_CONTENT: '{"x":{}}' } });
+    const res = await request(preview.app).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(preview.sessions[0].typed).toBe(`opencode --prompt ${PROMPT_DQ}`);
   });
 
   it('POST /api/agents/launch creates an agent session titled after the agent, typing the command for the shell it runs', async () => {
@@ -786,28 +1475,59 @@ describe('agent routes (registerAgentRoutes)', () => {
  * Fake `claude` / `codex` for the real-server test: `--version` answers like the real CLI, anything else
  * prints its first argument between markers (POSIX sh script; Windows .cmd, the npm install layout).
  */
-async function fakeAgentCli(dir: string, agent: 'claude' | 'codex', version: string): Promise<void> {
+async function fakeAgentCli(dir: string, agent: AgentCli, version: string): Promise<void> {
   const tag = `FAKE-${agent.toUpperCase()}`;
+  // (OpenCode) its line has two arguments (--prompt and the prompt) or none
+  const two = agent === 'opencode';
   if (WIN) {
-    await file(path.join(dir, `${agent}.cmd`), ['@echo off', 'if "%~1"=="--version" goto version', `echo ${tag} arg1=[%~1]`, 'exit /b 0', ':version', `echo ${version}`, ''].join('\r\n'));
+    await file(path.join(dir, `${agent}.cmd`), ['@echo off', 'if "%~1"=="--version" goto version', `echo ${tag} arg1=[%~1]${two ? ' arg2=[%~2]' : ''}`, 'exit /b 0', ':version', `echo ${version}`, ''].join('\r\n'));
   } else {
-    await file(path.join(dir, agent), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo '${version}'; exit 0; fi\nprintf '${tag} argc=%s arg1=[%s]\\n' "$#" "$1"\n`);
+    await file(path.join(dir, agent), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo '${version}'; exit 0; fi\nprintf '${tag} argc=%s arg1=[%s]${two ? ' arg2=[%s]' : ''}\\n' "$#" "$1"${two ? ' "$2"' : ''}\n`);
   }
+}
+
+/**
+ * *(OpenCode)* The guard environment of a test server (spec §11.9): a real `opencode` reached by mistake can neither
+ * update itself nor talk to OpenCode Zen, and none of the developer's model credentials leak into the launcher's
+ * model check. Returns the restore function.
+ */
+function applyOpenCodeGuard(): () => void {
+  const saved = new Map<string, string | undefined>();
+  const set = (k: string, v: string | undefined) => {
+    if (!saved.has(k)) saved.set(k, process.env[k]);
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  };
+  for (const k of Object.keys(process.env)) if (/_API_KEY$/i.test(k)) set(k, undefined);
+  for (const k of ['OPENCODE_AUTH_CONTENT', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) set(k, undefined);
+  set('OPENCODE_DISABLE_AUTOUPDATE', '1');
+  set('OPENCODE_DISABLE_MODELS_FETCH', '1');
+  set('OPENCODE_CONFIG_CONTENT', '{"disabled_providers":["opencode"]}');
+  return () => {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
 }
 
 describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on PATH)', () => {
   const running: RunningServer[] = [];
   const sockets: WebSocket[] = [];
-  const savedPath = { PATH: process.env.PATH, Path: process.env.Path, home: process.env.HALUGRAPH_HOME, HOME: process.env.HOME };
+  const savedPath = { PATH: process.env.PATH, Path: process.env.Path, home: process.env.HALUGRAPH_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   let s: RunningServer;
   let token: string;
   let base: string;
+  let root: string;
+  let restoreGuard: () => void = () => undefined;
 
   beforeAll(async () => {
     base = await tmp('hlg-agents-srv-');
     const fakes = path.join(base, 'fake agents ✨');
     await fakeAgentCli(fakes, 'claude', '2.1.285 (Claude Code)');
     await fakeAgentCli(fakes, 'codex', '0.1.2504251709');
+    await fakeAgentCli(fakes, 'opencode', '1.18.34');
+    restoreGuard = applyOpenCodeGuard();
     // the server's PATH (detection) is the shells' PATH too: prepend the fakes for this worker only
     const key = WIN ? Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path' : 'PATH';
     process.env[key] = `${fakes}${path.delimiter}${process.env[key] ?? ''}`;
@@ -816,12 +1536,16 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
     // ~/.bashrc prepending ~/.local/bin) made this test start the REAL Claude Code. Like the e2e harness,
     // HOME is the test's own (empty) world — for the server and so for every shell it starts.
     process.env.HOME = base;
+    // (OpenCode) the model check reads OpenCode's files under the home folder: USERPROFILE on Windows
+    if (WIN) process.env.USERPROFILE = base;
     const cfg = path.join(base, 'gitconfig');
     await fsp.writeFile(cfg, '');
     const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
     const uiDir = path.join(base, 'ui');
     await file(path.join(uiDir, 'index.html'), '<!doctype html><html><head><title>halugraph</title></head><body></body></html>', 0o644);
-    s = await startServer({ root: path.join(base, 'proj ✨'), port: 0, uiDir, git: { env }, terminalPlugins: [agentLauncher()] });
+    root = path.join(base, 'proj ✨');
+    // no terminalPlugins: server.ts's own launcher (with the project root: the OpenCode config check)
+    s = await startServer({ root, port: 0, uiDir, git: { env } });
     running.push(s);
     const html = await (await fetch(s.url)).text();
     token = /<meta name="halugraph-terminal-token" content="([^"]+)">/.exec(html)![1];
@@ -830,10 +1554,11 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
   afterAll(async () => {
     for (const ws of sockets) ws.terminate();
     await Promise.all(running.map((r) => r.close()));
-    for (const [k, v] of [['PATH', savedPath.PATH], ['Path', savedPath.Path], ['HALUGRAPH_HOME', savedPath.home], ['HOME', savedPath.HOME]] as const) {
+    for (const [k, v] of [['PATH', savedPath.PATH], ['Path', savedPath.Path], ['HALUGRAPH_HOME', savedPath.home], ['HOME', savedPath.HOME], ['USERPROFILE', savedPath.USERPROFILE]] as const) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+    restoreGuard();
   });
 
   const call = (p: string, init: RequestInit = {}, withToken = true) =>
@@ -866,6 +1591,63 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
     expect(agents[0]).toMatchObject({ id: 'claude', found: true, version: '2.1.285' });
     expect(path.basename(agents[0].path!)).toBe(WIN ? 'claude.cmd' : 'claude');
     expect(agents[1]).toMatchObject({ id: 'codex', found: true, outdated: true, hint: CODEX_OUTDATED_HINT });
+    // (OpenCode) the seeded project has its opencode.json; this world has no model
+    expect(agents[2]).toEqual({ id: 'opencode', found: true, path: agents[2].path, version: '1.18.34', firstPrompt: false, hint: OPENCODE_NO_MODEL_HINT });
+    expect(fs.statSync(path.join(root, 'opencode.json')).isFile()).toBe(true);
+  });
+
+  /** Launch through the real server and collect what its terminal prints. */
+  async function launchAndRead(agent: AgentCli): Promise<{ terminal: TerminalInfo; plain: () => string }> {
+    const res = await call('api/agents/launch', { method: 'POST', body: JSON.stringify({ agent, cols: 100, rows: 30 }) });
+    const body = (await res.json()) as { terminal: TerminalInfo };
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    const u = new URL(`ws/terminal/${encodeURIComponent(body.terminal.id)}`, s.url.replace(/^http/, 'ws'));
+    u.searchParams.set('token', token);
+    const ws = new WebSocket(u.href, { origin: new URL(s.url).origin });
+    sockets.push(ws);
+    let out = '';
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) out += Buffer.from(data as Buffer).toString('utf8');
+    });
+    return { terminal: body.terminal, plain: () => stripAnsi(out).replace(/\r/g, '') };
+  }
+
+  it('(OpenCode) launching opencode: no model in this world → plain `opencode` (no argument); a model set up meanwhile → exactly --prompt and the prompt', async () => {
+    const found = shellFinds(WIN ? 'opencode.cmd' : 'opencode');
+    expect(found, `the terminal's shell finds "${found}", not the fake: refusing to launch (a test never starts a real agent)`).toContain('fake agents');
+    const first = await launchAndRead('opencode');
+    expect(first.terminal).toMatchObject({ kind: 'agent', agent: 'opencode', title: 'OpenCode' });
+    const none = WIN ? 'FAKE-OPENCODE arg1=[] arg2=[]' : 'FAKE-OPENCODE argc=0 arg1=[] arg2=[]';
+    expect(await until(() => first.plain().includes(none), 20_000), first.plain().slice(-800)).toBe(true);
+    // `opencode auth login` writes OpenCode's auth.json in the (test world's) home folder
+    const dataDir = path.join(base, '.local', 'share', 'opencode');
+    await fsp.mkdir(dataDir, { recursive: true });
+    await fsp.writeFile(path.join(dataDir, 'auth.json'), '{"github-copilot":{"type":"oauth","refresh":"x"}}');
+    try {
+      const second = await launchAndRead('opencode');
+      const two = WIN ? `FAKE-OPENCODE arg1=[--prompt] arg2=[${AGENT_PROMPT}]` : `FAKE-OPENCODE argc=2 arg1=[--prompt] arg2=[${AGENT_PROMPT}]`;
+      expect(await until(() => second.plain().includes(two), 20_000), second.plain().slice(-800)).toBe(true);
+      const { agents } = (await (await call('api/agents/available')).json()) as { agents: AgentCliInfo[] };
+      expect(agents[2].firstPrompt).toBeUndefined();
+      expect(agents[2].hint).toBeUndefined();
+    } finally {
+      await fsp.rm(path.join(dataDir, 'auth.json'), { force: true });
+    }
+  }, 60_000);
+
+  it('(OpenCode) server.ts gives the launcher the project root: without opencode.json the OpenCode card says so (refreshed with the detection)', async () => {
+    const config = path.join(root, 'opencode.json');
+    const saved = await fsp.readFile(config);
+    await fsp.rm(config);
+    try {
+      const { agents } = (await (await call('api/agents/available?refresh=1')).json()) as { agents: AgentCliInfo[] };
+      expect(agents[2].hint).toBe(`${OPENCODE_NO_CONFIG_HINT} ${OPENCODE_NO_MODEL_HINT}`);
+      expect(agents[0].hint).toBeUndefined();
+    } finally {
+      await fsp.writeFile(config, saved);
+    }
+    const { agents } = (await (await call('api/agents/available?refresh=1')).json()) as { agents: AgentCliInfo[] };
+    expect(agents[2].hint).toBe(OPENCODE_NO_MODEL_HINT);
   });
 
   it('launching claude opens an agent tab whose shell runs the CLI with the prompt as ONE argument, and stays usable', async () => {
@@ -943,19 +1725,19 @@ describe('(M7) hosted mode — Codex', () => {
     await bin(dir, 'codex');
     const env = { PATH: dir, HOME: home, USERPROFILE: home };
     const { probe } = probeFor({ claude: { output: '2.1.285 (Claude Code)' }, codex: { output: 'codex-cli 0.159.2' } });
-    const codex = await detectAgent('codex', { env, probe, codexLoginHint: true });
+    const codex = await detectAgent('codex', { env, probe, loginHints: true });
     expect(codex).toMatchObject({ found: true, version: '0.159.2', hint: CODEX_DEVICE_AUTH_HINT });
     expect(codex.outdated).toBeUndefined();
     expect(CODEX_DEVICE_AUTH_HINT).toContain('codex login --device-auth');
-    expect((await detectAgent('claude', { env, probe, codexLoginHint: true })).hint).toBeUndefined();
+    expect((await detectAgent('claude', { env, probe, loginHints: true })).hint).toBeUndefined();
     expect((await detectAgent('codex', { env, probe })).hint).toBeUndefined(); // local mode: no check
     await fsp.mkdir(path.join(home, '.codex'));
     await fsp.writeFile(path.join(home, '.codex', 'auth.json'), '{}');
-    expect((await detectAgent('codex', { env, probe, codexLoginHint: true })).hint).toBeUndefined();
+    expect((await detectAgent('codex', { env, probe, loginHints: true })).hint).toBeUndefined();
     await fsp.rm(path.join(home, '.codex'), { recursive: true });
-    const outdated = await detectAgent('codex', { env, probe: probeFor({ codex: { output: '0.1.2504251709' } }).probe, codexLoginHint: true });
+    const outdated = await detectAgent('codex', { env, probe: probeFor({ codex: { output: '0.1.2504251709' } }).probe, loginHints: true });
     expect(outdated.hint).toBe(CODEX_OUTDATED_HINT);
-    expect((await detectAgent('codex', { env: { PATH: '', HOME: home }, codexLoginHint: true })).hint).toBe(CODEX_INSTALL_HINT);
+    expect((await detectAgent('codex', { env: { PATH: '', HOME: home }, loginHints: true })).hint).toBe(CODEX_INSTALL_HINT);
   });
 
   it('registerAgentRoutes with codexArgs: codex gets them, claude does not', async () => {
@@ -981,5 +1763,101 @@ describe('(M7) hosted mode — Codex', () => {
     expect((await request(a).post('/api/agents/launch').send({ agent: 'codex', cols: 80, rows: 24 })).status).toBe(200);
     expect((await request(a).post('/api/agents/launch').send({ agent: 'claude', cols: 80, rows: 24 })).status).toBe(200);
     expect(typed).toEqual([`codex --sandbox danger-full-access ${PROMPT_DQ}`, `claude ${PROMPT_DQ}`]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(OpenCode)* hosted mode (spec §11.6 Hosted mode, §13.4): the sign-in hint while no model is set up
+// ---------------------------------------------------------------------------
+
+describe('(OpenCode) hosted mode — the sign-in hint and the held-back prompt', () => {
+  it('agentLauncher({ loginHints, projectRoot }): the OpenCode card says how to sign in (after the no-config hint); the launch line has no prompt and no sandbox flag', async () => {
+    const w = await openCodeWorld({ config: false });
+    const detector = new AgentDetector({ env: w.env, probe: ocProbe({ output: '1.18.34' }), projectRoot: w.project, loginHints: true });
+    const typed: string[] = [];
+    const router = express.Router();
+    const plugin = agentLauncher({ detector, platform: 'linux', codexArgs: CODEX_HOSTED_SANDBOX_ARGS });
+    plugin(router, {
+      token: 't',
+      manager: {
+        createSession: (o: CreateSessionOptions) => {
+          typed.push(typeof o.initialCommand === 'function' ? o.initialCommand({ kind: 'bash', file: '/bin/bash', args: [], title: 'bash' }) : (o.initialCommand ?? ''));
+          return { id: 't1', title: o.title ?? '', kind: 'agent', agent: o.agent, shell: 'bash', cols: o.cols, rows: o.rows, running: true, createdAt: '2026-10-03T00:00:00.000Z' };
+        },
+      } as never,
+    });
+    const a = express();
+    a.use(express.json());
+    a.use('/api/agents', router);
+    const agents = (await request(a).get('/api/agents/available')).body.agents as AgentCliInfo[];
+    expect(agents[2]).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, hint: `${OPENCODE_NO_CONFIG_HINT} ${OPENCODE_SIGN_IN_HINT}` });
+    expect((await request(a).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 })).status).toBe(200);
+    expect(typed).toEqual(['opencode']);
+  });
+
+  describe('server.ts in hosted mode (real server)', () => {
+    let restoreGuard: () => void = () => undefined;
+    const saved: Record<string, string | undefined> = {};
+    const KEYS = ['HALUGRAPH_AGENT_PATH', 'HALUGRAPH_HOME', 'HOME', 'USERPROFILE', 'HALUGRAPH_PLAYWRIGHT_VERSION'];
+    let s: RunningServer | undefined;
+    let base: string;
+    let root: string;
+
+    beforeAll(async () => {
+      for (const k of KEYS) saved[k] = process.env[k];
+      restoreGuard = applyOpenCodeGuard();
+      base = await tmp('hlg-agents-hosted-');
+      const fakes = path.join(base, 'fake agents ✨');
+      await fakeAgentCli(fakes, 'opencode', '1.18.34');
+      process.env.HALUGRAPH_AGENT_PATH = fakes;
+      process.env.HALUGRAPH_HOME = path.join(base, 'hlghome');
+      process.env.HOME = base;
+      if (WIN) process.env.USERPROFILE = base;
+      delete process.env.HALUGRAPH_PLAYWRIGHT_VERSION;
+      const cfg = path.join(base, 'gitconfig');
+      await fsp.writeFile(cfg, '');
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+      root = path.join(base, 'proj ✨');
+      const HOSTED = {
+        publicUrl: 'https://halugraph.example/ada/my-synth/',
+        basePath: '/ada/my-synth',
+        storageScope: '12.p7',
+        login: 'ada',
+        project: 'my-synth',
+        dashboardUrl: 'https://halugraph.example/ada/',
+        signInUrl: 'https://halugraph.example/_/auth/login?return=%2Fada%2Fmy-synth%2F',
+        version: HALUGRAPH_VERSION,
+      };
+      s = await startServer({ root, port: 0, uiDir: null, git: { env }, hosted: { info: HOSTED, previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/', codexSandbox: 'none' } });
+    }, 60_000);
+
+    afterAll(async () => {
+      await s?.close();
+      for (const k of KEYS) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+      restoreGuard();
+    });
+
+    const available = async () => {
+      const res = await fetch(new URL('api/agents/available?refresh=1', s!.url), { headers: { [TERMINAL_TOKEN_HEADER]: s!.terminalToken } });
+      return ((await res.json()) as { agents: AgentCliInfo[] }).agents;
+    };
+
+    it('no model → the sign-in hint and firstPrompt false; the project root is known (no-config hint once opencode.json is gone); signed in → neither', async () => {
+      expect((await available())[2]).toMatchObject({ id: 'opencode', found: true, version: '1.18.34', firstPrompt: false, hint: OPENCODE_SIGN_IN_HINT });
+      const config = path.join(root, 'opencode.json');
+      const content = await fsp.readFile(config);
+      await fsp.rm(config);
+      expect((await available())[2].hint).toBe(`${OPENCODE_NO_CONFIG_HINT} ${OPENCODE_SIGN_IN_HINT}`);
+      await fsp.writeFile(config, content);
+      const dataDir = path.join(base, '.local', 'share', 'opencode');
+      await fsp.mkdir(dataDir, { recursive: true });
+      await fsp.writeFile(path.join(dataDir, 'auth.json'), '{"openai":{"type":"oauth"}}');
+      const signedIn = (await available())[2];
+      expect(signedIn.hint).toBeUndefined();
+      expect(signedIn.firstPrompt).toBeUndefined();
+    });
   });
 });

@@ -141,8 +141,53 @@ describe('terminalEnv', () => {
     expect(terminalEnv({}, sh, { url: 'u', root: 'r' }, 'win32').LANG).toBeUndefined();
   });
   it("the shell's own variables win", () => {
-    const env = terminalEnv({ CHERE_INVOKING: '0' }, { ...sh, env: { CHERE_INVOKING: '1' } }, { url: 'u', root: 'r' }, 'win32');
+    const env = terminalEnv({ CHERE_INVOKING: '0' }, { ...sh, env: { CHERE_INVOKING: '1' } }, { url: 'u', root: 'r' }, 'win32', () => false);
     expect(env.CHERE_INVOKING).toBe('1');
+  });
+
+  describe('(OpenCode) OPENCODE_GIT_BASH_PATH on Windows (spec §10, §11.2)', () => {
+    const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
+    const ps = { kind: 'powershell' as const, file: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: ['-NoLogo'], title: 'PowerShell' };
+    const gitbash = { kind: 'gitbash' as const, file: 'D:\\Tools\\Git\\bin\\bash.exe', args: ['--login', '-i'], title: 'Git Bash', env: { CHERE_INVOKING: '1' } };
+    const winEnv = { Path: 'C:\\Windows\\System32;C:\\Program Files\\Git\\cmd', ProgramFiles: 'C:\\Program Files', SystemRoot: 'C:\\Windows' };
+    const vars = { url: 'u', root: 'r' };
+    const has = (...files: string[]) => (f: string) => files.map((x) => x.toLowerCase()).includes(f.toLowerCase());
+
+    it('is set to the Git Bash halugraph finds — in every session shell (OpenCode may run in PowerShell or cmd too)', () => {
+      expect(terminalEnv(winEnv, ps, vars, 'win32', has(GIT_BASH)).OPENCODE_GIT_BASH_PATH).toBe(GIT_BASH);
+      expect(terminalEnv(winEnv, { ...ps, kind: 'cmd', file: 'C:\\Windows\\System32\\cmd.exe' }, vars, 'win32', has(GIT_BASH)).OPENCODE_GIT_BASH_PATH).toBe(GIT_BASH);
+      // next to the git on PATH (a Scoop-style folder): findGitBash's rules
+      const scoopBash = 'C:\\Users\\a\\scoop\\apps\\git\\current\\bin\\bash.exe';
+      const scoop = { Path: 'C:\\Users\\a\\scoop\\apps\\git\\current\\cmd', ProgramFiles: 'C:\\X' };
+      expect(terminalEnv(scoop, ps, vars, 'win32', has(scoopBash, 'C:\\Users\\a\\scoop\\apps\\git\\current\\cmd\\git.exe')).OPENCODE_GIT_BASH_PATH).toBe(scoopBash);
+    });
+
+    it('a Git Bash session uses its own bash.exe', () => {
+      expect(terminalEnv(winEnv, gitbash, vars, 'win32', () => false).OPENCODE_GIT_BASH_PATH).toBe(gitbash.file);
+    });
+
+    it('keeps a value the environment already has (any spelling of the name on Windows)', () => {
+      expect(terminalEnv({ ...winEnv, OPENCODE_GIT_BASH_PATH: 'E:\\mine\\bash.exe' }, ps, vars, 'win32', has(GIT_BASH)).OPENCODE_GIT_BASH_PATH).toBe('E:\\mine\\bash.exe');
+      const env = terminalEnv({ ...winEnv, OpenCode_Git_Bash_Path: 'E:\\mine\\bash.exe' }, gitbash, vars, 'win32', has(GIT_BASH));
+      expect(env.OpenCode_Git_Bash_Path).toBe('E:\\mine\\bash.exe');
+      expect(env.OPENCODE_GIT_BASH_PATH).toBeUndefined();
+    });
+
+    it('sets nothing when no Git Bash is found, and nothing on Linux / macOS', () => {
+      expect('OPENCODE_GIT_BASH_PATH' in terminalEnv(winEnv, ps, vars, 'win32', () => false)).toBe(false);
+      for (const platform of ['linux', 'darwin'] as const) {
+        expect('OPENCODE_GIT_BASH_PATH' in terminalEnv({ ...winEnv, PATH: '/bin' }, sh, vars, platform, () => true), platform).toBe(false);
+      }
+    });
+
+    it.runIf(WIN)('(Windows) with the real files: the Git Bash of this machine', () => {
+      const shell = resolveShell('powershell', currentShellSystem());
+      expect(terminalEnv({ ...process.env, OPENCODE_GIT_BASH_PATH: undefined }, shell, vars).OPENCODE_GIT_BASH_PATH).toBe(findGitBash(currentShellSystem()));
+    });
+
+    it.skipIf(WIN)('(POSIX; the Windows check is above) with the real files: never set here', () => {
+      expect('OPENCODE_GIT_BASH_PATH' in terminalEnv({ PATH: process.env.PATH }, sh, vars)).toBe(false);
+    });
   });
 });
 

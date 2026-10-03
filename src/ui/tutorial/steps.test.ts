@@ -125,6 +125,35 @@ describe('the tutorial steps (spec §7.8)', () => {
     expect(noServer).toContain('```\nclaude\n```');
   });
 
+  it('(OpenCode) the agent step names the three agents; OpenCode\'s first-time note is about the model, not trust', async () => {
+    const { makeHosted } = await import('../test/fixtures');
+    const s = step('agent');
+    const body = (server: ReturnType<typeof makeServerState>) => (typeof s.body === 'function' ? s.body(view(undefined, { server }), ctx) : s.body);
+    const local = body(makeServerState({ project: makeProject({ root: '/tmp/my project', terminal: { available: true } }) }));
+    const hosted = makeProject({ root: '/home/artist/projects/my-synth', platform: 'linux', hosted: makeHosted() });
+    const cloud = body(makeServerState({ project: { ...hosted, terminal: { available: true } } }));
+    const cloudManual = body(makeServerState({ project: { ...hosted, terminal: { available: false, reason: 'x' } } }));
+    const manual = body(makeServerState({ project: makeProject({ root: '/tmp/my project', terminal: { available: false, reason: 'off' } }) }));
+    for (const [what, b] of [['local', local], ['cloud', cloud], ['cloud manual', cloudManual]] as const) {
+      expect(b, what).toContain('**Claude Code**, **Codex** or **OpenCode**');
+      // the trust question is Claude Code's and Codex's; OpenCode asks nothing but needs a model
+      const opencode = b.split('\n\n').find((p) => p.includes('OpenCode asks nothing'));
+      expect(opencode, what).toBeTruthy();
+      expect(opencode, what).toMatch(/needs a model/);
+      expect(opencode, what).not.toMatch(/trust/i);
+    }
+    expect(local).toContain('/connect');
+    // in the cloud: the sign-in in a terminal tab, and OpenCode by hand
+    for (const b of [cloud, cloudManual]) {
+      expect(b).toContain('`opencode auth login`');
+      expect(b).toContain('Using OpenCode? Run `opencode` instead of `claude`.');
+    }
+    // without terminals (local): Claude Code's commands, and the other two in one line — (review) with OpenCode's model
+    // first: by hand nothing holds the first prompt back
+    expect(manual).toContain('Using Codex or OpenCode? Run `codex` or `opencode` instead of `claude`. OpenCode needs a model first: type `/connect` in it (or run `opencode auth login`) before you tell it the sentence.');
+    for (const b of [local, cloud, cloudManual, manual]) expect(b).toMatch(/needs a model/);
+  });
+
   it('the agent step speaks the Windows shell the user picked (PowerShell by default)', async () => {
     resetTerminalShellForTests();
     const winServer = makeServerState({ project: makeProject({ root: 'C:\\Users\\Ada\\my synth', platform: 'win32' }) });

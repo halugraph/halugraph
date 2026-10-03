@@ -44,7 +44,10 @@ import { isCompileId } from '../timestamp';
 import { CONNECTION_CLOSED, type JsonObject, type McpTool, type RequestContext, type ToolAnnotations, type ToolResult } from './protocol';
 import type { ObjectSchema, PropertySchema } from './schema';
 
-/** Progress of a blocking call goes out this often (keeps Claude Code's 30-minute idle timer alive). */
+/**
+ * Progress of a blocking call goes out this often: it keeps Claude Code's 30-minute idle timer alive and *(OpenCode)*
+ * restarts OpenCode's per-call timeout (60 s unless opencode.json sets one), so it stays well under 30 s (a test).
+ */
 export const PROGRESS_INTERVAL_MS = 15_000;
 /** Images up to this size come back as MCP image content (spec §6.5). */
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
@@ -242,15 +245,22 @@ const IDEMPOTENT: ToolAnnotations = { ...WRITE, idempotentHint: true };
 
 /** Longest agent name taken from `clientInfo` (untrusted; it is shown in the UI and broadcast with the state). */
 const MAX_CLIENT_NAME = 100;
+/** The agent CLIs' `clientInfo.name` (lower case) → the name the Agent panel shows (spec §6.5 Presence). */
+const KNOWN_CLIENTS: Readonly<Record<string, string>> = Object.assign(Object.create(null) as Record<string, string>, {
+  'claude-code': 'Claude Code',
+  'codex-mcp-client': 'Codex',
+  opencode: 'OpenCode',
+});
 
 /**
  * The friendly agent name for a client that gave no name (`hello` without one, or a `wait_for_event` first):
- * the known agent CLIs by their `clientInfo.name`, else the client's `title`, else its `name`.
+ * the known agent CLIs by their `clientInfo.name` (any case) — `claude-code`, `codex-mcp-client`, *(OpenCode)*
+ * `opencode` (it sends no `title`) —, else the client's `title`, else its `name`.
  */
 export function agentNameFor(info: { name?: string; title?: string } | undefined): string | undefined {
   const name = (info?.name ?? '').trim();
-  if (name.toLowerCase() === 'claude-code') return 'Claude Code';
-  if (name.toLowerCase() === 'codex-mcp-client') return 'Codex';
+  const known = KNOWN_CLIENTS[name.toLowerCase()];
+  if (known) return known;
   const friendly = (info?.title ?? '').trim() || name;
   return friendly ? friendly.slice(0, MAX_CLIENT_NAME) : undefined;
 }

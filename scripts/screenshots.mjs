@@ -25,6 +25,13 @@
  *   in parallel (`--jobs`, default: all of them).
  * - **The agent** is the project's own python client (`tools/cmd/halugraph-client`), scripted: it says
  *   hello, reports statuses / problems, asks questions and "compiles" by writing a small HTML build.
+ * - *(OpenCode)* **The agent CLIs** the launcher finds are the fakes of e2e/fake-agents (`claude`, `codex`,
+ *   `opencode`, copied into a temp folder first on the server's PATH and named by `HALUGRAPH_AGENT_PATH`), never a
+ *   real one; the server runs with the OpenCode guards (`OPENCODE_DISABLE_AUTOUPDATE=1`,
+ *   `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_CONFIG_CONTENT={"disabled_providers":["opencode"]}`), empty
+ *   `XDG_*` folders and without `*_API_KEY` / `OPENCODE_AUTH_CONTENT` / `OPENCODE_CONFIG` (removed from this
+ *   script's own environment at start), so OpenCode has no model set up until the `launcher` scene writes an
+ *   `auth.json` into the temp data folder.
  * - **Scenes.** Each scene gets a fresh browser context (clean localStorage → default layout; theme and
  *   "tutorial invitation dismissed" preset), drives the UI through `window.__halugraph` and real mouse /
  *   keyboard input, and writes one or more PNGs. Server state (commits, compiles, problems) builds up
@@ -36,7 +43,7 @@
  * `fonts-noto-color-emoji`); without one they render as empty boxes — that is not a UI bug.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +53,12 @@ import { chromium } from '@playwright/test';
 register();
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { startProject, runClient, TUTORIAL_STORAGE_KEY } = await import(join(REPO, 'e2e', 'project.ts'));
+
+// (OpenCode) nothing of the developer's own model setup reaches the servers this script starts (they inherit
+// this process's environment): an API key or OpenCode's own variables would make the launcher see a model.
+for (const k of Object.keys(process.env)) {
+  if (/_API_KEY$/i.test(k) || ['OPENCODE_AUTH_CONTENT', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_CONTENT', 'OPENCODE_CONFIG_DIR'].includes(k)) delete process.env[k];
+}
 
 // ---------------------------------------------------------------------------------------------- args
 
@@ -90,6 +103,38 @@ function fail(message) {
 // ------------------------------------------------------------------------------------------- helpers
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The fake agent CLIs (e2e/fake-agents): every one the launcher knows, so no real agent is ever found. */
+const FAKE_AGENT_FILES = ['fake-agent.mjs', 'claude', 'claude.cmd', 'codex', 'codex.cmd', 'opencode', 'opencode.cmd'];
+
+/**
+ * *(OpenCode)* A temp world for one server: the fake CLIs in `<dir>/bin` (first on its PATH, and
+ * `HALUGRAPH_AGENT_PATH`), empty XDG folders (OpenCode's `auth.json` would go to `<dir>/data/opencode/`) and the
+ * OpenCode guard variables (spec §11.9). `env` is passed to the server; `extraPath` puts the fakes first.
+ */
+function fakeAgentWorld() {
+  const dir = mkdtempSync(join(tmpdir(), 'hlg-shots-agents-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  for (const f of FAKE_AGENT_FILES) copyFileSync(join(REPO, 'e2e', 'fake-agents', f), join(bin, f)); // keeps the sh wrappers' mode
+  const xdg = Object.fromEntries(['data', 'config', 'state', 'cache'].map((k) => [`XDG_${k.toUpperCase()}_HOME`, join(dir, k)]));
+  for (const d of Object.values(xdg)) mkdirSync(d);
+  return {
+    dir,
+    extraPath: [bin],
+    /** Where OpenCode keeps its sign-ins: writing it = "a model is set up" (spec §11.6). */
+    authFile: join(xdg.XDG_DATA_HOME, 'opencode', 'auth.json'),
+    env: {
+      ...xdg,
+      HALUGRAPH_AGENT_PATH: bin,
+      HLG_FAKE_NODE: process.execPath,
+      HLG_FAKE_AGENT_LOG: join(dir, 'launches.jsonl'),
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      OPENCODE_DISABLE_MODELS_FETCH: '1',
+      OPENCODE_CONFIG_CONTENT: '{"disabled_providers":["opencode"]}',
+    },
+  };
+}
 
 /** A small, colourful "built app" for the Preview panel. */
 const BUILD_HTML = `<!doctype html><meta charset="utf-8"><title>Neon synth</title>
@@ -206,6 +251,81 @@ const SCENES = [
       }
       await s.showPanel('inspector');
       await s.panelShot('inspector', 'inspector-nothing');
+    },
+  },
+  // ---- (OpenCode, spec §11.6) the launcher with the three fake CLIs: OpenCode without a model (its hints, the
+  // model note, the status bar menu, the launch without the first prompt and its 25 s hint), then with one
+  {
+    name: 'launcher',
+    async run(s) {
+      await s.open();
+      await s.showPanel('agent');
+      const launcher = s.panel('agent').getByTestId('agent-launcher');
+      const opencode = launcher.getByRole('radio', { name: /OpenCode/ });
+      await opencode.filter({ hasText: /Ready/ }).waitFor({ timeout: 20_000 });
+      await s.settle(300);
+      await s.panelShot('agent', 'claude-ready');
+      await opencode.click();
+      await s.settle(300);
+      await s.shot('opencode-no-model');
+      await s.panelShot('agent', 'opencode-no-model');
+      // the hints above Start and the model note under it (the info column scrolls in a small window)
+      await launcher.getByTestId('launcher-trust').scrollIntoViewIfNeeded();
+      await s.settle(200);
+      await s.panelShot('agent', 'opencode-no-model-start');
+      // the whole card where it has room: Welcome's Agent section (the choice is shared)
+      const welcomeLauncher = s.panel('welcome').getByTestId('agent-launcher');
+      await welcomeLauncher.getByRole('button', { name: 'Start OpenCode' }).scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('welcome', 'launcher-opencode-no-model');
+      // Manual: the connect card, with "Using Codex? …" and "Using OpenCode? …"
+      await welcomeLauncher.getByRole('radio', { name: /Manual/ }).click();
+      await welcomeLauncher.getByTestId('agent-connect-opencode').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('welcome', 'launcher-manual');
+      await opencode.click();
+      // the status bar's Start agent menu: the three agents and Manual
+      await s.page.getByTestId('status-start-agent').click();
+      const menu = s.page.getByRole('menu', { name: 'Start agent' });
+      await menu.getByRole('menuitem', { name: /OpenCode/ }).filter({ hasText: /Ready/ }).waitFor();
+      await s.settle(300);
+      await s.shot('statusbar-menu');
+      await s.page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+      // Start without a model: plain `opencode`; the progress says what to type
+      await launcher.getByRole('button', { name: 'Start OpenCode' }).click();
+      // the launch opens and focuses its terminal tab, in the Agent panel's group: show the panel again
+      await s.page.getByRole('tab', { name: /OpenCode/ }).first().waitFor({ timeout: 20_000 }).catch(() => {});
+      await s.settle(400);
+      await s.showPanel('agent');
+      const progress = s.panel('agent').getByTestId('launcher-progress');
+      await progress.getByTestId('launcher-type-prompt').waitFor({ timeout: 20_000 });
+      await s.settle(600);
+      await s.shot('opencode-type-prompt');
+      await progress.getByTestId('launcher-type-prompt').scrollIntoViewIfNeeded();
+      await s.settle(200);
+      await s.panelShot('agent', 'opencode-type-prompt');
+      // after 25 s without a hello the warning repeats it
+      await progress.getByTestId('launcher-slow').waitFor({ timeout: 40_000 });
+      await progress.getByTestId('launcher-slow').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('agent', 'opencode-type-prompt-slow');
+      await s.endAgentTerminals();
+      await progress.getByRole('button', { name: 'Hide' }).click();
+      // a model set up (OpenCode's auth.json): Start passes the prompt, no hint
+      mkdirSync(dirname(s.world.authFile), { recursive: true });
+      writeFileSync(s.world.authFile, '{"fake":{"type":"api","key":"x"}}\n');
+      await s.recheckAgents();
+      await s.open();
+      await s.showPanel('agent');
+      await s.panel('agent').getByRole('radio', { name: /OpenCode/ }).filter({ hasText: /Ready/ }).waitFor({ timeout: 20_000 });
+      await s.panel('agent').getByRole('radio', { name: /OpenCode/ }).click();
+      await s.panel('agent').getByTestId('launcher-trust').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('agent', 'opencode-ready');
+      // back to no model for the later scenes
+      rmSync(s.world.authFile, { force: true });
+      await s.recheckAgents();
     },
   },
   {
@@ -782,10 +902,17 @@ const SCENES = [
         }
         const doIt = card.getByRole('button', { name: 'Do it for me' });
         if (await doIt.count()) {
+          const agentStep = title === 'Connect the agent';
           await doIt.click();
           await s.settle(400);
           await s.shot(`${tag}-${slug}-done`);
           await s.settle(1200);
+          // the fake agent CLI it started (connected by now) would take the compile events of the next steps,
+          // which the scripted agent (fakeAgentCompile) answers: end it
+          if (agentStep) {
+            await s.page.waitForFunction(() => window.__halugraph.store.getState().server?.agent.connected === true, null, { timeout: 20_000 }).catch(() => {});
+            await s.endAgentTerminals();
+          }
           if ((await titleOf()) !== title) continue; // advanced by itself
         }
         const next = card.getByRole('button', { name: /^(Next|Let's go)$/ });
@@ -897,6 +1024,22 @@ const SCENES = [
       });
       await s.settle(400);
       await s.shot('banners');
+      // (OpenCode) the hosted connect card (Manual): `opencode` instead of `claude`, and its sign-in first. Welcome
+      // shows the launcher only while no agent is connected, and an earlier scene of a full run (agent, tutorial …)
+      // leaves its fake agent connected: stage "no agent" for this shot, then put the presence back
+      const agentBefore = await s.hlg((h) => {
+        const st = h.store.getState();
+        const before = st.server.agent ?? null;
+        if (before) h.store.setState({ server: { ...st.server, agent: { ...before, connected: false, waiting: false } } });
+        return before;
+      });
+      const welcomeLauncher = s.panel('welcome').getByTestId('agent-launcher');
+      await welcomeLauncher.getByRole('radio', { name: /Manual/ }).click();
+      await welcomeLauncher.getByTestId('agent-connect-opencode').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('welcome', 'hosted-manual');
+      await welcomeLauncher.getByRole('radio', { name: /Claude Code/ }).click();
+      if (agentBefore) await s.hlg((h, before) => h.store.setState({ server: { ...h.store.getState().server, agent: before } }), agentBefore);
       await s.hlg((h) => h.cloudSession.setState({ ended: 'signed-out', dialogHidden: false }));
       await s.settle(400);
       await s.shot('signed-out');
@@ -1048,11 +1191,34 @@ const SCENES = [
 
 // -------------------------------------------------------------------------------------------- runner
 
-function makeScene({ page, hlgp, dir, index, name, errors, written }) {
+function makeScene({ page, hlgp, world, dir, index, name, errors, written }) {
+  /** fetch from the page with its terminal token (the terminal and agent routes need it). */
+  const tokenFetch = (path, method = 'GET') =>
+    page.evaluate(
+      async ([p, m]) => {
+        const token = document.querySelector('meta[name="halugraph-terminal-token"]')?.content ?? '';
+        // mutating requests are JSON only (spec §5.3), as the UI's own client sends them
+        const headers = { 'x-halugraph-terminal-token': token, ...(m === 'GET' ? {} : { 'Content-Type': 'application/json' }) };
+        const r = await fetch(p, { method: m, headers });
+        return r.status;
+      },
+      [path, method],
+    );
   const s = {
     page,
     root: hlgp.root,
     api: hlgp.api,
+    world,
+    /** *(OpenCode)* Ask the server to look for the agent CLIs again now (its ~10 s cache), e.g. after a sign-in. */
+    async recheckAgents() {
+      const status = await tokenFetch('/api/agents/available?refresh=1');
+      if (status !== 200) throw new Error(`GET /api/agents/available?refresh=1 → HTTP ${status}`);
+    },
+    /** End every agent terminal (a fake agent CLI started by the launcher), so it takes no events. */
+    async endAgentTerminals() {
+      const ids = await page.evaluate(() => (window.__halugraph.store.getState().server?.terminals ?? []).filter((t) => t.kind === 'agent').map((t) => t.id));
+      for (const id of ids) await tokenFetch(`/api/terminals/${encodeURIComponent(id)}`, 'DELETE');
+    },
     async open() {
       await page.goto(hlgp.url);
       await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true, null, { timeout: 20_000 });
@@ -1175,7 +1341,11 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
   const [width, height] = size.split('x').map(Number);
   const dir = join(outDir, `${theme}-${size}`);
   mkdirSync(dir, { recursive: true });
-  const hlgp = await startProject({ uiDir, name: 'Neon Garden ✨' });
+  const world = fakeAgentWorld();
+  const hlgp = await startProject({ uiDir, name: 'Neon Garden ✨', extraPath: world.extraPath, env: world.env }).catch((e) => {
+    rmSync(world.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    throw e;
+  });
   const failures = [];
   const written = [];
   try {
@@ -1200,7 +1370,7 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
         if (m.type() === 'error') errors.push(`console: ${m.text()}`);
       });
       try {
-        await scene.run(makeScene({ page, hlgp, dir, index: i + 1, name: scene.name, errors, written }));
+        await scene.run(makeScene({ page, hlgp, world, dir, index: i + 1, name: scene.name, errors, written }));
       } catch (err) {
         failures.push(`${theme}-${size} ${scene.name}: ${err.message.split('\n')[0]}`);
         await page.screenshot({ path: join(dir, `${String(i + 1).padStart(2, '0')}-${scene.name}-FAILED.png`) }).catch(() => {});
@@ -1210,6 +1380,7 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
     }
   } finally {
     await hlgp.dispose();
+    rmSync(world.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); // Windows: a file may be let go a moment late
   }
   return { failures, written };
 }

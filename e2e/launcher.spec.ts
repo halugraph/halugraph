@@ -2,11 +2,21 @@
  * The agent launcher (spec §11 "Agent launcher") against the REAL server: which CLIs it found, Start →
  * a terminal tab running the agent → the agent says hello → connected; an outdated Codex shows the
  * update command; Manual shows the connect card; terminals off → only Manual, with the reason.
+ *
+ * *(OpenCode, spec §11.6)* With the fake `opencode` (e2e/fake-agents/: it refuses a bare prompt as the real one does,
+ * and without `--prompt` waits for a typed line): four options; before any Start the test asks the terminal's own
+ * shell where it finds `opencode` (the fake — a test never starts a real agent); no model set up in the test world
+ * (the server runs with the OpenCode guards, project.ts `worldEnv`) → plain `opencode`, the card says what to type,
+ * the test types it into the agent's tab → connected; with an `auth.json` in the world → `opencode --prompt "…"`;
+ * `0.0.55` (the archived Go `opencode`) → *Needs an update*, never started; a project without `opencode.json` → the
+ * card's hint names `halugraph init .`.
  */
-import { copyFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, startProject, test } from './fixtures';
+import { expect, opencodeAuthPath, startProject, test } from './fixtures';
+
+const PROMPT = 'Read AGENTS.md and strictly follow it.';
 
 async function ready(page: Page, url: string) {
   await page.goto(url);
@@ -49,7 +59,7 @@ test('the launcher shows the CLIs the server found (a real check, whatever is in
   await showPanel(page, 'agent');
   const launcher = page.locator('[data-tour="agent"]').getByTestId('agent-launcher');
   const group = launcher.getByRole('radiogroup', { name: 'Agent' });
-  for (const name of [/Claude Code/, /Codex/]) {
+  for (const name of [/Claude Code/, /Codex/, /OpenCode/]) {
     // the check settles into one of its final states (never stuck on "Checking…")
     await expect(group.getByRole('radio', { name })).toHaveAttribute('data-status', /^(ready|missing|outdated)$/, { timeout: 20_000 });
   }
@@ -216,13 +226,14 @@ test.describe('an outdated Codex', () => {
 });
 
 test.describe('no agent CLI installed', () => {
-  test.use({ fakeAgents: { claude: false, codex: false } });
+  test.use({ fakeAgents: { claude: false, codex: false, opencode: false } });
 
   test('install hints, a terminal to type them in, and the manual card', async ({ page, hlg }) => {
     await ready(page, hlg.url);
     const launcher = page.locator('[data-tour="welcome"]').getByTestId('agent-launcher');
     await expect(launcher.getByRole('radio', { name: /Claude Code/ })).toHaveAttribute('data-status', 'missing', SLOW);
     await expect(launcher.getByRole('radio', { name: /Codex/ })).toHaveAttribute('data-status', 'missing');
+    await expect(launcher.getByRole('radio', { name: /OpenCode/ })).toHaveAttribute('data-status', 'missing');
     const help = launcher.getByTestId('launcher-install');
     await expect(help).toContainText('Claude Code is not installed yet');
     await expect(help).toContainText('npm install -g @anthropic-ai/claude-code');
@@ -240,3 +251,176 @@ test.describe('no agent CLI installed', () => {
 async function showPanelWelcome(page: Page) {
   await page.evaluate(() => window.__halugraph!.workbench.showPanel('welcome'));
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// (OpenCode)
+// ---------------------------------------------------------------------------------------------------------
+
+/** A terminal tab's rendered text (xterm's DOM renderer). */
+function screenOf(page: Page, id: string) {
+  return page.locator(`[data-terminal-id="${id}"] .xterm-rows`);
+}
+
+/**
+ * Where the server's terminal shell finds `program`: opens a terminal tab (Ctrl+`), runs `command -v` there (the
+ * terminals run a POSIX shell on Linux / macOS and Git Bash on Windows, like terminal.spec.ts) and returns the line.
+ * A launch test checks this before Start: the launcher types `opencode` into such a shell, and it must be the fake.
+ */
+async function shellFinds(page: Page, program: string): Promise<string> {
+  await showPanelWelcome(page);
+  await page.locator('[data-tour="welcome"]').click({ position: { x: 5, y: 5 } });
+  const before = await page.evaluate(() => (window.__halugraph!.store.getState().server?.terminals ?? []).map((t) => t.id));
+  await page.keyboard.press('Control+Shift+Backquote');
+  let id = '';
+  await expect
+    .poll(async () => {
+      const now = await page.evaluate(() => (window.__halugraph!.store.getState().server?.terminals ?? []).filter((t) => t.kind === 'shell').map((t) => t.id));
+      id = now.find((t) => !before.includes(t)) ?? '';
+      return id;
+    }, SLOW)
+    .not.toBe('');
+  await expect(page.locator(`[data-terminal-id="${id}"] textarea`)).toBeFocused(SLOW);
+  await page.keyboard.type(`echo "found=[$(command -v ${program})]-$((40+2))"`);
+  await page.keyboard.press('Enter');
+  // the output line (the typed command line reads `…-$((40+2))`, never `…-42`)
+  const line = screenOf(page, id).locator('div').filter({ hasText: /found=\[.*\]-42/ });
+  await expect(line).toHaveCount(1, SLOW);
+  // xterm renders spaces as no-break spaces
+  return /found=\[(.*)\]-42/.exec(((await line.textContent()) ?? '').replace(/\s/g, ' '))![1];
+}
+
+/** The only agent terminal of `agent`, once the server lists it. */
+async function agentTerminal(page: Page, agent: string): Promise<string> {
+  await expect
+    .poll(() => page.evaluate((a) => (window.__halugraph!.store.getState().server?.terminals ?? []).filter((t) => t.kind === 'agent' && t.agent === a).length, agent), SLOW)
+    .toBe(1);
+  return page.evaluate((a) => window.__halugraph!.store.getState().server!.terminals!.find((t) => t.kind === 'agent' && t.agent === a)!.id, agent);
+}
+
+test.describe('(OpenCode) with the fake opencode on the server PATH, no model set up', () => {
+  test.use({ fakeAgents: {} });
+
+  test('Start OpenCode: plain `opencode` (no first prompt goes to a model), the card says what to type; typed into its tab → connected', async ({ page, hlg }) => {
+    await ready(page, hlg.url);
+    await showPanel(page, 'agent');
+    const agentPanel = page.locator('[data-tour="agent"]');
+    const launcher = agentPanel.getByTestId('agent-launcher');
+    // four options, in the launcher's order
+    await expect(launcher.getByRole('radio')).toHaveText([/^Claude Code/, /^Codex/, /^OpenCode/, /^Manual instructions/]);
+    const opencode = launcher.getByRole('radio', { name: /OpenCode/ });
+    await expect(opencode).toHaveAttribute('data-status', 'ready', SLOW);
+    await expect(opencode).toContainText('Ready · 1.18.34');
+    // Claude Code is ready too, so it stays preselected
+    await expect(launcher.getByRole('radio', { name: /Claude Code/ })).toHaveAttribute('aria-checked', 'true');
+
+    // the session's shell finds the fake (never a real OpenCode, which would talk to a model)
+    expect(await shellFinds(page, 'opencode')).toMatch(/fake agents\/opencode$/);
+
+    await showPanel(page, 'agent');
+    await opencode.click();
+    await expect(opencode).toHaveAttribute('aria-checked', 'true');
+    // the model note in the trust-note slot, and the no-model hint (no auth.json, no key in the test world)
+    const note = launcher.getByTestId('launcher-trust');
+    await expect(note).toContainText('Before the first start:');
+    await expect(note).toContainText('/connect');
+    await expect(note).toContainText('free trial model');
+    const hint = launcher.getByTestId('launcher-sign-in');
+    await expect(hint).toContainText('No model is set up for OpenCode yet');
+    await expect(hint).toContainText('opencode auth login');
+
+    await launcher.getByRole('button', { name: 'Start OpenCode' }).click();
+    // the launch line had no prompt: the fake logged no arguments (and refused nothing)
+    await expect.poll(() => hlg.fakeAgents!.launches(), SLOW).toEqual([{ agent: 'opencode', args: [], cwd: hlg.root }]);
+    const id = await agentTerminal(page, 'opencode');
+    await expect(screenOf(page, id)).toContainText('fake opencode: no first prompt — type it and press Enter', SLOW);
+    // the progress says what to type, with the prompt (the Welcome page shows the same launch)
+    const progress = page.locator('[data-tour="welcome"]').getByTestId('launcher-progress');
+    const typePrompt = progress.getByTestId('launcher-type-prompt');
+    await expect(typePrompt).toContainText('OpenCode started without the first prompt. Set up a model in it (type /connect), then type:');
+    await expect(typePrompt).toContainText(PROMPT);
+    await expect(progress).not.toHaveAttribute('data-phase', 'connected');
+
+    // the artist types the prompt into OpenCode's tab
+    await page.locator(`[data-terminal-id="${id}"] .xterm-screen`).click();
+    await expect(page.locator(`[data-terminal-id="${id}"] textarea`)).toBeFocused(SLOW);
+    await page.keyboard.type(PROMPT);
+    await page.keyboard.press('Enter');
+    await expect(screenOf(page, id)).toContainText(`fake opencode: prompt typed: ${PROMPT}`, SLOW);
+    await expect(progress).toHaveAttribute('data-phase', 'connected', SLOW);
+    await expect(progress).toContainText('OpenCode is connected');
+    await showPanel(page, 'agent');
+    await expect(agentPanel.getByTestId('agent-presence')).toContainText('Fake OpenCode is ready', SLOW);
+    await expect(page.getByTestId('status-start-agent')).toHaveCount(0);
+    expect(hlg.fakeAgents!.launches()).toHaveLength(1);
+  });
+
+  test('a project without opencode.json (made before OpenCode support): the card says so and names `halugraph init .`; Start stays possible', async ({ page, hlg }) => {
+    rmSync(join(hlg.root, 'opencode.json'));
+    await ready(page, hlg.url);
+    await showPanel(page, 'agent');
+    const launcher = page.locator('[data-tour="agent"]').getByTestId('agent-launcher');
+    const opencode = launcher.getByRole('radio', { name: /OpenCode/ });
+    await expect(opencode).toHaveAttribute('data-status', 'ready', SLOW);
+    await opencode.click();
+    const hint = launcher.getByTestId('launcher-sign-in');
+    await expect(hint).toContainText('This project has no opencode.json yet');
+    await expect(hint).toContainText('halugraph init .');
+    await expect(hint).toContainText('No model is set up for OpenCode yet');
+    await expect(launcher.getByRole('button', { name: 'Start OpenCode' })).toBeEnabled();
+    expect(hlg.fakeAgents!.launches()).toEqual([]);
+  });
+});
+
+test.describe('(OpenCode) with the fake opencode and a model set up', () => {
+  test.use({ fakeAgents: {} });
+
+  test('an auth.json in the world: the status bar starts `opencode --prompt "…"` → connected as Fake OpenCode', async ({ page, hlg }) => {
+    // what `opencode auth login` leaves (the world's XDG data folder; the launcher's model check reads it)
+    const auth = opencodeAuthPath(dirname(hlg.root));
+    mkdirSync(dirname(auth), { recursive: true });
+    writeFileSync(auth, '{"github-copilot":{"type":"oauth","refresh":"x"}}');
+    await ready(page, hlg.url);
+    await showPanel(page, 'agent');
+    const launcher = page.locator('[data-tour="agent"]').getByTestId('agent-launcher');
+    const opencode = launcher.getByRole('radio', { name: /OpenCode/ });
+    await expect(opencode).toHaveAttribute('data-status', 'ready', SLOW);
+    await opencode.click();
+    // a model is set up: no hint, the model note stays
+    await expect(launcher.getByTestId('launcher-trust')).toContainText('Before the first start:');
+    await expect(launcher.getByTestId('launcher-sign-in')).toHaveCount(0);
+
+    expect(await shellFinds(page, 'opencode')).toContain('fake agents');
+    await page.getByTestId('status-start-agent').click();
+    const menu = page.getByRole('menu', { name: 'Start agent' });
+    await expect(menu.getByRole('menuitem')).toHaveText([/^Claude Code/, /^Codex/, /^OpenCode/, /^Manual instructions/]);
+    const item = menu.getByRole('menuitem', { name: /OpenCode/ });
+    await expect(item).toContainText('Ready · 1.18.34', SLOW);
+    await item.click();
+    await expect(page.getByTestId('status-start-agent')).toContainText(/Starting OpenCode…/);
+    await expect(page.getByTestId('status-agent')).toContainText('Fake OpenCode', SLOW);
+    // `--prompt` and the prompt as two arguments: the fake would refuse a bare prompt (refused: true)
+    expect(hlg.fakeAgents!.launches()).toEqual([{ agent: 'opencode', args: ['--prompt', PROMPT], cwd: hlg.root }]);
+    const id = await agentTerminal(page, 'opencode');
+    await expect(screenOf(page, id)).toContainText(`fake opencode: started with: --prompt ${PROMPT}`, SLOW);
+    await expect(page.getByTestId('status-start-agent')).toHaveCount(0);
+  });
+});
+
+test.describe('(OpenCode) the archived Go opencode (0.0.55)', () => {
+  test.use({ fakeAgents: { opencode: '0.0.55' } });
+
+  test('Needs an update · 0.0.55: the outdated sentence and the install command, never started', async ({ page, hlg }) => {
+    await ready(page, hlg.url);
+    const launcher = page.locator('[data-tour="welcome"]').getByTestId('agent-launcher');
+    const opencode = launcher.getByRole('radio', { name: /OpenCode/ });
+    await expect(opencode).toHaveAttribute('data-status', 'outdated', SLOW);
+    await expect(opencode).toContainText('Needs an update · 0.0.55');
+    await expect(launcher.getByRole('radio', { name: /Claude Code/ })).toHaveAttribute('aria-checked', 'true');
+    await opencode.click();
+    const help = launcher.getByTestId('launcher-install');
+    await expect(help).toContainText('is an old or different program, or its installation did not finish: halugraph cannot use it.');
+    await expect(help).toContainText('npm i -g opencode-ai@latest');
+    await expect(launcher.getByRole('button', { name: /^Start / })).toHaveCount(0);
+    expect(hlg.fakeAgents!.launches()).toEqual([]);
+  });
+});

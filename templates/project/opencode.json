@@ -1,0 +1,101 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "halugraph": {
+      "type": "local",
+      "command": ["node", "tools/cmd/halugraph-mcp.mjs"],
+      "timeout": 600000,
+      "environment": { "HALUGRAPH_MCP_TOOL_TIMEOUT_SEC": "600" }
+    }
+  },
+  "shell": "bash",
+  "permission": {
+    "halugraph_*": "allow",
+    "bash": {
+      "*": "ask",
+      "tools/cmd/halugraph-client *": "allow",
+      "./tools/cmd/halugraph-client *": "allow",
+      "python3 tools/cmd/halugraph-client *": "allow",
+      "python tools/cmd/halugraph-client *": "allow",
+      "tools/cmd/halugraph-client.cmd *": "allow",
+      "./tools/cmd/halugraph-client.cmd *": "allow",
+      "npm install *": "allow",
+      "npm ci *": "allow",
+      "npm run *": "allow",
+      "npm exec *": "allow",
+      "npx vite *": "allow",
+      "node *": "allow",
+      "cd *": "allow",
+      "mkdir *": "allow",
+      "cp *": "allow",
+      "rsync *": "allow",
+      "diff *": "allow",
+      "ls *": "allow",
+      "cat *": "allow",
+      "head *": "allow",
+      "tail *": "allow",
+      "wc *": "allow",
+      "find *": "allow",
+      "grep *": "allow",
+      "command -v *": "allow",
+      "tee *": "allow",
+      "test *": "allow",
+      "pwd": "allow",
+      "git status *": "allow",
+      "git diff *": "allow",
+      "git log *": "allow",
+      "git show *": "allow",
+      "echo *": "allow",
+      "printf *": "allow",
+      "which *": "allow",
+      "uname *": "allow",
+      "sort *": "allow",
+      "uniq *": "allow",
+      "basename *": "allow",
+      "dirname *": "allow",
+      "realpath *": "allow",
+      "stat *": "allow",
+      "file *": "allow",
+      "du *": "allow",
+      "rg *": "allow",
+      "true": "allow"
+    },
+    "edit": {
+      "*": "ask",
+      "agents/*": "allow",
+      "graphs/*": "allow",
+      "nodes/*": "allow",
+      "agents/compiles/????????-??????/input/*": "deny",
+      "agents/compiles/????????-??????-?/input/*": "deny",
+      "agents/compiles/????????-??????-??/input/*": "deny",
+      "agents/compiles/????????-??????/compile.json": "deny",
+      "agents/compiles/????????-??????-?/compile.json": "deny",
+      "agents/compiles/????????-??????-??/compile.json": "deny",
+      "assets/*": "deny"
+    },
+    "webfetch": "ask",
+    "websearch": "ask"
+  },
+  "agent": {
+    "explore": {
+      "permission": {
+        "*": "deny",
+        "read": { "*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example": "allow" },
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow"
+      }
+    },
+    "general": {
+      "permission": {
+        "halugraph_*": "deny",
+        "bash": { "*halugraph-client*": "deny" }
+      }
+    },
+    "plan": {
+      "permission": {
+        "edit": { "*": "deny", ".opencode/plans/*.md": "allow" }
+      }
+    }
+  }
+}

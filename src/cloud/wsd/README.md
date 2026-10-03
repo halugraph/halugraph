@@ -200,6 +200,16 @@ names up first (`core.test.ts`); `firewall_check`'s rows through the client, the
 the first install, a hanging first lookup not holding the socket up (`server.test.ts`); the optional caps of
 `ensure_workspace` (`protocol.test.ts`).
 
+*(OpenCode)* The workspace image and the process backend (spec §13.4, §13.9, §13.11; each mutation-checked):
+`workspaceImage.test.ts` — `OPENCODE_VERSION` is one of `OPENCODE_CHECKED_VERSIONS` (`src/server/terminal/agents.ts`:
+a newer OpenCode needs a passing opt-in run before the pin moves), `opencode-ai` in the agents' `npm install` without
+`--ignore-scripts`, the agents' step run under bash against fake `npm` / `claude` / `codex` / `opencode` (only exactly
+the pin passes — not `v<pin>`, a 0.x, the placeholder of an install without its script or a failing exit — and the
+probe's throw-away `HOME` is gone afterwards), `OPENCODE_DISABLE_AUTOUPDATE=1` in the final `ENV`;
+`scripts/deploy-blocks.test.ts` — release.sh's smoke prints `opencode <version>` and `opencode autoupdate: off` and
+stops the release without them; `local.test.ts` — the OpenCode guards (`WORKSPACE_ENV_PASSTHROUGH`) reach a
+workspace, never a job, and a model sign-in (`*_API_KEY`, `OPENCODE_AUTH_CONTENT`) reaches neither.
+
 **Opt-in real suites** (spec §13.11; ornio only, run by the operator with the owner's approval). Each skips with
 the reason in its title otherwise ("not in the docker group", "not root"):
 

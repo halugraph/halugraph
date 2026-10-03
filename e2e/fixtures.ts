@@ -18,7 +18,7 @@ import { test as base, expect } from '@playwright/test';
 import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, startProject, uiLoadProblem, type FailedRequest, type FakeAgentsOptions, type HlgProject } from './project';
 
 export type { ClientResult, FakeAgentsOptions, LaunchRecord, HlgApi, HlgProject } from './project';
-export { TUTORIAL_STORAGE_KEY, startProject } from './project';
+export { TUTORIAL_STORAGE_KEY, opencodeAuthPath, startProject } from './project';
 
 export interface HlgOptions {
   /**
@@ -28,10 +28,11 @@ export interface HlgOptions {
    */
   tutorialInvitation: boolean;
   /**
-   * *(M5)* Fake `claude` / `codex` CLIs on the server's PATH for the agent launcher (default null: none —
-   * the machine's real PATH). `test.use({ fakeAgents: {} })` installs both (default versions);
-   * `{ claude: false }` leaves Claude Code missing; `{ codex: '0.1.2504251709' }` is the obsolete Codex.
-   * Launches are logged: `hlg.fakeAgents!.launches()`.
+   * *(M5)* Fake `claude` / `codex` / *(OpenCode)* `opencode` CLIs on the server's PATH for the agent launcher
+   * (default null: none — the machine's real PATH). `test.use({ fakeAgents: {} })` installs all three (default
+   * versions); `{ claude: false }` leaves Claude Code missing; `{ codex: '0.1.2504251709' }` is the obsolete Codex;
+   * `{ opencode: '0.0.55' }` the archived Go `opencode`. Launches are logged: `hlg.fakeAgents!.launches()`.
+   * Every server runs with the OpenCode guards and no model set up (project.ts `worldEnv`, `opencodeAuthPath`).
    */
   fakeAgents: FakeAgentsOptions | null;
   /**

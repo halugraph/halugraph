@@ -5,7 +5,7 @@
 halugraph is a visual, node-based environment — in the spirit of VVVV and plugdata — for building
 *vibe-coded* web applications. You place nodes (Slider, Oscillator, Shader, Image, File, Math, DAC, …),
 wire them together and describe in plain words what each node should do. An AI coding agent
-(Claude Code or Codex) running next to halugraph — in a terminal tab of the app — reads your graph and generates a real single-page application
+(Claude Code, Codex or OpenCode) running next to halugraph — in a terminal tab of the app — reads your graph and generates a real single-page application
 (Vite), which you try instantly in the built-in preview.
 
 It is made for artists: the graph is the program, the node **action** text is the source code, and the
@@ -13,9 +13,10 @@ agent replaces the compiler.
 
 ```
  ┌────────────┐   wires + actions    ┌───────────────┐   events (wait)    ┌──────────────┐
- │  you, in   │ ───────────────────▶ │   halugraph   │ ◀────────────────▶ │  Claude Code │
- │  the web UI│ ◀─── preview, errors,│    server     │  MCP tools, or the │  or Codex    │
- └────────────┘      dialogs, status └───────────────┘  halugraph-client  │  (compiler)  │
+ │  you, in   │ ───────────────────▶ │   halugraph   │ ◀────────────────▶ │  Claude Code,│
+ │  the web UI│ ◀─── preview, errors,│    server     │  MCP tools, or the │  Codex or    │
+ └────────────┘      dialogs, status └───────────────┘  halugraph-client  │  OpenCode    │
+                                                                          │  (compiler)  │
                                                                           └──────────────┘
                                         │ git commit on save   │ agents/compiles/<ts>/…
 ```
@@ -46,15 +47,17 @@ agent replaces the compiler.
   create node types in the node type editor.
 * **Save** (Ctrl+S) — every save is a git commit, listed in History.
 * **Start the agent** from the app: the *Start the compiler agent* card (Agent panel, Welcome, Preview;
-  **Start agent** in the status bar) picks **Claude Code** or **Codex**, shows whether it is installed (and how to install or update it), and runs
+  **Start agent** in the status bar) picks **Claude Code**, **Codex** or **OpenCode**, shows whether it is installed (and how to install or update it), and runs
   it in a terminal tab with *Read AGENTS.md and strictly follow it.* — answer its one-time "trust this
-  folder" question there. Or follow the manual instructions in a terminal of your own.
+  folder" question there (OpenCode asks none, but needs a model: until halugraph sees one, it starts OpenCode
+  without that first prompt and says what to type). Or follow the manual instructions in a terminal of your own.
 * **Terminal tabs** (`` Ctrl+` ``, `` Ctrl+Shift+` `` for another): real shells in the project folder
   (your login shell; Git Bash or PowerShell on Windows) that survive a page reload, follow the theme and
   have find, links and copy / paste. Inside a terminal every key goes to the shell. They are on only when
   halugraph listens on this machine (`--no-terminal` turns them off).
 * **The agent uses halugraph's own tools.** Every new project comes with an MCP server (`.mcp.json`, and
-  the same in `.codex/config.toml`): once you trust the folder, Claude Code and Codex call halugraph
+  the same in `.codex/config.toml` and `opencode.json`): once you trust the folder, Claude Code and Codex
+  (OpenCode at once) call halugraph
   directly — waiting for your compiles, asking you questions in the UI, *looking* at your reference
   sketches and screenshots. The Agent panel, Welcome and the status bar say whether it is connected
   *via MCP* or *via the command-line client* (`tools/cmd/halugraph-client`, which keeps working as the
@@ -85,14 +88,16 @@ npm install && npm run build
 node bin/halugraph.js ~/art/my-first-app        # initializes the folder and opens the UI
 ```
 
-In the UI, pick **Claude Code** or **Codex** on the Welcome page (or in the Agent panel) and press **Start Claude
-Code** / **Start Codex** (or use **Start agent** in the status bar): a terminal tab opens and runs the agent with *Read AGENTS.md and strictly follow it.* The first time, it asks
+In the UI, pick **Claude Code**, **Codex** or **OpenCode** on the Welcome page (or in the Agent panel) and press **Start Claude
+Code** / **Start Codex** / **Start OpenCode** (or use **Start agent** in the status bar): a terminal tab opens and runs the agent with *Read AGENTS.md and strictly follow it.* The first time, it asks
 whether you trust the folder — select **Yes, I trust this folder** with the arrow keys before `Enter` (Codex: *1.
-Trust and continue*) — that also switches on halugraph's MCP tools for the agent. Prefer your own terminal? The
-same works by hand:
+Trust and continue*) — that also switches on halugraph's MCP tools for the agent. OpenCode asks nothing (it reads
+the project's `opencode.json`) but needs a model: set one up with `/connect` in OpenCode (or `opencode auth login`);
+until halugraph sees one, it starts OpenCode without the first prompt — nothing goes to OpenCode's free trial model
+by accident — and the card says what to type. Prefer your own terminal? The same works by hand:
 
 ```bash
-cd ~/art/my-first-app && claude          # or: codex
+cd ~/art/my-first-app && claude          # or: codex, opencode
 > Read AGENTS.md and strictly follow it.
 ```
 
@@ -103,8 +108,8 @@ appears in the Preview panel and at `http://127.0.0.1:4748/preview/latest/`.
 
 ### On Windows
 
-You need **Node.js 22** or newer, **Git for Windows** (it brings Git Bash — Claude Code runs its commands
-there, so install it even if you use PowerShell) and **Python 3.8** or newer from python.org (tick *Add
+You need **Node.js 22** or newer, **Git for Windows** (it brings Git Bash — Claude Code and OpenCode run
+their commands there, so install it even if you use PowerShell) and **Python 3.8** or newer from python.org (tick *Add
 python.exe to PATH*; the `python3` that opens the Microsoft Store is not needed — halugraph's agent client
 finds a working python by itself, or set `HALUGRAPH_PYTHON`). In Command Prompt:
 
@@ -122,7 +127,7 @@ npm.cmd install; npm.cmd run build
 ```
 
 (`node bin/halugraph.js <folder>` works in every shell, Git Bash included.) **Start agent** in the UI runs
-Claude Code or Codex in a terminal tab (Git Bash when installed, else PowerShell). For your own window,
+Claude Code, Codex or OpenCode in a terminal tab (Git Bash when installed, else PowerShell). For your own window,
 halugraph prints the command that starts the agent in *your* shell, for example `Start your agent (PowerShell):  Set-Location
 -LiteralPath 'C:\Users\you\art\my-first-app'; claude`, and the launcher's *Manual instructions* offer the
 same for PowerShell, Command Prompt and Git Bash. Start `claude` there and say *Read AGENTS.md and strictly follow
@@ -157,12 +162,13 @@ process/       compile.md & friends — the procedures the agent follows
 tools/         cmd/halugraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell), cmd/halugraph-mcp.mjs
                (halugraph's MCP server for the agent, Node) + doc/ for both
 util/          runtime files (unix socket, instance info)
-AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it; Codex reads it natively)
+AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it; Codex and OpenCode read it natively)
 README.md      what the project is, for people opening the folder
 .mcp.json      tells Claude Code to start halugraph's MCP server (tools/cmd/halugraph-mcp.mjs)
 .claude/       pre-approved permissions for the agent (incl. halugraph's MCP tools)
 .codex/        Codex settings: sandbox, a rule that lets the agent client reach halugraph, the MCP server
-.gitignore     keeps node_modules, builds and runtime files out of git
+opencode.json  OpenCode settings: the MCP server, Git Bash for its commands, what it may do without asking
+.gitignore     keeps node_modules, builds, runtime files and OpenCode's plans (.opencode/plans/) out of git
 .gitattributes keeps text files LF (also on Windows) and attachments binary
 ```
 

@@ -9,25 +9,32 @@ explain every node.
 
 ## Which AI does halugraph use?
 
-The agent is **Claude Code** (Anthropic) or **Codex** (OpenAI), with your own account. halugraph starts
-it for you in a terminal tab (**Start agent**), or you run it yourself in the project folder
-([more](terminal-and-agents.md#start-the-agent)). halugraph never talks to an AI service directly: it
-hands work to the agent through its own tools on your computer — over MCP, the tool connection built
-into these agents, or a small command-line tool — and the agent writes files in your project.
+The agent is **Claude Code** (Anthropic), **Codex** (OpenAI) or **OpenCode** (open source, for many AI
+providers), with your own account. halugraph starts it for you in a terminal tab (**Start agent**), or you
+run it yourself in the project folder ([more](terminal-and-agents.md#start-the-agent)). halugraph never talks
+to an AI service directly: it hands work to the agent through its own tools on your computer — over MCP, the
+tool connection built into these agents, or a small command-line tool — and the agent writes files in your
+project.
+
+OpenCode works with the provider you choose — GitHub Copilot, ChatGPT, or an API key of Anthropic, OpenAI,
+OpenRouter and others. Without a model of yours it quietly uses a free trial model of OpenCode Zen, whose
+makers say they collect feedback with it; so halugraph starts OpenCode without the first prompt until you have
+set up a model ([more](terminal-and-agents.md#opencode-set-up-a-model-first)).
 
 ## Is my work sent anywhere?
 
 halugraph runs on your computer and only listens on `127.0.0.1` (your machine) by default. The agent
-(Claude Code or Codex) sends what it reads — your graphs, node types, the generated code — to its AI service to
-do its work, like any use of Claude Code or Codex. The apps you build are static files on your disk.
+(Claude Code, Codex or OpenCode) sends what it reads — your graphs, node types, the generated code — to its AI
+service to do its work (OpenCode: to the provider you chose), like any use of these agents. The apps you build
+are static files on your disk.
 
 ## What is MCP? Do I have to set it up?
 
 MCP (the *Model Context Protocol*) is the standard way AI agents use the tools of another program.
 halugraph offers its tools — wait for your compiles, ask you a question, report progress and problems,
-look at the pictures you attached — to Claude Code and Codex over MCP. You set up nothing: every new
-project carries the settings, and the agent picks them up once you trusted the project folder (the
-one question it asks the first time). The Agent panel then says *Connected via MCP*. Without it the
+look at the pictures you attached — to Claude Code, Codex and OpenCode over MCP. You set up nothing: every
+new project carries the settings, and the agent picks them up once you trusted the project folder (the
+one question it asks the first time; OpenCode asks none and reads them at once). The Agent panel then says *Connected via MCP*. Without it the
 agent uses a small command-line tool and says *Connected via the command-line client* — that works the
 same. See [Connected via MCP](agent.md#connected-via-mcp).
 
@@ -120,7 +127,7 @@ file reads almost like a description of the patch.
 ## Does it work on Windows?
 
 Yes — natively on Windows 10 and 11, from PowerShell, Command Prompt or Git Bash. You need Git for
-Windows (Claude Code runs its commands in its Git Bash) and Python; the Agent panel writes the commands
+Windows (Claude Code and OpenCode run their commands in its Git Bash) and Python; the Agent panel writes the commands
 for the shell you pick. See [Getting started › Windows](getting-started.md#windows) and the
 [Windows troubleshooting](troubleshooting.md#windows).
 
@@ -137,8 +144,8 @@ OneDrive or Dropbox between computers; use git.
 
 ## Can I use a different agent than Claude Code?
 
-Yes: **Codex** is built in — pick it in **Start agent** ([more](terminal-and-agents.md#claude-code-or-codex)).
-Beyond those two, the protocol is open — any agent that can run shell commands, follow `AGENTS.md` and
+Yes: **Codex** and **OpenCode** are built in — pick one in **Start agent**
+([more](terminal-and-agents.md#claude-code-codex-or-opencode)). Beyond those three, the protocol is open — any agent that can run shell commands, follow `AGENTS.md` and
 use `tools/cmd/halugraph-client` can compile graphs; start it yourself in the project folder. An agent
 that supports MCP can use halugraph's MCP server instead: configure it to start
 `node tools/cmd/halugraph-mcp.mjs` in the project folder (that is all the project's `.mcp.json` says).

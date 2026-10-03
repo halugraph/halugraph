@@ -59,8 +59,10 @@ const manualOnly = (s: Pick<StoreView, 'server'>) => !terminalsOf(s.server?.proj
 /** *(M7)* Behind the cloud gateway (`ProjectInfo.hosted`). */
 const isHosted = (s: Pick<StoreView, 'server'>) => hostedOf(s.server?.project) !== null;
 /** *(M7, spec §13.6 item 3)* "run this in a terminal tab (Ctrl+Shift+`)" with the POSIX line. */
-/** *(M7, spec §13.4)* Codex by hand in a workspace: the same flag the launcher adds. */
-const HOSTED_CODEX_HINT = `Using Codex? Run \`${HOSTED_CODEX_LINE}\` instead of \`claude\`.`;
+/** *(M7, spec §13.4)* Codex by hand in a workspace: the same flag the launcher adds. *(OpenCode)* plain `opencode` (no sandbox flag). */
+const HOSTED_CODEX_HINT = `Using Codex? Run \`${HOSTED_CODEX_LINE}\` instead of \`claude\`. Using OpenCode? Run \`opencode\` instead of \`claude\`.`;
+/** *(OpenCode)* The three agents of the launcher. */
+const AGENTS = '**Claude Code**, **Codex** or **OpenCode**';
 
 function hostedRunLine(s: Pick<StoreView, 'server'>, lead: string): string {
   return `${lead} (${formatKeybinding('Ctrl+Shift+`', IS_MAC)}):\n\n\`\`\`\n${startAgentCommand('posix', s.server?.project.root)}\n\`\`\``;
@@ -318,24 +320,28 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       if (isHosted(s)) {
         const launcher = terminalsOf(s.server?.project).available;
         return (
-          'The compiler is an AI coding agent — **Claude Code** or **Codex** — running in your workspace.\n\n' +
+          `The compiler is an AI coding agent — ${AGENTS} — running in your workspace.\n\n` +
           (launcher
             ? 'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ' +
               `*${AGENT_PROMPT}*\n\n${hostedRunLine(s, 'Or run this in a terminal tab')}\n\nthen tell it the same. ${HOSTED_CODEX_HINT}\n\n`
             : `${hostedRunLine(s, 'Run this in a terminal tab')}\n\nthen tell it: *${AGENT_PROMPT}* ${HOSTED_CODEX_HINT}\n\n`) +
-          '**The first time only**, it asks you to log in to your Claude (or ChatGPT) account and whether you trust this folder — ' +
+          '**The first time only**, Claude Code and Codex ask you to log in to your Claude (or ChatGPT) account and whether you trust this folder — ' +
           'it is your project, so choose yes.\n\n' +
+          // *(OpenCode, spec §11.6)* no trust question: its first-time note is about the model
+          'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.\n\n' +
           'This step goes on by itself once the agent is connected — or press Next and connect it later.'
         );
       }
       // *(M5, spec §11)* with terminals the Agent panel's launcher starts it in a terminal tab
       if (terminalsOf(s.server?.project).available) {
         return (
-          'The compiler is an AI coding agent — **Claude Code** or **Codex** — running in your project folder.\n\n' +
+          `The compiler is an AI coding agent — ${AGENTS} — running in your project folder.\n\n` +
           'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ' +
           `*${AGENT_PROMPT}*\n\n` +
-          '**The first time only**, it asks whether you trust this folder. It is your project, so choose yes in that tab ' +
+          '**The first time only**, Claude Code and Codex ask whether you trust this folder. It is your project, so choose yes in that tab ' +
           '(the Agent panel shows the exact words).\n\n' +
+          // *(OpenCode, spec §11.6)* no trust question: its first-time note is about the model
+          'OpenCode asks nothing, but it needs a model: set one up in it with /connect (the Agent panel says how).\n\n' +
           'This step goes on by itself once the agent is connected — or press Next and connect it later.'
         );
       }
@@ -347,6 +353,8 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
         `${root ? `${cdCommand(shell, root)}\n` : ''}claude\n` +
         '```\n\n' +
         `then tell it: *${AGENT_PROMPT}*\n\n` +
+        // *(OpenCode, review)* by hand nothing holds the first prompt back (the launcher does, spec §11.6)
+        'Using Codex or OpenCode? Run `codex` or `opencode` instead of `claude`. OpenCode needs a model first: type `/connect` in it (or run `opencode auth login`) before you tell it the sentence.\n\n' +
         'This step goes on by itself once the agent is connected — or press Next and connect it later.'
       );
     },

@@ -244,8 +244,21 @@ describe('childEnv', () => {
   it('keeps only allow-listed variables plus the given ones', () => {
     expect(childEnv({ PATH: '/bin', LANG: 'C.UTF-8', HALUGRAPH_DEV_SESSION_KEY: 's', GITHUB_TOKEN: 't', AWS_SECRET_ACCESS_KEY: 'a', HALUGRAPH_AGENT_PATH: '/f' }, { HOME: '/h' })).toEqual({ PATH: '/bin', LANG: 'C.UTF-8', HOME: '/h' });
   });
-  it('workspaces also get the agent-finding variables of e2e/fake-agents, and only those', () => {
-    expect([...WORKSPACE_ENV_PASSTHROUGH].sort()).toEqual(['HALUGRAPH_AGENT_PATH', 'HLG_FAKE_AGENT_LOG', 'HLG_FAKE_CLAUDE_VERSION', 'HLG_FAKE_CODEX_VERSION', 'HLG_FAKE_NODE']);
+  it('workspaces also get the agent-finding variables of e2e/fake-agents and the OpenCode guards (spec §11.9), and only those', () => {
+    expect([...WORKSPACE_ENV_PASSTHROUGH].sort()).toEqual([
+      'HALUGRAPH_AGENT_PATH',
+      'HLG_FAKE_AGENT_LOG',
+      'HLG_FAKE_CLAUDE_VERSION',
+      'HLG_FAKE_CODEX_VERSION',
+      'HLG_FAKE_NODE',
+      'HLG_FAKE_OPENCODE_VERSION',
+      'OPENCODE_CONFIG_CONTENT',
+      'OPENCODE_DISABLE_AUTOUPDATE',
+      'OPENCODE_DISABLE_MODELS_FETCH',
+    ]);
+    // (OpenCode) a model sign-in of the gateway's environment never reaches a workspace
+    const signIns = { ANTHROPIC_API_KEY: 'sk-a', OPENAI_API_KEY: 'sk-o', OPENCODE_AUTH_CONTENT: '{"x":{}}', OPENCODE_CONFIG: '/c.json' };
+    expect(childEnv({ PATH: '/bin', ...signIns, OPENCODE_DISABLE_AUTOUPDATE: '1' }, { HOME: '/h' }, WORKSPACE_ENV_PASSTHROUGH)).toEqual({ PATH: '/bin', OPENCODE_DISABLE_AUTOUPDATE: '1', HOME: '/h' });
     const base = { PATH: '/bin', HALUGRAPH_AGENT_PATH: '/fake agents', HLG_FAKE_NODE: '/n', HLG_FAKE_AGENT_LOG: '/l', HLG_FAKE_CLAUDE_VERSION: '9', HALUGRAPH_DEV_SESSION_KEY: 's', HALUGRAPH_HOME: '/gw' };
     expect(childEnv(base, { HOME: '/h' }, WORKSPACE_ENV_PASSTHROUGH)).toEqual({ PATH: '/bin', HALUGRAPH_AGENT_PATH: '/fake agents', HLG_FAKE_NODE: '/n', HLG_FAKE_AGENT_LOG: '/l', HLG_FAKE_CLAUDE_VERSION: '9', HOME: '/h' });
   });
@@ -286,14 +299,24 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
     expect(environ).toContain(`HOME=${path.join(dir, 'data dir ä', 'homes', '7')}`);
   });
 
-  it.skipIf(!LINUX)('Linux: a workspace gets HALUGRAPH_AGENT_PATH and the fake agents’ variables (e2e), a job does not', async () => {
-    const fake = { HALUGRAPH_AGENT_PATH: path.join(dir, 'fake agents'), HLG_FAKE_NODE: process.execPath, HLG_FAKE_AGENT_LOG: path.join(dir, 'fake agents', 'launches.jsonl'), HLG_FAKE_CODEX_VERSION: 'codex-cli 9.9.9' };
-    const w = await make({ env: { ...process.env, ...fake, HALUGRAPH_DEV_SESSION_KEY: 'secret-session-key', HALUGRAPH_SOMETHING: 'not passed' } });
+  it.skipIf(!LINUX)('Linux: a workspace gets HALUGRAPH_AGENT_PATH, the fake agents’ variables (e2e) and the OpenCode guards, a job does not', async () => {
+    const fake = {
+      HALUGRAPH_AGENT_PATH: path.join(dir, 'fake agents'),
+      HLG_FAKE_NODE: process.execPath,
+      HLG_FAKE_AGENT_LOG: path.join(dir, 'fake agents', 'launches.jsonl'),
+      HLG_FAKE_CODEX_VERSION: 'codex-cli 9.9.9',
+      HLG_FAKE_OPENCODE_VERSION: '1.99.0',
+      // (OpenCode, spec §11.9) a real `opencode` reached by mistake neither talks to OpenCode Zen nor updates itself
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      OPENCODE_DISABLE_MODELS_FETCH: '1',
+      OPENCODE_CONFIG_CONTENT: '{"disabled_providers":["opencode"]}',
+    };
+    const w = await make({ env: { ...process.env, ...fake, HALUGRAPH_DEV_SESSION_KEY: 'secret-session-key', HALUGRAPH_SOMETHING: 'not passed', HLG_TEST_SIGN_IN_API_KEY: 'sk-not-passed', OPENCODE_AUTH_CONTENT: 'auth-not-passed' } });
     await w.ensureWorkspace(ensureReq());
     const [pid] = pidsMentioning(path.join(dir, 'data dir ä', 'run', '7', 'workspace.key'));
     const environ = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
     for (const [k, v] of Object.entries(fake)) expect(environ).toContain(`${k}=${v}`);
-    expect(environ.join('\n')).not.toMatch(/HALUGRAPH_SOMETHING|secret-session-key/);
+    expect(environ.join('\n')).not.toMatch(/HALUGRAPH_SOMETHING|secret-session-key|sk-not-passed|auth-not-passed/);
     const r = await w.job({ user: 7, seq: 7, kind: 'push', installationId: 5, repoId: 6, fullName: 'owner/repo', branch: 'main', userToken: 'user-token-ok' }, Readable.from([Buffer.from('B')]));
     expect(r.outcome.ok).toBe(true);
     const [rec] = jobRecords();

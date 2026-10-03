@@ -101,6 +101,17 @@ describe('AgentConnectCard', () => {
     expect(screen.getByTestId('agent-connect-codex')).toHaveTextContent('Using Codex? Run codex instead.');
   });
 
+  it('(OpenCode) says how to use OpenCode instead, after the Codex line', () => {
+    wrap(<AgentConnectCard />);
+    const opencode = screen.getByTestId('agent-connect-opencode');
+    // (review) by hand nothing holds the first prompt back (the launcher does, spec §11.6): set up a model first
+    expect(opencode).toHaveTextContent(/^Using OpenCode\? Run opencode instead\. It needs a model first: type \/connect in it \(or run opencode auth login\) before you tell it the sentence\.$/);
+    expect(within(opencode).getByText('opencode').tagName).toBe('CODE');
+    expect(within(opencode).getByText('/connect').tagName).toBe('CODE');
+    expect(within(opencode).getByText('opencode auth login').tagName).toBe('CODE');
+    expect(screen.getByTestId('agent-connect-codex').compareDocumentPosition(opencode) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('*(M5)* embedded (inside the launcher): no frame, no title, the steps stay', async () => {
     const user = userEvent.setup();
     wrap(<AgentConnectCard embedded />);
@@ -210,6 +221,16 @@ describe('AgentConnectCard — in the cloud (M7, spec §13.6 item 3)', () => {
     const codex = screen.getByTestId('agent-connect-codex');
     expect(codex).toHaveTextContent('Using Codex? Run codex --sandbox danger-full-access instead of claude.');
     expect(within(codex).getByText('codex --sandbox danger-full-access').tagName).toBe('CODE');
+  });
+
+  it('(OpenCode) by hand in the cloud: plain `opencode` (it has no sandbox flag; the container is the sandbox)', async () => {
+    await hostedServer();
+    wrap(<AgentConnectCard />);
+    const opencode = screen.getByTestId('agent-connect-opencode');
+    // (review) the sign-in first (a browser sign-in cannot call back from a workspace: the device code of auth login)
+    expect(opencode).toHaveTextContent(/^Using OpenCode\? Run opencode instead of claude\. It needs a model first: run opencode auth login in a terminal tab before you tell it the sentence\.$/);
+    expect(within(opencode).getByText('opencode').tagName).toBe('CODE');
+    expect(within(opencode).getByText('opencode auth login').tagName).toBe('CODE');
   });
 
   it('opens a terminal tab from the card', async () => {

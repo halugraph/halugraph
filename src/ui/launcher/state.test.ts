@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { TERMINAL_TOKEN_HEADER, TERMINAL_TOKEN_META } from '../../shared/api';
-import type { AgentCliInfo, TerminalInfo } from '../../shared/types';
+import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
@@ -9,7 +9,7 @@ import { flushPromises, makeProject, makeServerState } from '../test/fixtures';
 import { LAUNCHER_KEY, launchPhase, loadChoice, saveChoice } from './model';
 import { resetTerminalsForTests, setTerminalDepsForTests, useTerminalUi } from '../terminal/terminals';
 import { ApiRequestError } from '../api/client';
-import type { AgentLaunchRequest } from '../../shared/api';
+import type { AgentLaunchRequest, AgentLaunchResponse } from '../../shared/api';
 import {
   AGENTS_FRESH_MS,
   dismissLaunch,
@@ -27,7 +27,7 @@ import {
 } from './state';
 
 const initial = useStore.getState();
-const cli = (id: 'claude' | 'codex', patch: Partial<AgentCliInfo> = {}): AgentCliInfo => ({ id, found: true, version: '1.0.0', ...patch });
+const cli = (id: AgentCli, patch: Partial<AgentCliInfo> = {}): AgentCliInfo => ({ id, found: true, version: '1.0.0', ...patch });
 const term = (id: string, patch: Partial<TerminalInfo> = {}): TerminalInfo => ({
   id,
   title: id,
@@ -47,7 +47,7 @@ function withTerminals(patch: Parameters<typeof makeServerState>[0] = {}) {
 }
 
 /** The terminal feature's launch request (`POST /api/agents/launch`), faked: resolves the next terminal or fails. */
-function fakeLaunch(answer: (req: AgentLaunchRequest) => Promise<{ terminal: TerminalInfo }> = (req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent }) })) {
+function fakeLaunch(answer: (req: AgentLaunchRequest) => Promise<AgentLaunchResponse> = (req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent }) })) {
   const launchAgent = vi.fn(answer);
   setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
   return launchAgent;
@@ -123,6 +123,12 @@ describe('refreshAgents', () => {
     expect(s.error).toBeNull();
     expect(s.fetchedAt).not.toBeNull();
   });
+  it('(OpenCode) keeps the three CLIs in launcher order', async () => {
+    setLauncherFetchForTests(() => ok({ agents: [cli('opencode', { firstPrompt: false }), cli('codex'), cli('claude')] }));
+    await refreshAgents();
+    expect(useLauncher.getState().agents?.map((a) => a.id)).toEqual(['claude', 'codex', 'opencode']);
+    expect(useLauncher.getState().agents?.[2].firstPrompt).toBe(false);
+  });
   it('concurrent refreshes share one request', async () => {
     const f = vi.fn(() => ok({ agents: [] }));
     setLauncherFetchForTests(f);
@@ -177,7 +183,7 @@ describe('refreshAgents', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     await p;
     expect(useLauncher.getState().loading).toBe(false);
-    expect(useLauncher.getState().error).toMatch(/took too long/);
+    expect(useLauncher.getState().error).toBe('Checking for the agents took too long.');
   });
 });
 
@@ -266,6 +272,64 @@ describe('startAgent', () => {
     const { pending } = useLauncher.getState();
     const phase = launchPhase(pending, useStore.getState().server?.terminals, useStore.getState().server?.agent, Date.now());
     expect(phase.phase === 'starting' && phase.terminal.id).toBe('t-mine');
+  });
+  it('(OpenCode) a launch without the first prompt (no model set up) is recorded, so the progress says what to type', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(50_000);
+    setLauncherFetchForTests(() => ok({ agents: [cli('claude'), cli('opencode', { firstPrompt: false })] }));
+    await refreshAgents();
+    fakeLaunch((req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent }), firstPrompt: false as const }));
+    await startAgent('opencode');
+    expect(useLauncher.getState().pending).toMatchObject({ agent: 'opencode', firstPrompt: false, terminalId: 't-new' });
+  });
+  it('(OpenCode) with a model set up, nothing is recorded (the launch line has the prompt)', async () => {
+    setLauncherFetchForTests(() => ok({ agents: [cli('opencode')] }));
+    await refreshAgents();
+    await startAgent('opencode');
+    expect(useLauncher.getState().pending).not.toHaveProperty('firstPrompt');
+  });
+  it('(OpenCode) a model set up just before Start (the server checks again at launch): the re-check after the launch drops the "type the prompt"', async () => {
+    let model = false;
+    const urls: string[] = [];
+    setLauncherFetchForTests((url) => {
+      urls.push(url);
+      return ok({ agents: [cli('opencode', model ? {} : { firstPrompt: false })] });
+    });
+    await refreshAgents();
+    fakeLaunch((req) => {
+      model = true; // e.g. `opencode auth login` finished a moment ago: the server passed --prompt
+      return Promise.resolve({ terminal: term('t-new', { agent: req.agent }) });
+    });
+    await startAgent('opencode');
+    await vi.waitFor(() => expect(useLauncher.getState().pending).not.toHaveProperty('firstPrompt'));
+    expect(urls).toEqual(['/api/agents/available', '/api/agents/available?refresh=1']);
+    expect(useLauncher.getState().pending).toMatchObject({ agent: 'opencode', terminalId: 't-new' });
+  });
+  it('(OpenCode) a model removed just before Start: the launch answer says the line had no first prompt — the progress says what to type at once', async () => {
+    setLauncherFetchForTests(() => ok({ agents: [cli('opencode')] })); // the last check still saw a model
+    await refreshAgents();
+    fakeLaunch((req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent }), firstPrompt: false as const }));
+    await startAgent('opencode');
+    expect(useLauncher.getState().pending).toMatchObject({ agent: 'opencode', firstPrompt: false, terminalId: 't-new' });
+  });
+  it('(OpenCode) a model set up just before Start: the launch answer (no `firstPrompt`) drops the "type the prompt" at once', async () => {
+    setLauncherFetchForTests(() => ok({ agents: [cli('opencode', { firstPrompt: false })] }));
+    await refreshAgents();
+    fakeLaunch((req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent }) }));
+    await startAgent('opencode');
+    expect(useLauncher.getState().pending).toMatchObject({ agent: 'opencode', terminalId: 't-new' });
+    expect(useLauncher.getState().pending).not.toHaveProperty('firstPrompt');
+  });
+  it('(OpenCode) still no model after the launch: the "type the prompt" stays (a later check never takes it away)', async () => {
+    setLauncherFetchForTests(() => ok({ agents: [cli('opencode', { firstPrompt: false })] }));
+    await refreshAgents();
+    fakeLaunch((req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent }), firstPrompt: false as const }));
+    await startAgent('opencode');
+    await vi.waitFor(() => expect(useLauncher.getState().loading).toBe(false));
+    expect(useLauncher.getState().pending?.firstPrompt).toBe(false);
+    // later the artist sets a model up in OpenCode (/connect): the next check finds it, but they still have to type the prompt
+    setLauncherFetchForTests(() => ok({ agents: [cli('opencode')] }));
+    await refreshAgents({ force: true });
+    expect(useLauncher.getState().pending?.firstPrompt).toBe(false);
   });
   it('records that an agent was already connected', () => {
     withTerminals({ agent: { connected: true, waiting: true, name: 'claude' } });
@@ -365,6 +429,19 @@ describe('quickStartAgent (status bar, tutorial "Do it for me")', () => {
     await expect(quickStartAgent()).resolves.toBe('started');
     expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex' }));
   });
+  it('(OpenCode) starts OpenCode when it is the only one ready', async () => {
+    setLauncherFetchForTests(() => ok({ agents: [cli('claude', { found: false }), cli('codex', { found: false }), cli('opencode', { firstPrompt: false })] }));
+    const launch = fakeLaunch();
+    await expect(quickStartAgent()).resolves.toBe('started');
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode' }));
+  });
+  it('(OpenCode) a remembered OpenCode on an older server (not in its list) starts the first ready one instead', async () => {
+    saveChoice('/home/ada/synth', 'opencode');
+    setLauncherFetchForTests(() => ok({ agents: [cli('claude', { found: false }), cli('codex')] }));
+    const launch = fakeLaunch();
+    await expect(quickStartAgent()).resolves.toBe('started');
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'codex' }));
+  });
   it('starts the first ready agent when nothing is remembered', async () => {
     setLauncherFetchForTests(() => ok({ agents: [cli('claude', { found: false }), cli('codex')] }));
     const launch = fakeLaunch();
@@ -375,6 +452,7 @@ describe('quickStartAgent (status bar, tutorial "Do it for me")', () => {
     ['the remembered choice is Manual', 'manual' as const, [cli('claude')]],
     ['the remembered CLI is missing', 'claude' as const, [cli('claude', { found: false }), cli('codex')]],
     ['the remembered CLI is outdated', 'codex' as const, [cli('codex', { outdated: true })]],
+    ['(OpenCode) the remembered OpenCode is outdated', 'opencode' as const, [cli('claude'), cli('opencode', { outdated: true, version: '0.0.55' })]],
   ])('shows the Agent panel instead when %s', async (_why, remembered, agents) => {
     saveChoice('/home/ada/synth', remembered);
     setLauncherFetchForTests(() => ok({ agents }));

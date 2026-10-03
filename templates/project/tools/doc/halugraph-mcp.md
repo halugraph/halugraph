@@ -2,13 +2,15 @@
 
 `tools/cmd/halugraph-mcp.mjs` is halugraph's **MCP server** for this project: the same protocol as
 `tools/cmd/halugraph-client`, offered as MCP tools. Claude Code starts it from `.mcp.json`, Codex from
-`.codex/config.toml`, both as `node tools/cmd/halugraph-mcp.mjs` in the folder the agent was started in
-(halugraph's **Start agent** button starts the agent in the project folder). You never run it yourself.
+`.codex/config.toml`, OpenCode from `opencode.json`, each as `node tools/cmd/halugraph-mcp.mjs` in the folder the
+agent was started in (halugraph's **Start agent** button starts the agent in the project folder). You never run it
+yourself.
 
 `AGENTS.md` §13 is what you need every day. This file is the full reference: open it when a tool, an
 argument, a limit or an error is unclear.
 
-* Claude Code shows the tools as `mcp__halugraph__<tool>`; Codex shows them as the `mcp__halugraph` tools.
+* Claude Code shows the tools as `mcp__halugraph__<tool>`; Codex shows them as the `mcp__halugraph` tools;
+  OpenCode as `halugraph_<tool>` (e.g. `halugraph_wait_for_event`).
 * Everything halugraph sends is in the result's **structured content** (an object, also as text): the event,
   its `instructions`, the project info. Claude Code shows you only the structured content.
 * The client (`tools/cmd/halugraph-client`, `tools/doc/halugraph-client.md`) works next to it and stays
@@ -28,7 +30,7 @@ argument, a limit or an error is unclear.
 ## The loop over MCP
 
 ```
-hello {"name": "Claude Code"}              # Codex: {"name": "Codex"}; once, when you start
+hello {"name": "Claude Code"}              # Codex: {"name": "Codex"}; OpenCode: {"name": "OpenCode"}; once, when you start
 repeat forever:
     event = wait_for_event {}              # blocks until an event, or returns {"type": "timeout"}
     handle the event by following its "instructions" field (AGENTS.md §3)
@@ -44,7 +46,8 @@ repeat forever:
   that is cancelled (Esc in Claude Code), whose agent goes away or that a new call ends puts its event back
   in the queue. Codex never cancels a call it gives up on: your next call takes over from it, but an event
   that came in between went into the abandoned call — that is why its limit and halugraph's must match
-  ([Troubleshooting](#troubleshooting)).
+  ([Troubleshooting](#troubleshooting)). OpenCode cancels a call when its own timeout ends it (nothing is
+  lost), and ~0.3 s after every call it also sends a late cancel for it, which halugraph ignores (the call is done).
 * Peek at the queue with `list_events` (it does not consume anything), like `events`.
 
 ## Tools
@@ -122,7 +125,8 @@ way, see it before you build (`process/compile.md` Step 2).
 
 ## Resources and prompts
 
-Clients that show MCP resources (`@` mentions in Claude Code) can read:
+Clients that show MCP resources (`@` mentions in Claude Code; OpenCode's `list_mcp_resources` /
+`read_mcp_resource` tools) can read:
 
 | resource | content |
 |---|---|
@@ -134,7 +138,9 @@ Clients that show MCP resources (`@` mentions in Claude Code) can read:
 | `halugraph://attachment/{file}` | an attachment (a picture, or its facts) |
 
 Resources you subscribe to report changes of their files and compiles. Two prompts point at the
-procedures: `compile {compile_id?}` (`process/compile.md`) and `review {graph?}` (`process/review.md`).
+procedures: `compile {compile_id?}` (`process/compile.md`) and `review {graph?}` (`process/review.md`) —
+`/mcp__halugraph__compile` and `/mcp__halugraph__review` in Claude Code, `/halugraph:compile` and
+`/halugraph:review` in OpenCode.
 Dialogs and questions always appear in the halugraph UI, where the artist is — never as an MCP prompt
 in your terminal.
 
@@ -148,11 +154,12 @@ halugraph knows your agent from the MCP handshake and ends every wait before the
 | Claude Code, auto-background off (`.claude/settings.json` sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` to `"0"`) | 540 s | |
 | Claude Code otherwise | 100 s | Claude Code moves an MCP call that runs longer than 120 s to the background |
 | Codex | `tool_timeout_sec − 60` (at most 540 s; `.codex/config.toml` sets 600), else 240 s | Codex cuts a tool call after `tool_timeout_sec` (300 s by default) and sends no cancel |
+| OpenCode | `timeout − 60` s (at most 540 s; `opencode.json` sets `timeout: 600000` ms and reports 600), else 50 s | OpenCode cuts a call after its `timeout` (60 s by default), restarted by each progress, and then cancels it |
 | any other client | 50 s | |
 
-While a wait runs, halugraph sends progress every 15 s when the client asked for it (Claude Code does),
-which keeps Claude Code's 30-minute idle timer alive. A wait that ends without an event returns
-`{"type": "timeout"}` with instructions to call it again.
+While a wait runs, halugraph sends progress every 15 s when the client asked for it (Claude Code and
+OpenCode do), which keeps Claude Code's 30-minute idle timer alive and restarts OpenCode's `timeout`. A
+wait that ends without an event returns `{"type": "timeout"}` with instructions to call it again.
 
 **Questions and dialogs that wait** — `ask_user`, `show_dialog` (unless `wait: false`) and `dialog_wait` —
 block at most the same limit (a larger `timeout_s` is cut to it). Cut short, `ask_user` returns
@@ -193,7 +200,8 @@ the artist writing to you through the halugraph UI — then continue the loop.
 
 Environment it reads: `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` and `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (passed to
 halugraph, which sizes the waits with them — see the table above), `HALUGRAPH_MCP_DEBUG` (Codex passes
-only a few system variables plus the `env` table of `.codex/config.toml`: add it there), and
+only a few system variables plus the `env` table of `.codex/config.toml`: add it there; OpenCode passes its
+whole environment plus the `environment` table of `opencode.json`), and
 `HALUGRAPH_MCP_TEST_LIMITS` (halugraph's own tests: it can only lower the limits above).
 
 ## Checking the setup
@@ -203,9 +211,11 @@ The user (or you, in a shell) can check that the agent CLI found the server:
 ```bash
 claude mcp list     # "halugraph: node tools/cmd/halugraph-mcp.mjs - ✔ Connected"
 codex mcp list      # a "halugraph" row: node, tools/cmd/halugraph-mcp.mjs, enabled
+opencode mcp list   # "✓ halugraph connected", then "node tools/cmd/halugraph-mcp.mjs"
 ```
 
-`✔ Connected` also appears while halugraph is not running (the relay answers the handshake itself).
+`✔ Connected` (OpenCode: `connected`) also appears while halugraph is not running (the relay answers the
+handshake itself).
 `⏸ Pending approval` means Claude Code has not loaded this project's settings yet: the folder is not
 trusted, or Claude Code was started in another folder.
 
@@ -215,11 +225,14 @@ trusted, or Claude Code was started in another folder.
 |---|---|---|
 | no halugraph tools in your tool list (Claude Code) | the folder is not trusted yet (Claude Code asks once, "Yes, I trust this folder"), or Claude Code was started in a subfolder | use the client (AGENTS.md). Tell the user: start the agent with halugraph's **Start agent** button, or `claude` in the project folder, and trust the folder |
 | no halugraph tools (Codex) | Codex reads `.codex/config.toml` only in a trusted folder, started from the project folder | as above, with `codex` |
+| no halugraph tools (OpenCode) | OpenCode was started outside the project folder (it finds `opencode.json` from a subfolder, but the relay's relative path then fails), the project has no `opencode.json` (made before halugraph supported OpenCode), or an OpenCode that does not know a key of it (OpenCode drops unknown keys without a word) | use the client (AGENTS.md). Tell the user: start the agent with **Start agent**, or `opencode` in the project folder; `halugraph init .` there adds a missing `opencode.json` (and changes no file); update OpenCode (`opencode upgrade`) |
 | halugraph tools listed but empty; the server's instructions say halugraph is not running | halugraph was not running when the session started | ask the user to start halugraph (`halugraph <project folder>`); the tools appear by themselves. Meanwhile AGENTS.md §9 |
 | `-32000` "halugraph is not running for this project — ask the user to start it" | halugraph stopped or restarted | AGENTS.md §9 (`tools/cmd/halugraph-client ping --wait 540`), then repeat the call |
 | "halugraph refused the MCP connection (HTTP 404)" | the running halugraph is older than this project | use the client for this session; the user can update halugraph |
 | a call came back "moved to the background as task …" | Claude Code's auto-background is on | end your turn; handle the task notification's result like a `wait_for_event` result (above). Tell the user once that `.claude/settings.json` is not in effect (an untrusted folder?) |
 | Codex: "timed out awaiting tools/call after …s" | in `.codex/config.toml`, `tool_timeout_sec` is lower than `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` (halugraph sizes its waits by the second; both are 600 in a new project) — Codex gave up on a wait that halugraph still holds, without cancelling it | call `wait_for_event` again at once: it takes over from the abandoned call (halugraph ends that one as if its time was up; an event or a dialog answer that reached it at that moment goes back to the queue). An event that arrived between Codex giving up and your next call went into the abandoned call and is lost: tell the user to make both numbers equal and start Codex again, and to send their last message or compile again |
+| OpenCode: `MCP error -32001: Request timed out` | the `timeout` of `mcp.halugraph` in `opencode.json` was lowered under 15 s (halugraph's progress, every 15 s, restarts it), or progress stopped coming | call `wait_for_event` again at once — nothing is lost (OpenCode cancels the call; its event goes back to the queue). Tell the user to set `timeout` back to `600000` (= `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` × 1000) |
 | every call asks for permission | Claude Code: the `mcp__halugraph` rule of `.claude/settings.json` is not loaded; Codex: `default_tools_approval_mode` likewise | the folder is not trusted: tell the user |
+| every command asks for permission (OpenCode) | a rule that comes after the project's: a `bash` or `edit` rule under `agent.build.permission` in the user's own OpenCode config, or `OPENCODE_PERMISSION` in the environment. A global `bash` / `edit` rule of the user's (`permission` in `~/.config/opencode/opencode.json`) comes before the project's rules: the project's win there, so a global deny of a command the project allows no longer holds | tell the user. A rule that must hold in every project goes under `agent.build.permission` (and `agent.plan.permission`) of their own config — an ask-for-everything there makes every command ask |
 | the halugraph tools stopped working mid-session (the MCP server shows as failed or disconnected) | the MCP server ended: its agent CLI took nothing from it for 2 minutes, or it hit a limit (its log on stderr says which) | use the client for the rest of this session (AGENTS.md); tell the user that starting the agent again brings the tools back |
 | the server fails to start ("node: not found", "spawn node ENOENT") | `node` is not on the agent's PATH | halugraph needs Node.js 22 or later: ask the user to install it, or to start the agent from a terminal where `node` works |

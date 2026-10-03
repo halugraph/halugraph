@@ -25,7 +25,7 @@
  *   files it leaves; a static test finds any command in the step's functions that could stop a release. The runbook's
  *   step 7 quotes the step's output lines as release.sh prints them.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -936,11 +936,31 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
     expect(pinStep).toBeLessThan(releaseStep);
     for (const key of pinKeys()) expect(blocks[pinStep].body + text, key).toContain(key);
     // the header's ways of finding each pin, as commands
-    for (const cmd of ['docker image inspect', 'nodejs.org/dist/index.json', 'SHASUMS256.txt', 'npm view @anthropic-ai/claude-code version', 'npm view @openai/codex version', 'npm view @playwright/test version', 'install --dry-run chromium firefox webkit']) {
+    for (const cmd of ['docker image inspect', 'nodejs.org/dist/index.json', 'SHASUMS256.txt', 'npm view @anthropic-ai/claude-code version', 'npm view @openai/codex version', 'npm view opencode-ai version', 'npm view @playwright/test version', 'install --dry-run chromium firefox webkit']) {
       expect(text, cmd).toContain(cmd);
     }
     // the next rsync of a build would bring UNSET back: the values go into the repository
     expect(text).toMatch(/commit/i);
+  });
+
+  it('(OpenCode) its pin moves only after the opt-in suite passed with that version; the manual checklist signs OpenCode in with a device code', () => {
+    const text = read('README.md');
+    const flat = text.replace(/\s+/g, ' ');
+    // the pin is a checked version (src/server/terminal/agents.ts); a newer one is checked on a development machine first
+    expect(text).toContain('npm view opencode-ai version');
+    expect(flat).toMatch(/run the opt-in suite with that version first[^.]*`HALUGRAPH_TEST_OPENCODE`/);
+    expect(flat).toMatch(/add it to `OPENCODE_CHECKED_VERSIONS`[^.]*before[^.]*`OPENCODE_VERSION`/);
+    expect(flat).toContain('templates/PROCESS.md');
+    // the smoke's two OpenCode lines, as release.sh checks them
+    expect(flat).toMatch(/`opencode <version>`[^.]*`opencode autoupdate: off`/);
+    // the GitHub checklist: OpenCode's sign-in inside a workspace (spec §13.11)
+    const checklist = text.slice(text.indexOf('**Manual checklist**'));
+    const item = checklist.split('\n- [ ] ').find((i) => i.includes('opencode auth login'));
+    expect(item, 'a checklist item with opencode auth login').toBeDefined();
+    const one = item!.replace(/\s+/g, ' ');
+    expect(one).toMatch(/device code/);
+    expect(one).toMatch(/the launcher's hint goes away/);
+    expect(one).toMatch(/the next Start passes the prompt/);
   });
 
   it('makes /srv/halugraph and its mnt/ root 0700 (no host account traverses into a mounted home), never 0711', () => {
@@ -1143,6 +1163,19 @@ describe('release.sh (static)', () => {
     expect(text).toMatch(/"\$RELEASES\/\$_name\/bin\/halugraph-cloud\.js"/);
   });
 
+  it('(OpenCode) step 4 of its header names the smoke\'s OpenCode lines; the checks after the smoke die with a named reason', () => {
+    const text = read('release.sh');
+    const header = text
+      .split('\n')
+      .slice(1, text.split('\n').findIndex((l) => l === 'set -eu'))
+      .map((l) => l.replace(/^#\s?/, ''))
+      .join(' ')
+      .replace(/\s+/g, ' ');
+    expect(header).toMatch(/claude, codex and opencode answer --version \(opencode: a 1\.x, with its update check off\)/);
+    expect(text).toContain(`echo "$smoke" | grep -Eqx 'opencode [1-9][0-9]*\\.[0-9]+\\.[0-9]+.*' \\\n  || die "the image's opencode does not start or is not OpenCode 1.x (opencode --version)"`);
+    expect(text).toContain(`echo "$smoke" | grep -qx 'opencode autoupdate: off' \\\n  || die "the image lets OpenCode check for updates: ENV OPENCODE_DISABLE_AUTOUPDATE=1 is missing"`);
+  });
+
   it('is a POSIX sh script with set -eu before any command, and executable', () => {
     const text = read('release.sh');
     expect(text.startsWith('#!/bin/sh\n')).toBe(true);
@@ -1234,7 +1267,9 @@ const STUBS: Record<string, string> = {
     // the smoke's lines in its order (the browsers' lines through %b: real newlines, so release.sh reads the same under
     // dash and bash); the wrappers' --version lines as Playwright 1.63's x64 browsers print them (Chrome
     // for Testing ends its line with a space; arm64 has Playwright's own Chromium build: "Chromium 153.0.8010.12")
-    '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\nVersion 1.63.0\\n%s\\n%s\\n%b\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_CHROMIUM-Google Chrome for Testing 153.0.8010.12 }" "${STUB_SMOKE_FIREFOX-Mozilla Firefox 155.0}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
+    // (OpenCode) its version as `echo "opencode $(opencode --version)"` prints it, and its update check as the smoke reads
+  // OPENCODE_DISABLE_AUTOUPDATE (an empty value: the line missing)
+  '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\n%s\\n%s\\nVersion 1.63.0\\n%s\\n%s\\n%b\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_OPENCODE-opencode 1.18.34}" "${STUB_SMOKE_OPENCODE_UPDATE-opencode autoupdate: off}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_CHROMIUM-Google Chrome for Testing 153.0.8010.12 }" "${STUB_SMOKE_FIREFOX-Mozilla Firefox 155.0}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
     '  image) exit "${STUB_IMAGE_EXIT:-0}" ;;',
     'esac',
   ].join('\n'),
@@ -1446,6 +1481,12 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     // a failing one does not end the smoke, so its own check below names it
     expect(calls[at(/^docker run/)]).toContain('&& playwright --version && { chromium --version || true; } && { firefox --version || true; } && node /usr/local/share/halugraph/playwright-check.cjs');
     expect(r.out).toContain('release: smoke: Mozilla Firefox 155.0\n');
+    // (OpenCode) its version and whether its update check is off (the image's ENV), each on a line of its own
+    expect(calls[at(/^docker run/)]).toContain(
+      '&& codex --version && echo "opencode $(opencode --version)" && { [ "${OPENCODE_DISABLE_AUTOUPDATE:-}" = 1 ] && echo "opencode autoupdate: off" || echo "opencode autoupdate: ON"; } && halugraph init',
+    );
+    expect(r.out).toContain('release: smoke: opencode 1.18.34\n');
+    expect(r.out).toContain('release: smoke: opencode autoupdate: off\n');
     expect(at(/^docker tag halugraph-workspace:candidate-0\.1\.0-abc1234 halugraph-workspace:0\.1\.0-abc1234$/)).toBeGreaterThan(at(/^docker run/)); // tagged only after the smoke
     // never the bare package version: a release is named <version>-<sha7> everywhere (image, container label, ui folder)
     expect(calls.filter((c) => /halugraph-workspace:0\.1\.0( |$)/.test(c))).toEqual([]);
@@ -1592,14 +1633,83 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const smoke = await s.run([s.build], { STUB_SMOKE_VERSION: '0.0.9' });
     expect(smoke.code).toBe(1);
     expect(smoke.out).toMatch(/another halugraph version/);
+    // (OpenCode) an image whose opencode does not start, is a placeholder of an install without its script, or is the
+    // archived 0.x program; and one that lets OpenCode check for updates (spec §13.9)
+    for (const [label, line] of [
+      ['no line', ''],
+      ['no version', 'opencode '],
+      ['the placeholder', "opencode opencode-ai's postinstall script was not run"],
+      ['0.x', 'opencode 0.0.55'],
+      ['a version inside text', 'opencode version 1.18.34'],
+    ] as const) {
+      const r = await s.run([s.build], { STUB_SMOKE_OPENCODE: line });
+      expect(r.code, label).toBe(1);
+      expect(r.out, label).toContain("release: the image's opencode does not start or is not OpenCode 1.x (opencode --version)");
+      expect(r.out, label).not.toMatch(/check for updates/);
+    }
+    for (const [label, line] of [['ON', 'opencode autoupdate: ON'], ['no line', '']] as const) {
+      const r = await s.run([s.build], { STUB_SMOKE_OPENCODE_UPDATE: line });
+      expect(r.code, label).toBe(1);
+      expect(r.out, label).toContain('release: the image lets OpenCode check for updates: ENV OPENCODE_DISABLE_AUTOUPDATE=1 is missing');
+      expect(r.out, label).not.toMatch(/is not OpenCode 1\.x/);
+    }
     expect(fs.existsSync(path.join(opt, 'current'))).toBe(false);
     expect(fs.existsSync(path.join(opt, 'releases', '0.1.0-abc1234'))).toBe(false);
     expect(s.calls().filter((c) => c.startsWith('docker tag'))).toEqual([]);
     expect(s.calls().filter((c) => /^systemctl (daemon-reload|restart|start|stop)/.test(c))).toEqual([]);
-    // arm64 (ornio): Playwright's own Chromium build names itself "Chromium"
-    const ok = await s.run([s.build], { STUB_SMOKE_CHROMIUM: 'Chromium 153.0.8010.12' });
+    // arm64 (ornio): Playwright's own Chromium build names itself "Chromium"; (OpenCode) any 1.x or later passes
+    const ok = await s.run([s.build], { STUB_SMOKE_CHROMIUM: 'Chromium 153.0.8010.12', STUB_SMOKE_OPENCODE: 'opencode 12.0.3' });
     expect(ok.code, ok.out).toBe(0);
     expect(fs.readdirSync(path.join(opt, 'releases'))).toEqual(['0.1.0-abc1234']);
+  });
+
+  // (OpenCode) the smoke container's own script, run by /bin/sh (dash, as the image's sh) against fake CLIs: the two
+  // OpenCode lines come from the image's environment and its `opencode`, and a broken `opencode` does not end the smoke
+  // (release.sh's own check names it afterwards)
+  it('(OpenCode) the smoke\'s script prints `opencode <version>` and whether OPENCODE_DISABLE_AUTOUPDATE is 1; a broken opencode does not end it', async () => {
+    const m = /"\$candidate" sh -c '([^']*)'\)/.exec(read('release.sh'));
+    expect(m, 'the smoke container\'s sh -c script').not.toBeNull();
+    const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-smoke-script-')));
+    tmpDirs.push(dir);
+    const bin = path.join(dir, 'bin');
+    await fsp.mkdir(bin);
+    const project = path.join(dir, 'smoke-project');
+    const fakes: Record<string, string> = {
+      halugraph: 'case "$1" in --version) echo "halugraph 0.1.0" ;; init) mkdir -p "$2" && : > "$2/.hlg" ;; esac',
+      node: 'echo v22.23.3',
+      git: 'echo "git version 2.43.0"',
+      claude: 'echo "2.1.287 (Claude Code)"',
+      codex: 'echo "codex-cli 0.160.0"',
+      opencode: 'eval "$FAKE_OPENCODE"',
+      playwright: 'echo "Version 1.63.0"',
+      chromium: 'echo "Chromium 153.0.8010.12"',
+      firefox: 'echo "Mozilla Firefox 155.0"',
+      'playwright-check': 'printf "playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok\\n"',
+    };
+    for (const [name, body] of Object.entries(fakes)) await fsp.writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const script = m![1].replaceAll('/tmp/smoke-project', project).replace('node /usr/local/share/halugraph/playwright-check.cjs', 'playwright-check');
+    const smoke = (env: Record<string, string>) => {
+      const r = spawnSync('/bin/sh', ['-c', script], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, ...env } });
+      fs.rmSync(project, { recursive: true, force: true });
+      return { code: r.status, lines: r.stdout.split('\n') };
+    };
+    const good = smoke({ OPENCODE_DISABLE_AUTOUPDATE: '1', FAKE_OPENCODE: 'echo 1.18.34' });
+    expect(good.code).toBe(0);
+    expect(good.lines).toContain('opencode 1.18.34');
+    expect(good.lines).toContain('opencode autoupdate: off');
+    expect(good.lines.indexOf('opencode 1.18.34')).toBe(good.lines.indexOf('codex-cli 0.160.0') + 1);
+    for (const value of [undefined, '0', 'true', '']) {
+      const r = smoke({ ...(value === undefined ? {} : { OPENCODE_DISABLE_AUTOUPDATE: value }), FAKE_OPENCODE: 'echo 1.18.34' });
+      expect(r.code, String(value)).toBe(0);
+      expect(r.lines, String(value)).toContain('opencode autoupdate: ON');
+      expect(r.lines, String(value)).not.toContain('opencode autoupdate: off');
+    }
+    // the placeholder of an install without its install script: no version, and the smoke goes on to its end
+    const broken = smoke({ OPENCODE_DISABLE_AUTOUPDATE: '1', FAKE_OPENCODE: 'echo "opencode-ai\'s postinstall script was not run" >&2; exit 1' });
+    expect(broken.code).toBe(0);
+    expect(broken.lines).toContain('opencode ');
+    expect(broken.lines).toContain('project: created');
+    expect(broken.lines).toContain('playwright webkit: ok');
   });
 
   it('an UNSET, missing or odd pin stops before anything is copied or built — and names the runbook step', async () => {

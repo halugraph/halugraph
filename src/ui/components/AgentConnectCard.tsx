@@ -9,6 +9,8 @@
  * *(M7, spec §13.6 item 3)* In the cloud (`ProjectInfo.hosted`) there is no terminal of your own to open: the card
  * says "Run this in a terminal tab (Ctrl+Shift+`)" with the one POSIX line (`cd … && claude`) and a button that
  * opens a terminal tab.
+ * *(OpenCode, spec §7.5 / §13.6)* Under the Codex line: "Using OpenCode? Run `opencode` instead." (hosted: "…
+ * instead of `claude`."; OpenCode has no sandbox flag to add), test id `agent-connect-opencode`.
  */
 import { useId, type ReactNode } from 'react';
 import { Box, Button, IconButton, ToggleButton, ToggleButtonGroup, Tooltip, Typography, type SxProps, type Theme } from '@mui/material';
@@ -251,6 +253,21 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
                 .
               </Typography>
             </Box>
+            <Typography data-testid="agent-connect-opencode" variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>
+              Using OpenCode? Run{' '}
+              <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+                opencode
+              </Box>{' '}
+              instead of{' '}
+              <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+                claude
+              </Box>
+              . It needs a model first: run{' '}
+              <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+                opencode auth login
+              </Box>{' '}
+              in a terminal tab before you tell it the sentence.
+            </Typography>
           </Step>
           <Step n={2} title="Tell it">
             <CopyLine text={AGENT_INSTRUCTION} label="the instruction" />
@@ -269,6 +286,21 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
               codex
             </Box>{' '}
             instead.
+          </Typography>
+          <Typography data-testid="agent-connect-opencode" variant="caption" component="p" sx={{ color: 'text.secondary', lineHeight: 1.4 }}>
+            Using OpenCode? Run{' '}
+            <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+              opencode
+            </Box>{' '}
+            instead. It needs a model first: type{' '}
+            <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+              /connect
+            </Box>{' '}
+            in it (or run{' '}
+            <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+              opencode auth login
+            </Box>
+            ) before you tell it the sentence.
           </Typography>
           {shell === 'powershell' && (
             <Typography variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>

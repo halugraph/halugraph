@@ -77,6 +77,11 @@ Read [`README.md`](README.md) (running, the `hlg` fixture, how to write tests) a
     command text itself. On Windows the default shell is Git Bash under ConPTY: a measured quirk (the first
     key after a resize, a lost Ctrl+C, slow pastes) is worked around with its reason in a comment, never by
     a silent skip. Everything a terminal starts lives in the test's world, so the leftover guard catches it.
+    *(OpenCode)* Never a real `opencode` either: without a model of yours it sends the project to OpenCode Zen.
+    Every server runs with the OpenCode guards and the world's own `XDG_*` folders (`worldEnv`); a test that
+    needs "a model is set up" writes `opencodeAuthPath(<world>)`, and a launch test first asks the terminal's
+    shell where it finds the CLI (`shellFinds` in `launcher.spec.ts`). The only real OpenCode run is the opt-in
+    `opencode-tui.spec.ts` (`HALUGRAPH_TEST_OPENCODE`), against a scripted fake model.
 19. *(M7)* **Cloud specs run a real gateway, never a real GitHub.** `e2e/cloud/*.spec.ts` extend Playwright's `test`
     with `cloudFixtures` from `cloud.ts` (README › The cloud fixture): one gateway with the `process` backend and the
     fake GitHub per test, in its own world, launched through `launchServer` like every server here. Sign in through

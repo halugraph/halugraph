@@ -394,9 +394,9 @@ test.describe('the agent launcher', () => {
     await expect(page.getByTestId('status-start-agent')).toHaveCount(0);
   });
 
-  test.describe('with neither fake CLI', () => {
-    test.use({ cloudOptions: { fakeAgents: { claude: false, codex: false } } });
-    test('the workspace never sees the machine’s own claude / codex: both are missing', async ({ page, cloud }) => {
+  test.describe('with no fake CLI', () => {
+    test.use({ cloudOptions: { fakeAgents: { claude: false, codex: false, opencode: false } } });
+    test('the workspace never sees the machine’s own claude / codex / opencode: all three are missing', async ({ page, cloud }) => {
       test.setTimeout(240_000);
       await project(await cloud.api('alice'), 'synth');
       await cloud.signIn(page, 'alice');
@@ -407,6 +407,8 @@ test.describe('the agent launcher', () => {
       const launcher = page.locator('[data-tour="agent"]').getByTestId('agent-launcher');
       await expect(launcher.getByRole('radio', { name: /Claude Code/ })).toHaveAttribute('data-status', 'missing', SLOW);
       await expect(launcher.getByRole('radio', { name: /Codex/ })).toHaveAttribute('data-status', 'missing');
+      // (OpenCode) a real `opencode` without a sign-in would talk to OpenCode Zen: it must never be found here
+      await expect(launcher.getByRole('radio', { name: /OpenCode/ })).toHaveAttribute('data-status', 'missing');
       const available = await page.evaluate(async () => {
         const token = document.querySelector('meta[name="halugraph-terminal-token"]')!.getAttribute('content')!;
         const r = await fetch('api/agents/available?refresh=1', { headers: { 'x-halugraph-terminal-token': token } });
@@ -416,6 +418,7 @@ test.describe('the agent launcher', () => {
       expect(available.agents.map((a) => ({ id: a.id, found: a.found, path: a.path }))).toEqual([
         { id: 'claude', found: false, path: undefined },
         { id: 'codex', found: false, path: undefined },
+        { id: 'opencode', found: false, path: undefined },
       ]);
       expect(cloud.fakeAgentLaunches()).toEqual([]);
     });

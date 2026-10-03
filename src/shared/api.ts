@@ -485,8 +485,9 @@ export interface AgentsAvailableResponse {
 }
 /**
  * POST /api/agents/launch (UI) — open a terminal running the agent CLI with the standard first prompt
- * ("Read AGENTS.md and strictly follow it.") inside the default shell, so the tab stays usable after the
- * agent exits. 409 when that CLI is not found / outdated (re-checked without the cache; hint says how to
+ * ("Read AGENTS.md and strictly follow it."; *(OpenCode)* `--prompt "<prompt>"`, or none while no model is set
+ * up — `AgentCliInfo.firstPrompt`, checked again at launch time) inside the default shell, so the tab stays usable
+ * after the agent exits. 409 when that CLI is not found / outdated (re-checked without the cache; hint says how to
  * install / update). The command is typed into the shell once its prompt is out (spec §11.2, §11.6).
  */
 export interface AgentLaunchRequest {
@@ -498,6 +499,12 @@ export interface AgentLaunchRequest {
 }
 export interface AgentLaunchResponse {
   terminal: TerminalInfo;
+  /**
+   * *(OpenCode, spec §11.3 / §11.6)* false: the typed line carries no first prompt — OpenCode without a model set
+   * up at launch time (the model is checked again then, so this can differ from `AgentCliInfo.firstPrompt`);
+   * absent: it does.
+   */
+  firstPrompt?: false;
 }
 
 /**

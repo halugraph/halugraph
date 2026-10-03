@@ -5,11 +5,11 @@
 halugraph is a visual patching environment — in the spirit of VVVV, Max or plugdata — for building
 web apps: interactive toys, synths, visualizers, generative art, little tools. You place **nodes**,
 wire them together and write in plain words what each node should do. An AI coding agent (Claude
-Code or Codex) reads your graph and writes a real web app from it, which you try right away in the
+Code, Codex or OpenCode) reads your graph and writes a real web app from it, which you try right away in the
 **Preview**. halugraph starts the agent for you, in a terminal inside the app.
 
 ```
-   you                          halugraph                     the agent (Claude Code or Codex)
+   you                          halugraph                 the agent (Claude Code, Codex, OpenCode)
  ┌──────────────┐  save  ┌──────────────────────┐  compile  ┌──────────────────────────┐
  │ patch nodes, │ ─────▶ │ keeps your files,    │ ────────▶ │ reads the graph, writes  │
  │ write actions│        │ commits them to git, │           │ one module per node,     │
@@ -32,7 +32,7 @@ right on your nodes.
 | show the agent a sketch or a screenshot, or put a sound or a picture into your app | [Attachments](attachments.md) |
 | look up a shortcut or mouse gesture | [Keyboard and mouse](keyboard-and-mouse.md) |
 | know what the agent does and how to talk to it | [The AI agent](agent.md) |
-| start the agent with one click, install Claude Code or Codex, or use the built-in terminal | [Terminal and agent launcher](terminal-and-agents.md) |
+| start the agent with one click, install Claude Code, Codex or OpenCode, or use the built-in terminal | [Terminal and agent launcher](terminal-and-agents.md) |
 | understand compiles, builds and the preview | [Compiling and preview](compiling-and-preview.md) |
 | browse the built-in nodes or make your own | [The node library](node-library.md) · [Node reference](docs:node-reference) |
 | reuse a patch inside another one | [Subgraphs](subgraphs.md) |
@@ -59,7 +59,7 @@ right on your nodes.
 | **compile** | one agent run that turns a graph into an app build |
 | **preview** | the built app, served by halugraph so you can try it |
 | **terminal** | a command window inside halugraph, in your project folder; the agent runs in one |
-| **MCP** | the standard way AI agents use another program's tools; Claude Code and Codex reach halugraph's tools through it ([more](agent.md#connected-via-mcp)) |
+| **MCP** | the standard way AI agents use another program's tools; Claude Code, Codex and OpenCode reach halugraph's tools through it ([more](agent.md#connected-via-mcp)) |
 
 ## Getting help inside the app
 

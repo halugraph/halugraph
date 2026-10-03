@@ -15,8 +15,14 @@
  * ledger (`recordProcess`, project.ts), because the relay's command line (`node
  * tools/cmd/halugraph-mcp.mjs`) names no path and Windows cannot read its environment. On Linux they also
  * get `HOME=<world>`, which the guard reads from /proc.
+ *
+ * *(OpenCode)* `client: 'opencode'` makes it connect as OpenCode does (spec §6.5): `clientInfo.name` `opencode`, the
+ * relay's environment = the `mcp.halugraph.environment` of the project's own `opencode.json` (read from the file —
+ * a project without one is refused), a late `notifications/cancelled` after every tool call (`--late-cancel`) and the
+ * prompts fetched with placeholder arguments (`--placeholder-prompts`).
  */
 import type { ChildProcess } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { forceKill, spawnNodeWatched } from '../../src/server/testSpawn';
@@ -74,13 +80,29 @@ export interface StartMcpAgentOptions {
   ledger?: string;
   /** Named by the leftover guard should the agent or its relay outlive the test (e.g. the test's title). */
   label?: string;
+  /** *(OpenCode)* Connect as this agent CLI does (see the module header); `args` come after its options. */
+  client?: 'opencode';
+}
+
+/**
+ * *(OpenCode)* The agent's options for connecting as OpenCode in the project `root`: `--client-name opencode`, a
+ * `--relay-env` for each entry of `opencode.json`'s `mcp.halugraph.environment`, `--late-cancel`,
+ * `--placeholder-prompts`. Throws when the project has no `opencode.json` (OpenCode would not start the relay).
+ */
+export function opencodeAgentArgs(root: string): string[] {
+  const file = join(root, 'opencode.json');
+  if (!existsSync(file)) throw new Error(`no opencode.json in ${root}: OpenCode would not start halugraph's relay there`);
+  const config = JSON.parse(readFileSync(file, 'utf8')) as { mcp?: { halugraph?: { environment?: Record<string, string> } } };
+  const env = config.mcp?.halugraph?.environment ?? {};
+  return ['--client-name', 'opencode', ...Object.entries(env).flatMap(([k, v]) => ['--relay-env', `${k}=${v}`]), '--late-cancel', '--placeholder-prompts'];
 }
 
 export function startMcpAgent(opts: StartMcpAgentOptions): McpAgent {
   const world = opts.world ?? dirname(opts.root);
   const env: NodeJS.ProcessEnv = { ...process.env, ...(process.platform === 'win32' ? {} : { HOME: world }), ...opts.env };
   delete env.HALUGRAPH_ROOT;
-  const child = spawnNodeWatched([MCP_AGENT, '--root', opts.root, ...(opts.args ?? [])], { cwd: opts.root, env });
+  const preset = opts.client === 'opencode' ? opencodeAgentArgs(opts.root) : [];
+  const child = spawnNodeWatched([MCP_AGENT, '--root', opts.root, ...preset, ...(opts.args ?? [])], { cwd: opts.root, env });
   const ledger = opts.ledger ?? process.env.HALUGRAPH_E2E_LEDGER;
   const who = `${opts.label ? `${opts.label} › ` : ''}fake MCP agent`;
   if (child.pid) recordProcess(ledger, { pid: child.pid, base: world, label: who, command: AGENT_COMMAND });

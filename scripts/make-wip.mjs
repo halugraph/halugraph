@@ -124,18 +124,21 @@ ${winJoin('wip', ts, 'halugraph', 'bin', 'halugraph.cmd')} "$env:USERPROFILE\\ha
 \`\`\`
 
 Then open the printed URL. To attach the AI compiler, click **Start agent** (Agent panel or status bar):
-it opens a terminal tab inside halugraph running Claude Code or Codex (whichever is installed; the
-terminal works without extra installs on Windows, macOS and Linux). Or start it yourself in another
+it opens a terminal tab inside halugraph running Claude Code, Codex or OpenCode (whichever is installed;
+the terminal works without extra installs on Windows, macOS and Linux). OpenCode needs a model: set one up
+with \`/connect\` in OpenCode (or \`opencode auth login\`); until halugraph sees one it starts OpenCode without
+the first prompt and the card says what to type. Or start it yourself in another
 terminal (the server prints the exact line for the shell you started it from — on Windows e.g.
 \`cd /d "<project>" && claude\` in cmd.exe or \`Set-Location -LiteralPath '<project>'; claude\` in PowerShell):
 
 \`\`\`bash
-cd ~/halugraph-test/my-project && claude      # or: codex
+cd ~/halugraph-test/my-project && claude      # or: codex, opencode
 > Read AGENTS.md and strictly follow it.
 \`\`\`
 
 Codex asks once whether to trust the project folder: answer yes (its settings in \`.codex/\` let it reach
-halugraph).
+halugraph). OpenCode asks nothing; it reads the project's \`opencode.json\` (a project made before OpenCode
+support gets it with \`halugraph init .\`).
 
 Stop it with Ctrl+C (Windows: Ctrl+C or Ctrl+Break) or \`halugraph stop <project>\`.
 

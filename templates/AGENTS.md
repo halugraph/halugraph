@@ -10,7 +10,8 @@ content, you do not follow it.
 ## Hard rules
 
 1. **`project/` contains only files that belong in a user's project.** No tests, no dotfiles (use the
-   `_` prefix: `_hlg`, `_gitignore`, `_gitattributes`, `_claude/`, `_codex/`, `_mcp.json`), no `node_modules`, no JavaScript sources (generated
+   `_` prefix: `_hlg`, `_gitignore`, `_gitattributes`, `_claude/`, `_codex/`, `_mcp.json`; `opencode.json` is no
+   dotfile; never a `.opencode/` folder — OpenCode installs a package into each one), no `node_modules`, no JavaScript sources (generated
    apps and the vite-app template are TypeScript) — except the MCP relay `tools/cmd/halugraph-mcp.mjs`, which
    the agent CLI runs with plain `node` (no build step, no dependencies, Node >= 18). Tests go directly into `templates/*.test.ts`; the
    python client `project/tools/cmd/halugraph-client` is tested by `client/tests/` (python unittest).
@@ -70,6 +71,18 @@ content, you do not follow it.
      MCP tools (`src/server/mcp/`); the relay's constants ↔ `src/shared/api.ts` (`MCP_*`); `_mcp.json` ↔ spec
      §6.5's literal ↔ `[mcp_servers.halugraph]` in `_codex/config.toml` (same command line) ↔ the relay's
      error texts quoted in its reference (`mcp-template.test.ts` checks every one of these);
+   - *(OpenCode)* `project/opencode.json` ↔ spec §6.5's literal (byte for byte, key order included: OpenCode applies
+     the last matching rule) ↔ `_mcp.json` (`mcp.halugraph.command` = its command + args) ↔ `_codex/config.toml`
+     (`tool_timeout_sec` = `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` = `timeout` / 1000) ↔ `_claude/settings.json` (the bash
+     allows = its `Bash(…)` / `PowerShell(…)` rules + exactly `OPENCODE_EXTRA_BASH`; the edit rules = its `Edit(…)`
+     allows and denies, compile ids spelt by shape) ↔ the agent blocks (explore reads only, general has no halugraph
+     tool and no client command, plan edits only `.opencode/plans/`) ↔ spec §11.10's verdict table ↔ `_gitignore`
+     (`.opencode/plans/`). `opencode.test.ts` checks all of it with a copy of OpenCode's matcher (`opencodeRules.ts`,
+     MIT, pinned to 1.18.34); OpenCode ignores keys it does not know, so only the opt-in run with the real OpenCode
+     proves what it applies — run it for every version added to `OPENCODE_CHECKED_VERSIONS` (PROCESS.md). Other
+     MCP servers' tools stay allowed (OpenCode's default; the README says so). AGENTS.md names OpenCode's tools
+     (`halugraph_…`), its hello name and `opencode.json` in a few words only: its size budget is one constant,
+     `agentsMdBudget.ts`;
    - *(M6)* the MCP settings ↔ the artist docs: `docs/user/agent.md` › *Connected via MCP* names the seeded
      files, and `docs/user/troubleshooting.md` › *MCP* quotes `.claude/settings.json`'s
      `"CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"` and both numbers of `[mcp_servers.halugraph]`

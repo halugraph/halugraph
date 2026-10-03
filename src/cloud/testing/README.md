@@ -12,9 +12,11 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
 | `fakeGitHttp.ts` | `createFakeGitHttp`: smart HTTP git (`info/refs`, `git-upload-pack`, `git-receive-pack`) through `git http-backend` as a CGI, behind Basic auth `x-access-token:<token>` valid only for the repository the token was issued for; bare repositories `<root>/<owner>/<repo>.git`, no developer git configuration. `anonymousRead` (spec §13.8 templates): a public read-only server — no authentication, upload-pack only, receive-pack 403 "Read only.", anything else 404; `startAnonymousGitServer({root})` serves it on 127.0.0.1 (the harness's templates, `halugraph-cloud dev`, the workspace's template tests) | wsd |
 | `fakeDocker.ts` | `startFakeDocker`: a fake Docker Engine on a temporary unix socket for wsd's tests — records every request and keeps minimal state (networks, containers, `wait`, `attach` with stdout / stderr multiplexing scripted by `onAttach`) | wsd |
 | `harness.ts` | the in-process harness and its helpers (below) | gateway |
+| `opencodeGuards.ts` | *(OpenCode, spec §11.9)* `OPENCODE_GUARD_ENV` (`OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_CONFIG_CONTENT={"disabled_providers":["opencode"]}`) and `withOpencodeGuards(env)`: the environment without a model sign-in (`*_API_KEY`) or any `OPENCODE_*` setting of the developer's, any letter case, plus the guards. Pure; the harness and e2e's gateway (`e2e/cloud.ts`) use it | gateway |
 | `serviceFakes.ts` | fakes of `GatewayDeps` for the gateway's unit tests: `fakeWsd` (ensure / stop / status / usage / jobs with hooks; pull / import report the branch they fetched, like the real job), `fakeSupervisor` (a scripted `SupervisorClient` with hooks: projects, create, `createFromTemplate` — throw a `FakeHttpFailure(status, message, code)` to script a supervisor refusal —, start, git, bundle, pull, import …), `memoryUserStore` (with `ownPreview` — no clone — and `calls`, a count per lookup: spec §13.7 preview access reads no store without a valid cookie), `fakeAcl`, `memoryAudit` (`fail`, or `failIf` for chosen lines), `memoryTokens`, `fakeGithubApi`, `fakeSessions` (`peek` of `s-<user id>`), `manualClock`, `testConfig`, `fakeDeps`, and `invokeRoute` (calls a `GatewayRoute` like the core's router, with a recording response) | gateway |
 
-`*.test.ts` siblings test the fakes themselves (`fakeGithub.test.ts`, `fakeGitHttp.test.ts`, `harness.test.ts`).
+`*.test.ts` siblings test the fakes themselves (`fakeGithub.test.ts`, `fakeGitHttp.test.ts`, `harness.test.ts`,
+`opencodeGuards.test.ts`).
 
 ## harness.ts
 
@@ -22,7 +24,11 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
   — a temporary data dir and ACL file, the fake GitHub with smart HTTP git and a test GitHub App key pair, and a real
   gateway (`startGateway`) with the `process` backend on `http://hlg.localhost:<port>` (previews on
   `http://<id>.hlgpv.localhost:<port>`, a different site, like production), all on 127.0.0.1 and free ports; its
-  version is the release name from the sources, `<version>-dev`.
+  version is the release name from the sources, `<version>-dev`. *(OpenCode, spec §11.9)* The local wsd gets this
+  process's environment through `withOpencodeGuards` (read once, at the start): every workspace runs with the OpenCode
+  guards and without the developer's model sign-ins or OpenCode settings — in tests and in `halugraph-cloud dev` alike,
+  so a real `opencode` there never talks to OpenCode Zen and never updates itself (sign in with `opencode auth login`
+  inside the workspace).
   `wrapWsd` wraps the local wsd (fake usage numbers, a hostile or relayed workspace endpoint …); `idleIntervalMs` /
   `usageIntervalMs` run the workspace manager's idle loop and usage poll that often (e2e's idle test: 1 s). `close()` stops the
   gateway, every workspace of the local wsd and the fake GitHub, and removes the temp folders.

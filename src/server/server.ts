@@ -40,7 +40,10 @@
  * is that public preview origin (a browser sends it with every module script and crossorigin stylesheet of a
  * build; the API never admits it), the preview 404 / index pages link to `hosted.publicUrl`, bundle pulls from
  * a loopback peer, and the Codex launch line with `--sandbox danger-full-access` unless
- * `codexSandbox: 'native'` (plus the device-auth hint while Codex has no login). Everything else — `url`, instance.json, the agent socket, terminals, MCP — stays as locally.
+ * `codexSandbox: 'native'` (plus the device-auth hint while Codex has no login; *(OpenCode)* OpenCode's sign-in hint
+ * instead of the local no-model hint while no model is set up — its line is the same as locally). Everything else —
+ * `url`, instance.json, the agent socket, terminals, MCP — stays as locally. *(OpenCode)* In both modes the launcher
+ * knows the project root (the no-opencode.json hint, the project's model setting; terminal/agents.ts).
  * *(auth: password)* `hosted.push: 'workspace'` (or `info.push`; `hostedPushMode`): no GitHub App — the git routes
  * are local mode's (add a remote, push / pull with the user's own credentials in the workspace, the sign-in hint
  * names a terminal tab) and `ProjectInfo.hosted.push` says `workspace`.
@@ -103,7 +106,10 @@ export interface HostedStartOptions {
   info: HostedInfo;
   /** The project's public preview URL, e.g. "https://<preview-id>.<preview_domain>/preview/" (`ProjectInfo.previewBaseUrl`). */
   previewBaseUrl: string;
-  /** `none`: the Codex launch line adds `--sandbox danger-full-access` (the container is the sandbox, §13.4). */
+  /**
+   * `none`: the Codex launch line adds `--sandbox danger-full-access` (the container is the sandbox, §13.4).
+   * *(OpenCode)* OpenCode has no sandbox of its own: its line never changes (its permissions come from opencode.json).
+   */
   codexSandbox: 'none' | 'native';
   /**
    * *(M7, auth: password, spec §13.8)* Where Push runs: `gateway` (the default; the GitHub App, the gateway serves
@@ -654,8 +660,11 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   });
   const agentActivity = new AgentActivity();
   let hubRef: WsHub | null = null;
-  // *(M7)* hosted: Codex without its own sandbox unless `native`, and the device-auth hint (spec §13.4)
-  const launcher = hosted ? agentLauncher({ codexArgs: hosted.codexSandbox === 'none' ? CODEX_HOSTED_SANDBOX_ARGS : [], codexLoginHint: true }) : agentLauncher();
+  // *(M7)* hosted: Codex without its own sandbox unless `native`, and the sign-in hints (Codex's device auth,
+  // *(OpenCode)* OpenCode's sign-in while no model is set up — spec §13.4); both modes: the project root (§11.6)
+  const launcher = hosted
+    ? agentLauncher({ codexArgs: hosted.codexSandbox === 'none' ? CODEX_HOSTED_SANDBOX_ARGS : [], loginHints: true, projectRoot: root })
+    : agentLauncher({ projectRoot: root });
   const app = createApp({
     ops,
     root,

@@ -18,6 +18,9 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
      import; behaviour: the spawned relay against `FakeHalugraph` in `mcpRelayHarness.ts`); `_mcp.json`, the MCP
      keys of `_claude/settings.json` / `_codex/config.toml`, AGENTS.md §13, `tools/doc/halugraph-mcp.md` →
      `mcp-template.test.ts`;
+   - *(OpenCode)* `opencode.json` (its literal is in spec §6.5: change both), what it lets OpenCode do, and the docs
+     that name OpenCode → `opencode.test.ts` (the verdicts with the matcher copy `opencodeRules.ts`; a new matcher
+     behaviour first in `opencodeRules.test.ts`, from OpenCode's own tests at the version's tag);
    - `.gitattributes` → the `check-attr` / `autocrlf` tests in `templates.test.ts`;
    - structure/content rules (files, node types, graphs, doc consistency) → `templates.test.ts`;
    - anything the real `src/shared` or the spec tables decide (YAML diagnostics, validator findings,
@@ -41,6 +44,10 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    HALUGRAPH_TEST_RELAY_NODE=<scratch>/package/bin/node npx vitest run templates/mcp-relay.test.ts templates/mcp-template.test.ts
    # when agents/compiles/package.json changed (needs the network; also run it through win-test):
    HALUGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
+   # (OpenCode) the real OpenCode, installed into a scratch prefix (never your own; its install script must run):
+   npm i -g --prefix <scratch> opencode-ai@<version>
+   HALUGRAPH_TEST_OPENCODE=<scratch>/bin/opencode npx vitest run templates/opencode.test.ts
+   # (Windows: <scratch>\opencode.cmd through scripts/win-test.mjs — the test runs the opencode.exe next to it)
    ```
 6. **Docs** — keep the pairs listed in `AGENTS.md` rule 7 in sync, update `README.md` here when the
    layout or the tests change, and add a CHANGELOG line.
@@ -101,6 +108,22 @@ says `sandbox: workspace-write` (config.toml loaded), `hello` and `notify` succe
 header says `sandbox: read-only` and the client is blocked. `templates/codex.test.ts` runs
 `codex execpolicy check` on the rules when `HALUGRAPH_TEST_CODEX=<path to codex>` is set.
 
+**OpenCode.** With a signed-in provider (`opencode auth login`, or an API key — not OpenCode Zen's free
+model, unless that is what you mean to test), start it from halugraph's **Start agent** → OpenCode (the launch
+line carries `--prompt` once halugraph sees a model; without one it starts plain `opencode` and the progress shows
+the prompt to type). Check that it calls `halugraph_hello {"name": "OpenCode"}` and the Agent panel shows
+*OpenCode* connected **via MCP**, that it keeps the `wait_for_event` loop, that one compile runs through with no
+permission question for the procedure's commands and edits (anything else asks in its tab), and that
+`opencode mcp list` in the project says `✓ halugraph connected`. Note what the agent misunderstood.
+
+**The recurring OpenCode run** (OpenCode ignores config keys it does not know, so a new version can silently
+drop halugraph's tools, the Git Bash shell or the permission rules — spec §6.5, §11.10). At least monthly, and
+always before a version is added to `OPENCODE_CHECKED_VERSIONS` (`src/server/terminal/agents.ts`) or the
+workspace image's `OPENCODE_VERSION` is bumped: install `npm view opencode-ai version` into a scratch prefix and
+run the opt-in suite with it (above), on Linux and through `scripts/win-test.mjs` on Windows. A failure is
+fixed — in `opencode.json` and spec §6.5 together — or recorded (a finding in the review log below, the spec's
+"to be verified" list) before the version is added; a version enters the list only after a passing run.
+
 ## Manual MCP check (M6)
 
 `mcp-template.test.ts` runs the real CLIs when asked to (above). By hand, in a seeded project (`halugraph init
@@ -111,6 +134,19 @@ entry; `codex mcp list` with a scratch `CODEX_HOME` whose `config.toml` trusts t
 A real model run (Claude Code and Codex keeping the `wait_for_event` loop for hours) is M8.
 
 ## Review log
+
+- **2026-10-03, OpenCode support (WP4: template + template tests).** `opencode.json` (spec §6.5's literal,
+  measured with the real 1.18.34) is checked three ways: byte for byte against the spec, against a vendored
+  subset of OpenCode's config schema (a typo guard only), and by its verdicts — spec §11.10's table computed from
+  the file's rules with a copy of OpenCode's matcher (`opencodeRules.ts`, MIT, the cases of OpenCode's own tests).
+  OpenCode's `*` crosses `/`, so Claude's `Edit(agents/compiles/*/input/**)` is spelt by the compile id's shape
+  (suffixes up to two digits; the three-digit gap and the `?`-matches-`/` false positive are recorded by tests).
+  AGENTS.md grew by 81 bytes (19488 → 19569: §1 tool names and hello name, §7, §11 "your Bash tool", §13); its
+  budget moved to 19700 in one constant, `agentsMdBudget.ts`. The opt-in run (`HALUGRAPH_TEST_OPENCODE`) drives
+  the real OpenCode with a scripted fake model: `opencode run` stops at the first rejected question unless
+  `experimental.continue_loop_on_deny` is set — the injected test config sets it, so one run checks every case;
+  a denied rule never stops the loop. `opencode run` answers questions only for its own session: a subagent's
+  question would hang, so the subagent check uses a denied command only.
 
 - **2026-10-01, M6 verification (key `verify`; Linux + real Windows) — a flake in the watchdog test, fixed in
   the test.** The first full Windows vitest run failed `mcp-relay.test.ts` › "the agent CLI is killed hard

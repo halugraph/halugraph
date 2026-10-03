@@ -21,6 +21,7 @@ ARG NODE_SHA256_ARM64
 ARG NODE_SHA256_X64
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
+ARG OPENCODE_VERSION
 ARG PLAYWRIGHT_VERSION
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -55,11 +56,17 @@ RUN case "$(dpkg --print-architecture)" in \
  && rm -f "/tmp/$file" /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md \
  && node --version | grep -qx "v${NODE_VERSION}"
 
-# the agent CLIs at pinned versions, into the image's own prefix (the user's `npm i -g` goes to ~/.local)
+# the agent CLIs at pinned versions, into the image's own prefix (the user's `npm i -g` goes to ~/.local). OpenCode is
+# the npm package opencode-ai: its install script must run (it puts the platform's native binary in place; without it
+# `opencode` is a placeholder that cannot start), and its version check runs with a throw-away HOME, so the probe
+# leaves nothing in the build's own home (spec §13.4)
 RUN npm install --global --prefix /usr/local --no-audit --no-fund \
-      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
+      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
  && npm cache clean --force \
- && claude --version && codex --version
+ && claude --version && codex --version \
+ && probe_home="$(mktemp -d)" \
+ && HOME="$probe_home" opencode --version | grep -qx "${OPENCODE_VERSION}" \
+ && rm -rf "$probe_home"
 
 # Playwright at a pinned version with Chromium, Firefox and WebKit and the system libraries they need (install-deps
 # runs apt-get), so agents and users can test the apps they build: shared read-only by every workspace, never in a
@@ -103,7 +110,11 @@ RUN for browser in chromium firefox; do \
 RUN ln -sf /run/halugraph/passwd /etc/passwd \
  && ln -sf /run/halugraph/group /etc/group
 
+# OPENCODE_DISABLE_AUTOUPDATE: OpenCode's update check runs at every start and shows update notices. The image's pinned
+# OpenCode would not update itself (it finds no opencode-ai under the user's npm prefix), but one the user installs
+# with `npm i -g` into ~/.local would (spec §13.4)
 ENV DISABLE_AUTOUPDATER=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
     NPM_CONFIG_PREFIX=/home/artist/.local \
     PATH=/home/artist/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/home/artist \

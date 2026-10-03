@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fake `opencode` for tests (e2e/fake-agents/fake-agent.mjs): $HLG_FAKE_NODE, else node from PATH.
+exec "${HLG_FAKE_NODE:-node}" "$(dirname "$0")/fake-agent.mjs" opencode "$@"

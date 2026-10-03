@@ -3,7 +3,9 @@
  * the commands, startup lines, button labels and messages quoted in docs/user are generated here by the
  * very functions that produce them in the product (the connect card's `src/shared/shellCommands.ts`, the
  * server's `agentStartLine` / `deniedPortProblem` / `fileAccessProblem`, the UI's `portableNameProblem`)
- * and must appear verbatim. A change to one of them fails here until the docs follow.
+ * and must appear verbatim. A change to one of them fails here until the docs follow. *(OpenCode)* Also OpenCode on
+ * Windows: its install line (`installCommand`), and the variable halugraph's terminals set for it
+ * (`OPENCODE_GIT_BASH_VAR`, `terminalEnv`) with the Git Bash path they find.
  *
  * This file is a test only (it reads the repository with node:fs); UI code never imports `node:*`.
  */
@@ -15,6 +17,8 @@ import { WINDOWS_RESERVED_NAMES } from '../../../shared/names';
 import { agentStartLine, deniedPortProblem } from '../../../server/platform';
 import { fileAccessProblem } from '../../../server/store';
 import { portableNameProblem } from '../../state/names';
+import { installCommand } from '../../launcher/model';
+import { OPENCODE_GIT_BASH_VAR, resolveShell, terminalEnv } from '../../../server/terminal/shells';
 import { DOC_PAGES } from './content';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -122,6 +126,35 @@ describe('docs/user on Windows', () => {
     expect(fs.existsSync(path.join(REPO, 'bin', 'halugraph.cmd'))).toBe(true);
     expect(all).toContain('tools\\cmd\\halugraph-client.cmd');
     expect(fs.existsSync(path.join(REPO, 'templates', 'project', 'tools', 'cmd', 'halugraph-client.cmd'))).toBe(true);
+  });
+
+  it('(OpenCode) getting-started: OpenCode\'s Windows installs (npm, Scoop, Chocolatey) and its version check', () => {
+    const install = section(md('getting-started').markdown, /^Install on Windows$/);
+    const row = install.split('\n').find((l) => l.startsWith('| **OpenCode**'));
+    expect(row, 'an OpenCode row in the Windows install table').toBeTruthy();
+    const code = codeTexts(row!);
+    for (const c of [installCommand('opencode', 'missing'), 'scoop install opencode', 'choco install opencode']) expect(code, c).toContain(c);
+    expect(codeTexts(install)).toContain('opencode --version');
+    expect(row).toMatch(/Git Bash/);
+  });
+
+  it('(OpenCode) troubleshooting: commands in PowerShell or WSL → the variable halugraph\'s terminals set, with the Git Bash they find', () => {
+    const t = section(md('troubleshooting').markdown, /^OpenCode runs its commands in PowerShell or WSL$/);
+    expect(t).not.toBe('');
+    const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe';
+    const winEnv = { ProgramFiles: 'C:\\Program Files', SystemRoot: 'C:\\WINDOWS', ComSpec: 'C:\\WINDOWS\\system32\\cmd.exe' };
+    const exists = (f: string) => f === gitBash || f === 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    // a PowerShell terminal (no Git Bash session) still gets the variable, set to the Git Bash halugraph finds
+    const shell = resolveShell('powershell', { platform: 'win32', env: winEnv, exists });
+    const env = terminalEnv(winEnv, shell, { url: 'http://127.0.0.1:4747/', root: 'C:\\Users\\you\\art\\synth' }, 'win32', exists);
+    expect(env[OPENCODE_GIT_BASH_VAR]).toBe(gitBash);
+    const code = codeTexts(t);
+    expect(code).toContain(OPENCODE_GIT_BASH_VAR);
+    expect(code).toContain(gitBash);
+    expect(code).toContain('uname -s');
+    expect(t).toMatch(/halugraph's own terminals/);
+    // and the PowerShell scripts trouble names OpenCode's npm shim too
+    expect(section(md('troubleshooting').markdown, /running scripts is disabled/)).toContain('opencode.cmd');
   });
 
   it('the FAQ says Windows works natively', () => {

@@ -642,7 +642,9 @@ Pure string builders: `compileInstructions`, `messageInstructions`, `answerInstr
 concrete compile id / graph / paths and ends with what to do next (normally `wait`). *(M5)* How to wait
 is agent-aware: `agentFamily(name)` reads the hello name (the bridge keeps it) — "Claude Code" → Bash
 tool timeout 600000 ms, "Codex" → `wait --timeout 280` and keep polling a running session (AGENTS.md
-§12), anything else → both rules, each named for its agent (hello) / "the same way as before" (timeout). The compile text
+§12), *(OpenCode)* "OpenCode" → bash tool timeout 600000 ms (its tool is called `bash`; `OPENCODE_WAIT`), a
+name naming more than one family (whole words, any case) → unknown, anything else → the Claude Code and Codex
+rules, each named for its agent, plus "Other tools" (hello) / "the same way as before" (timeout). The compile text
 also lists the validator problems of the **snapshot** (the full list is the event's `diagnostics` field —
 not `validate`, which checks the files on disk), the incremental-reuse hint (`previous` input + node
 modules) and the absolute preview URL. It deliberately names no module file extension
@@ -1003,7 +1005,9 @@ root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
   `ProjectInfo.previewBaseUrl` = the public preview URL (the UI resolves compile events against it;
   `RunningServer.previewBaseUrl` stays the local listener the supervisor proxies to); the preview listener's
   404 / index pages link to `info.publicUrl`; the launcher gets `codexArgs` = `CODEX_HOSTED_SANDBOX_ARGS` for
-  `none` and `codexLoginHint`; the git service gets `hosted` (bundle pulls, the `github` pseudo remote, no
+  `none` and `loginHints: true` (Codex's device-auth hint, *(OpenCode)* OpenCode's sign-in hint; both modes pass
+  `projectRoot: root` — the no-`opencode.json` hint and the project's config in the model check); the git
+  service gets `hosted` (bundle pulls, the `github` pseudo remote, no
   `POST /api/git/remote`). `url`, instance.json, the agent socket, terminals and MCP are unchanged.
   *(auth: password)* `hosted.push: 'gateway' | 'workspace'` (or `info.push`; both given must agree, an unknown value
   is a StartupError; `hostedPushMode`): `workspace` publishes `ProjectInfo.hosted.push = 'workspace'` and gives the git

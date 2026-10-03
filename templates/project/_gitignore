@@ -17,6 +17,9 @@ agents/compiles/node_modules/
 # `npm run build` inside a compile's app folder
 agents/compiles/*/app/dist/
 
+# OpenCode's plan mode writes its plans into the project
+.opencode/plans/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

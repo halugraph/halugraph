@@ -37,7 +37,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
 | node type icons and colours | `<NodeTypeIcon type def/>`, `nodeTypeIcon`, `nodeTypeColor`, `categoryColor` (palette colour, else a stable hashed hue), `readableTint` from `components/NodeTypeIcon.tsx`; `editors/graph/colors.ts` only adds special / unknown-type fallbacks and `withAlpha` (color-mix). A type looks the same on the canvas, Library, Explorer, Inspector and node type editor |
 | colour maths on user / agent colours | `resolveCssColor` / `CSS_NAMED_COLORS` (`components/cssColor.ts`) first. Never pass a node type's `color:` to MUI `alpha` / `darken` / `lighten` / `getContrastRatio` directly — they throw on keywords like `tomato` |
 | copy to the clipboard | `CopyButton` / `copyText` from `components/CopyButton.tsx` (`shellQuote` is POSIX-only quoting) |
-| how to start the agent | *(M5)* `<AgentLauncher dense?/>` from `launcher/AgentLauncher.tsx` (Claude Code / Codex / Manual; it embeds `<AgentConnectCard embedded/>` as the manual option and shows only that when terminals are off) — the Agent panel, Welcome, the Preview's empty state and tutorial step 10 use it. `<AgentConnectCard root variant/>` (`components/AgentConnectCard.tsx`) stays the copyable manual commands. `<AgentTerminalButton/>` links the running agent terminal. See [`launcher/README.md`](launcher/README.md) |
+| how to start the agent | *(M5)* `<AgentLauncher dense?/>` from `launcher/AgentLauncher.tsx` (Claude Code / Codex / *(OpenCode)* OpenCode / Manual; it embeds `<AgentConnectCard embedded/>` as the manual option and shows only that when terminals are off) — the Agent panel, Welcome, the Preview's empty state and tutorial step 10 use it. `<AgentConnectCard root variant/>` (`components/AgentConnectCard.tsx`) stays the copyable manual commands. `<AgentTerminalButton/>` links the running agent terminal. See [`launcher/README.md`](launcher/README.md) |
 | *(M5)* start the agent from code | `startAgent(cli)` (`launcher/state.ts`, `Promise<void>`: calls the terminal feature's `launchAgentTerminal` and keeps its explicit result in `useLauncher.pending`), `quickStartAgent({ explain? })` (one click: the remembered choice; shows an agent terminal that is already running instead of starting a second agent; `explain` notifies why it cannot start), `quickStartBlocker(choice, status, terminalsAvailable)` (`launcher/model.ts`, the plain-words reason). Never `POST /api/agents/launch` yourself: the launch phase (`launchPhase`) is shared by every placement |
 | *(M6)* how the agent is connected | `shownTransport(agent)` (null while no agent is connected, for an older server and for a value outside the contract), `TRANSPORT_TEXT`, `transportSentence` / `transportExplanation` and `<TransportNote agent/>` from `panels/agent/transport.tsx`; the menu-bar chip's tooltip is `agentChipTip(agent)` (`layout/MenuBar.tsx`), the status bar's `agentItemTooltip(agent, pending)` (`layout/StatusBar.tsx`). Never word the transport yourself: every place that shows presence says the same, and the user docs quote it (`panels/docs/mcp.test.ts`) |
 | *(M5)* which agent CLIs exist | `useAgentsAvailable(enabled)` / `refreshAgents({ force? })` (`launcher/state.ts`; `force` sends `?refresh=1`, past the server's 10 s cache); install / update commands only from `installCommand(cli, status)` (`launcher/model.ts`) — the user docs quote them (`panels/docs/terminal.test.ts`) |
@@ -105,7 +105,9 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   `agent-launcher` (`data-choice`), option rows `[role=radio][data-choice][data-status]`,
   `launcher-progress` (`data-phase`), `launcher-install`, `launcher-trust`, `launcher-running`,
   `launcher-unavailable`, `agent-terminal-button`, `status-start-agent`, `agent-connect-card`
-  (`data-embedded`), `agent-connect-codex`.
+  (`data-embedded`), `agent-connect-codex`; *(OpenCode)* `agent-connect-opencode`, `launcher-sign-in` (a ready
+  CLI's hint: OpenCode's no-config / older / no-model / sign-in texts), `launcher-type-prompt` (started without
+  the first prompt; in the progress, and again in `launcher-slow` after 25 s), `launcher-slow`.
 * *(M6)* **Presence and transport test ids** (e2e `mcp-compile-loop.spec.ts`): `agent-presence`
   (`data-presence` = `none` / `connected` / `waiting`, `data-transport` = `mcp` / `cli` while connected),
   `agent-transport` (the *Connected via …* line inside the presence card and the Welcome box
@@ -188,7 +190,11 @@ editor background) and an error boundary — make your root `height: 100%` and s
   page —, the status bar's `MCP` tag), the files the template seeds (`.mcp.json`, the relay, the
   `.claude/settings.json` / `.codex/config.toml` entries), the presence rule (`PRESENCE_WINDOW_MS`; an
   MCP agent drops at once), the wait caps those settings give (`waitCapSeconds`) and the two Codex
-  numbers. A new docs page also goes into `PAGE_ORDER` (`panels/docs/pages.ts`). *(M7)*
+  numbers. *(OpenCode)* The same files pin OpenCode's words (`OPENCODE_MODEL_NOTE`, `OPENCODE_TYPE_PROMPT`,
+  `outdatedSentence`, `installCommand`, `agentLaunchCommand`, `waitCapSeconds('opencode', …)`,
+  `OPENCODE_GIT_BASH_VAR`), and `panels/docs/opencode.test.ts` computes what `agent.md` says OpenCode may do
+  from the seeded `opencode.json` (`templates/opencodeRules.ts`): change the template's rules and the page
+  together. A new docs page also goes into `PAGE_ORDER` (`panels/docs/pages.ts`). *(M7)*
   `panels/docs/cloud.test.ts` pins `docs/user/cloud.md` and `git-and-history.md` › Push to the product: the
   session dialog titles (`SESSION_END_TEXT`), `OUTDATED_TEXT`, `HOSTED_NETWORK_HINT`, `hostedTerminalStep()`,
   the usage levels, the push dialogs' buttons, `uncommittedNote`, `pushResultText`, `↑N`, `PUSHED`, the

@@ -3,7 +3,8 @@
  * of a temp project behind it. Presence (a health check never connects; hello / wait_for_event hold the
  * presence until the pipe closes), the cancel / event race on seeded schedules (an event is delivered
  * exactly once: answered, or back in the queue), close = cancel, progress, the wait caps, shutdown,
- * oversized lines, a reader that stopped reading.
+ * oversized lines, a reader that stopped reading. *(OpenCode)* Its late `notifications/cancelled` ~0.3 s after every
+ * result changes nothing, and its placeholder prompt fetches (`$1`) are reads.
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -176,6 +177,7 @@ describe('presence', () => {
     for (const [clientInfo, name] of [
       [{ name: 'claude-code', version: '2.1.286' }, 'Claude Code'],
       [{ name: 'codex-mcp-client', version: '0.159.3' }, 'Codex'],
+      [{ name: 'opencode', version: '1.18.34' }, 'OpenCode'],
       [{ name: 'my-agent', title: 'My Agent ✨', version: '1' }, 'My Agent ✨'],
       [{ name: 'plain-agent', version: '1' }, 'plain-agent'],
     ] as const) {
@@ -805,6 +807,135 @@ describe('a new waiting call supersedes the call still blocked on its session (C
   });
 });
 
+describe('(OpenCode) the late cancel: notifications/cancelled ~0.3 s after every result changes nothing', () => {
+  async function until(cond: () => boolean, what: string): Promise<void> {
+    for (let i = 0; i < 400 && !cond(); i++) await tick();
+    expect(cond(), what).toBe(true);
+  }
+  const call = (id: string, name: string, args: Msg = {}): Msg => ({ jsonrpc: '2.0', id, method: 'tools/call', params: toolCall(name, args, { progressToken: id }) });
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('seeded rounds — wait_for_event with an event, ask_user answered, show_dialog answered, a superseded call: nothing re-queued, no answer event, the next waiting call untouched', async () => {
+    const seed = 6508;
+    const rng = makeRng(seed);
+    const svc = await services();
+    const p = pipe(svc);
+    await p.init('opencode');
+    await p.request('tools/call', toolCall('hello', { name: 'OpenCode' }));
+    const kinds = ['event', 'ask', 'dialog', 'superseded'] as const;
+    // ms between the result and the cancel (OpenCode: ~300); 0 = in the same tick the result was seen
+    const delays = [0, 0, 1, 5, 20, 60, 150, 300, 500];
+    for (let round = 0; round < 16; round++) {
+      const kind = kinds[round % kinds.length];
+      const id = `n${round}`;
+      const next = `n${round}-next`;
+      const delay = rng.pick(delays);
+      const nextFirst = kind === 'superseded' || rng.chance(0.5);
+      const label = `seed ${seed} round ${round} (${kind}, cancel after ${delay} ms, next call ${nextFirst ? 'before' : 'after'} it)`;
+      let dialogId = '';
+      if (kind === 'event' || kind === 'superseded') {
+        p.send(call(id, 'wait_for_event', { timeout_s: 30 }));
+        await until(() => svc.bridge.waiting === 1, `${label}: the call blocks`);
+        if (kind === 'event') svc.bridge.enqueue({ type: 'message', text: `ev ${round}`, instructions: 'x' });
+        else p.send(call(next, 'wait_for_event', { timeout_s: 30 })); // supersedes the call (OpenCode never does; a client could)
+      } else {
+        const markdown = `Q ${round}?`;
+        p.send(kind === 'ask' ? call(id, 'ask_user', { question: markdown, timeout_s: 30 }) : call(id, 'show_dialog', { title: `D ${round}`, markdown, timeout_s: 30 }));
+        await until(() => (dialogId = svc.bridge.openDialogs().find((d) => d.markdown === markdown)?.id ?? '') !== '', `${label}: the dialog shows`);
+        for (let i = 0; i < 10; i++) await tick(); // the call blocks in its dialog wait
+        svc.bridge.answerDialog(dialogId, kind === 'ask' ? 'Submit' : 'OK', `a ${round}`);
+      }
+      await until(() => p.response(id) !== undefined, `${label}: the call is answered`);
+      const result = p.response(id)!.result.structuredContent;
+      if (kind === 'event') expect(result, label).toMatchObject({ type: 'message', text: `ev ${round}` });
+      if (kind === 'superseded') expect(result.type, label).toBe('timeout');
+      if (kind === 'ask') expect(result, label).toMatchObject({ status: 'answered', text: `a ${round}`, dialogId });
+      if (kind === 'dialog') expect(result, label).toMatchObject({ dialog: { id: dialogId, state: 'answered' } });
+      if (nextFirst && kind !== 'superseded') p.send(call(next, 'wait_for_event', { timeout_s: 30 }));
+      if (nextFirst) await until(() => svc.bridge.waiting === 1, `${label}: the next call blocks`);
+      if (delay > 0) await sleep(delay);
+      p.feed({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'AbortError: The operation was aborted.' } });
+      for (let i = 0; i < 5; i++) await tick();
+      if (!nextFirst) {
+        p.send(call(next, 'wait_for_event', { timeout_s: 30 }));
+        await until(() => svc.bridge.waiting === 1, `${label}: the next call blocks`);
+      }
+      // nothing went back into the queue, no answer event, the call answered once, the next call still waits
+      expect(svc.bridge.peek(), label).toEqual([]);
+      expect(p.out.filter((m) => m.id === id && ('result' in m || 'error' in m)), label).toHaveLength(1);
+      expect(p.response(next), label).toBeUndefined();
+      expect(svc.bridge.waiting, label).toBe(1);
+      if (dialogId) expect(svc.bridge.dialog(dialogId)?.state, label).toBe('answered');
+      // and the next event reaches the next call, once
+      svc.bridge.enqueue({ type: 'message', text: `after ${round}`, instructions: 'x' });
+      await until(() => p.response(next) !== undefined, `${label}: the next call is answered`);
+      expect(p.response(next)!.result.structuredContent, label).toMatchObject({ type: 'message', text: `after ${round}` });
+      expect(p.out.filter((m) => m.result?.structuredContent?.text === `after ${round}`), label).toHaveLength(1);
+      expect(svc.bridge.peek(), label).toEqual([]);
+      // the next call's own late cancel, at once: nothing either
+      p.feed({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: next, reason: 'AbortError: The operation was aborted.' } });
+      for (let i = 0; i < 3; i++) await tick();
+      expect(svc.bridge.peek(), label).toEqual([]);
+    }
+    expect(p.out.some((m) => 'error' in m || m.result?.isError), 'no error at all').toBe(false);
+    expect(svc.bridge.presence()).toMatchObject({ connected: true, name: 'OpenCode', transport: 'mcp' });
+    p.socket.destroy();
+  });
+});
+
+describe('(OpenCode) placeholder prompt fetches are reads', () => {
+  it('prompts/list + prompts/get with "$1" right after initialize and between two waits: no greeting, no presence hold, no activity', async () => {
+    let now = Date.UTC(2026, 9, 2, 10, 15, 0);
+    const svc = await services();
+    const activity = new AgentActivity(() => now);
+    svc.agentActivity = activity;
+    const changes: unknown[] = [];
+    svc.bridge.on('change', () => changes.push(svc.bridge.presence()));
+    const p = pipe(svc);
+    await p.init('opencode');
+    const fetches = async (): Promise<void> => {
+      expect((await p.request('prompts/list')).result.prompts.map((x: Msg) => x.name)).toEqual(['compile', 'review']);
+      const compile = await p.request('prompts/get', { name: 'compile', arguments: { compile_id: '$1' } });
+      expect(compile.result.messages[0].content.text.split('\n')[0]).toBe('Work on compile "$1" (empty quotes: the next compile event).');
+      const review = await p.request('prompts/get', { name: 'review', arguments: { graph: '$1' } });
+      expect(review.result.messages[0].content.text.split('\n')[0]).toBe('Review graph "$1" (empty quotes: the main graph, "main").');
+    };
+    await fetches(); // OpenCode's TUI does this at start, before the model said anything
+    now += 1000;
+    expect(svc.bridge.presence()).toEqual({ connected: false, waiting: false });
+    expect(changes).toEqual([]);
+    expect(activity.lastAt()).toBeNull();
+    // the agent starts its loop: the wait greets …
+    await p.request('tools/call', toolCall('wait_for_event', { timeout_s: 0 }));
+    expect(svc.bridge.presence()).toMatchObject({ connected: true, name: 'OpenCode', transport: 'mcp' });
+    const seen = svc.bridge.presence().lastSeen;
+    changes.length = 0;
+    await new Promise((r) => setTimeout(r, 5));
+    now += 1000;
+    await fetches(); // … a fetch between two waits (a /halugraph:compile typed meanwhile) is no activity
+    expect(svc.bridge.presence().lastSeen).toBe(seen);
+    expect(activity.lastAt()).toBeNull();
+    expect(changes).toEqual([]);
+    await p.request('tools/call', toolCall('wait_for_event', { timeout_s: 0 }));
+    expect(svc.bridge.presence()).toMatchObject({ connected: true, name: 'OpenCode', transport: 'mcp' });
+    p.socket.destroy();
+  });
+
+  it('a pipe that only fetched prompts holds no presence: closing it changes nothing', async () => {
+    const svc = await services();
+    const changes: unknown[] = [];
+    svc.bridge.on('change', () => changes.push(svc.bridge.presence()));
+    const p = pipe(svc);
+    await p.init('opencode');
+    await p.request('prompts/get', { name: 'compile', arguments: { compile_id: '$1' } });
+    await p.request('prompts/get', { name: 'review', arguments: { graph: '$1' } });
+    p.socket.push(null);
+    await p.closed;
+    expect(svc.bridge.presence()).toEqual({ connected: false, waiting: false });
+    expect(changes).toEqual([]);
+  });
+});
+
 describe('progress and caps', () => {
   it('progress while blocking: only with a token, increasing, the cap as total; the answer ends it', async () => {
     const svc = await services();
@@ -830,6 +961,8 @@ describe('progress and caps', () => {
     ['claude-code', { autoBackgroundMs: '0' }, 540],
     ['claude-code', {}, 100],
     ['codex-mcp-client', { toolTimeoutSec: '300' }, 240],
+    ['opencode', { toolTimeoutSec: '600' }, 540],
+    ['opencode', {}, 50],
     ['other', {}, 50],
   ] as const)('%s %j: timeout_s defaults to and is clamped to %d s (seen as the progress total)', async (name, env, cap) => {
     const svc = await services();

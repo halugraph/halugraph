@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
-import type { AgentCliInfo, AgentPresence, TerminalInfo } from '../../shared/types';
+import type { AgentCli, AgentCliInfo, AgentPresence, TerminalInfo } from '../../shared/types';
 import { onUiEvent, type UiEvents } from '../state/events';
 import { useStore } from '../state/store';
 import { resetTerminalShellForTests } from '../state/terminalShell';
@@ -10,15 +10,16 @@ import { resetWorkbenchForTests } from '../state/workbench';
 import { flushPromises, makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { AgentLauncher, AgentTerminalButton } from './AgentLauncher';
-import { LAUNCH_OPEN_TIMEOUT_MS, LAUNCH_SLOW_HELLO_MS, loadChoice, saveChoice } from './model';
+import { LAUNCH_OPEN_TIMEOUT_MS, LAUNCH_SLOW_HELLO_MS, OPENCODE_TYPE_PROMPT, loadChoice, saveChoice } from './model';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent, useLauncher } from './state';
 import { resetTerminalsForTests, setTerminalDepsForTests, useTerminalUi } from '../terminal/terminals';
 import { ApiRequestError } from '../api/client';
-import type { AgentLaunchRequest } from '../../shared/api';
+import type { AgentLaunchRequest, AgentLaunchResponse } from '../../shared/api';
 
 const initial = useStore.getState();
 const ROOT = '/home/ada/my synth';
-const cli = (id: 'claude' | 'codex', patch: Partial<AgentCliInfo> = {}): AgentCliInfo => ({ id, found: true, version: id === 'claude' ? '2.1.285' : '0.159.2', ...patch });
+const VERSIONS: Record<AgentCli, string> = { claude: '2.1.285', codex: '0.159.2', opencode: '1.18.34' };
+const cli = (id: AgentCli, patch: Partial<AgentCliInfo> = {}): AgentCliInfo => ({ id, found: true, version: VERSIONS[id], ...patch });
 const term = (id: string, patch: Partial<TerminalInfo> = {}): TerminalInfo => ({
   id,
   title: 'claude',
@@ -57,10 +58,17 @@ function captureOpenTerminal() {
 }
 
 /** The terminal feature's launch request, faked (resolves `terminal`, or fails with `error`). */
-function fakeLaunch(answer: (req: AgentLaunchRequest) => Promise<{ terminal: TerminalInfo }> = () => Promise.resolve({ terminal: term('t1') })) {
+function fakeLaunch(answer: (req: AgentLaunchRequest) => Promise<AgentLaunchResponse> = () => Promise.resolve({ terminal: term('t1') })) {
   const launchAgent = vi.fn(answer);
   setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
   return launchAgent;
+}
+
+/** Load the CLIs, then start one (the launch is recorded with what the check said). */
+async function refreshAndStart(agent: AgentCli) {
+  const { refreshAgents } = await import('./state');
+  await refreshAgents();
+  await startAgent(agent);
 }
 
 let offs: (() => void)[] = [];
@@ -87,8 +95,11 @@ describe('AgentLauncher — availability', () => {
   it('loading: the CLIs say "Checking…" and Start waits', async () => {
     serve(() => new Promise(() => {}));
     renderLauncher();
+    // (OpenCode) four rows: the three CLIs and Manual, in this order
+    expect(within(screen.getByRole('radiogroup', { name: 'Agent' })).getAllByRole('radio').map((r) => r.getAttribute('data-choice'))).toEqual(['claude', 'codex', 'opencode', 'manual']);
     expect(option(/Claude Code/)).toHaveTextContent('Checking…');
     expect(option(/Codex/)).toHaveTextContent('Checking…');
+    expect(option(/OpenCode/)).toHaveTextContent('Checking…');
     expect(launcher()).toHaveAttribute('data-choice', 'claude');
     expect(screen.getByRole('button', { name: /Start Claude Code/ })).toBeDisabled();
   });
@@ -198,17 +209,20 @@ describe('AgentLauncher — choosing', () => {
     expect(await screen.findByRole('button', { name: 'Start Codex' })).toBeInTheDocument();
   });
 
-  it('arrow keys move the choice (radio group, one tab stop)', async () => {
+  it('arrow keys move the choice (radio group, one tab stop): Codex → OpenCode → Manual → Claude Code', async () => {
     const user = userEvent.setup();
-    serve([cli('claude'), cli('codex')]);
+    serve([cli('claude'), cli('codex'), cli('opencode')]);
     renderLauncher();
-    await waitFor(() => expect(option(/Codex/)).toHaveTextContent('Ready'));
+    await waitFor(() => expect(option(/OpenCode/)).toHaveTextContent('Ready'));
     expect(option(/Claude Code/)).toHaveAttribute('tabindex', '0');
     expect(option(/Codex/)).toHaveAttribute('tabindex', '-1');
     option(/Claude Code/).focus();
     await user.keyboard('{ArrowDown}');
     expect(option(/Codex/)).toHaveAttribute('aria-checked', 'true');
     expect(option(/Codex/)).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(option(/OpenCode/)).toHaveAttribute('aria-checked', 'true');
+    expect(option(/OpenCode/)).toHaveFocus();
     await user.keyboard('{ArrowDown}');
     expect(option(/Manual/)).toHaveFocus();
     await user.keyboard('{ArrowDown}');
@@ -219,6 +233,24 @@ describe('AgentLauncher — choosing', () => {
     expect(option(/Claude Code/)).toHaveAttribute('aria-checked', 'true');
     await user.keyboard('{End}');
     expect(option(/Manual/)).toHaveAttribute('aria-checked', 'true');
+    await user.keyboard('{ArrowUp}');
+    expect(option(/OpenCode/)).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('(OpenCode) an older server (its list has no OpenCode): no OpenCode row, the ring skips it, a remembered OpenCode falls back', async () => {
+    const user = userEvent.setup();
+    saveChoice(ROOT, 'opencode');
+    serve([cli('claude', { found: false }), cli('codex')]);
+    renderLauncher();
+    // offered while the list loads…
+    expect(option(/OpenCode/)).toBeInTheDocument();
+    // …not once it says the server does not know it
+    await waitFor(() => expect(within(screen.getByRole('radiogroup', { name: 'Agent' })).queryByRole('radio', { name: /OpenCode/ })).toBeNull());
+    expect(option(/Codex/)).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('button', { name: 'Start Codex' })).toBeEnabled();
+    option(/Codex/).focus();
+    await user.keyboard('{ArrowDown}');
+    expect(option(/Manual/)).toHaveFocus();
   });
 
   it('Manual shows the connect card (with the shell chooser on Windows)', async () => {
@@ -244,6 +276,138 @@ describe('AgentLauncher — choosing', () => {
     expect(screen.getByTestId('launcher-trust')).not.toHaveTextContent('Yes, proceed');
     await user.click(option(/Codex/));
     expect(screen.getByTestId('launcher-trust')).toHaveTextContent('1. Trust and continue');
+  });
+});
+
+describe('AgentLauncher — OpenCode', () => {
+  it('ready: Start OpenCode, and the model note in the trust note slot (no trust question)', async () => {
+    const user = userEvent.setup();
+    serve([cli('claude'), cli('codex'), cli('opencode')]);
+    renderLauncher();
+    await waitFor(() => expect(option(/OpenCode/)).toHaveTextContent('Ready · 1.18.34'));
+    await user.click(option(/OpenCode/));
+    expect(screen.getByRole('button', { name: 'Start OpenCode' })).toBeEnabled();
+    const note = screen.getByTestId('launcher-trust');
+    expect(note).toHaveTextContent('Before the first start:');
+    expect(note).toHaveTextContent('/connect');
+    expect(note).toHaveTextContent('without the first prompt');
+    expect(note).toHaveTextContent('free trial model');
+    expect(note).not.toHaveTextContent(/trust/i);
+    expect(within(note).getByText('opencode auth login').tagName).toBe('CODE');
+    expect(within(note).getByText('Before the first start:').tagName).toBe('B');
+    expect(screen.queryByTestId('launcher-sign-in')).toBeNull();
+  });
+
+  it('only OpenCode ready: it is preselected', async () => {
+    serve([cli('claude', { found: false }), cli('codex', { found: false }), cli('opencode')]);
+    renderLauncher();
+    expect(await screen.findByRole('button', { name: 'Start OpenCode' })).toBeEnabled();
+    expect(option(/OpenCode/)).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('missing: the npm install command for OpenCode', async () => {
+    const user = userEvent.setup();
+    serve([cli('claude'), cli('codex'), cli('opencode', { found: false })]);
+    renderLauncher();
+    await waitFor(() => expect(option(/OpenCode/)).toHaveTextContent('Not installed'));
+    await user.click(option(/OpenCode/));
+    const help = screen.getByTestId('launcher-install');
+    expect(help).toHaveTextContent('OpenCode is not installed yet');
+    expect(within(help).getByText('npm i -g opencode-ai@latest')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start OpenCode' })).toBeNull();
+  });
+
+  it('outdated (0.0.55: the archived Go program, or a broken install): its own sentence and the npm command', async () => {
+    const user = userEvent.setup();
+    const hint = 'This `opencode` is version 0.x: an OpenCode from before 1.0, or the archived Go program of the same name (now Crush). halugraph needs the current OpenCode: `npm i -g opencode-ai@latest` — if this one still comes first afterwards, uninstall it.';
+    serve([cli('claude'), cli('codex'), cli('opencode', { version: '0.0.55', outdated: true, hint })]);
+    renderLauncher();
+    await waitFor(() => expect(option(/OpenCode/)).toHaveTextContent('Needs an update · 0.0.55'));
+    await user.click(option(/OpenCode/));
+    const help = screen.getByTestId('launcher-install');
+    expect(help).toHaveTextContent('This opencode (0.0.55) is an old or different program, or its installation did not finish: halugraph cannot use it. Install OpenCode again in a terminal:');
+    expect(within(help).getByText('opencode', { selector: 'code' })).toBeInTheDocument();
+    expect(help).not.toHaveTextContent('2025 Codex');
+    expect(within(help).getAllByText('npm i -g opencode-ai@latest')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Start OpenCode' })).toBeNull();
+  });
+
+  it.each([
+    ['no opencode.json', 'This project has no opencode.json yet (it was made before halugraph supported OpenCode): without it OpenCode gets no halugraph tools and runs every command without asking. Add it with `halugraph init .` in a terminal tab here — it adds the template files the project is missing and changes none.', 'halugraph init .'],
+    ['older than checked', 'OpenCode 1.2.3 is older than the versions halugraph was checked with (from 1.18.34). OpenCode ignores settings it does not know, so if halugraph’s tools are missing or it asks before every command, update it (`opencode upgrade` or `npm i -g opencode-ai@latest`).', 'opencode upgrade'],
+    ['no model (local)', 'No model is set up for OpenCode yet, so halugraph starts it without the first prompt — nothing goes to a model before you choose one. In OpenCode, type /connect and sign in to your provider (or run `opencode auth login` in a terminal tab first), then type: Read AGENTS.md and strictly follow it.', 'opencode auth login'],
+    ['sign in (hosted)', 'Sign in to a model provider first: run `opencode auth login` in a terminal tab and pick yours (GitHub Copilot, and ChatGPT with “ChatGPT Pro/Plus (headless)”, sign in with a code — for ChatGPT, turn on device-code login in ChatGPT’s settings first; others take an API key). A browser sign-in cannot work here: its page calls back to your own computer. Until then halugraph starts OpenCode without the first prompt.', 'opencode auth login'],
+  ])('ready with a hint (%s): shown above Start as text with code spans only; Start stays possible', async (_what, hint, code) => {
+    const user = userEvent.setup();
+    serve([cli('claude'), cli('codex'), cli('opencode', { hint, firstPrompt: /model|Sign in/.test(hint) ? false : undefined })]);
+    renderLauncher();
+    await user.click(await screen.findByRole('radio', { name: /OpenCode/ }));
+    const note = await screen.findByTestId('launcher-sign-in');
+    expect(within(note).getByText(code).tagName).toBe('CODE');
+    expect(note.querySelector('a, img, b, strong')).toBeNull();
+    expect(note.textContent).toContain(hint.replace(/`/g, ''));
+    expect(screen.getByRole('button', { name: 'Start OpenCode' })).toBeEnabled();
+  });
+
+  it('started without the first prompt (no model): the progress says to set up a model and type the prompt, with a copy button; the 25 s hint repeats it', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(Date, 'now').mockReturnValue(3_000_000);
+    serve([cli('claude'), cli('codex'), cli('opencode', { firstPrompt: false })]);
+    // the server launched plain `opencode` and says so
+    fakeLaunch(() => Promise.resolve({ terminal: term('t1', { agent: 'opencode', title: 'opencode' }), firstPrompt: false as const }));
+    renderLauncher();
+    await user.click(await screen.findByRole('radio', { name: /OpenCode/ }));
+    await user.click(screen.getByRole('button', { name: 'Start OpenCode' }));
+    act(() => setServer({ terminals: [term('t1', { agent: 'opencode', title: 'opencode' })] }));
+    const progress = screen.getByTestId('launcher-progress');
+    await waitFor(() => expect(progress).toHaveAttribute('data-phase', 'starting'));
+    expect(progress).toHaveTextContent('OpenCode is starting in its terminal tab');
+    const type = within(progress).getByTestId('launcher-type-prompt');
+    expect(type).toHaveTextContent(OPENCODE_TYPE_PROMPT);
+    expect(type).toHaveTextContent('Read AGENTS.md and strictly follow it.');
+    const copy = within(type).getByRole('button', { name: /Copy the prompt/ });
+    const write = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: write }, configurable: true });
+    await user.click(copy);
+    expect(write).toHaveBeenCalledWith('Read AGENTS.md and strictly follow it.');
+    // no model note in the progress: the type-the-prompt text says it all
+    expect(progress).not.toHaveTextContent('free trial model');
+    // after 25 s without a hello: the warning repeats what to type
+    vi.spyOn(Date, 'now').mockReturnValue(3_000_000 + LAUNCH_SLOW_HELLO_MS + 1000);
+    await waitFor(() => expect(progress).toHaveTextContent('Still waiting for OpenCode to connect'), { timeout: 3000 });
+    const slow = within(progress).getByTestId('launcher-slow');
+    expect(slow).toHaveTextContent(OPENCODE_TYPE_PROMPT);
+    expect(slow).toHaveTextContent('Read AGENTS.md and strictly follow it.');
+    expect(within(progress).getAllByText(OPENCODE_TYPE_PROMPT)).toHaveLength(1);
+  });
+
+  it('started with the prompt (a model is set up): no "type the prompt", the model note as for the others', async () => {
+    serve([cli('opencode')]);
+    await refreshAndStart('opencode');
+    setServer({ terminals: [term('t1', { agent: 'opencode' })] });
+    renderLauncher();
+    const progress = screen.getByTestId('launcher-progress');
+    expect(progress).toHaveAttribute('data-phase', 'starting');
+    expect(within(progress).queryByTestId('launcher-type-prompt')).toBeNull();
+    expect(progress).toHaveTextContent('Before the first start:');
+  });
+
+  it('connected: "OpenCode is connected"', async () => {
+    serve([cli('opencode', { firstPrompt: false })]);
+    await refreshAndStart('opencode');
+    setServer({ terminals: [term('t1', { agent: 'opencode' })], agent: { connected: true, waiting: true, name: 'OpenCode' } });
+    renderLauncher();
+    const progress = screen.getByTestId('launcher-progress');
+    expect(progress).toHaveAttribute('data-phase', 'connected');
+    expect(progress).toHaveTextContent('OpenCode is connected');
+    expect(within(progress).queryByTestId('launcher-type-prompt')).toBeNull();
+  });
+
+  it('renders in light mode too', async () => {
+    serve([cli('claude'), cli('codex'), cli('opencode', { firstPrompt: false, hint: 'No model is set up for OpenCode yet.' })]);
+    saveChoice(ROOT, 'opencode');
+    renderLauncher('light');
+    expect(await screen.findByTestId('launcher-sign-in')).toBeInTheDocument();
   });
 });
 

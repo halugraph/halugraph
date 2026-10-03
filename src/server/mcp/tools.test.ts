@@ -12,7 +12,7 @@ import { CLIENT, answerInstructions, cancelInstructions, compileInstructions, he
 import { StoreError } from '../paths';
 import { checkArguments } from './schema';
 import { CONNECTION_CLOSED, type RequestContext } from './protocol';
-import { agentNameFor, attachmentPath, awaitWaiter, blockMs, diagnosticFromArgs, errorResult, halugraphTools, mcpHint, okResult, toolErrorResult, type McpServices } from './tools';
+import { PROGRESS_INTERVAL_MS, agentNameFor, attachmentPath, awaitWaiter, blockMs, diagnosticFromArgs, errorResult, halugraphTools, mcpHint, okResult, toolErrorResult, type McpServices } from './tools';
 
 /** The tools as definitions (no services needed to list them). */
 const tools = halugraphTools({} as McpServices, { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true });
@@ -265,6 +265,15 @@ describe('argument mapping (like the client)', () => {
     [{ name: 'claude-code' }, 'Claude Code'],
     [{ name: 'CLAUDE-CODE', title: 'Claude Code (beta)' }, 'Claude Code'],
     [{ name: 'codex-mcp-client', title: 'Codex' }, 'Codex'],
+    // *(OpenCode)* OpenCode sends no title: without this row the panel would say "opencode"
+    [{ name: 'opencode', version: '1.18.34' }, 'OpenCode'],
+    [{ name: 'OpenCode' }, 'OpenCode'],
+    [{ name: ' OPENCODE ' }, 'OpenCode'],
+    [{ name: 'opencode', title: 'Something else' }, 'OpenCode'], // a known client's name wins over a title
+    [{ name: 'opencode-ai' }, 'opencode-ai'], // the exact name only
+    [{ name: 'constructor' }, 'constructor'], // untrusted names never reach a prototype member
+    [{ name: '__proto__' }, '__proto__'],
+    [{ name: 'toString', title: 'T' }, 'T'],
     [{ name: 'my-agent' }, 'my-agent'],
     [{ name: 'my-agent', title: ' My Agent ✨ ' }, 'My Agent ✨'],
     [{ name: 'my-agent', title: '  ' }, 'my-agent'],
@@ -273,6 +282,11 @@ describe('argument mapping (like the client)', () => {
     [undefined, undefined],
   ])('agentNameFor(%j) → %j (known clients by name, else the title, else the name)', (info, friendly) => {
     expect(agentNameFor(info)).toBe(friendly);
+  });
+
+  it('(OpenCode) progress goes out at most every 30 s: OpenCode restarts its per-call timeout (60 s by default) on each progress', () => {
+    expect(PROGRESS_INTERVAL_MS).toBeLessThanOrEqual(30_000);
+    expect(PROGRESS_INTERVAL_MS).toBeGreaterThan(0);
   });
 });
 

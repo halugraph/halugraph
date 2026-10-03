@@ -4,8 +4,8 @@ halugraph has terminals built in, and it can start the AI agent in one of them f
 a second terminal window: press **Start agent**, answer one question the first time, and the agent is
 connected.
 
-This page covers the terminal, starting **Claude Code** or **Codex**, installing them, what is safe and
-what to do when something does not work. What the agent does once it runs is in
+This page covers the terminal, starting **Claude Code**, **Codex** or **OpenCode**, installing them, what is
+safe and what to do when something does not work. What the agent does once it runs is in
 [The AI agent](agent.md).
 
 ## The terminal
@@ -91,12 +91,13 @@ The **Start the compiler agent** card is wherever halugraph needs an agent and n
 * **Start agent** at the left of the status bar — a menu with the same choices;
 * the tutorial's step *Connect the agent*, where **Do it for me** starts the agent you chose.
 
-It offers three choices:
+It offers four choices:
 
 | choice | what happens |
 |---|---|
 | **Claude Code** | halugraph starts Claude Code in a new terminal tab |
 | **Codex** | the same with OpenAI's Codex |
+| **OpenCode** | the same with OpenCode, an open-source agent that works with many AI providers |
 | **Manual instructions** | the commands to start the agent in a terminal window of your own |
 
 Under each agent the card says what halugraph found on this computer: *Checking…*, *Ready · 2.1.285*
@@ -104,18 +105,33 @@ Under each agent the card says what halugraph found on this computer: *Checking�
 nothing is chosen yet, it picks the first agent that is ready. Your choice is remembered for this project
 in this browser.
 
-Press **Start Claude Code** (or **Start Codex**). The card shows three steps: *Open a terminal tab*,
-*Start Claude Code*, *Connect to halugraph*. In the new tab halugraph types the start command for you:
+Press **Start Claude Code** (or **Start Codex**, **Start OpenCode**). The card shows three steps: *Open a
+terminal tab*, *Start Claude Code*, *Connect to halugraph*. In the new tab halugraph types the start command
+for you:
 
 ```
 claude "Read AGENTS.md and strictly follow it."
 codex "Read AGENTS.md and strictly follow it."
+opencode --prompt "Read AGENTS.md and strictly follow it."
 ```
 
 The agent reads `AGENTS.md`, its manual in your project, and says hello. The card turns green
 (*Claude Code is connected*), and the agent waits for work: press **Compile** (`F5`) or write to it in
-the Agent panel. The **first time** in a project, the agent asks you a question in its tab before it
-can connect; see [The first time: trust the folder](#the-first-time-trust-the-folder).
+the Agent panel. The **first time** in a project, Claude Code and Codex ask you a question in their tab
+before they can connect; see [The first time: trust the folder](#the-first-time-trust-the-folder).
+
+**OpenCode without a model.** OpenCode needs a model, and it has a free one of its own that it uses
+quietly when you have not set up yours ([OpenCode: set up a model first](#opencode-set-up-a-model-first)). So
+while halugraph sees no model set up for OpenCode, it starts just
+
+```
+opencode
+```
+
+— nothing goes to a model before you choose one. The card then says *OpenCode started without the first
+prompt. Set up a model in it (type /connect), then type:* and shows the sentence with a copy button. In
+OpenCode's tab type `/connect`, pick your provider and sign in, then type (or paste) **Read AGENTS.md and
+strictly follow it.** and press `Enter`. The next start passes the sentence by itself.
 
 Good to know:
 
@@ -129,25 +145,29 @@ Good to know:
   starting in a tab, they show that tab (*Running in a terminal tab — show it*).
 * After 25 seconds without a hello, the card says: *Still waiting for Claude Code to connect. It may be
   asking you something, or it may have stopped — look at its terminal tab.* It offers **Try again**.
+  (For OpenCode started without the first prompt it repeats what to type.)
 
 ### Manual instructions
 
 Choose **Manual instructions** to run the agent in a terminal window of your own, as before halugraph had
 terminals. The card shows the two commands (go to the project folder, start `claude`) with copy buttons;
-for Codex run `codex` instead. Then tell the agent **"Read AGENTS.md and strictly follow it."** When
+for Codex run `codex` instead, for OpenCode `opencode`. OpenCode needs a model first: type `/connect` in it
+(or run `opencode auth login` before you start it) — otherwise your project goes to its free trial model
+([why](#opencode-set-up-a-model-first)). Then tell the agent **"Read AGENTS.md and strictly follow it."** When
 halugraph runs on Windows, the card has buttons for PowerShell, cmd and Git Bash; see
 [Getting started › Connect Claude Code on Windows](getting-started.md#connect-claude-code-on-windows).
 When terminals are off, the card shows only these instructions.
 
-## Install Claude Code or Codex
+## Install Claude Code, Codex or OpenCode
 
-When the agent you picked is *Not installed*, the card shows the command that installs it. Both use
+When the agent you picked is *Not installed*, the card shows the command that installs it. They all use
 Node.js, which halugraph already needs:
 
 | agent | install | update |
 |---|---|---|
 | **Claude Code** | `npm install -g @anthropic-ai/claude-code` | `npm install -g @anthropic-ai/claude-code@latest` |
 | **Codex** | `npm i -g @openai/codex@latest` | `npm i -g @openai/codex@latest` |
+| **OpenCode** | `npm i -g opencode-ai@latest` | `npm i -g opencode-ai@latest` |
 
 1. Press **Open a terminal** in the card (or `` Ctrl+Shift+` ``), paste the command (copy button) and
    press `Enter`.
@@ -157,13 +177,27 @@ Node.js, which halugraph already needs:
    what you installed.
 
 Claude Code also has installers of its own (its setup page lists them; on Windows see
-[Getting started › Install on Windows](getting-started.md#install-on-windows)). Either way works.
+[Getting started › Install on Windows](getting-started.md#install-on-windows)). Either way works. So does
+OpenCode (<https://opencode.ai/docs/> lists Homebrew, Scoop, Chocolatey and more) — but with npm, let npm
+run OpenCode's **install script**: it picks the program for your computer. Installed with pnpm or with
+`--ignore-scripts`, `opencode` cannot start.
 
 The very first time you use Claude Code or Codex on a computer, it asks you to sign in with your account.
-Do that in its terminal tab: when it shows a web address, click it to sign in in your browser.
+Do that in its terminal tab: when it shows a web address, click it to sign in in your browser. OpenCode asks
+for no account: it needs a model, which you set up once
+([OpenCode: set up a model first](#opencode-set-up-a-model-first)).
 
 **Codex says *Needs an update*?** That is the old 2025 Codex (version `0.1.…`). It cannot follow
 `AGENTS.md`, so halugraph will not start it. Run `npm i -g @openai/codex@latest`, then **Check again**.
+
+**OpenCode says *Needs an update*?** The card says: *This `opencode` is an old or different program, or its
+installation did not finish: halugraph cannot use it.* Version `0.…` is an OpenCode from before 1.0, or the
+archived Go program of the same name (now called Crush); without a version it was installed without its
+install script. Run `npm i -g opencode-ai@latest`, then **Check again**. If the old one still comes first,
+uninstall it. An OpenCode **older** than the versions halugraph was checked with still starts; the card then
+suggests updating it (`opencode upgrade`) should halugraph's tools be missing or every command ask. A
+**preview build** (`opencode-ai@beta`, `@next` or `@dev`, whose version reads `0.0.0-beta-…`) starts too; the
+card says halugraph was checked with releases.
 
 ## The first time: trust the folder
 
@@ -176,6 +210,9 @@ per folder. It is your own project, so the answer is yes:
   into its terminal tab, press the arrow keys to select **Yes, I trust this folder**, then press `Enter`.
 * **Codex** asks *Trust this folder?*. Choose **1. Trust and continue**. This also turns on halugraph's
   settings for Codex (the files in the project's `.codex/` folder).
+* **OpenCode** asks no trust question: it reads the project's `opencode.json` at once and starts
+  halugraph's MCP server. Its first time is about the model instead — see
+  [OpenCode: set up a model first](#opencode-set-up-a-model-first).
 
 Trusting the folder also connects the agent to halugraph **via MCP**: the project's settings
 (`.mcp.json`, `.claude/settings.json`, `.codex/config.toml`) start halugraph's MCP server and allow its
@@ -190,11 +227,38 @@ tell from outside that it closed, so after 25 seconds the card says it may have 
 keeps running when you say no, but cannot reach halugraph (see
 [Codex cannot reach halugraph](#codex-cannot-reach-halugraph)).
 
-## Claude Code or Codex?
+### OpenCode: set up a model first
 
-Both compile your graphs the same way: they follow the same `AGENTS.md`, use the same halugraph tools
+OpenCode works with many AI providers, so before it can do anything it needs a **model**. Set one up
+once: type `/connect` in OpenCode, or run `opencode auth login` in a terminal tab, and pick your
+provider — GitHub Copilot and ChatGPT (*ChatGPT Pro/Plus*) sign in with your account, others (OpenAI,
+OpenRouter, Anthropic …) take an API key. Anthropic's models work only with an API key, not with a Claude
+subscription. The card under **Start OpenCode** says the same: *Before the first start: OpenCode asks no
+question, but it needs a model.*
+
+halugraph looks for a model before it starts OpenCode: a sign-in OpenCode saved (its `auth.json`), a
+`"model"` or `"provider"` in your OpenCode settings or in the project's `opencode.json`, or a provider's API
+key in a variable that halugraph itself was started with — `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`OPENROUTER_API_KEY`, `GEMINI_API_KEY` and a few more of the big providers. Keys of other tools, such as
+`TAVILY_API_KEY`, do not count: OpenCode would not use them for a model. Until halugraph sees a model, it starts
+OpenCode without the first prompt (see [Start the agent](#start-the-agent)). A key it does not know, or one set
+only in your shell's profile, is not seen — then you type the prompt once; nothing is lost.
+
+**The free model.** Without a model of yours, OpenCode quietly uses a free trial model of OpenCode Zen,
+whose makers say they use this time to collect feedback and improve the model — so your project's files go
+there. halugraph therefore never sends the first prompt before it sees your own model. You may still pick
+OpenCode Zen yourself. To turn it off for good, add this to your own OpenCode settings,
+`~/.config/opencode/opencode.json`:
+
+```
+"disabled_providers": ["opencode"]
+```
+
+## Claude Code, Codex or OpenCode?
+
+All three compile your graphs the same way: they follow the same `AGENTS.md`, use the same halugraph tools
 (via MCP, or the command-line client), and report in the same panels. Use the one you have an account
-for. halugraph has been developed and tested mostly with Claude Code; Codex support is new.
+for. halugraph has been developed and tested mostly with Claude Code; Codex and OpenCode support are new.
 
 What you notice:
 
@@ -205,6 +269,11 @@ What you notice:
   halugraph on this computer), and the command-line client is allowed out of it (by `.codex/rules/` in
   your project, once you trusted the folder). Anything else that needs more, such as installing
   packages with npm, Codex asks you first in its tab.
+* **OpenCode** has no sandbox. What it may do without asking comes from the project's `opencode.json`:
+  the commands and edits `.claude/settings.json` allows Claude Code, plus a few everyday commands; it asks
+  in its tab before anything else ([OpenCode's permissions](agent.md#opencodes-permissions)). It works with
+  the provider you choose, and its subagents (helpers for big compiles) run in the foreground: while they
+  work, the agent posts no updates.
 
 If you cannot trust the folder in Codex, start it yourself with the network open for every command.
 This is less safe, so it is not the default:
@@ -249,12 +318,14 @@ You can always use [Manual instructions](#manual-instructions) instead.
 
 ### The agent never connects
 
-The card stays at *Claude Code is starting in its terminal tab…* (or *Codex is …*), and after 25 seconds
-says it may be asking you something. Press **Open its terminal** and look:
+The card stays at *Claude Code is starting in its terminal tab…* (or *Codex is …*, *OpenCode is …*), and
+after 25 seconds says it may be asking you something. Press **Open its terminal** and look:
 
 * **A question** — answer it there. The first time it is the trust question
   ([above](#the-first-time-trust-the-folder)); the very first time on a computer, the sign-in.
 * **A permission prompt** — the agent wants to run a command; allow it.
+* **OpenCode waits for you to type** — halugraph started it without the first prompt (no model set up
+  yet): type `/connect`, sign in, then type the sentence the card shows.
 * **An error, or a shell prompt** — the agent stopped. Read the last lines, then **Try again**.
 
 For everything else, see [Troubleshooting › The agent does not connect](troubleshooting.md#the-agent-does-not-connect).
@@ -266,13 +337,43 @@ Connected, but *via the command-line client* where you expected MCP? See
 Codex tells you *cannot reach halugraph from inside the Codex sandbox*. That happens when the folder is
 not trusted yet, so Codex keeps halugraph's tool inside its sandbox. Close Codex's tab, press **Start
 Codex** again and choose **1. Trust and continue**. If you cannot trust the folder, use the command in
-[Claude Code or Codex?](#claude-code-or-codex).
+[Claude Code, Codex or OpenCode?](#claude-code-codex-or-opencode).
+
+### OpenCode has no halugraph tools
+
+OpenCode starts halugraph's MCP server only from the project's `opencode.json`, and only in the project
+folder itself (in a folder inside it, the server's path does not fit). **Start agent** always starts it
+there. Without them it still connects through the command-line client. Check in a terminal tab of the
+project:
+
+```
+opencode mcp list
+```
+
+`halugraph` must be listed as *connected* (also while halugraph is not running). If the project has no
+`opencode.json` — it was made before halugraph supported OpenCode, and the launcher's card says so — OpenCode
+also lacks halugraph's permission rules there and runs every command without asking. Run this in a terminal
+tab of the project; it adds the template files the project is missing and changes none:
+
+```
+halugraph init .
+```
+
+Then quit OpenCode and press **Start agent** again. More in
+[Troubleshooting › The agent is not connected via MCP](troubleshooting.md#the-agent-is-not-connected-via-mcp).
+
+### Selecting text in OpenCode's tab
+
+OpenCode uses the mouse itself (the wheel scrolls its views), so a plain drag does not select text there.
+Hold **Shift** while you drag, and keep holding it while you copy with `Ctrl+Shift+C`: OpenCode reads every
+key, and a key it gets in between can clear the selection. (On macOS this is not verified yet.)
 
 ### "Not installed", but I installed it
 
-halugraph looks for `claude` and `codex` in the folders it knew about when it started. Press **Check
-again**. If it still says *Not installed*, the installer used a new folder: quit halugraph and start it
-again from a new terminal window. In that window, `claude --version` (or `codex --version`) must work.
+halugraph looks for `claude`, `codex` and `opencode` in the folders it knew about when it started. Press
+**Check again**. If it still says *Not installed*, the installer used a new folder: quit halugraph and start
+it again from a new terminal window. In that window, `claude --version` (or `codex --version`,
+`opencode --version`) must work.
 
 ### "too many terminals"
 

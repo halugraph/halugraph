@@ -6,7 +6,8 @@
  * template). Covers every tool, resources + subscriptions on real file edits, prompts, logging, image
  * content of the seeded sketch, the wait caps, progress, cancellation, the security rules, the shutdown
  * event and a restart. Parallel-safe: temp project + HALUGRAPH_HOME, ephemeral ports, deterministic git.
- * Runs on Linux and on real Windows.
+ * Runs on Linux and on real Windows. *(OpenCode)* The `opencode` cap rows, an agent named "OpenCode" from its
+ * `clientInfo`, its placeholder prompt fetches, and the relay hints naming `opencode.json`.
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -280,6 +281,8 @@ describe('the agent loop over MCP', () => {
     ['claude-code', {}, 100],
     ['codex-mcp-client', { [MCP_ENV_HEADER]: JSON.stringify({ toolTimeoutSec: '600' }) }, 540],
     ['codex-mcp-client', {}, 240],
+    ['opencode', { [MCP_ENV_HEADER]: JSON.stringify({ toolTimeoutSec: '600' }) }, 540],
+    ['opencode', {}, 50],
     ['some-client', { [MCP_ENV_HEADER]: JSON.stringify({ autoBackgroundMs: '0', toolTimeoutSec: '600' }) }, 50],
   ])('the cap for %s %j is %d s (the default and the maximum of timeout_s); a cancel withdraws the wait', async (name, headers, cap) => {
     const { client } = await connect({ name, version: '1' }, { headers });
@@ -819,6 +822,7 @@ describe('security and listeners', () => {
         if (!r.upgraded) {
           expect(r.status, label).toBe(403);
           expect(JSON.parse(r.body), label).toMatchObject({ error: expect.stringContaining('browser'), hint: expect.stringContaining('halugraph-mcp.mjs') });
+          for (const file of ['.mcp.json', '.codex/config.toml', 'opencode.json']) expect(JSON.parse(r.body).hint, `${label} ${file}`).toContain(file);
         }
       }
     }
@@ -845,7 +849,9 @@ describe('security and listeners', () => {
     const tcp = await fetch(`${server.url}mcp`);
     expect(tcp.status).toBe(426);
     expect(tcp.headers.get('upgrade')).toBe(MCP_UPGRADE_PROTOCOL);
-    expect((await tcp.json()).hint).toContain('halugraph-mcp.mjs');
+    const hint = (await tcp.json()).hint as string;
+    expect(hint).toContain('halugraph-mcp.mjs');
+    for (const file of ['.mcp.json', '.codex/config.toml', 'opencode.json']) expect(hint, file).toContain(file); // *(OpenCode)* who starts the relay
     const viaSocket = await new Promise<number>((resolve, reject) => {
       http.get({ ...agentTarget(), path: MCP_PATH, headers: { 'x-halugraph-client': 'agent' } }, (res) => (res.resume(), resolve(res.statusCode ?? 0))).on('error', reject);
     });
@@ -935,6 +941,24 @@ describe('presence, shutdown and restart (own servers)', () => {
     const d = await openUpgrade(target);
     expect(d.upgraded).toBe(true);
     for (const r of [b, d]) if (r.upgraded) r.socket.destroy();
+  });
+
+  it('(OpenCode) the official client as "opencode": placeholder prompt fetches connect nothing; wait_for_event without hello names the agent "OpenCode"', async () => {
+    const s = await startOn(path.join(base, 'opencode ✨'));
+    const client = new Client({ name: 'opencode', version: '1.18.34' });
+    clients.push(client);
+    await client.connect(new UpgradeTransport({ socketPath: s.socket! }, { [MCP_ENV_HEADER]: JSON.stringify({ toolTimeoutSec: '600' }) }));
+    await client.listTools();
+    expect((await client.listPrompts()).prompts.map((p) => p.name)).toEqual(['compile', 'review']);
+    const compile = await client.getPrompt({ name: 'compile', arguments: { compile_id: '$1' } });
+    expect((compile.messages[0].content as { text: string }).text.split('\n')[0]).toBe('Work on compile "$1" (empty quotes: the next compile event).');
+    const review = await client.getPrompt({ name: 'review', arguments: { graph: '$1' } });
+    expect((review.messages[0].content as { text: string }).text.split('\n')[0]).toBe('Review graph "$1" (empty quotes: the main graph, "main").');
+    expect(s.bridge.presence()).toMatchObject({ connected: false, waiting: false });
+    const r = (await client.callTool({ name: 'wait_for_event', arguments: { timeout_s: 0 } })) as ToolResultShape;
+    expect(r.structuredContent).toMatchObject({ type: 'timeout' });
+    expect((await ui('GET', '/api/state', undefined, s)).agent).toMatchObject({ connected: true, name: 'OpenCode', transport: 'mcp' });
+    await client.close();
   });
 
   it('restart: the same project after a stop serves a fresh session (a new connection, nothing carried over)', async () => {

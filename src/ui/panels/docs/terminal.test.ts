@@ -3,7 +3,9 @@
  * and stay so: the labels, install commands, trust answers, messages, keys and defaults quoted in
  * docs/user/terminal-and-agents.md come from the functions and sources that produce them in the product
  * (the launcher model, the terminal commands, the server's availability reasons and shells). A change to
- * one of them fails here until the docs follow.
+ * one of them fails here until the docs follow. *(OpenCode)* Also OpenCode's launch lines (`agentLaunchCommand`, with
+ * and without the first prompt), its install command, its outdated sentence, the model note and the type-the-prompt
+ * text of the launcher (`src/ui/launcher/model.ts`), and the hint texts of the server (`src/server/terminal/agents.ts`).
  *
  * This file is a test only (it reads the repository with node:fs); UI code never imports `node:*`.
  */
@@ -12,8 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { builtinCommands } from '../../commands/builtin';
 import { commandKeys, formatKeybinding } from '../../commands/registry';
-import { CHOICE_LABEL, installCommand } from '../../launcher/model';
+import { CHOICE_LABEL, OPENCODE_MODEL_NOTE, OPENCODE_TYPE_PROMPT, installCommand, outdatedSentence } from '../../launcher/model';
 import { AGENT_PROMPT } from '../../../server/platform';
+import { OPENCODE_NO_CONFIG_HINT, OPENCODE_PROVIDER_KEY_VARS, agentLaunchCommand } from '../../../server/terminal/agents';
 import { TERMINAL_OFF_REASON, prepareTerminals } from '../../../server/terminal/config';
 import { DEFAULT_MAX_SESSIONS } from '../../../server/terminal/sessions';
 import { resolveShell } from '../../../server/terminal/shells';
@@ -77,7 +80,7 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
 
   it('has the sections an artist looks for', () => {
     const headings = md(PAGE).headings.map((h) => h.text);
-    for (const h of ['The terminal', 'Start the agent', 'Install Claude Code or Codex', 'The first time: trust the folder', 'Safety', 'When something does not work']) {
+    for (const h of ['The terminal', 'Start the agent', 'Install Claude Code, Codex or OpenCode', 'The first time: trust the folder', 'OpenCode: set up a model first', 'Claude Code, Codex or OpenCode?', 'Safety', 'When something does not work']) {
       expect(headings, h).toContain(h);
     }
   });
@@ -98,21 +101,85 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     expect(code).toContain(`claude "${AGENT_PROMPT}"`);
     expect(code).toContain(`codex "${AGENT_PROMPT}"`);
     expect(source('src/server/terminal/agents.ts')).toContain('AGENT_PROMPT');
+    // (OpenCode) the prompt goes after --prompt (a bare word is the folder to open); with no model set up: plain
+    for (const shell of ['bash', 'zsh', 'sh'] as const) {
+      expect(agentLaunchCommand('opencode', shell, undefined, 'linux')).toBe(`opencode --prompt "${AGENT_PROMPT}"`);
+      expect(agentLaunchCommand('opencode', shell, undefined, 'linux', undefined, [], false)).toBe('opencode');
+    }
+    expect(code).toContain(agentLaunchCommand('opencode', 'bash', undefined, 'linux'));
+    expect(code).toContain(agentLaunchCommand('opencode', 'bash', undefined, 'linux', undefined, [], false));
+  });
+
+  it('(OpenCode) says what the card shows when OpenCode started without the first prompt, in its own words', () => {
+    const start = plain(section(page(), /^Start the agent$/));
+    expect(start).toContain(plain(OPENCODE_TYPE_PROMPT));
+    expect(start).toMatch(/no model/i);
+    expect(start).toContain('/connect');
+  });
+
+  it('(OpenCode) the model section has the facts of the launcher\'s model note, and how to turn the free model off', () => {
+    const model = section(page(), /^OpenCode: set up a model first$/);
+    const text = plain(model);
+    // the note the launcher shows under Start OpenCode (the trust-note slot)
+    for (const fact of ['/connect', 'opencode auth login', 'without the first prompt', 'free trial model of OpenCode Zen', 'collect feedback']) {
+      expect(plain(OPENCODE_MODEL_NOTE), fact).toContain(fact);
+      expect(text, fact).toContain(fact);
+    }
+    expect(codeTexts(model)).toContain('"disabled_providers": ["opencode"]');
+    expect(codeTexts(model)).toContain('~/.config/opencode/opencode.json');
+    // the first-time section points there: OpenCode asks no trust question
+    const trust = plain(section(page(), /^The first time: trust the folder$/));
+    expect(trust).toMatch(/OpenCode asks no trust question/);
+    expect(trust).toContain('opencode.json');
+    expect(linkTargets(PAGE)).toContainEqual({ page: PAGE, anchor: 'opencode-set-up-a-model-first' });
+  });
+
+  it('(OpenCode, review) the API keys the model section says count are the launcher\'s provider keys; another tool\'s key does not count', () => {
+    const model = section(page(), /^OpenCode: set up a model first$/);
+    const keys = [...codeTexts(model)].filter((c) => /^[A-Z][A-Z0-9_]*_API_KEY$/.test(c));
+    const counting = keys.filter((k) => OPENCODE_PROVIDER_KEY_VARS.includes(k));
+    const notCounting = keys.filter((k) => !OPENCODE_PROVIDER_KEY_VARS.includes(k));
+    expect(counting.length).toBeGreaterThanOrEqual(3);
+    // exactly one example of a key that is no provider, said not to count
+    expect(notCounting).toEqual(['TAVILY_API_KEY']);
+    const raw = model.replace(/\s+/g, ' ');
+    expect(raw).toMatch(/`TAVILY_API_KEY`[^.]*do(es)? not count/);
+    expect(raw).not.toMatch(/such as `ANTHROPIC_API_KEY`/);
+  });
+
+  it('(OpenCode, review) the Manual instructions say to set up a model in OpenCode before telling it the sentence (the launcher holds the prompt back, by hand nothing does)', () => {
+    const manual = plain(section(page(), /^Manual instructions$/));
+    expect(manual).toMatch(/OpenCode[^.]*needs a model first/);
+    expect(manual).toContain('/connect');
+    expect(manual).toContain('opencode auth login');
+    // before the sentence
+    expect(manual.indexOf('needs a model first')).toBeLessThan(manual.indexOf('Then tell the agent'));
+  });
+
+  it('(OpenCode, review) a preview build (npm\'s beta / next / dev) starts — the docs say so next to "Needs an update"', () => {
+    const start = plain(section(page(), /^Install Claude Code, Codex or OpenCode$/));
+    expect(start).toMatch(/preview build \([^)]*\) starts/);
+    expect(start).toContain('0.0.0-beta-');
   });
 
   it("lists the launcher's install and update commands, exactly, each in its agent's row and column", () => {
-    const install = section(page(), /^Install Claude Code or Codex$/);
+    const install = section(page(), /^Install Claude Code, Codex or OpenCode$/);
     // | **Claude Code** | `install` | `update` |
-    const row = (agent: 'claude' | 'codex') => {
+    const row = (agent: 'claude' | 'codex' | 'opencode') => {
       const line = install.split('\n').find((l) => l.startsWith(`| **${CHOICE_LABEL[agent]}** |`));
       expect(line, `no table row for ${agent}`).toBeTruthy();
       return line!.split('|').slice(2, 4).map((c) => /`([^`]+)`/.exec(c)?.[1]);
     };
-    for (const agent of ['claude', 'codex'] as const) {
+    for (const agent of ['claude', 'codex', 'opencode'] as const) {
       expect(row(agent), agent).toEqual([installCommand(agent, 'missing'), installCommand(agent, 'outdated')]);
     }
     // the outdated-Codex paragraph quotes the update command too
     expect(codeTexts(install)).toContain(installCommand('codex', 'outdated'));
+    // (OpenCode) npm must run its install script; the outdated OpenCode in the launcher's own words
+    expect(plain(install)).toMatch(/install script/);
+    expect(plain(install)).toMatch(/pnpm/);
+    expect(plain(install)).toContain(plain(outdatedSentence('opencode')).replace(/ Install OpenCode again in a terminal:$/, ''));
+    expect(codeTexts(install)).toContain(installCommand('opencode', 'outdated'));
   });
 
   it("uses the launcher's own words for each state of a CLI and for the install tip", () => {
@@ -218,6 +285,17 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     expect(safety).toMatch(/shared computer/i);
   });
 
+  it('(OpenCode) troubleshooting: no halugraph tools (outside the folder, no opencode.json → `halugraph init .`), and Shift-drag selects text', () => {
+    const trouble = section(page(), /^When something does not work$/);
+    const tools = plain(section(trouble, /^OpenCode has no halugraph tools$/));
+    expect(tools).toMatch(/project folder/);
+    expect(codeTexts(trouble)).toContain('halugraph init .');
+    expect(codeTexts(trouble)).toContain('opencode mcp list');
+    // the launcher's hint says the same (and names the same command)
+    expect(OPENCODE_NO_CONFIG_HINT).toContain('`halugraph init .`');
+    expect(plain(section(trouble, /^Selecting text in OpenCode's tab$/))).toMatch(/Shift/);
+  });
+
   it('covers the measured Windows facts an artist meets in Git Bash', () => {
     const trouble = plain(section(page(), /^When something does not work$/));
     expect(trouble).toMatch(/emoji/);
@@ -244,6 +322,26 @@ describe('the other pages know about Codex and the launcher (M5)', () => {
 
   it('faq.md: the agent can be Claude Code or Codex', () => {
     expect(section(md('faq').markdown, /^Which AI does halugraph use\?$/)).toMatch(/Codex/);
+  });
+
+  it('(OpenCode) every page that names the agents names OpenCode too; the hello name; the FAQ says it is built in, with the free-model caveat', () => {
+    for (const id of ['index', 'agent', 'getting-started', 'faq', 'editor', 'troubleshooting', 'terminal-and-agents']) expect(md(id).markdown, id).toMatch(/\bOpenCode\b/);
+    const agent = md('agent').markdown;
+    expect(codeTexts(agent)).toContain('tools/cmd/halugraph-client hello --name OpenCode');
+    expect(source('templates/project/AGENTS.md')).toContain('--name OpenCode');
+    const faq = md('faq').markdown;
+    const which = plain(section(faq, /^Which AI does halugraph use\?$/));
+    expect(which).toMatch(/OpenCode/);
+    expect(which).toMatch(/OpenCode Zen/);
+    expect(plain(section(faq, /different agent/))).toMatch(/OpenCode/);
+    expect(linkTargets('faq')).toContainEqual({ page: PAGE, anchor: 'claude-code-codex-or-opencode' });
+    expect(linkTargets('getting-started')).toContainEqual({ page: PAGE, anchor: 'install-claude-code-codex-or-opencode' });
+    // the old anchors are gone everywhere
+    for (const p of DOC_PAGES) expect(p.markdown, p.id).not.toMatch(/#install-claude-code-or-codex\b|#claude-code-or-codex\)/);
+    // getting started: OpenCode's version check, and its first start needs a model
+    const need = plain(section(md('getting-started').markdown, /^What you need$/));
+    expect(need).toContain('opencode --version');
+    expect(plain(section(md('getting-started').markdown, /^Connect the agent$/))).toMatch(/OpenCode[^.]*model/);
   });
 
   it('no page still calls Ctrl+` the Agent panel key', () => {

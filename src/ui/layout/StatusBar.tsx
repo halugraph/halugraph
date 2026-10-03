@@ -3,10 +3,12 @@
  * (spinner, text, %) · connection state | saving · pending questions · problem counts · git head ·
  * preview link. Purely informational — never blocks interaction.
  *
- * *(M5, spec §11)* While no agent is connected: **Start agent** — a menu with Claude Code / Codex (their
- * state from `GET /api/agents/available`; a ready one starts in a terminal tab — or shows its tab when it
- * already runs there —, a missing or outdated one opens the Agent panel's launcher on it) and Manual instructions…; while a launch runs it shows its
- * progress and a click shows the agent's terminal. Terminals unavailable → "Connect agent" (Agent panel).
+ * *(M5, spec §11)* While no agent is connected: **Start agent** — a menu with Claude Code / Codex /
+ * *(OpenCode)* OpenCode (their state from `GET /api/agents/available`; once that list loaded, only the CLIs it
+ * contains — an older server has no OpenCode; a ready one starts in a terminal tab — or shows its tab when it
+ * already runs there —, a missing or outdated one opens the Agent panel's launcher on it) and Manual
+ * instructions…; while a launch runs it shows its progress (*Starting OpenCode…*) and a click shows the agent's
+ * terminal. Terminals unavailable → "Connect agent" (Agent panel).
  *
  * *(M6, spec §6.5)* The agent item says how the agent is connected (`AgentPresence.transport`): a tiny
  * "MCP" tag for an agent connected via MCP (the command-line client, the classic way, gets none) and, for
@@ -34,13 +36,14 @@ import OpenInNew from '@mui/icons-material/OpenInNew';
 import PublicOutlined from '@mui/icons-material/PublicOutlined';
 import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
 import CodeOutlined from '@mui/icons-material/CodeOutlined';
+import HubOutlined from '@mui/icons-material/HubOutlined';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded';
 import MarkChatUnreadOutlined from '@mui/icons-material/MarkChatUnreadOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
-import { AGENT_LABEL, agentTerminals, cliStatus, launchPhase, terminalsOf } from '../launcher/model';
+import { AGENT_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, offeredChoices, terminalsOf } from '../launcher/model';
 import { chooseLauncherOption, openAgentTerminal, startAgent, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { useHosted } from '../cloud/hosted';
@@ -181,7 +184,7 @@ function TransportTag() {
   );
 }
 
-const MENU_ICON: Record<AgentCli, typeof AutoAwesomeOutlined> = { claude: AutoAwesomeOutlined, codex: CodeOutlined };
+const MENU_ICON: Record<AgentCli, typeof AutoAwesomeOutlined> = { claude: AutoAwesomeOutlined, codex: CodeOutlined, opencode: HubOutlined };
 
 /** "Start agent" (no agent connected): a menu of the launcher's options, or the launch in progress. */
 function StartAgentItem({ busy }: { busy: boolean }) {
@@ -270,7 +273,7 @@ function StartAgentItem({ busy }: { busy: boolean }) {
         slotProps={{ list: { 'aria-label': 'Start agent', dense: true, sx: { minWidth: 240 } } }}
       >
         <ListSubheader sx={{ lineHeight: '28px', fontSize: 11.5, bgcolor: 'transparent' }}>Start the compiler agent</ListSubheader>
-        {(['claude', 'codex'] as const).map((id) => {
+        {offeredChoices(agents, agents !== null).filter(isAgentCli).map((id) => {
           const info = agents?.find((a) => a.id === id);
           const status = cliStatus(info, loading || (!agents && !error));
           const Icon = MENU_ICON[id];

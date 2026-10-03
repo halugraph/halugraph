@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml, parseDocument } from 'yaml';
 import { parseHlgYaml } from '../src/shared/index';
 import { isAssetPath } from '../src/shared/attachments';
+import { AGENTS_MD_BUDGET } from './agentsMdBudget';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, 'project');
@@ -385,6 +386,7 @@ describe('template file tree (spec §2)', () => {
     '_codex/config.toml',
     '_codex/rules/halugraph.rules',
     '_mcp.json',
+    'opencode.json',
     'tools/cmd/halugraph-mcp.mjs',
     'tools/doc/halugraph-mcp.md',
     'tools/cmd/halugraph-picture.mjs',
@@ -557,6 +559,8 @@ describe('.gitignore (spec §2)', () => {
         // `npm run build` inside an app folder (agents/compiles/README.md) writes app/dist/
         'agents/compiles/20260928-180000/app/dist/index.html',
         'agents/compiles/20260928-180000/app/dist/assets/index-abc123.js',
+        // OpenCode's plan mode writes its plans into the work tree (spec §11.10)
+        '.opencode/plans/1759400000000-tidy-synth.md',
       ]) {
         expect(ignored(rel), `${rel} should be ignored`).toBe(true);
       }
@@ -572,6 +576,10 @@ describe('.gitignore (spec §2)', () => {
         'agents/compiles/20260928-180000/input/graphs/main.yml',
         'graphs/main.yml',
         '.hlg',
+        'opencode.json',
+        // the rest of an artist's .opencode/ folder stays committable (OpenCode's own .opencode/.gitignore covers its packages)
+        '.opencode/agents/reviewer.md',
+        '.opencode/commands/tidy.md',
       ]) {
         expect(ignored(rel), `${rel} should be tracked`).toBe(false);
       }
@@ -590,6 +598,7 @@ describe('.gitignore (spec §2)', () => {
       '!agents/tmp/README.md',
       'agents/compiles/build/',
       'agents/compiles/node_modules/',
+      '.opencode/plans/',
     ]) {
       expect(lines, entry).toContain(entry);
     }
@@ -1329,8 +1338,9 @@ describe('agent documentation', () => {
     expect(tools).toMatch(/Exit codes/);
     // Keep the manual itself compact: it is loaded into every session through CLAUDE.md (and Codex reads
     // only its first 32 KiB). 18000 until M4; M5 added the Codex section (§12); M7 the browser rule (§8 Browsers:
-    // an agent on halugraph.com said there was no browser without looking where Playwright is).
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19500);
+    // an agent on halugraph.com said there was no browser without looking where Playwright is); + OpenCode
+    // (§1 tool names and hello name, §7, §13). One constant for every test: agentsMdBudget.ts.
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(AGENTS_MD_BUDGET);
   });
 
   it('AGENTS.md has a short Windows section: Git Bash runs every command unchanged, cmd/PowerShell use the .cmd (spec §10)', () => {
@@ -1814,7 +1824,7 @@ describe('compile updates in the agent docs (spec §6.4)', () => {
     const agents = read('AGENTS.md');
     const status = flat(agents.slice(agents.indexOf('**Status discipline**'), agents.indexOf('**Questions')));
     expect(status).toContain('During a compile, after every step: `compile progress` (status bar) and one `log` update for the artist — what you did, what comes next (process/compile.md §2). Never per file.');
-    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(19500);
+    expect(Buffer.byteLength(agents, 'utf8')).toBeLessThan(AGENTS_MD_BUDGET);
   });
 
   it('the tool references: the client’s log section (its heading kept for the anchor) and the MCP log row', () => {

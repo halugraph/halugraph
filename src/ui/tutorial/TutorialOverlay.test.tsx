@@ -19,6 +19,7 @@ import { onUiEvent, type UiEvents } from '../state/events';
 import { saveChoice } from '../launcher/model';
 import { resetLauncherForTests, setLauncherFetchForTests } from '../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
+import type { AgentCli } from '../../shared/types';
 
 const initial = useStore.getState();
 const extra: HTMLElement[] = [];
@@ -101,7 +102,7 @@ function addNodes(...types: string[]) {
 
 /** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
 function fakeLaunch(terminalId = 't-new') {
-  const launchAgent = vi.fn((req: { agent: 'claude' | 'codex' }) =>
+  const launchAgent = vi.fn((req: { agent: AgentCli }) =>
     Promise.resolve({ terminal: { id: terminalId, title: req.agent, kind: 'agent' as const, agent: req.agent, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-09-30T12:00:00.000Z' } }),
   );
   setTerminalDepsForTests({ api: { launchAgent, createTerminal: vi.fn(), deleteTerminal: vi.fn() } });
@@ -640,6 +641,9 @@ describe('card', () => {
       // the one-time trust question: what it is and that "yes" is fine (it is their own project)
       expect(card()).toHaveTextContent(/first time only/i);
       expect(card()).toHaveTextContent(/trust this folder\. It is your project, so choose yes/);
+      // (OpenCode) the three agents; OpenCode's first-time note is about the model, not trust
+      expect(card()).toHaveTextContent('Claude Code, Codex or OpenCode');
+      expect(card()).toHaveTextContent(/OpenCode asks nothing, but it needs a model/);
       expect(card().querySelector('pre')).toBeNull();
       expect(within(card()).queryByRole('button', { name: 'Copy command' })).toBeNull();
       await user.click(within(card()).getByRole('button', { name: 'Do it for me' }));

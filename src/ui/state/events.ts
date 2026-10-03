@@ -14,6 +14,7 @@
  *   show `page` again (the user may have browsed elsewhere inside it; its id keeps the first page).
  */
 import type { Position } from '../../shared';
+import type { AgentCli } from '../../shared/types';
 
 export interface UiEvents {
   revealNode: { graph: string; nodeId: string };
@@ -28,8 +29,8 @@ export interface UiEvents {
   openAttachment: { graph: string; nodeId: string; name: string };
   /** *(M3)* Open the sketch pad: a new sketch for the node, or `name` to edit an existing sketch attachment. */
   openSketch: { graph: string; nodeId: string; name?: string };
-  /** *(M5)* Show a terminal tab: an existing session by id, or a new one (optionally launching an agent CLI). */
-  openTerminal: { id?: string; agent?: 'claude' | 'codex' };
+  /** *(M5)* Show a terminal tab: an existing session by id, or a new one (optionally launching an agent CLI — *(OpenCode)* any `AgentCli`). */
+  openTerminal: { id?: string; agent?: AgentCli };
 }
 
 type Handler<K extends keyof UiEvents> = (payload: UiEvents[K]) => void;

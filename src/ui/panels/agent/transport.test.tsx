@@ -56,6 +56,8 @@ describe('wording', () => {
     expect(cli).toMatch(/^Codex is connected via the command-line client/);
     // what it means for the artist, not how it works
     expect(mcp).toMatch(/built into/i);
+    // (OpenCode) the three agents halugraph sets up MCP for
+    expect(mcp).toContain('built into Claude Code, Codex and OpenCode');
     expect(mcp).toMatch(/reference pictures/);
     expect(cli).toContain('tools/cmd/halugraph-client');
     expect(cli).toMatch(/works just the same/i);
