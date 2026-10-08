@@ -12,13 +12,119 @@
  * `{"alreadyRunning":{"pid":N,"url":"…"}}`; any other failure prints `{"error":{"message","hint"?}}` (exit 1).
  * It stops cleanly on SIGTERM / SIGINT, on `POST /api/shutdown`, and — with `--exit-with-stdin` — when its
  * stdin pipe ends (the supervisor is gone).
+ *
+ * *(agent compiles, spec §13.5)* `hosted.agentCompileGate` (`createAgentCompileGate`): the agent's compile requests reach
+ * this server over its socket or MCP, never through the gateway, so the disk rules are checked here, for each request,
+ * from the supervisor's `disk.json` (`ProjectServerSpec.diskStateFile`; the gateway's view, `PUT /control/disk`). The
+ * file is hostile input — the agent can write it: opened with `O_NOFOLLOW | O_NONBLOCK` (a link, a FIFO → no file), a
+ * regular file of at most 4 KiB, strict UTF-8 JSON, `asDiskState`. `hostLow` → 507 with the host text; a fresh `full` →
+ * 507 with the full text (`diskRefusal`, the gateway's words). Without a valid file, or without a fresh volume
+ * measurement in it (none yet, or older than `DISK_STATE_MAX_AGE_MS` either way): statfs of the project's root, bytes
+ * and inodes, the higher ratio, ≥ 98 % → the full text with those numbers (the host rule cannot be checked then);
+ * statfs failing → allowed (a write then fails with ENOSPC as before). It never throws.
  */
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { diskRefusal, usageLevel } from '../../shared/cloudNames';
 import { AlreadyRunningError, StartupError, startServer, type HostedStartOptions, type RunningServer, type StartOptions } from '../../server/server';
+import type { SupervisorDiskState } from '../contracts';
 import { readAgentFilesRecord, removeAgentFilesRecord } from './agentFiles';
-import { asStartOptions, TERMINAL_TOKEN_RE } from './protocol';
+import { asDiskState, asStartOptions, MAX_DISK_STATE_BYTES, TERMINAL_TOKEN_RE } from './protocol';
 import type { ProjectServerSpec } from './runner';
+
+/** *(agent compiles)* The gate's refusal: `HostedStartOptions.agentCompileGate`'s answer (spec §5.6, §13.5). */
+export type AgentCompileRefusal = { status: 507; error: string; hint: string };
+
+/** *(agent compiles)* What the gate needs of `statfs` (Node's `fsp.statfs`; numbers or bigints). */
+export interface StatfsNumbers {
+  bsize: number | bigint;
+  blocks: number | bigint;
+  bfree: number | bigint;
+  bavail?: number | bigint;
+  files: number | bigint;
+  ffree: number | bigint;
+}
+
+/**
+ * *(agent compiles)* A volume measurement in the disk state older (or further in the future) than this counts as none:
+ * the gateway pushes after every usage poll (60 s), so an older one means it stopped pushing.
+ */
+export const DISK_STATE_MAX_AGE_MS = 15 * 60_000;
+
+/**
+ * *(agent compiles)* The supervisor's `disk.json` as hostile input → the checked state, or null (missing, a link, not
+ * a regular file — a FIFO never blocks and is never read: `isFile`, and the positional reads fail on a pipe with
+ * ESPIPE, two guards —, over 4 KiB, not strict UTF-8 JSON, the wrong shape). Never throws.
+ */
+export async function readDiskState(file: string): Promise<SupervisorDiskState | null> {
+  let fh: fsp.FileHandle;
+  try {
+    fh = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > MAX_DISK_STATE_BYTES) return null;
+    const buf = Buffer.alloc(MAX_DISK_STATE_BYTES + 1);
+    let n = 0;
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+      if (n > MAX_DISK_STATE_BYTES) return null; // it grew since the stat
+    }
+    return asDiskState(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buf.subarray(0, n))) as unknown);
+  } catch {
+    return null;
+  } finally {
+    await fh.close().catch(() => undefined);
+  }
+}
+
+/** The volume's numbers from statfs, as wsd measures them (spec §13.5: bytes and inodes, the higher ratio). */
+function volumeOf(st: StatfsNumbers): { usedBytes: number; quotaBytes: number; ratio: number } {
+  const bsize = Number(st.bsize);
+  const blocks = Number(st.blocks);
+  const files = Number(st.files);
+  const usedBytes = Math.max(0, (blocks - Number(st.bfree)) * bsize);
+  const quotaBytes = blocks * bsize;
+  const bytesRatio = quotaBytes > 0 ? usedBytes / quotaBytes : 0;
+  const inodeRatio = files > 0 ? Math.max(0, files - Number(st.ffree)) / files : 0;
+  return { usedBytes, quotaBytes, ratio: Math.max(bytesRatio, inodeRatio) };
+}
+
+export interface AgentCompileGateOptions {
+  /** `ProjectServerSpec.diskStateFile`; absent → statfs only. */
+  stateFile?: string;
+  /** The project's root: its volume is measured when the file has no fresh measurement. */
+  root: string;
+  /** Tests: the clock and statfs (default `Date.now`, `fsp.statfs`). */
+  now?: () => number;
+  statfs?: (p: string) => Promise<StatfsNumbers>;
+}
+
+/** *(agent compiles, spec §13.5)* The hosted disk gate of the agent's compile requests (module header). */
+export function createAgentCompileGate(o: AgentCompileGateOptions): () => Promise<AgentCompileRefusal | null> {
+  const now = o.now ?? (() => Date.now());
+  const statfs = o.statfs ?? ((p: string) => fsp.statfs(p));
+  return async () => {
+    const state = o.stateFile !== undefined ? await readDiskState(o.stateFile) : null;
+    if (state?.hostLow) return diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true });
+    if (state && state.level !== null && state.usedBytes !== null && state.quotaBytes !== null && state.measuredAt !== null) {
+      const age = now() - Date.parse(state.measuredAt);
+      if (Math.abs(age) <= DISK_STATE_MAX_AGE_MS) return diskRefusal({ level: state.level, usedBytes: state.usedBytes, quotaBytes: state.quotaBytes, hostLow: false });
+    }
+    // no valid file, no fresh measurement in it: the project's volume as statfs sees it
+    try {
+      const v = volumeOf(await statfs(o.root));
+      return usageLevel(v.ratio) === 'full' ? diskRefusal({ level: 'full', usedBytes: v.usedBytes, quotaBytes: v.quotaBytes, hostLow: false }) : null;
+    } catch {
+      return null;
+    }
+  };
+}
 
 /** Validate a spec file's JSON; a string is the problem. */
 export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
@@ -32,6 +138,11 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
   const { hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox, push } = checked.value;
   const out: ProjectServerSpec = { root: s.root, hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox };
   if (push !== undefined) out.push = push;
+  if (s.diskStateFile !== undefined) {
+    const f = s.diskStateFile;
+    if (typeof f !== 'string' || !path.isAbsolute(f) || f.length > 4096 || f.includes('\0')) return 'diskStateFile must be an absolute path';
+    out.diskStateFile = f;
+  }
   return out;
 }
 
@@ -39,6 +150,8 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
 export function hostedStartOptions(spec: ProjectServerSpec, log: (line: string) => void): StartOptions {
   // *(M7, zip; spec §11.6, §13.15 Agent files)* the launcher's note of an imported project, and Hide this note
   const hosted: HostedStartOptions = { info: spec.hosted, previewBaseUrl: spec.previewBaseUrl, codexSandbox: spec.codexSandbox, agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord };
+  // *(agent compiles, spec §13.5)* the disk rules for the agent's compile requests (they never pass the gateway)
+  hosted.agentCompileGate = createAgentCompileGate({ stateFile: spec.diskStateFile, root: spec.root });
   // auth: password: Push runs in the workspace — the server serves remote / push / pull itself (spec §13.8)
   if (spec.push !== undefined) hosted.push = spec.push;
   return {

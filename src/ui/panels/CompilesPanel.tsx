@@ -4,7 +4,8 @@
  * delete it — plus "Delete old compiles…" (keep the newest N successful builds). A compile whose app is
  * being copied from the previous compile shows "Preparing from <id>…" (spec §5.6). The build the Preview
  * follows is marked (`data-previewing`); while the Preview is off only quietly (`data-preview-off`, its id
- * tooltip says the Preview is off).
+ * tooltip says the Preview is off). *(agent compiles)* A compile the agent requested shows the **Agent** chip after
+ * its graph name (`compiles/AgentChip.tsx`); a replaced one is a cancelled row whose summary says by which compile.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -38,6 +39,7 @@ import { notify, showDialog } from '../state/ui';
 import { previewBaseOf } from '../state/selectors';
 import { fallbackPreviewBase } from '../api/base';
 import { monoFont } from '../theme';
+import { AgentChip } from './compiles/AgentChip';
 import { CompileStateChip, useNow } from './compiles/CompileStateChip';
 import {
   COMPILE_FILTERS,
@@ -198,10 +200,14 @@ function CompileRow({
           <span>{rec.id}</span>
         </Tooltip>
       </TableCell>
-      <TableCell className="col-graph" sx={{ maxWidth: 160 }}>
-        <Typography variant="body2" noWrap>
-          {rec.graph}
-        </Typography>
+      <TableCell className="col-graph" sx={{ maxWidth: 220 }}>
+        {/* (agent compiles) the Agent chip of a compile the agent requested, after the name */}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+          <Typography variant="body2" noWrap sx={{ minWidth: 0 }}>
+            {rec.graph}
+          </Typography>
+          <AgentChip rec={rec} />
+        </Box>
       </TableCell>
       <TableCell sx={{ maxWidth: 0, width: '100%' }}>
         <ProgressCell rec={rec} />

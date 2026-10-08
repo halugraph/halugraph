@@ -603,6 +603,12 @@ export interface SupervisorClient {
   /** POST /control/shutdown */
   shutdown(): Promise<void>;
   /**
+   * *(agent compiles, spec §13.5)* PUT /control/disk {SupervisorDiskState}: the gateway's view of the disk, for the
+   * project servers' gate of the agent's compile requests. Throws a `SupervisorError` with code `outdated` when the
+   * supervisor is older than the route (a 404 / 405 without a code). Optional like `siteArchive` (an older fake).
+   */
+  disk?(state: SupervisorDiskState): Promise<void>;
+  /**
    * POST /control/projects/<slug>/site-archive {compile, maxFiles, maxBytes} (spec §13.13 The snapshot copy) → the
    * archive body (exactly `SITE_ARCHIVE_CONTENT_TYPE`), to be parsed as hostile by the gateway's receiver. Throws a
    * `SiteArchiveError` for a refusal (a 404 without a `code`: `outdated`). Needs no project server.
@@ -623,6 +629,22 @@ export interface SupervisorClient {
   saveUpload?(body: Readable, bytes: number, signal: AbortSignal): Promise<{ upload: string; bytes: number }>;
   /** POST /control/projects/zip → the new project and its structured warnings; the client waits 7 minutes. */
   createFromZip?(r: SupervisorZipCreate, signal?: AbortSignal): Promise<SupervisorZipProject>;
+}
+
+/**
+ * *(agent compiles, spec §13.5)* What the gateway knows about the user's disk, pushed to the supervisor
+ * (`PUT /control/disk`) after every usage poll, whenever the host's low-disk state flips, and right after a start; the
+ * supervisor keeps it in `disk.json` for the project servers. The volume part (`level`, `usedBytes`, `quotaBytes`,
+ * `measuredAt`) is all null before the first measurement (the project server then measures the volume itself, statfs).
+ */
+export interface SupervisorDiskState {
+  level: CloudUsage['level'] | null;
+  usedBytes: number | null;
+  quotaBytes: number | null;
+  /** The host is low on disk (sparse images below `store.host_min_free_gb`): 507 for everyone. */
+  hostLow: boolean;
+  /** When the gateway measured the volume (ISO 8601). */
+  measuredAt: string | null;
 }
 
 /** *(M7, zip)* The supervisor's check: the gateway's answer without the file name (the gateway makes that). */

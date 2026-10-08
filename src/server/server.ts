@@ -82,7 +82,7 @@ import { appDir, initRefusal } from './desktop/install';
 import { sha1 } from './fsutil';
 import { Git, type GitOptions } from './git';
 import { GitRemoteService } from './gitRoutes';
-import { createAgentOps, createApp, installInfoSource } from './http';
+import { createAgentOps, createApp, installInfoSource, type AgentCompileGate } from './http';
 import { initProject, isProject, type InitResult } from './init';
 import { chooseSocketPath, detectRunningInstance, readInstance, register, removeInstance, unregister, writeInstance, type InstanceInfo } from './instance';
 import { isPlaywrightVersion } from './instructions';
@@ -144,6 +144,15 @@ export interface HostedStartOptions {
   agentFiles?: (root: string) => Promise<AgentFilesInfo | null>;
   /** *(M7, zip)* Removes the record (Hide this note: `POST /api/agents/agent-files/dismiss`). */
   dismissAgentFiles?: (root: string) => Promise<void>;
+  /**
+   * *(agent compiles, spec §5.6, §13.5)* The hosted disk gate of the agent's compile requests: called once per
+   * `POST /api/compile/request` / MCP `compile_request` (after the turn checks, before anything is allocated or copied).
+   * A refusal → that HTTP status with `{error, hint}` (507 while the volume is full / the host is low on disk); null →
+   * allowed. A gate that throws / rejects counts as allowed (logged): the write then fails with ENOSPC as before. Never
+   * called for the UI's `POST /api/compile` (the gateway gates that one). Set by the supervisor's project-server entry
+   * (src/cloud/workspace/projectServer.ts); a local server never has it.
+   */
+  agentCompileGate?: AgentCompileGate;
 }
 
 /**
@@ -710,7 +719,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let requestShutdown: () => void = () => undefined;
   const uiDir = opts.uiDir === null ? null : findUiDir(opts.uiDir ?? undefined);
   // one implementation of the agent operations for the HTTP routes and the MCP tools
-  const ops = createAgentOps({ root, store, compiles, bridge, info });
+  const ops = createAgentOps({ root, store, compiles, bridge, info, agentCompileGate: hosted?.agentCompileGate });
   // *(M7)* push / pull (spec §13.8) and the activity the cloud supervisor reads (§13.4)
   const gitRemote = new GitRemoteService({
     root,

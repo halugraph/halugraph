@@ -1222,16 +1222,17 @@ contract left open are given here.
 | `PUT /api/assets?name=` | UI | *(M3, §12)* the raw file bytes (the §5.3 exception) → `AssetUploadResponse` `{file, sha256, size, mime, width?, height?, duration?, existed}`; the same bytes → the same file (`existed: true`). `name` missing / blank / repeated → 400, over 1024 characters → 400; over the limit → 413; a safelisted, missing or malformed content type → 415; disk full → 507. Broadcasts `state` |
 | `GET /api/assets` | UI, agent | *(M3)* `AssetListResponse` — every content-addressed file in `assets/`, sorted, with `referencedBy` (graph, node, attachment name) from the graphs on disk |
 | `GET` / `HEAD /api/assets/<file>` | UI, agent | *(M3)* the bytes of a listed file (a regular file directly in `assets/`; anything else, any traversal spelling, a symlink → 404; a malformed escape → 400): sniffed `Content-Type` (text / JSON with `charset=utf-8`), `nosniff`, `Content-Security-Policy: sandbox; frame-ancestors 'self'` except for raster images / audio / video / fonts (`frame-ancestors 'self'` only), `ETag: "<sha256>"`, `Cache-Control: private, max-age=31536000, immutable`, `Content-Disposition: inline` with the original name; Range (206 / 416), `If-None-Match` (304). Error answers are JSON with `Cache-Control: no-store` and none of the asset's headers |
-| `POST /api/assets/cleanup` | UI | *(M3)* `{files?}` → `AssetCleanupResponse {removed, commit}`; omitted = every unreferenced file. Non-list / non-asset path → 400; unknown → 404; referenced → 409 `<file> is still used` (hint: graph, node, attachment); mentioned by a graph file with errors / an ignored graph file → 409 `<file> may still be used` (hint: that file); nothing is deleted on an error. Tracked removals are committed alone (`Clean up unused attachments: <names>`) and broadcast as `saved` + `state` |
+| `POST /api/assets/cleanup` | UI | *(M3)* `{files?}` → `AssetCleanupResponse {removed, commit}`; omitted = every unreferenced file. Non-list / non-asset path → 400; unknown → 404; referenced → 409 `<file> is still used` (hint: graph, node, attachment); mentioned by a graph file with errors / an ignored graph file → 409 `<file> may still be used` (hint: that file); *(agent compiles)* being copied into a compile's snapshot → 409 `<file> is being copied into compile <id>` (hint `Try again in a moment.`; without `files` it is skipped, §5.6 step 3); nothing is deleted on an error. Tracked removals are committed alone (`Clean up unused attachments: <names>`) and broadcast as `saved` + `state` |
 | `POST /api/compile` | UI | request a compile (§5.6; `graph` missing, `null`, `""` or blank → the main graph) → `{compile}` at once — *(M2 addendum)* while the previous compile's app is being copied into it the record carries `preparingFrom`, and the agent's `compile` event follows when the copy has ended |
 | `GET /api/compiles` | any | `{compiles}` newest first |
 | `POST /api/compile/cancel` | UI | `{id}` → `{compile, cancelled}` (§5.6) |
+| `POST /api/compile/request` | agent | *(agent compiles)* the agent requests a compile while it handles the artist's typed `message` (§5.6 “Compiles the agent requests”): `{graph?, reason?}` (`CompileRequestRequest`) → `{compile, instructions, replaced?}` (`CompileRequestResponse`) at once — the record is `queued` with `requestedBy: 'agent'`, the agent's `compile` event follows like any compile's; refusals 400 / 409 / 429 / *(hosted)* 507 with a hint |
 | `DELETE /api/compiles/<id>` | UI | *(M2 addendum)* delete a finished compile (§5.6 “Deleting compiles”): `agents/compiles/<id>/`, `agents/compiles/build/<id>/` and its record → `{deleted, removed}` (`CompileDeleteResponse`; `removed` = the project-relative folders that existed); the compile's server / agent diagnostics are cleared; broadcasts `state`. Unknown or malformed id → 404. 409 with a hint for: a queued (also preparing), running or finishing compile; the build served as `latest`; a compile whose app is being copied into a new compile, or that a compile request in flight has just chosen as `previous`; the `previous` of a queued or running compile (its agent compares against it); a compile already being deleted |
 | `POST /api/compile/start` / `progress` / `done` | agent | compile lifecycle (§5.6) → `{compile}` |
 | `POST /api/agent/hello` | agent | presence connected (+name) → `{project, instructions, pendingEvents}` |
 | `POST /api/agent/wait` | agent | long-poll next event (§6.2), `{timeout}` seconds (default 540) → AgentEvent |
 | `GET /api/agent/events` | any | `{events}` — peek queue |
-| `POST /api/agent/message` | UI | `{text, context?}` → queue a `message` event; also appended to log with source `user` → `{event}` |
+| `POST /api/agent/message` | UI | `{text, context?, origin?}` → queue a `message` event; also appended to log with source `user` → `{event}`; *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (§5.6), carried into the event; 403 off TCP — the agent socket / pipe (`messages to the agent come from the halugraph window, not from the agent socket`, hint `Only the artist sends you messages (the Agent panel). To talk to the artist, use notify, dialog or ask.`); another `origin` → 400 `"origin" must be "problems" or "review"` |
 | `POST /api/agent/notify` | agent | toast + notification history → `{notification}` |
 | `POST /api/agent/status`, `DELETE /api/agent/status/:key` | agent | upsert → `{status}` / remove → `{removed}` (200 also for an unknown key) |
 | `POST /api/agent/log` | agent | append to the agent log → `{entry}`; *(compile updates)* while the agent works on a compile the entry carries `compileId` (§6.4) |
@@ -1429,6 +1430,14 @@ first, exited ones until deleted) and every session change schedules a broadcast
    reused). `<paths.input>/<attachment file>` is then the file. A missing file is not copied and shows up
    as `missing-attachment` in the event's diagnostics (the snapshot is validated against its own
    `input/assets/`).
+   *(agent compiles)* Steps 1–3 run under the store's save lock (`store.withSaveLock`, the lock that saves, `PUT` /
+   `DELETE` of graphs and node types, the attachment clean-up and a pull's merge hold): the graph is resolved and
+   checked (for an agent's request also its App node), `.hlg`, `graphs/` and `nodes/` are copied, and the
+   closure's attachment names are read from the copy and **held** (`store.holdAssets`) — a save is in a snapshot
+   entirely or not at all, and a request during a pull waits for the pull. The attachments are copied after the
+   lock is released; until then the clean-up treats a held file as used (§12: an explicit `files` list naming one
+   → 409 `<file> is being copied into compile <id>`, hint `Try again in a moment.`; without a list it is skipped).
+   The hold ends when the copy ends, also when it fails. This applies to every compile, F5 too.
 4. Record `agents/compiles/<id>/compile.json` (CompileRecord, state `queued`, `commit` = HEAD sha or null).
 5. Validate the snapshot; queue a `compile` event (CompileEvent) with `paths`, diagnostics, `previous`
    *(M2 addendum: the succeeded compile of the same graph that finished last, else the succeeded compile
@@ -1474,6 +1483,104 @@ State machine (unknown / malformed id → 404; a transition not listed → 409 w
   `… prepared: app copied from …`, the seed-copy warning, `… cancelled by the user`, `Build <id> ready …` /
   `failed …` — carry `LogEntry.compileId`, so the Agent panel shows them with the agent's updates (§6.4,
   §7.5); `Compile <id> deleted` stays an ordinary line. Nothing about updates is written to `compile.json`.
+
+**Compiles the agent requests** *(agent compiles)*. The artist can ask the agent to change something **and compile**
+(“add a reverb after the filter and compile”). The agent then requests the compile: `POST /api/compile/request
+{graph?, reason?}` — the client's `compile request [--graph G] [--reason R]` (§6.1), the MCP tool `compile_request`
+(§6.5). Both, and the UI's `POST /api/compile`, call `AgentOps.requestCompile(graph, {by, reason, consumer})`
+(`createAgentOps`, `http.ts`), so from the request on it is an ordinary compile.
+
+* **When — the turn.** A *consumer* is one MCP session, or all command-line agents together (the protocol assumes
+  one command-line agent; two would share a turn). A consumer's *turn* is the `message` event a wait last handed
+  to it, when the artist typed it (no `origin`, §5.4). The turn ends when that consumer begins a wait (a poll
+  too), says `hello`, or the event is put back (`requeue`). A dialog the consumer opens during its turn belongs to
+  the turn; that dialog's later `answer` event (§6.3) reopens it, with the same count. A request is allowed during
+  a turn. A subagent acts inside its parent's turn. Otherwise 409:
+  * working on a compile (the consumer's last event was a `compile` event, or it called `compile start` /
+    `compile progress` since its last wait — the bookkeeping of `agentCompile`, §6.4, kept per consumer —
+    `compile done` or a cancel does not end it, the consumer's last event is still that compile):
+    `you are working on compile <id>; a compile cannot start another compile`, hint
+    `Finish this compile. If the artist wants another one, tell them to press Compile (F5).`;
+  * a generated message: `this message was generated by halugraph (<Problems › Ask agent to fix | Inspector ›
+    Ask the agent (a review)>), not typed by the artist`, hint `When you are done, tell the artist they can press
+    Compile (F5).`;
+  * anything else (no turn: between waits, a `cancel` / `timeout` event, an `answer` from outside a turn, nothing
+    since `hello` or a restart): `you can request a compile only while you handle the artist's message that asks
+    for one`, hint `Compile <id> the agent requested is on its way — tell the artist it is coming.` when an
+    agent compile is queued or running (the newest, of any consumer: another MCP session's too), else `Tell the
+    artist to press Compile (F5).`
+
+  The texts add the rest of the rule — only when the message asks for a compile or a build of the app (not "build
+  me a node"), and when in doubt, not (§6.2) — which the server cannot check. These are guard rails for a
+  well-behaved agent and against loops (a compile never requests a compile), not a security boundary: any local
+  process can reach the API (§11.4), and `POST /api/compile` takes any caller.
+* **Graph.** Missing, `null` or blank → the main graph (what F5 compiles); unknown or invalid → 400 with the graph
+  list. A graph that parses and has no App node (`output`; `hasAppNode`, `src/shared/graphQuery.ts`) → 400 `graph
+  "<g>" has no App node, so it cannot be compiled`, hint `Graphs with an App node: <list>. Leave out the graph to
+  compile the main graph.` (none: `No graph has an App node — tell the artist.`). A graph that does not parse is
+  not refused: the compile's validation reports it. All checked under the save lock (step 3).
+* **Reason** (optional): one line the artist reads. Trimmed; runs of whitespace (newlines too) → one space; control
+  characters removed; empty or `null` → none; longer than 200 characters → the first 199 and `…`. Any other non-string
+  → 400
+  `"reason" must be a string`, hint `One short line the artist reads, e.g. "Added a reverb after the filter".`
+* **Limit.** At most 4 requests per turn → 429 `you already requested 4 compiles for this message`, hint `Compile
+  <id> is queued: reply to the artist, set your status Ready and wait for it.` (the newest by id of the turn's
+  compiles that is still queued; while the 4 are all still in flight, none recorded yet: `Your requests for this
+  message are still being queued: reply to the artist, set your status Ready and wait for them.`; none still queued —
+  replaced, cancelled: `None of the compiles you requested for this message is still queued: reply to the artist and
+  set your status Ready.`). A refused request does not count. There is no global limit; “at most one
+  running” holds as before.
+* *(hosted, §13.5)* While the user's volume is full or the host is low on disk the project server answers 507 with
+  the gateway's texts (the agent's requests never pass the gateway).
+* **The compile.** Steps 1–5 above: the snapshot is the files on disk — the last save, the agent's edits (on disk,
+  not committed) and any other change — never a tab's unsaved edits, which the server does not know (a tab that
+  has some says so, §7.6). Nothing is committed: `commit` is HEAD; the agent's edits stay uncommitted until the
+  artist saves (§5.5). The record gets `requestedBy: 'agent'`, `requestReason` (with a reason) and
+  `requestMessage` (the first non-blank line of the turn's message as one line — control characters removed,
+  whitespace runs as one space —, at most 120 characters: longer → the first 119 and `…`) — kept in `compile.json`; on
+  load a malformed one is dropped, the record kept (without a valid `requestedBy` the reason and the message go
+  too). The event, its fields and its instructions are exactly those of a compile the artist requested.
+* **Replacing.** After the new compile is recorded, these compiles of the same graph are cancelled like a user
+  cancel (a seed copy stops, “Cancel while preparing”), their events withdrawn in the same step and **no** `cancel`
+  event queued (the agent never saw them): every earlier compile the agent requested whose `compile` event the
+  agent has not received (summary `replaced by compile <new>`), and every earlier compile the artist requested during
+  the current turn whose event the agent has not received (summary `replaced by compile <new> (the agent's, with its
+  changes)` — F5 pressed while the agent was editing). Log line `Compile <old> replaced by <new>` (with the old id).
+  A compile whose event was handed over, and a compile the artist requested before the turn, are never replaced. Each
+  is re-checked (still queued, its event not handed over) in the same step as its cancel; “earlier” is by compile id,
+  so two requests in flight at once never cancel each other.
+  Two messages that each ask for a compile, a retry, or a second request in one turn so end up as one build.
+* **Log and notices.** The server's line (with `compileId`, so it opens the compile's card, §7.5):
+  `Compile <id> of <graph> requested by the agent[ (preparing it from <previous>)][: <reason>]`. No “No agent
+  connected” warning and no server notification — each UI tab shows its own toast (§7.6).
+* **Answer** `CompileRequestResponse {compile, instructions, replaced?}`: the record as created, the ids it
+  replaced, and `instructions` in the caller's dialect (`compileRequestedInstructions`, §6.2). The server keeps the
+  compile when the caller went away before the answer (a command-line agent's retry replaces it, see above; an MCP
+  agent whose connection dropped is a new session without a turn, so its retry is refused — the 409 hint names
+  the compile).
+* **Then** like any compile: the `compile` status, the Compile button, Preview, cancel (the toast's **Cancel
+  compile**, the Compiles panel, Run › Cancel compile — `… cancelled by the user`, the agent gets the `cancel`
+  event), delete. *(agent compiles)* Every cancel withdraws the compile's queued event in the same step as the
+  state change, and an event is queued only for a compile that is still `queued` — also an event a wait handed
+  over that never reached the agent (an HTTP wait on a dead connection, an MCP call cancelled, closed or
+  superseded): `AgentOps.requeueUndelivered` puts a `compile` event back only while its compile is `queued`, else
+  drops it (no stale `compile` event ahead of its `cancel`).
+* *Not in this version:* a setting or a “Send and compile” control; compiles on the agent's own initiative; the
+  agent cancelling or deleting compiles; a commit before the compile; telling the server about a tab's unsaved
+  edits. No new diagnostic code (refusals are HTTP errors with a hint).
+* **Tests:** `bridge.test.ts` (turns per consumer on both delivery paths, ended by wait / hello / requeue, reopened
+  by an `answer` to a dialog of the turn, the count), `compiles.test.ts` (the fields written, reloaded, malformed
+  ones dropped; the lock covers resolution, check and copy; held names; cancel with a summary and a synchronous
+  `onCancelled`), `store.test.ts` (held files survive the clean-up), `projectManual.test.ts`,
+  `agentCompile.test.ts` (every refusal with its sentence and hint, the event equal to a UI compile's, the log line,
+  the reason rules, replacing (a) and (b), the 429, the 403, the App check, a caller gone before the answer, the
+  hosted gate through an injected gate, a wait that died after taking the event of a compile cancelled meanwhile;
+  `POST /api/compile` unchanged), `instructions.test.ts`, `mcp/tools.test.ts`, `mcp/session.test.ts` (the MCP
+  side of that wait), `client/tests`, `client/client.integration.test.ts`, the UI tests of §7.5 / §7.6, the
+  cloud integration test of §13.5, `e2e/agent-requested-compile.spec.ts`, `e2e/mcp-requested-compile.spec.ts`.
+* **User docs:** `docs/user/agent.md` *Asking the agent to compile* (anchor `#asking-the-agent-to-compile`, linked
+  from `compiling-and-preview.md` *When the agent compiles* and `troubleshooting.md` *The agent says it cannot start
+  a compile* / *The agent compiled although you did not ask*).
 
 **Seeded compile folders** *(M2 addendum, implemented: `src/server/seedCopy.ts`, `CompileManager` in
 `src/server/compiles.ts`, `http.ts`)*. A new compile starts from the previous compile's app instead of from
@@ -1601,7 +1708,7 @@ dropped connection exits 3. *(M4)* `HALUGRAPH_PYTHON` names the interpreter the 
 | `error MESSAGE [--severity error\|warning\|info] [--code C] [--graph G] [--node N] [--port P] [--side input\|output] [--node-type T] [--file F] [--line L] [--compile ID]` | POST /api/diagnostics | `--port #N` = index N; `--side` defaults to input and is ignored without `--port` |
 | `errors list` · `errors clear [--compile ID]` | GET/DELETE /api/diagnostics | |
 | `log TEXT [--level debug\|info\|warning\|error]` | POST /api/agent/log | during a compile: a compile update (§6.4) |
-| `compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` | /api/compile/* | |
+| `compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` · `compile request [--graph G] [--reason R]` | /api/compile/* | *(agent compiles)* `request` (POST /api/compile/request): only while you handle the artist's `message` that asks for a compile (§5.6); prints `{compile, instructions, replaced?}`; socket timeout 100 s; a refusal exits 2 |
 | `info` / `project` | GET /api/project | |
 | `graphs` · `nodes` | GET /api/graphs, /api/nodes | |
 | `graph NAME [--resolved] [--compile ID]` | GET /api/graph or /api/resolved | `--compile` implies `--resolved` |
@@ -1613,10 +1720,11 @@ dropped connection exits 3. *(M4)* `HALUGRAPH_PYTHON` names the interpreter the 
 Client rules beyond the table: `--root` works before or after the command; `errors` and `compile` need a
 subcommand; free-text positionals (QUESTION, MESSAGE, TEXT) may be several words (joined with spaces) and
 must not be blank; `--timeout` must be finite and ≥ 0 and is capped at 3600 (the server's limit);
-`--progress` must be in 0..1, `--line` ≥ 1, ids / keys / names / choices / titles non-empty (an empty
+`--progress` must be in 0..1, `--line` ≥ 1, ids / keys / names / choices / titles / reasons non-empty (an empty
 `--compile ""` is a usage error, never “all compiles”); command-line bytes that are not UTF-8 are sent with
-U+FFFD; `--version` prints the client version. The agent-facing reference is
-`templates/project/tools/doc/halugraph-client.md` (seeded as `tools/doc/halugraph-client.md`).
+U+FFFD; `--version` prints the client version. *(agent compiles)* The version names what a project's copy can
+do: `0.2.0` adds `compile request`; halugraph reads it from the project's copy (§6.2). The agent-facing reference
+is `templates/project/tools/doc/halugraph-client.md` (seeded as `tools/doc/halugraph-client.md`).
 
 *(M3)* The client gained no command for attachments: `graph NAME --resolved [--compile ID]` lists each
 node's `attachments` (role, mime, description, size, dimensions, duration; §12), and the agent reads the
@@ -1652,6 +1760,17 @@ and no text field is a message, anything else a question. Which to use (the tool
 the same way): `notify` for news that needs no attention now (a toast), `dialog` for what the artist must read now (an
 answer they asked for, a report, a blocking problem, a step they must take), `ask` for a decision or an answer.
 
+*(agent compiles)* `compile request` queues a compile of `--graph` (default: the main graph) while the agent
+handles the artist's `message` (§5.6 “Compiles the agent requests”) and returns at once — the agent replies, sets
+its status Ready and gets the `compile` event from a later `wait`. `--reason` is one short line the artist sees.
+Its socket timeout is 100 s (the request waits for a running save or pull), below the 2-minute default limit of
+Claude Code's and OpenCode's shell tools: a timeout exits 2 rather than the tool killing a silent client, and the
+agent needs no longer shell timeout for it. A refusal exits 2 with the server's error, hint and `status` (400: fix
+the call; 409, 429, 507: tell the artist); a timeout exits 2 without `status` (request once more — it replaces the
+first); a dropped connection exits 3, as for every command (AGENTS.md §9).
+An older project's client has no `request` (exit 1, “invalid choice”); halugraph never tells such an agent to use
+it (§6.2).
+
 ### 6.2 Events delivered by `wait`
 
 `wait` blocks until an event is queued, then returns (and removes) the oldest one. Events are delivered
@@ -1667,8 +1786,8 @@ is clamped to [0, 3600]; `timeout: 0` answers `timeout` at once when nothing is 
 
 | type | produced by | instructions (gist) |
 |---|---|---|
-| `compile` | UI Compile | follow `process/compile.md` (which starts with `compile start`) with the given paths, report problems with `error --compile`, post a short `log` update after every step (§6.4), finish with `compile done`, then `wait` again. The text lists the snapshot's validator problems (at most 30 lines; the full list is the event's `diagnostics`), the reuse hint (`previous`) — or, with `seededFrom`, that `app/` is pre-seeded and is updated in place — and the absolute preview URL |
-| `message` | UI Agent panel | the user's instruction (with optional graph/node context): do it (editing graphs/nodes YAML is allowed when asked — the UI reloads), reply with `notify`/`dialog`, then `wait` again |
+| `compile` | UI Compile; *(agent compiles)* the agent's `compile request` while it handles the artist's `message` (§5.6) | follow `process/compile.md` (which starts with `compile start`) with the given paths, report problems with `error --compile`, post a short `log` update after every step (§6.4), finish with `compile done`, then `wait` again. The text lists the snapshot's validator problems (at most 30 lines; the full list is the event's `diagnostics`), the reuse hint (`previous`) — or, with `seededFrom`, that `app/` is pre-seeded and is updated in place — and the absolute preview URL |
+| `message` | UI Agent panel; *(agent compiles)* with `origin` `problems` / `review` when halugraph generated the text (Problems › Ask agent to fix, the Inspector's review) | the user's instruction (with optional graph/node context): do it (editing graphs/nodes YAML is allowed when asked — the UI reloads); *(agent compiles)* when the artist typed it and it asks for a compile or a build, request one with `compile request` after `validate` (the `compile` event follows at a later `wait`); reply with `notify`/`dialog`, then `wait` again |
 | `answer` | user answered a dialog after the agent's blocking call timed out | continue the task that needed the answer, then `wait` again; *(Agent says)* `kind: "say"` (the user read a message): continue only a task that waited for that, else just `wait` again |
 | `cancel` | UI cancel | stop working on that compile immediately (already marked cancelled; a still-queued `compile` event was withdrawn), then `wait` again |
 | `timeout` | nothing happened | call `wait` again immediately |
@@ -1774,6 +1893,53 @@ carried by the compile text for projects that keep an older `process/compile.md`
 
 Without these lines every compile text is byte for byte what it was (`instructions.test.ts` removes them, with the
 compile-update lines, and compares with the pinned digests); `hello` and the MCP server `instructions` are unchanged.
+
+*(agent compiles)* **The `message` text** gains a step 4 — the reply becomes step 5, Ready + wait step 6 — in both
+dialects (`messageInstructions`). Step 4 depends on the message and on the project (`src/server/projectManual.ts`
+reads the project's client version and whether its `AGENTS.md` names `compile request`, cached by mtime and size):
+
+* **Typed message, a client that can request** (CLI: `CLIENT_VERSION` ≥ 0.2.0; MCP: always):
+  `4. halugraph accepts compile requests from you. Request one only if the message asks for a compile or a build of
+  the app — "…and compile", "build it", "F5", "run it so I can try it", in any language (not "build me a node",
+  which means make one). Asking for a change is not asking for a compile; when in doubt, don't, and say they can
+  press Compile (F5). Once <validate> shows no error your
+  change caused (leave warnings you were not asked about; the compile reports them): <request> — that compiles the
+  main graph, like F5; <graph option> only for another graph the user named that has an App node. It only queues
+  the compile: its compile event comes from a later <wait>. If it fails: <failure rules>.` — with, CLI: `<validate>` =
+  `tools/cmd/halugraph-client validate --graph <name>`, `<request>` =
+  `tools/cmd/halugraph-client compile request --reason "<what you changed, in a few words>"`, `<graph option>` =
+  `add --graph <name>`, `<wait>` = `tools/cmd/halugraph-client wait`, `<failure rules>` = `exit 2 with "status"
+  400 → fix the call as the hint says and request again; exit 2 without "status" (timed out) → request once more
+  (a second request replaces the first), then check with tools/cmd/halugraph-client compile list; 409, 429 or 507
+  → tell the user what the hint says`; MCP: `validate {"graph":"<name>"}`, `compile_request {"reason":"<what you
+  changed, in a few words>"}`, `add "graph"`, `wait_for_event`, `status 400 → fix the call as the hint says and
+  request again; error -32000 (the connection to halugraph dropped) → do not request again (the new connection has
+  no turn): check with list_compiles, and if no compile the agent requested is queued or running, tell the user to
+  press Compile (F5); status 409, 429 or 507 → tell the user what the hint says` (the relay's new connection is a
+  new consumer, §5.6, so a retry could only be refused). When the project's `AGENTS.md` (a regular file halugraph
+  can read) does not contain `compile request`, step 4 ends with: `This project's AGENTS.md was written before
+  halugraph accepted compile requests: its line about Compile (F5) predates this step.` — no `AGENTS.md` (missing,
+  unreadable, not a file): no such sentence.
+* **Typed message, a CLI client without `request`:** `4. If the message asks for a compile or a build: this
+  project's halugraph-client cannot request one (it predates compile requests) — when you have done the rest, tell
+  the user to press Compile (F5).`
+* **Generated message** (`origin`): `4. halugraph generated this message (<Problems › Ask agent to fix |
+  Inspector › Ask the agent (a review)>); the user did not type it, so do not request a compile — when you are
+  done, they can press Compile (F5).`
+
+Step 5 (the reply) gains, after a step 4 of the first kind: `If you requested a compile, say so with its id —
+halugraph has already shown the user the request.` **The answer to a request** (`compileRequestedInstructions`):
+
+* `cli`: `Compile <id> of "<graph>" is queued.[ It replaces compile <old>[, <old>…], which had not started.] Do not
+  work on it yet: finish the user's message first — reply with tools/cmd/halugraph-client notify or
+  tools/cmd/halugraph-client dialog (what you changed, and that compile <id> builds it), run
+  tools/cmd/halugraph-client status agent "Ready" --state idle, then call tools/cmd/halugraph-client wait. The compile
+  event of <id> comes after any event queued before it; handle it with process/compile.md like every compile.`
+* `mcp`: the same with `notify`, `show_dialog`, `set_status {"key":"agent","text":"Ready","state":"idle"}` and
+  `wait_for_event`.
+
+The `compile`, `hello`, `answer`, `cancel`, `timeout` and `shutdown` texts and the MCP server `instructions` are
+byte for byte what they were (`instructions.test.ts` keeps the pinned digests).
 
 ### 6.3 Dialogs
 
@@ -2066,7 +2232,7 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 | `set_status {key, text, state?, progress?}` · `clear_status {key}` | `status`; the key `compile` is refused (`isError`, status 400, a hint to use `compile_progress` — the client only documents that rule) |
 | `report_error {message, severity?, code?, graph?, node?, port?, side?, node_type?, file?, line?, compile_id?}` · `list_errors` · `clear_errors {compile_id?}` | `error`, `errors list`, `errors clear` (`port: "#N"` = index N, a name is resolved from the graph on disk, as for HTTP) |
 | `log {text, level?}` | `log` (during a compile: a compile update, §6.4) |
-| `compile_start {id}` · `compile_progress {id, text, progress?}` · `compile_done {id, failed?, summary?}` · `list_compiles` | `compile …` (the `compile` status and the done notification as for HTTP) |
+| `compile_start {id}` · `compile_progress {id, text, progress?}` · `compile_done {id, failed?, summary?}` · `list_compiles` · `compile_request {graph?, reason?}` | `compile …` (the `compile` status and the done notification as for HTTP); *(agent compiles)* `compile_request` = `compile request`: `AgentOps.requestCompile` with this session as the consumer (§5.6) (`mcp:<n>`, forgotten when the session ends), the same refusals (`isError`, with `status`, `error`, `hint`) and answer — it does not block; the `compile` event comes from a later `wait_for_event` |
 | `project_info` · `list_graphs` · `list_nodes` | `info`, `graphs`, `nodes` |
 | `get_graph {name, resolved?, compile_id?}` · `get_node {name}` · `validate {graph?}` | `graph` (`compile_id` implies resolved), `node`, `validate` |
 | `get_attachment {file, compile_id?}` | *(MCP only)* an attachment (§12) as MCP **image content** when it is a PNG / JPEG / GIF / WebP image (by its sniffed type) up to 4 MB, so the agent sees it directly; otherwise its facts and its project-relative path (`shown:false` with the reason). `file` is `assets/<hash16>-<name>` or the bare name; anything that is not an asset path is refused (400) without touching the disk. Only regular files the asset index lists are opened (a link or a folder posing as an asset → 404), without following a link, and the open handle decides: a listed file that has since been swapped for a folder, grown past 4 MB or vanished is described (`shown:false`, “the file changed while it was read”). With `compile_id`: the copy in that compile's snapshot (`agents/compiles/<id>/input/assets/`) |
@@ -2911,6 +3077,14 @@ text is never lost: the composer boxes keep it, and the dialogs (the node menu, 
 `messageAgentInDialog`) open again with it and say why it was not sent. Edits made while the agent works
 still get the conflict.
 
+*(agent compiles)* Problems › Ask agent to fix sends its message with `origin: 'problems'`, the Inspector's Ask the
+agent with an empty box with `origin: 'review'` (`sendToAgent(text, context, origin)`; a typed text has none — the
+agent may request a compile only for a typed one, §5.6). When the agent requests a compile the store emits the UI
+event `agentCompileRequested {record, resync}` — from `mergeCompile` for a record new to this tab that arrived as a
+`compile` message, and after a resync for agent records it had not seen that are queued or running (only while the
+tab has unsaved edits); `commands/agentCompiles.ts` shows the toasts of §7.6, updates them when the compile ends and
+runs **Save and compile again** (`recompileAfterAgent(id, graph)`).
+
 *(M1)* The store as implemented (additive to the contract above):
 
 * Extra fields: `DocState.onDisk` (a file exists for the name) and `DocState.file` (project-relative path);
@@ -3336,19 +3510,20 @@ per-node upload rows with cancel.
   stays where it is — anchored at the record's `finishedAt`; a deleted compile's card at its newest line —
   and collapses to its outcome (test id `compile-outcome`): *Built in …* with the summary; *Failed after
   …* with the summary in the error colour, the last update before it and, while there are any, “N problems
-  in the Problems panel” (opens Problems); *Cancelled after …*; *Deleted*. Header: the graph, the id, the
-  Compiles panel's state chip, the start time, the duration (live while it runs, hidden from screen
-  readers) and **Show in Compiles**. **Show details (N)** (`aria-expanded`; only when it would show more)
-  lists every line of the compile — the server's too, except the done line the outcome shows — in both
-  states; until then a long update is cut after four lines. `warning` / `error` updates keep their colour.
-  The compile's done notification and its log line are folded into the card: here the notification item is
-  dropped, the reverse of the 5 s rule above (toast and bell unchanged). “N new” counts ordinary items and
-  the lines of live cards — not a line added to an ended card. Screen readers: every card is
-  `aria-live="off"` inside the polite timeline, and a visually hidden `role="status"` says “<graph>
-  compile: <update>” at most once per 30 s (the newest wins; outcomes are announced by their toasts) — never
-  an update that was there when the panel mounted or that the first server state brought (a reload), and an
-  update held for the end of the window is dropped when its card ends. The
-  status bar, the Compiles panel and the Preview's building banner are unchanged.
+  in the Problems panel” (opens Problems); *Cancelled after …* (*(agent compiles)* with the record's summary: a
+  replaced compile says by which one); *Deleted*. Header: the graph, the id,
+  *(agent compiles)* the **Agent** chip of a compile the agent requested, the Compiles panel's state chip, the
+  start time, the duration (live while it runs, hidden from screen readers) and **Show in Compiles**. **Show
+  details (N)** (`aria-expanded`; only when it would show more) lists every line of the compile — the server's
+  too, except the done line the outcome shows — in both states; until then a long update is cut after four lines.
+  `warning` / `error` updates keep their colour. The compile's done notification and its log line are folded into
+  the card: here the notification item is dropped, the reverse of the 5 s rule above (toast and bell unchanged).
+  “N new” counts ordinary items and the lines of live cards — not a line added to an ended card. Screen readers:
+  every card is `aria-live="off"` inside the polite timeline, and a visually hidden `role="status"` says “<graph>
+  compile: <update>” at most once per 30 s (the newest wins; outcomes are announced by their toasts) — never an
+  update that was there when the panel mounted or that the first server state brought (a reload), and an update
+  held for the end of the window is dropped when its card ends. The status bar, the Compiles panel and the
+  Preview's building banner are unchanged.
 * **Preview**: build selector (**Latest build** = the build `/preview/latest/` serves: the succeeded compile
   that FINISHED last; or a specific succeeded compile), device menu (Responsive / Phone 390×844 / Tablet
   820×1180 / Desktop 1440×900, a scaled frame; switching keeps the running app), reload, open in new tab,
@@ -3385,15 +3560,20 @@ per-node upload rows with cancel.
   `C:\…\agents\compiles\<id>` on Windows, `joinNativePath`). `showCompile(id)` opens the panel
   at one compile (clears a filter hiding it, scrolls, highlights 2 s). *(M2 addendum)* A compile being
   prepared (queued with `preparingFrom`, §5.6) shows “Preparing — copying the app of <id>…” with an
-  indeterminate bar. Row action **Delete compile** (a confirmation lists what goes) exists for finished
-  compiles; it is disabled, with the reason as its tooltip, for the build served as latest, a compile whose
-  app is being copied, and the compile a still-active compile was seeded from; it is absent for active
-  compiles (cancel first). The server also refuses the unseeded `previous` of an active compile (409),
-  shown as an error toast with the hint. Toolbar **Delete old compiles…** keeps the newest N successful
-  builds (by request time; default 5, editable in the confirmation — a changed N shows the new list before
-  anything is deleted), the latest build and every compile that cannot be deleted, and deletes the rest
-  (also failed and cancelled compiles) one by one, reporting refusals. A deleted row disappears at once,
-  and a Preview pinned to a deleted build falls back to latest.
+  indeterminate bar. *(agent compiles)* A compile the agent requested (`requestedBy: 'agent'`, §5.6) shows an
+  **Agent** chip (robot icon, test id `compile-by-agent`; focusable, so the keyboard reaches its tooltip) after the
+  graph name; its tooltip reads “Requested by the agent: <reason>” (“Requested by the agent” without a reason) and,
+  on a second line, “For: <requestMessage>”.
+  A replaced compile is a cancelled row whose summary reads “replaced by compile <id>” (… “(the agent's, with its
+  changes)” for one the artist requested). Row action **Delete compile** (a confirmation lists what goes) exists
+  for finished compiles; it is disabled, with the reason as its tooltip, for the build served as latest, a compile
+  whose app is being copied, and the compile a still-active compile was seeded from; it is absent for active
+  compiles (cancel first). The server also refuses the unseeded `previous` of an active compile (409), shown as an
+  error toast with the hint. Toolbar **Delete old compiles…** keeps the newest N successful builds (by request
+  time; default 5, editable in the confirmation — a changed N shows the new list before anything is deleted), the
+  latest build and every compile that cannot be deleted, and deletes the rest (also failed and cancelled compiles)
+  one by one, reporting refusals. A deleted row disappears at once, and a Preview pinned to a deleted build falls
+  back to latest.
 * **History**: commits grouped by day on a timeline — subject (full message on hover), short sha (click
   copies the full id), HEAD marker, author, relative time. Refreshes on mount, after every save, when the
   server's HEAD moves to a commit it does not list, and on Refresh. *(M7)* The commit of the last push
@@ -3445,13 +3625,14 @@ per-node upload rows with cancel.
 * Notifications → toasts (bottom-right, stacked, auto-hide 6 s except errors) + bell menu with history.
 
 *(M1)* As implemented: server dialogs are shown oldest first, local `showDialog` prompts before them.
-**Esc on a server dialog means “Later”** (postpone), never an answer. At most 5 toasts are visible; hover
-pauses auto-hide; errors are announced as `role="alert"`, everything else as `role="status"`. A failing
-command shows an error toast with the server's `hint` on a second line. Save shows a success toast with the
-short commit id; Compile without a connected agent warns with a “How to connect” action. The toast stack
-keeps clear of what must stay usable: the tutorial card and spotlight first, then controls marked
-`data-toast-avoid` (the Compiles panel's row actions, re-measured while toasts are up); it moves to the first
-free corner (bottom-right, bottom-left, top-right, top-left).
+**Esc on a server dialog means “Later”** (postpone), never an answer. At most 5 toasts are visible (*(agent
+compiles)* a sixth above five lasting warnings, see the end of this section); hover (*(agent compiles)* and the
+keyboard focus inside a toast, until it leaves, also when the focused action is removed) pauses auto-hide; errors
+are announced as `role="alert"`, everything else as `role="status"`. A failing command shows an error toast with
+the server's `hint` on a second line. Save shows a success toast with the short commit id; Compile without a
+connected agent warns with a “How to connect” action. The toast stack keeps clear of what must stay usable: the
+tutorial card and spotlight first, then controls marked `data-toast-avoid` (the Compiles panel's row actions,
+re-measured while toasts are up); it moves to the first free corner (bottom-right, bottom-left, top-right, top-left).
 
 *(M2)* Details: the tutorial overlay publishes its card and spotlight rects as `useUi.toastAvoid`; controls
 opt in with `{...toastAvoidProps}` (`notifications/toastAvoidDom.ts`), measured clipped to their scrolling
@@ -3464,6 +3645,46 @@ answer field without an agent-given placeholder shows “Type your answer…” 
 *(M3)* Upload progress is not a toast (toasts cannot update in place): a card at the bottom left
 (`role="status"`, shown after 400 ms, with Cancel) plus per-node rows in the Inspector. The attachment
 viewer, the capture dialogs and the sketch pad are app dialogs mounted once (`AttachmentsHost`).
+
+*(agent compiles)* **A compile the agent requested** (§5.6). When a `compile` WebSocket message brings a record this
+tab has not seen, with `requestedBy: 'agent'` and state `queued`, the tab shows one toast — never for a compile the
+artist requested:
+
+* **No unsaved edits** (`isDirty()` false): an info toast, title `The agent requested a compile of "<graph>"`,
+  message `<reason> — compile <id>` (no reason: `Compile <id> is queued.`) and, with `requestMessage`, a second
+  line `For: “<requestMessage>”`; action **Cancel compile** (cancels it at once, like Run › Cancel compile).
+* **Unsaved edits** (dirty docs — also in conflict —, unsaved settings, deletes or renames): a warning toast that
+  stays until closed or used (`NotifyOptions.persist`), title `Compile <id> leaves out your unsaved changes`,
+  message `Compile <id> uses the files on disk — your unsaved changes to <list> are not in it.` — items `graph
+  "<name>"` (the compiled graph first, then by name), `node type "<name>"`, `project settings`, a doc in conflict as
+  `graph "<name>" (your version — the compile has the one on disk)` (a node type likewise), a delete under its name
+  and a rename under both names, at most three, then `and <n> more` — actions **Save and compile again** and
+  **Keep it** (closes the toast). **Save and compile again** is F5's path for that graph: apply typed text, Overwrite
+  / Cancel for docs in conflict, save (one commit), cancel compile <id> if it is still queued or running, compile
+  the graph (an artist compile). A cancelled confirmation or a failed save changes nothing, and the warning comes
+  back (it was not used); a refused cancel of a compile still running stops before the compile (an error toast), a
+  compile that finished meanwhile is compiled after anyway (`recompileAfterAgent` → `compiled` / `unchanged` /
+  `failed`).
+* **When that compile ends**, the warning (if still open) changes in place (`updateToast`): succeeded → title
+  `Compile <id> was built without your unsaved changes`, failed → title `Compile <id> failed; it did not include
+  your unsaved changes`, both with action **Save and compile** (no cancel; the button keeps the keyboard focus);
+  cancelled or deleted → it closes. The info toast likewise loses **Cancel compile** when its compile ends, and
+  closes when it is cancelled or deleted. A warning the artist closed is not shown again, and one that comes back
+  (a cancelled confirmation) keeps its title.
+* **After a resync** (a `state` message other than the page's first), a tab with unsaved edits shows the warning
+  for each agent compile it had not seen that is queued or running; a clean tab shows nothing after a reconnect (the
+  first `state` of a reconnected socket). The server sends a compile's `compile` message before any `state` that
+  holds it; should an ordinary `state` broadcast bring one first, a clean tab leaves it to that `compile` message, so
+  its info toast is not lost.
+
+Text typed in a field but not applied yet is not counted (the handler never applies it: that would change the text
+under the cursor); **Save and compile again** applies it, as F5 does. Each tab judges its own edits; a page that
+is not open has none. A tab keeps at most one such toast per graph: a newer agent compile of the graph replaces the
+older toast. `NotifyOptions.persist` (and `ToastEntry.persist`): the toast never auto-hides, like an error toast, and
+other toasts do not push it out of the stack. A newer toast pushes out the oldest toast that is not `persist`
+(errors too). Lasting warnings are pushed out only while more than five of them are up, oldest first, and the bell's
+history keeps them. So the newest toast always shows: with five warnings up, it shows as a sixth until it hides
+(`trimToasts`, `src/ui/state/ui.ts`).
 
 ### 7.7 Commands & shortcuts (global)
 
@@ -5217,7 +5438,9 @@ template (`process/compile.md`, `hlg-runtime.ts` 2.1.0). The deviations from the
   file (files a graph file with errors mentions are skipped). A non-list or a non-asset path → 400; an unknown
   file → 404; a file a graph on disk references → 409 `<file> is still used` (the hint names graph, node and
   attachment); a file whose `<hash16>-` prefix appears in a graph file that cannot be read reliably → 409
-  `<file> may still be used` (the hint names that graph file); nothing is deleted then. The removal of files
+  `<file> may still be used` (the hint names that graph file); *(agent compiles)* a file being copied into a
+  compile's snapshot (held, §5.6 step 3) → 409 `<file> is being copied into compile <id>` (hint `Try again in a
+  moment.`; without `files` it is skipped); nothing is deleted then. The removal of files
   git tracks is committed on its own (`Git.commitPaths`, message `Clean up unused attachments: <names>`,
   broadcast as `saved`, HEAD refreshed); untracked removals give `commit: null`.
 * **Live state**: `ServerState.assets` and `AllResponse.assets` carry the listing; uploads, clean-ups and
@@ -5500,7 +5723,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
    workspace container hlg-ws-<n>   network hlg<n> (one /28 per workspace), host uid 2000000+n,
    /home/artist = the user's own 50 GiB ext4 image
      supervisor — halugraph-cloud workspace, 0.0.0.0:7070 in the container's own network namespace
-       ├ /control/*       project lifecycle, activity, usage, bundles
+       ├ /control/*       project lifecycle, activity, usage, disk state, bundles
        ├ /p/<slug>/*  ──▶ 127.0.0.1:<port>   project server (the §5 server, hosted)  agent socket, MCP, terminals
        └ /pv/<slug>/* ──▶ 127.0.0.1:<pport>  its preview listener (§5.3)
      terminals, agents (claude / codex / opencode), git, npm, compiles, the MCP relay — all inside the container
@@ -6290,6 +6513,28 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   compiles (Compiles panel) or projects (dashboard), or empty the trash.'}` to `PUT …/api/assets`,
   `POST …/api/compile`, project creation and pull / import. Saves are never refused by the gateway; a truly
   full disk fails them with ENOSPC (507 from the project server, §5.3).
+  *(agent compiles)* The agent's compile requests (`POST /api/compile/request`, §5.6) reach the project server over
+  its socket or MCP, never through the gateway, so the gateway hands the workspace its view of the disk: after every
+  usage poll, whenever “the host is low on disk” changes, and right after the workspace starts, it sends
+  `PUT /control/disk {level, usedBytes, quotaBytes, hostLow, measuredAt}` (`level`, the byte counts and `measuredAt`
+  all null before the first measurement; one push at a time per workspace; a supervisor without the route answers
+  404 → `outdated`, the push is skipped — logged once — until the workspace restarts). The supervisor checks it (≤ 4
+  KiB, else 413; malformed → 400) and writes it atomically (0600; a link at the file is replaced, never followed; a
+  folder at the file or at its temp name is removed) to `disk.json` in a private folder on `/tmp` (`mkdtemp`, 0700)
+  — off the user's volume, so a full volume cannot block it — and gives each project server the path
+  (`diskStateFile`). For each agent request the hosted project server reads
+  it as hostile input (`O_NOFOLLOW`, a regular file of at most 4 KiB, strict JSON, shape-checked; a link, a FIFO or
+  anything else → no file): `hostLow` → 507
+  `{error:'halugraph.com is low on disk space', hint:'The administrator has been told. Saving still works; uploads,
+  compiles and new projects wait until there is room.'}` (the gateway's host text); `level` `full` → 507 with the
+  full text above (`diskRefusal`, `src/shared/cloudNames.ts`, the function the gateway uses too). Without a valid
+  file, or without a volume measurement of the last 15 minutes in it (none yet; the gateway stopped pushing), it
+  falls back to `statfs` of the project's volume for the volume rule (bytes and inodes, the higher ratio, ≥ 98 % →
+  the full text with those numbers; the host rule cannot be checked without a file); `statfs` failing → allowed (the
+  write fails with ENOSPC as before).
+  The gateway's own gate of `POST …/api/compile` is unchanged; a request to `…/api/compile/request` through the
+  gateway gets the turn rule (§5.6) and this gate. A policy gate for well-behaved paths, like the gateway's: an
+  agent can fill its volume without compiling.
 * **Grow**: a higher `quota_gb` applies at the user's next workspace start: `fallocate` (or `truncate`),
   `losetup -c`, `resize2fs` online. **Shrink** is CLI-only (`halugraph-cloud volume shrink <login> <gb> [--stop]
   [--timeout <n>h]`),
@@ -10725,8 +10970,8 @@ and the other paths of this section for each platform; nothing is resolved again
 
 | file | for | holds | budget |
 |---|---|---|---|
-| `halugraph-<R>-windows-setup.exe` | Windows 10 / 11, x64 and arm64 (the installer is NSIS's 32-bit x86 stub, `halugraph.exe` x64 code; arm64 emulates both) | the NSIS installer (§14.3) with the Windows payload | ≤ 3.8 MB |
-| `halugraph-<R>-windows.tar.gz` | the Windows updater (§14.7) | the Windows payload | ≤ 3.8 MB |
+| `halugraph-<R>-windows-setup.exe` | Windows 10 / 11, x64 and arm64 (the installer is NSIS's 32-bit x86 stub, `halugraph.exe` x64 code; arm64 emulates both) | the NSIS installer (§14.3) with the Windows payload | ≤ 3.9 MB |
+| `halugraph-<R>-windows.tar.gz` | the Windows updater (§14.7) | the Windows payload | ≤ 3.9 MB |
 | `halugraph-<R>-macos.tar.gz` | macOS 11 or later, Apple silicon and Intel — **preview** until a Mac run passes (§14.10) | the macOS payload | ≤ 2.6 MB |
 | `halugraph-<R>-linux.tar.gz` | Linux, x64 and arm64 (the PTY prebuilds need glibc; on musl, terminals use the python helper, §11.5) | the Linux payload | ≤ 2.6 MB |
 | `install.sh` | the one-liner for Linux and macOS (§14.4) | POSIX sh; the release name and the SHA-256 of both archives are written into it | ≤ 32 KiB |
@@ -10736,7 +10981,8 @@ and the other paths of this section for each platform; nothing is resolved again
 sign-release` adds `latest.json.sig`. The build fails when a file is over its budget (`PACKAGE_BUDGETS`), and the
 Windows launcher `halugraph.exe` has its own budget of 128 KiB. The Windows budgets include node-pty's bundled ConPTY
 (about 1.2 MB unpacked): without it they would be 3.0 MB. Dropping it waits for a check on real Windows (§14.12), and
-`packaging/README.md` records the measured sizes.
+`packaging/README.md` records the measured sizes. *(agent compiles)* They were 3.8 MB until the Windows archive passed
+that (3,811,064 bytes, 3.81 MB): 3.9 MB leaves the archive about 90 KB.
 
 **A payload** is one tree, with the same layout as a checkout's built files, so `findTemplatesDir` and `findUiDir`
 work unchanged (§5.1). The entries sit at the top level of the archive, with no folder around them:

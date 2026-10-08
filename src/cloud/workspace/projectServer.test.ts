@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -5,7 +6,9 @@ import path from 'node:path';
 import { AlreadyRunningError, StartupError, startServer, type RunningServer, type StartOptions } from '../../server/server';
 import { removeTree } from '../../server/testSpawn';
 import { readAgentFilesRecord, removeAgentFilesRecord, writeAgentFilesRecord } from './agentFiles';
-import { hostedStartOptions, parseProjectServerSpec, runProjectServer } from './projectServer';
+import { diskRefusal } from '../../shared/cloudNames';
+import { usageGate } from '../gateway/usage';
+import { createAgentCompileGate, DISK_STATE_MAX_AGE_MS, hostedStartOptions, parseProjectServerSpec, readDiskState, runProjectServer, type StatfsNumbers } from './projectServer';
 import type { ProjectServerSpec } from './runner';
 
 const TOKEN = 'Z'.repeat(43);
@@ -88,9 +91,21 @@ describe('the project-server spec (spec §13.1)', () => {
       uiDir: null,
       allowOrigins: ['https://halugraph.com'],
       maxAttachmentMb: 50,
-      hosted: { info: s.hosted, previewBaseUrl: s.previewBaseUrl, codexSandbox: 'none', agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord },
+      hosted: { info: s.hosted, previewBaseUrl: s.previewBaseUrl, codexSandbox: 'none', agentFiles: readAgentFilesRecord, dismissAgentFiles: removeAgentFilesRecord, agentCompileGate: expect.any(Function) },
       log,
     });
+  });
+  it('(agent compiles) takes the disk state file: an absolute path; anything else refuses the spec', () => {
+    const file = path.join(dir, 'hlg-disk-abcdef', 'disk.json');
+    const parsed = parseProjectServerSpec(spec({ diskStateFile: file }));
+    if (typeof parsed === 'string') throw new Error(parsed);
+    expect(parsed.diskStateFile).toBe(file);
+    const plain = parseProjectServerSpec(spec());
+    if (typeof plain === 'string') throw new Error(plain);
+    expect('diskStateFile' in plain).toBe(false);
+    for (const bad of ['disk.json', '', 42, null, `/tmp/${'x'.repeat(5000)}`, '/tmp/a\u0000b']) {
+      expect(parseProjectServerSpec(spec({ diskStateFile: bad })), JSON.stringify(bad)).toMatch(/diskStateFile/);
+    }
   });
   it('(M7, zip) hands the project server the agent-files record: read and Hide this note (spec §11.6, §13.15)', async () => {
     const parsed = parseProjectServerSpec(spec());
@@ -251,5 +266,179 @@ describe('runProjectServer', () => {
     expect(await runProjectServer([await specFile({ root: '/x' })], quiet)).toBe(1);
     await fsp.writeFile(path.join(dir, 'bad.json'), '{not json');
     expect(await runProjectServer([path.join(dir, 'bad.json')], quiet)).toBe(1);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('(agent compiles) the hosted gate of the agent\'s compile requests (spec §13.5; cloud mode is Linux-only)', () => {
+  const GIB = 1024 ** 3;
+  const NOW = Date.parse('2026-10-01T10:05:00.000Z');
+  const FULL = { status: 507, error: 'your workspace is full (49.5 of 50 GB)', hint: 'Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.' };
+  const HOST = { status: 507, error: 'halugraph.com is low on disk space', hint: 'The administrator has been told. Saving still works; uploads, compiles and new projects wait until there is room.' };
+  const state = (over: Record<string, unknown> = {}) => ({ level: 'ok', usedBytes: 10 * GIB, quotaBytes: 50 * GIB, hostLow: false, measuredAt: '2026-10-01T10:04:00.000Z', ...over });
+  /** A statfs of a 1000-block volume (4 KiB blocks) with `usedPct` % of the blocks and `inodePct` % of 1000 inodes used. */
+  const volume = (usedPct: number, inodePct = 0): StatfsNumbers => ({ bsize: 4096, blocks: 1000, bfree: 1000 - usedPct * 10, bavail: 1000 - usedPct * 10, files: 1000, ffree: 1000 - inodePct * 10 });
+  let file: string;
+  let statfsCalls: string[];
+  let measured: StatfsNumbers | Error;
+
+  beforeEach(async () => {
+    await fsp.mkdir(path.join(dir, 'hlg-disk-abcdef'), { mode: 0o700 });
+    file = path.join(dir, 'hlg-disk-abcdef', 'disk.json');
+    statfsCalls = [];
+    measured = volume(10);
+  });
+  const gate = (stateFile: string | undefined = file) =>
+    createAgentCompileGate({
+      stateFile,
+      root: path.join(dir, 'projects', 'my-synth'),
+      now: () => NOW,
+      statfs: async (p) => {
+        statfsCalls.push(p);
+        if (measured instanceof Error) throw measured;
+        return measured;
+      },
+    });
+  const write = (v: unknown) => fsp.writeFile(file, typeof v === 'string' || Buffer.isBuffer(v) ? v : JSON.stringify(v), { mode: 0o600 });
+
+  it('host low → 507 with the gateway\'s host text, whatever the volume says', async () => {
+    for (const level of ['ok', 'full']) {
+      await write(state({ level, usedBytes: 49.5 * GIB, hostLow: true }));
+      expect(await gate()()).toEqual(HOST);
+    }
+    // a stale file: the host rule still holds (only the gateway lifts it)
+    await write(state({ hostLow: true, measuredAt: '2026-09-01T00:00:00.000Z' }));
+    expect(await gate()()).toEqual(HOST);
+    await write({ level: null, usedBytes: null, quotaBytes: null, hostLow: true, measuredAt: null });
+    expect(await gate()()).toEqual(HOST);
+  });
+  it('full → 507 with the gateway\'s full text and the file\'s numbers; ok / warn / critical → allowed; no statfs then', async () => {
+    measured = volume(99); // never asked: the file has a fresh measurement
+    await write(state({ level: 'full', usedBytes: 49.5 * GIB }));
+    expect(await gate()()).toEqual(FULL);
+    for (const level of ['ok', 'warn', 'critical']) {
+      await write(state({ level }));
+      expect(await gate()()).toBeNull();
+    }
+    expect(statfsCalls).toEqual([]);
+  });
+  it('words it byte for byte like the gateway (usageGate) and the shared diskRefusal', async () => {
+    const u = { usedBytes: 49.5 * GIB, quotaBytes: 50 * GIB, ratio: 0.99, level: 'full' as const, measuredAt: '2026-10-01T10:04:00.000Z' };
+    const body = (e: ReturnType<typeof usageGate>) => e && { status: e.status, error: e.message, hint: e.hint };
+    await write(state({ level: 'full', usedBytes: u.usedBytes, quotaBytes: u.quotaBytes }));
+    expect(await gate()()).toEqual(body(usageGate(u, false)));
+    await write(state({ hostLow: true }));
+    expect(await gate()()).toEqual(body(usageGate(u, true)));
+    expect(await gate()()).toEqual(diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true }));
+  });
+  it('reads the file for each request: a change applies at the next one', async () => {
+    const g = gate();
+    await write(state({ level: 'full', usedBytes: 49.5 * GIB }));
+    expect(await g()).toEqual(FULL);
+    await write(state());
+    expect(await g()).toBeNull();
+    await write(state({ hostLow: true }));
+    expect(await g()).toEqual(HOST);
+  });
+
+  describe('without a valid file: statfs of the project\'s volume (bytes and inodes, the higher ratio, ≥ 98 % → full)', () => {
+    const cases: [string, () => Promise<unknown>, string?][] = [
+      ['no file', async () => undefined],
+      ['no file named in the spec', async () => undefined, 'none'],
+      ['the folder is gone', async () => fsp.rm(path.dirname(file), { recursive: true })],
+      ['malformed JSON', async () => write('{"level":')],
+      ['not UTF-8', async () => write(Buffer.concat([Buffer.from(JSON.stringify(state({ hostLow: true })).slice(0, -1)), Buffer.from([0x2c, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d])]))],
+      ['an empty file', async () => write('')],
+      ['a wrong shape', async () => write({ ...state(), hostLow: 'yes' })],
+      ['an array', async () => write([state({ hostLow: true })])],
+      ['a folder in its place', async () => fsp.mkdir(file)],
+      ['no measurement yet (level null)', async () => write({ level: null, usedBytes: null, quotaBytes: null, hostLow: false, measuredAt: null })],
+      ['a stale measurement (older than the limit)', async () => write(state({ level: 'ok', measuredAt: new Date(NOW - DISK_STATE_MAX_AGE_MS - 1000).toISOString() }))],
+      ['a measurement from the future (a clock off by more than the limit)', async () => write(state({ level: 'ok', measuredAt: new Date(NOW + DISK_STATE_MAX_AGE_MS + 1000).toISOString() }))],
+    ];
+    it.each(cases)('%s', async (_why, prepare, none) => {
+      await prepare();
+      const g = gate(none ? undefined : file);
+      measured = volume(98);
+      expect(await g()).toEqual({ ...FULL, error: `your workspace is full (0 of 0 GB)` });
+      measured = volume(10, 98);
+      expect((await g())?.error).toBe('your workspace is full (0 of 0 GB)');
+      measured = volume(97, 97);
+      expect(await g()).toBeNull();
+      measured = new Error('ENOSYS');
+      expect(await g()).toBeNull(); // statfs failing → allowed (the write fails with ENOSPC as before)
+      expect(statfsCalls).toEqual(Array(4).fill(path.join(dir, 'projects', 'my-synth')));
+    });
+    it('words the statfs numbers like the gateway (GiB, one decimal)', async () => {
+      measured = { bsize: 4096, blocks: 50 * 262144, bfree: 0.5 * 262144, bavail: 0, files: 0, ffree: 0 };
+      expect(await gate(undefined)()).toEqual(FULL);
+    });
+    it('a fresh measurement wins over statfs, a stale one does not', async () => {
+      measured = volume(99);
+      await write(state({ measuredAt: new Date(NOW - DISK_STATE_MAX_AGE_MS + 1000).toISOString() }));
+      expect(await gate()()).toBeNull();
+      await write(state({ measuredAt: new Date(NOW - DISK_STATE_MAX_AGE_MS - 1000).toISOString() }));
+      expect((await gate()())?.status).toBe(507);
+    });
+  });
+
+  describe('the file is hostile input (the agent can write it): never followed, never large, never blocking', () => {
+    it('a link to a valid state → treated as no file', async () => {
+      const target = path.join(dir, 'elsewhere.json');
+      await fsp.writeFile(target, JSON.stringify(state({ hostLow: true })));
+      await fsp.symlink(target, file);
+      expect(await readDiskState(file)).toBeNull();
+      expect(await gate()()).toBeNull(); // statfs says 10 %
+      expect(statfsCalls).toHaveLength(1);
+    });
+    it('larger than 4 KiB → treated as no file; exactly 4 KiB is read', async () => {
+      const json = JSON.stringify(state({ hostLow: true }));
+      await write(json + ' '.repeat(4097 - json.length));
+      expect((await fsp.stat(file)).size).toBe(4097);
+      expect(await readDiskState(file)).toBeNull();
+      expect(await gate()()).toBeNull();
+      await write(json + ' '.repeat(4096 - json.length));
+      expect(await readDiskState(file)).toMatchObject({ hostLow: true });
+      expect(await gate()()).toEqual(HOST);
+      // a huge sparse file is never read whole
+      await fsp.rm(file);
+      const fh = await fsp.open(file, 'w');
+      await fh.truncate(512 * 1024 * 1024);
+      await fh.close();
+      expect(await readDiskState(file)).toBeNull();
+    });
+    it('a FIFO in its place → treated as no file, at once (never blocks waiting for a writer)', async () => {
+      execFileSync('mkfifo', [file]);
+      expect(await readDiskState(file)).toBeNull();
+      expect(await gate()()).toBeNull();
+    });
+    it('a FIFO whose writer wrote a valid state and closed → still no file: only a regular file is read (POSIX FIFO semantics; the gate is Linux-only, spec §13)', async () => {
+      execFileSync('mkfifo', [file]);
+      // a reader of our own keeps the pipe's buffer while the writer writes and closes: a plain read would then get
+      // the whole state and the end of the stream, like a regular file. Two guards refuse it (`isFile`, and the
+      // positional reads fail on a pipe: ESPIPE) — either one alone still refuses it, without both this fails
+      const keep = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      try {
+        const w = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+        fs.writeSync(w, JSON.stringify(state({ hostLow: true })));
+        fs.closeSync(w);
+        expect(await readDiskState(file)).toBeNull();
+        expect(await gate()()).toBeNull(); // the state still waits in the pipe; statfs says 10 %
+        expect(statfsCalls).toHaveLength(1);
+      } finally {
+        fs.closeSync(keep);
+      }
+    });
+    it('the shape is checked: unknown fields are dropped, a fresh object comes back', async () => {
+      await write({ ...state({ level: 'full' }), evil: '<script>' });
+      expect(await readDiskState(file)).toEqual(state({ level: 'full' }));
+    });
+  });
+
+  it('hostedStartOptions wires the gate to the spec\'s file and root', async () => {
+    const parsed = parseProjectServerSpec(spec({ diskStateFile: file }));
+    if (typeof parsed === 'string') throw new Error(parsed);
+    const hosted = hostedStartOptions(parsed, () => undefined).hosted!;
+    await write(state({ hostLow: true, measuredAt: new Date().toISOString() }));
+    expect(await hosted.agentCompileGate!()).toEqual(HOST);
   });
 });

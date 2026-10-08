@@ -6,6 +6,8 @@
  *
  * Includes a scripted fake agent: the UI requests a compile → `wait` returns the compile event →
  * `compile start` / `progress` → the test writes the build → `compile done` → /preview/latest/ serves it.
+ * *(agent compiles)* `compile request` inside and outside the artist's typed message (spec §5.6): the server's
+ * refusals reach the agent as exit 2 with `error`, `hint` and `status`; a later `wait` returns the compile.
  * Parallel-safe: temp project, temp HALUGRAPH_HOME, ephemeral port, deterministic git environment.
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -399,6 +401,99 @@ describe.skipIf(!hasPython)('halugraph-client ↔ real server (every command)', 
     expect(start.json.status).toBe(409);
     expect(start.json.error).toBe(`compile ${id} was cancelled`);
     expect(start.json.hint).toMatch(/wait/);
+  });
+
+  // ---- (agent compiles) compile request, spec §5.6 / §6.1 ---------------------------------
+
+  const NO_TURN = "you can request a compile only while you handle the artist's message that asks for one";
+
+  /** Cancel a compile as the artist would and take its `cancel` event, so the next test starts with an empty queue. */
+  async function cancelAndDrain(id: string): Promise<void> {
+    await ui('POST', '/api/compile/cancel', { id });
+    expect(await ok(['wait', '--timeout', '5'])).toMatchObject({ type: 'cancel', compileId: id });
+    expect((await ok(['wait', '--timeout', '0'])).type).toBe('timeout');
+  }
+
+  it('(agent compiles) compile request outside a typed message → exit 2 with the server’s 409 sentence; nothing is queued', async () => {
+    expect((await ok(['wait', '--timeout', '0'])).type).toBe('timeout'); // a wait ends any turn
+    const before = (await ui('GET', '/api/compiles')).compiles.length;
+    const refused = await client(['compile', 'request', '--reason', 'unasked']);
+    expect(refused.code, refused.stderr).toBe(2);
+    expect(refused.stdout).toBe('');
+    expect(refused.json).toEqual({ error: NO_TURN, hint: 'Tell the artist to press Compile (F5).', status: 409 });
+    expect((await ui('GET', '/api/compiles')).compiles.length).toBe(before);
+  });
+
+  it('(agent compiles) a typed message → wait → compile request → Ready → wait returns that compile; a compile cannot request one', async () => {
+    await ui('POST', '/api/agent/message', { text: 'make the title pink and compile ✨\nthanks!' });
+    const message = await ok(['wait', '--timeout', '5']);
+    expect(message).toMatchObject({ type: 'message', text: 'make the title pink and compile ✨\nthanks!' });
+    expect(message.origin).toBeUndefined();
+    expect(message.instructions).toContain('compile request');
+
+    await ok(['validate', '--graph', 'main']); // what step 4 of the message's instructions asks for first
+    const requested = await ok(['compile', 'request', '--reason', 'Made the title pink ✨']);
+    const id = requested.compile.id as string;
+    expect(requested.compile).toMatchObject({ graph: 'main', state: 'queued', requestedBy: 'agent', requestReason: 'Made the title pink ✨', requestMessage: 'make the title pink and compile ✨' });
+    expect(requested.replaced).toBeUndefined();
+    expect(requested.instructions).toContain(`Compile ${id} of "main" is queued.`);
+    expect(requested.instructions).toContain('tools/cmd/halugraph-client wait');
+    expect((await ui('GET', '/api/compiles')).compiles.find((c: any) => c.id === id)).toMatchObject({ requestedBy: 'agent', requestReason: 'Made the title pink ✨' });
+
+    await ok(['notify', `Made the title pink — compile ${id} builds it`, '--level', 'success']);
+    await ok(['status', 'agent', 'Ready', '--state', 'idle']);
+    const event = await ok(['wait', '--timeout', '10']);
+    expect(event).toMatchObject({ type: 'compile', compileId: id, graph: 'main' });
+    expect(event.instructions).toContain(`compile start ${id}`);
+
+    const loop = await client(['compile', 'request', '--reason', 'again']);
+    expect(loop.code, loop.stderr).toBe(2);
+    expect(loop.json).toEqual({ error: `you are working on compile ${id}; a compile cannot start another compile`, hint: 'Finish this compile. If the artist wants another one, tell them to press Compile (F5).', status: 409 });
+    await cancelAndDrain(id);
+  });
+
+  it('(agent compiles) in one turn: a bad graph is refused (400, not counted), later requests replace earlier ones, the fifth is refused (429)', async () => {
+    await ui('POST', '/api/agent/message', { text: 'build it' });
+    expect((await ok(['wait', '--timeout', '5'])).type).toBe('message');
+
+    const unknown = await client(['compile', 'request', '--graph', 'no such graph']);
+    expect(unknown.code, unknown.stderr).toBe(2);
+    expect(unknown.json.status).toBe(400);
+    expect(unknown.json.hint).toContain('main');
+    const noApp = await client(['compile', 'request', '--graph', 'examples/lib/voice']);
+    expect(noApp.code, noApp.stderr).toBe(2);
+    expect(noApp.json.status).toBe(400);
+    expect(noApp.json.error).toBe('graph "examples/lib/voice" has no App node, so it cannot be compiled');
+    expect(noApp.json.hint).toMatch(/^Graphs with an App node: .*\bmain\b.*\. Leave out the graph to compile the main graph\.$/);
+    expect(noApp.json.hint).not.toContain('examples/lib/voice');
+
+    const ids: string[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const a = await ok(['compile', 'request', '--reason', `try ${i}`]);
+      if (ids.length) expect(a.replaced, `request ${i}`).toEqual([ids[ids.length - 1]]);
+      else expect(a.replaced).toBeUndefined();
+      ids.push(a.compile.id as string);
+    }
+    expect(new Set(ids).size).toBe(4);
+    const fifth = await client(['compile', 'request', '--reason', 'try 5']);
+    expect(fifth.code, fifth.stderr).toBe(2);
+    expect(fifth.json).toEqual({ error: 'you already requested 4 compiles for this message', hint: `Compile ${ids[3]} is queued: reply to the artist, set your status Ready and wait for it.`, status: 429 });
+
+    const records = (await ui('GET', '/api/compiles')).compiles;
+    for (let i = 0; i < 3; i++) expect(records.find((c: any) => c.id === ids[i])).toMatchObject({ state: 'cancelled', summary: `replaced by compile ${ids[i + 1]}` });
+    // the replaced compiles leave no event behind (the agent never saw them): the next event is the last request's
+    const event = await ok(['wait', '--timeout', '10']);
+    expect(event).toMatchObject({ type: 'compile', compileId: ids[3] });
+    await cancelAndDrain(ids[3]);
+  });
+
+  it('(agent compiles) a message halugraph generated (origin) is no request: exit 2 with the server’s 409 sentence', async () => {
+    await ui('POST', '/api/agent/message', { text: 'Fix the problems listed below.', origin: 'problems' });
+    expect(await ok(['wait', '--timeout', '5'])).toMatchObject({ type: 'message', origin: 'problems' });
+    const refused = await client(['compile', 'request']);
+    expect(refused.code, refused.stderr).toBe(2);
+    expect(refused.json).toEqual({ error: 'this message was generated by halugraph (Problems › Ask agent to fix), not typed by the artist', hint: 'When you are done, tell the artist they can press Compile (F5).', status: 409 });
+    expect((await ok(['wait', '--timeout', '0'])).type).toBe('timeout');
   });
 
   // ---- shutdown ------------------------------------------------------------------------

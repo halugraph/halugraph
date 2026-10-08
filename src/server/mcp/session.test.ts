@@ -1082,3 +1082,86 @@ describe('shutdown, oversized lines, a stuck reader', () => {
     p.socket.destroy();
   });
 });
+
+describe('(agent compiles) each session is a consumer of its own (spec §5.6: one turn per MCP session)', () => {
+  it('every session gets a key mcp:<n> of its own; its waits and requests use it; closing forgets it', async () => {
+    const svc = await services();
+    const a = pipe(svc);
+    const b = pipe(svc);
+    expect(a.session.consumer).toMatch(/^mcp:\d+$/);
+    expect(b.session.consumer).toMatch(/^mcp:\d+$/);
+    expect(a.session.consumer).not.toBe(b.session.consumer);
+    await a.init('claude-code');
+    await b.init('codex-mcp-client');
+    const ev = svc.bridge.enqueue({ type: 'message', text: 'make it pink and compile', instructions: 'do it' });
+    expect((await a.request('tools/call', toolCall('wait_for_event', { timeout_s: 1 }))).result.structuredContent.id).toBe(ev.id);
+    expect(svc.bridge.turn(a.session.consumer)?.messageId).toBe(ev.id);
+    // B's wait (a poll) leaves A's turn open; A's request succeeds
+    expect((await b.request('tools/call', toolCall('wait_for_event', { timeout_s: 0 }))).result.structuredContent.type).toBe('timeout');
+    const ok = await a.request('tools/call', toolCall('compile_request', { reason: 'Made it pink' }));
+    expect(ok.result.isError).toBeFalsy();
+    expect(ok.result.structuredContent.compile).toMatchObject({ requestedBy: 'agent', requestReason: 'Made it pink', requestMessage: 'make it pink and compile' });
+    // B has no turn: refused, and the hint names A's compile
+    const refused = await b.request('tools/call', toolCall('compile_request', {}));
+    expect(refused.result).toMatchObject({
+      isError: true,
+      structuredContent: { status: 409, error: "you can request a compile only while you handle the artist's message that asks for one", hint: `Compile ${ok.result.structuredContent.compile.id} the agent requested is on its way — tell the artist it is coming.` },
+    });
+    a.socket.push(null);
+    await a.closed;
+    expect(svc.bridge.turn(a.session.consumer)).toBeNull();
+    b.socket.destroy();
+    await b.closed;
+    await svc.compiles.close();
+  });
+
+  it('a wait_for_event whose call was cancelled after it took a compile event: the event goes back while its compile is queued; dropped when the compile was cancelled after the hand-over (spec §5.6)', async () => {
+    const svc = await services();
+    const p = pipe(svc);
+    await p.init('claude-code');
+    const x = (await svc.ops.requestCompile(undefined, { by: 'user' })).compile.id;
+    const queued = () => svc.bridge.peek().map((e) => (e.type === 'compile' || e.type === 'cancel' ? `${e.type} ${e.compileId}` : e.type));
+    for (let i = 0; i < 200 && queued().length === 0; i++) await tick();
+    expect(queued()).toEqual([`compile ${x}`]);
+    /** wait_for_event takes the event; its value is held until `between` ran and the call was cancelled. */
+    const takenThenCancelled = async (id: string, between: () => Promise<void>): Promise<void> => {
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let taken = false;
+      const real = svc.bridge.wait.bind(svc.bridge);
+      const spy = vi.spyOn(svc.bridge, 'wait').mockImplementationOnce((ms, opts) => {
+        const w = real(ms, opts);
+        return { ...w, promise: w.promise.then(async (e) => ((taken = true), await held, e)) };
+      });
+      try {
+        p.send({ jsonrpc: '2.0', id, method: 'tools/call', params: toolCall('wait_for_event', { timeout_s: 5 }) });
+        for (let i = 0; i < 200 && !taken; i++) await tick();
+        expect(taken, 'the call took the event').toBe(true);
+        expect(svc.bridge.compileDelivered(x)).toBe(true);
+        await between();
+        p.feed({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'user-cancel' } });
+        release();
+        for (let i = 0; i < 10; i++) await tick();
+        expect(p.response(id), 'nothing is sent for a cancelled call').toBeUndefined();
+      } finally {
+        release();
+        spy.mockRestore();
+      }
+    };
+    await takenThenCancelled('w1', async () => undefined);
+    expect(queued()).toEqual([`compile ${x}`]); // still queued: back at the front
+    expect(svc.bridge.compileDelivered(x)).toBe(false);
+    await takenThenCancelled('w2', async () => {
+      // the artist cancels X after the hand-over, as POST /api/compile/cancel does: its event was not queued, so a cancel event follows
+      expect(await svc.compiles.cancel(x, { onCancelled: () => void svc.bridge.removeEvents((e) => e.type === 'compile' && e.compileId === x) })).toBe(true);
+      svc.bridge.compileEnded(x);
+      svc.bridge.enqueue({ type: 'cancel', compileId: x, instructions: 'cancelled' });
+    });
+    expect(queued()).toEqual([`cancel ${x}`]); // no stale compile event ahead of its cancel
+    expect(svc.bridge.compileDelivered(x)).toBe(false);
+    expect(svc.bridge.workingOn(p.session.consumer)).toBeNull();
+    p.socket.destroy();
+    await p.closed;
+    await svc.compiles.close();
+  });
+});

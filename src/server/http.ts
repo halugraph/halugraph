@@ -35,6 +35,25 @@
  * answers like an unknown one (404). `ProjectInfo.install` (an installed copy only): `AppContext.install`
  * (`installInfoSource(appDir)`) is read again before `GET /api/project` and `GET /api/state` answer — the background
  * updater may have installed a release since — and keeps its last answer for `info()` (the WebSocket states).
+ *
+ * *(agent compiles, spec §5.6 “Compiles the agent requests”)* `AgentOps.requestCompile(graph, {by, reason, consumer,
+ * dialect})` is the one way a compile is requested: `POST /api/compile` (`by: 'user'`), `POST /api/compile/request` and
+ * the MCP tool `compile_request` (`by: 'agent'`). For the agent, in this order: working on a compile (the consumer's
+ * last event was a `compile` event, or compile start / progress since its last wait) → 409; no turn → 409 (the hint
+ * names a queued or running agent compile); a generated message → 409; a reason that is not a string → 400 (else
+ * normalized, `normalizeReason`); the turn's 4 requests → 429; *(hosted)* `agentCompileGate` → its 507; then
+ * `CompileManager.request(…, {by: 'agent', reason, message, requireApp})` under the save lock (400 for an unknown graph
+ * or one without an App node). A refused request does not count. After the new compile is recorded, the older
+ * undelivered queued compiles of its graph are cancelled — the agent's (any turn) and the artist's requested during
+ * this turn — with the summary `replaced by compile <new>` (`… (the agent's, with its changes)`), their events withdrawn
+ * in the same step, no `cancel` event, the line `Compile <old> replaced by <new>`. The agent's compile gets the line
+ * `Compile <id> of <graph> requested by the agent[ (preparing it from <seed>)][: <reason>]`, no "No agent connected"
+ * warning, and its answer `{compile, instructions, replaced?}` (`compileRequestedInstructions`). Every cancel (the
+ * user's too) withdraws the compile's queued event synchronously with the state change (`cancel(…, {onCancelled})`),
+ * and an event is queued only for a compile still `queued`. The artist's compiles are recorded in the open turns
+ * (`bridge.noteUserCompile`). `POST /api/agent/message` answers 403 off TCP (the agent socket / pipe: messages come from
+ * the halugraph window), takes `origin` (`problems` / `review`) into the event, and writes the `message` text for the
+ * project's own client and AGENTS.md (projectManual.ts).
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -46,6 +65,7 @@ import {
   MCP_UPGRADE_PROTOCOL,
   type ActivityResponse,
   type AgentMessageResponse,
+  type CompileRequestResponse,
   type DependencyReport,
   type CompileCancelResponse,
   type CompileDeleteResponse,
@@ -66,26 +86,28 @@ import {
 } from '../shared/api';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
-import type { CompileEvent, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, InstallInfo, MessageEvent, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
+import type { AgentEvent, CompileEvent, CompileRecord, Diagnostic, DiagnosticInput, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
-import type { AgentBridge, AgentTransport } from './bridge';
+import { CLI_CONSUMER, shortLine, type AgentBridge, type AgentTransport } from './bridge';
 import { assetRouter } from './assetRoutes';
-import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, externalLoadLogText, previewPath } from './compiles';
+import { type CompileManager, type CompilePreparation, type CompileRequestResult, MAX_REQUEST_REASON, SEED_COPY_FAILED, externalLoadLogText, previewPath } from './compiles';
 import type { Git } from './git';
 import { GitRemoteService, gitRouter } from './gitRoutes';
 import { htmlPage, injectMeta } from './html';
 import { dependencyReport } from './desktop/deps';
 import { installInfo } from './desktop/install';
-import { cancelInstructions, compileInstructions, helloInstructions, messageInstructions } from './instructions';
+import { cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, type Dialect } from './instructions';
 import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
+import { projectAgentFacts } from './projectManual';
 import { BODY_LIMIT_BYTES, isTcpRequest, isUnixSocketRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
 import { HeadTracker, buildServerState } from './state';
 import { isCanonicalRequest } from './staticGuard';
 import type { ProjectStore } from './store';
 import { terminalApi, type TerminalAccess, type TerminalRoutePlugin } from './terminal/routes';
+import { compareCompileIds } from './timestamp';
 
 /** Default long-poll of `wait` in seconds (spec §6.1). */
 export const DEFAULT_WAIT_SECONDS = 540;
@@ -143,7 +165,18 @@ export interface AppContext {
    * `install.get()` into `info()`). Omitted → no `install` from these routes.
    */
   install?: InstallInfoSource;
+  /**
+   * *(agent compiles, spec §5.6, §13.5)* The hosted disk gate of the agent's compile requests (`HostedStartOptions
+   * .agentCompileGate`, server.ts). Omitted → none (local mode).
+   */
+  agentCompileGate?: AgentCompileGate;
 }
+
+/**
+ * *(agent compiles, spec §5.6, §13.5)* Called once per agent compile request (after the turn checks, before anything is
+ * allocated): a refusal → that status with `{error, hint}`; null → allowed. A gate that throws counts as allowed (logged).
+ */
+export type AgentCompileGate = () => Promise<{ status: 507; error: string; hint: string } | null>;
 
 /** *(installers, spec §14.7)* `ProjectInfo.install` of a server: the last reading, and a fresh one on demand. */
 export interface InstallInfoSource {
@@ -180,21 +213,73 @@ export function installInfoSource(app: string, platform: NodeJS.Platform = proce
 
 /** *(M6)* What the agent can do that spans several modules — one implementation for HTTP and MCP. */
 export interface AgentOps {
-  /** `hello`: presence (name, transport), a log line, and the answer with the loop in the transport's dialect. */
-  hello(name: string | undefined, transport: AgentTransport): HelloResponse;
+  /**
+   * `hello`: presence (name, transport), a log line, and the answer with the loop in the transport's dialect.
+   * *(agent compiles)* `consumer` (an MCP session's key; default by transport) — its turn ends.
+   */
+  hello(name: string | undefined, transport: AgentTransport, consumer?: string): HelloResponse;
   /** Mirror the oldest active compile in the `compile` status (or remove it). */
   syncCompileStatus(): void;
-  compileStart(id: string): Promise<CompileRecord>;
-  compileProgress(id: string, text: string, progress?: number): Promise<CompileRecord>;
+  /** *(agent compiles)* `consumer` (default `cli`) works on that compile now (spec §5.6). */
+  compileStart(id: string, consumer?: string): Promise<CompileRecord>;
+  compileProgress(id: string, text: string, progress?: number, consumer?: string): Promise<CompileRecord>;
+  /**
+   * *(agent compiles, spec §5.6)* Request a compile of `graph` (blank / null / undefined: the main graph): the artist's
+   * (`by: 'user'`, `POST /api/compile`) or the agent's (`by: 'agent'`: the turn rule, the reason, the limit, the gate,
+   * the App check, replacing; `consumer` default `cli`, `dialect` of `instructions` default `cli`). See the module header.
+   */
+  requestCompile(graph: unknown, opts: RequestCompileOptions): Promise<RequestCompileResult>;
   /** Finish a compile (+ the success / failure notification when its state changed). */
   compileDone(id: string, status: 'succeeded' | 'failed', summary?: string): Promise<CompileRecord>;
+  /**
+   * *(agent compiles, spec §5.6)* An event a wait handed over that never reached the agent (`POST /api/agent/wait` on
+   * a dead connection, an MCP call cancelled / closed / superseded): back to the front of the queue (`bridge.requeue`)
+   * — a `compile` event only while its compile is still `queued` (one cancelled after the hand-over is dropped, what its
+   * delivery set undone: no stale compile event ahead of its cancel); `timeout` / `shutdown` events are not kept.
+   */
+  requeueUndelivered(event: AgentEvent): void;
   /** The graph resolved from the project, or from compile `compile`'s snapshot. */
   resolvedGraph(name: string, compile?: string): Promise<ResolvedGraph>;
   /** Agent diagnostics (port names resolved to indexes from the graphs on disk). */
   reportDiagnostics(inputs: unknown): Promise<Diagnostic[]>;
 }
 
-export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compiles' | 'bridge' | 'info'>): AgentOps {
+/** *(agent compiles)* Options of `AgentOps.requestCompile`. */
+export interface RequestCompileOptions {
+  by: 'user' | 'agent';
+  /** The agent's reason (unchecked input: `normalizeReason`). */
+  reason?: unknown;
+  /** The requesting consumer (an MCP session's `mcp:<n>`; default `cli`). */
+  consumer?: string;
+  /** The dialect of the answer's `instructions` (default `cli`). */
+  dialect?: Dialect;
+}
+
+/** *(agent compiles)* The answer of `AgentOps.requestCompile` (`CompileRequestResponse` for the agent; `{compile}` for the artist). */
+export interface RequestCompileResult {
+  compile: CompileRecord;
+  instructions?: string;
+  replaced?: string[];
+}
+
+/**
+ * *(agent compiles, spec §5.6 “Reason”)* The agent's reason as the record keeps it: undefined / null / empty after
+ * normalizing → none; not a string → 400; else one line (`shortLine`: control characters removed, whitespace runs as one
+ * space, trimmed) of at most 200 characters (longer: the first 199 and `…`).
+ */
+export function normalizeReason(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new StoreError(400, '"reason" must be a string', 'One short line the artist reads, e.g. "Added a reverb after the filter".');
+  return shortLine(value, MAX_REQUEST_REASON) || undefined;
+}
+
+/** *(agent compiles)* Where halugraph generated a message, as the 409 names it (spec §5.6). */
+const ORIGIN_WHERE: Readonly<Record<MessageOrigin, string>> = {
+  problems: 'Problems › Ask agent to fix',
+  review: 'Inspector › Ask the agent (a review)',
+};
+
+export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compiles' | 'bridge' | 'info' | 'agentCompileGate'>): AgentOps {
   const { store, compiles, bridge } = ctx;
   const syncCompileStatus = (): void => {
     const active = compiles
@@ -213,9 +298,151 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       bridge.removeStatus(COMPILE_STATUS_KEY);
     }
   };
+  /**
+   * Queue the agent's `compile` event once the compile is prepared (seeded app/ copied, spec §5.6) — only for a compile
+   * that is still `queued` (*(agent compiles)* one cancelled or replaced meanwhile gets none). Waits for `ready` unless
+   * the compile is being prepared (then the event follows in the background).
+   */
+  const deliverWhenReady = async (result: CompileRequestResult): Promise<void> => {
+    const { record } = result;
+    const previewUrl = previewPath(record.id);
+    const queueEvent = (prep: CompilePreparation): void => {
+      if (prep.outcome === 'withdrawn') {
+        // cancelled while preparing: the cancel route queued the cancel event; nothing to deliver
+        if (prep.reason === 'cancelled') syncCompileStatus();
+        return;
+      }
+      // *(agent compiles)* cancelled (or replaced) between `ready` and now: nothing to deliver
+      if (compiles.get(record.id)?.state !== 'queued') {
+        syncCompileStatus();
+        return;
+      }
+      const diagnostics = [...result.diagnostics];
+      if (prep.seedError !== undefined) {
+        const message = `The app of compile ${result.seed} could not be copied into compile ${record.id} (${prep.seedError}). The agent builds this compile from the template instead.`;
+        diagnostics.push(...bridge.addDiagnostics([{ severity: 'warning', code: SEED_COPY_FAILED, message, compileId: record.id, file: result.paths.app }], 'server'));
+        bridge.log({ source: 'server', level: 'warning', text: message, compileId: record.id });
+      } else if (prep.seededFrom !== undefined) {
+        bridge.log({ source: 'server', text: `Compile ${record.id} prepared: app copied from ${prep.seededFrom}`, compileId: record.id });
+      }
+      const info = ctx.info();
+      const fields: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'> = {
+        compileId: record.id,
+        graph: record.graph,
+        paths: result.paths,
+        diagnostics,
+        previewUrl,
+        ...(result.previous !== undefined ? { previous: result.previous } : {}),
+        ...(prep.seededFrom !== undefined ? { seededFrom: prep.seededFrom } : {}),
+      };
+      // *(M7)* hosted: the agent tests the build at the preview listener inside the workspace (spec §13.7 Preview access),
+      // with the image's Playwright when it has one (Agent texts)
+      const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, localPreviewBaseUrl: info.hosted?.localPreviewBaseUrl, playwrightVersion: info.hosted?.playwrightVersion, root: ctx.root, attachments: result.attachments };
+      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, textCtx) }, { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp' }) });
+      syncCompileStatus();
+    };
+    if (result.preparing) {
+      result.ready.then(queueEvent).catch((err: unknown) => console.error('halugraph: could not queue the compile event:', err));
+    } else {
+      queueEvent(await result.ready);
+    }
+  };
+
+  /**
+   * *(agent compiles)* The 409 of an agent that is not in a turn: the hint names the newest queued or running agent
+   * compile — of any consumer (another MCP session's too), so it says "the agent requested", and "on its way" for both
+   * states.
+   */
+  const noTurn = (): StoreError => {
+    const agents = compiles.list().find((r) => r.requestedBy === 'agent' && (r.state === 'queued' || r.state === 'running'));
+    return new StoreError(409, "you can request a compile only while you handle the artist's message that asks for one", agents ? `Compile ${agents.id} the agent requested is on its way — tell the artist it is coming.` : 'Tell the artist to press Compile (F5).');
+  };
+
+  /**
+   * *(agent compiles)* Cancel the older undelivered queued compiles of `record`'s graph (spec §5.6 “Replacing”): the
+   * agent's, and the artist's in `userCompiles` (requested during the turn). Each is checked and cancelled in one
+   * synchronous step (its event withdrawn there). Returns the ids replaced, oldest first.
+   */
+  const replaceOlder = async (record: CompileRecord, userCompiles: readonly string[]): Promise<string[]> => {
+    const older = compiles
+      .list()
+      .reverse()
+      .filter((r) => r.graph === record.graph && r.id !== record.id && compareCompileIds(r.id, record.id) < 0)
+      .filter((r) => r.requestedBy === 'agent' || userCompiles.includes(r.id));
+    const cancels: Promise<string | null>[] = [];
+    for (const r of older) {
+      // checked in the same synchronous step as its cancel (which withdraws the event there): no wait can take it between
+      if (compiles.get(r.id)?.state !== 'queued' || bridge.compileDelivered(r.id)) continue;
+      const summary = r.requestedBy === 'agent' ? `replaced by compile ${record.id}` : `replaced by compile ${record.id} (the agent's, with its changes)`;
+      const withdraw = (): void => void bridge.removeEvents((e) => e.type === 'compile' && e.compileId === r.id);
+      cancels.push(compiles.cancel(r.id, { summary, onCancelled: withdraw }).then((ok) => (ok ? r.id : null)));
+    }
+    const replaced = (await Promise.all(cancels)).filter((id): id is string => id !== null);
+    for (const id of replaced) {
+      bridge.compileEnded(id);
+      bridge.log({ source: 'server', text: `Compile ${id} replaced by ${record.id}`, compileId: id });
+    }
+    return replaced;
+  };
+
+  /** *(agent compiles)* `requestCompile` for the agent (see the module header). */
+  const requestAgentCompile = async (graph: string | undefined, opts: RequestCompileOptions): Promise<RequestCompileResult> => {
+    const consumer = opts.consumer ?? CLI_CONSUMER;
+    const working = bridge.workingOn(consumer);
+    if (working !== null) {
+      throw new StoreError(409, `you are working on compile ${working}; a compile cannot start another compile`, 'Finish this compile. If the artist wants another one, tell them to press Compile (F5).');
+    }
+    const turn = bridge.turn(consumer);
+    if (!turn) throw noTurn();
+    if (turn.origin !== undefined) {
+      throw new StoreError(409, `this message was generated by halugraph (${ORIGIN_WHERE[turn.origin]}), not typed by the artist`, 'When you are done, tell the artist they can press Compile (F5).');
+    }
+    const reason = normalizeReason(opts.reason);
+    const finish = bridge.reserveTurnRequest(turn.messageId);
+    if (!finish) {
+      // the newest (by id) of the turn's compiles that is still queued — never one a later request replaced or the artist
+      // cancelled; none recorded yet while all 4 are still in flight
+      const newest = turn.requested.filter((id) => compiles.get(id)?.state === 'queued').sort(compareCompileIds).at(-1);
+      const hint =
+        newest !== undefined
+          ? `Compile ${newest} is queued: reply to the artist, set your status Ready and wait for it.`
+          : turn.requested.length
+            ? 'None of the compiles you requested for this message is still queued: reply to the artist and set your status Ready.'
+            : 'Your requests for this message are still being queued: reply to the artist, set your status Ready and wait for them.';
+      throw new StoreError(429, 'you already requested 4 compiles for this message', hint);
+    }
+    let created: string | null = null;
+    try {
+      if (ctx.agentCompileGate) {
+        let refusal: Awaited<ReturnType<AgentCompileGate>> = null;
+        try {
+          refusal = await ctx.agentCompileGate();
+        } catch (err) {
+          console.error('halugraph: the disk gate of agent compiles failed (the request is allowed):', err);
+        }
+        if (refusal) throw new StoreError(refusal.status, refusal.error, refusal.hint);
+      }
+      const result = await compiles.request(graph, undefined, { by: 'agent', reason, message: turn.firstLine || undefined, requireApp: true });
+      const { record } = result;
+      created = record.id;
+      bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested by the agent${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}${reason ? `: ${reason}` : ''}`, compileId: record.id });
+      const replaced = await replaceOlder(record, bridge.turnById(turn.messageId)?.userCompiles ?? turn.userCompiles);
+      await deliverWhenReady(result);
+      syncCompileStatus();
+      const answer: RequestCompileResult = {
+        compile: result.record,
+        instructions: compileRequestedInstructions({ compileId: record.id, graph: record.graph, replaced }, { dialect: opts.dialect }),
+      };
+      if (replaced.length) answer.replaced = replaced;
+      return answer;
+    } finally {
+      finish(created);
+    }
+  };
+
   return {
-    hello(name, transport) {
-      bridge.hello(name, transport);
+    hello(name, transport, consumer) {
+      bridge.hello(name, transport, consumer);
       bridge.log({ source: 'server', text: `Agent connected${name?.trim() ? `: ${name.trim()}` : ''}${transport === 'mcp' ? ' (MCP)' : ''}` });
       const project = ctx.info();
       const instructions = helloInstructions({
@@ -228,17 +455,44 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       return { project, instructions, pendingEvents: bridge.pendingEvents };
     },
     syncCompileStatus,
-    async compileStart(id) {
+    async compileStart(id, consumer) {
       const record = await compiles.start(id);
-      bridge.setAgentCompile(record.id); // *(compile updates)* the agent's lines belong to it now
+      bridge.setAgentCompile(record.id, consumer); // *(compile updates)* the agent's lines belong to it now
       syncCompileStatus();
       return record;
     },
-    async compileProgress(id, text, progress) {
+    async compileProgress(id, text, progress, consumer) {
       const record = await compiles.progress(id, text, progress);
-      bridge.setAgentCompile(record.id);
+      bridge.setAgentCompile(record.id, consumer);
       syncCompileStatus();
       return record;
+    },
+    async requestCompile(graph, opts) {
+      if (graph !== undefined && graph !== null && typeof graph !== 'string') throw new StoreError(400, '"graph" must be a string', 'Send graph as text.');
+      const name = typeof graph === 'string' ? graph : undefined;
+      if (opts.by !== 'agent') {
+        const result = await compiles.request(name);
+        const { record } = result;
+        bridge.noteUserCompile(record.id); // *(agent compiles)* F5 during a turn: an agent request may replace it
+        bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}`, compileId: record.id });
+        await deliverWhenReady(result);
+        syncCompileStatus();
+        if (!bridge.presence().connected) {
+          bridge.notify({
+            source: 'server',
+            level: 'warning',
+            title: 'No agent connected',
+            message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: ${startAgentCommand(userShell(), ctx.root)} — then say "${AGENT_PROMPT}"`,
+          });
+        }
+        return { compile: compiles.get(record.id) ?? record };
+      }
+      return requestAgentCompile(name, opts);
+    },
+    requeueUndelivered(event) {
+      if (event.type === 'timeout' || event.type === 'shutdown') return;
+      const stale = event.type === 'compile' && compiles.get(event.compileId)?.state !== 'queued';
+      bridge.requeue(event, { drop: stale });
     },
     async compileDone(id, status, summary) {
       const before = compiles.get(id);
@@ -530,58 +784,15 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   const syncCompileStatus = ops.syncCompileStatus;
 
   api.post('/compile', async (req, res) => {
+    const graph = optionalString(bodyOf(req), 'graph');
+    res.json(await ops.requestCompile(graph, { by: 'user' }));
+  });
+
+  // *(agent compiles, spec §5.6)* the agent requests a compile while it handles the artist's typed message
+  api.post('/compile/request', async (req, res) => {
     const body = bodyOf(req);
-    const graph = optionalString(body, 'graph');
-    const result = await compiles.request(graph);
-    const { record } = result;
-    const previewUrl = previewPath(record.id);
-    /** Queue the agent's event once the compile is prepared (seeded app/ copied, spec §5.6). */
-    const queueEvent = (prep: CompilePreparation): void => {
-      if (prep.outcome === 'withdrawn') {
-        // cancelled while preparing: the cancel route queued the cancel event; nothing to deliver
-        if (prep.reason === 'cancelled') syncCompileStatus();
-        return;
-      }
-      const diagnostics = [...result.diagnostics];
-      if (prep.seedError !== undefined) {
-        const message = `The app of compile ${result.seed} could not be copied into compile ${record.id} (${prep.seedError}). The agent builds this compile from the template instead.`;
-        diagnostics.push(...bridge.addDiagnostics([{ severity: 'warning', code: SEED_COPY_FAILED, message, compileId: record.id, file: result.paths.app }], 'server'));
-        bridge.log({ source: 'server', level: 'warning', text: message, compileId: record.id });
-      } else if (prep.seededFrom !== undefined) {
-        bridge.log({ source: 'server', text: `Compile ${record.id} prepared: app copied from ${prep.seededFrom}`, compileId: record.id });
-      }
-      const info = ctx.info();
-      const fields: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'> = {
-        compileId: record.id,
-        graph: record.graph,
-        paths: result.paths,
-        diagnostics,
-        previewUrl,
-        ...(result.previous !== undefined ? { previous: result.previous } : {}),
-        ...(prep.seededFrom !== undefined ? { seededFrom: prep.seededFrom } : {}),
-      };
-      // *(M7)* hosted: the agent tests the build at the preview listener inside the workspace (spec §13.7 Preview access),
-      // with the image's Playwright when it has one (Agent texts)
-      const textCtx = { url: info.url, previewBaseUrl: info.previewBaseUrl, localPreviewBaseUrl: info.hosted?.localPreviewBaseUrl, playwrightVersion: info.hosted?.playwrightVersion, root: ctx.root, attachments: result.attachments };
-      bridge.enqueue({ type: 'compile', ...fields, instructions: compileInstructions(fields, textCtx) }, { mcpInstructions: compileInstructions(fields, { ...textCtx, dialect: 'mcp' }) });
-      syncCompileStatus();
-    };
-    bridge.log({ source: 'server', text: `Compile ${record.id} of ${record.graph} requested${result.seed !== undefined ? ` (preparing it from ${result.seed})` : ''}`, compileId: record.id });
-    if (result.preparing) {
-      result.ready.then(queueEvent).catch((err: unknown) => console.error('halugraph: could not queue the compile event:', err));
-    } else {
-      queueEvent(await result.ready);
-    }
-    syncCompileStatus();
-    if (!bridge.presence().connected) {
-      bridge.notify({
-        source: 'server',
-        level: 'warning',
-        title: 'No agent connected',
-        message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: ${startAgentCommand(userShell(), ctx.root)} — then say "${AGENT_PROMPT}"`,
-      });
-    }
-    res.json({ compile: compiles.get(record.id) ?? record });
+    const answer = await ops.requestCompile(body.graph, { by: 'agent', reason: body.reason, consumer: CLI_CONSUMER, dialect: 'cli' });
+    res.json(answer as CompileRequestResponse);
   });
 
   api.get('/compiles', (_req, res) => {
@@ -600,10 +811,10 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   api.post('/compile/cancel', async (req, res) => {
     const id = requiredString(bodyOf(req), 'id', ID_HINT);
-    const cancelled = await compiles.cancel(id);
+    // the agent never saw this compile if its event is still queued: withdraw it — *(agent compiles)* in the same step
+    // as the state change, so a wait arriving during the compile.json write gets no event of it
+    const cancelled = await compiles.cancel(id, { onCancelled: () => void bridge.removeEvents((e) => e.type === 'compile' && e.compileId === id) });
     if (cancelled) {
-      // the agent never saw this compile if its event is still queued: withdraw it
-      bridge.removeEvents((e) => e.type === 'compile' && e.compileId === id);
       bridge.compileEnded(id); // *(compile updates)* the agent's lines from now on are ordinary lines
       bridge.enqueue({ type: 'cancel', compileId: id, instructions: cancelInstructions(id) }, { mcpInstructions: cancelInstructions(id, { dialect: 'mcp' }) });
       bridge.log({ source: 'server', text: `Compile ${id} cancelled by the user`, compileId: id });
@@ -647,7 +858,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     cancelOnClose(res, waiter.cancel);
     const event = await waiter.promise;
     if (!alive()) {
-      if (event.type !== 'timeout' && event.type !== 'shutdown') bridge.requeue(event);
+      ops.requeueUndelivered(event);
       return;
     }
     res.json(event);
@@ -658,21 +869,30 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   });
 
   api.post('/agent/message', (req, res) => {
+    // *(agent compiles, spec §5.4)* messages to the agent come from the halugraph window (TCP), never from the agent's
+    // own socket / pipe: the agent's pre-approved client must not write "the artist's message" (fails closed)
+    if (!isTcpRequest(req)) {
+      throw new StoreError(403, 'messages to the agent come from the halugraph window, not from the agent socket', 'Only the artist sends you messages (the Agent panel). To talk to the artist, use notify, dialog or ask.');
+    }
     const body = bodyOf(req);
     const text = requiredString(body, 'text', 'Send {"text": "what the agent should do"}.');
     const context = messageContext(body.context);
+    const origin = messageOrigin(body.origin);
     const files: { graph?: string; nodeType?: string } = {};
     if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
     if (context?.nodeType && isValidEntityName(context.nodeType)) files.nodeType = entityFile(ctx.root, 'node', context.nodeType).rel;
-    const textCtx = { files, root: ctx.root, url: ctx.info().url };
+    // *(agent compiles)* step 4 of the text follows the project's own client and AGENTS.md (projectManual.ts)
+    const textCtx = { files, root: ctx.root, url: ctx.info().url, ...projectAgentFacts(ctx.root) };
+    const e = { text, context, origin };
     const event = bridge.enqueue(
       {
         type: 'message',
         text,
         ...(context ? { context } : {}),
-        instructions: messageInstructions({ text, context }, textCtx),
+        ...(origin ? { origin } : {}),
+        instructions: messageInstructions(e, textCtx),
       },
-      { mcpInstructions: messageInstructions({ text, context }, { ...textCtx, dialect: 'mcp' }) },
+      { mcpInstructions: messageInstructions(e, { ...textCtx, dialect: 'mcp' }) },
     ) as MessageEvent;
     bridge.log({ source: 'user', text });
     res.json({ event } satisfies AgentMessageResponse);
@@ -824,6 +1044,15 @@ function announceDone(bridge: AgentBridge, record: CompileRecord): void {
     bridge.notify({ source: 'server', level: 'error', title: `Compile of ${record.graph} failed`, message });
     bridge.log({ source: 'server', level: 'error', text: message, compileId: record.id });
   }
+}
+
+/** *(agent compiles)* `origin` of `POST /api/agent/message`: absent / null → typed by the artist; else `problems` / `review` (400). */
+function messageOrigin(value: unknown): MessageOrigin | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value !== 'problems' && value !== 'review') {
+    throw new StoreError(400, '"origin" must be "problems" or "review"', 'Leave it out for a message the artist typed; "problems" for Problems › Ask agent to fix, "review" for the Inspector\'s review.');
+  }
+  return value;
 }
 
 function messageContext(value: unknown): MessageEvent['context'] | undefined {

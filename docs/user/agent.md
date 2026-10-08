@@ -66,7 +66,7 @@ down (or you tell it to stop in its terminal).
 
 | event | when | what the agent does |
 |---|---|---|
-| **compile** | you pressed Compile (`F5`) | follows `process/compile.md`: reviews the graph, plans, writes the app, builds it, reports ([details](compiling-and-preview.md)) |
+| **compile** | you pressed Compile (`F5`), or asked the agent to compile | follows `process/compile.md`: reviews the graph, plans, writes the app, builds it, reports ([details](compiling-and-preview.md)) |
 | **message** | you wrote to it in the Agent panel | does what you asked, answers with a notification or a dialog |
 | **answer** | you answered a question after it stopped waiting for you | continues the task that needed the answer |
 | **cancel** | you cancelled a compile | stops working on it right away |
@@ -225,7 +225,9 @@ Things you can ask:
 * **changes to a patch** — "add a reverb after the filter", "rename slider1 to cutoff", "lay out this
   graph more tidily";
 * **new node types** — "make me a node that turns the webcam into ASCII art";
-* **fixes** — "fix the problems in synth".
+* **fixes** — "fix the problems in synth";
+* **a change and a compile** — "add a reverb after the filter and compile"
+  ([below](#asking-the-agent-to-compile)).
 
 Sending a message first saves your unsaved edits (a commit, as Compile does), because the agent reads
 the files: it sees what you see. When the agent changes a file, the editor reloads it by itself — the
@@ -234,7 +236,32 @@ is committed until **you** save — look at the change, keep it with `Ctrl+S`, o
 If you edit the same graph while the agent is working on it, halugraph asks whether to **Reload** (take
 the agent's version) or **Keep mine**.
 
-The agent cannot press Compile for you — if you ask it to build, it will ask you to press `F5`.
+### Asking the agent to compile
+
+Say it in the same message — "add a reverb after the filter **and compile**", "make it pink, then build it so I can
+try it". The agent makes the change, checks it and requests a compile. A toast says **The agent requested a compile
+of "main"**, with what the agent changed and the first line of your message; **Cancel compile** stops it. From then
+on it is an ordinary compile: in the Compiles panel and on its card in the Agent panel, both with an **Agent** label
+(point at it for the reason and your message), in the status bar and, once built, in the Preview. The agent starts
+on it as soon as it has answered you (and handled anything you sent before).
+
+* The agent compiles only when you ask for it in a message you typed — never on its own, never from inside another
+  compile, and not for **Ask agent to fix** in the Problems panel or an empty **Ask the agent** box (a review):
+  press `F5` afterwards. Asking for a change is not asking for a compile ("build me a delay node" asks for a node) —
+  when in doubt, the agent does not compile and tells you that `F5` will.
+* If it asks you something first ("which pink?"), it compiles after your answer, even when you answer later.
+* It compiles the main graph — what `F5` builds — unless you name another graph that has an App node.
+* It compiles the files on disk: your last save plus the agent's changes. Nothing is saved or committed for it — the
+  agent's changes still wait for your `Ctrl+S`. If this window has unsaved edits at that moment (made after you sent
+  the message, which saved the ones before), a warning that stays says which ones the compile leaves out: **Save and
+  compile again** saves them and compiles once more (in place of the agent's compile, if that one has not finished),
+  **Keep it** closes the warning.
+* Send a second message that asks for a compile before the agent has started the first compile, or press `F5` while
+  the agent is still making the change, and you get one compile with all the changes: the agent's newer request
+  replaces the compile nobody has started. The Compiles panel shows the replaced one as cancelled (*replaced by
+  compile …*).
+* In a project created with an older halugraph, an agent on the command-line tool cannot request compiles (its copy
+  of the tool has no such command) and asks you to press `F5`. Agents connected through MCP can.
 
 ## Custom ports
 

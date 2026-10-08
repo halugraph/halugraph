@@ -114,7 +114,9 @@ real PTY prebuilds (the win32 ones with their bundled `conpty/`), then `npm run 
 <test key>` — the full set, makensis 3.10 and zig 0.17.0, 12 s. Two runs with the same `--seq` gave byte-identical
 archives, `install.sh`, `latest.json` and (here) even `setup.exe`.
 
-| file | size | budget | used |
+Measured then, against the budgets of then (the Windows ones are 3.9 MB since agent compiles, below):
+
+| file | size | budget (2026-10-03) | used |
 |---|---|---|---|
 | `halugraph-<R>-windows-setup.exe` | 2,917,088 B (2.92 MB; NSIS LZMA solid) | 3.8 MB | 77 % |
 | `halugraph-<R>-windows.tar.gz` | 3,726,994 B (3.73 MB; 10.9 MB unpacked) | 3.8 MB | **98 %** |
@@ -127,3 +129,7 @@ The Windows archive is nearly at its budget (73 KB left). The two bundled `conpt
 unpacked) take 1.15 MB of it gzipped, and the UI bundle (`dist/ui/assets/index-*.js`, 2.9 MB unpacked, 0.92 MB
 gzipped) and `cli.mjs` (2.4 MB) grow with every release. Leaving the bundled ConPTY out (spec §14.12, after a check
 on real Windows) frees about 1.15 MB; until then a release whose files grow by about 75 KB gzipped fails the build.
+
+*(agent compiles, 2026-10-08)* It did: the e2e build of the Windows archive (`e2e/install-sh.spec.ts`, a test key) was
+3,799,352 B at b63b34e and 3,811,064 B with agent-requested compiles (`cli.mjs` +5 KB, `ui/` +4 KB gzipped), so both
+Windows budgets went to 3.9 MB (spec §14.1, `PACKAGE_BUDGETS`) — about 90 KB left (98 % of 3.9 MB).

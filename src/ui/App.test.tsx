@@ -6,7 +6,7 @@ import { __resetCommandsForTests } from './commands/registry';
 import { useStore } from './state/store';
 import { resetUiForTests, useUi } from './state/ui';
 import { getDockApi, resetWorkbenchForTests } from './state/workbench';
-import { makeCloudMe, makeDialog, makeGraph, makeHosted, makeNode, makeProject, makeServerState, makeHlg } from './test/fixtures';
+import { makeCloudMe, makeCompile, makeDialog, makeGraph, makeHosted, makeNode, makeProject, makeServerState, makeHlg } from './test/fixtures';
 import { resetPublishForTests, usePublish } from './cloud/publish';
 import { resetCloudMeForTests, useCloudMe } from './cloud/usage';
 import { emitUiEvent } from './state/events';
@@ -151,6 +151,18 @@ describe('bootstrap', () => {
     // the sketch pad is a lazy chunk: under a full parallel run (Linux + Windows at once) its first import
     // took ~9 s, so wait up to 20 s (the test timeout is 30 s)
     expect(await screen.findByRole('dialog', { name: 'New sketch' }, { timeout: 20_000 })).toBeInTheDocument();
+  });
+
+  it('(agent compiles) installs the toasts of agent compiles from startup, and removes them on dispose', () => {
+    const rec = makeCompile('c1', { requestedBy: 'agent', requestReason: 'Made the title pink' });
+    useStore.setState({ server: makeServerState({ compiles: [rec] }) });
+    const dispose = bootstrap({ init: false });
+    emitUiEvent('agentCompileRequested', { record: rec, resync: false });
+    expect(useUi.getState().toasts.map((t) => t.title)).toEqual(['The agent requested a compile of "main"']);
+    dispose();
+    resetUiForTests();
+    emitUiEvent('agentCompileRequested', { record: makeCompile('c2', { requestedBy: 'agent' }), resync: false });
+    expect(useUi.getState().toasts).toEqual([]);
   });
 
   it('warns before unload only with unsaved changes', () => {

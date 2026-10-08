@@ -20,7 +20,7 @@ are JSON `{"error", "hint"}` on stderr — read the `hint`. Every command also h
 | `tools/cmd/halugraph-client error MESSAGE [--severity] [--code] [--graph] [--node] [--port] [--side] [--node-type] [--file] [--line] [--compile]` | report a problem to the Problems panel |
 | `tools/cmd/halugraph-client errors list` · `tools/cmd/halugraph-client errors clear [--compile ID]` | list / clear your reported problems (`--compile ID`: one compile's only) |
 | `tools/cmd/halugraph-client log TEXT [--level debug\|info\|warning\|error]` | append to the Agent timeline |
-| `tools/cmd/halugraph-client compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` | compile lifecycle |
+| `tools/cmd/halugraph-client compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` · `compile request [--graph G] [--reason R]` | compile lifecycle; `request`: only while a message asks (AGENTS.md §5) |
 | `tools/cmd/halugraph-client graph NAME [--resolved] [--compile ID]` | a graph (resolved = definitions inlined, subgraphs included) |
 | `tools/cmd/halugraph-client node NAME` | a node type definition |
 | `tools/cmd/halugraph-client graphs` · `tools/cmd/halugraph-client nodes` | list graphs / node types |

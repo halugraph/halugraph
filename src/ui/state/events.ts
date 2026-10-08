@@ -12,9 +12,13 @@
  * - `focusInspector`: move keyboard focus to a field of the Inspector (canvas Enter → action, F2 → id).
  * - `openDocs`: workbench.openDocs(page) found the docs tab `panelId` already open — that tab should
  *   show `page` again (the user may have browsed elsewhere inside it; its id keeps the first page).
+ * - *(agent compiles)* `agentCompileRequested`: the store learned of a compile the agent requested (spec §7.2, §7.6)
+ *   — from a `compile` message that brought a queued record new to this tab (`resync: false`), or from a later
+ *   `state` that brought one this tab had not seen, queued or running, while it has unsaved edits (`resync: true`).
+ *   Emitted once per compile, after the record is in `server.compiles`; `commands/agentCompiles.ts` shows the toasts.
  */
 import type { Position } from '../../shared';
-import type { AgentCli } from '../../shared/types';
+import type { AgentCli, CompileRecord } from '../../shared/types';
 
 export interface UiEvents {
   revealNode: { graph: string; nodeId: string };
@@ -31,6 +35,8 @@ export interface UiEvents {
   openSketch: { graph: string; nodeId: string; name?: string };
   /** *(M5)* Show a terminal tab: an existing session by id, or a new one (optionally launching an agent CLI — *(OpenCode)* any `AgentCli`). */
   openTerminal: { id?: string; agent?: AgentCli };
+  /** *(agent compiles)* A compile the agent requested, new to this tab (see the module header). */
+  agentCompileRequested: { record: CompileRecord; resync: boolean };
 }
 
 type Handler<K extends keyof UiEvents> = (payload: UiEvents[K]) => void;

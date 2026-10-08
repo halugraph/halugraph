@@ -1,8 +1,9 @@
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { diskRefusal } from '../../shared/cloudNames';
 import { HttpError } from './respond';
-import { createHostProbe, formatGb, hostLowError, parseMemAvailable, toCloudUsage, usageGate } from './usage';
+import { createHostProbe, formatGb, fullError, hostLowError, parseMemAvailable, toCloudUsage, usageGate } from './usage';
 
 const GIB = 1024 ** 3;
 const at = Date.parse('2026-10-01T10:00:00.000Z');
@@ -67,6 +68,26 @@ describe('the 507 gate', () => {
     const e = usageGate(null, true);
     expect(e?.status).toBe(507);
     expect(e?.message).toBe(hostLowError().message);
+  });
+  it('(agent compiles) words it byte for byte like the shared diskRefusal: full, host low, both, neither (spec §13.5)', () => {
+    const body = (e: HttpError | null) => (e === null ? null : { status: e.status, error: e.message, hint: e.hint });
+    const cases = [
+      { bytesUsed: 49.2 * GIB, bytesTotal: 50 * GIB },
+      { bytesUsed: 1.04 * GIB, bytesTotal: 1.06 * GIB },
+      { bytesUsed: 1, bytesTotal: 100 },
+      { bytesUsed: 97, bytesTotal: 100 },
+    ];
+    for (const c of cases) {
+      const u = toCloudUsage({ ...c, inodesUsed: 0, inodesTotal: 0 }, c.bytesTotal, at)!;
+      for (const hostLow of [false, true]) {
+        const shared = diskRefusal({ level: u.level, usedBytes: u.usedBytes, quotaBytes: u.quotaBytes, hostLow });
+        expect(body(usageGate(u, hostLow))).toEqual(shared);
+        if (shared) expect(usageGate(u, hostLow)?.code).toBe('full');
+      }
+      if (u.level === 'full') expect(body(fullError(u))).toEqual(diskRefusal({ level: 'full', usedBytes: u.usedBytes, quotaBytes: u.quotaBytes, hostLow: false }));
+    }
+    expect(body(hostLowError())).toEqual(diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true }));
+    expect(body(usageGate(null, true))).toEqual(body(hostLowError()));
   });
   it('formats sizes in GiB with at most one decimal', () => {
     expect(formatGb(50 * GIB)).toBe('50');

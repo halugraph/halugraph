@@ -110,6 +110,14 @@ describe('api client — URLs, methods, bodies', () => {
       body: { text: 'make it pink', context: { graph: 'main', nodes: ['a'] } },
     },
     {
+      // (agent compiles) a generated message carries its origin (spec §5.4): passed through untouched
+      name: 'agentMessage (origin)',
+      call: (a) => a.agentMessage({ text: 'Please fix these problems', context: { graph: 'main' }, origin: 'problems' }),
+      method: 'POST',
+      url: '/api/agent/message',
+      body: { text: 'Please fix these problems', context: { graph: 'main' }, origin: 'problems' },
+    },
+    {
       name: 'agentNotify',
       call: (a) => a.agentNotify({ message: 'm', level: 'success' }),
       method: 'POST',

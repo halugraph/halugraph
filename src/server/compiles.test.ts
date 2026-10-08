@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { CompileRecord, GraphDoc } from '../shared/types';
 import { serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml } from '../shared/yaml';
-import { cpuMs } from '../shared/testHelpers';
+import { cpuMs, makeRng } from '../shared/testHelpers';
 import { AgentBridge } from './bridge';
 import { CompileManager, EXTERNAL_LOAD, INTERRUPTED_SUMMARY, SCAN_LIMITS, compilePaths, externalLoadWarnings, externalLoadsInCss, externalLoadsInHtml, scanBuildForExternalLoads } from './compiles';
 import { createAgentOps } from './http';
@@ -1913,5 +1914,247 @@ describe('(plugins) the build scan: loads from another site (spec §5 compile/do
       expect(warnings).toHaveLength(21);
       expect(warnings[20].message).toMatch(/10 more/);
     });
+  });
+});
+
+describe('(agent compiles) the request under the save lock, provenance, held attachments, cancel with a summary (spec §5.6)', () => {
+  const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+  async function asset(root: string, name: string, data: Buffer): Promise<string> {
+    const file = `assets/${sha(data).slice(0, 16)}-${name}`;
+    await fsp.mkdir(path.join(root, 'assets'), { recursive: true });
+    await fsp.writeFile(path.join(root, file), data);
+    return file;
+  }
+  const withAttachment = (g: GraphDoc, nodeId: string, file: string): GraphDoc => ({ ...g, nodes: g.nodes.map((n) => (n.id === nodeId ? { ...n, attachments: [{ file, name: 'ref', role: 'reference' as const }] } : n)) });
+  /** A promise and its resolver (a gate a test opens). */
+  function gate(): { promise: Promise<void>; open: () => void } {
+    let open!: () => void;
+    const promise = new Promise<void>((r) => (open = r));
+    return { promise, open };
+  }
+  /** Hold the store's save lock until the returned gate opens; resolves once the lock is held. */
+  async function holdLock(store: ProjectStore): Promise<{ release: () => void; done: Promise<void> }> {
+    const held = gate();
+    const release = gate();
+    const done = store.withSaveLock(async () => {
+      held.open();
+      await release.promise;
+    });
+    await held.promise;
+    return { release: release.open, done };
+  }
+
+  it('by agent: the record gets requestedBy, requestReason and requestMessage — in compile.json, the change event, and after a reload; a user compile has none', async () => {
+    const s = await setup();
+    const { record } = await s.mgr.request(undefined, T0, { by: 'agent', reason: 'Made the title pink', message: 'make the title pink and compile' });
+    expect(record).toMatchObject({ graph: 'main', state: 'queued', requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile' });
+    expect(await readRecord(s.root, record.id)).toMatchObject({ requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile' });
+    expect(s.events.find((e) => e.id === record.id)).toMatchObject({ requestedBy: 'agent' });
+    const noReason = await s.mgr.request('main', T0, { by: 'agent', message: 'build it' });
+    expect(noReason.record).not.toHaveProperty('requestReason');
+    expect(noReason.record.requestMessage).toBe('build it');
+    const user = await s.mgr.request('main', T0);
+    for (const field of ['requestedBy', 'requestReason', 'requestMessage']) expect(user.record).not.toHaveProperty(field);
+    const restarted = new CompileManager(s.root, s.store, s.git);
+    await restarted.load();
+    expect(restarted.get(record.id)).toMatchObject({ state: 'failed', requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile' });
+    expect(restarted.get(user.record.id)).not.toHaveProperty('requestedBy');
+  });
+
+  it('load() drops a malformed requestedBy / requestReason / requestMessage and keeps the record', async () => {
+    const s = await setup();
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) ids.push((await s.mgr.request('main', T0)).record.id);
+    await s.mgr.close();
+    const bad: Record<string, unknown>[] = [
+      { requestedBy: 'user', requestReason: 7, requestMessage: ['x'] },
+      { requestedBy: 'agent', requestReason: 'r'.repeat(201), requestMessage: 'm'.repeat(121) },
+      { requestedBy: 1, requestReason: '', requestMessage: '' },
+      { requestedBy: 'agent', requestReason: 'line\nbreak', requestMessage: null },
+      { requestedBy: 'agent', requestReason: `${'é'.repeat(200)}`, requestMessage: `${'🎛'.repeat(120)}` }, // characters, not UTF-16 units: kept
+      { requestedBy: 'Agent' },
+    ];
+    for (const [i, extra] of bad.entries()) {
+      const file = path.join(s.root, 'agents', 'compiles', ids[i], 'compile.json');
+      const rec = JSON.parse(await fsp.readFile(file, 'utf8')) as Record<string, unknown>;
+      await fsp.writeFile(file, JSON.stringify({ ...rec, ...extra }));
+    }
+    const restarted = new CompileManager(s.root, s.store, s.git);
+    await restarted.load();
+    const got = ids.map((id) => restarted.get(id)!);
+    expect(got.every((r) => r && r.state === 'failed')).toBe(true);
+    for (const i of [0, 1, 2, 3, 5]) {
+      expect(got[i], String(i)).not.toHaveProperty('requestReason');
+      expect(got[i], String(i)).not.toHaveProperty('requestMessage');
+    }
+    for (const i of [0, 2, 5]) expect(got[i], String(i)).not.toHaveProperty('requestedBy');
+    for (const i of [1, 3, 4]) expect(got[i].requestedBy, String(i)).toBe('agent');
+    expect(got[4]).toMatchObject({ requestReason: 'é'.repeat(200), requestMessage: '🎛'.repeat(120) });
+  });
+
+  it('load(): without a valid requestedBy, a well-formed requestReason / requestMessage is dropped too (they come only with requestedBy)', async () => {
+    const s = await setup();
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push((await s.mgr.request('main', T0)).record.id);
+    await s.mgr.close();
+    const extras: Record<string, unknown>[] = [
+      { requestedBy: 'user', requestReason: 'Made it pink', requestMessage: 'make it pink and compile' },
+      { requestReason: 'Made it pink', requestMessage: 'make it pink and compile' },
+      { requestedBy: 'agent', requestReason: 'Made it pink', requestMessage: 'make it pink and compile' },
+    ];
+    for (const [i, extra] of extras.entries()) {
+      const file = path.join(s.root, 'agents', 'compiles', ids[i], 'compile.json');
+      const rec = JSON.parse(await fsp.readFile(file, 'utf8')) as Record<string, unknown>;
+      await fsp.writeFile(file, JSON.stringify({ ...rec, ...extra }));
+    }
+    const restarted = new CompileManager(s.root, s.store, s.git);
+    await restarted.load();
+    for (const i of [0, 1]) {
+      for (const field of ['requestedBy', 'requestReason', 'requestMessage']) expect(restarted.get(ids[i]), `${i} ${field}`).not.toHaveProperty(field);
+    }
+    expect(restarted.get(ids[2])).toMatchObject({ requestedBy: 'agent', requestReason: 'Made it pink', requestMessage: 'make it pink and compile' });
+  });
+
+  it('the App check (requireApp): a graph that parses without an output node → 400 naming the app graphs; one that does not parse is allowed; without requireApp nothing is checked', async () => {
+    const s = await setup();
+    const err = await expectStoreError(s.mgr.request('other', T0, { by: 'agent', requireApp: true }), 400);
+    expect(err.message).toBe('graph "other" has no App node, so it cannot be compiled');
+    expect(err.hint).toBe('Graphs with an App node: main. Leave out the graph to compile the main graph.');
+    expect(fs.existsSync(path.join(s.root, 'agents', 'compiles'))).toBe(false); // nothing allocated
+    await put(s.root, 'graphs/zeta.yml', serializeGraphYaml({ description: 'second app', nodes: [{ id: 'out', type: 'output', action: '', inputs: [], outputs: [] }] }));
+    expect((await expectStoreError(s.mgr.request('lib/voice', T0, { by: 'agent', requireApp: true }), 400)).hint).toBe('Graphs with an App node: main, zeta. Leave out the graph to compile the main graph.');
+    await put(s.root, 'graphs/broken.yml', 'description: x\nnodes:\n  - id: a\n    type: comment\n    action: "unterminated\n');
+    expect((await s.mgr.request('broken', T0, { by: 'agent', requireApp: true })).record.graph).toBe('broken');
+    expect((await s.mgr.request('other', T0)).record.graph).toBe('other'); // the artist's compile: unchanged
+    for (const g of ['main', 'zeta', 'broken']) await put(s.root, `graphs/${g}.yml`, serializeGraphYaml(OTHER));
+    expect((await expectStoreError(s.mgr.request('other', T0, { by: 'agent', requireApp: true }), 400)).hint).toBe('No graph has an App node — tell the artist.');
+    expect((await expectStoreError(s.mgr.request(undefined, T0, { by: 'agent', requireApp: true }), 400)).message).toBe('graph "main" has no App node, so it cannot be compiled');
+  });
+
+  it('a request waits for a held save lock BEFORE it resolves the graph: a delete / a new main landing during the wait decides (no torn snapshot)', async () => {
+    const s = await setup();
+    let lock = await holdLock(s.store);
+    const deleted = s.mgr.request('other', T0);
+    await fsp.rm(path.join(s.root, 'graphs', 'other.yml')); // the save deleting it, under the lock
+    lock.release();
+    await lock.done;
+    const err = await expectStoreError(deleted, 400);
+    expect(err.message).toBe('unknown graph "other"');
+    lock = await holdLock(s.store);
+    const main = s.mgr.request(undefined, T0, { by: 'agent' });
+    await put(s.root, '.hlg', serializeHlgYaml({ halugraph: '0.1.0', name: 'p', description: '', main: 'lib/voice' }));
+    lock.release();
+    await lock.done;
+    expect((await main).record.graph).toBe('lib/voice');
+  });
+
+  it('the text copy runs under the lock: a save queued behind the request lands after the snapshot, whole', async () => {
+    const s = await setup();
+    const lock = await holdLock(s.store);
+    const req = s.mgr.request('main', T0);
+    const save = s.store.withSaveLock(async () => {
+      await put(s.root, 'graphs/main.yml', serializeGraphYaml({ ...MAIN, description: 'after' }));
+      await put(s.root, 'graphs/lib/voice.yml', serializeGraphYaml({ ...VOICE, description: 'after' }));
+    });
+    lock.release();
+    const { paths } = await req;
+    await save;
+    const read = (rel: string) => fs.readFileSync(path.join(s.root, paths.input, rel), 'utf8');
+    expect(read('graphs/main.yml')).toContain('description: main');
+    expect(read('graphs/lib/voice.yml')).toContain('description: voice');
+  });
+
+  it('random save / request interleavings never give a snapshot that is half old, half new (seeded)', async () => {
+    const s = await setup();
+    const version = (n: number): [GraphDoc, GraphDoc] => [{ ...MAIN, description: `v${n}` }, { ...VOICE, description: `v${n}` }];
+    for (const seed of [7, 99, 2026]) {
+      const rng = makeRng(seed);
+      const tasks: Promise<unknown>[] = [];
+      const snapshots: Promise<string>[] = [];
+      for (let i = 0; i < 16; i++) {
+        if (rng.chance(0.5)) {
+          const n = seed * 100 + i;
+          const pause = 1 + rng.int(6); // ms between the two files of one save
+          tasks.push(
+            s.store.withSaveLock(async () => {
+              const [m, v] = version(n);
+              await put(s.root, 'graphs/main.yml', serializeGraphYaml(m));
+              await new Promise((r) => setTimeout(r, pause));
+              await put(s.root, 'graphs/lib/voice.yml', serializeGraphYaml(v));
+            }),
+          );
+        } else {
+          snapshots.push(s.mgr.request('main', T0).then((r) => r.paths.input));
+        }
+      }
+      await Promise.all(tasks);
+      for (const input of await Promise.all(snapshots)) {
+        const desc = (rel: string) => /description: (\S+)/.exec(fs.readFileSync(path.join(s.root, input, rel), 'utf8'))![1];
+        expect(desc('graphs/lib/voice.yml'), `seed ${seed}: ${input}`).toBe(desc('graphs/main.yml'));
+      }
+    }
+  });
+
+  it('the closure’s attachment names are held from inside the lock until they are copied, then released', async () => {
+    const s = await setup();
+    const file = await asset(s.root, 'ref.png', Buffer.from('a reference'));
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(withAttachment(MAIN, 'app', file)));
+    const order: string[] = [];
+    const real = s.store.holdAssets.bind(s.store);
+    vi.spyOn(s.store, 'holdAssets').mockImplementation((files, id) => {
+      order.push(`hold ${files.join(',')} ${id}`);
+      // a save asked for now waits for the request's lock
+      void s.store.withSaveLock(async () => void order.push('save ran'));
+      const release = real(files, id);
+      return () => {
+        order.push(`release (copied: ${fs.existsSync(path.join(s.root, compilePaths(id).input, file))})`);
+        release();
+      };
+    });
+    const { record } = await s.mgr.request('main', T0);
+    await s.store.withSaveLock(async () => undefined);
+    expect(order[0]).toBe(`hold ${file} ${record.id}`);
+    expect(order).toContain('release (copied: true)');
+    expect(order.indexOf('save ran')).toBeGreaterThan(0);
+    // released: once no graph references it, the clean-up may delete it again
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(MAIN));
+    expect(await s.store.cleanupAssets([file], s.git)).toMatchObject({ removed: [file] });
+  });
+
+  it('a failing attachment copy releases the hold too, and the request fails without leaving its folder', async () => {
+    const s = await setup();
+    const file = await asset(s.root, 'ref.png', Buffer.from('a reference'));
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(withAttachment(MAIN, 'app', file)));
+    const real = fsp.copyFile;
+    const spy = vi.spyOn(fsp, 'copyFile').mockImplementation(async (src, dst, mode) => {
+      if (String(src).includes(`${path.sep}assets${path.sep}`)) throw Object.assign(new Error('EIO: i/o error, copyfile'), { code: 'EIO' });
+      return real(src, dst, mode);
+    });
+    try {
+      await expect(s.mgr.request('main', T0)).rejects.toThrow(/EIO/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readdirSync(path.join(s.root, 'agents', 'compiles')).filter((n) => /^\d{8}-/.test(n))).toEqual([]);
+    expect(s.mgr.list()).toEqual([]);
+    await put(s.root, 'graphs/main.yml', serializeGraphYaml(MAIN));
+    expect(await s.store.cleanupAssets([file], s.git)).toMatchObject({ removed: [file] }); // not held any more
+  });
+
+  it('cancel(id, {summary, onCancelled}): onCancelled runs synchronously with the state change, before the first await; the summary is stored', async () => {
+    const s = await setup();
+    const { record } = await s.mgr.request('main', T0);
+    let seen: string | undefined;
+    const p = s.mgr.cancel(record.id, { summary: 'replaced by compile 20990101-000000', onCancelled: () => (seen = s.mgr.get(record.id)?.state) });
+    expect(seen).toBe('cancelled'); // called before cancel() returned its promise
+    expect(await p).toBe(true);
+    expect(s.mgr.get(record.id)).toMatchObject({ state: 'cancelled', summary: 'replaced by compile 20990101-000000' });
+    expect((await readRecord(s.root, record.id)).summary).toBe('replaced by compile 20990101-000000');
+    const calls = vi.fn();
+    expect(await s.mgr.cancel(record.id, { onCancelled: calls })).toBe(false);
+    expect(calls).not.toHaveBeenCalled(); // no state change: nothing to withdraw
+    const plain = await s.mgr.request('main', T0);
+    expect(await s.mgr.cancel(plain.record.id)).toBe(true);
+    expect(s.mgr.get(plain.record.id)).not.toHaveProperty('summary');
   });
 });

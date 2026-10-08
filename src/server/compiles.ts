@@ -44,6 +44,17 @@
  *                              the build file, `line`, the address in the message; at most 20 + one that counts the
  *                              rest). Never fails the compile; cleared with the compile's diagnostics / its delete
  *
+ * *(agent compiles, spec §5.6 step 3 and “Compiles the agent requests”)* Steps 1–3 of `request()` run under the store's
+ * save lock (`store.withSaveLock`): the graph is resolved (blank → `.hlg` main), checked (exists; with `requireApp`
+ * — the agent's requests — a graph that parses must have an App node, else 400 naming the graphs that have one), the id
+ * allocated, `.hlg` / `graphs/` / `nodes/` copied, and the closure's attachment names read from the copy and **held**
+ * (`store.holdAssets`, so the clean-up keeps them). The attachments are copied after the lock; the hold ends when the
+ * copy ends, also when it fails. `request(…, {by: 'agent', reason, message})` records `requestedBy: 'agent'`,
+ * `requestReason`, `requestMessage`; `load()` drops a malformed one (`requestedBy` other than `agent`, a reason / message
+ * that is not a one-line string of 1–200 / 1–120 characters; without `requestedBy` the reason and the message too) and
+ * keeps the record. `cancel(id, {summary, onCancelled})` stores the summary and calls `onCancelled` synchronously with
+ * the state change, before its first await (http.ts withdraws the queued event there).
+ *
  * `remove(id)` deletes a finished compile (its folder and its build) — 409 for queued / running /
  * finishing compiles, the latest build, a compile being copied as a seed or chosen as `previous` by a
  * request in flight (claimed), and the `previous` of a queued / running compile; emits `'removed'` (id).
@@ -59,6 +70,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isAssetPath } from '../shared/attachments';
 import { ASSETS_DIR, type CompilePaths, type CompileRecord, type CompileState, type Diagnostic, type DiagnosticInput, type ProjectContext } from '../shared/types';
+import { hasAppNode } from '../shared/graphQuery';
 import { getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
 import { Mutex, atomicWrite, copyDir, isTempFile, renameRetrying, rmrf } from './fsutil';
@@ -80,6 +92,30 @@ const TRASH_PREFIX = '.deleted-';
 const CANCELLED = 'cancelled';
 const SHUTDOWN = 'shutdown';
 const STATES: readonly CompileState[] = ['queued', 'running', 'succeeded', 'failed', 'cancelled'];
+/** *(agent compiles)* `requestReason` is at most this many characters (spec §5.6 “Reason”). */
+export const MAX_REQUEST_REASON = 200;
+/** *(agent compiles)* `requestMessage` is at most this many characters (spec §5.6). */
+export const MAX_REQUEST_MESSAGE = 120;
+
+/** *(agent compiles)* Options of `request()`. */
+export interface CompileRequestOptions {
+  /** `agent`: the agent's compile request (spec §5.6) — recorded as `requestedBy`. */
+  by?: 'agent';
+  /** The agent's one-line reason (already normalized, at most `MAX_REQUEST_REASON` characters). */
+  reason?: string;
+  /** The first line of the artist's message (at most `MAX_REQUEST_MESSAGE` characters). */
+  message?: string;
+  /** Refuse (400) a graph that parses and has no App node (the agent's requests). */
+  requireApp?: boolean;
+}
+
+/** *(agent compiles)* Options of `cancel()`. */
+export interface CompileCancelOptions {
+  /** Stored as the record's `summary` (e.g. `replaced by compile <id>`). */
+  summary?: string;
+  /** Called synchronously with the state change, before the first await (the caller withdraws the queued event). */
+  onCancelled?: () => void;
+}
 
 export interface CompileRequestResult {
   record: CompileRecord;
@@ -1046,7 +1082,17 @@ function asRecord(value: unknown, id: string): CompileRecord | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   if (v.id !== id || typeof v.graph !== 'string' || typeof v.requestedAt !== 'string' || !STATES.includes(v.state as CompileState)) return null;
+  // *(agent compiles)* a malformed provenance field is dropped, the record kept
+  if ('requestedBy' in v && v.requestedBy !== 'agent') delete v.requestedBy;
+  // the reason and the message come only with requestedBy (types.ts): without it they go too
+  if ('requestReason' in v && (!('requestedBy' in v) || !isOneLine(v.requestReason, MAX_REQUEST_REASON))) delete v.requestReason;
+  if ('requestMessage' in v && (!('requestedBy' in v) || !isOneLine(v.requestMessage, MAX_REQUEST_MESSAGE))) delete v.requestMessage;
   return v as unknown as CompileRecord;
+}
+
+/** *(agent compiles)* A non-empty string of at most `max` characters (code points) without a line break. */
+function isOneLine(value: unknown, max: number): boolean {
+  return typeof value === 'string' && value !== '' && !/[\r\n]/.test(value) && [...value].length <= max;
 }
 
 export class CompileManager extends EventEmitter {
@@ -1213,29 +1259,53 @@ export class CompileManager extends EventEmitter {
    * (queued, HEAD commit), start seeding `app/` from `previous` (see the module header) and validate the
    * snapshot. The caller queues the agent's event once `ready` settles with outcome `ready`.
    */
-  async request(graph?: string, now: Date = this.clock()): Promise<CompileRequestResult> {
-    const name = typeof graph === 'string' && graph.trim() !== '' ? graph : await this.mainGraph();
-    assertEntityName('graph', name);
-    if (!entityFile(this.root, 'graph', name).exists) throw await this.store.unknownGraph(name, 400);
-    const previous = this.previousFor(name)?.id;
-    const seed = previous !== undefined && !this.closed && isRealDir(this.abs(compilePaths(previous).app)) ? previous : undefined;
-    // held until the record and its copy exist (remove() refuses a claimed compile)
-    if (previous !== undefined) this.claim(previous, +1);
-    let id: string;
+  async request(graph?: string, now: Date = this.clock(), opts: CompileRequestOptions = {}): Promise<CompileRequestResult> {
+    let name!: string;
+    let id!: string;
+    let previous: string | undefined;
+    let seed: string | undefined;
     let record: CompileRecord;
     let seeding: ReturnType<CompileManager['prepare']> | undefined;
     let attachments = { reference: 0, embed: 0 };
+    let held: string[] = [];
+    let release: () => void = () => undefined;
     try {
-      id = await this.allocate(now);
+      // *(agent compiles)* steps 1–3 under the save lock: a save is in the snapshot entirely or not at all
+      await this.store.withSaveLock(async () => {
+        name = typeof graph === 'string' && graph.trim() !== '' ? graph : await this.mainGraph();
+        assertEntityName('graph', name);
+        if (!entityFile(this.root, 'graph', name).exists) throw await this.store.unknownGraph(name, 400);
+        if (opts.requireApp) await this.assertAppGraph(name);
+        previous = this.previousFor(name)?.id;
+        seed = previous !== undefined && !this.closed && isRealDir(this.abs(compilePaths(previous).app)) ? previous : undefined;
+        // held until the record and its copy exist (remove() refuses a claimed compile)
+        if (previous !== undefined) this.claim(previous, +1);
+        id = await this.allocate(now);
+        try {
+          const input = this.abs(compilePaths(id).input);
+          await this.snapshotFiles(input);
+          ({ files: held, counts: attachments } = await this.closureAssets(input, name));
+          release = this.store.holdAssets(held, id);
+        } catch (err) {
+          this.reserved.delete(id);
+          await rmrf(this.abs(compilePaths(id).root));
+          throw err;
+        }
+      });
       try {
-        attachments = await this.snapshot(this.abs(compilePaths(id).input), name);
+        await this.copyAssets(this.abs(compilePaths(id).input), held);
       } catch (err) {
         this.reserved.delete(id);
         await rmrf(this.abs(compilePaths(id).root));
         throw err;
+      } finally {
+        release();
       }
       const commit = await this.git.head().catch(() => null);
       record = { id, graph: name, state: 'queued', requestedAt: now.toISOString(), commit };
+      if (opts.by === 'agent') record.requestedBy = 'agent';
+      if (opts.by === 'agent' && opts.reason) record.requestReason = opts.reason;
+      if (opts.by === 'agent' && opts.message) record.requestMessage = opts.message;
       if (seed !== undefined) record.preparingFrom = seed;
       this.records.set(id, record);
       if (previous !== undefined) this.previousOf.set(id, previous);
@@ -1461,16 +1531,19 @@ export class CompileManager extends EventEmitter {
    * UI: cancel a queued / running compile. Returns whether the state changed (false as well while a
    * successful `done` is copying the build). Unknown id → 404.
    */
-  async cancel(id: string): Promise<boolean> {
+  async cancel(id: string, opts: CompileCancelOptions = {}): Promise<boolean> {
     const r = this.require(id);
     if ((r.state !== 'queued' && r.state !== 'running') || this.finishing.has(id) || this.deleting.has(id)) return false;
     r.state = 'cancelled';
     r.finishedAt = this.clock().toISOString();
+    if (typeof opts.summary === 'string' && opts.summary.trim()) r.summary = opts.summary.trim();
     const prep = this.preparations.get(id);
     if (prep) {
       delete r.preparingFrom;
       prep.abort.abort(CANCELLED);
     }
+    // *(agent compiles)* in the same step as the state change: a wait arriving during the write gets no stale event
+    opts.onCancelled?.();
     await this.commitChange(id);
     if (prep) await prep.done; // the partial app/ is gone and no event will be queued
     return true;
@@ -1620,7 +1693,7 @@ export class CompileManager extends EventEmitter {
    * Copy `.hlg`, `graphs/`, `nodes/` (without dotfiles / temp files) into `input`, then the attachment
    * files referenced by `graph` and the graphs it calls (read from the copied graphs) into `input/assets/`.
    */
-  private async snapshot(input: string, graph: string): Promise<{ reference: number; embed: number }> {
+  private async snapshotFiles(input: string): Promise<void> {
     await fsp.mkdir(input, { recursive: true });
     const skipNoise = (rel: string) => !rel.split('/').some((s) => s.startsWith('.') || isTempFile(s));
     const hlg = path.join(this.root, HLG_FILE);
@@ -1630,17 +1703,13 @@ export class CompileManager extends EventEmitter {
       if (fs.existsSync(src)) await copyDir(src, path.join(input, dir), { filter: skipNoise });
       else await fsp.mkdir(path.join(input, dir), { recursive: true });
     }
-    return this.snapshotAssets(input, graph);
   }
 
   /**
-   * Attachment files of `graph`'s closure → `input/assets/` (spec §12): only content-addressed paths
-   * (`isAssetPath`), only regular files (a symlink or folder posing as an asset is never followed), each
-   * once, cloned where the file system can (`COPYFILE_FICLONE`) and with the source's mtime — so the asset
-   * facts cache knows them. Missing files are skipped: the snapshot's validation reports them
-   * (`missing-attachment`, it lists `input/assets/`). Returns the closure's attachments by role.
+   * The attachment files of `graph`'s closure, read from the copied graphs in `input` (spec §12): only content-addressed
+   * paths (`isAssetPath`), each once, sorted — plus the closure's attachments by role.
    */
-  private async snapshotAssets(input: string, graph: string): Promise<{ reference: number; embed: number }> {
+  private async closureAssets(input: string, graph: string): Promise<{ files: string[]; counts: { reference: number; embed: number } }> {
     const { ctx } = await new ProjectStore(input).loadContext();
     const files = new Set<string>();
     const counts = { reference: 0, embed: 0 };
@@ -1652,7 +1721,17 @@ export class CompileManager extends EventEmitter {
         }
       }
     }
-    for (const file of [...files].sort()) {
+    return { files: [...files].sort(), counts };
+  }
+
+  /**
+   * Attachment `files` → `input/assets/` (spec §12): only regular files (a symlink or folder posing as an asset is
+   * never followed), cloned where the file system can (`COPYFILE_FICLONE`) and with the source's mtime — so the asset
+   * facts cache knows them. Missing files are skipped: the snapshot's validation reports them (`missing-attachment`,
+   * it lists `input/assets/`).
+   */
+  private async copyAssets(input: string, files: readonly string[]): Promise<void> {
+    for (const file of files) {
       const src = path.join(this.root, ASSETS_DIR, path.posix.basename(file));
       const st = await fsp.lstat(src).catch(() => null);
       if (!st?.isFile()) continue;
@@ -1661,7 +1740,24 @@ export class CompileManager extends EventEmitter {
       await fsp.copyFile(src, dst, fs.constants.COPYFILE_FICLONE);
       await fsp.utimes(dst, st.atimeMs / 1000, st.mtimeMs / 1000);
     }
-    return counts;
+  }
+
+  /**
+   * *(agent compiles, spec §5.6 “Graph”)* 400 when graph `name` parses (no YAML error) and has no App node (`output`);
+   * the hint names the graphs that have one. A graph that does not parse is not refused (its validation reports it).
+   */
+  private async assertAppGraph(name: string): Promise<void> {
+    const doc = await this.store.readGraph(name);
+    if (!doc || doc.diagnostics.some((d) => d.severity === 'error') || hasAppNode(doc.graph)) return;
+    const apps: string[] = [];
+    for (const g of await this.store.listGraphs()) {
+      const other = await this.store.readGraph(g.name).catch(() => null);
+      if (other && !other.diagnostics.some((d) => d.severity === 'error') && hasAppNode(other.graph)) apps.push(g.name);
+    }
+    const hint = apps.length
+      ? `Graphs with an App node: ${apps.slice(0, 20).join(', ')}${apps.length > 20 ? ', …' : ''}. Leave out the graph to compile the main graph.`
+      : 'No graph has an App node — tell the artist.';
+    throw new StoreError(400, `graph "${name}" has no App node, so it cannot be compiled`, hint);
   }
 
   /** Replace build/latest with a copy of build/<id>: copy to a temp folder, then swap by renames. */

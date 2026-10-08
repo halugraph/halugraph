@@ -7,7 +7,9 @@
  * content of the seeded sketch, the wait caps, progress, cancellation, the security rules, the shutdown
  * event and a restart. Parallel-safe: temp project + HALUGRAPH_HOME, ephemeral ports, deterministic git.
  * Runs on Linux and on real Windows. *(OpenCode)* The `opencode` cap rows, an agent named "OpenCode" from its
- * `clientInfo`, its placeholder prompt fetches, and the relay hints naming `opencode.json`.
+ * `clientInfo`, its placeholder prompt fetches, and the relay hints naming `opencode.json`. *(agent compiles)* `compile_request`
+ * over a real session: message → request → the compile event; a turn reopened by a late answer; a retry after a
+ * dropped connection (still running: the 409 names the queued compile; after a restart: press F5).
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -55,6 +57,7 @@ const SPEC_TOOLS = [
   'get_node',
   'validate',
   'get_attachment',
+  'compile_request', // *(agent compiles)*
 ];
 const READ_ONLY = ['list_events', 'dialog_wait', 'list_errors', 'list_compiles', 'project_info', 'list_graphs', 'list_nodes', 'get_graph', 'get_node', 'validate', 'get_attachment'];
 
@@ -976,5 +979,101 @@ describe('presence, shutdown and restart (own servers)', () => {
     expect(r.structuredContent).toMatchObject({ type: 'timeout' });
     expect(second.bridge.presence()).toMatchObject({ connected: true, transport: 'mcp' }); // a wait stands in for hello (§6.4)
     await c2.close();
+  });
+});
+
+describe('(agent compiles) compile_request over a real session (spec §5.6, §6.5; own servers)', () => {
+  const NO_TURN = "you can request a compile only while you handle the artist's message that asks for one";
+
+  it('wait_for_event (a typed message) → compile_request → the answer at once, in the MCP dialect → wait_for_event returns its compile event', async () => {
+    const s = await startOn(path.join(base, 'request ✨'));
+    const { client } = await connect({ name: 'claude-code', version: '2' }, { target: agentTarget(s) });
+    await ok(client, 'hello');
+    await ui('POST', '/api/agent/message', { text: 'make the title pink and compile' }, s);
+    const message = await ok(client, 'wait_for_event', { timeout_s: 5 });
+    expect(message).toMatchObject({ type: 'message', text: 'make the title pink and compile' });
+    expect(message.instructions).toContain('compile_request {"reason":"<what you changed, in a few words>"}');
+    noClientCommands(message.instructions);
+    const answer = await ok(client, 'compile_request', { reason: 'Made the title pink' });
+    expect(answer.compile).toMatchObject({ graph: 'main', state: 'queued', requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile' });
+    expect(answer.instructions).toContain(`Compile ${answer.compile.id} of "main" is queued.`);
+    expect(answer.instructions).toContain('call wait_for_event');
+    noClientCommands(answer.instructions);
+    expect(answer).not.toHaveProperty('replaced');
+    const event = await ok(client, 'wait_for_event', { timeout_s: 5 });
+    expect(event).toMatchObject({ type: 'compile', compileId: answer.compile.id, graph: 'main' });
+    expect(event.instructions).toContain(`compile_start {"id":"${answer.compile.id}"}`);
+    // its turn ended with that wait: a second request is refused (working on the compile now)
+    const again = await call(client, 'compile_request', {});
+    expect(again).toMatchObject({ isError: true, structuredContent: { status: 409, error: `you are working on compile ${answer.compile.id}; a compile cannot start another compile` } });
+    await client.close();
+  });
+
+  it('ask_user returns pending after its time; the answer arrives later as an event and reopens the turn: compile_request succeeds then', async () => {
+    const s = await startOn(path.join(base, 'answer ✨'));
+    const { client } = await connect({ name: 'claude-code', version: '2' }, { target: agentTarget(s) });
+    await ui('POST', '/api/agent/message', { text: 'make it pink and compile' }, s);
+    expect((await ok(client, 'wait_for_event', { timeout_s: 5 })).type).toBe('message');
+    const asked = await ok(client, 'ask_user', { question: 'Which pink?', choices: ['Hot', 'Pale'], timeout_s: 0.2 });
+    expect(asked).toMatchObject({ status: 'pending' });
+    // the agent finishes and waits (its turn ends); the artist answers two minutes later
+    const waiting = ok(client, 'wait_for_event', { timeout_s: 10 });
+    await waitFor(() => s.bridge.waiting === 1, 5000, 'the wait');
+    expect((await call(client, 'list_events')).isError).toBeFalsy();
+    await ui('POST', `/api/dialogs/${asked.dialogId}/answer`, { action: 'Hot' }, s);
+    expect(await waiting).toMatchObject({ type: 'answer', dialogId: asked.dialogId, action: 'Hot' });
+    const answer = await ok(client, 'compile_request', { reason: 'Hot pink title' });
+    expect(answer.compile).toMatchObject({ requestedBy: 'agent', requestMessage: 'make it pink and compile' });
+    await client.close();
+  });
+
+  it('a retry after a dropped connection: halugraph still running → the new session gets 409 naming the compile requested before', async () => {
+    const s = await startOn(path.join(base, 'retry ✨'));
+    const a = await connect({ name: 'claude-code', version: '2' }, { target: agentTarget(s) });
+    await ui('POST', '/api/agent/message', { text: 'build it' }, s);
+    expect((await ok(a.client, 'wait_for_event', { timeout_s: 5 })).type).toBe('message');
+    // a save holds the lock: the request waits; the relay's connection drops meanwhile (the call fails with -32000)
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let inLock!: () => void;
+    const locked = new Promise<void>((r) => (inLock = r));
+    const saving = s.store.withSaveLock(async () => {
+      inLock();
+      await held;
+    });
+    await locked;
+    const inFlight = a.client.callTool({ name: 'compile_request', arguments: { reason: 'first' } }).catch((e: unknown) => e);
+    await waitFor(() => s.mcp.sessions.length === 1 && s.bridge.turn(s.mcp.sessions[0].consumer) !== null, 5000, 'the session');
+    await new Promise((r) => setTimeout(r, 50));
+    await a.transport.close();
+    expect(await inFlight).toBeInstanceOf(Error);
+    release();
+    await saving;
+    await waitFor(() => s.compiles.list().length === 1, 5000, 'the compile kept');
+    const kept = s.compiles.list()[0];
+    expect(kept).toMatchObject({ state: 'queued', requestedBy: 'agent', requestReason: 'first' });
+    // the relay reconnected: a new session, no turn — the hint names the queued compile (one build)
+    const b = await connect({ name: 'claude-code', version: '2' }, { target: agentTarget(s) });
+    const retry = await call(b.client, 'compile_request', { reason: 'first' });
+    expect(retry).toMatchObject({ isError: true, structuredContent: { status: 409, error: NO_TURN, hint: `Compile ${kept.id} the agent requested is on its way — tell the artist it is coming.` } });
+    expect(s.compiles.list()).toHaveLength(1);
+    await b.client.close();
+  });
+
+  it('a retry after a restart: the compile was interrupted — 409, press F5', async () => {
+    const dir = path.join(base, 'retry restart ✨');
+    const first = await startOn(dir);
+    const a = await connect({ name: 'claude-code', version: '2' }, { target: agentTarget(first) });
+    await ui('POST', '/api/agent/message', { text: 'build it' }, first);
+    expect((await ok(a.client, 'wait_for_event', { timeout_s: 5 })).type).toBe('message');
+    await ok(a.client, 'compile_request', {});
+    await a.client.close().catch(() => undefined);
+    await first.close();
+    const second = await startOn(dir);
+    expect(second.compiles.list()[0]).toMatchObject({ state: 'failed', requestedBy: 'agent' });
+    const b = await connect({ name: 'claude-code', version: '2' }, { target: agentTarget(second) });
+    const retry = await call(b.client, 'compile_request', {});
+    expect(retry).toMatchObject({ isError: true, structuredContent: { status: 409, error: NO_TURN, hint: 'Tell the artist to press Compile (F5).' } });
+    await b.client.close();
   });
 });

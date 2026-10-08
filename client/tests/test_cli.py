@@ -18,8 +18,8 @@ hlg = load_client()
 SUBCOMMANDS = [
     ['hello'], ['wait'], ['ask'], ['dialog'], ['dialog-wait'], ['dialog-cancel'], ['notify'], ['status'],
     ['error'], ['errors'], ['errors', 'list'], ['errors', 'clear'], ['log'], ['compile'], ['compile', 'start'],
-    ['compile', 'progress'], ['compile', 'done'], ['compile', 'list'], ['info'], ['project'], ['graphs'],
-    ['nodes'], ['graph'], ['node'], ['validate'], ['events'], ['ping'],
+    ['compile', 'progress'], ['compile', 'done'], ['compile', 'list'], ['compile', 'request'], ['info'], ['project'],
+    ['graphs'], ['nodes'], ['graph'], ['node'], ['validate'], ['events'], ['ping'],
 ]
 
 

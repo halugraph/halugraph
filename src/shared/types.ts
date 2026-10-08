@@ -406,10 +406,18 @@ export interface CompileEvent extends AgentEventBase {
   previewUrl: string;
 }
 
+/**
+ * *(agent compiles)* Where halugraph generated a message's text: `problems` = Problems › Ask the agent to fix,
+ * `review` = the Inspector's Ask the agent with an empty box. Absent = the artist typed it (spec §5.6).
+ */
+export type MessageOrigin = 'problems' | 'review';
+
 export interface MessageEvent extends AgentEventBase {
   type: 'message';
   text: string;
   context?: { graph?: string; nodes?: string[]; nodeType?: string };
+  /** *(agent compiles)* Set when halugraph generated the text; absent = typed by the artist (only then may the agent request a compile). */
+  origin?: MessageOrigin;
 }
 
 export interface AnswerEvent extends AgentEventBase {
@@ -560,6 +568,16 @@ export interface CompileRecord {
   preparingFrom?: string;
   /** *(M2 addendum)* The compile whose `app/` this compile's `app/` was seeded from (see CompileEvent.seededFrom). */
   seededFrom?: string;
+  /**
+   * *(agent compiles)* Who requested it: `agent` = the agent's compile request while it handled the artist's typed
+   * `message` (spec §5.6 "Compiles the agent requests"); absent = the artist (every record before this feature).
+   * A malformed value in `compile.json` is dropped at load, the record kept.
+   */
+  requestedBy?: 'agent';
+  /** *(agent compiles)* The agent's one-line reason (at most 200 characters; only with `requestedBy`). */
+  requestReason?: string;
+  /** *(agent compiles)* The first line of the artist's message the agent handled (at most 120 characters; only with `requestedBy`). */
+  requestMessage?: string;
 }
 
 export interface CommitInfo {

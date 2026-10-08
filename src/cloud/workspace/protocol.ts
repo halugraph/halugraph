@@ -13,7 +13,7 @@ import { isValidBranchName, isValidSlug, LOGIN_RE } from '../../shared/cloudName
 import type { HostedInfo } from '../../shared/types';
 import type { CloudZipPartSize } from '../../shared/cloudApi';
 import { AGENT_FILES_LIMITS, MAX_ZIP_UPLOAD_MB, ZIP_HISTORY_PROBLEMS, ZIP_SKIP_REASONS, asAgentFilesInfo, type ZipHistoryProblem, type ZipSkipReason } from '../../shared/zipRules';
-import type { SupervisorActivity, SupervisorClient, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
+import type { SupervisorActivity, SupervisorClient, SupervisorDiskState, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
 
 export { WORKSPACE_KEY_HEADER, ZIP_CONTENT_TYPE } from '../../shared/cloudApi';
 
@@ -237,6 +237,27 @@ export function asSupervisorUsage(v: unknown): SupervisorUsage | null {
     projects.push({ slug: p.slug, bytes: p.bytes, compilesBytes: p.compilesBytes });
   }
   return { projects, trashBytes: v.trashBytes, measuredAt: v.measuredAt };
+}
+
+/** *(agent compiles)* `PUT /control/disk`'s body and the `disk.json` the project servers read are at most this long. */
+export const MAX_DISK_STATE_BYTES = 4096;
+
+const DISK_LEVELS: readonly unknown[] = ['ok', 'warn', 'critical', 'full'];
+const isBytes = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER;
+
+/**
+ * *(agent compiles, spec §13.5)* A disk state (`SupervisorDiskState`) from untrusted JSON — the gateway's `PUT
+ * /control/disk` body, or the `disk.json` a project server reads (the agent can write that file): `hostLow` a
+ * boolean; the volume part either all null (not measured yet) or a level, two byte counts (finite, 0…2^53) and an ISO
+ * time. → a fresh object with only these five fields, or null.
+ */
+export function asDiskState(v: unknown): SupervisorDiskState | null {
+  if (!isObj(v) || typeof v.hostLow !== 'boolean') return null;
+  if (v.level === null && v.usedBytes === null && v.quotaBytes === null && v.measuredAt === null) {
+    return { level: null, usedBytes: null, quotaBytes: null, hostLow: v.hostLow, measuredAt: null };
+  }
+  if (!DISK_LEVELS.includes(v.level) || !isBytes(v.usedBytes) || !isBytes(v.quotaBytes) || !isIso(v.measuredAt)) return null;
+  return { level: v.level as SupervisorDiskState['level'], usedBytes: v.usedBytes, quotaBytes: v.quotaBytes, hostLow: v.hostLow, measuredAt: v.measuredAt };
 }
 
 const GIT_ERROR_CODES: readonly GitErrorCode[] = ['no-git', 'no-remote', 'no-target', 'detached-head', 'nothing-to-push', 'busy', 'rejected', 'auth-required', 'auth-failed', 'dirty', 'merge-conflict', 'repo-missing', 'not-a-project', 'full', 'timeout', 'failed'];

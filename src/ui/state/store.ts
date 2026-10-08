@@ -26,6 +26,7 @@ import type {
   Diagnostic,
   FileChange,
   GraphDoc,
+  MessageOrigin,
   NodeTypeDef,
   ProjectContext,
   ServerState,
@@ -166,7 +167,11 @@ export interface Store {
   save(message?: string): Promise<SaveResponse>;
   compile(graph?: string): Promise<CompileRecord>;
   cancelCompile(id: string): Promise<void>;
-  sendAgentMessage(text: string, context?: AgentMessageRequest['context']): Promise<void>;
+  /**
+   * Queue a message for the agent. *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated
+   * (Problems › Ask agent to fix, the Inspector's review); none for a text the artist typed (spec §7.2).
+   */
+  sendAgentMessage(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin): Promise<void>;
   answerDialog(id: string, action: string, text?: string): Promise<void>;
   dismissDiagnostic(id: string): Promise<void>;
   clearAgentDiagnostics(): Promise<void>;
@@ -365,6 +370,13 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     members: { name: string; before: GraphDoc; after: GraphDoc }[];
   }
   const linkedSteps = new Map<GraphDoc, LinkedStep>();
+  /**
+   * *(agent compiles, spec §7.6)* Compile ids this tab has seen: an agent compile is announced
+   * (`agentCompileRequested`) at most once, and never for what the page's first server state held.
+   */
+  const knownCompileIds = new Set<string>();
+  /** The next `state` message is the first of a reconnected socket (a resync). */
+  let reconnectState = false;
 
   const store = create<Store>()((set, get) => {
     // ---- internal helpers (closures over set/get) --------------------------
@@ -648,14 +660,43 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       void get().refreshHistory();
     };
 
+    /** The page's first server state (the WebSocket's or GET /api/state): what it holds is old news. */
+    const noteFirstState = (st: ServerState) => {
+      for (const c of Array.isArray(st.compiles) ? st.compiles : []) knownCompileIds.add(c.id);
+    };
+
+    /**
+     * A later `state` (spec §7.6 "after a resync"): the agent compiles it brings that this tab had not seen,
+     * queued or running, are announced while the tab has unsaved edits. A clean tab shows nothing after a
+     * reconnect; a clean tab's ordinary state broadcast leaves an unseen agent compile to its own `compile`
+     * message (the server sends that first, but a `state` built in between must not swallow the toast).
+     */
+    const noteLaterState = (st: ServerState, afterReconnect: boolean): CompileRecord[] => {
+      const announce: CompileRecord[] = [];
+      const dirty = get().isDirty();
+      for (const c of Array.isArray(st.compiles) ? st.compiles : []) {
+        if (knownCompileIds.has(c.id)) continue;
+        const agentActive = c.requestedBy === 'agent' && (c.state === 'queued' || c.state === 'running');
+        if (!agentActive || dirty || afterReconnect) knownCompileIds.add(c.id);
+        if (agentActive && dirty) announce.push(c);
+      }
+      return announce;
+    };
+
     const onWsMessage = (msg: WsMessage) => {
       switch (msg.type) {
-        case 'state':
+        case 'state': {
+          const first = get().server === null;
+          const afterReconnect = reconnectState;
+          reconnectState = false;
           set((s) => ({
             server: msg.state,
             ...(Array.isArray(msg.state.assets) ? { assets: assetRecord(msg.state.assets, s.assets) } : {}),
           }));
+          if (first) noteFirstState(msg.state);
+          else for (const record of noteLaterState(msg.state, afterReconnect)) emitUiEvent('agentCompileRequested', { record, resync: true });
           break;
+        }
         case 'files':
           fileQueue = fileQueue.then(() => handleFileChanges(msg.changes));
           break;
@@ -667,9 +708,15 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           deps.notify(n.message, n.level, { id: n.id, source: n.source, ...(n.title ? { title: n.title } : {}) });
           break;
         }
-        case 'compile':
-          mergeCompile(msg.compile);
+        case 'compile': {
+          const rec = msg.compile;
+          const unseen = !knownCompileIds.has(rec.id);
+          knownCompileIds.add(rec.id);
+          mergeCompile(rec);
+          // *(agent compiles)* a compile the agent just requested (spec §7.6) — never one the artist requested
+          if (unseen && rec.requestedBy === 'agent' && rec.state === 'queued') emitUiEvent('agentCompileRequested', { record: rec, resync: false });
           break;
+        }
       }
     };
 
@@ -686,16 +733,22 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
      * another connection and can be faster: when it already showed this compile, its record is at least as
      * new — keep it. (Merging the answer took a running compile back to "Queued…" while the agent worked.)
      */
-    const addRequestedCompile = (rec: CompileRecord) =>
+    const addRequestedCompile = (rec: CompileRecord) => {
+      knownCompileIds.add(rec.id);
       set((s) => {
         if (!s.server || s.server.compiles.some((c) => c.id === rec.id)) return s;
         return { server: { ...s.server, compiles: [rec, ...s.server.compiles] } };
       });
+    };
 
     const connect = () => {
       if (ws) return;
+      const onReconnect = () => {
+        reconnectState = true; // the new socket's first message is its `state` (spec §7.6 "after a resync")
+        void resync();
+      };
       try {
-        ws = deps.connectWs({ onReconnect: () => void resync(), sessionCheck: sessionEndedByClose });
+        ws = deps.connectWs({ onReconnect, sessionCheck: sessionEndedByClose });
       } catch (e) {
         // No WebSocket (very old browser / blocked): the UI works, just without live updates.
         console.warn('halugraph: live updates unavailable', e);
@@ -742,6 +795,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       if (state.status === 'fulfilled' && state.value && !get().server) {
         const st = state.value;
         set((s) => ({ server: st, ...(Array.isArray(st.assets) && s.assets === null ? { assets: assetRecord(st.assets, null) } : {}) }));
+        noteFirstState(st);
       }
     };
 
@@ -1074,8 +1128,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         await api.cancelCompile(id);
       },
 
-      async sendAgentMessage(text, context) {
-        await api.agentMessage(context ? { text, context } : { text });
+      async sendAgentMessage(text, context, origin) {
+        await api.agentMessage({ text, ...(context ? { context } : {}), ...(origin ? { origin } : {}) });
       },
 
       async answerDialog(id, action, text) {

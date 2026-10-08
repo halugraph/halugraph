@@ -1520,6 +1520,37 @@ describe('assets', () => {
       for (const f of [cafe, photo]) expect(fs.existsSync(path.join(root, f.file))).toBe(true);
     });
 
+    it('(agent compiles) a file held for a compile snapshot: listed → 409 naming the compile, nothing deleted; {} skips it; released → removable again', async () => {
+      const { root, store, git } = await repoProject();
+      const held = await upload(store, 'held.png', 'h');
+      const unused = await upload(store, 'unused.png', 'n');
+      const release = store.holdAssets([held.file], '20261003-142501');
+      const err = await expectStoreError(store.cleanupAssets([unused.file, held.file], git), 409);
+      expect(err.message).toBe(`${held.file} is being copied into compile 20261003-142501`);
+      expect(err.hint).toBe('Try again in a moment.');
+      for (const f of [held, unused]) expect(fs.existsSync(path.join(root, f.file))).toBe(true);
+      expect(await store.cleanupAssets(undefined, git)).toEqual({ removed: [unused.file], commit: null });
+      expect(fs.existsSync(path.join(root, held.file))).toBe(true);
+      release();
+      release(); // idempotent
+      expect(await store.cleanupAssets([held.file], git)).toEqual({ removed: [held.file], commit: null });
+    });
+
+    it('(agent compiles) holds match another Unicode form or case (conservative), stack per compile, and end one by one', async () => {
+      const { store, git } = await repoProject();
+      const cafe = await upload(store, 'café.png', 'c');
+      const releaseA = store.holdAssets([cafe.file.normalize('NFD').toUpperCase().replace('ASSETS/', 'assets/')], '20261003-100000');
+      const releaseB = store.holdAssets([cafe.file], '20261003-100100');
+      const first = await expectStoreError(store.cleanupAssets([cafe.file], git), 409);
+      expect(first.message).toMatch(/^assets\/.* is being copied into compile 20261003-100(000|100)$/);
+      releaseA();
+      const second = await expectStoreError(store.cleanupAssets([cafe.file], git), 409);
+      expect(second.message).toBe(`${cafe.file} is being copied into compile 20261003-100100`);
+      releaseB();
+      expect(store.holdAssets([], '20261003-100200')).toBeTypeOf('function');
+      expect(await store.cleanupAssets([cafe.file], git)).toEqual({ removed: [cafe.file], commit: null });
+    });
+
     it('nothing to clean up → { removed: [], commit: null }', async () => {
       const { store, git } = await repoProject();
       expect(await store.cleanupAssets(undefined, git)).toEqual({ removed: [], commit: null });

@@ -15,7 +15,14 @@
  *     `get_attachment` (MCP image content); with `--ask` an `ask_user` question; with `--error` a
  *     `report_error` on `--error-node`; then it writes a tiny build (`<paths.build>/index.html`: the
  *     heading `Hello over MCP ✨`, the answer and what it saw in the pictures) and calls `compile_done`.
- *   - `message`: `notify "fake MCP agent got: <text>"`.
+ *   - `message`: `notify "fake MCP agent got: <text>"`. *(agent compiles)* With `--compile-on-message` it does what
+ *     AGENTS.md says for a message that asks for a compile (spec §5.6 “Compiles the agent requests”): `set_status`
+ *     busy, edit the named graph's YAML (the message's `context.graph`, else `--compile-graph`, else the main graph
+ *     from `project_info`: its top-level `description` becomes `Edited by the fake MCP agent: <the message's first
+ *     line>`), `validate` that graph, `compile_request` (`reason` = `--compile-reason`; `graph` only when one was
+ *     named), then `notify` — `Requested compile <id>: <reason>`, or for a refusal `Could not request a compile:
+ *     <error> — <hint>` (level warning) —, `set_status` Ready, and waits again: the compile event then comes from a
+ *     later `wait_for_event` and is handled as above.
  *   - `answer` / `cancel`: noted. `timeout`: wait again.
  *   - `shutdown`: `--on-shutdown resume` (default) waits until the relay announces halugraph is back
  *     (`notifications/tools/list_changed`; the client re-lists the tools), says `hello` again (like an agent
@@ -47,6 +54,10 @@
  *                          its positional placeholder (`{"compile_id": "$1"}`) — before `hello` and again between the
  *                          first two waits, as OpenCode's TUI reads its commands (spec §6.5 placeholder arguments)
  *   --no-hello-name        `hello {}` without a name: the server names the agent from `clientInfo` (OpenCode → "OpenCode")
+ *   --compile-on-message   *(agent compiles)* every `message` is handled as one that asks for a compile (see above)
+ *   --compile-reason R     the `reason` of those requests [default "Edited the graph as asked ✨"]
+ *   --compile-graph G      the graph to edit and request when the message names none [default: the main graph, and
+ *                          the request leaves `graph` out — like F5]
  *   --on-shutdown resume|exit   what a `shutdown` event does [default resume]
  *   --max-events N         stop after handling N events (timeouts not counted) [default: never]
  *   --log FILE             also append the JSON lines to FILE [HLG_MCP_AGENT_LOG]
@@ -58,7 +69,9 @@
  * `firstLine`, `text`), `late-cancel` (`tool`, `requestId`, `afterMs`: since its answer),
  * `event`, `called` (every tool call: tool, arguments, `structuredContent`, `isError`, and for images
  * `images: [{mimeType, bytes, sha256}]`), `call-error` (a JSON-RPC error: code, message), `progress`,
- * `list_changed`, `build` (the file written; `extras` with --build-extras), `probe` (--probe-previews: `which`
+ * `list_changed`, *(agent compiles)* `edit` (`graph`, `file`, `description`: the YAML edit of --compile-on-message) and
+ * `requested` (`compileId` and `replaced`, or `refused` with `status`, `error`, `hint`),
+ * `build` (the file written; `extras` with --build-extras), `probe` (--probe-previews: `which`
  * `local` / `public`, `url`, `status`, `location`, `body` — at most 4000 characters —, or `skipped` / `error`),
  * `stopping` (reason) and `exit` (code). The relay's stderr is
  * passed through to stderr with a `relay: ` prefix. Specs parse the lines (`mcp-agent-driver.ts`).
@@ -72,7 +85,7 @@
  * repository's node_modules — run it from where it is, never copied elsewhere.
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -89,6 +102,8 @@ const NOT_RUNNING = -32000;
 const LONG_CALL_MS = 3_700_000;
 /** *(OpenCode)* How long after a tool call's answer OpenCode sends its late `notifications/cancelled` (measured ~0.3 s). */
 const LATE_CANCEL_MS = 300;
+/** *(agent compiles)* The `reason` of `--compile-on-message`'s requests unless `--compile-reason` says otherwise. */
+const DEFAULT_COMPILE_REASON = 'Edited the graph as asked ✨';
 
 // ---------------------------------------------------------------------------------------------------------
 // options
@@ -120,6 +135,9 @@ function parseArgs(argv, env) {
     lateCancel: false,
     placeholderPrompts: false,
     helloName: true,
+    compileOnMessage: false,
+    compileReason: DEFAULT_COMPILE_REASON,
+    compileGraph: undefined,
     onShutdown: 'resume',
     maxEvents: Infinity,
     log: env.HLG_MCP_AGENT_LOG || undefined,
@@ -196,6 +214,16 @@ function parseArgs(argv, env) {
       case '--no-hello-name':
         o.helloName = false;
         break;
+      case '--compile-on-message':
+        o.compileOnMessage = true;
+        break;
+      case '--compile-reason':
+        o.compileReason = value();
+        break;
+      case '--compile-graph':
+        o.compileGraph = value();
+        if (!o.compileGraph.trim()) usage('--compile-graph must not be blank');
+        break;
       case '--on-shutdown':
         o.onShutdown = value();
         if (o.onShutdown !== 'resume' && o.onShutdown !== 'exit') usage(`--on-shutdown must be resume or exit, got "${o.onShutdown}"`);
@@ -212,6 +240,7 @@ function parseArgs(argv, env) {
   }
   if (!o.name.trim()) usage('--name must not be blank');
   if (!o.ask && (o.askTitle !== undefined || o.choices.length)) usage('--ask-title / --choice need --ask');
+  if (!o.compileOnMessage && (o.compileReason !== DEFAULT_COMPILE_REASON || o.compileGraph !== undefined)) usage('--compile-reason / --compile-graph need --compile-on-message');
   o.root = resolve(o.root);
   return o;
 }
@@ -459,6 +488,58 @@ async function handleCompile(event) {
   if (opts.probePreviews) await probePreviews();
 }
 
+/** The first non-blank line of a message, trimmed (what the YAML edit quotes). */
+function firstLine(text) {
+  return (
+    String(text ?? '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l) ?? ''
+  );
+}
+
+/**
+ * *(agent compiles)* `--compile-on-message`: the edit of a message that asks for a compile — the graph's top-level
+ * `description` line becomes `Edited by the fake MCP agent: <first line>` (inserted first when the file has none). A
+ * double-quoted JSON string is a valid YAML scalar, so the file stays valid.
+ */
+function editGraphYaml(graph, text) {
+  const file = join(opts.root, 'graphs', ...`${graph}.yml`.split('/'));
+  const description = `Edited by the fake MCP agent: ${firstLine(text)}`;
+  const line = `description: ${JSON.stringify(description)}`;
+  const before = readFileSync(file, 'utf8');
+  const after = /^description:.*$/m.test(before) ? before.replace(/^description:.*$/m, line) : `${line}\n${before}`;
+  writeFileSync(file, after);
+  out('edit', { graph, file, description });
+}
+
+/**
+ * *(agent compiles)* A message that asks for a compile, as AGENTS.md says it (spec §5.6): busy → edit the named graph
+ * → `validate` → `compile_request` (its compile event comes from a later wait) → `notify` → Ready.
+ */
+async function handleMessageWithCompile(event) {
+  const named = typeof event.context?.graph === 'string' && event.context.graph ? event.context.graph : opts.compileGraph;
+  let graph = named;
+  if (graph === undefined) {
+    const info = sc(await call('project_info'));
+    graph = typeof info.hlg?.main === 'string' && info.hlg.main ? info.hlg.main : 'main';
+  }
+  await call('set_status', { key: 'agent', text: `Editing ${graph} ✨`, state: 'busy' });
+  editGraphYaml(graph, event.text);
+  await call('validate', { graph });
+  const result = await call('compile_request', { reason: opts.compileReason, ...(named !== undefined ? { graph: named } : {}) });
+  const answer = sc(result);
+  if (result.isError) {
+    out('requested', { refused: true, status: answer.status ?? null, error: answer.error ?? null, hint: answer.hint ?? null });
+    await call('notify', { message: `Could not request a compile: ${answer.error ?? 'refused'}${answer.hint ? ` — ${answer.hint}` : ''}`, level: 'warning' });
+  } else {
+    const id = answer.compile?.id;
+    out('requested', { compileId: id ?? null, replaced: answer.replaced ?? [] });
+    await call('notify', { message: `Requested compile ${id}: ${opts.compileReason}`, level: 'info' });
+  }
+  await call('set_status', { key: 'agent', text: 'Ready', state: 'idle' });
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // --build-extras: what a real build has besides its page (cloud-preview.spec.ts)
 // ---------------------------------------------------------------------------------------------------------
@@ -602,7 +683,8 @@ async function main() {
         await handleCompile(event);
         break;
       case 'message':
-        await call('notify', { message: `fake MCP agent got: ${event.text}`, level: 'success' });
+        if (opts.compileOnMessage) await handleMessageWithCompile(event);
+        else await call('notify', { message: `fake MCP agent got: ${event.text}`, level: 'success' });
         break;
       case 'shutdown':
         if (opts.onShutdown === 'exit') {

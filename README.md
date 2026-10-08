@@ -66,7 +66,10 @@ agent replaces the compiler.
 * **Compile** (F5) — the agent, running in the project folder, turns the graph into a Vite + TypeScript
   app; follow it in the status bar, Compiles and Agent panels, answer its questions in the UI, and see
   its findings in Problems. Each compile starts from a copy of the previous app (libraries included), so
-  the agent only rewrites what changed; old compiles can be deleted from the Compiles panel.
+  the agent only rewrites what changed; old compiles can be deleted from the Compiles panel. Or ask the agent
+  to change something **and compile** ("add a reverb after the filter and compile"): it edits the graph and
+  requests the compile itself — only when a message you typed asks for one — and a toast shows the request
+  with **Cancel compile**.
 * **Try** the result in the Preview panel (phone / tablet / desktop sizes) or its own browser tab.
   Generated apps run on their own origin, so they cannot reach the halugraph API.
 * **Push** your project to GitHub (or any git remote) with the Push button; a rejected push offers Pull

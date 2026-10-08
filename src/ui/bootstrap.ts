@@ -4,12 +4,14 @@
  * load the project + connect the WebSocket, warn before leaving with unsaved changes, and expose a
  * debug/e2e handle on `window.__halugraph`. *(M7)* Also: cloud mode (storage scope cap, usage polling once the
  * project is hosted — `cloud/install.ts`) and the push state (`git/state.ts` `installGitTracking`). *(Publishing)* The
- * handle carries the Publish store (`cloud/publish.ts`), so screenshots and e2e can stage the dialog.
+ * handle carries the Publish store (`cloud/publish.ts`), so screenshots and e2e can stage the dialog. *(agent compiles)*
+ * The toasts of a compile the agent requested (`commands/agentCompiles.ts`, spec §7.6).
  */
 import { installCloud } from './cloud/install';
 import { usePublish } from './cloud/publish';
 import { useCloudSession } from './cloud/session';
 import { useCloudMe } from './cloud/usage';
+import { installAgentCompileToasts } from './commands/agentCompiles';
 import { registerBuiltinCommands } from './commands/builtin';
 import { installGitTracking, useGit } from './git/state';
 import { installGlobalKeybindings } from './commands/keybindings';
@@ -60,12 +62,15 @@ export function bootstrap(opts: BootstrapOptions = {}): () => void {
   // The Agent timeline's "You answered …" history must see every dialog that closes, also while
   // neither the Agent nor the Welcome panel is mounted.
   ensureDialogTracking();
+  // a compile the agent requested: a toast in every tab (info, or a lasting warning with unsaved edits)
+  const offAgentCompiles = installAgentCompileToasts();
   const offCloud = opts.init !== false ? installCloud() : () => {};
   const offGit = opts.init !== false ? installGitTracking() : () => {};
   if (opts.init !== false) void useStore.getState().init();
   return () => {
     offCloud();
     offGit();
+    offAgentCompiles();
     offCommands();
     offKeys();
     window.removeEventListener('beforeunload', onBeforeUnload);

@@ -507,6 +507,9 @@ class TimeoutPropagationTest(unittest.TestCase):
         (['wait', '--timeout', '99999'], 3630),   # the server caps waits at 3600 s; so does the client
         (['wait', '--timeout', '1e300'], 3630),
         (['dialog-wait', 'd1', '--timeout', '4000'], 3630),
+        (['compile', 'request'], 100),            # (agent compiles) it may wait for a running save or pull
+        (['compile', 'request', '--graph', 'synth', '--reason', 'Made the title pink'], 100),
+        (['compile', 'list'], 30),
     ]
 
     def test_socket_timeout_is_requested_timeout_plus_30_over_tcp(self):

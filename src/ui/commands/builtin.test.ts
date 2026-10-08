@@ -2,7 +2,7 @@ import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
-import { compileGraph, normalizeEntityInput, registerBuiltinCommands, sendToAgent, suggestName } from './builtin';
+import { compileGraph, confirmOverwrite, normalizeEntityInput, registerBuiltinCommands, sendToAgent, suggestName } from './builtin';
 import { DIVIDER, MENUS, MENU_CHECKS } from './menus';
 import { AUTO_COLLAPSE_STORAGE_KEY, resetBottomPanelForTests, useBottomPanel } from '../layout/autoCollapse';
 import { resetTerminalsForTests, useTerminalUi } from '../terminal/terminals';
@@ -585,6 +585,32 @@ describe('builtin commands', () => {
       });
       await expect(sendToAgent('hi')).rejects.toThrow('git commit failed');
       expect(sendAgentMessage).not.toHaveBeenCalled();
+    });
+
+    it('(agent compiles) passes the origin of a generated message; a typed message has none (spec §7.2)', async () => {
+      const sendAgentMessage = vi.fn(async () => {});
+      useStore.setState({ graphs: {}, nodeTypes: {}, sendAgentMessage });
+      expect(await sendToAgent('Please fix these problems', { graph: 'main' }, 'problems')).toBe(true);
+      expect(sendAgentMessage).toHaveBeenLastCalledWith('Please fix these problems', { graph: 'main' }, 'problems');
+      expect(await sendToAgent('Please review node "osc1"', { graph: 'main', nodes: ['osc1'] }, 'review')).toBe(true);
+      expect(sendAgentMessage).toHaveBeenLastCalledWith('Please review node "osc1"', { graph: 'main', nodes: ['osc1'] }, 'review');
+      // typed: exactly two arguments, so the server never sees an origin
+      expect(await sendToAgent('make it pink and compile', { graph: 'main' })).toBe(true);
+      expect(sendAgentMessage).toHaveBeenLastCalledWith('make it pink and compile', { graph: 'main' });
+    });
+
+    it('(agent compiles) confirmOverwrite is the shared Overwrite / Cancel question (exported for Save and compile again)', async () => {
+      dirtyMain();
+      expect(await confirmOverwrite()).toBe(true); // no conflict: nothing to ask
+      useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, conflict: true } } }));
+      let p = confirmOverwrite();
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+      expect(useUi.getState().localDialogs[0].markdown).toContain('graph `main`');
+      await answerNextDialog('Cancel');
+      expect(await p).toBe(false);
+      p = confirmOverwrite();
+      await answerNextDialog('Overwrite');
+      expect(await p).toBe(true);
     });
 
     it('the agent.message command saves first too', async () => {

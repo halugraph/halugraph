@@ -37,6 +37,10 @@
  *   routed back to the local server (`GET /api/agents/available` gains an `agentFiles` record), so the File menu's
  *   Download project as .zip…, its dialog (ready; the gateway's refusals 409 `busy` and 429; agent files) and the
  *   launcher's agent-files note render as on halugraph.com.
+ * - *(agent compiles, spec §7.5, §7.6)* **`agent-compile`**: the agent (the python client) gets a typed message, then
+ *   `compile request`s: the info toast, the Agent chip and its tooltip, the card queued and built;
+ *   **`agent-compile-dirty`** (minimal, separate): unsaved edits in the window → the warning that stays, then the
+ *   warning changed in place once the compile was built without them.
  * - *(installers, spec §14.2, §14.7, §7.7)* **`welcome-missing`** answers `GET /api/dependencies` with a report of this
  *   OS where Git is missing, Python too old and no agent found (the Missing on this computer card); **`welcome-installed`**
  *   sets `ProjectInfo.install` in the store (an installed copy whose `current` moved on: the footer and the update
@@ -900,6 +904,67 @@ const SCENES = [
       await s.page.setViewportSize(vp);
     },
   },
+  // ---- (agent compiles, spec §7.5, §7.6) a compile the agent requested while it handled the artist's typed message:
+  // the info toast, the Agent chip (Compiles and the card) with its tooltip, the card once built
+  {
+    name: 'agent-compile',
+    async run(s) {
+      await s.open();
+      await s.openGraph('main');
+      await s.agentTurn('Make the title pink and compile ✨', { graph: 'main' });
+      const req = await s.client(['compile', 'request', '--reason', 'Made the title pink']);
+      const id = req.json.compile.id;
+      const toast = s.page.getByRole('status').filter({ hasText: 'The agent requested a compile of "main"' });
+      await toast.waitFor({ timeout: 8000 });
+      await toast.hover(); // hovering pauses the auto-hide while the pictures are taken
+      await s.settle(300);
+      await s.shot('toast');
+      await s.elementShot(toast, 'toast-only');
+      await s.page.mouse.move(0, 0);
+      await s.showPanel('compiles');
+      await s.panel('compiles').getByTestId('compile-by-agent').first().hover();
+      await s.page.getByRole('tooltip').waitFor({ timeout: 3000 }).catch(() => {});
+      await s.settle(300);
+      await s.panelShot('compiles', 'chip-tooltip');
+      await s.page.mouse.move(0, 0);
+      await s.showPanel('agent');
+      await s.panel('agent').locator(`[data-testid="timeline-compile"][data-compile-id="${id}"]`).waitFor({ timeout: 5000 }).catch(() => {});
+      await s.settle(400);
+      await s.panelShot('agent', 'card-queued');
+      await s.agentBuilds(id, 'pink title, same glow');
+      await s.settle(600);
+      await s.panelShot('agent', 'card-built');
+    },
+  },
+  {
+    // a minimal separate scene: the window has unsaved edits when the agent requests its compile — the warning that
+    // stays, then the same warning, changed in place, once the compile was built without those edits
+    name: 'agent-compile-dirty',
+    async run(s) {
+      await s.open();
+      await s.openGraph('examples/synth');
+      await s.agentTurn('Add a reverb after the filter and compile');
+      // the artist goes on editing while the agent works (not saved)
+      await s.hlg((hlg) => {
+        const st = hlg.store.getState();
+        st.updateGraph('examples/synth', (doc) => ({ ...doc, description: `${doc.description} (louder)` }));
+        st.setHlg({ description: 'A neon synth, now with reverb' });
+      });
+      const req = await s.client(['compile', 'request', '--reason', 'Added a reverb after the filter']);
+      const id = req.json.compile.id;
+      const warning = s.page.getByRole('status').filter({ hasText: `Compile ${id} leaves out your unsaved changes` });
+      await warning.waitFor({ timeout: 8000 });
+      await s.settle(300);
+      await s.shot('warning');
+      await s.elementShot(warning, 'warning-only');
+      await s.agentBuilds(id, 'reverb after the filter');
+      const ended = s.page.getByRole('status').filter({ hasText: `Compile ${id} was built without your unsaved changes` });
+      await ended.waitFor({ timeout: 8000 });
+      await s.settle(300);
+      await s.shot('ended');
+      await s.elementShot(ended, 'ended-only');
+    },
+  },
   {
     name: 'conflict',
     async run(s) {
@@ -1514,6 +1579,34 @@ function makeScene({ page, hlgp, world, dir, index, name, errors, written }) {
       mkdirSync(build, { recursive: true });
       writeFileSync(join(build, 'index.html'), BUILD_HTML);
       await s.client(['compile', 'done', id, '--summary', 'button + label']);
+    },
+    /**
+     * *(agent compiles)* The artist's typed message reaches the agent, so its turn begins (spec §5.6): `hello`, the
+     * message (as the Agent panel sends it), then `wait` until the agent has that message.
+     */
+    async agentTurn(text, context) {
+      await s.client(['hello', '--name', 'Claude Code']);
+      await hlgp.api.post('/api/agent/message', context ? { text, context } : { text });
+      for (let i = 0; i < 10; i++) {
+        const got = await s.client(['wait', '--timeout', '5'], { timeoutMs: 20_000 });
+        if (got.json?.type === 'message' && got.json.text === text) return;
+      }
+      throw new Error(`the agent never got the message "${text}"`);
+    },
+    /** *(agent compiles)* The agent handles compile `id` once its event comes (a later wait): start, progress, a build, done. */
+    async agentBuilds(id, summary) {
+      for (let i = 0; i < 10; i++) {
+        const got = await s.client(['wait', '--timeout', '10'], { timeoutMs: 30_000 });
+        if (got.json?.type !== 'compile' || got.json.compileId !== id) continue;
+        await s.client(['compile', 'start', id]);
+        await s.client(['compile', 'progress', id, 'Generating modules', '--progress', '0.6']);
+        const build = join(hlgp.root, got.json.paths.build);
+        mkdirSync(build, { recursive: true });
+        writeFileSync(join(build, 'index.html'), BUILD_HTML);
+        await s.client(['compile', 'done', id, '--summary', summary]);
+        return;
+      }
+      throw new Error(`the agent never got compile ${id}`);
     },
     /** Whole window. */
     async shot(label) {

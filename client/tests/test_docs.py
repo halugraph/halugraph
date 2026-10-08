@@ -155,6 +155,73 @@ class DocTest(unittest.TestCase):
         self.assertEqual(set(entry), {'id', 'level', 'text', 'source', 'createdAt', 'compileId'})
         self.assertEqual(entry['source'], 'agent')
 
+    def test_compile_request_section(self):
+        # (agent compiles, spec §6.1 / §5.6) when to request, what comes back, what to do next and what each failure means
+        import json
+        self.assertIn('### `compile request` — ask halugraph for a compile', DOC_TEXT)
+        section = command_sections()['compile request']
+        flat = ' '.join(section.split())
+        for needle in ('POST /api/compile/request', '`--graph`', '`--reason`', 'a `message` the user typed',
+                       'never on your own', 'when in doubt, not', 'Run `validate` first',
+                       'not "build me a node", which means make one',
+                       'fix the errors your change caused (leave warnings you were not asked about; the compile reports them)',
+                       'status agent "Ready" --state idle', 'process/compile.md', '(`replaced`)', 'Nothing is committed',
+                       '`"status": 400`', 'no `"status"` (timed out)', '`compile list`', '`409`', '`429`', '`507`',
+                       'Exit 3', 'AGENTS.md §9'):
+            self.assertIn(needle, flat)
+        self.assertNotIn('no connection', flat)  # a dropped connection exits 3, never 2 (spec §6.1)
+        blocks = re.findall(r'```json\n(.*?)```', section, re.S)
+        self.assertEqual(len(blocks), 1)
+        answer = json.loads(blocks[0])
+        self.assertEqual(set(answer), {'compile', 'instructions', 'replaced'})
+        self.assertEqual(answer['compile']['requestedBy'], 'agent')
+        self.assertEqual(answer['compile']['state'], 'queued')
+        self.assertIn(answer['replaced'][0], answer['instructions'])
+        # the command table links it, and the compile event names both ways a compile starts
+        self.assertIn('| [`compile request`](#compile-request--ask-halugraph-for-a-compile) | POST /api/compile/request |',
+                      DOC_TEXT)
+        event = command_sections()['compile']
+        self.assertTrue(event.startswith('#### `compile`'), event[:40])
+        self.assertIn('The user pressed Compile, or you requested the compile with `compile request`.', event)
+
+    def test_timeouts_paragraph_names_every_socket_timeout(self):
+        # (agent compiles, spec §6.1) compile request has its own socket timeout, and it ends before the 2-minute default
+        # of Claude Code's and OpenCode's shell tools: no 600000 ms for it, unlike the waits
+        match = re.search(r'^\*\*Timeouts\.\*\*(.*?)\n\n', DOC_TEXT, re.S | re.M)
+        self.assertIsNotNone(match)
+        flat = ' '.join(match.group(1).split())
+        self.assertIn('Ordinary requests time out after %d s.' % hlg.DEFAULT_TIMEOUT, flat)
+        self.assertIn('`wait`, `ask`, `dialog` and `dialog-wait` use the requested wait time plus %d s'
+                      % hlg.TIMEOUT_MARGIN, flat)
+        self.assertIn('`compile request` waits up to %d s (halugraph may first wait for a running save or pull)'
+                      % hlg.COMPILE_REQUEST_TIMEOUT, flat)
+        self.assertIn('2-minute', flat)
+        self.assertIn('exits 2', flat)
+        # a tool with a shorter limit is told how long compile request may take
+        waiting = DOC_TEXT[DOC_TEXT.index('**Waiting, per agent:**'):DOC_TEXT.index('## Connection and project discovery')]
+        other = [line for line in waiting.splitlines() if line.startswith('| other tools |')]
+        self.assertEqual(len(other), 1)
+        self.assertIn('`compile request` takes up to %d s' % hlg.COMPILE_REQUEST_TIMEOUT, other[0])
+
+    def test_message_event_documents_origin(self):
+        # (agent compiles, spec §6.2 / §5.4) a message halugraph generated carries origin; never compile request for it
+        import json
+        event = command_sections()['message']
+        self.assertTrue(event.startswith('#### `message`'), event[:40])
+        flat = ' '.join(event.split())
+        for needle in ('`origin`', '`"problems"`', '`"review"`', 'Problems › Ask agent to fix', "the Inspector's review",
+                       'never `compile request`', 'a message the user typed', 'asks for a compile or a build of the app',
+                       '[`compile request`](#compile-request--ask-halugraph-for-a-compile)'):
+            self.assertIn(needle, flat)
+        blocks = [json.loads(b) for b in re.findall(r'```json\n(.*?)```', event, re.S)]
+        self.assertEqual(len(blocks), 2)
+        typed, generated = blocks
+        self.assertNotIn('origin', typed)          # the user typed it: no origin
+        self.assertEqual(generated['origin'], 'problems')
+        for example in blocks:
+            self.assertEqual(example['type'], 'message')
+            self.assertLessEqual(set(example), {'id', 'type', 'createdAt', 'instructions', 'text', 'context', 'origin'})
+
     def test_every_doc_example_is_a_valid_command_line(self):
         # the reverse direction of the checks above: a documented invocation must parse with the real parser
         examples = doc_examples()
@@ -180,6 +247,31 @@ class DocTest(unittest.TestCase):
                 except hlg.ClientError as exc:
                     self.fail('--help example does not parse: %s\n  %s' % (line, exc.error))
         self.assertGreater(count, 30)
+
+    def test_compile_request_examples_name_a_seeded_graph_with_an_app_node(self):
+        # (agent compiles) an agent copies these: a `--graph` a new project lacks answers 400 "unknown graph", and
+        # `--graph` names a graph with an App node (spec §6.1)
+        graphs = os.path.join(TOOLS_DIR, '..', 'graphs')
+        help_lines = []
+        for parser in all_parsers():
+            for line in (parser.epilog or '').splitlines():
+                line = line.strip()
+                if line.startswith(hlg.PROG + ' ') and '<command>' not in line:
+                    help_lines.append(line[len(hlg.PROG) + 1:])
+        for where, lines in (('doc', doc_examples()), ('--help', help_lines)):
+            named = []
+            for line in lines:
+                args = hlg.build_parser(out=io.StringIO()).parse_args(shlex.split(line, comments=True))
+                if getattr(args, 'compile_command', None) != 'request' or args.graph is None:
+                    continue
+                named.append(args.graph)
+                path = os.path.join(graphs, *args.graph.split('/')) + '.yml'
+                self.assertTrue(os.path.isfile(path),
+                                '%s example names a graph a new project lacks: %s' % (where, line))
+                with open(path, encoding='utf-8') as f:
+                    self.assertTrue(re.search(r'(?m)^\s*type: output\s*$', f.read()),
+                                    '%s example: no App node in %s' % (where, line))
+            self.assertTrue(named, 'no %s example of compile request --graph' % where)
 
     def test_help_sends_the_agent_to_the_long_reference_only_for_details(self):
         # AGENTS.md §8 names the everyday commands and (manual split) process/client.md has their flags; the ~35 KB

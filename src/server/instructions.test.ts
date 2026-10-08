@@ -20,6 +20,7 @@ import {
   answerInstructions,
   cancelInstructions,
   compileInstructions,
+  compileRequestedInstructions,
   formatDiagnostic,
   formatDiagnosticList,
   helloInstructions,
@@ -269,11 +270,14 @@ describe('other event instructions', () => {
     expect(withText).toContain('and wrote: "looks good"');
   });
 
-  it('(Agent says) message step 4: notify for a short reply, a dialog — shown as "Agent says" — for what they must read now', () => {
+  it('(Agent says) message reply step: notify for a short reply, a dialog — shown as "Agent says" — for what they must read now', () => {
     for (const dialect of ['cli', 'mcp'] as const) {
-      const step4 = messageInstructions({ text: 'x' }, { dialect }).split('\n').find((l) => l.startsWith('4. '))!;
-      const w = dialect === 'mcp' ? { notify: 'notify {"message":"<answer>"}', dialog: 'show_dialog {"title":"<title>","markdown":"<details>"}' } : { notify: `${CLIENT} notify "<answer>"`, dialog: `${CLIENT} dialog --title "<title>" --markdown "<details>"` };
-      expect(step4).toBe(`4. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.`);
+      // *(agent compiles)* found by its content: the compile step 4 moved it to step 5
+      for (const opts of [{ dialect }, { dialect, clientCanRequest: false }]) {
+        const reply = messageInstructions({ text: 'x', origin: 'review' }, opts).split('\n').find((l) => / Reply briefly with /.test(l))!;
+        const w = dialect === 'mcp' ? { notify: 'notify {"message":"<answer>"}', dialog: 'show_dialog {"title":"<title>","markdown":"<details>"}' } : { notify: `${CLIENT} notify "<answer>"`, dialog: `${CLIENT} dialog --title "<title>" --markdown "<details>"` };
+        expect(reply).toBe(`5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.`);
+      }
     }
   });
 
@@ -541,7 +545,8 @@ describe('(M6) the mcp dialect: the same steps, named as MCP tool calls', () => 
 
   it('message / answer / cancel / timeout / shutdown / hello in the mcp dialect', () => {
     const message = messageInstructions({ text: 'x' }, { dialect: 'mcp' });
-    expect(mcpCallsIn(message).map((c) => c.tool)).toEqual(['set_status', 'ask_user', 'notify', 'show_dialog', 'set_status']);
+    // *(agent compiles)* step 4: validate the graph, then compile_request
+    expect(mcpCallsIn(message).map((c) => c.tool)).toEqual(['set_status', 'ask_user', 'validate', 'compile_request', 'notify', 'show_dialog', 'set_status']);
     expect(message).toContain('check with validate.');
     expect(message).toContain('(add "choices": ["<label>", …] for buttons)');
     expect(answerInstructions({ dialogId: 'd', title: 't', action: 'a' }, { dialect: 'mcp' })).toContain('ask_user / show_dialog call had stopped waiting');
@@ -1255,5 +1260,120 @@ describe('fan-out and test speed: the compile text carries both guidelines', () 
     const project: ProjectInfo = { root: '/r', hlg: { halugraph: '0.1.0', name: 'P', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
     for (const dialect of ['cli', 'mcp'] as const) expect(helloInstructions({ project, pendingEvents: 0, dialect })).not.toMatch(/subagent|hlg-quality/);
     expect(mcpServerInstructions({ projectName: 'P' })).not.toMatch(/subagent|hlg-quality/);
+  });
+});
+
+describe('(agent compiles) the message text gains step 4; the answer to a request (spec §6.2)', () => {
+  const ALLOWED_HEAD =
+    '4. halugraph accepts compile requests from you. Request one only if the message asks for a compile or a build of the app — "…and compile", "build it", "F5", "run it so I can try it", in any language (not "build me a node", which means make one). Asking for a change is not asking for a compile; when in doubt, don\'t, and say they can press Compile (F5).';
+  const STEP4 = {
+    cli: `${ALLOWED_HEAD} Once ${CLIENT} validate --graph <name> shows no error your change caused (leave warnings you were not asked about; the compile reports them): ${CLIENT} compile request --reason "<what you changed, in a few words>" — that compiles the main graph, like F5; add --graph <name> only for another graph the user named that has an App node. It only queues the compile: its compile event comes from a later ${CLIENT} wait. If it fails: exit 2 with "status" 400 → fix the call as the hint says and request again; exit 2 without "status" (timed out) → request once more (a second request replaces the first), then check with ${CLIENT} compile list; 409, 429 or 507 → tell the user what the hint says.`,
+    mcp: `${ALLOWED_HEAD} Once validate {"graph":"<name>"} shows no error your change caused (leave warnings you were not asked about; the compile reports them): compile_request {"reason":"<what you changed, in a few words>"} — that compiles the main graph, like F5; add "graph" only for another graph the user named that has an App node. It only queues the compile: its compile event comes from a later wait_for_event. If it fails: status 400 → fix the call as the hint says and request again; error -32000 (the connection to halugraph dropped) → do not request again (the new connection has no turn): check with list_compiles, and if no compile the agent requested is queued or running, tell the user to press Compile (F5); status 409, 429 or 507 → tell the user what the hint says.`,
+  };
+  const OLD_MANUAL = " This project's AGENTS.md was written before halugraph accepted compile requests: its line about Compile (F5) predates this step.";
+  const OLD_CLIENT = "4. If the message asks for a compile or a build: this project's halugraph-client cannot request one (it predates compile requests) — when you have done the rest, tell the user to press Compile (F5).";
+  const GENERATED = {
+    problems: '4. halugraph generated this message (Problems › Ask agent to fix); the user did not type it, so do not request a compile — when you are done, they can press Compile (F5).',
+    review: '4. halugraph generated this message (Inspector › Ask the agent (a review)); the user did not type it, so do not request a compile — when you are done, they can press Compile (F5).',
+  };
+  const SAY_REQUESTED = ' If you requested a compile, say so with its id — halugraph has already shown the user the request.';
+  const reply = (dialect: 'cli' | 'mcp') =>
+    dialect === 'mcp'
+      ? '5. Reply briefly with notify {"message":"<answer>"} (a toast), or with show_dialog {"title":"<title>","markdown":"<details>"} (shown as "Agent says") for a longer answer or anything they must read now.'
+      : `5. Reply briefly with ${CLIENT} notify "<answer>" (a toast), or with ${CLIENT} dialog --title "<title>" --markdown "<details>" (shown as "Agent says") for a longer answer or anything they must read now.`;
+  const last = (dialect: 'cli' | 'mcp') => (dialect === 'mcp' ? '6. set_status {"key":"agent","text":"Ready","state":"idle"}, then call wait_for_event again.' : `6. ${CLIENT} status agent "Ready" --state idle, then call ${CLIENT} wait again.`);
+  /** Steps 4–6 of a message text. */
+  const tail = (text: string) => text.split('\n').filter((l) => /^[456]\. /.test(l));
+
+  it('a typed message, a client that can request (the default; MCP: always): the capability, the reply says the id, Ready + wait is step 6', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const opts of [{ dialect }, { dialect, clientCanRequest: true, manualKnowsRequests: true }]) {
+        expect(tail(messageInstructions({ text: 'make the title pink and compile' }, opts)), dialect).toEqual([STEP4[dialect], reply(dialect) + SAY_REQUESTED, last(dialect)]);
+      }
+    }
+    // MCP agents get the tool from the server: an old client file changes nothing for them
+    expect(tail(messageInstructions({ text: 'x' }, { dialect: 'mcp', clientCanRequest: false }))[0]).toBe(STEP4.mcp);
+  });
+
+  it('a project whose AGENTS.md predates compile requests: the capability plus one factual sentence (both dialects)', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      expect(tail(messageInstructions({ text: 'x' }, { dialect, manualKnowsRequests: false })), dialect).toEqual([STEP4[dialect] + OLD_MANUAL, reply(dialect) + SAY_REQUESTED, last(dialect)]);
+    }
+  });
+
+  it('a command-line project whose client predates compile requests: press F5, no doomed call (also with an old manual)', () => {
+    for (const manualKnowsRequests of [true, false]) {
+      const text = messageInstructions({ text: 'x' }, { clientCanRequest: false, manualKnowsRequests });
+      expect(tail(text)).toEqual([OLD_CLIENT, reply('cli'), last('cli')]);
+      expect(text).not.toContain(`${CLIENT} compile request`);
+    }
+  });
+
+  it('a generated message (both origins, both dialects): do not request; no "say the id" sentence', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      for (const origin of ['problems', 'review'] as const) {
+        const text = messageInstructions({ text: 'Fix these problems: …', origin }, { dialect, manualKnowsRequests: false, clientCanRequest: false });
+        expect(tail(text), `${dialect} ${origin}`).toEqual([GENERATED[origin], reply(dialect), last(dialect)]);
+        expect(text).not.toMatch(/compile request |compile_request/);
+      }
+    }
+  });
+
+  it('the rest of the message text is unchanged: the quote, the context, steps 1–3 and the opening line', () => {
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const text = messageInstructions({ text: 'louder\nplease', context: { graph: 'main', nodes: ['a'] } }, { dialect, files: { graph: 'graphs/main.yml' } });
+      const lines = text.split('\n');
+      expect(lines.slice(0, 5)).toEqual(['The user sent you a message in the Agent panel about graph "main" (graphs/main.yml); nodes a:', '', '> louder', '> please', '']);
+      expect(lines[5]).toBe('Do what it asks (AGENTS.md §5):');
+      expect(lines.filter((l) => /^\d+\. /.test(l)).map((l) => l.split('.')[0])).toEqual(['1', '2', '3', '4', '5', '6']);
+    }
+  });
+
+  it('compileRequestedInstructions: the answer to a request, both dialects, with and without replaced compiles', () => {
+    const ID2 = '20261003-142501';
+    expect(compileRequestedInstructions({ compileId: ID2, graph: 'main' })).toBe(
+      `Compile ${ID2} of "main" is queued. Do not work on it yet: finish the user's message first — reply with ${CLIENT} notify or ${CLIENT} dialog (what you changed, and that compile ${ID2} builds it), run ${CLIENT} status agent "Ready" --state idle, then call ${CLIENT} wait. The compile event of ${ID2} comes after any event queued before it; handle it with process/compile.md like every compile.`,
+    );
+    expect(compileRequestedInstructions({ compileId: ID2, graph: 'synth/voice ✨', replaced: ['20261003-142230', '20261003-142300'] }, { dialect: 'cli' })).toBe(
+      `Compile ${ID2} of "synth/voice ✨" is queued. It replaces compile 20261003-142230, 20261003-142300, which had not started. Do not work on it yet: finish the user's message first — reply with ${CLIENT} notify or ${CLIENT} dialog (what you changed, and that compile ${ID2} builds it), run ${CLIENT} status agent "Ready" --state idle, then call ${CLIENT} wait. The compile event of ${ID2} comes after any event queued before it; handle it with process/compile.md like every compile.`,
+    );
+    const mcp = compileRequestedInstructions({ compileId: ID2, graph: 'main', replaced: ['20261003-142230'] }, { dialect: 'mcp' });
+    expect(mcp).toBe(
+      `Compile ${ID2} of "main" is queued. It replaces compile 20261003-142230, which had not started. Do not work on it yet: finish the user's message first — reply with notify or show_dialog (what you changed, and that compile ${ID2} builds it), run set_status {"key":"agent","text":"Ready","state":"idle"}, then call wait_for_event. The compile event of ${ID2} comes after any event queued before it; handle it with process/compile.md like every compile.`,
+    );
+    expect(mcp).not.toContain(CLIENT);
+    expect(compileRequestedInstructions({ compileId: ID2, graph: 'main', replaced: [] })).toBe(compileRequestedInstructions({ compileId: ID2, graph: 'main' }));
+  });
+
+  it('the answer, cancel, timeout and shutdown texts and the MCP server instructions are byte for byte what they were (pinned digests)', () => {
+    const texts: Record<string, string> = {};
+    for (const dialect of ['cli', 'mcp'] as const) {
+      texts[`${dialect} answer ask`] = answerInstructions({ dialogId: 'dlg-1', title: 'Which pink? ✨', action: 'Hot', text: 'like a flamingo' }, { dialect });
+      texts[`${dialect} answer say`] = answerInstructions({ dialogId: 'dlg-2', title: 'What I changed', action: 'OK', kind: 'say' }, { dialect });
+      texts[`${dialect} cancel`] = cancelInstructions('20261003-142501', { dialect });
+      for (const name of ['Claude Code', 'Codex', 'OpenCode', undefined]) texts[`${dialect} timeout ${name}`] = timeoutInstructions(name, { dialect });
+      texts[`${dialect} shutdown`] = shutdownInstructions({ root: '/home/artist/my synth', dialect });
+    }
+    texts['mcp server instructions'] = mcpServerInstructions({ projectName: 'Synth ✨' });
+    const PINNED: Record<string, string> = {
+      'cli answer ask': '2c6da57bedb6d144dcdc629f0b96f9420b261d7f16871ac8e6c8a6a1f331621b',
+      'cli answer say': 'e1e3dbaa94a046d126fb40aa75e95834cdfeae5dc9ac3ee25e0587e1c305bcc5',
+      'cli cancel': '20db5c0a54e6247a28a9bb284f9537bfa87ee9b07ae1f708037f17a603857936',
+      'cli timeout Claude Code': 'da712c2baa0c0509519503eeba23167a5cc5f80efb4f591d6790cdfc77586d13',
+      'cli timeout Codex': '2ebd0ebe5960e4e991c5c5df3db073fb6fec7789dcd89c847e20988878965124',
+      'cli timeout OpenCode': '10b868eab4cdcc2f9c87b1341cd7f6f54d5a5e2024f7e31de3b3b1756fd9be3b',
+      'cli timeout undefined': '9ea4ca2e77de141981e99933a9e06d95c8d4fd8b1285c292f9468a9917833a0e',
+      'cli shutdown': '69fdc2153ae441e3f02e8030088452c3f84bbd6a76b5379f5ed35ec3cc366b8c',
+      'mcp answer ask': '68f1cd0f2ff92d46cb7e83d4ea176d02809dfbb3e29eda669101e75829fd4a31',
+      'mcp answer say': '02c5df2fe074164138fede63fc8bc4ffffa9c51143b5a86414adacbe74a9fdc6',
+      'mcp cancel': '2f9c44a73a51a1206eac6631c779b7d6f39c9dc003c06132f974f9d3e1eb578b',
+      'mcp timeout Claude Code': 'b9e258a571eaad342d2bc543a0084c8a2553009310c583300cbca467804dd1dd',
+      'mcp timeout Codex': 'b9e258a571eaad342d2bc543a0084c8a2553009310c583300cbca467804dd1dd',
+      'mcp timeout OpenCode': 'b9e258a571eaad342d2bc543a0084c8a2553009310c583300cbca467804dd1dd',
+      'mcp timeout undefined': 'b9e258a571eaad342d2bc543a0084c8a2553009310c583300cbca467804dd1dd',
+      'mcp shutdown': '02bdecce39871f8cc9abe988a50b6b52d7becf50aa104a0b7890a6f2212d1cc1',
+      'mcp server instructions': '6da53d899ccb55208b1b765b4ff729cb2f2a5074cfd14c34c045cc2c93503738',
+    };
+    expect(Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]))).toEqual(PINNED);
   });
 });

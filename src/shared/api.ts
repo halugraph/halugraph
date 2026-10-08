@@ -39,6 +39,7 @@ import type {
   LogEntry,
   LogLevel,
   MessageEvent,
+  MessageOrigin,
   NodeTypeDef,
   NotificationEntry,
   NotificationLevel,
@@ -234,6 +235,27 @@ export interface CompileDeleteResponse {
   /** Project-relative folders that were removed (those that existed). */
   removed: string[];
 }
+/**
+ * *(agent compiles)* POST /api/compile/request (agent) — the agent requests a compile while it handles the artist's
+ * typed `message` (spec §5.6 "Compiles the agent requests"); also the MCP tool `compile_request`. Refusals: 400 (a
+ * graph that is unknown, invalid or has no App node; a reason that is not a string), 409 (no turn, working on a
+ * compile, a generated message), 429 (a fifth request for one message), *(hosted)* 507 (the disk) — each with a hint.
+ */
+export interface CompileRequestRequest {
+  /** Graph to compile; missing, null or blank → the `.hlg` main graph (what F5 compiles). */
+  graph?: string | null;
+  /** One line the artist reads (normalised; longer than 200 characters → the first 199 and `…`). */
+  reason?: string;
+}
+/** *(agent compiles)* The answer to POST /api/compile/request (and the `structuredContent` of `compile_request`). */
+export interface CompileRequestResponse {
+  /** The record as created: `queued`, `requestedBy: 'agent'`; the agent's `compile` event follows at a later `wait`. */
+  compile: CompileRecord;
+  /** What to do now, in the caller's dialect (finish the message, then wait; spec §6.2). */
+  instructions: string;
+  /** The ids of the undelivered compiles of the same graph this request replaced (cancelled), when there were any. */
+  replaced?: string[];
+}
 /** POST /api/compile/start (agent). A cancelled compile → 409 "compile <id> was cancelled" (+ hint). */
 export interface CompileStartRequest {
   id: string;
@@ -277,10 +299,18 @@ export interface EventsResponse {
   events: AgentEvent[];
 }
 
-/** POST /api/agent/message (UI) — user → agent chat / instruction. */
+/**
+ * POST /api/agent/message (UI) — user → agent chat / instruction. *(agent compiles)* Refused with 403 on the agent
+ * socket / pipe: messages to the agent come from the halugraph window (spec §5.4).
+ */
 export interface AgentMessageRequest {
   text: string;
   context?: { graph?: string; nodes?: string[]; nodeType?: string };
+  /**
+   * *(agent compiles)* `problems` (Problems › Ask the agent to fix) / `review` (the Inspector's Ask the agent with an
+   * empty box) when halugraph generated the text; absent = the artist typed it. Carried into `MessageEvent.origin`.
+   */
+  origin?: MessageOrigin;
 }
 export interface AgentMessageResponse {
   /** The queued `message` event. */

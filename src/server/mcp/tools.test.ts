@@ -6,9 +6,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { compilePaths } from '../compiles';
+import { compilePaths, type CompileManager } from '../compiles';
 import { AgentBridge, type NewAgentEvent } from '../bridge';
-import { CLIENT, answerInstructions, cancelInstructions, compileInstructions, helloInstructions, messageInstructions, mcpServerInstructions } from '../instructions';
+import { createAgentOps } from '../http';
+import type { ProjectStore } from '../store';
+import { CLIENT, answerInstructions, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, mcpServerInstructions } from '../instructions';
 import { StoreError } from '../paths';
 import { checkArguments } from './schema';
 import { CONNECTION_CLOSED, type RequestContext } from './protocol';
@@ -311,6 +313,8 @@ describe('the tool definitions', () => {
     const texts = [
       compileInstructions({ compileId: ID, graph: 'g', paths: compilePaths(ID), diagnostics: [], previewUrl: '/p/', previous: ID }, { dialect: 'mcp', attachments: { reference: 1, embed: 1 } }),
       messageInstructions({ text: 't' }, { dialect: 'mcp' }),
+      messageInstructions({ text: 't' }, { dialect: 'mcp', manualKnowsRequests: false }),
+      compileRequestedInstructions({ compileId: ID, graph: 'g', replaced: [ID] }, { dialect: 'mcp' }),
       answerInstructions({ dialogId: 'd', title: 't', action: 'a' }, { dialect: 'mcp' }),
       cancelInstructions(ID, { dialect: 'mcp' }),
       helloInstructions({ project, pendingEvents: 1, openDialogs: 1, dialect: 'mcp' }),
@@ -326,7 +330,7 @@ describe('the tool definitions', () => {
       // placeholders like "<why>" are strings where the schema wants strings: the shape must fit
       expect(checkArguments(tool!.inputSchema, args), `${name} ${json}`).toBeNull();
     }
-    for (const bare of ['wait_for_event', 'list_events', 'validate', 'hello', 'notify', 'ask_user', 'show_dialog', 'compile_done']) expect(byName.has(bare), bare).toBe(true);
+    for (const bare of ['wait_for_event', 'list_events', 'validate', 'hello', 'notify', 'ask_user', 'show_dialog', 'compile_done', 'list_compiles', 'compile_request']) expect(byName.has(bare), bare).toBe(true);
   });
 });
 
@@ -366,11 +370,15 @@ describe('compile updates (spec §6.4): log and wait_for_event', () => {
   const X = '20261002-101500';
   const compileEvent: NewAgentEvent = { type: 'compile', compileId: X, graph: 'main', paths: compilePaths(X), diagnostics: [], previewUrl: `/preview/${X}/`, instructions: 'compile it' };
   const session = { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true };
-  function bound(): { bridge: AgentBridge; wait: (typeof tools)[number]; log: (typeof tools)[number] } {
+  function bound(): { bridge: AgentBridge; wait: (typeof tools)[number]; log: (typeof tools)[number]; compile: { state: string } } {
     const bridge = new AgentBridge();
     bridges.push(bridge);
-    const t = halugraphTools({ bridge } as unknown as McpServices, session);
-    return { bridge, wait: t.find((x) => x.name === 'wait_for_event')!, log: t.find((x) => x.name === 'log')! };
+    // X's record: an undelivered compile event goes back only while it is queued (http.ts requeueUndelivered)
+    const compile = { id: X, state: 'queued' };
+    const compiles = { get: (id: string) => (id === X ? compile : undefined) } as unknown as CompileManager;
+    const ops = createAgentOps({ root: '/nowhere', store: {} as ProjectStore, compiles, bridge, info: () => { throw new Error('not used'); } });
+    const t = halugraphTools({ bridge, compiles, ops } as unknown as McpServices, session);
+    return { bridge, wait: t.find((x) => x.name === 'wait_for_event')!, log: t.find((x) => x.name === 'log')!, compile };
   }
   const bridges: AgentBridge[] = [];
   afterEach(() => {
@@ -392,6 +400,23 @@ describe('compile updates (spec §6.4): log and wait_for_event', () => {
     // the agent cannot name the compile itself: the input is exactly {text, level?}
     expect(Object.keys(t.inputSchema.properties).sort()).toEqual(['level', 'text']);
     expect(checkArguments(t.inputSchema, { text: 'x', compileId: X })).not.toBeNull();
+  });
+
+  it('a timeout or shutdown result dropped on its way out is never put back (AgentOps.requeueUndelivered): the next wait does not end at once', async () => {
+    const { bridge, wait } = bound();
+    const ctx = ctxWith();
+    expect((await wait.call({ timeout_s: 0 }, ctx)).structuredContent).toMatchObject({ type: 'timeout' });
+    expect(ctx.drops).toHaveLength(1);
+    ctx.drops[0]();
+    expect(bridge.peek()).toEqual([]);
+    expect(bridge.pendingEvents).toBe(0);
+    bridge.shutdown();
+    const late = ctxWith();
+    expect((await wait.call({ timeout_s: 1 }, late)).structuredContent).toMatchObject({ type: 'shutdown' });
+    expect(late.drops).toHaveLength(1);
+    late.drops[0]();
+    expect(bridge.peek()).toEqual([]);
+    expect(bridge.pendingEvents).toBe(0);
   });
 
   it('wait_for_event hands over the compile → log lines carry it; a result dropped on its way out goes back and unties them; the next wait_for_event ties them again', async () => {
@@ -422,5 +447,118 @@ describe('compile updates (spec §6.4): log and wait_for_event', () => {
     expect((await newer).structuredContent).toMatchObject({ type: 'compile', compileId: X });
     expect(bridge.peek()).toEqual([]);
     expect(await tagOf(log)).toBe(X);
+  });
+
+  it('(agent compiles, spec §5.6) a result dropped on its way out after its compile was cancelled: the compile event is dropped, not put back; the lines are untied', async () => {
+    const { bridge, wait, log, compile } = bound();
+    bridge.enqueue(compileEvent);
+    const ctx = ctxWith();
+    expect((await wait.call({ timeout_s: 1 }, ctx)).structuredContent).toMatchObject({ type: 'compile', compileId: X });
+    expect(await tagOf(log)).toBe(X);
+    compile.state = 'cancelled'; // the artist cancelled X after the hand-over
+    ctx.drops[0]();
+    expect(bridge.peek()).toEqual([]);
+    expect(bridge.compileDelivered(X)).toBe(false);
+    expect(await tagOf(log)).toBeUndefined();
+  });
+});
+
+describe('(agent compiles) compile_request and the session’s consumer (spec §6.5, §5.6)', () => {
+  const bridges: AgentBridge[] = [];
+  afterEach(() => {
+    for (const b of bridges.splice(0)) b.dispose();
+  });
+  const session = (consumer?: string) => ({ waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true, ...(consumer ? { consumer } : {}) });
+  const ID = '20261003-142501';
+  const record = { id: ID, graph: 'main', state: 'queued', requestedAt: '2026-10-03T12:25:01.000Z', commit: null, requestedBy: 'agent', requestReason: 'Made it pink' };
+
+  it('the definition: title, the T3 description, {graph?, reason?}, {compile, instructions, replaced?}, WRITE annotations', () => {
+    const t = tools.find((x) => x.name === 'compile_request')!;
+    expect(t.title).toBe('Request a compile');
+    expect(t.description).toBe(
+      'Queues a compile — only while you handle a message the user typed that asks for a compile or a build of the app ("…and compile", "build it", "F5"; not "build me a node", which means make one), after validate; when in doubt, do not. Leave out graph for the main graph (what F5 compiles). Returns at once: finish the message (reply, set_status Ready), then the compile event comes from a later wait_for_event. A newer request of the same graph replaces one whose event you have not received. Refused while you work on a compile.',
+    );
+    expect(t.description).not.toContain(CLIENT);
+    expect(t.inputSchema).toEqual({
+      type: 'object',
+      properties: {
+        graph: { type: 'string', description: 'Another graph with an App node, only when the user named it; default: the main graph.' },
+        reason: { type: 'string', description: 'One short line the user sees, e.g. "Added a reverb after the filter".' },
+      },
+      required: [],
+      additionalProperties: false,
+    });
+    expect(t.outputSchema).toEqual({ type: 'object', properties: { compile: { type: 'object' }, instructions: { type: 'string' }, replaced: { type: 'array' } }, required: ['compile', 'instructions'] });
+    expect(t.annotations).toEqual({ title: 'Request a compile', readOnlyHint: false, destructiveHint: false, openWorldHint: false });
+    expect(checkArguments(t.inputSchema, { graph: 'main', reason: 'x' })).toBeNull();
+    expect(checkArguments(t.inputSchema, { reason: 5 })).not.toBeNull();
+    expect(checkArguments(t.inputSchema, { id: 'x' })).not.toBeNull();
+  });
+
+  it('calls ops.requestCompile — the function POST /api/compile/request calls — with by agent, this session as the consumer and the MCP dialect; returns its answer', async () => {
+    const answer = { compile: record, instructions: compileRequestedInstructions({ compileId: ID, graph: 'main', replaced: ['20261003-142230'] }, { dialect: 'mcp' }), replaced: ['20261003-142230'] };
+    const requestCompile = vi.fn(async () => answer);
+    const t = halugraphTools({ ops: { requestCompile } } as unknown as McpServices, session('mcp:7')).find((x) => x.name === 'compile_request')!;
+    const r = await t.call({ graph: 'examples/synth', reason: 'Made it pink' }, ctxWith());
+    expect(requestCompile).toHaveBeenCalledWith('examples/synth', { by: 'agent', reason: 'Made it pink', consumer: 'mcp:7', dialect: 'mcp' });
+    expect(r.isError).toBeFalsy();
+    expect(r.structuredContent).toEqual(answer);
+    await t.call({}, ctxWith());
+    expect(requestCompile).toHaveBeenLastCalledWith(undefined, { by: 'agent', reason: undefined, consumer: 'mcp:7', dialect: 'mcp' });
+  });
+
+  it('a refusal is an isError result with status, error and hint — the route’s texts unchanged (they name no client command)', async () => {
+    const refusals = [
+      new StoreError(409, "you can request a compile only while you handle the artist's message that asks for one", 'Tell the artist to press Compile (F5).'),
+      new StoreError(429, 'you already requested 4 compiles for this message', `Compile ${ID} is queued: reply to the artist, set your status Ready and wait for it.`),
+      new StoreError(400, 'graph "x" has no App node, so it cannot be compiled', 'Graphs with an App node: main. Leave out the graph to compile the main graph.'),
+      new StoreError(507, 'your disk is full', 'Delete compiles you no longer need.'),
+    ];
+    for (const err of refusals) {
+      const t = halugraphTools({ ops: { requestCompile: async () => Promise.reject(err) } } as unknown as McpServices, session('mcp:1')).find((x) => x.name === 'compile_request')!;
+      const r = await t.call({}, ctxWith());
+      expect(r).toMatchObject({ isError: true, structuredContent: { error: err.message, hint: err.hint, status: err.status } });
+    }
+  });
+
+  it('the session’s consumer reaches every delivery point: wait_for_event (the turn), hello, ask_user / show_dialog (the dialog belongs to the turn), compile_start / compile_progress', async () => {
+    const bridge = new AgentBridge();
+    bridges.push(bridge);
+    const ops = {
+      hello: vi.fn(() => ({ project: {}, instructions: 'x', pendingEvents: 0 })),
+      compileStart: vi.fn(async (id: string) => ({ ...record, id })),
+      compileProgress: vi.fn(async (id: string) => ({ ...record, id })),
+    };
+    const t = halugraphTools({ bridge, ops } as unknown as McpServices, session('mcp:5'));
+    const tool = (name: string) => t.find((x) => x.name === name)!;
+    const ev = bridge.enqueue({ type: 'message', text: 'make it pink and compile', instructions: 'do it' });
+    expect((await tool('wait_for_event').call({ timeout_s: 1 }, ctxWith())).structuredContent).toMatchObject({ id: ev.id });
+    expect(bridge.turn('mcp:5')?.messageId).toBe(ev.id);
+    expect(bridge.turn('cli')).toBeNull();
+    const asked = await tool('ask_user').call({ question: 'Which pink?', choices: ['Hot', 'Pale'], timeout_s: 0 }, ctxWith());
+    const shown = await tool('show_dialog').call({ title: 'Plan', markdown: 'x', actions: ['OK', 'No'], wait: false }, ctxWith());
+    expect((await tool('wait_for_event').call({ timeout_s: 0 }, ctxWith())).structuredContent).toMatchObject({ type: 'timeout' });
+    expect(bridge.turn('mcp:5')).toBeNull();
+    for (const id of [(asked.structuredContent as { dialogId: string }).dialogId, (shown.structuredContent as { dialog: { id: string } }).dialog.id]) {
+      bridge.answerDialog(id, bridge.dialog(id)!.actions[0]);
+      expect((await tool('wait_for_event').call({ timeout_s: 1 }, ctxWith())).structuredContent).toMatchObject({ type: 'answer', dialogId: id });
+      expect(bridge.turn('mcp:5')?.messageId, 'the answer reopens the turn').toBe(ev.id);
+    }
+    await tool('hello').call({ name: 'Claude Code' }, ctxWith());
+    expect(ops.hello).toHaveBeenCalledWith('Claude Code', 'mcp', 'mcp:5');
+    await tool('compile_start').call({ id: ID }, ctxWith());
+    expect(ops.compileStart).toHaveBeenCalledWith(ID, 'mcp:5');
+    await tool('compile_progress').call({ id: ID, text: 'x', progress: 0.5 }, ctxWith());
+    expect(ops.compileProgress).toHaveBeenCalledWith(ID, 'x', 0.5, 'mcp:5');
+  });
+
+  it('without a consumer (a test session) the MCP default key is "mcp", never the command line’s', async () => {
+    const bridge = new AgentBridge();
+    bridges.push(bridge);
+    const t = halugraphTools({ bridge } as unknown as McpServices, session());
+    const ev = bridge.enqueue({ type: 'message', text: 'go', instructions: 'do it' });
+    await t.find((x) => x.name === 'wait_for_event')!.call({ timeout_s: 1 }, ctxWith());
+    expect(bridge.turn('mcp')?.messageId).toBe(ev.id);
+    expect(bridge.turn('cli')).toBeNull();
   });
 });

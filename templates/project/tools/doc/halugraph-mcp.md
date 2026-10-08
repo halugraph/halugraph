@@ -77,6 +77,7 @@ client command, call the matching tool — except in shell pipelines (`… | nod
 | `compile_progress` | `{id, text, progress?}` | `compile progress` | compile progress (Compiles panel + status bar) |
 | `compile_done` | `{id, failed?, summary?}` | `compile done` | a compile ends (`failed: true` = `--failed`) |
 | `list_compiles` | — | `compile list` | the compiles |
+| `compile_request` | `{graph?, reason?}` | `compile request` | only while you handle a `message` the user typed that asks for a compile: queues it and returns at once; the `compile` event comes from a later `wait_for_event`. An error with `status` 400: fix the call; -32000: do not request again (the new connection has no turn) — check `list_compiles`, and if no compile the agent requested is queued or running, tell the user to press Compile (F5); 409 / 429 / 507: tell the user |
 | `project_info` | — | `info` | project info, URLs |
 | `list_graphs` | — | `graphs` | the graphs |
 | `list_nodes` | — | `nodes` | the node types |

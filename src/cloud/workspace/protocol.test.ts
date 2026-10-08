@@ -2,6 +2,8 @@ import { makeRng, TRICKY_STRINGS } from '../../shared/testHelpers';
 import {
   MAX_BUNDLE_BYTES,
   asActivityResponse,
+  asDiskState,
+  MAX_DISK_STATE_BYTES,
   asGitOperation,
   asGitPullResult,
   asGitRemoteInfo,
@@ -296,5 +298,64 @@ describe('(M7, zip) asZipCheck — the supervisor\'s download check is untrusted
     expect(MAX_ZIP_UPLOAD_BYTES).toBe(95 * 1024 * 1024);
     for (const ok of ['upload-AbC123', 'upload-zzzzzz']) expect(UPLOAD_ID_RE.test(ok)).toBe(true);
     for (const bad of ['upload-abc12', 'upload-abc1234', 'upload-ab/123', 'bundle-abcdef', '../upload-abcdef', 'upload-abc-12']) expect(UPLOAD_ID_RE.test(bad)).toBe(false);
+  });
+});
+
+describe('(agent compiles) asDiskState — the gateway\'s view of the disk, as PUT /control/disk and disk.json carry it (spec §13.5)', () => {
+  const GIB = 1024 ** 3;
+  const state = { level: 'full', usedBytes: 49.5 * GIB, quotaBytes: 50 * GIB, hostLow: false, measuredAt: '2026-10-01T10:00:00.000Z' };
+
+  it('accepts a measured state and returns a fresh object with only the known fields', () => {
+    const input = { ...state, extra: 'x', __proto__: { polluted: true } } as Record<string, unknown>;
+    const out = asDiskState(input);
+    expect(out).toEqual(state);
+    expect(out).not.toBe(input);
+    expect(Object.keys(out!)).toEqual(['level', 'usedBytes', 'quotaBytes', 'hostLow', 'measuredAt']);
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    for (const level of ['ok', 'warn', 'critical', 'full']) expect(asDiskState({ ...state, level })?.level).toBe(level);
+    expect(asDiskState({ ...state, hostLow: true })?.hostLow).toBe(true);
+    expect(asDiskState({ ...state, usedBytes: 0, quotaBytes: 0 })).toMatchObject({ usedBytes: 0, quotaBytes: 0 });
+    expect(asDiskState({ ...state, usedBytes: 97.5 })?.usedBytes).toBe(97.5); // a plain-dir walk / a fake: not always whole
+  });
+  it('accepts a state without a volume measurement yet (all four null): the host rule alone', () => {
+    const none = { level: null, usedBytes: null, quotaBytes: null, hostLow: true, measuredAt: null };
+    expect(asDiskState(none)).toEqual(none);
+  });
+  it.each([
+    ['not an object', null],
+    ['an array', [state]],
+    ['a string', JSON.stringify(state)],
+    ['no hostLow', { ...state, hostLow: undefined }],
+    ['hostLow not a boolean', { ...state, hostLow: 'true' }],
+    ['hostLow 1', { ...state, hostLow: 1 }],
+    ['an unknown level', { ...state, level: 'nearly' }],
+    ['level in upper case', { ...state, level: 'FULL' }],
+    ['a negative size', { ...state, usedBytes: -1 }],
+    ['NaN', { ...state, quotaBytes: Number.NaN }],
+    ['Infinity', { ...state, usedBytes: Infinity }],
+    ['above 2^53', { ...state, quotaBytes: 2 ** 60 }],
+    ['a size as text', { ...state, usedBytes: '1' }],
+    ['no measuredAt', { ...state, measuredAt: undefined }],
+    ['measuredAt not ISO', { ...state, measuredAt: 'yesterday' }],
+    ['measuredAt too long', { ...state, measuredAt: `2026-10-01T10:00:00.000Z${' '.repeat(100)}` }],
+    ['a level without numbers', { ...state, usedBytes: null }],
+    ['numbers without a level', { ...state, level: null }],
+    ['no level, a time', { level: null, usedBytes: null, quotaBytes: null, hostLow: false, measuredAt: state.measuredAt }],
+  ])('refuses %s', (_why, v) => {
+    expect(asDiskState(v)).toBeNull();
+  });
+  it('never throws on tricky input (seeded)', () => {
+    const seed = 5150;
+    const rng = makeRng(seed);
+    const values: unknown[] = [undefined, 0, true, [], {}, ...TRICKY_STRINGS];
+    for (let i = 0; i < 500; i++) {
+      const v: Record<string, unknown> = { ...state };
+      for (const k of Object.keys(state)) if (rng.chance(0.4)) v[k] = rng.pick(values);
+      expect(() => asDiskState(v), `seed ${seed}`).not.toThrow();
+    }
+  });
+  it('a disk state file is small: 4 KiB', () => {
+    expect(MAX_DISK_STATE_BYTES).toBe(4096);
+    expect(Buffer.byteLength(JSON.stringify(state))).toBeLessThan(MAX_DISK_STATE_BYTES);
   });
 });

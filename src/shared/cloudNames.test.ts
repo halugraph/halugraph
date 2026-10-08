@@ -1,5 +1,10 @@
 import {
   cloudPlatformProblem,
+  diskRefusal,
+  formatGb,
+  HOST_LOW_ERROR,
+  HOST_LOW_HINT,
+  WORKSPACE_FULL_HINT,
   isValidBranchName,
   isValidLogin,
   isValidPreviewId,
@@ -135,6 +140,43 @@ describe('platform and usage', () => {
     expect(usageLevel(0.98)).toBe('full');
     expect(usageLevel(1.5)).toBe('full');
     expect(usageLevel(Number.NaN)).toBe('full');
+  });
+});
+
+describe('the disk refusal (spec §13.5; agent compiles: the gateway and the project server word it alike)', () => {
+  const GIB = 1024 ** 3;
+  const full = (usedBytes: number, quotaBytes: number) => diskRefusal({ level: 'full', usedBytes, quotaBytes, hostLow: false });
+
+  it('formats sizes in GiB with at most one decimal', () => {
+    expect(formatGb(50 * GIB)).toBe('50');
+    expect(formatGb(49.2 * GIB)).toBe('49.2');
+    expect(formatGb(49.96 * GIB)).toBe('50');
+    expect(formatGb(0.05 * GIB)).toBe('0.1');
+    expect(formatGb(0)).toBe('0');
+  });
+  it('a full volume → 507 with the numbers, the hint of spec §13.5 (exact text)', () => {
+    expect(full(49.2 * GIB, 50 * GIB)).toEqual({
+      status: 507,
+      error: 'your workspace is full (49.2 of 50 GB)',
+      hint: 'Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.',
+    });
+    expect(WORKSPACE_FULL_HINT).toBe('Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.');
+  });
+  it('the host low on disk → 507 with the host text, before the volume (exact text)', () => {
+    const host = { status: 507, error: 'halugraph.com is low on disk space', hint: 'The administrator has been told. Saving still works; uploads, compiles and new projects wait until there is room.' };
+    expect(HOST_LOW_ERROR).toBe(host.error);
+    expect(HOST_LOW_HINT).toBe(host.hint);
+    for (const level of ['ok', 'warn', 'critical', 'full'] as const) {
+      expect(diskRefusal({ level, usedBytes: 49.5 * GIB, quotaBytes: 50 * GIB, hostLow: true })).toEqual(host);
+    }
+  });
+  it.each(['ok', 'warn', 'critical'] as const)('%s → allowed (null)', (level) => {
+    expect(diskRefusal({ level, usedBytes: 49 * GIB, quotaBytes: 50 * GIB, hostLow: false })).toBeNull();
+  });
+  it('a fresh object each time (a caller may change it)', () => {
+    const a = full(1, 2)!;
+    a.error = 'changed';
+    expect(full(1, 2)!.error).toBe('your workspace is full (0 of 0 GB)');
   });
 });
 

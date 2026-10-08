@@ -8,7 +8,7 @@ copied and chmod 755 on init). Its user-facing reference is `templates/project/t
 ## Running
 
 ```bash
-npm run test:py                                    # all python tests (≈ 20–30 s, 321 tests, 15 skipped on Linux)
+npm run test:py                                    # all python tests (≈ 20–40 s, 355 tests, 15 skipped on Linux)
 npm run test:py -- -k Ping                         # extra arguments go to unittest
 python3 -m unittest discover -s client/tests -p 'test_*.py' -v      # same thing (Windows: python)
 cd client/tests && python3 -m unittest test_commands.AskTest -v      # one class
@@ -24,12 +24,15 @@ stub that a fresh Windows has as `python3` is skipped; `HALUGRAPH_TEST_PYTHON` p
 sets `PYTHONDONTWRITEBYTECODE=1`. Typed by hand on Windows, use `python` (Python 3.11 here), never
 `python3`.
 
-On Windows the suite runs 321 tests with 20 skips, each naming its reason and its counterpart: the
-unix-socket tests (the client uses TCP there; each has a TCP twin), POSIX shell redirections, non-UTF-8
-file names, direct shebang execution (Git Bash / cmd.exe run it instead in `test_launcher.py`), the exec
-bit (Windows counterpart: the `#!` Git Bash looks for), and SIGINT (Windows counterpart: Ctrl+Break).
-On Linux the 15 Windows-only tests skip (cmd.exe / PowerShell, `OpenProcess`, Ctrl+Break, drive-letter
-spellings).
+On Windows the POSIX-only tests skip, each naming its reason and its counterpart: the unix-socket tests
+(the client uses TCP there; each has a TCP twin), POSIX shell redirections, non-UTF-8 file names, direct
+shebang execution (Git Bash / cmd.exe run it instead in `test_launcher.py`), the exec bit (Windows
+counterpart: the `#!` Git Bash looks for), and SIGINT (Windows counterpart: Ctrl+Break). On Linux the 15
+Windows-only tests skip (cmd.exe / PowerShell, `OpenProcess`, Ctrl+Break, drive-letter spellings).
+
+Counts: on Linux 355 tests, 15 skipped (measured 2026-10-08, with *(agent compiles)*). The last count recorded
+on real Windows is from M4 (commit 1601dfc, 2026-09-30): 321 tests, 20 skipped. The Windows count of today's
+suite is pending a run with `node scripts/win-test.mjs --key <key> -- npm run test:py`.
 
 Two vitest suites run the client against the **real** server (both are part of `npm test`; they skip
 themselves only when python3 is missing):
@@ -42,8 +45,8 @@ themselves only when python3 is missing):
 * `client/client.integration.test.ts` — the server in-process (`startServer`), **every** client command
   with its printed JSON and its effect on the server, plus a scripted fake agent doing a whole compile.
 
-The python tests need only python ≥ 3.8 and its standard library (no pytest). They are run on 3.12
-(Linux) and 3.11 (Windows) here (no older interpreter is installed); `test_compat.py` enforces
+The python tests need only python ≥ 3.8 and its standard library (no pytest). They are run on 3.14
+(Linux) and 3.11 (Windows, at M4) here (no older interpreter is installed); `test_compat.py` enforces
 3.8-compatible syntax and APIs statically, for the client and for this suite.
 
 `__pycache__/` is git-ignored here (`.gitignore`): `unittest discover` compiles the test modules before
@@ -64,16 +67,16 @@ reference's `attachments` example parses).
 |---|---|
 | `hlgclient_support.py` | shared helpers (not a test): `load_client()`, `FakeServer`, `Reply`, `TempProject`, `run_inproc()`, `run_script()` |
 | `test_discovery.py` | project root discovery: `--root`, `HALUGRAPH_ROOT`, the script's own location, cwd walk-up, spaces/unicode, symlinks |
-| `test_transport.py` | unix socket first, TCP fallback via `util/instance.json` (only a small regular file is read: a FIFO / a link to `/dev/zero` on POSIX, a folder / an oversized file everywhere), stale socket/instance → exit 3, an `instance.json` of another root (copied project) or without `root` is refused, TCP only to local addresses, headers, HTTP error mapping and per-status hints (exit 2), socket timeout = wait + 30 s (capped at 3600 + 30), Ctrl+C → 130 |
-| `test_commands.py` | every command: HTTP method, path, query, JSON body, printed output; usage errors; edge cases; review regressions (`ReviewRegressionTest`); concurrency |
+| `test_transport.py` | unix socket first, TCP fallback via `util/instance.json` (only a small regular file is read: a FIFO / a link to `/dev/zero` on POSIX, a folder / an oversized file everywhere), stale socket/instance → exit 3, an `instance.json` of another root (copied project) or without `root` is refused, TCP only to local addresses, headers, HTTP error mapping and per-status hints (exit 2), socket timeout = wait + 30 s (capped at 3600 + 30; *(agent compiles)* `compile request` 100 s), Ctrl+C → 130 |
+| `test_commands.py` | every command: HTTP method, path, query, JSON body, printed output; usage errors; edge cases; review regressions (`ReviewRegressionTest`); concurrency; *(agent compiles)* `CompileRequestTest`: `compile request` sends only the given `graph` / `reason`, blank values are usage errors, the server's refusals (400 / 409 / 429 / 507) come out byte for byte with `status`, a timeout exits 2 without `status`, a dropped connection exits 3 |
 | `test_cli.py` | the script as a real subprocess: `--help` for every command, exit codes, a copy inside a project (unix socket, or TCP on Windows), shebang execution, unicode/C locale/ASCII stdout, `--file -`, broken pipe, SIGINT (Ctrl+Break on Windows), closed stdin/stdout/stderr (`<&-`, `>&-`, `2>&-`), non-UTF-8 argv bytes and project paths |
 | `test_compat.py` | python 3.8 syntax (`ast.parse(feature_version=(3, 8))`) for the client and this suite, no 3.9+ APIs (banned-name scan of the python part, after the sh launcher; no `\|` operator), stdlib-only imports, `tools/cmd/` = the client + its `.cmd` + *(M6)* the MCP relay `halugraph-mcp.mjs` (Node, tested in `templates/mcp-relay.test.ts`) |
 | `test_launcher.py` | *(M4)* the launchers: the sh part picks `$HALUGRAPH_PYTHON`, `python3`, `python`, `py -3` — skipping a Microsoft Store stub, a python 2 or a silent impostor (fake interpreters on a PATH of stand-ins, through /bin/sh or Git Bash); exit 127 + JSON without python; for a Windows python it converts `$0` / `--root` / `--file` / `$HALUGRAPH_ROOT` with `cygpath` and turns MSYS conversion off (a recorder shows exactly what python receives); with the real PATH: text starting with `/` arrives verbatim, UTF-8 output, `/c/…` roots and files; cmd.exe (probe order, a `py` stub, a `.bat` shim, no python → 127, `HALUGRAPH_PYTHON`) and PowerShell on real Windows (exit codes; the documented `tools/cmd/halugraph-client` spelling resolving to the `.cmd` — what the `.claude/settings.json` PowerShell rules rely on; `ConvertFrom-Json` exact with the documented `[Console]::OutputEncoding` line); the shell eating `tools\cmd\…` backslashes as the troubleshooting row says; the file formats (LF polyglot that compiles without warnings, CRLF `.cmd`, labels, JSON error lines) everywhere |
 | `test_platform.py` | *(M4)* platform behaviour of the client with the platform as a parameter: no unix sockets on Windows, named pipes are never socket candidates (an instance.json with `\\.\pipe\…` goes over TCP), UTF-8 stdout/stderr on a legacy (ASCII / cp1252) console unless `PYTHONIOENCODING` is set, `interruptible()` (requests in a worker thread on Windows: Ctrl+C lands at once), Ctrl+Break → KeyboardInterrupt, MSYS drive paths (`/c/…`) → `C:\…`, the start hint quoted for the platform's shell, the stale-pid probe (`OpenProcess` on Windows — `os.kill(pid, 0)` would kill); real Windows: every spelling of a root, walk-up, case-insensitive `instance.json` roots |
-| `test_spec.py` | parses the command table of `docs/spec.md` §6.1: every spec command and flag exists in the parser, every implemented command is in the spec, defaults (540 s, +30 s, header) and exit codes match |
+| `test_spec.py` | parses the command table of `docs/spec.md` §6.1: every spec command and flag exists in the parser, every implemented command is in the spec, defaults (540 s, +30 s, header) and exit codes match; *(agent compiles)* the 100 s of `compile request` (below a shell tool's 2-minute default) and the client version `0.2.0` the spec names |
 | `test_ping_wait.py` | `ping --wait S`: polls until halugraph answers — servers that start late (unix socket appearing, TCP port + `instance.json` written late, a stale socket replaced, connections dropped while it restarts), exit 3 with the last reason when the time is up, `--wait 0` = one attempt, an HTTP error answers at once, a hanging server cannot stretch the wait, bounded backoff (`request_until_up` with a fake clock), SIGINT while retrying → 130 (synchronised on the fake server's requests, no sleeps) |
 | `test_sandbox.py` | *(M5)* inside Codex's network sandbox (`CODEX_SANDBOX_NETWORK_DISABLED=1`, measured with codex-cli 0.159.2: its own PID namespace, loopback and unix sockets blocked) every "not running" conclusion becomes exit 2 `cannot reach halugraph from inside the Codex sandbox (<reason>)` with the trust-the-folder hint, `ping --wait` stops at once, a reachable server still works, the marker `0` / empty / absent changes nothing; in-process and as a real process |
-| `test_docs.py` | `tools/doc/halugraph-client.md` documents every command, flag (backticked, in the command's own section), exit code and event type; its JSON examples parse; every example command line in the doc and in every `--help` epilog parses with the real parser; no help text tells the agent to read the long reference first (AGENTS.md §8 names the everyday commands, *(manual split)* `process/client.md` has their flags — the help says so); `tools/README.md` explains the convention; every `tools/cmd/<name>[.ext]` has its `tools/doc/<name>.md` and every doc a tool (*(M6)* `halugraph-mcp.mjs` ↔ `halugraph-mcp.md`; a `<name>.cmd` needs `tools/cmd/<name>`) |
+| `test_docs.py` | `tools/doc/halugraph-client.md` documents every command, flag (backticked, in the command's own section), exit code and event type; its JSON examples parse; every example command line in the doc and in every `--help` epilog parses with the real parser; no help text tells the agent to read the long reference first (AGENTS.md §8 names the everyday commands, *(manual split)* `process/client.md` has their flags — the help says so); `tools/README.md` explains the convention; every `tools/cmd/<name>[.ext]` has its `tools/doc/<name>.md` and every doc a tool (*(M6)* `halugraph-mcp.mjs` ↔ `halugraph-mcp.md`; a `<name>.cmd` needs `tools/cmd/<name>`); *(agent compiles)* the **Timeouts** paragraph names every socket timeout (also `compile request`'s), and the `message` event documents `origin` (never `compile request` for it) with an example of each kind, and every `compile request --graph` example (doc and `--help`) names a graph a new project seeds, with an App node |
 | `fake-agents.test.ts` | *(M5)* vitest: the e2e harness's fake `claude` / `codex` CLIs (`e2e/fake-agents/`, `startProject({ fakeAgents })`): file formats, `--version` answers (defaults, overrides, the obsolete Codex), the launch log; against a real server: the launcher sees exactly the fakes (`HALUGRAPH_AGENT_PATH`: a CLI left out is missing although a real one is installed), and **Start agent** runs the fake in a real PTY tab with the prompt as one argument, it connects through this client (`hello` + `wait`) and answers a message (Linux and real Windows; on Windows it needs `e2e/parent-watch.mjs` to leave worker threads alone — it does, `isMainThread` — and would skip with that reason named if the guard went away) |
 | `client-server.test.ts` | vitest: the python client against the **real** server (`tsx src/server/cli.ts <tmp> --port 0`): hello, wait, messages, dialogs answered from the UI, problems, statuses, a full compile, `ping --wait` against a server that starts late, shutdown |
 | `../client.integration.test.ts` | vitest: every client command against an in-process server (see Running) |
@@ -170,3 +173,8 @@ reference's `attachments` example parses).
   reason. The output adds `waited` (seconds). It replaces `sleep` loops in the agent docs.
 * An empty `--compile ""` is a usage error wherever it narrows an operation (`errors clear`, `graph`):
   it must never silently widen to "clear everything" or "read the live files".
+* *(agent compiles)* `compile request` sends `{graph?, reason?}` as given (the server trims the reason and picks
+  the main graph without `--graph`) with a 100 s socket timeout (`COMPILE_REQUEST_TIMEOUT`: the request may wait
+  for a running save or pull, yet the client exits 2 before a shell tool's 2-minute default kills it).
+  `CLIENT_VERSION` is a contract: halugraph reads a project's copy to decide whether the `message` text may
+  tell the agent to request compiles (`0.2.0` and later, spec §6.1 / §6.2).

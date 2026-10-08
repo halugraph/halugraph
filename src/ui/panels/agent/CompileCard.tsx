@@ -1,6 +1,7 @@
 /**
  * A **compile card** of the Agent timeline (spec §7.5 "compile updates"): one compile's lines grouped under a
- * header (graph, id, state chip, start time, duration, **Show in Compiles**). Live (queued / running): the
+ * header (graph, id, *(agent compiles)* the **Agent** chip of a compile the agent requested, state chip, start time,
+ * duration, **Show in Compiles**). Live (queued / running): the
  * progress text and bar and the latest three agent updates, the newest marked (`data-latest`,
  * `aria-current="step"`); queued: *Waiting for the agent…*, or *Preparing — copying the app of <prev>…* with a bar
  * while halugraph still prepares it. Ended: collapsed to its outcome (`compile-outcome`). **Show details (N)** lists every
@@ -24,6 +25,7 @@ import ReportProblemOutlined from '@mui/icons-material/ReportProblemOutlined';
 import type { LogLevel } from '../../../shared/types';
 import { workbench } from '../../state/workbench';
 import { monoFont } from '../../theme';
+import { AgentChip } from '../compiles/AgentChip';
 import { CompileStateChip, useNow } from '../compiles/CompileStateChip';
 import { showCompile } from '../compiles/focus';
 import { COMPILE_STATE_META, formatDuration } from '../compiles/model';
@@ -150,9 +152,10 @@ function SystemRow({ r }: { r: CompileRow }) {
 const OUTCOME_ICON = { succeeded: CheckCircleOutlined, failed: ErrorOutlined, cancelled: BlockOutlined, deleted: DeleteOutlined } as const;
 const OUTCOME_COLOR = { succeeded: 'success.main', failed: 'error.main', cancelled: 'text.secondary', deleted: 'text.secondary' } as const;
 
-function Outcome({ outcome }: { outcome: CompileOutcome }) {
+/** `cancelledSummary`: *(agent compiles)* a cancelled record's summary — a replaced compile says by which one (§5.6). */
+function Outcome({ outcome, cancelledSummary }: { outcome: CompileOutcome; cancelledSummary?: string }) {
   const Icon = OUTCOME_ICON[outcome.kind];
-  const summary = 'summary' in outcome ? outcome.summary : undefined;
+  const summary = 'summary' in outcome ? outcome.summary : outcome.kind === 'cancelled' ? cancelledSummary : undefined;
   return (
     <Box data-testid="compile-outcome" data-kind={outcome.kind} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, color: OUTCOME_COLOR[outcome.kind], fontSize: 12.5, lineHeight: 1.45 }}>
       <Icon sx={{ fontSize: 15, mt: '1px', flexShrink: 0 }} />
@@ -213,6 +216,7 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
             {v.compileId}
           </Box>
         </Tooltip>
+        {item.record && <AgentChip rec={item.record} />}
         <Box sx={{ flex: 1 }} />
         <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, flexWrap: 'nowrap' }}>
           {v.state === 'deleted' ? (
@@ -269,7 +273,7 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
           )}
         </Box>
       )}
-      {v.outcome && <Outcome outcome={v.outcome} />}
+      {v.outcome && <Outcome outcome={v.outcome} {...(item.record?.summary ? { cancelledSummary: item.record.summary } : {})} />}
 
       <Box component="ul" id={rowsId} aria-label="Compile updates" sx={{ m: 0, p: 0, display: shown.length ? 'flex' : 'none', flexDirection: 'column', gap: 0.25 }}>
         {shown.map((r) =>

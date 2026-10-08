@@ -26,7 +26,7 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
   (per user, no admin, Start menu + Desktop icon, user PATH, Apps & features uninstall) and the one-liner
   `curl -fsSL https://halugraph.com/install.sh | sh` for Linux and macOS (macOS: a preview until tested on a Mac;
   `~/.local/bin/halugraph`, an app-menu entry and desktop icon, `~/Applications/halugraph.app`). They contain
-  halugraph only (about 2–3 MB each; budgets 3.8 MB for Windows — node-pty's bundled ConPTY included —, 2.6 MB for
+  halugraph only (about 2–3 MB each; budgets 3.9 MB for Windows — node-pty's bundled ConPTY included —, 2.6 MB for
   macOS and Linux) and install nothing else; Node.js ≥ 22, git and python ≥ 3.8 are checked and linked. Installed
   copies update themselves (at most daily, at a start, side by side, signed manifests with a rising `seq`;
   `halugraph update --off`). A wip build carries a **test-key** set (`npm run wip -- --test-key <key>`): its README

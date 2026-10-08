@@ -121,6 +121,101 @@ describe('Toasts', () => {
     expect(useUi.getState().toasts).toHaveLength(0);
   });
 
+  it('(agent compiles) a persist toast never auto-hides — also after updateToast relabels it — until it is closed', () => {
+    renderToasts();
+    let id = '';
+    act(() => void (id = notify('Compile c1 uses the files on disk — your unsaved changes to graph "main" are not in it.', 'warning', { title: 'Compile c1 leaves out your unsaved changes', persist: true })));
+    expect(useUi.getState().toasts[0]).toMatchObject({ persist: true, level: 'warning' });
+    expect(useUi.getState().notifications[0]).toMatchObject({ persist: true });
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 20));
+    expect(screen.getByText('Compile c1 leaves out your unsaved changes')).toBeInTheDocument();
+    act(() => updateToast(id, { title: 'Compile c1 was built without your unsaved changes' }));
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 20));
+    expect(screen.getByText('Compile c1 was built without your unsaved changes')).toBeInTheDocument();
+    expect(useUi.getState().toasts[0].persist).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(useUi.getState().toasts).toHaveLength(0);
+  });
+
+  it('a toast without persist has no persist field (contracts stay additive)', () => {
+    act(() => void notify('hello', 'info'));
+    expect('persist' in useUi.getState().toasts[0]).toBe(false);
+  });
+
+  it('pauses auto-hide while the keyboard focus is inside a toast (its actions stay reachable)', () => {
+    renderToasts();
+    act(() => void notify('The agent requested a compile of "main"', 'info', { actions: [{ label: 'Cancel compile', run: () => {} }] }));
+    const button = screen.getByRole('button', { name: 'Cancel compile' });
+    act(() => button.focus());
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 3));
+    expect(screen.getByRole('button', { name: 'Cancel compile' })).toBeInTheDocument();
+    act(() => button.blur());
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS + 10));
+    expect(useUi.getState().toasts).toHaveLength(0);
+  });
+
+  it('(agent compiles) hides again when the focused action is removed (updateToast: the compile ended) — no blur comes', () => {
+    renderToasts();
+    let id = '';
+    act(() => void (id = notify('Compile c1 is queued.', 'info', { title: 'The agent requested a compile of "main"', actions: [{ label: 'Cancel compile', run: () => {} }] })));
+    const button = screen.getByRole('button', { name: 'Cancel compile' });
+    act(() => button.focus());
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 2));
+    act(() => updateToast(id, { actions: [] })); // the compile ended: Cancel compile goes, and the focus with it
+    expect(screen.queryByRole('button', { name: 'Cancel compile' })).toBeNull();
+    expect(screen.getByText('Compile c1 is queued.')).toBeInTheDocument();
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS + 10));
+    expect(useUi.getState().toasts).toHaveLength(0);
+  });
+
+  it('stays paused when updateToast changes a toast while the focus is still inside it', () => {
+    renderToasts();
+    let id = '';
+    act(() => void (id = notify('Compile c1 is queued.', 'info', { actions: [{ label: 'Cancel compile', run: () => {} }] })));
+    act(() => screen.getByRole('button', { name: /dismiss/i }).focus());
+    act(() => updateToast(id, { actions: [] }));
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 3));
+    expect(screen.getByText('Compile c1 is queued.')).toBeInTheDocument();
+  });
+
+  it('(agent compiles) an action relabelled in place keeps the keyboard focus, and the pause holds', () => {
+    renderToasts();
+    let id = '';
+    const runs: string[] = [];
+    const actions = (first: string) => [
+      { label: first, run: () => void runs.push(first) },
+      { label: 'Keep it', run: () => void runs.push('Keep it') },
+    ];
+    act(() => void (id = notify('Compile c1 uses the files on disk.', 'warning', { actions: actions('Save and compile again') })));
+    const button = screen.getByRole('button', { name: 'Save and compile again' });
+    act(() => button.focus());
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 2));
+    // the compile ended: the same action, a new label (updateToast) — the focus stays on it, not on the page body
+    act(() => updateToast(id, { title: 'Compile c1 was built without your unsaved changes', actions: actions('Save and compile') }));
+    const relabelled = screen.getByRole('button', { name: 'Save and compile' });
+    expect(relabelled).toBe(button);
+    expect(document.activeElement).toBe(relabelled);
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 3));
+    expect(screen.getByText('Compile c1 uses the files on disk.')).toBeInTheDocument();
+    // the button runs the new action
+    fireEvent.click(relabelled);
+    expect(runs).toEqual(['Save and compile']);
+    expect(useUi.getState().toasts).toHaveLength(0);
+  });
+
+  it('(agent compiles) the focus on another action stays there when its neighbour is relabelled', () => {
+    renderToasts();
+    let id = '';
+    const actions = (first: string) => [{ label: first, run: () => {} }, { label: 'Keep it', run: () => {} }];
+    act(() => void (id = notify('Compile c1 uses the files on disk.', 'warning', { actions: actions('Save and compile again') })));
+    const keep = screen.getByRole('button', { name: 'Keep it' });
+    act(() => keep.focus());
+    act(() => updateToast(id, { actions: actions('Save and compile') }));
+    expect(document.activeElement).toBe(keep);
+    act(() => void vi.advanceTimersByTime(TOAST_AUTO_HIDE_MS * 3));
+    expect(screen.getByText('Compile c1 uses the files on disk.')).toBeInTheDocument();
+  });
+
   it('keeps errors until dismissed', () => {
     renderToasts();
     act(() => void notify('boom', 'error'));

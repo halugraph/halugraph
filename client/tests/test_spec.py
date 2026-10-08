@@ -103,6 +103,25 @@ class SpecTableTest(unittest.TestCase):
         self.assertIn('x-halugraph-client: agent', section)
         self.assertEqual((hlg.AGENT_HEADER, hlg.AGENT_VALUE), ('x-halugraph-client', 'agent'))
 
+    def test_spec_compile_request(self):
+        # (agent compiles) the row's socket timeout, and the version that tells halugraph a project's copy can request
+        section = spec_section()
+        row = [line for line in section.splitlines() if line.startswith('| `') and 'compile request' in line]
+        self.assertEqual(len(row), 1, row)
+        self.assertIn('socket timeout 100 s', row[0])
+        self.assertEqual(hlg.COMPILE_REQUEST_TIMEOUT, 100)
+        # the prose says why: it waits for a running save or pull, yet ends before a shell tool's 2-minute default
+        flat = ' '.join(section.split())
+        self.assertIn('Its socket timeout is 100 s (the request waits for a running save or pull)', flat)
+        self.assertIn('2-minute', flat)
+        self.assertIn('`0.2.0` adds `compile request`', section)
+        self.assertEqual(hlg.CLIENT_VERSION, '0.2.0')
+        out = io.StringIO()
+        self.assertEqual(hlg.run(['--version'], env={}, stdout=out, stderr=io.StringIO()), 0)
+        self.assertEqual(out.getvalue(), 'halugraph-client 0.2.0\n')
+        self.assertIn('titles / reasons non-empty', section)
+        self.assertIn('a dropped connection exits 3', section)
+
     def test_spec_exit_codes(self):
         section = spec_section()
         for code, const in (('0 ok', hlg.EXIT_OK), ('1 usage error', hlg.EXIT_USAGE),

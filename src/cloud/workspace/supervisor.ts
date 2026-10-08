@@ -44,6 +44,16 @@
  * `zip-too-large` 413, `zip-invalid` / `not-a-project` 422, `history-unavailable` 409); the free text is for the
  * gateway's journal only.
  *
+ * *(agent compiles, spec §13.5)* `PUT /control/disk {level, usedBytes, quotaBytes, hostLow, measuredAt}`: the gateway's
+ * view of the disk (≤ 4 KiB, else 413; `asDiskState`, else 400 `bad-request`) is written to `disk.json` in a private folder made
+ * with `mkdtemp` on /tmp at start (`hlg-disk-XXXXXX`, 0700; off the user's volume, so a full volume cannot block it):
+ * one write at a time, through the folder opened `O_DIRECTORY | O_NOFOLLOW` (on Linux every name in it goes through
+ * `/proc/self/fd/<fd>`: a link swapped in for the folder during a push is not followed either), into a fresh
+ * `disk.json.tmp` (`O_EXCL | O_NOFOLLOW`, 0600; removed when a write fails) renamed over `disk.json` — a link or a
+ * folder the workspace put at either name is removed, never followed; a folder that went away (or a link in its
+ * place) is made again. Every project server gets the file's path (`ProjectServerSpec.diskStateFile`) and reads it for each
+ * agent compile request (projectServer.ts). A push is not activity. The folder is removed at close.
+ *
  * On SIGTERM (and `POST /control/shutdown`) every running template clone and `.zip` import is stopped (git's process
  * group killed, the staging folder removed) and every project server is stopped in parallel, then it exits.
  */
@@ -59,7 +69,7 @@ import { rmrf } from '../../server/fsutil';
 import { isValidSlug } from '../../shared/cloudNames';
 import { isCompileIdText } from '../../shared/compileIds';
 import { detectRunningInstance } from '../../server/instance';
-import type { Clock, SupervisorActivity, SupervisorProject, TemplateSource } from '../contracts';
+import type { Clock, SupervisorActivity, SupervisorDiskState, SupervisorProject, TemplateSource } from '../contracts';
 import { templateRepoProblem } from '../templateRepo';
 import { cloudCommand } from '../entry';
 import { HttpError, readJsonBody, sendError, sendJson } from '../gateway/respond';
@@ -71,6 +81,7 @@ import {
   DEFAULT_MAX_RUNNING_PROJECTS,
   MAX_BUNDLE_BYTES,
   MAX_CONTROL_BODY_BYTES,
+  MAX_DISK_STATE_BYTES,
   MAX_RUNNING_PROJECTS_CAP,
   MAX_ZIP_UPLOAD_BYTES,
   SITE_ARCHIVE_CONTENT_TYPE,
@@ -79,6 +90,7 @@ import {
   USAGE_MAX_AGE_MS,
   WORKSPACE_KEY_HEADER,
   asActivityResponse,
+  asDiskState,
   asGitOperation,
   asGitPullResult,
   asGitRemoteInfo,
@@ -153,6 +165,18 @@ export interface SupervisorOptions {
   uploadSweepMs?: number;
   /** *(M7, zip)* Tests: how an upload's `in.zip` is opened (default: created 0600, `wx`) — a full disk is injected here. */
   openUploadFile?: (file: string) => Writable;
+  /** *(agent compiles)* Where the private folder of `disk.json` is made (default `os.tmpdir()`, the /tmp tmpfs; tests: their own). */
+  diskStateRoot?: string;
+  /** *(agent compiles)* Test hooks of each disk state write (`DiskWriteHooks`): a swapped folder, a full /tmp. */
+  diskWriteHooks?: DiskWriteHooks;
+}
+
+/** *(agent compiles)* Test hooks of `writeDiskState`. */
+export interface DiskWriteHooks {
+  /** Runs once the private folder is checked, right before the state is written into it (a link swapped in here). */
+  beforeWrite?: () => void | Promise<void>;
+  /** How the state goes into the open temp file (default `fh.writeFile`): a full /tmp is injected here. */
+  write?: (fh: fsp.FileHandle, data: string) => Promise<void>;
 }
 
 /** *(M7, zip)* An unclaimed upload is removed after 15 minutes (spec §13.15 In the workspace). */
@@ -361,6 +385,83 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms).unref());
 }
 
+/** *(agent compiles)* The disk state's file name in the supervisor's private folder (spec §13.5). */
+export const DISK_STATE_FILE = 'disk.json';
+
+/** *(agent compiles)* How the private folder of `disk.json` is opened: a real folder only, never through a link. */
+const DISK_DIR_FLAGS = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+
+/**
+ * *(agent compiles)* The name every write of the disk state goes through: on Linux the open folder itself
+ * (`/proc/self/fd/<fd>`), so a link swapped in for `dir` after it was opened is never followed; elsewhere (macOS:
+ * `halugraph-cloud dev` only — cloud mode is Linux-only, spec §13) the folder's path.
+ */
+export function diskFolderName(platform: string, fd: number, dir: string): string {
+  return platform === 'linux' ? `/proc/self/fd/${fd}` : dir;
+}
+
+/**
+ * *(agent compiles)* `dir` opened as this process's own private (0700) real folder (`O_DIRECTORY | O_NOFOLLOW`): made
+ * when missing; a link or a file in its place is removed (never followed), a folder of another owner refused, a mode
+ * changed back to 0700. A folder the workspace made unreadable (0300, 0000) is not repaired: the open fails, the push
+ * answers 500 until the workspace restarts, and the gate falls back to `statfs` (spec §13.5).
+ */
+async function openPrivateDir(dir: string): Promise<fsp.FileHandle> {
+  let dh: fsp.FileHandle;
+  try {
+    dh = await fsp.open(dir, DISK_DIR_FLAGS);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ELOOP' && code !== 'ENOTDIR') throw err;
+    // a link or a file (ENOTDIR on Linux; ELOOP for a link on macOS): removed, never followed
+    if (code !== 'ENOENT') await fsp.unlink(dir);
+    await fsp.mkdir(dir, { mode: 0o700 });
+    dh = await fsp.open(dir, DISK_DIR_FLAGS);
+  }
+  try {
+    const st = await dh.stat();
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
+    if ((st.mode & 0o777) !== 0o700) await dh.chmod(0o700); // whatever the umask
+    return dh;
+  } catch (err) {
+    await dh.close().catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * *(agent compiles)* Write `state` to `<dir>/disk.json` atomically, through the open folder (`diskFolderName`): a fresh
+ * temp file (`O_CREAT | O_EXCL | O_NOFOLLOW`, 0600; whatever is at its name — a link, a folder — is removed first)
+ * renamed over the file (a link there is replaced, not followed; a folder there is removed first, else no write could
+ * ever replace it). A write, chmod or rename that fails (a full /tmp) removes the temp file. `fsp.rm` never follows a
+ * link, also not inside a folder it removes. The caller runs one write at a time.
+ */
+async function writeDiskState(dir: string, state: SupervisorDiskState, hooks: DiskWriteHooks = {}): Promise<void> {
+  const dh = await openPrivateDir(dir);
+  try {
+    await hooks.beforeWrite?.();
+    const file = path.join(diskFolderName(process.platform, dh.fd, dir), DISK_STATE_FILE);
+    const tmp = `${file}.tmp`;
+    await fsp.rm(tmp, { recursive: true, force: true });
+    const fh = await fsp.open(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try {
+      try {
+        await (hooks.write ?? ((h, data) => h.writeFile(data)))(fh, JSON.stringify(state));
+        await fh.chmod(0o600);
+      } finally {
+        await fh.close();
+      }
+      if ((await fsp.lstat(file).catch(() => null))?.isDirectory()) await fsp.rm(file, { recursive: true, force: true });
+      await fsp.rename(tmp, file);
+    } catch (err) {
+      await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
+    }
+  } finally {
+    await dh.close().catch(() => undefined);
+  }
+}
+
 export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupervisor> {
   if (!isValidWorkspaceKey(o.key)) throw new Error('the workspace key is missing or malformed');
   const clock = o.clock ?? systemClock;
@@ -373,6 +474,8 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const maxBundle = o.maxBundleBytes ?? MAX_BUNDLE_BYTES;
   const defaultLimit = Math.min(MAX_RUNNING_PROJECTS_CAP, Math.max(1, o.maxRunningProjects ?? DEFAULT_MAX_RUNNING_PROJECTS));
   const pollMs = o.pollMs ?? 200;
+  // (agent compiles) one disk state write at a time (the folder is made right before the listener opens)
+  let diskWrites: Promise<void> = Promise.resolve();
 
   const seeded = await seedHome({ home, identity: o.identity ?? null, skelDir: o.skelDir ?? null, emailHost: o.publicHost ?? null, now: clock.now() });
   if (seeded.movedAside) log(`supervisor: ~/projects was no folder inside the home (a file or a link); moved aside to ~/${seeded.movedAside}, a new ~/projects made`);
@@ -644,7 +747,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     const r = await locks.run([slug], async () => {
       const root = await mustResolve(slug);
       await seedGitconfigAtStart(opts.publicOrigin);
-      const spec: ProjectServerSpec = { root, publicOrigin: opts.publicOrigin, maxAttachmentMb: opts.maxAttachmentMb, hosted: opts.hosted, previewBaseUrl: opts.previewBaseUrl, codexSandbox: opts.codexSandbox };
+      const spec: ProjectServerSpec = { root, publicOrigin: opts.publicOrigin, maxAttachmentMb: opts.maxAttachmentMb, hosted: opts.hosted, previewBaseUrl: opts.previewBaseUrl, codexSandbox: opts.codexSandbox, diskStateFile };
       if (opts.push !== undefined) spec.push = opts.push; // auth: password — Push in the workspace (spec §13.8)
       return runner.start(slug, spec, opts.maxRunningProjects ?? defaultLimit);
     });
@@ -942,6 +1045,16 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     sendJson(res, 200, await usage.get());
   });
 
+  // (agent compiles, spec §13.5) the gateway's view of the disk, for the project servers' agent-compile gate
+  route('PUT', /^\/control\/disk$/, async (req, res) => {
+    const state = asDiskState(await readJsonBody(req, MAX_DISK_STATE_BYTES));
+    if (!state) throw new ProjectError(400, 'invalid disk state', 'bad-request');
+    const write = diskWrites.then(() => writeDiskState(diskDir, state, o.diskWriteHooks));
+    diskWrites = write.catch(() => undefined);
+    await write;
+    sendJson(res, 200, { ok: true });
+  });
+
   route('POST', /^\/control\/trash\/empty$/, async (_req, res) => {
     await dirs.emptyTrash();
     noteActivity();
@@ -1019,8 +1132,17 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const server = http.createServer({ requestTimeout: 0, headersTimeout: 60_000, maxHeaderSize: 64 * 1024 }, onRequest);
   server.on('upgrade', onUpgrade);
   server.on('clientError', (_err, socket) => socket.destroy());
+  // (agent compiles) the gateway's view of the disk lives off the user's volume, in a private folder of /tmp
+  const diskDir = await fsp.mkdtemp(path.join(o.diskStateRoot ?? os.tmpdir(), 'hlg-disk-'));
+  await fsp.chmod(diskDir, 0o700);
+  const diskStateFile = path.join(diskDir, DISK_STATE_FILE);
   server.listen(o.port, o.host);
-  await once(server, 'listening');
+  try {
+    await once(server, 'listening');
+  } catch (err) {
+    await fsp.rm(diskDir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : o.port;
 
@@ -1060,6 +1182,8 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
       }).catch(() => undefined);
       server.closeAllConnections();
       clearTimeout(force);
+      await diskWrites;
+      await fsp.rm(diskDir, { recursive: true, force: true }).catch((err: Error) => log(`supervisor: removing ${diskDir} failed: ${err.message}`));
       if (shutdownRequested) o.onShutdown?.();
       resolveClosed();
     })();

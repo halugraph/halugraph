@@ -40,6 +40,59 @@ describe('notify', () => {
     expect(s.notifications[0].message).toBe(`n${MAX_VISIBLE_TOASTS + 2}`); // newest first
   });
 
+  describe('(agent compiles) a lasting warning (persist) is not pushed out by other toasts (spec §7.6)', () => {
+    const visible = () => useUi.getState().toasts.map((t) => t.message);
+
+    it('1 warning + 5 newer info toasts: the warning stays, the oldest info goes', () => {
+      notify('w1', 'warning', { persist: true });
+      for (let i = 0; i < MAX_VISIBLE_TOASTS; i++) notify(`n${i}`);
+      expect(visible()).toEqual(['w1', 'n1', 'n2', 'n3', 'n4']);
+    });
+
+    it('2 warnings + 5 notify: both warnings stay (errors and successes push out only toasts that are not lasting)', () => {
+      notify('w1', 'warning', { persist: true });
+      notify('n0');
+      notify('w2', 'warning', { persist: true });
+      notify('e0', 'error');
+      for (let i = 1; i < 5; i++) notify(`n${i}`, 'success');
+      expect(visible()).toEqual(['w1', 'w2', 'n2', 'n3', 'n4']);
+    });
+
+    it(`${MAX_VISIBLE_TOASTS} warnings: a newer toast still shows (above them) and pushes out only the older one that is not lasting`, () => {
+      for (let i = 0; i < MAX_VISIBLE_TOASTS; i++) notify(`w${i}`, 'warning', { persist: true });
+      notify('n0');
+      expect(visible()).toEqual(['w0', 'w1', 'w2', 'w3', 'w4', 'n0']);
+      notify('n1', 'error');
+      expect(visible()).toEqual(['w0', 'w1', 'w2', 'w3', 'w4', 'n1']);
+      useUi.getState().dismissToast(useUi.getState().toasts.at(-1)!.id);
+      expect(visible()).toEqual(['w0', 'w1', 'w2', 'w3', 'w4']);
+    });
+
+    it(`more than ${MAX_VISIBLE_TOASTS} warnings: the oldest warning goes (it stays in the bell's history)`, () => {
+      for (let i = 0; i < MAX_VISIBLE_TOASTS + 1; i++) notify(`w${i}`, 'warning', { persist: true });
+      expect(visible()).toEqual(['w1', 'w2', 'w3', 'w4', 'w5']);
+      expect(useUi.getState().notifications.map((n) => n.message)).toContain('w0');
+      notify('n0');
+      expect(visible()).toEqual(['w1', 'w2', 'w3', 'w4', 'w5', 'n0']);
+      notify('w6', 'warning', { persist: true });
+      expect(visible()).toEqual(['w2', 'w3', 'w4', 'w5', 'w6']);
+    });
+
+    it('a result shown again by updateToast (progress: false) pushes out the oldest toast that is not lasting', () => {
+      const p = notify('Pushing…', 'info', { progress: true });
+      useUi.getState().dismissToast(p);
+      notify('w1', 'warning', { persist: true });
+      for (let i = 0; i < 4; i++) notify(`n${i}`);
+      updateToast(p, { message: 'Pushed', level: 'success', progress: false });
+      expect(visible()).toEqual(['w1', 'n1', 'n2', 'n3', 'Pushed']);
+    });
+
+    it('without warnings the stack is unchanged: the oldest goes, errors included', () => {
+      for (let i = 0; i < MAX_VISIBLE_TOASTS + 2; i++) notify(`e${i}`, 'error');
+      expect(visible()).toEqual(['e2', 'e3', 'e4', 'e5', 'e6']);
+    });
+  });
+
   it('de-duplicates by explicit id (e.g. server notifications)', () => {
     notify('Build ready', 'success', { id: 'srv-1', source: 'agent' });
     notify('Build ready', 'success', { id: 'srv-1', source: 'agent' });

@@ -20,6 +20,9 @@
  * relay's environment = the `mcp.halugraph.environment` of the project's own `opencode.json` (read from the file —
  * a project without one is refused), a late `notifications/cancelled` after every tool call (`--late-cancel`) and the
  * prompts fetched with placeholder arguments (`--placeholder-prompts`).
+ *
+ * *(agent compiles)* `compileOnMessage: true` (or `{ reason?, graph? }`) makes it answer every `message` as one that
+ * asks for a compile: the YAML edit, `validate`, `compile_request`, `notify` (spec §5.6; `--compile-on-message`).
  */
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -82,6 +85,19 @@ export interface StartMcpAgentOptions {
   label?: string;
   /** *(OpenCode)* Connect as this agent CLI does (see the module header); `args` come after its options. */
   client?: 'opencode';
+  /**
+   * *(agent compiles)* Handle every `message` as one that asks for a compile (`--compile-on-message`, see mcp-agent.mjs):
+   * edit the named graph's YAML, `validate`, `compile_request`, `notify`, Ready — the compile event then comes from a
+   * later wait. `reason` → `--compile-reason`, `graph` → `--compile-graph` (default: the main graph, `graph` left out).
+   */
+  compileOnMessage?: true | { reason?: string; graph?: string };
+}
+
+/** *(agent compiles)* The agent's options for `compileOnMessage`. */
+export function compileOnMessageArgs(o: StartMcpAgentOptions['compileOnMessage']): string[] {
+  if (!o) return [];
+  const extra = o === true ? {} : o;
+  return ['--compile-on-message', ...(extra.reason !== undefined ? ['--compile-reason', extra.reason] : []), ...(extra.graph !== undefined ? ['--compile-graph', extra.graph] : [])];
 }
 
 /**
@@ -102,7 +118,7 @@ export function startMcpAgent(opts: StartMcpAgentOptions): McpAgent {
   const env: NodeJS.ProcessEnv = { ...process.env, ...(process.platform === 'win32' ? {} : { HOME: world }), ...opts.env };
   delete env.HALUGRAPH_ROOT;
   const preset = opts.client === 'opencode' ? opencodeAgentArgs(opts.root) : [];
-  const child = spawnNodeWatched([MCP_AGENT, '--root', opts.root, ...preset, ...(opts.args ?? [])], { cwd: opts.root, env });
+  const child = spawnNodeWatched([MCP_AGENT, '--root', opts.root, ...preset, ...compileOnMessageArgs(opts.compileOnMessage), ...(opts.args ?? [])], { cwd: opts.root, env });
   const ledger = opts.ledger ?? process.env.HALUGRAPH_E2E_LEDGER;
   const who = `${opts.label ? `${opts.label} › ` : ''}fake MCP agent`;
   if (child.pid) recordProcess(ledger, { pid: child.pid, base: world, label: who, command: AGENT_COMMAND });

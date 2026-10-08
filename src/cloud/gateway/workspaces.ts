@@ -33,6 +33,14 @@
  *
  * Timers: the idle / reconcile loop (`pollIntervalMs`, 60 s) also polls usage; `usageIntervalMs` gives usage (and the
  * host's memory and disk) its own interval (development and e2e: a fast idle test).
+ *
+ * *(agent compiles, spec §13.5)* The agent's compile requests reach the project server inside the workspace, never
+ * through the gateway, so the gateway hands each running workspace its view of the disk (`SupervisorClient.disk`,
+ * `PUT /control/disk {level, usedBytes, quotaBytes, hostLow, measuredAt}`; the volume part all null before the first
+ * measurement): after every usage poll, right after a start (after its first poll), and whenever `hostLowOnDisk()`
+ * flips. One push at a time per workspace; a push asked for while one waits is merged into it (it sends the state of
+ * the moment it begins). A supervisor without the route (404, `outdated`: an older image) is skipped — logged once —
+ * until the workspace restarts; any other failure is logged and the next poll pushes again.
  */
 import { randomBytes } from 'node:crypto';
 import { isValidSlug, publishLoginProblem, siteOriginOf } from '../../shared/cloudNames';
@@ -48,6 +56,7 @@ import {
   type ProjectRecord,
   type ProjectTarget,
   type SupervisorClient,
+  type SupervisorDiskState,
   type SupervisorStartOptions,
   type UserProfile,
   type UserStore,
@@ -407,6 +416,12 @@ interface WsState {
   abort: AbortController | null;
   stopPromise: Promise<void> | null;
   usage: CloudUsage | null;
+  /** *(agent compiles)* The login this workspace runs for (the disk push's log line). */
+  login: string | null;
+  /** *(agent compiles)* The last disk push (the chain: one at a time), the one not begun yet, and the 404 `outdated` mark. */
+  diskTail: Promise<void> | null;
+  diskQueued: Promise<void> | null;
+  diskOutdated: boolean;
   lastRefusalAuditAt: number;
   failCode?: string;
   failMessage?: string;
@@ -547,6 +562,10 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         abort: null,
         stopPromise: null,
         usage: null,
+        login: null,
+        diskTail: null,
+        diskQueued: null,
+        diskOutdated: false,
         lastRefusalAuditAt: -Infinity,
         webSockets: 0,
       };
@@ -598,10 +617,59 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     return d.limits;
   }
 
+  /** The host is low on disk (sparse images only, spec §13.5): 507 for uploads, compiles and new projects of everyone. */
+  function hostLow(): boolean {
+    return !config.store.preallocate && probed.diskFreeBytes !== null && probed.diskFreeBytes < config.store.hostMinFreeGb * GIB;
+  }
+
   async function refreshProbes(maxAgeMs: number) {
     if (now() - probed.at < maxAgeMs) return;
     const [mem, disk] = await Promise.all([probe.memAvailableBytes().catch(() => null), probe.diskFreeBytes().catch(() => null)]);
+    const wasLow = hostLow();
     probed = { memAvailableBytes: mem, diskFreeBytes: disk, at: now() };
+    // (agent compiles) every running workspace learns at once that the host rule changed
+    if (hostLow() !== wasLow) for (const s of states.values()) if (s.status === 'running') void pushDisk(s);
+  }
+
+  /** *(agent compiles)* The disk state of a workspace as the gateway sees it now (`SupervisorDiskState`). */
+  function diskStateOf(s: WsState): SupervisorDiskState {
+    const u = s.usage;
+    if (!u) return { level: null, usedBytes: null, quotaBytes: null, hostLow: hostLow(), measuredAt: null };
+    return { level: u.level, usedBytes: u.usedBytes, quotaBytes: u.quotaBytes, hostLow: hostLow(), measuredAt: u.measuredAt };
+  }
+
+  /**
+   * *(agent compiles, spec §13.5)* Push the disk state to the workspace's supervisor (module header): one at a time; a
+   * push asked for while one waits is that one. Never throws.
+   */
+  function pushDisk(s: WsState): Promise<void> {
+    if (s.diskQueued) return s.diskQueued;
+    const run = (s.diskTail ?? Promise.resolve()).then(async () => {
+      s.diskQueued = null;
+      const client = s.client;
+      if (closed || s.status !== 'running' || !client || typeof client.disk !== 'function' || s.diskOutdated) return;
+      try {
+        await client.disk(diskStateOf(s));
+      } catch (e) {
+        if (s.client !== client) return;
+        const who = s.login ?? `user ${s.userId}`;
+        if ((e as { code?: unknown } | null)?.code === 'outdated') {
+          s.diskOutdated = true;
+          log(`workspaces: the workspace of ${who} is older than PUT /control/disk: its agent compiles see the volume through statfs only, the host's low-disk rule not at all, until it restarts`);
+        } else {
+          log(`workspaces: the disk state of ${who} could not be pushed (PUT /control/disk): ${(e as Error)?.message ?? String(e)}`);
+        }
+      }
+    });
+    s.diskQueued = run;
+    s.diskTail = run;
+    return run;
+  }
+
+  /** A usage poll, then the disk push (in the background: a slow supervisor never holds up the loop). */
+  async function pollAndPush(s: WsState, userId: number) {
+    await pollUsage(s, userId);
+    void pushDisk(s);
   }
 
   async function lock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
@@ -737,6 +805,8 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         if (signal.aborted) throw new Error('aborted');
         s.endpoint = endpoint;
         s.client = client;
+        s.login = user.login;
+        s.diskOutdated = false;
         s.startedAt = now();
         s.lastUserActivityAt = now();
         s.lastWorkspaceActivityAt = null;
@@ -750,7 +820,8 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         }
         await writeAudit({ event: 'workspace-started', actor: actorOf(user), target: user.login, result: 'ok', reason: `${now() - t0} ms` });
         operations.update(op.id, { state: 'done', progress: 'Your workspace is running' });
-        void pollUsage(s, user.id);
+        // the first measurement, and (agent compiles) the workspace's first disk state right after it
+        void pollAndPush(s, user.id);
       } catch (e) {
         const f = failureOf(e);
         const aborted = signal.aborted;
@@ -1132,6 +1203,8 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     const client = makeClient(row.endpoint);
     s.endpoint = row.endpoint;
     s.client = client;
+    s.login = p.login;
+    s.diskOutdated = false;
     s.memoryBytes = memory;
     const started = untrustedTime(row.endpoint.startedAt, now());
     s.startedAt = started ?? now();
@@ -1188,7 +1261,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       } catch {
         // keep the last list
       }
-      await pollUsage(s, s.userId);
+      await pollAndPush(s, s.userId);
       const decision = idleDecision({
         now: now(),
         startedAt: s.startedAt,
@@ -1223,7 +1296,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     usageRunning = true;
     try {
       await refreshProbes(0);
-      for (const s of [...states.values()]) if (s.status === 'running' && !closed) await pollUsage(s, s.userId);
+      for (const s of [...states.values()]) if (s.status === 'running' && !closed) await pollAndPush(s, s.userId);
     } finally {
       usageRunning = false;
     }
@@ -1344,8 +1417,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       s.webSockets = Math.max(0, s.webSockets + delta);
     },
     usage: (userId) => states.get(userId)?.usage ?? null,
-    hostLowOnDisk: () =>
-      !config.store.preallocate && probed.diskFreeBytes !== null && probed.diskFreeBytes < config.store.hostMinFreeGb * GIB,
+    hostLowOnDisk: hostLow,
     stop,
     reconcile,
     async close() {

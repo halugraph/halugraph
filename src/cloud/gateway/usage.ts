@@ -5,20 +5,23 @@
  *   two ratios counts; levels from `usageLevel` (< 80 % ok, ≥ 80 % warn, ≥ 95 % critical, ≥ 98 % full).
  * * `usageGate`: the 507 the gateway answers to `PUT …/api/assets`, `POST …/api/compile`, project creation and
  *   pull / import when the user's volume is full, or for everyone while the host is low on disk (sparse images).
- *   Saves are never refused by the gateway.
+ *   Saves are never refused by the gateway. *(agent compiles)* Its words are `diskRefusal`'s
+ *   (src/shared/cloudNames.ts), which the hosted project server's gate of the agent's compile requests uses too —
+ *   `formatGb` and the texts live there.
  * * `createHostProbe`: `MemAvailable` from /proc/meminfo, the store's free space through `statfs`, the load average.
  *   Host-side operations on user data are `statfs` only (spec §13 invariant 1); the probe never walks a tree.
  */
 import fsp from 'node:fs/promises';
 import os from 'node:os';
-import { usageLevel } from '../../shared/cloudNames';
+import { diskRefusal, formatGb, usageLevel, WORKSPACE_FULL_HINT } from '../../shared/cloudNames';
 import type { CloudUsage } from '../../shared/types';
 import type { VolumeUsage } from '../contracts';
 import { HttpError } from './respond';
 
-const GIB = 1024 ** 3;
+export { formatGb };
 
-export const FULL_HINT = 'Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.';
+/** The hint of a full workspace (spec §13.5; `WORKSPACE_FULL_HINT` of src/shared/cloudNames.ts). */
+export const FULL_HINT = WORKSPACE_FULL_HINT;
 
 function count(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
@@ -50,30 +53,23 @@ export function toCloudUsage(v: VolumeUsage | null, quotaBytes: number, measured
   return usage;
 }
 
-/** Bytes as GiB with at most one decimal ("49.2", "50"). */
-export function formatGb(bytes: number): string {
-  const gb = Math.round((bytes / GIB) * 10) / 10;
-  return String(gb);
+/** `diskRefusal`'s answer as the gateway's error (code `full`). */
+function refusalError(r: { status: 507; error: string; hint: string }): HttpError {
+  return new HttpError(r.status, r.error, r.hint, 'full');
 }
 
 export function fullError(usage: CloudUsage): HttpError {
-  return new HttpError(507, `your workspace is full (${formatGb(usage.usedBytes)} of ${formatGb(usage.quotaBytes)} GB)`, FULL_HINT, 'full');
+  return refusalError(diskRefusal({ level: 'full', usedBytes: usage.usedBytes, quotaBytes: usage.quotaBytes, hostLow: false })!);
 }
 
 export function hostLowError(): HttpError {
-  return new HttpError(
-    507,
-    'halugraph.com is low on disk space',
-    'The administrator has been told. Saving still works; uploads, compiles and new projects wait until there is room.',
-    'full',
-  );
+  return refusalError(diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true })!);
 }
 
-/** The 507 for uploads, compiles, project creation and pull / import, or null when allowed. */
+/** The 507 for uploads, compiles, project creation and pull / import, or null when allowed (`diskRefusal`'s words). */
 export function usageGate(usage: CloudUsage | null, hostLowOnDisk: boolean): HttpError | null {
-  if (hostLowOnDisk) return hostLowError();
-  if (usage !== null && usage.level === 'full') return fullError(usage);
-  return null;
+  const r = diskRefusal({ level: usage?.level ?? 'ok', usedBytes: usage?.usedBytes ?? 0, quotaBytes: usage?.quotaBytes ?? 0, hostLow: hostLowOnDisk });
+  return r ? refusalError(r) : null;
 }
 
 export interface HostProbe {

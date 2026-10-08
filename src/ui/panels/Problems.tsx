@@ -270,8 +270,9 @@ export function Problems() {
     if (visible.length === 0 || sending) return;
     setSending(true);
     try {
-      // saves unsaved edits first (the agent reads the files); false = the user cancelled
-      if (!(await sendToAgent(fixRequestMessage(visible), fixRequestContext(visible)))) return;
+      // saves unsaved edits first (the agent reads the files); false = the user cancelled. *(agent compiles)* The text is
+      // generated (`origin: 'problems'`): the agent never requests a compile for it (spec §5.6, §7.2)
+      if (!(await sendToAgent(fixRequestMessage(visible), fixRequestContext(visible), 'problems'))) return;
       const n = `${visible.length} problem${visible.length === 1 ? '' : 's'}`;
       if (useStore.getState().server?.agent.connected) notify(`Asked the agent to fix ${n}`, 'success');
       else

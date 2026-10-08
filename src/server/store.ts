@@ -33,6 +33,11 @@
  * a missing file is still saved (the validator's error shows). `cleanupAssets` deletes unreferenced files
  * under the save lock (so a concurrent save cannot gain a reference to a file being deleted) and commits
  * exactly the tracked removals.
+ *
+ * *(agent compiles, spec §5.6 step 3, §12)* `holdAssets(files, compileId)`: a compile's snapshot names its attachment
+ * files under the save lock and copies them after it; until the hold is released the clean-up treats a held file as
+ * used — in another Unicode form or letter case too (`looseAssetKey`): listed → 409 `<file> is being copied into
+ * compile <id>` (hint `Try again in a moment.`), without a list it is skipped.
  */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -263,6 +268,8 @@ export class ProjectStore extends EventEmitter {
   private readonly removedSinceCommit = new Set<string>();
   /** The project's `assets/` folder (attached files, spec §12). */
   readonly assets: AssetIndex;
+  /** *(agent compiles)* Held asset files by `looseAssetKey` → the compiles copying them (one entry per hold). */
+  private readonly heldAssets = new Map<string, string[]>();
 
   constructor(root: string, opts: StoreOptions = {}) {
     super();
@@ -563,6 +570,32 @@ export class ProjectStore extends EventEmitter {
     return this.saveLock.run(fn);
   }
 
+  /**
+   * *(agent compiles, spec §5.6 step 3)* Hold attachment `files` (`assets/…` paths) for compile `compileId`'s snapshot:
+   * the clean-up treats them as used until the returned release is called (idempotent).
+   */
+  holdAssets(files: readonly string[], compileId: string): () => void {
+    const keys = [...new Set(files.map(looseAssetKey))];
+    for (const key of keys) this.heldAssets.set(key, [...(this.heldAssets.get(key) ?? []), compileId]);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const key of keys) {
+        const holders = this.heldAssets.get(key) ?? [];
+        const i = holders.indexOf(compileId);
+        if (i >= 0) holders.splice(i, 1);
+        if (holders.length) this.heldAssets.set(key, holders);
+        else this.heldAssets.delete(key);
+      }
+    };
+  }
+
+  /** *(agent compiles)* The compile a held file is being copied into (the oldest hold), or undefined. */
+  private heldBy(file: string): string | undefined {
+    return this.heldAssets.get(looseAssetKey(file))?.[0];
+  }
+
   /** GET /api/assets: every file in `assets/` and where the graphs on disk reference it. */
   async assetList(): Promise<AssetListResponse> {
     const { assets, refs } = await this.assetReferences();
@@ -584,7 +617,8 @@ export class ProjectStore extends EventEmitter {
       for (const f of files ?? []) if (!isAssetPath(f)) throw new StoreError(400, `${JSON.stringify(f)} is not an attachment file`, hint);
       const { assets, refs, mentioned, unreferenced } = await this.assetReferences();
       const known = new Set(assets.map((a) => a.file));
-      const targets = files === undefined ? unreferenced : [...new Set(files)];
+      // *(agent compiles)* a file a compile snapshot is copying is used: skipped without a list (409 below with one)
+      const targets = files === undefined ? unreferenced.filter((f) => this.heldBy(f) === undefined) : [...new Set(files)];
       for (const f of targets) {
         if (!known.has(f)) throw new StoreError(404, `${f} does not exist`, 'List the files with GET /api/assets — it may have been removed already.');
         const where = refs.get(f);
@@ -600,6 +634,8 @@ export class ProjectStore extends EventEmitter {
             `${listNames(files)} ${files.length > 1 ? 'mention' : 'mentions'} it, but ${files.length > 1 ? 'these graph files cannot be read' : 'that graph file cannot be read'} (YAML errors, or an ignored file name) — fix ${files.length > 1 ? 'them' : 'it'} first (see the Problems panel), or leave the file out.`,
           );
         }
+        const copying = this.heldBy(f);
+        if (copying !== undefined) throw new StoreError(409, `${f} is being copied into compile ${copying}`, 'Try again in a moment.');
       }
       if (!targets.length) return { removed: [], commit: null };
       const tracked = await git.tracked(targets);

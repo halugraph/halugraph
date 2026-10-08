@@ -71,7 +71,7 @@ repeat forever:
 
 | event | produced when | what you do |
 |---|---|---|
-| `compile` | the user pressed **Compile** (F5) | Follow **`process/compile.md`** step by step with the event's fields — its Step 1 is `compile start <id>`, its end `tools/cmd/halugraph-client compile done <id>` (or `--failed`). Big or heavy work: offer subagents (its Step 4). Then `wait`. |
+| `compile` | the user pressed **Compile** (F5), or you requested it (§5) | Follow **`process/compile.md`** step by step with the event's fields — its Step 1 is `compile start <id>`, its end `tools/cmd/halugraph-client compile done <id>` (or `--failed`). Big or heavy work: offer subagents (its Step 4). Then `wait`. |
 | `message` | the user wrote to you in the Agent panel | `text` is their instruction; `context` may name a `graph`, `nodes` or a `nodeType`. Do it (§5), answer with `notify` (short) or `dialog` (longer), then `wait`. |
 | `answer` | the user answered a dialog after your blocking `ask`/`dialog` had timed out | Look up what the question was for (you recorded it — §4), continue that task with the answer, then `wait`. |
 | `cancel` | the user cancelled a compile | Stop working on that compile immediately (it is already marked cancelled — do not call `compile done`). Set status idle, then `wait`. Already stopped because `events` showed it (or it is for a compile you are not working on)? Just `wait`. |
@@ -122,7 +122,9 @@ The event's `instructions` give the steps. By request:
   it (or asks, when they have unsaved edits there) and **saving (Ctrl+S)** commits it;
 - **a node type** → `process/node-authoring.md`;
 - **"fix the problems"** → `tools/cmd/halugraph-client errors list` and `validate`; fix what is yours, explain the rest;
-- **"compile"** → you cannot start one: ask the user to press **Compile (F5)**.
+- **"…and compile" / "build it"** → only when asked: after `validate`,
+  `tools/cmd/halugraph-client compile request` (the event's steps say how). Refused or unsure → ask for
+  **Compile (F5)**.
 - Any skill works only within `process/compile.md` §8, here too.
 
 Never run `git commit`, `git push`, `git reset` or similar: halugraph commits when the user saves.
@@ -174,7 +176,7 @@ short; move long material to `agents/notes/`.
 
 Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to halugraph is
 `tools/cmd/halugraph-client`: `hello`, `wait`, `events`, `status`, `notify`, `dialog`, `ask`, `dialog-wait`,
-`dialog-cancel`, `error`, `errors list|clear`, `log`, `compile start|progress|done|list`, `graph`, `node`,
+`dialog-cancel`, `error`, `errors list|clear`, `log`, `compile start|progress|done|list|request`, `graph`, `node`,
 `graphs`, `nodes`, `validate`, `info` (`project`), `ping`. It prints pretty JSON on stdout; errors are JSON
 `{"error", "hint"}` on stderr — read the `hint`. Every command has `--help`; every flag, with examples:
 `process/client.md`.

@@ -140,7 +140,7 @@ One row per compile, newest first:
 | **running** | the agent is working on it — progress text and bar |
 | **succeeded** | built; *Preview* opens it |
 | **failed** | the agent could not build it — its summary says why and what you can do |
-| **cancelled** | you cancelled it |
+| **cancelled** | you cancelled it — or a newer compile the agent requested replaced it (*replaced by compile …*, [below](#when-the-agent-compiles)) |
 
 Actions: open the preview of that build, cancel a running or queued compile, copy the compile's folder
 path (paste it into your file manager or terminal to look at the code), and delete a finished compile.
@@ -169,6 +169,24 @@ right away. A cancelled compile never becomes `latest`.
 
 If a compile seems stuck, look at the Agent panel: is the agent connected, is it waiting for your
 answer to a question? See [Troubleshooting](troubleshooting.md#a-compile-seems-stuck).
+
+## When the agent compiles
+
+You can ask the agent to change something and compile it in one message — "add a reverb after the filter and
+compile" ([Asking the agent to compile](agent.md#asking-the-agent-to-compile)). Its compile is like yours — the same
+folders, the same steps from *Snapshot* on, the same Preview — with two differences:
+
+* **Nothing is saved first.** The snapshot is the files on disk: your last save plus the agent's changes, which stay
+  uncommitted until you save. A window with unsaved edits warns that the compile leaves them out and offers **Save
+  and compile again**.
+* **It is labelled.** The Compiles panel and the compile's card in the Agent panel show an **Agent** label; point at
+  it for what the agent changed and which message asked for it. The toast that announced it has **Cancel compile**;
+  later, cancel it like any other.
+
+The agent compiles the main graph unless you name another graph with an App node. Its newer request replaces its own
+earlier compile of that graph if the agent has not started it yet, and a compile you started with `F5` while it was
+making the change: the replaced one ends as cancelled (*replaced by compile …*). A compile you started before you
+sent your message is never replaced.
 
 ## When a compile fails
 

@@ -26,6 +26,10 @@
  * `zip-invalid`, `not-a-project`, `history-unavailable`) only with a valid `asZipRefusal` — else an invalid answer —, a
  * 404 / 405 without a `code` → `outdated` (503), a code of the shared list kept, any other → `failed`; the supervisor's
  * free text travels only as `journal`.
+ *
+ * *(agent compiles, spec §13.5)* `disk`: `PUT /control/disk` with the gateway's disk state (`asDiskState` checks it
+ * before it is sent: 400); a 404 / 405 without a `code` is a supervisor older than the route — a `SupervisorError` with
+ * code `outdated` (the gateway then skips the push until the workspace restarts).
  */
 import http from 'node:http';
 import { Transform, type Readable } from 'node:stream';
@@ -49,6 +53,7 @@ import {
   WORKSPACE_KEY_HEADER,
   ZIP_CONTENT_TYPE,
   asZipCheck,
+  asDiskState,
   asGitPullResult,
   asGitRemoteInfo,
   asSupervisorActivity,
@@ -649,6 +654,19 @@ export function createSupervisorClient(o: SupervisorClientOptions): SupervisorCl
     },
     async shutdown() {
       await readJson('POST', '/control/shutdown');
+    },
+    async disk(state) {
+      const checked = asDiskState(state);
+      if (!checked) throw new SupervisorError(400, 'invalid disk state', 'bad-request');
+      try {
+        await readJson('PUT', '/control/disk', { json: checked });
+      } catch (err) {
+        // a supervisor older than the route: the path matched nothing (404), or another route's path (405)
+        if (err instanceof SupervisorError && (err.status === 404 || err.status === 405) && err.code === undefined) {
+          throw new SupervisorError(err.status, 'the workspace is older than the disk state route', 'outdated');
+        }
+        throw err;
+      }
     },
   };
 }

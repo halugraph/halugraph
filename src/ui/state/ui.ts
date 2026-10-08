@@ -29,6 +29,8 @@ export interface ToastEntry {
   createdAt: string;
   /** *(M7)* Work in progress (push, pull, restart): a spinner, no auto-hide; `updateToast` turns it into the result. */
   progress?: boolean;
+  /** *(agent compiles)* Never auto-hides, like an error (spec §7.6): it stays until closed or one of its actions is used. */
+  persist?: boolean;
 }
 
 export interface DialogOptions {
@@ -65,7 +67,7 @@ export interface ScreenRect {
 
 export interface UiState {
   themeMode: ThemeMode;
-  /** Visible toasts, oldest first (max MAX_VISIBLE_TOASTS). */
+  /** Visible toasts, oldest first (max MAX_VISIBLE_TOASTS — one more above that many lasting warnings: {@link trimToasts}). */
   toasts: ToastEntry[];
   /** Notification history, newest first. */
   notifications: ToastEntry[];
@@ -193,9 +195,30 @@ export interface NotifyOptions {
   id?: string;
   /** *(M7)* A progress toast (see ToastEntry.progress). */
   progress?: boolean;
+  /** *(agent compiles)* A toast that never auto-hides (see ToastEntry.persist). */
+  persist?: boolean;
 }
 
-/** Show a toast (auto-hides after 6 s unless it is an error) and add it to the bell history. Returns its id. */
+/**
+ * Trim the visible stack (oldest first, ending with the toast just shown) to MAX_VISIBLE_TOASTS. A newer toast pushes
+ * out the oldest one that is not a lasting warning (`persist`, spec §7.6: it stays until closed or used); warnings go
+ * only while more than MAX_VISIBLE_TOASTS of them are up, oldest first (the bell's history keeps them). So the newest
+ * toast always shows — above five warnings that makes six, until it hides. Errors are pushed out like any other toast.
+ */
+export function trimToasts(list: readonly ToastEntry[]): ToastEntry[] {
+  const out = [...list];
+  while (out.length > MAX_VISIBLE_TOASTS) {
+    let i = out.findIndex((t, k) => !t.persist && k < out.length - 1);
+    if (i < 0) {
+      if (out.filter((t) => t.persist).length <= MAX_VISIBLE_TOASTS) break;
+      i = out.findIndex((t) => t.persist);
+    }
+    out.splice(i, 1);
+  }
+  return out;
+}
+
+/** Show a toast (auto-hides after 6 s unless it is an error, a progress or a `persist` toast) and add it to the bell history. Returns its id. */
 export function notify(message: string, level: NotificationLevel = 'info', opts: NotifyOptions = {}): string {
   const id = opts.id ?? nextId('toast');
   const s = useUi.getState();
@@ -209,9 +232,10 @@ export function notify(message: string, level: NotificationLevel = 'info', opts:
     ...(opts.title !== undefined ? { title: opts.title } : {}),
     ...(opts.actions?.length ? { actions: opts.actions } : {}),
     ...(opts.progress ? { progress: true } : {}),
+    ...(opts.persist ? { persist: true } : {}),
   };
   useUi.setState((st) => ({
-    toasts: [...st.toasts, entry].slice(-MAX_VISIBLE_TOASTS),
+    toasts: trimToasts([...st.toasts, entry]),
     notifications: [entry, ...st.notifications].slice(0, MAX_NOTIFICATION_HISTORY),
     unread: st.unread + 1,
   }));
@@ -233,7 +257,7 @@ export function updateToast(id: string, patch: ToastPatch): void {
     const next: ToastEntry = { ...old, ...patch };
     if (next.actions && next.actions.length === 0) delete next.actions;
     const visible = st.toasts.some((t) => t.id === id);
-    const toasts = visible ? st.toasts.map((t) => (t.id === id ? next : t)) : patch.progress === false ? [...st.toasts, next].slice(-MAX_VISIBLE_TOASTS) : st.toasts;
+    const toasts = visible ? st.toasts.map((t) => (t.id === id ? next : t)) : patch.progress === false ? trimToasts([...st.toasts, next]) : st.toasts;
     return { toasts, notifications: st.notifications.map((n) => (n.id === id ? next : n)) };
   });
 }

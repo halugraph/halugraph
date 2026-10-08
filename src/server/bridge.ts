@@ -41,6 +41,23 @@
  * on either transport), on `hello`, and by `requeue` of the very event that set it (the agent never got it).
  * Server lines carry the id only when the caller passes it; `user` lines never do; an agent cannot set it (the
  * routes build the input field by field, and `log` ignores it for agent lines).
+ *
+ * *(agent compiles, spec §5.6 “Compiles the agent requests”)* **Turns per consumer.** A *consumer* is one MCP session
+ * (`mcp:<n>`, mcp/session.ts) or every command-line agent together (`cli`, the default of `wait` / `hello` /
+ * `createDialog` / `setAgentCompile`). Each consumer has, tied to the same delivery points as the compile tie above:
+ *  - its **turn**: the `message` event a wait last handed to it (`turn(consumer)`: id, `origin` of a generated message,
+ *    the first line, the compiles the agent requested in it, the artist's compiles requested while it was open). Every
+ *    delivery to that consumer replaces it (a message opens one, anything else none), and it ends when that consumer
+ *    begins a wait (a poll too), says `hello`, or the event that opened it is requeued. A dialog the consumer opens
+ *    during its turn belongs to the turn; that dialog's later `answer` event reopens it for whichever consumer receives
+ *    it — the same record, so the same count. Turn records are kept by message id (the newest `MAX_TURNS`).
+ *  - **working on a compile** (`workingOn(consumer)`): the compile of the last event a wait handed to it, or the one it
+ *    called `compile start` / `progress` on since (`setAgentCompile(id, consumer)`); cleared like the turn (a wait, a
+ *    hello, a requeue of that event) — not by `compileEnded`: its last event is still that compile.
+ *  - `reserveTurnRequest(messageId)` holds one of the turn's `MAX_TURN_REQUESTS` requests while a request is in flight;
+ *    its finisher records the compile (or gives the slot back for a refused request).
+ *  - `noteUserCompile(id)` records an artist's compile in every open turn; `compileDelivered(id)`: a compile event of
+ *    that compile was handed over (and not requeued since).
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
@@ -48,6 +65,7 @@ import type { DialogRequest, LogRequest, NotifyRequest, StatusRequest } from '..
 import type {
   AgentEvent,
   AgentPresence,
+  MessageOrigin,
   AnswerEvent,
   Diagnostic,
   DiagnosticInput,
@@ -78,6 +96,71 @@ export const MAX_CLOSED_DIALOGS = 200;
 const LAST_SEEN_BROADCAST_MS = 10_000;
 /** *(M6)* MCP texts of events kept at most (the oldest are forgotten first; such an event falls back to its CLI text). */
 export const MAX_DIALECT_TEXTS = 1000;
+
+/** *(agent compiles)* The consumer of every command-line agent (HTTP); an MCP session is `mcp:<n>`. */
+export const CLI_CONSUMER = 'cli';
+/** *(agent compiles)* Compile requests per turn at most (spec §5.6 “Limit”). */
+export const MAX_TURN_REQUESTS = 4;
+/** *(agent compiles)* Turn records kept (the oldest are forgotten first; a dialog of a forgotten turn reopens nothing). */
+export const MAX_TURNS = 200;
+/** *(agent compiles)* Delivered compile ids remembered (the oldest are forgotten first). */
+export const MAX_DELIVERED_COMPILES = 1000;
+/** *(agent compiles)* The first line of a turn's message is cut to this many characters (spec §5.6 `requestMessage`). */
+export const MAX_FIRST_LINE = 120;
+
+/** *(agent compiles)* A consumer's turn as `turn()` returns it (a copy). */
+export interface AgentTurn {
+  /** The `message` event of the turn. */
+  messageId: string;
+  /** Set when halugraph generated the message (the server refuses requests during it). */
+  origin?: MessageOrigin;
+  /** The message's first non-blank line, one line, at most `MAX_FIRST_LINE` characters. */
+  firstLine: string;
+  /** The compiles the agent requested in this turn, oldest first. */
+  requested: string[];
+  /** The artist's compiles requested while this turn was open, oldest first. */
+  userCompiles: string[];
+}
+
+interface TurnRecord {
+  messageId: string;
+  origin?: MessageOrigin;
+  firstLine: string;
+  requested: string[];
+  userCompiles: string[];
+  /** Requests in flight (reserved, not finished). */
+  inFlight: number;
+}
+
+interface ConsumerState {
+  /** The open turn and the event whose delivery opened it (a message, or an answer that reopened it). */
+  turn: { id: string; fromEvent: string } | null;
+  /** The compile it works on and the event whose delivery set it (absent: compile start / progress). */
+  working: { id: string; fromEvent?: string } | null;
+}
+
+/**
+ * *(agent compiles)* One line of text the artist reads: control characters (other than whitespace) removed, runs of
+ * whitespace (newlines too) as one space, trimmed; longer than `max` characters (code points) → the first `max - 1`
+ * and `…`. Empty → ''.
+ */
+export function shortLine(text: string, max: number): string {
+  const line = text
+    .replace(/(?![\t\n\v\f\r])\p{Cc}/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  const chars = [...line];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : line;
+}
+
+/** *(agent compiles)* The first non-blank line of a message, as `shortLine` (spec §5.6 `requestMessage`). */
+export function firstLineOf(text: string): string {
+  for (const line of text.split(/\r\n|\r|\n/)) {
+    const short = shortLine(line, MAX_FIRST_LINE);
+    if (short) return short;
+  }
+  return '';
+}
 
 /** *(M6)* How the agent talks to halugraph (AgentPresence.transport). */
 export type AgentTransport = NonNullable<AgentPresence['transport']>;
@@ -119,6 +202,11 @@ export interface WaitOptions {
   transport?: AgentTransport;
   /** *(M6)* The agent's name when it has none yet (an MCP client that waits without a hello: its clientInfo). */
   name?: string;
+  /**
+   * *(agent compiles)* Who waits: an MCP session's `mcp:<n>`; default `cli` (`mcp` for an MCP wait without a key). Its
+   * turn ends when the wait begins; the event the wait hands over sets the next one.
+   */
+  consumer?: string;
 }
 
 /** *(M6)* Options of `enqueue`. */
@@ -132,10 +220,14 @@ interface PendingWaiter<T> {
   timer: NodeJS.Timeout | null;
   alive: () => boolean;
   done: boolean;
+  /** *(agent compiles)* The consumer of an event wait. */
+  consumer?: string;
 }
 
 interface DialogRecord {
   entry: DialogEntry;
+  /** *(agent compiles)* The turn (message id) its consumer was in when it opened the dialog. */
+  turnId?: string;
   waiters: PendingWaiter<DialogEntry>[];
   /**
    * *(M6)* Live waiters the answer was handed to that have not reported a failed delivery
@@ -215,6 +307,12 @@ export class AgentBridge extends EventEmitter {
    * event whose delivery set it (absent when `setAgentCompile` did).
    */
   private agentCompile: { id: string; fromEvent?: string } | null = null;
+  /** *(agent compiles)* Turns and compile work per consumer (see the module header). */
+  private readonly consumers = new Map<string, ConsumerState>();
+  /** *(agent compiles)* Turn records by message id (insertion order = age). */
+  private readonly turns = new Map<string, TurnRecord>();
+  /** *(agent compiles)* Compiles whose compile event was handed over (insertion order = age). */
+  private readonly deliveredCompiles = new Set<string>();
   private lastBroadcastPresence = '';
   private lastSeenBroadcastMs = 0;
   private readonly presenceTimer: NodeJS.Timeout;
@@ -250,10 +348,23 @@ export class AgentBridge extends EventEmitter {
 
   /**
    * Put an event that could not be delivered back at the front of the queue. *(compile updates)* When its
-   * delivery set the agent's compile, that is cleared: the agent never got it.
+   * delivery set the agent's compile, that is cleared: the agent never got it. *(agent compiles)* `drop`: only undo
+   * what its delivery set and forget it (its MCP text too) — the caller decided it is stale (http.ts
+   * `requeueUndelivered`: a compile event of a compile no longer queued; the bridge does not know compile states).
    */
-  requeue(event: AgentEvent): void {
+  requeue(event: AgentEvent, opts: { drop?: boolean } = {}): void {
     if (this.agentCompile?.fromEvent !== undefined && this.agentCompile.fromEvent === event.id) this.agentCompile = null;
+    // *(agent compiles)* the consumer never got it: the turn / the compile work its delivery set ends
+    for (const c of this.consumers.values()) {
+      if (c.turn?.fromEvent === event.id) c.turn = null;
+      if (c.working?.fromEvent !== undefined && c.working.fromEvent === event.id) c.working = null;
+    }
+    if (event.type === 'compile') this.deliveredCompiles.delete(event.compileId);
+    if (opts.drop) {
+      this.mcpTexts.delete(event.id);
+      this.changed();
+      return;
+    }
     this.queue.unshift(copy(event));
     this.dispatch();
     this.changed();
@@ -316,6 +427,9 @@ export class AgentBridge extends EventEmitter {
   wait(timeoutMs: number, opts: WaitOptions = {}): Waiter<AgentEvent> {
     // *(compile updates)* the agent is back in its loop: its lines no longer belong to a compile
     this.agentCompile = null;
+    // *(agent compiles)* … and that consumer's turn ends
+    const consumer = opts.consumer ?? (opts.transport === 'mcp' ? 'mcp' : CLI_CONSUMER);
+    this.endTurn(consumer);
     if (this.isClosed) return settled(this.systemEvent('shutdown'));
     // waiting for events is the agent loop: it counts like a hello (an agent resuming after a restart)
     this.greeted = true;
@@ -325,7 +439,7 @@ export class AgentBridge extends EventEmitter {
     this.gone = false;
     const next = this.queue.shift();
     if (next) {
-      this.delivered(next);
+      this.delivered(next, consumer);
       this.presenceMaybeChanged(true);
       return settled(next);
     }
@@ -336,7 +450,7 @@ export class AgentBridge extends EventEmitter {
     }
     let resolve!: (e: AgentEvent) => void;
     const promise = new Promise<AgentEvent>((r) => (resolve = r));
-    const waiter: PendingWaiter<AgentEvent> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false };
+    const waiter: PendingWaiter<AgentEvent> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false, consumer };
     waiter.timer = setTimeout(() => this.finishWaiter(waiter, this.systemEvent('timeout')), ms);
     this.waiters.push(waiter);
     this.presenceMaybeChanged(true);
@@ -357,9 +471,10 @@ export class AgentBridge extends EventEmitter {
    * `hello`: mark the agent connected and remember its name (blank names keep the previous one) and
    * *(M6)* the transport it came over (default `cli`).
    */
-  hello(name?: string, transport: AgentTransport = 'cli'): void {
+  hello(name?: string, transport: AgentTransport = 'cli', consumer?: string): void {
     if (typeof name === 'string' && name.trim()) this.agentName = name.trim();
     this.agentCompile = null; // *(compile updates)* a (re)starting agent works on no compile yet
+    this.endTurn(consumer ?? (transport === 'mcp' ? 'mcp' : CLI_CONSUMER)); // *(agent compiles)* … and is in no turn
     this.transport = transport;
     this.greeted = true;
     this.lastSeenMs = Date.now();
@@ -483,8 +598,68 @@ export class AgentBridge extends EventEmitter {
    * *(compile updates, spec §6.4)* The agent works on compile `id` now (a successful compile start / progress,
    * over either transport): its log lines carry the id until the compile ends, or its next `wait` or `hello`.
    */
-  setAgentCompile(id: string): void {
+  setAgentCompile(id: string, consumer: string = CLI_CONSUMER): void {
     this.agentCompile = { id };
+    this.consumerState(consumer).working = { id }; // *(agent compiles)* that consumer works on a compile
+  }
+
+  // -------------------------------------------------------------------------
+  // *(agent compiles)* turns (see the module header)
+  // -------------------------------------------------------------------------
+
+  /** The consumer's open turn (a copy), or null. */
+  turn(consumer: string = CLI_CONSUMER): AgentTurn | null {
+    const open = this.consumers.get(consumer)?.turn;
+    return open ? this.turnById(open.id) : null;
+  }
+
+  /** The turn of message `messageId` (a copy) — open or not —, or null when unknown / forgotten. */
+  turnById(messageId: string): AgentTurn | null {
+    const record = this.turns.get(messageId);
+    if (!record) return null;
+    const t: AgentTurn = { messageId: record.messageId, firstLine: record.firstLine, requested: [...record.requested], userCompiles: [...record.userCompiles] };
+    if (record.origin !== undefined) t.origin = record.origin;
+    return t;
+  }
+
+  /** The compile the consumer works on (its last event, or compile start / progress since its last wait), or null. */
+  workingOn(consumer: string = CLI_CONSUMER): string | null {
+    return this.consumers.get(consumer)?.working?.id ?? null;
+  }
+
+  /**
+   * Hold one of turn `messageId`'s requests while a request is in flight: null when `MAX_TURN_REQUESTS` are requested
+   * or in flight (or the turn is unknown). The finisher (once) records the compile, or with null gives the slot back.
+   */
+  reserveTurnRequest(messageId: string): ((compileId: string | null) => void) | null {
+    const record = this.turns.get(messageId);
+    if (!record || record.requested.length + record.inFlight >= MAX_TURN_REQUESTS) return null;
+    record.inFlight++;
+    let finished = false;
+    return (compileId) => {
+      if (finished) return;
+      finished = true;
+      record.inFlight--;
+      if (compileId !== null) record.requested.push(compileId);
+    };
+  }
+
+  /** The artist requested compile `id`: recorded in every open turn (spec §5.6 “Replacing”). */
+  noteUserCompile(id: string): void {
+    for (const c of this.consumers.values()) {
+      const record = c.turn ? this.turns.get(c.turn.id) : undefined;
+      if (record && !record.userCompiles.includes(id)) record.userCompiles.push(id);
+    }
+  }
+
+  /** True when a compile event of compile `id` was handed over (and not requeued since). */
+  compileDelivered(id: string): boolean {
+    return this.deliveredCompiles.has(id);
+  }
+
+  /** A consumer that is gone (a closed MCP session): its state is dropped (turn records stay for dialogs' answers). */
+  forgetConsumer(consumer: string): void {
+    this.consumers.delete(consumer);
   }
 
   /**
@@ -545,7 +720,7 @@ export class AgentBridge extends EventEmitter {
    * Create an open dialog (actions default to ["OK"], duplicates dropped). *(Agent says)* `kind` is `ask` or `say`;
    * without one, a dialog the artist can only acknowledge (one action, no text field) is a `say` (spec §6.3).
    */
-  createDialog(input: Omit<DialogRequest, 'wait'> & { wait?: unknown }, source: DialogEntry['source'] = 'agent'): DialogEntry {
+  createDialog(input: Omit<DialogRequest, 'wait'> & { wait?: unknown }, source: DialogEntry['source'] = 'agent', opts: { consumer?: string } = {}): DialogEntry {
     if (!isPlainObject(input)) throw bad('dialog must be an object { title, markdown, actions?, input?, kind? }', 'Send {"title": "…", "markdown": "…"}.');
     const title = nonEmptyString(input.title, 'title', 'Give the dialog a short title.');
     if (input.markdown !== undefined && typeof input.markdown !== 'string') throw bad('"markdown" must be a string', 'Send the dialog body as markdown text.');
@@ -562,7 +737,11 @@ export class AgentBridge extends EventEmitter {
       createdAt: nowIso(),
       state: 'open',
     };
-    this.dialogs.set(entry.id, { entry, waiters: [], deliveries: 0 });
+    const record: DialogRecord = { entry, waiters: [], deliveries: 0 };
+    // *(agent compiles)* a dialog opened during a turn belongs to it: its answer event reopens the turn
+    const turn = this.consumers.get(opts.consumer ?? CLI_CONSUMER)?.turn;
+    if (turn) record.turnId = turn.id;
+    this.dialogs.set(entry.id, record);
     this.changed();
     return copy(entry);
   }
@@ -719,16 +898,55 @@ export class AgentBridge extends EventEmitter {
 
   private finishWaiter(waiter: PendingWaiter<AgentEvent>, event: AgentEvent): void {
     this.removeWaiter(waiter);
-    this.delivered(event);
+    this.delivered(event, waiter.consumer ?? CLI_CONSUMER);
     waiter.resolve(event);
   }
 
   /**
    * *(compile updates)* A wait hands `event` over: a `compile` event ties the agent's lines to its compile (a
    * `cancel` event does not: that compile has ended, the acknowledgement is an ordinary line).
+   * *(agent compiles)* For `consumer` it is the last event now: a `message` opens its turn, an `answer` to a dialog of a
+   * turn reopens that turn, a `compile` event is the compile it works on; anything else leaves neither.
    */
-  private delivered(event: AgentEvent): void {
+  private delivered(event: AgentEvent, consumer: string): void {
     if (event.type === 'compile') this.agentCompile = { id: event.compileId, fromEvent: event.id };
+    const c = this.consumerState(consumer);
+    c.turn = null;
+    c.working = null;
+    if (event.type === 'compile') {
+      c.working = { id: event.compileId, fromEvent: event.id };
+      this.deliveredCompiles.delete(event.compileId);
+      this.deliveredCompiles.add(event.compileId);
+      while (this.deliveredCompiles.size > MAX_DELIVERED_COMPILES) this.deliveredCompiles.delete(this.deliveredCompiles.values().next().value as string);
+    } else if (event.type === 'message') {
+      if (!this.turns.has(event.id)) {
+        const record: TurnRecord = { messageId: event.id, firstLine: firstLineOf(event.text), requested: [], userCompiles: [], inFlight: 0 };
+        if (event.origin === 'problems' || event.origin === 'review') record.origin = event.origin;
+        this.turns.set(event.id, record);
+        while (this.turns.size > MAX_TURNS) this.turns.delete(this.turns.keys().next().value as string);
+      }
+      c.turn = { id: event.id, fromEvent: event.id };
+    } else if (event.type === 'answer') {
+      const turnId = this.dialogs.get(event.dialogId)?.turnId;
+      if (turnId !== undefined && this.turns.has(turnId)) c.turn = { id: turnId, fromEvent: event.id };
+    }
+  }
+
+  /** *(agent compiles)* The consumer begins a wait or says hello: its turn and its compile work end. */
+  private endTurn(consumer: string): void {
+    const c = this.consumers.get(consumer);
+    if (!c) return;
+    c.turn = null;
+    c.working = null;
+  }
+
+  private consumerState(consumer: string): ConsumerState {
+    let c = this.consumers.get(consumer);
+    if (!c) {
+      c = { turn: null, working: null };
+      this.consumers.set(consumer, c);
+    }
+    return c;
   }
 
   private removeWaiter(waiter: PendingWaiter<AgentEvent>, activity = true): void {

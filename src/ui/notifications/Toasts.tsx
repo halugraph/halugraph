@@ -1,7 +1,11 @@
 /**
  * Toast stack (bottom-right, above the status bar). Non-error toasts auto-hide after 6 s (paused
- * while hovered); errors stay until dismissed. At most MAX_VISIBLE_TOASTS are shown. *(M7)* A progress toast
- * (`notify(…, { progress: true })`) shows a spinner and stays until `updateToast` turns it into its result.
+ * while hovered or while the keyboard focus is inside the toast, so its actions stay reachable — also when the
+ * focused action is removed, which fires no blur; an action relabelled in place keeps the focus: the buttons are
+ * keyed by position); errors stay until dismissed. At most MAX_VISIBLE_TOASTS are
+ * shown — one more above that many lasting warnings (`trimToasts`, state/ui.ts). *(M7)* A progress toast (`notify(…, { progress: true })`) shows a spinner and
+ * stays until `updateToast` turns it into its result. *(agent compiles)* A `persist` toast
+ * (`notify(…, { persist: true })`) never auto-hides, like an error, and newer toasts push out the others first.
  *
  * Stacking: below dialogs / menus (modal z-index) and below the tutorial card, above the tutorial's
  * dimming. While the tutorial's card or spotlight sits in the bottom-right corner (`useUi.toastAvoid`)
@@ -35,23 +39,37 @@ const slideIn = keyframes`
 function Toast({ toast }: { toast: ToastEntry }) {
   const dismiss = useUi((s) => s.dismissToast);
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+
+  // A focused element that disappears (updateToast removed the action) takes the focus with it, and no blur comes
+  // (Chromium, jsdom): check after every change whether the focus is still inside, or the toast would never hide.
+  useEffect(() => {
+    if (focused && !box.current?.contains(document.activeElement)) setFocused(false);
+  }, [toast, focused]);
 
   useEffect(() => {
-    if (toast.level === 'error' || toast.progress || hovered) return;
+    if (toast.level === 'error' || toast.progress || toast.persist || hovered || focused) return;
     timer.current = setTimeout(() => dismiss(toast.id), TOAST_AUTO_HIDE_MS);
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [toast.id, toast.level, toast.progress, hovered, dismiss]);
+  }, [toast.id, toast.level, toast.progress, toast.persist, hovered, focused, dismiss]);
 
   return (
     <Box
+      ref={box}
       // errors interrupt the screen reader; everything else is announced politely
       role={toast.level === 'error' ? 'alert' : 'status'}
       aria-live={toast.level === 'error' ? 'assertive' : 'polite'}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => {
+        // focus moving between the toast's own buttons keeps it paused
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false);
+      }}
       sx={(theme) => ({
         pointerEvents: 'auto',
         width: 380,
@@ -86,9 +104,11 @@ function Toast({ toast }: { toast: ToastEntry }) {
         </Typography>
         {toast.actions && (
           <Box sx={{ display: 'flex', gap: 0.5, mt: 0.75, flexWrap: 'wrap' }}>
-            {toast.actions.map((a) => (
+            {toast.actions.map((a, i) => (
               <Button
-                key={a.label}
+                // keyed by position, not label: an action updateToast relabels in place (Save and compile again →
+                // Save and compile) stays the same button, so the keyboard focus stays on it
+                key={i}
                 size="small"
                 variant="outlined"
                 sx={(theme) => ({ minHeight: 22, py: 0, borderColor: alpha(theme.palette.text.primary, 0.25), color: 'text.primary' })}

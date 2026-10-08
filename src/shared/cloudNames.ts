@@ -1,6 +1,10 @@
 /**
  * Cloud mode names and paths (M7, spec §13.2, §13.7, §13.8, §13.13) — pure rules shared by the gateway, the
  * supervisor, the dashboard and the UI. No Node or DOM dependencies.
+ *
+ * *(agent compiles, spec §13.5)* `diskRefusal`: the 507 of a full volume or of the host low on disk, worded once for
+ * the gateway (`gateway/usage.ts` `usageGate`) and the hosted project server's gate of the agent's compile requests
+ * (`workspace/projectServer.ts` `agentCompileGate`).
  */
 import { WINDOWS_RESERVED_NAMES } from './names';
 
@@ -242,4 +246,27 @@ export function usageLevel(ratio: number): 'ok' | 'warn' | 'critical' | 'full' {
   if (ratio >= 0.95) return 'critical';
   if (ratio >= 0.8) return 'warn';
   return 'ok';
+}
+
+/** Bytes as GiB with at most one decimal ("49.2", "50") — the numbers of the full text (spec §13.5). */
+export function formatGb(bytes: number): string {
+  const gb = Math.round((bytes / 1024 ** 3) * 10) / 10;
+  return String(gb);
+}
+
+/** The hint of a full workspace (spec §13.5). */
+export const WORKSPACE_FULL_HINT = 'Delete old compiles (Compiles panel) or projects (dashboard), or empty the trash.';
+/** The error and hint while the host is low on disk (sparse images, spec §13.5). */
+export const HOST_LOW_ERROR = 'halugraph.com is low on disk space';
+export const HOST_LOW_HINT = 'The administrator has been told. Saving still works; uploads, compiles and new projects wait until there is room.';
+
+/**
+ * *(agent compiles, spec §13.5)* The 507 for uploads, compiles, new projects and pulls from a disk state, or null when
+ * allowed: the host low on disk first (for everyone), then a `full` volume (`your workspace is full (N of M GB)`).
+ * Byte-equal on both sides: the gateway's `usageGate` and the hosted project server's agent-compile gate use it.
+ */
+export function diskRefusal(s: { level: ReturnType<typeof usageLevel>; usedBytes: number; quotaBytes: number; hostLow: boolean }): { status: 507; error: string; hint: string } | null {
+  if (s.hostLow) return { status: 507, error: HOST_LOW_ERROR, hint: HOST_LOW_HINT };
+  if (s.level === 'full') return { status: 507, error: `your workspace is full (${formatGb(s.usedBytes)} of ${formatGb(s.quotaBytes)} GB)`, hint: WORKSPACE_FULL_HINT };
+  return null;
 }

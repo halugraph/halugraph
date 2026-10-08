@@ -465,4 +465,48 @@ describe('CompilesPanel', () => {
     renderPanel('light');
     expect(screen.getByText('No compiles yet')).toBeInTheDocument();
   });
+
+  describe('(agent compiles) a compile the agent requested (spec §7.5)', () => {
+    const agent = (id: string, patch: Partial<CompileRecord> = {}) =>
+      makeCompile(id, { requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile', ...patch });
+
+    it('shows the Agent chip after the graph name, with the reason and the artist\'s message in its tooltip', async () => {
+      setCompiles([agent('a1'), makeCompile('u1')]);
+      const user = userEvent.setup();
+      renderPanel();
+      const chip = within(rowOf('a1')).getByTestId('compile-by-agent');
+      expect(chip).toHaveTextContent('Agent');
+      // in the graph cell, after the name
+      const cell = chip.closest('td')!;
+      expect(cell).toHaveClass('col-graph');
+      expect(cell.textContent).toBe('mainAgent');
+      expect(within(rowOf('u1')).queryByTestId('compile-by-agent')).toBeNull();
+      await user.hover(chip);
+      const tip = await screen.findByRole('tooltip');
+      expect(tip).toHaveTextContent('Requested by the agent: Made the title pink');
+      expect(tip).toHaveTextContent('For: make the title pink and compile');
+      expect(tip.textContent).not.toContain('“');
+    });
+
+    it('without a reason the tooltip says only "Requested by the agent"', async () => {
+      setCompiles([agent('a1', { requestReason: undefined, requestMessage: undefined, state: 'succeeded', finishedAt: t(9) })]);
+      const user = userEvent.setup();
+      renderPanel('light');
+      await user.hover(within(rowOf('a1')).getByTestId('compile-by-agent'));
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Requested by the agent');
+    });
+
+    it('a replaced compile is a cancelled row whose summary names the compile that replaced it', () => {
+      setCompiles([
+        agent('a2'),
+        agent('a1', { state: 'cancelled', finishedAt: t(5), summary: 'replaced by compile a2' }),
+        makeCompile('u1', { state: 'cancelled', finishedAt: t(4), summary: "replaced by compile a2 (the agent's, with its changes)" }),
+      ]);
+      renderPanel();
+      expect(within(rowOf('a1')).getByText('Cancelled')).toBeInTheDocument();
+      expect(within(rowOf('a1')).getByText('replaced by compile a2')).toBeInTheDocument();
+      expect(within(rowOf('u1')).getByText("replaced by compile a2 (the agent's, with its changes)")).toBeInTheDocument();
+      expect(within(rowOf('u1')).queryByTestId('compile-by-agent')).toBeNull();
+    });
+  });
 });

@@ -32,6 +32,7 @@ import type {
   SupervisorProject,
   SupervisorStartOptions,
   SupervisorZipCreate,
+  SupervisorDiskState,
   UserProfile,
   UserStore,
   UserTokenVault,
@@ -369,7 +370,14 @@ export interface FakeSupervisor extends SupervisorClient {
      * (after the project is made); undefined → the default answer.
      */
     createFromZip?: (r: SupervisorZipCreate, signal?: AbortSignal) => Promise<unknown>;
+    /** *(agent compiles)* Before a disk state is recorded (a slow or failing push: throw a `FakeHttpFailure`). */
+    disk?: (state: SupervisorDiskState) => Promise<void>;
   };
+  /**
+   * *(agent compiles, spec §13.5)* The disk states pushed (`PUT /control/disk`), in order — kept apart from `calls`, as
+   * the gateway pushes in the background.
+   */
+  disks: SupervisorDiskState[];
   /** *(M7, zip)* The uploads saved (bytes counted and hashed, never kept) and the stream requests. */
   uploads: { upload: string; bytes: number; sha256: string; claimed: boolean }[];
   zipRequests: { slug: string; history: boolean; folder: string }[];
@@ -440,6 +448,8 @@ export function heldStream(signal?: AbortSignal): { stream: Readable; push(b: Bu
 export interface FakeSupervisorOptions {
   /** *(M7, zip)* A supervisor older than project archives: `zipProbe` false, every zip route a 404 without a code. */
   preZip?: boolean;
+  /** *(agent compiles)* A supervisor older than `PUT /control/disk`: every push fails as the client reports it (404 `outdated`). */
+  preDisk?: boolean;
 }
 
 export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {}, fo: FakeSupervisorOptions = {}): FakeSupervisor {
@@ -468,6 +478,7 @@ export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {
     emptied: 0,
     uploads: [],
     zipRequests: [],
+    disks: [],
     async projects() {
       s.calls.push({ method: 'projects', args: [] });
       if (s.hooks.projects) return (await s.hooks.projects()) as SupervisorProject[];
@@ -579,6 +590,11 @@ export function fakeSupervisor(initial: Record<string, Partial<FakeProject>> = {
     },
     async shutdown() {
       s.calls.push({ method: 'shutdown', args: [] });
+    },
+    async disk(state) {
+      if (fo.preDisk) throw new FakeHttpFailure(404, 'the workspace is older than the disk state route', 'outdated');
+      if (s.hooks.disk) await s.hooks.disk(state);
+      s.disks.push(structuredClone(state));
     },
     async zipProbe() {
       s.calls.push({ method: 'zipProbe', args: [] });

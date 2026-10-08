@@ -645,3 +645,60 @@ describe.skipIf(!POSIX)('(M7, zip) the zip methods against a fake supervisor (sp
     expect(bodies.length).toBe(n);
   });
 });
+
+describe.skipIf(!POSIX)('(agent compiles) disk: PUT /control/disk (spec §13.5; cloud mode is Linux-only)', () => {
+  const STATE = { level: 'full' as const, usedBytes: 49.5 * 1024 ** 3, quotaBytes: 50 * 1024 ** 3, hostLow: false, measuredAt: '2026-10-01T10:00:00.000Z' };
+
+  async function readBody(req: http.IncomingMessage): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    return Buffer.concat(chunks);
+  }
+
+  it('sends the checked state as JSON with the key; {ok: true} → done', async () => {
+    const seen: { line: string; type: unknown; body: unknown }[] = [];
+    const { client, keys } = await fake(async (req, res) => {
+      seen.push({ line: `${req.method} ${req.url}`, type: req.headers['content-type'], body: JSON.parse((await readBody(req)).toString('utf8')) });
+      sendJson(res, 200, { ok: true });
+    });
+    await client.disk!({ ...STATE, extra: 'never sent' } as never);
+    await client.disk!({ level: null, usedBytes: null, quotaBytes: null, hostLow: true, measuredAt: null });
+    expect(seen).toEqual([
+      { line: 'PUT /control/disk', type: 'application/json', body: STATE },
+      { line: 'PUT /control/disk', type: 'application/json', body: { level: null, usedBytes: null, quotaBytes: null, hostLow: true, measuredAt: null } },
+    ]);
+    expect(keys).toEqual([KEY, KEY]);
+  });
+  it('a supervisor older than the route (404 / 405 without a code) → SupervisorError outdated; other refusals as they are', async () => {
+    let answer: [number, unknown] = [404, { error: 'not found' }];
+    const { client } = await fake((req, res) => {
+      req.resume();
+      sendJson(res, answer[0], answer[1]);
+    });
+    await expect(client.disk!(STATE)).rejects.toMatchObject({ name: 'SupervisorError', status: 404, code: 'outdated' });
+    answer = [405, { error: 'method not allowed' }];
+    await expect(client.disk!(STATE)).rejects.toMatchObject({ status: 405, code: 'outdated' });
+    answer = [404, { error: 'gone', code: 'not-found' }];
+    await expect(client.disk!(STATE)).rejects.toMatchObject({ status: 404, code: 'not-found' });
+    answer = [400, { error: 'invalid disk state', code: 'bad-request' }];
+    await expect(client.disk!(STATE)).rejects.toMatchObject({ status: 400, code: 'bad-request' });
+    answer = [500, { error: 'the supervisor failed' }];
+    await expect(client.disk!(STATE)).rejects.toBeInstanceOf(SupervisorError);
+  });
+  it('refuses an invalid state before sending anything', async () => {
+    let n = 0;
+    const { client } = await fake((req, res) => {
+      n++;
+      req.resume();
+      sendJson(res, 200, { ok: true });
+    });
+    for (const bad of [{ ...STATE, level: 'nearly' }, { ...STATE, usedBytes: -1 }, { ...STATE, hostLow: 'no' }, null]) {
+      await expect(client.disk!(bad as never)).rejects.toMatchObject({ status: 400, code: 'bad-request' });
+    }
+    expect(n).toBe(0);
+  });
+  it('round-trips against the real supervisor', async () => {
+    const client = await real();
+    await client.disk!(STATE);
+  });
+});

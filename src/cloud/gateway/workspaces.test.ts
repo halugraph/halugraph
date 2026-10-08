@@ -732,6 +732,198 @@ describe.skipIf(skipWin)('workspace manager (spec §13.4) — cloud mode is Linu
     expect(pre.m.hostLowOnDisk()).toBe(false);
   });
 
+  describe('(agent compiles) the disk state pushed to the supervisor (PUT /control/disk, spec §13.5)', () => {
+    const sparse = () => testConfig({ store: { ...testConfig().store, preallocate: false } });
+    const iso = (t: number) => new Date(t).toISOString();
+    const diskLogs = (logs: string[]) => logs.filter((l) => l.includes('PUT /control/disk'));
+
+    it('right after a start, after every usage poll (the numbers), and whenever the host\'s low-disk state flips — both ways', async () => {
+      const t = setup({ config: sparse() });
+      const sup = t.supervisors[1];
+      t.wsd.usageOf.set(1, { bytesUsed: 45 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+      t.m.start((await t.users.get(1))!);
+      await untilRunning(t.m, 1);
+      // right after the start: the first measurement and the host
+      await vi.waitFor(() => expect(sup.disks).toHaveLength(1), { timeout: 2000, interval: 5 });
+      expect(sup.disks[0]).toEqual({ level: 'warn', usedBytes: 45 * GIB, quotaBytes: 50 * GIB, hostLow: false, measuredAt: iso(t.clock.now()) });
+      // every usage poll: the new numbers
+      t.clock.advance(MIN);
+      t.wsd.usageOf.set(1, { bytesUsed: 49.5 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+      await t.m.tick();
+      await vi.waitFor(() => expect(sup.disks).toHaveLength(2), { timeout: 2000, interval: 5 });
+      expect(sup.disks[1]).toEqual({ level: 'full', usedBytes: 49.5 * GIB, quotaBytes: 50 * GIB, hostLow: false, measuredAt: iso(t.clock.now()) });
+      // the host gets low on disk (outside a tick: the admin page's probe) → pushed at once
+      t.mem.disk = 50 * GIB;
+      t.clock.advance(6000);
+      await t.m.hostStats();
+      expect(t.m.hostLowOnDisk()).toBe(true);
+      await vi.waitFor(() => expect(sup.disks).toHaveLength(3), { timeout: 2000, interval: 5 });
+      expect(sup.disks[2]).toMatchObject({ level: 'full', hostLow: true });
+      // no flip → no push
+      t.clock.advance(6000);
+      await t.m.hostStats();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sup.disks).toHaveLength(3);
+      // and back
+      t.mem.disk = 500 * GIB;
+      t.clock.advance(6000);
+      await t.m.hostStats();
+      await vi.waitFor(() => expect(sup.disks).toHaveLength(4), { timeout: 2000, interval: 5 });
+      expect(sup.disks[3]).toMatchObject({ level: 'full', hostLow: false });
+      // only running workspaces get it
+      expect(t.supervisors[2].disks).toEqual([]);
+    });
+    it('a start pushes even before the volume could be measured (all null: the project server measures it then)', async () => {
+      const t = setup({ config: sparse() });
+      t.mem.disk = 120 * GIB;
+      await t.m.tick();
+      t.m.start((await t.users.get(1))!);
+      await untilRunning(t.m, 1);
+      await vi.waitFor(() => expect(t.supervisors[1].disks).toHaveLength(1), { timeout: 2000, interval: 5 });
+      expect(t.supervisors[1].disks[0]).toEqual({ level: null, usedBytes: null, quotaBytes: null, hostLow: false, measuredAt: null });
+    });
+    it('a supervisor older than the route (404 outdated): skipped and logged once until the workspace restarts; other failures are retried', async () => {
+      const t = setup();
+      const sup = t.supervisors[1];
+      let attempts = 0;
+      sup.hooks.disk = async () => {
+        attempts++;
+        throw new FakeHttpFailure(404, 'the workspace is older than the disk state route', 'outdated');
+      };
+      const alice = (await t.users.get(1))!;
+      t.m.start(alice);
+      await untilRunning(t.m, 1);
+      await vi.waitFor(() => expect(attempts).toBe(1), { timeout: 2000, interval: 5 });
+      await t.m.tick();
+      await t.m.tick();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(attempts).toBe(1);
+      expect(diskLogs(t.logs)).toHaveLength(1);
+      expect(diskLogs(t.logs)[0]).toMatch(/alice.*older/);
+      // a restart (a new image) asks again
+      await t.m.stop(1, 'user');
+      sup.hooks.disk = undefined;
+      t.clock.advance(MIN);
+      t.m.start(alice);
+      await untilRunning(t.m, 1);
+      await vi.waitFor(() => expect(sup.disks).toHaveLength(1), { timeout: 2000, interval: 5 });
+      // another failure (the workspace busy, a timeout) is logged and tried again at the next poll
+      sup.hooks.disk = async () => {
+        throw new FakeHttpFailure(500, 'the supervisor failed');
+      };
+      await t.m.tick();
+      await vi.waitFor(() => expect(diskLogs(t.logs).filter((l) => l.includes('could not'))).toHaveLength(1), { timeout: 2000, interval: 5 });
+      sup.hooks.disk = undefined;
+      await t.m.tick();
+      await vi.waitFor(() => expect(sup.disks).toHaveLength(2), { timeout: 2000, interval: 5 });
+      expect(diskLogs(t.logs).filter((l) => l.includes('could not'))).toHaveLength(1);
+    });
+    it('one push at a time per workspace, and the last one carries the newest state (pushes asked for meanwhile are merged)', async () => {
+      const t = setup({ config: sparse() });
+      const sup = t.supervisors[1];
+      let inFlight = 0;
+      let most = 0;
+      let release!: () => void;
+      let gate: Promise<void> = new Promise((r) => (release = r));
+      sup.hooks.disk = async () => {
+        inFlight++;
+        most = Math.max(most, inFlight);
+        await gate;
+        inFlight--;
+      };
+      t.wsd.usageOf.set(1, { bytesUsed: 10 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+      t.m.start((await t.users.get(1))!);
+      await untilRunning(t.m, 1);
+      await vi.waitFor(() => expect(inFlight).toBe(1), { timeout: 2000, interval: 5 });
+      // while the first push hangs: two polls and a flip
+      t.wsd.usageOf.set(1, { bytesUsed: 49.5 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+      const ticks = [t.m.tick()];
+      t.mem.disk = 50 * GIB;
+      t.clock.advance(6000);
+      await t.m.hostStats();
+      ticks.push(t.m.tick());
+      gate = Promise.resolve();
+      release();
+      await Promise.all(ticks);
+      await vi.waitFor(() => expect(sup.disks.at(-1)).toMatchObject({ hostLow: true }), { timeout: 2000, interval: 5 });
+      await vi.waitFor(() => expect(inFlight).toBe(0), { timeout: 2000, interval: 5 });
+      expect(most).toBe(1);
+      expect(sup.disks.length).toBeLessThanOrEqual(3);
+      expect(sup.disks.at(-1)).toMatchObject({ level: 'full', usedBytes: 49.5 * GIB, hostLow: true });
+    });
+
+    /** A fake supervisor per workspace address: each start or re-attach gets its own client, as in production. */
+    const perEndpoint = (sups: Record<string, FakeSupervisor>) => (e: WorkspaceEndpoint): FakeSupervisor => {
+      const s = sups[e.key];
+      if (!s) throw new Error(`no fake supervisor for ${e.key}`);
+      return s;
+    };
+
+    it('a push of the client before a restart that fails as outdated afterwards never marks the new workspace outdated', async () => {
+      const before = fakeSupervisor();
+      const after = fakeSupervisor();
+      const t = setup({ supervisorClient: perEndpoint({ 'key-1-1': before, 'key-1-2': after }) });
+      let release!: () => void;
+      const held = new Promise<void>((r) => (release = r));
+      let attempts = 0;
+      before.hooks.disk = async () => {
+        attempts++;
+        await held;
+        throw new FakeHttpFailure(404, 'the workspace is older than the disk state route', 'outdated');
+      };
+      const alice = (await t.users.get(1))!;
+      t.m.start(alice);
+      await untilRunning(t.m, 1);
+      await vi.waitFor(() => expect(attempts).toBe(1), { timeout: 2000, interval: 5 });
+      // the first workspace's push hangs; the workspace restarts (a new image with the route) meanwhile
+      await t.m.stop(1, 'user');
+      t.clock.advance(MIN);
+      t.m.start(alice);
+      await untilRunning(t.m, 1);
+      expect(t.m.supervisor(1)).toBe(after);
+      // only now the old push fails: it is the old client's, not the new workspace's
+      release();
+      await vi.waitFor(() => expect(after.disks).toHaveLength(1), { timeout: 2000, interval: 5 });
+      await t.m.tick();
+      await vi.waitFor(() => expect(after.disks).toHaveLength(2), { timeout: 2000, interval: 5 });
+      expect(diskLogs(t.logs)).toEqual([]);
+    });
+    it('a workspace re-attached at a new address (wsd restarted it) is pushed again after an outdated mark', async () => {
+      const old = fakeSupervisor({}, { preDisk: true });
+      const renewed = fakeSupervisor();
+      const t = setup({ supervisorClient: perEndpoint({ 'key-1-1': old, 'key-1-9': renewed }) });
+      t.m.start((await t.users.get(1))!);
+      await untilRunning(t.m, 1);
+      await vi.waitFor(() => expect(diskLogs(t.logs)).toHaveLength(1), { timeout: 2000, interval: 5 });
+      expect(diskLogs(t.logs)[0]).toMatch(/alice.*older/);
+      // wsd now runs the workspace at another address (with a newer image): the next tick re-attaches and pushes
+      t.wsd.running.set(1, {
+        user: 1,
+        seq: 1,
+        endpoint: { host: '10.213.0.2', port: 7070, key: 'key-1-9', startedAt: '2026-10-01T11:00:00.000Z', version: t.config.version },
+        memoryBytes: 1,
+        cpuPercent: 0,
+      });
+      await t.m.tick();
+      expect(t.m.supervisor(1)).toBe(renewed);
+      await vi.waitFor(() => expect(renewed.disks).toHaveLength(1), { timeout: 2000, interval: 5 });
+      expect(diskLogs(t.logs)).toHaveLength(1);
+    });
+    it('the separate usage poll (usageIntervalMs, no idle tick) pushes the new numbers too', async () => {
+      const t = setup({ pollIntervalMs: 0, usageIntervalMs: 10 });
+      const sup = t.supervisors[1];
+      try {
+        t.m.start((await t.users.get(1))!);
+        await untilRunning(t.m, 1);
+        await vi.waitFor(() => expect(sup.disks.length).toBeGreaterThanOrEqual(1), { timeout: 2000, interval: 5 });
+        t.wsd.usageOf.set(1, { bytesUsed: 49.5 * GIB, bytesTotal: 50 * GIB, inodesUsed: 1, inodesTotal: 100 });
+        await vi.waitFor(() => expect(sup.disks.at(-1)).toMatchObject({ level: 'full', usedBytes: 49.5 * GIB, quotaBytes: 50 * GIB }), { timeout: 2000, interval: 5 });
+      } finally {
+        await t.m.close();
+      }
+    });
+  });
+
   it('re-attaches to running workspaces after a restart (wsd status) and notices workspaces that went away', async () => {
     const t = setup();
     t.wsd.running.set(1, {

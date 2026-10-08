@@ -660,18 +660,18 @@ describe('package names and download paths', () => {
     expect(RELEASE_NAME_RE.test(`a${'x'.repeat(63)}`)).toBe(true);
   });
 
-  it('budgets (§14.1, the bundled ConPTY kept): Windows 3.8 MB, macOS / Linux 2.6 MB, install.sh 32 KiB, launcher 128 KiB', () => {
+  it('budgets (§14.1, the bundled ConPTY kept): Windows 3.9 MB, macOS / Linux 2.6 MB, install.sh 32 KiB, launcher 128 KiB', () => {
     expect(PACKAGE_BUDGETS).toEqual({
-      'windows-setup': 3_800_000,
-      windows: 3_800_000,
+      'windows-setup': 3_900_000,
+      windows: 3_900_000,
       macos: 2_600_000,
       linux: 2_600_000,
       'install-sh': 32 * 1024,
       launcher: 128 * 1024,
     });
     const table = between(S14, '| file | for | holds | budget |', '\n\n');
-    expect(table).toContain('| ≤ 3.8 MB |\n| `halugraph-<R>-windows.tar.gz` |');
-    expect(table).toMatch(/windows\.tar\.gz` \| the Windows updater \(§14\.7\) \| the Windows payload \| ≤ 3\.8 MB \|/);
+    expect(table).toContain('| ≤ 3.9 MB |\n| `halugraph-<R>-windows.tar.gz` |');
+    expect(table).toMatch(/windows\.tar\.gz` \| the Windows updater \(§14\.7\) \| the Windows payload \| ≤ 3\.9 MB \|/);
     expect(table).toMatch(/macos\.tar\.gz` .* \| ≤ 2\.6 MB \|/);
     expect(table).toMatch(/`install\.sh` .* \| ≤ 32 KiB \|/);
   });

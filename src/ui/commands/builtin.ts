@@ -5,6 +5,7 @@
  */
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import type { AgentMessageRequest } from '../../shared/api';
+import type { MessageOrigin } from '../../shared/types';
 import { DESKTOP_TEXT } from '../../shared/desktop';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { fallbackPreviewBase } from '../api/base';
@@ -125,9 +126,10 @@ export function conflictedDocs(): string[] {
 
 /**
  * Saving writes every dirty doc, so a doc in conflict would silently replace what the agent (or
- * another editor) wrote. Ask first; true = go ahead.
+ * another editor) wrote. Ask first; true = go ahead. *(agent compiles)* Also asked by **Save and compile
+ * again** (`commands/agentCompiles.ts`), F5's path.
  */
-async function confirmOverwrite(): Promise<boolean> {
+export async function confirmOverwrite(): Promise<boolean> {
   const docs = conflictedDocs();
   if (docs.length === 0) return true;
   const res = await showDialog({
@@ -242,19 +244,22 @@ async function about() {
 
 /**
  * Send a message to the agent — every "message the agent" button goes through here (the Agent panel,
- * Inspector › Ask the agent, Problems › Ask the agent to fix, the canvas menu, `agent.message`). The agent
+ * Inspector › Ask the agent, Problems › Ask agent to fix, the canvas menu, `agent.message`). The agent
  * reads the files, so unsaved edits are saved first (one commit, like Compile; asking Overwrite / Cancel
  * first when docs are in conflict): it sees what the artist sees, and its edits then find clean docs,
  * which reload instead of becoming "changed on disk" conflicts (spec §7.2). False when the user cancelled
  * (nothing saved or sent); throws when the save or the send failed (a failed save sends nothing).
+ * *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (the agent may request a
+ * compile only while it handles a message the artist typed, spec §5.6); a typed text passes none.
  */
-export async function sendToAgent(text: string, context?: AgentMessageRequest['context']): Promise<boolean> {
+export async function sendToAgent(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin): Promise<boolean> {
   useStore.getState().flushPendingEdits();
   if (useStore.getState().isDirty()) {
     if (!(await confirmOverwrite())) return false;
     await useStore.getState().save();
   }
-  await useStore.getState().sendAgentMessage(text, context);
+  if (origin) await useStore.getState().sendAgentMessage(text, context, origin);
+  else await useStore.getState().sendAgentMessage(text, context);
   return true;
 }
 

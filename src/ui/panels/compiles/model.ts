@@ -1,7 +1,7 @@
 /**
  * Pure helpers about compile records shared by the Compiles, Preview and Welcome panels: preview URLs
  * (always derived from ProjectInfo.previewBaseUrl + CompileRecord.previewUrl, so previews may live on
- * another origin), durations, folders, state metadata and filters.
+ * another origin), durations, folders, state metadata and filters; *(agent compiles)* the Agent chip's tooltip.
  */
 import type { CompileRecord, CompileState } from '../../../shared/types';
 import { joinNativePath, osFamilyOf } from '../../../shared/shellCommands';
@@ -27,6 +27,16 @@ export const COMPILE_FILTERS: ReadonlyArray<{ id: CompileFilter; label: string }
   { id: 'failed', label: 'Failed' },
   { id: 'cancelled', label: 'Cancelled' },
 ];
+
+/**
+ * *(agent compiles, spec §7.5)* The **Agent** chip's tooltip for a compile the agent requested: `Requested by the
+ * agent: <reason>` (`Requested by the agent` without one), then `For: <requestMessage>` when there is one. Null for a
+ * compile the artist requested (no chip).
+ */
+export function agentRequestLines(c: CompileRecord): string[] | null {
+  if (c.requestedBy !== 'agent') return null;
+  return [c.requestReason ? `Requested by the agent: ${c.requestReason}` : 'Requested by the agent', ...(c.requestMessage ? [`For: ${c.requestMessage}`] : [])];
+}
 
 /** Queued or running. */
 export function isActiveCompile(c: CompileRecord): boolean {

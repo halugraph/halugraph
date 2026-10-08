@@ -33,6 +33,11 @@ export interface ProjectServerSpec {
   codexSandbox: 'none' | 'native';
   /** *(auth: password)* Where Push runs (`SupervisorStartOptions.push`; also in `hosted.push`); absent = `gateway`. */
   push?: 'gateway' | 'workspace';
+  /**
+   * *(agent compiles, spec §13.5)* The supervisor's `disk.json` (absolute; the gateway's view of the disk, `PUT
+   * /control/disk`), read for each agent compile request; absent → the project server measures its volume (statfs).
+   */
+  diskStateFile?: string;
 }
 
 export interface RunningProject {

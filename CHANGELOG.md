@@ -4,6 +4,61 @@
 
 ### Follow-ups after the first deployment
 
+- **Ask the agent to change something and compile** (asked for: "a feature so that the agent can initiate compiles
+  (so the user eg, can ask it to change something in the graph and compile)"). Spec §5.4, §5.6 *Compiles the agent
+  requests*, §6.1, §6.2, §6.5, §7.2, §7.5, §7.6, §13.5; docs/user *Asking the agent to compile*.
+  - "Add a reverb after the filter and compile" now ends with a build: the agent edits the graph, runs `validate`
+    and requests the compile — `halugraph-client compile request [--graph G] [--reason R]` (client 0.2.0; it waits
+    at most 100 s, below the agents' 2-minute shell limit), the MCP tool `compile_request` (26 tools),
+    `POST /api/compile/request`. Only while it handles a message the artist **typed** (its turn; the answer to a
+    question it asked then reopens the turn), at most 4 per message. Refused (409) while it works on a compile, for
+    **Ask agent to fix** (Problems) and the Inspector's empty-box review (messages now carry `origin: 'problems' |
+    'review'`), and outside a turn; a graph without an App node → 400. The texts say: only when the message asks
+    for a compile or a build of the app (not "build me a node"), only for errors the change caused, and when in
+    doubt, don't. The server checks the turn, not the words: a guard rail for a well-behaved agent, not a security
+    boundary.
+  - The answer comes at once; the agent replies, sets Ready and gets the ordinary `compile` event from its next
+    `wait` (`process/compile.md` is unchanged). The snapshot is the files on disk — the last save plus the agent's
+    edits — and nothing is committed. A newer request replaces the agent's undelivered compiles of that graph and
+    an F5 the artist pressed during the same turn (`replaced by compile <id>`), so two requests, a retry or F5
+    while the agent edits give one build. An event that never reached the agent goes back to the queue only while
+    its compile is still queued.
+  - In each window: with no unsaved edits, an info toast *The agent requested a compile of "<graph>"* with the
+    reason, `For: “<first line of the message>”` and **Cancel compile**; with unsaved edits, a warning that stays
+    (*Compile <id> leaves out your unsaved changes*, with the list) and **Save and compile again** / **Keep it**,
+    changed in place when the compile ends (*… was built without your unsaved changes*, or *… failed; it did not
+    include your unsaved changes*) or closed. Lasting warnings are pushed out of the toast stack only above five
+    (the bell keeps them); a toast whose focused action goes away hides again; a relabelled action keeps the
+    keyboard focus. An **Agent** chip in the Compiles panel and on the compile card (tooltip: the reason and the
+    message).
+  - Older projects: an agent on MCP gets the capability at once (its `message` text adds one sentence when the
+    project's AGENTS.md predates it, none when there is no AGENTS.md); an agent on an older command-line client
+    (before 0.2.0, no `request`) keeps asking for F5. New projects: AGENTS.md §5 and `process/client.md` say when
+    to request one.
+  - Hosted: the agent's requests reach the project server without the gateway, so the gateway pushes the disk state
+    to the workspace (`PUT /control/disk` → a private `disk.json` on the workspace's /tmp); a full volume or a host
+    low on disk → 507 with the gateway's texts, else a `statfs` fallback. **Release note:** a workspace started
+    with an older image has no `PUT /control/disk`: the gateway skips the disk push (logged once) and that
+    workspace's agent compile requests see the volume through statfs only, without the host's low-disk rule, until
+    it restarts.
+  - `POST /api/agent/message` answers 403 on the agent socket / pipe: messages to the agent come from the halugraph
+    window.
+  - **Windows package budgets 3.8 → 3.9 MB** (spec §14.1, `PACKAGE_BUDGETS`): the Windows archive was 648 bytes
+    under 3.8 MB before this change and 11.7 KB over it after (`cli.mjs` +5 KB, `ui/` +4 KB gzipped); about 90 KB
+    are left. Leaving out the bundled ConPTY (§14.12) remains the way to real headroom.
+  - Not in this version: a setting or a "Send and compile" button, compiles on the agent's own initiative, the
+    agent cancelling or deleting compiles, Antigravity (not supported yet). Not tried with real models: the wip
+    build's README lists messages that should and should not compile, for the owner's check (M8). Tests: unit
+    (`agentCompile.test.ts`, `projectManual.test.ts`, bridge / compiles / store / instructions / MCP tools and
+    sessions / client / toasts / UI), the cloud integration test `agentCompileDisk.test.ts`,
+    `e2e/agent-requested-compile.spec.ts` (11) and `e2e/mcp-requested-compile.spec.ts` (3); not yet run on real
+    Windows (the build machine has none).
+  - **Fixed:** a compile's snapshot is taken under the save lock: a save that landed during the copy could leave it
+    half old, half new, and an attachment clean-up could remove a file the snapshot was about to copy (the clean-up
+    now answers 409 `<file> is being copied into compile <id>`; this applies to F5 too). Cancelling a compile
+    withdraws its queued event at once: an agent that called `wait` during the cancel could still get the cancelled
+    compile.
+
 - **OpenCode refuses the same installs and model calls as Claude Code** (the plugins design's follow-up). In the
   template's `opencode.json`, `npm install *` and `npm exec *` were allowed, so 13 of 35 measured spellings ran
   without asking: global npm installs in seven flag forms, `cd agents && npm install -g`, Playwright browser

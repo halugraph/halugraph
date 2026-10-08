@@ -451,6 +451,18 @@ describe('Problems — agent actions', () => {
     expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'success' });
   });
 
+  it('(agent compiles) Ask agent to fix marks its message as generated: origin problems (spec §7.2)', async () => {
+    const send = vi.fn(async () => {});
+    useStore.setState({ sendAgentMessage: send });
+    setProblems([d('v1', { graph: 'main', node: 'osc1', message: 'Broken osc' })], [], true);
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(screen.getByRole('button', { name: /Ask agent to fix/ }));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]).toHaveLength(3);
+    expect((send.mock.calls[0] as unknown[])[2]).toBe('problems');
+  });
+
   it('Ask agent to fix saves unsaved edits first (the agent reads the files)', async () => {
     const order: string[] = [];
     useStore.setState({

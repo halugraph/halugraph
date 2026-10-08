@@ -277,7 +277,7 @@ describe('countNewEntries', () => {
 });
 
 describe('quickPrompts', () => {
-  it('never asks the agent to compile (the agent manual forbids starting compiles; the user presses Compile)', () => {
+  it('never asks the agent to compile (a quick prompt never leads to an agent compile, spec §5.6; the user presses Compile)', () => {
     for (const p of quickPrompts({ activeGraph: 'synth', main: 'main' })) {
       // "compile" only ever as the user's own action ("before I compile")
       expect(`${p.label} ${p.text}`.replace(/\bI compile\b/g, ''), p.label).not.toMatch(/compil/i);

@@ -1,6 +1,8 @@
 /**
  * "Ask the agent about this node": a small inline prompt sent as an agent message with the node as
- * context. Empty prompt → a review request. Enter sends, Shift+Enter adds a line.
+ * context. Empty prompt → a review request, *(agent compiles)* sent with `origin: 'review'` (halugraph wrote it,
+ * so the agent never requests a compile for it — spec §5.6, §7.2); a typed question has no origin. Enter sends,
+ * Shift+Enter adds a line.
  */
 import { useState, type KeyboardEvent } from 'react';
 import { Box, Button, CircularProgress, Link, TextField, Typography } from '@mui/material';
@@ -30,11 +32,13 @@ export function AskAgent({ graph, nodeId }: { graph: string; nodeId: string }) {
 
   const send = async () => {
     if (sending) return;
-    const prompt = text.trim() || defaultAgentPrompt(nodeId);
+    const typed = text.trim();
+    const context = { graph, nodes: [nodeId] };
     setSending(true);
     try {
       // saves unsaved edits first (the agent reads the files); false = the user cancelled: keep the text
-      if (!(await sendToAgent(prompt, { graph, nodes: [nodeId] }))) return;
+      const sent = typed ? await sendToAgent(typed, context) : await sendToAgent(defaultAgentPrompt(nodeId), context, 'review');
+      if (!sent) return;
       setText('');
       notify(connected ? `Asked the agent about ${nodeId}` : `Message about ${nodeId} queued — it is delivered when an agent connects`, 'info');
     } catch (e) {

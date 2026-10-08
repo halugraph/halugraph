@@ -56,8 +56,20 @@
  * visual nodes, test at a small viewport at device scale 1 with it, short waits — the same in both dialects; the step 9 sentence itself stays as spec §13.7 quotes it, and local texts never get the
  * line (they say nothing about testing). Without these lines every text is byte for byte what it was (the pinned
  * digests of instructions.test.ts are compared without them).
+ *
+ * *(agent compiles, spec §6.2 “The `message` text”)* The `message` text gains a step 4 — the reply is step 5, Ready + wait
+ * step 6 — in both dialects. It depends on the message (`origin`: a text halugraph generated → do not request) and on the
+ * project (projectManual.ts, passed in by the route): a typed message with a client that can request (CLI:
+ * `clientCanRequest`, MCP: always) gets the capability — only when the message asks for a compile or a build of the app
+ * (not "build me a node"), after `validate`, the main graph unless the user named another with an App node, it only
+ * queues, the failure rules — plus one factual sentence when the project has an AGENTS.md that predates compile requests
+ * (`manualKnowsRequests: false`; no AGENTS.md: no sentence); a CLI client without `compile request` gets "tell the user
+ * to press Compile (F5)". After the capability the reply step says
+ * to name the requested compile's id. `compileRequestedInstructions` is the answer to a request (finish the message,
+ * Ready, wait; the compile event comes later). Both options default to true (today's template). The compile, hello,
+ * answer, cancel, timeout and shutdown texts and the MCP server instructions are byte for byte what they were.
  */
-import type { CompileEvent, Diagnostic, MessageEvent, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
+import type { CompileEvent, Diagnostic, MessageEvent, MessageOrigin, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import { compilePaths } from './compiles';
 
 /** How the agent invokes the client (relative to the project root). */
@@ -151,6 +163,17 @@ interface Vocabulary {
   askSplit: string;
   /** *(fan-out)* What a subagent never uses of halugraph, in a parenthesis. */
   noHalugraph: string;
+  /** *(agent compiles)* Validate one graph (message step 4). */
+  validateGraph: string;
+  /** *(agent compiles)* Request a compile of the main graph with a reason (message step 4). */
+  compileRequest: string;
+  /** *(agent compiles)* How to name another graph in that request. */
+  graphOption: string;
+  /** *(agent compiles)* What to do when the request fails (message step 4). */
+  requestFailure: string;
+  /** *(agent compiles)* The reply commands without arguments (the answer to a request). */
+  notifyName: string;
+  dialogName: string;
 }
 
 /** *(fan-out)* The split question: the agent fills in its split (the example is the user's own) and the count. */
@@ -183,6 +206,12 @@ const CLI_WORDS: Vocabulary = {
   update: `${CLIENT} log "<what you did>; <what comes next>"`,
   askSplit: `${CLIENT} ask "${SPLIT_QUESTION}" --title "${SPLIT_TITLE}" ${SPLIT_CHOICES.map((c) => `--choice "${c}"`).join(' ')} --timeout ${SPLIT_TIMEOUT_S}`,
   noHalugraph: `no ${CLIENT} commands`,
+  validateGraph: `${CLIENT} validate --graph <name>`,
+  compileRequest: `${CLIENT} compile request --reason "<what you changed, in a few words>"`,
+  graphOption: 'add --graph <name>',
+  requestFailure: `exit 2 with "status" 400 → fix the call as the hint says and request again; exit 2 without "status" (timed out) → request once more (a second request replaces the first), then check with ${CLIENT} compile list; 409, 429 or 507 → tell the user what the hint says`,
+  notifyName: `${CLIENT} notify`,
+  dialogName: `${CLIENT} dialog`,
 };
 
 const MCP_WORDS: Vocabulary = {
@@ -205,6 +234,13 @@ const MCP_WORDS: Vocabulary = {
   update: mcpCall('log', { text: '<what you did>; <what comes next>' }),
   askSplit: mcpCall('ask_user', { question: SPLIT_QUESTION, title: SPLIT_TITLE, choices: SPLIT_CHOICES, timeout_s: SPLIT_TIMEOUT_S }),
   noHalugraph: 'no halugraph tools',
+  validateGraph: mcpCall('validate', { graph: '<name>' }),
+  compileRequest: mcpCall('compile_request', { reason: '<what you changed, in a few words>' }),
+  graphOption: 'add "graph"',
+  requestFailure:
+    'status 400 → fix the call as the hint says and request again; error -32000 (the connection to halugraph dropped) → do not request again (the new connection has no turn): check with list_compiles, and if no compile the agent requested is queued or running, tell the user to press Compile (F5); status 409, 429 or 507 → tell the user what the hint says',
+  notifyName: 'notify',
+  dialogName: 'show_dialog',
 };
 
 function words(dialect: Dialect | undefined): Vocabulary {
@@ -415,16 +451,63 @@ export function compileInstructions(
   return lines.join('\n');
 }
 
+/** *(agent compiles)* Where halugraph generated a message, as the texts name it (spec §6.2). */
+const ORIGIN_LABEL: Readonly<Record<MessageOrigin, string>> = {
+  problems: 'Problems › Ask agent to fix',
+  review: 'Inspector › Ask the agent (a review)',
+};
+
+/** *(agent compiles)* What the message text's step 4 needs to know about the project (projectManual.ts). */
+export interface MessageProjectFacts {
+  /** The project's client has `compile request` (CLI dialect only; default true). */
+  clientCanRequest?: boolean;
+  /** The project's AGENTS.md names `compile request` (default true; absent — no AGENTS.md — adds no sentence). */
+  manualKnowsRequests?: boolean;
+}
+
+/** *(agent compiles)* Message step 4 (see the module header) and whether it is the capability. */
+function compileRequestStep(origin: MessageOrigin | undefined, w: Vocabulary, ctx: InstructionContext & MessageProjectFacts): { line: string; capability: boolean } {
+  if (origin === 'problems' || origin === 'review') {
+    return {
+      line: `4. halugraph generated this message (${ORIGIN_LABEL[origin]}); the user did not type it, so do not request a compile — when you are done, they can press Compile (F5).`,
+      capability: false,
+    };
+  }
+  if (ctx.dialect !== 'mcp' && ctx.clientCanRequest === false) {
+    return {
+      line: "4. If the message asks for a compile or a build: this project's halugraph-client cannot request one (it predates compile requests) — when you have done the rest, tell the user to press Compile (F5).",
+      capability: false,
+    };
+  }
+  const oldManual = ctx.manualKnowsRequests === false ? " This project's AGENTS.md was written before halugraph accepted compile requests: its line about Compile (F5) predates this step." : '';
+  return {
+    line: `4. halugraph accepts compile requests from you. Request one only if the message asks for a compile or a build of the app — "…and compile", "build it", "F5", "run it so I can try it", in any language (not "build me a node", which means make one). Asking for a change is not asking for a compile; when in doubt, don't, and say they can press Compile (F5). Once ${w.validateGraph} shows no error your change caused (leave warnings you were not asked about; the compile reports them): ${w.compileRequest} — that compiles the main graph, like F5; ${w.graphOption} only for another graph the user named that has an App node. It only queues the compile: its compile event comes from a later ${w.wait}. If it fails: ${w.requestFailure}.${oldManual}`,
+    capability: true,
+  };
+}
+
+/**
+ * *(agent compiles, spec §6.2)* The `instructions` of the answer to a compile request (`POST /api/compile/request`, MCP
+ * `compile_request`): finish the user's message first; the compile event comes from a later wait.
+ */
+export function compileRequestedInstructions(p: { compileId: string; graph: string; replaced?: readonly string[] }, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+  const w = words(ctx.dialect);
+  const id = p.compileId;
+  const replaced = p.replaced?.length ? ` It replaces compile ${p.replaced.join(', ')}, which had not started.` : '';
+  return `Compile ${id} of "${p.graph}" is queued.${replaced} Do not work on it yet: finish the user's message first — reply with ${w.notifyName} or ${w.dialogName} (what you changed, and that compile ${id} builds it), run ${w.status('Ready', 'idle')}, then call ${w.wait}. The compile event of ${id} comes after any event queued before it; handle it with process/compile.md like every compile.`;
+}
+
 /** Instructions of a `message` event (the user's text is quoted). */
 export function messageInstructions(
-  e: Pick<MessageEvent, 'text' | 'context'>,
-  ctx: InstructionContext & { files?: { graph?: string; nodeType?: string } } = {},
+  e: Pick<MessageEvent, 'text' | 'context' | 'origin'>,
+  ctx: InstructionContext & MessageProjectFacts & { files?: { graph?: string; nodeType?: string } } = {},
 ): string {
   const w = words(ctx.dialect);
   const context: string[] = [];
   if (e.context?.graph) context.push(`graph "${e.context.graph}"${ctx.files?.graph ? ` (${ctx.files.graph})` : ''}`);
   if (e.context?.nodes?.length) context.push(`nodes ${e.context.nodes.join(', ')}`);
   if (e.context?.nodeType) context.push(`node type "${e.context.nodeType}"${ctx.files?.nodeType ? ` (${ctx.files.nodeType})` : ''}`);
+  const step4 = compileRequestStep(e.origin, w, ctx);
   const lines = [
     `The user sent you a message in the Agent panel${context.length ? ` about ${context.join('; ')}` : ''}:`,
     '',
@@ -434,8 +517,9 @@ export function messageInstructions(
     `1. ${w.status('<what you are doing>', 'busy')}`,
     `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.`,
     `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.`,
-    `4. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.`,
-    `5. ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
+    step4.line,
+    `5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.${step4.capability ? ' If you requested a compile, say so with its id — halugraph has already shown the user the request.' : ''}`,
+    `6. ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ];
   return lines.join('\n');
 }

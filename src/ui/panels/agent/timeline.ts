@@ -166,7 +166,8 @@ export function quickPrompts(ctx: { activeGraph: string | null; main: string | u
   const main = ctx.main || 'main';
   const graph = ctx.activeGraph ?? main;
   return [
-    // Never "compile …": the agent must not start compiles (AGENTS.md) — the user presses Compile / F5.
+    // Never "compile …": the agent compiles only when the artist's message asks for a compile (spec §5.6), and a
+    // chip's text never does, so a quick prompt never leads to an agent compile ("before I compile": the artist's F5).
     {
       label: 'Check before I compile',
       text: `Check the main graph \`${main}\` before I compile it: is anything missing, unwired or unclear? Don't change any files yet.`,

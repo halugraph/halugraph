@@ -17,6 +17,10 @@
  *  - `shutdown(graceMs)` (server stopping): requests in flight get up to `graceMs` to answer (blocked waits
  *    were answered with the shutdown event by `bridge.shutdown()` just before), then the socket is ended,
  *    destroyed if it does not close within `graceMs` more.
+ *  - *(agent compiles, spec §5.6)* Each session is a consumer of its own (`consumer`, `mcp:<n>`, unique in this
+ *    process): its turn — the message its `wait_for_event` last handed over — is its own, so two connected agents never
+ *    end each other's turn; a relay that reconnected is a new session with no turn. Its state is forgotten when the
+ *    connection ends (after everything in flight was cancelled).
  */
 import type { Duplex } from 'node:stream';
 import { HALUGRAPH_VERSION } from '../../shared/version';
@@ -51,6 +55,9 @@ export interface SessionOptions {
   onClose?(session: McpSession): void;
 }
 
+/** *(agent compiles)* Sessions made in this process (their consumer keys, `mcp:<n>`). */
+let sessionCount = 0;
+
 function delay(ms: number): { promise: Promise<void>; cancel(): void } {
   let timer: NodeJS.Timeout | undefined;
   const promise = new Promise<void>((resolve) => {
@@ -65,6 +72,8 @@ export class McpSession {
   readonly env: RelayEnv;
   /** The relay generation that opened this connection (`x-halugraph-relay`), if any. */
   readonly relay?: string;
+  /** *(agent compiles)* This session's consumer key in the bridge (`mcp:<n>`). */
+  readonly consumer = `mcp:${++sessionCount}`;
   private readonly socket: Duplex;
   private readonly services: McpServices;
   private readonly decoder: LineDecoder;
@@ -88,6 +97,7 @@ export class McpSession {
       clientInfo: () => this.client?.clientInfo,
       isOpen: () => this.open,
       progressIntervalMs: opts.progressIntervalMs,
+      consumer: this.consumer,
     });
     this.connection = createMcpConnection({
       write: (message) => this.write(message),
@@ -202,6 +212,7 @@ export class McpSession {
     this.connection.close();
     this.releasePresence?.();
     this.releasePresence = null;
+    this.services.bridge.forgetConsumer(this.consumer); // *(agent compiles)* its turn ends with the connection
     if (!this.socket.destroyed && this.socket.writable) this.socket.end();
     this.onClose?.(this);
   }

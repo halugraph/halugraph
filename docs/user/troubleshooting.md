@@ -275,6 +275,32 @@ The status bar says *Waiting for agent…* or the progress does not move.
 A compile that was running (or being prepared) when halugraph stopped is marked *failed —
 interrupted (server restarted)*; just compile again.
 
+## The agent says it cannot start a compile
+
+The agent requests a compile only while it answers a message you typed that asks for one
+([Asking the agent to compile](agent.md#asking-the-agent-to-compile)). It tells you why it did not; press `F5`, or:
+
+* **You asked in an earlier message, or only for a change.** Ask again in a message: "…and compile".
+* **The message came from Ask agent to fix** in the Problems panel, **or from an empty Ask the agent box** (a
+  review). These never compile: press `F5` when the agent is done.
+* **It was working on a compile.** A compile never starts another one: press `F5` once that one is done.
+* **The graph has no App node** — a subgraph, for example. Name a graph that has one, or leave the name out: the
+  agent then compiles the main graph.
+* **A project from an older halugraph.** Its command-line tool has no command for it. An agent connected through
+  MCP can request compiles in such a project too
+  ([The agent is not connected via MCP](#the-agent-is-not-connected-via-mcp)); otherwise press `F5`.
+* **On halugraph.com**, while your disk is full (or halugraph.com is low on disk space), the agent's compiles are
+  refused like yours, with the same message ([Limits and usage](cloud.md#limits-and-usage)).
+
+## The agent compiled although you did not ask
+
+Press **Cancel compile** on the toast that announced it (or cancel it in the Compiles panel), and tell the agent in
+your next message. It should compile only when a message you typed asks for a compile or a build of the app (not
+"build me a node") — halugraph checks that it is answering a message you typed, not what the message says, so a
+misreading ("try a darker blue") is possible. If you would rather it never compiled, add a line to `AGENTS.md` — *Never request compiles
+(`compile request`, `compile_request`); I press F5 myself.* — and tell a running agent to re-read it
+([Changing how the agent works](agent.md#changing-how-the-agent-works)).
+
 ## The disk is filling up
 
 Every compile keeps its own copy of the app, including the libraries it installed (`node_modules`), so

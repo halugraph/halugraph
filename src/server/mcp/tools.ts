@@ -20,6 +20,13 @@
  * (`timeout` / `pending` / the dialog still open). Other connections and HTTP long-polls are untouched.
  * `wait_for_event` and `hello` greet: the session then holds the agent's presence while its pipe is open.
  *
+ * *(agent compiles, spec §5.6, §6.5)* `compile_request {graph?, reason?}` calls `AgentOps.requestCompile` — the function
+ * `POST /api/compile/request` calls — with `by: 'agent'`, this session's consumer (`ToolSession.consumer`, `mcp:<n>`
+ * from session.ts) and the MCP dialect; it does not block (its compile event comes from a later `wait_for_event`), and
+ * its refusals are `isError` results with the route's status, error and hint. The session's consumer also goes with
+ * every other delivery point of the turn bookkeeping (bridge.ts): `wait_for_event`, `hello`, the dialogs of `ask_user` /
+ * `show_dialog`, `compile_start` / `compile_progress`.
+ *
  * `get_attachment {file, compile_id?}`: `file` is an attachment's `file` (`assets/<hash16>-<name>`, or just
  * the name); anything that is not a content-address path (`isAssetPath`) is refused without touching the
  * disk. Only regular files listed by an AssetIndex (the project's `assets/`, or the compile snapshot's
@@ -84,6 +91,8 @@ export interface ToolSession {
   isOpen(): boolean;
   /** Progress interval (default PROGRESS_INTERVAL_MS; tests shorten it). */
   progressIntervalMs?: number;
+  /** *(agent compiles)* This session's consumer key (`mcp:<n>`, session.ts); default `mcp`. */
+  consumer?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -327,10 +336,11 @@ export async function readNoFollow(abs: string, maxBytes: number): Promise<Buffe
 export function halugraphTools(services: McpServices, session: ToolSession): McpTool[] {
   const { bridge, store, compiles, ops } = services;
   const logError = services.logError ?? defaultLogError;
+  /** *(agent compiles)* Whose turn this session's calls are (bridge.ts). */
+  const consumer = session.consumer ?? 'mcp';
   const intervalMs = session.progressIntervalMs ?? PROGRESS_INTERVAL_MS;
-  const requeue = (event: AgentEvent): void => {
-    if (event.type !== 'timeout' && event.type !== 'shutdown') bridge.requeue(event);
-  };
+  /** An event a call took but could not deliver goes back — *(agent compiles)* a compile event only while still queued (http.ts `requeueUndelivered`). */
+  const requeue = (event: AgentEvent): void => ops.requeueUndelivered(event);
   const alive = (ctx: RequestContext, slot?: AbortController) => () => session.isOpen() && !ctx.signal.aborted && !slot?.signal.aborted;
 
   /**
@@ -416,7 +426,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       annotations: IDEMPOTENT,
       async run(args) {
         const name = optString(typeof args.name === 'string' ? args.name.trim() : undefined) ?? agentNameFor(session.clientInfo());
-        const hello = ops.hello(name, 'mcp');
+        const hello = ops.hello(name, 'mcp', consumer);
         session.greeted();
         return { ...hello };
       },
@@ -436,7 +446,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         const slot = claimBlocking();
         try {
           // an agent resuming without hello (the relay reconnected after a crash) is named after its client
-          const waiter = bridge.wait(ms, { alive: alive(ctx, slot), transport: 'mcp', name: agentNameFor(session.clientInfo()) });
+          const waiter = bridge.wait(ms, { alive: alive(ctx, slot), transport: 'mcp', name: agentNameFor(session.clientInfo()), consumer });
           const event = await awaitWaiter(ctx, waiter, { totalMs: ms, intervalMs, message: 'Waiting for the next event from the artist', undelivered: requeue, isOpen: session.isOpen, superseded: slot.signal });
           // superseded: the time-is-up result, so a client still listening reads a clean "call it again"
           if (!event) return slot.signal.aborted ? { ...bridge.inDialect(bridge.noEvent(), 'mcp') } : null;
@@ -488,7 +498,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         const fallbackTitle = kind === 'say' ? DEFAULT_SAY_TITLE : DEFAULT_ASK_TITLE;
         const title = typeof args.title === 'string' && args.title.trim() ? args.title : fallbackTitle;
         const ms = blockMs(args.timeout_s, session.waitCapSeconds());
-        const dialog = bridge.createDialog({ title, markdown: String(args.question), actions, input: withInput ? {} : null, kind });
+        const dialog = bridge.createDialog({ title, markdown: String(args.question), actions, input: withInput ? {} : null, kind }, 'agent', { consumer });
         if (ms === 0) return askResult(dialog);
         const answered = await waitDialog(ctx, dialog.id, ms);
         return answered && askResult(answered);
@@ -516,7 +526,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       async run(args, ctx) {
         const actions = Array.isArray(args.actions) ? (args.actions as string[]) : ['OK'];
         const kind = args.kind === 'ask' || args.kind === 'say' ? args.kind : undefined;
-        const dialog = bridge.createDialog({ title: String(args.title), markdown: String(args.markdown), actions, input: args.input === true ? {} : null, kind });
+        const dialog = bridge.createDialog({ title: String(args.title), markdown: String(args.markdown), actions, input: args.input === true ? {} : null, kind }, 'agent', { consumer });
         const ms = args.wait === false ? 0 : blockMs(args.timeout_s, session.waitCapSeconds());
         if (ms === 0) return { dialog };
         const result = await waitDialog(ctx, dialog.id, ms);
@@ -669,7 +679,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       outputSchema: COMPILE_OUT,
       annotations: WRITE,
       async run(args) {
-        return { compile: await ops.compileStart(String(args.id)) };
+        return { compile: await ops.compileStart(String(args.id), consumer) };
       },
     }),
     tool({
@@ -680,7 +690,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       outputSchema: COMPILE_OUT,
       annotations: WRITE,
       async run(args) {
-        return { compile: await ops.compileProgress(String(args.id), String(args.text), typeof args.progress === 'number' ? args.progress : undefined) };
+        return { compile: await ops.compileProgress(String(args.id), String(args.text), typeof args.progress === 'number' ? args.progress : undefined, consumer) };
       },
     }),
     tool({
@@ -704,6 +714,23 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       annotations: READ,
       async run() {
         return { compiles: compiles.list() };
+      },
+    }),
+    // *(agent compiles, spec §5.6)* the client's `compile request`: AgentOps.requestCompile with this session as the consumer
+    tool({
+      name: 'compile_request',
+      title: 'Request a compile',
+      description:
+        'Queues a compile — only while you handle a message the user typed that asks for a compile or a build of the app ("…and compile", "build it", "F5"; not "build me a node", which means make one), after validate; when in doubt, do not. Leave out graph for the main graph (what F5 compiles). Returns at once: finish the message (reply, set_status Ready), then the compile event comes from a later wait_for_event. A newer request of the same graph replaces one whose event you have not received. Refused while you work on a compile.',
+      inputSchema: input({
+        graph: str('Another graph with an App node, only when the user named it; default: the main graph.'),
+        reason: str('One short line the user sees, e.g. "Added a reverb after the filter".'),
+      }),
+      outputSchema: output({ compile: OBJ, instructions: STR, replaced: ARR }, ['compile', 'instructions']),
+      annotations: WRITE,
+      async run(args) {
+        const answer = await ops.requestCompile(args.graph, { by: 'agent', reason: args.reason, consumer, dialect: 'mcp' });
+        return { ...answer } as unknown as JsonObject;
       },
     }),
 

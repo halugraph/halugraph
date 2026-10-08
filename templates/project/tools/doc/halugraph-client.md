@@ -51,7 +51,7 @@ a `wait` is cut short or times out: undelivered events stay queued for the next 
 | Claude Code | Bash tool `timeout: 600000` for `wait`, `ask`, `dialog`, `dialog-wait` and `ping --wait 540`; the defaults (540 s) fit. |
 | Codex | `wait --timeout 280` (likewise `ask … --timeout 280`, `ping --wait 280`). Codex hands a command back after ~10 s as *Process running with session ID N* and then polls that session (up to 300 s per poll): keep polling **that** session until it exits — never start a second `wait` meanwhile. Codex needs the project folder trusted once (see *Codex sandbox* in [Troubleshooting](#troubleshooting)). |
 | OpenCode | bash tool `timeout: 600000` for `wait`, `ask`, `dialog`, `dialog-wait` and `ping --wait 540` (its `timeout` is in milliseconds and has no maximum); the defaults (540 s) fit. |
-| other tools | a `--timeout` a little below the tool's own command limit, e.g. `wait --timeout 100` under 2 minutes. |
+| other tools | a `--timeout` a little below the tool's own command limit, e.g. `wait --timeout 100` under 2 minutes. `compile request` takes up to 100 s. |
 
 ## Connection and project discovery
 
@@ -89,7 +89,9 @@ body.
 **Timeouts.** Ordinary requests time out after 30 s. `wait`, `ask`, `dialog` and `dialog-wait` use the
 requested wait time plus 30 s, so the server always answers first. Waits are capped at 3600 s (the
 server's limit); a larger `--timeout` is sent as 3600. `ping --wait S` retries every 0.2–1 s until
-halugraph answers or `S` seconds pass (also capped at 3600).
+halugraph answers or `S` seconds pass (also capped at 3600). `compile request` waits up to 100 s (halugraph
+may first wait for a running save or pull): that ends before the 2-minute default limit of Claude Code's and
+OpenCode's shell tools, so it needs no longer timeout, and a timeout exits 2 like any request.
 
 **Limits and text.** Request bodies are limited to 10 MB (checked before anything is sent). Arguments
 that are not valid UTF-8 (bytes from a non-UTF-8 terminal) are sent with U+FFFD `�` in their place.
@@ -180,6 +182,7 @@ exit code. An empty response body prints `{"ok": true}`.
 | [`error`](#error--report-a-problem) | POST /api/diagnostics | report a problem |
 | [`errors list` / `errors clear`](#errors-list--errors-clear--list-or-clear-reported-problems) | GET/DELETE /api/diagnostics | list/clear your problems |
 | [`compile start/progress/done/list`](#compile-start--compile-progress--compile-done--compile-list--compile-lifecycle) | /api/compile/* | compile lifecycle |
+| [`compile request`](#compile-request--ask-halugraph-for-a-compile) | POST /api/compile/request | ask halugraph for a compile — only while the user's typed message asks for one |
 | [`info` / `project`](#info--project--project-info) | GET /api/project | project info |
 | [`ping`](#ping--is-halugraph-reachable) | GET /api/project | reachability check; `--wait S` blocks until halugraph answers (exit 3 when `S` seconds pass) |
 | [`graphs` / `nodes`](#graphs--nodes--list-graphs-and-node-types) | GET /api/graphs, /api/nodes | lists |
@@ -711,6 +714,44 @@ tools/cmd/halugraph-client compile done 20260928-180000 --summary "Synth with 7 
 }
 ```
 
+### `compile request` — ask halugraph for a compile
+
+```
+tools/cmd/halugraph-client compile request [--graph G] [--reason R]
+```
+
+```bash
+tools/cmd/halugraph-client compile request --reason "Added a reverb after the filter"   # the main graph, like F5
+tools/cmd/halugraph-client compile request --graph examples/synth --reason "Added a delay after the filter"
+```
+
+Only while you handle a `message` the user typed that asks for a compile or a build of the app ("…and compile",
+"build it", "F5", "run it so I can try it"; not "build me a node", which means make one) — never on your own, and
+when in doubt, not. Run `validate` first and fix the errors your change caused (leave warnings you were not asked
+about; the compile reports them). Leave out `--graph` for the main graph; name another graph only when the user
+named one with an App node.
+`--reason` is one short line the user sees.
+
+It sends `POST /api/compile/request {"graph"?, "reason"?}` and returns at once:
+
+```json
+{
+  "compile": { "id": "20261003-142501", "graph": "main", "state": "queued", "requestedBy": "agent", "requestReason": "Added a reverb after the filter", "...": "..." },
+  "instructions": "Compile 20261003-142501 of \"main\" is queued. It replaces compile 20261003-142230, which had not started. Do not work on it yet: …",
+  "replaced": ["20261003-142230"]
+}
+```
+
+Do not start compiling: reply to the user, run `status agent "Ready" --state idle` and `wait`. The `compile` event of
+that id comes like any compile — follow `process/compile.md`. A second request of the same graph before you received
+that event replaces it (`replaced`). Nothing is committed; the user saves.
+
+When it fails (exit 2, read the JSON on stderr): `"status": 400` → fix the call as the `hint` says and request
+again; no `"status"` (timed out) → request once more (it replaces the first), then `compile list`; `409` (not
+handling a typed message, or working on a compile), `429` (a fifth request for one message), `507` (a hosted
+workspace whose disk is full) → tell the user what the `hint` says. Exit 3 (the connection dropped, or halugraph
+stopped) is handled as for every command: AGENTS.md §9.
+
 ### `info` / `project` — project info
 
 ```
@@ -987,7 +1028,8 @@ Follow the instructions; the notes below are the gist.
 
 #### `compile`
 
-The user pressed Compile. Run `compile start <compileId>`, follow `process/compile.md` using `paths`
+The user pressed Compile, or you requested the compile with `compile request`. Run
+`compile start <compileId>`, follow `process/compile.md` using `paths`
 (read the snapshot with `graph <graph> --resolved --compile <compileId>`), report problems with
 `error … --compile <compileId>`, post a short `log` update after every step (the artist sees them under
 this compile), finish with `compile done`, then `wait` again. `previous` is the
@@ -1026,8 +1068,14 @@ warning when that copy failed — then `app/` does not exist and you start from 
 
 The user wrote to you in the Agent panel. `context` says what they had selected: a graph, nodes or a
 node type. Do what they ask. You may edit `graphs/*.yml` and `nodes/*.yaml` when asked; the UI reloads
-them. Reply with `notify` (a toast), or with `dialog` (shown as **Agent says**) for a longer answer or
-anything they must read now, then `wait` again.
+them. When a message the user typed asks for a compile or a build of the app, request one with
+[`compile request`](#compile-request--ask-halugraph-for-a-compile) once the change is done. Reply with
+`notify` (a toast), or with `dialog` (shown as **Agent says**) for a longer answer or anything they must
+read now, then `wait` again.
+
+`origin` is set when halugraph wrote the text, not the user: `"problems"` (Problems › Ask agent to fix) or
+`"review"` (the Inspector's review — Ask the agent with an empty box). Do what it asks, but never
+`compile request` for it; a message the user typed has no `origin`.
 
 ```json
 {
@@ -1037,6 +1085,18 @@ anything they must read now, then `wait` again.
   "instructions": "The user sent you a message. Do what it asks …, reply with notify or dialog, then wait again.",
   "text": "Add a reverb after the filter and wire it to the DAC",
   "context": { "graph": "main", "nodes": ["filter1"] }
+}
+```
+
+```json
+{
+  "id": "ev-9",
+  "type": "message",
+  "createdAt": "2026-09-28T18:20:41.000Z",
+  "instructions": "The user sent you a message … 4. halugraph generated this message …; the user did not type it, so do not request a compile …",
+  "text": "Please fix this problem from the halugraph Problems panel (1 error): …",
+  "context": { "graph": "main" },
+  "origin": "problems"
 }
 ```
 

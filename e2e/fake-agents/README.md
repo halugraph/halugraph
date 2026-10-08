@@ -78,8 +78,8 @@ not a CLI on the PATH and is never copied: it runs from here (its import resolve
 
 | file | what |
 |---|---|
-| `mcp-agent.mjs` | the agent (plain Node ESM): connect → `tools/list` → `hello` → a `wait_for_event` loop that compiles (`compile_start`, `compile_progress`, the resolved graph, `get_attachment` for reference pictures, `ask_user`, `report_error`, a tiny build — with `--build-extras` also a module script, a picture and a service worker of its own —, `compile_done`; with `--probe-previews` then `project_info` and a curl-like GET of `<hosted.localPreviewBaseUrl>latest/` and `<previewBaseUrl>latest/`), answers messages with `notify`, resumes after a `shutdown` event (says `hello` again) / a relay "not running" error (retries the call) once the relay announces `tools/list_changed` |
-| `mcp-agent-driver.ts` | `startMcpAgent({ root, args?, env?, world?, ledger?, label?, client? })` for specs (*(OpenCode)* `client: 'opencode'` = `opencodeAgentArgs(root)`: `--client-name opencode`, `--relay-env` from the project's `opencode.json` `mcp.halugraph.environment` — refused without that file —, `--late-cancel`, `--placeholder-prompts`): spawns it (`spawnNodeWatched`), records it and its relay in the leftover ledger, parses its JSON lines (`steps()`, `called(tool)`, `waitFor(match, { from?, timeoutMs?, what? })`), `closeStdin()`, `exited()`, `stop(ms?)` (stdin end, forced after `ms`) |
+| `mcp-agent.mjs` | the agent (plain Node ESM): connect → `tools/list` → `hello` → a `wait_for_event` loop that compiles (`compile_start`, `compile_progress`, the resolved graph, `get_attachment` for reference pictures, `ask_user`, `report_error`, a tiny build — with `--build-extras` also a module script, a picture and a service worker of its own —, `compile_done`; with `--probe-previews` then `project_info` and a curl-like GET of `<hosted.localPreviewBaseUrl>latest/` and `<previewBaseUrl>latest/`), answers messages with `notify` — *(agent compiles)* with `--compile-on-message` a message is one that asks for a compile: `set_status` busy, the named graph's YAML edited (its `description`: `Edited by the fake MCP agent: <the message's first line>`; the message's `context.graph`, else `--compile-graph`, else the main graph), `validate`, `compile_request` (`--compile-reason`; `graph` only when named), `notify` (`Requested compile <id>: <reason>`, or the refusal's error and hint), Ready — the compile event then comes from a later wait —, resumes after a `shutdown` event (says `hello` again) / a relay "not running" error (retries the call) once the relay announces `tools/list_changed` |
+| `mcp-agent-driver.ts` | `startMcpAgent({ root, args?, env?, world?, ledger?, label?, client? })` for specs (*(OpenCode)* `client: 'opencode'` = `opencodeAgentArgs(root)`: `--client-name opencode`, `--relay-env` from the project's `opencode.json` `mcp.halugraph.environment` — refused without that file —, `--late-cancel`, `--placeholder-prompts`): spawns it (`spawnNodeWatched`), records it and its relay in the leftover ledger, parses its JSON lines (`steps()`, `called(tool)`, `waitFor(match, { from?, timeoutMs?, what? })`), `closeStdin()`, `exited()`, `stop(ms?)` (stdin end, forced after `ms`); *(agent compiles)* `compileOnMessage: true \| { reason?, graph? }` = `--compile-on-message` (+ `--compile-reason`, `--compile-graph`; `compileOnMessageArgs`) |
 
 **Scripting** — options on its command line (see the header of `mcp-agent.mjs` for all of them):
 
@@ -90,6 +90,7 @@ const agent = startMcpAgent({ root: hlg.root, args: [
   '--attachments',                                                // look at every reference image of the compiled graph
   '--build-extras',                                               // app.js (module), pic.png, sw.js (a worker that must never run)
   '--probe-previews',                                             // after compile_done: project_info + both preview addresses
+  // (agent compiles) '--compile-on-message' '--compile-reason' R '--compile-graph' G — or startMcpAgent({ root, compileOnMessage: { reason } })
   // '--on-shutdown', 'exit'  '--max-events', '1'  '--client-name', 'claude-code'  '--relay-env', 'K=V'  '--wait-timeout', '5'
   // (OpenCode) '--late-cancel'  '--placeholder-prompts'  '--no-hello-name'  — or startMcpAgent({ root, client: 'opencode' })
 ] });
@@ -100,7 +101,8 @@ agent.called('get_attachment')[0].images;   // [{ mimeType: 'image/png', bytes, 
 **Output**: one JSON object per line on stdout — `started`, `relay` (its pid, as soon as it runs),
 `connected` (server info, negotiated version,
 capabilities, instructions), `tools`, `called` (tool, arguments, `structuredContent`, `isError`, `images`),
-`call-error` (code, message), `event`, `progress`, `list_changed`, *(OpenCode)* `prompts` / `prompt` (`when` `start` /
+`call-error` (code, message), `event`, `progress`, `list_changed`, *(agent compiles)* `edit` (`graph`, `file`, `description`) and
+`requested` (`compileId`, `replaced` — or `refused` with `status`, `error`, `hint`), *(OpenCode)* `prompts` / `prompt` (`when` `start` /
 `between waits`, `name`, `arguments`, `firstLine`, `text`) and `late-cancel` (`tool`, `requestId`, `afterMs`), `build` (`extras` with `--build-extras`), `probe`
 (`--probe-previews`: `which` `local` / `public`, `url`, `status`, `location`, `body` ≤ 4000 characters — or `skipped` /
 `error`), `stopping` (reason), `exit` (code). The relay's stderr is passed through with a `relay: ` prefix (the driver keeps it for failure
@@ -117,5 +119,6 @@ relay inherits and the guard reads from /proc). On Windows the relay is also in 
 job: it never outlives the agent.
 
 Tested by `e2e/mcp-fake-agent.spec.ts` against a stub MCP server (no halugraph, no browser) and used by
-`e2e/mcp-compile-loop.spec.ts` against the real server and relay (*(OpenCode)* once as OpenCode: `client: 'opencode'`), and by the cloud specs (`cloud-project`,
+`e2e/mcp-compile-loop.spec.ts` against the real server and relay (*(OpenCode)* once as OpenCode: `client: 'opencode'`), *(agent compiles)* by
+`e2e/mcp-requested-compile.spec.ts` (`compileOnMessage`), and by the cloud specs (`cloud-project`,
 `cloud-preview`: `--build-extras` and `--probe-previews` in a hosted workspace).

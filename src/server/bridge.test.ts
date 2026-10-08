@@ -1,5 +1,6 @@
 import type { AgentEvent, AnswerEvent, DialogEntry } from '../shared/types';
-import { AgentBridge, type NewAgentEvent } from './bridge';
+import { makeRng } from '../shared/testHelpers';
+import { AgentBridge, MAX_TURN_REQUESTS, type NewAgentEvent } from './bridge';
 import { isStoreError } from './paths';
 
 const bridges: AgentBridge[] = [];
@@ -1239,5 +1240,395 @@ describe('compile updates (spec §6.4)', () => {
     const log = b.getState().log;
     expect(log.map((e) => e.text)).toEqual([...texts, 'same line', 'same line']);
     expect(new Set(log.map((e) => e.id)).size).toBe(log.length);
+  });
+});
+
+describe('(agent compiles) turns per consumer (spec §5.6 “Compiles the agent requests”)', () => {
+  const X = '20261003-101500';
+  const Y = '20261003-103000';
+  const compileEvent = (id: string): NewAgentEvent => ({
+    type: 'compile',
+    compileId: id,
+    graph: 'main',
+    paths: { root: `agents/compiles/${id}`, input: `agents/compiles/${id}/input`, app: `agents/compiles/${id}/app`, build: `agents/compiles/build/${id}`, latest: 'agents/compiles/build/latest', plan: `agents/compiles/${id}/plan.md`, log: `agents/compiles/${id}/build.log` },
+    diagnostics: [],
+    previewUrl: `/preview/${id}/`,
+    instructions: `compile ${id}`,
+  });
+  const typed = (text: string): NewAgentEvent => ({ type: 'message', text, instructions: `do ${text}` });
+  const generated = (text: string, origin: 'problems' | 'review'): NewAgentEvent => ({ type: 'message', text, origin, instructions: `do ${text}` });
+  /** The turn's message id, or null. */
+  const turnOf = (b: AgentBridge, consumer?: string) => b.turn(consumer)?.messageId ?? null;
+
+  it('the default consumer is the command line ("cli"); nothing before any delivery, after hello or at start', () => {
+    const b = make();
+    expect(b.turn()).toBeNull();
+    expect(b.turn('cli')).toBeNull();
+    expect(b.turn('mcp:1')).toBeNull();
+    expect(b.workingOn()).toBeNull();
+    b.hello('Claude Code');
+    expect(b.turn()).toBeNull();
+  });
+
+  it('a typed message taken from the queue opens the turn of the consumer that waited (its id, origin none, first line, no requests)', async () => {
+    const b = make();
+    const ev = b.enqueue(typed('make the title pink and compile\nthanks ✨'));
+    expect(turnOf(b)).toBeNull(); // queued, not delivered
+    await b.wait(1000).promise;
+    expect(b.turn()).toEqual({ messageId: ev.id, firstLine: 'make the title pink and compile', requested: [], userCompiles: [] });
+    expect(b.turn('mcp:1')).toBeNull();
+  });
+
+  it('a typed message dispatched to a blocked wait opens the turn of that waiter’s consumer (an MCP session)', async () => {
+    const b = make();
+    const w = b.wait(60_000, { transport: 'mcp', consumer: 'mcp:7' });
+    const ev = b.enqueue(typed('build it'));
+    expect((await w.promise).id).toBe(ev.id);
+    expect(turnOf(b, 'mcp:7')).toBe(ev.id);
+    expect(turnOf(b, 'cli')).toBeNull();
+  });
+
+  it('a generated message (origin) records the origin: the turn says so (the server refuses its requests)', async () => {
+    const b = make();
+    for (const origin of ['problems', 'review'] as const) {
+      const ev = b.enqueue(generated(`fix ${origin}`, origin));
+      await b.wait(1000).promise;
+      expect(b.turn()).toMatchObject({ messageId: ev.id, origin });
+    }
+  });
+
+  it('the first line: the first non-blank line, trimmed, control characters removed, at most 120 characters (119 + …)', async () => {
+    const b = make();
+    const cases: [string, string][] = [
+      ['\n\n   make it pink  \nand compile', 'make it pink'],
+      ['tab\there\u0007bell  and   more', 'tab herebell and more'],
+      ['x'.repeat(120), 'x'.repeat(120)],
+      ['y'.repeat(121), `${'y'.repeat(119)}…`],
+      [`${'🎛️'.repeat(70)}`, `${[...'🎛️'.repeat(70)].slice(0, 119).join('')}…`],
+    ];
+    for (const [text, firstLine] of cases) {
+      b.enqueue(typed(text));
+      await b.wait(1000).promise;
+      expect(b.turn()?.firstLine, JSON.stringify(text)).toBe(firstLine);
+    }
+  });
+
+  it('the turn ends when that consumer begins a wait (a poll with timeout 0 too, one that blocks too), says hello, or the event is requeued', async () => {
+    const b = make();
+    const deliver = async (consumer = 'cli') => {
+      const ev = b.enqueue(typed('go'));
+      const got = await b.wait(1000, { consumer }).promise;
+      expect(got.id).toBe(ev.id);
+      expect(turnOf(b, consumer)).toBe(ev.id);
+      return got;
+    };
+    await deliver();
+    await b.wait(0).promise; // a poll
+    expect(turnOf(b)).toBeNull();
+    await deliver();
+    const blocked = b.wait(60_000);
+    expect(turnOf(b)).toBeNull();
+    blocked.cancel();
+    await deliver();
+    b.hello();
+    expect(turnOf(b)).toBeNull();
+    await deliver('mcp:3');
+    b.hello('Claude Code', 'mcp', 'mcp:3');
+    expect(turnOf(b, 'mcp:3')).toBeNull();
+    const got = await deliver();
+    b.requeue(got);
+    expect(turnOf(b)).toBeNull();
+  });
+
+  it('requeue of ANOTHER event leaves the turn; requeue into a newer blocked wait opens it again there', async () => {
+    const b = make();
+    const ev = b.enqueue(typed('one'));
+    await b.wait(1000).promise;
+    const other = b.enqueue(typed('two'));
+    b.removeEvents((e) => e.id === other.id);
+    b.requeue(other);
+    expect(turnOf(b)).toBe(ev.id);
+    const w = b.wait(60_000, { consumer: 'mcp:1' }); // another consumer: no effect on cli
+    expect(turnOf(b)).toBe(ev.id);
+    expect((await w.promise).id).toBe(other.id);
+    expect(turnOf(b, 'mcp:1')).toBe(other.id);
+  });
+
+  it('another consumer’s wait, hello or requeue leaves a turn open (two connected agents do not end each other’s turn)', async () => {
+    const b = make();
+    const a = b.enqueue(typed('for A'));
+    await b.wait(1000, { consumer: 'mcp:1', transport: 'mcp' }).promise;
+    const c = b.enqueue(typed('for cli'));
+    await b.wait(1000).promise;
+    expect(turnOf(b, 'mcp:1')).toBe(a.id);
+    expect(turnOf(b)).toBe(c.id);
+    const w = b.wait(60_000, { consumer: 'mcp:2', transport: 'mcp' });
+    b.hello('Codex', 'mcp', 'mcp:2');
+    expect(turnOf(b, 'mcp:1')).toBe(a.id);
+    expect(turnOf(b)).toBe(c.id);
+    w.cancel();
+    await b.wait(0, { consumer: 'mcp:1' }).promise;
+    expect(turnOf(b, 'mcp:1')).toBeNull();
+    expect(turnOf(b)).toBe(c.id);
+  });
+
+  it('the next delivery replaces the turn: a compile, cancel, timeout or answer event (from outside a turn) is no turn', async () => {
+    vi.useFakeTimers();
+    const b = make();
+    // two concurrent command-line waits: the second hands over a compile event after the first handed over the message
+    const w1 = b.wait(60_000);
+    const w2 = b.wait(60_000);
+    b.enqueue(typed('go'));
+    await w1.promise;
+    expect(turnOf(b)).not.toBeNull();
+    b.enqueue(compileEvent(X));
+    await w2.promise;
+    expect(turnOf(b)).toBeNull();
+    expect(b.workingOn()).toBe(X);
+    for (const next of [{ type: 'cancel', compileId: X, instructions: 'stop' } as NewAgentEvent]) {
+      b.enqueue(typed('again'));
+      const w = b.wait(60_000);
+      await w.promise;
+      const w3 = b.wait(60_000);
+      b.enqueue(next);
+      await w3.promise;
+      expect(turnOf(b)).toBeNull();
+    }
+    const d = b.createDialog({ title: 'Q', markdown: '' }); // created outside a turn
+    b.answerDialog(d.id, 'OK');
+    expect((await b.wait(1000).promise).type).toBe('answer');
+    expect(turnOf(b)).toBeNull();
+    const timed = b.wait(5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await timed.promise).type).toBe('timeout');
+    expect(turnOf(b)).toBeNull();
+  });
+
+  it('a dialog opened during the turn belongs to it: its later answer event reopens the turn with the same requests (also for another consumer)', async () => {
+    const b = make();
+    const ev = b.enqueue(typed('make it pink and compile'));
+    await b.wait(1000, { consumer: 'mcp:1', transport: 'mcp' }).promise;
+    const done = b.reserveTurnRequest(ev.id)!;
+    done(X);
+    const d = b.createDialog({ title: 'Which pink?', markdown: '', actions: ['Hot', 'Pale'] }, 'agent', { consumer: 'mcp:1' });
+    // ask_user returned "pending": the agent waits (the turn ends), the artist answers 2 minutes later
+    const w = b.wait(60_000, { consumer: 'mcp:1', transport: 'mcp' });
+    expect(turnOf(b, 'mcp:1')).toBeNull();
+    b.answerDialog(d.id, 'Hot');
+    const answer = await w.promise;
+    expect(answer.type).toBe('answer');
+    expect(b.turn('mcp:1')).toEqual({ messageId: ev.id, firstLine: 'make it pink and compile', requested: [X], userCompiles: [] });
+    // its next wait ends it again; a requeue of the answer event ends the reopened turn too
+    b.requeue(answer);
+    expect(turnOf(b, 'mcp:1')).toBeNull();
+    // the relay reconnected: a new session receives the answer event — the turn is reopened there
+    await b.wait(1000, { consumer: 'mcp:2', transport: 'mcp' }).promise;
+    expect(turnOf(b, 'mcp:2')).toBe(ev.id);
+    expect(b.turn('mcp:2')?.requested).toEqual([X]);
+  });
+
+  it('a dialog answered while the agent still blocks on it queues nothing and changes nothing (the turn never closed)', async () => {
+    const b = make();
+    const ev = b.enqueue(typed('go'));
+    await b.wait(1000).promise;
+    const d = b.createDialog({ title: 'Q', markdown: '', actions: ['A', 'B'] });
+    const w = b.waitDialog(d.id, 60_000);
+    b.answerDialog(d.id, 'A');
+    expect((await w.promise).state).toBe('answered');
+    expect(b.pendingEvents).toBe(0);
+    expect(turnOf(b)).toBe(ev.id);
+  });
+
+  it('a dialog of a generated message reopens a generated turn (still refused); a dialog from another consumer’s turn records that turn', async () => {
+    const b = make();
+    const gen = b.enqueue(generated('fix these', 'problems'));
+    await b.wait(1000).promise;
+    const d = b.createDialog({ title: 'Q', markdown: '', actions: ['A', 'B'] }); // cli
+    await b.wait(0).promise;
+    b.answerDialog(d.id, 'A');
+    await b.wait(1000).promise;
+    expect(b.turn()).toMatchObject({ messageId: gen.id, origin: 'problems' });
+    const own = b.enqueue(typed('for mcp:1'));
+    await b.wait(1000, { consumer: 'mcp:1' }).promise;
+    const d2 = b.createDialog({ title: 'Q2', markdown: '', actions: ['A', 'B'] }, 'agent', { consumer: 'mcp:2' }); // mcp:2 has no turn
+    b.answerDialog(d2.id, 'B');
+    await b.wait(1000, { consumer: 'mcp:1' }).promise;
+    expect(turnOf(b, 'mcp:1')).toBeNull(); // the answer belongs to no turn
+    expect(own.id).toBeTruthy();
+  });
+
+  it('“working on a compile” per consumer: a delivered compile event (both paths), compile start / progress (setAgentCompile) since its last wait', async () => {
+    const b = make();
+    b.enqueue(compileEvent(X));
+    await b.wait(1000, { consumer: 'mcp:1' }).promise;
+    expect(b.workingOn('mcp:1')).toBe(X);
+    expect(b.workingOn()).toBeNull();
+    const w = b.wait(60_000);
+    expect(b.workingOn('mcp:1')).toBe(X); // another consumer's wait
+    b.enqueue(compileEvent(Y));
+    await w.promise;
+    expect(b.workingOn()).toBe(Y);
+    await b.wait(0).promise;
+    expect(b.workingOn()).toBeNull();
+    b.setAgentCompile(X); // a compile start over HTTP
+    expect(b.workingOn()).toBe(X);
+    b.setAgentCompile(Y, 'mcp:2');
+    expect(b.workingOn('mcp:2')).toBe(Y);
+    expect(b.workingOn()).toBe(X);
+    b.hello();
+    expect(b.workingOn()).toBeNull();
+    // compile done (compileEnded) unties the log lines but the consumer's last event is still that compile
+    b.compileEnded(Y);
+    expect(b.workingOn('mcp:2')).toBe(Y);
+    // a requeue of the compile event it got clears it
+    b.enqueue(compileEvent(X));
+    const got = await b.wait(1000, { consumer: 'mcp:3' }).promise;
+    expect(b.workingOn('mcp:3')).toBe(X);
+    b.requeue(got);
+    expect(b.workingOn('mcp:3')).toBeNull();
+  });
+
+  it('a delivered message during work on a compile replaces it (the last event is the message); working on a compile then counts again only with start / progress', async () => {
+    const b = make();
+    b.enqueue(compileEvent(X));
+    await b.wait(1000).promise;
+    expect(b.workingOn()).toBe(X);
+    const w = b.wait(60_000);
+    b.enqueue(typed('go'));
+    await w.promise;
+    expect(b.workingOn()).toBeNull();
+    expect(turnOf(b)).not.toBeNull();
+    b.setAgentCompile(X);
+    expect(b.workingOn()).toBe(X);
+    expect(turnOf(b)).not.toBeNull(); // both: the server refuses with the "working" text
+  });
+
+  it(`at most ${MAX_TURN_REQUESTS} requests per turn: a reservation counts until it ends; a refused one is given back; requests are recorded`, async () => {
+    const b = make();
+    const ev = b.enqueue(typed('go'));
+    await b.wait(1000).promise;
+    const r1 = b.reserveTurnRequest(ev.id)!;
+    const r2 = b.reserveTurnRequest(ev.id)!;
+    const r3 = b.reserveTurnRequest(ev.id)!;
+    const r4 = b.reserveTurnRequest(ev.id)!;
+    expect([r1, r2, r3, r4].every((r) => typeof r === 'function')).toBe(true);
+    expect(b.reserveTurnRequest(ev.id)).toBeNull(); // 4 in flight
+    r2(null); // refused: does not count
+    const r5 = b.reserveTurnRequest(ev.id)!;
+    expect(r5).not.toBeNull();
+    r1(X);
+    r3(Y);
+    r4('20261003-110000');
+    r5('20261003-110100');
+    r5('20261003-999999'); // a finisher works once
+    expect(b.turn()?.requested).toEqual([X, Y, '20261003-110000', '20261003-110100']);
+    expect(b.reserveTurnRequest(ev.id)).toBeNull();
+    expect(b.reserveTurnRequest('ev-unknown')).toBeNull();
+  });
+
+  it('the artist’s compiles requested while a turn is open are recorded in every open turn; none before or after it', async () => {
+    const b = make();
+    b.noteUserCompile('20261003-090000'); // before any turn
+    const ev = b.enqueue(typed('go'));
+    await b.wait(1000).promise;
+    const other = b.enqueue(typed('mcp'));
+    await b.wait(1000, { consumer: 'mcp:1' }).promise;
+    b.noteUserCompile(X);
+    b.noteUserCompile(X);
+    expect(b.turn()?.userCompiles).toEqual([X]);
+    expect(b.turn('mcp:1')).toMatchObject({ messageId: other.id, userCompiles: [X] });
+    await b.wait(0).promise;
+    b.noteUserCompile(Y); // the cli turn ended
+    expect(b.turn('mcp:1')?.userCompiles).toEqual([X, Y]);
+    expect(b.turn()).toBeNull();
+    expect(ev.id).toBeTruthy();
+  });
+
+  it('compileDelivered: a compile event handed over (either path) until it is requeued; never for a queued or withdrawn one', async () => {
+    const b = make();
+    expect(b.compileDelivered(X)).toBe(false);
+    b.enqueue(compileEvent(X));
+    expect(b.compileDelivered(X)).toBe(false);
+    const got = await b.wait(1000).promise;
+    expect(b.compileDelivered(X)).toBe(true);
+    b.requeue(got);
+    expect(b.compileDelivered(X)).toBe(false);
+    const w = b.wait(60_000, { consumer: 'mcp:1' });
+    expect((await w.promise).id).toBe(got.id);
+    expect(b.compileDelivered(X)).toBe(true);
+    b.enqueue(compileEvent(Y));
+    b.removeEvents((e) => e.type === 'compile' && e.compileId === Y);
+    expect(b.compileDelivered(Y)).toBe(false);
+  });
+
+  it('requeue(event, {drop: true}) (a stale compile event, http.ts requeueUndelivered): undoes what its delivery set, queues nothing, forgets its mcp text', async () => {
+    const b = make();
+    const changes: number[] = [];
+    b.on('change', () => void changes.push(1));
+    const ev = b.enqueue(compileEvent(X), { mcpInstructions: 'mcp X' });
+    const got = await b.wait(1000, { consumer: 'mcp:1' }).promise;
+    expect(got.id).toBe(ev.id);
+    expect(b.compileDelivered(X)).toBe(true);
+    expect(b.workingOn('mcp:1')).toBe(X);
+    b.log({ source: 'agent', text: 'tied' });
+    expect(b.getState().log.at(-1)?.compileId).toBe(X);
+    changes.length = 0;
+    b.requeue(got, { drop: true });
+    expect(b.peek()).toEqual([]);
+    expect(b.compileDelivered(X)).toBe(false);
+    expect(b.workingOn('mcp:1')).toBeNull();
+    b.log({ source: 'agent', text: 'untied' });
+    expect(b.getState().log.at(-1)?.compileId).toBeUndefined();
+    expect(b.inDialect(got, 'mcp').instructions).toBe(got.instructions); // the mcp text is forgotten
+    expect(changes.length).toBeGreaterThan(0);
+    // a later wait gets nothing of it
+    expect((await b.wait(0).promise).type).toBe('timeout');
+  });
+
+  it('turn() returns copies; forgetConsumer drops a closed session’s state', async () => {
+    const b = make();
+    const ev = b.enqueue(typed('go'));
+    await b.wait(1000, { consumer: 'mcp:9' }).promise;
+    const t = b.turn('mcp:9')!;
+    t.requested.push('mutated');
+    expect(b.turn('mcp:9')?.requested).toEqual([]);
+    b.forgetConsumer('mcp:9');
+    expect(b.turn('mcp:9')).toBeNull();
+    expect(ev.id).toBeTruthy();
+  });
+
+  it('randomized interleavings of the delivery points keep each consumer’s turn equal to a simple model (seeded)', async () => {
+    for (const seed of [1, 2, 3, 42, 4711]) {
+      const rng = makeRng(seed);
+      const b = make();
+      const consumers = ['cli', 'mcp:1', 'mcp:2'];
+      /** model: consumer → message id of the open turn (null: none) */
+      const model = new Map<string, string | null>(consumers.map((c) => [c, null]));
+      const lastDelivered = new Map<string, AgentEvent | null>(consumers.map((c) => [c, null]));
+      for (let step = 0; step < 200; step++) {
+        const c = rng.pick(consumers);
+        const op = rng.int(5);
+        if (op === 0) {
+          b.enqueue(rng.chance(0.5) ? typed(`m${step}`) : compileEvent(`20261003-1${String(step).padStart(5, '0')}`));
+        } else if (op === 1) {
+          const got = await b.wait(0, { consumer: c }).promise;
+          model.set(c, got.type === 'message' ? got.id : null);
+          lastDelivered.set(c, got.type === 'timeout' ? null : got);
+        } else if (op === 2) {
+          b.hello(undefined, c === 'cli' ? 'cli' : 'mcp', c);
+          model.set(c, null);
+        } else if (op === 3) {
+          const ev = lastDelivered.get(c);
+          if (ev) {
+            b.requeue(ev);
+            for (const k of consumers) if (model.get(k) === ev.id) model.set(k, null);
+            lastDelivered.set(c, null);
+          }
+        } else {
+          b.noteUserCompile(`u${step}`);
+        }
+        for (const k of consumers) expect(turnOf(b, k), `seed ${seed}, step ${step}, consumer ${k}`).toBe(model.get(k));
+      }
+    }
   });
 });

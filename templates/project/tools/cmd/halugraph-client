@@ -79,7 +79,7 @@ import threading
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
-CLIENT_VERSION = '0.1.0'
+CLIENT_VERSION = '0.2.0'  # halugraph reads it from a project's copy: 0.2.0 adds `compile request` (spec §6.1)
 PROG = 'tools/cmd/halugraph-client'
 DOC_PATH = 'tools/doc/halugraph-client.md'
 
@@ -90,6 +90,8 @@ EXIT_NOT_RUNNING = 3
 EXIT_INTERRUPTED = 130
 
 DEFAULT_TIMEOUT = 30      # socket timeout (s) for ordinary requests
+COMPILE_REQUEST_TIMEOUT = 100  # compile request: halugraph may first wait for a running save or pull; ends before a
+                               # shell tool's 2-minute default kills the client (exit 2 without "status", not silence)
 DEFAULT_WAIT = 540        # default long-poll (s) for wait / ask / dialog / dialog-wait
 MAX_WAIT = 3600           # the server clamps long-polls to this; so does the client (keeps timeouts sane)
 MAX_BODY = 10 * 1024 * 1024  # the server rejects larger request bodies (413)
@@ -958,6 +960,16 @@ def plan_compile_list(args):
     return Plan('GET', '/api/compiles')
 
 
+def plan_compile_request(args):
+    """POST /api/compile/request {graph?, reason?}: no --graph = the main graph (halugraph decides, like F5)."""
+    body = {}
+    if args.graph is not None:
+        body['graph'] = _required(args.graph, '--graph')
+    if args.reason is not None:
+        body['reason'] = _required(args.reason, '--reason')
+    return Plan('POST', '/api/compile/request', body=body, timeout=COMPILE_REQUEST_TIMEOUT)
+
+
 def plan_info(args):
     return Plan('GET', '/api/project')
 
@@ -1040,7 +1052,7 @@ def request_until_up(client, plan, clock=None, sleep=None):
         pause = min(pause * 2, POLL_MAX)
 
 
-SUBCOMMANDS = {'errors': ('list', 'clear'), 'compile': ('start', 'progress', 'done', 'list')}
+SUBCOMMANDS = {'errors': ('list', 'clear'), 'compile': ('start', 'progress', 'done', 'list', 'request')}
 
 
 def plan(args):
@@ -1300,14 +1312,15 @@ def build_parser(out=None):
     q.set_defaults(plan=plan_errors_clear)
 
     # -- compiles --
-    p = add(sub, 'compile', 'report compile lifecycle: start, progress, done; or list compiles',
+    p = add(sub, 'compile', 'report compile lifecycle: start, progress, done; list compiles; request one',
             'Follow process/compile.md. compile start ID → POST /api/compile/start; compile progress ID TEXT '
             '→ POST /api/compile/progress; compile done ID → POST /api/compile/done; compile list → GET '
-            '/api/compiles.',
+            '/api/compiles; compile request → POST /api/compile/request (only while the user\'s message asks).',
             ['compile start 20260928-180000',
              'compile progress 20260928-180000 "Generating node modules" --progress 0.4',
              'compile done 20260928-180000 --summary "7 nodes, synth + visualizer"',
-             'compile done 20260928-180000 --failed --summary "vite build failed: see Problems"', 'compile list'])
+             'compile done 20260928-180000 --failed --summary "vite build failed: see Problems"', 'compile list',
+             'compile request --reason "Added a reverb after the filter"'])
     compiles = p.add_subparsers(dest='compile_command', metavar='SUBCOMMAND', title='subcommands')
     q = add(compiles, 'start', 'mark a compile as running', 'POST /api/compile/start {id}.',
             ['compile start 20260928-180000'])
@@ -1330,6 +1343,19 @@ def build_parser(out=None):
     q.set_defaults(plan=plan_compile_done)
     q = add(compiles, 'list', 'list compile records (newest first)', 'GET /api/compiles.', ['compile list'])
     q.set_defaults(plan=plan_compile_list)
+    q = add(compiles, 'request', 'ask halugraph for a compile (only while the user\'s message asks for one)',
+            'POST /api/compile/request {graph?, reason?}. Only while you handle a message the user typed that asks for '
+            'a compile or a build of the app (AGENTS.md §5) — never on your own, and when in doubt, not; run validate first. '
+            'Returns at once with {compile, instructions, replaced?}: reply to the user, set your status Ready and '
+            'wait — the compile event comes from a later wait. A refusal exits 2 with "status" (400: fix the call; '
+            '409, 429, 507: tell the user the hint); a timeout (%d s) exits 2 without "status": request once more.'
+            % COMPILE_REQUEST_TIMEOUT,
+            ['compile request --reason "Added a reverb after the filter"',
+             'compile request --graph examples/synth --reason "Added a delay after the filter"'])
+    q.add_argument('--graph', metavar='G', help='a graph with an App node the user named (default: the main graph, '
+                   'like F5)')
+    q.add_argument('--reason', metavar='R', help='one short line the user sees: what you changed')
+    q.set_defaults(plan=plan_compile_request)
 
     # -- reading the project --
     p = add(sub, 'info', 'project info (root, name, UI url, preview url, socket)', 'GET /api/project.',

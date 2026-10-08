@@ -18,6 +18,7 @@ import {
   oldCompilesToDelete,
   parseKeepCount,
   progressPercent,
+  agentRequestLines,
   succeededCompiles,
 } from './model';
 
@@ -315,5 +316,20 @@ describe('seeded / deletable compiles', () => {
     expect(parseKeepCount('')).toBe(KEEP_SUCCEEDED_DEFAULT);
     expect(parseKeepCount(undefined)).toBe(KEEP_SUCCEEDED_DEFAULT);
     for (const bad of ['-1', '2.5', 'five', '1e3', '99999']) expect(parseKeepCount(bad), bad).toBeNull();
+  });
+});
+
+describe('(agent compiles) agentRequestLines — the Agent chip\'s tooltip (spec §7.5)', () => {
+  it('only for a compile the agent requested', () => {
+    expect(agentRequestLines(makeCompile('c1'))).toBeNull();
+    expect(agentRequestLines(makeCompile('c1', { requestReason: 'x' }))).toBeNull();
+  });
+
+  it('"Requested by the agent: <reason>", then "For: <requestMessage>"; each part only when there is one', () => {
+    const rec = makeCompile('c1', { requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile' });
+    expect(agentRequestLines(rec)).toEqual(['Requested by the agent: Made the title pink', 'For: make the title pink and compile']);
+    expect(agentRequestLines({ ...rec, requestReason: undefined })).toEqual(['Requested by the agent', 'For: make the title pink and compile']);
+    expect(agentRequestLines({ ...rec, requestMessage: undefined })).toEqual(['Requested by the agent: Made the title pink']);
+    expect(agentRequestLines({ ...rec, requestReason: '', requestMessage: '' })).toEqual(['Requested by the agent']);
   });
 });

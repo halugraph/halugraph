@@ -1,4 +1,4 @@
-import type { AssetInfo, Diagnostic, GraphDoc, ProjectContext } from '../../shared/types';
+import type { AssetInfo, CompileRecord, Diagnostic, GraphDoc, ProjectContext } from '../../shared/types';
 import { ApiRequestError } from '../api/client';
 import {
   T0,
@@ -697,6 +697,16 @@ describe('agent & dialogs', () => {
     expect(store.getState().server!.diagnostics.map((d) => d.id)).toEqual(['s1']);
     await store.getState().clearAgentDiagnostics();
     expect(api.clearDiagnostics).toHaveBeenCalled();
+  });
+
+  it('(agent compiles) sendAgentMessage passes the origin of a generated message, and none for a typed one', async () => {
+    const { store, api } = await ready();
+    await store.getState().sendAgentMessage('fix these', { graph: 'main' }, 'problems');
+    expect(api.agentMessage).toHaveBeenLastCalledWith({ text: 'fix these', context: { graph: 'main' }, origin: 'problems' });
+    await store.getState().sendAgentMessage('review it', undefined, 'review');
+    expect(api.agentMessage).toHaveBeenLastCalledWith({ text: 'review it', origin: 'review' });
+    await store.getState().sendAgentMessage('make it pink and compile', { graph: 'main' });
+    expect(api.agentMessage).toHaveBeenLastCalledWith({ text: 'make it pink and compile', context: { graph: 'main' } });
   });
 
   it('answerDialog posts the answer and removes the dialog locally', async () => {
@@ -1621,5 +1631,140 @@ describe('cloud session (M7, spec §13.6 item 3)', () => {
     t.store.getState().dispose();
     expect(t.ws.closed).toBe(true);
     expect(() => reportSessionEnd('signed-out')).not.toThrow();
+  });
+});
+
+describe('(agent compiles) agentCompileRequested (spec §7.2, §7.6)', () => {
+  const agentRec = (id: string, patch: Partial<CompileRecord> = {}): CompileRecord =>
+    makeCompile(id, { requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile', ...patch });
+
+  /** Record every event, with what the store held when it was emitted. */
+  function listen(store: ReturnType<typeof setup>['store']) {
+    const events: Array<{ record: CompileRecord; resync: boolean; merged: boolean }> = [];
+    const off = onUiEvent('agentCompileRequested', (e) => events.push({ ...e, merged: store.getState().server?.compiles.some((c) => c.id === e.record.id) ?? false }));
+    return { events, off };
+  }
+  const dirty = (store: ReturnType<typeof setup>['store']) => store.getState().updateGraph('main', setDesc('unsaved'));
+
+  it('a compile message with a new agent record (queued) emits once, after the record is merged; later updates of it do not', async () => {
+    const { store, ws } = await ready();
+    const { events, off } = listen(store);
+    ws.emit({ type: 'compile', compile: agentRec('a1') });
+    expect(events).toEqual([{ record: agentRec('a1'), resync: false, merged: true }]);
+    ws.emit({ type: 'compile', compile: agentRec('a1', { state: 'running', startedAt: T0 }) });
+    ws.emit({ type: 'compile', compile: agentRec('a1', { state: 'succeeded', finishedAt: T0 }) });
+    ws.emit({ type: 'state', state: makeServerState({ compiles: [agentRec('a1', { state: 'succeeded' })] }) });
+    expect(events).toHaveLength(1);
+    off();
+  });
+
+  it('a dirty tab gets the event from the compile message too (the handler decides info or warning)', async () => {
+    const { store, ws } = await ready();
+    dirty(store);
+    const { events, off } = listen(store);
+    ws.emit({ type: 'compile', compile: agentRec('a1') });
+    expect(events.map((e) => [e.record.id, e.resync])).toEqual([['a1', false]]);
+    off();
+  });
+
+  it('no event for a compile the artist requested, nor for an agent record first seen running or ended', async () => {
+    const { store, ws } = await ready();
+    dirty(store);
+    const { events, off } = listen(store);
+    ws.emit({ type: 'compile', compile: makeCompile('u1') });
+    ws.emit({ type: 'compile', compile: agentRec('a2', { state: 'running' }) });
+    ws.emit({ type: 'compile', compile: agentRec('a3', { state: 'cancelled', summary: 'replaced by compile a4' }) });
+    expect(events).toEqual([]);
+    off();
+  });
+
+  it("no event for the page's first state — from GET /api/state — nor later for an id it held", async () => {
+    const { store, ws } = await ready({ api: { getState: async () => makeServerState({ compiles: [agentRec('a1'), agentRec('a2', { state: 'running' })] }) } });
+    dirty(store);
+    const { events, off } = listen(store);
+    ws.emit({ type: 'state', state: makeServerState({ compiles: [agentRec('a1'), agentRec('a2', { state: 'running' })] }) });
+    ws.emit({ type: 'compile', compile: agentRec('a1') });
+    expect(events).toEqual([]);
+    off();
+  });
+
+  it("no event for the page's first state when it is the WebSocket's (it came before GET /api/state)", async () => {
+    let answerState: (s: unknown) => void = () => {};
+    const t = setup({ api: { getState: () => new Promise((r) => (answerState = r)) } });
+    const { events, off } = listen(t.store);
+    const init = t.store.getState().init();
+    await vi.waitFor(() => expect(t.connectWs).toHaveBeenCalled());
+    t.ws.emit({ type: 'state', state: makeServerState({ compiles: [agentRec('a1')] }) });
+    answerState(makeServerState({ compiles: [agentRec('a1')] }));
+    await init;
+    t.ws.emit({ type: 'compile', compile: agentRec('a1') });
+    expect(events).toEqual([]);
+    off();
+  });
+
+  it('after a reconnect, a dirty tab gets a resync event for each unseen agent compile that is queued or running — once', async () => {
+    const t = await ready();
+    t.ws.emit({ type: 'compile', compile: agentRec('k1') }); // announced before the drop
+    dirty(t.store);
+    const { events, off } = listen(t.store);
+    t.reconnect();
+    t.ws.emit({
+      type: 'state',
+      state: makeServerState({
+        compiles: [
+          agentRec('a1'),
+          agentRec('a2', { state: 'running', startedAt: T0 }),
+          agentRec('a3', { state: 'succeeded', finishedAt: T0 }),
+          makeCompile('u1'),
+          agentRec('k1', { state: 'running' }),
+        ],
+      }),
+    });
+    expect(events.map((e) => [e.record.id, e.resync, e.merged])).toEqual([
+      ['a1', true, true],
+      ['a2', true, true],
+    ]);
+    t.ws.emit({ type: 'compile', compile: agentRec('a1', { state: 'running' }) });
+    t.ws.emit({ type: 'state', state: makeServerState({ compiles: [agentRec('a1', { state: 'running' }), agentRec('a2', { state: 'running' })] }) });
+    expect(events).toHaveLength(2);
+    off();
+  });
+
+  it('after a reconnect, a clean tab shows nothing — not even when a later message of that compile arrives', async () => {
+    const t = await ready();
+    const { events, off } = listen(t.store);
+    t.reconnect();
+    t.ws.emit({ type: 'state', state: makeServerState({ compiles: [agentRec('a1')] }) });
+    t.ws.emit({ type: 'compile', compile: agentRec('a1') }); // e.g. its preparation ended, still queued
+    expect(events).toEqual([]);
+    off();
+  });
+
+  it('a later state (no reconnect) that brings an unseen agent compile: a dirty tab warns at once; a clean tab leaves it to its compile message', async () => {
+    const t = await ready();
+    dirty(t.store);
+    const { events, off } = listen(t.store);
+    t.ws.emit({ type: 'state', state: makeServerState({ compiles: [agentRec('a1')] }) });
+    expect(events.map((e) => [e.record.id, e.resync])).toEqual([['a1', true]]);
+    t.ws.emit({ type: 'compile', compile: agentRec('a1') });
+    expect(events).toHaveLength(1);
+    off();
+
+    const c = await ready();
+    const clean = listen(c.store);
+    c.ws.emit({ type: 'state', state: makeServerState({ compiles: [agentRec('b1')] }) });
+    expect(clean.events).toEqual([]);
+    c.ws.emit({ type: 'compile', compile: agentRec('b1') });
+    expect(clean.events.map((e) => [e.record.id, e.resync])).toEqual([['b1', false]]);
+    clean.off();
+  });
+
+  it("the artist's own compile (the POST answer) is never announced, also when its record arrives later", async () => {
+    const { store, ws } = await ready({ api: { compile: async () => ({ compile: makeCompile('u9') }) } });
+    const { events, off } = listen(store);
+    await store.getState().compile();
+    ws.emit({ type: 'compile', compile: makeCompile('u9', { state: 'running' }) });
+    expect(events).toEqual([]);
+    off();
   });
 });

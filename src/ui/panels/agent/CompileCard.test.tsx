@@ -1,0 +1,63 @@
+/**
+ * *(agent compiles, spec §7.5)* The compile card's header shows the **Agent** chip of a compile the agent requested
+ * (after the id, before the state chip), with the reason and the artist's message in its tooltip; a replaced compile's
+ * outcome names the compile that replaced it.
+ */
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { ThemeProvider } from '@mui/material/styles';
+import type { CompileRecord, LogEntry } from '../../../shared/types';
+import { makeCompile } from '../../test/fixtures';
+import { createAppTheme } from '../../theme';
+import { CompileCard } from './CompileCard';
+import type { CompileItem } from './timeline';
+
+const T0 = '2026-09-28T12:00:00.000Z';
+const T1 = '2026-09-28T12:00:30.000Z';
+
+function item(record: CompileRecord | undefined, entries: LogEntry[] = []): CompileItem {
+  const live = record?.state === 'queued' || record?.state === 'running';
+  return { kind: 'compile', id: `compile:${record?.id ?? 'gone'}`, at: Date.parse(T1), compileId: record?.id ?? 'gone', live, entries, ...(record ? { record } : {}) };
+}
+const renderCard = (it: CompileItem, mode: 'dark' | 'light' = 'dark') =>
+  render(
+    <ThemeProvider theme={createAppTheme(mode)}>
+      <CompileCard item={it} problems={0} />
+    </ThemeProvider>,
+  );
+const agent = (id: string, patch: Partial<CompileRecord> = {}) =>
+  makeCompile(id, { requestedAt: T0, requestedBy: 'agent', requestReason: 'Made the title pink', requestMessage: 'make the title pink and compile', ...patch });
+
+describe('CompileCard — (agent compiles) the Agent chip', () => {
+  it('shows the chip after the id, before the state chip, with the reason and the message line in its tooltip', async () => {
+    const user = userEvent.setup();
+    renderCard(item(agent('a1')));
+    const card = screen.getByTestId('timeline-compile');
+    const chip = within(card).getByTestId('compile-by-agent');
+    expect(chip).toHaveTextContent('Agent');
+    const id = within(card).getByTestId('compile-id');
+    expect(id.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const state = card.querySelector('[data-state="queued"]:not([data-testid])')!;
+    expect(chip.compareDocumentPosition(state) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.hover(chip);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip).toHaveTextContent('Requested by the agent: Made the title pink');
+    expect(tip).toHaveTextContent('For: make the title pink and compile');
+  });
+
+  it('no chip for a compile the artist requested, nor for a deleted one', () => {
+    const { unmount } = renderCard(item(makeCompile('u1', { requestedAt: T0 })), 'light');
+    expect(screen.queryByTestId('compile-by-agent')).toBeNull();
+    unmount();
+    renderCard(item(undefined, [{ id: 'l1', level: 'info', source: 'server', text: 'Compile gone requested', createdAt: T0 }]));
+    expect(screen.queryByTestId('compile-by-agent')).toBeNull();
+  });
+
+  it('a replaced compile: the cancelled outcome names the compile that replaced it', () => {
+    renderCard(item(agent('a1', { state: 'cancelled', finishedAt: T1, summary: 'replaced by compile a2' })));
+    const outcome = screen.getByTestId('compile-outcome');
+    expect(outcome).toHaveAttribute('data-kind', 'cancelled');
+    expect(outcome).toHaveTextContent('Cancelled after 30 s — replaced by compile a2');
+    expect(screen.getByTestId('compile-by-agent')).toBeInTheDocument();
+  });
+});

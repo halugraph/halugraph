@@ -2,7 +2,7 @@
  * Read-only graph queries (re-exported from graph.ts).
  */
 import { Draft, isPortIndex, sameEndpoint } from './graphDraft';
-import { GRAPH_INPUT_TYPE, GRAPH_OUTPUT_TYPE } from './types';
+import { GRAPH_INPUT_TYPE, GRAPH_OUTPUT_TYPE, OUTPUT_TYPE } from './types';
 import type { Edge, GraphDoc, GraphInterface, GraphNode, Port, PortSpec } from './types';
 
 export function findNode(graph: GraphDoc, id: string): GraphNode | undefined {
@@ -46,6 +46,15 @@ export function getEdges(graph: GraphDoc): Edge[] {
     });
   }
   return edges;
+}
+
+/**
+ * True when the graph has an App node (type `output`, exactly): it can be compiled as an app. *(agent compiles)* The
+ * server refuses an agent's compile request of a graph without one (spec §5.6); the UI enables "Compile this graph"
+ * only with one. A subgraph's `graph-output` is not an App node.
+ */
+export function hasAppNode(graph: GraphDoc): boolean {
+  return graph.nodes.some((n) => n.type === OUTPUT_TYPE);
 }
 
 /** True when an output port of `from.node` can be wired to an input port of `to.node` (both exist, not already connected, not the same port). Self-loops on the same node ARE allowed (feedback). */

@@ -18,7 +18,7 @@ import { WORKSPACE_KEY_HEADER } from './protocol';
 import { startAnonymousGitServer, type AnonymousGitServer } from '../testing/fakeGitHttp';
 import { descendantProcesses } from '../testing/harness';
 import { ProjectDirs } from './projects';
-import { BUNDLE_TMP_DIR, parseSupervisorArgs, readKeyFile, saveBody, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
+import { BUNDLE_TMP_DIR, diskFolderName, parseSupervisorArgs, readKeyFile, saveBody, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
 import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
 
 const POSIX = process.platform !== 'win32';
@@ -1234,6 +1234,236 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
     });
   });
 
+  describe('(agent compiles) the disk state: PUT /control/disk → disk.json (spec §13.5)', () => {
+    const GIB = 1024 ** 3;
+    const STATE = { level: 'full', usedBytes: 49.5 * GIB, quotaBytes: 50 * GIB, hostLow: false, measuredAt: '2026-10-01T10:00:00.000Z' };
+    const mode = (p: string): number => fs.lstatSync(p).mode & 0o777;
+    /** The supervisor's private folder below `root` (`hlg-disk-XXXXXX`, mkdtemp). */
+    const diskDirIn = (root: string): string => {
+      const names = fs.readdirSync(root).filter((n) => /^hlg-disk-[A-Za-z0-9]{6}$/.test(n));
+      expect(names).toHaveLength(1);
+      return path.join(root, names[0]);
+    };
+    async function startWithDiskRoot(): Promise<{ root: string; folder: string; file: string }> {
+      const root = path.join(dir, 'tmp root ü');
+      await fsp.mkdir(root);
+      await start({ diskStateRoot: root });
+      const folder = diskDirIn(root);
+      return { root, folder, file: path.join(folder, 'disk.json') };
+    }
+
+    it('writes the checked state (a fresh object) atomically, 0600, into a private 0700 folder made at start; the project spec carries its path', async () => {
+      const { folder, file } = await startWithDiskRoot();
+      expect(mode(folder)).toBe(0o700);
+      expect(fs.readdirSync(folder)).toEqual([]); // nothing until the gateway says something
+      const r = await call('PUT', '/control/disk', { json: { ...STATE, extra: 'dropped' } });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect(r.json).toEqual({ ok: true });
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(STATE);
+      expect(mode(file)).toBe(0o600);
+      expect(fs.readdirSync(folder)).toEqual(['disk.json']); // no temp file left
+      // the next one replaces it
+      const next = { level: null, usedBytes: null, quotaBytes: null, hostLow: true, measuredAt: null };
+      expect((await call('PUT', '/control/disk', { json: next })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(next);
+      // every project server is told where it is
+      const root = await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: START('p1') })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(path.join(root, 'fake-spec.json'), 'utf8')).diskStateFile).toBe(file);
+      // a push is not the user's activity: it never keeps a workspace awake
+      expect((await call('GET', '/control/activity')).json.lastActivityAt).toBeNull();
+    });
+    it('many pushes at once: every answer 200, the file always whole, no temp file left', async () => {
+      const { folder, file } = await startWithDiskRoot();
+      const states = Array.from({ length: 20 }, (_, i) => ({ ...STATE, usedBytes: i * GIB }));
+      const answers = await Promise.all(states.map((json) => call('PUT', '/control/disk', { json })));
+      expect(answers.map((a) => a.status)).toEqual(states.map(() => 200));
+      expect(states).toContainEqual(JSON.parse(fs.readFileSync(file, 'utf8')));
+      expect(fs.readdirSync(folder)).toEqual(['disk.json']);
+    });
+    it('refuses a malformed body with 400 (bad-request), a large one with 413, another method with 405 — the last state stays', async () => {
+      const { file } = await startWithDiskRoot();
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      for (const json of [{ ...STATE, level: 'nearly' }, { ...STATE, hostLow: 'yes' }, { ...STATE, usedBytes: -1 }, [STATE], 'full', null]) {
+        const r = await call('PUT', '/control/disk', { json });
+        expect(r.status, JSON.stringify(json)).toBe(400);
+        expect(r.json.code).toBe('bad-request');
+      }
+      expect((await call('PUT', '/control/disk', { body: '{not json', headers: { 'content-type': 'application/json' } })).status).toBe(400);
+      expect((await call('PUT', '/control/disk', { json: { ...STATE, pad: 'x'.repeat(5000) } })).status).toBe(413);
+      expect((await call('POST', '/control/disk', { json: STATE })).status).toBe(405);
+      expect((await call('PUT', '/control/disk', { json: STATE, key: null })).status).toBe(403);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(STATE);
+    });
+    it('never writes through a link put in place of the file, of its temp file or of the folder; a removed folder is made again', async () => {
+      const { root, folder, file } = await startWithDiskRoot();
+      const victim = path.join(dir, 'victim.txt');
+      await fsp.writeFile(victim, 'keep me');
+      // a link at disk.json: replaced, never followed
+      await fsp.symlink(victim, file);
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      expect(fs.lstatSync(file).isFile()).toBe(true);
+      expect(fs.readFileSync(victim, 'utf8')).toBe('keep me');
+      // links at every name a temp file could take: none is followed
+      for (let i = 0; i < 3; i++) await fsp.symlink(victim, path.join(folder, `disk.json.tmp-${i}`)).catch(() => undefined);
+      await fsp.symlink(victim, path.join(folder, 'disk.json.tmp'));
+      expect((await call('PUT', '/control/disk', { json: { ...STATE, hostLow: true } })).status).toBe(200);
+      expect(fs.readFileSync(victim, 'utf8')).toBe('keep me');
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).hostLow).toBe(true);
+      // the folder removed (a /tmp clean-up): made again, private
+      await fsp.rm(folder, { recursive: true, force: true });
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      expect(mode(folder)).toBe(0o700);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(STATE);
+      // the folder replaced by a link to another folder: the link goes, a private folder takes its place
+      const elsewhere = path.join(dir, 'elsewhere');
+      await fsp.mkdir(elsewhere);
+      await fsp.rm(folder, { recursive: true, force: true });
+      await fsp.symlink(elsewhere, folder);
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      expect(fs.lstatSync(folder).isDirectory()).toBe(true);
+      expect(fs.readdirSync(elsewhere)).toEqual([]);
+      expect(diskDirIn(root)).toBe(folder);
+    });
+    it('a folder whose mode was changed (0755, 0500: still readable) is made private (0700) again by the next push, which writes the state', async () => {
+      const { folder, file } = await startWithDiskRoot();
+      for (const changed of [0o755, 0o500]) {
+        await fsp.chmod(folder, changed);
+        expect(mode(folder)).toBe(changed);
+        const json = { ...STATE, usedBytes: changed };
+        const r = await call('PUT', '/control/disk', { json });
+        expect(r.status, JSON.stringify(r.json)).toBe(200);
+        expect(mode(folder)).toBe(0o700);
+        expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(json);
+      }
+    });
+    it('a folder put in place of the file or of its temp file is removed (its links never followed): the next push writes the state', async () => {
+      const { folder, file } = await startWithDiskRoot();
+      const victim = path.join(dir, 'victim dir');
+      await fsp.mkdir(victim);
+      await fsp.writeFile(path.join(victim, 'keep.txt'), 'keep me');
+      /** A non-empty folder at `at`: a file, a sub-folder and a link to the victim folder inside. */
+      const plantFolder = async (at: string): Promise<void> => {
+        await fsp.mkdir(path.join(at, 'sub'), { recursive: true });
+        await fsp.writeFile(path.join(at, 'sub', 'x.json'), '{}');
+        await fsp.symlink(victim, path.join(at, 'link'));
+      };
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      // a folder at the temp name: removed, the push goes through
+      await plantFolder(`${file}.tmp`);
+      const hostLow = { ...STATE, hostLow: true };
+      const r1 = await call('PUT', '/control/disk', { json: hostLow });
+      expect(r1.status, JSON.stringify(r1.json)).toBe(200);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(hostLow);
+      expect(fs.readdirSync(folder)).toEqual(['disk.json']);
+      // a folder at disk.json: removed, the state takes its place
+      await fsp.rm(file);
+      await plantFolder(file);
+      const r2 = await call('PUT', '/control/disk', { json: STATE });
+      expect(r2.status, JSON.stringify(r2.json)).toBe(200);
+      expect(fs.lstatSync(file).isFile()).toBe(true);
+      expect(mode(file)).toBe(0o600);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(STATE);
+      expect(fs.readdirSync(folder)).toEqual(['disk.json']);
+      // an empty folder at either name too
+      await fsp.mkdir(`${file}.tmp`);
+      expect((await call('PUT', '/control/disk', { json: hostLow })).status).toBe(200);
+      await fsp.rm(file);
+      await fsp.mkdir(file);
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(STATE);
+      expect(fs.readdirSync(folder)).toEqual(['disk.json']);
+      // the links inside were never followed
+      expect(fs.readdirSync(victim)).toEqual(['keep.txt']);
+      expect(fs.readFileSync(path.join(victim, 'keep.txt'), 'utf8')).toBe('keep me');
+    });
+    it.skipIf(process.platform !== 'linux')('a link swapped in for the folder during a push (after the folder was checked) is never followed: the state goes into the folder opened (Linux: written through /proc/self/fd; cloud mode is Linux-only, spec §13)', async () => {
+      const root = path.join(dir, 'tmp root ü');
+      await fsp.mkdir(root);
+      const victim = path.join(dir, 'victim dir');
+      await fsp.mkdir(victim);
+      await fsp.writeFile(path.join(victim, 'disk.json'), 'VICTIM');
+      let folder = '';
+      let moved = '';
+      await start({
+        diskStateRoot: root,
+        diskWriteHooks: {
+          beforeWrite: async () => {
+            if (moved) return;
+            moved = `${folder} moved`;
+            await fsp.rename(folder, moved);
+            await fsp.symlink(victim, folder);
+          },
+        },
+      });
+      folder = diskDirIn(root);
+      const hostLow = { ...STATE, hostLow: true };
+      const r = await call('PUT', '/control/disk', { json: hostLow });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      // nothing written, renamed or removed through the link
+      expect(fs.readdirSync(victim)).toEqual(['disk.json']);
+      expect(fs.readFileSync(path.join(victim, 'disk.json'), 'utf8')).toBe('VICTIM');
+      // the state is in the folder that was checked, wherever it is now
+      expect(fs.readdirSync(moved)).toEqual(['disk.json']);
+      expect(JSON.parse(fs.readFileSync(path.join(moved, 'disk.json'), 'utf8'))).toEqual(hostLow);
+      expect(mode(path.join(moved, 'disk.json'))).toBe(0o600);
+      // the next push: the link goes, a private folder takes its place
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      expect(fs.lstatSync(folder).isDirectory()).toBe(true);
+      expect(mode(folder)).toBe(0o700);
+      expect(JSON.parse(fs.readFileSync(path.join(folder, 'disk.json'), 'utf8'))).toEqual(STATE);
+      expect(fs.readFileSync(path.join(victim, 'disk.json'), 'utf8')).toBe('VICTIM');
+    });
+    it('a write that fails (a full /tmp) removes its temp file; the last state stays and the next push writes', async () => {
+      let full = false;
+      const root = path.join(dir, 'tmp root ü');
+      await fsp.mkdir(root);
+      await start({
+        diskStateRoot: root,
+        diskWriteHooks: {
+          write: async (fh, data) => {
+            if (!full) return fh.writeFile(data);
+            await fh.writeFile(data.slice(0, 7)); // a partial temp file, then the tmpfs is full
+            throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+          },
+        },
+      });
+      const folder = diskDirIn(root);
+      const file = path.join(folder, 'disk.json');
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      full = true;
+      const r = await call('PUT', '/control/disk', { json: { ...STATE, hostLow: true } });
+      expect(r.status).not.toBe(200);
+      expect(fs.readdirSync(folder)).toEqual(['disk.json']); // no partial temp file left
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(STATE);
+      full = false;
+      expect((await call('PUT', '/control/disk', { json: { ...STATE, hostLow: true } })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).hostLow).toBe(true);
+      expect(fs.readdirSync(folder)).toEqual(['disk.json']);
+    });
+    it('leaves no folder behind when it cannot listen (the port taken)', async () => {
+      const root = path.join(dir, 'tmp root');
+      await fsp.mkdir(root);
+      const taken = http.createServer();
+      await new Promise<void>((r) => taken.listen(0, '127.0.0.1', r));
+      try {
+        const port = (taken.address() as net.AddressInfo).port;
+        await expect(start({ diskStateRoot: root, port })).rejects.toThrow(/EADDRINUSE/);
+        sup = null;
+        expect(fs.readdirSync(root)).toEqual([]);
+      } finally {
+        taken.close();
+      }
+    });
+    it('removes its folder when it closes', async () => {
+      const { root } = await startWithDiskRoot();
+      expect((await call('PUT', '/control/disk', { json: STATE })).status).toBe(200);
+      await sup!.close();
+      sup = null;
+      expect(fs.readdirSync(root)).toEqual([]);
+    });
+  });
+
   describe('shutdown', () => {
     it('POST /control/shutdown answers, stops every project server and closes', async () => {
       let shut = false;
@@ -1248,5 +1478,13 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       expect(shut).toBe(true);
       expect(pids.filter(pidAlive)).toEqual([]);
     });
+  });
+});
+
+describe('(agent compiles) diskFolderName: the name the disk state is written through (every OS: a pure rule)', () => {
+  it('Linux: the open folder (/proc/self/fd/<fd>), never its path; elsewhere (macOS: halugraph-cloud dev only) the path', () => {
+    expect(diskFolderName('linux', 23, '/tmp/hlg-disk-AbC123')).toBe('/proc/self/fd/23');
+    expect(diskFolderName('darwin', 23, '/tmp/hlg-disk-AbC123')).toBe('/tmp/hlg-disk-AbC123');
+    expect(diskFolderName('win32', 4, 'C:\\Temp\\hlg-disk-AbC123')).toBe('C:\\Temp\\hlg-disk-AbC123');
   });
 });

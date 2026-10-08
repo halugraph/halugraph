@@ -522,10 +522,30 @@ describe('ask the agent', () => {
     useStore.setState({ sendAgentMessage: send });
     await user.click(screen.getByLabelText('Question for the agent'));
     await user.keyboard('{Enter}');
-    expect(send).toHaveBeenLastCalledWith(defaultAgentPrompt('osc1'), { graph: 'main', nodes: ['osc1'] });
+    expect(send).toHaveBeenLastCalledWith(defaultAgentPrompt('osc1'), { graph: 'main', nodes: ['osc1'] }, 'review');
     await user.type(screen.getByLabelText('Question for the agent'), 'a{Shift>}{Enter}{/Shift}b');
     expect(screen.getByLabelText('Question for the agent')).toHaveValue('a\nb');
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('(agent compiles) the review an empty box sends is marked generated (origin review); a typed question is not (spec §7.2)', async () => {
+    const user = userEvent.setup();
+    const send = vi.fn(async () => {});
+    show('osc1');
+    useStore.setState({ sendAgentMessage: send });
+    await user.click(screen.getByRole('button', { name: 'Ask the agent about this node' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send).toHaveBeenLastCalledWith(defaultAgentPrompt('osc1'), { graph: 'main', nodes: ['osc1'] }, 'review');
+    // only blanks count as empty: still the generated review
+    await user.type(screen.getByLabelText('Question for the agent'), '   ');
+    await user.click(screen.getByRole('button', { name: 'Ask the agent about this node' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send).toHaveBeenLastCalledWith(defaultAgentPrompt('osc1'), { graph: 'main', nodes: ['osc1'] }, 'review');
+    await user.clear(screen.getByLabelText('Question for the agent'));
+    await user.type(screen.getByLabelText('Question for the agent'), 'Make it louder and compile');
+    await user.click(screen.getByRole('button', { name: 'Ask the agent about this node' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    expect(send).toHaveBeenLastCalledWith('Make it louder and compile', { graph: 'main', nodes: ['osc1'] });
   });
 
   it('says when no agent is connected and links to the Agent panel', async () => {
@@ -566,7 +586,7 @@ describe('ask the agent', () => {
     expect(screen.getByTestId('node-inspector')).toHaveAttribute('data-node', 'dac1');
     expect(screen.getByLabelText('Question for the agent')).toHaveValue('');
     await user.click(screen.getByRole('button', { name: 'Ask the agent about this node' }));
-    expect(send).toHaveBeenCalledWith(defaultAgentPrompt('dac1'), { graph: 'main', nodes: ['dac1'] });
+    expect(send).toHaveBeenCalledWith(defaultAgentPrompt('dac1'), { graph: 'main', nodes: ['dac1'] }, 'review'); // the generated review
   });
 
   it('keeps the question when the node is renamed in the Inspector, and asks about the new id', async () => {
