@@ -32,7 +32,7 @@ export const SINCE = 'd40f3a4';
 export const TEMPLATE_DIR = 'templates/project';
 export const OUTPUT = 'src/cloud/workspace/agentFilesKnown.json';
 
-export const AGENT_DIR_NAMES = ['.claude', '.codex', '.opencode'];
+export const AGENT_DIR_NAMES = ['.claude', '.codex', '.opencode', '.agents'];
 export const AGENT_ROOT_DIRS = ['process', 'tools/cmd', 'tools/doc'];
 export const AGENT_FILE_NAMES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'opencode.json', 'opencode.jsonc'];
 export const AGENT_ROOT_FILES = ['.mcp.json'];

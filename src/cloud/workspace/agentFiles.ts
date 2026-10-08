@@ -15,8 +15,8 @@
  * line itself, then it is hashed. At most `AGENT_FILES_LIMITS.files` files and `.bytes` bytes are read, in path order;
  * the rest counts as changed (counted, not read).
  *
- * **Which files** (the project's paths): everything under a folder named `.claude`, `.codex` or `.opencode` (at the
- * root or deeper); everything under `process/`, `tools/cmd/` and `tools/doc/` at the root (and those folders, or
+ * **Which files** (the project's paths): everything under a folder named `.claude`, `.codex`, `.opencode` or `.agents`
+ * (at the root or deeper); everything under `process/`, `tools/cmd/` and `tools/doc/` at the root (and those folders, or
  * `tools`, when they are links); files named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`,
  * `opencode.json` or `opencode.jsonc` in any folder; `.mcp.json` at the root. These are what the pinned CLIs
  * (`deploy/workspace/versions.env`: Claude Code 2.1.287, Codex 0.160.0, OpenCode 1.18.34) load as settings,
@@ -24,7 +24,8 @@
  * `.claude/{settings.json,settings.local.json,commands,agents,skills,hooks}`, `.mcp.json`, `CLAUDE.md` /
  * `CLAUDE.local.md` (a subfolder's too when it works there); Codex `.codex/{config.toml,rules}`, `AGENTS.md` /
  * `AGENTS.override.md` from the git root down to its folder; OpenCode `opencode.json(c)`, `.opencode/{agent,command,
- * plugin,tool,…}`, `AGENTS.md` (`CLAUDE.md` as its fallback) — plus what the manual tells the agent to follow and run
+ * plugin,tool,…}`, `AGENTS.md` (`CLAUDE.md` as its fallback); `.agents/` (rules, skills and MCP configuration that
+ * agents read there — Antigravity's `.agents/{rules,mcp_config.json}`) — plus what the manual tells the agent to follow and run
  * (`process/`, `tools/`). Checked from the CLIs' documentation for those versions (not by a run: the tests never start a
  * real agent); a pin update checks the list again.
  *
@@ -48,7 +49,7 @@ import KNOWN_JSON from './agentFilesKnown.json';
 export const AGENT_FILES_RECORD = 'halugraph-agent-files.json';
 
 /** Folders whose whole content steers an agent, at any depth. */
-export const AGENT_DIR_NAMES: readonly string[] = ['.claude', '.codex', '.opencode'];
+export const AGENT_DIR_NAMES: readonly string[] = ['.claude', '.codex', '.opencode', '.agents'];
 /** Folders at the project root whose whole content is the manual's procedures and tools. */
 export const AGENT_ROOT_DIRS: readonly string[] = ['process', 'tools/cmd', 'tools/doc'];
 /** File names that steer an agent in any folder. */

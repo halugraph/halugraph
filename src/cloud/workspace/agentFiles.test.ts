@@ -77,6 +77,10 @@ describe.skipIf(!LINUX)('agentFiles (cloud mode is Linux-only, spec §13)', () =
       'a/b/.codex/x',
       '.opencode/plugin/x.js',
       '.opencode',
+      '.agents/skills/x/SKILL.md',
+      '.agents/rules/halugraph.md',
+      'sub/.agents/mcp_config.json',
+      '.agents',
       'process/compile.md',
       'process',
       'tools/cmd/run',
@@ -94,7 +98,7 @@ describe.skipIf(!LINUX)('agentFiles (cloud mode is Linux-only, spec §13)', () =
       'sub/opencode.jsonc',
       '.mcp.json',
     ];
-    const no = ['', 'README.md', 'tools/README.md', 'tools/other/x', 'sub/process/x', 'sub/tools/cmd/x', 'sub/.mcp.json', '.claudeX/x', 'x.claude/y', 'CLAUDE.MD', 'claude.md', 'agents/compiles/package.json', 'agents/memory.md', '/abs/.claude/x', 'AGENTS.md.bak'];
+    const no = ['', 'README.md', 'tools/README.md', 'tools/other/x', 'sub/process/x', 'sub/tools/cmd/x', 'sub/.mcp.json', '.claudeX/x', 'x.claude/y', '.agentsX/x', 'agents/x/SKILL.md', 'CLAUDE.MD', 'claude.md', 'agents/compiles/package.json', 'agents/memory.md', '/abs/.claude/x', 'AGENTS.md.bak'];
     it.each(yes)('%j is an agent file', (p) => expect(isAgentFilePath(p)).toBe(true));
     it.each(no)('%j is not', (p) => expect(isAgentFilePath(p)).toBe(false));
     it('the generator script uses the same rule, the same template mapping and the same placeholder keys', () => {

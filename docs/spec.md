@@ -10261,7 +10261,7 @@ ls-tree -r --name-only`; no walk of its own) that steer an agent and differ from
 It is a **hint, not a boundary** (*What it cannot judge*).
 
 * **Which files:**
-  * everything under a folder named `.claude`, `.codex` or `.opencode`, at the root or deeper;
+  * everything under a folder named `.claude`, `.codex`, `.opencode` or `.agents`, at the root or deeper;
   * everything under `process/`, `tools/cmd/` and `tools/doc/` at the root;
   * files named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENTS.override.md`, `opencode.json` or `opencode.jsonc`
     in any folder, and `.mcp.json` at the root.
@@ -10269,7 +10269,7 @@ It is a **hint, not a boundary** (*What it cannot judge*).
   These are what the agents load as settings, permissions, hooks, MCP servers, rules, skills, commands, plugins and
   instructions (Claude Code `.claude/`, `.mcp.json`, `CLAUDE*.md` — a subfolder's too, when it works there; Codex
   `.codex/`, `AGENTS*.md` from the git root down to its folder; *(OpenCode)* `opencode.json(c)`, `.opencode/`,
-  `AGENTS.md`), plus what the manual tells the agent to follow and run (`process/`, `tools/`). Paths are the project's
+  `AGENTS.md`; `.agents/`: rules, skills and MCP configuration agents read there, e.g. Antigravity's), plus what the manual tells the agent to follow and run (`process/`, `tools/`). Paths are the project's
   (`_claude` → `.claude` etc., §2.1). The list holds every project file the pinned CLIs (`deploy/workspace/versions.env`:
   Claude Code, Codex, OpenCode) load at start; a pin update checks it again (`agentFiles.ts`'s header names the
   versions checked).

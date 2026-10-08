@@ -113,7 +113,7 @@
   "Imported from upload" commit. The reader treats every `.zip` as hostile (overlapping entries, lying sizes, bombs,
   traversal, `.git` aliases, links, encrypted entries, zip64 tricks: 99 fixtures and a seeded fuzz test); ignored
   files and `node_modules` are not unpacked. A project whose agent files (AGENTS.md, CLAUDE.md, `.claude/`,
-  `.codex/`, `.mcp.json`, `opencode.json`, `process/`, `tools/`) differ from halugraph's own gets a warning at upload
+  `.codex/`, `.agents/`, `.mcp.json`, `opencode.json`, `process/`, `tools/`) differ from halugraph's own gets a warning at upload
   and a note in the hosted launcher until you hide it ("matching files do not make a .zip safe"). The gateway never
   parses a `.zip`; downloads and uploads are audited and rate-limited; config `limits.max_zip_upload_mb` and
   `limits.download_gb_per_day`. The dashboard and the landing page now say: "halugraph.com keeps no backups — Push or
