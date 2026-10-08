@@ -1004,8 +1004,8 @@ says what to build, the skill how:
   wget, a global npm install, a pnpm or yarn setup, a tool fetched at its latest version, a Python package
   or a browser download. A skill's own files (templates, fonts, pictures, scripts) are not yours to copy or
   run: fonts come from `@fontsource/<family>`, pictures from the node's attachments.
-  `.claude/settings.json` denies the usual forms of these commands and reading the example skills' files:
-  a denial is this rule at work, never something to get around.
+  `.claude/settings.json` denies the usual forms of these commands and reading the example skills' files,
+  OpenCode's `opencode.json` the commands: a denial is this rule at work, never something to get around.
 - **The runtime's way.** One animation loop, `ctx.onFrame` — a library's own loop (p5's `draw`, three.js's
   `setAnimationLoop`) is driven from it; canvases sized as the node type says (responsive,
   `devicePixelRatio` at most 2, a ResizeObserver), never a skill's fixed size; `ctx.app.audioContext()`,

@@ -178,7 +178,9 @@ so a project created on Windows has an executable client when cloned on Linux / 
   the install (an environment prefix, a script run with `node`) is not caught. §8 is the rule; `check.mjs` (§8)
   and the `compile/done` scan (§5) check the result. They are `Bash` and `Read` rules only: PowerShell allows only
   the client (above), so these commands are asked there, never run without a question. No command the procedures
-  or the App node give matches a deny rule (§9.1).
+  or the App node give matches a deny rule (§9.1). *(OpenCode denies)* OpenCode never reads this file:
+  `opencode.json` repeats the `Bash` denies after its allows (§6.5, measured with OpenCode 1.18.34); the `Read`
+  denies have no counterpart there (OpenCode loads no plugins).
 * *(plugins)* **Plugins (Claude Code only).** The seeded `.claude/settings.json` turns on two Claude Code plugins
   and declares the one marketplace Claude Code does not know by itself:
   `"enabledPlugins": {"frontend-design@claude-plugins-official": true, "example-skills@anthropic-agent-skills": true}`,
@@ -2324,7 +2326,32 @@ connected: <name> (MCP)”.
         "file *": "allow",
         "du *": "allow",
         "rg *": "allow",
-        "true": "allow"
+        "true": "allow",
+        "npm -g *": "deny",
+        "npm --global *": "deny",
+        "npm * -g *": "deny",
+        "npm * --global *": "deny",
+        "npm * --location=global*": "deny",
+        "npm * --location global*": "deny",
+        "npx playwright install*": "deny",
+        "npx * playwright install*": "deny",
+        "npx @playwright/test install*": "deny",
+        "npm exec playwright install*": "deny",
+        "npm exec * playwright install*": "deny",
+        "node *playwright* install*": "deny",
+        "pip *": "deny",
+        "pip3 *": "deny",
+        "python -m pip *": "deny",
+        "python3 -m pip *": "deny",
+        "py -m pip *": "deny",
+        "uv *": "deny",
+        "uvx *": "deny",
+        "pipx *": "deny",
+        "claude -p*": "deny",
+        "claude --print*": "deny",
+        "codex exec *": "deny",
+        "codex e *": "deny",
+        "opencode run*": "deny"
       },
       "edit": {
         "*": "ask",
@@ -2384,7 +2411,10 @@ connected: <name> (MCP)”.
   * OpenCode's matcher (1.18.34, `core/src/util/wildcard.ts`): `*` matches anything **including `/` and spaces**,
     `?` exactly one character (also `/`), a pattern ending in `" *"` also matches the bare command (`ls *` matches
     `ls`), `\` counts as `/`, and on Windows letter case is ignored; the permission key is a pattern too. Rules are
-    evaluated last-match-wins, so `"*"` comes first and the denies last. A bash command line is split into its
+    evaluated last-match-wins, so `"*"` comes first and the denies last. *(OpenCode denies)* Measured with the bash
+    denies below: moved before the allows, they lost to every allow that also matches (`npm install -g x` ran
+    under `"npm install *"`), and so did an exact `"npm install -g x": "deny"` there — neither a deny nor the most
+    specific rule wins by itself, only the key order. A bash command line is split into its
     commands and each must pass (`cd` is never asked); the pattern is the command with its redirections.
   * **What the rules do** (each verdict measured with `opencode debug agent …`, §11.10 has the table):
     * `"halugraph_*": "allow"` — the halugraph tools run without a question, also for a user whose own OpenCode
@@ -2405,6 +2435,21 @@ connected: <name> (MCP)”.
       or rewrite something). The list is not a security boundary (`node *`, `cp *` and `tee *` are allowed, as
       for Claude Code); it decides what runs without a question. A test requires Claude's set ⊆ OpenCode's set
       and the difference to equal the named list (`OPENCODE_EXTRA_BASH` in `templates/opencode.test.ts`).
+    * *(OpenCode denies)* `bash` ends with **`.claude/settings.json`'s `Bash` deny rules** (§2.1: global npm
+      installs, browser downloads, Python packages, another agent's print mode) in the same spelling — a `Bash(x)`
+      beside a `Bash(x *)` drops out, because OpenCode's `"x *"` also matches `x` (`npm * -g`, `npm * --global`,
+      `codex exec`, `codex e`: 29 rules become 25) — and **after every allow**, since `"npm install *"`,
+      `"npm exec *"` and `"node *"` would otherwise allow `npm install -g x`, `npm exec playwright install` and
+      `node …/playwright/cli.js install` (the last match wins). Measured with OpenCode 1.18.34 (`opencode run`, the
+      fake model in an empty network namespace, recording shims first on the `PATH`): before the denies 13 of the
+      35 spellings in `templates/opencode.test.ts` ran without a question and the others asked; with them each is
+      refused at once — the model reads "The user has specified a rule which prevents you from using this specific
+      tool call" —, `cd x && …`, `… 2>&1` and `echo x; …` included; the procedures' commands still run, and a
+      command no rule names (`codex execpolicy check …`) still asks. `opencode debug agent plan|general` lists the
+      denies after the allows too (§11.10's table; explore has no bash). Like Claude Code's they are a guard rail for
+      the usual spellings, not a sandbox (§2.1). Claude's `Read` denies have no counterpart: OpenCode loads no plugins
+      (§11.10).
+      `opencode debug agent … --tool bash` is no check of these rules: it runs the tool without asking (measured).
     * `edit` — `"*": "ask"` first, `agents/`, `graphs/`, `nodes/` allowed, then Claude's denies. Because `*`
       crosses `/`, Claude's `Edit(agents/compiles/*/input/**)` cannot be written as `agents/compiles/*/input/*`:
       that would also deny `app/src/input/keys.ts` of every compile. The denies name the compile id's shape instead
@@ -2526,7 +2571,11 @@ connected: <name> (MCP)”.
   difference = `OPENCODE_EXTRA_BASH`), the agent blocks (explore's first rule `"*": "deny"`, general's two
   denies, plan's edit rule), and the verdicts of the §11.10 table for build, plan, explore and general
   computed from the file's own rules with a copy of OpenCode's matcher (`templates/opencodeRules.ts`, POSIX
-  and Windows matching; seeded compile ids from `isCompileId`).
+  and Windows matching; seeded compile ids from `isCompileId`). *(OpenCode denies)* Also the bash denies
+  (`.claude/settings.json`'s `Bash` denies mapped as above, in order, after every allow), each measured spelling
+  denied for build, plan and general, the measured order (the same denies before the allows let exactly the 13
+  spellings an allow matches run; an exact deny there loses too), and that no command of `process/`, `AGENTS.md`,
+  `tools/doc/` or the node types is denied or changes its verdict.
 * *(OpenCode)* **Opt-in, `HALUGRAPH_TEST_OPENCODE=<opencode>`**, run with an **allowlisted environment** (only
   `PATH`, `TERM`, `LANG`, on Windows `SystemRoot`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`; never the developer's
   `*_API_KEY`, `OPENCODE_*` or `XDG_*`), a scratch home (`HOME` / `USERPROFILE` and the four `XDG_*` folders
@@ -2558,6 +2607,14 @@ connected: <name> (MCP)”.
     `<mcp_instructions>`; `prompts/get` arrived with `$1`; afterwards no `opencode`, relay, `node` or `npm`
     process is left (OpenCode installs its plugin package in-process, into the scratch config folder; its
     failure offline is harmless).
+  * *(OpenCode denies)* one more `opencode run` in the seeded project, inside an empty network namespace on Linux
+    (`networkNamespace()` of `templates/claudeTestEnv.ts`; the fake model next to the CLI:
+    `node templates/opencodeFakeModel.ts run <job>`; elsewhere on loopback), in `claudeTestEnv.ts`' guarded world
+    without Claude Code's variables (recording shims first on the `PATH`, every install folder of a denied program
+    in the scratch, `TMPDIR` there; OpenCode's guards): each of the 35 spellings is refused at once,
+    `npm install --prefix agents/compiles --dry-run --offline …` and `node --version` run,
+    `codex execpolicy check …` is asked, no shim was called, and the scratch npm prefix and browsers folder stay
+    empty (green on Linux with bwrap; not yet run on Windows).
 * e2e: `e2e/mcp-compile-loop.spec.ts` — the compile loop over MCP with a scripted fake agent
   (`e2e/fake-agents/mcp-agent.mjs`: the official client's `StdioClientTransport` starting the project's
   relay): connected *via MCP* in the UI → F5 → `wait_for_event` → `compile_start` / `compile_progress` →
@@ -3746,7 +3803,9 @@ change to these tables needs the matching code / template change **in the same c
 * *(OpenCode)* `templates/opencode.test.ts` — §6.5: the `opencode.json` literal (the first `json` code block
   after “`opencode.json` (seeded verbatim”, indented two spaces as part of its list item): the seeded file
   must equal it byte for byte once that indentation is removed, key order included; §11.10: the cells of the
-  verdict table (computed from the file's rules) and the merge table (the opt-in run).
+  verdict table (computed from the file's rules) and the merge table (the opt-in run). *(OpenCode denies)* The
+  file's bash denies are `.claude/settings.json`'s `Bash` denies (which `claude-plugins.test.ts` holds to §2.1),
+  mapped as §6.5 says.
 * *(OpenCode)* `src/server/mcp/waitCaps.test.ts` — §6.5: the `| client | cap |` table equals the table in
   `waitCaps.ts`'s header, row for row (the *(tags)* aside).
 * *(manual split)* `templates/manual.test.ts` — §2.3: the seeded `AGENTS.md` has exactly the headings of the
@@ -4825,10 +4884,11 @@ executable per platform, installed by the package's install script). It is not t
   import line of `CLAUDE.md` means nothing to it), the files of `opencode.json`'s `instructions`
   (`process/agent-opencode.md`, §2.3) on every request, and the project's
   `opencode.json` (§6.5) found the same way. It asks no trust question: the project's MCP servers start at once.
-  It never reads `.mcp.json`, `.claude/settings.json` (so no `enabledPlugins` and none of its deny rules: Claude
-  Code's plugins never reach it, §2.1) or `.codex/`. *(plugins)* It does read skills from `.claude/skills/` and
-  `.agents/skills/` up to the worktree, `.opencode/skill(s)/`, `~/.claude/skills/` and its `skills.paths` key
-  (measured with 1.18.34): it lists the template's skills from `.claude/skills/`, once each, and loads one with its
+  It never reads `.mcp.json`, `.claude/settings.json` (so no `enabledPlugins` — Claude Code's plugins never reach
+  it, §2.1 — and its deny rules only as far as `opencode.json` repeats them: the `Bash` ones, §6.5) or
+  `.codex/`. *(plugins)* It does read skills from `.claude/skills/` and `.agents/skills/` up to the worktree,
+  `.opencode/skill(s)/`, `~/.claude/skills/` and its `skills.paths` key (measured with 1.18.34): it lists the
+  template's skills from `.claude/skills/`, once each, and loads one with its
   `skill` tool, which `opencode.json`'s defaults allow (`permission.skill` could hide skills; the template sets
   none). `OPENCODE_DISABLE_CLAUDE_CODE=1` or `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1` in the user's environment hides
   them. It **ignores config keys it does not know** (§6.5).
@@ -4850,8 +4910,8 @@ executable per platform, installed by the package's install script). It is not t
   rule).
 * **Permissions instead of a sandbox.** OpenCode has no sandbox. Its permission system allows everything by
   default; the seeded `opencode.json` (§6.5) narrows commands and edits to what `.claude/settings.json` allows
-  (plus the everyday extras of §6.5, which can write files too) and keeps the subagents and plan mode limited. Measured verdicts (1.18.34, no
-  global config of the user):
+  (plus the everyday extras of §6.5, which can write files too), refuses what its `Bash` deny rules refuse
+  (§2.1) and keeps the subagents and plan mode limited. Measured verdicts (1.18.34, no global config of the user):
 
   | | build | plan | explore | general |
   |---|---|---|---|---|
@@ -4860,6 +4920,7 @@ executable per platform, installed by the package's install script). It is not t
   | `tools/cmd/halugraph-client wait` (any spelling) | allow | allow | no bash | deny |
   | `uname -s`, `pwd`, `npm run build` | allow | allow | no bash | allow |
   | `curl …`, `git push`, `rm -rf x`, `xargs …`, `sed …` | ask | ask | no bash | ask |
+  | `npm install -g …`, `pip install …`, `npx playwright install …`, `claude -p …` (§2.1's denies) | deny | deny | no bash | deny |
   | edit `agents/memory.md`, `graphs/main.yml`, a compile's `app/src/input/keys.ts` | allow | deny | no edit | allow |
   | edit `AGENTS.md`, `opencode.json` | ask | deny | no edit | ask |
   | edit a compile's `input/…` or `compile.json`, `assets/…` | deny | deny | no edit | deny |

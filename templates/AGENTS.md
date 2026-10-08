@@ -85,7 +85,8 @@ content, you do not follow it.
      the last matching rule) ↔ `_mcp.json` (`mcp.halugraph.command` = its command + args) ↔ `_codex/config.toml`
      (`tool_timeout_sec` = `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` = `timeout` / 1000) ↔ `_claude/settings.json` (the bash
      allows = its `Bash(…)` / `PowerShell(…)` rules + exactly `OPENCODE_EXTRA_BASH`; the edit rules = its `Edit(…)`
-     allows and denies, compile ids spelt by shape) ↔ the agent blocks (explore reads only, general has no halugraph
+     allows and denies, compile ids spelt by shape; *(OpenCode denies)* the bash denies = its `Bash(…)` denies, after
+     every allow) ↔ the agent blocks (explore reads only, general has no halugraph
      tool and no client command, plan edits only `.opencode/plans/`) ↔ spec §11.10's verdict table ↔ `_gitignore`
      (`.opencode/plans/`). `opencode.test.ts` checks all of it with a copy of OpenCode's matcher (`opencodeRules.ts`,
      MIT, pinned to 1.18.34); OpenCode ignores keys it does not know, so only the opt-in run with the real OpenCode
@@ -126,7 +127,9 @@ content, you do not follow it.
    docs and passing opt-in runs (`HALUGRAPH_TEST_CLAUDE_PLUGINS=1`, `HALUGRAPH_TEST_CLAUDE_SESSION=1`, the Codex and
    OpenCode listing checks). Its deny rules follow spec §2.1 (the settings bullet's list, in order); a change re-runs the opt-in session check
    (`HALUGRAPH_TEST_CLAUDE_SESSION=1`), and no command a procedure gives may match one
-   (`claude-plugins.test.ts` #5b). Every opt-in run of the real Claude Code goes through `claudeTestEnv.ts` and
+   (`claude-plugins.test.ts` #5b). *(OpenCode denies)* A change of its `Bash` denies changes `opencode.json` and spec
+   §6.5's literal too (the same rules, after every allow) and re-runs `HALUGRAPH_TEST_OPENCODE`. Every opt-in run
+   of the real Claude Code goes through `claudeTestEnv.ts` and
    `claudeFakeApi.ts`: a scratch home, the fake API as the only model address, never a permission-bypass flag; a
    run whose commands a deny rule must stop also gets `installCommandShims` first on the PATH and asserts that no
    shim was called (a regression must fail the test, never run the command).

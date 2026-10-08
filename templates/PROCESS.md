@@ -20,7 +20,8 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
      `mcp-template.test.ts`;
    - *(OpenCode)* `opencode.json` (its literal is in spec §6.5: change both), what it lets OpenCode do, and the docs
      that name OpenCode → `opencode.test.ts` (the verdicts with the matcher copy `opencodeRules.ts`; a new matcher
-     behaviour first in `opencodeRules.test.ts`, from OpenCode's own tests at the version's tag);
+     behaviour first in `opencodeRules.test.ts`, from OpenCode's own tests at the version's tag); the fake model and
+     its runner → `opencodeFakeModel.test.ts`;
    - *(plugins)* the plugin keys and deny rules of `_claude/settings.json` (spec §2.1's literals and list: change
      both), `claude-plugins-catalog.json`, compile.md Step 7 item 5 / §8 *Skills*, AGENTS.md §5's skill line →
      `claude-plugins.test.ts`; halugraph's skills (`_claude/skills/` and `_codex/skills/`: edit both copies) →
@@ -149,6 +150,18 @@ entry; `codex mcp list` with a scratch `CODEX_HOME` whose `config.toml` trusts t
 A real model run (Claude Code and Codex keeping the `wait_for_event` loop for hours) is M8.
 
 ## Review log
+
+- **2026-10-08, OpenCode denies (spec §2.1, §6.5).** The plugins build's question 5: `opencode.json` now ends its
+  `bash` rules with `_claude/settings.json`'s `Bash` denies (25: a `Bash(x)` beside a `Bash(x *)` drops out). Measured
+  first with OpenCode 1.18.34 (`opencode run`, the fake model, inside `bwrap --unshare-net`, recording shims first on
+  the PATH): without the denies 13 of 35 spellings ran (`npm install -g` under `"npm install *"`, `npm exec … playwright
+  install`, `node …/playwright/cli.js install`) and the rest asked; the denies after the allows refused all 35; the
+  same denies before the allows — even an exact `"npm install -g left-pad": "deny"` — let those 13 run again: the key
+  order decides (last match), as `opencodeRules.ts` models it. Trap: `opencode debug agent build --tool bash` runs the
+  tool **without** the permission check (a shim recorded the `pip install`) — measure rules with `opencode run`.
+  Mutations: each of the 25 denies dropped (template, spec and the docs' copy together) fails a test; the denies moved
+  before the allows fail the default run and the real-OpenCode run (the npm shim recorded 11 installs); a matcher
+  where a deny always wins fails the measurement test.
 
 - **2026-10-08, plugins and skills (spec §2.1, §8).** The owner asked for Claude Code plugins in the template
   ("frontend-design and others related to multimedia art", "our own skills but also example-skills"). The template

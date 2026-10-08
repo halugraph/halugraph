@@ -332,8 +332,8 @@ trusted the folder ([more](terminal-and-agents.md#the-first-time-trust-the-folde
 ## OpenCode's permissions
 
 OpenCode asks in its terminal tab before it runs a command or edits a file, unless the project's
-`opencode.json` allows it. The rules follow `.claude/settings.json`, so OpenCode works like Claude Code
-does here:
+`opencode.json` allows or refuses it. The rules follow `.claude/settings.json`, so OpenCode works like Claude
+Code does here:
 
 * **halugraph's tools** (`halugraph_…`) run without asking.
 * **Commands that run without asking:** the halugraph client
@@ -344,6 +344,11 @@ does here:
   OpenCode checks a command as a whole, so `echo … > notes.txt` runs without asking as well.
 * **Commands that ask first:** everything else — for example `curl …`, `git push`, `git commit -m …`,
   `rm -rf …`, `sed …` or `xargs …`.
+* **Commands it never runs:** a global npm install (`npm install -g …`, `npm i -g …`), a Playwright browser
+  download (`npx playwright install …`), Python packages (`pip …`, `pip3 …`, `python -m pip …`, `uv …`,
+  `uvx …`, `pipx …`) and another agent's run (`claude -p …`, `codex exec …`, `opencode run …`) — the same as
+  Claude Code. OpenCode refuses them at once, without asking you; the agent goes on without them
+  ([A command was denied](troubleshooting.md#a-command-was-denied)).
 * **Files it edits without asking:** `agents/…` (its memory, notes and compiles), `graphs/…` and
   `nodes/…` (when you ask it to).
 * **Files it never edits:** a compile's snapshot `agents/compiles/<id>/input/…` and its
@@ -451,7 +456,32 @@ with what is there; the order of the rules matters: OpenCode uses the **last** r
       "file *": "allow",
       "du *": "allow",
       "rg *": "allow",
-      "true": "allow"
+      "true": "allow",
+      "npm -g *": "deny",
+      "npm --global *": "deny",
+      "npm * -g *": "deny",
+      "npm * --global *": "deny",
+      "npm * --location=global*": "deny",
+      "npm * --location global*": "deny",
+      "npx playwright install*": "deny",
+      "npx * playwright install*": "deny",
+      "npx @playwright/test install*": "deny",
+      "npm exec playwright install*": "deny",
+      "npm exec * playwright install*": "deny",
+      "node *playwright* install*": "deny",
+      "pip *": "deny",
+      "pip3 *": "deny",
+      "python -m pip *": "deny",
+      "python3 -m pip *": "deny",
+      "py -m pip *": "deny",
+      "uv *": "deny",
+      "uvx *": "deny",
+      "pipx *": "deny",
+      "claude -p*": "deny",
+      "claude --print*": "deny",
+      "codex exec *": "deny",
+      "codex e *": "deny",
+      "opencode run*": "deny"
     },
     "edit": {
       "*": "ask",

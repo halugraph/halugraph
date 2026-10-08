@@ -282,8 +282,9 @@ What you notice:
   your project, once you trusted the folder). Anything else that needs more, such as installing
   packages with npm, Codex asks you first in its tab.
 * **OpenCode** has no sandbox. What it may do without asking comes from the project's `opencode.json`:
-  the commands and edits `.claude/settings.json` allows Claude Code, plus a few everyday commands; it asks
-  in its tab before anything else ([OpenCode's permissions](agent.md#opencodes-permissions)). It works with
+  the commands and edits `.claude/settings.json` allows Claude Code, plus a few everyday commands; like Claude
+  Code it refuses global, Python and browser installs and another agent's run; it asks in its tab before anything
+  else ([OpenCode's permissions](agent.md#opencodes-permissions)). It works with
   the provider you choose, and its subagents (helpers for big compiles) run in the foreground: while they
   work, the agent posts no updates.
 

@@ -89,6 +89,10 @@ Claude Code reports "Permission to use Bash with command … has been denied" fo
 denied". That is the project's `.claude/settings.json` keeping a compile inside halugraph's rules (libraries from
 npm into the project, the project's own Playwright); the agent goes on without it. Nothing to fix.
 
+OpenCode refuses the same commands: the command's result reads "The user has specified a rule which prevents you
+from using this specific tool call". The project's `opencode.json` has the same rules
+([OpenCode's permissions](agent.md#opencodes-permissions)); nothing to fix there either.
+
 ## MCP: the agent's direct connection
 
 Claude Code, Codex and OpenCode reach halugraph through its MCP tools — the Agent panel then says

@@ -173,7 +173,8 @@
   "opencode.json": {
    "ids": [
     "155d14e2310d4b2d0f8dca28e8895c01bafc1f2e",
-    "18bec48fdc9f6cfb0103590850aac2cb3453bb33"
+    "18bec48fdc9f6cfb0103590850aac2cb3453bb33",
+    "4c2bc2faeda675f57695685b810bdf9d579bed9b"
    ]
   },
   "process/agent-claude-code.md": {
@@ -188,7 +189,8 @@
   },
   "process/agent-opencode.md": {
    "ids": [
-    "5cb298ab9dc8d450bcbdb0e4bd2cc90fd1f432c0"
+    "5cb298ab9dc8d450bcbdb0e4bd2cc90fd1f432c0",
+    "e6132205146c12f32236ff6e3d8da634f9c45f6a"
    ]
   },
   "process/client.md": {
@@ -198,6 +200,7 @@
   },
   "process/compile.md": {
    "ids": [
+    "062157b9a6731b8fff2ac98d1f4aea74128b8eb0",
     "0de6cee72ea243c88296eeedb0a86871f14e8199",
     "12a48236205dfc7ee080dad58fcf733d15a6f2c7",
     "1342f085b85c4391c665da9b9ab813a9aa9f4b48",

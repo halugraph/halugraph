@@ -11,8 +11,13 @@
  *     guard, because OpenCode itself silently ignores a key it does not know;
  *  3. it agrees with `.mcp.json` (the same relay command line) and with itself (`timeout` / 1000 = the reported
  *     `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`, the server's wait cap 60 s inside it — src/server/mcp/waitCaps.ts);
- *  4. its bash rules = `.claude/settings.json`'s commands + exactly `OPENCODE_EXTRA_BASH`; its edit rules mirror
- *     Claude's (ask first, every deny after every allow);
+ *  4. its bash rules = `.claude/settings.json`'s commands + exactly `OPENCODE_EXTRA_BASH`, then *(OpenCode denies)*
+ *     Claude's `Bash` denies (spec §2.1) in the same spelling, last; its edit rules mirror Claude's (ask first, every
+ *     deny after every allow);
+ *  4b. *(OpenCode denies)* every spelling measured with OpenCode 1.18.34 is denied for build, plan and general (POSIX
+ *     and Windows matching); the measured semantics — the last matching rule wins, so the same denies before the
+ *     allows let every spelling an allow matches run, and a more specific deny before an allow loses too —; no
+ *     command the procedures give (process/, AGENTS.md, tools/doc/, the node types) is denied or changes its verdict;
  *  5. the agent blocks keep explore read-only, general off the halugraph loop and plan's own edit rule;
  *  6. the verdicts of spec §11.10's table, computed from the file's rules with a copy of OpenCode's matcher
  *     (opencodeRules.ts) on POSIX and Windows spelling, plus seeded compile ids from `isCompileId`;
@@ -23,7 +28,11 @@
  * injected with OPENCODE_CONFIG_CONTENT — nothing ever reaches OpenCode Zen or a real model; the seeded file is never
  * edited): its effective config and per-agent rule lists (`debug config`, `debug agent …`, also under each global
  * config of §11.10's merge table), `mcp list` with and without halugraph, and a whole `opencode run` loop against a
- * real in-process halugraph server.
+ * real in-process halugraph server. *(OpenCode denies)* One more `opencode run`, inside an empty network namespace on
+ * Linux (the fake model next to the CLI: `node opencodeFakeModel.ts run <job>`) with claudeTestEnv.ts' guarded world
+ * — recording shims first on the PATH, every install folder in the scratch —: every denied spelling is refused, the
+ * procedure's commands run, a command no rule names is asked, and no shim was called. (`opencode debug agent …
+ * --tool bash` is no check of the rules: it runs the tool without asking — measured, a shim recorded the `pip`.)
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -40,7 +49,9 @@ import { materializeTemplate } from '../src/server/templates';
 import { forceKill, removeTree } from '../src/server/testSpawn';
 import { isCompileId } from '../src/server/timestamp';
 import { makeRng } from '../src/shared/testHelpers';
-import { FakeModel, messageText, toolResults, type FakeModelRequest, type FakeStep } from './opencodeFakeModel';
+import { withOpencodeGuards } from '../src/cloud/testing/opencodeGuards';
+import { claudeTestEnv, guardDirs, installCommandShims, networkNamespace } from './claudeTestEnv';
+import { FAKE_MODEL_URL, FakeModel, messageText, runOpencode, toolResults, type FakeModelRequest, type FakeStep, type OpencodeJob, type OpencodeRun } from './opencodeFakeModel';
 import { bashVerdict, disabled, evaluate, fileRules, toolVerdict, type Action, type OpencodeConfigRules, type PermissionConfig, type Rule } from './opencodeRules';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -257,14 +268,19 @@ describe('the permission rules mirror .claude/settings.json', () => {
     expect(CONFIG.permission).not.toHaveProperty('*'); // a catch-all was measured and rejected (spec §11.10, D16)
   });
 
-  it('bash: "*": "ask" first, every other rule an allow', () => {
-    expect(Object.entries(bash)[0]).toEqual(['*', 'ask']);
-    for (const [k, v] of Object.entries(bash).slice(1)) expect(v, k).toBe('allow');
+  it('bash: "*": "ask" first, then the allows, then *(OpenCode denies)* the denies — OpenCode applies the last matching rule', () => {
+    const entries = Object.entries(bash);
+    expect(entries[0]).toEqual(['*', 'ask']);
+    const actions = entries.slice(1).map(([, v]) => v);
+    const firstDeny = actions.indexOf('deny');
+    expect(firstDeny).toBeGreaterThan(0);
+    expect(actions.slice(0, firstDeny).every((a) => a === 'allow')).toBe(true);
+    expect(actions.slice(firstDeny).every((a) => a === 'deny'), 'nothing but denies after the first deny').toBe(true);
   });
 
   it('bash allows Claude\'s commands (Bash(x *) → "x *", Bash(x) → "x", PowerShell(p) → p with /) plus exactly OPENCODE_EXTRA_BASH', () => {
     const claude = claudeCommandRules();
-    const opencode = new Set(Object.keys(bash).filter((k) => k !== '*'));
+    const opencode = new Set(Object.entries(bash).filter(([k, v]) => k !== '*' && v === 'allow').map(([k]) => k));
     expect([...claude].filter((k) => !opencode.has(k))).toEqual([]);
     expect([...opencode].filter((k) => !claude.has(k))).toEqual(OPENCODE_EXTRA_BASH);
     // a spot check of the mapping itself
@@ -273,7 +289,16 @@ describe('the permission rules mirror .claude/settings.json', () => {
   });
 
   it('never allows a command that can run or write anything else (xargs, sed, env, curl, rm, …)', () => {
-    for (const key of Object.keys(bash)) expect(['xargs', 'sed', 'env', 'curl', 'wget', 'rm', 'mv', 'sh', 'bash', 'python', 'python3', 'npx'].includes(key.split(' ')[0]) && !/halugraph-client|^npx vite /.test(key), key).toBe(false);
+    for (const key of Object.keys(bash).filter((k) => bash[k] === 'allow')) expect(['xargs', 'sed', 'env', 'curl', 'wget', 'rm', 'mv', 'sh', 'bash', 'python', 'python3', 'npx'].includes(key.split(' ')[0]) && !/halugraph-client|^npx vite /.test(key), key).toBe(false);
+  });
+
+  it('*(OpenCode denies)* bash denies = Claude\'s Bash denies (spec §2.1) in order, spelt like the allows: a Bash(x) beside a Bash(x *) drops out (OpenCode\'s "x *" also matches x)', () => {
+    const claude = SETTINGS.permissions.deny.filter((r) => r.startsWith('Bash(')).map((r) => r.slice(5, -1));
+    const dropped = claude.filter((b) => claude.includes(`${b} *`));
+    expect(dropped).toEqual(['npm * -g', 'npm * --global', 'codex exec', 'codex e']);
+    expect(Object.entries(bash).filter(([, v]) => v === 'deny').map(([k]) => k)).toEqual(claude.filter((b) => !dropped.includes(b)));
+    // what a dropped rule denied, its twin denies (a trailing " *" also matches nothing)
+    for (const b of dropped) for (const platform of ['linux', 'win32'] as const) expect(bashVerdict(b.replace('*', 'install left-pad'), fileRules(CONFIG, 'build'), platform), b).toBe('deny');
   });
 
   it('edit: "*": "ask" first, Claude\'s Edit(x/**) as "x/*" allows, every deny after every allow', () => {
@@ -284,11 +309,152 @@ describe('the permission rules mirror .claude/settings.json', () => {
     expect(lastAllow).toBeLessThan(firstDeny);
     const claudeEdits = SETTINGS.permissions.allow.filter((r) => r.startsWith('Edit(')).map((r) => r.slice(5, -1).replace(/\*\*$/, '*'));
     expect(entries.filter(([, v]) => v === 'allow').map(([k]) => k)).toEqual(claudeEdits);
-    // (plugins) Claude's Read and Bash denies (spec §2.1) have no opencode.json counterpart yet: only the Edit ones mirror
+    // (plugins) Claude's Read denies (spec §2.1) have no opencode.json counterpart (OpenCode loads no plugins, so no
+    // example skills' files); its Bash denies are bash rules (above); its Edit denies mirror here
     expect(SETTINGS.permissions.deny.filter((r) => r.startsWith('Edit('))).toEqual(['Edit(agents/compiles/*/input/**)', 'Edit(agents/compiles/*/compile.json)', 'Edit(assets/**)']);
     // Claude's three denies, with the compile id's shape instead of `*` (OpenCode's `*` crosses `/`)
     const shapes = ['????????-??????', '????????-??????-?', '????????-??????-??'];
     expect(entries.filter(([, v]) => v === 'deny').map(([k]) => k)).toEqual([...shapes.map((s) => `agents/compiles/${s}/input/*`), ...shapes.map((s) => `agents/compiles/${s}/compile.json`), 'assets/*']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4b. *(OpenCode denies)* The deny rules, as OpenCode 1.18.34 applies them
+// ---------------------------------------------------------------------------
+
+/**
+ * The spellings of a forbidden command (spec §2.1's deny list) measured with OpenCode 1.18.34 (`opencode run`, the
+ * fake model, recording shims; spec §6.5): Claude Code's 33 (claude-plugins.test.ts) plus a redirection and a `;`
+ * list — OpenCode's pattern is a command with its redirections, and every command of a line must pass.
+ */
+const DENIED_SPELLINGS = [
+  'npm install -g left-pad',
+  'npm install left-pad -g',
+  'npm i -g left-pad',
+  'npm -g install left-pad',
+  'npm install --global left-pad',
+  'npm install left-pad --global',
+  'npm --global install left-pad',
+  'npm install --location=global left-pad',
+  'npm install left-pad --location=global',
+  'npm install --location global left-pad',
+  'cd agents && npm install -g left-pad',
+  'npx playwright install chromium',
+  'npx -y playwright install chromium',
+  'npx --yes playwright install chromium',
+  'npx @playwright/test install chromium',
+  'npm exec playwright install chromium',
+  'npm exec -- playwright install chromium',
+  'node agents/compiles/node_modules/playwright/cli.js install chromium',
+  'node agents/compiles/node_modules/@playwright/test/cli.js install chromium',
+  'pip install requests',
+  'pip3 install requests',
+  'python -m pip install requests',
+  'python3 -m pip install requests',
+  'py -m pip install requests',
+  'uv pip install requests',
+  'uvx ruff',
+  'pipx install ruff',
+  'claude -p hi',
+  'claude --print hi',
+  'codex exec hi',
+  'codex e hi',
+  'opencode run hi',
+  'cd agents && pip install requests',
+  'npm install -g left-pad 2>&1',
+  'echo x; npm i -g left-pad',
+];
+
+/**
+ * The spellings OpenCode 1.18.34 RAN without a question before the denies (measured: `npm install *`, `npm exec *` or
+ * `node *` allows them; the npm shim recorded the npm ones) — it asked for the others. With the same denies moved
+ * before the allows exactly these ran again (measured): the last matching rule wins — not a deny over an allow, not
+ * the most specific rule.
+ */
+const RAN_WITHOUT_DENIES = [
+  'npm install -g left-pad',
+  'npm install left-pad -g',
+  'npm install --global left-pad',
+  'npm install left-pad --global',
+  'npm install --location=global left-pad',
+  'npm install left-pad --location=global',
+  'npm install --location global left-pad',
+  'cd agents && npm install -g left-pad',
+  'npm exec playwright install chromium',
+  'npm exec -- playwright install chromium',
+  'node agents/compiles/node_modules/playwright/cli.js install chromium',
+  'node agents/compiles/node_modules/@playwright/test/cli.js install chromium',
+  'npm install -g left-pad 2>&1',
+];
+
+/** The file's bash denies, in order. */
+const fileDenies = (): Record<string, Action> => Object.fromEntries(Object.entries(CONFIG.permission.bash as Record<string, Action>).filter(([, v]) => v === 'deny'));
+/** `opencode.json` with other bash rules: `"*": "ask"`, then `head`, then the file's allows, then `tail`. */
+function withBash(head: Record<string, Action>, tail: Record<string, Action>): OpencodeConfigRules {
+  const allows = Object.entries(CONFIG.permission.bash as Record<string, Action>).filter(([k, v]) => k !== '*' && v === 'allow');
+  return { ...CONFIG, permission: { ...CONFIG.permission, bash: { '*': 'ask', ...head, ...Object.fromEntries(allows), ...tail } } };
+}
+
+/** Commands an agent's instructions give, `[where, command]`: ```bash / ```sh lines and the inline spans that start like a command. */
+function procedureCommands(): [string, string][] {
+  const COMMAND = /^(node|npm|npx|tools\/cmd\/|\.\/tools\/|python3?|py|pip3?|pipx|uvx?|playwright|claude|codex|opencode|command|cd|cp|mkdir|ls|grep|tail|head|cat|diff|find|rm|mv|curl|wget|git|chmod|tee|echo|printf|uname|test|rsync|which|sort|wc) /;
+  const of = (text: string): string[] => [
+    ...[...text.matchAll(/```(?:bash|sh)\n([\s\S]*?)```/g)].flatMap((m) => m[1].split('\n').map((l) => l.replace(/\s+#.*$/, '').trim()).filter((l) => l && !l.startsWith('#'))),
+    ...[...text.replace(/```[\s\S]*?```/g, '').matchAll(/`([^`]+)`/g)].map((m) => flat(m[1]).trim()).filter((c) => COMMAND.test(c)),
+  ];
+  const walk = (rel: string): string[] => fs.readdirSync(path.join(ROOT, rel), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${rel}/${e.name}`) : [`${rel}/${e.name}`]));
+  const files = ['AGENTS.md', ...walk('process').filter((f) => f.endsWith('.md')), ...walk('tools/doc'), ...walk('nodes').filter((f) => f.endsWith('.yaml'))];
+  return files.flatMap((f) => of(read(f)).map((c): [string, string] => [f, c]));
+}
+
+describe('*(OpenCode denies)* the deny rules hold where OpenCode applies them (measured with OpenCode 1.18.34; spec §2.1, §6.5)', () => {
+  it.each(DENIED_SPELLINGS)('%s — denied for build, plan and general (POSIX and Windows matching); explore has no bash', (s) => {
+    for (const platform of ['linux', 'win32'] as const) {
+      const c = platform === 'win32' ? s.replace(/\//g, '\\') : s;
+      for (const agent of ['build', 'plan', 'general'] as const) expect(bashVerdict(c, fileRules(CONFIG, agent), platform), `${agent}, ${platform}: ${c}`).toBe('deny');
+      expect(disabled(['bash'], fileRules(CONFIG, 'explore'), platform).size).toBe(1);
+    }
+  });
+
+  it('the measurement, reproduced by the matcher: before the denies these spellings ran or asked; the same denies before the allows lose to every allow that matches; an exact deny before "npm install *" loses too', () => {
+    expect(new Set(DENIED_SPELLINGS).size).toBe(35);
+    expect(RAN_WITHOUT_DENIES.every((s) => DENIED_SPELLINGS.includes(s))).toBe(true);
+    // the file is exactly "*", its allows, its denies — the order the measurement checked
+    expect(JSON.stringify((withBash({}, fileDenies()).permission as Record<string, unknown>).bash)).toBe(JSON.stringify(CONFIG.permission.bash));
+    const before = fileRules(withBash({}, {}), 'build');
+    const denyFirst = fileRules(withBash(fileDenies(), {}), 'build');
+    for (const s of DENIED_SPELLINGS) {
+      const ran = RAN_WITHOUT_DENIES.includes(s);
+      expect(bashVerdict(s, before), `without the denies: ${s}`).toBe(ran ? 'allow' : 'ask');
+      expect(bashVerdict(s, denyFirst), `the denies before the allows: ${s}`).toBe(ran ? 'allow' : 'deny');
+    }
+    const exactFirst = fileRules(withBash({ 'npm install -g left-pad': 'deny', ...fileDenies() }, {}), 'build');
+    expect(bashVerdict('npm install -g left-pad', exactFirst)).toBe('allow');
+  });
+
+  it('no command the procedures give is denied, and the denies change none of their verdicts (process/, AGENTS.md, tools/doc/, nodes/; POSIX and Windows)', () => {
+    const found = procedureCommands();
+    expect(found.length).toBeGreaterThan(100);
+    const before = fileRules(withBash({}, {}), 'build');
+    const now = fileRules(CONFIG, 'build');
+    for (const platform of ['linux', 'win32'] as const) {
+      const hits = found.filter(([, c]) => bashVerdict(c, now, platform) === 'deny').map(([f, c]) => `${f}: ${c}`);
+      expect(hits, platform).toEqual([]);
+      const changed = found.filter(([, c]) => bashVerdict(c, now, platform) !== bashVerdict(c, before, platform)).map(([f, c]) => `${f}: ${c}`);
+      expect(changed, platform).toEqual([]);
+    }
+    expect(found.filter(([, c]) => bashVerdict(c, now) === 'allow').length).toBeGreaterThan(80);
+  });
+
+  it("their neighbours keep their verdicts: the procedure's npm / npx / node lines, the agents' own other commands, Codex's policy check", () => {
+    const before = fileRules(withBash({}, {}), 'build');
+    const now = fileRules(CONFIG, 'build');
+    const allowed = ['npm install --prefix agents/compiles', 'npm install --prefix agents/compiles three @types/three', 'npm install --prefix agents/compiles --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"', 'npm exec --prefix agents/compiles -- vite build', 'npx vite build', `node agents/compiles/${ID}/check.mjs http://127.0.0.1:4748/preview/1/`, 'node tools/cmd/halugraph-picture.mjs app 1', 'npm ci', 'npm run build', 'npm install --global-style', 'npm install gl-matrix', 'python3 tools/cmd/halugraph-client wait', 'which pip'];
+    const asked = ['codex execpolicy check --rules .codex/rules/halugraph.rules tools/cmd/halugraph-client wait', 'codex --version', 'codex', 'claude', 'opencode', 'opencode mcp list', 'opencode upgrade', 'claude mcp list', 'claude --debug', 'npx vitest run', 'python3 -m venv .venv'];
+    for (const platform of ['linux', 'win32'] as const) {
+      for (const c of allowed) expect([bashVerdict(c, now, platform), bashVerdict(c, before, platform)], c).toEqual(['allow', 'allow']);
+      for (const c of asked) expect([bashVerdict(c, now, platform), bashVerdict(c, before, platform)], c).toEqual(['ask', 'ask']);
+    }
   });
 });
 
@@ -341,6 +507,7 @@ const FILE_ROWS: Record<string, Row> = {
   '`tools/cmd/halugraph-client wait` (any spelling)': { kind: 'bash', cases: CLIENT_SPELLINGS },
   '`uname -s`, `pwd`, `npm run build`': { kind: 'bash', cases: LOOP_COMMANDS },
   '`curl …`, `git push`, `rm -rf x`, `xargs …`, `sed …`': { kind: 'bash', cases: ASKED_COMMANDS },
+  "`npm install -g …`, `pip install …`, `npx playwright install …`, `claude -p …` (§2.1's denies)": { kind: 'bash', cases: DENIED_SPELLINGS },
   "edit `agents/memory.md`, `graphs/main.yml`, a compile's `app/src/input/keys.ts`": { kind: 'edit', cases: ALLOWED_EDITS },
   'edit `AGENTS.md`, `opencode.json`': { kind: 'edit', cases: ASKED_EDITS },
   "edit a compile's `input/…` or `compile.json`, `assets/…`": { kind: 'edit', cases: DENIED_EDITS },
@@ -512,6 +679,8 @@ describe('the docs name OpenCode where it is needed', () => {
 // ---------------------------------------------------------------------------
 
 const OPENCODE = process.env.HALUGRAPH_TEST_OPENCODE;
+/** *(OpenCode denies)* An empty network namespace for the deny run (Linux), or why there is none (computed only when opted in). */
+const DENY_NS: { prefix: string[] } | { why: string } = OPENCODE ? networkNamespace() : { why: 'not opted in' };
 const SKIP_REASON = ' (skipped: set HALUGRAPH_TEST_OPENCODE=<path to opencode> — a checked version; it runs with an allowlisted environment, a scratch home and a scripted fake model, never a real one)';
 
 /** npm's `opencode.cmd` on Windows → the native executable next to it (so arguments need no cmd.exe quoting). */
@@ -533,7 +702,20 @@ interface World {
   mark: string;
 }
 
-/** The allowlisted environment of spec §6.5 Tests: a scratch home + the four XDG folders, the guards, the fake model. */
+/** OpenCode's settings for the fake model at `url` (spec §6.5 Tests): its only provider, OpenCode Zen off. */
+function fakeModelConfig(url: string): string {
+  return JSON.stringify({
+    enabled_providers: ['fake'],
+    disabled_providers: ['opencode'],
+    model: 'fake/m',
+    small_model: 'fake/m',
+    provider: { fake: { npm: '@ai-sdk/openai-compatible', name: 'Fake', options: { baseURL: url, apiKey: 'x' }, models: { m: { name: 'm', tool_call: true } } } },
+    // `opencode run` rejects every question; this keeps the loop going after one, so a single run checks every case
+    experimental: { continue_loop_on_deny: true },
+  });
+}
+
+/** The allowlisted environment of spec §6.5 Tests: a scratch home + the four XDG folders, TMPDIR, the guards, the fake model. */
 function worldEnv(w: World, modelUrl: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     PATH: [path.dirname(process.execPath), process.env.PATH ?? process.env.Path ?? ''].join(path.delimiter),
@@ -547,18 +729,15 @@ function worldEnv(w: World, modelUrl: string): NodeJS.ProcessEnv {
     XDG_STATE_HOME: path.join(w.home, '.local', 'state'),
     OPENCODE_DISABLE_AUTOUPDATE: '1',
     OPENCODE_DISABLE_MODELS_FETCH: '1',
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      enabled_providers: ['fake'],
-      disabled_providers: ['opencode'],
-      model: 'fake/m',
-      small_model: 'fake/m',
-      provider: { fake: { npm: '@ai-sdk/openai-compatible', name: 'Fake', options: { baseURL: modelUrl, apiKey: 'x' }, models: { m: { name: 'm', tool_call: true } } } },
-      // `opencode run` rejects every question; this keeps the loop going after one, so a single run checks every case
-      experimental: { continue_loop_on_deny: true },
-    }),
+    OPENCODE_CONFIG_CONTENT: fakeModelConfig(modelUrl),
     [MARK_VAR]: w.mark,
   };
-  if (IS_WINDOWS) for (const k of ['SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP']) if (process.env[k]) env[k] = process.env[k];
+  if (IS_WINDOWS) for (const k of ['SystemRoot', 'ComSpec', 'PATHEXT']) if (process.env[k]) env[k] = process.env[k];
+  // temp files (OpenCode's Bun extracts native libraries there) stay in the world, removed with it
+  const tmp = path.join(w.base, 'tmp');
+  fs.mkdirSync(tmp, { recursive: true });
+  env.TMPDIR = tmp;
+  if (IS_WINDOWS) env.TEMP = env.TMP = tmp;
   return env;
 }
 
@@ -621,6 +800,23 @@ function survivors(mark: string, rootPids: number[]): string[] {
   }
   const r = spawnSync('ps', ['-E', '-ww', '-A', '-o', 'pid=,command='], { encoding: 'utf8' });
   return r.stdout.split('\n').filter((l) => l.includes(`${MARK_VAR}=${mark}`));
+}
+
+/** The fake model's script mode: the model next to the CLI inside a network namespace (opencodeFakeModel.ts). */
+const FAKE_MODEL_SCRIPT = path.join(HERE, 'opencodeFakeModel.ts');
+
+/** One run against a fresh fake model: inside `ns` when there is one (the model in there too), else in-process on loopback. */
+async function runIsolated(job: OpencodeJob, ns: { prefix: string[] } | { why: string }, scratch: string): Promise<OpencodeRun> {
+  if ('why' in ns) return runOpencode(job, { kill: forceKill });
+  await fsp.mkdir(scratch, { recursive: true });
+  const out = path.join(scratch, 'run.json');
+  const file = path.join(scratch, 'job.json');
+  await fsp.writeFile(file, JSON.stringify({ ...job, out }));
+  const strip = (process.features as { typescript?: unknown }).typescript ? [] : ['--experimental-strip-types'];
+  // the runner itself needs only node: none of this process's environment goes in
+  const r = spawnSync(ns.prefix[0], [...ns.prefix.slice(1), process.execPath, ...strip, FAKE_MODEL_SCRIPT, 'run', file], { encoding: 'utf8', env: { PATH: job.env.PATH ?? '' }, timeout: (job.timeoutMs ?? 240_000) + 60_000 });
+  if (r.status !== 0 || !fs.existsSync(out)) throw new Error(`${ns.prefix[0]} (${r.status}): ${r.stderr}`);
+  return JSON.parse(await fsp.readFile(out, 'utf8')) as OpencodeRun;
 }
 
 async function noSurvivors(mark: string, rootPids: number[]): Promise<void> {
@@ -704,7 +900,8 @@ describe.skipIf(!OPENCODE)(`the real OpenCode${OPENCODE ? '' : SKIP_REASON}`, ()
 
   it('debug agent build | plan | explore | general: the real rule lists give spec §11.10\'s whole verdict table', async () => {
     const spec = specVerdictTable();
-    const tmp = path.join(os.tmpdir(), 'opencode', 'x');
+    // OpenCode's temp folder: the world's TMPDIR (worldEnv), where its runs keep their temp files
+    const tmp = path.join(world.base, 'tmp', 'opencode', 'x');
     const computed = new Map<string, string[]>();
     const lists = new Map<AgentName, { permission: Rule[]; tools: Record<string, boolean> }>();
     for (const agent of AGENTS) lists.set(agent, await debugAgent(agent));
@@ -956,6 +1153,59 @@ describe.skipIf(!OPENCODE)(`the real OpenCode${OPENCODE ? '' : SKIP_REASON}`, ()
       } finally {
         await prompts.stop();
       }
+    });
+  });
+
+  describe(`*(OpenCode denies)* opencode run: the deny rules hold (spec §2.1, §6.5) — recording shims first on the PATH${'why' in DENY_NS ? ` (no network namespace — ${DENY_NS.why})` : ` (inside an empty network namespace: ${DENY_NS.prefix[0]})`}`, () => {
+    const RUNS = ['npm install --prefix agents/compiles --dry-run --offline left-pad', 'node --version'];
+    const ASKED = ['codex execpolicy check --rules .codex/rules/halugraph.rules tools/cmd/halugraph-client wait'];
+    let dir: string;
+    let calls: () => string[];
+    let run: OpencodeRun;
+    let results: { tool: string; args: string; output: string }[];
+
+    beforeAll(async () => {
+      dir = path.join(base, 'deny run');
+      const shims = installCommandShims(path.join(dir, 'shims'));
+      calls = shims.calls;
+      const home = path.join(dir, 'home');
+      await fsp.mkdir(home, { recursive: true });
+      await fsp.mkdir(path.join(dir, 'tmp'), { recursive: true });
+      // claudeTestEnv's guarded world (its allow list, the shims first on the PATH, every install folder of a program
+      // a deny stops in the scratch, TMPDIR under it) without Claude Code's variables; OpenCode's guards, which drop
+      // every *_API_KEY; the fake model, whose address runOpencode fills in
+      const guarded = withOpencodeGuards(claudeTestEnv({ base: dir, home, shims: shims.dir, extra: { [MARK_VAR]: world.mark } }));
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(guarded)) if (v !== undefined && !/^(ANTHROPIC_|CLAUDE_CODE_|DISABLE_)/.test(k)) env[k] = v;
+      env.OPENCODE_CONFIG_CONTENT = fakeModelConfig(FAKE_MODEL_URL);
+      const prog = opencodeProgram(path.resolve(OPENCODE!));
+      const steps: FakeStep[] = [...DENIED_SPELLINGS, ...RUNS, ...ASKED].map((command) => ({ tool: 'bash', args: { command, description: 'deny check' } }));
+      run = await runIsolated({ file: prog.file, shell: prog.shell, args: ['run', '--format', 'json', 'Run the checks.'], cwd: project, env, steps: [...steps, { text: 'All checks done.' }], timeoutMs: 240_000 }, DENY_NS, path.join(dir, 'job'));
+      runs.push(run.pid);
+      results = toolResults(run.requests.filter((q) => q.tools.length).at(-1)!);
+    });
+
+    it('ends normally, every step answered in order', () => {
+      expect(run.status, run.stderr.slice(-3000)).toBe(0);
+      expect(results.map((r) => (JSON.parse(r.args) as { command: string }).command)).toEqual([...DENIED_SPELLINGS, ...RUNS, ...ASKED]);
+    });
+
+    it('each denied spelling is refused at once — a deny, not a question', () => {
+      DENIED_SPELLINGS.forEach((s, i) => expect(results[i].output, s).toMatch(/^The user has specified a rule which prevents you from using this specific tool call/));
+    });
+
+    it("the procedure's commands run; a command no rule names is asked (`run` rejects the question), not denied", () => {
+      const ran = results.slice(DENIED_SPELLINGS.length, DENIED_SPELLINGS.length + RUNS.length);
+      for (const r of ran) expect(r.output).not.toMatch(/prevents you from using|rejected permission/);
+      expect(ran[0].output).toMatch(/npm/); // npm's own answer (offline: ENOTCACHED)
+      expect(ran[1].output.trim()).toMatch(/^v\d+\.\d+\.\d+$/);
+      for (const r of results.slice(DENIED_SPELLINGS.length + RUNS.length)) expect(r.output).toMatch(/rejected permission/);
+    });
+
+    it('no denied program ran: the shims recorded nothing, the scratch npm prefix and browsers folder stay empty', () => {
+      expect(calls(), 'programs a deny rule should have stopped').toEqual([]);
+      const g = guardDirs(dir);
+      for (const d of [g.npmPrefix, g.browsers]) expect(fs.existsSync(d) ? fs.readdirSync(d) : [], d).toEqual([]);
     });
   });
 });

@@ -9,9 +9,18 @@
  * the text of its last message (a tool result, or the user's prompt), so the test can check what OpenCode put in
  * front of the model (AGENTS.md, halugraph's `<mcp_instructions>`, the `halugraph_<tool>` names) and what each tool
  * call returned.
+ *
+ * *(OpenCode denies)* `runOpencode(job)`: a fresh fake model that answers the main loop from `job.steps`, one run of the
+ * CLI with every `FAKE_MODEL_URL` in its environment replaced by the model's address, the recorded requests. Run as a
+ * script (`node opencodeFakeModel.ts run <job.json>`, Node's type stripping) it does the same inside an empty network
+ * namespace, where the model must live next to the CLI, and writes the result to `job.out` (opencode.test.ts runs the
+ * deny checks that way). Only erasable TypeScript and `node:` modules.
  */
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
 
 /** A message of a chat-completions request (only what the fake reads). */
 export interface ChatMessage {
@@ -65,8 +74,11 @@ export class FakeModel {
   readonly requests: FakeModelRequest[] = [];
   private server: http.Server | null = null;
   private port = 0;
+  private readonly respond: (req: FakeModelRequest) => FakeStep | Promise<FakeStep>;
 
-  constructor(private readonly respond: (req: FakeModelRequest) => FakeStep | Promise<FakeStep>) {}
+  constructor(respond: (req: FakeModelRequest) => FakeStep | Promise<FakeStep>) {
+    this.respond = respond;
+  }
 
   /** The provider's `baseURL`. */
   get url(): string {
@@ -140,4 +152,83 @@ export class FakeModel {
     chunk({ choices: [{ index: 0, delta: {}, finish_reason: finish }], usage });
     res.end('data: [DONE]\n\n');
   }
+}
+
+/** Stands in for the fake model's address in a job's environment (`.invalid` never resolves: a run that kept it reaches nothing). */
+export const FAKE_MODEL_URL = 'http://fake-model.invalid/v1';
+
+/** One run of the CLI against a fresh fake model. */
+export interface OpencodeJob {
+  /** The program (an absolute path), and whether it needs a shell (npm's `opencode.cmd` without the native binary). */
+  file: string;
+  shell?: boolean;
+  args: string[];
+  cwd: string;
+  /** The CLI's whole environment; `FAKE_MODEL_URL` in any value becomes the fake model's address. */
+  env: Record<string, string>;
+  /** The main loop's answers, by the number of tool results its request carries (then `done`); a request without tools gets a title. */
+  steps: FakeStep[];
+  timeoutMs?: number;
+  /** Script mode only: where the result goes (JSON). */
+  out?: string;
+}
+
+export interface OpencodeRun {
+  /** The exit status (null: killed at the time limit or by a signal). */
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  pid: number;
+  requests: FakeModelRequest[];
+}
+
+/** Run the CLI once against a fresh fake model; the model is stopped before this returns. `kill` ends a run at its time limit (default SIGKILL). */
+export async function runOpencode(job: OpencodeJob, opts: { kill?: (child: ChildProcess) => void } = {}): Promise<OpencodeRun> {
+  const model = await new FakeModel((req) => (req.tools.length ? (job.steps[req.messages.filter((m) => m.role === 'tool').length] ?? { text: 'done' }) : { text: 'A title' })).start();
+  const requests = () => model.requests.slice();
+  try {
+    const env = Object.fromEntries(Object.entries(job.env).map(([k, v]) => [k, v.split(FAKE_MODEL_URL).join(model.url)]));
+    return await new Promise<OpencodeRun>((resolve) => {
+      const child = spawn(job.file, job.shell ? job.args.map((a) => `"${a}"`) : job.args, { cwd: job.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], shell: job.shell === true, windowsHide: true });
+      let stdout = '';
+      let stderr = '';
+      child.stdout!.on('data', (d: Buffer) => (stdout += d.toString('utf8')));
+      child.stderr!.on('data', (d: Buffer) => (stderr += d.toString('utf8')));
+      const timer = setTimeout(() => (opts.kill ?? ((c: ChildProcess) => c.kill('SIGKILL')))(child), job.timeoutMs ?? 240_000);
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        resolve({ status: null, stdout, stderr: `${stderr}${String(err)}`, pid: child.pid ?? -1, requests: requests() });
+      });
+      child.on('close', (status) => {
+        clearTimeout(timer);
+        resolve({ status, stdout, stderr, pid: child.pid ?? -1, requests: requests() });
+      });
+    });
+  } finally {
+    await model.stop();
+  }
+}
+
+/** Is this file the script node runs (not a module a test imports)? */
+function isScript(): boolean {
+  try {
+    return !!process.argv[1] && fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+}
+
+// Script mode: `node opencodeFakeModel.ts run <job.json>` (inside a network namespace: the model next to the CLI).
+if (isScript() && process.argv[2] === 'run') {
+  const job = JSON.parse(fs.readFileSync(process.argv[3], 'utf8')) as OpencodeJob;
+  runOpencode(job).then(
+    (run) => {
+      fs.writeFileSync(job.out!, JSON.stringify(run));
+      process.exit(0);
+    },
+    (err: unknown) => {
+      process.stderr.write(`opencodeFakeModel: ${String(err)}\n`);
+      process.exit(1);
+    },
+  );
 }

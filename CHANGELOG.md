@@ -4,6 +4,16 @@
 
 ### Follow-ups after the first deployment
 
+- **OpenCode refuses the same installs and model calls as Claude Code** (the plugins design's follow-up). In the
+  template's `opencode.json`, `npm install *` and `npm exec *` were allowed, so 13 of 35 measured spellings ran
+  without asking: global npm installs in seven flag forms, `cd agents && npm install -g`, Playwright browser
+  downloads. OpenCode 1.18.34 takes the last matching rule (measured with the real CLI and a fake model), so 25 deny
+  rules now follow every allow: global npm installs, browser downloads, pip / uv / pipx, `claude -p`, `codex exec` /
+  `codex e`, `opencode run`. All 35 are refused at once, and the compile procedure's commands still run unasked.
+  Spec §6.5's literal, §2.1, §11.10; `process/compile.md` §8 and `process/agent-opencode.md` say so. Like Claude
+  Code's, these rules are a guard rail for the usual spellings, not a sandbox. The opt-in OpenCode tests keep their
+  temp files in the test world.
+
 - **Template plugins and halugraph's own skills** (asked for: "can you also pre-setup relevant plugins in the
   template's .claude/settings.json? like frontend-design and others related to multimedia art"; the owner: "our own
   skills but also example-skills"). New projects only; spec §2, §2.1, §5, §8, §11, A.3.

@@ -2,8 +2,9 @@
  * *(OpenCode, spec §6.5, §11.10)* What docs/user/agent.md says about OpenCode's permissions is computed here from the
  * seeded `templates/project/opencode.json` with the copy of OpenCode's matcher (`templates/opencodeRules.ts`): every
  * command the page says runs without asking is allowed, every one it says asks is asked (POSIX and Windows matching),
- * every file it lists is edited, refused or asked about as it says — and the blocks it tells the owner of an own
- * `opencode.json` to paste are exactly the template's. A change to the template fails here until the docs follow.
+ * every file it lists is edited, refused or asked about as it says, *(OpenCode denies)* every command it says it
+ * never runs is denied — and the blocks it tells the owner of an own `opencode.json` to paste are exactly the
+ * template's. A change to the template fails here until the docs follow.
  *
  * This file is a test only (it reads the repository with node:fs); UI code never imports `node:*`.
  */
@@ -85,6 +86,23 @@ describe("docs/user/agent.md › OpenCode's permissions (computed from opencode.
     for (const c of ['echo x > assets/x.png', 'printf x >> AGENTS.md', 'sort -o AGENTS.md x', 'uniq a b', 'rg --pre cat x']) expect(bashVerdict(c, BUILD, platform), c).toBe('allow');
     expect(evaluate('edit', 'assets/x.png', BUILD).action).toBe('deny');
     expect(plain(perms())).toMatch(/edit tools?, not (to )?what a command writes/);
+  });
+
+  it.each(['linux', 'win32'] as const)("*(OpenCode denies)* commands it says it never runs are denied (%s matching), and the page points to what a denial means", (platform) => {
+    const never = bullet(perms(), 'Commands it never runs:');
+    const commands = spans(never).filter((c) => !c.endsWith('.json'));
+    expect(commands.length).toBeGreaterThan(5);
+    for (const c of commands) expect(bashVerdict(concrete(c), BUILD, platform), c).toBe('deny');
+    // the same as Claude Code: the global, Python and browser installs and another agent's run of spec §2.1
+    for (const w of ['npm', 'pip', 'uv', 'pipx', 'playwright', 'claude', 'codex', 'opencode']) expect(commands.some((c) => c.split(' ')[0] === w || c.includes(` ${w} `)), w).toBe(true);
+    expect(never).toMatch(/\]\(troubleshooting\.md#a-command-was-denied\)/);
+  });
+
+  it('*(OpenCode denies)* troubleshooting: a denied command names OpenCode\'s message and opencode.json', () => {
+    const denied = plain(section(md('troubleshooting').markdown, /^A command was denied$/));
+    expect(denied).toContain('OpenCode');
+    expect(denied).toContain('prevents you from using this specific tool call');
+    expect(denied).toContain('opencode.json');
   });
 
   it('files it says are edited / refused / asked about are so', () => {
