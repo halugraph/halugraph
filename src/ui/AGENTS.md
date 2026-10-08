@@ -122,6 +122,15 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   mode only; one `li[data-row]` per missing row, `data-row` = `node` / `git` / `python` / `agent`),
   `welcome-install-footer` (an installed copy's release and update setting), `status-stopped` (after File → Stop
   halugraph…, in place of `Reconnecting…`; the command id is `file.stopHalugraph`).
+* **Main area** (spec §7.1): an empty main area (its last tab closed or dragged away) keeps its group and shows
+  `[data-testid="main-area-placeholder"]` (`role="group"`, name *Nothing open*) over the whole group — its tab strip
+  (`.dv-tabs-and-actions-container`) is hidden until a tab arrives; its commands are buttons named by their label
+  (*Show all commands*, *Go to graph or node type*, *Open main graph*, *New graph*, *Compile*, *Toggle terminal*,
+  *Welcome page*) with `data-command="<command id>"` and `aria-keyshortcuts`; the key shows as `<kbd>` text. Code
+  that looks for "the editor group" must accept an empty grid group (`placement.ts` `findEditorGroup`,
+  `bottomArea.ts`): dockview keeps no other group empty. `mainArea.ts` wraps three methods of dockview's component
+  (internals), so `dockview-react` is pinned exactly (`dockview` / `dockview-core` through `overrides`): upgrade
+  them only with `mainArea.test.tsx` and `e2e/main-area.spec.ts` green.
 * **Bottom panel** (auto-collapse, spec §7.1): the workbench root `[data-testid="workbench"]` carries
   `data-bottom-panel="collapsed" | "expanded"`; the bottom area's tabs (`role="tab"`) carry `aria-expanded` while
   View → Auto-collapse bottom panel is on; the View menu item is a `menuitemcheckbox` (`aria-checked`).

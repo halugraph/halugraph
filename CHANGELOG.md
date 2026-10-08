@@ -4,6 +4,21 @@
 
 ### Follow-ups after the first deployment
 
+- **The main area stays when its last tab closes, with a VS Code-style placeholder** (asked for: "when the user
+  closes the last 'main area' tab, it shouldn't collapse the area but instead have a placeholder like vscode"). Spec
+  §7.1 "The main area".
+  - Closing the last tab, dragging it into another group or onto an edge, floating it, or Shift+pressing the area
+    keeps the area in its place at its size; a reload keeps it too. Before, dockview removed the empty group and the
+    Problems group filled the middle column.
+  - The placeholder: the faint halugraph mark and the commands Show all commands, Go to graph or node type, Open main
+    graph, New graph, Compile (when there is a main graph), Toggle terminal and Welcome page, each with its key from
+    the command registry; clickable and reachable with Tab. What they open lands in the area, as does a graph or node
+    type dropped on it. The empty area hides its tab strip, as VS Code does; at small sizes the mark and the last rows
+    drop out.
+  - Layouts saved by older versions without a main area get one back above the bottom group at its default height.
+  - `dockview-react` is pinned to 8.3.1, and `dockview` / `dockview-core` through `overrides`: the area wraps three
+    of dockview's methods (`src/ui/layout/mainArea.ts`).
+
 - **Fix: Ctrl+Shift+C copies in a terminal running Claude Code** (reported: "in the terminal ctrl+shift+c doesn't
   copy. +v pastes"). The shell was never the problem; programs that take the mouse were. Claude Code's full-screen
   view (which it chooses by itself) tracks every mouse move and copies its own selection on select with OSC 52,

@@ -75,11 +75,14 @@ function groupOf(node: GridNode): { id: string; views: string[] } | null {
 
 const visible = (node: GridNode) => node.visible !== false;
 
-/** Whether any visible leaf under `node` holds an editor. */
+/**
+ * Whether any visible leaf under `node` is the editor area: holds an editor, or is empty — the main area showing its
+ * placeholder after its last tab closed (`mainArea.ts`: dockview keeps no other group empty).
+ */
 function hasEditor(node: GridNode): boolean {
   if (!visible(node)) return false;
   const g = groupOf(node);
-  if (g) return g.views.some((v) => bottomPanelKind(v) === 'editor');
+  if (g) return g.views.length === 0 || g.views.some((v) => bottomPanelKind(v) === 'editor');
   return (childrenOf(node) ?? []).some(hasEditor);
 }
 
@@ -99,6 +102,7 @@ function areaGroups(node: GridNode, orientation: Orientation): string[] | null {
       groups.push(g);
     }
   }
+  if (groups.some((g) => g.views.length === 0)) return null; // the empty main area is never part of it
   const views = groups.flatMap((g) => g.views);
   if (views.some((v) => bottomPanelKind(v) === 'editor')) return null;
   if (!views.some((v) => bottomPanelKind(v) === 'bottom')) return null;
@@ -127,8 +131,9 @@ function search(node: GridNode, orientation: Orientation, path: number[]): Botto
 
 /**
  * The bottom area of a serialized grid: the first node (depth first, outermost split first) that sits below an
- * editor in a vertical split and is a group or a row of groups side by side with at least one bottom panel and no
- * editor. Null when there is none (all editors closed, the bottom panels moved elsewhere) or the grid is malformed.
+ * editor (or the empty main area) in a vertical split and is a group or a row of groups side by side with at least
+ * one bottom panel and no editor. Null when there is none (no editor area above, the bottom panels moved elsewhere)
+ * or the grid is malformed.
  */
 export function findBottomArea(grid: unknown): BottomArea | null {
   if (!isObject(grid)) return null;

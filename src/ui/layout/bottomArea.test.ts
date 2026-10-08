@@ -51,13 +51,20 @@ describe('findBottomArea', () => {
     expect(findBottomArea(g)?.groupIds).toEqual(['b']);
   });
 
-  it('none when no editor is above (all editors closed), or the group holds an editor', () => {
+  it('none when no editor area is above (the Inspector is), or the group holds an editor', () => {
     const noEditor = grid('HORIZONTAL', branch(740, leaf('l', ['explorer'], 260), branch(690, leaf('i', ['inspector'], 400), leaf('b', ['problems'], 340))));
     expect(findBottomArea(noEditor)).toBeNull();
     const withEditor = grid('VERTICAL', branch(1000, leaf('e', ['welcome'], 500), leaf('b', ['problems', 'graph:main'], 240)));
     expect(findBottomArea(withEditor)).toBeNull();
     const aboveEditors = grid('VERTICAL', branch(1000, leaf('b', ['problems'], 240), leaf('e', ['welcome'], 500)));
     expect(findBottomArea(aboveEditors)).toBeNull();
+  });
+
+  it('an empty main area (its placeholder, every tab closed) counts as the editor area above; an empty group is never part of the bottom row', () => {
+    const empty = grid('HORIZONTAL', branch(740, leaf('l', ['explorer'], 260), branch(690, leaf('e', [], 420), leaf('b', ['problems', 'terminal:t1'], 320))));
+    expect(findBottomArea(empty)).toEqual({ path: [1, 1], groupIds: ['b'], height: 320 });
+    const rowWithEmpty = grid('VERTICAL', branch(1000, leaf('e', ['welcome'], 500), branch(300, leaf('p', ['problems'], 345), leaf('x', [], 345))));
+    expect(findBottomArea(rowWithEmpty)).toBeNull();
   });
 
   it('none for a group under the editors without a bottom panel (the Inspector moved there)', () => {

@@ -4,6 +4,8 @@
  * Installs the bottom panel's auto-collapse (`bottomPanel.ts`): a collapsed bottom area is saved at its expanded
  * height, and its tab strip looks unselected. The bottom area's strip shows the pin at its far right
  * (`BottomPanelPin`, dockview's right header-actions slot; a module-level component, so the prop stays stable).
+ * The main area never collapses (`mainArea.ts`): an empty one shows its placeholder (`MainAreaPlaceholder`, dockview's
+ * watermark of an empty group) without a tab strip.
  */
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
@@ -12,7 +14,9 @@ import { useUi } from '../state/ui';
 import { attachDockApi, installDocSync, noteActivePanel, noteRemovedPanel } from '../state/workbench';
 import { installTerminals, closeTerminal } from '../terminal/terminals';
 import { dockviewTheme } from '../theme';
-import { dockComponents, tabComponents, Watermark } from './panels';
+import { dockComponents, tabComponents } from './panels';
+import { installMainArea } from './mainArea';
+import { MainAreaWatermark } from './MainAreaPlaceholder';
 import { restoreLayout, writeLayout } from './persistence';
 import { parseTerminalPanelId } from './panelIds';
 import { ensurePanelRenderer } from './placement';
@@ -66,6 +70,7 @@ export const Workbench = memo(function Workbench() {
   const onReady = useCallback((event: DockviewReadyEvent) => {
     const api: DockviewApi = event.api;
     restoreLayout(api);
+    const offMainArea = installMainArea(api);
     for (const p of api.panels) ensurePanelRenderer(p);
     const bottom = installBottomPanel(api, rootRef.current ?? document.body);
 
@@ -100,6 +105,7 @@ export const Workbench = memo(function Workbench() {
       window.removeEventListener('pagehide', flush);
       flush();
       bottom.dispose();
+      offMainArea();
       for (const s of subs) s.dispose();
       offDocSync();
       offTerminals();
@@ -123,7 +129,7 @@ export const Workbench = memo(function Workbench() {
         theme={theme}
         components={dockComponents}
         tabComponents={tabComponents}
-        watermarkComponent={Watermark}
+        watermarkComponent={MainAreaWatermark}
         onReady={onReady}
         noPanelsOverlay="watermark"
         getTabContextMenuItems={getTabContextMenuItems}

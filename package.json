@@ -47,7 +47,7 @@
     "@xterm/xterm": "6.0.0",
     "@xyflow/react": "^12.12.0",
     "chokidar": "^5.0.0",
-    "dockview-react": "^8.3.1",
+    "dockview-react": "8.3.1",
     "express": "^5.2.1",
     "mime-types": "^3.0.2",
     "react": "^19.3.0",
@@ -82,5 +82,9 @@
   },
   "optionalDependencies": {
     "@lydell/node-pty": "1.2.0-beta.15"
+  },
+  "overrides": {
+    "dockview": "8.3.1",
+    "dockview-core": "8.3.1"
   }
 }

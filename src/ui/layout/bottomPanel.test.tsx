@@ -346,9 +346,16 @@ describe('with auto-collapse on', () => {
     for (const t of tabs()) expect(t).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('nothing collapses without a bottom area (all editors closed) or while a group is maximized', async () => {
+  it('an empty main area (its last tab closed) keeps the bottom area under it; nothing collapses without a bottom area or while a group is maximized', async () => {
     await ready();
     act(() => api().getPanel('welcome')!.api.close());
+    await click(document.querySelector('[data-tour="explorer"]')!);
+    expect(useBottomPanel.getState().collapsed).toBe(true); // the placeholder is the main area above it
+    act(() => workbench.resetLayout());
+    // the bottom panels moved into the right column: no bottom area
+    act(() => {
+      for (const id of ['problems', 'agent', 'compiles', 'history']) api().getPanel(id)!.api.moveTo({ group: api().getPanel('inspector')!.group });
+    });
     await click(document.querySelector('[data-tour="explorer"]')!);
     expect(useBottomPanel.getState().collapsed).toBe(false);
     act(() => workbench.resetLayout());
@@ -467,6 +474,10 @@ describe('the pin at the far right of the bottom strip (Visual Studio: pinned = 
     expect(history()).not.toBe(bottom());
     expect(bottom().element).toContainElement(pin());
     await act(async () => api().getPanel('welcome')!.api.close());
+    expect(bottom().element).toContainElement(pin()); // an empty main area still has the bottom area under it
+    await act(async () => {
+      for (const id of ['problems', 'agent', 'compiles', 'history']) api().getPanel(id)!.api.moveTo({ group: api().getPanel('inspector')!.group });
+    });
     expect(pins()).toHaveLength(0);
     expect(useBottomPanel.getState().pinGroup).toBeNull();
     act(() => workbench.resetLayout());

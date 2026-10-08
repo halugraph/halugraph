@@ -312,6 +312,30 @@ const SCENES = [
       await s.panelShot('inspector', 'inspector-nothing');
     },
   },
+  // ---- spec §7.1: the main area never collapses — its last tab closed, it keeps its place and shows the placeholder
+  // (the faint mark, commands with their keys) without a tab strip; a focused command; compact in a small window
+  {
+    name: 'main-area-empty',
+    async run(s) {
+      await s.open();
+      await s.page.getByRole('button', { name: 'Close Welcome', exact: true }).click();
+      const placeholder = s.page.getByTestId('main-area-placeholder');
+      await placeholder.waitFor();
+      await s.settle(300);
+      await s.shot();
+      await placeholder.getByRole('button', { name: 'Go to graph or node type' }).focus();
+      await s.page.keyboard.press('Shift+Tab');
+      await s.page.keyboard.press('Tab');
+      await placeholder.getByRole('button', { name: 'New graph' }).hover();
+      await s.settle(200);
+      await s.elementShot(placeholder, 'placeholder');
+      for (const [w, h] of [[900, 560], [760, 480]]) {
+        await s.page.setViewportSize({ width: w, height: h });
+        await s.settle(400);
+        await s.shot(`${w}x${h}`);
+      }
+    },
+  },
   // ---- (OpenCode, spec §11.6) the launcher with the three fake CLIs: OpenCode without a model (its hints, the
   // model note, the status bar menu, the launch without the first prompt and its 25 s hint), then with one
   {
@@ -1495,6 +1519,12 @@ function makeScene({ page, hlgp, world, dir, index, name, errors, written }) {
     async shot(label) {
       const file = join(dir, `${String(index).padStart(2, '0')}-${name}${label ? `-${label}` : ''}.png`);
       await page.screenshot({ path: file, animations: 'disabled', caret: 'hide' });
+      written.push(file);
+    },
+    /** Just one element (`<nn>-<name>-<label>.png`). */
+    async elementShot(locator, label) {
+      const file = join(dir, `${String(index).padStart(2, '0')}-${name}-${label}.png`);
+      await locator.screenshot({ path: file, animations: 'disabled', caret: 'hide' });
       written.push(file);
     },
     /** Just one panel (its dock group, with the tab strip). */

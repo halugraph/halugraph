@@ -101,6 +101,14 @@ export function noteActivePanel(panel: IDockviewPanel | undefined): void {
   if (ed?.kind === 'graph' && useStore.getState().activeGraph !== ed.name) useStore.getState().setActiveGraph(ed.name);
 }
 
+/**
+ * Open the next editors in the group `groupId`: the main area's placeholder (spec §7.1) calls it before its commands
+ * run and when it is clicked or focused, so what it opens fills that (empty) area.
+ */
+export function preferEditorGroup(groupId: string): void {
+  lastEditorGroupId = groupId;
+}
+
 /** A graph editor tab closed: clear activeGraph if it pointed at a graph that no longer has a tab. */
 export function noteRemovedPanel(panel: IDockviewPanel): void {
   const ed = parseEditorId(panel.id);

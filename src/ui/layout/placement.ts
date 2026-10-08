@@ -3,6 +3,8 @@
  * for re-adding a closed panel to its zone or opening an editor in the editor area.
  */
 import type { AddPanelOptions, DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-react';
+import { bottomPanelKind } from './bottomArea';
+import { findMainAreaGroup } from './mainArea';
 import {
   PANEL_IDS,
   PANEL_META,
@@ -11,6 +13,7 @@ import {
   editorId,
   editorTitle,
   isEditorAreaId,
+  isPanelId,
   isTerminalPanelId,
   parseTerminalPanelId,
   terminalPanelId,
@@ -162,18 +165,51 @@ function panelInZone(api: DockviewApi, zone: Zone): IDockviewPanel | undefined {
   return undefined;
 }
 
+/** An empty group in the grid: the main area showing its placeholder (`mainArea.ts`; dockview keeps no other group empty). */
+const isEmptyGridGroup = (g: DockviewGroupPanel) => g.panels.length === 0 && g.api.location.type === 'grid';
+
 /**
- * The group editors open in: the group of the most recently focused editor (if it still exists),
- * else the group of any open editor / the welcome page.
+ * The group editors open in: the group of the most recently focused editor (if it still holds an editor, or is the
+ * empty main area), else the group of the active editor, else the main area (`findMainAreaGroup`: a group of
+ * editors, else the empty main area with its placeholder, else any group holding an editor).
  */
 export function findEditorGroup(api: DockviewApi, preferredGroupId?: string | null): DockviewGroupPanel | undefined {
   if (preferredGroupId) {
     const g = api.groups.find((x) => x.id === preferredGroupId);
-    if (g && g.panels.some((p) => isEditorAreaId(p.id))) return g;
+    if (g && (g.panels.some((p) => isEditorAreaId(p.id)) || isEmptyGridGroup(g))) return g;
   }
   const active = api.activePanel;
   if (active && isEditorAreaId(active.id)) return active.group;
-  return api.panels.find((p) => isEditorAreaId(p.id))?.group;
+  return findMainAreaGroup(api) ?? api.panels.find((p) => isEditorAreaId(p.id))?.group;
+}
+
+/**
+ * Give a layout without a main area one (spec §7.1: the main area never collapses): an empty group — its
+ * placeholder — above the bottom group (which keeps the default bottom height), else right of the left column,
+ * else left of the right column. Layouts saved by older versions after the last editor closed have none. A tab-less
+ * floating group goes first: the main area floated by a build that let Shift+press on its empty tab strip float it
+ * (the main area then comes back to the grid here).
+ * Returns the main area's group (undefined only for a dock without any group).
+ */
+export function ensureMainArea(api: DockviewApi): DockviewGroupPanel | undefined {
+  for (const g of [...api.groups]) if (g.panels.length === 0 && g.api.location.type === 'floating') api.removeGroup(g);
+  const existing = findMainAreaGroup(api);
+  if (existing) return existing;
+  const grid = api.groups.filter((g) => g.api.location.type === 'grid');
+  const bottom = grid.find((g) => g.panels.some((p) => bottomPanelKind(p.id) === 'bottom'));
+  if (bottom) {
+    const total = bottom.height;
+    const below = defaultBottomHeight(api.height);
+    const main = api.addGroup({ referenceGroup: bottom, direction: 'above', skipSetActive: true });
+    // sized afterwards: dockview 8.3.1 reads `initialWidth`, not `initialHeight`, for a group added above one in a column
+    if (total > below + BOTTOM_HEIGHT.floor) bottom.api.setSize({ height: below });
+    return main;
+  }
+  const left = panelInZone(api, 'left');
+  if (left?.group && left.group.api.location.type === 'grid') return api.addGroup({ referenceGroup: left.group, direction: 'right', skipSetActive: true });
+  const right = grid.find((g) => g.panels.some((p) => isPanelId(p.id) && (PANEL_META[p.id].zone === 'right' || PANEL_META[p.id].zone === 'rightBottom')));
+  if (right) return api.addGroup({ referenceGroup: right, direction: 'left', skipSetActive: true });
+  return grid[0] ? api.addGroup({ referenceGroup: grid[0], direction: 'right', skipSetActive: true }) : undefined;
 }
 
 /** Position for a new editor when no editor group exists: next to the side panels. */
@@ -189,6 +225,12 @@ function editorFallbackPosition(api: DockviewApi): Position | undefined {
 
 /** Position for (re-)adding a panel of `zone`. */
 export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: string | null): { position?: Position; size?: { initialWidth?: number; initialHeight?: number } } {
+  if (zone === 'center') {
+    // the group editors open in (the last focused one, the empty main area its placeholder made preferred …) comes
+    // before wherever the Welcome page sits
+    const editors = findEditorGroup(api, preferredGroupId);
+    if (editors) return { position: { referenceGroup: editors, direction: 'within' } };
+  }
   const same = panelInZone(api, zone);
   if (same) return { position: { referencePanel: same.id, direction: 'within' } };
   const editors = findEditorGroup(api, preferredGroupId);

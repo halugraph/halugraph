@@ -34,9 +34,11 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 
 ## Dependencies
 
-* **Runtime npm packages** (`package.json` `dependencies`, bundled into `dist/` by `npm run build`): express 5,
-  ws, chokidar, yaml, mime-types 3 (server; the lookup express already uses, explicit so that published sites get
-  the preview's content types, spec §13.13 — no new package); React 19, MUI 9 (+ emotion), dockview-react, @xyflow/react, zustand, CodeMirror 6
+* **Runtime npm packages** (`package.json` `dependencies`, bundled into `dist/` by `npm run build`): express 5, ws,
+  chokidar, yaml, mime-types 3 (server; the lookup express already uses, explicit so that published sites get the
+  preview's content types, spec §13.13 — no new package); React 19, MUI 9 (+ emotion), dockview-react (pinned
+  exactly to 8.3.1, its `dockview` / `dockview-core` too through `overrides`: `src/ui/layout/mainArea.ts` relies on
+  their internals — upgrade the three together, only with that module's tests), @xyflow/react, zustand, CodeMirror 6
   (+ @uiw/react-codemirror, lang-markdown, lang-yaml), xterm.js 6 + addons, react-markdown + remark-gfm (UI).
 * **Optional:** `@lydell/node-pty` (terminals; else `node-pty`, else the python helper — spec §11).
 * **Agent side, no dependencies:** `templates/project/tools/cmd/halugraph-client` (python stdlib) and the MCP relay

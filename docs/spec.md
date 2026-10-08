@@ -2357,6 +2357,40 @@ show while any status is `busy` or a compile is queued/running. They never block
   the tutorial and launcher keys per user (`scopedKey`, `src/ui/state/storageScope.ts`; §13.6 item 2); every
   key in `src/ui` has a recorded decision (a test fails on a new key without one).
 
+**The main area** (a follow-up after M7, VS Code's editor area: `src/ui/layout/mainArea.ts`,
+`MainAreaPlaceholder.tsx`, `placement.ts`) — where graphs, node types, docs and the Welcome page open:
+
+* **It never collapses.** When its last tab closes (×, middle-click, Close / Close Others / Close All, a doc deleted
+  or renamed) or leaves it (dragged into another group, or onto an edge — the drop target is split as for any tab —,
+  or Float), its dockview group stays where it was, at its size (except that dockview evens out the columns' widths
+  when a column is added at or removed from the window's outer level — a tab dropped onto the window's edge, a side
+  column closed —, as it always does), and the side columns and the bottom panel do not move; a maximized main area
+  is restored first. Shift+press on its tab strip (dockview's gesture to float a whole group) floats its tabs as one
+  new floating group and the area stays; an empty main area never floats. A split of the main area (another group of
+  editors) and groups of tool panels still close when emptied; a main area left with a tool panel dragged into it
+  stays the main area. (dockview removes a group whose last panel leaves and has no veto: `installMainArea` wraps
+  its `removePanel`, `moveGroupOrPanel` and `addFloatingGroup` and, only for the main area's last panel or the main
+  group itself, asks it to keep the group. These are dockview internals: `dockview-react` is pinned exactly,
+  `dockview` / `dockview-core` through npm `overrides`.)
+* **The placeholder** (`data-testid="main-area-placeholder"`, dockview's watermark of an empty group, `role="group"`
+  named *Nothing open*) fills the whole area: like VS Code's empty editor area it has no tab strip (dockview's
+  `group.header.hidden`, only while the main area is empty; the group is laid out again at once). The first tab
+  brings the strip back; the group does not move and its content sits below the strip as before. It shows the
+  halugraph mark, faint, and *Show all commands* (Ctrl+Shift+P), *Go to graph or node type* (Ctrl+P), *Open main
+  graph*, *New graph* (Ctrl+N), *Compile* (F5; only with a main graph), *Toggle terminal* (`` Ctrl+` ``) and
+  *Welcome page* — each only while its command is registered, visible and enabled, with its first key binding from
+  the command registry (`data-command`, `aria-keyshortcuts`). Buttons in the tab order (click, Enter, Space); the
+  theme's editor colours, dark and light. In a small area it shrinks and then hides the mark, drops the keys below
+  280 px of width and the last commands when short: nothing overflows.
+* **Filling it again:** a graph, node type, docs page or the Welcome page opened from anywhere goes into the empty main
+  area (its commands, a click or the focus in it make it the group editors open in); a graph or node type dragged from
+  the Explorer onto it opens there; a tab dragged onto it lands there.
+* **Saved** with the layout as an empty group (`views: []`; dockview adds `hideHeader`, recomputed on load) and restored
+  in its place after a reload. A layout saved by an older version without a main area gets an empty one: above the
+  bottom group (which keeps the default bottom height), else right of the left column. A tab-less floating group (the
+  main area floated by a build that let Shift+press float it) is dropped on load and the main area comes back to the
+  grid. `halugraph.layout.v1` and its format are unchanged.
+
 **The bottom panel** (a follow-up after M7: `src/ui/layout/placement.ts`, `bottomArea.ts`, `autoCollapse.ts`,
 `bottomPanel.ts`):
 
@@ -2378,7 +2412,8 @@ show while any status is `busy` or a compile is queued/running. They never block
   that shows one of its panels (`workbench.showPanel`, `` Ctrl+` ``, Ctrl+Shift+M, Ctrl+Shift+Y, a panel of it
   becoming active) and on focus moving into it (Tab) — always to its last expanded height, never the strip's. A
   page starts collapsed while the setting is on; turning it off expands at once; Reset layout gives the default
-  height, expanded. Nothing collapses without a bottom area (all editors closed) or while a group is maximized.
+  height, expanded. Nothing collapses without a bottom area (its panels moved elsewhere) or while a group is maximized;
+  an empty main area (its placeholder) counts as the editor area above it.
 * **The pin** (`layout/BottomPanelPin.tsx`, dockview's right header-actions slot): a pushpin at the far right of
   the bottom area's tab strip — on its rightmost group only (`pinGroupOf`; `useBottomPanel` `pinGroup`), never on
   an editor group or a side bar, and also while the area is collapsed. Visual Studio's semantics: **pinned** (the

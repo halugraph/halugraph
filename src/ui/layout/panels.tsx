@@ -5,8 +5,8 @@
  * To replace a panel, edit its file under panels/ or editors/ — the registry stays as is.
  */
 import type { ComponentType, FunctionComponent, ReactNode } from 'react';
-import { Box, Typography } from '@mui/material';
-import type { IDockviewPanelHeaderProps, IDockviewPanelProps, IWatermarkPanelProps } from 'dockview-react';
+import { Box } from '@mui/material';
+import type { IDockviewPanelHeaderProps, IDockviewPanelProps } from 'dockview-react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { GraphEditor } from '../editors/graph/GraphEditor';
 import { NodeTypeEditor } from '../editors/nodetype/NodeTypeEditor';
@@ -20,8 +20,8 @@ import { Library } from '../panels/Library';
 import { PreviewPanel } from '../panels/PreviewPanel';
 import { Problems } from '../panels/Problems';
 import { WelcomePanel } from '../panels/WelcomePanel';
-import { formatKeybinding } from '../commands/registry';
 import { TerminalPanel, TerminalTab } from '../terminal/TerminalPanel';
+import { MAIN_KEEPER_COMPONENT } from './mainArea';
 import { PANEL_IDS, PANEL_META, TERMINAL_COMPONENT, type PanelId } from './panelIds';
 import { EditorTab, PanelTab } from './tabs';
 
@@ -97,6 +97,8 @@ export const dockComponents: Record<string, FunctionComponent<IDockviewPanelProp
       <TerminalPanel sessionId={str(params?.id) || null} />
     </PanelFrame>
   ),
+  // the keeper that holds the main area's group for one dockview call (`mainArea.ts`): never on screen
+  [MAIN_KEEPER_COMPONENT]: () => null,
 };
 
 /** dockview `tabComponents` prop. */
@@ -105,41 +107,3 @@ export const tabComponents: Record<string, FunctionComponent<IDockviewPanelHeade
   panel: PanelTab,
   [TERMINAL_COMPONENT]: TerminalTab,
 };
-
-const hints: Array<[string, string]> = [
-  ['Command palette', 'Ctrl+Shift+P'],
-  ['Go to graph or node type', 'Ctrl+P'],
-  ['New graph', 'Ctrl+N'],
-  ['Save', 'Ctrl+S'],
-  ['Compile', 'F5'],
-  ['Keyboard shortcuts', 'Ctrl+/'],
-];
-
-/** Shown in an empty editor area (like VS Code's empty editor). */
-export function Watermark(_props: IWatermarkPanelProps) {
-  return (
-    <Box
-      sx={{
-        height: '100%',
-        display: 'grid',
-        placeItems: 'center',
-        bgcolor: 'hlg.editor',
-        color: 'text.secondary',
-        userSelect: 'none',
-      }}
-    >
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'auto auto', columnGap: 3, rowGap: 1, alignItems: 'center', opacity: 0.85 }}>
-        {hints.map(([label, keys]) => (
-          <Box key={label} sx={{ display: 'contents' }}>
-            <Typography variant="body2" sx={{ textAlign: 'right' }}>
-              {label}
-            </Typography>
-            <Typography variant="body2" component="kbd" sx={{ fontFamily: 'inherit', color: 'text.primary' }}>
-              {formatKeybinding(keys)}
-            </Typography>
-          </Box>
-        ))}
-      </Box>
-    </Box>
-  );
-}

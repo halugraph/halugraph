@@ -23,6 +23,17 @@ or float it. Close tool panels with a middle-click (or right-click the tab) and 
 the **View** menu. **View → Reset layout** restores the default arrangement; your layout is
 remembered in the browser.
 
+The middle area — where graphs, node types, the documentation and the Welcome page open — never
+disappears, like the editor area of VS Code. Close its last tab (or drag that tab somewhere else) and the
+area stays where it was and shows, without a row of tabs, the faint halugraph mark with a few commands and
+their keys: **Show all commands** (`Ctrl+Shift+P`), **Go to graph or node type** (`Ctrl+P`), **Open main
+graph**, **New graph** (`Ctrl+N`), **Compile** (`F5`), **Toggle terminal** (`` Ctrl+` ``) and **Welcome
+page**. Click one, or reach it with `Tab` and press `Enter`: what it opens fills the area again (so does
+whatever you open next after clicking into the area). You can also drag a graph or a node type from the
+Explorer onto it, or a tab back into it. It keeps its size, except that the columns share the window's
+width anew whenever a column is added at the window's outer edge or one disappears there (a tab dropped onto
+the edge of the window, a side column closed) — as they always do. It is still there after a reload.
+
 The bottom area (Problems, Agent, Compiles, History and your terminals) starts tall enough for about
 15 lines of terminal. Want more room for the canvas? Turn on **View → Auto-collapse bottom panel**: the
 bottom area then shrinks to its row of tabs while you work in the graph, an editor or the side panels.
