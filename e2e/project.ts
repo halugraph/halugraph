@@ -26,6 +26,10 @@
  * launcher's model check read its config and `auth.json` there (on Windows they would otherwise use the developer's
  * `USERPROFILE`, which `HOME` does not replace). So a real `opencode` reached by mistake talks to no model, and the
  * launcher sees "no model set up" until a test writes `<XDG_DATA_HOME>/opencode/auth.json` (`opencodeAuthPath`).
+ * *(plugins, spec §9.1)* And with the Claude Code guards (`withClaudeGuards` of src/cloud/testing/claudeGuards.ts: no
+ * `ANTHROPIC_*`, `CLAUDE_*`, `CLAUDECODE`, Bedrock / Vertex / Foundry variable of the developer's — nor of a Claude Code
+ * the run itself is in —, no self-update): a real `claude` reached by mistake finds no sign-in, and a test that runs the
+ * real one on purpose (claude-plugins-tui.spec.ts) sets its fake base URL and dummy key in `env`, after the guards.
  *
  * *(M6)* `restart()` stops the server and starts it again on the same project, world, arguments and
  * environment — on the same port and preview port when they are free (an open page reconnects by itself),
@@ -38,6 +42,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withClaudeGuards } from '../src/cloud/testing/claudeGuards';
 import { withOpencodeGuards } from '../src/cloud/testing/opencodeGuards';
 import { forceKill, pythonCommand, removeTreeSync, spawnNodeWatched } from '../src/server/testSpawn';
 import type { AgentCli } from '../src/shared/types';
@@ -421,8 +426,13 @@ export interface StartProjectOptions {
   startTimeoutMs?: number;
   /** *(M5)* Folders put first on the server's PATH (and so on its terminals' PATH). */
   extraPath?: string[];
-  /** *(M5)* Extra environment variables for the server. */
+  /** *(M5)* Extra environment variables for the server (set after the guards of `worldEnv`). */
   env?: Record<string, string>;
+  /**
+   * *(plugins)* The environment the world is built from (default `process.env`): a test that runs a real agent CLI on
+   * purpose gives an allow list instead (claude-plugins-tui.spec.ts: templates/claudeTestEnv.ts).
+   */
+  baseEnv?: NodeJS.ProcessEnv;
   /** *(M5)* Fake `claude` / `codex` / *(OpenCode)* `opencode` CLIs for the agent launcher (see the module header). */
   fakeAgents?: FakeAgentsOptions;
   /** The leftover ledger and the test's title (see `LaunchOptions`). */
@@ -482,11 +492,12 @@ export function opencodeAuthPath(base: string): string {
 /**
  * The environment of a test server in the world `base` (see the module header): `baseEnv` with its own
  * `HALUGRAPH_HOME`, git configuration (`<base>/gitconfig`) and `HOME`, the XDG folders inside the world, the
- * OpenCode guards (no `*_API_KEY`, no `OPENCODE_*` of the developer's), `HALUGRAPH_NO_UPDATE=1`, and none of
- * `STRIPPED_VARS` (`BROWSER` among them: the servers start with `--no-open`).
+ * OpenCode guards (no `*_API_KEY`, no `OPENCODE_*` of the developer's), *(plugins)* the Claude Code guards (no
+ * `ANTHROPIC_*`, `CLAUDE_*`, `CLAUDECODE` …), `HALUGRAPH_NO_UPDATE=1`, and none of `STRIPPED_VARS` (`BROWSER` among
+ * them: the servers start with `--no-open`).
  */
 export function worldEnv(base: string, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = withOpencodeGuards({
+  const env: NodeJS.ProcessEnv = withClaudeGuards(withOpencodeGuards({
     ...baseEnv,
     HALUGRAPH_HOME: join(base, 'home'),
     // (installers, spec §14.10) no automatic update check in any test world (a checkout never updates anyway)
@@ -496,7 +507,7 @@ export function worldEnv(base: string, baseEnv: NodeJS.ProcessEnv = process.env)
     GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()),
     HOME: base,
     ...worldXdg(base),
-  });
+  }));
   for (const k of STRIPPED_VARS) delete env[k];
   return env;
 }
@@ -507,7 +518,7 @@ export async function startProject(opts: StartProjectOptions): Promise<HlgProjec
   const root = join(base, 'e2e project ✨');
   const name = opts.name ?? 'E2E Project ✨';
   writeFileSync(join(base, 'gitconfig'), '');
-  const env = worldEnv(base);
+  const env = worldEnv(base, opts.baseEnv);
   Object.assign(env, withPath(env, opts.extraPath ?? []), opts.env ?? {});
   let fakeAgents: FakeAgents | undefined;
   if (opts.fakeAgents) {

@@ -4,6 +4,39 @@
 
 ### Follow-ups after the first deployment
 
+- **Template plugins and halugraph's own skills** (asked for: "can you also pre-setup relevant plugins in the
+  template's .claude/settings.json? like frontend-design and others related to multimedia art"; the owner: "our own
+  skills but also example-skills"). New projects only; spec §2, §2.1, §5, §8, §11, A.3.
+  - **Plugins:** `.claude/settings.json` turns on Claude Code's `frontend-design` (official marketplace) and
+    Anthropic's `example-skills` (the `anthropics/skills` marketplace, declared in `extraKnownMarketplaces`).
+    halugraph's terminals set `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1`, so the first session in a new (untrusted) folder
+    already loads them (measured with Claude Code 2.1.294). The image does not carry them yet.
+  - **Eight halugraph skills** for Claude Code, OpenCode (`.claude/skills/`) and Codex (`.codex/skills/`, the same
+    bytes): `hlg-web-audio`, `hlg-audio-reactive`, `hlg-shaders`, `hlg-three`, `hlg-generative-art`,
+    `hlg-web-midi`, `hlg-capture`, `hlg-render-performance` (about 61 KB; every TypeScript snippet type-checks, and
+    the scheduler, band, quality, recording and colour helpers run in the tests).
+  - **Bounds:** `process/compile.md` gains §8 *Skills* (which skill for which module, one deliverable, no CDN, no
+    global / Python installs or browser downloads, the artist's look, the graph is the brief, testing is Step 11's,
+    no generated pictures or model calls; the example skills' role: algorithmic-art and canvas-design give ideas only,
+    webapp-testing is replaced by Step 11, brand-guidelines never applies). The settings deny global npm installs,
+    browser downloads, pip / uv / pipx, another agent's print mode (`claude -p`, `codex exec` / `codex e`,
+    `opencode run`) and reading the example skills' own files (36 deny rules, measured: refused at once, also in
+    auto mode; the allow list is unchanged).
+  - **Build check:** after a succeeded compile, the build's `index.html` and CSS are scanned for scripts,
+    stylesheets, fonts and files loaded from another site (`<script src>`, import maps, inline module imports,
+    `<link>`, `@import`, `url()`, `image-set()`, `<base href>`); each adds an `external-load` warning (at most 20
+    plus one). Linear time, bounded reading (256 KiB per file, 512 KiB in all).
+  - **Save never commits Claude Code's personal files** (`.claude/settings.local.json`, `CLAUDE.local.md`): their
+    content stays out of every commit, also in older projects (the server adds them to `.git/info/exclude`), while
+    a `git rm --cached` of one is committed. A nested project (inside a bigger repository) now commits through a
+    temporary index while holding the repository's index lock, so a concurrent commit is refused instead of lost;
+    a lock is never removed automatically (a save that cannot get it names the file and who holds it).
+  - **Tests** never reach a model or the user's accounts: the real `claude` runs against a fake API with an
+    environment built from an allow list, a scratch home and tool folders, recording stand-ins for the denied
+    programs, and an empty network namespace (bwrap) on Linux. Codex and OpenCode listing checks ran with scratch
+    installs; no Windows run. Still to do: one real-model compile by the owner before release; the image seed
+    (commit B) waits for the owner's licence decision; OpenCode deny rules as a follow-up.
+
 - **Agent manual: AGENTS.md is the loop plus an index; client table and per-agent notes in process/** (asked for:
   "maybe split out agents.md to more md files and use it as an index?"). New projects only; spec §2.3.
   - `AGENTS.md` goes from 19,569 to 15,015 bytes (budget 15,500). It keeps the whole compile loop and every

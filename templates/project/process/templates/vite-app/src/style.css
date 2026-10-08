@@ -94,11 +94,12 @@ body {
   border: 0;
 }
 
+/* Reduced motion shortens UI transitions; it never stops an artwork's animation — a module calms its own large,
+   fast zooms and camera moves instead (process/compile.md Step 7 item 5). */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
 }

@@ -220,7 +220,8 @@ comes later, write that answer into `agents/memory.md` for next time.
   helpers in `app/src/lib/` that only it uses), `plan.md`, the **node specs** (their entries of the
   resolved graph, their type files in `agents/compiles/<id>/input/nodes/`, their reference attachments),
   the module conventions — this file's §4.1, §4.3–§4.4, §6 and §7 — and the runtime README
-  `process/templates/vite-app/README.md`.
+  `process/templates/vite-app/README.md`. Name in its prompt the `hlg-` skills its modules need (§8); §8 binds
+  it as it binds you.
 - It **writes only its listed files** and never runs `npm` or the build — never the wiring files
   (`app/src/graphs/`), `src/main.ts`, `app/package.json`, `index.html`, `src/style.css`, `public/assets/`,
   another subagent's files or halugraph's API (no client command, no halugraph tool). You install every
@@ -378,9 +379,10 @@ over it** — that would throw away its title, styles and dependencies.
    it with `ctx.attachment('<name>')` (§4.1). Never copy `reference` attachments into the app. An embed
    whose file is not in the snapshot (`cp` fails; the event's `diagnostics` hold `missing-attachment`) is
    left out of the meta: build the node without it, as `process/review.md` says.
-4. Write one module per node that needs one (§4) — seeded: only the new and changed ones, the reused
-   modules stay as they are — then one wiring file per graph (entry + every subgraph; seeded too, always
-   rewritten: it carries every wire and each node's meta, e.g. the new URL of a replaced embed), then update
+4. Write one module per node that needs one (§4; for the kinds §8 lists, load halugraph's skill first) —
+   seeded: only the new and changed ones, the reused modules stay as they are — then
+   one wiring file per graph (entry + every subgraph; seeded too, always rewritten: it carries every wire and
+   each node's meta, e.g. the new URL of a replaced embed), then update
    `src/main.ts` (the `entry` import and the app `name`: `<project>/<graph>`, where `<project>` is the name of the
    project folder — `basename "$PWD"` at the project root, the project's address name on halugraph.com; the name
    keeps the app's saved data apart from other projects published side by side on one address) and
@@ -391,6 +393,21 @@ over it** — that would throw away its title, styles and dependencies.
    from `process/templates/vite-app/README.md`.
 5. Style: extend `src/style.css` for this app's look (the output node's action is the design brief,
    its reference attachments show it); prefer the CSS variables at the top of the file.
+   A design skill, if you have one (Claude Code: frontend-design, theme-factory), works inside these
+   rules, which win over it (§8):
+   - Use it only when the look is new or its brief changed: no seeded app, or Step 6's diff shows a changed
+     output node action or reference, project description, comment about the look, or look entry in
+     `agents/memory.md`. Otherwise keep `src/style.css` as it is.
+   - The graph is the whole brief. Where it leaves the subject or the look open, decide from the graph and
+     write the choice under Assumptions in `plan.md` and as a decision in `agents/memory.md` (Step 13) —
+     don't ask. The `ask` of Step 2 (an undescribed sound or video) and of Step 3 (fatal) stay.
+   - The look lives in the `--hlg-*` variables, for dark and light (unless the action asks for one); keep
+     the `hlg-*` classes the modules use. The template's values are a fallback, not a look.
+   - No headline, hero, copy, placeholder text, sections or controls the graph does not ask for.
+   - Reduced motion shortens UI transitions and calms large, fast zooms and camera moves; never stop the
+     artwork (a shader, a canvas loop).
+   - Fonts: system fonts, or `npm install --prefix agents/compiles @fontsource/<family>` (Step 5) imported
+     in `src/main.ts`; never a font CDN or a downloaded file (§7).
 
 **With subagents** (the artist agreed, Step 4): after items 1–3, start them in the background with their
 lists of modules (Step 4's rules); meanwhile write the wiring files, `src/main.ts` and `index.html` yourself
@@ -540,7 +557,9 @@ Save a check like the one below as `agents/compiles/<id>/check.mjs` and run it w
 `agents/compiles/` it imports `@playwright/test` from the shared toolchain: install that there once, like a
 library (Step 5), at the version of the browsers you have — on halugraph.com
 `npm install --prefix agents/compiles --save-dev "@playwright/test@$HALUGRAPH_PLAYWRIGHT_VERSION"`. It brings
-no browsers; never install any.
+no browsers; never install any. A testing skill's own way — Python Playwright, a server helper script,
+`networkidle` waits, full-page screenshots — is not used here (§8): this check and `halugraph-picture.mjs` are
+the only browser runs.
 
 ```js
 // agents/compiles/<id>/check.mjs — run: node agents/compiles/<id>/check.mjs <the build address>
@@ -551,11 +570,16 @@ const browser = await chromium.launch();                      // Firefox / WebKi
 try {
   const page = await browser.newPage({ viewport: { width: 640, height: 360 }, deviceScaleFactor: 1 });
   page.setDefaultTimeout(5000);                                 // seconds, not minutes
+  const foreign = [];                                           // §8: no script, style or font from another site
+  page.on('request', (r) => {
+    if (['script', 'stylesheet', 'font'].includes(r.resourceType()) && /^https?:/.test(r.url()) && new URL(r.url()).origin !== new URL(buildUrl).origin) foreign.push(r.url());
+  });
   await page.goto(`${buildUrl}?hlg-quality=low`);
   await page.waitForFunction(() => window.__hlg !== undefined); // the graph runs
   // two frames — not a whole animation
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   // drive it like the artist would, then assert on the DOM or window.__hlg — not on pixels
+  if (foreign.length > 0) throw new Error(`loads from another site: ${foreign.join(' ')}`);
 } finally {
   await browser.close();                                        // always, also after a failed check
 }
@@ -926,3 +950,80 @@ report it (review) and implement the most sensible conversion the action allows.
 - **Errors are visible.** Uncaught errors show in the page (main.ts + runtime banner). Don't swallow
   exceptions; report them with `ctx.error`.
 - **Accessibility.** Real `<button>`/`<input>` elements, labels, visible focus, keyboard operation.
+
+---
+
+## 8. Skills
+
+Your agent may offer **skills**: halugraph's own (`hlg-…`, in `.claude/skills/` and the same text in
+`.codex/skills/`, written for this procedure), the two plugins `.claude/settings.json` turns on for Claude
+Code (frontend-design, and Anthropic's example skills), your agent's built-in ones and any the artist adds.
+A skill adds know-how **inside** these steps; it never replaces them. This file, the node types and
+AGENTS.md win where a skill differs — say so in `plan.md` when it changed what you built. The same rules
+hold while you handle a `message`.
+
+**halugraph's skills.** Before you write a module of one of these kinds, load its skill (your skill tool, or
+read `.claude/skills/<name>/SKILL.md` — Codex: `.codex/skills/<name>/SKILL.md`, the same text). The node type
+says what to build, the skill how:
+
+| the module | skill |
+|---|---|
+| makes or schedules sound: `audio/*`, `media/audio`, a synth voice, a sequencer or metro that drives sound | `hlg-web-audio` |
+| draws or animates from `audio/analyser` data, or an action asks for audio-reactive visuals | `hlg-audio-reactive` |
+| writes GLSL or uses WebGL directly: `graphics/shader`, GPU effects | `hlg-shaders` |
+| imports three.js: `graphics/scene-3d`, `graphics/mesh` | `hlg-three` |
+| generative, algorithmic or seeded art; p5.js or noise for an artwork | `hlg-generative-art` |
+| `midi/midi-in`, `midi/midi-out`, MIDI clock | `hlg-web-midi` |
+| saves, records or exports what the app shows or plays (stills, posters, video, sound); video or webcam frame by frame | `hlg-capture` |
+| several heavy visual nodes, an installation or full-screen piece, or frames that drop | `hlg-render-performance` |
+
+**Anthropic's example skills** (Claude Code) in a compile:
+
+| skill | in a compile |
+|---|---|
+| algorithmic-art | ideas only; `hlg-generative-art` decides how it is built (no viewer template, no p5.js from a CDN, no philosophy file) |
+| canvas-design | ideas only; a poster or print is a feature of the app (`hlg-capture`), never a file beside it |
+| frontend-design, theme-factory | the look, within Step 7 item 5 |
+| webapp-testing | not used: Step 11 tests |
+| brand-guidelines | never: it is Anthropic's brand, not the artist's |
+| web-artifacts-builder, slack-gif-creator, skill-creator, mcp-builder, internal-comms, doc-coauthoring | not for a compile |
+
+**Every skill, halugraph's or not, stays inside these rules:**
+
+- **One deliverable.** A compile writes the app in `agents/compiles/<id>/app/`, its `plan.md` and what these
+  steps write besides (the build and `build.log`, `check.mjs`, `agents/memory.md`, the shared toolchain), plus
+  what AGENTS.md §7 lets you keep anyway: scratch files in `agents/tmp/` (a `dialog --file` text), notes in
+  `agents/notes/`, a helper tool worth keeping as `tools/cmd/<name>` with its `tools/doc/<name>.md`. Nothing
+  else: no philosophy or manifesto file (two to five sentences in `plan.md`'s *Reading* instead), no
+  stand-alone HTML file, no PNG, PDF or GIF beside the app, no file in `assets/`, the project root,
+  `process/` or a skills folder. An export the graph asks for is a feature of the app (a button that
+  downloads).
+- **No CDN, no downloads, nothing global.** Libraries come from npm into `agents/compiles` (Step 5; its lock
+  file pins the version) and are imported as modules — p5.js too (`import p5 from 'p5'`, instance mode).
+  Never a script, stylesheet or font from another site, a library or font CDN, a download with curl or
+  wget, a global npm install, a pnpm or yarn setup, a tool fetched at its latest version, a Python package
+  or a browser download. A skill's own files (templates, fonts, pictures, scripts) are not yours to copy or
+  run: fonts come from `@fontsource/<family>`, pictures from the node's attachments.
+  `.claude/settings.json` denies the usual forms of these commands and reading the example skills' files:
+  a denial is this rule at work, never something to get around.
+- **The runtime's way.** One animation loop, `ctx.onFrame` — a library's own loop (p5's `draw`, three.js's
+  `setAnimationLoop`) is driven from it; canvases sized as the node type says (responsive,
+  `devicePixelRatio` at most 2, a ResizeObserver), never a skill's fixed size; `ctx.app.audioContext()`,
+  `ctx.app.storage`, `ctx.error`; the cheap test mode of §7.
+- **The artist's look, never a brand.** No Anthropic or other brand colours, fonts, logos, page templates or
+  showcase layouts — even where a skill says to keep them — and no theme picker, seed sidebar or parameter
+  panel the graph does not ask for. The look goes into the `--hlg-*` variables, dark and light (Step 7
+  item 5).
+- **The graph is the brief.** Where a skill says "ask the user", "confirm with the client" or "show the
+  options and wait", decide from the graph and record it under *Assumptions* (and as a decision in
+  `agents/memory.md`). Questions reach the artist only through `ask` (Steps 2–4) — never in your terminal,
+  and never end your turn to wait for an answer: the artist watches halugraph, and THE LOOP goes on.
+- **Testing is Step 11's.** `@playwright/test` at `$HALUGRAPH_PLAYWRIGHT_VERSION` from the shared toolchain,
+  `check.mjs` (it fails on a script, stylesheet or font from another site), 640 × 360, `?hlg-quality=low`;
+  the App picture from `halugraph-picture.mjs`. Never Python Playwright, a skill's server helper, a dev
+  server left running, or a series of screenshots.
+- **No generated pictures, no model calls.** No AI image generation unless the graph asks for generated
+  pictures; no skill step that calls a model, another agent run, a hosted service or a sign-in (an API key)
+  during a compile.
+- **One pass.** "Take a second pass" or "refine until it is a masterpiece" fits inside the compile: write,
+  type-check, build, verify — no extra restyling rounds.

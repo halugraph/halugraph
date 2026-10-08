@@ -1,5 +1,17 @@
 {
   "enabledMcpjsonServers": ["halugraph"],
+  "enabledPlugins": {
+    "frontend-design@claude-plugins-official": true,
+    "example-skills@anthropic-agent-skills": true
+  },
+  "extraKnownMarketplaces": {
+    "anthropic-agent-skills": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/skills"
+      }
+    }
+  },
   "env": {
     "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"
   },
@@ -62,7 +74,40 @@
     "deny": [
       "Edit(agents/compiles/*/input/**)",
       "Edit(agents/compiles/*/compile.json)",
-      "Edit(assets/**)"
+      "Edit(assets/**)",
+      "Read(~/.claude/plugins/cache/anthropic-agent-skills/**)",
+      "Read(~/.claude/plugins/marketplaces/anthropic-agent-skills/**)",
+      "Read(//opt/claude-plugins/cache/anthropic-agent-skills/**)",
+      "Read(//opt/claude-plugins/marketplaces/anthropic-agent-skills/**)",
+      "Bash(npm -g *)",
+      "Bash(npm --global *)",
+      "Bash(npm * -g)",
+      "Bash(npm * -g *)",
+      "Bash(npm * --global)",
+      "Bash(npm * --global *)",
+      "Bash(npm * --location=global*)",
+      "Bash(npm * --location global*)",
+      "Bash(npx playwright install*)",
+      "Bash(npx * playwright install*)",
+      "Bash(npx @playwright/test install*)",
+      "Bash(npm exec playwright install*)",
+      "Bash(npm exec * playwright install*)",
+      "Bash(node *playwright* install*)",
+      "Bash(pip *)",
+      "Bash(pip3 *)",
+      "Bash(python -m pip *)",
+      "Bash(python3 -m pip *)",
+      "Bash(py -m pip *)",
+      "Bash(uv *)",
+      "Bash(uvx *)",
+      "Bash(pipx *)",
+      "Bash(claude -p*)",
+      "Bash(claude --print*)",
+      "Bash(codex exec)",
+      "Bash(codex exec *)",
+      "Bash(codex e)",
+      "Bash(codex e *)",
+      "Bash(opencode run*)"
     ]
   }
 }

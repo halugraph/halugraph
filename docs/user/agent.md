@@ -502,6 +502,82 @@ audio"). The agent updates it after every compile or meaningful task and reads i
 so a new session (of Claude Code, Codex or OpenCode) picks up where the last one left off. It is a normal file: read it,
 edit it, tell the agent to forget something.
 
+## Skills and plugins
+
+A **skill** is a short guide the agent loads when it needs it. Every new project has two kinds.
+
+**halugraph's skills** (all three agents): eight guides for the multimedia parts of your apps — sound
+(`hlg-web-audio`), visuals that follow the sound (`hlg-audio-reactive`), shaders (`hlg-shaders`), 3D
+(`hlg-three`), generative art (`hlg-generative-art`), MIDI (`hlg-web-midi`), saving and recording
+(`hlg-capture`) and smooth rendering (`hlg-render-performance`). They live in `.claude/skills/` (Claude Code,
+OpenCode) and, the same text, in `.codex/skills/` (Codex). The compile procedure tells the agent which one to load
+for which node.
+
+**Two Claude Code plugins** from Anthropic, turned on in `.claude/settings.json`:
+
+* **frontend-design**: design guidance for pages and interfaces — a palette, type and layout chosen for *your*
+  subject. The agent may use it when an app's look is new, or when you changed what the look should be.
+* **example-skills**: Anthropic's example skills (algorithmic art, canvas design, themes, web testing and more).
+  In a compile they give ideas only: the agent does not open their own files (page templates, fonts, scripts) —
+  the project's settings block that — and brand-guidelines (Anthropic's own brand) never applies.
+
+Your graph stays the brief, whatever a skill suggests: the look goes into the app's colour variables (dark and
+light), nothing appears that your graph does not ask for, libraries come from npm (never from another website),
+there is no Anthropic branding in your app, the agent tests with the project's own Playwright, and where the graph
+leaves something open the agent decides and notes it instead of asking you in its terminal. The settings also stop
+global, Python and browser installs ([A command was denied](troubleshooting.md#a-command-was-denied)), and
+halugraph warns you in the Problems panel when an app still loads something from another site.
+
+Started from halugraph's terminals (the **Start agent** button, or `claude` typed in a terminal tab), Claude Code
+loads both plugins by itself; the very first time on a computer it fetches the two catalogues in the background
+and uses them from its second answer on. Codex and OpenCode have no plugins of this kind; they use halugraph's
+skills.
+
+Using Claude Code in your own terminal instead? Install the plugins for this project once:
+
+```
+claude plugin install frontend-design@claude-plugins-official --scope local
+claude plugin install example-skills@anthropic-agent-skills --scope local
+```
+
+To turn one off for yourself in one project:
+
+```
+claude plugin disable example-skills@anthropic-agent-skills --scope local
+```
+
+`--scope local` writes `.claude/settings.local.json`, which is yours alone: halugraph never saves it. If an older
+project already saved it once, stop that with:
+
+```
+git rm --cached .claude/settings.local.json
+```
+
+Claude Code shows a plugin error? See
+[Claude Code lists a plugin problem](troubleshooting.md#claude-code-lists-a-plugin-problem).
+
+### More plugins you can add
+
+Run the install line in a terminal tab (it opens in the project folder), then start the agent again:
+
+```
+claude plugin install <plugin> --scope local
+```
+
+| plugin | what it is for | what it needs |
+|---|---|---|
+| `playground@claude-plugins-official` | single-file HTML explorers with sliders and a live preview, to try colours, easing or layouts before you describe them in a node | your own computer only (it opens the file in your browser); ask it to save into `agents/tmp/`, which is never saved |
+| `typescript-lsp@claude-plugins-official` | the agent sees type errors while it writes code, not only at the type-check step | run `npm install -g typescript-language-server typescript` yourself first (the project's settings keep the agent from installing globally); not checked on Windows |
+| `context7@claude-plugins-official` | current documentation of libraries (Three.js, Tone.js, p5.js …) when you ask the agent about one yourself — not for compiles, which use no hosted service (`process/compile.md` §8) | the network: your questions go to Upstash's hosted service. Claude Code asks before the agent uses it; answer no during a compile, and keep it asking (don't allow `mcp__plugin_context7_context7` for good), so a compile never waits for it in the agent's tab |
+| `figma@claude-plugins-official` | read designs and variables from your Figma files, when you work with the agent yourself (not for compiles) | a Figma account; about 2,000 tokens in every session. It asks like context7; keep it asking (the rule would be `mcp__plugin_figma_figma`) |
+
+**Why no other art plugins.** The music, video, 3D and generative-art plugins in Anthropic's catalogues need an
+account or a paid key, run tools that change from day to day, replace the compile procedure with their own, or load
+libraries from the internet, which halugraph apps never do. halugraph's skills cover those parts.
+
+Plugins can run programs on your computer. Before you install one, read what it adds (`/plugin` in Claude Code, then
+the plugin's details). Prefer plugins without hooks or servers.
+
 ## Changing how the agent works
 
 Everything the agent does is written down in your project, in plain markdown:
@@ -511,7 +587,8 @@ Everything the agent does is written down in your project, in plain markdown:
 * `process/review.md` — how to review a graph and which problems to report;
 * `process/node-authoring.md` — how to write node types and edit graphs on request;
 * `process/client.md` — every command of halugraph's client, with examples;
-* `process/agent-<agent>.md` — your agent's notes (Claude Code and OpenCode load them by themselves).
+* `process/agent-<agent>.md` — your agent's notes (Claude Code and OpenCode load them by themselves);
+* `.claude/skills/` and `.codex/skills/` — halugraph's skills ([above](#skills-and-plugins)); change both copies.
 
 Change them to change the agent ("always use a dark theme", "never ask questions — assume"). Tell a
 running agent to re-read `AGENTS.md` afterwards.

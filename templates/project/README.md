@@ -52,7 +52,7 @@ built-in sound).
 | `tools/` | the agent's connection to halugraph — its command-line client and the MCP server Claude Code, Codex and OpenCode start (`tools/cmd/`) — and their docs (`tools/doc/`) | halugraph |
 | `util/` | files of the running halugraph server | halugraph |
 | `AGENTS.md` | the agent's operating manual: the loop, and an index of its files | you, if you want different agent behaviour |
-| `.claude/`, `.codex/`, `.mcp.json` | settings for Claude Code and Codex in this folder (which commands the agent may run without asking, and how it connects to halugraph) | you, if you want to change them |
+| `.claude/`, `.codex/`, `.mcp.json` | settings for Claude Code and Codex in this folder (which commands the agent may run without asking, how it connects to halugraph, the plugins Claude Code loads) and halugraph's skills for the agent (`.claude/skills/`; the same text in `.codex/skills/` for Codex) | you, if you want to change them |
 | `opencode.json` | settings for OpenCode in this folder: how it connects to halugraph, which commands and edits run without asking (the rest asks; tools of your other MCP servers stay allowed, as everywhere in OpenCode) | you, if you want to change them |
 | `.hlg` | marks this folder as a halugraph project (name, description, main graph) | halugraph (e.g. “Set as main graph” in the editor) |
 

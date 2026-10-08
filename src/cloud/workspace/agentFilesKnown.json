@@ -5,8 +5,49 @@
   ".claude/settings.json": {
    "ids": [
     "4ffcde7e1a50557f732194fd4d6ff06f3a5e0af1",
+    "929a95f79e232b195a336dbae55832c19ef0bc93",
     "caabf46bf5471f5d1500be5f9faa81a509e66816",
     "ed03c5f0729bdb88911f41e1d4af2134a6932ee1"
+   ]
+  },
+  ".claude/skills/hlg-audio-reactive/SKILL.md": {
+   "ids": [
+    "0b12fe46f5dc8a0587c998018e788b4bb1eb1fa3"
+   ]
+  },
+  ".claude/skills/hlg-capture/SKILL.md": {
+   "ids": [
+    "586c124f7a207a145b014d2153604ae3a25d6e4f"
+   ]
+  },
+  ".claude/skills/hlg-generative-art/SKILL.md": {
+   "ids": [
+    "4941158811fb8a5c4b7068ea6460e97ee82644a9"
+   ]
+  },
+  ".claude/skills/hlg-render-performance/SKILL.md": {
+   "ids": [
+    "0ccae92fe7d45ad0340ddec654097f0f30deb453"
+   ]
+  },
+  ".claude/skills/hlg-shaders/SKILL.md": {
+   "ids": [
+    "2d0b9d7deeeedcda2d88a20b99614cb3501e7ab2"
+   ]
+  },
+  ".claude/skills/hlg-three/SKILL.md": {
+   "ids": [
+    "cea4c23e7f2621de0add8cbeba38ed1d704514a4"
+   ]
+  },
+  ".claude/skills/hlg-web-audio/SKILL.md": {
+   "ids": [
+    "632f5f6c2505d3d939794afe771d529918384f1b"
+   ]
+  },
+  ".claude/skills/hlg-web-midi/SKILL.md": {
+   "ids": [
+    "ea8a9ef350cb1f65bbf58aec7a85f637734f03b8"
    ]
   },
   ".codex/config.toml": {
@@ -20,6 +61,46 @@
     "c70820bcac6d243e57d7634df393d1e62f89a33c"
    ]
   },
+  ".codex/skills/hlg-audio-reactive/SKILL.md": {
+   "ids": [
+    "0b12fe46f5dc8a0587c998018e788b4bb1eb1fa3"
+   ]
+  },
+  ".codex/skills/hlg-capture/SKILL.md": {
+   "ids": [
+    "586c124f7a207a145b014d2153604ae3a25d6e4f"
+   ]
+  },
+  ".codex/skills/hlg-generative-art/SKILL.md": {
+   "ids": [
+    "4941158811fb8a5c4b7068ea6460e97ee82644a9"
+   ]
+  },
+  ".codex/skills/hlg-render-performance/SKILL.md": {
+   "ids": [
+    "0ccae92fe7d45ad0340ddec654097f0f30deb453"
+   ]
+  },
+  ".codex/skills/hlg-shaders/SKILL.md": {
+   "ids": [
+    "2d0b9d7deeeedcda2d88a20b99614cb3501e7ab2"
+   ]
+  },
+  ".codex/skills/hlg-three/SKILL.md": {
+   "ids": [
+    "cea4c23e7f2621de0add8cbeba38ed1d704514a4"
+   ]
+  },
+  ".codex/skills/hlg-web-audio/SKILL.md": {
+   "ids": [
+    "632f5f6c2505d3d939794afe771d529918384f1b"
+   ]
+  },
+  ".codex/skills/hlg-web-midi/SKILL.md": {
+   "ids": [
+    "ea8a9ef350cb1f65bbf58aec7a85f637734f03b8"
+   ]
+  },
   ".mcp.json": {
    "ids": [
     "c658cd1371f654f0551f4551e2d69bfe93071174"
@@ -27,6 +108,12 @@
   },
   "AGENTS.md": {
    "folded": [
+    {
+     "id": "16a99712b86c19b0e64dcc532d62ca2a72c0e50a",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
     {
      "id": "506b58daad43552fe99bdfa67791a77f51feff03",
      "lines": [
@@ -111,6 +198,7 @@
   },
   "process/compile.md": {
    "ids": [
+    "0de6cee72ea243c88296eeedb0a86871f14e8199",
     "12a48236205dfc7ee080dad58fcf733d15a6f2c7",
     "1342f085b85c4391c665da9b9ab813a9aa9f4b48",
     "3f0c971dc98a6123c2cff16190e2ae9a7a47fd01",
@@ -123,7 +211,8 @@
   },
   "process/node-authoring.md": {
    "ids": [
-    "51e2556c00a527b62b3d650719291d977331db42"
+    "51e2556c00a527b62b3d650719291d977331db42",
+    "660c5a8e6e9802eb5c7ec03ac46bad0b490e00c9"
    ]
   },
   "process/review.md": {
@@ -185,6 +274,7 @@
   "process/templates/vite-app/src/style.css": {
    "ids": [
     "de6f98e8f3c27cf4f5947f1c86d6610e3faaa69b",
+    "edd8c2849707f193806563b0e77a0bf5bbce215a",
     "f59c21bc61b33ecbfd751e134591f5f9fbfaca8d"
    ]
   },

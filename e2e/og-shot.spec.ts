@@ -15,7 +15,9 @@
  *   stderr; an unknown `--graph` fails with exit 1 and no picture. Afterwards its server and Chromium are gone (ESRCH)
  *   and so is its temp world. The CLI runs from the sources (`HALUGRAPH_FROM_SOURCE=1`, never a stale dist/), spawned
  *   with `spawnNodeWatched` and recorded in the leftover ledger; `NODE_OPTIONS` carries the parent-watch preload into
- *   the server it starts, so that server stops even if og-shot itself is killed.
+ *   the server it starts, so that server stops even if og-shot itself is killed. *(plugins)* Its environment goes through
+ *   the agent guards (`withAgentGuards`: no model sign-in or agent setting of the developer's) with
+ *   `HALUGRAPH_NO_UPDATE=1`, like every test server.
  * - Stopping its server: `treeKill` — the process group on POSIX, `taskkill /T` on Windows only while the server runs.
  * - The default graph exists in the template with its `app` node: a rename fails here before any release.
  */
@@ -26,6 +28,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, test, type Browser, type TestInfo } from '@playwright/test';
 import { parse as parseYaml } from 'yaml';
+import { withAgentGuards } from '../src/cloud/testing/claudeGuards';
 import { PARENT_WATCH_URL, forceKill, removeTreeSync, spawnNodeWatched } from '../src/server/testSpawn';
 import { BROWSER_ARGS, recordProcess, startProject } from './project';
 
@@ -146,14 +149,16 @@ async function runOgShot(args: string[], testInfo: TestInfo): Promise<CliRun> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'hlg-e2e-og-')));
   const tmp = join(base, 'tmp');
   mkdirSync(tmp);
-  const env: NodeJS.ProcessEnv = {
+  // the server it starts is a test server: the agent guards (no model sign-in of the developer's) and no update check
+  const env: NodeJS.ProcessEnv = withAgentGuards({
     ...process.env,
+    HALUGRAPH_NO_UPDATE: '1',
     HALUGRAPH_FROM_SOURCE: '1',
     NODE_OPTIONS: `--import=${PARENT_WATCH_URL}`,
     TMPDIR: tmp,
     TEMP: tmp,
     TMP: tmp,
-  };
+  });
   let child: ChildProcess | null = null;
   try {
     child = spawnNodeWatched([OG_SHOT, ...args], { cwd: REPO, env });

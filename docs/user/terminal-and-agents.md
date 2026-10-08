@@ -273,7 +273,9 @@ for. halugraph has been developed and tested mostly with Claude Code; Codex and 
 What you notice:
 
 * **Claude Code** asks before commands its settings do not allow (`.claude/settings.json` in your
-  project allows everything a compile needs). Answer in its tab.
+  project allows everything a compile needs). Answer in its tab. Started in halugraph's terminal, it loads the
+  project's plugins (frontend-design, Anthropic's example skills)
+  ([Skills and plugins](agent.md#skills-and-plugins)); all three agents use halugraph's own skills.
 * **Codex** works in its *sandbox*. It can change files in your project folder, but its commands
   cannot use the network. halugraph's MCP server runs outside the sandbox anyway (it only talks to
   halugraph on this computer), and the command-line client is allowed out of it (by `.codex/rules/` in

@@ -12,6 +12,9 @@
  *    status, output and the recorded requests. Run as a script (`node claudeFakeApi.ts run <job.json>`, Node's type
  *    stripping) it does the same inside an empty network namespace, where the API must live next to the CLI, and writes
  *    the result to `job.out`.
+ *  - *(plugins)* `toolOutcomes(requests)`: each tool call of the main loop with the CLI's result (the deny checks);
+ *    `foreignAnswers(stdout)`: assistant messages of a stream-json transcript that the fake API did not write.
+ *    `claudeTestEnv.ts` builds the environment and the scratch homes these runs get.
  *
  * Only erasable TypeScript (Node strips the types when it runs this file) and `node:` modules.
  */
@@ -67,6 +70,63 @@ export function contentText(content: unknown): string {
       return '';
     })
     .join('\n');
+}
+
+/** A scripted tool call and what the CLI answered (`result` null: no answer yet). */
+export interface ClaudeToolOutcome {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+  result: string | null;
+  isError: boolean;
+}
+
+/**
+ * *(plugins)* Every tool call of the main loop with its result, in order, read from the last main-loop request (it
+ * carries the whole conversation): what the deny checks assert (a refusal is a result with `is_error`).
+ */
+export function toolOutcomes(requests: ClaudeFakeRequest[]): ClaudeToolOutcome[] {
+  const last = requests.filter((q) => q.path === '/v1/messages' && q.tools.length > 0).at(-1);
+  if (!last) return [];
+  const out: ClaudeToolOutcome[] = [];
+  const byId = new Map<string, ClaudeToolOutcome>();
+  for (const m of last.messages) {
+    if (!Array.isArray(m.content)) continue;
+    for (const b of m.content as { type?: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; content?: unknown; is_error?: boolean }[]) {
+      if (m.role === 'assistant' && b?.type === 'tool_use' && b.id) {
+        const o: ClaudeToolOutcome = { id: b.id, name: b.name ?? '', input: b.input ?? {}, result: null, isError: false };
+        out.push(o);
+        byId.set(b.id, o);
+      } else if (m.role === 'user' && b?.type === 'tool_result' && b.tool_use_id && byId.has(b.tool_use_id)) {
+        const o = byId.get(b.tool_use_id)!;
+        o.result = contentText(b.content);
+        o.isError = b.is_error === true;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * *(plugins)* The ids of the assistant messages in a `--output-format stream-json` transcript that did not come from
+ * the fake API (its ids start with `msg_fake_`; `(no id)` for one without): empty when the fake API answered every
+ * request — the check that no run reached a model.
+ */
+export function foreignAnswers(streamJson: string): string[] {
+  const out: string[] = [];
+  for (const line of streamJson.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let e: { type?: unknown; message?: { id?: unknown } };
+    try {
+      e = JSON.parse(line) as typeof e;
+    } catch {
+      continue;
+    }
+    if (e.type !== 'assistant') continue;
+    const id = typeof e.message?.id === 'string' ? e.message.id : '(no id)';
+    if (!id.startsWith('msg_fake_')) out.push(id);
+  }
+  return out;
 }
 
 /**
@@ -165,6 +225,11 @@ export interface ClaudeJob {
   timeoutMs?: number;
   /** Script mode only: where the result goes (JSON). */
   out?: string;
+  /**
+   * *(plugins)* Run without a fake API: `env.ANTHROPIC_BASE_URL` stays as given (a closed loopback port), so a command
+   * that only estimates falls back to its own numbers — `claude plugin details` asks `count_tokens` when it can.
+   */
+  noApi?: boolean;
 }
 
 export interface ClaudeRun {
@@ -176,13 +241,15 @@ export interface ClaudeRun {
   requests: ClaudeFakeRequest[];
 }
 
-/** Run the CLI once against a fresh fake API; the API is stopped before this returns. */
+/** Run the CLI once against a fresh fake API (none with `noApi`); the API is stopped before this returns. */
 export async function runClaude(job: ClaudeJob): Promise<ClaudeRun> {
-  const api = await startClaudeFakeApi({ steps: job.steps });
+  const api = job.noApi ? null : await startClaudeFakeApi({ steps: job.steps });
+  const requests = () => api?.requests() ?? [];
   try {
     return await new Promise<ClaudeRun>((resolve) => {
       const shell = process.platform === 'win32' && !/\.exe$/i.test(job.claude);
-      const child = spawn(job.claude, job.args, { cwd: job.cwd, env: { ...job.env, ANTHROPIC_BASE_URL: api.url }, stdio: ['ignore', 'pipe', 'pipe'], shell, windowsHide: true });
+      const env = api ? { ...job.env, ANTHROPIC_BASE_URL: api.url } : job.env;
+      const child = spawn(job.claude, job.args, { cwd: job.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], shell, windowsHide: true });
       let stdout = '';
       let stderr = '';
       child.stdout!.on('data', (d: Buffer) => (stdout += d.toString('utf8')));
@@ -190,15 +257,15 @@ export async function runClaude(job: ClaudeJob): Promise<ClaudeRun> {
       const timer = setTimeout(() => child.kill('SIGKILL'), job.timeoutMs ?? 120_000);
       child.on('error', (err) => {
         clearTimeout(timer);
-        resolve({ status: null, stdout, stderr: `${stderr}${String(err)}`, pid: child.pid ?? -1, requests: api.requests() });
+        resolve({ status: null, stdout, stderr: `${stderr}${String(err)}`, pid: child.pid ?? -1, requests: requests() });
       });
       child.on('close', (status) => {
         clearTimeout(timer);
-        resolve({ status, stdout, stderr, pid: child.pid ?? -1, requests: api.requests() });
+        resolve({ status, stdout, stderr, pid: child.pid ?? -1, requests: requests() });
       });
     });
   } finally {
-    await api.stop();
+    await api?.stop();
   }
 }
 

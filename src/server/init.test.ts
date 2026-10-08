@@ -352,8 +352,26 @@ describe('initProject', () => {
     const root = await tmp();
     await initProject(root, { now: NOW, git: { env } });
     const lines = (await fsp.readFile(path.join(root, '.gitignore'), 'utf8')).split('\n').map((l) => l.trim());
-    expect(REQUIRED_GITIGNORE).toEqual(['node_modules/', 'util/*.sock', 'util/instance.json', 'agents/tmp/*', '!agents/tmp/README.md', 'agents/compiles/build/', 'agents/compiles/node_modules/']);
+    expect(REQUIRED_GITIGNORE).toEqual(['node_modules/', 'util/*.sock', 'util/instance.json', 'agents/tmp/*', '!agents/tmp/README.md', 'agents/compiles/build/', 'agents/compiles/node_modules/', '.claude/settings.local.json', 'CLAUDE.local.md']);
     for (const rule of REQUIRED_GITIGNORE) expect(lines, rule).toContain(rule);
+    // (plugins, spec §2) Claude Code's personal files stay out of saves even where git's global excludes do not apply
+    const empty = path.join(await tmp(), 'empty excludes');
+    await fsp.writeFile(empty, '');
+    for (const rel of ['.claude/settings.local.json', 'CLAUDE.local.md']) git(root, '-c', `core.excludesFile=${empty}`, 'check-ignore', '-q', rel);
+  });
+
+  it("(plugins) a folder that already holds Claude Code's personal files (no repository yet): init works, they stay untracked", async () => {
+    const root = await tmp();
+    await fsp.mkdir(path.join(root, '.claude'));
+    await fsp.writeFile(path.join(root, '.claude', 'settings.local.json'), '{"permissions":{"allow":["Bash(ls)"]}}');
+    await fsp.writeFile(path.join(root, 'CLAUDE.local.md'), '# my notes');
+    const result = await initProject(root, { now: NOW, git: { env } });
+    expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
+    const tracked = git(root, 'ls-files').split('\n');
+    expect(tracked).toContain('.claude/settings.json');
+    expect(tracked).not.toContain('.claude/settings.local.json');
+    expect(tracked).not.toContain('CLAUDE.local.md');
+    expect(await fsp.readFile(path.join(root, 'CLAUDE.local.md'), 'utf8')).toBe('# my notes');
   });
 
   it('refuses when git is missing, before touching the folder', async () => {

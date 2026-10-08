@@ -374,6 +374,9 @@ function graphInterface(graph: RawGraph): Ports {
 // Tests
 // ---------------------------------------------------------------------------
 
+/** *(plugins, spec §2.1)* halugraph's own skills (skills.test.ts checks their rules). */
+const HLG_SKILLS = ['hlg-web-audio', 'hlg-audio-reactive', 'hlg-shaders', 'hlg-three', 'hlg-generative-art', 'hlg-web-midi', 'hlg-capture', 'hlg-render-performance'];
+
 describe('template file tree (spec §2)', () => {
   const required = [
     '_hlg',
@@ -383,6 +386,8 @@ describe('template file tree (spec §2)', () => {
     'CLAUDE.md',
     'README.md',
     '_claude/settings.json',
+    // (plugins, spec §2.1) halugraph's skills, byte for byte twice: Claude Code and OpenCode read .claude/skills/, Codex .codex/skills/
+    ...HLG_SKILLS.flatMap((name) => [`_claude/skills/${name}/SKILL.md`, `_codex/skills/${name}/SKILL.md`]),
     '_codex/config.toml',
     '_codex/rules/halugraph.rules',
     '_mcp.json',
@@ -566,6 +571,9 @@ describe('.gitignore (spec §2)', () => {
         'agents/compiles/20260928-180000/app/dist/assets/index-abc123.js',
         // OpenCode's plan mode writes its plans into the work tree (spec §11.10)
         '.opencode/plans/1759400000000-tidy-synth.md',
+        // (plugins) Claude Code's personal files: local settings ("don't ask again", --scope local plugins) and notes
+        '.claude/settings.local.json',
+        'CLAUDE.local.md',
       ]) {
         expect(ignored(rel), `${rel} should be ignored`).toBe(true);
       }
@@ -585,6 +593,11 @@ describe('.gitignore (spec §2)', () => {
         // the rest of an artist's .opencode/ folder stays committable (OpenCode's own .opencode/.gitignore covers its packages)
         '.opencode/agents/reviewer.md',
         '.opencode/commands/tidy.md',
+        // (plugins) the project's own Claude Code settings and skills are shared
+        '.claude/settings.json',
+        '.claude/skills/hlg-three/SKILL.md',
+        '.codex/skills/hlg-three/SKILL.md',
+        'CLAUDE.md',
       ]) {
         expect(ignored(rel), `${rel} should be tracked`).toBe(false);
       }
@@ -604,6 +617,9 @@ describe('.gitignore (spec §2)', () => {
       'agents/compiles/build/',
       'agents/compiles/node_modules/',
       '.opencode/plans/',
+      // (plugins, spec §2) Claude Code's personal files
+      '.claude/settings.local.json',
+      'CLAUDE.local.md',
     ]) {
       expect(lines, entry).toContain(entry);
     }

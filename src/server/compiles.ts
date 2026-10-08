@@ -36,6 +36,13 @@
  *   seed-copy-failed  warning  the previous compile's app could not be copied into the new compile's app/
  *                              (the partial copy was removed; the agent builds from the template); *(M7)* a
  *                              full disk / quota reads "the disk is full (…)"
+ *   external-load     warning  *(plugins)* a succeeded build loads a script, stylesheet, font or CSS import from
+ *                              another site (spec §5 compile/done; compile.md §8: no CDN): `done(succeeded)` scans
+ *                              `build/<id>/index.html` and its `.css` files (`scanBuildForExternalLoads`; never
+ *                              JavaScript) once, on the transition; `takeBuildWarnings(id)` hands the warnings over
+ *                              once (http.ts `createAgentOps.compileDone` adds them to Problems: `compileId`, `file` =
+ *                              the build file, `line`, the address in the message; at most 20 + one that counts the
+ *                              rest). Never fails the compile; cleared with the compile's diagnostics / its delete
  *
  * `remove(id)` deletes a finished compile (its folder and its build) — 409 for queued / running /
  * finishing compiles, the latest build, a compile being copied as a seed or chosen as `previous` by a
@@ -51,7 +58,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { isAssetPath } from '../shared/attachments';
-import { ASSETS_DIR, type CompilePaths, type CompileRecord, type CompileState, type Diagnostic, type ProjectContext } from '../shared/types';
+import { ASSETS_DIR, type CompilePaths, type CompileRecord, type CompileState, type Diagnostic, type DiagnosticInput, type ProjectContext } from '../shared/types';
 import { getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
 import { Mutex, atomicWrite, copyDir, isTempFile, renameRetrying, rmrf } from './fsutil';
@@ -64,6 +71,8 @@ import { compareCompileIds, compileId, isCompileId } from './timestamp';
 export const INTERRUPTED_SUMMARY = 'interrupted (server restarted)';
 /** Diagnostic code of a failed seed copy (see the module header). */
 export const SEED_COPY_FAILED = 'seed-copy-failed';
+/** *(plugins)* Diagnostic code of a load from another site in a succeeded build (see the module header). */
+export const EXTERNAL_LOAD = 'external-load';
 const RECORD_FILE = 'compile.json';
 /** Prefix of a deleted compile's folders while they are being removed (cleaned up by load()). */
 const TRASH_PREFIX = '.deleted-';
@@ -139,6 +148,867 @@ export function previewPath(id: string): string {
   return `/preview/${id}/`;
 }
 
+// ---------------------------------------------------------------------------
+// *(plugins)* the build scan: loads from another site (spec §5 compile/done)
+// ---------------------------------------------------------------------------
+
+/** At most this many `external-load` warnings per compile; one more counts the rest. */
+export const MAX_EXTERNAL_LOAD_WARNINGS = 20;
+
+/** What the scan of one build may spend (see `scanBuildForExternalLoads`). */
+export interface ScanLimits {
+  /** A file larger than this is not read. */
+  fileBytes: number;
+  /** Bytes read in all (index.html first, then the CSS by path); the files after it are not read. */
+  totalBytes: number;
+  /** Files read in all, index.html included. */
+  files: number;
+  /** Folder entries the walk looks at. */
+  entries: number;
+}
+
+/**
+ * The scan's budget: a realistic build (an index.html of a few KiB, a few CSS files) is far below it, and every scanner
+ * path is linear without a closure or a copy per token, so the worst build within it costs about 20 ms of CPU — it runs
+ * on the event loop. Measured with `cpuMs` on Linux, idle / under a CPU burner: ≤ ~14 / ~25 ms for the worst file of
+ * each kind at the limits (inline modules, thousands of tiny scripts, import maps, style attributes, tags, entities;
+ * CSS parentheses, `url()`, `@import`, `image-set()`, `@namespace`), ~17 / ~22 ms for an inline module plus CSS up to
+ * the total, ~13 / ~19 ms for an 8 MiB index.html with 20,000 CSS files (not read). The tests allow 2× the loaded
+ * figures.
+ */
+export const SCAN_LIMITS: Readonly<ScanLimits> = Object.freeze({ fileBytes: 256 * 1024, totalBytes: 512 * 1024, files: 100, entries: 10_000 });
+
+/**
+ * What a load from another site is: a `<script src>` (also SVG's `href`), a `<link href>` of a loading type (by its
+ * `rel` / `as`), an import map's address, an `import` in an inline script, a `<base href>`, a CSS `@import`, `url()` or
+ * `image-set()` address.
+ */
+export type ExternalLoadKind = 'script' | 'stylesheet' | 'font' | 'link' | 'importmap' | 'module' | 'base' | 'import' | 'url';
+
+/** One load from another site: the address as written (entities decoded, outer whitespace trimmed), its 1-based line. */
+export interface ExternalLoad {
+  address: string;
+  kind: ExternalLoadKind;
+  line: number;
+}
+
+/** A load found in a build file (`file`: relative to the build folder, `/`-separated). */
+export interface BuildExternalLoad extends ExternalLoad {
+  file: string;
+}
+
+/** A build file the scan did not read: larger than `fileBytes` (`large`), or over the budget (`budget`). */
+export interface UnreadBuildFile {
+  file: string;
+  why: 'large' | 'budget';
+}
+
+/** What `scanBuildForExternalLoads` found, and what it left out. */
+export interface BuildScan {
+  loads: BuildExternalLoad[];
+  unread: UnreadBuildFile[];
+  /** The walk stopped at `entries`: CSS files further on were not looked at. */
+  walkStopped: boolean;
+}
+
+/** An `http:` / `https:` address, or one that starts with two slashes (a browser reads `\` as `/` there). */
+function isExternalAddress(address: string): boolean {
+  return /^(?:https?:|[\\/][\\/])/i.test(address);
+}
+
+/** The address a browser loads: outer ASCII whitespace trimmed, tabs and line breaks inside removed. */
+function cleanAddress(raw: string): string {
+  return raw.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').replace(/[\t\n\r]/g, '');
+}
+
+const NAMED_ENTITIES: Readonly<Record<string, string>> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', colon: ':', sol: '/', bsol: '\\', period: '.', Tab: '\t', NewLine: '\n' };
+
+/** An attribute value with its character references decoded (numeric ones, and the few named ones a URL may use). */
+function decodeEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  return value.replace(/&(?:#[xX]([0-9a-fA-F]{1,6});?|#([0-9]{1,7});?|([A-Za-z]+);)/g, (m, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+    const code = hex !== undefined ? parseInt(hex, 16) : dec !== undefined ? parseInt(dec, 10) : -1;
+    if (code >= 0) return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    return Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, name!) ? NAMED_ENTITIES[name!] : m;
+  });
+}
+
+/** `pos` → its 1-based line in `text` (the line starts are found once, on the first call). */
+function lineCounter(text: string): (pos: number) => number {
+  let starts: number[] | null = null;
+  return (pos) => {
+    if (!starts) {
+      starts = [0];
+      for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1);
+    }
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+/** A character of a CSS identifier (so `myurl(` is no `url(`). */
+function isCssIdentChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 45 || code === 95 || code === 92 || code >= 0x80;
+}
+
+function isSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
+/** The bounds of a CSS string or address: its content `[start, end)` and the index after it (`next`). */
+interface Span {
+  start: number;
+  end: number;
+  next: number;
+}
+
+/** A CSS string starting at the quote `text[at]` (a line break or `to` ends it too). */
+function cssString(text: string, at: number, to: number): Span {
+  const quote = text.charCodeAt(at);
+  for (let k = at + 1; k < to; k++) {
+    const c = text.charCodeAt(k);
+    if (c === 92) k++;
+    else if (c === quote) return { start: at + 1, end: k, next: k + 1 };
+    else if (c === 10) return { start: at + 1, end: k, next: k };
+  }
+  return { start: at + 1, end: to, next: to };
+}
+
+/** The address of a `url(` whose `(` is just before `at`; `next` is after its `)`. */
+function cssUrl(text: string, at: number, to: number): Span {
+  let k = at;
+  while (k < to && isSpace(text.charCodeAt(k))) k++;
+  const c = text.charCodeAt(k);
+  if (c === 34 || c === 39) {
+    const s = cssString(text, k, to);
+    const close = text.indexOf(')', s.next);
+    return { start: s.start, end: s.end, next: close < 0 || close >= to ? to : close + 1 };
+  }
+  const close = text.indexOf(')', k);
+  const end = close < 0 || close >= to ? to : close;
+  return { start: k, end, next: Math.min(to, end + 1) };
+}
+
+/** `text` holds the lower-case ASCII `word` at `at`, in any letter case (no allocation). */
+function startsWithCi(text: string, at: number, word: string): boolean {
+  if (at + word.length > text.length) return false;
+  for (let k = 0; k < word.length; k++) {
+    const c = text.charCodeAt(at + k);
+    if ((c >= 65 && c <= 90 ? c + 32 : c) !== word.charCodeAt(k)) return false;
+  }
+  return true;
+}
+
+/**
+ * Add `text[start, end)` to `out` when it is an address on another site (`cleanAddress`, `isExternalAddress`). Most
+ * addresses are relative or `data:`: the first character after the leading whitespace decides that without a copy
+ * (an external one starts with `h`, `/`, `\` — or `&` in HTML, an entity).
+ */
+function addAddress(text: string, start: number, end: number, kind: ExternalLoadKind, pos: number, lineOf: (pos: number) => number, out: ExternalLoad[], decode = false): void {
+  let k = start;
+  while (k < end && isSpace(text.charCodeAt(k))) k++;
+  if (k >= end) return;
+  let c = text.charCodeAt(k);
+  if (decode && c === 38) {
+    // an entity first: what it stands for decides (`&#46;` is "." — relative)
+    const m = /^&(?:#[xX]([0-9a-fA-F]{1,6});?|#([0-9]{1,7});?|([A-Za-z]+);)/.exec(text.slice(k, Math.min(end, k + 12)));
+    if (m) c = m[1] !== undefined ? parseInt(m[1], 16) : m[2] !== undefined ? parseInt(m[2], 10) : (Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, m[3]) ? NAMED_ENTITIES[m[3]] : '&').charCodeAt(0);
+  }
+  if (c !== 104 && c !== 72 && c !== 47 && c !== 92) return;
+  const raw = text.slice(start, end);
+  const address = cleanAddress(decode ? decodeEntities(raw) : raw);
+  if (isExternalAddress(address)) out.push({ address, kind, line: lineOf(pos) });
+}
+
+/** `image-set` / `-webkit-image-set` just before `at` (the `(` of a function): its strings are addresses. */
+function isImageSet(text: string, from: number, at: number): boolean {
+  if (at - from >= 9 && startsWithCi(text, at - 9, 'image-set')) {
+    const before = at - 9;
+    if (before === from || !isCssIdentChar(text.charCodeAt(before - 1))) return true;
+    return before - from >= 8 && startsWithCi(text, before - 8, '-webkit-') && (before - 8 === from || !isCssIdentChar(text.charCodeAt(before - 9)));
+  }
+  return false;
+}
+
+/**
+ * The CSS of `text[from, to)`: `@import` with a string or `url()`, every other `url()`, the strings of `image-set()`;
+ * comments and other strings skipped; `@namespace` loads nothing. One pass, no copy of anything that is no address.
+ */
+function scanCss(text: string, from: number, to: number, lineOf: (pos: number) => number, out: ExternalLoad[]): void {
+  /** For each open parenthesis: is it an `image-set(` (whose strings are addresses)? */
+  const open: boolean[] = [];
+  let i = from;
+  while (i < to) {
+    const c = text.charCodeAt(i);
+    if (c === 47 && text.charCodeAt(i + 1) === 42) {
+      const e = text.indexOf('*/', i + 2);
+      i = e < 0 || e + 2 > to ? to : e + 2;
+    } else if (c === 34 || c === 39) {
+      const s = cssString(text, i, to);
+      if (open.length && open[open.length - 1]) addAddress(text, s.start, s.end, 'url', i, lineOf, out);
+      i = s.next;
+    } else if (c === 64 && startsWithCi(text, i + 1, 'import') && !isCssIdentChar(text.charCodeAt(i + 7))) {
+      let k = i + 7;
+      while (k < to && isSpace(text.charCodeAt(k))) k++;
+      const q = text.charCodeAt(k);
+      if (q === 34 || q === 39) {
+        const s = cssString(text, k, to);
+        addAddress(text, s.start, s.end, 'import', i, lineOf, out);
+        i = s.next;
+      } else if (startsWithCi(text, k, 'url(')) {
+        const u = cssUrl(text, k + 4, to);
+        addAddress(text, u.start, u.end, 'import', i, lineOf, out);
+        i = u.next;
+      } else i = k;
+    } else if (c === 64 && startsWithCi(text, i + 1, 'namespace') && !isCssIdentChar(text.charCodeAt(i + 10))) {
+      // a namespace's name loads nothing: skip to the end of the rule (strings and url() included)
+      let k = i + 10;
+      while (k < to && text.charCodeAt(k) !== 59 && text.charCodeAt(k) !== 123) {
+        const d = text.charCodeAt(k);
+        if (d === 34 || d === 39) k = cssString(text, k, to).next;
+        else if ((d === 117 || d === 85) && startsWithCi(text, k, 'url(')) k = cssUrl(text, k + 4, to).next;
+        else k++;
+      }
+      i = k;
+    } else if ((c === 117 || c === 85) && startsWithCi(text, i, 'url(') && (i === from || !isCssIdentChar(text.charCodeAt(i - 1)))) {
+      const u = cssUrl(text, i + 4, to);
+      addAddress(text, u.start, u.end, 'url', i, lineOf, out);
+      i = u.next;
+    } else if (c === 40) {
+      open.push(isImageSet(text, from, i));
+      i++;
+    } else {
+      if (c === 41) open.pop();
+      else if (c === 123 || c === 125 || c === 59) open.length = 0; // a block or a declaration ends: nothing is open any more
+      i++;
+    }
+  }
+}
+
+/** Loads from another site in a stylesheet (see `scanCss`), in order. */
+export function externalLoadsInCss(css: string): ExternalLoad[] {
+  const out: ExternalLoad[] = [];
+  scanCss(css, 0, css.length, lineCounter(css), out);
+  return out;
+}
+
+/** The `</name` patterns of `rawTextEnd`, one per tag name. */
+const RAW_TEXT_ENDS = new Map<string, RegExp>();
+/** Where the raw text of `<name>` ends (its `</name`), or the end of `text`. */
+function rawTextEnd(text: string, from: number, name: string): number {
+  let re = RAW_TEXT_ENDS.get(name);
+  if (!re) RAW_TEXT_ENDS.set(name, (re = new RegExp(`</${name}`, 'gi')));
+  re.lastIndex = from;
+  const m = re.exec(text);
+  return m ? m.index : text.length;
+}
+
+/** A `style` attribute that may hold an address (else it is not scanned). */
+const STYLE_LOADS = /url\(|image-set/i;
+/** `<link rel>` types that load something (any of them in the list counts); every other type loads nothing. */
+const LOADING_RELS: readonly string[] = ['stylesheet', 'icon', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'mask-icon', 'manifest', 'preload', 'modulepreload', 'prefetch', 'prerender'];
+/** A `rel` list naming one of `LOADING_RELS` (tokens are separated by ASCII whitespace; any letter case). */
+const LOADING_REL = new RegExp(`(?:^|[\\t\\n\\f\\r ])(?:${LOADING_RELS.join('|')})(?=$|[\\t\\n\\f\\r ])`, 'i');
+/** Tags whose attributes the scan reads (any other tag only for a `style` attribute). */
+const SCANNED_TAGS = new Set(['script', 'style', 'link', 'base', 'textarea', 'title']);
+/** `<script type>`s that hold JavaScript (none, or one of these). */
+const JS_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript', 'text/jscript', 'application/x-javascript']);
+
+/** Token kinds of `jsTokens`. */
+const NAME = 1;
+const STRING = 2;
+const PUNCT = 3;
+const OTHER = 4;
+
+/** Keywords whose "(…)" head is followed by a statement (so a "/" after its ")" starts a regular expression). */
+const HEAD_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+/** Keywords after which a `/` starts a regular expression, not a division. */
+const REGEX_AFTER = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
+
+function isJsNameChar(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 36 || c === 95 || c >= 0x80;
+}
+
+function isJsSpace(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11 || c === 0xa0 || c === 0xfeff || c === 0x2028 || c === 0x2029;
+}
+
+/** What `jsTokens` hands its tokens to. */
+interface JsTokenSink {
+  token(kind: number, start: number, end: number): void;
+}
+
+/**
+ * The tokens of the script `code[from, to)`, in one pass (linear in its length), handed to `sink.token(kind, start,
+ * end)` — `NAME` (identifiers, keywords; numbers count as `OTHER`), `STRING` (a quoted string or a template without
+ * substitutions: start / end of its content), `PUNCT` (one character), `OTHER`: comments skipped; strings with their
+ * escapes; template literals with their `${…}` substitutions tokenized as code; regular expressions told from
+ * divisions by the token before them: a value (a name other than `REGEX_AFTER`'s keywords, a number, a string, `)`,
+ * `]`, `}`, `++`, `--`) divides; an operator, such a keyword or the `)` of an `if` / `while` / `for` / `with` head starts
+ * a regular expression. No closure and no copy per token (it runs for every inline script of a page).
+ * Enough to find imports — not a JavaScript parser. Known limits (a wrong guess costs one extra `external-load`
+ * warning, or one missed): a `/` right after a block's `}` (`function f() {}` then `/re/.test(s)`) is read as a
+ * division, as after an object literal's; `++` / `--` before a `/` always count as postfix; a `</script` inside a
+ * string ends the script, as it does in a browser.
+ */
+function jsTokens(code: string, from: number, to: number, sink: JsTokenSink): void {
+  /** Brace depths of the template substitutions we are in (`${ … }`). */
+  const templates: number[] = [];
+  let depth = 0;
+  /** The token before (for a `/`: a regular expression or a division?). */
+  let prevKind = 0;
+  let prevStart = 0;
+  let prevEnd = 0;
+  /** For each open "(": does it start the head of an `if` / `while` / `for` / `with`? */
+  const heads: boolean[] = [];
+  /** The ")" before closed such a head (a statement follows: a "/" starts a regular expression). */
+  let closedHead = false;
+  /** The token before is the second character of `++` / `--` (after a value: a "/" divides). */
+  let incDec = false;
+  /** ≥ 0: template text starts there (after "`", or after the "}" of a substitution: `whole` false). */
+  let template = -1;
+  let whole = false;
+  let i = from;
+  let kind = 0;
+  let start = 0;
+  let end = 0;
+  while (i < to) {
+    kind = 0;
+    if (template >= 0) {
+      let k = template;
+      kind = OTHER;
+      start = template;
+      end = to;
+      i = to;
+      while (k < to) {
+        const c = code.charCodeAt(k);
+        if (c === 92) k += 2;
+        else if (c === 96) {
+          kind = whole ? STRING : OTHER;
+          end = k;
+          i = k + 1;
+          break;
+        } else if (c === 36 && code.charCodeAt(k + 1) === 123) {
+          end = k;
+          i = k + 2;
+          templates.push(depth);
+          depth = 0;
+          break;
+        } else k++;
+      }
+      const substitution = i === end + 2 && end < to;
+      template = -1;
+      prevKind = kind;
+      prevStart = start;
+      prevEnd = end;
+      sink.token(kind, start, end);
+      if (substitution) prevKind = 0; // a substitution starts like a script
+      continue;
+    }
+    const c = code.charCodeAt(i);
+    if (isJsSpace(c)) {
+      i++;
+      continue;
+    }
+    if (c === 47 && code.charCodeAt(i + 1) === 47) {
+      const e = code.indexOf('\n', i + 2);
+      i = e < 0 || e > to ? to : e;
+      continue;
+    }
+    if (c === 47 && code.charCodeAt(i + 1) === 42) {
+      const e = code.indexOf('*/', i + 2);
+      i = e < 0 || e + 2 > to ? to : e + 2;
+      continue;
+    }
+    let regex = false;
+    if (c === 47) {
+      if (prevKind === 0) regex = true;
+      else if (prevKind === NAME) regex = prevEnd - prevStart <= 10 && REGEX_AFTER.has(code.slice(prevStart, prevEnd));
+      else if (prevKind === PUNCT) {
+        const p = code.charCodeAt(prevStart);
+        regex = p === 41 ? closedHead : p !== 93 && p !== 125 && !incDec;
+      }
+    }
+    if (regex) {
+      let k = i + 1;
+      let inClass = false;
+      while (k < to) {
+        const d = code.charCodeAt(k);
+        if (d === 92) k += 2;
+        else if (d === 10) break;
+        else {
+          if (d === 91) inClass = true;
+          else if (d === 93) inClass = false;
+          else if (d === 47 && !inClass) break;
+          k++;
+        }
+      }
+      k++;
+      while (k < to && isJsNameChar(code.charCodeAt(k))) k++;
+      kind = OTHER;
+      start = i;
+      end = Math.min(k, to);
+      i = k;
+    } else if (c === 34 || c === 39) {
+      let k = i + 1;
+      while (k < to) {
+        const d = code.charCodeAt(k);
+        if (d === 92) k += 2;
+        else if (d === c || d === 10) break;
+        else k++;
+      }
+      kind = STRING;
+      start = i + 1;
+      end = Math.min(k, to);
+      i = k + 1;
+    } else if (c === 96) {
+      template = i + 1;
+      whole = true;
+      i++;
+      continue;
+    } else if (c === 125 && depth === 0 && templates.length) {
+      depth = templates.pop()!;
+      template = i + 1;
+      whole = false;
+      i++;
+      continue;
+    } else if (isJsNameChar(c)) {
+      let k = i + 1;
+      while (k < to && isJsNameChar(code.charCodeAt(k))) k++;
+      kind = c >= 48 && c <= 57 ? OTHER : NAME;
+      start = i;
+      end = k;
+      i = k;
+    } else {
+      if (c === 123) depth++;
+      else if (c === 125) depth--;
+      else if (c === 40) heads.push(prevKind === NAME && prevEnd - prevStart <= 5 && HEAD_KEYWORDS.has(code.slice(prevStart, prevEnd)));
+      else if (c === 41) closedHead = heads.pop() ?? false;
+      incDec = (c === 43 || c === 45) && prevKind === PUNCT && prevEnd === i && code.charCodeAt(prevStart) === c && !incDec;
+      kind = PUNCT;
+      start = i;
+      end = i + 1;
+      i++;
+    }
+    prevKind = kind;
+    prevStart = start;
+    prevEnd = end;
+    sink.token(kind, start, end);
+  }
+}
+
+/** Is `code[start, end)` the word `word`? */
+function isWord(code: string, start: number, end: number, word: string): boolean {
+  return end - start === word.length && code.startsWith(word, start);
+}
+
+/** States of `InlineImports`. */
+const IDLE = 0;
+const AFTER_IMPORT = 1;
+const DYNAMIC = 2;
+const CLAUSE = 3;
+const FROM = 4;
+
+/**
+ * An inline script's `import "…"`, `import … from "…"`, `export … from "…"` and `import("…")`, read from its tokens
+ * as they come (`jsTokens`: never inside a string, template text, regular expression or comment; `obj.import(…)` and
+ * `import.meta` are no imports) by a small state machine — every token is looked at once or twice, so linear; no
+ * closure per script.
+ */
+class InlineImports implements JsTokenSink {
+  private state = IDLE;
+  private afterDot = false;
+
+  constructor(
+    private readonly html: string,
+    private readonly lineOf: (pos: number) => number,
+    private readonly out: ExternalLoad[],
+  ) {}
+
+  token(kind: number, start: number, end: number): void {
+    if (this.state !== IDLE || kind === NAME) this.step(kind, start, end);
+    this.afterDot = kind === PUNCT && this.html.charCodeAt(start) === 46;
+  }
+
+  private add(start: number, end: number): void {
+    addAddress(this.html, start, end, 'module', start, this.lineOf, this.out);
+  }
+
+  /** A token of an import / export clause before its `from`: a name, `*`, `{`, `}`, `,`. */
+  private clause(kind: number, start: number, end: number): boolean {
+    if (kind === NAME) return !isWord(this.html, start, end, 'import') && !isWord(this.html, start, end, 'export');
+    if (kind !== PUNCT) return false;
+    const c = this.html.charCodeAt(start);
+    return c === 42 || c === 123 || c === 125 || c === 44; // * { } ,
+  }
+
+  private step(kind: number, start: number, end: number): void {
+    const html = this.html;
+    switch (this.state) {
+      case AFTER_IMPORT:
+        if (kind === STRING) {
+          this.state = IDLE;
+          return this.add(start, end);
+        }
+        if (kind === PUNCT && html.charCodeAt(start) === 40) {
+          this.state = DYNAMIC; // import(
+          return;
+        }
+        if (kind === PUNCT && html.charCodeAt(start) === 46) {
+          this.state = IDLE; // import.meta
+          return;
+        }
+        this.state = CLAUSE;
+        return this.step(kind, start, end);
+      case DYNAMIC:
+        this.state = IDLE;
+        if (kind === STRING) return this.add(start, end);
+        return this.step(kind, start, end);
+      case FROM:
+        if (kind === STRING) {
+          this.state = IDLE;
+          return this.add(start, end);
+        }
+        this.state = CLAUSE; // "from" was a name of the clause (`import { from } from "…"`)
+        return this.step(kind, start, end);
+      case CLAUSE:
+        if (kind === NAME && isWord(html, start, end, 'from')) {
+          this.state = FROM;
+          return;
+        }
+        if (this.clause(kind, start, end)) return;
+        this.state = IDLE;
+        return this.step(kind, start, end);
+      default:
+        if (kind !== NAME || this.afterDot || end - start !== 6) return;
+        if (isWord(html, start, end, 'import')) this.state = AFTER_IMPORT;
+        else if (isWord(html, start, end, 'export')) this.state = CLAUSE;
+    }
+  }
+}
+
+/**
+ * An import map's addresses: its strings one after another, a key (a string followed by ":") never — so the values of
+ * `imports` and of the maps of `scopes`, not a scope's own key; linear, JSON or not.
+ */
+class ImportMapAddresses implements JsTokenSink {
+  private pending = -1;
+  private pendingEnd = 0;
+
+  constructor(
+    private readonly html: string,
+    private readonly lineOf: (pos: number) => number,
+    private readonly out: ExternalLoad[],
+  ) {}
+
+  token(kind: number, start: number, end: number): void {
+    this.flush(kind === PUNCT && this.html.charCodeAt(start) === 58);
+    if (kind === STRING) {
+      this.pending = start;
+      this.pendingEnd = end;
+    }
+  }
+
+  /** The string before was a value (not a key): its address counts. */
+  flush(isKey: boolean): void {
+    if (this.pending >= 0 && !isKey) addAddress(this.html, this.pending, this.pendingEnd, 'importmap', this.pending, this.lineOf, this.out);
+    this.pending = -1;
+  }
+}
+
+/** The attributes of the tag whose name ends at `from` (lower-case names, first one wins), and where the tag ends. */
+function tagAttributes(html: string, from: number): { attrs: Map<string, { value: string; pos: number }>; end: number } {
+  const n = html.length;
+  const attrs = new Map<string, { value: string; pos: number }>();
+  let j = from;
+  for (;;) {
+    while (j < n && (isSpace(html.charCodeAt(j)) || html.charCodeAt(j) === 47)) j++;
+    if (j >= n) break;
+    if (html.charCodeAt(j) === 62) {
+      j++;
+      break;
+    }
+    const start = j;
+    j++; // an attribute name has at least one character (even "=")
+    while (j < n) {
+      const c = html.charCodeAt(j);
+      if (isSpace(c) || c === 47 || c === 62 || c === 61) break;
+      j++;
+    }
+    const attr = html.slice(start, j).toLowerCase();
+    let k = j;
+    while (k < n && isSpace(html.charCodeAt(k))) k++;
+    let value = '';
+    if (html.charCodeAt(k) === 61) {
+      k++;
+      while (k < n && isSpace(html.charCodeAt(k))) k++;
+      const q = html.charCodeAt(k);
+      if (q === 34 || q === 39) {
+        const e = html.indexOf(q === 34 ? '"' : "'", k + 1);
+        value = html.slice(k + 1, e < 0 ? n : e);
+        j = e < 0 ? n : e + 1;
+      } else {
+        const s = k;
+        while (k < n && !isSpace(html.charCodeAt(k)) && html.charCodeAt(k) !== 62) k++;
+        value = html.slice(s, k);
+        j = k;
+      }
+    }
+    if (!attrs.has(attr)) attrs.set(attr, { value, pos: start });
+  }
+  return { attrs, end: j };
+}
+
+/** Where the tag whose name ends at `from` ends (after its `>`), quotes respected; and whether it has a `style` attribute. */
+function skipTag(html: string, from: number): { end: number; style: boolean } {
+  const n = html.length;
+  let style = false;
+  let j = from;
+  while (j < n) {
+    const c = html.charCodeAt(j);
+    if (c === 62) return { end: j + 1, style };
+    if (c === 34 || c === 39) {
+      const e = html.indexOf(c === 34 ? '"' : "'", j + 1);
+      j = e < 0 ? n : e + 1;
+    } else {
+      // `style` as an attribute name: after a space, followed by a space, "=" or the tag's end
+      if ((c === 115 || c === 83) && isSpace(html.charCodeAt(j - 1)) && startsWithCi(html, j, 'style')) {
+        const d = html.charCodeAt(j + 5);
+        if (isSpace(d) || d === 61 || d === 62 || d === 47) style = true;
+      }
+      j++;
+    }
+  }
+  return { end: n, style };
+}
+
+/**
+ * Loads from another site in an HTML page, in order: `<script src>` (SVG: `href`, `xlink:href`), an inline script's
+ * imports, an import map's addresses, `<link href>` of a loading type (`stylesheet`, `icon`, `manifest`, `preload`,
+ * `modulepreload`, `prefetch` … anywhere in its `rel`; `canonical`, `alternate`, `preconnect`, `dns-prefetch` and the
+ * like load nothing), `<base href>`, and the CSS of `<style>` elements and `style` attributes. Comments and the text of
+ * `<textarea>` and `<title>` are skipped; images, media, links (`<a>`) and meta tags (`og:` / `twitter:`) are no loads
+ * here.
+ */
+export function externalLoadsInHtml(html: string): ExternalLoad[] {
+  const out: ExternalLoad[] = [];
+  const lineOf = lineCounter(html);
+  const n = html.length;
+  const add = (raw: string, kind: ExternalLoadKind, pos: number) => addAddress(raw, 0, raw.length, kind, pos, lineOf, out, true);
+  /** A `style` attribute's CSS (only one that can hold an address: `url(` or `image-set`). */
+  const styleAttribute = (style: { value: string; pos: number }) => {
+    if (!STYLE_LOADS.test(style.value)) return;
+    const css = decodeEntities(style.value);
+    const line = lineOf(style.pos);
+    scanCss(css, 0, css.length, () => line, out);
+  };
+  let i = 0;
+  while (i < n) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+    if (html.startsWith('<!--', lt)) {
+      const e = html.indexOf('-->', lt + 4);
+      i = e < 0 ? n : e + 3;
+      continue;
+    }
+    let j = lt + 1;
+    const first = html.charCodeAt(j);
+    if (!((first >= 65 && first <= 90) || (first >= 97 && first <= 122))) {
+      i = j;
+      continue;
+    }
+    while (j < n) {
+      const c = html.charCodeAt(j);
+      if (isSpace(c) || c === 47 || c === 62) break;
+      j++;
+    }
+    const name = j - lt - 1 <= 8 ? html.slice(lt + 1, j).toLowerCase() : '';
+    if (!SCANNED_TAGS.has(name)) {
+      const t = skipTag(html, j);
+      if (t.style) {
+        const style = tagAttributes(html, j).attrs.get('style');
+        if (style) styleAttribute(style);
+      }
+      i = t.end;
+      continue;
+    }
+    const { attrs, end } = tagAttributes(html, j);
+    i = end;
+    const href = attrs.get('href');
+    if (name === 'script') {
+      const src = attrs.get('src') ?? href ?? attrs.get('xlink:href');
+      if (src) add(src.value, 'script', src.pos);
+      const close = rawTextEnd(html, i, 'script');
+      const type = decodeEntities(attrs.get('type')?.value ?? '').trim().toLowerCase();
+      if (type === 'importmap') {
+        const map = new ImportMapAddresses(html, lineOf, out);
+        jsTokens(html, i, close, map);
+        map.flush(false);
+      } else if (!src && JS_TYPES.has(type)) jsTokens(html, i, close, new InlineImports(html, lineOf, out));
+      i = close;
+    } else if (name === 'style') {
+      const close = rawTextEnd(html, i, 'style');
+      scanCss(html, i, close, lineOf, out);
+      i = close;
+    } else if (name === 'textarea' || name === 'title') {
+      i = rawTextEnd(html, i, name);
+    } else if (name === 'link' && href) {
+      const relText = decodeEntities(attrs.get('rel')?.value ?? '');
+      if (LOADING_REL.test(relText)) {
+        const rel = relText.toLowerCase().split(/[\t\n\f\r ]+/);
+        const as = decodeEntities(attrs.get('as')?.value ?? '').trim().toLowerCase();
+        const kind: ExternalLoadKind = rel.includes('stylesheet') || as === 'style' ? 'stylesheet' : as === 'font' ? 'font' : rel.includes('modulepreload') || as === 'script' ? 'script' : 'link';
+        add(href.value, kind, href.pos);
+      }
+    } else if (name === 'base' && href) {
+      add(href.value, 'base', href.pos);
+    }
+    const style = attrs.get('style');
+    if (style && name !== 'style') styleAttribute(style);
+  }
+  return out;
+}
+
+/**
+ * Scan a build folder for loads from another site (spec §5 `compile/done`): its top-level `index.html` and every
+ * `.css` file in it (any folder, any letter case of the extension), never JavaScript (bundles carry addresses in
+ * strings) or anything else. Synchronous (it runs on the event loop) and bounded by `limits` (default `SCAN_LIMITS`):
+ * links are not followed, the walk stops after `entries` (`walkStopped`), a file over `fileBytes` is not read, and
+ * reading stops for good once the next file would pass `totalBytes` or `files` — index.html first, then the CSS by
+ * path; what was left out is `unread`. An unreadable file or a missing folder is skipped: the scan never throws.
+ * Loads sorted by file, then line; one per file and address. `readFile` (tests) reads a file as UTF-8.
+ */
+export function scanBuildForExternalLoads(dir: string, opts: { readFile?: (file: string) => string; limits?: Partial<ScanLimits> } = {}): BuildScan {
+  const limits: ScanLimits = { ...SCAN_LIMITS, ...opts.limits };
+  const read = opts.readFile ?? ((file: string) => fs.readFileSync(file, 'utf8'));
+  const css: string[] = [];
+  const stack: string[] = [''];
+  let seen = 0;
+  let walkStopped = false;
+  while (stack.length && !walkStopped) {
+    const rel = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(rel ? path.join(dir, ...rel.split('/')) : dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (++seen > limits.entries) {
+        walkStopped = true;
+        break;
+      }
+      const child = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) stack.push(child);
+      else if (e.isFile() && /\.css$/i.test(e.name)) css.push(child);
+    }
+  }
+  css.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const files: { rel: string; css: boolean }[] = css.map((rel) => ({ rel, css: true }));
+  if (fs.lstatSync(path.join(dir, 'index.html'), { throwIfNoEntry: false })?.isFile()) files.unshift({ rel: 'index.html', css: false });
+  const loads: BuildExternalLoad[] = [];
+  const unread: UnreadBuildFile[] = [];
+  let spent = 0;
+  let readCount = 0;
+  let stopped = false;
+  for (const f of files) {
+    if (stopped || readCount >= limits.files) {
+      stopped = true;
+      unread.push({ file: f.rel, why: 'budget' });
+      continue;
+    }
+    const abs = path.join(dir, ...f.rel.split('/'));
+    const size = fs.statSync(abs, { throwIfNoEntry: false })?.size ?? 0;
+    if (size > limits.fileBytes) {
+      unread.push({ file: f.rel, why: 'large' });
+      continue;
+    }
+    if (spent + size > limits.totalBytes) {
+      stopped = true;
+      unread.push({ file: f.rel, why: 'budget' });
+      continue;
+    }
+    spent += size;
+    readCount++;
+    let text: string;
+    try {
+      text = read(abs);
+    } catch {
+      continue;
+    }
+    const seenHere = new Set<string>();
+    for (const load of f.css ? externalLoadsInCss(text) : externalLoadsInHtml(text)) {
+      if (seenHere.has(load.address)) continue;
+      seenHere.add(load.address);
+      loads.push({ file: f.rel, ...load });
+    }
+  }
+  loads.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
+  return { loads, unread, walkStopped };
+}
+
+const LOAD_TEXT: Readonly<Record<ExternalLoadKind, string>> = {
+  script: 'a script',
+  stylesheet: 'a stylesheet',
+  font: 'a font',
+  link: 'a file (<link>)',
+  importmap: 'a module (import map)',
+  module: 'a module (import in an inline script)',
+  base: 'every relative address (<base href>)',
+  import: 'a stylesheet (CSS @import)',
+  url: 'a file (CSS url())',
+};
+
+/** `n` bytes for a sentence: "1 MiB", "512 KiB". */
+function bytesText(n: number): string {
+  return n >= 1024 * 1024 ? `${+(n / 1024 / 1024).toFixed(1)} MiB` : `${Math.round(n / 1024)} KiB`;
+}
+
+/**
+ * The `external-load` diagnostics of a succeeded compile (Appendix A.3): a warning per load found in `build/<id>/`
+ * (`file` = the project-relative build file, its line, the address in the message), at most
+ * `MAX_EXTERNAL_LOAD_WARNINGS` plus one that counts the rest; and an `info` note when the scan stopped at its budget
+ * (`unread`, `walkStopped`), naming what it did not read.
+ */
+export function externalLoadWarnings(compileId: string, scan: BuildScan): DiagnosticInput[] {
+  const build = compilePaths(compileId).build;
+  const found = scan.loads;
+  const warnings: DiagnosticInput[] = found.slice(0, MAX_EXTERNAL_LOAD_WARNINGS).map((f) => ({
+    severity: 'warning',
+    code: EXTERNAL_LOAD,
+    compileId,
+    file: `${build}/${f.file}`,
+    line: f.line,
+    message: `The app of compile ${compileId} loads ${LOAD_TEXT[f.kind]} from another site: ${f.address}. A halugraph app takes its scripts, styles and fonts from the project (installed with npm), never from a CDN, so it works without that site (process/compile.md §7 (Self-contained)).`,
+  }));
+  if (found.length > MAX_EXTERNAL_LOAD_WARNINGS) {
+    const more = found.length - MAX_EXTERNAL_LOAD_WARNINGS;
+    warnings.push({ severity: 'warning', code: EXTERNAL_LOAD, compileId, file: build, message: `The app of compile ${compileId} loads ${more} more ${more === 1 ? 'file' : 'files'} from another site (not listed one by one).` });
+  }
+  if (scan.unread.length || scan.walkStopped) {
+    const named = scan.unread.slice(0, 3).map((u) => `${u.file} (${u.why === 'large' ? `larger than ${bytesText(SCAN_LIMITS.fileBytes)}` : 'over the budget'})`);
+    const rest = scan.unread.length > named.length ? ` and ${scan.unread.length - named.length} more` : '';
+    const what = scan.unread.length ? `${scan.unread.length === 1 ? 'a file' : `${scan.unread.length} files`} not read: ${named.join(', ')}${rest}` : '';
+    const walk = scan.walkStopped ? `${what ? '; ' : ''}the build has more than ${String(SCAN_LIMITS.entries).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} entries, not all were looked at` : '';
+    warnings.push({ severity: 'info', code: EXTERNAL_LOAD, compileId, file: build, message: `The scan of compile ${compileId}'s build for loads from another site stopped at its budget (${bytesText(SCAN_LIMITS.totalBytes)}, ${SCAN_LIMITS.files} files): ${what}${walk}. Their loads were not checked.` });
+  }
+  return warnings;
+}
+
+/** The activity-log line for a compile's `external-load` diagnostics. */
+export function externalLoadLogText(compileId: string, diagnostics: readonly DiagnosticInput[]): string {
+  const loads = diagnostics.filter((d) => d.severity === 'warning');
+  if (!loads.length) return `Build ${compileId}: the scan for loads from another site stopped at its budget (see Problems).`;
+  const n = loads.length > MAX_EXTERNAL_LOAD_WARNINGS ? `more than ${MAX_EXTERNAL_LOAD_WARNINGS} files` : loads.length === 1 ? 'a file' : `${loads.length} files`;
+  return `Build ${compileId} loads ${n} from another site: see Problems (a halugraph app takes everything from the project).`;
+}
+
 function copy(record: CompileRecord): CompileRecord {
   return structuredClone(record);
 }
@@ -206,6 +1076,8 @@ export class CompileManager extends EventEmitter {
   private readonly claims = new Map<string, number>();
   /** `previous` of every compile requested by this process (remove() keeps it while that compile is active). */
   private readonly previousOf = new Map<string, string>();
+  /** *(plugins)* The `external-load` warnings of a succeeded `done`, until `takeBuildWarnings` hands them over. */
+  private readonly buildWarnings = new Map<string, DiagnosticInput[]>();
   private closed = false;
 
   constructor(root: string, store: ProjectStore, git: Git, opts: CompileManagerOptions = {}) {
@@ -473,6 +1345,7 @@ export class CompileManager extends EventEmitter {
       this.records.delete(id);
       this.writes.delete(id);
       this.previousOf.delete(id);
+      this.buildWarnings.delete(id);
       if (this.latestId === id) this.latestId = null;
       this.emit('removed', id);
       // (the compile is gone either way: what cannot be removed now goes at the next start, see load())
@@ -557,6 +1430,9 @@ export class CompileManager extends EventEmitter {
       this.finishing.set(id, new Promise<void>((resolve) => (settle = resolve)));
       try {
         await this.latestLock.run(() => this.replaceLatest(id));
+        // *(plugins)* loads from another site: scanned once, here (the transition), never failing the compile
+        const warnings = externalLoadWarnings(id, scanBuildForExternalLoads(this.abs(paths.build)));
+        if (warnings.length) this.buildWarnings.set(id, warnings);
         r.previewUrl = previewPath(id);
         this.finish(r, status, summary, resumed);
         this.latestId = id;
@@ -569,6 +1445,16 @@ export class CompileManager extends EventEmitter {
     }
     await this.commitChange(id);
     return copy(r);
+  }
+
+  /**
+   * *(plugins)* The `external-load` warnings the succeeded `done` of compile `id` found (see the module header), handed
+   * over once: [] afterwards, and for any other compile.
+   */
+  takeBuildWarnings(id: string): DiagnosticInput[] {
+    const warnings = this.buildWarnings.get(id) ?? [];
+    this.buildWarnings.delete(id);
+    return warnings;
   }
 
   /**

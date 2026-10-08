@@ -21,6 +21,12 @@
  * Bash session, else `findGitBash`), unless the environment already has it in any spelling: OpenCode's `bash`
  * tool (`"shell": "bash"` in the seeded opencode.json) takes Git Bash from git's own folder and otherwise
  * falls back to the first `bash` on the PATH — WSL's `System32\bash.exe` on many machines.
+ * *(plugins, spec §11.2, §2.1)* On every platform also `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` (`CLAUDE_SYNC_PLUGINS_VAR`),
+ * unless the environment already has it — any value, the empty one included (Windows: in any spelling), so a user
+ * turns it off by starting halugraph with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=`: Claude Code started in a halugraph
+ * terminal (by the launcher or by hand) then loads the project's enabled plugins at start from a marketplace already
+ * on the computer, without a separate install — also in a new project's first, untrusted session once trust is
+ * answered (measured, 2.1.287 and 2.1.294). Codex, OpenCode and the shells ignore it.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -199,6 +205,9 @@ export function resolveShell(kind: TerminalShellKind | undefined, sys: ShellSyst
 /** *(OpenCode)* The variable that tells OpenCode which bash.exe its `bash` tool runs on Windows. */
 export const OPENCODE_GIT_BASH_VAR = 'OPENCODE_GIT_BASH_PATH';
 
+/** *(plugins)* The variable that makes Claude Code install the project's enabled plugins when it starts (spec §11.2). */
+export const CLAUDE_SYNC_PLUGINS_VAR = 'CLAUDE_CODE_SYNC_PLUGIN_INSTALL';
+
 /**
  * The environment of a terminal (see the module header). `exists` is the file check of the Git Bash lookup
  * (`ShellSystem.exists`; default: the real files).
@@ -219,6 +228,7 @@ export function terminalEnv(
   env.HALUGRAPH_URL = vars.url;
   env.HALUGRAPH_ROOT = vars.root;
   if (platform !== 'win32' && !env.LC_ALL && !env.LC_CTYPE && !env.LANG) env.LANG = 'C.UTF-8';
+  if (envGet(env, CLAUDE_SYNC_PLUGINS_VAR, platform) === undefined) env[CLAUDE_SYNC_PLUGINS_VAR] = '1';
   if (platform === 'win32' && envGet(env, OPENCODE_GIT_BASH_VAR, platform) === undefined) {
     const gitBash = shell.kind === 'gitbash' ? shell.file : findGitBash({ platform, env: base, exists });
     if (gitBash) env[OPENCODE_GIT_BASH_VAR] = gitBash;

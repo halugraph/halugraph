@@ -257,7 +257,9 @@ created on Windows (git's `core.fileMode=false` there would record 100644 and br
 ## Git (`git.ts`)
 
 `new Git(root, { binary?, env?, timeoutMs? })`. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, … are
-stripped from the environment (so running inside a git hook cannot redirect it); `GIT_TERMINAL_PROMPT=0`;
+stripped from the environment (so running inside a git hook cannot redirect it), and *(plugins)* so are
+`GIT_LITERAL_PATHSPECS` / `GIT_GLOB_PATHSPECS` / `GIT_NOGLOB_PATHSPECS` / `GIT_ICASE_PATHSPECS` (`PATHSPEC_ENV`:
+halugraph's pathspecs say what they mean); `GIT_TERMINAL_PROMPT=0`;
 read-only commands use `GIT_OPTIONAL_LOCKS=0`; every call has a timeout (60 s). Every call gets
 `PORTABLE_CONFIG`: `-c core.safecrlf=false` (a user's `core.autocrlf=true` + `core.safecrlf=true` would make
 `git add` of an LF file fatal: "LF would be replaced by CRLF"), `-c core.longpaths=true` (Git for Windows,
@@ -268,7 +270,17 @@ paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitatt
   repository's ignore rules exclude root), `init()`, `head()` (full sha or null).
 * `commitAll(message, { removed? })`: first `git rm --cached --ignore-unmatch` of the `removed` paths
   (literal pathspecs; the files the store deleted since its last commit), then `git add -A -- .`; commit only if `git diff --cached --quiet -- .` says something
-  is staged. *(M3)* `leaveUntracked`: paths that stay out of the commit while git does not track them yet —
+  is staged. *(plugins, spec §2, §5 Git)* Claude Code's personal files (`PERSONAL_FILES`, project-relative:
+  `.claude/settings.local.json`, `CLAUDE.local.md`): a save never commits their **content**, added or changed, but
+  does commit their **removal from the index**; one rule for a root and a nested project. No pathspec names them
+  (an excluded path that is ignored and untracked makes `git add` exit 1, one beyond a `.claude` link or in a
+  `.claude` submodule is fatal; reading and writing index entries there is not — the template's `.gitignore` and `info/exclude` ignore both files, Claude Code writes
+  `settings.local.json` on any "don't ask again"). Instead `keepPersonalOut` runs after `git add -A -- .`: each one's
+  index entry becomes HEAD's when the index had one before the save (a change — staged by the add, by the user or by
+  an agent — or a deletion from disk is neither committed nor left staged; the working tree keeps it), and none
+  otherwise (a new file, also one staged with `git add -f`, stays untracked); a staged `git rm --cached <file>` stays
+  and is committed — how a user stops tracking one (the user docs say so). Entries are read with `ls-files -s` /
+  `ls-tree` and written with `update-index --force-remove` / `--index-info` (top-level paths), only where they differ. *(M3)* `leaveUntracked`: paths that stay out of the commit while git does not track them yet —
   staged by `add -A` like everything else, then dropped from the index again (`git rm --cached`); paths
   git already tracks (committed earlier or staged by the user) are left alone (uploads no saved graph
   references, spec §12); `-c user.name=halugraph` / `-c user.email=halugraph@localhost` only for the missing half of
@@ -289,11 +301,33 @@ paths over 260 characters) and `-c core.quotepath=false`. The project's `.gitatt
   `.git/halugraph-index-<pid>-<rand>`: `read-tree HEAD` + exactly these paths, removed afterwards). `null` when none of them changed, and
   during a merge / cherry-pick / revert (nothing is touched: git refuses partial commits there). Used by
   `initProject` in an existing repository.
-* **Scope**: `add` always uses the pathspec `.`. When root is **nested** in a larger repository, `commit`
-  and `log` use it too — saves commit only the project folder, never what the user staged elsewhere, and
-  `log` shows only commits touching it. When root **is** the repository's top level they run without a
+* **Scope**: `add` always uses the pathspec `.`. When root is **nested** in a larger repository, `log` uses it
+  too, and *(plugins)* the commit is made from a temporary index (`commitIndexUnderRoot`: `GIT_INDEX_FILE` =
+  `.git/halugraph-index-<pid>-<rand>`, `read-tree HEAD`, root's entries replaced by the real index's — `ls-files -s
+  --full-name` → `update-index --index-info` —, then `git commit`, hooks and signing as usual; removed afterwards) —
+  saves commit only the project folder, never what the user staged elsewhere, a staged removal under it included
+  (`commit -- .` would take the working tree's version and drop it); during a merge / cherry-pick / revert the
+  save fails as before (`commit -- .`: git refuses partial commits there). `log` shows only commits touching it.
+  From `read-tree` until the commit returns it holds the real index's lock (`withIndexLock`: `<git dir>/index.lock`,
+  created exclusively like git does, retried like `withLockRetry`, released in a `finally` — errors and failing hooks
+  included — only while it still holds its own token; `commitPaths`' temporary-index commit takes it too): a commit
+  that would land in between (and be reverted) fails with git's "index.lock … File exists", a second nested project's
+  save waits. No lock is ever removed automatically — ours neither, as git never removes a stale one (a lock read as
+  stale can change hands before its removal: removing git's live one let git write our text as the index). The lock's
+  text starts with `INDEX_LOCK_MARKER` (`halugraph commit lock pid=… host=… token=…`; git writes `DIRC…` there) only
+  so that a save that waited in vain can say who holds it (`lockHolder`, also for a plain git command of
+  `withLockRetry`): a halugraph that stopped (this computer, its pid gone — delete it when no git command and no
+  halugraph runs in this repository), one that runs, one on another computer; any other lock: git's usual meaning. When root **is** the repository's top level they run without a
   pathspec: the same content, but a save also works while a merge is in progress (git refuses partial
   commits during a merge; the save then concludes the merge) and `log` shows the full history.
+* *(plugins)* `ensurePersonalExcludes()` (server.ts calls it once at start; a failure is only logged): both
+  personal files into the repository's `info/exclude` (`git rev-parse --git-path info/exclude` — a linked
+  worktree shares its repository's; `gitPathFile` resolves git's relative or `C:/…` answer), anchored at the top
+  level with the project's prefix (`git rev-parse --show-prefix`; `excludeLine`: a leading `/`, `\` `*` `?` `[`
+  escaped; a prefix with a line break gets no line — `null`: gitignore cannot hold one), so an older project without the `.gitignore` lines shows no change for them. Appends only the
+  missing lines (after a comment line), in the file's own line endings (CRLF stays CRLF; a missing final line
+  break is added first); creates `info/` when needed; returns the lines added (`[]`: both there, no work tree, a
+  missing folder — never `git init`).
 * `tracked(paths)` → the subset git tracks (`ls-files --cached`, literal pathspecs); not a repository → empty.
 * `log(limit = 50)` → `CommitInfo[]` newest first, parsed from `git log -z` with `\x1f`-separated fields
   (full multi-line messages, unicode, separator look-alikes). Not a repo / no commits → `[]`.
@@ -372,12 +406,15 @@ latest (otherwise that stale read was reported as an external change; `watcher.t
 | `missing-hlg` | error | the project has no `.hlg` |
 | `read-error` | error | a file could not be read |
 
-The compile pipeline adds one more (created by `http.ts` through the bridge, id `server:<hex>`, with
-`compileId` and `file` = the compile's app path; also in the event's `diagnostics`):
+The compile pipeline adds two more (created by `http.ts` through the bridge, id `server:<hex>`, with
+`compileId`; `seed-copy-failed`: `file` = the compile's app path, also in the event's `diagnostics`;
+*(plugins)* `external-load`: `file` = the build file and its `line`, from `createAgentOps.compileDone`, so over
+HTTP and MCP alike):
 
 | code | severity | meaning |
 |---|---|---|
 | `seed-copy-failed` | warning | the previous compile's `app/` could not be copied into the new compile's `app/` (the partial copy was removed; the agent builds from the template) |
+| `external-load` | warning (a budget note: info) | *(plugins)* a succeeded build loads a script, module, stylesheet, font or file from another site (`<script src>` / SVG `href`, an import map, an inline script's `import`, a `<link href>` of a loading type, `<base href>`, CSS `@import` / `url()` / `image-set()` with an `http:`, `https:` or `//` address; spec §5 `compile/done`) — one per file and address, at most 20 plus one that counts the rest, and one `info` note when the scan stopped at its budget; the message cites `process/compile.md` §7 (*Self-contained*, in every project); never fails the compile; cleared with the compile's diagnostics and by its delete |
 
 `duplicate-file` and `read-error` also carry `graph` / `nodeType` (the entity they belong to), so the UI
 can navigate to them and `validate(graph)` / compile diagnostics drop those of unrelated entities.
@@ -590,7 +627,7 @@ copy — tests hold or slow a copy with `beforeEntry`), events `'change'` (Compi
   |---|---|---|
   | `start(id)` | queued (running: no-op) | running + `startedAt` |
   | `progress(id, text, value?)` | queued / running | running; `progress = { text, value∈[0,1] }` (non-finite → 400) |
-  | `done(id, 'succeeded', summary?)` | queued / running | succeeded + `previewUrl /preview/<id>/`; needs `build/<id>/index.html` (else 400 + hint); `build/latest` replaced by a copy (temp copy + rename swap, serialized) |
+  | `done(id, 'succeeded', summary?)` | queued / running | succeeded + `previewUrl /preview/<id>/`; needs `build/<id>/index.html` (else 400 + hint); `build/latest` replaced by a copy (temp copy + rename swap, serialized); *(plugins)* the build scanned for loads from another site (below) |
   | `done(id, 'failed', summary?)` | queued / running | failed |
   | `done(…)` | cancelled | no-op (returns the record) |
   | `done(…)` with the same status | succeeded / failed | no-op (idempotent retry) |
@@ -601,6 +638,43 @@ copy — tests hold or slow a copy with `beforeEntry`), events `'change'` (Compi
   `latest`), and another `done` waits for the copy and is then judged against the final state (same
   status → no-op, other status → 409). A failed copy leaves the compile running (and cancellable).
 
+* *(plugins)* **The build scan** (spec §5 `compile/done`, Appendix A.3 `external-load`). On the transition to
+  succeeded (never on an idempotent retry), `done` runs `scanBuildForExternalLoads(build/<id>)`: the top-level
+  `index.html` (`externalLoadsInHtml`: `<script src>` — SVG: `href`, `xlink:href`; an import map's addresses
+  (`imports`, the maps of `scopes`, never a scope's key; not JSON → its quoted values); an inline JavaScript
+  script's `import "…"`, `import … from "…"`, `export … from "…"`, `import("…")` — read from its tokens (`jsTokens`:
+  one pass over comments, strings, template literals with their substitutions and regular expressions; a small state
+  machine, so linear: never inside a string, a template text, a regular expression or a comment; `obj.import(…)` and
+  `import.meta` are no imports; an import map's strings go through the same tokenizer, a key never counts); a
+  `<link href>` whose `rel` names a loading type anywhere in its list (`LOADING_RELS`: `stylesheet`, `icon`,
+  `manifest`, `preload`, `modulepreload`, `prefetch` …; `canonical`, `alternate`, `preconnect`, `dns-prefetch` load
+  nothing) — kind `stylesheet` / `font` (`as="font"`) / `script` / `link`; `<base href>` (kind `base`: every
+  relative address then loads from there); the CSS of `<style>` elements and `style` attributes; comments and the
+  text of `<textarea>` / `<title>` skipped; entities decoded; images, media, `<a>` and meta tags are no loads; tags
+  other than `script` / `style` / `link` / `base` / `textarea` / `title` are skipped without reading their attributes
+  unless they have a `style`) and every `.css` file at any depth (`externalLoadsInCss`: `@import` with a string or
+  `url()`, every other `url()`, the strings of `image-set()` / `-webkit-image-set()`; `@namespace` loads nothing;
+  other strings and comments skipped, so a `data:` URL's SVG namespace is no load) — never JavaScript files
+  (bundles carry addresses in strings) or other files. An address is external when it starts with `http:`,
+  `https:` or two slashes (`\` counts as `/`, as in a browser). Synchronous, on the event loop, so bounded by
+  `SCAN_LIMITS` (`limits` in tests): a file over 256 KiB is not read, reading stops for good once the next file
+  would pass 512 KiB in all or 100 files (index.html first, then the CSS by path), the walk looks at 10,000 entries;
+  links are not followed; any read error skips the file. Every path is linear and copies only what may be an
+  address (`addAddress` looks at its first character; a `style` attribute is scanned only when it holds `url(` or
+  `image-set`). It returns `{ loads, unread, walkStopped }` (`BuildScan`). Measured (Linux, `cpuMs`): ≈ 6 ms for a
+  build of 2,000 files, ≈ 13 ms for an 8 MiB index.html with 20,000 CSS files, ≤ ≈ 15 ms for the worst file of each
+  kind at the limits (inline modules, import maps, style attributes, tags, entities; CSS parentheses, `url()`,
+  `@import`, `image-set()`, thousands of tiny scripts), ≈ 17 ms for an inline module plus CSS up to the total (≈ 25 /
+  22 ms under a CPU burner); the tests allow 2× the loaded figures. The tokenizer (`jsTokens` with a sink —
+  `InlineImports`, `ImportMapAddresses` —, no closure or copy per token or per script) tells a regular expression from
+  a division by the token before the `/` (a value — a name other than a keyword like `return`, a number, a string,
+  `)`, `]`, `}`, `++`, `--` — divides; the `)` of an `if` / `while` / `for` / `with` head starts one); its known limits
+  (a regular expression right after a block's `}`; `++` / `--` always postfix; `</script` in a string ends the
+  script, as in a browser) cost at most one extra or one missed warning. `externalLoadWarnings` turns it into
+  `DiagnosticInput`s (one per file and address, sorted by file and line, ≤ 20 + one "N more", and one `info` note
+  naming what was not read);
+  `takeBuildWarnings(id)` hands them over once (http.ts adds them to the bridge and logs one warning line,
+  `externalLoadLogText`); `remove(id)` forgets them.
 * `load()`: reads `agents/compiles/<id>/compile.json` (malformed / mismatched ones skipped); `queued` /
   `running` ones become `failed` “interrupted (server restarted)” (persisted, emitted). An agent that
   keeps working after the restart may still `progress` / `done` such a compile. A record that still has
@@ -973,6 +1047,9 @@ in an API answer). Errors:
 `AlreadyRunningError { root, url, pid }` (CLI exit 3), `StartupError { message, hint }` (git missing,
 root is a file, port / preview port busy / not allowed / bad host; CLI exit 1).
 
+* *(plugins)* **Claude Code's personal files**: right after the start lock, before anything else of the
+  project is read, `git.ensurePersonalExcludes()` (see "Git") — once per start, idempotent; a failure is a log
+  line, never a failed start.
 * **Start lock**: `<tmpdir>/halugraph-<sha1(rootKey(root))[0:12]>.starting.lock` (Windows: case-folded root;
   exclusive create, holds the pid;
   a dead holder's lock or one older than 20 s is broken) serializes init + detection + listen, so two

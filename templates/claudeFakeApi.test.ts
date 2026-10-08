@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { removeTree } from '../src/server/testSpawn';
-import { contentText, runClaude, startClaudeFakeApi, type ClaudeFakeApi, type ClaudeRun } from './claudeFakeApi';
+import { contentText, foreignAnswers, runClaude, startClaudeFakeApi, toolOutcomes, type ClaudeFakeApi, type ClaudeRun } from './claudeFakeApi';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -83,6 +83,44 @@ describe('startClaudeFakeApi', () => {
     expect(api.requests().map((q) => q.path)).toEqual(['/v1/messages', '/v1/messages/count_tokens', '/v1/models', '/v1/other']);
   });
 
+  it('toolOutcomes: each scripted call with its result, from the last main-loop request (plugins: the deny checks)', async () => {
+    api = await startClaudeFakeApi({ steps: [{ tool: 'Bash', input: { command: 'pip install x' } }, { tool: 'Skill', input: { skill: 's ✨' } }, { text: 'done' }] });
+    const tools = [{ name: 'Bash' }, { name: 'Skill' }];
+    const call = (id: string, name: string, input: Record<string, unknown>) => ({ role: 'assistant', content: [{ type: 'text', text: 'thinking' }, { type: 'tool_use', id, name, input }] });
+    const result = (id: string, content: unknown, isError?: boolean) => ({ role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, ...(isError === undefined ? {} : { is_error: isError }) }] });
+    const m1 = [{ role: 'user', content: 'go' }];
+    await post(api, '/v1/messages', { model: 'm', tools, messages: m1 });
+    const m2 = [...m1, call('t1', 'Bash', { command: 'pip install x' }), result('t1', 'Permission to use Bash with command pip install x has been denied.', true)];
+    await post(api, '/v1/messages', { model: 'm', tools, messages: m2 });
+    await post(api, '/v1/messages', { model: 'm', messages: [{ role: 'user', content: 'a title, please' }] }); // no tools: not the main loop
+    const m3 = [...m2, call('t2', 'Skill', { skill: 's ✨' }), result('t2', [{ type: 'text', text: 'Launching skill: s ✨' }])];
+    await post(api, '/v1/messages', { model: 'm', tools, messages: [...m3, { role: 'system', content: 'env' }] });
+    expect(toolOutcomes(api.requests())).toEqual([
+      { id: 't1', name: 'Bash', input: { command: 'pip install x' }, result: 'Permission to use Bash with command pip install x has been denied.', isError: true },
+      { id: 't2', name: 'Skill', input: { skill: 's ✨' }, result: 'Launching skill: s ✨', isError: false },
+    ]);
+    expect(toolOutcomes([])).toEqual([]);
+  });
+
+  it('a call without a result yet is listed with result null', () => {
+    const q = { index: 0, method: 'POST', path: '/v1/messages', body: {}, tools: ['Read'], text: '', step: null, messages: [{ role: 'user', content: 'x' }, { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: '/f' } }] }] };
+    expect(toolOutcomes([q])).toEqual([{ id: 'a', name: 'Read', input: { file_path: '/f' }, result: null, isError: false }]);
+  });
+
+  it("foreignAnswers: the assistant messages of a stream-json transcript that did not come from the fake API (it must answer every request)", () => {
+    const lines = [
+      JSON.stringify({ type: 'system', subtype: 'init' }),
+      JSON.stringify({ type: 'assistant', message: { id: 'msg_fake_1', content: [] } }),
+      'not json',
+      '',
+      JSON.stringify({ type: 'assistant', message: { id: 'msg_01RealModelAnswer', content: [] } }),
+      JSON.stringify({ type: 'assistant', message: { content: [] } }),
+      JSON.stringify({ type: 'result', subtype: 'success' }),
+    ];
+    expect(foreignAnswers(lines.join('\n'))).toEqual(['msg_01RealModelAnswer', '(no id)']);
+    expect(foreignAnswers(lines.slice(0, 2).join('\n'))).toEqual([]);
+  });
+
   it('contentText: strings, text blocks, tool results (nested) and tool inputs', () => {
     expect(contentText('a')).toBe('a');
     expect(contentText([{ type: 'text', text: 'a' }, { type: 'tool_result', content: [{ type: 'text', text: 'b' }] }, { type: 'tool_use', input: { c: 1 } }, null, 7])).toBe('a\nb\n{"c":1}\n\n');
@@ -136,6 +174,17 @@ describe('runClaude, with a stand-in CLI', () => {
     expect(run.status).toBe(0);
     expect(JSON.parse(run.stdout)).toEqual(['Agent', 'ok', 'm1']);
     expect(run.requests).toHaveLength(2);
+  });
+
+  it('noApi: no fake API, the base URL stays as given (claude plugin details then estimates on its own)', async () => {
+    const show = path.join(dir, 'show.mjs');
+    fs.writeFileSync(show, 'console.log(process.env.ANTHROPIC_BASE_URL);\n');
+    const run = await runClaude({ claude: process.execPath, args: [show], cwd: dir, env: { PATH: process.env.PATH ?? '', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' }, noApi: true, timeoutMs: 30_000 });
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout.trim()).toBe('http://127.0.0.1:9');
+    expect(run.requests).toEqual([]);
+    const withApi = await runClaude({ claude: process.execPath, args: [show], cwd: dir, env: { PATH: process.env.PATH ?? '', ANTHROPIC_BASE_URL: 'http://127.0.0.1:9' }, timeoutMs: 30_000 });
+    expect(withApi.stdout.trim()).toMatch(/^http:\/\/127\.0\.0\.1:(?!9$)\d+$/);
   });
 
   it('a CLI that does not stop is killed at the time limit (status null)', async () => {

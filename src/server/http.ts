@@ -72,7 +72,7 @@ import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
 import type { AgentBridge, AgentTransport } from './bridge';
 import { assetRouter } from './assetRoutes';
-import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, previewPath } from './compiles';
+import { type CompileManager, type CompilePreparation, SEED_COPY_FAILED, externalLoadLogText, previewPath } from './compiles';
 import type { Git } from './git';
 import { GitRemoteService, gitRouter } from './gitRoutes';
 import { htmlPage, injectMeta } from './html';
@@ -245,6 +245,12 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       const record = await compiles.done(id, status, summary);
       bridge.compileEnded(record.id); // *(compile updates)* the agent's lines after it are ordinary lines
       if (before && (before.state !== record.state || before.finishedAt !== record.finishedAt)) announceDone(bridge, record);
+      // *(plugins, spec §5 compile/done)* the build loads something from another site: warnings in Problems (once)
+      const loads = compiles.takeBuildWarnings(record.id);
+      if (loads.length) {
+        bridge.addDiagnostics(loads, 'server');
+        bridge.log({ source: 'server', level: 'warning', text: externalLoadLogText(record.id, loads), compileId: record.id });
+      }
       syncCompileStatus();
       return record;
     },

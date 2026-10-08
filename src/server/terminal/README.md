@@ -10,7 +10,7 @@ execution by design, so everything here is guarded several times (see "Security"
 |---|---|
 | `backend.ts` | `loadPtyBackend()` — the PTY backend, loaded lazily (`createRequire(import.meta.url)`): `@lydell/node-pty` → `node-pty` → the python helper (POSIX) → unavailable with every reason. `PtyProcess` / `PtyBackend`: one small interface over all of them (bytes out, pid read lazily, exit as `{ exitCode, signal name }`, late `onExit` still called); `nodePtyBackend`, `probePython`, `signalName`; `pendingInput` (input not yet taken by the OS) and `patchUnixWriteStream` (node-pty's POSIX write queue backs off on EAGAIN instead of spinning; Windows: an 'error' listener on node-pty's input pipe) |
 | `pyhelper.ts` | `PY_HELPER_SOURCE` + `pythonPtyBackend(python)` — a stdlib python pty relay (fd 0/1 bytes, fd 3/4 JSON control: resize, signals, pid, exit); non-blocking pty input (a big paste never deadlocks), SIGPIPE / SIGXFSZ reset in the child, hangs the shell up when the server dies |
-| `shells.ts` | `resolveShell(kind, sys)` (pure, system injected) — POSIX `$SHELL -l` / `/bin/sh -l`, `bash` / `zsh` / `sh` / `pwsh` from PATH; Windows Git Bash (`--login -i`, `CHERE_INVOKING=1`; never WSL's `bash.exe`) else PowerShell else cmd; `availableShells`, `findGitBash`, `which`, `terminalEnv` (HALUGRAPH_URL / HALUGRAPH_ROOT, TERM, COLORTERM, TERM_PROGRAM, LANG=C.UTF-8 when no locale; *(OpenCode)* on Windows `OPENCODE_GIT_BASH_PATH` = the Git Bash found, unless set) |
+| `shells.ts` | `resolveShell(kind, sys)` (pure, system injected) — POSIX `$SHELL -l` / `/bin/sh -l`, `bash` / `zsh` / `sh` / `pwsh` from PATH; Windows Git Bash (`--login -i`, `CHERE_INVOKING=1`; never WSL's `bash.exe`) else PowerShell else cmd; `availableShells`, `findGitBash`, `which`, `terminalEnv` (HALUGRAPH_URL / HALUGRAPH_ROOT, TERM, COLORTERM, TERM_PROGRAM, LANG=C.UTF-8 when no locale; *(OpenCode)* on Windows `OPENCODE_GIT_BASH_PATH` = the Git Bash found, unless set; *(plugins)* on every platform `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` (`CLAUDE_SYNC_PLUGINS_VAR`) unless the environment has it — any value, the empty one included, in any spelling on Windows) |
 | `stream.ts` | `Utf8Splitter` (frames never split a character), `OscTitleParser` (OSC 0 / 2, streamed), `ReplayBuffer` (last N bytes, never starts mid-character, framed ≤ 64 KiB), `sanitizeTitle` |
 | `sessions.ts` | `TerminalManager` (`createSession`, `list`, `get`, `delete`, `close`, `'change'`) and `TerminalSession` (`attach` / `detach` clients, `input`, `control`, `resize`, `kill`); replay, titles, flow control, the typed `initialCommand`, the cap |
 | `reaper.ts` | `startReaper()` (POSIX; null on Windows) — a detached `node -e` helper per server that holds the shells' pids and ends their trees when its stdin pipe closes, i.e. when the server dies **however** it dies (SIGKILL, crash). Started with the first session; `close()` on a graceful shutdown |
@@ -148,6 +148,8 @@ the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this modul
 | hint order | no-config → version (older / preview / unreadable) → no-model / sign-in; missing and outdated get only their own hint |
 | Git Bash | `shells.ts` `terminalEnv` sets `OPENCODE_GIT_BASH_PATH` on Windows (the session's own bash.exe in Git Bash, else `findGitBash`), unless the environment has it: `"shell": "bash"` in opencode.json would otherwise fall back to WSL's `bash.exe` or PowerShell when `git` is not on the PATH (measured on Windows 11, spec §11.10) |
 
+| plugins | *(plugins, spec §11.2, §2.1)* `terminalEnv` sets `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` unless the server's environment has it (any value; `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=` is the user's off switch): Claude Code started in a halugraph terminal — by the launcher or typed by hand — installs the project's enabled plugins from a marketplace already on the computer when it starts, so they load from its first request, also in a new project's first, untrusted session once trust is answered (measured with 2.1.287 and, offline in a network namespace, 2.1.294: `e2e/claude-plugins-tui.spec.ts`). The launch line does not change; Codex, OpenCode and shells ignore the variable |
+
 ## Testing the launcher
 
 * Only with the fake CLIs (`e2e/fake-agents/`, or `fakeAgentCli` in `agents.test.ts`) — never a real agent.
@@ -163,6 +165,10 @@ the manager in `close()`. `ws.ts` leaves `/ws/terminal/*` upgrades to this modul
   real-server test asks the session's shell — started the way a session starts it (`resolveShell` +
   `terminalEnv`, login and interactive) — where it finds the CLI (`shellFinds`), and refuses unless it is the
   fake. Server AGENTS.md rule 36.
+* *(plugins)* The one exception to "only the fake CLIs": `e2e/claude-plugins-tui.spec.ts` (opt-in,
+  `HALUGRAPH_TEST_CLAUDE` + `HALUGRAPH_TEST_CLAUDE_SESSION=1`) types the REAL `claude` into a terminal (not through
+  the launcher) to prove the plugins load — against the fake Messages API only, the server's environment an allow
+  list (templates/claudeTestEnv.ts) under `withClaudeGuards`, in an empty network namespace on Linux (e2e/README.md).
 * The launch line does not change for MCP (M6): the CLI starts the project's relay itself from `.mcp.json` /
   `.codex/config.toml` / *(OpenCode)* `opencode.json` in the folder it was started in, which the launcher makes the
   project root.

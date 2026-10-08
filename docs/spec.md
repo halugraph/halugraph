@@ -55,9 +55,13 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   README.md                   # what this project is, how to run halugraph + the agent
   .mcp.json                   # (M6) Claude Code: halugraph's MCP server = node tools/cmd/halugraph-mcp.mjs (§6.5)
   .claude/settings.json       # pre-approved permissions for the agent (client tool, npm, vite…; (M6) the MCP server)
+                              #   (plugins) and two Claude Code plugins, frontend-design and example-skills (§2.1)
+  .claude/skills/hlg-*/SKILL.md  # (plugins) halugraph's own skills for the agent: eight, Claude Code and OpenCode
+                              #   read them here (§2.1, §8)
   .codex/config.toml          # (M5) Codex: workspace-write sandbox, on-request approvals, network off (§11.7);
                               #   (M6) [mcp_servers.halugraph] (§6.5)
   .codex/rules/halugraph.rules  # (M5) Codex: run tools/cmd/halugraph-client outside its sandbox (§11.7)
+  .codex/skills/hlg-*/SKILL.md  # (plugins) the same skills, byte for byte, where Codex reads them (§11.7)
   opencode.json               # (OpenCode) OpenCode: halugraph's MCP server, the shell, permissions like
                               #   .claude/settings.json (§6.5, §11.10); (manual split) instructions:
                               #   process/agent-opencode.md
@@ -133,11 +137,138 @@ so a project created on Windows has an executable client when cloned on Linux / 
   PowerShell tool on Windows, which resolves `tools/cmd/halugraph-client` to the `.cmd` — as
   `PowerShell(…)` rules in four spellings (`tools/cmd/halugraph-client *`, `tools\cmd\halugraph-client *`,
   `tools\cmd\halugraph-client.cmd *`, `.\tools\cmd\halugraph-client.cmd *`). PowerShell rules cover the
-  client only; everything else is a Bash rule (the procedures run in the Bash tool, §10).
+  client only (allow rules; there are no PowerShell deny rules); everything else is a Bash rule (the procedures
+  run in the Bash tool, §10).
   *(M3)* It allows `Read(assets/**)` and denies `Edit` / `Write` on `assets/**` (attachments are added
   through halugraph only, §12). *(M6)* It also enables the project's MCP server (`"enabledMcpjsonServers":
   ["halugraph"]`), allows its tools (`mcp__halugraph`) and sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` to
   `"0"` (§6.5).
+  *(plugins)* It also denies what §8 forbids a compile, in the forms a skill's text or an agent produces:
+  * **reading the example skills' files**: `Read(~/.claude/plugins/cache/anthropic-agent-skills/**)`,
+    `Read(~/.claude/plugins/marketplaces/anthropic-agent-skills/**)` and the same two under
+    `//opt/claude-plugins/` (where a workspace image may keep a read-only copy of the plugins; halugraph.com's image
+    has none). The `Skill` tool still loads such a skill's text; a
+    `Read` or a `cat` of its page template, fonts or scripts is refused at once. Plugins from the official
+    marketplace or any other marketplace are not affected; a plugin the artist installs from `anthropic-agent-skills`
+    itself (such as `document-skills`) is: its skills load as text, its own files are refused too;
+  * **global npm installs**: `Bash(npm -g *)`, `Bash(npm --global *)`, `Bash(npm * -g)`, `Bash(npm * -g *)`,
+    `Bash(npm * --global)`, `Bash(npm * --global *)`, `Bash(npm * --location=global*)`,
+    `Bash(npm * --location global*)` — `Bash(npm install *)` would otherwise allow them, and on halugraph.com
+    (`NPM_CONFIG_PREFIX` in the home) they would succeed and persist;
+  * **browser downloads**: `Bash(npx playwright install*)`, `Bash(npx * playwright install*)`,
+    `Bash(npx @playwright/test install*)`, `Bash(npm exec playwright install*)`,
+    `Bash(npm exec * playwright install*)`, `Bash(node *playwright* install*)` (`npm exec *` and `node *` are
+    allowed);
+  * **Python packages**: `Bash(pip *)`, `Bash(pip3 *)`, `Bash(python -m pip *)`, `Bash(python3 -m pip *)`,
+    `Bash(py -m pip *)`, `Bash(uv *)`, `Bash(uvx *)`, `Bash(pipx *)`;
+  * **another agent's print mode** (a model call): `Bash(claude -p*)`, `Bash(claude --print*)`,
+    `Bash(codex exec)`, `Bash(codex exec *)`, `Bash(codex e)`, `Bash(codex e *)` (Codex's `exec` and its alias `e`;
+    `codex execpolicy check` stays free), `Bash(opencode run*)`.
+
+  Measured with Claude Code 2.1.287 (also in its auto mode, where deny rules apply before its classifier): each
+  of 32 spellings, `cd x && …` included, is refused at once ("Permission … has been denied"), and the procedure's
+  own commands still run (`npm install --prefix agents/compiles …`, `npm exec … vite`, `npx vite …`, `node …`).
+  Re-measured with 2.1.294 (`templates/claude-plugins.test.ts` #12): the same refusals — 33 spellings with Codex's
+  alias `codex e` — in its default mode and in `-p`'s own default, which is now auto mode, while
+  `codex execpolicy check` is not denied; a `Read` of example-skills' files ("… denied by your permission
+  settings") and a `cat` of them ("Permission to use Bash with command cat … has been denied") are refused too. An
+  untrusted `-p` session ignores the project's allow rules (its deny rules still hold), so the procedures' commands
+  run without a question once the folder is trusted.
+  **What they do not do:** they are a guard rail for the usual spellings, not a sandbox — a command that hides
+  the install (an environment prefix, a script run with `node`) is not caught. §8 is the rule; `check.mjs` (§8)
+  and the `compile/done` scan (§5) check the result. They are `Bash` and `Read` rules only: PowerShell allows only
+  the client (above), so these commands are asked there, never run without a question. No command the procedures
+  or the App node give matches a deny rule (§9.1).
+* *(plugins)* **Plugins (Claude Code only).** The seeded `.claude/settings.json` turns on two Claude Code plugins
+  and declares the one marketplace Claude Code does not know by itself:
+  `"enabledPlugins": {"frontend-design@claude-plugins-official": true, "example-skills@anthropic-agent-skills": true}`,
+  `"extraKnownMarketplaces": {"anthropic-agent-skills": {"source": {"source": "github", "repo": "anthropics/skills"}}}`.
+  * **What they are** (at the commits recorded in `templates/claude-plugins-catalog.json`: `d182ca45`, `8a1541c4`).
+    `frontend-design` is Anthropic's design skill (one skill, Apache-2.0). `example-skills` is Anthropic's example
+    skills (`github.com/anthropics/skills`): twelve skills — algorithmic-art, brand-guidelines, canvas-design,
+    doc-coauthoring, frontend-design (byte-identical to the first plugin's), internal-comms, mcp-builder,
+    skill-creator, slack-gif-creator, theme-factory, web-artifacts-builder, webapp-testing — Apache-2.0 except
+    doc-coauthoring, which carries no licence. Neither plugin has hooks, MCP or LSP servers, commands or agents.
+    The skills' descriptions cost about 1,000 tokens in every session (`claude plugin details`); a skill's body
+    loads only when the agent uses it. Enabling is per plugin: no setting turns off one skill of `example-skills`
+    (`skillOverrides` ignores plugin skills; a `Skill(…)` deny rule blocks the call but keeps the description).
+    How a compile may use each of them is §8 *Skills* (compile.md §8 has a table); that section bounds every
+    skill, these and any other. Several example skills tell the agent to read or run files of their own (a page
+    template, fonts, Python helpers, setup scripts); the settings deny reading that marketplace's folders (above),
+    so in a halugraph project they contribute their text only.
+  * **Both stay on, although `example-skills` contains `frontend-design`.** The official marketplace is known to
+    every Claude Code without a declaration, so `frontend-design` loads even where the second marketplace is
+    blocked, missing or not yet cloned. The duplicate costs about 60 tokens.
+  * **The declaration.** `anthropic-agent-skills` is not known by default: without `extraKnownMarketplaces`,
+    `example-skills` never loads on a user's computer (measured). The declaration is the plain GitHub source —
+    no `ref`, no `sparsePaths` — the same source `claude plugin marketplace add anthropics/skills` records, so it
+    never fights a user's own copy of that marketplace in their other projects. Claude Code applies it only in a
+    trusted folder, and clones in the background, without a dialog. The template declares no other marketplace
+    and no other marketplace key (`strictKnownMarketplaces`, `blockedMarketplaces` …).
+  * **When the plugins load** (measured, Claude Code 2.1.287; the first case re-measured with 2.1.294, below). An
+    `enabledPlugins` entry alone does **not** load a plugin that the user has not installed: such a session lists
+    none of its skills, and `/plugin` › Errors says "enabled in project settings but isn't installed here". A plugin
+    loads:
+    * when Claude Code starts with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` in its environment and the marketplace is
+      on the computer — from the first request, also in the first session of a new, untrusted project once the
+      trust question is answered. halugraph's terminals set that variable (§11.2), so a Claude Code started in a
+      halugraph terminal — by the launcher or by hand — loads both plugins at start, offline included. Re-measured
+      with 2.1.294: an untrusted first session, `-p` and interactive, lists the 13 plugin skills
+      (`frontend-design:frontend-design` and the twelve `example-skills:…`) and the eight `hlg-` skills in its first
+      request; without the variable, none of the plugin skills;
+    * in the session in which Claude Code clones a missing marketplace (a computer that never had it): from that
+      session's second turn;
+    * after the user's own `claude plugin install <id>` (any scope).
+
+    Outside halugraph's terminals, without an install, the plugins do not load; nothing else changes. A workspace
+    on halugraph.com has no copy of its own: the cases above apply to its home as to a computer. Setting the
+    variable in the project's `.claude/settings.json` `env` does not work (applied too late; measured). Plugins
+    never stop a compile: no procedure needs them, and halugraph's own skills (below) load without them.
+  * **The criteria for a default plugin.** Skills only: no hooks, no MCP or LSP server (an MCP tool outside the
+    allow list would stop a compile at a question in a tab the artist does not watch), no commands or agents, no
+    account or API key, no network at run time, no `npx` / `uvx` of a moving version, and nothing a compile needs
+    from its own files (they are denied, above). Every other plugin is the artist's own choice
+    (`docs/user/agent.md` *Skills and plugins*).
+  * **They float on the user's computer, and halugraph accepts that.** Locally the plugins are whatever the user's
+    copies of the two marketplaces hold, and those copies update themselves. The criteria were checked at the
+    recorded commits. If upstream adds a hook or a server, renames a plugin or moves it, every project with these
+    lines follows (projects keep their settings). The opt-in plugins check (§9.1) runs against the current upstream
+    at every Claude Code pin bump and before each release.
+  * **Personal choices stay personal.** The precedence is local > project > user: the project's `true` beats a
+    `false` in `~/.claude/settings.json`. `claude plugin disable <id> --scope local` turns a plugin off for one
+    user in one project (it writes `.claude/settings.local.json`, which never reaches a save, §2, §5 *Git*).
+    Projects made earlier keep their settings (existing files are skipped).
+
+  Codex and OpenCode read no `enabledPlugins` (§11.7, §11.10).
+* *(plugins)* **halugraph's skills.** The template ships eight skills of its own, written for the compile
+  procedure (§8): `hlg-web-audio`, `hlg-audio-reactive`, `hlg-shaders`, `hlg-three`, `hlg-generative-art`,
+  `hlg-web-midi`, `hlg-capture`, `hlg-render-performance`. Each is one file, `<folder>/<name>/SKILL.md`, in
+  **two byte-identical copies**: `_claude/skills/` → `.claude/skills/` (read by Claude Code and OpenCode) and
+  `_codex/skills/` → `.codex/skills/` (read by Codex). No folder reaches all three agents (measured: Claude Code
+  reads only `.claude/skills/`; Codex 0.160.0 reads `.codex/skills/` and `.agents/skills/`, never `.claude/`;
+  OpenCode 1.18.34 reads `.claude/skills/` and `.agents/skills/`, never `.codex/`), and symbolic links are not an
+  option on Windows checkouts and archives. With these two folders each agent lists each skill exactly once,
+  and both folders are agent folders (§13.15, AGENTS.md §7). The rules of a skill file:
+  * frontmatter of exactly two keys, `name` (= its folder name, `hlg-` + lowercase words joined by `-`) and a
+    one-line, double-quoted `description` of at most 210 characters (what it covers and when to use it); no
+    `allowed-tools` (Claude Code would then ask for a `Skill(…)` rule, and applies it without workspace trust) and
+    no agent-specific key;
+  * at most 10 KB; only `SKILL.md` in the folder (no scripts: three agents, two operating systems); no `{{…}}`
+    (placeholder substitution, above), no URL, no library or font CDN, no global or Python install;
+  * it names project files by project-relative path, the runtime's API as `hlg-runtime.ts` defines it, and node
+    types that exist; it repeats the procedure's rules only by pointer, and carries the sentence
+    "`process/compile.md` (its §7 and §8) and the node types win where this skill differs; say so in `plan.md`.";
+  * it is agent-neutral: no agent, tool or vendor name (another skill's name, such as algorithmic-art, is allowed
+    where the skill says it takes its place).
+
+  The descriptions cost about 430 tokens in every session of every agent. Claude Code's skill listing gets 1 % of
+  the context: on a 1M-token model every entry keeps its description (34 entries, 10.6k characters, measured); on a
+  200k-token model halugraph's eight and `frontend-design` keep theirs and the example skills are listed by name
+  (7.1k characters). Claude Code also keeps the descriptions of skills the user has used, so after an example
+  skill was used, one of halugraph's may drop to its name (measured). §8 names each halugraph skill by module kind,
+  so loading never depends on a description. A skill loads without a permission rule in all three agents (Claude
+  Code's `Skill` tool, OpenCode's `skill` tool — allowed by `opencode.json`'s defaults —, Codex reads the file).
+  `templates/skills.test.ts` enforces all of this (§9.1).
 * *(OpenCode)* `opencode.json` sits at the project root with its real name (no `_` mapping: it is not a dot
   file) and gets placeholder substitution like every `.json` (it has none; OpenCode's own `{env:…}` uses
   single braces). It configures OpenCode for the project (§6.5 has the literal and the rules): halugraph's MCP
@@ -150,9 +281,16 @@ so a project created on Windows has an executable client when cloned on Linux / 
   substitution applies to the text extensions only.
 
 Project `.gitignore` must include: `node_modules/`, `util/*.sock`, `util/instance.json`, `agents/tmp/*`
-(but `!agents/tmp/README.md`), `agents/compiles/build/`, `agents/compiles/node_modules/`. When the folder
+(but `!agents/tmp/README.md`), `agents/compiles/build/`, `agents/compiles/node_modules/`, *(plugins)*
+`.claude/settings.local.json` and `CLAUDE.local.md`. When the folder
 already had its own `.gitignore` (so the template's was skipped), every missing rule of this list is
 appended under a `# halugraph: …` comment; the user's lines are never changed and CRLF files stay CRLF.
+*(plugins)* The last two are Claude Code's personal files for one project: its local settings (the user's
+"don't ask again" answers, `--scope local` plugin choices, §2.1) and the user's own notes. Claude Code's own
+exclude for the settings file (in git's default global ignore file) does not apply when `core.excludesFile`
+points elsewhere, and a tracked local settings file is treated as repository content by Claude Code, which then
+holds its rules until the folder is trusted. Projects made before keep their `.gitignore`; Save keeps both files
+out of every commit anyway (§5 *Git*).
 The seeded `.gitignore` also ignores `agents/compiles/*/app/dist/` (an `npm run build` inside an app
 folder), *(OpenCode)* `.opencode/plans/` (OpenCode's plan mode writes its plans into the project, §11.10) and
 OS / editor noise; those lines are not topped up.
@@ -1229,14 +1367,41 @@ first, exited ones until deleted) and every session change schedules a broadcast
   files and commits, so an upload that lands meanwhile is never committed by it. A graph that references a
   missing file is still saved. Upload temp files live in `agents/tmp/` (git-ignored); those of servers that
   no longer run are removed at start.
-* **Git** (`execFile`, never a shell; 60 s timeout per call): `git add -A -- .`, commit only when something
-  is staged. *(M4)* Every call passes `-c core.safecrlf=false -c core.longpaths=true -c core.quotepath=false`
+* **Git** (`execFile`, never a shell; 60 s timeout per call):
+  `git add -A -- .`, commit only when something is staged.
+  *(plugins)* Claude Code's personal files (§2: `.claude/settings.local.json` and `CLAUDE.local.md`, relative to the
+  project): a save never commits their content, added or changed, but does commit their removal from the index — one
+  rule for a project that is its own repository and a nested one. No pathspec of the add names them (git would refuse
+  an ignored file, or one beyond a `.claude` link or in a `.claude` submodule): after
+  `git add -A -- .` each one's index entry is set back to HEAD's when the index had one before the save (a change —
+  staged by the save, by the user or by an agent — or a deletion from disk stays out of the commit and unstaged, the
+  working tree keeps it), and to none otherwise (a new file, also one staged with `git add -f`, stays untracked); a
+  `git rm --cached <file>` stays staged and is committed by the next save — how a user stops tracking one (the user
+  docs say so). They match the exact spelling only: a `claude.local.md` in other letter case (macOS, Windows) is
+  saved — a known limit. Every git call drops `GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`
+  and `GIT_ICASE_PATHSPECS` from its environment (halugraph's pathspecs say what they mean). At start the server also
+  appends both paths, where missing, to the repository's `info/exclude` (git's per-clone ignore file, `git rev-parse
+  --git-path info/exclude`, shared by a linked worktree): anchored lines `/<prefix><file>` (`git rev-parse
+  --show-prefix`, `\ * ? [` escaped; a prefix with a line break gets no line) under a `# halugraph: …` comment,
+  nothing else in the file changes and a CRLF file stays CRLF; no work tree → nothing; an error is logged and the
+  server starts anyway. So an older project without the `.gitignore` lines shows no change for them.
+  *(M4)* Every call passes `-c core.safecrlf=false -c core.longpaths=true -c core.quotepath=false`
   (`git.ts` `PORTABLE_CONFIG`): a user's `core.autocrlf=true` + `core.safecrlf=true` (common on Windows)
   would make `git add` of an LF file fatal, Git for Windows needs `core.longpaths` for paths over 260
   characters, and unicode names stay unquoted. The project's `.gitattributes` keeps text files LF in the
-  repository and the working tree whatever `core.autocrlf` says (§10). The pathspec `-- .` limits `add` to the project folder always, and `commit` / `log` too when the
-  project is **nested** in a larger repository (a nested project never commits what the user staged
-  elsewhere). At the repository's top level `commit` / `log` run without a pathspec, so a save also
+  repository and the working tree whatever `core.autocrlf` says (§10). The pathspec `-- .` limits `add` to the project folder always, and `log` too when the
+  project is **nested** in a larger repository. *(plugins)* A nested project's commit is made from a temporary index
+  (`GIT_INDEX_FILE`, removed afterwards): HEAD with every entry under the project folder replaced by the real index's —
+  so it never commits what the user staged elsewhere, and a staged removal under the folder is committed (`commit -- .`
+  would take the working tree's version); during a merge, cherry-pick or revert the save fails, as before (git refuses
+  partial commits there). From `read-tree` until the commit returns the save holds the real index's lock
+  (`index.lock`, created exclusively as git does; released whatever happens, also after a failing hook), so no commit
+  can land in between and be reverted: another git command meanwhile fails with git's "index.lock … File exists", a
+  second nested project's save waits. No lock is ever removed automatically, halugraph's own neither — as git: a lock read as
+  stale can change hands before it is removed. A save that waited in vain fails naming the file and who holds it:
+  halugraph's lock names itself (`halugraph commit lock pid=… host=…`), so the error says when a halugraph that stopped
+  left it (this computer, a process that no longer runs: delete it when no git command and no halugraph runs in the
+  repository), when one is saving, or when one on another computer holds it; any other lock: git's usual meaning. At the repository's top level `commit` / `log` run without a pathspec, so a save also
   concludes an in-progress merge and history shows every commit. `-c user.name=halugraph` /
   `-c user.email=halugraph@localhost` are added only for the missing half of the identity (an `EMAIL`
   environment variable counts as configured). Hooks and signing settings are respected (a failure → 500).
@@ -1285,7 +1450,7 @@ State machine (unknown / malformed id → 404; a transition not listed → 409 w
 |---|---|---|
 | `compile/start` | queued (running: no-op) | running + `startedAt` |
 | `compile/progress {text, progress?}` | queued / running | running (a queued compile starts); `progress` clamped to [0, 1], non-number → 400 |
-| `compile/done {status: succeeded}` | queued / running | requires `agents/compiles/build/<id>/index.html` (else 400 with a hint); `build/latest/` is replaced by a copy of `build/<id>/`; `previewUrl` set |
+| `compile/done {status: succeeded}` | queued / running | requires `agents/compiles/build/<id>/index.html` (else 400 with a hint); `build/latest/` is replaced by a copy of `build/<id>/`; `previewUrl` set; *(plugins)* then, once, the build's top-level `index.html` and its `.css` files (any folder) are scanned for loads from another site — a `<script src>` (an SVG script's `href`), an import map's addresses, an inline script's `import "…"` / `import … from "…"` / `export … from "…"` / `import("…")` (read from its tokens in one linear pass: never inside a string, template text, regular expression or comment), a `<link href>` whose `rel` names a loading type (`stylesheet`, `icon`, `manifest`, `preload`, `modulepreload`, `prefetch` …, anywhere in the list; `canonical`, `alternate`, `preconnect`, `dns-prefetch` and the like load nothing), a `<base href>`, and an `@import`, `url()` or `image-set()` address in the CSS of the `.css` files, of `<style>` elements and of `style` attributes (`@namespace` loads nothing) — with an `http:`, `https:` or `//` address; each address (once per file) adds an `external-load` warning with its file and line, at most 20 plus one that counts the rest, and an activity-log line (never fails the compile; comments, `<a>`, `<img>`, media and the `og:` / `twitter:` meta tags are not loads; JavaScript files are not scanned: bundles carry addresses in strings). The scan runs on the event loop, linear in what it reads, within a budget: a file over 256 KiB is not read, reading stops once 512 KiB or 100 files are read (index.html first, then the CSS by path), the walk looks at 10,000 entries — so the worst build within it costs about 20 ms of CPU (inline scripts are read with the usual rule for a `/` after a value or an operator; a regular expression right after a block's `}` is a known limit: one extra warning at most); what it left out is named in one `external-load` note (severity `info`) |
 | `compile/done {status: failed}` | queued / running | failed |
 | `compile/done` | cancelled | 200, state stays cancelled |
 | `compile/done` with the same status | succeeded / failed | no-op (idempotent retry, no second notification); another status → 409 |
@@ -3469,6 +3634,58 @@ JavaScript left):
   from the project root — no output and exit 0 means OK; every `TS<code>` error is fixed before building
   (Step 10 has a table of common tsc and Vite errors, each produced for real by a template test). A failed
   Vite build is read with `grep -v '^    at ' build.log` (the stack trace hides the error).
+* *(plugins)* **Skills** (compile.md §8; Steps 4, 7, 11; AGENTS.md §5 for messages). A skill adds know-how inside
+  the procedure and never replaces it: compile.md, the node types and AGENTS.md win, and the agent says so in
+  `plan.md` when a skill changed what it built.
+  * **halugraph's skills** (§2.1) are loaded by module kind — compile.md §8 has the table: sound →
+    `hlg-web-audio`; visuals from `audio/analyser` → `hlg-audio-reactive`; GLSL or raw WebGL → `hlg-shaders`;
+    three.js → `hlg-three`; generative or seeded art → `hlg-generative-art`; `midi/*` → `hlg-web-midi`; save,
+    record, export, video frames → `hlg-capture`; heavy visual graphs → `hlg-render-performance`. The agent loads
+    them with its skill tool or reads `.claude/skills/<name>/SKILL.md` (Codex: `.codex/skills/…`). A subagent
+    gets the names of the skills its modules need (Step 4).
+  * **Anthropic's example skills** have a row each in compile.md §8: algorithmic-art and canvas-design give ideas
+    only (`hlg-generative-art` and `hlg-capture` decide how; a poster is a feature of the app); frontend-design and
+    theme-factory shape the look within Step 7 item 5; webapp-testing is replaced by Step 11; brand-guidelines
+    never applies (Anthropic's brand); the others are not for a compile.
+  * **Every skill** — halugraph's, the two plugins (§2.1), built-in ones (Claude Code's `dataviz` and `run`,
+    Codex's `imagegen` fire on compile-like work today) and the artist's — stays inside eight rules:
+    * **One deliverable:** the app, its `plan.md` and what the steps write besides (build, `build.log`,
+      `check.mjs`, `agents/memory.md`, the shared toolchain) — no philosophy file, stand-alone HTML, PNG, PDF or
+      GIF beside the app, nothing in `assets/`, the root, `process/`, `tools/` or a skills folder.
+    * **No CDN, no downloads, nothing global:** libraries from npm into `agents/compiles` (pinned by its lock
+      file), p5.js too, in instance mode; fonts from `@fontsource/<family>`; no script, stylesheet or font from
+      another site, no global or Python install, no browser download, no tool at its latest version; a skill's
+      own files are not copied or run (the deny rules of §2.1 back this up, and a denial is never worked
+      around).
+    * **The runtime's way:** one animation loop (`ctx.onFrame`; a library's own loop is driven from it), sizes as
+      the node type says, the shared audio context, `ctx.app.storage`, `ctx.error`, the cheap test mode.
+    * **The artist's look, never a brand:** no Anthropic or other brand colours, fonts, logos or page templates,
+      no theme picker, seed sidebar or parameter panel the graph does not ask for; the look goes into the
+      `--hlg-*` variables, dark and light.
+    * **The graph is the brief:** "ask the user", "confirm with the client" or "wait for a choice" becomes a
+      decision recorded under *Assumptions* and in `agents/memory.md`; questions reach the artist only through
+      `ask` (Steps 2–4), never in the terminal, and the agent never ends its turn to wait.
+    * **Testing is Step 11's:** the project's `@playwright/test` at `$HALUGRAPH_PLAYWRIGHT_VERSION`, `check.mjs`
+      (it fails on a script, stylesheet or font from another origin than the build's), 640 × 360,
+      `?hlg-quality=low`, and `halugraph-picture.mjs` for the App picture; never Python Playwright or a skill's
+      server helper.
+    * **No generated pictures, no model calls** (no other agent run, no API key) unless the graph asks for
+      generated pictures.
+    * **One pass:** no extra restyling rounds.
+  * **Design skills** (compile.md Step 7 item 5) — frontend-design, theme-factory, any other — follow six more
+    rules:
+    * **When.** Only when the look is new or its brief changed: no seeded app, or Step 6's diff shows a changed
+      output node action or reference, project description, comment about the look, or look entry in
+      `agents/memory.md`. Otherwise the seeded `src/style.css` stays as it is.
+    * **Brief.** The graph is the whole brief; an open look is decided, written under *Assumptions* and kept as a
+      decision in `agents/memory.md`; the `ask` of Step 2 (an undescribed sound or video) and Step 3 (fatal) stay.
+    * **Variables.** The look lives in the `--hlg-*` variables of `src/style.css`, dark and light (unless the action
+      asks for one); the `hlg-*` classes stay; the template's values are a fallback, not a look.
+    * **Content.** No headline, hero, copy, placeholder text, sections or controls the graph does not ask for.
+    * **Motion.** Reduced motion shortens UI transitions and calms large, fast zooms and camera moves; it never
+      stops the artwork.
+    * **Fonts.** System fonts, or `@fontsource/<family>` installed like a library (Step 5) and imported in
+      `src/main.ts`; never a font CDN or a downloaded file.
 
 ## 9. Testing
 
@@ -3542,6 +3759,39 @@ change to these tables needs the matching code / template change **in the same c
   row for row (ids, names, required, minimum, why, the links and the per-OS notes); the `| key | where | text |`
   tables of §14 (§14.4, §14.5, §14.7) together equal `DESKTOP_TEXT`, and the one of §13.14 Downloads equals
   `DOWNLOADS_TEXT`, key for key and word for word.
+* *(plugins)* `templates/claude-plugins.test.ts` — §2.1: the `enabledPlugins` and `extraKnownMarketplaces`
+  literals of the *Plugins* bullet (the seeded `.claude/settings.json` must equal them, and
+  `templates/claude-plugins-catalog.json` must hold exactly those plugins and marketplaces), the deny rules of the
+  settings bullet (exactly those, in that order, after the three `Edit` denies), and that no command compile.md or
+  the App node gives matches a deny rule; §2: the two personal files in the required `.gitignore` rules; §8:
+  compile.md's *Skills* rules, its example-skills table and Step 7 item 5. `templates/skills.test.ts` — §2.1
+  *halugraph's skills*: the backticked `hlg-…` names are exactly the skill folders, in both copies, byte for byte,
+  and every rule of that bullet (the precedence sentence verbatim); §8: compile.md §8's table names exactly those
+  skills. Their opt-in cases run the real CLIs in scratch homes against local stubs of the model APIs, never a
+  model or an account, with an environment built from an allow list (`templates/claudeTestEnv.ts`: no
+  `AWS_*`, `GOOGLE_*`, `CLAUDE_CODE_USE_*`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` or
+  `CLAUDE_CONFIG_DIR` of the runner reaches them; the stub must receive every request; should a deny rule fail, the
+  command stays harmless — OpenCode's guards; every config, sign-in, cache and install folder of such a program in
+  the scratch (`CODEX_HOME`, npm's prefix and cache, Playwright's browsers, pipx, pip's cache, uv's cache, tools and
+  Pythons; on Windows `APPDATA` / `LOCALAPPDATA` in the scratch home); pip without a config file, only in a
+  virtualenv and without an index; uv offline — and recording shims first on the `PATH` (`opencode`, `codex`,
+  `claude`, `pip`, `pip3`, `pipx`, `uv`, `uvx`, `py`, and `npm` / `npx` for global installs and browser downloads:
+  sh scripts on every platform, which Git Bash finds on Windows, plus `.cmd` twins there) turn it into a failed test
+  instead of a run), each case in a home of its own: Claude Code accepts the
+  settings and lists halugraph's skills once (`HALUGRAPH_TEST_CLAUDE`), the
+  upstream marketplaces still meet the criteria and match the catalogue (`HALUGRAPH_TEST_CLAUDE_PLUGINS=1`, network;
+  `HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_<MARKETPLACE>` for a pin bump), and sessions list the skills and the
+  plugins and refuse the deny rules' commands (`HALUGRAPH_TEST_CLAUDE_SESSION=1`; the clone reaches GitHub, and Claude
+  Code may contact Anthropic's non-model endpoints there with the dummy key; the sessions run in an empty network
+  namespace on Linux, `HALUGRAPH_TEST_CLAUDE_NO_NAMESPACE=1` runs them on loopback as on Windows and macOS); Codex
+  (`HALUGRAPH_TEST_CODEX`, `codex debug prompt-input`) and OpenCode (`HALUGRAPH_TEST_OPENCODE`, its fake model) list
+  each skill once (`HALUGRAPH_TEST_SKILL_SNIPPETS=1`: the skills' TypeScript type-checks, npm over the network);
+  `e2e/claude-plugins-tui.spec.ts` (+ `.driver.ts`) answers the trust question in a real terminal started with
+  halugraph's terminal environment (its server runs with `withClaudeGuards`, like every e2e server; the scratch home
+  approves the dummy key, which interactive 2.1.294 otherwise asks about: "Detected a custom API key") and checks
+  the first request; its control starts halugraph with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=`.
+  `src/ui/panels/docs/plugins.test.ts` — the user docs name the plugin ids of §2.1's literal and its `hlg-` names,
+  and quote the Claude Code messages §2.1 quotes.
 
 ### 9.2 Conventions
 
@@ -3992,11 +4242,17 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   folders, `%LOCALAPPDATA%\Programs` or next to the `git` on PATH; **never** the `bash` on PATH, which is
   usually WSL's), else Windows PowerShell (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`),
   else cmd (`%ComSpec%`). The session runs in the project root with the server's environment plus
-  `HALUGRAPH_URL`, `HALUGRAPH_ROOT`, `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=halugraph`
+  `HALUGRAPH_URL`, `HALUGRAPH_ROOT`, `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=halugraph`,
+  *(plugins)* `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` unless the server's environment already has it (any value, the
+  empty one included — so a user can turn it off by starting halugraph with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=`)
   and, on POSIX without any locale variable, `LANG=C.UTF-8`; *(OpenCode)* on Windows also
   `OPENCODE_GIT_BASH_PATH` = the Git Bash found as above, unless the server's environment already has it
   (`terminalEnv`: OpenCode's `bash` tool would otherwise fall back to the first `bash` on the PATH, or to
   PowerShell, §10).
+  *(plugins)* That variable makes Claude Code load the project's enabled plugins when it starts, without a
+  separate install (§2.1; it waits for the copy from a marketplace already on the computer, and does not wait for
+  a missing marketplace, measured offline and online with 2.1.287; re-measured offline with 2.1.294, `-p` and
+  interactive). It changes nothing for Codex, OpenCode or a shell (`terminalEnv`, a test on both platforms).
 * **Ids** are `t<n>-<6 hex>` (`TerminalInfo.id` is opaque), never reused across server starts, so a stale
   tab cannot reattach to another session after a restart. The pid is read lazily (node-pty 1.2-beta reports
   0 right after spawn).
@@ -4375,6 +4631,11 @@ cannot start: not installed, needs an update, manual chosen, terminals off).
   an ended agent tab work as without it — matching agent files would not make a project safe either (§13.15 *What it
   cannot judge*). Locally, and on a hosted page without the field, every text is exactly as above.
 
+*(plugins)* **Plugins and skills.** The launcher's typed line and its checks are unchanged. Claude Code's plugins
+load through the terminal's environment (§11.2), halugraph's skills from the project's files (§2.1), and neither
+needs a step of the launcher; whether a plugin loaded is Claude Code's state in the user's home, which halugraph
+never reads. A compile works the same without them.
+
 ### 11.7 Codex compatibility
 
 Verified with `@openai/codex` 0.159.2 against a mock model (no account) and a real halugraph server, on
@@ -4417,6 +4678,14 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   on Linux and on Windows (against a mock model).
 * Claude Code: `claude "<prompt>"` starts an interactive session with the prompt as the first message; an
   untrusted folder shows its trust question first (above).
+* *(plugins)* **Skills.** Codex 0.160.0 lists the skills of `.codex/skills/` and `.agents/skills/` in every folder
+  from the start folder up to the repository root, **also in an untrusted folder** (measured with `codex debug
+  prompt-input`, which needs no model): name from the frontmatter (a file without frontmatter is skipped),
+  description cut at 1,024 characters, both copies listed when a name is in both folders. It has no skill tool:
+  the model reads `SKILL.md` itself. The template's skills are in `.codex/skills/` (§2.1), so each is listed once.
+  Codex has no `enabledPlugins`; Claude Code's plugins never reach it, and §8's rules apply to any skill it has
+  (its built-in `imagegen` among them). A project cannot turn off a Codex skill (`[[skills.config]]` works only in
+  the user's `config.toml`).
 
 ### 11.8 Measured platform facts
 
@@ -4500,7 +4769,11 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   `OPENCODE_DISABLE_MODELS_FETCH=1` and `OPENCODE_CONFIG_CONTENT` `{"disabled_providers":["opencode"]}`,
   without the developer's `*_API_KEY` and `OPENCODE_AUTH_CONTENT` (`withOpencodeGuards`,
   `src/cloud/testing/opencodeGuards.ts`: every `*_API_KEY` and `OPENCODE_*` variable, any letter case), so a real
-  `opencode` reached by mistake can neither talk to OpenCode Zen nor update itself; e2e servers also get the
+  `opencode` reached by mistake can neither talk to OpenCode Zen nor update itself; *(plugins)* and with the Claude
+  Code guards (`withClaudeGuards`, `src/cloud/testing/claudeGuards.ts`: no `ANTHROPIC_*`, `CLAUDE_*`, `CLAUDECODE`,
+  `AWS_*`, `GOOGLE_*`, `CLOUD_ML_REGION` or `VERTEX_REGION_*` variable, any letter case — nor what a Claude Code the run
+  itself is in gives its children —, plus `DISABLE_AUTOUPDATER=1`; `withAgentGuards` = both: e2e `worldEnv`, the cloud
+  e2e gateway, the cloud harness's wsd, og-shot.spec.ts's CLI); e2e servers also get the
   four `XDG_*` folders inside their world, absolute (`worldEnv` in `e2e/project.ts` — on Windows OpenCode and the
   model check would otherwise read the developer's `USERPROFILE`), so the launcher sees no model until a test
   writes `opencodeAuthPath(<world>)`. The e2e launcher test checks where the session's shell finds `opencode`
@@ -4552,7 +4825,13 @@ executable per platform, installed by the package's install script). It is not t
   import line of `CLAUDE.md` means nothing to it), the files of `opencode.json`'s `instructions`
   (`process/agent-opencode.md`, §2.3) on every request, and the project's
   `opencode.json` (§6.5) found the same way. It asks no trust question: the project's MCP servers start at once.
-  It never reads `.mcp.json`, `.claude/` or `.codex/`. It **ignores config keys it does not know** (§6.5).
+  It never reads `.mcp.json`, `.claude/settings.json` (so no `enabledPlugins` and none of its deny rules: Claude
+  Code's plugins never reach it, §2.1) or `.codex/`. *(plugins)* It does read skills from `.claude/skills/` and
+  `.agents/skills/` up to the worktree, `.opencode/skill(s)/`, `~/.claude/skills/` and its `skills.paths` key
+  (measured with 1.18.34): it lists the template's skills from `.claude/skills/`, once each, and loads one with its
+  `skill` tool, which `opencode.json`'s defaults allow (`permission.skill` could hide skills; the template sets
+  none). `OPENCODE_DISABLE_CLAUDE_CODE=1` or `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1` in the user's environment hides
+  them. It **ignores config keys it does not know** (§6.5).
 * **What it writes.** Into `~/.config/opencode` (a `.gitignore`, and an in-process install of its plugin package),
   `~/.local/share/opencode` (sessions, `auth.json`, undo snapshots of the work tree), `~/.cache/opencode`,
   `~/.local/state/opencode` and its temp folder. Into the **project** only when plan mode saves a plan: in a git
@@ -11737,11 +12016,11 @@ Ids: `yaml:<code>:<graph|nodeType|file>:<line>:<column>` (+ `:<n>` on collision)
 ### A.3 Server (`src/server/store.ts`, `src/server/http.ts`, source `server`)
 
 Ids: `server:<code>:<file>`. `duplicate-file` and `read-error` also carry `graph` / `nodeType`, so they are
-narrowed with the graph they belong to. *(M2 addendum)* `seed-copy-failed` is created by the compile
-pipeline instead (`http.ts` through the bridge: id `server:<12 hex>`, with `compileId` and `file` = the
-compile's app path); it is listed in `ServerState.diagnostics` (the Problems panel), carried in that
-compile event's `diagnostics`, and cleared with the compile's other diagnostics (`errors clear --compile`,
-or when the compile is deleted).
+narrowed with the graph they belong to. *(M2 addendum)* `seed-copy-failed` (and *(plugins)* `external-load`, at
+`compile/done`; its row says what it carries) is created by the compile pipeline instead (`http.ts` through the
+bridge: id `server:<12 hex>`, with `compileId` and `file` = the compile's app path); it is listed in
+`ServerState.diagnostics` (the Problems panel), carried in that compile event's `diagnostics`, and cleared with
+the compile's other diagnostics (`errors clear --compile`, or when the compile is deleted).
 
 | code | severity | meaning |
 |---|---|---|
@@ -11750,6 +12029,7 @@ or when the compile is deleted).
 | `missing-hlg` | error | the project has no `.hlg` |
 | `read-error` | error | a file could not be read |
 | `seed-copy-failed` | warning | *(M2 addendum)* the previous compile's `app/` could not be copied into the new compile's `app/` (§5.6; the partial copy was removed; the agent builds from the template) |
+| `external-load` | warning | *(plugins)* a succeeded build loads a script, module, stylesheet, font or file from another site (§5 `compile/done`; the template's `process/compile.md` §7 *Self-contained*, which every project has, and §8 *Skills*: no CDN). Created by the compile pipeline like `seed-copy-failed` (id `server:<12 hex>`, `compileId`, `file` = the project-relative build file, `line`), one per file and address: "The app of compile <id> loads a script from another site: <address>. A halugraph app takes its scripts, styles and fonts from the project (installed with npm), never from a CDN, so it works without that site (process/compile.md §7 (Self-contained))." (also "a stylesheet", "a font", "a file (<link>)", "a module (import map)", "a module (import in an inline script)", "every relative address (<base href>)", "a stylesheet (CSS @import)", "a file (CSS url())"); at most 20 per compile, then one more with `file` = the build folder: "… loads <n> more files from another site (not listed one by one)."; when the scan stopped at its budget, one note with severity `info` and `file` = the build folder: "The scan of compile <id>'s build for loads from another site stopped at its budget (512 KiB, 100 files): <n> files not read: <file> (larger than 256 KiB), <file> (over the budget) …. Their loads were not checked."; listed in `ServerState.diagnostics` with an activity-log line, cleared with the compile's other diagnostics |
 
 *(M3)* No new server diagnostic code: the attachment routes answer with HTTP errors instead (§5.4 — 400,
 404, 409 `<file> is still used` / `<file> may still be used`, 413, 415, 507), and a compile's missing

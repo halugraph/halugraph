@@ -43,6 +43,14 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 * **Optional:** `@lydell/node-pty` (terminals; else `node-pty`, else the python helper — spec §11).
 * **Agent side, no dependencies:** `templates/project/tools/cmd/halugraph-client` (python stdlib) and the MCP relay
   `halugraph-mcp.mjs` (Node ≥ 18, no packages). They are frozen into every project: the server stays compatible.
+* *(plugins)* **Agent side, from Anthropic (Claude Code only, optional):** the template's `.claude/settings.json`
+  turns on `frontend-design@claude-plugins-official` and `example-skills@anthropic-agent-skills` (spec §2.1), which
+  Claude Code loads from its own copies of the marketplaces `anthropics/claude-plugins-official` (known to every
+  Claude Code) and `anthropics/skills` (declared in the settings). Locally these are the user's copies, which follow
+  Anthropic's updates; halugraph's terminals set `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` so they load without an
+  install (spec §11.2). The workspace image of halugraph.com carries no copy of them: a workspace's home is
+  treated like a computer's. Compiles work without them. halugraph's own skills (`.claude/skills/`,
+  `.codex/skills/`) are template files and need nothing.
 * *(installers)* **Build machine only, for `npm run package`** (never on ornio) — nothing is downloaded by the
   build itself (`npm run build` before it fetches the six PTY prebuild packages from the npm registry, as always, or
   takes them from `HALUGRAPH_PTY_CACHE`):

@@ -16,7 +16,8 @@
  *
  * `.gitignore`: the rules spec §2 requires (`REQUIRED_GITIGNORE`) that the file lacks are appended —
  * typically when the folder already had its own `.gitignore` (so the template's was skipped) — so saves
- * never commit runtime files, `node_modules/` or build outputs. The user's own lines stay untouched.
+ * never commit runtime files, `node_modules/`, build outputs or *(plugins)* Claude Code's personal files. The user's
+ * own lines stay untouched.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -29,7 +30,12 @@ import { EXECUTABLE_DIR, materializeTemplate } from './templates';
 
 const GITIGNORE = '.gitignore';
 export const INIT_COMMIT_MESSAGE = 'halugraph: initialize project';
-/** Ignore rules every project's `.gitignore` must contain (spec §2), in order. */
+/**
+ * Ignore rules every project's `.gitignore` must contain (spec §2), in order. *(plugins)* The last two are Claude
+ * Code's personal files for one project — its local settings (the user's "don't ask again" answers, `--scope local`
+ * plugin choices) and the user's own notes: git's global excludes cover the first only when `core.excludesFile` is
+ * git's default, and a tracked local settings file would be repository content to Claude Code.
+ */
 export const REQUIRED_GITIGNORE: readonly string[] = [
   'node_modules/',
   'util/*.sock',
@@ -38,6 +44,8 @@ export const REQUIRED_GITIGNORE: readonly string[] = [
   '!agents/tmp/README.md',
   'agents/compiles/build/',
   'agents/compiles/node_modules/',
+  '.claude/settings.local.json',
+  'CLAUDE.local.md',
 ];
 /** Name used when neither an explicit name nor a folder name is available (e.g. root "/"). */
 const FALLBACK_PROJECT_NAME = 'halugraph-project';
@@ -145,7 +153,7 @@ export async function ensureGitignoreRules(file: string): Promise<boolean> {
   if (missing.length === 0) return false;
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const separator = text === '' || text.endsWith('\n') ? '' : eol;
-  const block = ['# halugraph: runtime files, dependencies and build outputs (added by halugraph init)', ...missing].join(eol);
+  const block = ["# halugraph: runtime files, dependencies, build outputs and Claude Code's personal files (added by halugraph init)", ...missing].join(eol);
   await atomicWrite(file, `${text}${separator}${text === '' ? '' : eol}${block}${eol}`);
   return true;
 }

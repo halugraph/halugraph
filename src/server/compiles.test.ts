@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CompileRecord, GraphDoc } from '../shared/types';
 import { serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml } from '../shared/yaml';
-import { CompileManager, INTERRUPTED_SUMMARY, compilePaths } from './compiles';
+import { cpuMs } from '../shared/testHelpers';
+import { AgentBridge } from './bridge';
+import { CompileManager, EXTERNAL_LOAD, INTERRUPTED_SUMMARY, SCAN_LIMITS, compilePaths, externalLoadWarnings, externalLoadsInCss, externalLoadsInHtml, scanBuildForExternalLoads } from './compiles';
+import { createAgentOps } from './http';
 import { Git } from './git';
 import { isStoreError, type StoreError } from './paths';
 import { ProjectStore } from './store';
@@ -1417,5 +1420,498 @@ describe('snapshot of attachments: facts cache', () => {
     const ctx = await s.mgr.snapshotContext(record.id);
     expect(ctx.assets?.[file]?.sha256).toBe(hash);
     expect(factsReadCount() - before).toBe(0);
+  });
+});
+
+describe('(plugins) the build scan: loads from another site (spec §5 compile/done, Appendix A.3 external-load)', () => {
+  const addresses = (found: { address: string }[]) => found.map((f) => f.address);
+
+  describe('externalLoadsInHtml', () => {
+    it('finds a script src, a stylesheet / font / other <link href> with an http:, https: or // address — one each, with its line', () => {
+      const html = [
+        '<!doctype html>',
+        '<html><head>',
+        '<script src="https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js" type="module"></script>',
+        '<script src="//unpkg.com/p5"></script>',
+        '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&amp;display=swap">',
+        '<link rel="preload" as="font" href="https://fonts.gstatic.com/s/inter.woff2" crossorigin>',
+        '<link rel="icon" href="http://example.com/favicon.ico">',
+        '<LINK REL=STYLESHEET HREF=HTTPS://cdn.example.com/x.css>',
+        '<script src=\'  https://cdn.example.com/spaced.js  \'></script>',
+        '</head><body></body></html>',
+      ].join('\n');
+      const found = externalLoadsInHtml(html);
+      expect(found).toEqual([
+        { address: 'https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js', kind: 'script', line: 3 },
+        { address: '//unpkg.com/p5', kind: 'script', line: 4 },
+        { address: 'https://fonts.googleapis.com/css2?family=Inter&display=swap', kind: 'stylesheet', line: 5 },
+        { address: 'https://fonts.gstatic.com/s/inter.woff2', kind: 'font', line: 6 },
+        { address: 'http://example.com/favicon.ico', kind: 'link', line: 7 },
+        { address: 'HTTPS://cdn.example.com/x.css', kind: 'stylesheet', line: 8 },
+        { address: 'https://cdn.example.com/spaced.js', kind: 'script', line: 9 },
+      ]);
+    });
+
+    it('CSS inside index.html: a <style> element\'s @import / url(), a style attribute\'s url()', () => {
+      const html = '<style>\n@import url("https://fonts.googleapis.com/css2?family=Inter");\nbody { background: url(./bg.png) }\n</style>\n<div style="background-image: url(\'https://x.example/bg.png\')"></div>';
+      expect(externalLoadsInHtml(html)).toEqual([
+        { address: 'https://fonts.googleapis.com/css2?family=Inter', kind: 'import', line: 2 },
+        { address: 'https://x.example/bg.png', kind: 'url', line: 5 },
+      ]);
+    });
+
+    it('none for: rel="canonical", og: / twitter: meta tags, <a href>, images and media, relative and data: addresses, comments, text inside an inline script', () => {
+      const html = [
+        '<link rel="canonical" href="https://my.site/app">',
+        '<meta property="og:image" content="https://my.site/og.png">',
+        '<meta name="twitter:image" content="https://my.site/tw.png">',
+        '<a href="https://example.com">a link</a>',
+        '<img src="https://images.example.com/a.png"><video src="https://v.example/a.mp4"></video><audio src="//a.example/a.mp3"></audio>',
+        '<script type="module" crossorigin src="/assets/index-abc.js"></script>',
+        '<link rel="stylesheet" crossorigin href="./assets/index-abc.css">',
+        '<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27/%3E">',
+        '<!-- <script src="https://cdn.example.com/commented.js"></script> -->',
+        '<script>const tag = \'<script src="https://cdn.example.com/in-a-string.js"></scr\' + \'ipt>\'; const l = "<link href=\'https://x\'>";</script>',
+        '<textarea><script src="https://cdn.example.com/text.js"></script></textarea>',
+        '<p>https://example.com in the text</p>',
+      ].join('\n');
+      expect(externalLoadsInHtml(html)).toEqual([]);
+    });
+
+    it('backslashes count as slashes (a browser loads \\\\cdn.example.com/x.js from another site); entities are decoded', () => {
+      expect(addresses(externalLoadsInHtml('<script src="\\\\cdn.example.com/x.js"></script><script src="/\\evil.example/y.js"></script><script src="https&#58;//e.example/z.js"></script><script src="&#104;ttps://e.example/w.js"></script><script src="&#46;/local.js"></script>'))).toEqual([
+        '\\\\cdn.example.com/x.js',
+        '/\\evil.example/y.js',
+        'https://e.example/z.js',
+        'https://e.example/w.js',
+      ]);
+    });
+
+    it('malformed or cut-off markup: no throw, what is complete is found', () => {
+      for (const html of ['', '<', '<script', '<script src="https://a.example/x.js"', '<!--', '<style>@import "https://b.example/c.css"', '<link href=', '<<<>>>', '<script src="https://c.example/x.js">never closed']) {
+        expect(() => externalLoadsInHtml(html), html).not.toThrow();
+      }
+      expect(addresses(externalLoadsInHtml('<style>@import "https://b.example/c.css"'))).toEqual(['https://b.example/c.css']);
+      expect(addresses(externalLoadsInHtml('<script src="https://c.example/x.js">never closed'))).toEqual(['https://c.example/x.js']);
+    });
+  });
+
+  describe('externalLoadsInCss', () => {
+    it('@import url(…), @import "…", url(…) quoted or not, any letter case — with lines', () => {
+      const css = [
+        '@import url("https://fonts.googleapis.com/css2?family=Inter");',
+        "@import 'https://cdn.example.com/reset.css' screen;",
+        '@font-face { font-family: X; src: url(https://fonts.gstatic.com/x.woff2) format("woff2"); }',
+        ".a { background: URL( '//img.example.com/a.png' ) }",
+        '@IMPORT "http://cdn.example.com/b.css";',
+      ].join('\n');
+      expect(externalLoadsInCss(css)).toEqual([
+        { address: 'https://fonts.googleapis.com/css2?family=Inter', kind: 'import', line: 1 },
+        { address: 'https://cdn.example.com/reset.css', kind: 'import', line: 2 },
+        { address: 'https://fonts.gstatic.com/x.woff2', kind: 'url', line: 3 },
+        { address: '//img.example.com/a.png', kind: 'url', line: 4 },
+        { address: 'http://cdn.example.com/b.css', kind: 'import', line: 5 },
+      ]);
+    });
+
+    it('none for: relative and data: addresses (an SVG namespace inside one), strings, comments, other functions', () => {
+      const css = [
+        '.a { background: url(./a.png) } .b { background: url("/assets/b.png") }',
+        '.c { background: url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\'%3E%3C/svg%3E") }',
+        '.d { background: url(data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"></svg>) }',
+        '.e::after { content: "url(https://cdn.example.com/in-a-string.png)" }',
+        '/* @import url("https://cdn.example.com/commented.css"); */',
+        '.f { mask: myurl(https://x.example/a.svg) }',
+      ].join('\n');
+      expect(externalLoadsInCss(css)).toEqual([]);
+    });
+
+    it('cut-off CSS: no throw', () => {
+      for (const css of ['url(', '@import', '@import "https://a.example/x.css', '/*', '"', "url('https://b.example/y.png"]) expect(() => externalLoadsInCss(css), css).not.toThrow();
+    });
+  });
+
+  describe('more loads, and what loads nothing (review)', () => {
+    it('an import map: every address of "imports" and "scopes" (not the scope keys)', () => {
+      const html = '<script type="importmap">\n{ "imports": { "three": "https://unpkg.com/three@0.186.1/build/three.module.js", "local": "/assets/x.js" },\n  "scopes": { "https://other.example/": { "p5": "https://cdn.jsdelivr.net/npm/p5" } } }\n</script>';
+      expect(externalLoadsInHtml(html)).toEqual([
+        { address: 'https://unpkg.com/three@0.186.1/build/three.module.js', kind: 'importmap', line: 2 },
+        { address: 'https://cdn.jsdelivr.net/npm/p5', kind: 'importmap', line: 3 },
+      ]);
+      // not JSON: the quoted addresses still count
+      expect(externalLoadsInHtml('<script type="importmap">{ imports: { "x": "https://unpkg.com/x" }</script>').map((l) => l.address)).toEqual(['https://unpkg.com/x']);
+    });
+
+    it('an inline script: import "…", import x from "…", export … from "…", import("…") — not in a comment, not a relative one', () => {
+      const html = [
+        '<script type="module">',
+        'import "https://cdn.example.com/side-effect.js";',
+        "import * as THREE from 'https://unpkg.com/three';",
+        'import { a, b } from "//cdn.example.com/ab.js"; export { c } from "https://cdn.example.com/c.js";',
+        'const m = await import( `https://cdn.example.com/lazy.js` );',
+        'import local from "./local.js"; // import x from "https://cdn.example.com/commented.js"',
+        '/* import y from "https://cdn.example.com/block-comment.js" */ const url = "https://api.example.com/data";',
+        '</script>',
+        '<script>import("https://cdn.example.com/classic-dynamic.js")</script>',
+        '<script type="application/json">{"u": "import(\'https://json.example/x\')"}</script>',
+      ].join('\n');
+      expect(externalLoadsInHtml(html)).toEqual([
+        { address: 'https://cdn.example.com/side-effect.js', kind: 'module', line: 2 },
+        { address: 'https://unpkg.com/three', kind: 'module', line: 3 },
+        { address: '//cdn.example.com/ab.js', kind: 'module', line: 4 },
+        { address: 'https://cdn.example.com/c.js', kind: 'module', line: 4 },
+        { address: 'https://cdn.example.com/lazy.js', kind: 'module', line: 5 },
+        { address: 'https://cdn.example.com/classic-dynamic.js', kind: 'module', line: 9 },
+      ]);
+    });
+
+    it('an inline script is read as JavaScript: addresses in strings, template texts, regular expressions and comments, `obj.import(…)` and `import.meta` are no imports', () => {
+      const html = [
+        '<script type="module">',
+        'const s = "import \'https://cdn.example.com/in-a-string.js\'"; const t = \'import("https://cdn.example.com/in-a-string-2.js")\';',
+        'const u = `import x from "https://cdn.example.com/in-a-template.js"`; const r = /import "https:\\/\\/cdn.example.com\\/in-a-regex.js"/;',
+        'loader.import("https://cdn.example.com/a-method.js"); const here = import.meta.url; const q = a / b / "c";',
+        'const lazy = `${await import("https://cdn.example.com/in-a-substitution.js")}`;',
+        'const tail = `${a} import "https://cdn.example.com/template-text-after-a-substitution.js"`; import "https://cdn.example.com/after-the-template.js";',
+        '</script>',
+      ].join('\n');
+      expect(externalLoadsInHtml(html)).toEqual([
+        { address: 'https://cdn.example.com/in-a-substitution.js', kind: 'module', line: 5 },
+        { address: 'https://cdn.example.com/after-the-template.js', kind: 'module', line: 6 },
+      ]);
+    });
+
+    it('regular expression or division: by the token before the "/" — a value (name, number, string, ")", "]", "++", "--") divides, an operator, a keyword or the ")" of an if / while / for / with head starts a regular expression', () => {
+      const html = [
+        '<script type="module">',
+        'const d1 = (a) / 2; import("https://div.example/after-paren.js");',
+        'const d2 = a / 2; import("https://div.example/after-name.js");',
+        'const d3 = a[0] / 2; import("https://div.example/after-bracket.js");',
+        'let d4 = a++ / 2; import("https://div.example/after-increment.js");',
+        'let d5 = x-- / y',
+        'import("https://div.example/after-decrement.js");',
+        'if (x) /import "https:\\/\\/re.example\\/after-if.js"/.test(s);',
+        'while (go()) /import "https:\\/\\/re.example\\/after-while.js"/.exec(t);',
+        'return /import "https:\\/\\/re.example\\/after-return.js"/;',
+        'f(/"/); import "https://div.example/after-a-regex-holding-a-quote.js";',
+        '</script>',
+      ].join('\n');
+      expect(externalLoadsInHtml(html).map((l) => `${l.line} ${l.address}`)).toEqual([
+        '2 https://div.example/after-paren.js',
+        '3 https://div.example/after-name.js',
+        '4 https://div.example/after-bracket.js',
+        '5 https://div.example/after-increment.js',
+        '7 https://div.example/after-decrement.js',
+        '11 https://div.example/after-a-regex-holding-a-quote.js',
+      ]);
+    });
+
+    it('template substitutions: nested templates, braces of objects and blocks, a "}" in a string inside one — the text after the template is code again', () => {
+      const html = [
+        '<script type="module">',
+        'const t1 = `${`${import("https://tpl.example/nested.js")}`}`;',
+        'const t2 = `${ {a: 1}.a } import "https://tpl.example/text-1.js"`; import "https://tpl.example/after-object.js";',
+        'const t3 = `${ "}" } import "https://tpl.example/text-2.js"`; import "https://tpl.example/after-string.js";',
+        'const t4 = `${ (() => { return 1 })() }`; import "https://tpl.example/after-block.js";',
+        'function f() { return `${a} import "https://tpl.example/text-in-a-block.js"`; }',
+        'const t5 = `${/import "https:\\/\\/tpl.example\\/regex-in-a-substitution.js"/.source}`;',
+        'import "https://tpl.example/after-all.js";',
+        '</script>',
+      ].join('\n');
+      expect(externalLoadsInHtml(html).map((l) => l.address)).toEqual([
+        'https://tpl.example/nested.js',
+        'https://tpl.example/after-object.js',
+        'https://tpl.example/after-string.js',
+        'https://tpl.example/after-block.js',
+        'https://tpl.example/after-all.js',
+      ]);
+    });
+
+    it('linear in the size of an inline script: the cases that made a pattern backtrack (a licence comment after `export`, spaces after `import`, runs of "import a, b, c ") take a few ms at 512 KiB', () => {
+      const kib = 512 * 1024;
+      const licence = `/*\n${' * Licensed under the Apache License, Version 2.0 (the License);\n'.repeat(Math.floor(kib / 66))} */`;
+      const cases: Record<string, string> = {
+        'export + a 512 KiB licence comment': `export ${licence} function main() { return 1 }`,
+        'import + 512 KiB of spaces': `import${' '.repeat(kib)}x`,
+        '"import a, b, c " × 35,000': 'import a, b, c '.repeat(Math.floor(kib / 15)),
+        '"export " × 74,000': 'export '.repeat(Math.floor(kib / 7)),
+        'unclosed strings and templates': '"\'`'.repeat(Math.floor(kib / 3)),
+      };
+      for (const [what, code] of Object.entries(cases)) {
+        const html = `<script type="module">${code}</script>`;
+        const { ms, result } = cpuMs(() => externalLoadsInHtml(html), { runs: 3 });
+        expect(result, what).toEqual([]);
+        expect(ms, what).toBeLessThan(60); // linear: ≤ ~20 ms here (Linux), ≤ ~25 ms under a CPU burner
+      }
+    }, 120_000);
+
+    it('<base href> on another site (every relative address then loads from there); an SVG <script href> / xlink:href', () => {
+      const html = '<base href="https://cdn.example.com/app/">\n<svg><script href="https://cdn.example.com/s.js"></script><script xlink:href="//cdn.example.com/x.js"></script></svg>\n<base href="/">';
+      expect(externalLoadsInHtml(html)).toEqual([
+        { address: 'https://cdn.example.com/app/', kind: 'base', line: 1 },
+        { address: 'https://cdn.example.com/s.js', kind: 'script', line: 2 },
+        { address: '//cdn.example.com/x.js', kind: 'script', line: 2 },
+      ]);
+    });
+
+    it('<link rel>: a loading type anywhere in the list counts ("canonical stylesheet"); alternate, preconnect, dns-prefetch and friends load nothing', () => {
+      const html = [
+        '<link rel="canonical stylesheet" href="https://cdn.example.com/a.css">',
+        '<link rel="alternate stylesheet" href="https://cdn.example.com/b.css">',
+        '<link rel="alternate" type="application/rss+xml" href="https://my.site/feed.xml">',
+        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
+        '<link rel="dns-prefetch" href="//fonts.googleapis.com">',
+        '<link rel="me author license" href="https://my.site/about">',
+        '<link href="https://no-rel.example/x">',
+        '<link rel="modulepreload" href="https://cdn.example.com/m.js">',
+        '<link rel="icon manifest" href="https://cdn.example.com/i.png">',
+      ].join('\n');
+      expect(externalLoadsInHtml(html)).toEqual([
+        { address: 'https://cdn.example.com/a.css', kind: 'stylesheet', line: 1 },
+        { address: 'https://cdn.example.com/b.css', kind: 'stylesheet', line: 2 },
+        { address: 'https://cdn.example.com/m.js', kind: 'script', line: 8 },
+        { address: 'https://cdn.example.com/i.png', kind: 'link', line: 9 },
+      ]);
+    });
+
+    it('CSS image-set() (and -webkit-image-set()) strings count; @namespace url() loads nothing', () => {
+      const css = [
+        '@namespace svg url(http://www.w3.org/2000/svg);',
+        '@namespace url("http://www.w3.org/1999/xhtml");',
+        '.a { background-image: image-set("https://img.example.com/a.png" 1x, url(https://img.example.com/a2.png) 2x, "./local.png" 3x); }',
+        '.b { background-image: -webkit-image-set("//img.example.com/b.png" 1x); content: "https://not-a-load.example"; }',
+      ].join('\n');
+      expect(externalLoadsInCss(css)).toEqual([
+        { address: 'https://img.example.com/a.png', kind: 'url', line: 3 },
+        { address: 'https://img.example.com/a2.png', kind: 'url', line: 3 },
+        { address: '//img.example.com/b.png', kind: 'url', line: 4 },
+      ]);
+    });
+
+    it('the warning cites process/compile.md §7 "Self-contained" (also in projects made before §8 existed)', () => {
+      const [w] = externalLoadWarnings('20260928-183005', { loads: [{ file: 'index.html', address: 'https://unpkg.com/three', kind: 'importmap', line: 3 }], unread: [], walkStopped: false });
+      expect(w.message).toContain('process/compile.md §7 (Self-contained)');
+      expect(w.message).not.toContain('§8');
+      expect(w.message).toContain('https://unpkg.com/three');
+    });
+  });
+
+  describe('scanBuildForExternalLoads', () => {
+    it('reads the build\'s index.html and its .css files (any folder, any letter case) — never JavaScript or other files', async () => {
+      const dir = await tmp('hlg build ü-');
+      await put(dir, 'index.html', '<link rel="stylesheet" href="https://cdn.example.com/a.css">');
+      await put(dir, 'assets/index-abc.css', 'body { background: url(https://img.example.com/x.png) }');
+      await put(dir, 'assets/deep/Theme.CSS', '@import "//cdn.example.com/t.css";');
+      await put(dir, 'assets/index-abc.js', 'fetch("https://api.example.com"); import("https://cdn.example.com/m.js")');
+      await put(dir, 'other.html', '<script src="https://cdn.example.com/other.js"></script>');
+      await put(dir, 'data.json', '{"u": "https://x.example"}');
+      const read: string[] = [];
+      const found = scanBuildForExternalLoads(dir, { readFile: (f) => (read.push(path.relative(dir, f).split(path.sep).join('/')), fs.readFileSync(f, 'utf8')) });
+      expect(read.sort()).toEqual(['assets/deep/Theme.CSS', 'assets/index-abc.css', 'index.html']);
+      expect(found).toEqual({
+        loads: [
+          { file: 'assets/deep/Theme.CSS', address: '//cdn.example.com/t.css', kind: 'import', line: 1 },
+          { file: 'assets/index-abc.css', address: 'https://img.example.com/x.png', kind: 'url', line: 1 },
+          { file: 'index.html', address: 'https://cdn.example.com/a.css', kind: 'stylesheet', line: 1 },
+        ],
+        unread: [],
+        walkStopped: false,
+      });
+    });
+
+    it('never follows a link out of the build; a missing build or an unreadable file is no error', async () => {
+      const dir = await tmp('hlg-build-');
+      const outside = await tmp('hlg-build-outside-');
+      await put(outside, 'evil.css', '@import "https://cdn.example.com/evil.css";');
+      await put(dir, 'index.html', '<p>');
+      try {
+        await fsp.symlink(outside, path.join(dir, 'linked'), WIN ? 'junction' : 'dir');
+      } catch {
+        // no links here: the rest of the case still runs
+      }
+      const none = { loads: [], unread: [], walkStopped: false };
+      expect(scanBuildForExternalLoads(dir)).toEqual(none);
+      expect(scanBuildForExternalLoads(path.join(dir, 'missing'))).toEqual({ ...none });
+      expect(scanBuildForExternalLoads(dir, { readFile: () => { throw new Error('EACCES'); } })).toEqual(none);
+    });
+
+    it(`a file over the per-file limit (${SCAN_LIMITS.fileBytes / 1024 / 1024} MiB) is not read, and named: the warning says the scan stopped there`, async () => {
+      const dir = await tmp('hlg-build-large-');
+      await put(dir, 'index.html', '<script src="https://cdn.example.com/a.js"></script>');
+      await put(dir, 'assets/huge.css', `@import "https://cdn.example.com/hidden.css";\n${'.x{color:red}\n'.repeat(Math.ceil(SCAN_LIMITS.fileBytes / 14) + 10)}`);
+      await put(dir, 'assets/small.css', '@import "https://cdn.example.com/small.css";');
+      const read: string[] = [];
+      const scan = scanBuildForExternalLoads(dir, { readFile: (f) => (read.push(path.basename(f)), fs.readFileSync(f, 'utf8')) });
+      expect(read.sort()).toEqual(['index.html', 'small.css']);
+      expect(scan.loads.map((l) => l.address)).toEqual(['https://cdn.example.com/small.css', 'https://cdn.example.com/a.js']);
+      expect(scan.unread).toEqual([{ file: 'assets/huge.css', why: 'large' }]);
+      const notes = externalLoadWarnings('20260928-183005', scan).filter((w) => w.severity === 'info');
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toMatchObject({ code: EXTERNAL_LOAD, compileId: '20260928-183005' });
+      expect(notes[0].message).toMatch(/stopped/);
+      expect(notes[0].message).toContain('assets/huge.css');
+    });
+
+    it('the total budget: files read until it is spent (index.html first, then the CSS by path); the rest is named, not read', async () => {
+      const dir = await tmp('hlg-build-budget-');
+      await put(dir, 'index.html', '<p>');
+      const cssOf = (i: number) => `@import "https://cdn.example.com/${i}.css";\n${'.x{color:red}\n'.repeat(80)}`;
+      for (let i = 0; i < 6; i++) await put(dir, `assets/c${i}.css`, cssOf(i));
+      const scan = scanBuildForExternalLoads(dir, { limits: { totalBytes: '<p>'.length + 2 * cssOf(0).length + 10 } });
+      expect(scan.loads.map((l) => l.file)).toEqual(['assets/c0.css', 'assets/c1.css']);
+      expect(scan.unread).toEqual([2, 3, 4, 5].map((i) => ({ file: `assets/c${i}.css`, why: 'budget' })));
+      // the number of files has its own budget, and so has the walk
+      expect(scanBuildForExternalLoads(dir, { limits: { files: 3 } }).unread.map((u) => u.file)).toEqual(['assets/c2.css', 'assets/c3.css', 'assets/c4.css', 'assets/c5.css']);
+      expect(scanBuildForExternalLoads(dir, { limits: { entries: 3 } }).walkStopped).toBe(true);
+      const note = externalLoadWarnings('20260928-183005', { loads: [], unread: [], walkStopped: true });
+      expect(note.map((w) => w.severity)).toEqual(['info']);
+    });
+
+    it('bounded: a pathological build (an 8 MiB index.html, 20,000 CSS files) stays well under 50 ms of CPU (it runs on the event loop)', async () => {
+      const big = await tmp('hlg-build-patho-');
+      await put(big, 'index.html', `<!doctype html><body>${'<div class="x" data-a="1" style="color:red"><span>hello</span></div>'.repeat(Math.ceil((8 * 1024 * 1024) / 70))}</body>`);
+      for (let i = 0; i < 20_000; i++) await put(big, `assets/d${i % 50}/c${i}.css`, '.a{background:url(./a.png)}');
+      const { ms, result } = cpuMs(() => scanBuildForExternalLoads(big), { runs: 3 });
+      expect(result.loads).toEqual([]);
+      expect(result.walkStopped).toBe(true);
+      expect(ms).toBeLessThan(45); // ~13 ms here (Linux), ~19 ms under a CPU burner
+    }, 120_000);
+
+    it('the budget holds for every scanner path: the worst file of each kind at the limits stays well under 50 ms of CPU', async () => {
+      const fill = (unit: string, bytes: number) => unit.repeat(Math.floor(bytes / Buffer.byteLength(unit)));
+      const page = (unit: string) => fill(unit, SCAN_LIMITS.fileBytes - 64);
+      const html: Record<string, string> = {
+        'an inline module: "import a, b, c " runs': `<script type="module">${page('import a, b, c ')}</script>`,
+        'an inline module: punctuation': `<script type="module">${page('(),;')}</script>`,
+        'an import map': `<script type="importmap">{${page('"a":"b",')}}</script>`,
+        'many tiny module scripts': page('<script type=module>import</script>'),
+        'many tiny classic scripts': page('<script>a</script>'),
+        'many tiny scripts, each with an external import': page('<script type=module>import "./a.js"</script>'),
+        'style attributes with url()': page('<b style="background:url(./a.png)">'),
+        'style attributes': page('<b style="color:red">'),
+        'bare tags': page('<b>'),
+        'link tags': page('<link rel="stylesheet" href="./a.css">'),
+        'script tags': page('<script src="./a.js"></script>'),
+        'entities in addresses': page('<link rel="icon" href="&#46;&#47;a&amp;b">'),
+        'comments': page('<!---->'),
+        'runs of "<"': page('<'),
+      };
+      const css: Record<string, string> = {
+        'CSS parentheses': page('a('),
+        'CSS url()': page('url(x)'),
+        'CSS strings': page('"x"'),
+        'CSS @import': page('@import "x";'),
+        'CSS image-set()': page('image-set("a" 1x)'),
+        'CSS @namespace': page('@namespace url(x);'),
+        'CSS comments': page('/**/'),
+      };
+      const builds: [string, Record<string, string>][] = [
+        ...Object.entries(html).map(([what, text]): [string, Record<string, string>] => [`index.html: ${what}`, { 'index.html': text }]),
+        // the CSS budget spent by one kind: index.html plus CSS files up to `totalBytes`
+        ...Object.entries(css).map(([what, text]): [string, Record<string, string>] => [what, { 'index.html': '<p>', 'a.css': text, 'b.css': text }]),
+        ['an inline module and CSS parentheses', { 'index.html': html['an inline module: "import a, b, c " runs'], 'a.css': css['CSS parentheses'] }],
+      ];
+      for (const [what, files] of builds) {
+        const dir = await tmp('hlg-build-limit-');
+        for (const [rel, text] of Object.entries(files)) await put(dir, rel, text);
+        const { ms, result } = cpuMs(() => scanBuildForExternalLoads(dir), { runs: 3 });
+        expect(result.unread, what).toEqual([]); // all of it was read: the limits, not a skip, bound it
+        expect(ms, what).toBeLessThan(60); // ≤ ~17 ms here (Linux), ≤ ~25 ms under a CPU burner
+      }
+    }, 300_000);
+
+    it('a build of 2,000 files is scanned within the budget (only HTML and CSS are read)', async () => {
+      const dir = await tmp('hlg-build-big-');
+      await put(dir, 'index.html', `<!doctype html><head><link rel="stylesheet" href="/assets/a0.css"></head><body>${'<div class="x"><span>hello</span></div>'.repeat(500)}</body>`);
+      for (let i = 0; i < 2000; i++) {
+        const ext = i % 100 === 0 ? 'css' : i % 3 === 0 ? 'js' : 'png';
+        await put(dir, `assets/sub${i % 20}/a${i}.${ext}`, ext === 'css' ? `.c${i} { background: url(./a${i}.png) }\n`.repeat(50) : 'x');
+      }
+      let reads = 0;
+      const opts = { readFile: (f: string) => (reads++, fs.readFileSync(f, 'utf8')) };
+      const { ms, result } = cpuMs(() => scanBuildForExternalLoads(dir, opts), { runs: 3 });
+      expect(result).toEqual({ loads: [], unread: [], walkStopped: false });
+      expect(reads % 21).toBe(0); // index.html + 20 CSS files per scan, never the 1,980 others
+      expect(ms).toBeLessThan(30); // ~6 ms here (Linux)
+    });
+  });
+
+  describe('compile done (succeeded) → one external-load warning per address in Problems (via the agent operations both adapters call)', () => {
+    async function withOps() {
+      const s = await setup();
+      const bridge = new AgentBridge({ root: s.root });
+      const ops = createAgentOps({ root: s.root, store: s.store, compiles: s.mgr, bridge, info: () => { throw new Error('not used'); } });
+      return { ...s, bridge, ops };
+    }
+
+    it('the warnings: code, severity, compileId, the build file and line, the address in the message; the compile still succeeds', async () => {
+      const { root, mgr, bridge, ops } = await withOps();
+      const logged: { level: string; text: string; compileId?: string }[] = [];
+      bridge.on('log', (l: { level: string; text: string; compileId?: string }) => logged.push(l));
+      const { record } = await mgr.request('main', T0);
+      await writeBuild(root, record.id, {
+        'index.html': '<!doctype html>\n<script src="https://cdn.jsdelivr.net/npm/p5"></script>\n<link rel="canonical" href="https://my.site/">\n<script type="module" src="/assets/index.js"></script>',
+        'assets/index.js': 'import("https://cdn.example.com/never-scanned.js")',
+        'assets/index.css': '@import url("https://fonts.googleapis.com/css2?family=Inter");',
+      });
+      const done = await ops.compileDone(record.id, 'succeeded', 'built');
+      expect(done.state).toBe('succeeded');
+      const warnings = bridge.diagnostics().filter((d) => d.code === EXTERNAL_LOAD);
+      expect(EXTERNAL_LOAD).toBe('external-load');
+      expect(warnings.map((d) => ({ severity: d.severity, source: d.source, compileId: d.compileId, file: d.file, line: d.line }))).toEqual([
+        { severity: 'warning', source: 'server', compileId: record.id, file: `agents/compiles/build/${record.id}/assets/index.css`, line: 1 },
+        { severity: 'warning', source: 'server', compileId: record.id, file: `agents/compiles/build/${record.id}/index.html`, line: 2 },
+      ]);
+      expect(warnings[0].id).toMatch(/^server:[0-9a-f]{12}$/);
+      expect(warnings[0].message).toContain('https://fonts.googleapis.com/css2?family=Inter');
+      expect(warnings[1].message).toContain('https://cdn.jsdelivr.net/npm/p5');
+      for (const w of warnings) expect(w.message).toMatch(/another site/);
+      // and one line in the activity log, tied to the compile
+      expect(logged.filter((l) => l.level === 'warning' && l.compileId === record.id).map((l) => l.text)).toEqual([expect.stringMatching(/2 .*another site/)]);
+    });
+
+    it('once: a repeated done adds nothing; a failed compile and a clean build add nothing', async () => {
+      const { root, mgr, bridge, ops } = await withOps();
+      const a = await mgr.request('main', T0);
+      await writeBuild(root, a.record.id, { 'index.html': '<script src="https://cdn.example.com/a.js"></script>' });
+      await ops.compileDone(a.record.id, 'succeeded');
+      await ops.compileDone(a.record.id, 'succeeded');
+      expect(bridge.diagnostics().filter((d) => d.code === EXTERNAL_LOAD)).toHaveLength(1);
+      const b = await mgr.request('main', new Date(T0.getTime() + 1000));
+      await writeBuild(root, b.record.id, { 'index.html': '<script src="https://cdn.example.com/b.js"></script>' });
+      await ops.compileDone(b.record.id, 'failed', 'gave up');
+      const c = await mgr.request('main', new Date(T0.getTime() + 2000));
+      await writeBuild(root, c.record.id, { 'index.html': '<script type="module" src="/assets/x.js"></script>' });
+      await ops.compileDone(c.record.id, 'succeeded');
+      expect(bridge.diagnostics().filter((d) => d.code === EXTERNAL_LOAD).map((d) => d.compileId)).toEqual([a.record.id]);
+    });
+
+    it('they clear with the compile\'s other diagnostics, and when it is deleted', async () => {
+      const { root, mgr, bridge, ops } = await withOps();
+      const ids: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const { record } = await mgr.request('main', new Date(T0.getTime() + i * 1000));
+        await writeBuild(root, record.id, { 'index.html': `<script src="https://cdn.example.com/${i}.js"></script>` });
+        await ops.compileDone(record.id, 'succeeded');
+        ids.push(record.id);
+      }
+      bridge.addDiagnostics([{ message: 'agent problem', compileId: ids[0] }], 'agent');
+      expect(bridge.clearDiagnostics(ids[0]).map((d) => d.code).sort()).toEqual(['agent-report', EXTERNAL_LOAD]);
+      // a delete (http.ts DELETE /api/compiles/<id>) clears its diagnostics; the manager forgets what it found
+      await mgr.remove(ids[1]);
+      expect(bridge.clearDiagnostics(ids[1]).map((d) => d.code)).toEqual([EXTERNAL_LOAD]);
+      expect(mgr.takeBuildWarnings(ids[1])).toEqual([]);
+      expect(bridge.diagnostics().map((d) => d.compileId)).toEqual([ids[2]]);
+    });
+
+    it('many addresses: at most 20 warnings and one that counts the rest', async () => {
+      const { root, mgr, bridge, ops } = await withOps();
+      const { record } = await mgr.request('main', T0);
+      await writeBuild(root, record.id, { 'index.html': Array.from({ length: 30 }, (_, i) => `<script src="https://cdn.example.com/${i}.js"></script>`).join('\n') });
+      await ops.compileDone(record.id, 'succeeded');
+      const warnings = bridge.diagnostics().filter((d) => d.code === EXTERNAL_LOAD);
+      expect(warnings).toHaveLength(21);
+      expect(warnings[20].message).toMatch(/10 more/);
+    });
   });
 });

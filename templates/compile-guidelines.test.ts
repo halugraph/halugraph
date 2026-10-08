@@ -297,6 +297,7 @@ describe('test rendering speed (process/compile.md Step 11 and §7, the vite-app
           '      async newPage(o) { log("newPage " + JSON.stringify(o));',
           '        return {',
           '          setDefaultTimeout(ms) { log("timeout " + ms); },',
+          '          on(event) { log("on " + event); },',
           '          async goto(url) { log("goto " + url); if (process.env.HLG_FAIL) throw new Error("the check failed"); },',
           '          async waitForFunction(fn) { globalThis.window = { __hlg: {} }; if (!fn()) throw new Error("no graph"); log("graph runs"); },',
           '          async evaluate(fn) { let n = 0; globalThis.requestAnimationFrame = (cb) => setTimeout(() => { n++; cb(); }, 0); await fn(); log("frames " + n); },',
@@ -322,7 +323,7 @@ describe('test rendering speed (process/compile.md Step 11 and §7, the vite-app
           expect(calls.at(-1)).toBe('close');
         } else {
           expect(r.status, r.stderr).toBe(0);
-          expect(calls).toEqual(['launch {}', 'newPage {"viewport":{"width":640,"height":360},"deviceScaleFactor":1}', 'timeout 5000', `goto ${url}?hlg-quality=low`, 'graph runs', 'frames 2', 'close']);
+          expect(calls).toEqual(['launch {}', 'newPage {"viewport":{"width":640,"height":360},"deviceScaleFactor":1}', 'timeout 5000', 'on request', `goto ${url}?hlg-quality=low`, 'graph runs', 'frames 2', 'close']);
         }
       }
     } finally {

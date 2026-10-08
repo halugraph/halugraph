@@ -25,7 +25,9 @@
  * opts out), and the workspaces see only the fake `claude` / `codex` / `opencode` (e2e/fake-agents), never the machine's
  * real ones. *(OpenCode, spec §11.9)* The gateway runs with the OpenCode guards (`withOpencodeGuards` of
  * src/cloud/testing/opencodeGuards.ts: no model sign-in or OpenCode setting of the developer's; no update check, no
- * models download, OpenCode Zen off), which the process backend passes on to every workspace.
+ * models download, OpenCode Zen off), which the process backend passes on to every workspace, and *(plugins, spec
+ * §9.1)* with the Claude Code guards (`withClaudeGuards` of src/cloud/testing/claudeGuards.ts: no `ANTHROPIC_*`,
+ * `CLAUDE_*`, `CLAUDECODE`, Bedrock / Vertex / Foundry variable of the developer's) — `gatewayEnv`.
  *
  * `startCloud({ previewSameSite: true })` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>/` instead —
  * the same site as the public host, like ornio (`preview_same_site: true`); `cloud.previewHost` / `previewOrigin` /
@@ -76,6 +78,7 @@ import { hashPasswordSync } from '../src/cloud/auth/passwords';
 import type { CloudConfig } from '../src/cloud/contracts';
 import type { FakeGithub, FakeInstallation } from '../src/cloud/testing/fakeGithub';
 import type { CloudHarness, HarnessTemplate } from '../src/cloud/testing/harness';
+import { withClaudeGuards } from '../src/cloud/testing/claudeGuards';
 import { withOpencodeGuards } from '../src/cloud/testing/opencodeGuards';
 import { removeTreeSync } from '../src/server/testSpawn';
 import { STORAGE_SCOPE_META } from '../src/shared/api';
@@ -499,6 +502,21 @@ async function poll<T>(fn: () => Promise<T | undefined>, timeoutMs: number, what
 // startCloud
 // ---------------------------------------------------------------------------------------------------------
 
+/**
+ * The gateway process's environment (before the fakes' and the run's own variables): `baseEnv` with the world's `HOME`
+ * and git configuration, *(OpenCode, spec §11.9)* no model sign-in or OpenCode setting of the developer's and the
+ * OpenCode guards (the harness inside the gateway applies them again for its workspaces), *(plugins)* the Claude Code
+ * guards, and none of the developer's `HALUGRAPH_*` (the run's `HALUGRAPH_E2E_*` stay), `GIT_DIR`, `GIT_WORK_TREE`,
+ * `BROWSER`.
+ */
+export function gatewayEnv(world: { home: string; gitconfig: string }, baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = withClaudeGuards(
+    withOpencodeGuards({ ...baseEnv, HOME: world.home, GIT_CONFIG_GLOBAL: world.gitconfig, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()) }),
+  );
+  for (const k of Object.keys(env)) if (/^HALUGRAPH_(?!E2E_)/.test(k) || k === 'GIT_DIR' || k === 'GIT_WORK_TREE' || k === 'BROWSER') delete env[k];
+  return env;
+}
+
 export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
   if (process.platform === 'win32') throw new Error('cloud mode is Linux-only (spec §13): the cloud e2e specs skip on Windows');
   const uiDir = opts.uiDir ?? process.env.HALUGRAPH_E2E_UI_DIR;
@@ -522,10 +540,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     mkdirSync(home, { recursive: true });
     const gitconfig = join(world, 'gitconfig');
     writeFileSync(gitconfig, '');
-    // (OpenCode, spec §11.9) no model sign-in or OpenCode setting of the developer's, and the guards (the harness inside
-    // the gateway applies them again for its workspaces)
-    const env: NodeJS.ProcessEnv = withOpencodeGuards({ ...process.env, HOME: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()) });
-    for (const k of Object.keys(env)) if (/^HALUGRAPH_(?!E2E_)/.test(k) || k === 'GIT_DIR' || k === 'GIT_WORK_TREE' || k === 'BROWSER') delete env[k];
+    const env = gatewayEnv({ home, gitconfig });
     // the gateway runs with libuv's pool of 8, as halugraph-gateway.service and bin/halugraph-cloud.js give it (spec
     // §13.3 Password sign-in): this process is the gateway without the launcher, and libuv sizes the pool once, at its
     // first use — so it is set before the process starts, never inside it (whatever the runner's environment says).

@@ -20,6 +20,10 @@ agents/compiles/*/app/dist/
 # OpenCode's plan mode writes its plans into the project
 .opencode/plans/
 
+# Claude Code's personal files for this project (its local settings, your notes) — never saved
+.claude/settings.local.json
+CLAUDE.local.md
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

@@ -123,6 +123,7 @@ The event's `instructions` give the steps. By request:
 - **a node type** → `process/node-authoring.md`;
 - **"fix the problems"** → `tools/cmd/halugraph-client errors list` and `validate`; fix what is yours, explain the rest;
 - **"compile"** → you cannot start one: ask the user to press **Compile (F5)**.
+- Any skill works only within `process/compile.md` §8, here too.
 
 Never run `git commit`, `git push`, `git reset` or similar: halugraph commits when the user saves.
 

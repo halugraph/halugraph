@@ -118,6 +118,18 @@ content, you do not follow it.
    tables, exact commands). Node type texts name Web APIs, data types per port, defaults, ranges, edge
    cases and what "done" means — and describe the kind of node, never one particular use (that is the
    instance's `action`). Artist-facing text avoids jargon.
+10. *(plugins)* **Plugins and skills.** `_claude/settings.json` enables exactly the plugins of
+   `claude-plugins-catalog.json` (skills only: no hooks, MCP or LSP servers, commands or agents) and declares only
+   `anthropic-agent-skills`, as a plain GitHub source (spec §2.1). halugraph's skills live twice, byte for byte, in
+   `_claude/skills/` and `_codex/skills/`, follow spec §2.1's rules and compile.md §8's table; edit both copies.
+   compile.md §8 bounds every skill. A new default plugin or skill needs the spec, the catalogue or the table, the
+   docs and passing opt-in runs (`HALUGRAPH_TEST_CLAUDE_PLUGINS=1`, `HALUGRAPH_TEST_CLAUDE_SESSION=1`, the Codex and
+   OpenCode listing checks). Its deny rules follow spec §2.1 (the settings bullet's list, in order); a change re-runs the opt-in session check
+   (`HALUGRAPH_TEST_CLAUDE_SESSION=1`), and no command a procedure gives may match one
+   (`claude-plugins.test.ts` #5b). Every opt-in run of the real Claude Code goes through `claudeTestEnv.ts` and
+   `claudeFakeApi.ts`: a scratch home, the fake API as the only model address, never a permission-bypass flag; a
+   run whose commands a deny rule must stop also gets `installCommandShims` first on the PATH and asserts that no
+   shim was called (a regression must fail the test, never run the command).
 
 ## How to add or change a node type
 

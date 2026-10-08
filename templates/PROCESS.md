@@ -21,6 +21,10 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    - *(OpenCode)* `opencode.json` (its literal is in spec §6.5: change both), what it lets OpenCode do, and the docs
      that name OpenCode → `opencode.test.ts` (the verdicts with the matcher copy `opencodeRules.ts`; a new matcher
      behaviour first in `opencodeRules.test.ts`, from OpenCode's own tests at the version's tag);
+   - *(plugins)* the plugin keys and deny rules of `_claude/settings.json` (spec §2.1's literals and list: change
+     both), `claude-plugins-catalog.json`, compile.md Step 7 item 5 / §8 *Skills*, AGENTS.md §5's skill line →
+     `claude-plugins.test.ts`; halugraph's skills (`_claude/skills/` and `_codex/skills/`: edit both copies) →
+     `skills.test.ts`; the opt-in harness → `claudeTestEnv.test.ts`, `claudeFakeApi.test.ts`;
    - `.gitattributes` → the `check-attr` / `autocrlf` tests in `templates.test.ts`;
    - structure/content rules (files, node types, graphs, doc consistency) → `templates.test.ts`;
    - anything the real `src/shared` or the spec tables decide (YAML diagnostics, validator findings,
@@ -43,6 +47,15 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    HALUGRAPH_TEST_CLAUDE=$(command -v claude) HALUGRAPH_TEST_CODEX=<path to a current codex> npx vitest run templates/mcp-template.test.ts
    # (M6) the relay on the oldest Node it supports (a Node 18 binary in a scratch folder: `npm pack node-linux-x64@18`):
    HALUGRAPH_TEST_RELAY_NODE=<scratch>/package/bin/node npx vitest run templates/mcp-relay.test.ts templates/mcp-template.test.ts
+   # (plugins) the real Claude Code against the plugins, the deny rules and the sessions — at every Claude Code version
+   # bump, every change of the deny rules or the plugin keys, and before each release (never a model: claudeTestEnv.ts,
+   # the fake API; `marketplace add` / `git fetch` reach GitHub — and Claude Code may contact Anthropic's non-model
+   # endpoints there with the dummy key —; the sessions run in an empty network namespace, with recording shims and the
+   # guards of claudeTestEnv.ts should a deny rule fail; HALUGRAPH_TEST_CLAUDE_NO_NAMESPACE=1 runs them on loopback,
+   # as Windows and macOS do):
+   HALUGRAPH_TEST_CLAUDE=$(command -v claude) HALUGRAPH_TEST_CLAUDE_PLUGINS=1 HALUGRAPH_TEST_CLAUDE_SESSION=1 npx vitest run templates/claude-plugins.test.ts
+   # a pin bump of a marketplace: HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_<MARKETPLACE>=<commit> (e.g. …_ANTHROPIC_AGENT_SKILLS) on
+   # the same line; when it passes, the commit goes into claude-plugins-catalog.json (and checkedWith = the version)
    # when agents/compiles/package.json changed (needs the network; also run it through win-test):
    HALUGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
    # (OpenCode) the real OpenCode, installed into a scratch prefix (never your own; its install script must run):
@@ -136,6 +149,27 @@ entry; `codex mcp list` with a scratch `CODEX_HOME` whose `config.toml` trusts t
 A real model run (Claude Code and Codex keeping the `wait_for_event` loop for hours) is M8.
 
 ## Review log
+
+- **2026-10-08, plugins and skills (spec §2.1, §8).** The owner asked for Claude Code plugins in the template
+  ("frontend-design and others related to multimedia art", "our own skills but also example-skills"). The template
+  turns on `frontend-design@claude-plugins-official` and `example-skills@anthropic-agent-skills` (declaring that one
+  marketplace), ships eight `hlg-` skills twice (`_claude/skills/`, `_codex/skills/`), and bounds every skill in
+  compile.md §8 (Step 7 item 5 for design skills; the `check.mjs` request guard). Measured again with Claude Code
+  2.1.294 (`claude-plugins.test.ts` opt-in, bwrap — `unshare -rn` is refused by AppArmor here): an untrusted `-p`
+  session ignores the project's allow rules (stderr says so) but applies its deny rules and loads both plugins with
+  `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` (none without); `-p` runs in auto mode by default, where the deny rules
+  still answer first; `claude plugin details` writes into the home's plugin cache (so the upstream check uses a home
+  of its own); `claude plugin marketplace add` also declares the marketplace in the user's settings (the test homes
+  drop that declaration). Upstream had moved past the catalogue's commits by then (official `b78ac49c`, skills
+  `683bc88e`); the criteria held at both tips. *Review fixes:* without a network namespace (Windows, macOS, a
+  Linux without bwrap) a denied command is stopped only by the rule under test, so `claudeTestEnv` now also sets
+  OpenCode's guards, a scratch npm prefix and browsers folder, `PIP_REQUIRE_VIRTUALENV` / `PIP_NO_INDEX`,
+  `UV_OFFLINE`, and the session check puts recording shims first on the PATH (a regression is a failed test, not a
+  run: checked by allowing `npm install -g` and `opencode run` in a scratch copy on loopback — both recorded, the
+  real global prefix untouched); `Bash(codex exec*)` became `codex exec` / `codex e` with and without arguments
+  (it also blocked `codex execpolicy check`; the alias `e` was open) — 33 spellings, re-measured on 2.1.294;
+  compile.md §8's *One deliverable* exempts AGENTS.md §7's scratch, notes and helper tools; the vite-app
+  `style.css` no longer stops CSS animations under reduced motion (Step 7 item 5: calm, never stop).
 
 - **2026-10-08, manual split (spec §2.3).** The owner asked to split the template's AGENTS.md into more files with
   AGENTS.md as the index. AGENTS.md (19569 → 15015 bytes, budget 19700 → 15500) keeps THE LOOP, every rule the

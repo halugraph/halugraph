@@ -66,6 +66,29 @@ Your top-level `permission` rules (outside `agent`) come **before** the project'
 there — which also means a deny of yours for a command the project allows no longer holds in a halugraph
 project; put such a deny under `agent.build.permission`.
 
+## Claude Code lists a plugin problem
+
+Claude Code's `/plugin` → **Errors** names `frontend-design@claude-plugins-official` or
+`example-skills@anthropic-agent-skills`. Compiles work without them.
+
+* **"Isn't installed here":** Claude Code was started outside halugraph's terminal. Start it from halugraph (the
+  **Start agent** button), or install the plugin once ([Skills and plugins](agent.md#skills-and-plugins)).
+* **Not found:** this Claude Code has no copy of the catalogue yet. It fetches one in a session in a project you
+  trusted; or run `claude plugin marketplace add anthropics/skills` (or `anthropics/claude-plugins-official`).
+* **Renamed or moved:** Anthropic renamed the plugin or moved it. Turn it off for this project (below).
+* **Blocked by your organisation:** its settings forbid the catalogue.
+* **"Disabled in ~/.claude/settings.json but still loads":** the project turns it on, which beats your own setting.
+* **Your copy from claude.ai is "not loaded":** the project's copy is loaded instead; harmless.
+
+To hide a plugin in one project: `claude plugin disable <plugin> --scope local`.
+
+## A command was denied
+
+Claude Code reports "Permission to use Bash with command … has been denied" for a global `npm` install, `pip`,
+`uv`, a Playwright browser download or another agent run, or says a plugin's file "is in a directory that is
+denied". That is the project's `.claude/settings.json` keeping a compile inside halugraph's rules (libraries from
+npm into the project, the project's own Playwright); the agent goes on without it. Nothing to fix.
+
 ## MCP: the agent's direct connection
 
 Claude Code, Codex and OpenCode reach halugraph through its MCP tools — the Agent panel then says

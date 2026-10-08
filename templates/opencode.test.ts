@@ -284,7 +284,8 @@ describe('the permission rules mirror .claude/settings.json', () => {
     expect(lastAllow).toBeLessThan(firstDeny);
     const claudeEdits = SETTINGS.permissions.allow.filter((r) => r.startsWith('Edit(')).map((r) => r.slice(5, -1).replace(/\*\*$/, '*'));
     expect(entries.filter(([, v]) => v === 'allow').map(([k]) => k)).toEqual(claudeEdits);
-    expect(SETTINGS.permissions.deny).toEqual(['Edit(agents/compiles/*/input/**)', 'Edit(agents/compiles/*/compile.json)', 'Edit(assets/**)']);
+    // (plugins) Claude's Read and Bash denies (spec §2.1) have no opencode.json counterpart yet: only the Edit ones mirror
+    expect(SETTINGS.permissions.deny.filter((r) => r.startsWith('Edit('))).toEqual(['Edit(agents/compiles/*/input/**)', 'Edit(agents/compiles/*/compile.json)', 'Edit(assets/**)']);
     // Claude's three denies, with the compile id's shape instead of `*` (OpenCode's `*` crosses `/`)
     const shapes = ['????????-??????', '????????-??????-?', '????????-??????-??'];
     expect(entries.filter(([, v]) => v === 'deny').map(([k]) => k)).toEqual([...shapes.map((s) => `agents/compiles/${s}/input/*`), ...shapes.map((s) => `agents/compiles/${s}/compile.json`), 'assets/*']);

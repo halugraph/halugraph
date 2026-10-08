@@ -4,7 +4,7 @@
  */
 import path from 'node:path';
 import { isStoreError } from '../paths';
-import { availableShells, currentShellSystem, findGitBash, resolveShell, terminalEnv, which, type ShellSystem } from './shells';
+import { CLAUDE_SYNC_PLUGINS_VAR, availableShells, currentShellSystem, findGitBash, resolveShell, terminalEnv, which, type ShellSystem } from './shells';
 
 const WIN = process.platform === 'win32';
 
@@ -132,7 +132,7 @@ describe('terminalEnv', () => {
   const sh = { kind: 'sh' as const, file: '/bin/sh', args: ['-l'], title: 'sh' };
   it('adds the halugraph variables and TERM; keeps the rest', () => {
     const env = terminalEnv({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'dumb', HALUGRAPH_E2E_ORPHAN_RM: '/tmp/x' }, sh, { url: 'http://127.0.0.1:1/', root: '/p' }, 'linux');
-    expect(env).toEqual({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'halugraph', HALUGRAPH_URL: 'http://127.0.0.1:1/', HALUGRAPH_ROOT: '/p' });
+    expect(env).toEqual({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'halugraph', HALUGRAPH_URL: 'http://127.0.0.1:1/', HALUGRAPH_ROOT: '/p', CLAUDE_CODE_SYNC_PLUGIN_INSTALL: '1' });
   });
   it('POSIX without a locale → LANG=C.UTF-8; LC_ALL / LC_CTYPE count as a locale; never on Windows', () => {
     expect(terminalEnv({}, sh, { url: 'u', root: 'r' }, 'linux').LANG).toBe('C.UTF-8');
@@ -143,6 +143,54 @@ describe('terminalEnv', () => {
   it("the shell's own variables win", () => {
     const env = terminalEnv({ CHERE_INVOKING: '0' }, { ...sh, env: { CHERE_INVOKING: '1' } }, { url: 'u', root: 'r' }, 'win32', () => false);
     expect(env.CHERE_INVOKING).toBe('1');
+  });
+
+  describe('(plugins) CLAUDE_CODE_SYNC_PLUGIN_INSTALL: Claude Code loads the project\'s enabled plugins at start (spec §11.2, §2.1)', () => {
+    const vars = { url: 'u', root: 'r' };
+    const ps = { kind: 'powershell' as const, file: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: ['-NoLogo'], title: 'PowerShell' };
+    const gitbash = { kind: 'gitbash' as const, file: 'C:\\Program Files\\Git\\bin\\bash.exe', args: ['--login', '-i'], title: 'Git Bash', env: { CHERE_INVOKING: '1' } };
+
+    it('is the variable Claude Code reads', () => {
+      expect(CLAUDE_SYNC_PLUGINS_VAR).toBe('CLAUDE_CODE_SYNC_PLUGIN_INSTALL');
+    });
+
+    it('is set to "1" in every terminal, on every platform and in every shell', () => {
+      for (const platform of ['linux', 'darwin', 'win32'] as const) {
+        for (const shell of [sh, ps, gitbash]) expect(terminalEnv({ PATH: '/bin' }, shell, vars, platform, () => false).CLAUDE_CODE_SYNC_PLUGIN_INSTALL, `${platform} ${shell.kind}`).toBe('1');
+      }
+    });
+
+    it('keeps a value the server\'s environment has — any value, the empty one included (a user turns it off by starting halugraph with CLAUDE_CODE_SYNC_PLUGIN_INSTALL=)', () => {
+      for (const platform of ['linux', 'win32'] as const) {
+        for (const value of ['0', '', 'false', '1']) {
+          const env = terminalEnv({ PATH: '/bin', CLAUDE_CODE_SYNC_PLUGIN_INSTALL: value }, sh, vars, platform, () => false);
+          expect(env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL, `${platform} ${JSON.stringify(value)}`).toBe(value);
+        }
+      }
+    });
+
+    it('an unset entry (undefined) counts as absent', () => {
+      expect(terminalEnv({ CLAUDE_CODE_SYNC_PLUGIN_INSTALL: undefined }, sh, vars, 'linux').CLAUDE_CODE_SYNC_PLUGIN_INSTALL).toBe('1');
+    });
+
+    it('Windows: another spelling of the name is the same variable (kept, no second one); POSIX names are case-sensitive', () => {
+      const win = terminalEnv({ Path: 'C:\\Windows', Claude_Code_Sync_Plugin_Install: '0' }, ps, vars, 'win32', () => false);
+      expect(win.Claude_Code_Sync_Plugin_Install).toBe('0');
+      expect('CLAUDE_CODE_SYNC_PLUGIN_INSTALL' in win).toBe(false);
+      const linux = terminalEnv({ PATH: '/bin', claude_code_sync_plugin_install: '0' }, sh, vars, 'linux');
+      expect(linux.claude_code_sync_plugin_install).toBe('0');
+      expect(linux.CLAUDE_CODE_SYNC_PLUGIN_INSTALL).toBe('1');
+    });
+
+    it("a shell's own variables win", () => {
+      expect(terminalEnv({}, { ...sh, env: { CLAUDE_CODE_SYNC_PLUGIN_INSTALL: '0' } }, vars, 'linux').CLAUDE_CODE_SYNC_PLUGIN_INSTALL).toBe('0');
+    });
+
+    it('never changes its argument', () => {
+      const base = { PATH: '/bin' };
+      terminalEnv(base, sh, vars, 'linux');
+      expect(base).toEqual({ PATH: '/bin' });
+    });
   });
 
   describe('(OpenCode) OPENCODE_GIT_BASH_PATH on Windows (spec §10, §11.2)', () => {

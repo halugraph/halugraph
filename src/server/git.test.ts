@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_COMMIT_MESSAGE, FALLBACK_EMAIL, FALLBACK_NAME, Git, GitError } from './git';
+import { DEFAULT_COMMIT_MESSAGE, FALLBACK_EMAIL, FALLBACK_NAME, Git, GitError, INDEX_LOCK_MARKER, PERSONAL_FILES, excludeLine, gitPathFile } from './git';
 import { rmrf } from './fsutil';
 
 const WIN = process.platform === 'win32';
@@ -638,5 +638,590 @@ describe('leaveUntracked (uploaded attachments that no saved graph references, s
     expect(await git.tracked([])).toEqual(new Set());
     const outside = await tmp();
     expect(await new Git(outside, { env: await gitEnv() }).tracked(['x'])).toEqual(new Set());
+  });
+});
+
+describe("(plugins) Claude Code's personal files never reach a save (spec §2, §5 Git)", () => {
+  const LOCAL = '.claude/settings.local.json';
+  const NOTES = 'CLAUDE.local.md';
+  const write = async (root: string, rel: string, text: string) => {
+    await fsp.mkdir(path.dirname(path.join(root, rel)), { recursive: true });
+    await fsp.writeFile(path.join(root, rel), text);
+  };
+
+  it('are the two files of spec §2 (project-relative)', () => {
+    expect(PERSONAL_FILES).toEqual(['.claude/settings.local.json', 'CLAUDE.local.md']);
+  });
+
+  it('new and untracked: commitAll leaves both out (they stay untracked); the rest of .claude/ is committed', async () => {
+    const { dir, git, env } = await repo();
+    await write(dir, LOCAL, '{"permissions":{"allow":["Bash(x)"]}}');
+    await write(dir, NOTES, '# my notes');
+    await write(dir, '.claude/settings.json', '{}');
+    await write(dir, '.claude/skills/hlg-x/SKILL.md', 'skill');
+    await write(dir, 'a.txt', 'a');
+    expect(await git.commitAll('save')).not.toBeNull();
+    expect(rawGit(dir, env, 'ls-files').trim().split('\n').sort()).toEqual(['.claude/settings.json', '.claude/skills/hlg-x/SKILL.md', 'a.txt']);
+    const status = rawGit(dir, env, 'status', '--porcelain', '--untracked-files=all');
+    expect(status).toContain(`?? ${LOCAL}`);
+    expect(status).toContain(`?? ${NOTES}`);
+    // only the personal files changed: nothing to commit
+    await write(dir, LOCAL, '{"changed":true}');
+    expect(await git.commitAll('again')).toBeNull();
+  });
+
+  it('tracked by an older project and modified: the change stays unstaged, the rest is committed', async () => {
+    const { dir, git, env } = await repo();
+    await write(dir, LOCAL, 'v1');
+    await write(dir, NOTES, 'n1');
+    rawGit(dir, env, 'add', '-f', '--', LOCAL, NOTES); // an older project saved them (before this rule)
+    rawGit(dir, env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'old save');
+    await write(dir, LOCAL, 'v2');
+    await write(dir, NOTES, 'n2');
+    await write(dir, 'graph.yml', 'g');
+    const sha = await git.commitAll('save');
+    expect(rawGit(dir, env, 'show', '--name-only', '--format=', sha!).trim()).toBe('graph.yml');
+    expect(rawGit(dir, env, 'show', `HEAD:${LOCAL}`)).toBe('v1');
+    expect(rawGit(dir, env, 'show', `HEAD:${NOTES}`)).toBe('n1');
+    const status = rawGit(dir, env, 'status', '--porcelain');
+    expect(status).toContain(` M ${LOCAL}`); // unstaged
+    expect(status).toContain(` M ${NOTES}`);
+    expect(rawGit(dir, env, 'diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('tracked and deleted: the deletion is not committed either', async () => {
+    const { dir, git, env } = await repo();
+    await write(dir, LOCAL, 'v1');
+    await write(dir, NOTES, 'n1');
+    rawGit(dir, env, 'add', '-f', '--', LOCAL, NOTES);
+    rawGit(dir, env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'old save');
+    await fsp.rm(path.join(dir, LOCAL));
+    await fsp.rm(path.join(dir, NOTES));
+    expect(await git.commitAll('save')).toBeNull();
+    expect(rawGit(dir, env, 'ls-files').trim().split('\n').sort()).toEqual([LOCAL, NOTES].sort());
+  });
+
+  it('only those exact paths: a settings.local.json elsewhere, another name, other letter case are saved', async () => {
+    const { dir, git, env } = await repo();
+    for (const rel of ['sub/.claude/settings.local.json', '.claude/settings.local.json.bak', 'notes/CLAUDE.local.md', 'CLAUDE.md', '.claude/settings.local']) await write(dir, rel, 'x');
+    await git.commitAll('save');
+    expect(rawGit(dir, env, 'ls-files').trim().split('\n').sort()).toEqual(['.claude/settings.local', '.claude/settings.local.json.bak', 'CLAUDE.md', 'notes/CLAUDE.local.md', 'sub/.claude/settings.local.json']);
+  });
+
+  it('a project nested in a larger repository (a space and non-ASCII in its folder): the paths are relative to the project', async () => {
+    const env = await gitEnv();
+    const parent = await tmp('hlg parent ü-');
+    rawGit(parent, env, 'init', '-q');
+    const root = path.join(parent, 'my prøject ✨');
+    await write(root, 'inside.txt', 'i');
+    await write(root, LOCAL, 'v1');
+    await write(root, NOTES, 'n1');
+    await write(parent, LOCAL, 'the parent repository\'s own (not this project\'s)');
+    const git = new Git(root, { env });
+    await git.commitAll('first');
+    const files = () => rawGit(parent, env, '-c', 'core.quotepath=false', 'ls-files').trim().split('\n').sort();
+    expect(files()).toEqual(['my prøject ✨/inside.txt']);
+    // tracked by an older save, then changed: the change is not committed
+    rawGit(parent, env, 'add', '-f', '--', `my prøject ✨/${LOCAL}`);
+    rawGit(parent, env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'old save');
+    await write(root, LOCAL, 'v2');
+    await write(root, 'inside.txt', 'i2');
+    const sha = await git.commitAll('second');
+    expect(rawGit(parent, env, '-c', 'core.quotepath=false', 'show', '--name-only', '--format=', sha!).trim()).toBe('my prøject ✨/inside.txt');
+    expect(rawGit(parent, env, 'show', `HEAD:my prøject ✨/${LOCAL}`)).toBe('v1');
+  });
+
+  it('a project that ignores them (the template\'s .gitignore, or info/exclude after the start hook): Save works, they stay untracked', async () => {
+    for (const how of ['.gitignore', 'info/exclude'] as const) {
+      const { dir, git, env } = await repo();
+      if (how === '.gitignore') await write(dir, '.gitignore', `node_modules/\n${LOCAL}\n${NOTES}\n`);
+      else await git.ensurePersonalExcludes();
+      await write(dir, LOCAL, '{"permissions":{"allow":["Bash(npm run build)"]}}'); // Claude Code's "don't ask again"
+      await write(dir, NOTES, '# mine');
+      await write(dir, '.claude/settings.json', '{}');
+      await write(dir, 'graphs/main.yml', 'g');
+      const sha = await git.commitAll('save');
+      expect(sha, how).toMatch(/^[0-9a-f]{40}$/);
+      expect(rawGit(dir, env, 'ls-files').trim().split('\n').filter((f) => f !== '.gitignore').sort(), how).toEqual(['.claude/settings.json', 'graphs/main.yml']);
+      await write(dir, LOCAL, '{"changed":true}');
+      expect(await git.commitAll('again'), how).toBeNull();
+    }
+  });
+
+  it('.claude as a symbolic link (POSIX; Windows: a junction) or as a submodule: Save works as before', async () => {
+    const env = await gitEnv();
+    // a link to a folder outside the project
+    {
+      const { dir, git } = await repo();
+      const target = await tmp('hlg-git-claude-target-');
+      await write(target, 'settings.local.json', 'x');
+      await write(target, 'settings.json', '{}');
+      await fsp.symlink(target, path.join(dir, '.claude'), WIN ? 'junction' : 'dir');
+      await write(dir, NOTES, 'n');
+      await write(dir, 'a.txt', 'a');
+      expect(await git.commitAll('save')).toMatch(/^[0-9a-f]{40}$/);
+      expect(rawGit(dir, env, 'ls-files', '--', 'a.txt', NOTES).trim()).toBe('a.txt');
+    }
+    // a submodule
+    {
+      const source = await tmp('hlg-git-claude-sub-');
+      rawGit(source, env, 'init', '-q');
+      await write(source, 'settings.json', '{}');
+      rawGit(source, env, 'add', '-A');
+      rawGit(source, env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'sub');
+      const { dir, git } = await repo();
+      rawGit(dir, env, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, '.claude');
+      await write(dir, LOCAL, 'x'); // inside the submodule's work tree
+      await write(dir, NOTES, 'n');
+      await write(dir, 'a.txt', 'a');
+      const sha = await git.commitAll('save');
+      expect(sha).toMatch(/^[0-9a-f]{40}$/);
+      expect(rawGit(dir, env, 'ls-files', '--', 'a.txt', NOTES, '.gitmodules').trim().split('\n').sort()).toEqual(['.gitmodules', 'a.txt']);
+    }
+  });
+
+  describe('one rule in a root and in a nested project: a save never commits their content (added or changed), but does commit their removal from the index', () => {
+    /** A project at `root` (its own repository, or `my project ✨` inside a parent) that tracks both files (an older save). */
+    async function older(nested: boolean) {
+      const env = await gitEnv();
+      const top = await tmp(nested ? 'hlg-git-rule-parent-' : 'hlg-git-rule-');
+      rawGit(top, env, 'init', '-q');
+      const root = nested ? path.join(top, 'my project ✨') : top;
+      const prefix = nested ? 'my project ✨/' : '';
+      await write(root, LOCAL, 'v1');
+      await write(root, NOTES, 'n1');
+      await write(root, 'a.txt', 'a');
+      rawGit(top, env, 'add', '-A');
+      rawGit(top, env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'old save');
+      const git = new Git(root, { env });
+      const show = (rel: string) => rawGit(top, env, 'show', `HEAD:${prefix}${rel}`);
+      const inHead = (rel: string) => rawGit(top, env, '-c', 'core.quotepath=false', 'ls-tree', '-r', '--name-only', 'HEAD').split('\n').includes(prefix + rel);
+      const staged = () => rawGit(top, env, '-c', 'core.quotepath=false', 'diff', '--cached', '--name-only');
+      return { env, top, root, prefix, git, show, inHead, staged };
+    }
+
+    for (const nested of [false, true]) {
+      const where = nested ? 'nested' : 'root';
+
+      it(`${where}: a change the user (or an agent) staged is not committed; the working tree keeps it`, async () => {
+        const w = await older(nested);
+        await write(w.root, LOCAL, 'v2');
+        await write(w.root, NOTES, 'n2');
+        rawGit(w.root, w.env, 'add', '-f', '--', LOCAL, NOTES);
+        await write(w.root, 'a.txt', 'a2');
+        const sha = await w.git.commitAll('save');
+        expect(rawGit(w.top, w.env, '-c', 'core.quotepath=false', 'show', '--name-only', '--format=', sha!).trim()).toBe(`${w.prefix}a.txt`);
+        expect(w.show(LOCAL)).toBe('v1');
+        expect(w.show(NOTES)).toBe('n1');
+        expect(fs.readFileSync(path.join(w.root, LOCAL), 'utf8')).toBe('v2');
+        expect(w.staged()).toBe('');
+      });
+
+      it(`${where}: a new one the user staged (git add -f) is not committed and is untracked again`, async () => {
+        const w = await older(nested);
+        rawGit(w.root, w.env, 'rm', '-q', '--cached', '--', LOCAL, NOTES);
+        rawGit(w.root, w.env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'stop tracking');
+        rawGit(w.root, w.env, 'add', '-f', '--', LOCAL, NOTES);
+        await write(w.root, 'a.txt', 'a2');
+        await w.git.commitAll('save');
+        expect(w.inHead(LOCAL)).toBe(false);
+        expect(w.inHead(NOTES)).toBe(false);
+        expect(w.staged()).toBe('');
+      });
+
+      it(`${where}: "git rm --cached <file>" (the docs' way to stop tracking one) is committed by the next save; the file stays on disk`, async () => {
+        const w = await older(nested);
+        rawGit(w.root, w.env, 'rm', '-q', '--cached', '--', LOCAL, NOTES);
+        const sha = await w.git.commitAll('save');
+        expect(sha).toMatch(/^[0-9a-f]{40}$/);
+        expect(w.inHead(LOCAL)).toBe(false);
+        expect(w.inHead(NOTES)).toBe(false);
+        expect(fs.existsSync(path.join(w.root, LOCAL))).toBe(true);
+        expect(w.staged()).toBe('');
+        // and the next save does not add them back
+        await write(w.root, LOCAL, 'v3');
+        expect(await w.git.commitAll('again')).toBeNull();
+        expect(w.inHead(LOCAL)).toBe(false);
+      });
+    }
+
+    it('nested: what the user staged outside the project stays staged and out of the commit', async () => {
+      const w = await older(true);
+      await write(w.top, 'outside.txt', 'o');
+      rawGit(w.top, w.env, 'add', 'outside.txt');
+      rawGit(w.root, w.env, 'rm', '-q', '--cached', '--', LOCAL);
+      await write(w.root, 'a.txt', 'a2');
+      const sha = await w.git.commitAll('save');
+      expect(rawGit(w.top, w.env, '-c', 'core.quotepath=false', 'show', '--name-status', '--format=', sha!).trim().split('\n').sort()).toEqual([`D\tmy project ✨/${LOCAL}`, 'M\tmy project ✨/a.txt']);
+      expect(w.staged().trim()).toBe('outside.txt');
+    });
+
+    describe('nested: the commit through a temporary index holds the real index\'s lock from read-tree to the commit', () => {
+      /** The git dir's halugraph leftovers: temporary indexes and the real index's lock. */
+      const leftovers = (top: string, env: NodeJS.ProcessEnv) => {
+        const gitDir = rawGit(top, env, 'rev-parse', '--absolute-git-dir').trim();
+        return fs.readdirSync(gitDir).filter((f) => f.startsWith('halugraph-index') || f === 'index.lock');
+      };
+
+      it('a commit that lands while the save builds its temporary index is refused (index.lock), never reverted', async () => {
+        const w = await older(true);
+        await write(w.root, 'a.txt', 'a2');
+        const git = w.git as unknown as { run: (args: string[], opts?: unknown) => Promise<unknown> };
+        const run = git.run.bind(git);
+        let injected: string | null = null;
+        git.run = async (args, opts) => {
+          const r = await run(args, opts);
+          if (injected === null && args[0] === 'read-tree') {
+            await write(w.top, 'outside.txt', 'the user\'s commit');
+            try {
+              rawGit(w.top, w.env, 'add', 'outside.txt');
+              rawGit(w.top, w.env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'user', '--', 'outside.txt');
+              injected = 'committed';
+            } catch (e) {
+              injected = String((e as { stderr?: unknown }).stderr ?? e);
+            }
+          }
+          return r;
+        };
+        const sha = await w.git.commitAll('save');
+        expect(injected).toMatch(/index\.lock/);
+        // the save's commit changes the project only, and nothing committed meanwhile went missing
+        expect(rawGit(w.top, w.env, '-c', 'core.quotepath=false', 'diff', '--name-only', `${sha}~1`, sha!).trim()).toBe('my project ✨/a.txt');
+        expect(rawGit(w.top, w.env, 'log', '--format=%s').trim().split('\n')).toEqual(['save', 'old save']);
+        expect(leftovers(w.top, w.env)).toEqual([]);
+      });
+
+      it('two nested projects of one repository saving at the same time: every save stays in HEAD (15 rounds)', async () => {
+        const w = await older(true);
+        const other = path.join(w.top, 'other project');
+        await write(other, 'b.txt', 'b0');
+        rawGit(w.top, w.env, 'add', '-A');
+        rawGit(w.top, w.env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'other');
+        const lost: number[] = [];
+        for (let i = 1; i <= 15; i++) {
+          await write(w.root, 'a.txt', `a${i}`);
+          await write(other, 'b.txt', `b${i}`);
+          await Promise.all([w.git.commitAll(`mine ${i}`), new Git(other, { env: w.env }).commitAll(`other ${i}`)]);
+          if (w.show('a.txt') !== `a${i}` || rawGit(w.top, w.env, 'show', 'HEAD:other project/b.txt') !== `b${i}`) lost.push(i);
+        }
+        expect(lost, 'rounds where HEAD lost a save').toEqual([]);
+        expect(w.staged()).toBe('');
+        expect(leftovers(w.top, w.env)).toEqual([]);
+      });
+
+      it('a failing pre-commit hook: the save fails, the lock and the temporary index are gone; the next save works', async () => {
+        const w = await older(true);
+        const hook = path.join(w.top, '.git', 'hooks', 'pre-commit');
+        await write(path.dirname(hook), 'pre-commit', '#!/bin/sh\necho "hook says no" >&2\nexit 1\n');
+        await fsp.chmod(hook, 0o755);
+        await write(w.root, 'a.txt', 'a2');
+        const err = await w.git.commitAll('save').catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(GitError);
+        expect((err as GitError).message).toContain('hook says no');
+        expect(leftovers(w.top, w.env)).toEqual([]);
+        await fsp.rm(hook);
+        expect(await w.git.commitAll('save')).toMatch(/^[0-9a-f]{40}$/);
+        expect(leftovers(w.top, w.env)).toEqual([]);
+      });
+
+      it('the temporary index is removed after every save (and an init with executables in an existing repository)', async () => {
+        const w = await older(true);
+        for (let i = 0; i < 3; i++) {
+          await write(w.root, 'a.txt', `a${i}`);
+          await w.git.commitAll(`save ${i}`);
+          expect(leftovers(w.top, w.env), `save ${i}`).toEqual([]);
+        }
+        const { dir, git, env } = await repo();
+        await write(dir, 'tool.sh', '#!/bin/sh\n');
+        await git.commitPaths('init', ['tool.sh'], { executable: ['tool.sh'] });
+        expect(leftovers(dir, env)).toEqual([]);
+      });
+
+      it('a lock is never removed automatically, ours included (as git): the save waits, then fails naming the file and who left it', async () => {
+        const w = await older(true);
+        const lock = path.join(w.top, '.git', 'index.lock');
+        const gone = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' }).pid!; // a pid that ran and ended
+        const cases: [string, string, RegExp][] = [
+          ['a halugraph that stopped', `${INDEX_LOCK_MARKER} pid=${gone} host=${os.hostname()} token=dead\n`, new RegExp(`left by a halugraph that stopped \\(pid ${gone}\\).*delete it when no git command and no halugraph runs in this repository`)],
+          ['a halugraph that runs', `${INDEX_LOCK_MARKER} pid=${process.pid} host=${os.hostname()} token=alive\n`, new RegExp(`halugraph \\(pid ${process.pid}\\) is saving in this repository`)],
+          ['a halugraph on another computer', `${INDEX_LOCK_MARKER} pid=${gone} host=elsewhere.example token=x\n`, /halugraph on elsewhere\.example \(pid \d+\) holds it/],
+          ["git's own", 'DIRC', /Another git process seems to be running in this repository/],
+        ];
+        await write(w.root, 'a.txt', 'a2');
+        for (const [who, text, says] of cases) {
+          await fsp.writeFile(lock, text);
+          const err = await w.git.commitAll('save').catch((e: unknown) => e);
+          expect(err, who).toBeInstanceOf(GitError);
+          expect((err as GitError).message, who).toMatch(/Unable to create '[^']*index\.lock': File exists/);
+          expect((err as GitError).message, who).toMatch(says);
+          expect(await fsp.readFile(lock, 'utf8'), `${who}: never removed`).toBe(text);
+        }
+        await fsp.rm(lock);
+        expect(await w.git.commitAll('save')).toMatch(/^[0-9a-f]{40}$/);
+      }, 60_000);
+
+      it('also where the save takes the lock itself (the nested commit): a lock of a halugraph that stopped is waited for and named, never removed', async () => {
+        const w = await older(true);
+        const lock = path.join(w.top, '.git', 'index.lock');
+        const gone = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' }).pid!;
+        const dead = `${INDEX_LOCK_MARKER} pid=${gone} host=${os.hostname()} token=dead\n`;
+        await write(w.root, 'a.txt', 'a2');
+        const git = w.git as unknown as { run: (args: string[], opts?: unknown) => Promise<unknown> };
+        const run = git.run.bind(git);
+        git.run = async (args, opts) => {
+          // the lock appears after the add, when the nested commit asks where the index is (withIndexLock's first step)
+          if (args.includes('--git-path') && args.includes('index')) await fsp.writeFile(lock, dead);
+          return run(args, opts);
+        };
+        const err = await w.git.commitAll('save').catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(GitError);
+        expect((err as GitError).message).toMatch(new RegExp(`left by a halugraph that stopped \\(pid ${gone}\\)`));
+        expect(await fsp.readFile(lock, 'utf8')).toBe(dead);
+        await fsp.rm(lock);
+      }, 30_000);
+
+      it('the lock race of round 3 cannot corrupt the index: a stale lock deleted by hand while the save waits, then git commit (a slow hook) takes it — the save waits for that commit', async () => {
+        const w = await older(true);
+        const lock = path.join(w.top, '.git', 'index.lock');
+        const gone = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' }).pid!;
+        await write(w.root, 'a.txt', 'a2');
+        await write(w.top, 'outside.txt', 'the user\'s');
+        rawGit(w.top, w.env, 'add', 'outside.txt');
+        await fsp.writeFile(lock, `${INDEX_LOCK_MARKER} pid=${gone} host=${os.hostname()} token=dead\n`);
+        const save = w.git.commitAll('save').then((sha) => sha, (e: unknown) => e);
+        await new Promise((r) => setTimeout(r, 250)); // the save is waiting for the lock
+        await fsp.rm(lock); // the user follows git's advice …
+        await write(path.join(w.top, '.git', 'hooks'), 'pre-commit', '#!/bin/sh\nsleep 1\n');
+        await fsp.chmod(path.join(w.top, '.git', 'hooks', 'pre-commit'), 0o755);
+        const user = spawn('git', ['-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'user', '--', 'outside.txt'], { cwd: w.top, env: w.env, stdio: 'ignore' });
+        const userCode = await new Promise<number | null>((r) => user.once('exit', r)); // … and commits, holding git's lock
+        expect(userCode).toBe(0);
+        const result = await save;
+        expect(result).toMatch(/^[0-9a-f]{40}$/);
+        const index = await fsp.readFile(path.join(w.top, '.git', 'index'));
+        expect(index.subarray(0, 4).toString('latin1')).toBe('DIRC'); // never our marker
+        expect(rawGit(w.top, w.env, 'log', '--format=%s').trim().split('\n')).toEqual(['save', 'user', 'old save']);
+        expect(rawGit(w.top, w.env, 'show', 'HEAD:outside.txt')).toBe('the user\'s');
+        expect(fs.existsSync(lock)).toBe(false);
+      }, 30_000);
+
+      it("our finally releases only our own lock: a lock that someone replaced meanwhile is left alone", async () => {
+        const w = await older(true);
+        const lock = path.join(w.top, '.git', 'index.lock');
+        await write(w.root, 'a.txt', 'a2');
+        const git = w.git as unknown as { run: (args: string[], opts?: unknown) => Promise<unknown> };
+        const run = git.run.bind(git);
+        git.run = async (args, opts) => {
+          const r = await run(args, opts);
+          if (args[0] === 'read-tree') await fsp.writeFile(lock, 'DIRC another process'); // ours deleted by hand, another took it
+          return r;
+        };
+        await w.git.commitAll('save');
+        expect(await fsp.readFile(lock, 'utf8')).toBe('DIRC another process');
+        await fsp.rm(lock);
+      });
+
+      it("commitPaths' temporary-index commit (init in an existing repository, with executables) holds the lock too: a commit landing meanwhile is refused, never reverted", async () => {
+        const { dir, env } = await repo();
+        await write(dir, 'old.txt', 'o');
+        rawGit(dir, env, 'add', '-A');
+        rawGit(dir, env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'first');
+        const git = new Git(dir, { env });
+        await write(dir, 'tool.sh', '#!/bin/sh\n');
+        const seam = git as unknown as { run: (args: string[], opts?: unknown) => Promise<unknown> };
+        const run = seam.run.bind(seam);
+        let injected: string | null = null;
+        seam.run = async (args, opts) => {
+          const r = await run(args, opts);
+          if (injected === null && args[0] === 'read-tree') {
+            await write(dir, 'other.txt', 'the user\'s');
+            try {
+              rawGit(dir, env, 'add', 'other.txt');
+              rawGit(dir, env, '-c', 'user.name=u', '-c', 'user.email=u@x', 'commit', '-q', '-m', 'user', '--', 'other.txt');
+              injected = 'committed';
+            } catch (e) {
+              injected = String((e as { stderr?: unknown }).stderr ?? e);
+            }
+          }
+          return r;
+        };
+        const sha = await git.commitPaths('init', ['tool.sh'], { executable: ['tool.sh'] });
+        expect(injected).toMatch(/index\.lock/);
+        expect(rawGit(dir, env, 'diff', '--name-only', `${sha}~1`, sha!).trim()).toBe('tool.sh');
+        expect(rawGit(dir, env, 'ls-files', '-s', '--', 'tool.sh').startsWith('100755')).toBe(true);
+      });
+    });
+
+    it('nested: during a merge the save fails as before (git refuses partial commits) and changes nothing', async () => {
+      const w = await older(true);
+      const id = ['-c', 'user.name=u', '-c', 'user.email=u@x'];
+      rawGit(w.top, w.env, 'checkout', '-q', '-b', 'other');
+      await write(w.top, 'outside.txt', 'theirs');
+      rawGit(w.top, w.env, 'add', 'outside.txt');
+      rawGit(w.top, w.env, ...id, 'commit', '-q', '-m', 'theirs');
+      rawGit(w.top, w.env, 'checkout', '-q', '-');
+      await write(w.top, 'outside.txt', 'ours');
+      rawGit(w.top, w.env, 'add', 'outside.txt');
+      rawGit(w.top, w.env, ...id, 'commit', '-q', '-m', 'ours');
+      expect(() => rawGit(w.top, w.env, ...id, 'merge', '-q', 'other')).toThrow(); // a conflict: the merge stays open
+      const head = rawGit(w.top, w.env, 'rev-parse', 'HEAD');
+      await write(w.root, 'a.txt', 'a2');
+      await expect(w.git.commitAll('save')).rejects.toBeInstanceOf(GitError);
+      expect(rawGit(w.top, w.env, 'rev-parse', 'HEAD')).toBe(head);
+      expect(fs.existsSync(path.join(w.top, '.git', 'MERGE_HEAD'))).toBe(true);
+    });
+  });
+
+  it('a GIT_LITERAL_PATHSPECS=1 of the environment neither breaks a save nor lets them in', async () => {
+    const { dir, env } = await repo();
+    const git = new Git(dir, { env: { ...env, GIT_LITERAL_PATHSPECS: '1', GIT_ICASE_PATHSPECS: '1' } });
+    await write(dir, LOCAL, 'x');
+    await write(dir, 'a.txt', 'a');
+    expect(await git.commitAll('save')).not.toBeNull();
+    expect(rawGit(dir, env, 'ls-files').trim()).toBe('a.txt');
+  });
+
+  it('commitPaths (init in an existing repository) is unchanged: it commits exactly the paths it is given', async () => {
+    const { dir, git, env } = await repo();
+    await write(dir, 'a.txt', 'a');
+    await write(dir, LOCAL, 'x');
+    await git.commitPaths('init', ['a.txt']);
+    expect(rawGit(dir, env, 'ls-files').trim()).toBe('a.txt');
+  });
+
+  describe('ensurePersonalExcludes: both paths in the repository\'s info/exclude (an older project shows no change for them)', () => {
+    const exclude = (dir: string, env: NodeJS.ProcessEnv) => path.resolve(dir, rawGit(dir, env, 'rev-parse', '--git-path', 'info/exclude').trim());
+
+    it('adds them once (idempotent), anchored at the top level; git then ignores both, nothing else', async () => {
+      const { dir, git, env } = await repo();
+      await write(dir, LOCAL, 'x');
+      await write(dir, NOTES, 'n');
+      await write(dir, '.claude/settings.json', '{}');
+      const before = fs.readFileSync(exclude(dir, env), 'utf8'); // git init's sample comments
+      expect(await git.ensurePersonalExcludes()).toEqual(['/.claude/settings.local.json', '/CLAUDE.local.md']);
+      const after = fs.readFileSync(exclude(dir, env), 'utf8');
+      expect(after.startsWith(before)).toBe(true); // the file's own lines unchanged
+      expect(after.slice(before.length).split('\n').filter((l) => l && !l.startsWith('#'))).toEqual(['/.claude/settings.local.json', '/CLAUDE.local.md']);
+      expect(await git.ensurePersonalExcludes()).toEqual([]);
+      expect(fs.readFileSync(exclude(dir, env), 'utf8')).toBe(after);
+      expect(rawGit(dir, env, 'status', '--porcelain', '--untracked-files=all')).toBe('?? .claude/settings.json\n');
+      for (const rel of [LOCAL, NOTES]) expect(() => rawGit(dir, env, 'check-ignore', '-q', '--', rel), rel).not.toThrow();
+    });
+
+    it('adds only what is missing; an existing file without a final line break and with CRLF line endings keeps them', async () => {
+      const { dir, git, env } = await repo();
+      const file = exclude(dir, env);
+      fs.writeFileSync(file, '# mine\r\n*.tmp\r\n/CLAUDE.local.md');
+      expect(await git.ensurePersonalExcludes()).toEqual(['/.claude/settings.local.json']);
+      const text = fs.readFileSync(file, 'utf8');
+      expect(text.startsWith('# mine\r\n*.tmp\r\n/CLAUDE.local.md\r\n')).toBe(true);
+      expect(text.endsWith('/.claude/settings.local.json\r\n')).toBe(true);
+      expect(text.replace(/\r\n/g, '')).not.toContain('\n'); // every line ends with CRLF, like the file's own
+      expect(await git.ensurePersonalExcludes()).toEqual([]);
+    });
+
+    it('creates info/exclude (and info/) when git init made none', async () => {
+      const { dir, git, env } = await repo();
+      const file = exclude(dir, env);
+      await fsp.rm(path.dirname(file), { recursive: true, force: true });
+      expect(await git.ensurePersonalExcludes()).toEqual(['/.claude/settings.local.json', '/CLAUDE.local.md']);
+      expect(fs.readFileSync(file, 'utf8')).toMatch(/\n\/\.claude\/settings\.local\.json\n\/CLAUDE\.local\.md\n$/);
+    });
+
+    it('a nested project: its prefix (a space, non-ASCII and glob characters escaped); the parent\'s own files stay saveable', async () => {
+      const env = await gitEnv();
+      const parent = await tmp('hlg-git-excl-');
+      rawGit(parent, env, 'init', '-q');
+      const name = WIN ? 'art [1] ✨ ü' : 'art [1] *? ✨ ü';
+      const root = path.join(parent, 'works', name);
+      await write(root, LOCAL, 'x');
+      await write(root, NOTES, 'n');
+      await write(parent, LOCAL, 'p');
+      await write(parent, `works/${NOTES}`, 'w');
+      const git = new Git(root, { env });
+      const added = await git.ensurePersonalExcludes();
+      expect(added).toEqual([excludeLine(`works/${name}/`, LOCAL), excludeLine(`works/${name}/`, NOTES)]);
+      expect(added[0]).toBe(WIN ? '/works/art \\[1] ✨ ü/.claude/settings.local.json' : '/works/art \\[1] \\*\\? ✨ ü/.claude/settings.local.json');
+      for (const rel of [LOCAL, NOTES]) expect(() => rawGit(root, env, 'check-ignore', '-q', '--', rel), rel).not.toThrow();
+      const status = rawGit(parent, env, '-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all');
+      expect(status).toContain(`?? ${LOCAL}`);
+      expect(status).toContain(`?? works/${NOTES}`);
+      expect(status).not.toContain(name);
+      expect(await git.ensurePersonalExcludes()).toEqual([]);
+    });
+
+    it.skipIf(WIN)('(POSIX; Windows names cannot hold a line break — excludeLine\'s pure case covers both) a folder name with a line break: no line for it, the rest of the file unchanged', async () => {
+      const env = await gitEnv();
+      const parent = await tmp('hlg-git-nl-');
+      rawGit(parent, env, 'init', '-q');
+      const root = path.join(parent, 'two\nlines');
+      await fsp.mkdir(root);
+      const file = path.join(parent, '.git', 'info', 'exclude');
+      const before = fs.readFileSync(file, 'utf8');
+      expect(await new Git(root, { env }).ensurePersonalExcludes()).toEqual([]);
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    });
+
+    it('no repository, a missing folder → nothing (no .git created)', async () => {
+      const env = await gitEnv();
+      const dir = await tmp();
+      expect(await new Git(dir, { env }).ensurePersonalExcludes()).toEqual([]);
+      expect(fs.existsSync(path.join(dir, '.git'))).toBe(false);
+      expect(await new Git(path.join(dir, 'missing'), { env }).ensurePersonalExcludes()).toEqual([]);
+    });
+
+    it('a linked worktree: the repository\'s shared info/exclude', async () => {
+      const { dir, git, env } = await repo();
+      await write(dir, 'a.txt', 'a');
+      await git.commitAll('first');
+      const wt = path.join(await tmp('hlg-git-wt-'), 'wt');
+      rawGit(dir, env, 'worktree', 'add', '-q', '--detach', wt);
+      expect(await new Git(wt, { env }).ensurePersonalExcludes()).toEqual(['/.claude/settings.local.json', '/CLAUDE.local.md']);
+      expect(await git.ensurePersonalExcludes()).toEqual([]); // the same file
+      expect(fs.readFileSync(path.join(dir, '.git', 'info', 'exclude'), 'utf8')).toContain('/CLAUDE.local.md');
+    });
+
+    it("the server's start hook (server.ts): a project made before the rule gets both lines once, at every start", async () => {
+      const { startServer } = await import('./server');
+      const { dir, env } = await repo();
+      await write(dir, '.hlg', 'name: older project\n'); // a project already: no init
+      const savedHome = process.env.HALUGRAPH_HOME;
+      process.env.HALUGRAPH_HOME = path.join(await tmp('hlg-git-srv-home-'), 'home');
+      try {
+        for (let i = 0; i < 2; i++) {
+          const s = await startServer({ root: dir, port: 0, uiDir: null, git: { env }, terminal: { enabled: false } });
+          await s.close();
+        }
+      } finally {
+        if (savedHome === undefined) delete process.env.HALUGRAPH_HOME;
+        else process.env.HALUGRAPH_HOME = savedHome;
+      }
+      const lines = fs.readFileSync(exclude(dir, env), 'utf8').split('\n');
+      expect(lines.filter((l) => l === '/.claude/settings.local.json')).toHaveLength(1);
+      expect(lines.filter((l) => l === '/CLAUDE.local.md')).toHaveLength(1);
+    });
+  });
+
+  describe('excludeLine / gitPathFile (pure; both platforms\' rules)', () => {
+    it('excludeLine: anchored at the top level, the prefix as git gives it (forward slashes), glob characters and a backslash escaped', () => {
+      expect(excludeLine('', LOCAL)).toBe('/.claude/settings.local.json');
+      expect(excludeLine('a b/ü ✨/', NOTES)).toBe('/a b/ü ✨/CLAUDE.local.md');
+      expect(excludeLine('x[1]/y*z?/', NOTES)).toBe('/x\\[1]/y\\*z\\?/CLAUDE.local.md');
+      expect(excludeLine('a\\b/', NOTES)).toBe('/a\\\\b/CLAUDE.local.md');
+      expect(excludeLine('#x/!y/', NOTES)).toBe('/#x/!y/CLAUDE.local.md'); // never at a line start: no comment, no negation
+      expect(excludeLine('trailing /', NOTES)).toBe('/trailing /CLAUDE.local.md'); // a space before the slash is no trailing space
+      // a line break would split the line (gitignore has no escape for it): no line
+      expect(excludeLine('a\nb/', NOTES)).toBeNull();
+      expect(excludeLine('a\rb/', NOTES)).toBeNull();
+    });
+
+    it('gitPathFile: git\'s answer, relative to the folder or absolute (Windows: C:/… with forward slashes)', () => {
+      expect(gitPathFile('/home/a/p', '.git/info/exclude\n', 'linux')).toBe('/home/a/p/.git/info/exclude');
+      expect(gitPathFile('/home/a/p q', '../.git/info/exclude', 'darwin')).toBe('/home/a/.git/info/exclude');
+      expect(gitPathFile('/home/a/p', '/repo/.git/info/exclude', 'linux')).toBe('/repo/.git/info/exclude');
+      expect(gitPathFile('C:\\Users\\a b\\p', '.git/info/exclude', 'win32')).toBe('C:\\Users\\a b\\p\\.git\\info\\exclude');
+      expect(gitPathFile('C:\\Users\\a b\\p\\sub', 'C:/Users/a b/p/.git/info/exclude', 'win32')).toBe('C:\\Users\\a b\\p\\.git\\info\\exclude');
+      expect(gitPathFile('C:\\p', '\r\n', 'win32')).toBeNull();
+    });
   });
 });

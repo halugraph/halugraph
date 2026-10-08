@@ -60,6 +60,8 @@ The four core fields (`function`, `approach`, `deliverables`, `preconditions`) a
 - **Mention every port by name** somewhere in the four fields.
 - Do not describe one particular use — that is what each instance's `action` is for. The type says
   what kind of node it is; the action says what this instance does.
+- **Self-contained.** An `hlg-` skill may inform an approach text, but the text stands on its own: every
+  agent reads the node type, and a project may have no skills.
 
 **Default ports.** Give the ports most instances need, with short `description`s (range, default,
 type). UI-ish nodes expose an `element` output (the DOM element) to be wired into `output.content` or a

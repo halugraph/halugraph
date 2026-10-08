@@ -5,7 +5,9 @@
  *   2. under a per-project start lock (a temp-dir file, so two starts never race):
  *      initialize the folder when it has no `.hlg` (init.ts), then detectRunningInstance →
  *      a live server → AlreadyRunningError (url, pid); leftovers of a dead one are removed
- *   3. ProjectStore, CompileManager.load() (interrupted compiles → failed), AgentBridge, HeadTracker
+ *   3. *(plugins)* Claude Code's personal files into the repository's info/exclude (`Git.ensurePersonalExcludes`,
+ *      once; a failure is only logged), ProjectStore, CompileManager.load() (interrupted compiles → failed),
+ *      AgentBridge, HeadTracker
  *   4. listen on TCP (port, +1 … +20 when busy unless explicit; 0 = ephemeral; every listen goes through
  *      `claimTcp`: busy = something answers there — Windows would let us shadow a wildcard listener —,
  *      Windows' reserved port ranges skipped), then the PREVIEW
@@ -652,6 +654,9 @@ export async function startServer(opts: StartOptions): Promise<RunningServer> {
 
 async function launch(opts: StartOptions & { root: string; host: string; log: (line: string) => void }, git: Git, initialized: InitResult | null): Promise<RunningServer> {
   const { root, host, log } = opts;
+  // *(plugins, spec §5 Git)* Claude Code's personal files show no change, also in a project made before the rule
+  // (git.ts: appended once to info/exclude); a failure is logged and never stops the start
+  await git.ensurePersonalExcludes().catch((err: unknown) => log(`halugraph: could not add Claude Code's personal files to .git/info/exclude: ${err instanceof Error ? err.message : String(err)}`));
   const store = new ProjectStore(root);
   const compiles = new CompileManager(root, store, git, { seedCopy: opts.seedCopy });
   await compiles.load();
