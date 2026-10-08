@@ -300,7 +300,7 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     expect(codeTexts(trouble)).toContain('opencode mcp list');
     // the launcher's hint says the same (and names the same command)
     expect(OPENCODE_NO_CONFIG_HINT).toContain('`halugraph init .`');
-    expect(plain(section(trouble, /^Selecting text in OpenCode's tab$/))).toMatch(/Shift/);
+    expect(plain(section(trouble, /^Selecting text in Claude Code's or OpenCode's tab$/))).toMatch(/Shift/);
   });
 
   it('covers the measured Windows facts an artist meets in Git Bash', () => {

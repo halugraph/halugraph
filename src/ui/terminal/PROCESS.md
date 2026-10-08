@@ -8,6 +8,8 @@ npx vitest run src/ui/layout src/ui/commands src/ui/help src/ui/api src/ui/panel
 npx vite build --outDir <tmp>/ui && HALUGRAPH_E2E_UI_DIR=<tmp>/ui \
   npx playwright test e2e/terminal.spec.ts --workers=3 --output <tmp>/pw        # real server PTY
 node scripts/win-test.mjs --key <key> --playwright -- npx playwright test e2e/terminal.spec.ts --workers=2 --reporter=line --output test-results-<key>
+npx playwright test e2e/terminal-clipboard.spec.ts --output <tmp>/pw [--browser=firefox|webkit]   # the clipboard; WebKit needs a
+                                                    # config without the Chromium flag --disable-audio-output
 ```
 
 * Unit tests never load xterm or open sockets: `vi.mock('./loadXterm', …fakeXtermModule)` and the view's
@@ -29,6 +31,12 @@ which keys a page may keep. Real X11 key events can: headed Chromium on WSLg (`D
 through `ctypes` (`libXtst.so.6`: `XTestFakeKeyEvent`, 60 ms between events so modifiers register).
 Record the page's `keydown`s, `page.on('close')`, new pages and `dialog` events per chord. Results are
 in README › Decisions; redo it when adding terminal keys.
+
+The same works without WSLg: `xvfb-run -a -s "-screen 0 1920x1200x24" npx playwright test … --headed` and XTEST
+against the Xvfb display — the mouse too (`XTestFakeMotionEvent`, `XTestFakeButtonEvent`; page → screen
+coordinates: Firefox's `mozInnerScreenX/Y`), and the clipboard read back with a real Ctrl+V into a field. Headed
+browsers on one display share its clipboard: one worker per display for clipboard tests. This is how the
+"Ctrl+Shift+C doesn't copy" report was measured (README › Decisions).
 
 ## Visual check
 

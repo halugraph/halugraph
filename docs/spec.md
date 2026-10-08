@@ -3729,6 +3729,22 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   Ctrl+Shift+W, Ctrl+T, Ctrl+N, Ctrl+Shift+N, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageUp / PageDown. Because
   Ctrl+W cannot be captured, leaving the page while a terminal has the keyboard asks first (a
   `beforeunload` prompt; the sessions survive a closed page anyway). Ctrl+Shift+I / F12 are not blocked.
+* **Clipboard** (`TerminalView`, `terminal/osc52.ts`). Ctrl+Shift+C and the menu's Copy copy **xterm's**
+  selection (`navigator.clipboard.writeText`, else `document.execCommand('copy')` — a page without the async API,
+  e.g. plain `http://` from another machine); a copy the browser refuses says so (a notification), never
+  silently. A real Ctrl+Shift+C reaches the page first (real X11 input, headed Chromium and Firefox): the terminal
+  cancels it, so DevTools' inspector stays closed. A program that takes the mouse (any mouse-tracking mode: Claude
+  Code's full-screen renderer — Claude Code may choose it by itself —, OpenCode, vim `mouse=a`) gets plain drags and
+  selects itself; Ctrl+Shift+C then has nothing to copy and never reaches the program (it would be `^C`). Such a
+  program copies with **OSC 52** (`ESC ] 52 ; <targets> ; <base64> BEL | ST`, Claude Code on select): halugraph
+  writes the text to the clipboard only while that terminal has the keyboard (the page focused, xterm's textarea
+  active — a background program cannot overwrite the clipboard) and never from replayed output; every target means
+  the one clipboard; a query (`?`) is never answered (a program never reads the clipboard); an empty or malformed
+  payload never clears it; more than 8 MiB of base64 is ignored; a write the browser refuses says how to copy
+  instead. **Shift+drag** (macOS: **Option+drag**, xterm's `macOptionClickForcesSelection`) selects in xterm even
+  then. In any-event tracking (1003) xterm reports every mouse move, an SGR report counts as user input and user
+  input clears xterm's selection — so while xterm has a selection, a move without a button is not reported (a
+  click, a key or the copy ends the selection; other tracking modes report no such moves).
 * **View** (`TerminalView`): xterm.js 6 (`@xterm/xterm` 6.0.0 + `addon-fit` 0.11.0 / `addon-search`
   0.16.0 / `addon-unicode11` 0.9.0 / `addon-web-links` 0.12.0, exact versions) with its DOM renderer,
   **lazy-loaded** on the first terminal (`loadXterm()`; the chunk is 391.9 kB, 102.4 kB gzipped, plus 3.9 kB
@@ -4277,7 +4293,11 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   Find, `--no-terminal`, links, Ctrl+W protection, dark / light), `terminal-real-use.spec.ts` (fast typing, a
   2 MiB paste (300 KiB on Windows), vim / less, mouse reporting, a splitter-drag resize storm, a reload during
   heavy output, two browser tabs, Ctrl+C / D / Z, copy / paste, a server restart with the page open, screen
-  reader mode, no leaks after 50 terminals), `launcher.spec.ts` with the **fake agent CLIs**.
+  reader mode, no leaks after 50 terminals), `terminal-clipboard.spec.ts` (Ctrl+Shift+C after a drag and a
+  double-click, the menu's Copy, Ctrl+Shift+V — with and without clipboard permissions, the clipboard read back
+  by a real paste —, the legacy copy without the async API, a program that takes the mouse like Claude Code's
+  full-screen view: its OSC 52 copy, Shift+drag + mouse moves + Ctrl+Shift+C, OSC 52 without the keyboard focus or
+  replayed after a reload, a Windows server's Ctrl+C / Ctrl+V), `launcher.spec.ts` with the **fake agent CLIs**.
 * **Fake agents** (`e2e/fake-agents/`: one Node fake + sh and CRLF `.cmd` wrappers):
   `startProject({ fakeAgents: {claude?, codex?, opencode?: version | false} })` (all three installed by
   default, so no e2e ever detects a real one) / `test.use({ fakeAgents })` puts them first on the server's

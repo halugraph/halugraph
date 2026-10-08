@@ -15,6 +15,11 @@
  *
  * "Windows server" = `ProjectInfo.platform === 'win32'`: its shells (PowerShell, cmd, Git Bash in
  * Windows Terminal) use Ctrl+V / Ctrl+C-with-selection for the clipboard.
+ *
+ * "Copy" copies xterm's own selection. In a program that takes the mouse (Claude Code's full-screen view,
+ * OpenCode, vim `mouse=a`) a plain drag selects in the program, not in xterm — there is then nothing for
+ * Ctrl+Shift+C to copy; the program copies by itself through OSC 52 (TerminalView, osc52.ts). Shift+drag
+ * (macOS: Option+drag) selects in xterm. Ctrl+Shift+C never reaches the program (it would be ^C).
  */
 import type { KeyEventLike } from '../commands/registry';
 

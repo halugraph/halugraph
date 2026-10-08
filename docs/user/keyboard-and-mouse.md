@@ -51,6 +51,10 @@ selected (without a selection it stops the running program, as usual). The right
 browser tab when you click them; a path like `graphs/main.yml` or `nodes/ui/button.yaml` of this project
 opens that graph or node type.
 
+In a program that uses the mouse (Claude Code's full-screen view, OpenCode, `vim` with the mouse on) a drag
+goes to the program — Claude Code selects and copies with it by itself. Hold **Shift** while you drag (**Option** on macOS)
+to select in the terminal, then copy with `Ctrl+Shift+C`.
+
 `Tab` belongs to the shell (it completes names), so `` Ctrl+` `` is the way out of the terminal — the
 keyboard goes back to the panel you used before. **Screen reader users:** turn on **Screen reader mode**
 (right-click menu, or *Toggle terminal screen reader mode* in the command palette, `Ctrl+Shift+P`); the

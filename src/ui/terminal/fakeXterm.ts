@@ -4,7 +4,10 @@
  * `FakeTerminal` parses asynchronously like xterm: `write` queues, `parse()` processes the queue (call it
  * from tests, or `autoParse`), runs the write callbacks and — like xterm — answers terminal queries it
  * finds in the output through `onData`: `ESC[6n` (cursor position) → `ESC[1;1R`, `ESC[c` (device
- * attributes) → `ESC[?1;2c`.
+ * attributes) → `ESC[?1;2c`. OSC sequences in the output (`ESC ] <id> ; <data> BEL / ST`) go to the
+ * handlers registered with `parser.registerOscHandler`. With `modes.mouseTrackingMode === 'any'` a mouse
+ * move without a button over the terminal is reported to the program (`mouseReports`) and — like xterm,
+ * which counts a report as user input — clears the selection.
  */
 import type { IDisposable } from '@xterm/xterm';
 import type { connectTerminal, TerminalLinkState, TerminalSocket, TerminalSocketHandlers, TerminalSocketOptions } from './connection';
@@ -52,6 +55,18 @@ export class FakeTerminal {
   private binary = new Emitter<string>();
   onData = this.data.on;
   onBinary = this.binary.on;
+  modes = { mouseTrackingMode: 'none' as 'none' | 'x10' | 'vt200' | 'drag' | 'any' };
+  /** Mouse moves reported to the program (any-event tracking). */
+  mouseReports = 0;
+  oscHandlers = new Map<number, Array<(data: string) => boolean | Promise<boolean>>>();
+  parser = {
+    registerOscHandler: (ident: number, callback: (data: string) => boolean | Promise<boolean>): IDisposable => {
+      const list = this.oscHandlers.get(ident) ?? [];
+      list.push(callback);
+      this.oscHandlers.set(ident, list);
+      return { dispose: () => void this.oscHandlers.set(ident, (this.oscHandlers.get(ident) ?? []).filter((c) => c !== callback)) };
+    },
+  };
 
   constructor(options: Record<string, unknown> = {}) {
     this.options = { ...options };
@@ -68,6 +83,11 @@ export class FakeTerminal {
     this.textarea.setAttribute('aria-label', 'Terminal input');
     this.element.appendChild(this.textarea);
     el.appendChild(this.element);
+    this.element.addEventListener('mousemove', (e) => {
+      if (this.modes.mouseTrackingMode !== 'any' || e.buttons) return;
+      this.mouseReports += 1;
+      this.selection = ''; // xterm: a report is user input, which clears the selection
+    });
     this.textarea.addEventListener('keydown', (e) => {
       if (this.keyHandler && !this.keyHandler(e)) return;
       // like xterm: printable keys and control combos become data and the event is cancelled
@@ -119,6 +139,9 @@ export class FakeTerminal {
     for (const { data, cb } of q) {
       const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
       this.screen += text;
+      for (const m of text.matchAll(/\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g)) {
+        for (const handler of [...(this.oscHandlers.get(Number(m[1])) ?? [])].reverse()) if (handler(m[2]) === true) break;
+      }
       if (text.includes('\x1b[6n')) this.data.fire('\x1b[1;1R');
       if (text.includes('\x1b[c')) this.data.fire('\x1b[?1;2c');
       cb?.();

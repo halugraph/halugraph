@@ -10,6 +10,12 @@
  *   (replayGate.ts). A reconnect clears the screen first (the server replays its whole buffer).
  * - Fit: a ResizeObserver refits on every size change of the host; a hidden (0×0) tab is not fitted;
  *   the socket debounces the resize and never sends an unchanged size.
+ * - Clipboard: Ctrl+Shift+C / the menu copy xterm's selection (a refused copy says so). A program that
+ *   takes the mouse (Claude Code's full-screen mode, OpenCode, vim `mouse=a`) gets the drag and copies its own
+ *   selection with OSC 52 (osc52.ts): honoured while this terminal has the keyboard, never from replayed
+ *   output, never read. Shift+drag (macOS: Option+drag) still selects in xterm; in any-event mouse mode
+ *   xterm would report the next mouse move to the program as user input and so clear that selection before
+ *   it can be copied — while a selection stands, moves without a button are not reported.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { Box, Button, CircularProgress, Divider, IconButton, InputBase, ListItemText, Menu, MenuItem, Tooltip, Typography } from '@mui/material';
@@ -37,6 +43,7 @@ import { connectTerminal, type TerminalLinkState, type TerminalSocket } from './
 import { terminalKeyAction } from './keys';
 import { columnMapper, findProjectLinks, type CellLike } from './links';
 import { loadXterm } from './loadXterm';
+import { parseOsc52 } from './osc52';
 import { ReplayGate } from './replayGate';
 import {
   STATUS_STRIP_HEIGHT,
@@ -73,6 +80,12 @@ function binaryStringToBytes(s: string): Uint8Array {
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
   return out;
 }
+
+/** A copy the browser refused (the async Clipboard API and the legacy way). */
+export const COPY_REFUSED = 'The browser did not allow copying to the clipboard. Check the clipboard permission of this site.';
+
+/** A program's copy (OSC 52) the browser refused: how to copy it instead. */
+export const PROGRAM_COPY_REFUSED = `A program in the terminal copied text, but the browser did not let it onto the clipboard. Select the text in the terminal with ${IS_MAC ? 'Option' : 'Shift'}+drag and press ${formatKeybinding(IS_MAC ? 'Ctrl+C' : 'Ctrl+Shift+C')}.`;
 
 /** Human label of a session's shell / agent. */
 export function sessionLabel(info: TerminalInfo | undefined): string {
@@ -173,6 +186,7 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
     const text = term?.getSelection() ?? '';
     if (!text) return;
     if (await copyText(text)) term?.clearSelection();
+    else notify(COPY_REFUSED, 'error', { title: 'Copy' });
   }, []);
 
   const pasteFromClipboard = useCallback(async () => {
@@ -210,6 +224,8 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
           minimumContrastRatio: TERMINAL_MIN_CONTRAST,
           rightClickSelectsWord: false,
           macOptionIsMeta: false,
+          // in a program that takes the mouse, Option+drag selects in xterm on macOS (Shift+drag elsewhere)
+          macOptionClickForcesSelection: true,
           screenReaderMode: useTerminalUi.getState().screenReader,
           theme: t,
           ...(windowsShellRef.current ? { windowsPty: { backend: 'conpty' as const } } : {}),
@@ -288,6 +304,31 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
           }
           return true;
         });
+
+        // OSC 52: a program copies (Claude Code's full-screen mode: its own selection, on select). Taken only
+        // while this terminal has the keyboard (not a background program, not another browser tab) and never
+        // from replayed output; a query is never answered (a program never reads the clipboard).
+        disposables.push(
+          term.parser.registerOscHandler(52, (data) => {
+            const request = parseOsc52(data);
+            if (request && !gate.replaying && document.hasFocus() && document.activeElement === term.textarea) {
+              void copyText(request.text).then((ok) => {
+                if (!ok) notify(PROGRAM_COPY_REFUSED, 'info', { title: 'Copy' });
+              });
+            }
+            return true;
+          }),
+        );
+
+        // Keep a Shift+drag selection in a program that tracks every mouse move (any-event mode): xterm reports
+        // a move as user input, which clears the selection before Ctrl+Shift+C can copy it. While a selection
+        // stands, moves without a button do not reach xterm (capture phase, on the host around it).
+        const host = hostRef.current;
+        const keepSelection = (ev: MouseEvent) => {
+          if (ev.buttons === 0 && term.modes.mouseTrackingMode === 'any' && term.hasSelection()) ev.stopPropagation();
+        };
+        host.addEventListener('mousemove', keepSelection, true);
+        disposables.push({ dispose: () => host.removeEventListener('mousemove', keepSelection, true) });
 
         const sock = connect(
           { id, ...(info ? { size: { cols: info.cols, rows: info.rows } } : {}) },

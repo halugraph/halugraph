@@ -4,6 +4,21 @@
 
 ### Follow-ups after the first deployment
 
+- **Fix: Ctrl+Shift+C copies in a terminal running Claude Code** (reported: "in the terminal ctrl+shift+c doesn't
+  copy. +v pastes"). The shell was never the problem; programs that take the mouse were. Claude Code's full-screen
+  view (which it chooses by itself) tracks every mouse move and copies its own selection on select with OSC 52,
+  which xterm.js ignores, so that copy was lost; and a Shift+drag selection was cleared by the next reported mouse
+  move before Ctrl+Shift+C. Now:
+  - A program's OSC 52 copy reaches the clipboard, but only while its terminal has the keyboard in a focused window,
+    never from output replayed after a reload. A program never reads the clipboard (a query is not answered), and an
+    empty or malformed request never clears it.
+  - While a Shift+drag selection stands, mouse moves without a button are not passed to the program, so
+    Ctrl+Shift+C still has the selection; a click, a key or the copy ends it. On macOS Option+drag selects.
+  - A copy the browser refuses shows a message instead of failing silently.
+  - Tested in Chromium, Firefox and WebKit (`e2e/terminal-clipboard.spec.ts`, with a small mouse program standing
+    in for Claude Code). Docs: spec §11 Clipboard, `docs/user/terminal-and-agents.md` ("Selecting text in Claude
+    Code's or OpenCode's tab"), `docs/user/keyboard-and-mouse.md`.
+
 - **Desktop packages: install halugraph on Windows, Linux and macOS** (asked for: "a Windows desktop installer that
   checks the dependencies … and makes a desktop shortcut", "a Linux / macOS install script as a one-liner", "i want
   the packages to be small and it is fine if they have dependencies, offer links to their installer don't install

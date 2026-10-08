@@ -4,7 +4,7 @@ import type { TerminalInfo } from '../../shared/types';
 import { installGlobalKeybindings } from '../commands/keybindings';
 import { __resetCommandsForTests, registerCommand } from '../commands/registry';
 import { useStore } from '../state/store';
-import { resetUiForTests } from '../state/ui';
+import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeGraph, makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
@@ -100,6 +100,7 @@ describe('TerminalView — xterm setup', () => {
     expect(term.options.theme).toMatchObject({ background: createAppTheme('dark').palette.hlg.sidebar });
     expect(term.options.allowProposedApi).toBe(true);
     expect(term.options.minimumContrastRatio).toBe(4.5);
+    expect(term.options.macOptionClickForcesSelection).toBe(true); // Option+drag selects in a program that takes the mouse
     expect(term.unicode.activeVersion).toBe('11');
     expect(term.addons).toHaveLength(4);
     expect(term.options.windowsPty).toBeUndefined();
@@ -358,6 +359,156 @@ describe('TerminalView — keys', () => {
     keydown(term.textarea!, { key: 'c', code: 'KeyC', ctrlKey: true });
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('sel'));
     expect(fake.sockets[0].input).toEqual(['\x03']);
+  });
+});
+
+describe('TerminalView — clipboard: a failed copy, OSC 52, the kept selection', () => {
+  const keydown = (el: Element, init: KeyboardEventInit) => {
+    const ev = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    el.dispatchEvent(ev);
+    return ev;
+  };
+  const osc52 = (text: string) => `\x1b]52;c;${btoa(String.fromCharCode(...new TextEncoder().encode(text)))}\x07`;
+  const flush = () => act(async () => {});
+  const mousemove = (el: Element, buttons = 0) => el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, buttons, clientX: 20, clientY: 20 }));
+
+  function stubClipboard(writeText: (t: string) => Promise<void>) {
+    const readText = vi.fn(async () => 'never read');
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(writeText), readText } });
+    return { writeText: navigator.clipboard.writeText as ReturnType<typeof vi.fn>, readText };
+  }
+
+  it('Ctrl+Shift+C: when the browser refuses the clipboard (both ways), it says so — a copy never fails silently', async () => {
+    stubClipboard(async () => {
+      throw new DOMException('Write permission denied.', 'NotAllowedError');
+    });
+    // (jsdom has no document.execCommand: the legacy way fails too)
+    renderView();
+    const term = await ready();
+    term.selection = 'kept';
+    keydown(term.textarea!, { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(useUi.getState().toasts.at(-1)?.title).toBe('Copy'));
+    expect(useUi.getState().toasts.at(-1)!.message).toMatch(/browser did not allow/);
+    expect(term.selection).toBe('kept'); // nothing copied: the selection stays for another try
+  });
+
+  it('OSC 52 from the program (copy on select: Claude Code, OpenCode) writes the clipboard while the terminal has the keyboard', async () => {
+    const { writeText, readText } = stubClipboard(async () => {});
+    const { fake } = renderView();
+    const term = await ready();
+    act(() => fake.sockets[0].setState('open'));
+    term.focus();
+    fake.sockets[0].output(osc52('copied by the program ✨'));
+    act(() => term.parse());
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('copied by the program ✨'));
+    // a query is never answered and never reads the clipboard; a clear never empties it
+    fake.sockets[0].output('\x1b]52;c;?\x07\x1b]52;c;\x07\x1b]52;c;!!\x1b\\');
+    act(() => term.parse());
+    await flush();
+    expect(readText).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(fake.sockets[0].input).toEqual([]);
+  });
+
+  it('OSC 52 is ignored while the terminal does not have the keyboard (a background program, another tab)', async () => {
+    const { writeText } = stubClipboard(async () => {});
+    const { fake } = renderView();
+    const term = await ready();
+    act(() => fake.sockets[0].setState('open'));
+    const elsewhere = document.createElement('button');
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    fake.sockets[0].output(osc52('sneaky'));
+    act(() => term.parse());
+    await flush();
+    expect(writeText).not.toHaveBeenCalled();
+    elsewhere.remove();
+  });
+
+  it('OSC 52 is ignored while the browser window is in the background, even with the terminal focused inside it', async () => {
+    const { writeText } = stubClipboard(async () => {});
+    const { fake } = renderView();
+    const term = await ready();
+    act(() => fake.sockets[0].setState('open'));
+    term.focus();
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      fake.sockets[0].output(osc52('while away'));
+      act(() => term.parse());
+      await flush();
+      expect(writeText).not.toHaveBeenCalled();
+    } finally {
+      hasFocus.mockRestore();
+    }
+    fake.sockets[0].output(osc52('back'));
+    act(() => term.parse());
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('back'));
+  });
+
+  it('OSC 52 in the replayed output (reload, reconnect) never copies again — even with the keyboard in the terminal', async () => {
+    const { writeText } = stubClipboard(async () => {});
+    const { fake } = renderView();
+    const term = await ready();
+    term.focus();
+    act(() => fake.sockets[0].setState('open'));
+    act(() => fake.sockets[0].handlers.onReplay!('start'));
+    fake.sockets[0].output(osc52('old copy'));
+    act(() => fake.sockets[0].handlers.onReplay!('end'));
+    act(() => term.parse()); // the replay and the drain are parsed
+    await flush();
+    expect(writeText).not.toHaveBeenCalled();
+    fake.sockets[0].output(osc52('new copy'));
+    act(() => term.parse());
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('new copy'));
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused OSC 52 copy says how to copy instead', async () => {
+    stubClipboard(async () => {
+      throw new DOMException('Document is not focused.', 'NotAllowedError');
+    });
+    const { fake } = renderView();
+    const term = await ready();
+    act(() => fake.sockets[0].setState('open'));
+    term.focus();
+    fake.sockets[0].output(osc52('x'));
+    act(() => term.parse());
+    await waitFor(() => expect(useUi.getState().toasts.at(-1)?.message).toMatch(/Shift/));
+  });
+
+  it('a selection made with Shift in a program that tracks every mouse move survives the moves (they are not reported while it stands)', async () => {
+    renderView();
+    const term = await ready();
+    term.modes.mouseTrackingMode = 'any';
+    // nothing selected: moves are reported to the program
+    mousemove(term.element!);
+    expect(term.mouseReports).toBe(1);
+    // a selection (Shift+drag): the hand moves on, the selection stays — Ctrl+Shift+C still has it
+    term.selection = 'pick-me';
+    mousemove(term.element!);
+    mousemove(term.element!);
+    expect(term.selection).toBe('pick-me');
+    expect(term.mouseReports).toBe(1);
+    // gone (copied, a click, a key): reported again
+    term.clearSelection();
+    mousemove(term.element!);
+    expect(term.mouseReports).toBe(2);
+  });
+
+  it('the kept selection never blocks moves in other mouse modes (links still hover in a plain shell)', async () => {
+    renderView();
+    const term = await ready();
+    const seen = vi.fn();
+    term.element!.addEventListener('mousemove', seen);
+    term.selection = 'sel';
+    for (const mode of ['none', 'x10', 'vt200', 'drag'] as const) {
+      term.modes.mouseTrackingMode = mode;
+      mousemove(term.element!);
+    }
+    term.modes.mouseTrackingMode = 'any';
+    mousemove(term.element!, 1); // a drag (a button held) is xterm's own business
+    expect(seen).toHaveBeenCalledTimes(5);
+    expect(term.selection).toBe('sel');
   });
 });
 

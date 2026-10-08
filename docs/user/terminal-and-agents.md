@@ -62,6 +62,14 @@ mode** and **Close terminal**. Web addresses in the text are links: click one to
 tab. A path of this project, such as `graphs/main.yml` or `nodes/ui/button.yaml`, opens that graph or node
 type in the editor.
 
+**Programs that use the mouse** — Claude Code's full-screen view (Claude Code may choose it by itself),
+OpenCode, `vim` with the mouse on — get your drags themselves: a plain drag goes to the program, not to the
+terminal, and `Ctrl+Shift+C` then has nothing to copy. Claude Code selects text with it and copies it by
+itself, and halugraph puts that text on the clipboard while its terminal has the keyboard: just paste it. To
+select in the terminal instead, hold **Shift** while you drag (**Option** on macOS) and copy with
+`Ctrl+Shift+C`; the selection stays while you move the mouse, until you copy, click or type. If the browser
+refuses a copy, halugraph says so.
+
 **Screen reader users:** turn on **Screen reader mode** in the right-click menu, or run
 *Toggle terminal screen reader mode* from the command palette (`Ctrl+Shift+P`). The terminals then read
 out their text and announce new output. This browser remembers the choice.
@@ -364,11 +372,13 @@ halugraph init .
 Then quit OpenCode and press **Start agent** again. More in
 [Troubleshooting › The agent is not connected via MCP](troubleshooting.md#the-agent-is-not-connected-via-mcp).
 
-### Selecting text in OpenCode's tab
+### Selecting text in Claude Code's or OpenCode's tab
 
-OpenCode uses the mouse itself (the wheel scrolls its views), so a plain drag does not select text there.
-Hold **Shift** while you drag, and keep holding it while you copy with `Ctrl+Shift+C`: OpenCode reads every
-key, and a key it gets in between can clear the selection. (On macOS this is not verified yet.)
+Claude Code (in its full-screen view) and OpenCode use the mouse themselves (the wheel scrolls their views),
+so a plain drag goes to the program, not to the terminal. Claude Code selects with it and copies at once:
+paste it (`Ctrl+Shift+V` in a terminal). To select in the terminal itself, hold **Shift** while you drag (**Option**
+on macOS), then press `Ctrl+Shift+C`. A key or a click before you copy ends that selection: the program gets
+it. (On macOS this is not verified yet.)
 
 ### "Not installed", but I installed it
 
