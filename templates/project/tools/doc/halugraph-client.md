@@ -7,7 +7,7 @@ show up in the UI: statuses, notifications, dialogs, problems, compile progress.
 
 Everything the user sees from you goes through this client. Never talk to the HTTP API with `curl`.
 
-`AGENTS.md` §8 has the compact command table for everyday work. This file is the full reference: open
+`process/client.md` has the compact command table for everyday work. This file is the full reference: open
 it when you need a detail (a flag, an output shape, an exit code, a troubleshooting row), not every
 session.
 

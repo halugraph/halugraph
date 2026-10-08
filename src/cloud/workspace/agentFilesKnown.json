@@ -46,6 +46,12 @@
      ]
     },
     {
+     "id": "77490177f4b294a3f0bce2fa02b0d1c9a4c73c2c",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
      "id": "83dbdb0183784c6f32c2ef56c8fce8e909a007df",
      "lines": [
       "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
@@ -73,17 +79,40 @@
   },
   "CLAUDE.md": {
    "ids": [
-    "6cf3469990b4bcf891c1bed06880419ba5709489"
+    "6cf3469990b4bcf891c1bed06880419ba5709489",
+    "961612358596be0d4bb79c67e46bac2e10702ffc"
    ]
   },
   "opencode.json": {
    "ids": [
-    "155d14e2310d4b2d0f8dca28e8895c01bafc1f2e"
+    "155d14e2310d4b2d0f8dca28e8895c01bafc1f2e",
+    "18bec48fdc9f6cfb0103590850aac2cb3453bb33"
+   ]
+  },
+  "process/agent-claude-code.md": {
+   "ids": [
+    "df9b9cfadcc7b814007083c05270f17bb6d7ef39"
+   ]
+  },
+  "process/agent-codex.md": {
+   "ids": [
+    "533f6561c8ca6f948a9d334c27a8f628becc505f"
+   ]
+  },
+  "process/agent-opencode.md": {
+   "ids": [
+    "5cb298ab9dc8d450bcbdb0e4bd2cc90fd1f432c0"
+   ]
+  },
+  "process/client.md": {
+   "ids": [
+    "5cde1d22a8077c7946bb3b812bae1b04f3a330ae"
    ]
   },
   "process/compile.md": {
    "ids": [
     "12a48236205dfc7ee080dad58fcf733d15a6f2c7",
+    "1342f085b85c4391c665da9b9ab813a9aa9f4b48",
     "3f0c971dc98a6123c2cff16190e2ae9a7a47fd01",
     "67f90340a1c4d51987ca34f882e1fac0ae7ecba2",
     "7b529421cac7906a803c0fd54f18d226146f4b70",
@@ -177,6 +206,7 @@
   "tools/cmd/halugraph-client": {
    "ids": [
     "45766f6f42e9c5ed004c91ea4265934e341139b9",
+    "5ea5c710237764f274ae72a007257cdb86c5fecd",
     "c6896977eac4e83b41ee354abf22c671d398011a",
     "dcc2d634fc9e71a0c31496504c2e043f0ffa5371",
     "fe019eaa691834300b5d01eba6bcf8d7545a0db0"
@@ -203,6 +233,7 @@
     "3e51bcebb7567205324629056a8d87d406c17d87",
     "5b6b31aab21724f01f3cb33b7810f6e57ce12d0d",
     "602167f14272dd7ef236ef9fd7a128ef0e9fc364",
+    "60d1e152e36a2afc63efa9e9d8bae9b59ba16d08",
     "8db38b86377336d72dfee1e0b40da967c21e84df",
     "c112f79575bcc4546bb51b92f28831e38a22a70d",
     "f8b0e41a55f6fae214f88206cd8d9d8f7c617fa0"

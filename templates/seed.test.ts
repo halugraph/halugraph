@@ -719,10 +719,13 @@ describe('docs/spec.md tables (parsed from the spec itself)', () => {
     }
   });
 
-  it('§6.1: AGENTS.md names every spec command', () => {
+  it('§6.1: (manual split) process/client.md has every spec command, and AGENTS.md §8 names each one', () => {
+    const client = fs.readFileSync(path.join(TEMPLATE, 'process', 'client.md'), 'utf8');
     const agents = fs.readFileSync(path.join(TEMPLATE, 'AGENTS.md'), 'utf8');
+    const tools = agents.slice(agents.indexOf('## 8. Tools'), agents.indexOf('## 9.'));
     for (const command of Object.keys(specClientCommands())) {
-      expect(agents, command).toMatch(new RegExp(`halugraph-client ${command}(\\s|\`|$)`, 'm'));
+      expect(client, command).toMatch(new RegExp(`halugraph-client ${command}(\\s|\`|$)`, 'm'));
+      expect(tools, command).toMatch(new RegExp(`\`${command}(?: [a-z]+(?:\\|[a-z]+)*)?\``));
     }
   });
 

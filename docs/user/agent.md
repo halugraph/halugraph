@@ -387,11 +387,12 @@ Run `halugraph init .` in a terminal tab of the project: it adds the template fi
 the line `.opencode/plans/` to the project's `.gitignore` yourself.
 
 If the project already has an `opencode.json` of its own, `init` leaves it alone. Add halugraph's parts to
-it by hand — `mcp`, `shell`, `permission` and `agent` (merge them with what is there; the order of the rules
-matters: OpenCode uses the **last** rule that matches):
+it by hand — `instructions` (the agent's OpenCode notes), `mcp`, `shell`, `permission` and `agent` (merge them
+with what is there; the order of the rules matters: OpenCode uses the **last** rule that matches):
 
 ```json
 {
+  "instructions": ["process/agent-opencode.md"],
   "mcp": {
     "halugraph": {
       "type": "local",
@@ -505,10 +506,12 @@ edit it, tell the agent to forget something.
 
 Everything the agent does is written down in your project, in plain markdown:
 
-* `AGENTS.md` — the manual (startup, the loop, how to talk to you, who owns what);
+* `AGENTS.md` — the manual (startup, the loop, how to talk to you, who owns what) and an index of the files below;
 * `process/compile.md` — the compile procedure, step by step;
 * `process/review.md` — how to review a graph and which problems to report;
-* `process/node-authoring.md` — how to write node types and edit graphs on request.
+* `process/node-authoring.md` — how to write node types and edit graphs on request;
+* `process/client.md` — every command of halugraph's client, with examples;
+* `process/agent-<agent>.md` — your agent's notes (Claude Code and OpenCode load them by themselves).
 
 Change them to change the agent ("always use a dark theme", "never ask questions — assume"). Tell a
 running agent to re-read `AGENTS.md` afterwards.

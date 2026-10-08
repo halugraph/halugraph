@@ -216,9 +216,13 @@ describe('fan-out to subagents (process/compile.md Step 4)', () => {
     expect(Buffer.byteLength(AGENTS_MD, 'utf8')).toBeLessThan(AGENTS_MD_BUDGET);
   });
 
-  it('AGENTS.md §4: the toast example still reminds the user that Ctrl+S saves an edit (agents copy examples literally; review finding 11)', () => {
-    const row = AGENTS_MD.split('\n').find((l) => l.startsWith('| short result / alert (toast) |'))!;
+  it('(manual split) process/client.md §2: the toast example still reminds the user that Ctrl+S saves an edit (agents copy examples literally; review finding 11)', () => {
+    const client = read(PROJECT, 'process', 'client.md');
+    const needs = between(client, '## 2. What you need', '| report a problem');
+    const row = needs.split('\n').find((l) => l.startsWith('| short result / alert (toast) |'))!;
     expect(row).toContain('notify "Added a reverb — Ctrl+S saves it" --level success');
+    // AGENTS.md §4 names the toast and sends the agent to the examples
+    expect(between(AGENTS_MD, '## 4. Talking to the user', '**Status discipline**')).toMatch(/`notify` \(a toast\)[\s\S]*examples in `process\/client\.md`/);
   });
 });
 

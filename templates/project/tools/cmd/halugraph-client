@@ -1109,8 +1109,8 @@ class _Formatter(argparse.RawDescriptionHelpFormatter):
 
 
 TOP_DESCRIPTION = """\
-The agent's bridge to the halugraph server of this project. AGENTS.md §8 lists the everyday commands;
-%s is the full reference — open it for details only.
+The agent's bridge to the halugraph server of this project. AGENTS.md §8 lists the everyday commands,
+process/client.md their flags; %s is the full reference — open it for details only.
 
 Typical loop:  hello → wait → handle the event (compile / message / answer / cancel) → wait → …
 """ % DOC_PATH

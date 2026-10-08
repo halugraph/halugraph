@@ -107,7 +107,8 @@ tools/cmd/halugraph-client errors clear
 
 `events` shows what is queued behind this compile without consuming it. If it lists a `cancel` whose
 `compileId` is `<id>` — or `compile start` was refused because the compile is cancelled — the user
-cancelled this compile while it was waiting for you: stop here (§5).
+cancelled this compile while it was waiting for you: stop here (§5). `errors clear` removes the problems you
+reported before: re-report what still applies (Step 3).
 
 ### Step 2 — Read the snapshot
 
@@ -134,7 +135,9 @@ validator `diagnostics` and — under `subgraphs` — every transitive subgraph,
   node type's `definition` does not mention them; the description is the artist's specification. A
   custom port whose purpose neither its description nor the action explains → pick the most sensible
   reading, record it in `plan.md` and report it as `info` (Step 3). On a `subgraph` node, ports mirror
-  the called graph's graph-input / graph-output nodes; they are only custom when the two drifted.
+  the called graph's graph-input / graph-output nodes; they are only custom when the two drifted. A custom
+  port that keeps coming back on a type's nodes: suggest it as a default (`process/node-authoring.md` §1);
+  never change the type unasked.
 - **Attachments** (`attachments` on a node) are files the artist attached to that node: each has a
   `name`, a `role`, a `mime` type, usually a `description`, and facts (`size`; `width`/`height` of
   pictures; `duration` in seconds of sounds and videos). `file` is project-relative
@@ -457,6 +460,7 @@ grep -v '^    at ' agents/compiles/<id>/build.log
 
 ### Step 10 — Fix type and build errors
 
+These are yours to fix, not problems of the graph (no `error` report).
 Read the error (code, file, line, message), fix the module, and run the type check of Step 8 (and then
 the build of Step 9) again — the commands alone, without their progress and update line: this step's update
 covers the attempt. Fix the cause — never silence the checker with `any`, `as any`, `@ts-ignore` or

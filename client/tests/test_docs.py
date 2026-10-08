@@ -182,13 +182,15 @@ class DocTest(unittest.TestCase):
         self.assertGreater(count, 30)
 
     def test_help_sends_the_agent_to_the_long_reference_only_for_details(self):
-        # AGENTS.md §8 is the everyday command table; the ~35 KB reference is opened on demand (it costs
-        # context on every read), so no help text may tell the agent to read it first.
+        # AGENTS.md §8 names the everyday commands and (manual split) process/client.md has their flags; the ~35 KB
+        # reference is opened on demand (it costs context on every read), so no help text may tell the agent to read
+        # it first.
         out = io.StringIO()
         hlg.build_parser(out=out).print_help()
         top = out.getvalue()
         self.assertNotRegex(top, r'read [^\n]*halugraph-client\.md first')
         self.assertIn('AGENTS.md', top)
+        self.assertIn('process/client.md', top)
         self.assertIn(hlg.DOC_PATH, top)
         for parser in all_parsers():
             text = (parser.description or '') + (parser.epilog or '')

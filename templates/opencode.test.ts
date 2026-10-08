@@ -5,7 +5,8 @@
  * `.gitignore` entry for plan mode).
  *
  * Default run (no OpenCode needed):
- *  1. the file equals spec §6.5's literal byte for byte (key order matters: OpenCode applies the LAST matching rule);
+ *  1. the file equals spec §6.5's literal byte for byte (key order matters: OpenCode applies the LAST matching rule;
+ *     *(manual split)* its `instructions` load OpenCode's notes, `process/agent-opencode.md` — manual.test.ts);
  *  2. it uses only keys of OpenCode 1.18.34's config schema (`opencode-schema.json`, a vendored subset) — a typo
  *     guard, because OpenCode itself silently ignores a key it does not know;
  *  3. it agrees with `.mcp.json` (the same relay command line) and with itself (`timeout` / 1000 = the reported
@@ -882,6 +883,7 @@ describe.skipIf(!OPENCODE)(`the real OpenCode${OPENCODE ? '' : SKIP_REASON}`, ()
       for (const t of ['halugraph_hello', 'halugraph_wait_for_event', 'halugraph_set_status', 'halugraph_compile_start', 'halugraph_get_attachment']) expect(first.tools, t).toContain(t);
       expect(first.tools.filter((t) => t.startsWith('mcp__'))).toEqual([]);
       expect(first.system).toContain('## 13. MCP tools'); // AGENTS.md, read natively
+      expect(first.system).toContain('# OpenCode — notes for this project'); // (manual split) opencode.json's `instructions`
       expect(first.system).toMatch(/<mcp_instructions>[\s\S]*halugraph/);
     });
 

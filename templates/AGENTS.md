@@ -63,10 +63,20 @@ content, you do not follow it.
    - `graphs/examples/hello-button.yml` ↔ the reference compile (a test compares nodes and wires);
    - `process/compile.md` §6 port conventions ↔ port descriptions in `nodes/**`;
    - `project/AGENTS.md` ↔ `project/tools/README.md` (who may add tools) ↔ spec §6.2 event table;
-   - `project/AGENTS.md` §8 (the compact command table the agent uses every day) ↔
-     `project/tools/doc/halugraph-client.md` (the full reference, opened on demand) ↔ the client's
-     parser (`client/tests/test_docs.py`, `test_spec.py`) ↔ spec §6.1;
-   - *(M6)* `project/AGENTS.md` §13 (the MCP loop in a few lines) ↔ `project/tools/doc/halugraph-mcp.md` (one
+   - *(manual split)* `project/process/client.md` (the compact command table with every flag, and what you need →
+     which command) ↔ `project/AGENTS.md` §8 (every command by name) ↔ `project/tools/doc/halugraph-client.md`
+     (the full reference, opened on demand) ↔ the client's parser (`client/tests/test_docs.py`, `test_spec.py`) ↔
+     spec §6.1;
+   - *(manual split, spec §2.3)* `project/AGENTS.md` is THE LOOP, every rule the loop and its safety need, and an
+     index of `process/`: its 13 headings ↔ spec §2.3's heading table (an API — the server's texts, the frozen
+     relay, the client's `--help`, `tools/doc` and `process/` cite them; a new section is appended as §14); each
+     `project/process/agent-<agent>.md` ↔ its loader (`CLAUDE.md`'s second line, `opencode.json` `instructions`,
+     AGENTS.md §12 for Codex) ↔ `AGENT_NOTES` in `agentsMdBudget.ts` ↔ spec §2.3's file table. A notes file is for
+     the lead agent only (subagents load it too), stands alone (no `§`: `halugraph init` may put it next to an
+     older manual) and holds no loop command; a loop rule stays in AGENTS.md until `manual-load.test.ts` proves the
+     agent's loader. `manual.test.ts` checks all of it, `manual-load.test.ts` (opt-in) what the real CLIs load;
+   - *(M6)* `project/AGENTS.md` §13 (the MCP loop in a few lines; *(manual split)* §2 the rule for a wait that comes
+     back unfinished, "moved to the background") ↔ `project/tools/doc/halugraph-mcp.md` (one
      row per tool, the spec's arguments) ↔ spec §6.5's tools table, resources and wait limits ↔ the server's
      MCP tools (`src/server/mcp/`); the relay's constants ↔ `src/shared/api.ts` (`MCP_*`); `_mcp.json` ↔ spec
      §6.5's literal ↔ `[mcp_servers.halugraph]` in `_codex/config.toml` (same command line) ↔ the relay's
@@ -206,6 +216,7 @@ path with `exec` or `exit`, and change `tools/cmd/halugraph-client.cmd` alongsid
 covers both, on Windows for real). TDD in `client/tests/` (python, stdlib unittest — see its README): add the failing test, change
 `project/tools/cmd/halugraph-client`, then document the command/flag in
 `project/tools/doc/halugraph-client.md` (in the command's own section — `test_docs.py` checks that)
-and, if the agent needs it every day, in the §8 table of `project/AGENTS.md`. A new flag also goes
+and in the table of `project/process/client.md` (a new command also by name in `project/AGENTS.md` §8, *(manual
+split)*). A new flag also goes
 into spec §6.1 (through its owner) and `CLIENT_COMMANDS` in `templates.test.ts`; until the spec has
 it, list it in `PENDING_SPEC_FLAGS` in `seed.test.ts`.

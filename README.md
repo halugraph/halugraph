@@ -187,11 +187,12 @@ graphs/        your graphs (YAML), folders allowed — main.yml + examples/
 nodes/         node type definitions (YAML), seeded with a standard library of 75 types
 assets/        files attached to nodes (sketches, screenshots, sounds …), content-addressed and immutable
 agents/        the agent's notes, memory, compiles and builds
-process/       compile.md & friends — the procedures the agent follows
+process/       compile.md & friends — the procedures the agent follows, the client's commands, each agent's notes
 tools/         cmd/halugraph-client (python ≥ 3.8; + a .cmd for cmd.exe / PowerShell), cmd/halugraph-mcp.mjs
                (halugraph's MCP server for the agent, Node) + doc/ for both
 util/          runtime files (unix socket, instance info)
-AGENTS.md      the agent's operating manual   (CLAUDE.md points Claude Code at it; Codex and OpenCode read it natively)
+AGENTS.md      the agent's operating manual: the loop + an index of process/ (CLAUDE.md points Claude Code at it
+               and at its notes; Codex and OpenCode read it natively)
 README.md      what the project is, for people opening the folder
 .mcp.json      tells Claude Code to start halugraph's MCP server (tools/cmd/halugraph-mcp.mjs)
 .claude/       pre-approved permissions for the agent (incl. halugraph's MCP tools)

@@ -11,7 +11,7 @@
 > *(M1)* … *(M6)*); the complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
 > **M7** (Push, and cloud mode, §13) is implemented and tested on a development machine (the `process`
 > backend, a fake GitHub); its first deployment on ornio and the opt-in Docker / loop / network suites are
-> still to come (§13.11, §13.12). Some tables and texts are **parsed by tests** (§3.4, §4, §4.3,
+> still to come (§13.11, §13.12). Some tables and texts are **parsed by tests** (§2.3, §3.4, §4, §4.3,
 > §6.1, §6.2, §6.5 — see §9.1): keep their shape.
 > *(installers)* Desktop packages (§14: a Windows installer, a one-line install for Linux and macOS, a desktop
 > entry with a folder picker, signed automatic updates, downloads on halugraph.com) are implemented and tested on
@@ -49,8 +49,9 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   .hlg                        # YAML marker: halugraph version, name, description, main graph
   .gitignore
   .gitattributes              # (M4) LF everywhere, CRLF for batch files, attachments binary (§10)
-  AGENTS.md                   # agent operating manual (the agent MUST follow it)
-  CLAUDE.md                   # "@AGENTS.md" — so Claude Code loads the manual automatically
+  AGENTS.md                   # agent operating manual (the agent MUST follow it): the loop + an index (§2.3)
+  CLAUDE.md                   # "@AGENTS.md" + (manual split) "@process/agent-claude-code.md" — Claude Code
+                              #   loads both automatically
   README.md                   # what this project is, how to run halugraph + the agent
   .mcp.json                   # (M6) Claude Code: halugraph's MCP server = node tools/cmd/halugraph-mcp.mjs (§6.5)
   .claude/settings.json       # pre-approved permissions for the agent (client tool, npm, vite…; (M6) the MCP server)
@@ -58,7 +59,8 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
                               #   (M6) [mcp_servers.halugraph] (§6.5)
   .codex/rules/halugraph.rules  # (M5) Codex: run tools/cmd/halugraph-client outside its sandbox (§11.7)
   opencode.json               # (OpenCode) OpenCode: halugraph's MCP server, the shell, permissions like
-                              #   .claude/settings.json (§6.5, §11.10)
+                              #   .claude/settings.json (§6.5, §11.10); (manual split) instructions:
+                              #   process/agent-opencode.md
   graphs/                     # user graphs (*.yml), nested folders allowed
     main.yml                  # starter graph (Output node + a comment)
     examples/…                # example graphs (see §4.3)
@@ -79,6 +81,10 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
     compile.md                # THE compile procedure the agent follows
     review.md                 # how to sanity-check a graph (contradictions, nonsense)
     node-authoring.md         # how to create/modify node types when the user asks
+    client.md                 # (manual split) every client command with its flags + examples (§2.3)
+    agent-claude-code.md      # (manual split) Claude Code's notes — CLAUDE.md imports it
+    agent-codex.md            # (manual split) Codex's notes — AGENTS.md §12 names it
+    agent-opencode.md         # (manual split) OpenCode's notes — opencode.json "instructions"
     templates/vite-app/…      # Vite + TypeScript starting point for generated apps (hlg-runtime.ts, §8)
   tools/
     README.md                 # convention: tools/doc/<name>.md documents tools/cmd/<name>
@@ -167,6 +173,144 @@ user's ignore rules exclude are not committed. Re-running `halugraph init` on a 
 nothing and commits nothing (`commit: null`); a re-init that restores deleted template files commits just
 those files. During a merge, cherry-pick or revert no init commit is made (`commit: null`) and the index
 is left alone.
+
+### 2.3 The agent manual: `AGENTS.md` and its files *(manual split)*
+
+`AGENTS.md` is the only file that every supported agent loads by itself. Claude Code 2.1.287 loads it through
+`CLAUDE.md`'s `@AGENTS.md`, and reads it directly only when there is no `CLAUDE.md`. Codex 0.160.0 and OpenCode
+1.18.34 read it natively. So does the Antigravity CLI 1.2.16, measured as a planned case only: Antigravity is not a
+supported agent yet. So `AGENTS.md` holds THE LOOP, and every rule the loop and its safety need, for every agent. The rest of the manual is in `process/` and `tools/doc/`, and a table in `AGENTS.md`'s
+preamble is the index of those files.
+
+**The sections are an API.** Their numbers are cited by:
+* the server's texts (§6.2: "AGENTS.md §2", "§5", "§12");
+* the frozen MCP relay (§6.5: "AGENTS.md §9");
+* the client's `--help` ("AGENTS.md §8");
+* `tools/doc/*.md` and `process/*.md`.
+
+Projects keep the `AGENTS.md` they were created with (§2.1). So the seeded manual keeps exactly these thirteen
+headings, in this order. A section may shrink to a few lines and a pointer, but it keeps what its citations rely
+on. A new section is appended as §14, the way §13 was. *Since* is the first template commit whose manual has this
+exact heading, counted from the rebrand (d40f3a4, the oldest manual halugraph knows, §13.15). So every manual
+halugraph knows has §1–§12.
+`templates/manual.test.ts` reads this table:
+
+| heading (after `## `) | since | keeps |
+|---|---|---|
+| 1. Startup — do this now | d40f3a4 | `hello` with each agent's name; memory, status, notify, the loop; MCP tools → §13 |
+| 2. THE LOOP | d40f3a4 | the loop: 600000 ms, `--timeout 100`, Codex `--timeout 280`; never end it; re-read after compaction; wait failures; a `wait` / `wait_for_event` that comes back unfinished is still the one wait (poll it, or end the turn and take its task notification as the event; never a second) |
+| 3. Events | d40f3a4 | one row per event type (§6.2); peek with `events`, stop on a queued `cancel` |
+| 4. Talking to the user | d40f3a4 | status discipline; the `ask` outcomes `answered`, `pending` and `cancelled` |
+| 5. Handling a `message` | d40f3a4 | one line per kind of request; never `git commit` / `git push` / `git reset` |
+| 6. Problems, decisions and questions | d40f3a4 | report with `error`; decide and record in `plan.md`; `ask` rarely |
+| 7. Who owns what | d40f3a4 | the ownership table; Memory |
+| 8. Tools — the client commands you need | d40f3a4 | every client command by name (`info` with its alias `project`); the exit codes; Browsers |
+| 9. When halugraph is not running (exit code 3) | d40f3a4 | tell the user; `ping --wait 540`, twice at most; startup again |
+| 10. Per-event checklist | d40f3a4 | the checklist |
+| 11. Windows | d40f3a4 | the Bash tool (Git Bash), the `.cmd`, exit code 127 |
+| 12. Codex | d40f3a4 | `hello --name Codex`; `wait --timeout 280`; keep polling the running session; the untrusted sandbox |
+| 13. MCP tools | 66ee004 (M6) | each agent's tool names; `hello` and `wait_for_event`; never two waits; the mapping; §9 |
+
+**The files of the manual.** Every one but `AGENTS.md` is under `process/`. That folder is in §7's ownership row
+("halugraph template; read and follow"), in §13.15's agent-file list and in the template's docs checks.
+
+| file | holds | how it is loaded |
+|---|---|---|
+| `AGENTS.md` | the preamble with the index, §1–§13 | every agent natively (Claude Code through `CLAUDE.md`) |
+| `process/client.md` | every client command with its flags (the table §8 held before the split); what you need → which command, with examples | on demand: the index, §1, §4 and §8 point to it |
+| `process/agent-claude-code.md` | Claude Code's notes: the Bash tool's millisecond timeout; `mcp__halugraph__…`; what a call "moved to the background" says about `.claude/settings.json`; Windows | the second line of `CLAUDE.md`, `@process/agent-claude-code.md` |
+| `process/agent-opencode.md` | OpenCode's notes: the `bash` tool's timeout; `halugraph_…`; permission questions; subagents in the foreground | `opencode.json`: `"instructions": ["process/agent-opencode.md"]` (§6.5) |
+| `process/agent-codex.md` | Codex's notes: why 280 s; the sandbox and trust; `mcp__halugraph`; no subagents | not loaded by Codex, which has no import and no instruction list; §12 names it |
+
+The index row for the notes says where they come from: "Claude Code, OpenCode: loaded for you (not in your
+context? read it); Codex: §12; others: none". That covers an agent that is not in the table, and a Claude Code
+whose `CLAUDE.md` was not loaded (an SDK host without project settings, or a `CLAUDE.md` without the import). §2's
+re-read line says "Re-read `AGENTS.md` (and your notes)".
+
+**How each agent loads files.** All measured offline on 2026-10-03, with scratch homes and fake models:
+
+* **Claude Code** inlines `@path` lines from `CLAUDE.md`, relative to the importing file and up to four imports
+  deep, and silently skips a missing file. Three cases were measured:
+  * the main request: `AGENTS.md` and the notes;
+  * a general-purpose subagent's request: the same two files;
+  * the first request after `/compact` and `--resume`: the summary, `CLAUDE.md`, `AGENTS.md` and the notes.
+
+  A compaction inside a running session is documented but not measured. Re-measured with 2.1.294 on 2026-10-08
+  (`manual-load.test.ts`, in a bwrap network namespace): the same four requests, each with `AGENTS.md` and only
+  Claude Code's notes.
+* **OpenCode** adds the files listed in `instructions` to the system prompt of every request, after `AGENTS.md`,
+  and ignores a missing file. Measured: the main request, the `general` subagent's request, and the request after
+  the subagent returned.
+* **Codex** reads only `AGENTS.md`, up to 32 KiB, together with any nested `AGENTS.md` from the git root down to
+  its folder. It does not follow `@` imports.
+* **Antigravity** (planned, not supported yet) inlines `@[label](path)` from `AGENTS.md` and from
+  `.agents/rules/*.md` files that have `trigger: always_on`, resolved relative to the file that contains it. It
+  rewrites a bare `@path` to an absolute path without inlining it, and cuts a rule file at 24,000 bytes. This was
+  measured only with headless `agy -p`: not its TUI, not before the trust answer, and not with a subagent or a
+  resumed session.
+* None of the four loads another agent's loader. Codex and OpenCode ignore `.claude/rules/`, `.agents/rules/` and
+  `GEMINI.md`, and Claude Code and Antigravity ignore the other agents' files.
+
+**Rules:**
+* **Loop rules stay in `AGENTS.md`.** A rule that THE LOOP or its safety needs stays in `AGENTS.md` until every
+  agent that needs it has a loader the load check has proven. Proven means covered for:
+  * an interactive start;
+  * a first start, before the user trusts the folder;
+  * a subagent, where the agent has subagents;
+  * a resumed or compacted session.
+
+  Today no notes file holds a loop rule. §2 holds the general rule for a wait that comes back unfinished, which is
+  the case Claude Code's "moved to the background", a running Codex session and, once it is supported, a
+  background task in Antigravity all share.
+* **Notes files only add, and they stand alone.**
+  * `AGENTS.md` wins where a notes file differs.
+  * A notes file's first line after its heading is "Lead agent only — a subagent ignores this file." Subagents load
+    the notes too: Claude Code's through `CLAUDE.md`, and OpenCode's through `instructions`.
+  * A notes file holds no loop command (no `hello`, `wait`, `wait_for_event` or `ping --wait`).
+  * A notes file cites files, never a section number, because `halugraph init` may put it next to an older manual
+    (below).
+* **No import syntax in `AGENTS.md`.** That means no `@path` at the start of a word and no `@[label](path)`.
+  Otherwise Claude Code would inline the file, Antigravity would rewrite or inline it, and Codex and OpenCode would
+  show the raw text. Loaders live in each agent's own file (`CLAUDE.md`, `opencode.json`, a rule file).
+* **Budgets**, in UTF-8 bytes, all in `templates/agentsMdBudget.ts`:
+  * `AGENTS.md` < 15500. It is 15015 at the split; before it, 19569 against a budget of 19700. Both are under
+    Codex's 32 KiB and the 24,000-byte cut of the planned Antigravity support.
+  * Each `process/agent-*.md` < 1600.
+  * `process/client.md` < 4000.
+  * `AGENTS.md` + `CLAUDE.md` + Claude Code's notes < 19700, and `AGENTS.md` + OpenCode's notes < 19700. So no agent
+    starts a session with more manual than before the split.
+* **Citations.**
+  * "AGENTS.md §N" stays valid for N = 1–13 in the seeded manual.
+  * Text that moved out of `AGENTS.md` is cited by its file (`process/client.md` §1, `process/agent-codex.md`),
+    never as a section of `AGENTS.md`.
+  * In the moved reference (`process/client.md`), every `§N` names its file. An `AGENTS.md §N` there uses only
+    §1–§12, which every manual since the rebrand has.
+* **Older projects.** halugraph never rewrites a project's manual (§2.1), but `halugraph init` creates every
+  template file that is missing:
+  * the new `process/` files, always;
+  * `opencode.json` in a project made before OpenCode support, which the launcher and `tools/doc/halugraph-mcp.md`
+    tell the user to do;
+  * a `CLAUDE.md` the user deleted.
+
+  OpenCode and Claude Code then load the new notes next to the older manual. A manual from before M6 has no §13.
+  This is safe by construction: the notes stand alone, hold no loop rule and defer to `AGENTS.md`. A test pairs
+  them with the manuals at d40f3a4 (before M6) and 34c5c1d (before OpenCode). Every server text keeps its wording
+  and meaning in both layouts, because each cited section keeps what it is cited for (table above). The MCP relay
+  is unchanged. A user with an `opencode.json` of their own adds the `instructions` entry by hand, together with
+  the other blocks `docs/user/agent.md` shows.
+* **The server does not name the notes files.** Neither hello nor the MCP instructions mention them. Every agent
+  with a loader gets its notes by itself, and Codex's §12 names its own. A later agent without a loader may get one
+  hello line naming its notes file, sent when that file exists. The file's existence says nothing about the
+  manual's age (`init` adds it to older projects), so such a line is safe only because the notes stand alone.
+  Older projects' texts stay byte for byte (`instructions.test.ts`'s added-lines filter).
+* **The load check.** `templates/manual-load.test.ts` is opt-in and offline, uses fake models only, and runs on a
+  project seeded by `materializeTemplate` with the real loader files. Per agent, it checks the main request, a
+  subagent's request (where the agent has subagents) and Claude Code's request after `--resume`. Each must carry
+  `AGENTS.md` (`## 2. THE LOOP`, `## 13. MCP tools`) and the agent's own notes heading, and no other agent's notes.
+  On Linux, Claude Code runs in an empty network namespace (`unshare -rn`, else `bwrap --unshare-net`, for a
+  system that restricts unprivileged user namespaces), with the fake Messages API inside it. On Windows, where
+  there is none (or a Linux where neither works), it runs with a scratch home, no credentials and a loopback base
+  URL, and the test title says why. It never uses a permission-bypass flag.
 
 ## 3. File formats
 
@@ -1762,18 +1906,18 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 
 **`wait_for_event`** — the client limits decide how long it may block:
 
-* Claude Code ≥ 2.1.286 moves an MCP call that runs longer than 120 s to the background and later delivers
-  the result as a "not user input" notification — wrong for `message` and `answer` events, which are the
-  artist speaking. The project template therefore sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` (below), and
-  AGENTS.md §13 says what to do if a call still comes back "moved to the background" (end the turn; treat the
-  task notification as the event). Codex cuts a tool call after `tool_timeout_sec` (default 300 s), sends no
-  cancel, and does not send progress tokens. *(OpenCode)* OpenCode cuts a call after its per-server `timeout`
-  (`opencode.json` `mcp.halugraph.timeout`, milliseconds), else `experimental.mcp_timeout`, else the MCP SDK's
-  60 s; it always sends a `progressToken`, and every progress notification restarts that timer (no overall
-  maximum: a 545 s call with progress every 15 s completed under the 60 s default, measured). On its timeout
-  it sends `notifications/cancelled` (so the wait is withdrawn and nothing is lost), and ~0.3 s after
-  **every** completed call it sends a late `notifications/cancelled` for that call too, which the server
-  ignores (the request is done).
+* Claude Code ≥ 2.1.286 moves an MCP call that runs longer than 120 s to the background and later delivers the
+  result as a "not user input" notification — wrong for `message` and `answer` events, which are the artist
+  speaking. The project template therefore sets `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` (below), and AGENTS.md §2
+  (*(manual split)*; §13 in older projects) says what to do if a call still comes back "moved to the background"
+  (end the turn; treat the task notification as the event) — one rule for every wait that comes back unfinished.
+  Codex cuts a tool call after `tool_timeout_sec` (default 300 s), sends no cancel, and does not send progress
+  tokens. *(OpenCode)* OpenCode cuts a call after its per-server `timeout` (`opencode.json` `mcp.halugraph.timeout`,
+  milliseconds), else `experimental.mcp_timeout`, else the MCP SDK's 60 s; it always sends a `progressToken`, and
+  every progress notification restarts that timer (no overall maximum: a 545 s call with progress every 15 s
+  completed under the 60 s default, measured). On its timeout it sends `notifications/cancelled` (so the wait is
+  withdrawn and nothing is lost), and ~0.3 s after **every** completed call it sends a late
+  `notifications/cancelled` for that call too, which the server ignores (the request is done).
 * The relay reports `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` and `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC` from its
   environment in the `x-halugraph-mcp-env` header. With the `clientInfo.name` from `initialize` (any letter
   case), the server caps the wait (the default and the maximum of `timeout_s`):
@@ -1956,6 +2100,7 @@ connected: <name> (MCP)”.
   ```json
   {
     "$schema": "https://opencode.ai/config.json",
+    "instructions": ["process/agent-opencode.md"],
     "mcp": {
       "halugraph": {
         "type": "local",
@@ -2130,16 +2275,19 @@ connected: <name> (MCP)”.
     "deny"` (replaced by the project's object) or a global `"edit": "ask"` no longer holds in a halugraph project;
     a deny that must hold everywhere goes under `agent.build.permission` (and `agent.plan.permission`) in the user's
     own config, which OpenCode applies after the project's rules (measured: `git push` then stays denied).
-  * No `instructions` key: OpenCode reads `AGENTS.md` by itself (and `CLAUDE.md` only when there is no
-    `AGENTS.md`, so the manual is not loaded twice).
+  * *(manual split)* `instructions`: `["process/agent-opencode.md"]`, OpenCode's notes (§2.3). OpenCode adds them to
+    the system prompt of every request, its subagents' included; a missing file is ignored (measured with
+    1.18.34). `AGENTS.md` is not listed: OpenCode reads it by itself (and `CLAUDE.md` only when there is no
+    `AGENTS.md`), so the manual is not loaded twice.
 * `AGENTS.md` **§13 MCP tools** (appended, so §1–§12 keep their numbers; §1 points to it before any client
   command): when the halugraph MCP tools are present (`mcp__halugraph__…` in Claude Code, the
   `mcp__halugraph` tools in Codex, *(OpenCode)* `halugraph_…` in OpenCode), the agent uses them instead of the
-  client (`hello`, then the `wait_for_event` loop, never two waits at once, the "moved to the background"
-  rule); shell pipelines in `process/` keep the client, and the client stays the fallback. AGENTS.md stays
-  under its 19700-byte budget (19569 bytes; `AGENTS_MD_BUDGET` in `templates/agentsMdBudget.ts`, checked by
-  `templates.test.ts`, `mcp-template.test.ts` and `compile-guidelines.test.ts`). Details live
-  in **`tools/doc/halugraph-mcp.md`**: one row per tool with its client command, results and errors
+  client (`hello`, then the `wait_for_event` loop, never two waits at once); shell pipelines in `process/` keep
+  the client, and the client stays the fallback. *(manual split)* The "moved to the background" rule is §2's
+  general rule for a wait that comes back unfinished (before the split it was in §13). AGENTS.md stays under its
+  budget (§2.3: 15500 bytes; 19700 before the split; `AGENTS_MD_BUDGET` in `templates/agentsMdBudget.ts`,
+  checked by `templates.test.ts`, `mcp-template.test.ts`, `compile-guidelines.test.ts` and `manual.test.ts`).
+  Details live in **`tools/doc/halugraph-mcp.md`**: one row per tool with its client command, results and errors
   (`{error, hint, status}`), resources and prompts, the wait limits per agent (the dialog
   tools included), how the relay finds halugraph, setup checks and troubleshooting.
   `process/compile.md` maps the commands onto the tools and has the agent look at reference pictures with
@@ -2743,8 +2891,8 @@ node type defines.
   the port.
 * **Agent**: resolved graphs mark custom ports (`ResolvedNode.inputs` / `outputs` are `ResolvedPort`s: a
   `Port` plus additive `custom?: true`, absent on defined ports) and carry their descriptions as written on
-  the instance. The project template's AGENTS.md and process/compile.md say to implement custom ports from
-  their name, description and the node's action. process/node-authoring.md says when a recurring custom
+  the instance. The project template's process/compile.md (Step 2) says to implement custom ports from their
+  name, description and the node's action; *(manual split)* AGENTS.md §6 points there. process/node-authoring.md says when a recurring custom
   port should become a node type default.
 
 *(M1)* Canvas keys are handled by the focused canvas, not the global listener: the commands `edit.undo` /
@@ -3384,6 +3532,12 @@ change to these tables needs the matching code / template change **in the same c
   verdict table (computed from the file's rules) and the merge table (the opt-in run).
 * *(OpenCode)* `src/server/mcp/waitCaps.test.ts` — §6.5: the `| client | cap |` table equals the table in
   `waitCaps.ts`'s header, row for row (the *(tags)* aside).
+* *(manual split)* `templates/manual.test.ts` — §2.3: the seeded `AGENTS.md` has exactly the headings of the
+  `| heading (after `## `) | since | keeps |` table, in order, and each section still holds what that row names
+  (a needle list per row, in the test); every file of the `| file | holds | how it is loaded |` table exists and
+  has its loader; the notes follow §2.3's rules; and, where the repository's history is present, the manuals at
+  d40f3a4 and 34c5c1d have exactly the rows their *since* allows, and every citation in the files `init` adds
+  next to them resolves there.
 * *(installers)* `src/shared/desktop.test.ts` — §14.2: the `| id | needs |` table equals `DESKTOP_DEPENDENCIES`
   row for row (ids, names, required, minimum, why, the links and the per-OS notes); the `| key | where | text |`
   tables of §14 (§14.4, §14.5, §14.7) together equal `DESKTOP_TEXT`, and the one of §13.14 Downloads equals
@@ -4227,7 +4381,10 @@ Verified with `@openai/codex` 0.159.2 against a mock model (no account) and a re
 Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.3 is, and ran there).
 
 * AGENTS.md is read natively (the first 32 KiB; the seeded AGENTS.md is 18654 bytes — *(M6)* 18941 with §13
-  MCP tools, *(OpenCode)* 19569 with OpenCode's names —, kept under 19700 by a test). Its §12 *Codex*:
+  MCP tools, *(OpenCode)* 19569 with OpenCode's names, *(manual split)* 15015 with the index (§2.3) —, kept
+  under 15500 by a test). Codex loads no other file of the manual by itself (0.160.0, measured: no `@` imports;
+  nested `AGENTS.md` only from the git root down to its folder; `developer_instructions` only in a trusted
+  folder), so §12 keeps every Codex rule the loop needs and names `process/agent-codex.md` for the rest. Its §12 *Codex*:
   `hello --name Codex`; `wait --timeout 280` (also on `ask` / `dialog`, and `ping --wait 280`); when a command
   comes back as "Process running with session ID N", keep polling **that** session until it exits — never
   start a second `wait`; exit 2 "cannot reach halugraph from inside the Codex sandbox" means the folder is not
@@ -4391,7 +4548,9 @@ executable per platform, installed by the package's install script). It is not t
 `--version` prints `0.0.x` (§11.6: outdated).
 
 * **Manual and config.** OpenCode reads `AGENTS.md` from the start folder up to the git root natively (it falls
-  back to `CLAUDE.md` only when there is none, so the seeded pair is read once), and the project's
+  back to `CLAUDE.md` only when there is none, so the seeded pair is read once; *(manual split)* the second
+  import line of `CLAUDE.md` means nothing to it), the files of `opencode.json`'s `instructions`
+  (`process/agent-opencode.md`, §2.3) on every request, and the project's
   `opencode.json` (§6.5) found the same way. It asks no trust question: the project's MCP servers start at once.
   It never reads `.mcp.json`, `.claude/` or `.codex/`. It **ignores config keys it does not know** (§6.5).
 * **What it writes.** Into `~/.config/opencode` (a `.gitignore`, and an in-process install of its plugin package),

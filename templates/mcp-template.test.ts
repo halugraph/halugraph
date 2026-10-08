@@ -452,17 +452,25 @@ describe('AGENTS.md §13: the MCP loop in a few lines, the details in tools/doc/
       expect(s13, needle).toContain(needle);
     }
     expect(flat(s13)).toMatch(/Claude Code: `mcp__halugraph__…`; Codex: `mcp__halugraph`; OpenCode: `halugraph_…`\)/);
-    // auto-background is off in the template; if a call still moves to the background, end the turn and
-    // treat the notification as the event — the artist's message or answer
-    expect(s13).toMatch(/"moved to the background" → end your turn/);
-    expect(s13).toMatch(/task\s+notification/);
-    expect(s13).toMatch(/`message` or `answer`/);
   });
 
-  it('every tool AGENTS.md names exists (spec §6.5), and the attachment tool is where references are read', () => {
+  it('(manual split) §2: a wait that comes back unfinished ("moved to the background") is still the one wait — end the turn, the task notification is the event', () => {
+    // auto-background is off in the template; if a call still moves to the background, end the turn and treat the
+    // notification as the event — the artist's message or answer. One general rule in §2 for every agent (spec §2.3)
+    const s2 = agents.slice(agents.indexOf('## 2. THE LOOP'), agents.indexOf('## 3. Events'));
+    expect(s2).toContain('"moved to the background"');
+    expect(s2).toMatch(/end your turn and take its task\s+notification as the\s+event/);
+    expect(s2).toMatch(/`message` or\s+`answer`/);
+    expect(s2).toMatch(/Never start a second\./);
+    expect(s2).toContain('`wait_for_event`');
+  });
+
+  it('every tool AGENTS.md names exists (spec §6.5), and the attachment tool is where references are read (manual split: compile.md Step 2)', () => {
     const tools = specTools();
     for (const m of agents.matchAll(/`([a-z]+_[a-z_]+)(?: \{[^`]*\})?`/g)) if (!m[1].startsWith('mcp__')) expect(tools.has(m[1]), m[1]).toBe(true);
-    expect(agents).toMatch(/\*\*Attachments\*\*[^\n]*\n[^\n]*\n[^\n]*`get_attachment`/);
+    const compile = read('process/compile.md');
+    const step2 = compile.slice(compile.indexOf('### Step 2'), compile.indexOf('### Step 3'));
+    expect(step2).toMatch(/\*\*Attachments\*\*[\s\S]*\*\*`reference`\*\*[\s\S]*`get_attachment \{/);
   });
 
   it('stays inside the budget (it is loaded into every session)', () => {

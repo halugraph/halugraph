@@ -71,8 +71,9 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
 - [ ] The runtime README documents every export and every behaviour a generated module relies on.
 - [ ] Every code example the agent imitates (compile.md §4, the vite-app README) type-checks — the
       tests compile them verbatim; keep their first-line path comments.
-- [ ] `project/AGENTS.md` stays lean (it is loaded into every agent session; a test caps its size) and
-      its §8 table covers every command the agent normally needs.
+- [ ] `project/AGENTS.md` stays lean (it is loaded into every agent session; a test caps its size), its §8
+      names every command and *(manual split)* `process/client.md` has every flag; a rule the loop needs stays
+      in AGENTS.md, never only in a notes file (spec §2.3); `npx vitest run templates/manual.test.ts`.
 - [ ] Write the module an agent would write for each node family you touched (DOM, audio, MIDI,
       speech, WebSocket/fetch, canvas/WebGL, typed arrays) into a scratch compile and type-check it:
       every cast or `TS…` error it needs is either fixed in the runtime's types or documented in
@@ -135,6 +136,28 @@ entry; `codex mcp list` with a scratch `CODEX_HOME` whose `config.toml` trusts t
 A real model run (Claude Code and Codex keeping the `wait_for_event` loop for hours) is M8.
 
 ## Review log
+
+- **2026-10-08, manual split (spec §2.3).** The owner asked to split the template's AGENTS.md into more files with
+  AGENTS.md as the index. AGENTS.md (19569 → 15015 bytes, budget 19700 → 15500) keeps THE LOOP, every rule the
+  loop and its safety need, and all 13 headings (cited by the server, the frozen relay, the client's `--help`,
+  `tools/doc` and `process/`); the client's command table moved to `process/client.md` (byte copies but two
+  `(AGENTS.md §N)` citations), §5 / §6 shrank to pointers at `process/*.md`, and each agent's own non-loop text
+  went to `process/agent-<agent>.md`, loaded by that agent's own mechanism (`CLAUDE.md`'s second line,
+  `opencode.json` `instructions`; Codex has none — §12 keeps its rules and names its notes). The rule for a wait
+  that comes back unfinished ("moved to the background", a background task) moved from §13 to §2, for every
+  agent. Notes are lead-only (Claude Code's general-purpose subagent and OpenCode's `general` load them too),
+  stand alone (`halugraph init` adds them next to older manuals: `manual.test.ts` pairs them with the manuals at
+  d40f3a4 and 34c5c1d) and hold no loop command. Measured with the real Claude Code 2.1.294 in a bwrap network
+  namespace against `claudeFakeApi.ts` (`manual-load.test.ts`): the main request, the subagent's, the one after it
+  and the first after `/compact` + `--resume` carry AGENTS.md and exactly Claude Code's notes. 2.1.294 ends each
+  request with a `system` message (the environment), so the fake API takes a step when the last message *apart
+  from system messages* is the user's. `unshare -rn` is refused on Ubuntu 26.04 (AppArmor restricts unprivileged
+  user namespaces); bwrap's profile allows one, so the test tries `unshare -rn`, then `bwrap --unshare-net`.
+  The independent review found five rules that had left AGENTS.md without reaching the compile path; each is back
+  where the agent meets it (compile.md Steps 1, 2 and 10, AGENTS.md §5 / §6, `client.md`'s `errors` row; +98 bytes
+  in AGENTS.md), pinned by `manual.test.ts` 11. It also found that each Claude Code run left
+  `<tmp>/claude-<uid>/<project>/` behind: the CLIs now get a temp folder under the test's own, and a test checks
+  the real one.
 
 - **2026-10-03, OpenCode support (WP4: template + template tests).** `opencode.json` (spec §6.5's literal,
   measured with the real 1.18.34) is checked three ways: byte for byte against the spec, against a vendored

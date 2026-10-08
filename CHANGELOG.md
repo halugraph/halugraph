@@ -4,6 +4,25 @@
 
 ### Follow-ups after the first deployment
 
+- **Agent manual: AGENTS.md is the loop plus an index; client table and per-agent notes in process/** (asked for:
+  "maybe split out agents.md to more md files and use it as an index?"). New projects only; spec §2.3.
+  - `AGENTS.md` goes from 19,569 to 15,015 bytes (budget 15,500). It keeps the whole compile loop and every
+    loop-safety rule, all 13 numbered sections (server texts and the relay cite them), and an index of the other
+    files. A general rule joins §2: a `wait` that comes back unfinished is still the one wait.
+  - New: `process/client.md` (the client's commands and flags), and notes per agent in
+    `process/agent-{claude-code,opencode,codex}.md` ("lead agent only"; no loop commands). Claude Code loads its notes
+    through a second import in `CLAUDE.md`, OpenCode through `instructions` in `opencode.json`; Codex is pointed to
+    them by §12.
+  - Five rules that had lived only in AGENTS.md moved to where the agent needs them (`compile.md` Steps 1, 2 and
+    10, `client.md`), and the client's `--help` names `process/client.md`.
+  - Old projects keep their manual; `halugraph init` adding a missing `CLAUDE.md` / `opencode.json` next to it is
+    safe (tested against the manuals of d40f3a4 and 34c5c1d). The zip feature's known agent files include the new
+    ones.
+  - Tests: `templates/manual.test.ts`, and the opt-in `templates/manual-load.test.ts` (the real CLI against a fake
+    API in an empty network namespace, a scratch home; Claude Code 2.1.294 checked: the main request, a subagent and
+    a resumed session after `/compact` each carry the manual and its notes). Codex and OpenCode load cases are
+    written but were not run (not installed on the build machine); no Windows run.
+
 - **The main area stays when its last tab closes, with a VS Code-style placeholder** (asked for: "when the user
   closes the last 'main area' tab, it shouldn't collapse the area but instead have a placeholder like vscode"). Spec
   §7.1 "The main area".

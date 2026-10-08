@@ -409,6 +409,11 @@ describe('template file tree (spec §2)', () => {
     'process/compile.md',
     'process/review.md',
     'process/node-authoring.md',
+    // (manual split, spec §2.3) the client's commands and each agent's notes
+    'process/client.md',
+    'process/agent-claude-code.md',
+    'process/agent-codex.md',
+    'process/agent-opencode.md',
     'process/templates/vite-app/package.json',
     'process/templates/vite-app/index.html',
     'process/templates/vite-app/tsconfig.json',
@@ -684,11 +689,12 @@ describe('.gitattributes (spec §10)', () => {
 });
 
 describe('CLAUDE.md', () => {
-  it('is "@AGENTS.md" plus exactly one explanatory line', () => {
+  it('is "@AGENTS.md", (manual split) "@process/agent-claude-code.md" and exactly one explanatory line', () => {
     const lines = read('CLAUDE.md').split('\n').filter((l) => l.trim() !== '');
     expect(lines[0]).toBe('@AGENTS.md');
-    expect(lines).toHaveLength(2);
-    expect(lines[1].length).toBeGreaterThan(20);
+    expect(lines[1]).toBe('@process/agent-claude-code.md');
+    expect(lines).toHaveLength(3);
+    expect(lines[2].length).toBeGreaterThan(20);
   });
 });
 
@@ -1245,12 +1251,22 @@ describe('agent documentation', () => {
   const agents = readOrEmpty('AGENTS.md');
   const docs = listTemplateFiles().filter((f) => f.endsWith('.md'));
 
-  it('AGENTS.md mentions every client command', () => {
+  it('(manual split) AGENTS.md §8 names every client command; process/client.md has each command and sub-command', () => {
+    const tools = between(agents, '## 8. Tools', '## 9.');
     for (const cmd of Object.keys(CLIENT_COMMANDS)) {
-      expect(agents, cmd).toMatch(new RegExp(`halugraph-client ${cmd}(\\s|\`|$)`, 'm'));
+      // `cmd`, `cmd a|b…` (`errors list|clear`, `compile start|…`) or `info` (`project`)
+      expect(tools, cmd).toMatch(new RegExp(`\`${cmd}(?: [a-z]+(?:\\|[a-z]+)*)?\``));
     }
-    for (const sub of ['compile start', 'compile progress', 'compile done', 'errors list', 'errors clear', 'dialog-wait', 'dialog-cancel']) {
-      expect(agents, sub).toContain(`halugraph-client ${sub}`);
+    expect(tools).toContain('`errors list|clear`');
+    expect(tools).toContain('`compile start|progress|done|list`');
+    expect(tools).toContain('`info` (`project`)');
+    const client = readOrEmpty('process/client.md');
+    for (const cmd of Object.keys(CLIENT_COMMANDS)) {
+      expect(client, cmd).toMatch(new RegExp(`halugraph-client ${cmd}(\\s|\`|$)`, 'm'));
+    }
+    // a sub-command in its own form: `tools/cmd/halugraph-client compile start ID` · `compile done ID …` (one table row)
+    for (const sub of ['compile start', 'compile progress', 'compile done', 'compile list', 'errors list', 'errors clear', 'dialog-wait', 'dialog-cancel']) {
+      expect(client, sub).toMatch(new RegExp(`(\`|halugraph-client )${sub}\\b`));
     }
   });
 
@@ -1266,6 +1282,7 @@ describe('agent documentation', () => {
       'process/compile.md',
       'process/review.md',
       'process/node-authoring.md',
+      'process/client.md',
       'plan.md',
       'exit code 3',
       '--state idle',
@@ -1315,27 +1332,36 @@ describe('agent documentation', () => {
   });
 
   it('no procedure changes the working directory (the shell keeps it; every command is root-relative)', () => {
-    for (const f of ['AGENTS.md', 'process/compile.md', 'process/review.md', 'process/node-authoring.md']) {
+    for (const f of ['AGENTS.md', 'process/compile.md', 'process/review.md', 'process/node-authoring.md', 'process/client.md', 'process/agent-claude-code.md', 'process/agent-codex.md', 'process/agent-opencode.md']) {
       for (const block of read(f).matchAll(/```bash\n([\s\S]*?)```/g)) {
         for (const line of block[1].split('\n')) expect(line, `${f}: ${line}`).not.toMatch(/(^|[;&(|]\s*)cd\s/);
       }
     }
   });
 
-  it('AGENTS.md is cheap to load: startup does not read the long client reference, §8 has every command', () => {
+  it('AGENTS.md is cheap to load: startup does not read the long client reference; (manual split) process/client.md §1 has every command with its flags', () => {
     const startup = between(agents, '## 1. Startup', '## 2.');
     // The long reference is opened on demand only (it costs ~35 KB of context per read).
     for (const line of startup.split('\n').filter((l) => l.startsWith('- ['))) expect(line).not.toContain('tools/doc/halugraph-client.md');
     expect(startup).toMatch(/tools\/doc\/halugraph-client\.md[^\n]*\n?[^\n]*(only|details)/);
-    const tools = between(agents, '## 8. Tools', '## 9.');
+    expect(startup).toContain('`process/client.md`');
+    const commands = between(readOrEmpty('process/client.md'), '## 1. Commands', '## 2.');
+    // each flag in its own command's usage cell (the first one of its row), never only in a purpose cell
+    const usage = (cmd: string) =>
+      commands
+        .split('\n')
+        .filter((l) => l.startsWith('| `'))
+        .map((l) => l.replace(/\\\|/g, '\u0000').split('|')[1])
+        .find((cell) => new RegExp(`halugraph-client ${cmd}(\\s|\`)`).test(cell));
     for (const [cmd, flags] of Object.entries(CLIENT_COMMANDS)) {
-      expect(tools, cmd).toMatch(new RegExp(`halugraph-client ${cmd}(\\s|\`|$)`, 'm'));
+      const cell = usage(cmd);
+      expect(cell, `process/client.md §1 has a row for ${cmd}`).toBeDefined();
       for (const flag of flags) {
         if (['--no-input', '--timeout'].includes(flag) && cmd !== 'wait') continue; // rarely needed: in the reference
-        expect(tools, `${cmd} ${flag}`).toContain(flag);
+        expect(cell, `${cmd} ${flag}`).toMatch(new RegExp(`${flag}(?![a-z-])`));
       }
     }
-    expect(tools).toMatch(/Exit codes/);
+    expect(between(agents, '## 8. Tools', '## 9.')).toMatch(/Exit codes/);
     // Keep the manual itself compact: it is loaded into every session through CLAUDE.md (and Codex reads
     // only its first 32 KiB). 18000 until M4; M5 added the Codex section (§12); M7 the browser rule (§8 Browsers:
     // an agent on halugraph.com said there was no browser without looking where Playwright is); + OpenCode
@@ -1641,13 +1667,14 @@ describe('developer docs of templates/ (not copied into projects)', () => {
 describe('custom ports in the agent docs (spec §7.3)', () => {
   const read = (rel: string) => fs.readFileSync(path.join(HERE, 'project', rel), 'utf8');
 
-  it('AGENTS.md and process/compile.md say to implement custom ports from name, description and action', () => {
-    for (const rel of ['AGENTS.md', 'process/compile.md']) {
-      const md = read(rel);
-      expect(md, rel).toContain('"custom": true');
-      expect(md, rel).toMatch(/name[^.]*description[^.]*action/);
-    }
-    expect(read('process/compile.md')).toMatch(/Custom ports[\s\S]{0,400}`Inputs` \/ `Outputs`/);
+  it('process/compile.md says to implement custom ports from name, description and action; (manual split) AGENTS.md §6 points at its Step 2', () => {
+    const md = read('process/compile.md');
+    expect(md).toContain('"custom": true');
+    expect(md).toMatch(/name[^.]*description[^.]*action/);
+    expect(md).toMatch(/Custom ports[\s\S]{0,400}`Inputs` \/ `Outputs`/);
+    const agents = read('AGENTS.md');
+    const s6 = agents.slice(agents.indexOf('## 6. '), agents.indexOf('## 7. '));
+    expect(s6).toMatch(/custom ports[^\n]*`process\/compile\.md` Step 2/);
   });
 
   it('process/node-authoring.md says when a recurring custom port becomes a node type default', () => {
@@ -1661,12 +1688,14 @@ describe('custom ports in the agent docs (spec §7.3)', () => {
 describe('attachments in the agent docs (spec §12)', () => {
   const read = (rel: string) => fs.readFileSync(path.join(HERE, 'project', rel), 'utf8');
 
-  it('AGENTS.md: references are looked at with the Read tool, embeds ship via ctx.attachment, assets/ is not the agent\'s', () => {
+  it('(manual split) compile.md Step 2: references are looked at with the Read tool, embeds ship via ctx.attachment; AGENTS.md points there, and assets/ is not the agent\'s', () => {
+    const compile = read('process/compile.md');
+    const step2 = compile.slice(compile.indexOf('### Step 2'), compile.indexOf('### Step 3'));
+    expect(step2).toMatch(/\*\*Attachments\*\*/);
+    expect(step2).toMatch(/\*\*`reference`\*\*[^\n]*\n[^\n]*Read tool/);
+    expect(step2).toMatch(/\*\*`embed`\*\*[\s\S]{0,300}ctx\.attachment\(/);
     const md = read('AGENTS.md');
-    expect(md).toMatch(/\*\*Attachments\*\*/);
-    expect(md).toMatch(/`reference`[^.]*Read tool/);
-    expect(md).toMatch(/`embed`[^.]*ctx\.attachment\(/);
-    expect(md).toMatch(/process\/compile\.md[^\n]*Steps? 2/);
+    expect(md).toMatch(/attachments: `process\/compile\.md` Step 2/);
     expect(md).toMatch(/^\| `assets\/` \| the user \(the UI adds files\) \| read; never edit, rename or delete/m);
   });
 

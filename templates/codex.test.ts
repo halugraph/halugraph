@@ -1,6 +1,6 @@
 /**
  * The Codex side of the project template (M5, spec §11): `.codex/config.toml`, `.codex/rules/halugraph.rules`
- * and the Codex notes in AGENTS.md / the client reference.
+ * and the Codex notes in AGENTS.md (§12; *(manual split)* `process/agent-codex.md`) / the client reference.
  *
  * The rules are Starlark for Codex's execpolicy. Their structure is checked here on every OS; with a current
  * Codex CLI (`codex-cli X.Y.Z` — HALUGRAPH_TEST_CODEX=<path to codex>, or a current `codex` on PATH) they are
@@ -124,8 +124,8 @@ describe('.codex/rules/halugraph.rules', () => {
     }
   });
 
-  it('allows the client as AGENTS.md, the client reference and Windows shells spell it', () => {
-    const agents = read('AGENTS.md');
+  it('allows the client as AGENTS.md, (manual split) process/client.md and Codex\'s notes, the client reference and Windows shells spell it', () => {
+    const agents = ['AGENTS.md', 'process/client.md', 'process/agent-codex.md'].map(read).join('\n');
     const doc = read('tools/doc/halugraph-client.md');
     const lines = [...`${agents}\n${doc}`.matchAll(/`((?:\.\/)?tools\/cmd\/halugraph-client [^`]+)`/g)].map((m) => m[1]);
     expect(lines.length).toBeGreaterThan(40);
