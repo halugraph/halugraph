@@ -5,6 +5,7 @@ Newest first. Each folder has a README with what it contains and how to run it.
 Only the newest build is kept on disk; the older folders hold just their README. To try an older build,
 check out the commit its README names and run `npm run wip` there.
 
+- [20261009-174213](20261009-174213/README.md) — halugraph wip build 20261009-174213 — Featured works on halugraph.cc
 - [20261009-010213](20261009-010213/README.md) — halugraph wip build 20261009-010213 — Agent compiles (try with real agents)
 - [20261003-203453](20261003-203453/README.md) — halugraph wip build 20261003-203453 — Desktop packages (S6 check)
 - [20261003-165443](20261003-165443/README.md) — halugraph wip build 20261003-165443 — Desktop packages
