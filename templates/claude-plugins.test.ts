@@ -34,6 +34,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,7 +74,11 @@ interface CatalogPlugin {
 }
 interface Catalog {
   checkedWith: string;
-  marketplaces: Record<string, { repository: string; commit: string; imageExcludes?: string[] }>;
+  /**
+   * `imagePaths`: what halugraph.com's workspace image keeps of the marketplace (repo-relative files or folders, spec
+   * §13.4 *plugins*); `imageExcludes`: paths inside them it leaves out.
+   */
+  marketplaces: Record<string, { repository: string; commit: string; imagePaths: string[]; imageExcludes?: string[] }>;
   plugins: Record<string, CatalogPlugin>;
 }
 const catalog = () => JSON.parse(read(HERE, 'claude-plugins-catalog.json')) as Catalog;
@@ -284,9 +289,49 @@ describe('#4 claude-plugins-catalog.json: the plugins at the commits they were c
     for (const s of EXAMPLE_SKILLS) expect(ex.skillLicenses[s], s).toBe(s === 'doc-coauthoring' ? null : 'Apache-2.0');
   });
 
-  it('the image leaves out the source-available document skills and doc-coauthoring (spec §13.4)', () => {
-    expect(catalog().marketplaces['anthropic-agent-skills'].imageExcludes).toEqual(['skills/docx', 'skills/pdf', 'skills/pptx', 'skills/xlsx', 'skills/doc-coauthoring']);
-    expect(catalog().marketplaces['claude-plugins-official']).not.toHaveProperty('imageExcludes');
+  // halugraph.com's workspace image keeps only allowlisted paths of each marketplace (deploy/workspace/claude-plugins-seed.sh;
+  // its build fails on any copied file whose licence is not Apache-2.0 or MIT): the official marketplace's manifest, its
+  // LICENSE and the catalogue's plugins of it; the skills marketplace's manifest and its Apache-2.0 / MIT skills.
+  it('the image keeps only the allowlisted paths: the manifests, the official LICENSE, frontend-design, the Apache-2.0 / MIT example skills without canvas-design\'s fonts, theme-factory\'s showcase PDF and web-artifacts-builder\'s shadcn archive (spec §13.4)', () => {
+    const c = catalog();
+    const official = c.marketplaces['claude-plugins-official'];
+    const skills = c.marketplaces['anthropic-agent-skills'];
+    const MANIFEST = '.claude-plugin/marketplace.json';
+    // the official marketplace: its manifest, its LICENSE (it covers the manifest's folder) and each catalogue plugin of
+    // it by its source — never the rest (plugins/claude-security is proprietary, the external stubs carry no licence)
+    const officialPlugins = Object.entries(c.plugins).filter(([id]) => marketplaceOf(id) === 'claude-plugins-official');
+    expect(officialPlugins.map(([id]) => id)).toEqual(['frontend-design@claude-plugins-official']);
+    expect(official.imagePaths).toEqual([MANIFEST, 'LICENSE', ...officialPlugins.map(([, p]) => p.source.replace(/^\.\//, ''))]);
+    expect(official.imagePaths).toEqual([MANIFEST, 'LICENSE', 'plugins/frontend-design']);
+    expect(official).not.toHaveProperty('imageExcludes');
+    // the skills marketplace: its manifest and example-skills' skills whose licence is Apache-2.0 or MIT (eleven:
+    // doc-coauthoring has none, the document skills are proprietary and no catalogue skill)
+    const ex = c.plugins['example-skills@anthropic-agent-skills'];
+    const free = ex.skills.filter((s) => ex.skillLicenses[s] === 'Apache-2.0' || ex.skillLicenses[s] === 'MIT');
+    expect(free).toEqual(EXAMPLE_SKILLS.filter((s) => s !== 'doc-coauthoring'));
+    expect(skills.imagePaths).toEqual([MANIFEST, ...free.map((s) => `skills/${s}`)]);
+    // canvas-design's bundled fonts are under the SIL Open Font License 1.1, not Apache-2.0 / MIT; theme-factory's
+    // theme-showcase.pdf embeds font programs under the GPL-3.0+ (GNU FreeFont) and the Bitstream Vera licence (DejaVu);
+    // web-artifacts-builder's archive packs shadcn/ui's sources (MIT) without their MIT notice — the licence rule cannot
+    // look inside a PDF or an archive
+    expect(skills.imageExcludes).toEqual(['skills/canvas-design/canvas-fonts', 'skills/theme-factory/theme-showcase.pdf', 'skills/web-artifacts-builder/scripts/shadcn-components.tar.gz']);
+    for (const [name, m] of Object.entries(c.marketplaces)) {
+      for (const p of [...m.imagePaths, ...(m.imageExcludes ?? [])]) {
+        // repo-relative, no leading or trailing slash, no `.` / `..` part, no glob: a sparse-checkout pattern as it is
+        expect(p, name).toMatch(/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/);
+        expect(p.split('/').some((part) => part === '.' || part === '..'), `${name}: ${p}`).toBe(false);
+      }
+      expect(new Set(m.imagePaths).size, name).toBe(m.imagePaths.length);
+      // no allowlisted path inside another; each exclude inside an allowlisted folder
+      for (const p of m.imagePaths) for (const q of m.imagePaths) if (p !== q) expect(q.startsWith(`${p}/`), `${name}: ${q} inside ${p}`).toBe(false);
+      for (const x of m.imageExcludes ?? []) expect(m.imagePaths.some((p) => x.startsWith(`${p}/`)), `${name}: ${x}`).toBe(true);
+    }
+    // never in the image (the owner's licence decision, 2026-10-08)
+    const kept = (m: string, p: string) => c.marketplaces[m].imagePaths.some((a) => p === a || p.startsWith(`${a}/`) || a.startsWith(`${p}/`));
+    for (const p of ['skills/docx', 'skills/pdf', 'skills/pptx', 'skills/xlsx', 'skills/doc-coauthoring', 'skills/claude-api', 'skills/academy-guide', 'skills/discernment-nudge', 'spec', 'template', 'README.md', 'THIRD_PARTY_NOTICES.md']) {
+      expect(kept('anthropic-agent-skills', p), p).toBe(false);
+    }
+    for (const p of ['plugins/claude-security', 'external_plugins', 'plugins/code-review', 'README.md']) expect(kept('claude-plugins-official', p), p).toBe(false);
   });
 
   it('spec §2.1 names the same commits and the same twelve skills', () => {
@@ -310,6 +355,28 @@ describe('#5 the deny rules (spec §2.1): the Edit denies, then the plugins\' ru
     const reads = settings().permissions.deny.filter((r) => r.startsWith('Read('));
     for (const r of reads) expect(r).toMatch(/^Read\((~|\/\/opt\/claude-plugins)\/?(\.claude\/plugins\/)?(cache|marketplaces)\/anthropic-agent-skills\/\*\*\)$/);
     expect(reads.join(' ')).not.toMatch(/claude-plugins-official/);
+  });
+
+  // *(plugins, spec §13.4)* halugraph.com's image builds its plugin seed in the folder the seed's Read denies name
+  it('spec §2.1: the seed\'s two Read denies name the folder halugraph.com\'s image keeps the plugins in (the Dockerfile\'s seed RUN), and the Plugins bullet says what a workspace loads from it', () => {
+    const dockerfile = read(ROOT, 'deploy', 'workspace', 'Dockerfile').replace(/\\\n\s*/g, ' ');
+    const seedDir = /^RUN bash \S*\/claude-plugins-seed\.sh (\/\S+) /m.exec(dockerfile)?.[1];
+    expect(seedDir, 'the Dockerfile\'s seed RUN').toBe('/opt/claude-plugins');
+    const denies = flat(between(SPEC, '*(plugins)* It also denies what §8 forbids a compile', 'Measured with Claude Code'));
+    expect(denies).toContain(`and the same two under \`/${seedDir}/\` (where halugraph.com's workspace image keeps its read-only copy of the plugins, §13.4)`);
+    for (const where of ['cache', 'marketplaces']) expect(settings().permissions.deny).toContain(`Read(/${seedDir}/${where}/anthropic-agent-skills/**)`);
+    // the *Plugins* bullet: a workspace loads both from that seed, without the one skill the image may not ship
+    const ex = catalog().plugins['example-skills@anthropic-agent-skills'];
+    const leftOut = ex.skills.filter((s) => !['Apache-2.0', 'MIT'].includes(ex.skillLicenses[s] ?? ''));
+    expect(leftOut).toEqual(['doc-coauthoring']);
+    const NUMBER = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+    const hosted = flat(between(pluginsBullet(), '*(plugins)* **On halugraph.com**', '* **The criteria'));
+    expect(hosted).toContain(`\`${seedDir}\` (§13.4), never from a clone in the home`);
+    // also a home whose Claude Code had cloned both marketplaces before the seed (measured, §13.4 *What sessions do*)
+    expect(hosted).toContain('also in a home whose Claude Code had cloned both marketplaces into it before the seed');
+    expect(hosted).toContain(`${NUMBER[ex.skills.length - leftOut.length]} of the ${NUMBER[ex.skills.length]} example skills — \`${leftOut[0]}\`, which carries no licence, is not in the image`);
+    expect(flat(pluginsBullet())).not.toMatch(/has no copy of its own|has none\)/);
+    expect(flat(between(pluginsBullet(), '**They float', '**Personal choices'))).toContain('On halugraph.com they do not float: the image pins both marketplaces');
   });
 
   it('no deny rule is also an allow rule, and no allow rule pre-approves Python, a browser download or another agent', () => {
@@ -677,9 +744,11 @@ describe.skipIf(!UPSTREAM)(`#11 upstream: both marketplaces at their tips and at
       const inv = inventory(s.details);
       expect(inv.Skills.names.split(', '), id).toEqual(want.skills);
       expect(Number(/Always-on:\s+~([\d,]+) tok/.exec(s.details)?.[1].replace(',', '')), `${id}: ${s.details}`).toBe(want.alwaysOnTokens);
+      // the image build's own classifier (deploy/workspace/claude-plugins-check.cjs): the whole canonical Apache-2.0 / MIT text
+      const { licenceOf } = createRequire(import.meta.url)(path.join(ROOT, 'deploy', 'workspace', 'claude-plugins-check.cjs')) as { licenceOf(file: string): string | null };
       const licence = (dir: string) => {
         const f = ['LICENSE', 'LICENSE.txt', 'LICENSE.md'].map((n) => path.join(dir, n)).find((p) => fs.existsSync(p));
-        return f && /Apache License\s+Version 2\.0/.test(fs.readFileSync(f, 'utf8')) ? 'Apache-2.0' : f ? 'other' : null;
+        return f ? (licenceOf(f) ?? 'other') : null;
       };
       for (const skill of want.skills) expect(licence(path.join(s.dir, 'skills', skill)), `${id} ${skill}`).toBe(want.skillLicenses[skill]);
       expect(licence(s.dir), `${id}: the plugin's own licence`).toBe(want.license);

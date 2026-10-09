@@ -303,11 +303,14 @@ sudo docker info --format 'LiveRestore={{.LiveRestoreEnabled}}'
 
 ## 7. The first release (and every later one)
 
-**The pins of the workspace image (once).** `deploy/workspace/versions.env` pins every version that goes into
-`halugraph-workspace` (the Ubuntu digest, Node and its checksums, Claude Code, Codex, OpenCode, Playwright). In the
-repository they are `UNSET` until this first deployment — except `OPENCODE_VERSION` (below); the image build and
-`release.sh` refuse an `UNSET` pin. Look each one up on the host, as the file's header says, and write it into the
-copied build's `~/halugraph-build/deploy/workspace/versions.env`.
+**The pins of the workspace image.** `deploy/workspace/versions.env` pins every version that goes into
+`halugraph-workspace` (the Ubuntu digest, Node and its checksums, Claude Code, Codex, OpenCode, Playwright, *(plugins)*
+Claude Code's two plugin marketplaces). They are filled in in the repository: the Ubuntu digest, Node and its
+checksums, Claude Code, Codex and Playwright by the first deployment, which looked them up on the host as below;
+`OPENCODE_VERSION` and the plugin pins `CLAUDE_PLUGINS_OFFICIAL_COMMIT` and `CLAUDE_AGENT_SKILLS_COMMIT` from the start
+(below). A pin changes only with a release; the image build and `release.sh` refuse an `UNSET` pin. To move one (or
+for a file whose pins are `UNSET`), look it up on the host, as the file's header says, and write it into the copied
+build's `~/halugraph-build/deploy/workspace/versions.env`.
 
 The Ubuntu digest needs Docker. **Needs the host owner's approval.** (`docker pull` downloads the public
 `ubuntu:24.04` image; nothing else changes.)
@@ -346,23 +349,85 @@ that renamed one would silently lose halugraph's tools, its shell or its permiss
 (`HALUGRAPH_TEST_OPENCODE`; `templates/PROCESS.md` says how), then add it to `OPENCODE_CHECKED_VERSIONS` before you
 change `OPENCODE_VERSION` — in the repository, like every pin.
 
-Then put the same values into the repository's `deploy/workspace/versions.env` and commit them: step 5's
-`rsync --delete` copies the repository's file, so the next build would bring `UNSET` back. From then on a pin
-changes only with a release (edit the file, commit, build, release); `release.sh` passes every pin to the image
-build as a `--build-arg`, and the Dockerfile checks each against its copy of the file.
+*(plugins)* **Claude Code's plugin pins** (`CLAUDE_PLUGINS_OFFICIAL_COMMIT`, `CLAUDE_AGENT_SKILLS_COMMIT`) are filled in
+already too: the commits of `anthropics/claude-plugins-official` and `anthropics/skills` recorded in
+`templates/claude-plugins-catalog.json` (`src/cloud/wsd/workspaceImage.test.ts` requires the same values). The image
+build turns them into Claude Code's read-only plugin seed `/opt/claude-plugins` (spec §13.4): `frontend-design` and the
+eleven Apache-2.0 example skills with the two marketplaces' manifests, nothing else (1.9 MB, 195 files; the skills
+marketplace's manifest is the one file without a licence, which Claude Code needs to register it and the check exempts
+by name, pending the owner's decision). It needs github.com (one partial fetch per pin — its trees, then its
+allowlisted files — and two
+`claude plugin marketplace add --sparse .claude-plugin`, which bring only the manifest's folder and the root's files of
+each default branch's tip, the step stops on anything more: no proprietary file reaches the host, not even for the
+length of the build), and its last line is
+`claude plugins: seed ok (2 plugins, 12 skills @ d182ca4 8a1541c; every licence Apache-2.0 or MIT)`; the smoke then
+prints `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)`.
 
-**The release.** **Needs the host owner's approval.** `release.sh` checks the build and the pins,
-*(installers)* that `dist/downloads/` is complete and signed — it runs the build's own `halugraph-cloud downloads
---check` and stops on "refused" (*dist/downloads/ would be refused: <reason> — run npm run package and npm run
-sign-release (DEPLOY.md)*) —, copies it to
-`/opt/halugraph/releases/<version>-<sha7>/`, builds the workspace image natively (the first time 5–10 minutes),
-runs a smoke container (the CLIs answer — OpenCode as `opencode <version>`, version 1 or later, and
-`opencode autoupdate: off`, else the release stops —, a project is created, Playwright's Chromium, Firefox and WebKit
-each open a page), only then names it `halugraph-workspace:<version>-<sha7>`, switches
-`/opt/halugraph/current`, (re)starts wsd and the gateway and checks that `/_/health` reports the release name.
-The release name `<version>-<sha7>` is the version everything runs under: the image wsd starts, the workspace
-containers' label (an older one is "outdated"), `data_dir/ui/<version>-<sha7>/` (never rewritten). Nothing is
-deleted.
+- **Bump a plugin marketplace pin** — on a development machine, never on the host. Run the opt-in checks with the new
+  commit and the image's Claude Code (`CLAUDE_CODE_VERSION`, installed into a scratch prefix:
+  `npm install --prefix <scratch> @anthropic-ai/claude-code@<version>`) first; they never call a model:
+
+  ```sh
+  HALUGRAPH_TEST_CLAUDE=<scratch>/node_modules/.bin/claude \
+    HALUGRAPH_TEST_CLAUDE_PLUGINS=1 HALUGRAPH_TEST_CLAUDE_SESSION=1 \
+    HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_ANTHROPIC_AGENT_SKILLS=<commit> \
+    npx vitest run templates/claude-plugins.test.ts src/cloud/wsd/claudePluginsSeed.test.ts
+  ```
+
+  (`HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_CLAUDE_PLUGINS_OFFICIAL=<commit>` for the other marketplace;
+  `templates/PROCESS.md` says more.) When they pass,
+  change the catalogue (`commit`, and `imagePaths` / `imageExcludes` / `skills` / `skillLicenses` for what that commit
+  holds — a new skill or a changed licence is the owner's licence decision first) and `versions.env` **together**, in
+  one commit, then release. Run the same seed check at every `CLAUDE_CODE_VERSION` bump.
+- **Ship without the seed**: set **both** pins to `none` (never empty — `release.sh` refuses an empty pin — and never
+  one alone: the build and `release.sh` stop with *CLAUDE_PLUGINS_OFFICIAL_COMMIT (…) and CLAUDE_AGENT_SKILLS_COMMIT
+  (…) … must both be commits (40 hex) or both none*). The image then has no seed, the build prints
+  `claude plugins: none (no seed; both pins are "none")` and the smoke must print `claude plugins: none (no seed), 8
+  skills`. Workspaces still work: sessions run with halugraph's skills (online, Claude Code would fetch the plugins into
+  each home as on a computer — not measured). It is for an upstream that moved, broke its manifest or went private:
+  `claude plugin marketplace add` reads the default branch's tip, so that fails the build even at a good pin.
+- **The build fails on a licence** (`claude-plugins-check: <file>: a licence file that is not Apache-2.0 or MIT`,
+  `… no Apache-2.0 or MIT licence file in its folder or above`, `… the skill <n> is under …, the catalogue says …`):
+  the image would ship a file halugraph may not pass on. Never loosen the check or widen an allowlist to get past it —
+  what the image may carry is the owner's licence decision (spec §13.4). Go back to the previous pins (catalogue and
+  `versions.env` together), or ship without the seed (above). The other `claude-plugins-check: …` lines (a HEAD off
+  its pin, an excluded file or blob, a cache folder of another name, a registry) mean the upstream or Claude Code
+  changed under the pins: run the opt-in checks above on a development machine.
+
+**What to measure** at the first release with the seed (spec §13.12's *(plugins)* rows; write the answers there): the
+seed step's time and the size of `/opt/claude-plugins` (the build log; 1.9 MB, 195 files locally); the smoke's
+`claude plugins: ok` line, run as `nobody` against the root-owned seed; in a new workspace, Claude Code's first session
+started by **Start agent** — `/plugin` › Installed lists frontend-design and example-skills, **Errors** shows no plugin
+error, and `ls ~/.claude/plugins` shows no `cache` or `marketplaces` after two sessions (a workspace does not set
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which every local session had); a workspace whose home is older than the
+seed (locally, offline, its first session loaded both plugins from the seed and left the home's earlier copies unused:
+`cat ~/.claude/plugins/known_marketplaces.json` then names the seed's folders); `claude plugin install` of
+`figma@claude-plugins-official` and of a plugin of another marketplace in a workspace (into `~/.claude/plugins/cache/`,
+the seed untouched). In a workspace terminal,
+`node /usr/local/share/halugraph/claude-plugins-check.cjs --project ~/projects/<a project>` runs the smoke's check as
+that user.
+
+Then put every value you changed into the repository's `deploy/workspace/versions.env` and commit it: step 5's
+`rsync --delete` copies the repository's file, so the next build would bring the old value back. A pin changes only
+with a release (edit the file, commit, build, release); `release.sh` passes every pin to the image build as a
+`--build-arg`, and the Dockerfile checks each against its copy of the file.
+
+**The release.** **Needs the host owner's approval.** `release.sh` checks the build and the pins, *(installers)* that
+`dist/downloads/` is complete and signed — it runs the build's own `halugraph-cloud downloads --check` and stops on
+"refused" (*dist/downloads/ would be refused: <reason> — run npm run package and npm run sign-release (DEPLOY.md)*) —,
+copies it to `/opt/halugraph/releases/<version>-<sha7>/`, builds the workspace image natively (the first time 5–10
+minutes), runs a smoke container (named, with `--init`; the host stops it after `SMOKE_LIMIT`, 15 minutes, and the
+release with it: *the smoke container did not end within 900 s (stopped)*; the CLIs answer — OpenCode as
+`opencode <version>`, version 1 or later, and `opencode autoupdate: off`, else the release stops —, a project is
+created, *(plugins)* Claude Code loads the plugin seed in two sessions against a local stub, with and without
+`CLAUDE_CODE_SYNC_PLUGIN_INSTALL` — `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)`, or with both pins
+`none` `claude plugins: none (no seed), 8 skills`, else the release stops with *the image's Claude Code plugins do not
+load from its seed* (with both `none`: *the image's Claude Code plugin check did not report "claude plugins: none (no
+seed), <n> skills"*) and the check's `claude-plugins-check: …` lines above it —, Playwright's Chromium, Firefox and
+WebKit each open a page), only then names it `halugraph-workspace:<version>-<sha7>`, switches `/opt/halugraph/current`,
+(re)starts wsd and the gateway and checks that `/_/health` reports the release name. The release name `<version>-<sha7>`
+is the version everything runs under: the image wsd starts, the workspace containers' label (an older one is
+"outdated"), `data_dir/ui/<version>-<sha7>/` (never rewritten). Nothing is deleted.
 
 ```sh
 sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build
@@ -767,6 +832,15 @@ afterwards.
 - [ ] OpenCode signs in inside the workspace with a device code: `opencode auth login` in a terminal tab (GitHub
       Copilot, or "ChatGPT Pro/Plus (headless)" with device-code login turned on in ChatGPT's settings); the
       launcher's hint goes away within about 10 s, and the next Start passes the prompt (`opencode --prompt …`).
+- [ ] *(plugins)* In a new workspace, Claude Code started by **Start agent**: `/plugin` › Installed lists
+      frontend-design and example-skills (from `/opt/claude-plugins`), **Errors** shows no plugin error;
+      `claude plugin install code-review@claude-plugins-official` stops with "Source path does not exist"; after two
+      sessions `ls ~/.claude/plugins` shows no `cache` or `marketplaces` (spec §13.12).
+- [ ] *(plugins)* In a new workspace's terminal, `ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude`
+      among its entries (the image's `/etc/skel`, which no home got before this release; spec §13.4); the terminal
+      starts as before (`echo $0` names its shell — write it into spec §13.12), and **Start agent** still finds the
+      image's `claude` (`command -v claude`: `/usr/local/bin/claude`, unless the user installed their own into
+      `~/.local/bin`). A workspace made before this release keeps its home as it was (spec §13.12).
 - [ ] A compile runs; its preview opens in the Preview panel and on a phone after signing in there; another account
       gets 404; rotating makes the old link 404; a hashed preview asset fetched without the cookie answers 401 with
       `cf-cache-status` DYNAMIC or BYPASS: in the browser that shows the build, copy a hashed asset's URL from the

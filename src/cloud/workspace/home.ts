@@ -1,5 +1,6 @@
 /**
- * First-start seeding of a workspace home (spec §13.4): the skeleton (`/etc/skel`, only into an empty home),
+ * First-start seeding of a workspace home (spec §13.4): the skeleton (`/etc/skel`, only into an empty home — one that
+ * holds nothing but ext4's `lost+found`, as every new volume's root does),
  * `~/.gitconfig` with `user.name` (the GitHub name, else the login) and `user.email` when there is none yet, and
  * `~/projects/` — a folder (or a link to one) inside the home; anything else there (a file, a dangling link, a
  * link out of the home) is moved aside to `~/projects.broken-<yyyymmddThhmmssZ>` and a new folder made, so a
@@ -159,6 +160,9 @@ async function copySkeleton(src: string, dst: string): Promise<void> {
   }
 }
 
+/** What mkfs.ext4 leaves at a new volume's root (a workspace home is one, spec §13.5): an empty home may hold it. */
+const LOST_FOUND = 'lost+found';
+
 export interface SeedOptions {
   home: string;
   identity: WorkspaceIdentity | null;
@@ -177,7 +181,8 @@ export interface SeedOptions {
  */
 export async function seedHome(o: SeedOptions): Promise<{ seeded: boolean; movedAside?: string; needsEmailHost?: true }> {
   await fsp.mkdir(o.home, { recursive: true });
-  const before = await fsp.readdir(o.home);
+  // a new home is the root of a new ext4 volume (spec §13.5): mkfs.ext4's lost+found does not make it a used one
+  const before = (await fsp.readdir(o.home)).filter((n) => n !== LOST_FOUND);
   if (before.length === 0 && o.skelDir) await copySkeleton(o.skelDir, o.home);
 
   const projects = path.join(o.home, PROJECTS_DIR);

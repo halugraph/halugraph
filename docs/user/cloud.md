@@ -211,6 +211,8 @@ ZIP* makes it). Nothing is uploaded into an existing project.
 Your workspace is yours alone: no other user can see your files, terminals or builds. Its home folder
 is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Python, the agents
 (`claude`, `codex`, `opencode`) and Playwright with its browsers (Chromium, Firefox, WebKit) are installed.
+A new workspace's home starts with Ubuntu's usual `.bashrc`, `.profile` and `.bash_logout`; an older workspace's
+home is left as it was.
 
 * **Starting.** It starts when you open a project (*Starting your workspace…* — usually a few seconds,
   up to a minute the first time).
@@ -292,6 +294,48 @@ never puts any key of its own into your workspace:
 
 Sign-ins are kept in your workspace (`~/.claude`, `~/.codex`, `~/.local/share/opencode`), so you do
 this once.
+
+### Plugins and skills in your workspace
+
+The project's two Claude Code plugins ([Skills and plugins](agent.md#skills-and-plugins)) are built into your
+workspace, at a fixed version that changes only when halugraph.com is updated. Claude Code loads them by itself;
+there is nothing to install.
+
+* **What you get:** `frontend-design`, and `example-skills` with eleven of Anthropic's example skills —
+  algorithmic-art, brand-guidelines, canvas-design, frontend-design, internal-comms, mcp-builder, skill-creator,
+  slack-gif-creator, theme-factory, web-artifacts-builder and webapp-testing. halugraph's own eight skills are in
+  every project, as always; Codex and OpenCode use those.
+* **What is left out:** of the two catalogues a workspace holds only files under the Apache License 2.0 or the MIT
+  License (halugraph.com's choice), plus one without a licence that Claude Code needs to load them: the example
+  skills' catalogue index (`marketplace.json`: the plugins' names, paths and one-line descriptions, and its owner's
+  name and e-mail address). So `doc-coauthoring` (it has no licence), canvas-design's fonts (SIL Open Font License),
+  theme-factory's showcase PDF (it embeds fonts under other licences; the ten themes are still there as text) and
+  web-artifacts-builder's ready-made component archive (`shadcn-components.tar.gz`, packed without its licence
+  notice) are not there.
+* **No plugin error.** example-skills still names `doc-coauthoring`; an empty folder stands in for it, so Claude
+  Code's `/plugin` screen shows no plugin error and the other eleven load.
+* **Plugins kept in Anthropic's official catalogue itself cannot be installed here** — code-review, for one, and
+  playground, typescript-lsp and context7 of [More plugins you can add](agent.md#more-plugins-you-can-add): the
+  workspace's copy of that catalogue holds only frontend-design, so `claude plugin install` stops with *Source path
+  does not exist: /opt/claude-plugins/marketplaces/claude-plugins-official/plugins/…* (or `…/external_plugins/…`),
+  although `/plugin` lists them all. Most entries of that catalogue, figma among them, come from their makers' own
+  repositories; Claude Code fetches those from there (not tried on halugraph.com yet).
+* **Anthropic's document skills** (`document-skills@anthropic-agent-skills`: Word, PDF, PowerPoint, Excel) are not in
+  a workspace: their licence allows no copies. Installing them says *Successfully installed* all the same, but brings
+  only a second copy of the eleven example skills, and `claude plugin list` then shows *✘ failed to load* with
+  *Path not found: …/skills/xlsx*. Don't install them; if you did, `claude plugin uninstall
+  document-skills@anthropic-agent-skills` removes them again (*✔ Successfully uninstalled plugin: document-skills*),
+  and the next session has only the eleven.
+* **Updates come with halugraph.com.** `claude plugin marketplace update anthropic-agent-skills` (or
+  `claude-plugins-official`) answers *Marketplace 'anthropic-agent-skills' is seed-managed (/opt/claude-plugins) and
+  its content is controlled by the seed image. To update: ask your admin to update the seed.* There is nothing for
+  you to update: the version moves when your workspace restarts after an update of halugraph.com.
+* **A workspace made before the plugins were built in** switches to the built-in copy as well (tried on a similar
+  home, not on halugraph.com yet): its next session loads the same plugins and skills from it. The copies Claude Code
+  fetched into your home earlier (`~/.claude/plugins/marketplaces/` and `~/.claude/plugins/cache/`, about 50 MB) stay
+  there, unused.
+* **Plugins from other catalogues** (marketplaces) install into your home, as on your own computer
+  (`claude plugin marketplace add …`, then `claude plugin install …`; not tried on halugraph.com yet).
 
 **A project imported with different agent files.** When a project came from a `.zip` (or from GitHub) with
 agent files that differ from halugraph's own, the **Agent** panel says so where it usually says *It is your

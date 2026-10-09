@@ -15,17 +15,23 @@
 # (dist/build-info.json names the release <version>-<sha7>). The release name is the version everything runs
 # under (spec §13.9): the gateway's and wsd's config.version, the image wsd starts (halugraph-workspace:<name>), the
 # workspace containers' label, data_dir/ui/<name>/ and what /_/health reports. The script:
-#   1. checks the build (cloud bundle, UI, dashboard, launcher, templates, the workspace Dockerfile, the screenshot
-#      script), (installers) the desktop packages of `npm run package` + `npm run sign-release` — dist/downloads/
-#      latest.json, latest.json.sig and every file it names, then the build's own `halugraph-cloud downloads --check`
-#      (the gateway's reader, spec §13.14 Downloads), so a release never goes live with downloads its gateway would
-#      drop (--no-downloads skips this) — and the pins of deploy/workspace/versions.env (none UNSET: fill them in
-#      first, README.md step 7);
+#   1. checks the build (cloud bundle, UI, dashboard, launcher, templates, the workspace Dockerfile, (plugins) the
+#      plugin catalogue, seed script and check, the screenshot script), (installers) the desktop packages of
+#      `npm run package` + `npm run sign-release` — dist/downloads/latest.json, latest.json.sig and every file it
+#      names, then the build's own `halugraph-cloud downloads --check` (the gateway's reader, spec §13.14
+#      Downloads), so a release never goes live with downloads its gateway would drop (--no-downloads skips this) —
+#      and the pins of deploy/workspace/versions.env (none UNSET: fill them in first, README.md step 7; (plugins) the
+#      two plugin pins both commits or both none);
 #   2. copies it, root-owned, to /opt/halugraph/releases/.<version>-<sha7>.partial/;
 #   3. builds the workspace image natively with every pin as a --build-arg: halugraph-workspace:candidate-<name>
 #      (cold 5–10 min; a release-only rebuild < 1 min, the halugraph layer is last);
-#   4. runs a smoke container (no network, read-only, every capability dropped): halugraph, node, git, claude, codex
-#      and opencode answer --version (opencode: a 1.x, with its update check off), halugraph init creates a project,
+#   4. runs a smoke container (no network, read-only, every capability dropped; named, with --init, ended by the host
+#      after SMOKE_LIMIT = 15 min): halugraph, node, git, claude, codex and opencode answer --version (opencode: a 1.x,
+#      with its update check off), halugraph init creates a project,
+#      (plugins) Claude Code's plugin seed passes deploy/workspace/claude-plugins-check.cjs on that project (its static
+#      checks, then two `claude -p` sessions — with and without CLAUDE_CODE_SYNC_PLUGIN_INSTALL — against a
+#      local stub that must load the seed's plugins and skills: "claude plugins: ok …" for versions.env's two plugin
+#      pins, or "claude plugins: none …" when both are none),
 #      Playwright's Chromium, Firefox and WebKit each open a page (deploy/workspace/playwright-check.cjs), and the
 #      `chromium` / `firefox` wrappers on the PATH answer --version; only then the image is tagged
 #      halugraph-workspace:<name> (what wsd starts) and the copy becomes the release;
@@ -62,6 +68,8 @@ NODE=/usr/bin/node
 # the screenshot step's host time limits (seconds, per container; og-shot's own --timeout-ms is 30 s less)
 OG_LIMIT_1=300
 OG_LIMIT_2=180
+# the smoke container's host time limit (seconds; a smoke takes about a minute, each plugin check session up to 65 s)
+SMOKE_LIMIT=900
 FORCE=0
 NO_DOWNLOADS=0
 
@@ -498,7 +506,9 @@ src=$(cd "$src" && pwd -P)
 # 1. the build is complete
 for f in bin/halugraph.js bin/halugraph-cloud.js dist/server/cli.mjs dist/server/cloud.mjs dist/ui/index.html \
   dist/dashboard/index.html dist/build-info.json templates/project/AGENTS.md package.json \
-  deploy/workspace/Dockerfile deploy/workspace/versions.env deploy/workspace/og-shot.mjs deploy/ornio/release.sh; do
+  deploy/workspace/Dockerfile deploy/workspace/versions.env templates/claude-plugins-catalog.json \
+  deploy/workspace/claude-plugins-seed.sh deploy/workspace/claude-plugins-check.cjs deploy/workspace/og-shot.mjs \
+  deploy/ornio/release.sh; do
   [ -f "$src/$f" ] || die "$src/$f is missing — run npm run build and copy bin dist deploy templates package.json"
 done
 version=$(json_field "$src/dist/build-info.json" version)
@@ -521,6 +531,8 @@ fi
 # (file order; the Dockerfile checks each against its copy of the file). Every value must be filled in and plain
 # (letters, digits, . _ : + -): it becomes one word of docker's argv, never shell text.
 pins="$src/deploy/workspace/versions.env"
+plugins_official=
+plugins_skills=
 set --
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
@@ -534,9 +546,19 @@ while IFS= read -r line || [ -n "$line" ]; do
     die "$key is not pinned in $pins — fill in every UNSET value on this host first (deploy/ornio/README.md, step 7; the file's header says how)"
   fi
   printf '%s' "$value" | grep -Eq '^[A-Za-z0-9._:+-]{1,200}$' || die "$key has an unexpected value in $pins: $value"
+  case "$key" in
+    CLAUDE_PLUGINS_OFFICIAL_COMMIT) plugins_official=$value ;;
+    CLAUDE_AGENT_SKILLS_COMMIT) plugins_skills=$value ;;
+  esac
   set -- "$@" --build-arg "$key=$value"
 done < "$pins"
 [ $# -gt 0 ] || die "no pins in $pins"
+# (plugins) Claude Code's plugin seed (spec §13.4): both pins commits, or both none — an image without a seed, whose
+# smoke must then report none (the image build refuses one none alone, too)
+if [ "$plugins_official $plugins_skills" != "none none" ]; then
+  printf '%s %s' "$plugins_official" "$plugins_skills" | grep -Eqx '[0-9a-f]{40} [0-9a-f]{40}' \
+    || die "CLAUDE_PLUGINS_OFFICIAL_COMMIT ($plugins_official) and CLAUDE_AGENT_SKILLS_COMMIT ($plugins_skills) in $pins must both be commits (40 hex) or both none (an image without Claude Code's plugin seed)"
+fi
 echo "release: $(($# / 2)) pins from deploy/workspace/versions.env"
 
 dest="$RELEASES/$name"
@@ -565,15 +587,39 @@ candidate="$IMAGE:candidate-$name"
 docker build --pull=false -f "$tmp/deploy/workspace/Dockerfile" -t "$candidate" "$@" \
   --label org.halugraph.version="$name" --label org.halugraph.release="$name" "$tmp"
 
-# 4. smoke container: no network, read-only, every capability dropped, nobody
-smoke=$(docker run --rm --runtime runc --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+# 4. smoke container: no network, read-only, every capability dropped, nobody; named (this script's pid), removed by
+#    name before and after, and ended by the host after SMOKE_LIMIT s (docker run forwards the SIGTERM, --init passes it
+#    on): a session that never ends must not stall the release with its .partial copy left
+smoke_container="hlg-smoke-$$"
+docker rm -f "$smoke_container" >/dev/null 2>&1 || true
+smoke_status=0
+smoke_start=$(date +%s)
+smoke=$(timeout -k 30 "$SMOKE_LIMIT" docker run --rm --name "$smoke_container" --runtime runc --init --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \
   --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges=true --pids-limit 1024 --memory 2g \
-  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version && echo "opencode $(opencode --version)" && { [ "${OPENCODE_DISABLE_AUTOUPDATE:-}" = 1 ] && echo "opencode autoupdate: off" || echo "opencode autoupdate: ON"; } && halugraph init /tmp/smoke-project >/dev/null && test -f /tmp/smoke-project/.hlg && echo "project: created" && playwright --version && { chromium --version || true; } && { firefox --version || true; } && node /usr/local/share/halugraph/playwright-check.cjs') \
-  || die "the smoke container failed:
+  --env HOME=/tmp "$candidate" sh -c 'halugraph --version && node --version && git --version && claude --version && codex --version && echo "opencode $(opencode --version)" && { [ "${OPENCODE_DISABLE_AUTOUPDATE:-}" = 1 ] && echo "opencode autoupdate: off" || echo "opencode autoupdate: ON"; } && halugraph init /tmp/smoke-project >/dev/null && test -f /tmp/smoke-project/.hlg && echo "project: created" && { node /usr/local/share/halugraph/claude-plugins-check.cjs --project /tmp/smoke-project 2>&1 || true; } && playwright --version && { chromium --version || true; } && { firefox --version || true; } && node /usr/local/share/halugraph/playwright-check.cjs') \
+  || smoke_status=$?
+docker rm -f "$smoke_container" >/dev/null 2>&1 || true
+# timeout: 124 when the SIGTERM ended it, 137 when it needed the KILL 30 s later (a container that ignored the SIGTERM);
+# a 137 before the limit is the container's own (the kernel killed it: out of memory), a failed smoke
+if [ "$smoke_status" = 124 ] || { [ "$smoke_status" = 137 ] && [ $(($(date +%s) - smoke_start)) -ge "$SMOKE_LIMIT" ]; }; then
+  die "the smoke container did not end within $SMOKE_LIMIT s (stopped):
+$smoke"
+fi
+[ "$smoke_status" = 0 ] || die "the smoke container failed:
 $smoke"
 echo "$smoke" | sed 's/^/release: smoke: /'
 echo "$smoke" | grep -qx "halugraph $version" || die "the image reports another halugraph version (expected $version)"
 echo "$smoke" | grep -qx "project: created" || die "the image cannot create a project (halugraph init; is templates/project in the image?)"
+# (plugins) Claude Code's plugin seed (spec §13.4): deploy/workspace/claude-plugins-check.cjs printed its ok line for
+# versions.env's two plugin pins (their first 7 characters) — or, when both are none, its none line. A failing check
+# does not end the smoke (`|| true` above): its own lines are in the smoke's output, and this names it
+if [ "$plugins_official" = none ]; then
+  echo "$smoke" | grep -Eqx 'claude plugins: none \(no seed\), [0-9]+ skills' \
+    || die "the image's Claude Code plugin check did not report \"claude plugins: none (no seed), <n> skills\" (versions.env's plugin pins are none; deploy/workspace/claude-plugins-check.cjs: see its lines in the smoke's output)"
+else
+  echo "$smoke" | grep -Eqx "claude plugins: ok \\([0-9]+ plugins, [0-9]+ skills @ $(printf '%.7s' "$plugins_official") $(printf '%.7s' "$plugins_skills")\\)" \
+    || die "the image's Claude Code plugins do not load from its seed (deploy/workspace/claude-plugins-check.cjs: see its lines in the smoke's output)"
+fi
 # OpenCode (spec §13.9): `opencode --version` prints a bare version; a placeholder of an install without its install
 # script prints no version (and its failure does not end the smoke: it is inside the echo), the archived Go program 0.x
 echo "$smoke" | grep -Eqx 'opencode [1-9][0-9]*\.[0-9]+\.[0-9]+.*' \

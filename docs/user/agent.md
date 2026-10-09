@@ -590,6 +590,10 @@ loads both plugins by itself; the very first time on a computer it fetches the t
 and uses them from its second answer on. Codex and OpenCode have no plugins of this kind; they use halugraph's
 skills.
 
+On halugraph.com both plugins are built into your workspace at a fixed version, and the other plugins kept in
+Anthropic's official catalogue itself (playground, typescript-lsp and context7 below among them) cannot be installed
+there: see [Plugins and skills in your workspace](cloud.md#plugins-and-skills-in-your-workspace).
+
 Using Claude Code in your own terminal instead? Install the plugins for this project once:
 
 ```

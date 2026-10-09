@@ -69,7 +69,30 @@ const FORMATS: Record<string, RegExp> = {
   CODEX_VERSION: /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/,
   OPENCODE_VERSION: /^\d+\.\d+\.\d+$/,
   PLAYWRIGHT_VERSION: /^\d+\.\d+\.\d+$/,
+  // *(plugins)* Claude Code's plugin seed: the catalogue's commits, or "none" for both (no seed)
+  CLAUDE_PLUGINS_OFFICIAL_COMMIT: /^([0-9a-f]{40}|none)$/,
+  CLAUDE_AGENT_SKILLS_COMMIT: /^([0-9a-f]{40}|none)$/,
 };
+
+/** *(plugins)* templates/claude-plugins-catalog.json: the marketplaces at the commits the seed is built from. */
+interface PluginCatalog {
+  marketplaces: Record<string, { repository: string; commit: string; imagePaths: string[]; imageExcludes?: string[] }>;
+  plugins: Record<string, { source: string; skills: string[]; skillLicenses: Record<string, string | null> }>;
+}
+const pluginCatalog = JSON.parse(fs.readFileSync(path.join(ROOT, 'templates', 'claude-plugins-catalog.json'), 'utf8')) as PluginCatalog;
+/** The versions.env pin of each catalogue marketplace. */
+const PLUGIN_PINS: Record<string, string> = { 'claude-plugins-official': 'CLAUDE_PLUGINS_OFFICIAL_COMMIT', 'anthropic-agent-skills': 'CLAUDE_AGENT_SKILLS_COMMIT' };
+const seedScript = fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', 'claude-plugins-seed.sh'), 'utf8');
+const pluginsCheck = fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', 'claude-plugins-check.cjs'), 'utf8');
+/** The comment lines right above the Dockerfile line starting with `start`, joined. */
+function commentAbove(start: string): string {
+  const raw = dockerfile.split('\n');
+  const at = raw.findIndex((l) => l.startsWith(start));
+  expect(at, start).toBeGreaterThan(0);
+  let from = at;
+  while (from > 0 && raw[from - 1].startsWith('#')) from--;
+  return raw.slice(from, at).join(' ').replace(/#\s*/g, '').replace(/\s+/g, ' ');
+}
 
 describe('the workspace image (spec §13.4)', () => {
   const ins = instructions(dockerfile);
@@ -325,8 +348,12 @@ describe('the workspace image (spec §13.4)', () => {
   });
 
   it('halugraph (bin/, dist/ and the project template at /opt/halugraph) is the last layer; no USER, VOLUME or EXPOSE', () => {
-    // (the image's own files from deploy/workspace/ — versions.env, the browser check, the browser wrappers — come earlier)
-    const copies = ins.filter((i) => i.startsWith('COPY ') && !i.startsWith('COPY deploy/workspace/'));
+    // (the image's own files from deploy/workspace/ — versions.env, the browser check, the browser wrappers, the plugin
+    // seed's script and check — and the plugin catalogue come earlier)
+    const catalogCopy = 'COPY templates/claude-plugins-catalog.json /usr/local/share/halugraph/claude-plugins-catalog.json';
+    const copies = ins.filter((i) => i.startsWith('COPY ') && !i.startsWith('COPY deploy/workspace/') && i !== catalogCopy);
+    expect(ins.indexOf(catalogCopy)).toBeGreaterThan(0);
+    expect(ins.indexOf(catalogCopy)).toBeLessThan(ins.indexOf(copies[0]));
     // templates/project: `halugraph init` in the workspace (the supervisor's project creation) finds it above dist/server
     // (deployed without it on ornio, every "New project" failed: "cannot find templates/project")
     expect(copies).toEqual([
@@ -339,6 +366,116 @@ describe('the workspace image (spec §13.4)', () => {
     expect(ins.slice(firstCopy).every((i) => i.startsWith('COPY ') || i.includes('/opt/halugraph') || i.startsWith('WORKDIR'))).toBe(true);
     expect(ins.find((i) => i.includes('halugraph-cloud.js'))).toContain('ln -sf /opt/halugraph/bin/halugraph-cloud.js /usr/local/bin/halugraph-cloud');
     expect(ins.some((i) => /^(USER|VOLUME|EXPOSE|HEALTHCHECK)\b/.test(i))).toBe(false);
+  });
+});
+
+// *(plugins)* Claude Code's plugin seed (spec §13.4 (plugins)): /opt/claude-plugins holds the template's two plugin
+// marketplaces at the catalogue's commits — only the allowlisted paths, every copied licence Apache-2.0 or MIT — built by
+// deploy/workspace/claude-plugins-seed.sh and checked by claude-plugins-check.cjs (both run against fakes in
+// claudePluginsSeed.test.ts); here the Dockerfile and versions.env.
+describe('(plugins) Claude Code\'s plugin seed in the image (spec §13.4 (plugins))', () => {
+  const ins = instructions(dockerfile);
+  const env = pins(versionsEnv);
+  const SEED_RUN =
+    'RUN bash /usr/local/share/halugraph/claude-plugins-seed.sh /opt/claude-plugins /etc/skel /usr/local/share/halugraph/claude-plugins-catalog.json "$CLAUDE_PLUGINS_OFFICIAL_COMMIT" "$CLAUDE_AGENT_SKILLS_COMMIT"';
+  const SEED_ENV = 'ENV CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-plugins CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1';
+  const COPIES = [
+    'COPY templates/claude-plugins-catalog.json /usr/local/share/halugraph/claude-plugins-catalog.json',
+    'COPY deploy/workspace/claude-plugins-check.cjs /usr/local/share/halugraph/claude-plugins-check.cjs',
+    'COPY deploy/workspace/claude-plugins-seed.sh /usr/local/share/halugraph/claude-plugins-seed.sh',
+  ];
+  const code = (text: string) => text.split('\n').filter((l) => !/^\s*(#|\/\/)/.test(l)).join('\n');
+
+  it('versions.env pins both marketplaces at the catalogue\'s commits — or both "none" (no seed), never one alone', () => {
+    expect(Object.keys(pluginCatalog.marketplaces)).toEqual(Object.keys(PLUGIN_PINS));
+    const values = Object.entries(PLUGIN_PINS).map(([m, key]) => [m, env.get(key)] as const);
+    if (values.some(([, v]) => v === 'none')) expect(values.map(([, v]) => v)).toEqual(['none', 'none']);
+    else for (const [m, v] of values) expect(v, `${PLUGIN_PINS[m]}`).toBe(pluginCatalog.marketplaces[m].commit);
+    // both are build arguments without a default (the generic ARG test: each pin used, none with a default)
+    for (const key of Object.values(PLUGIN_PINS)) expect(ins).toContain(`ARG ${key}`);
+  });
+
+  it('versions.env says where the plugin pins come from, that a bump needs the opt-in checks first, and what "none" does', () => {
+    const header = versionsEnv
+      .split('\n')
+      .filter((l) => l.startsWith('#'))
+      .map((l) => l.replace(/^#\s*/, ''))
+      .join(' ')
+      .replace(/\s+/g, ' ');
+    for (const key of Object.values(PLUGIN_PINS)) expect(header).toContain(key);
+    expect(header).toContain('templates/claude-plugins-catalog.json');
+    expect(header).toMatch(/a bump[^.]*opt-in[^.]*first/i);
+    expect(header).toContain('HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_<MARKETPLACE>');
+    expect(header).toContain('src/cloud/wsd/claudePluginsSeed.test.ts');
+    expect(header).toMatch(/"none" for both[^.]*no seed/);
+    expect(header).toMatch(/one "none" alone[^.]*stops the build/);
+  });
+
+  it('the seed step: the catalogue, the check and the script copied into /usr/local/share/halugraph/, then one RUN of the script with the seed folder, the skeleton, the catalogue and both pins', () => {
+    for (const c of COPIES) expect(ins).toContain(c);
+    expect(ins.filter((i) => i.startsWith('RUN ') && /claude-plugins|marketplace|claude plugin/.test(i))).toEqual([SEED_RUN]);
+  });
+
+  it('after the browser wrappers and before the account symlinks; the ENV right after the RUN (the build\'s own claude must not take the seed it is building for a seed)', () => {
+    const wrappers = ins.findIndex((i) => i.startsWith('RUN ') && i.includes('executablePath()'));
+    expect(wrappers).toBeGreaterThan(0);
+    expect(ins.slice(wrappers + 1, wrappers + 6)).toEqual([...COPIES, SEED_RUN, SEED_ENV]);
+    expect(ins.indexOf(SEED_ENV)).toBeLessThan(ins.findIndex((i) => i.includes('/run/halugraph/passwd')));
+    // nothing else sets or names either variable, and no other ENV of the image comes between
+    expect(ins.filter((i) => /CLAUDE_CODE_PLUGIN_SEED_DIR|CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL/.test(i))).toEqual([SEED_ENV]);
+    expect(ins.indexOf(SEED_ENV)).toBeGreaterThan(ins.indexOf(SEED_RUN));
+  });
+
+  it('the Dockerfile says why, pointing at spec §13.4 (plugins): the allowlist, the licence rule, the skeleton, the escape hatch, the ENV after the RUN, the smoke', () => {
+    const why = commentAbove(COPIES[0]);
+    expect(why).toContain('spec §13.4 (plugins)');
+    expect(why).toContain('/opt/claude-plugins');
+    expect(why).toContain('templates/claude-plugins-catalog.json');
+    expect(why).toMatch(/partial, sparse clones/);
+    expect(why).toMatch(/licence is not Apache-2\.0 or MIT/);
+    expect(why).toMatch(/\/etc\/skel[^.]*"autoUpdate": false/);
+    expect(why).toMatch(/both pins "none"[^.]*no seed/i);
+    expect(why).toMatch(/ENV comes after the RUN/);
+    expect(why).toMatch(/release\.sh's smoke/);
+  });
+
+  it('nothing floats, and nothing but the allowlist of the pin and the manifest\'s folder and the root\'s files of the tip is downloaded (the step stops on anything more): the seed script\'s only downloads are a partial fetch of each pin (trees only, before anything else) and the two `claude plugin marketplace add … --sparse .claude-plugin` (no ref), each read back at once (what it downloaded)', () => {
+    const script = code(seedScript);
+    expect(script).not.toMatch(/\b(curl|wget|npm|npx|pip3?|apt-get|apt)\b/);
+    expect(script.match(/claude plugin marketplace add\b[^\n]*/g)).toEqual(['claude plugin marketplace add "$repo" --sparse .claude-plugin </dev/null || fail "Claude Code could not add the marketplace $repo"']);
+    const gitLines = script.split('\n').map((l) => l.trim()).filter((l) => /^git\b/.test(l));
+    expect(gitLines.filter((l) => /\b(fetch|clone|pull|submodule|lfs)\b/.test(l))).toEqual(['git -C "$pinned" fetch --quiet --depth 1 --filter=blob:none origin "$pin"']);
+    // the pins are checked commits before anything is fetched; the pinned trees (each imagePaths entry in them) before the adds
+    expect(script.indexOf('^[0-9a-f]{40}$')).toBeGreaterThan(0);
+    expect(script.indexOf('^[0-9a-f]{40}$')).toBeLessThan(script.indexOf('fetch --quiet'));
+    expect(script.indexOf('fetch --quiet')).toBeLessThan(script.indexOf('claude plugin marketplace add'));
+    // each add is read back right after it (its tree and object store, never a lazy fetch), before its clone is replaced
+    const add = script.indexOf('claude plugin marketplace add');
+    const readBack = script.indexOf('added "$seed/marketplaces/$name" "$repo" .claude-plugin');
+    expect(readBack).toBeGreaterThan(add);
+    expect(readBack).toBeLessThan(script.indexOf('rm -rf "$dir"'));
+    expect(script).toContain("GIT_NO_LAZY_FETCH: '1'");
+    // the step's own guards, exported once before any claude call (the image's ENV comes after the step)
+    const guards = /export HOME="\$work\/home"(?:[^\n\\]|\\\n)*/.exec(script)?.[0] ?? '';
+    for (const g of ['CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1', 'DISABLE_AUTOUPDATER=1', 'DISABLE_TELEMETRY=1', 'DISABLE_ERROR_REPORTING=1']) expect(guards, g).toContain(g);
+    expect(script.indexOf('unset CLAUDE_CODE_PLUGIN_SEED_DIR')).toBeLessThan(add);
+    expect(script.indexOf(guards)).toBeLessThan(add);
+    // both records of the adds' sparsePaths made plain before the installs
+    const unsparse = ['unsparse "$seed/known_marketplaces.json" registry', 'unsparse "$HOME/.claude/settings.json" declarations'];
+    for (const u of unsparse) expect(script.split('\n')).toContain(u);
+    expect(Math.max(...unsparse.map((u) => script.indexOf(u)))).toBeLessThan(script.indexOf('claude plugin install'));
+    expect(Math.min(...unsparse.map((u) => script.indexOf(u)))).toBeGreaterThan(script.indexOf('claude plugin marketplace add'));
+  });
+
+  it('the seed script is bash with set -euo pipefail before any command; the check is CommonJS on node built-ins only', () => {
+    expect(seedScript.startsWith('#!/usr/bin/env bash\n')).toBe(true);
+    expect(code(seedScript).split('\n').find((l) => l.trim() !== '')).toBe('set -euo pipefail');
+    expect(pluginsCheck.startsWith('#!/usr/bin/env node\n')).toBe(true);
+    expect(code(pluginsCheck)).toMatch(/^'use strict';$/m);
+    const required = [...code(pluginsCheck).matchAll(/require\('([^']+)'\)/g)].map((m) => m[1]);
+    expect(required.length).toBeGreaterThan(0);
+    for (const r of required) expect(r, 'a node built-in').toMatch(/^node:[a-z_/]+$/);
+    expect(code(pluginsCheck)).not.toMatch(/\bimport\b\s*[({'"]|\bimport\s+\w/);
   });
 });
 
@@ -576,5 +713,376 @@ describe('(OpenCode) the docs name OpenCode in the image (spec §13.4, the image
     expect(readme).toMatch(/`OPENCODE_VERSION`[^|]*`OPENCODE_CHECKED_VERSIONS`/);
     const image = read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'))!;
     expect(flat(image)).toContain(`OpenCode ${pin}`);
+  });
+});
+
+// *(plugins)* What the docs say about Claude Code's plugin seed is what the image build does: spec §13.4's *Claude
+// Code's plugins* (the allowlists and the image's skills = the catalogue's, the git steps = the seed script's, the four
+// `claude plugins:` lines = what the seed script and the check print for the catalogue's pins, the ENV = the
+// Dockerfile's, release.sh's smoke command and refusal word for word), DEPLOY.md's image line, the runbook's step 7
+// (the pins, a bump with the opt-in checks first, both "none", a licence failure) and the image README.
+describe('(plugins) the docs describe the plugin seed as the image builds it (spec §13.4, DEPLOY.md, the runbook, the image README)', () => {
+  const read = (...p: string[]) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
+  const flat = (s: string) => s.replace(/\s+/g, ' ');
+  const between = (text: string, start: string, end: string) => {
+    const i = text.indexOf(start);
+    expect(i, start).toBeGreaterThanOrEqual(0);
+    const j = text.indexOf(end, i + start.length);
+    expect(j, end).toBeGreaterThan(i);
+    return text.slice(i, j);
+  };
+  const spec = read('docs', 'spec.md');
+  const releaseSh = read('deploy', 'ornio', 'release.sh');
+  const SEED_LEAD = "  * *(plugins)* **Claude Code's plugins: a pinned, read-only seed.**";
+  /** spec §13.4's seed bullet, up to the next bullet of §13.4's top level. */
+  const seedPart = () => between(spec, SEED_LEAD, '\n* **Network.**');
+  /** One sub-bullet of it (`    * **<lead>`), flattened. */
+  const sub = (lead: string) => {
+    const part = seedPart();
+    const i = part.indexOf(`\n    * **${lead}`);
+    expect(i, lead).toBeGreaterThan(0);
+    const j = part.indexOf('\n    * **', i + 1);
+    return flat(j < 0 ? part.slice(i) : part.slice(i, j));
+  };
+  const spans = (text: string) => [...flat(text).matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  const marketplaces = Object.entries(pluginCatalog.marketplaces);
+  const pins7 = marketplaces.map(([, m]) => m.commit.slice(0, 7)).join(' ');
+  const FREE = ['Apache-2.0', 'MIT'];
+  /** The catalogue's skills the image keeps (Apache-2.0 / MIT), as Claude Code lists them. */
+  const imageSkills = Object.entries(pluginCatalog.plugins).flatMap(([id, p]) => p.skills.filter((s) => FREE.includes(p.skillLicenses[s] ?? '')).map((s) => `${id.split('@')[0]}:${s}`));
+  const example = pluginCatalog.plugins['example-skills@anthropic-agent-skills'];
+  const exampleKept = example.skills.filter((s) => FREE.includes(example.skillLicenses[s] ?? ''));
+  const exampleLeftOut = example.skills.filter((s) => !exampleKept.includes(s));
+  const hlg = fs.readdirSync(path.join(ROOT, 'templates', 'project', '_claude', 'skills')).filter((n) => /^hlg-[a-z0-9-]+$/.test(n));
+  const plugins = Object.keys(pluginCatalog.plugins).length;
+  const LINES = {
+    seedOk: `claude plugins: seed ok (${plugins} plugins, ${imageSkills.length} skills @ ${pins7}; every licence Apache-2.0 or MIT)`,
+    ok: `claude plugins: ok (${plugins} plugins, ${imageSkills.length + hlg.length} skills @ ${pins7})`,
+    none: `claude plugins: none (no seed), ${hlg.length} skills`,
+    noneBuild: 'claude plugins: none (no seed; both pins are "none")',
+  };
+  const NUMBER = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+  const SEED_ENV = instructions(dockerfile).find((i) => i.startsWith('ENV CLAUDE_CODE_PLUGIN_SEED_DIR='))!;
+
+  it('the `claude plugins:` lines the docs quote (seed ok, ok, the two none lines) are those the seed script and the check print: the check\'s templates, the script\'s echo (each add\'s downloads line: the step test below)', () => {
+    // each `claude plugins: …` template of the check, its ${…} parts as wildcards, must produce one of the quoted lines
+    const code = pluginsCheck.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+    const templates = [...code.matchAll(/`(claude plugins: [^`]*)`/g)].map((m) => m[1].replace(/\\n$/, ''));
+    expect(templates.length).toBe(3);
+    const fits = (line: string) => templates.some((t) => new RegExp(`^${t.split(/\$\{[^}]*\}/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+?')}$`).test(line));
+    for (const k of ['seedOk', 'ok', 'none'] as const) expect(fits(LINES[k]), LINES[k]).toBe(true);
+    expect(seedScript).toContain(`echo '${LINES.noneBuild}'`);
+    // the counts behind them: 2 plugins, 1 + 11 image skills, 8 hlg- skills
+    expect([plugins, imageSkills.length, hlg.length]).toEqual([2, 12, 8]);
+  });
+
+  it('spec §13.4: the seed bullet comes after the home\'s first start, names the pins, the scripts, the catalogue, and the Dockerfile\'s ENV word for word', () => {
+    const order = [spec.indexOf('* **The image** `halugraph-workspace:<version>`'), spec.indexOf('\n  * The first start seeds an empty home'), spec.indexOf(SEED_LEAD), spec.indexOf('\n* **Network.** Each workspace')];
+    expect(order.every((x) => x > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    const part = flat(seedPart());
+    for (const s of ['/opt/claude-plugins', 'CLAUDE_PLUGINS_OFFICIAL_COMMIT', 'CLAUDE_AGENT_SKILLS_COMMIT', 'templates/claude-plugins-catalog.json', 'deploy/workspace/claude-plugins-seed.sh', 'deploy/workspace/claude-plugins-check.cjs', ...Object.keys(pluginCatalog.plugins)]) expect(spans(part), s).toContain(s);
+    expect(spans(part)).toContain(SEED_ENV);
+    // the image bullet points at it
+    const image = flat(between(spec, '* **The image** `halugraph-workspace:<version>`', '\n  * The first start seeds'));
+    expect(image).toMatch(/Claude Code's plugin seed `\/opt\/claude-plugins`/);
+  });
+
+  it('spec §13.4: what is in it and the allowlists are the catalogue\'s; what is left out names each skill the image may not ship, with its reason', () => {
+    const inIt = sub('What is in it');
+    const listed = between(inIt, 'skills of `example-skills` — ', '. In a workspace').slice('skills of `example-skills` — '.length);
+    expect(listed.replace(/\s*\([^)]*\)/g, '').split(/, /)).toEqual(exampleKept);
+    expect(inIt).toContain(`the ${NUMBER[exampleKept.length]} Apache-2.0 skills of \`example-skills\``);
+    expect(inIt).toContain(`\`example-skills\` has these ${NUMBER[exampleKept.length]} skills, not ${NUMBER[example.skills.length]}`);
+    const allow = sub('The allowlists');
+    for (const [name, m] of marketplaces) {
+      expect(spans(allow), name).toContain(name);
+      for (const p of m.imagePaths) expect(p.startsWith('skills/') ? exampleKept.includes(p.slice('skills/'.length)) : spans(allow).includes(p), `${name}: ${p}`).toBe(true);
+      for (const x of m.imageExcludes ?? []) expect(spans(allow), `${name}: ${x}`).toContain(x);
+    }
+    expect(allow).toContain('`skills/<name>` for each of the eleven');
+    for (const key of ['"imagePaths"', '"imageExcludes"']) expect(spans(allow)).toContain(key);
+    const out = sub('What is left out');
+    for (const s of exampleLeftOut) expect(out, s).toMatch(new RegExp(`\`${s}\`: no licence`));
+    for (const s of ['plugins/claude-security', 'docx', 'pdf', 'pptx', 'xlsx', 'canvas-fonts/', 'THIRD_PARTY_NOTICES.md']) expect(out, s).toContain(`\`${s}\``);
+    // each path the catalogue excludes inside an allowlisted folder is named with its reason
+    for (const [, m] of marketplaces) for (const x of m.imageExcludes ?? []) expect(out, x).toContain(path.posix.basename(x));
+    expect(out).toMatch(/proprietary[^;]*any third party/);
+    expect(out).toMatch(/SIL Open Font License 1\.1/);
+  });
+
+  it('spec §13.4: the step\'s git commands are the seed script\'s, and its last line is the seed-ok line; the licence rule names the check\'s phrases', () => {
+    const step = sub('The step');
+    for (const g of ['git init --template=', 'git fetch --depth 1 --filter=blob:none origin <pin>', 'git sparse-checkout set --no-cone', 'git checkout --detach <pin>', 'git remote remove origin']) {
+      expect(spans(step), g).toContain(g);
+      expect(seedScript.replace(/"\$(dir|pinned)" |"\$pin"|--quiet /g, (m) => (m === '"$pin"' ? '<pin>' : '')).replace(/git -C /g, 'git '), g).toContain(g);
+    }
+    expect(spans(step)).toContain(LINES.seedOk);
+    expect(spans(step)).toContain('"autoUpdate": false');
+    expect(seedScript).toContain('entry.autoUpdate = false');
+    const rule = sub('The licence rule');
+    // the distinctive phrases, as the check tests them
+    for (const phrase of ['Apache License', 'Version 2.0, January 2004', 'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION', 'Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files', 'THE SOFTWARE IS PROVIDED "AS IS"']) {
+      expect(rule, phrase).toContain(phrase);
+      expect(pluginsCheck.replace(/\\"/g, '"'), phrase).toContain(phrase);
+    }
+    expect(rule).toContain('GIT_NO_LAZY_FETCH=1');
+    expect(pluginsCheck).toContain("GIT_NO_LAZY_FETCH: '1'");
+    // the licence files' names as the check's isLicenceFile has them: its two word lists (a first word, a word
+    // anywhere), `(S)` for an optional S; the spec lists both in order, the image README names every word
+    const fn = /function isLicenceFile\(name\) \{[\s\S]*?\n\}/.exec(pluginsCheck)?.[0] ?? '';
+    const lists = [...fn.matchAll(/\/\^\(([^)]*)\)\$\/i/g)].map((m) => m[1].split('|').flatMap((w) => (w === 'LICEN[CS]ES?' ? ['LICENSE(S)', 'LICENCE(S)'] : [w.replace(/S\?$/, '(S)')])));
+    expect(lists).toHaveLength(2);
+    const words = (s: string) => s.split(/, | or /).map((x) => x.replace(/^`|`$/g, ''));
+    expect(words(/a name whose first word is (.*?), or that has an /.exec(rule)?.[1] ?? '')).toEqual(lists[0]);
+    expect(words(/, or that has an (.*?) word \(/.exec(rule)?.[1] ?? '')).toEqual(lists[1]);
+    for (const n of ['YoungSerif-OFL.txt', 'ThirdPartyNotices.txt', 'TermsOfUse.md']) expect(spans(rule), n).toContain(n);
+    const readmeRule = flat(between(read('deploy', 'workspace', 'README.md'), '- **The licence rule**', '\n- **The escape hatch.**'));
+    for (const w of new Set(lists.flat())) expect(spans(readmeRule), w).toContain(w);
+    expect(readmeRule).toMatch(/split at CamelCase too/);
+    // and any file in a licence folder, as isLicencePath has it (REUSE keeps each licence as LICENSES/<SPDX id>.txt)
+    const dirFn = /function isLicencePath\(rel\) \{[\s\S]*?\n\}/.exec(pluginsCheck)?.[0] ?? '';
+    const dirs = (/\/\^\(([^)]*)\)\$\/i/.exec(dirFn)?.[1] ?? '').split('|').flatMap((w) => (w === 'LICEN[CS]ES?' ? ['LICENSE(S)', 'LICENCE(S)'] : [w]));
+    expect(dirs).toEqual(['LICENSE(S)', 'LICENCE(S)', 'COPYING', 'NOTICES']);
+    expect(words(/or any file in a folder named (.*?) \(REUSE/.exec(rule)?.[1] ?? '')).toEqual(dirs);
+    for (const d of dirs) expect(spans(readmeRule), d).toContain(d);
+    for (const [where, text] of [['spec', rule], ['the image README', readmeRule]]) expect(spans(text), where).toContain('LICENSES/<SPDX id>.txt');
+    // a copyright line is the notice alone: one with a condition is none (the check's own example)
+    expect(pluginsCheck).toContain('`Copyright 2024 Foo. Not for resale.` is no copyright line.');
+    for (const [where, text] of [['spec', rule], ['the image README', readmeRule]]) expect(text, where).toContain('`Copyright 2024 Foo. Not for resale.` is none');
+  });
+
+  it('spec §13.4: the escape hatch and the release smoke quote the lines, release.sh\'s command and its refusal word for word', () => {
+    const hatch = sub('The escape hatch');
+    expect(spans(hatch)).toContain(LINES.noneBuild);
+    expect(hatch).toMatch(/One `none` alone stops the build/);
+    const smoke = sub('The release smoke');
+    const command = 'node /usr/local/share/halugraph/claude-plugins-check.cjs --project /tmp/smoke-project';
+    expect(spans(smoke)).toContain(command);
+    expect(releaseSh).toContain(command);
+    for (const l of [LINES.ok, LINES.none]) expect(spans(smoke), l).toContain(l);
+    const refusal = /die "(the image's Claude Code plugins do not load from its seed \([^"]*\))"/.exec(releaseSh)?.[1];
+    expect(refusal, 'release.sh\'s refusal').toBeDefined();
+    expect(smoke).toContain(`"${refusal}"`);
+    // the session as the check runs it
+    expect(smoke).toContain('`claude -p "Reply with the single word ok." --output-format stream-json --verbose`');
+    expect(pluginsCheck).toContain("const PROMPT = 'Reply with the single word ok.';");
+    expect(pluginsCheck).toContain("['-p', PROMPT, '--output-format', 'stream-json', '--verbose']");
+    expect(smoke).toMatch(/60 s each/);
+    expect(pluginsCheck).toMatch(/timeoutMs: 60000/);
+    // two sessions: with CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1, then without it (only the skeleton makes that one list the
+    // plugins' skills), as the check runs them
+    expect(smoke).toMatch(/then two `claude -p "Reply with the single word ok\." --output-format stream-json --verbose` in the project, each with a fresh home/);
+    expect(smoke).toMatch(/the first with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` \(halugraph's terminals\), the second without it/);
+    expect(pluginsCheck).toContain('const skills = await oneSession(o, cat, withSeed, hlg, true);');
+    expect(pluginsCheck).toContain('await oneSession(o, cat, withSeed, hlg, false);');
+  });
+
+  it('spec §13.4: the step adds both marketplaces with --sparse .claude-plugin after the pinned trees (of each tip the manifest and the root\'s files, printed), makes both sparsePaths records plain, and keeps the left-out skill\'s empty folder — as the seed script does', () => {
+    const step = sub('The step');
+    // what the adds download is what was measured: no byte of a left-out skill or plugin; of each tip the manifest's
+    // folder and the root's files (cone mode), and the step stops on anything more
+    expect(step).toMatch(/\*\*No byte of a left-out skill or plugin is ever downloaded\*\*/);
+    for (const f of ['.gitignore', 'README.md', 'THIRD_PARTY_NOTICES.md']) expect(spans(step), f).toContain(f);
+    expect(step).toMatch(/the root files at the tip/);
+    expect(step).toMatch(/The root comes from the tip, not the pin/);
+    // the recorded source: the plain one a plain add records — measured end to end; a sparsePaths source was not
+    // measured against the project's declaration, so the docs claim nothing about it
+    expect(step).toContain('the plain GitHub source `claude plugin marketplace add <repo>` records');
+    expect(step).not.toMatch(/would make online sessions clone into the home|the plain GitHub one the template declares/);
+    expect(flat(read('deploy', 'workspace', 'README.md'))).not.toMatch(/the template's plain one/);
+    // the adds take the manifest's folder only (of the tip: it and the root's files), as the seed script runs them, and
+    // the step prints what each downloaded — the line the spec quotes for both marketplaces
+    for (const [, m] of marketplaces) expect(spans(step)).toContain(`claude plugin marketplace add ${m.repository} --sparse .claude-plugin`);
+    expect(seedScript).toContain('claude plugin marketplace add "$repo" --sparse .claude-plugin');
+    const printed = 'downloaded these files of its tip (its clone is deleted): ';
+    expect(seedScript).toContain(`claude plugins: the add of \${repo} ${printed}`);
+    expect(step).toContain(`\`claude plugins: the add of ${pluginCatalog.marketplaces['claude-plugins-official'].repository} ${printed}`);
+    expect(spans(step)).toContain('"sparsePaths"');
+    for (const u of ['unsparse "$seed/known_marketplaces.json" registry', 'unsparse "$HOME/.claude/settings.json" declarations']) expect(seedScript).toContain(u);
+    expect(step).toContain(`\`./skills/${exampleLeftOut[0]}\` of \`example-skills\``);
+    expect(step).not.toMatch(/plain \(no `--sparse`|whole clone of the default branch/);
+  });
+
+  it('one seed size everywhere: spec §13.4, §13.12, DEPLOY.md, the runbook and the image README name the opt-in\'s measured size, and no other', () => {
+    const size = /^const SEED_SIZE = '([^']+)';$/m.exec(fs.readFileSync(path.join(ROOT, 'src', 'cloud', 'wsd', 'claudePluginsSeed.test.ts'), 'utf8'))?.[1];
+    expect(size).toMatch(/^\d+\.\d MB, \d+ files$/);
+    const docs: [string, string][] = [
+      ['spec §13.4', sub('The step')],
+      ['spec §13.12', flat(between(spec, '| *(plugins)* The seed step of the release build', '\n'))],
+      ['DEPLOY.md', flat(read('DEPLOY.md'))],
+      ['the runbook', flat(between(read('deploy', 'ornio', 'README.md'), '\n## 7. ', '\n## 8. '))],
+      ['the image README', flat(read('deploy', 'workspace', 'README.md'))],
+    ];
+    for (const [where, text] of docs) {
+      expect(text, where).toContain(size);
+      // earlier measurements: the first seed (plain adds), and a design that kept the official marketplace whole
+      expect(text, where).not.toMatch(/\b2\.35? MB|\b199 files|\b45 MB/);
+    }
+  });
+
+  it('no doc or comment claims more than was measured of the adds\' downloads: cone mode brings each repository\'s root files at the tip too', () => {
+    /** The comment lines of a script (`#`), their marks dropped. */
+    const comments = (text: string) => text.split('\n').filter((l) => /^\s*#/.test(l)).map((l) => l.replace(/^\s*#+/, '')).join('\n');
+    const docs: [string, string][] = [
+      ['spec §13.4', flat(seedPart())],
+      ['DEPLOY.md', flat(read('DEPLOY.md'))],
+      ['the runbook', flat(between(read('deploy', 'ornio', 'README.md'), '\n## 7. ', '\n## 8. '))],
+      ['the image README', flat(read('deploy', 'workspace', 'README.md'))],
+      ['the Dockerfile\'s comments', flat(comments(dockerfile))],
+      ['the seed script\'s comments', flat(comments(seedScript))],
+    ];
+    for (const [where, text] of docs) {
+      expect(text, where).not.toMatch(/No file outside the allowlist's folders is ever downloaded/i);
+      expect(text, where).not.toMatch(/no blob that only left-out paths/);
+    }
+    for (const [where, text] of docs.slice(1)) expect(text, where).toMatch(/root files|root's files/);
+  });
+
+  it('the one file the image carries without a licence — the skills marketplace\'s manifest — is the check\'s exemption, pending the owner\'s decision (theirs is Apache-2.0 / MIT only); no doc says nothing unlicensed ships', () => {
+    const exempt = /^const MANIFEST = '([^']+)';$/m.exec(pluginsCheck)?.[1];
+    expect(exempt, 'the check\'s exemption').toBe('.claude-plugin/marketplace.json');
+    const skillsRepo = pluginCatalog.marketplaces['anthropic-agent-skills'].repository;
+    const PENDING = "pending the owner's decision";
+    // the owner decided on Apache-2.0 / MIT only (2026-10-08); the manifest is the check's exemption, never theirs
+    const inIt = sub('What is in it');
+    expect(inIt).toContain(
+      "**What is in it**: files under the Apache License 2.0 or the MIT License only (the owner's licence decision of 2026-10-08, after a check of both repositories at the pins), but for one manifest that the licence check exempts by name, pending the owner's decision (below).",
+    );
+    expect(inIt).not.toMatch(/at the pins\): files under the Apache License 2\.0 or the MIT License only, but for one manifest/);
+    expect(inIt).toContain(`**The one file without a licence** is \`${skillsRepo}\`' manifest \`${exempt}\``);
+    expect(inIt).toContain(`The licence rule exempts it by name (below), ${PENDING}.`);
+    expect(sub('The licence rule')).toContain(`only a root's \`${exempt}\` is exempt (${PENDING};`);
+    const image = flat(read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'))!);
+    expect(image).not.toMatch(/nothing proprietary or unlicensed is shipped|nothing without a licence but/);
+    expect(image).toContain(
+      `(the owner's licence decision: Apache-2.0 or MIT only, nothing proprietary; the one file without a licence, \`${skillsRepo}\`' manifest \`${exempt}\`, which Claude Code needs to register the marketplace, is the check's exemption by name, ${PENDING} — spec §13.4)`,
+    );
+    const readme = flat(read('deploy', 'workspace', 'README.md'));
+    expect(readme).toContain(`the one file without a licence: \`${skillsRepo}\` has none`);
+    expect(readme).toContain(`is exempt by name, ${PENDING}:`);
+    const step7 = flat(between(read('deploy', 'ornio', 'README.md'), '\n## 7. ', '\n## 8. '));
+    expect(step7).toContain(`the skills marketplace's manifest is the one file without a licence, which Claude Code needs to register it and the check exempts by name, ${PENDING}`);
+  });
+
+  it('spec §13.4, what sessions do: the measured environment had CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 (a workspace does not set it); a home made before the seed was measured', () => {
+    const sessions = sub('What sessions do');
+    expect(sessions).toMatch(/`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` like every measured session — a workspace does not set it/);
+    expect(sessions).toMatch(/\*\*Online\*\* \(GitHub reachable; one session with 2\.1\.287 on an earlier seed, with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`/);
+    expect(sessions).toContain('**A home made before the seed**');
+    // measured on an earlier seed, on a home whose marketplaces `claude plugin marketplace add` had added (and declared
+    // in the user's settings) — not on a home halugraph's terminals made
+    expect(sessions).toMatch(/\*\*A home made before the seed\*\* \(offline, 2\.1\.287, on an earlier seed — one that still held theme-factory's `theme-showcase\.pdf`/);
+    expect(sessions).toMatch(/with `claude plugin marketplace add`, which [^)]*also declares them in the home's `~\/\.claude\/settings\.json`/);
+    expect(sessions).toMatch(/unlike a home made in halugraph's terminals/);
+    expect(sessions).toContain('`Synced 2 marketplace(s) from seed dir(s)`');
+    expect(sessions).not.toMatch(/A home made before the seed, with its own clones of the marketplaces from earlier sessions, was not measured/);
+    // §13.12: what is left to see on ornio says so
+    const row = (start: string) => flat(between(spec, start, '\n'));
+    expect(row('| *(plugins)* A new workspace (its home from the skeleton)')).toMatch(/without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`/);
+    expect(row('| *(plugins)* A home made before the seed')).toMatch(/measured locally, offline, with 2\.1\.287/);
+  });
+
+  it('a new home gets the image\'s /etc/skel (one holding only ext4\'s lost+found is empty): spec §13.4 and §13.12, the runbook\'s checklist and cloud.md say what reaches it, and that older homes stay as they are', () => {
+    // the code the docs describe: seedHome counts lost+found as no entry
+    expect(read('src', 'cloud', 'workspace', 'home.ts')).toContain("const LOST_FOUND = 'lost+found';");
+    const first = flat(between(spec, '\n  * The first start seeds an empty home', SEED_LEAD));
+    expect(first).toMatch(/one that holds nothing but ext4's `lost\+found`, as every new volume's root does, counts as empty/);
+    expect(first).toContain("`/etc/skel` holds Ubuntu's `.bashrc`, `.profile` and `.bash_logout` and the plugin registry `.claude/plugins/known_marketplaces.json`");
+    // a login shell runs .profile (spec §11.2's shell: $SHELL -l, else /bin/sh -l); only bash sources .bashrc from it
+    expect(first).toContain("halugraph's terminals start a login shell (§11.2: `$SHELL -l`, else `/bin/sh -l`, or `bash -l` when bash is picked), so `.profile` runs: it puts `~/.local/bin` and `~/bin` first on the PATH when they exist and, in bash, sources `.bashrc`");
+    expect(spec).toContain('POSIX — the login shell `$SHELL -l` (an absolute path that exists), else `/bin/sh -l`.');
+    expect(first).toMatch(/no home on halugraph\.com got the skeleton/);
+    expect(first).toMatch(/Homes made earlier are not changed/);
+    const row = flat(between(spec, "| *(plugins)* A new workspace's home from `/etc/skel`", '\n'));
+    expect(row).toContain('`ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude`');
+    expect(row).toMatch(/a terminal still starts, and \*\*Start agent\*\* still finds the image's `claude`/);
+    const checklist = flat(between(read('deploy', 'ornio', 'README.md'), '\n## 10. Verify', '\n## Publishing on a running install'));
+    expect(checklist).toContain("- [ ] *(plugins)* In a new workspace's terminal, `ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude`");
+    expect(checklist).toMatch(/\*\*Start agent\*\* still finds the image's `claude` \(`command -v claude`: `\/usr\/local\/bin\/claude`/);
+    const cloud = flat(between(read('docs', 'user', 'cloud.md'), '\n## Your workspace\n', '\n## Testing sites with Playwright'));
+    expect(cloud).toContain("A new workspace's home starts with Ubuntu's usual `.bashrc`, `.profile` and `.bash_logout`; an older workspace's home is left as it was.");
+  });
+
+  it('the pins as versions.env has them: the image README and the runbook say they are UNSET in the repository only while one is', () => {
+    const unset = [...pins(versionsEnv).entries()].filter(([, v]) => v === 'UNSET').map(([k]) => k);
+    const texts: [string, string][] = [
+      ['the image README', flat(read('deploy', 'workspace', 'README.md'))],
+      ['the runbook', flat(between(read('deploy', 'ornio', 'README.md'), '\n## 7. ', '\n## 8. '))],
+    ];
+    for (const [where, text] of texts) {
+      if (unset.length) expect(text, where).toMatch(/`UNSET` (in the repository )?until/);
+      else {
+        expect(text, where).not.toMatch(/(pins are|they are) `UNSET` (in the repository )?until/);
+        expect(text, where).toMatch(/filled in in the repository/);
+      }
+    }
+  });
+
+  it('DEPLOY.md\'s image line: the seed, both pins, github.com at build time, the licence gate, the smoke\'s line, the escape hatch', () => {
+    const image = flat(read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'))!);
+    expect(image).toContain('`/opt/claude-plugins`');
+    for (const [name, m] of marketplaces) {
+      expect(image, name).toContain(`\`${PLUGIN_PINS[name]}\` (\`${m.repository}\`, \`${m.commit.slice(0, 7)}\`)`);
+    }
+    expect(image).toMatch(/needs \*\*github\.com\*\*/);
+    expect(image).toMatch(/fails on any copied file whose licence is not Apache-2\.0 or MIT/);
+    for (const l of [LINES.ok, LINES.none]) expect(image, l).toContain(`\`${l}\``);
+    expect(image).toMatch(/both pins `none` \(never empty; one alone stops the build\)/);
+  });
+
+  it('the runbook, step 7: both pins filled in, a bump (the opt-in checks first, then the catalogue and versions.env together), both "none", a licence failure', () => {
+    const runbook = read('deploy', 'ornio', 'README.md');
+    const step7 = between(runbook, '\n## 7. ', '\n## 8. ');
+    const text = flat(step7);
+    for (const key of Object.values(PLUGIN_PINS)) expect(text, key).toContain(`\`${key}\``);
+    for (const l of [LINES.seedOk, LINES.ok, LINES.none, LINES.noneBuild]) expect(text, l).toContain(`\`${l}\``);
+    // the bump: an sh block with both opt-in suites and a marketplace's commit variable; each marketplace's name spelt out
+    const bump = between(step7, '**Bump a plugin marketplace pin**', '- **Ship without the seed**');
+    const block = /```sh\n([\s\S]*?)```/.exec(bump)?.[1] ?? '';
+    for (const s of ['HALUGRAPH_TEST_CLAUDE=', 'HALUGRAPH_TEST_CLAUDE_PLUGINS=1', 'HALUGRAPH_TEST_CLAUDE_SESSION=1', 'templates/claude-plugins.test.ts', 'src/cloud/wsd/claudePluginsSeed.test.ts']) expect(block, s).toContain(s);
+    const commitVar = (name: string) => `HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_${name.toUpperCase().replace(/-/g, '_')}`;
+    for (const [name] of marketplaces) expect(flat(bump), name).toContain(commitVar(name));
+    expect(fs.readFileSync(path.join(ROOT, 'src', 'cloud', 'wsd', 'claudePluginsSeed.test.ts'), 'utf8')).toContain('`HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_${name.toUpperCase().replace(/-/g, \'_\')}`');
+    expect(flat(bump)).toMatch(/first/);
+    expect(flat(bump)).toMatch(/\*\*together\*\*/);
+    // both none, never one; a licence failure quotes the check and never loosens it
+    expect(text).toMatch(/\*\*Ship without the seed\*\*: set \*\*both\*\* pins to `none`/);
+    const licence = flat(between(step7, '**The build fails on a licence**', '\n\n'));
+    for (const phrase of ['a licence file that is not Apache-2.0 or MIT', 'no Apache-2.0 or MIT licence file in its folder or above']) {
+      expect(licence, phrase).toContain(phrase);
+      expect(pluginsCheck, phrase).toContain(phrase);
+    }
+    expect(licence).toMatch(/Never loosen the check or widen an allowlist/);
+  });
+
+  it('the image README quotes the `claude plugins:` lines and the allowlists\' licence reasons', () => {
+    const readme = flat(read('deploy', 'workspace', 'README.md'));
+    for (const l of Object.values(LINES)) expect(readme, l).toContain(l);
+    expect(readme).toContain('`claude plugins: the add of <repo> downloaded these files of its tip (its clone is deleted): …`');
+    for (const s of exampleKept) expect(readme, s).toContain(s);
+  });
+
+  it('spec §9.1 and the wsd README say which `claude plugins:` lines this test holds to the scripts: seed ok, ok, the two none lines and each add\'s downloads line', () => {
+    const texts: [string, string][] = [
+      ['spec §9.1', flat(between(spec, '* *(plugins)* `src/cloud/wsd/workspaceImage.test.ts` — §13.4', '\n### 9.2'))],
+      ['the wsd README', flat(between(read('src', 'cloud', 'wsd', 'README.md'), "*(plugins)* Claude Code's plugin seed of the image", '`claudePluginsSeed.test.ts`'))],
+    ];
+    for (const [where, text] of texts) {
+      expect(text, where).not.toMatch(/the four `claude plugins:` lines/);
+      expect(text, where).toContain("the `claude plugins:` lines (seed ok, ok, the two none lines, each add's downloads line)");
+    }
+    // the seed script prints the fifth kind: one per add
+    expect(seedScript).toContain('claude plugins: the add of ${repo} downloaded these files of its tip (its clone is deleted): ');
+  });
+
+  it('templates/README.md\'s claude-plugins.test.ts row names each path the catalogue keeps out of the image', () => {
+    const row = flat(read('templates', 'README.md').split('\n').find((l) => l.startsWith('| `claude-plugins.test.ts` / `claude-plugins-catalog.json` |')) ?? '');
+    expect(marketplaces.flatMap(([, m]) => m.imageExcludes ?? [])).toEqual([
+      'skills/canvas-design/canvas-fonts',
+      'skills/theme-factory/theme-showcase.pdf',
+      'skills/web-artifacts-builder/scripts/shadcn-components.tar.gz',
+    ]);
+    expect(row).toContain("without canvas-design's fonts, theme-factory's showcase PDF and web-artifacts-builder's shadcn archive)");
   });
 });

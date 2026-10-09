@@ -56,7 +56,12 @@ Follows the repo-wide [`../PROCESS.md`](../PROCESS.md); this adds what is specif
    # as Windows and macOS do):
    HALUGRAPH_TEST_CLAUDE=$(command -v claude) HALUGRAPH_TEST_CLAUDE_PLUGINS=1 HALUGRAPH_TEST_CLAUDE_SESSION=1 npx vitest run templates/claude-plugins.test.ts
    # a pin bump of a marketplace: HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_<MARKETPLACE>=<commit> (e.g. …_ANTHROPIC_AGENT_SKILLS) on
-   # the same line; when it passes, the commit goes into claude-plugins-catalog.json (and checkedWith = the version)
+   # the same line, with the image's Claude Code (CLAUDE_CODE_VERSION, `npm install --prefix <scratch>
+   # @anthropic-ai/claude-code@<version>`), and the same variables on halugraph.com's real seed build (spec §13.4: the
+   # seed script and its check, the sessions offline against the check's stub; also at every CLAUDE_CODE_VERSION bump):
+   HALUGRAPH_TEST_CLAUDE=<claude> HALUGRAPH_TEST_CLAUDE_PLUGINS=1 HALUGRAPH_TEST_CLAUDE_SESSION=1 npx vitest run src/cloud/wsd/claudePluginsSeed.test.ts -t 'opt-in'
+   # when both pass, the commit goes into claude-plugins-catalog.json (and checkedWith = the version) and
+   # deploy/workspace/versions.env together (deploy/ornio/README.md, step 7)
    # when agents/compiles/package.json changed (needs the network; also run it through win-test):
    HALUGRAPH_TEST_NPM_INSTALL=1 npx vitest run templates/toolchain-install.test.ts
    # (OpenCode) the real OpenCode, installed into a scratch prefix (never your own; its install script must run):

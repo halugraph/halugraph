@@ -4,6 +4,49 @@
 
 ### Follow-ups after the first deployment
 
+- **halugraph.com: Claude Code's plugins built into the workspace image** (the template plugins' second half; the
+  owner's licence decision of 2026-10-08: only `frontend-design` and the eleven Apache-2.0 example skills, and the
+  build fails on any licence but Apache-2.0 or MIT). Spec §2.1, §9.1, §13.4, §13.9, §13.11, §13.12; DEPLOY.md, the
+  runbook, docs/user *Plugins and skills in your workspace*.
+  - **The seed:** the image holds `/opt/claude-plugins`, a read-only Claude Code plugin seed with `frontend-design`
+    (`anthropics/claude-plugins-official`) and `example-skills` with eleven skills (`anthropics/skills`) at the
+    catalogue's pins (`versions.env` `CLAUDE_PLUGINS_OFFICIAL_COMMIT` / `CLAUDE_AGENT_SKILLS_COMMIT`, equal to
+    `templates/claude-plugins-catalog.json`; 1.9 MB, 195 files), and sets `CLAUDE_CODE_PLUGIN_SEED_DIR` and
+    `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`. A workspace's Claude Code loads both plugins from
+    there, in new and older homes alike, and clones nothing into the home (measured with 2.1.287, the image's, and
+    2.1.294). `marketplace update` of the two is refused (*seed-managed*); the version moves with a release.
+  - **Left out:** `claude-security` (proprietary), the ten unlicensed stubs and the other official plugins; the
+    document skills (proprietary) and `doc-coauthoring` (no licence; an empty folder stands in for it, so `/plugin`
+    shows no error); canvas-design's fonts (SIL OFL), theme-factory's showcase PDF (it embeds GPL and Bitstream Vera
+    fonts) and web-artifacts-builder's shadcn archive (no MIT notice inside). No byte of a left-out skill or plugin
+    reaches the build host: the reserved-name adds use `--sparse .claude-plugin`, the step stops if an add fetched
+    more than the manifest and the root's files, and each clone becomes a partial sparse clone of the pin without a
+    remote (`deploy/workspace/claude-plugins-seed.sh`).
+  - **The licence gate** (`deploy/workspace/claude-plugins-check.cjs --seed-only`, the build step's last command):
+    every licence file is the whole canonical Apache-2.0 or MIT text, every file lies under one, `SKILL.md` and
+    `plugin.json` licence fields agree, every file is allowlisted and byte-identical to the pin, the stores hold no
+    other blob, the registries are exactly the catalogue. One file without a licence ships: `anthropics/skills`'
+    `.claude-plugin/marketplace.json` (2 KB of metadata Claude Code needs to load `example-skills`), exempt by
+    name — the owner's call is still open.
+  - **The release smoke** runs the check: two offline `claude -p` sessions against a local stub (never a model),
+    with and without `CLAUDE_CODE_SYNC_PLUGIN_INSTALL`, must load both plugins from the seed and list 20 skills —
+    `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)`. The smoke container is stopped after
+    `SMOKE_LIMIT` (900 s). `release.sh` step 1 requires both plugin pins as commits, or both `none`: the escape
+    hatch (no seed, the release still ships).
+  - **New homes get `/etc/skel`** (found on the way): every halugraph.com home is the root of a new ext4 volume, and
+    its `lost+found` made the supervisor treat it as used, so no home got the skeleton since the first deployment.
+    A home holding only `lost+found` now counts as empty: a new workspace gets Ubuntu's `.bashrc`, `.profile` and
+    `.bash_logout` (a terminal's login shell reads `.profile`) and the plugins' registry. Existing homes are
+    unchanged.
+  - **In a workspace:** another plugin kept in the official catalogue itself stops with *Source path does not exist*;
+    `document-skills` installs but fails to load — `claude plugin uninstall document-skills@anthropic-agent-skills`
+    (docs/user *cloud*, *troubleshooting*).
+  - **Tests:** `src/cloud/wsd/claudePluginsSeed.test.ts` runs the seed script and the check against fixture
+    upstreams and a fake `claude` (every refusal, licence near-misses, what the adds fetched, hung or escaping
+    sessions); its opt-in builds the real seed with the image's Claude Code and runs real sessions offline against a
+    stub. Not measured here: Ubuntu 24.04's git in the image build, the root-owned seed read as `nobody`, the real
+    image — at the next release on ornio (with the owner's approval).
+
 - **Ask the agent to change something and compile** (asked for: "a feature so that the agent can initiate compiles
   (so the user eg, can ask it to change something in the graph and compile)"). Spec §5.4, §5.6 *Compiles the agent
   requests*, §6.1, §6.2, §6.5, §7.2, §7.5, §7.6, §13.5; docs/user *Asking the agent to compile*.
@@ -75,7 +118,8 @@
   - **Plugins:** `.claude/settings.json` turns on Claude Code's `frontend-design` (official marketplace) and
     Anthropic's `example-skills` (the `anthropics/skills` marketplace, declared in `extraKnownMarketplaces`).
     halugraph's terminals set `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1`, so the first session in a new (untrusted) folder
-    already loads them (measured with Claude Code 2.1.294). The image does not carry them yet.
+    already loads them (measured with Claude Code 2.1.294). halugraph.com's image carries them from the next release
+    (*halugraph.com: Claude Code's plugins built into the workspace image*, above).
   - **Eight halugraph skills** for Claude Code, OpenCode (`.claude/skills/`) and Codex (`.codex/skills/`, the same
     bytes): `hlg-web-audio`, `hlg-audio-reactive`, `hlg-shaders`, `hlg-three`, `hlg-generative-art`,
     `hlg-web-midi`, `hlg-capture`, `hlg-render-performance` (about 61 KB; every TypeScript snippet type-checks, and
@@ -100,7 +144,7 @@
     environment built from an allow list, a scratch home and tool folders, recording stand-ins for the denied
     programs, and an empty network namespace (bwrap) on Linux. Codex and OpenCode listing checks ran with scratch
     installs; no Windows run. Still to do: one real-model compile by the owner before release; the image seed
-    (commit B) waits for the owner's licence decision; OpenCode deny rules as a follow-up.
+    (commit B) came after the owner's licence decision (above); OpenCode deny rules as a follow-up.
 
 - **Agent manual: AGENTS.md is the loop plus an index; client table and per-agent notes in process/** (asked for:
   "maybe split out agents.md to more md files and use it as an index?"). New projects only; spec §2.3.

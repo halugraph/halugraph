@@ -143,6 +143,50 @@ describe('seedHome (spec §13.4 first start)', () => {
     await seedHome({ home, identity: null, skelDir: path.join(dir, 'nope') });
     expect(fs.existsSync(path.join(home, 'projects'))).toBe(true);
   });
+  // *(plugins)* every home on halugraph.com is the root of a new ext4 volume (spec §13.5): mkfs.ext4 leaves lost+found
+  // there, so such a home is still empty — /etc/skel (the bash files, Claude Code's plugin registry) must reach it
+  it('a new volume\'s home holds only ext4\'s lost+found: still empty, it gets the skeleton (lost+found untouched)', async () => {
+    const skel = path.join(dir, 'skel');
+    await fsp.mkdir(path.join(skel, '.claude', 'plugins'), { recursive: true });
+    await fsp.writeFile(path.join(skel, '.bashrc'), 'echo hi\n');
+    await fsp.writeFile(path.join(skel, '.claude', 'plugins', 'known_marketplaces.json'), '{}\n');
+    const home = path.join(dir, 'home');
+    await fsp.mkdir(path.join(home, 'lost+found'), { recursive: true, mode: 0o700 });
+    await seedHome({ home, identity: null, skelDir: skel });
+    expect(fs.readdirSync(home).sort()).toEqual(['.bashrc', '.claude', 'lost+found', 'projects']);
+    expect(fs.readFileSync(path.join(home, '.claude', 'plugins', 'known_marketplaces.json'), 'utf8')).toBe('{}\n');
+    expect(fs.readdirSync(path.join(home, 'lost+found'))).toEqual([]);
+    // lost+found next to anything else: not empty, nothing copied
+    const used = path.join(dir, 'used home');
+    await fsp.mkdir(path.join(used, 'lost+found'), { recursive: true });
+    await fsp.writeFile(path.join(used, '.profile'), 'mine\n');
+    await seedHome({ home: used, identity: null, skelDir: skel });
+    expect(fs.readdirSync(used).sort()).toEqual(['.profile', 'lost+found', 'projects']);
+  });
+});
+
+/** e2fsprogs' mkfs.ext4 and debugfs, when this machine has them (they need no root on an image file). */
+const e2fs = (name: string) => ['/usr/sbin', '/sbin', ...(process.env.PATH ?? '').split(path.delimiter)].map((d) => path.join(d, name)).find((p) => fs.existsSync(p));
+const MKFS = process.platform === 'linux' ? e2fs('mkfs.ext4') : undefined;
+const DEBUGFS = process.platform === 'linux' ? e2fs('debugfs') : undefined;
+
+describe.skipIf(!MKFS || !DEBUGFS)(`seedHome's premise: a new volume made with wsd's own mkfs.ext4 arguments has lost+found at its root, and nothing else (Linux: cloud mode, spec §13; the lost+found case above runs everywhere)${MKFS && DEBUGFS ? '' : ' (skipped: needs mkfs.ext4 and debugfs, e2fsprogs)'}`, () => {
+  it('the volume\'s root, as debugfs lists it: ., .. and lost+found (root-owned, 0700)', async () => {
+    const { planCreate } = await import('../wsd/volumes');
+    const image = path.join(dir, 'home.img');
+    for (const c of planCreate({ image, seq: 1, uid: 1234, bytes: 64 * 1024 * 1024, preallocate: false })) {
+      execFileSync(c.file === 'mkfs.ext4' ? MKFS! : c.file, c.args, { stdio: 'ignore' });
+    }
+    const ls = execFileSync(DEBUGFS!, ['-R', 'ls -l /', image], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const names = ls
+      .split('\n')
+      .map((l) => l.trim().split(/\s+/))
+      .filter((f) => f.length >= 9)
+      // `<inode> <mode> (<type>) <uid> <gid> <size> <date> <time> <name>` (older debugfs: no `(<type>)`)
+      .map((f) => ({ name: f[f.length - 1], mode: f[1], uid: f[/^\(\d+\)$/.test(f[2]) ? 3 : 2] }));
+    expect(names.map((n) => n.name).sort()).toEqual(['.', '..', 'lost+found']);
+    expect(names.find((n) => n.name === 'lost+found')).toMatchObject({ mode: '40700', uid: '0' });
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('seedHome: a broken ~/projects is moved aside, never fatal (finding #47; POSIX: cloud mode is Linux-only, spec §13)', () => {

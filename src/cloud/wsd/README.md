@@ -210,6 +210,31 @@ probe's throw-away `HOME` is gone afterwards), `OPENCODE_DISABLE_AUTOUPDATE=1` i
 stops the release without them; `local.test.ts` — the OpenCode guards (`WORKSPACE_ENV_PASSTHROUGH`) reach a
 workspace, never a job, and a model sign-in (`*_API_KEY`, `OPENCODE_AUTH_CONTENT`) reaches neither.
 
+*(plugins)* Claude Code's plugin seed of the image (spec §13.4 *Claude Code's plugins*, §13.11):
+`workspaceImage.test.ts` — the two plugin pins equal to `templates/claude-plugins-catalog.json` (or both `none`), the
+seed step's `COPY`s, `RUN` and `ENV` in place, the seed script's only downloads (one partial fetch per pin, then the two
+`claude plugin marketplace add … --sparse .claude-plugin`), and the docs (spec, DEPLOY.md, the runbook, the image
+README) against the scripts: the `claude plugins:` lines (seed ok, ok, the two none lines, each add's downloads line),
+the allowlists, the git steps, the smoke's two sessions, one seed size, the adds' root files (also in the Dockerfile's
+and the seed script's comments), the one file without a licence (the check's exemption, pending the owner's decision),
+what a new home gets from `/etc/skel`, the pins as `versions.env` has them.
+`claudePluginsSeed.test.ts` — the check's licence classifier (the canonical Apache-2.0 / MIT texts word for word,
+licence files by name); `deploy/workspace/claude-plugins-seed.sh` and `claude-plugins-check.cjs` run for real (bash,
+node, git) against local repositories that mimic both upstreams (a pack hook keeps every pack they send) and a fake
+`claude` that behaves as the measured 2.1.287 / 2.1.294: of each tip only the manifest's folder and the root's files and
+of each pin only its allowlisted files in any pack of the build (the control: plain adds fetch them all, and the step
+stops naming what they downloaded), the allowlisted files and blobs at the pins, the left-out skill's empty folder, both
+`sparsePaths` records made plain (either alone: the install fails), the skeleton, and failures with their messages (a
+licence file that is neither licence, a file without one, a skill or plugin under another licence, a frontmatter or
+plugin manifest naming another, an add that downloads more, a HEAD off its pin, a remote, an excluded path or blob, the
+cache folder's name, the left-out skill's folder, a registry from another source, the skeleton's registry); the session
+mode (two sessions, the second without `CLAUDE_CODE_SYNC_PLUGIN_INSTALL`: a lost skeleton named as the cause; a hung
+session and a process that escaped its group killed within the limit and its grace; no credential of the runner passed
+on). Opt-in (`HALUGRAPH_TEST_CLAUDE=<claude> HALUGRAPH_TEST_CLAUDE_PLUGINS=1 HALUGRAPH_TEST_CLAUDE_SESSION=1`, Linux;
+`HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_<MARKETPLACE>` for a pin bump): the real seed build from GitHub with the real
+Claude Code, both modes of the check, a session's debug log without a missing skill path — offline in an empty network
+namespace, never a model.
+
 **Opt-in real suites** (spec §13.11; ornio only, run by the operator with the owner's approval). Each skips with
 the reason in its title otherwise ("not in the docker group", "not root"):
 

@@ -48,9 +48,9 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
   Claude Code loads from its own copies of the marketplaces `anthropics/claude-plugins-official` (known to every
   Claude Code) and `anthropics/skills` (declared in the settings). Locally these are the user's copies, which follow
   Anthropic's updates; halugraph's terminals set `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` so they load without an
-  install (spec §11.2). The workspace image of halugraph.com carries no copy of them: a workspace's home is
-  treated like a computer's. Compiles work without them. halugraph's own skills (`.claude/skills/`,
-  `.codex/skills/`) are template files and need nothing.
+  install (spec §11.2). On halugraph.com they are pinned in the workspace image instead (the plugin seed, below and
+  spec §13.4). Compiles work without them. halugraph's own skills (`.claude/skills/`, `.codex/skills/`) are
+  template files and need nothing.
 * *(installers)* **Build machine only, for `npm run package`** (never on ornio) — nothing is downloaded by the
   build itself (`npm run build` before it fetches the six PTY prebuild packages from the npm registry, as always, or
   takes them from `HALUGRAPH_PTY_CACHE`):
@@ -203,6 +203,24 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
   passing opt-in run first; its update check off, `OPENCODE_DISABLE_AUTOUPDATE=1`), Playwright 1.63.0 with
   Chromium, Firefox and WebKit (`chromium` and `firefox` on the PATH: wrappers of Playwright's own browsers, resolved
   at build time, Chromium with `--no-sandbox`); git, python3, build-essential, ripgrep.
+  *(plugins)* **Claude Code's plugin seed** `/opt/claude-plugins` (spec §13.4; `deploy/workspace/claude-plugins-seed.sh`
+  and `claude-plugins-check.cjs`): the two plugins the template turns on, read-only, at the pins
+  `CLAUDE_PLUGINS_OFFICIAL_COMMIT` (`anthropics/claude-plugins-official`, `d182ca4`) and `CLAUDE_AGENT_SKILLS_COMMIT`
+  (`anthropics/skills`, `8a1541c`) — the commits of `templates/claude-plugins-catalog.json`, filled in already —, as
+  partial, sparse clones of the catalogue's `imagePaths` only: `frontend-design` and the eleven Apache-2.0 example
+  skills with the two marketplaces' manifests (1.9 MB, 195 files). The image build needs **github.com** for it (one
+  partial fetch per pin — its trees, then its allowlisted files — and two
+  `claude plugin marketplace add --sparse .claude-plugin`, which bring only the manifest's folder and the root's files
+  of each default branch's tip, the step stops on anything more: no proprietary file is ever downloaded) and **fails on
+  any copied file whose licence is not Apache-2.0 or MIT** (the owner's licence decision: Apache-2.0 or MIT only,
+  nothing proprietary; the one file without a licence, `anthropics/skills`' manifest `.claude-plugin/marketplace.json`,
+  which Claude Code needs to register the marketplace, is the check's exemption by name, pending the owner's decision —
+  spec §13.4), on a HEAD off its pin or an excluded file or blob, naming the file. The release smoke runs the check
+  again with two `claude -p` sessions against a local stub and requires
+  `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)`. **Escape hatch:** both pins `none` (never empty; one
+  alone stops the build) ships an image without the seed — the smoke then requires
+  `claude plugins: none (no seed), 8 skills`. A pin moves only with the opt-in checks first, then the catalogue and
+  `versions.env` together (deploy/ornio/README.md, step 7).
 * **Public pages** (spec §13.14): `https://halugraph.com/` signed out is an indexable landing page with link-preview
   tags and a picture of the editor; `/robots.txt`, `/sitemap.xml` and the icons are public; every other answer of the
   public host carries `X-Robots-Tag: noindex, nofollow`, and every preview host answers `/robots.txt` with
@@ -229,8 +247,10 @@ sudo sh ~/halugraph-build/deploy/ornio/release.sh ~/halugraph-build   # image, s
 sudo halugraph-cloud doctor
 ```
 
-`release.sh` builds the image, runs the smoke container (the CLIs answer, a project is created, each Playwright
-browser opens a page, the `chromium` / `firefox` wrappers start), takes the **editor screenshot** and only then
+`release.sh` builds the image, runs the smoke container (stopped by the host after `SMOKE_LIMIT`, 15 minutes, and
+the release with it; the CLIs answer, a project is created, *(plugins)* Claude
+Code loads the plugin seed, each Playwright browser opens a page, the `chromium` / `firefox` wrappers start), takes
+the **editor screenshot** and only then
 switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
 keep the old image until they restart (**Restart workspace** in the UI, or `sudo halugraph-cloud workspaces stop
 <login>`). A pin changes only with a release: edit `deploy/workspace/versions.env`, commit, build, release.

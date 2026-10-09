@@ -146,8 +146,8 @@ so a project created on Windows has an executable client when cloned on Linux / 
   *(plugins)* It also denies what §8 forbids a compile, in the forms a skill's text or an agent produces:
   * **reading the example skills' files**: `Read(~/.claude/plugins/cache/anthropic-agent-skills/**)`,
     `Read(~/.claude/plugins/marketplaces/anthropic-agent-skills/**)` and the same two under
-    `//opt/claude-plugins/` (where a workspace image may keep a read-only copy of the plugins; halugraph.com's image
-    has none). The `Skill` tool still loads such a skill's text; a
+    `//opt/claude-plugins/` (where halugraph.com's workspace image keeps its read-only copy of the plugins, §13.4).
+    The `Skill` tool still loads such a skill's text; a
     `Read` or a `cat` of its page template, fonts or scripts is refused at once. Plugins from the official
     marketplace or any other marketplace are not affected; a plugin the artist installs from `anthropic-agent-skills`
     itself (such as `document-skills`) is: its skills load as text, its own files are refused too;
@@ -222,10 +222,17 @@ so a project created on Windows has an executable client when cloned on Linux / 
       session's second turn;
     * after the user's own `claude plugin install <id>` (any scope).
 
-    Outside halugraph's terminals, without an install, the plugins do not load; nothing else changes. A workspace
-    on halugraph.com has no copy of its own: the cases above apply to its home as to a computer. Setting the
+    Outside halugraph's terminals, without an install, the plugins do not load; nothing else changes. Setting the
     variable in the project's `.claude/settings.json` `env` does not work (applied too late; measured). Plugins
     never stop a compile: no procedure needs them, and halugraph's own skills (below) load without them.
+
+    *(plugins)* **On halugraph.com** a workspace's Claude Code loads both plugins from the image's read-only seed
+    `/opt/claude-plugins` (§13.4), never from a clone in the home — also in a home whose Claude Code had cloned both
+    marketplaces into it before the seed (§13.4 *What sessions do*): `frontend-design` and eleven of the twelve
+    example skills — `doc-coauthoring`, which carries no licence, is not in the image —, at the catalogue's commits,
+    from the first request of a new workspace's first session (measured in `-p` sessions with 2.1.287 and 2.1.294,
+    the older home offline with 2.1.287 on an earlier seed; the interactive first session is a fact to measure on
+    ornio, §13.12).
   * **The criteria for a default plugin.** Skills only: no hooks, no MCP or LSP server (an MCP tool outside the
     allow list would stop a compile at a question in a tab the artist does not watch), no commands or agents, no
     account or API key, no network at run time, no `npx` / `uvx` of a moving version, and nothing a compile needs
@@ -235,7 +242,8 @@ so a project created on Windows has an executable client when cloned on Linux / 
     copies of the two marketplaces hold, and those copies update themselves. The criteria were checked at the
     recorded commits. If upstream adds a hook or a server, renames a plugin or moves it, every project with these
     lines follows (projects keep their settings). The opt-in plugins check (§9.1) runs against the current upstream
-    at every Claude Code pin bump and before each release.
+    at every Claude Code pin bump and before each release. On halugraph.com they do not float: the image pins both
+    marketplaces, and a pin moves only with a release (§13.4).
   * **Personal choices stay personal.** The precedence is local > project > user: the project's `true` beats a
     `false` in `~/.claude/settings.json`. `claude plugin disable <id> --scope local` turns a plugin off for one
     user in one project (it writes `.claude/settings.local.json`, which never reaches a save, §2, §5 *Git*).
@@ -4071,7 +4079,21 @@ change to these tables needs the matching code / template change **in the same c
   approves the dummy key, which interactive 2.1.294 otherwise asks about: "Detected a custom API key") and checks
   the first request; its control starts halugraph with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=`.
   `src/ui/panels/docs/plugins.test.ts` — the user docs name the plugin ids of §2.1's literal and its `hlg-` names,
-  and quote the Claude Code messages §2.1 quotes.
+  and quote the Claude Code messages §2.1 quotes; *(plugins)* `docs/user/cloud.md` names the example skills the
+  image keeps (the catalogue's Apache-2.0 / MIT ones), the one file without a licence, which plugins of More plugins
+  you can add a workspace refuses, and quotes the messages §13.4 quotes for a workspace.
+* *(plugins)* `src/cloud/wsd/workspaceImage.test.ts` — §13.4 *Claude Code's plugins*: the allowlists and the image's
+  example skills are the catalogue's, the git steps the seed script's, the `claude plugins:` lines (seed ok, ok, the two
+  none lines, each add's downloads line) what the seed script and the check print for the catalogue's pins, the `ENV`
+  the Dockerfile's, the smoke's command and `release.sh`'s refusal word for word (the same lines in DEPLOY.md, the
+  runbook and the image README), the seed size of the opt-in seed build in the docs; what the docs claim was measured:
+  the adds' root files (also in the Dockerfile's and the seed script's comments), the check's one exempt file named as
+  the one without a licence, pending the owner's decision, the sessions' environment, a home made before the seed (on an
+  earlier seed), what a new home gets from `/etc/skel`, and the pins as `versions.env` has them; the image's excludes in
+  `templates/README.md`.
+  `templates/claude-plugins.test.ts` — §2.1: the seed's `Read` denies name the folder of the Dockerfile's seed step,
+  and the *Plugins* bullet's halugraph.com paragraph names the one example skill the image leaves out and covers a
+  home made before the seed.
 
 ### 9.2 Conventions
 
@@ -6257,7 +6279,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `firefox.sh`, that exec Playwright's own Chromium and Firefox, their paths resolved when the image is built —
     the build fails when one is missing; Chromium gets `--no-sandbox`, because a workspace has no user namespaces
     and the container is the sandbox; nothing is linked into `~/.cache/ms-playwright`, nothing is written into
-    the home; the smoke container of `release.sh` runs `chromium --version` and `firefox --version`), halugraph's
+    the home; the smoke container of `release.sh` runs `chromium --version` and `firefox --version`), *(plugins)*
+    Claude Code's plugin seed `/opt/claude-plugins` with its own `ENV` (below), halugraph's
     `bin/` + `dist/` + `templates/project/` at `/opt/halugraph` (`halugraph init` finds the template above
     `dist/server`); `ENV DISABLE_AUTOUPDATER=1 OPENCODE_DISABLE_AUTOUPDATE=1
     NPM_CONFIG_PREFIX=/home/artist/.local PATH=/home/artist/.local/bin:…`, so `npm i -g` works into the user's
@@ -6266,11 +6289,325 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     itself anyway — its install-method check finds no `opencode-ai` under the user's npm prefix and gives up —,
     but an OpenCode a user installs with `npm i -g` into `~/.local` would.) Built natively on the host (arm64 on
     ornio), never pulled from a registry.
-  * The first start seeds an empty home: `/etc/skel` and `~/.gitconfig` with `user.name` (GitHub name or
-    login) and `user.email`: `<id>+<login>@users.noreply.github.com` for a GitHub user, `<login>@<public
-    host>` for a password user (the supervisor's `--public-host`, which wsd passes with `auth: password`, else
-    the host name of the first project start's public origin — then written at that first start, before the
-    project server runs); it is written only while there is none, never replacing the user's own.
+  * The first start seeds an empty home (*(plugins)* one that holds nothing but ext4's `lost+found`, as every new
+    volume's root does, counts as empty): `/etc/skel` and `~/.gitconfig` with `user.name` (GitHub name or login) and
+    `user.email`: `<id>+<login>@users.noreply.github.com` for a GitHub user, `<login>@<public host>` for a password user
+    (the supervisor's `--public-host`, which wsd passes with `auth: password`, else the host name of the first project
+    start's public origin — then written at that first start, before the project server runs); it is written only while
+    there is none, never replacing the user's own. *(plugins)* `/etc/skel` holds Ubuntu's `.bashrc`, `.profile` and
+    `.bash_logout` and the plugin registry `.claude/plugins/known_marketplaces.json` (*The home skeleton's registry*,
+    below). halugraph's terminals start a login shell (§11.2: `$SHELL -l`, else `/bin/sh -l`, or `bash -l` when bash
+    is picked), so `.profile` runs: it puts `~/.local/bin` and `~/bin` first on the PATH when they exist and, in bash,
+    sources `.bashrc`. Until that `lost+found` rule no home on halugraph.com got the skeleton: each home is the root of
+    a new ext4 volume (§13.5). Homes made earlier are not changed (no skeleton files, no registry).
+  * *(plugins)* **Claude Code's plugins: a pinned, read-only seed.** The image holds `/opt/claude-plugins`, a Claude
+    Code plugin seed with the two plugins the template turns on (§2.1), `frontend-design@claude-plugins-official` and
+    `example-skills@anthropic-agent-skills`, at the commits `CLAUDE_PLUGINS_OFFICIAL_COMMIT` and
+    `CLAUDE_AGENT_SKILLS_COMMIT` (`versions.env`; the image test requires the commits of
+    `templates/claude-plugins-catalog.json`), and sets `ENV CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-plugins
+    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` right after the step that builds it (the build's own
+    `claude` must not take a seed still being built for one). `deploy/workspace/claude-plugins-seed.sh` builds it and
+    `deploy/workspace/claude-plugins-check.cjs` checks it — at the end of that step (`--seed-only`) and in the release
+    smoke (two sessions) —; both are copied to `/usr/local/share/halugraph/` with the catalogue. The seed is
+    `root`-owned and read-only for everyone else, and §2.1's `Read` denies name its folders.
+    * **What is in it**: files under the Apache License 2.0 or the MIT License only (the owner's licence decision of
+      2026-10-08, after a check of both repositories at the pins), but for one manifest that the licence check exempts
+      by name, pending the owner's decision (below). Of `anthropics/claude-plugins-official`: `plugins/frontend-design`
+      (Apache-2.0), the marketplace manifest `.claude-plugin/marketplace.json` and the repository's `LICENSE`
+      (Apache-2.0; it covers the manifest's folder). Of `anthropics/skills`: its manifest and the eleven Apache-2.0
+      skills of `example-skills` — algorithmic-art, brand-guidelines, canvas-design (without its fonts),
+      frontend-design, internal-comms, mcp-builder, skill-creator, slack-gif-creator, theme-factory (without its
+      showcase PDF), web-artifacts-builder (without its shadcn archive), webapp-testing. In a workspace
+      `example-skills` has these eleven skills, not twelve. **The one file without a licence** is
+      `anthropics/skills`' manifest `.claude-plugin/marketplace.json` (2,213 bytes at the pin), in its clone and in
+      `example-skills`' cache copy (whose source is the repository root): that repository has no licence file at its
+      root or in `.claude-plugin/`, and its `README.md` says only that many of its skills are Apache 2.0. Claude Code
+      cannot register the marketplace, and so cannot load `example-skills`, without it. It is metadata, no code: the
+      marketplace's name and description, its owner's name and e-mail address, and five plugin entries with their
+      skill paths and one-line descriptions (`document-skills` among them). The licence rule exempts it by name
+      (below), pending the owner's decision.
+    * **What is left out, and why:**
+      * the rest of the official marketplace: `plugins/claude-security` is proprietary (its licence forbids
+        distributing it to any third party); ten in-repository stubs of third-party plugins (context7, playwright,
+        github, gitlab, terraform, firebase, linear, asana, serena, laravel-boost) carry no licence file; the other 42
+        Apache-2.0 plugins are not needed (the template turns on none of them); the marketplace's other entries live
+        in other repositories;
+      * the document skills `docx`, `pdf`, `pptx` and `xlsx` of `anthropics/skills`: proprietary (no copies, no
+        distribution);
+      * `doc-coauthoring`: no licence;
+      * canvas-design's `canvas-fonts/`: 54 fonts with 27 `*-OFL.txt` files, under the SIL Open Font License 1.1, which
+        is neither Apache-2.0 nor MIT (in a halugraph project §2.1's deny rules refuse reading the example skills'
+        files anyway, so nothing is lost there);
+      * web-artifacts-builder's `scripts/shadcn-components.tar.gz`: shadcn/ui's component sources, MIT upstream, packed
+        without their MIT notice, and the licence rule (below) cannot look inside an archive — the same treatment as
+        the fonts (the skill's `init-artifact.sh` stops without it: `❌ Error: shadcn-components.tar.gz not found in
+        script directory`, from its source; reading the skill's files is refused in a halugraph project anyway);
+      * theme-factory's `theme-showcase.pdf` (124 KB, the ten themes shown): it embeds font programs — subsets of GNU
+        FreeFont (GPL-3.0 or later) and of DejaVu (the Bitstream Vera licence) —, and the
+        licence rule cannot look inside a PDF either; the skill's `SKILL.md` asks to show that file, its ten themes
+        stay as text in `themes/`;
+      * the skills the catalogue does not record (`claude-api`, `academy-guide`, `discernment-nudge`), `spec/`,
+        `template/`, `README.md` and `THIRD_PARTY_NOTICES.md` (it covers only slack-gif-creator's pip dependencies —
+        FFmpeg, imageio, Pillow, none shipped — and those fonts).
+    * **The allowlists** are the catalogue's, per marketplace: `"imagePaths"` (repo-relative files or folders, no
+      leading or trailing `/`) and `"imageExcludes"` (paths inside them that stay out). `claude-plugins-official`:
+      `.claude-plugin/marketplace.json`, `LICENSE`, `plugins/frontend-design`. `anthropic-agent-skills`:
+      `.claude-plugin/marketplace.json` and `skills/<name>` for each of the eleven, without
+      `skills/canvas-design/canvas-fonts`, `skills/theme-factory/theme-showcase.pdf` and
+      `skills/web-artifacts-builder/scripts/shadcn-components.tar.gz`.
+      `templates/claude-plugins.test.ts` holds them to the catalogue (the
+      official list = its manifest, its `LICENSE` and the catalogue's plugins of it, by source; the skills list = its
+      manifest and the skills the catalogue records as Apache-2.0 or MIT).
+    * **The step** (one `RUN` after the browser wrappers, as root, with a throw-away `HOME` and from an empty folder,
+      both removed afterwards, also on a failure — run from inside a project that enables one of the plugins,
+      `marketplace add` installs that plugin at once from the default branch's tip, measured with 2.1.294). **No byte
+      of a left-out skill or plugin is ever downloaded**: nothing of the document skills, `doc-coauthoring`,
+      `claude-security`, the stubs or the other plugins reaches the build host — of each pin only its allowlisted
+      files, and of each default branch's tip only the manifest's folder and the root's files (below). Every
+      `claude` call of the step runs with its own `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`,
+      `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_AUTOUPDATER=1`, `DISABLE_TELEMETRY=1` and
+      `DISABLE_ERROR_REPORTING=1`, and without `CLAUDE_CODE_PLUGIN_SEED_DIR` (a seed still being built is no seed).
+      * First, per marketplace, its **partial clone at the pin**, trees only: `git init --template=` (no sample
+        hooks), `git fetch --depth 1 --filter=blob:none origin <pin>`, no checkout. Each `imagePaths` entry must be a
+        file or a folder of its tree (`git ls-tree`, which reads no blob), else the build stops.
+      * `claude plugin marketplace add anthropics/claude-plugins-official --sparse .claude-plugin` and
+        `claude plugin marketplace add anthropics/skills --sparse .claude-plugin` (no ref), with
+        `CLAUDE_CODE_PLUGIN_CACHE_DIR=/opt/claude-plugins` and `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1`: the only way to the
+        reserved names (Claude Code accepts them only from GitHub `anthropics/…`, at a branch or a tag, never a
+        commit). With `--sparse` Claude Code clones the default branch's tip partially (`blob:none`) and in cone mode,
+        so only the files of the manifest's folder and of the root arrive. The step then reads what each add
+        downloaded (its tree and its object store, never fetching): a blob that no file of the tip in that cone has
+        stops the build, naming its files (`claude-plugins-seed: the add of <repo> downloaded <files> (outside
+        .claude-plugin and the root's files)`), and it prints the files it did download — measured with 2.1.287 and
+        2.1.294: `claude plugins: the add of anthropics/claude-plugins-official downloaded these files of its tip (its
+        clone is deleted): .claude-plugin/marketplace.json, .gitignore, LICENSE, README.md` and `… of anthropics/skills
+        …: .claude-plugin/marketplace.json, .gitignore, README.md, THIRD_PARTY_NOTICES.md` (of the pins' left-out
+        paths only the root files at the tip — `.gitignore` and `README.md` of both repositories and the skills'
+        `THIRD_PARTY_NOTICES.md`; none proprietary, none kept). The root comes from the tip, not the pin: a file
+        upstream adds to the root later arrives too, is printed, and goes with the add's clone. `marketplace add`
+        checks that tip, not the pin: a tip that broke its manifest or went away fails the build even at a good pin
+        (the escape hatch, below).
+      * `--sparse` is recorded as `"sparsePaths"` in the seed's `known_marketplaces.json` and in the throw-away home's
+        user declaration (`extraKnownMarketplaces` in `~/.claude/settings.json`). Both lose it, so the recorded
+        source is the plain GitHub source `claude plugin marketplace add <repo>` records (§2.1 *The declaration*
+        declares `anthropic-agent-skills` so): the state measured end to end — a new home's sessions, and a skeleton
+        equal to what Claude Code writes. (A `sparsePaths` source was measured for the official marketplace only:
+        sessions offline and online the same, nothing in the home; against the project's plain declaration of
+        `anthropic-agent-skills` it was not measured.) Both: when the declaration and the registry differ, Claude
+        Code ignores the marketplace — `[WARN] Marketplace "claude-plugins-official" is ignored everywhere: its source
+        doesn't match its extraKnownMarketplaces entry in user or managed settings …` — and the install fails
+        (measured with 2.1.287).
+      * Each add's clone is replaced by the partial clone of the pin, checked out **sparsely**:
+        `git sparse-checkout set --no-cone` with `/<path>` for each `imagePaths` entry and `!/<path>` for each
+        `imageExcludes` entry (no trailing `/`, so a pattern fits a file or a folder), `git checkout --detach <pin>` —
+        the checkout fetches the blobs of those paths and no other (the partial clone's remote is still there) —,
+        then `git remote remove origin`, and `extensions.partialclone` unset should a git keep it (2.43, Ubuntu 24.04's,
+        does not). Without a remote nothing can fetch a left-out blob later.
+      * `claude plugin install <id>` for both (no marketplace refresh: no nonessential traffic): Claude Code copies each
+        plugin to `cache/<marketplace>/<plugin>/<the first 12 hex of the clone's HEAD>/` — `d182ca456ca0`,
+        `8a1541c4a3ff` (measured with 2.1.287 and 2.1.294; `installed_plugins.json` records that name as the version and
+        the full pin as `gitCommitSha`). `example-skills`' source is the repository root, so its copy is the sparse
+        worktree.
+      * **An empty folder for each left-out skill**: for every skill path a plugin's entry in the pinned
+        `marketplace.json` lists and the image leaves out — `./skills/doc-coauthoring` of `example-skills` — an empty
+        folder in the plugin's cache copy. Without it every session records a plugin error (*What sessions do*,
+        below); with it Claude Code loads no skill from it and reports nothing.
+      * **The home skeleton's registry:** `/etc/skel/.claude/plugins/known_marketplaces.json` = the seed's
+        `known_marketplaces.json` with `"autoUpdate": false` on each entry, readable by all — as JSON exactly what
+        Claude Code writes into a home in its first seeded session (measured). A new home gets it from the skeleton
+        (the first start copies `/etc/skel` into an empty home, above); homes made before do not.
+      * `git config --system --add safe.directory` for both clones (the smoke's check reads them as `nobody`),
+        `chown -R root:root`, `chmod -R a+rX,go-w`, then `claude-plugins-check.cjs --seed-only`, whose last line is
+        `claude plugins: seed ok (2 plugins, 12 skills @ d182ca4 8a1541c; every licence Apache-2.0 or MIT)` (the
+        pins' first 7 characters; 12 = `frontend-design` and the eleven).
+
+      Network: one partial fetch per pin (its trees, then its allowlisted blobs at the checkout) and the two adds, all
+      to github.com. Measured with 2.1.287 on the development machine (2.1.294 builds the identical tree): the seed is
+      1.9 MB, 195 files.
+    * **The licence rule** — the build fails on any break, naming the file (`claude-plugins-check: <path>: <what>`):
+      * every **licence file** in the seed (both clones and both cache copies: a file that states terms — a name whose
+        first word is `LICENSE(S)`, `LICENCE(S)`, `COPYING`, `COPYRIGHT(S)`, `UNLICENSE`, `EULA`, `TERMS`, `NOTICE(S)`,
+        `PATENT(S)` or `LEGAL`, or that has an `OFL`, `LICENSE(S)`, `LICENCE(S)`, `COPYING`, `COPYRIGHT(S)`, `EULA` or
+        `NOTICE(S)` word (its words split at anything but a letter and at CamelCase: `YoungSerif-OFL.txt`,
+        `ThirdPartyNotices.txt`, `TermsOfUse.md`), or any file in a folder named `LICENSE(S)`, `LICENCE(S)`, `COPYING`
+        or `NOTICES` (REUSE keeps each licence as `LICENSES/<SPDX id>.txt`, a name without a licence word)) is the
+        Apache License 2.0 or the MIT License: after nothing but title and copyright lines (each the notice alone —
+        `Copyright`, `(c)` or `©`, a year after `(c)` or `©` alone, then years and holders, `All rights reserved` at the
+        end at most, no word of a condition: `Copyright 2024 Foo. Not for resale.` is none), the whole canonical text
+        and nothing after it — Apache's from
+        `Apache License`, `Version 2.0, January 2004` and `TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION`
+        to `END OF TERMS AND CONDITIONS` (its appendix may follow, any copyright lines in its boilerplate's place),
+        MIT's three paragraphs from `Permission is hereby granted, free of charge, to any person obtaining a copy of
+        this software and associated documentation files` through `THE SOFTWARE IS PROVIDED "AS IS"` to its end —,
+        whitespace, the quote marks, a byte-order mark and line ends aside. A text with a condition added, a sentence
+        taken out or anything before or after it is neither, and so are the SIL Open Font License (it carries MIT's
+        first phrase), a `NOTICE`, an EULA and a `COPYRIGHT` file. On a copyright line the check sees a condition only
+        by its words and sentences, a heuristic (`Copyright 2024 Foo (CC BY-NC 4.0)` passes): a licence change at a pin
+        bump is the owner's to read (*Pin bumps*, below);
+      * every file (outside `.git/`) lies in a folder that has such a licence file, itself or above, up to its clone or
+        cache copy; only a root's `.claude-plugin/marketplace.json` is exempt (pending the owner's decision; the skills
+        repository has no licence at its root). Each skill folder (with a `SKILL.md`) is under the licence the catalogue
+        records for it (`skillLicenses`; a skill the catalogue does not record, or records under another licence, stops
+        the build), and each plugin folder under its `license` (`null` — `example-skills`, whose folder is the
+        repository root — is judged by its skills); what a file says of itself agrees: a `SKILL.md` frontmatter
+        `license:` is `Apache-2.0`, `MIT` or `Complete terms in <its licence file>`, a `plugin.json` `"license"`
+        `Apache-2.0`, `MIT` or `SEE LICENSE IN <file>` (the document skills'
+        `Proprietary. LICENSE.txt has complete terms` never passes);
+      * both HEADs are the pins; neither clone has a remote or a promisor setting; every file of a clone or a cache
+        copy is allowlisted and byte-identical to the pin's blob (its git blob id); every allowlisted file of the pin
+        is there; the object stores hold no blob but those of allowlisted paths (read with `GIT_NO_LAZY_FETCH=1`,
+        never fetched; a left-out path's blob is there only when an included path has the same blob, such as the
+        empty file or the Apache `LICENSE` the official plugins share);
+      * each plugin's cache copy holds the empty folder of each left-out skill (nothing in it) and no other empty
+        folder but Claude Code's own `.in_use`;
+      * each plugin's cache holds one folder, named as Claude Code names it; the seed's root holds only
+        `marketplaces/`, `cache/` and Claude Code's `known_marketplaces.json`, `installed_plugins.json` and
+        `.last_inuse_sweep`; both registries name exactly the catalogue (the plain GitHub source, the seed's folders,
+        the pins); the skeleton's registry is the seed's with `"autoUpdate": false`, readable by all.
+
+      Measured at the pins: 27 licence files in the seed, all Apache-2.0 (over both whole repositories at the pins the
+      same test finds 60 Apache-2.0 and 36 others: 27 OFL, the four document skills, claude-security's `LICENSE` and
+      `NOTICE.md`, the skills' `THIRD_PARTY_NOTICES.md`, a vendored `LICENSE-mermaid.txt` — MIT's text with a title and
+      the vendored file's source and checksum after it — and a workflow named `validate-licenses.yml`; none of them is
+      in the seed). Every tree object is in the stores (`blob:none` keeps the trees), so the names and blob ids of
+      left-out files are there, their contents are not (of the left-out paths' blobs, official: 508 of 546 absent, the
+      other 38 the shared `LICENSE`; skills: 352 of 356, the other 4 the same blob as an included file — three skills'
+      `LICENSE.txt` and an empty file; measured with 2.1.287 and 2.1.294). What the rule cannot see, inside files —
+      theme-factory's `theme-showcase.pdf` with its embedded fonts and web-artifacts-builder's
+      `scripts/shadcn-components.tar.gz`, shadcn/ui's component sources (MIT upstream) without the MIT notice — is left
+      out for that reason (above).
+    * **What sessions do** (measured with 2.1.287 — the image's Claude Code — and 2.1.294, in a project `halugraph
+      init` made, offline in an empty network namespace unless said otherwise, the model a local stub, the seed
+      read-only, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` like every measured session — a workspace does not
+      set it):
+      * **A new home** (only the skeleton's registry): the first session's `init` event names both plugins with their
+        folders in `/opt/claude-plugins/cache/` and lists `frontend-design:frontend-design`, the eleven
+        `example-skills:…` and the eight `hlg-` skills, and its first request names the same 20 — with
+        `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` (halugraph's terminals, §11.2) and without it. Claude Code lists about 16
+        skills and two `builtin` plugins of its own besides. Afterwards `~/.claude/plugins` holds only
+        `known_marketplaces.json`, equal to the skeleton's as JSON, and an empty `installed_plugins.json` (no `cache/`,
+        no `marketplaces/`; the home is about 171 KB). Claude Code never writes into the seed and runs no git in it.
+        2.1.294 does the same on its own seed and on the 2.1.287-built one.
+      * **An empty home** (no skeleton): with the variable, the same — after a first pass that skips both plugins
+        ("marketplace not registered") it registers the seed and reloads, writing exactly the skeleton's registry;
+        without the variable, `init.plugins` names both but neither the `init` event nor the first request has a
+        plugin skill. The skeleton is what makes such a first session work.
+      * **A home made before the seed** (offline, 2.1.287, on an earlier seed — one that still held theme-factory's
+        `theme-showcase.pdf` —; unlike a home made in halugraph's terminals, the home's own Claude Code had added both
+        marketplaces with `claude plugin marketplace add`, which clones the tips into `~/.claude/plugins/marketplaces/`
+        and also declares them in the home's `~/.claude/settings.json` (`extraKnownMarketplaces`), and, in a session
+        with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1`, copied both plugins into `~/.claude/plugins/cache/`; that session
+        listed 13 plugin skills, `doc-coauthoring` among them): the first session with the image's `ENV`, with the
+        variable or without it, loads both plugins from `/opt/claude-plugins/cache/` and lists the same 20 skills as a
+        new home, in its `init` event and its first request (the debug log: `Synced 2 marketplace(s) from seed dir(s)`,
+        `Using seed cache for …`); a second session, with or without the variable, the same. The home's
+        `known_marketplaces.json` then equals the skeleton's as JSON (the seed's folders, `"autoUpdate": false`), and
+        its earlier clones and copies (49 MB) stay where they are, unused. In the first such session with the variable,
+        Claude Code loads the home's copies first and then reloads from the seed; nothing of that first pass reaches the
+        `init` event or a request. A home whose official marketplace came from Claude Code's own download, online, was
+        not measured (§13.12).
+      * **Online** (GitHub reachable; one session with 2.1.287 on an earlier seed, with
+        `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` as above, which a workspace does not set — §13.12): the same;
+        nothing is cloned into the home, and the debug log names no host but the stub.
+        `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` stops Claude Code's own download of the official
+        marketplace into each home (measured with 2.1.287 on an earlier seed: 16 MB in the first online session without
+        it, nothing with it).
+      * **The left-out `doc-coauthoring`** is still named by `example-skills`' marketplace entry; its empty folder in
+        the cache copy (*The step*) keeps every session free of plugin errors: the debug log (`--debug-file`) says
+        `Loaded 0 skills from plugin example-skills custom path: …/skills/doc-coauthoring` and has no error, and the
+        interactive `/plugin` screen shows **Errors** without a count ("No plugin errors") and `✔ example-skills`
+        under **Installed**. Without the folder (measured on an earlier seed) every session recorded one plugin
+        error, in the debug log (`[ERROR] Skill path ./skills/doc-coauthoring declared in marketplace entry but not
+        found at …`) and in `/plugin` (**Errors (1)** `… skills path not found: …/skills/doc-coauthoring`, and
+        "Needs attention" `✘ example-skills Plugin 1 error`), never at startup, in `-p` output, in
+        `claude plugin list` or in `claude plugin marketplace list`. The official marketplace's left-out entries are
+        reported nowhere, and `/plugin` › Discover lists all 320 entries of both manifests as installable. (Offline,
+        `/plugin` › Errors also names Claude Code's built-in Anthropic Directory as unreachable.)
+    * **What a user can install in a workspace** (measured with 2.1.287 and 2.1.294, offline and online; the seed
+      never changed):
+      * a plugin of the official marketplace whose folder is in that repository (`./plugins/…` or
+        `./external_plugins/…`: 52 of the manifest's 315 entries at the pin, besides `frontend-design`), such as
+        `code-review`, `claude-security` or the `context7` stub, is refused, exit 1: `✘ Failed to install
+        plugin "code-review@claude-plugins-official": Source path does not exist:
+        /opt/claude-plugins/marketplaces/claude-plugins-official/plugins/code-review`;
+      * one the official marketplace takes from another repository (262 entries: 164 `url` sources, such as `aikido`
+        or `figma`, and 98 from a subfolder of one): Claude Code clones that repository into `~/.claude/plugins/cache/`
+        (tried offline only, where it fails with `✘ Failed to install plugin "aikido@claude-plugins-official": Failed
+        to clone repository: …`); the entries from a subfolder of another repository were not tried;
+      * `document-skills@anthropic-agent-skills` reports success (exit 0,
+        `✔ Successfully installed plugin: document-skills@anthropic-agent-skills (scope: user)`) but brings no document
+        skill: Claude Code copies the seed's worktree — the eleven Apache-2.0 skills, 599 KB (the files of
+        `example-skills`' copy), no proprietary byte — into
+        `~/.claude/plugins/cache/anthropic-agent-skills/document-skills/8a1541c4a3ff/` and enables it in the user's
+        settings. Sessions then list those eleven a second time (`document-skills:<name>`, about 830 more tokens), while
+        `claude plugin list` shows `Status: ✘ failed to load` with
+        `Error: Path not found: …/document-skills/8a1541c4a3ff/skills/xlsx (skills)` (and `docx`, `pptx`, `pdf`). The
+        remedy is `claude plugin uninstall document-skills@anthropic-agent-skills`: exit 0,
+        `✔ Successfully uninstalled plugin: document-skills (scope: user)`, `claude plugin list` then says
+        `No plugins installed. …`, the user's `enabledPlugins` loses it, and the next session lists no
+        `document-skills:…` skill — only the eleven `example-skills:…` (its copy stays in the home's plugin cache,
+        marked `.orphaned_at`; the seed is untouched). A `false` for it in a project's `enabledPlugins` hides them too
+        (measured);
+      * `claude plugin marketplace update anthropic-agent-skills` (or `claude-plugins-official`) is refused, exit 1:
+        `✘ Failed to update marketplace(s): Failed to refresh marketplace 'anthropic-agent-skills': Marketplace
+        'anthropic-agent-skills' is seed-managed (/opt/claude-plugins) and its content is controlled by the seed
+        image. To update: ask your admin to update the seed.` Without a name it skips both ("2 marketplaces skipped
+        (nothing to refresh: declared in settings, managed, or not allowed)") and, online, refreshes Claude Code's
+        built-in Anthropic Directory into the home;
+      * the seed does not touch other marketplaces: a user adds and installs them into the home, as on a computer
+        (not measured in a workspace, §13.12).
+    * **The escape hatch.** Both pins `none` in `versions.env` (never empty: `release.sh` refuses an empty value)
+      builds no seed and no skeleton registry; the step prints `claude plugins: none (no seed; both pins are
+      "none")`. One `none` alone stops the build, and `release.sh` before it copies anything (`… must both be commits
+      (40 hex) or both none …`). It is for an upstream that moved, broke or went private: such a release ships
+      without the plugins instead of not at all. The `ENV` stays and is harmless (measured with 2.1.287 and 2.1.294,
+      the seed folder missing, an empty home, the variable set, offline): exit 0, the eight `hlg-` skills, only the
+      `builtin` plugins; Claude Code still tries to clone `claude-plugins-official` (the project enables a plugin of
+      it) — the stream has a `{"type":"system","subtype":"plugin_install","status":"failed","name":
+      "claude-plugins-official",…}` event — and leaves an empty `~/.claude/plugins/marketplaces/`. Online, the first
+      session of such a workspace would clone the marketplaces into the home, as on a computer (not measured). A home
+      that kept an earlier seed's registry tries to clone both (measured offline: a normal session).
+    * **The release smoke** (§13.9; `release.sh` step 4: no network, a read-only root, user `nobody`, `HOME=/tmp`, the
+      container stopped by the host after `SMOKE_LIMIT`, 900 s) runs
+      `node /usr/local/share/halugraph/claude-plugins-check.cjs --project /tmp/smoke-project` right after
+      `halugraph init`. With a seed, the check refuses to start without the image's `ENV` and runs the static checks
+      again (as `nobody`, on the root-owned seed); then two
+      `claude -p "Reply with the single word ok." --output-format stream-json --verbose` in the project, each with a
+      fresh home under `/tmp` seeded from `/etc/skel/.claude`, a dummy `ANTHROPIC_API_KEY`,
+      `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_AUTOUPDATER=1` and `ANTHROPIC_BASE_URL` at a `node:http`
+      stub on `127.0.0.1:0` that the check serves itself (never a model; none of the caller's credential, provider,
+      config, proxy or Claude Code variables is passed on — of `CLAUDE_*` only the image's two, which it verifies
+      first): the first with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` (halugraph's terminals), the second without it — as a
+      first session started anywhere else, which lists the plugins' skills only through the skeleton's registry
+      (measured: with the skeleton the twelve, with an empty home none; with the variable an empty home lists them too,
+      so only the second session proves the skeleton). 60 s each, then 5 s of grace for its output to close: claude's
+      process group is killed when claude ends and at the limit, and, when the session is judged, every process that
+      still carries the session's marker variable `HLG_PLUGINS_CHECK_SESSION` (one started in a session of its own
+      escapes the group). Each `init` event must name both catalogue plugins from
+      `/opt/claude-plugins/cache/<marketplace>/<plugin>/<pin12>` and no other (Claude Code's `path: "builtin"` entries
+      aside), and list `frontend-design:frontend-design`, the eleven `example-skills:…` and the project's eight `hlg-`
+      skills (Claude Code's own may follow); afterwards the home's `.claude/plugins/cache` is absent or empty, and the
+      `known_marketplaces.json` the session wrote equals the skeleton's as JSON (a Claude Code that changed the format
+      fails the release, not a user's first session). A second session that lists none of the twelve fails with
+      `the session without CLAUDE_CODE_SYNC_PLUGIN_INSTALL lists none of the plugins' 12 skills: …`. Its line is
+      `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)`. Without a seed one session, which must load no
+      plugin but the `builtin` ones, and the line is `claude plugins: none (no seed), 8 skills` (a skeleton registry
+      without a seed fails). A failing check does not end the smoke (its `claude-plugins-check: …` lines are in the
+      smoke's output); `release.sh` then requires the ok line for `versions.env`'s two pins (their first 7 characters) —
+      or the none line when both are `none` — and otherwise stops: "the image's Claude Code plugins do not load from its
+      seed (deploy/workspace/claude-plugins-check.cjs: see its lines in the smoke's output)" (both `none`: "the image's
+      Claude Code plugin check did not report "claude plugins: none (no seed), <n> skills" (…)"). A session like the
+      smoke's took 1.6 s on the development machine. The `-p` sessions' "Ignoring 53 permissions.allow entries from
+      .claude/settings.json: this workspace has not been trusted." on stderr is expected.
+    * **Pin bumps.** A new commit of either marketplace goes into the catalogue and `versions.env` together, with the
+      catalogue's `imagePaths`, `imageExcludes`, `skills` and `skillLicenses` for what that commit holds (a new
+      skill or a changed licence is the owner's licence decision first), and only after the opt-in checks passed at
+      it with the image's Claude Code: `templates/claude-plugins.test.ts` and the real seed build of
+      `src/cloud/wsd/claudePluginsSeed.test.ts`, each with `HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_<MARKETPLACE>` (§9.1,
+      `templates/PROCESS.md`); the seed build runs again at every `CLAUDE_CODE_VERSION` bump (the cache's names and
+      the registry's format are Claude Code's). `src/cloud/wsd/workspaceImage.test.ts` requires `versions.env` to
+      equal the catalogue (or both `none`). Workspaces get a new seed with a release's image, at their next start:
+      on halugraph.com the plugins change only with a release.
 * **Network.** Each workspace gets its own bridge network, created at start and removed at stop:
   `hlg-net-<n>`, bridge name `hlg<n>`, a /28 from `docker.subnet_pool` (default `10.213.0.0/16`),
   `enable_icc=false`, IPv4 only. `wsd` installs and checks these rules (idempotent) at its start, before
@@ -7921,13 +8258,18 @@ or `nogit`), *(installers)* then `npm run package` and, by the owner at a termin
 without them unless the owner passes `--no-downloads`, and runs the candidate's `halugraph-cloud downloads --check`,
 so downloads the gateway would refuse never go live), copy `bin dist deploy templates package.json` to the host (`halugraph init` in a workspace needs
 `templates/`), fill in `deploy/workspace/versions.env` once (its header says how; the image build refuses
-`UNSET`), then `sudo deploy/ornio/release.sh <dir>`: copies to `/opt/halugraph/releases/<version>-<sha7>/`,
+`UNSET`; the first deployment filled every pin in, in the repository too; *(plugins)* the two plugin pins come filled
+in, and `release.sh` refuses them unless both are commits or both `none`), then `sudo deploy/ornio/release.sh <dir>`:
+copies to `/opt/halugraph/releases/<version>-<sha7>/`,
 builds `halugraph-workspace:candidate-<version>-<sha7>` natively with the pins as build arguments (cold ≈ 5–10 min, a
-release-only rebuild < 1 min: the halugraph layer is last), runs a smoke container (`halugraph --version`,
+release-only rebuild < 1 min: the halugraph layer is last), runs a smoke container (*(plugins)* named, with
+`--init`, stopped by the host after `SMOKE_LIMIT`, 900 s, and the release with it; `halugraph --version`,
 node, git, `claude --version`, `codex --version`, *(OpenCode)* `opencode --version` (printed as
 `opencode <version>`; it must be a 1.x or later, offline and read-only with `HOME=/tmp`) and
 `opencode autoupdate: off` (the image's `OPENCODE_DISABLE_AUTOUPDATE` is `1`, else the release stops),
-`halugraph init` of a project, `playwright --version` and
+`halugraph init` of a project, *(plugins)* `deploy/workspace/claude-plugins-check.cjs` on that project (its static
+checks and two `claude -p` sessions against its own stub: `claude plugins: ok …` for `versions.env`'s two plugin pins,
+or `claude plugins: none …` when both are `none`, §13.4), `playwright --version` and
 `deploy/workspace/playwright-check.cjs`: Chromium, Firefox and WebKit each open a page, offline; the `chromium` and
 `firefox` wrappers answer `--version`), then takes the **editor screenshot** (§13.14): a second container of the
 candidate runs with the smoke container's restrictions plus `--init`, `--shm-size 256m` and the release's
@@ -8179,6 +8521,40 @@ in `deploy/ornio/`.
   the two OpenCode lines, and a smoke without them (or with `opencode autoupdate: ON`, a 0.x, a placeholder) stops
   the release. `local.test.ts` and `harness.test.ts`: the OpenCode guards reach a workspace, a model sign-in never
   does.
+* *(plugins)* **Claude Code's plugin seed** (§13.4): `src/cloud/wsd/workspaceImage.test.ts`: the two plugin pins are the
+  catalogue's commits (or both `none`), `versions.env`'s header says where they come from, the three `COPY`s and the
+  exact `RUN` come right after the browser wrappers and the `ENV` right after the `RUN`, nothing else names the two
+  variables, the seed script fetches nothing but one partial fetch per pin (before anything else) and the two adds with
+  `--sparse .claude-plugin`, makes both records of their `sparsePaths` plain before the installs, and the Dockerfile's
+  comment says why; the docs say what the scripts do and no more than was measured.
+  `src/cloud/wsd/claudePluginsSeed.test.ts`: the check's licence classifier (the canonical texts word for word, licence
+  files by name, texts that are neither); the seed script and the check run for real, under bash and node, against local
+  git repositories that mimic both upstreams at a pin and a newer tip (`uploadpack.allowFilter`, so the partial clone
+  really leaves blobs out; an `uploadpack.packObjectsHook` in the runs' global git config keeps every pack they send;
+  Apache-2.0 files, proprietary `LICENSE.txt`s, OFL fonts — one followed by MIT's whole text —, the shadcn archive, the
+  showcase PDF, an unlicensed stub, shared blobs) and a fake `claude` that lays files out as 2.1.287 / 2.1.294 do
+  (`--sparse` a partial cone clone recorded in the registry and the home's declaration, an install refused while they
+  differ; without `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` the plugins' skills only from a home with a registry): the seed-ok
+  line, of each tip only the manifest's folder and the root's files and of each pin only its allowlisted files in any
+  pack of the build (as the control, all of them with plain adds; an add that downloads more stops the build, naming
+  each file), the allowlisted files and blobs, the pins, the left-out skill's empty folder, both `sparsePaths` records
+  made plain (either alone: the install fails), the skeleton, the empty work folder, the escape hatch, and the build's
+  failures with their messages — the licence rule's (a licence file that is neither licence, a file without one, a skill
+  or plugin under another licence than the catalogue's, a frontmatter or a plugin manifest naming another), a catalogue
+  or a pin it cannot use, a failed add or install, a HEAD off its pin, a remote or a promisor setting, an excluded path
+  or blob, a changed or missing file, a cache folder of another name, a left-out skill's folder, the registries and the
+  skeleton's; the session mode against its stub (both sessions, a second one without the plugins' skills named as the
+  skeleton's failure, a hung session and a process that escaped its group killed within the limit and its grace, no
+  credential or Claude Code setting of the runner passed on, the image's `ENV` required, the none line). Opt-in
+  (`HALUGRAPH_TEST_CLAUDE=<claude> HALUGRAPH_TEST_CLAUDE_PLUGINS=1 HALUGRAPH_TEST_CLAUDE_SESSION=1`, Linux;
+  `HALUGRAPH_TEST_CLAUDE_PLUGINS_COMMIT_<MARKETPLACE>` for a pin bump): the real seed script builds the seed from GitHub
+  with the real Claude Code, then both modes of the check pass on it, the sessions in an empty network namespace against
+  the check's stub, never a model, and a session's debug log names no missing skill path.
+  `scripts/deploy-blocks.test.ts`: `release.sh` refuses a build without the catalogue, the seed script or the check, and
+  one `none`, an empty or a short plugin pin, before it copies anything, runs the check after `halugraph init` (a
+  failing check does not end the smoke), requires the ok line for the pins — or the none line when both are `none` —,
+  and stops a smoke container that does not end within `SMOKE_LIMIT`. `templates/claude-plugins.test.ts`: the
+  catalogue's `imagePaths` / `imageExcludes`.
 * *(M7, zip)* **Project archives** (§13.15):
   * **Codec** (`src/cloud/zip/*.test.ts`): the writer's output read for structure by Python's `zipfile`
     (`pythonCommand()`: flags, `create_system`, `external_attr`, methods, `testzip()`) and by our reader, and
@@ -8331,7 +8707,8 @@ Claude Code, Codex and *(OpenCode)* OpenCode login inside a workspace (OpenCode:
 `opencode auth login`; the launcher's hint disappears within ~10 s after, and the next Start passes the prompt), a
 new project from the real haluworld template (cloned from GitHub
 through the workspace's firewall: no remote, its history plus the `.hlg` commit, the first Push asks where), the
-Cloudflare settings.
+Cloudflare settings, *(plugins)* Claude Code's plugins in a new workspace (`/plugin` lists both from the seed, and
+**Errors** shows no plugin error; another official plugin's install stops with "Source path does not exist").
 
 **e2e details.** The cloud fixtures dismiss the first-visit tutorial invitation per user on project pages
 (opt-out `tutorialInvitation: true`); workspaces always get the fake claude / codex / opencode (an e2e workspace
@@ -8379,6 +8756,12 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | *(zip)* The supervisor's first pass over a 200 000-entry project on a cold loop-mounted volume | the check's 95 s (§13.6) | — |
 | *(zip)* A delta-bomb `.zip` imported in a real workspace: `cappedGit` dies, the supervisor, agent and project servers live | §13.15 *History* (`cappedGit`) | — |
 | *(zip)* A browser's `PUT` of a 95 MiB body (HTTP/2 to Cloudflare): does it reach the origin with `Content-Length` or chunked? | §13.15 API step 2: the gateway counts the body either way; the progress text | — |
+| *(plugins)* A new workspace (its home from the skeleton): the first interactive Claude Code session, started by **Start agent**, lists `frontend-design` and the eleven example skills in its first request, from `/opt/claude-plugins/cache/…`; `~/.claude/plugins/` holds no `cache/` or `marketplaces/` after two sessions, online, without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` (a workspace does not set it; every local session did); `/plugin` › Errors shows no plugin error | §13.4 *Claude Code's plugins* (measured locally in `-p` sessions and one offline interactive `/plugin`) | — |
+| *(plugins)* A home made before the seed, as an existing workspace has it (its Claude Code got both marketplaces online by itself, in halugraph's terminals): its first session after the release loads both plugins from the seed and lists the 20 skills, its registry becomes the skeleton's, its earlier clones and copies stay unused | §13.4 *What sessions do* (measured locally, offline, with 2.1.287, on an earlier seed and a home whose marketplaces came from `claude plugin marketplace add`, which also declared them in the home's user settings) | — |
+| *(plugins)* A new workspace's home from `/etc/skel` (a home that holds only `lost+found` counts as empty; before, no home got the skeleton): `ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude` (among others, such as `projects`, `.gitconfig` and `lost+found`); a terminal still starts, and **Start agent** still finds the image's `claude` (a login shell now runs `.profile`); which shell a new tab starts (`echo $0`: the workspace's environment names no `SHELL`, so by §11.2 `/bin/sh -l`, and `.profile` sources `.bashrc` only in bash); a workspace made before the release keeps its home as it was | §13.4 (the first start seeds an empty home) | — |
+| *(plugins)* The seed step of the release build: its time, the size of `/opt/claude-plugins` (1.9 MB, 195 files locally), the two `claude plugins: the add of … downloaded these files of its tip` lines (the manifest and the root's files only) and the `claude plugins: seed ok` line; the image's git (Ubuntu 24.04's 2.43): the pinned clones' sparse checkout fetches the allowlisted blobs, no remote or promisor setting left after `remote remove`, `GIT_NO_LAZY_FETCH` honoured | §13.4 *The step*; the image size row above | — |
+| *(plugins)* The smoke's `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)` as `nobody` on the root-owned seed (git reads the clones through `git config --system` `safe.directory`; locally the seed was read-only but the user's own) | §13.4 *The release smoke* | — |
+| *(plugins)* In a workspace, online: `claude plugin install` of an official plugin from another repository (`figma`) and of a plugin of another marketplace — into `~/.claude/plugins/cache/`, the seed untouched | §13.4 *What a user can install*; docs/user/cloud.md | — |
 
 ### 13.13 Published sites *(M7, publishing — implemented; first deployment pending)*
 

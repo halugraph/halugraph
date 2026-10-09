@@ -23,6 +23,8 @@ ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG OPENCODE_VERSION
 ARG PLAYWRIGHT_VERSION
+ARG CLAUDE_PLUGINS_OFFICIAL_COMMIT
+ARG CLAUDE_AGENT_SKILLS_COMMIT
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -105,6 +107,33 @@ RUN for browser in chromium firefox; do \
     done \
  && chromium --version \
  && firefox --version
+
+# Claude Code's plugins, pinned, in a read-only seed (spec §13.4 (plugins)): /opt/claude-plugins holds the two
+# marketplaces the project template turns plugins on from (templates/claude-plugins-catalog.json) at the commits
+# CLAUDE_PLUGINS_OFFICIAL_COMMIT and CLAUDE_AGENT_SKILLS_COMMIT, as partial, sparse clones of the catalogue's
+# "imagePaths" only (frontend-design; the Apache-2.0 example skills without canvas-design's fonts, theme-factory's
+# showcase PDF and web-artifacts-builder's shadcn archive), with the catalogue's plugins installed into it.
+# claude-plugins-seed.sh builds it with the image's own claude (`claude plugin marketplace add --sparse .claude-plugin`
+# is the only way to the reserved names: of the default branch's tip it downloads only the manifest and the root's
+# files, and the step stops on anything more; the pin's allowlisted files come from a partial fetch of the pin — no
+# proprietary byte is ever downloaded), every call with the step's own DISABLE_AUTOUPDATER=1,
+# CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 and the official autoinstall off, and ends with
+# claude-plugins-check.cjs --seed-only: the build fails on any copied file whose licence is not Apache-2.0 or MIT (but
+# anthropics/skills' .claude-plugin/marketplace.json, which has none and Claude Code needs to register the marketplace:
+# the check's exemption by name, pending the owner's decision), an excluded path or blob, a HEAD off its pin, a cache
+# folder of another name, a left-out skill's empty folder missing.
+# It also gives /etc/skel the seed's registry with "autoUpdate": false, so a new home's first session loads the
+# plugins. Both pins "none": no seed (versions.env), and the ENV stays harmless. The ENV comes after the RUN: the
+# build's own claude must not take the seed it is building for a seed. release.sh's smoke runs the check again, with
+# two real `claude -p` sessions against a local stub.
+COPY templates/claude-plugins-catalog.json /usr/local/share/halugraph/claude-plugins-catalog.json
+COPY deploy/workspace/claude-plugins-check.cjs /usr/local/share/halugraph/claude-plugins-check.cjs
+COPY deploy/workspace/claude-plugins-seed.sh /usr/local/share/halugraph/claude-plugins-seed.sh
+RUN bash /usr/local/share/halugraph/claude-plugins-seed.sh /opt/claude-plugins /etc/skel \
+      /usr/local/share/halugraph/claude-plugins-catalog.json \
+      "$CLAUDE_PLUGINS_OFFICIAL_COMMIT" "$CLAUDE_AGENT_SKILLS_COMMIT"
+ENV CLAUDE_CODE_PLUGIN_SEED_DIR=/opt/claude-plugins \
+    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1
 
 # accounts come from the workspace's run folder (wsd writes them; spec §13.4)
 RUN ln -sf /run/halugraph/passwd /etc/passwd \

@@ -3,12 +3,31 @@
   "marketplaces": {
     "claude-plugins-official": {
       "repository": "anthropics/claude-plugins-official",
-      "commit": "d182ca456ca09d31d139f7d3818d1d333b103cce"
+      "commit": "d182ca456ca09d31d139f7d3818d1d333b103cce",
+      "imagePaths": [".claude-plugin/marketplace.json", "LICENSE", "plugins/frontend-design"]
     },
     "anthropic-agent-skills": {
       "repository": "anthropics/skills",
       "commit": "8a1541c4a3ffa5a20a5a91de0dcf3f0bab1d1ef4",
-      "imageExcludes": ["skills/docx", "skills/pdf", "skills/pptx", "skills/xlsx", "skills/doc-coauthoring"]
+      "imagePaths": [
+        ".claude-plugin/marketplace.json",
+        "skills/algorithmic-art",
+        "skills/brand-guidelines",
+        "skills/canvas-design",
+        "skills/frontend-design",
+        "skills/internal-comms",
+        "skills/mcp-builder",
+        "skills/skill-creator",
+        "skills/slack-gif-creator",
+        "skills/theme-factory",
+        "skills/web-artifacts-builder",
+        "skills/webapp-testing"
+      ],
+      "imageExcludes": [
+        "skills/canvas-design/canvas-fonts",
+        "skills/theme-factory/theme-showcase.pdf",
+        "skills/web-artifacts-builder/scripts/shadcn-components.tar.gz"
+      ]
     }
   },
   "plugins": {

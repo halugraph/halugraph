@@ -79,6 +79,12 @@ Claude Code's `/plugin` → **Errors** names `frontend-design@claude-plugins-off
 * **Blocked by your organisation:** its settings forbid the catalogue.
 * **"Disabled in ~/.claude/settings.json but still loads":** the project turns it on, which beats your own setting.
 * **Your copy from claude.ai is "not loaded":** the project's copy is loaded instead; harmless.
+* **On halugraph.com, document-skills "✘ failed to load"** with *Path not found: …/skills/xlsx*: your workspace has no
+  document skills (their licence allows no copies), so the install brought only a second copy of the example skills.
+  `claude plugin uninstall document-skills@anthropic-agent-skills` removes it
+  ([Plugins and skills in your workspace](cloud.md#plugins-and-skills-in-your-workspace)).
+* **On halugraph.com, "Source path does not exist"** when you install another plugin of the official catalogue: your
+  workspace's copy of that catalogue holds only frontend-design (same link).
 
 To hide a plugin in one project: `claude plugin disable <plugin> --scope local`.
 

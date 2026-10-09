@@ -871,6 +871,10 @@ const VERSIONS_ENV = fs.readFileSync(path.join(REPO, 'deploy', 'workspace', 'ver
 function pinKeys(): string[] {
   return [...VERSIONS_ENV.matchAll(/^([A-Z0-9_]+)=/gm)].map((m) => m[1]);
 }
+/** *(plugins)* versions.env's plugin pin `key`. */
+const pluginPin = (key: string) => new RegExp(`^${key}=(.*)$`, 'm').exec(VERSIONS_ENV)?.[1] ?? '';
+/** *(plugins)* The plugin check's ok line for the repository's pins (deploy/workspace/claude-plugins-check.cjs). */
+const PLUGINS_OK_LINE = `claude plugins: ok (2 plugins, 20 skills @ ${pluginPin('CLAUDE_PLUGINS_OFFICIAL_COMMIT').slice(0, 7)} ${pluginPin('CLAUDE_AGENT_SKILLS_COMMIT').slice(0, 7)})`;
 /** versions.env with every pin filled in (what the operator's step leaves on the host). */
 function filledVersions(): string {
   return VERSIONS_ENV.replace(/^([A-Z0-9_]+)=UNSET$/gm, (_l, key: string) => `${key}=${fakePin(key)}`);
@@ -1192,6 +1196,20 @@ describe('release.sh (static)', () => {
     expect(text).toContain(`echo "$smoke" | grep -qx 'opencode autoupdate: off' \\\n  || die "the image lets OpenCode check for updates: ENV OPENCODE_DISABLE_AUTOUPDATE=1 is missing"`);
   });
 
+  it('(plugins) step 4 of its header names the plugin check and both of its lines; step 1 the two plugin pins', () => {
+    const text = read('release.sh');
+    const header = text
+      .split('\n')
+      .slice(1, text.split('\n').findIndex((l) => l === 'set -eu'))
+      .map((l) => l.replace(/^#\s?/, ''))
+      .join(' ')
+      .replace(/\s+/g, ' ');
+    expect(header).toMatch(/Claude Code's plugin seed passes deploy\/workspace\/claude-plugins-check\.cjs on that project/);
+    expect(header).toContain('"claude plugins: ok …" for versions.env\'s two plugin pins, or "claude plugins: none …" when both are none');
+    expect(header).toMatch(/the two plugin pins both commits or both none/);
+    expect(header).toMatch(/the workspace Dockerfile, \(plugins\) the plugin catalogue, seed script and check, the screenshot script/);
+  });
+
   it('is a POSIX sh script with set -eu before any command, and executable', () => {
     const text = read('release.sh');
     expect(text.startsWith('#!/bin/sh\n')).toBe(true);
@@ -1251,7 +1269,9 @@ const STUBS: Record<string, string> = {
     'if [ "${STUB_CP_FAIL:-}" = og ]; then case "$last" in */og/* | */og) echo "cp $*" >> "$STUB_LOG"; head -c 700 "$1" > "$last" 2>/dev/null; echo "cp: error writing \'$last\': No space left on device" >&2; exit 1 ;; esac; fi',
     'exec /bin/cp "$@"',
   ].join('\n'),
-  timeout: 'echo "timeout $1 $2 $3 $4 $5" >> "$STUB_LOG"; exec /usr/bin/timeout "$@"',
+  // STUB_TIMEOUT_KILL=<s>: timeout's -k grace (30 s in release.sh) that long instead, so a test sees the KILL soon; the
+  // log keeps release.sh's own arguments
+  timeout: 'echo "timeout $1 $2 $3 $4 $5" >> "$STUB_LOG"; if [ -n "${STUB_TIMEOUT_KILL:-}" ] && [ "$1" = -k ]; then shift 2; exec /usr/bin/timeout -k "$STUB_TIMEOUT_KILL" "$@"; fi; exec /usr/bin/timeout "$@"',
   // is-active: what release.sh asks when wsd's socket does not answer (stopped, starting, or stopping); "none": no output
   systemctl: 'echo "systemctl $*" >> "$STUB_LOG"; if [ "$1" = is-active ]; then [ "${STUB_WSD_STATE:-inactive}" = none ] || echo "${STUB_WSD_STATE:-inactive}"; [ "${STUB_WSD_STATE:-inactive}" = active ]; fi',
   sleep: 'exit 0',
@@ -1284,8 +1304,11 @@ const STUBS: Record<string, string> = {
     // dash and bash); the wrappers' --version lines as Playwright 1.63's x64 browsers print them (Chrome
     // for Testing ends its line with a space; arm64 has Playwright's own Chromium build: "Chromium 153.0.8010.12")
     // (OpenCode) its version as `echo "opencode $(opencode --version)"` prints it, and its update check as the smoke reads
-  // OPENCODE_DISABLE_AUTOUPDATE (an empty value: the line missing)
-  '  run) printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\n%s\\n%s\\nVersion 1.63.0\\n%s\\n%s\\n%b\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_OPENCODE-opencode 1.18.34}" "${STUB_SMOKE_OPENCODE_UPDATE-opencode autoupdate: off}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_CHROMIUM-Google Chrome for Testing 153.0.8010.12 }" "${STUB_SMOKE_FIREFOX-Mozilla Firefox 155.0}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
+    // OPENCODE_DISABLE_AUTOUPDATE (an empty value: the line missing); (plugins) the plugin check's lines
+    // (STUB_SMOKE_PLUGINS, through %b: run() gives the ok line for the repository's pins)
+    // STUB_SMOKE_HANG=1: a smoke container that never ends (busy until the host's timeout ends it; bounded at 60 s);
+    // =term: one that also ignores the SIGTERM (only timeout's KILL ends it)
+  '  run) if [ -n "${STUB_SMOKE_HANG:-}" ]; then [ "$STUB_SMOKE_HANG" != term ] || trap "" TERM; t=$(/bin/date +%s); while [ $(($(/bin/date +%s) - t)) -lt 60 ]; do :; done; exit 0; fi; printf "halugraph %s\\nv22.20.0\\ngit version 2.43.0\\n2.1.0 (Claude Code)\\ncodex-cli 0.50.0\\n%s\\n%s\\n%s\\n%b\\nVersion 1.63.0\\n%s\\n%s\\n%b\\n" "${STUB_SMOKE_VERSION:-0.1.0}" "${STUB_SMOKE_OPENCODE-opencode 1.18.34}" "${STUB_SMOKE_OPENCODE_UPDATE-opencode autoupdate: off}" "${STUB_SMOKE_PROJECT-project: created}" "${STUB_SMOKE_PLUGINS-}" "${STUB_SMOKE_CHROMIUM-Google Chrome for Testing 153.0.8010.12 }" "${STUB_SMOKE_FIREFOX-Mozilla Firefox 155.0}" "${STUB_SMOKE_BROWSERS-playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok}"; exit "${STUB_RUN_EXIT:-0}" ;;',
     '  image) exit "${STUB_IMAGE_EXIT:-0}" ;;',
     'esac',
   ].join('\n'),
@@ -1430,11 +1453,14 @@ async function stubbed(): Promise<Stubbed> {
     .replace('NODE=/usr/bin/node', `NODE='${process.execPath}'`)
     // the screenshot step's host time limits (spec §13.14: 300 s / 180 s), 3 s here
     .replace('OG_LIMIT_1=300', 'OG_LIMIT_1=3')
-    .replace('OG_LIMIT_2=180', 'OG_LIMIT_2=3');
+    .replace('OG_LIMIT_2=180', 'OG_LIMIT_2=3')
+    // the smoke container's host time limit (900 s on ornio), 3 s here
+    .replace('SMOKE_LIMIT=900', 'SMOKE_LIMIT=3');
   expect(text).not.toContain('/opt/halugraph/releases\n');
   expect(text).not.toContain('/run/halugraph-wsd/admin.sock\n');
   expect(text).not.toContain('NODE=/usr/bin/node\n');
   expect(text).not.toMatch(/^OG_LIMIT_[12]=(?!3$)/m);
+  expect(text).not.toMatch(/^SMOKE_LIMIT=(?!3$)/m);
   await fsp.mkdir(path.join(host, 'run'));
   await fsp.writeFile(script, text, { mode: 0o755 });
   // a build as `npm run build` + the copy of step 5 leave it
@@ -1452,6 +1478,10 @@ async function stubbed(): Promise<Stubbed> {
     'deploy/workspace/Dockerfile': 'FROM scratch\n',
     'deploy/workspace/versions.env': filledVersions(),
     'deploy/workspace/og-shot.mjs': '// the screenshot script (mounted read-only into the screenshot container)\n',
+    // *(plugins)* the Dockerfile's COPYs of the plugin seed step (spec §13.4)
+    'templates/claude-plugins-catalog.json': '{}\n',
+    'deploy/workspace/claude-plugins-seed.sh': '#!/usr/bin/env bash\n',
+    'deploy/workspace/claude-plugins-check.cjs': '#!/usr/bin/env node\n',
     'deploy/ornio/release.sh': '#!/bin/sh\n',
     // *(installers)* `npm run package` + `npm run sign-release` (spec §14.9): the manifest, its signature, the five files
     ...STUB_DOWNLOADS,
@@ -1486,6 +1516,7 @@ async function stubbed(): Promise<Stubbed> {
             STUB_OG_DIR: og,
             STUB_OG_PNG_1: path.join(og, 'shot-1.png'),
             STUB_OG_PNG_2: path.join(og, 'shot-2.png'),
+            STUB_SMOKE_PLUGINS: PLUGINS_OK_LINE,
             ...env,
           },
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -1768,6 +1799,188 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(broken.lines).toContain('opencode ');
     expect(broken.lines).toContain('project: created');
     expect(broken.lines).toContain('playwright webkit: ok');
+  });
+
+  // (plugins) Claude Code's plugin seed (spec §13.4): the smoke runs deploy/workspace/claude-plugins-check.cjs on the
+  // project halugraph init made, in the same nobody / --network none / --read-only container; a failing check does not
+  // end the smoke (its lines join the output, 2>&1), release.sh's own grep names it afterwards
+  it('(plugins) the smoke\'s script runs the plugin check on the new project after halugraph init, its lines in the output; a failing check does not end the smoke', async () => {
+    const text = read('release.sh');
+    const m = /"\$candidate" sh -c '([^']*)'\)/.exec(text);
+    expect(m, 'the smoke container\'s sh -c script').not.toBeNull();
+    expect(m![1]).toContain('&& echo "project: created" && { node /usr/local/share/halugraph/claude-plugins-check.cjs --project /tmp/smoke-project 2>&1 || true; } && playwright --version &&');
+    // the same locked-down container as every other smoke line
+    expect(text).toContain('smoke=$(timeout -k 30 "$SMOKE_LIMIT" docker run --rm --name "$smoke_container" --runtime runc --init --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \\\n  --user 65534:65534 --cap-drop ALL');
+    const dir = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-smoke-plugins-')));
+    tmpDirs.push(dir);
+    const bin = path.join(dir, 'bin');
+    await fsp.mkdir(bin);
+    const project = path.join(dir, 'smoke-project');
+    const fakes: Record<string, string> = {
+      halugraph: 'case "$1" in --version) echo "halugraph 0.1.0" ;; init) mkdir -p "$2" && : > "$2/.hlg" ;; esac',
+      node: 'echo v22.23.3',
+      git: 'echo "git version 2.43.0"',
+      claude: 'echo "2.1.287 (Claude Code)"',
+      codex: 'echo "codex-cli 0.160.0"',
+      opencode: 'echo 1.18.34',
+      playwright: 'echo "Version 1.63.0"',
+      chromium: 'echo "Chromium 153.0.8010.12"',
+      firefox: 'echo "Mozilla Firefox 155.0"',
+      'playwright-check': 'printf "playwright chromium: ok\\nplaywright firefox: ok\\nplaywright webkit: ok\\n"',
+      // the check: it finds the project halugraph init made, then does what FAKE_PLUGINS_CHECK says
+      'plugins-check': `[ "$1" = --project ] && [ -f "$2/.hlg" ] || { echo "plugins-check: no project at $2" >&2; exit 9; }\neval "$FAKE_PLUGINS_CHECK"`,
+    };
+    for (const [name, body] of Object.entries(fakes)) await fsp.writeFile(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const script = m![1]
+      .replaceAll('/tmp/smoke-project', project)
+      .replace('node /usr/local/share/halugraph/playwright-check.cjs', 'playwright-check')
+      .replace('node /usr/local/share/halugraph/claude-plugins-check.cjs', 'plugins-check');
+    const smoke = (check: string) => {
+      const r = spawnSync('/bin/sh', ['-c', script], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, OPENCODE_DISABLE_AUTOUPDATE: '1', FAKE_PLUGINS_CHECK: check } });
+      fs.rmSync(project, { recursive: true, force: true });
+      return { code: r.status, lines: r.stdout.split('\n'), stderr: r.stderr };
+    };
+    const good = smoke(`echo "${PLUGINS_OK_LINE}"`);
+    expect(good.code, good.stderr).toBe(0);
+    expect(good.lines.indexOf(PLUGINS_OK_LINE)).toBe(good.lines.indexOf('project: created') + 1);
+    expect(good.lines).toContain('playwright webkit: ok');
+    // a failing check: its line on stderr joins the smoke's output (2>&1), and the smoke goes on to its end
+    const failed = smoke('echo "claude-plugins-check: the session does not list the skill example-skills:webapp-testing" >&2; exit 1');
+    expect(failed.code).toBe(0);
+    expect(failed.lines).toContain('claude-plugins-check: the session does not list the skill example-skills:webapp-testing');
+    expect(failed.lines).not.toContain(PLUGINS_OK_LINE);
+    expect(failed.lines).toContain('playwright webkit: ok');
+  });
+
+  it('(plugins) requires the plugin check\'s ok line for versions.env\'s two plugin pins: a failed check, no line, another pin, the none line or the build\'s seed-ok line stop the release', async () => {
+    const s = await stubbed();
+    const opt = path.join(s.root, 'host', 'opt');
+    const failure = 'claude-plugins-check: the session does not list the skill example-skills:webapp-testing';
+    for (const [label, line] of [
+      ['a failed check', failure],
+      ['no line', ''],
+      ['another official pin', PLUGINS_OK_LINE.replace(/@ [0-9a-f]{7} /, '@ 0000000 ')],
+      ['another skills pin', PLUGINS_OK_LINE.replace(/ [0-9a-f]{7}\)$/, ' 0000000)')],
+      ['the none line', 'claude plugins: none (no seed), 8 skills'],
+      ['the build\'s line', PLUGINS_OK_LINE.replace('claude plugins: ok', 'claude plugins: seed ok')],
+      ['a line inside text', `x ${PLUGINS_OK_LINE}`],
+    ] as const) {
+      const r = await s.run([s.build], { STUB_SMOKE_PLUGINS: line });
+      expect(r.code, label).toBe(1);
+      expect(r.out, label).toContain("release: the image's Claude Code plugins do not load from its seed (deploy/workspace/claude-plugins-check.cjs: see its lines in the smoke's output)");
+      if (label === 'a failed check') expect(r.out).toContain(`release: smoke: ${failure}\n`);
+    }
+    expect(fs.existsSync(path.join(opt, 'current'))).toBe(false);
+    expect(fs.existsSync(path.join(opt, 'releases', '0.1.0-abc1234'))).toBe(false);
+    expect(s.calls().filter((c) => c.startsWith('docker tag'))).toEqual([]);
+    // the check passed: its line in the smoke's output, and the release goes on
+    const ok = await s.run([s.build]);
+    expect(ok.code, ok.out).toBe(0);
+    expect(ok.out).toContain(`release: smoke: ${PLUGINS_OK_LINE}\n`);
+    expect(PLUGINS_OK_LINE).toBe('claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)');
+  });
+
+  it('(plugins) a build without the plugin catalogue, the seed script or the check is refused in step 1, before docker or systemctl (the Dockerfile COPYs them)', async () => {
+    const s = await stubbed();
+    for (const f of ['templates/claude-plugins-catalog.json', 'deploy/workspace/claude-plugins-seed.sh', 'deploy/workspace/claude-plugins-check.cjs']) {
+      const file = path.join(s.build, f);
+      const body = await fsp.readFile(file);
+      await fsp.rm(file);
+      const r = await s.run([s.build]);
+      expect(r.code, f).toBe(1);
+      expect(r.out, f).toContain(`release: ${file} is missing — run npm run build and copy bin dist deploy templates package.json`);
+      expect(s.calls().filter((c) => /^(docker|systemctl|chown)/.test(c)), f).toEqual([]);
+      await fsp.writeFile(file, body);
+    }
+    expect((await s.run([s.build])).code).toBe(0);
+  });
+
+  it('(plugins) both plugin pins "none": the smoke must report no seed instead; one "none" alone, an empty or a short pin stops before anything is copied or built', async () => {
+    const s = await stubbed();
+    const versions = path.join(s.build, 'deploy', 'workspace', 'versions.env');
+    const releases = path.join(s.root, 'host', 'opt', 'releases');
+    const pin = (text: string, key: string, value: string) => text.replace(new RegExp(`^${key}=.*$`, 'm'), `${key}=${value}`);
+    for (const [label, text] of [
+      ['official none', pin(filledVersions(), 'CLAUDE_PLUGINS_OFFICIAL_COMMIT', 'none')],
+      ['skills none', pin(filledVersions(), 'CLAUDE_AGENT_SKILLS_COMMIT', 'none')],
+      ['short', pin(filledVersions(), 'CLAUDE_AGENT_SKILLS_COMMIT', '8a1541c')],
+      ['missing', filledVersions().replace(/^CLAUDE_AGENT_SKILLS_COMMIT=.*\n/m, '')],
+    ] as const) {
+      await fsp.writeFile(versions, text);
+      const r = await s.run([s.build]);
+      expect(r.code, label).toBe(1);
+      expect(r.out, label).toMatch(/release: CLAUDE_PLUGINS_OFFICIAL_COMMIT \([^)]*\) and CLAUDE_AGENT_SKILLS_COMMIT \([^)]*\) in .*versions\.env must both be commits \(40 hex\) or both none \(an image without Claude Code's plugin seed\)/);
+    }
+    expect(s.calls().filter((c) => /^(docker|systemctl|chown)/.test(c))).toEqual([]);
+    expect(fs.existsSync(releases) ? fs.readdirSync(releases) : []).toEqual([]);
+    // both none: the build gets them as they are; the smoke must print the check's none line (the ok line is wrong now)
+    await fsp.writeFile(versions, pin(pin(filledVersions(), 'CLAUDE_PLUGINS_OFFICIAL_COMMIT', 'none'), 'CLAUDE_AGENT_SKILLS_COMMIT', 'none'));
+    const withOk = await s.run([s.build]);
+    expect(withOk.code).toBe(1);
+    expect(withOk.out).toContain('release: the image\'s Claude Code plugin check did not report "claude plugins: none (no seed), <n> skills" (versions.env\'s plugin pins are none; deploy/workspace/claude-plugins-check.cjs: see its lines in the smoke\'s output)');
+    const none = await s.run([s.build], { STUB_SMOKE_PLUGINS: 'claude plugins: none (no seed), 8 skills' });
+    expect(none.code, none.out).toBe(0);
+    expect(s.calls().find((c) => c.startsWith('docker build'))).toContain('--build-arg CLAUDE_PLUGINS_OFFICIAL_COMMIT=none --build-arg CLAUDE_AGENT_SKILLS_COMMIT=none');
+    expect(none.out).toContain('release: smoke: claude plugins: none (no seed), 8 skills\n');
+  });
+
+  // a smoke that never ends (one hung `claude -p` of the plugin check, a browser that does not start) must not stall
+  // the release with a .partial copy left: the smoke container runs like the screenshot's, named, with --init, under a
+  // host time limit, removed by name before and after
+  it('the smoke container runs under a host time limit (SMOKE_LIMIT, 900 s), named, with --init, removed by name before and after; one that does not end is stopped and the release dies naming the limit', async () => {
+    const s = await stubbed();
+    const text = read('release.sh');
+    expect(text).toMatch(/^SMOKE_LIMIT=900$/m);
+    const releases = path.join(s.root, 'host', 'opt', 'releases');
+    // a smoke that hangs: stopped at the limit, the release dies (no release, no tag, no current; its .partial copy is
+    // what a rerun removes, as after any failed smoke), the container removed by name
+    const t0 = Date.now();
+    const hung = await s.run([s.build], { STUB_SMOKE_HANG: '1' });
+    expect(Date.now() - t0, 'the host limit ended it (the stub would run 60 s)').toBeLessThan(45_000);
+    expect(hung.code).toBe(1);
+    expect(hung.out).toContain('release: the smoke container did not end within 3 s (stopped):');
+    let calls = s.calls();
+    const hungRun = calls.findIndex((c) => c.startsWith('docker run'));
+    const hungName = /--name (hlg-smoke-\d+) /.exec(calls[hungRun])![1];
+    expect(calls.slice(hungRun + 1)).toContain(`docker rm -f ${hungName}`);
+    expect(calls.filter((c) => c.startsWith('docker tag'))).toEqual([]);
+    expect(fs.readdirSync(releases).filter((d) => !d.startsWith('.'))).toEqual([]);
+    expect(fs.existsSync(path.join(s.root, 'host', 'opt', 'current'))).toBe(false);
+    // a rerun whose smoke ends: the same container, as the screenshot's run
+    const before = calls.length;
+    const ok = await s.run([s.build]);
+    expect(ok.code, ok.out).toBe(0);
+    calls = s.calls().slice(before);
+    const run = calls.findIndex((c) => c.startsWith('docker run'));
+    const name = /--name (hlg-smoke-\d+) /.exec(calls[run])?.[1];
+    expect(name, calls[run]).toBeDefined();
+    expect(calls[run]).toMatch(/^docker run --rm --name hlg-smoke-\d+ --runtime runc --init --network none --read-only /);
+    expect(calls[run - 2]).toBe(`docker rm -f ${name}`);
+    expect(calls[run - 1]).toBe('timeout -k 30 3 docker run'); // the host's limit (3 s here, 900 s on ornio)
+    expect(calls[run + 1]).toBe(`docker rm -f ${name}`);
+  });
+
+  // timeout exits 137, not 124, when it had to send the KILL: a smoke that ignored the SIGTERM ran out its limit too. A
+  // container that died of a SIGKILL before the limit (out of memory: docker run passes its 137 on) is a failed smoke
+  it('a smoke container that ignores the host\'s SIGTERM is killed after timeout\'s grace (137): the release dies naming the limit; a 137 before the limit is a failed smoke', async () => {
+    const s = await stubbed();
+    // the grace 1 s here (30 s in release.sh; the log keeps release.sh's -k 30)
+    const t0 = Date.now();
+    const killed = await s.run([s.build], { STUB_SMOKE_HANG: 'term', STUB_TIMEOUT_KILL: '1' });
+    expect(Date.now() - t0, 'timeout\'s KILL ended it (the stub would run 60 s)').toBeLessThan(45_000);
+    expect(killed.code).toBe(1);
+    expect(killed.out).toContain('release: the smoke container did not end within 3 s (stopped):');
+    expect(killed.out).not.toContain('release: the smoke container failed:');
+    const calls = s.calls();
+    const run = calls.findIndex((c) => c.startsWith('docker run'));
+    expect(calls[run - 1]).toBe('timeout -k 30 3 docker run');
+    expect(calls.slice(run + 1)).toContain(`docker rm -f ${/--name (hlg-smoke-\d+) /.exec(calls[run])![1]}`);
+    expect(calls.filter((c) => c.startsWith('docker tag'))).toEqual([]);
+    // the kernel's KILL within the limit: no word of the limit
+    const oom = await s.run([s.build], { STUB_RUN_EXIT: '137' });
+    expect(oom.code).toBe(1);
+    expect(oom.out).toContain('release: the smoke container failed:');
+    expect(oom.out).not.toContain('did not end within');
   });
 
   it('an UNSET, missing or odd pin stops before anything is copied or built — and names the runbook step', async () => {
