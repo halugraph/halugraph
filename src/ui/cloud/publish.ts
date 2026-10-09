@@ -13,8 +13,9 @@
  *   the dialog and in a progress toast that keeps polling when the dialog is closed; the result is the toast
  *   "Published <slug> at <url>" (**Open**, **Copy link**) or the failure's message and hint (**Restart workspace** on
  *   `outdated`, **Rotate preview link** on `preview-link`); a 404 on the poll means the gateway restarted;
- * - {@link unpublishSite} (confirmed first), {@link setDefaultSite} (applied at once, errors inline),
- *   {@link rotatePreviewLink} (the existing rotate route, confirmed first).
+ * - {@link unpublishSite} (confirmed first; *(featured, spec §13.16)* a featured work's confirmation adds
+ *   `FEATURED_TEXT.unpublish`: it leaves the Featured page for good), {@link setDefaultSite} (applied at once, errors
+ *   inline), {@link rotatePreviewLink} (the existing rotate route, confirmed first).
  *
  * `refreshMe()` runs after every publish, unpublish or default change. After the session ended every flow refuses
  * (`refuseAfterSessionEnd`).
@@ -23,6 +24,7 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 import type { CloudMeResponse, CloudProject, CloudPublishInfo, CloudSite, PublishProblemCode } from '../../shared/cloudApi';
 import { compareCompileIdTexts, isCompileIdText } from '../../shared/compileIds';
+import { FEATURED_TEXT } from '../../shared/featured';
 import type { CompileRecord } from '../../shared/types';
 import { isHostedPage, ApiRequestError } from '../api/client';
 import { copyText } from '../components/CopyButton';
@@ -442,9 +444,11 @@ export async function unpublishSite(deps: PublishDeps = {}): Promise<void> {
   const site = view?.site;
   if (!view || !site) return;
   const url = site.url ?? view.address ?? '';
+  // (featured, spec §13.16) PUBLISH_TEXT is unchanged: the Featured works sentence is FEATURED_TEXT's, as on the dashboard
+  const featured = site.featured ? ` ${FEATURED_TEXT.unpublish(view.info.domain)}` : '';
   const res = await showDialog({
     title: PUBLISH_TEXT.unpublishTitle(view.slug),
-    markdown: PUBLISH_TEXT.unpublishBody(mdInlineCode(url)),
+    markdown: `${PUBLISH_TEXT.unpublishBody(mdInlineCode(url))}${featured}`,
     actions: [PUBLISH_TEXT.cancel, PUBLISH_TEXT.unpublishAction],
   });
   if (res.action !== PUBLISH_TEXT.unpublishAction || refuseAfterSessionEnd()) return;

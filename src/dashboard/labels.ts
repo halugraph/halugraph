@@ -1,7 +1,8 @@
 /**
  * The dashboard's words that the user guide quotes (`docs/user/cloud.md`): button labels, menu items, card titles and
- * the push target picker's steps. The components use these constants, and `src/ui/panels/docs/cloud.test.ts` checks
- * that the guide quotes each one word for word — rename one here and that test fails until the guide follows. Pure.
+ * the push target picker's steps; *(featured)* the Artist profile card's fields and the Featured works card's buttons.
+ * The components use these constants, and `src/ui/panels/docs/cloud.test.ts` checks that the guide quotes each one word
+ * for word — rename one here and that test fails until the guide follows. Pure.
  */
 
 export const DASH_LABELS = {
@@ -70,6 +71,19 @@ export const DASH_LABELS = {
   publishedSites: 'Published sites',
   blockPublishing: 'Block publishing',
   unblockPublishing: 'Unblock',
+  // (featured, spec §13.16) the Artist profile card, the admin page's Featured works card and its pin buttons
+  artistProfile: 'Artist profile',
+  artistName: 'Artist name',
+  homepage: 'Homepage',
+  noFeature: "Don't feature my works",
+  featuredWorks: 'Featured works',
+  pin: 'Pin',
+  unpin: 'Unpin',
+  approve: 'Approve',
+  moveUp: 'Move up',
+  moveDown: 'Move down',
+  moveTo: 'Move to…',
+  makeHero: 'Make hero',
 } as const;
 
 /** The push target picker's steps (spec §13.8 "Target"), in order. */

@@ -1,5 +1,5 @@
 import { CLOUD_ROUTES, type ZIP_ROUTE_KEYS } from '../shared/cloudApi';
-import { CloudApiError, createCloudApi, routeRequest } from './api';
+import { CloudApiError, adminCardPictureUrl, createCloudApi, routeRequest } from './api';
 
 interface Recorded {
   url: string;
@@ -254,16 +254,25 @@ describe('createCloudApi', () => {
     // (M7, zip; spec §13.15) the Download .zip dialog's check and mint
     await api.downloadCheck('s');
     await api.download('s', true);
+    // (featured, spec §13.16) the artist profile, and the admin's pins
+    await api.setArtist({ noFeature: false });
+    await api.adminPinSite(1, 'p', { at: 1 });
+    await api.adminUnpinSite(1, 'p');
     // previewHandoff (spec §13.7 Preview access): the project UI's Preview panel completes a hand-off for its own
     // frame (src/ui/cloud/client.ts); the dashboard never does.
     // (M7, zip; spec §13.15) downloadFile is a navigation and uploadZip an XHR with progress (uploadZip.ts): never this
     // fetch.
-    const notFetched: readonly string[] = ['previewHandoff', 'downloadFile', 'uploadZip'] satisfies readonly ('previewHandoff' | (typeof ZIP_ROUTE_KEYS)[number])[];
+    // (featured) adminSiteCardPicture is a thumbnail's <img src> (adminCardPictureUrl): the browser loads it, never this
+    // fetch.
+    const notFetched: readonly string[] = ['previewHandoff', 'downloadFile', 'uploadZip', 'adminSiteCardPicture'] satisfies readonly ('previewHandoff' | 'adminSiteCardPicture' | (typeof ZIP_ROUTE_KEYS)[number])[];
     const expected = Object.keys(CLOUD_ROUTES).filter((k) => !notFetched.includes(k)).map((k) => {
       const r = routeRequest(k as keyof typeof CLOUD_ROUTES, { slug: 's', id: '1', project: 'p', token: 't' });
       return `${r.method} ${r.path}`;
     });
     expect([...seen].sort()).toEqual(expected.sort());
+    const picture = routeRequest('adminSiteCardPicture', { id: '1', project: 'p' });
+    expect(picture.method).toBe('GET');
+    expect(adminCardPictureUrl(1, 'p')).toBe(picture.path);
   });
 });
 
@@ -341,6 +350,92 @@ describe('publishing routes (spec §13.13 API)', () => {
     await expect(api.publishSite('s', { compile: 'latest' })).rejects.toMatchObject({ status: 403, code: 'publish-blocked', hint: blocked });
     await expect(api.setDefaultSite('p')).rejects.toMatchObject({ status: 409, code: 'too-many-sites' });
     await expect(api.adminSites()).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+/** *(featured, spec §13.16 API)* The artist profile (a user route) and the admin's pins; the thumbnail's address. */
+describe('Featured works routes (spec §13.16 API)', () => {
+  const publish = { domain: 'halugraph.cc', siteUrl: 'https://alice.halugraph.cc/', maxSites: 10, maxSiteBytes: 1, maxSiteFiles: 1, usedBytes: 0, sites: [], artist: { shownName: 'Alice', noFeature: true } };
+  const adminSites = { sites: [], blocks: [], totalBytes: 0, quarantinedBytes: 0, diskFreeBytes: null, diskFreeInodes: null, storage: 'ok', featured: { url: 'https://halugraph.cc/', max: 50, live: false, storage: 'ok', waiting: 0, pins: [] } };
+  const answering = () => fakeFetch((r) => (r.url.startsWith('/_/api/admin/') ? json(200, adminSites) : json(200, { publish })));
+
+  it('sends each method and body as CLOUD_ROUTES says: only the keys given, null to clear, ids URL-encoded', async () => {
+    const f = answering();
+    const api = createCloudApi({ fetch: f.fn });
+    expect(await api.setArtist({ artistName: 'Ann Lee ✨', homepage: 'https://ann.example/' })).toEqual(publish);
+    expect(await api.setArtist({ artistName: null })).toEqual(publish);
+    expect(await api.setArtist({ homepage: null, noFeature: true })).toEqual(publish);
+    expect(await api.setArtist({})).toEqual(publish);
+    expect(await api.adminPinSite(1002, 'b0b000000001', {})).toEqual(adminSites);
+    expect(await api.adminPinSite(1002, 'b0b000000001', { build: '20261002-101500' })).toEqual(adminSites);
+    expect(await api.adminPinSite(1002, 'b0b000000001', { approve: true, build: '20261002-101500' })).toEqual(adminSites);
+    expect(await api.adminPinSite(1002, 'a/b', { at: 3 })).toEqual(adminSites);
+    expect(await api.adminPinSite(1002, 'b0b000000001', { at: 1, build: '20261002-101500' })).toEqual(adminSites);
+    expect(await api.adminUnpinSite(1002, 'b0b000000001')).toEqual(adminSites);
+    expect(f.calls.map((c) => `${c.method} ${c.url} ${c.body ?? ''}`)).toEqual([
+      'POST /_/api/artist {"artistName":"Ann Lee ✨","homepage":"https://ann.example/"}',
+      'POST /_/api/artist {"artistName":null}',
+      'POST /_/api/artist {"homepage":null,"noFeature":true}',
+      'POST /_/api/artist {}',
+      'POST /_/api/admin/users/1002/sites/b0b000000001/pin {}',
+      'POST /_/api/admin/users/1002/sites/b0b000000001/pin {"build":"20261002-101500"}',
+      'POST /_/api/admin/users/1002/sites/b0b000000001/pin {"approve":true,"build":"20261002-101500"}',
+      'POST /_/api/admin/users/1002/sites/a%2Fb/pin {"at":3}',
+      'POST /_/api/admin/users/1002/sites/b0b000000001/pin {"at":1,"build":"20261002-101500"}',
+      'POST /_/api/admin/users/1002/sites/b0b000000001/unpin {}',
+    ]);
+    for (const c of f.calls) expect(c.headers['content-type']).toBe('application/json');
+  });
+
+  it('sends only the keys of the contract (the gateway refuses unknown ones): no undefined, no approve but true, no stray key', async () => {
+    const f = answering();
+    const api = createCloudApi({ fetch: f.fn });
+    await api.setArtist({ artistName: undefined, homepage: 'https://a.example/', noFeature: undefined, shownName: 'x' } as never);
+    await api.setArtist({ noFeature: 'yes' } as never);
+    await api.adminPinSite(1, 'p', { at: undefined, approve: false, build: undefined, extra: 1 } as never);
+    await api.adminPinSite(1, 'p', { at: '2', build: 7 } as never);
+    expect(f.calls.map((c) => c.body)).toEqual(['{"homepage":"https://a.example/"}', '{}', '{}', '{}']);
+  });
+
+  it('refuses an answer of the wrong shape (no publish, no sites)', async () => {
+    const api = createCloudApi({ fetch: fakeFetch(() => json(200, { ok: true })).fn });
+    await expect(api.setArtist({ noFeature: true })).rejects.toThrow(/unexpected answer/);
+    await expect(api.adminPinSite(1, 'p', { at: 1 })).rejects.toThrow(/unexpected answer/);
+    await expect(api.adminUnpinSite(1, 'p')).rejects.toThrow(/unexpected answer/);
+  });
+
+  it("keeps the gateway's refusal: code, message, hint (400 bad-request, 409 build-changed / feature-opt-out / too-many-pins, 503 featured-unavailable, 404 off)", async () => {
+    const answers: Record<string, Response> = {};
+    const f = fakeFetch((r) => answers[r.url] ?? json(404, { error: 'not found' }));
+    const api = createCloudApi({ fetch: f.fn });
+    answers['/_/api/artist'] = json(400, { error: 'that artist name cannot be used', hint: 'this name is reserved: it looks like halugraph or its staff', code: 'bad-request' });
+    await expect(api.setArtist({ artistName: 'Security Team' })).rejects.toMatchObject({ status: 400, code: 'bad-request', hint: 'this name is reserved: it looks like halugraph or its staff' });
+    for (const [status, code, error] of [
+      [409, 'build-changed', 'bob/drum-kit was republished since this page loaded — look at the new build first'],
+      [409, 'feature-opt-out', 'bob asked not to feature their works'],
+      [409, 'too-many-pins', '50 works are pinned — the most is 50; unpin one first'],
+      [503, 'featured-unavailable', 'featured.json is damaged'],
+    ] as const) {
+      answers['/_/api/admin/users/1/sites/p/pin'] = json(status, { error, code });
+      await expect(api.adminPinSite(1, 'p', { build: '20261002-101500' })).rejects.toMatchObject({ status, code, message: error });
+    }
+    await expect(api.adminUnpinSite(1, 'p')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("adminCardPictureUrl is the card-picture route's path, ids URL-encoded (an <img src> on the public host)", () => {
+    expect(adminCardPictureUrl(1002, 'b0b000000001')).toBe('/_/api/admin/users/1002/sites/b0b000000001/card-picture');
+    expect(adminCardPictureUrl(7, 'a/b?c')).toBe('/_/api/admin/users/7/sites/a%2Fb%3Fc/card-picture');
+  });
+
+  it('adminCardPictureUrl names the build it shows: a new build is a new address, so the browser never reuses the old picture', () => {
+    // browsers reuse an image already in the document for the same address, whatever its no-store (R4-1)
+    expect(adminCardPictureUrl(1002, 'b0b000000001', '20261001-101500')).toBe('/_/api/admin/users/1002/sites/b0b000000001/card-picture?build=20261001-101500');
+    expect(adminCardPictureUrl(1002, 'b0b000000001', '20261009-120000')).not.toBe(adminCardPictureUrl(1002, 'b0b000000001', '20261001-101500'));
+    // never a raw character in the query
+    expect(adminCardPictureUrl(7, 'p', 'a&b c#d')).toBe('/_/api/admin/users/7/sites/p/card-picture?build=a%26b%20c%23d');
+    // no build known: the plain route
+    expect(adminCardPictureUrl(7, 'p', undefined)).toBe('/_/api/admin/users/7/sites/p/card-picture');
+    expect(adminCardPictureUrl(7, 'p', '')).toBe('/_/api/admin/users/7/sites/p/card-picture');
   });
 });
 

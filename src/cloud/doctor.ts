@@ -47,18 +47,28 @@
  * *(spec §13.13)* Published sites, each skipped with "publish_domain unset" while publishing is off:
  * * `publish-config` — "publishing on <d>: access, N users may publish (ACL entries the access lets publish whose login
  *   can be a host), M sites, X MB"; warns with `access: everyone` (until <d> is on the Public Suffix List in stable
- *   browsers every user's site is one site — expected on ornio by the host owner's decision) and for GitHub ACL entries
+ *   browsers every user's site is one site — expected on ornio by the host owner's decision; *(featured)* while
+ *   `featured.json` holds pins it adds that the Featured page shows works under <d> itself) and for GitHub ACL entries
  *   without `id` (a GitHub rename picks the host);
  * * `tls-publish` — `origin-<d>.pem` names `<d>` and `*.<d>`, expiry as the other certificates;
  * * `aop-publish` — a handshake to `<d>` without the client certificate fails (AOP) or gets Apache's 403 (the ranges
  *   variant), **and** the certificate presented is `origin-<d>.pem` (`tlsPeer` returns its fingerprint: the
  *   `default-ssl` catch-all answering for `<d>` fails — checked first, so a catch-all that answers is named as the
  *   cause, not a missing `SSLVerifyClient`); a handshake that ended before any certificate warns;
- * * `e2e-publish-apex` — `GET https://<d>/` → 302 to `<public_url>/` with `cf-ray`;
+ * * `e2e-publish-apex` — `GET https://<d>/`, no redirects followed, `cf-ray` on every answer. *(featured, spec §13.16)*
+ *   Either a **302** to `<public_url>/` — a warning when `featured.json` holds pins and `publishing.max_featured` is
+ *   not 0 ("N pins, none shown"); or a **200**, the Featured page: `text/html`, `cache-control: no-cache`, an ETag,
+ *   `clear-site-data: "cookies"`, a CSP with `frame-src` whose `script-src` is exactly the hashes of the page's
+ *   executable inline scripts (`inlineScripts`: never the `application/ld+json` block's — workspace text),
+ *   `x-frame-options: DENY`, no `set-cookie` or `x-robots-tag`, no `/cdn-cgi/` in the body, never a Cloudflare `HIT`,
+ *   and pins in `featured.json`; its first `/_/featured/` picture fetched twice (200 `image/*`, never a `HIT`); or a
+ *   **503**, a warning (the gateway can't tell which works to show: the site storage or the ACL). And
+ *   `GET https://www.<d>/` → 302 to `<public_url>/`;
  * * `e2e-publish-site` — `GET https://doctor.<d>/hlg-cache-probe.js` twice: 200, `cache-control: no-cache` exactly, the
  *   same ETag, never `cf-cache-status: HIT`, `cf-ray`, no `set-cookie`, `nosniff`;
  * * `sites-dir` — `data_dir/sites` a folder (lstat: not a link), owned like `data_dir`, 0700 (missing: a warning, the
- *   gateway makes it); `index.json` and `blocks.json` opened `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (`readGatewayFile`: a
+ *   gateway makes it); `index.json`, `blocks.json` and *(featured)* `featured.json` (when present; valid by
+ *   `featuredTextProblem` of gateway/featuredFile.ts) opened `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (`readGatewayFile`: a
  *   link is not followed, a FIFO not waited on), `fstat` a regular file ≤ 64 MiB, valid (`sitesIndexSummary`,
  *   `sitesBlocksProblem`, which end with the site store's own check — `siteIndexTextProblem` / `siteBlocksTextProblem`
  *   of gateway/sites.ts — so the doctor fails exactly what the gateway would refuse to serve; a problem never quotes the
@@ -66,7 +76,8 @@
  *   holds snapshots fails (damaged storage, the fix `sites rebuild-index`); free space below `store.host_min_free_gb`
  *   or free inodes below `2 × max_site_files + 10 000` warn. Manifests are never read; the quarantined snapshots' bytes
  *   are lstat sizes (`treeBytes`, links never followed, versions only of 24 hex). `doctor --json` adds
- *   `facts.publish = {domain, access, users, sites, bytes, quarantinedBytes, dataDirFreeBytes, dataDirFreeInodes}`.
+ *   `facts.publish = {domain, access, users, sites, bytes, quarantinedBytes, dataDirFreeBytes, dataDirFreeInodes,
+ *   featured}` (*(featured)* the pins in `featured.json`: 0 without the file, null while it is damaged).
  *
  * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: its checks and its credentials
  * (`github-client-secret`, `github-app-key`) are skipped, every ACL entry must hold a usable password hash (one without
@@ -84,12 +95,14 @@ import path from 'node:path';
 import tls from 'node:tls';
 import { sniffAsset, SNIFF_HEAD_BYTES } from '../server/assetSniff';
 import { publishLoginProblem } from '../shared/cloudNames';
+import { featuredMax } from '../shared/featured';
 import type { BlockedHostRow, CloudConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { readDownloads, trustedDownloadKeys, type DownloadsResult } from './gateway/downloads';
 import { formatSize } from '../shared/desktop';
 import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitemaps, robotsTxt, robotsVerdict } from './gateway/site';
 import { siteBlocksTextProblem, siteIndexTextProblem } from './gateway/sites';
+import { featuredTextProblem, parseFeatured } from './gateway/featuredFile';
 import { createWsdClient } from './wsd/client';
 import { createDockerClient, formatIpv4, LABEL_TEST, LABEL_WORKSPACE, parseCidr, type DockerClient, workspaceBridgeName, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
 import { createGithubApp, type GithubApp } from './wsd/githubApp';
@@ -390,6 +403,52 @@ export function htmlTags(html: string, names: readonly string[]): { name: string
   return out;
 }
 
+/** The `type`s under which a browser runs an inline `<script>` (HTML's JavaScript MIME type essence matches, and `module`). */
+const SCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript', 'application/ecmascript', 'application/x-ecmascript', 'application/x-javascript', 'text/ecmascript', 'text/javascript1.0', 'text/javascript1.1', 'text/javascript1.2', 'text/javascript1.3', 'text/javascript1.4', 'text/javascript1.5', 'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript']);
+
+/**
+ * *(featured, spec §13.16)* The inline `<script>` blocks of a page (none with `src`), by one forward scan: the
+ * executable ones — no `type`, a JavaScript type or `module` — and the data blocks (`application/ld+json` …), whose
+ * hash must never be an allowed script source. A block without its end tag ends the scan.
+ */
+export function inlineScripts(html: string): { executable: string[]; data: string[] } {
+  const lower = html.toLowerCase();
+  const executable: string[] = [];
+  const data: string[] = [];
+  let i = 0;
+  for (;;) {
+    const open = lower.indexOf('<script', i);
+    if (open < 0) break;
+    const next = lower[open + 7] ?? '';
+    if (next !== '>' && next !== '/' && !/\s/.test(next)) {
+      i = open + 7; // <scripts>, <script-x>: another tag
+      continue;
+    }
+    const end = lower.indexOf('>', open);
+    const close = end < 0 ? -1 : lower.indexOf('</script', end + 1);
+    if (close < 0) break;
+    const attrs: Record<string, string> = {};
+    for (const a of html.slice(open + 7, end).matchAll(/([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4] ?? '';
+    i = close + 8;
+    if ('src' in attrs) continue;
+    const body = html.slice(end + 1, close);
+    (SCRIPT_TYPES.has((attrs.type ?? '').trim().toLowerCase()) ? executable : data).push(body);
+  }
+  return { executable, data };
+}
+
+/** A CSP directive's sources (empty when the policy lacks it), names compared without case. */
+export function cspDirective(csp: string, name: string): string[] {
+  for (const d of csp.split(';')) {
+    const parts = d.trim().split(/\s+/);
+    if (parts[0]?.toLowerCase() === name) return parts.slice(1);
+  }
+  return [];
+}
+
+/** `'sha256-<base64>'`: an inline script's CSP hash source (the UTF-8 bytes of its text). */
+export const cspHashOf = (text: string) => `'sha256-${createHash('sha256').update(text, 'utf8').digest('base64')}'`;
+
 export function exitCodeOf(findings: readonly Finding[]): 0 | 1 | 2 {
   if (findings.some((f) => f.status === 'fail')) return 1;
   if (findings.some((f) => f.status === 'warn')) return 2;
@@ -450,6 +509,10 @@ interface SitesInspection {
   dir: FileInfo | null;
   index: GatewayFileRead;
   blocks: GatewayFileRead;
+  /** *(featured)* `featured.json` (missing: no pins). */
+  featured: GatewayFileRead;
+  /** *(featured)* Its pins: 0 without the file, null while it is damaged or was not read. */
+  featuredPins: number | null;
   /** index.json's summary — an empty index when it is missing and v/ holds nothing; null when it was not read. */
   summary: SitesIndexSummary | null;
   /** The names in v/ (null: none or not a folder). */
@@ -468,10 +531,13 @@ async function inspectSitesDir(deps: DoctorDeps, dir: string): Promise<SitesInsp
   const info = await deps.fileInfo(dir);
   // only a real folder is looked into (a link to one is never followed)
   if (info === null || info.isSymlink || info.isFile || info.isDir === false) {
-    return { dir: info, index: missing, blocks: missing, summary: info === null ? EMPTY_SITES : null, snapshots: null, quarantinedBytes: info === null ? 0 : null };
+    return { dir: info, index: missing, blocks: missing, featured: missing, featuredPins: info === null ? 0 : null, summary: info === null ? EMPTY_SITES : null, snapshots: null, quarantinedBytes: info === null ? 0 : null };
   }
   const index = await read(path.join(dir, 'index.json'), SITES_FILE_MAX_BYTES);
   const blocks = await read(path.join(dir, 'blocks.json'), SITES_FILE_MAX_BYTES);
+  // (featured, spec §13.16) the pins: the store's own rule decides; a problem never quotes the file
+  const featured = await read(path.join(dir, 'featured.json'), SITES_FILE_MAX_BYTES);
+  const featuredPins = featured.ok ? (featuredTextProblem(featured.text) === null ? parseFeatured(featured.text).length : null) : featured.problem === 'missing' ? 0 : null;
   const snapshots = await list(path.join(dir, 'v'));
   // a missing index with snapshots present is damaged storage, not an empty index (spec §13.13)
   const summary = index.ok ? sitesIndexSummary(index.text) : index.problem === 'missing' && (snapshots?.length ?? 0) === 0 ? EMPTY_SITES : null;
@@ -486,7 +552,7 @@ async function inspectSitesDir(deps: DoctorDeps, dir: string): Promise<SitesInsp
       quarantinedBytes = (quarantinedBytes ?? 0) + bytes;
     }
   }
-  return { dir: info, index, blocks, summary, snapshots, quarantinedBytes };
+  return { dir: info, index, blocks, featured, featuredPins, summary, snapshots, quarantinedBytes };
 }
 
 export interface DoctorOptions {
@@ -659,7 +725,7 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   if (!pub) skip('publish-config', 'publishing', PUBLISH_OFF);
   else {
     await guard('publish-config', `publishing on ${pub.domain}`, async () => {
-      const summary = (await inspectSites()).summary;
+      const { summary, featuredPins } = await inspectSites();
       const may = aclEntries === null ? null : aclEntries.filter((e) => publishLoginProblem(e.login, pub.domain) === null && (pub.access === 'everyone' ? e.publish !== false : e.publish === true)).length;
       const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
       const facts = [
@@ -669,8 +735,10 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
       ].join(', ');
       const warnings: { detail: string; fix: string }[] = [];
       if (pub.access === 'everyone') {
+        // (featured, spec §13.16) the apex frames works under <d> itself while pins exist
+        const apex = (featuredPins ?? 0) > 0 ? `, and the Featured page shows works under ${pub.domain} itself (§13.16)` : '';
         warnings.push({
-          detail: `until ${pub.domain} is on the Public Suffix List in stable browsers, every user's site is one site — §13.13`,
+          detail: `until ${pub.domain} is on the Public Suffix List in stable browsers, every user's site is one site — §13.13${apex}`,
           fix: 'keep publishing.access: acl until the PSL entry ships (expected on ornio, which runs everyone by the host owner\'s decision of 2026-10-02; deploy/ornio/README.md)',
         });
       }
@@ -990,6 +1058,11 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
           if (problem) fails.push(`${sitesDir}/blocks.json is not a valid blocks file (${problem})`);
         } else if (s.blocks.problem !== 'missing') fails.push(fileProblem(`${sitesDir}/blocks.json`, s.blocks));
         if (fails.some((f) => /index\.json|blocks\.json/.test(f))) fixes.add(FIX_FILES);
+        // (featured, spec §13.16) featured.json: damage stops no site — the apex redirects, the pin routes answer 503
+        const featuredProblem = s.featured.ok ? featuredTextProblem(s.featured.text) : null;
+        if (featuredProblem !== null) fails.push(`${sitesDir}/${featuredProblem}`);
+        else if (!s.featured.ok && s.featured.problem !== 'missing') fails.push(fileProblem(`${sitesDir}/featured.json`, s.featured));
+        if (fails.some((f) => /featured\.json/.test(f))) fixes.add(`restore featured.json, or delete it (every pin is lost): ${sitesDir}/featured.json, halugraph 0600 — meanwhile the sites are served and the apex redirects (spec §13.16)`);
       }
       // free space and inodes where the snapshots go (the disk gate refuses a publish below them)
       const fsInfo = await deps.statfs(config.dataDir);
@@ -1013,6 +1086,7 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
         quarantinedBytes: s.quarantinedBytes,
         dataDirFreeBytes: free,
         dataDirFreeInodes: fsInfo.ffree ?? null,
+        featured: s.featuredPins,
       };
       const title = `published sites ${sitesDir}`;
       const fix = [...fixes].join('; ');
@@ -1344,16 +1418,104 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   } else {
     const scheme = new URL(config.publicUrl).protocol;
     await guard('e2e-publish-apex', `end to end: ${scheme}//${pub.domain}/`, async () => {
-      const res = await deps.fetch(`${scheme}//${pub.domain}/`, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
-      await res.body?.cancel().catch(() => undefined);
+      const d = pub.domain;
+      const title = `end to end: ${scheme}//${d}/`;
+      const get = (url: string) => deps.fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
       const problems: string[] = [];
-      const location = res.headers.get('location');
-      if (res.status !== 302) problems.push(`HTTP ${res.status}, not 302`);
-      if (location !== `${P}/`) problems.push(`Location ${location ?? 'missing'}, not ${P}/`);
-      if (!res.headers.get('cf-ray')) problems.push('no cf-ray header: the request did not pass Cloudflare');
-      const title = `end to end: ${scheme}//${pub.domain}/`;
-      if (problems.length) return fail('e2e-publish-apex', title, problems.join('; '), `the proxied apex record (A / AAAA of ${pub.domain} in Cloudflare) and the publish vhost (a2ensite halugraph-publish); spec §13.13 Deployment`);
-      pass('e2e-publish-apex', title, `302 to ${P}/ through Cloudflare`);
+      const warns: { detail: string; fix: string }[] = [];
+      const pins = (await inspectSites()).featuredPins;
+      const max = featuredMax(pub);
+      const plural = (n: number) => `${n} pin${n === 1 ? '' : 's'}`;
+      const res = await get(`${scheme}//${d}/`);
+      const header = (name: string) => res.headers.get(name);
+      if (!header('cf-ray')) problems.push('no cf-ray header: the request did not pass Cloudflare');
+      let shown = '';
+      if (res.status === 302) {
+        await res.body?.cancel().catch(() => undefined);
+        const location = header('location');
+        if (location !== `${P}/`) problems.push(`Location ${location ?? 'missing'}, not ${P}/`);
+        // (spec §13.16) pins while nothing is shown: every one hidden for a reason the admin card names
+        if ((pins ?? 0) > 0 && max > 0) warns.push({ detail: `${plural(pins!)}, none shown — the admin page's Featured works card says why`, fix: "look at the admin page's Featured works card: each pin names its state (a new build waiting for Approve, a takedown, the owner's opt-out …)" });
+        shown = `302 to ${P}/ through Cloudflare (${(pins ?? 0) > 0 && max === 0 ? `publishing.max_featured: 0: ${plural(pins!)} kept, none shown` : (pins ?? 0) > 0 ? `${plural(pins!)}, none shown` : 'nothing featured'})`;
+      } else if (res.status === 200) {
+        // (spec §13.16 Headers) the Featured page, as Cloudflare delivered it (fetch undoes a transfer compression)
+        const bytes = Buffer.from(await res.arrayBuffer().catch(() => new ArrayBuffer(0)));
+        const html = bytes.toString('utf8');
+        const type = header('content-type') ?? '';
+        if (!/^text\/html\s*(;|$)/i.test(type)) problems.push(`content-type ${type || 'missing'}, not text/html`);
+        const cacheControl = (header('cache-control') ?? '').trim();
+        if (cacheControl.toLowerCase() !== 'no-cache') problems.push(`cache-control: ${cacheControl || 'missing'} (not no-cache)`);
+        // the gateway names the body it sent (its ETag: the first 32 hex of the body's SHA-256; Cloudflare may weaken it
+        // when it compresses, never change it) — so a rewrite in front shows without reading the page's text, which
+        // carries workspace text (titles, descriptions, homepages) that may name anything, /cdn-cgi/ too
+        const etag = header('etag');
+        if (!etag) problems.push('no ETag');
+        else if (etag.trim().replace(/^W\//, '') !== `"${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}"`) problems.push(`the body is not the page the gateway sent (its ETag names another SHA-256): something in front of the gateway rewrote it`);
+        if ((header('clear-site-data') ?? '').trim() !== '"cookies"') problems.push(`clear-site-data: ${header('clear-site-data') ?? 'missing'} (not "cookies")`);
+        if ((header('x-frame-options') ?? '').trim().toUpperCase() !== 'DENY') problems.push(`x-frame-options: ${header('x-frame-options') ?? 'missing'} (not DENY)`);
+        const cookie = header('set-cookie');
+        if (cookie) problems.push(`a set-cookie header (${cookie.split('=')[0].trim().slice(0, 40)}): the apex keeps no cookies`);
+        if (header('x-robots-tag')) problems.push(`x-robots-tag: ${header('x-robots-tag')} (the Featured page is indexable)`);
+        if (/HIT/i.test(header('cf-cache-status') ?? '')) problems.push(`cf-cache-status: ${header('cf-cache-status')} (Cloudflare cached the page)`);
+        // a Cloudflare feature in a tag of the page: a script, style, picture or frame from /cdn-cgi/, or a link to the
+        // apex's own /cdn-cgi/ (Email Obfuscation) — read attribute by attribute, so workspace text (escaped: it never
+        // makes a tag; an alt text is its own quoted value; an artist's homepage link is absolute) never counts
+        const injected = htmlTags(html, ['script', 'link', 'img', 'iframe', 'a']).some(({ name, attrs }) =>
+          [attrs.src, attrs.href].some((v) => v !== undefined && (name === 'a' ? v.trim().startsWith('/cdn-cgi/') : /^\s*(?:https?:\/\/[^/]+)?\/cdn-cgi\//i.test(v))),
+        );
+        if (injected) problems.push('the page loads /cdn-cgi/ (a Cloudflare feature injected into it)');
+        const csp = header('content-security-policy');
+        if (!csp) problems.push('no content-security-policy');
+        else {
+          if (cspDirective(csp, 'frame-src').length === 0) problems.push('the CSP has no frame-src');
+          // script-src is exactly the executable inline scripts' hashes — never a data block's (workspace text)
+          const scripts = inlineScripts(html);
+          const allowed = cspDirective(csp, 'script-src');
+          const want = new Set(scripts.executable.map(cspHashOf));
+          if (scripts.data.some((t) => allowed.includes(cspHashOf(t)))) problems.push('script-src allows the JSON-LD block (workspace text must never be a script source)');
+          if (allowed.length !== want.size || allowed.some((src) => !want.has(src))) problems.push(`script-src does not match the page's executable inline scripts (${want.size} script${want.size === 1 ? '' : 's'} on the page, script-src ${allowed.join(' ') || 'empty'}): a rewrite in front of the gateway`);
+        }
+        if (pins === 0) problems.push(`featured.json holds no pin, yet ${d} shows a page: is this the gateway on this host's data_dir?`);
+        // (spec §13.16 Serving a picture) the page's link-preview picture (its og:image on the apex; none on a page of
+        // text cards), twice: never cached by Cloudflare — never a /_/featured/ name in the page's text
+        const og = htmlTags(html, ['meta']).find((t) => t.attrs.property === 'og:image')?.attrs.content ?? '';
+        let pic: string | undefined;
+        try {
+          const u = new URL(og, `${scheme}//${d}/`);
+          if (og !== '' && u.origin === `${scheme}//${d}` && !u.search && /^\/_\/featured\/[0-9a-f]{32}\.(?:png|jpg|webp)$/.test(u.pathname)) pic = u.pathname;
+        } catch {
+          // not an address: no picture to fetch
+        }
+        if (pic) {
+          const url = `${scheme}//${d}${pic}`;
+          for (let n = 0; n < 2; n++) {
+            const p = await get(url);
+            await p.body?.cancel().catch(() => undefined);
+            const ptype = p.headers.get('content-type') ?? '';
+            if (p.status !== 200) problems.push(`the picture ${url}: HTTP ${p.status}`);
+            else if (!/^image\//i.test(ptype)) problems.push(`the picture ${url}: content-type ${ptype || 'missing'}`);
+            if (/HIT/i.test(p.headers.get('cf-cache-status') ?? '')) problems.push(`the picture ${url}: cf-cache-status: ${p.headers.get('cf-cache-status')} (an unpinned work's picture must go within 5 minutes)`);
+            if (!p.headers.get('cf-ray')) problems.push(`the picture ${url}: no cf-ray header`);
+          }
+        }
+        shown = `the Featured page through Cloudflare (${plural(pins ?? 0)}): no-cache, its script hash, no cookie${pic ? '; the picture twice, never cached' : ''}`;
+      } else if (res.status === 503) {
+        await res.body?.cancel().catch(() => undefined);
+        warns.push({ detail: "the gateway can't tell which works to show: the site storage or the ACL — the apex answers 503", fix: 'see the sites-dir and acl findings: the apex shows the page again by itself once the site storage and the ACL can be read' });
+      } else {
+        await res.body?.cancel().catch(() => undefined);
+        problems.push(`HTTP ${res.status}, not 302, 200 or 503`);
+      }
+      // www. always redirects (spec §13.13 Addresses)
+      const www = await get(`${scheme}//www.${d}/`);
+      await www.body?.cancel().catch(() => undefined);
+      if (www.status !== 302) problems.push(`www.${d} answered HTTP ${www.status}, not 302`);
+      else if (www.headers.get('location') !== `${P}/`) problems.push(`www.${d}: Location ${www.headers.get('location') ?? 'missing'}, not ${P}/`);
+      if (!www.headers.get('cf-ray')) problems.push(`www.${d}: no cf-ray header: the request did not pass Cloudflare`);
+      const fix = `the proxied apex and www records of ${d} (A / AAAA in Cloudflare) and the publish vhost (a2ensite halugraph-publish); in the publish zone Rocket Loader, Email Obfuscation and Zaraz off and no cache exception for the apex or /_/featured/ (spec §13.13 Deployment, §13.16)`;
+      if (problems.length) return fail('e2e-publish-apex', title, [...problems, ...warns.map((w) => w.detail)].join('; '), [fix, ...warns.map((w) => w.fix)].join('; '));
+      if (warns.length) return warn('e2e-publish-apex', title, warns.map((w) => w.detail).join('; '), warns.map((w) => w.fix).join('; '));
+      pass('e2e-publish-apex', title, `${shown}; www.${d} 302${res.status === 302 ? ' too' : ''}`);
     });
     const probe = `${scheme}//doctor.${pub.domain}/hlg-cache-probe.js`;
     await guard('e2e-publish-site', `end to end: ${probe}`, async () => {

@@ -70,7 +70,11 @@
  * (`terminal-opened` before the workspace is contacted — a failed write refuses it with 503 — and `terminal-closed`).
  * *(spec §13.13)* While publishing is on (`config.publish`), the site store (sites.ts, `GatewayDeps.sites`) is opened
  * at start and its sweep runs in the background once the gateway listens and every 60 s (`siteSweepIntervalMs`), fed
- * with `users.list()`; it never delays a request.
+ * with `users.list()`; it never delays a request. *(featured, spec §13.16)* So are the card cache (siteCards.ts,
+ * `GatewayDeps.cards`; `siteCardConcurrency` extractions at once) and the featured view (featuredView.ts,
+ * `GatewayDeps.featured`), which siteHost.ts hands the apex to; the featured sweep (featuredSweep.ts) runs beside the
+ * site sweep (`featuredSweepIntervalMs`, `featuredGraceMs`); a version the site sweep deletes is forgotten by the card
+ * cache, and its events invalidate the view. The route modules invalidate the view after their writes.
  *
  * `close()` takes ≤ 3 s and never stops a workspace; in what is left of it the audit limiters (`request-refused`, and the
  * login lines of `loginStartAudit.ts`) first wait for their lines in flight (≤ 2 s), then write their last summaries;
@@ -115,6 +119,7 @@ import { buildPublicFiles, defaultOgDir, publicFileFor, readOgImages, type OgIma
 import { downloadsBlock, downloadsSource, downloadsView, readDownloads, trustedDownloadKeys, type Downloads } from './downloads';
 import type { ReleaseKey } from '../../shared/desktop';
 import { bodyLimitProblem, proxyHttp, UpstreamPool, type ProxyLimits } from './proxy';
+import { startFeaturedSweeps } from './featuredSweep';
 import { createSiteHost, siteHostKind, type SiteHost, type SiteHostKind } from './siteHost';
 import { startSiteSweeps } from './sites';
 import { githubNotAvailable, HttpError, MAX_JSON_BODY_BYTES, readJsonBody, sendError, sendHttpError, sendJson } from './respond';
@@ -186,6 +191,11 @@ export interface StartGatewayOptions {
   usageIntervalMs?: number;
   /** *(spec §13.13)* The site store's background sweep (default 60 s). */
   siteSweepIntervalMs?: number;
+  /** *(featured, spec §13.16)* The featured sweep's interval (default 60 s) and its unpin grace (default `FEATURED_UNPIN_GRACE_MS`). */
+  featuredSweepIntervalMs?: number;
+  featuredGraceMs?: number;
+  /** Card extractions at once (default 4). */
+  siteCardConcurrency?: number;
 }
 
 export interface GatewayHandle {
@@ -207,19 +217,23 @@ export interface GatewayHandle {
 /**
  * The default route modules: auth, the dashboard API, the gateway's git routes (`auth: github` only — with
  * `auth: password` a project's `api/git/…` goes to its project server, spec §13.8), admin, publishing (both auth
- * kinds, spec §13.13; its routes exist only while publishing is on) and *(M7, zip)* project archives (both auth kinds,
- * spec §13.15, zipRoutes.ts).
+ * kinds, spec §13.13; its routes exist only while publishing is on), *(featured)* Featured works (both auth kinds, spec
+ * §13.16, featuredRoutes.ts; only while publishing is on) and *(M7, zip)* project archives (both auth kinds, spec
+ * §13.15, zipRoutes.ts).
  */
 export async function routeModulesFor(auth: CloudConfig['auth']): Promise<GatewayModule[]> {
-  const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }, { publishRoutes }, { zipRoutes }] = await Promise.all([
+  const [{ authRoutes }, { apiRoutes }, { gitRoutes }, { adminRoutes }, { publishRoutes }, { featuredRoutes }, { zipRoutes }] = await Promise.all([
     import('../auth/routes'),
     import('./apiRoutes'),
     import('./gitRoutes'),
     import('./adminRoutes'),
     import('./publishRoutes'),
+    import('./featuredRoutes'),
     import('./zipRoutes'),
   ]);
-  return auth === 'password' ? [authRoutes, apiRoutes, adminRoutes, publishRoutes, zipRoutes] : [authRoutes, apiRoutes, gitRoutes, adminRoutes, publishRoutes, zipRoutes];
+  return auth === 'password'
+    ? [authRoutes, apiRoutes, adminRoutes, publishRoutes, featuredRoutes, zipRoutes]
+    : [authRoutes, apiRoutes, gitRoutes, adminRoutes, publishRoutes, featuredRoutes, zipRoutes];
 }
 
 /** `auth: password` has no GitHub App: every call of the GitHub user API answers 409 `not-available`. */
@@ -248,7 +262,7 @@ async function buildDeps(
   clock: Clock,
   log: (line: string) => void,
   given: Partial<GatewayDeps>,
-  timers: { idleIntervalMs?: number; usageIntervalMs?: number } = {},
+  timers: { idleIntervalMs?: number; usageIntervalMs?: number; siteCardConcurrency?: number; featuredGraceMs?: number } = {},
 ): Promise<BuiltDeps> {
   const closers: ((o?: { waitMs: number }) => unknown)[] = [];
   const acl =
@@ -305,6 +319,22 @@ async function buildDeps(
           return s;
         })()
       : undefined);
+  // (featured, spec §13.16) the per-version card cache and the featured view exist with the store
+  const publish = config.publish ?? null;
+  const cards =
+    given.cards ??
+    (sites && publish
+      ? (await import('./siteCards')).createSiteCards({ sites, clock, log, ...(timers.siteCardConcurrency !== undefined ? { concurrency: timers.siteCardConcurrency } : {}) })
+      : undefined);
+  const featured =
+    given.featured ??
+    (sites && cards && publish
+      ? (await (async () => {
+          const v = (await import('./featuredView')).createFeaturedView({ config: { ...config, publish }, sites, cards, users, acl, clock, log, ...(timers.featuredGraceMs !== undefined ? { graceMs: timers.featuredGraceMs } : {}) });
+          closers.push(() => v.close());
+          return v;
+        })())
+      : undefined);
   const workspaces =
     given.workspaces ??
     (await (async () => {
@@ -326,7 +356,7 @@ async function buildDeps(
       return m;
     })());
   return {
-    deps: { config, secrets, clock, acl, users, sessions, tokens, github, audit, rate, wsd, workspaces, operations, log, ...(sites ? { sites } : {}) },
+    deps: { config, secrets, clock, acl, users, sessions, tokens, github, audit, rate, wsd, workspaces, operations, log, ...(sites ? { sites } : {}), ...(cards ? { cards } : {}), ...(featured ? { featured } : {}) },
     closers,
     aclInjected: given.acl !== undefined,
   };
@@ -474,7 +504,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     for (const u of undo.reverse()) await Promise.resolve().then(u).catch(() => {});
     throw e;
   };
-  const built = await buildDeps(config, o.secrets, clock, log, { ...o.deps, users, config, clock, log }, { idleIntervalMs: o.idleIntervalMs, usageIntervalMs: o.usageIntervalMs }).catch(failStart);
+  const built = await buildDeps(config, o.secrets, clock, log, { ...o.deps, users, config, clock, log }, { idleIntervalMs: o.idleIntervalMs, usageIntervalMs: o.usageIntervalMs, siteCardConcurrency: o.siteCardConcurrency, featuredGraceMs: o.featuredGraceMs }).catch(failStart);
   undo.push(...built.closers);
   const deps = built.deps;
   const wx = deps.workspaces as Partial<WorkspaceManagerExt>;
@@ -878,7 +908,9 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   // ------------------------------------------------------------------ published sites (spec §13.13)
   const publishOn = config.publish ?? null;
   const siteHost: SiteHost | null =
-    publishOn && deps.sites ? createSiteHost({ config: { ...config, publish: publishOn }, sites: deps.sites, users: deps.users, acl: deps.acl, rate: deps.rate, clock, log }) : null;
+    publishOn && deps.sites
+      ? createSiteHost({ config: { ...config, publish: publishOn }, sites: deps.sites, users: deps.users, acl: deps.acl, rate: deps.rate, clock, log, ...(deps.featured ? { featured: deps.featured } : {}) })
+      : null;
 
   // ------------------------------------------------------------------ the request pipeline
   type HostKind = { kind: 'public' } | { kind: 'www' } | { kind: 'preview'; id: string } | SiteHostKind | { kind: 'other' };
@@ -1175,10 +1207,25 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     });
   };
 
-  // the site store's sweep: in the background, once now that the gateway listens, then every 60 s
+  // the site store's sweep: in the background, once now that the gateway listens, then every 60 s; (featured) a
+  // version it deletes leaves the card cache, and what it changes (a re-attach re-keys a pin) reaches the view
   if (publishOn && deps.sites) {
-    const sweeps = startSiteSweeps({ sites: deps.sites, listProfiles: () => deps.users.list(), audit: deps.audit, publishDomain: publishOn.domain, log, intervalMs: o.siteSweepIntervalMs });
+    const store = deps.sites;
+    const sweepStore: typeof store = Object.assign(Object.create(store) as typeof store, {
+      sweep: async (profiles: readonly UserProfile[]) => {
+        const events = await store.sweep(profiles);
+        for (const d of events.deleted) deps.cards?.forget(d.version);
+        if (events.deleted.length + events.orphaned.length + events.reattached.length + events.hostChanged.length + (events.repinned?.length ?? 0) > 0) deps.featured?.invalidate();
+        return events;
+      },
+    });
+    const sweeps = startSiteSweeps({ sites: sweepStore, listProfiles: () => deps.users.list(), audit: deps.audit, publishDomain: publishOn.domain, log, intervalMs: o.siteSweepIntervalMs });
     unsubscribers.push(() => sweeps.stop());
+    // (featured, spec §13.16 What unpins a work) beside it, the featured sweep
+    if (deps.featured) {
+      const featuredSweeps = startFeaturedSweeps({ view: deps.featured, sites: store, audit: deps.audit, clock, log, intervalMs: o.featuredSweepIntervalMs, graceMs: o.featuredGraceMs });
+      unsubscribers.push(() => featuredSweeps.stop());
+    }
   }
 
   let closed: Promise<void> | null = null;

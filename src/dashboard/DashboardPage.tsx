@@ -10,6 +10,8 @@
  * **Published sites** card; a publish handed over by the dialog is followed here and its toast names the build.
  * *(M7, zip; spec §13.15 Warnings)* A New project hidden after its upload that ends with warnings: the toast counts them
  * ("Created <slug> with 2 warnings — see Projects") and the Projects card keeps them until closed (`RunningOp.warnings`).
+ * *(featured, spec §13.16)* The rows' **Featured at <d>** / **Awaiting review at <d>** chips, and the **Artist profile**
+ * card under **Published sites** (while the gateway sends `me.publish.artist`); its answers update the page at once.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
@@ -17,6 +19,7 @@ import AdminPanel from '@mui/icons-material/AdminPanelSettingsOutlined';
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudPublishInfo, CloudSessionInfo } from '../shared/cloudApi';
 import { CloudApiError } from './api';
 import { AboutCard, isNoBackupsNotice, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
+import { ArtistCard } from './ArtistCard';
 import { Header } from './components';
 import { useDashEnv } from './env';
 import { ImportDialog, TargetDialog } from './GithubDialogs';
@@ -187,7 +190,9 @@ export function DashboardPage({ login }: { login: string }) {
 
   const replaceProject = useCallback((p: CloudProject | null, previousSlug: string) => {
     if (!p) return;
-    setMe((m) => (m ? { ...m, projects: m.projects.map((x) => (x.id === p.id || x.slug === previousSlug ? p : x)) } : m));
+    // (featured) an answer that leaves the site's `featured` out keeps the one shown, until the next /me says otherwise
+    const keep = (old: CloudProject): CloudProject => (p.site && !p.site.featured && old.site?.featured && old.site.projectId === p.site.projectId ? { ...p, site: { ...p.site, featured: old.site.featured } } : p);
+    setMe((m) => (m ? { ...m, projects: m.projects.map((x) => (x.id === p.id || x.slug === previousSlug ? keep(x) : x)) } : m));
   }, []);
 
   const projectBySlug = (slug: string | undefined) => (slug === undefined ? null : (me?.projects.find((p) => p.slug === slug) ?? null));
@@ -321,6 +326,7 @@ export function DashboardPage({ login }: { login: string }) {
                 actions={actions}
                 github={github}
                 publishing={publish !== undefined}
+                publishDomain={publish?.domain}
                 onDismissOp={dismissOp}
               />
               <Stack spacing={2}>
@@ -361,6 +367,17 @@ export function DashboardPage({ login }: { login: string }) {
                       } catch (e) {
                         fail(e, `Could not unpublish ${site.slug}`);
                       }
+                    }}
+                  />
+                ) : null}
+                {publish?.artist ? (
+                  <ArtistCard
+                    publish={publish}
+                    login={me.user.login}
+                    githubName={me.user.name}
+                    onSaved={(info) => {
+                      setMe((m) => (m ? withPublish(m, info) : m));
+                      void load();
                     }}
                   />
                 ) : null}

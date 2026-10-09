@@ -6,8 +6,10 @@ import { fakePrivileges } from '../auth/testPrivileges';
 import { drainHostAudit, hostAuditDir } from '../auth/hostAudit';
 import { createUserStore } from '../auth/users';
 import type { CloudLimits } from '../../shared/cloudApi';
-import type { AclDecision, CloudConfig, ProjectRecord, PublishConfig } from '../contracts';
+import { FEATURED_BY_HOST, FEATURED_REFUSAL_TEXT, FEATURED_STATE_TEXT } from '../../shared/featured';
+import type { AclDecision, CloudConfig, ProjectRecord, PublishConfig, UserProfile } from '../contracts';
 import { manualClock, memoryAudit, testConfig } from '../testing/serviceFakes';
+import { checkedFeaturedText } from './featuredFile';
 import { openSiteStore, type LocalSiteStore } from './sites';
 import { parseSitesArgs, runSitesCli, SITES_USAGE, type SitesCliDeps } from './sitesCli';
 
@@ -30,8 +32,41 @@ describe('sites CLI arguments', () => {
     [['rebuild-index'], { cmd: 'rebuild-index', config: '/etc/halugraph/cloud.yaml', apply: false, force: false }],
     [['rebuild-index', '--apply', '--force'], { cmd: 'rebuild-index', config: '/etc/halugraph/cloud.yaml', apply: true, force: true }],
     [['--help'], { cmd: 'help' }],
+    // *(featured, spec §13.16 Host CLI)*
+    [['featured'], { cmd: 'featured', config: '/etc/halugraph/cloud.yaml', json: false }],
+    [['featured', '--json'], { cmd: 'featured', config: '/etc/halugraph/cloud.yaml', json: true }],
+    [['pin', 'Skmp', 'neon-synth'], { cmd: 'pin', config: '/etc/halugraph/cloud.yaml', login: 'skmp', target: { slug: 'neon-synth' }, at: null, build: null }],
+    [['pin', 'skmp', '--project', SYNTH, '--at', '3', '--build', '20261001-120000'], { cmd: 'pin', config: '/etc/halugraph/cloud.yaml', login: 'skmp', target: { projectId: SYNTH }, at: 3, build: '20261001-120000' }],
+    [['unpin', 'skmp', 'neon-synth'], { cmd: 'unpin', config: '/etc/halugraph/cloud.yaml', login: 'skmp', target: { slug: 'neon-synth' } }],
+    [['unpin', 'skmp', '--project', SYNTH], { cmd: 'unpin', config: '/etc/halugraph/cloud.yaml', login: 'skmp', target: { projectId: SYNTH } }],
+    [['unpin', 'skmp', '--all'], { cmd: 'unpin', config: '/etc/halugraph/cloud.yaml', login: 'skmp', target: { all: true } }],
   ])('parses %j', (argv, want) => {
     expect(parseSitesArgs(argv)).toEqual(want);
+  });
+  it.each([
+    [['featured', 'x'], /featured takes only --json/],
+    [['featured', '--all'], /featured takes only --json/],
+    [['pin', 'skmp'], /exactly one of <slug> or --project/],
+    [['pin', 'skmp', 'a', '--project', SYNTH], /exactly one of <slug> or --project/],
+    [['pin', 'skmp', '--all'], /pin takes/],
+    [['pin', 'skmp', 'a', '--at', '0'], /--at wants a position/],
+    [['pin', 'skmp', 'a', '--at', 'x'], /--at wants a position/],
+    [['pin', 'skmp', 'a', '--at', '1.5'], /--at wants a position/],
+    [['pin', 'skmp', 'a', '--at', '-1'], /--at wants a position/],
+    [['pin', 'skmp', 'a', '--at', '1000000'], /--at wants a position/],
+    [['pin', 'skmp', 'a', '--build', 'yesterday'], /--build wants a compile id/],
+    [['pin', 'skmp', 'a', '--reason', 'x'], /pin takes/],
+    [['pin', '../x', 'a'], /not a login/],
+    [['unpin', 'skmp'], /exactly one of <slug>, --project <id> or --all/],
+    [['unpin', 'skmp', 'a', '--all'], /exactly one of <slug>, --project <id> or --all/],
+    [['unpin', 'skmp', 'a', '--at', '1'], /unpin takes/],
+    [['list', '--at', '1'], /list takes only --json/],
+    [['unpublish', 'skmp', 'a', '--build', '20261001-120000'], /unpublish takes/],
+  ])('refuses %j with a usage problem', (argv, why) => {
+    expect(parseSitesArgs(argv)).toMatch(why);
+  });
+  it('the usage names the featured commands', () => {
+    for (const line of ['featured [--json]', 'pin <login> (<slug> | --project <id>) [--at N] [--build <compile>]', 'unpin <login> (<slug> | --project <id> | --all)']) expect(SITES_USAGE).toContain(line);
   });
   it.each([
     [[]],
@@ -271,5 +306,359 @@ describe.skipIf(WIN)('halugraph-cloud sites (spec §13.13 Access and takedown) �
     const st = await fsp.stat(dataDir);
     expect(priv.calls).toEqual([`setgroups ${st.gid}`, `setgid ${st.gid}`, `setuid ${st.uid}`]);
     expect(seen).toEqual(['acl as root', 'dropped']);
+  });
+
+  // ------------------------------------------------------------------------------------ *(featured, spec §13.16)*
+
+  const featuredPins = () => {
+    const f = path.join(dataDir, 'sites', 'featured.json');
+    return fs.existsSync(f) ? (JSON.parse(fs.readFileSync(f, 'utf8')) as { pins: { userId: number; projectId: string; version: string; compile: string; pinnedBy: string; approvedBy?: string }[] }).pins : null;
+  };
+  const audited = async () => {
+    const audit = memoryAudit();
+    await drainHostAudit({ dataDir, audit, clock: manualClock(), log: () => undefined });
+    return audit.entries.map((e) => [e.event, e.target, e.result, e.reason?.replace(/^halugraph-cloud at [^:]+:\d\d:[\d.]+Z: /, '')]);
+  };
+  const republish = async (userId: number, projectId: string, slug: string, compile: string) => {
+    const st = await store.stage(userId, projectId);
+    await st.add('index.html', 2, (async function* () {
+      yield Buffer.from('v2');
+    })());
+    await st.seal({ slug, compile, skipped: 0 });
+    return st.commit({ epoch: store.ofUser(userId).epoch, makeDefault: false, stillValid: async () => true });
+  };
+
+  it('pin: the live build at the end (or --at), by halugraph-cloud (host), with a featured-pin record written first', async () => {
+    const r = run(['pin', 'skmp', 'synth']);
+    expect(await r.code, r.err.join('\n')).toBe(0);
+    expect(r.out.join('\n')).toMatch(/pinned skmp\/synth \(build 20261001-120000\) at 1 on the Featured page/);
+    const live = store.ofUser(1).sites.find((s) => s.projectId === SYNTH)!;
+    expect(featuredPins()).toEqual([expect.objectContaining({ userId: 1, projectId: SYNTH, version: live.version, compile: '20261001-120000', pinnedBy: FEATURED_BY_HOST })]);
+    expect(await run(['pin', 'skmp', '--project', DRUMS, '--at', '1']).code).toBe(0);
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS, SYNTH]);
+    expect((await audited()).sort()).toEqual([
+      ['featured-pin', 'skmp/drums', 'ok', 'at 1, build 20261001-120000'],
+      ['featured-pin', 'skmp/synth', 'ok', 'at 1, build 20261001-120000'],
+    ]);
+  });
+
+  it('pin refuses what would not be shown, with the API\'s sentences, and writes nothing', async () => {
+    const users = createUserStore({ dataDir, clock: manualClock(), log: () => undefined });
+    const refused = async (argv: string[], want: string, o: Parameters<typeof run>[1] = {}) => {
+      const r = run(argv, o);
+      expect(await r.code, argv.join(' ')).toBe(1);
+      expect(r.err.join('\n'), argv.join(' ')).toContain(want);
+    };
+    // anna may not publish (the ACL entry has no publish key under access: acl)
+    await refused(['pin', 'anna', 'tune'], FEATURED_REFUSAL_TEXT.notServed('not-allowed'));
+    // the ACL denies skmp; the ACL cannot be read
+    const denied: AclDecision = { allowed: false, code: 'cloud-acl-denied', reason: 'not invited' };
+    await refused(['pin', 'skmp', 'synth'], FEATURED_REFUSAL_TEXT.notServed('access'), { decide: () => denied });
+    await refused(['pin', 'skmp', 'synth'], FEATURED_REFUSAL_TEXT.notServed('unknown'), { decide: null });
+    // a build that is not the live one
+    await refused(['pin', 'skmp', 'synth', '--build', '20250101-000000'], FEATURED_REFUSAL_TEXT.buildChanged('skmp', 'synth'));
+    // the limit, and featuring turned off
+    await refused(['pin', 'skmp', 'synth'], FEATURED_REFUSAL_TEXT.turnedOff, { config: { publish: { ...PUBLISH, maxFeatured: 0 } } });
+    // a position past the end
+    await refused(['pin', 'skmp', 'synth', '--at', '2'], '--at 2 is not between 1 and 1');
+    // no such work; publishing off
+    await refused(['pin', 'skmp', 'nope'], 'skmp has no published site nope');
+    await refused(['pin', 'skmp', 'synth'], 'publishing is off', { config: { publish: null } });
+    // the owner opted out
+    await users.update(1, (p) => ({ ...p, noFeature: true }));
+    await refused(['pin', 'skmp', 'synth'], FEATURED_REFUSAL_TEXT.optedOut('skmp'));
+    await users.update(1, (p) => ({ ...p, noFeature: undefined }));
+    // a block
+    await store.block(1, 'alice', 'spam');
+    await refused(['pin', 'skmp', 'synth'], FEATURED_REFUSAL_TEXT.notServed('blocked'));
+    await store.unblock(1);
+    // an orphan: the project is gone from the profile (found by the slug it was published under)
+    await users.update(1, (p) => ({ ...p, projects: {} }));
+    await refused(['pin', 'skmp', 'drums'], FEATURED_REFUSAL_TEXT.notServed('project-gone'));
+    expect(featuredPins()).toBeNull();
+    expect(await records()).toEqual([]);
+  });
+
+  it('pin re-reads the profile under sites/.lock: an opt-out or a removed project meanwhile refuses it (a failed record), nothing pinned', async () => {
+    const changed = (change: (p: UserProfile) => UserProfile): Partial<SitesCliDeps> => ({
+      // byLogin (the in-memory checks) sees the profile as it was; get (the store's check under the lock) as it is now
+      wrapUsers: (u) => ({ ...u, get: async (id: number) => {
+        const p = await u.get(id);
+        return p && change(p);
+      } }),
+    });
+    const optedOut = run(['pin', 'skmp', 'synth'], { extra: changed((p) => ({ ...p, noFeature: true })) });
+    expect(await optedOut.code).toBe(1);
+    expect(optedOut.err.join('\n')).toContain(FEATURED_REFUSAL_TEXT.optedOut('skmp'));
+    const gone = run(['pin', 'skmp', 'synth'], { extra: changed((p) => ({ ...p, projects: {} })) });
+    expect(await gone.code).toBe(1);
+    expect(gone.err.join('\n')).toContain(FEATURED_REFUSAL_TEXT.notServed('project-gone'));
+    expect(featuredPins()).toBeNull();
+    expect((await audited()).sort()).toEqual([
+      ['featured-pin', 'skmp/synth', 'failed', 'refused feature-opt-out'],
+      ['featured-pin', 'skmp/synth', 'failed', 'refused not-served'],
+    ]);
+  });
+
+  it('pin at the limit: N works are pinned — the most is M', async () => {
+    const config = { publish: { ...PUBLISH, maxFeatured: 1 } };
+    expect(await run(['pin', 'skmp', 'synth'], { config }).code).toBe(0);
+    const before = await records();
+    const r = run(['pin', 'skmp', 'drums'], { config });
+    expect(await r.code).toBe(1);
+    expect(r.err.join('\n')).toContain(FEATURED_REFUSAL_TEXT.tooMany(1, 1));
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([SYNTH]);
+    // refused before anything was tried: no record
+    expect(await records()).toEqual(before);
+  });
+
+  it('pin changes nothing when its host-audit record cannot be written', async () => {
+    await fsp.mkdir(path.join(dataDir, 'gateway'), { recursive: true });
+    await fsp.writeFile(hostAuditDir(dataDir), 'not a folder');
+    const r = run(['pin', 'skmp', 'synth']);
+    expect(await r.code).toBe(1);
+    expect(r.err.join('\n')).toMatch(/cannot record featured-pin skmp\/synth in the audit log.*nothing was pinned/s);
+    expect(featuredPins()).toBeNull();
+  });
+
+  it('pin on a pinned work approves its live build — the build it already holds again renews the approval — and moves it with --at', async () => {
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    // the build it already holds: approved again (approvedBy / approvedAt), recorded as an approval
+    const same = run(['pin', 'skmp', 'synth']);
+    expect(await same.code, same.err.join('\n')).toBe(0);
+    expect(same.out.join('\n')).toMatch(/approved build 20261001-120000 of skmp\/synth \(at 1\)/);
+    expect(featuredPins()?.[0]).toEqual(expect.objectContaining({ projectId: SYNTH, compile: '20261001-120000', approvedBy: FEATURED_BY_HOST }));
+    // with --at: approved and moved
+    const moved = run(['pin', 'skmp', 'synth', '--at', '2']);
+    expect(await moved.code).toBe(0);
+    expect(moved.out.join('\n')).toMatch(/approved build 20261001-120000 of skmp\/synth \(at 2\)/);
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS, SYNTH]);
+    // a republish waits; pin approves the live build (a --build that is not live is refused)
+    const v2 = await republish(1, SYNTH, 'synth', '20261002-120000');
+    expect(featuredPins()?.[1].version).not.toBe(v2.version);
+    const stale = run(['pin', 'skmp', 'synth', '--build', '20261001-120000']);
+    expect(await stale.code).toBe(1);
+    expect(stale.err.join('\n')).toContain(FEATURED_REFUSAL_TEXT.buildChanged('skmp', 'synth'));
+    const ok = run(['pin', 'skmp', 'synth', '--build', '20261002-120000', '--at', '1']);
+    expect(await ok.code, ok.err.join('\n')).toBe(0);
+    expect(ok.out.join('\n')).toMatch(/approved build 20261002-120000 of skmp\/synth \(at 1\)/);
+    expect(featuredPins()?.[0]).toEqual(expect.objectContaining({ projectId: SYNTH, version: v2.version, compile: '20261002-120000', approvedBy: FEATURED_BY_HOST }));
+    expect((await audited()).filter((e) => e[0] !== 'featured-pin' || String(e[3]).startsWith('approved')).sort()).toEqual([
+      ['featured-pin', 'skmp/synth', 'ok', 'approved build 20261001-120000'],
+      ['featured-pin', 'skmp/synth', 'ok', 'approved build 20261001-120000, at 2'],
+      ['featured-pin', 'skmp/synth', 'ok', 'approved build 20261002-120000, at 1'],
+    ]);
+  });
+
+  it('pin on a pinned work whose site is gone (a restored older copy): --at moves it (featured-move, no approval); without --at, or with --build: not published', async () => {
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    const file = path.join(dataDir, 'sites', 'featured.json');
+    const older = fs.readFileSync(file);
+    await store.unpublish(1, SYNTH, 'user');
+    fs.writeFileSync(file, older);
+    const moved = run(['pin', 'skmp', '--project', SYNTH, '--at', '2']);
+    expect(await moved.code, moved.err.join('\n')).toBe(0);
+    expect(moved.out.join('\n')).toMatch(/moved skmp\/synth from 1 to 2/);
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS, SYNTH]);
+    expect(featuredPins()?.[1]).not.toHaveProperty('approvedBy');
+    for (const argv of [['pin', 'skmp', '--project', SYNTH], ['pin', 'skmp', '--project', SYNTH, '--at', '1', '--build', '20261001-120000']]) {
+      const r = run(argv);
+      expect(await r.code, argv.join(' ')).toBe(1);
+      expect(r.err.join('\n'), argv.join(' ')).toContain(FEATURED_STATE_TEXT['not-published']);
+    }
+    // the same place: nothing to change
+    const same = run(['pin', 'skmp', '--project', SYNTH, '--at', '2']);
+    expect(await same.code).toBe(0);
+    expect(same.out.join('\n')).toMatch(/nothing to change/);
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS, SYNTH]);
+    expect((await audited()).filter((e) => e[0] !== 'featured-pin')).toEqual([['featured-move', 'skmp/synth', 'ok', '1 → 2']]);
+  });
+
+  it('pin on a pinned work that can\'t be shown now (here: access) is an approval, so it is refused (the admin page\'s Move moves it)', async () => {
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    const denied: AclDecision = { allowed: false, code: 'cloud-acl-denied', reason: 'not invited' };
+    const r = run(['pin', 'skmp', 'drums', '--at', '1', '--build', '20261001-120000'], { decide: () => denied });
+    expect(await r.code).toBe(1);
+    expect(r.err.join('\n')).toContain(FEATURED_REFUSAL_TEXT.notServed('access'));
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([SYNTH, DRUMS]);
+  });
+
+  it('pin re-checks the store under sites/.lock too: a block made after the CLI opened its store refuses it (a failed record), nothing pinned', async () => {
+    let blocked = false;
+    const r = run(['pin', 'skmp', 'synth'], {
+      extra: {
+        wrapUsers: (u) => ({
+          ...u,
+          // after the CLI opened its store (refreshMs 0), before its in-memory checks and its lock: an admin blocks skmp
+          byLogin: async (login: string) => {
+            if (!blocked) {
+              blocked = true;
+              await store.block(1, 'alice', 'spam');
+            }
+            return u.byLogin(login);
+          },
+        }),
+      },
+    });
+    expect(await r.code).toBe(1);
+    expect(r.err.join('\n')).toContain(FEATURED_REFUSAL_TEXT.notServed('blocked'));
+    expect(featuredPins() ?? []).toEqual([]);
+    expect(await audited()).toEqual([['featured-pin', 'skmp/synth', 'failed', 'refused not-served']]);
+  });
+
+  it('pin refuses when the pins changed between its look and the lock (another process unpinned the work it would move): pins-changed, a failed record', async () => {
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    const file = path.join(dataDir, 'sites', 'featured.json');
+    const older = fs.readFileSync(file);
+    await store.unpublish(1, SYNTH, 'user');
+    fs.writeFileSync(file, older);
+    let unpinned = false;
+    const r = run(['pin', 'skmp', '--project', SYNTH, '--at', '2'], {
+      extra: {
+        wrapUsers: (u) => ({
+          ...u,
+          byLogin: async (login: string) => {
+            const p = await u.byLogin(login);
+            if (!unpinned) {
+              unpinned = true;
+              // the CLI read featured.json at open; the gateway unpins the work now
+              await store.refresh();
+              await store.unpin(1, SYNTH, 'admin');
+            }
+            return p;
+          },
+        }),
+      },
+    });
+    expect(await r.code).toBe(1);
+    expect(r.err.join('\n')).toContain('skmp/synth was unpinned meanwhile, so nothing was changed');
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS]);
+    expect((await audited()).filter((e) => e[0] === 'featured-move')).toEqual([['featured-move', 'skmp/synth', 'failed', 'refused pins-changed']]);
+  });
+
+  it('unpin: reason cli, with a featured-unpin record — and it goes on without one (a warning and the journal)', async () => {
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    const one = run(['unpin', 'skmp', 'synth']);
+    expect(await one.code).toBe(0);
+    expect(one.out.join('\n')).toMatch(/unpinned skmp\/synth from the Featured page \(was 1\)/);
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS]);
+    expect((await audited()).filter((e) => e[0] === 'featured-unpin')).toEqual([['featured-unpin', 'skmp/synth', 'ok', 'cli']]);
+    // not pinned: nothing to do
+    const none = run(['unpin', 'skmp', 'synth']);
+    expect(await none.code).toBe(0);
+    expect(none.out.join('\n')).toMatch(/not pinned/);
+    // the record cannot be written: the unpin goes on
+    await fsp.mkdir(path.join(dataDir, 'gateway'), { recursive: true });
+    await fsp.rm(hostAuditDir(dataDir), { recursive: true, force: true });
+    await fsp.writeFile(hostAuditDir(dataDir), 'not a folder');
+    const all = run(['unpin', 'skmp', '--all']);
+    expect(await all.code).toBe(0);
+    expect(all.err.join('\n')).toMatch(/not recorded in the audit log: featured-unpin skmp\/drums/);
+    expect(all.journal.join('\n')).toMatch(/featured-unpin skmp\/drums/);
+    expect(featuredPins()).toEqual([]);
+  });
+
+  it('unpin --project reaches a pin whose site is gone (a restored older copy)', async () => {
+    const pin = { userId: 1, projectId: 'dddddddddddd', version: 'f'.repeat(24), compile: '20261001-120000', pinnedAt: '2026-09-30T10:00:00.000Z', pinnedBy: 'alice' };
+    fs.writeFileSync(path.join(dataDir, 'sites', 'featured.json'), checkedFeaturedText([pin]));
+    const r = run(['unpin', 'skmp', '--project', 'dddddddddddd']);
+    expect(await r.code).toBe(0);
+    expect(r.out.join('\n')).toMatch(/unpinned skmp\/dddddddddddd from the Featured page \(was 1\)/);
+    expect(featuredPins()).toEqual([]);
+  });
+
+  it('unpublish and block print and record every pin they remove (quarantined / blocked); a failed featured.json write is a warning', async () => {
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    const u = run(['unpublish', 'skmp', 'synth']);
+    expect(await u.code).toBe(0);
+    expect(u.out.join('\n')).toMatch(/unpinned skmp\/synth from the Featured page \(was 1\)/);
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS]);
+    // a failing featured.json write: the block goes on, the pin stays in the file for the gateway to remove
+    const b = run(['block', 'skmp', '--reason', 'spam'], { extra: { faults: { featuredWrite: () => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    } } } });
+    expect(await b.code).toBe(0);
+    expect(b.err.join('\n')).toContain('the pin could not be removed from featured.json; the gateway removes it within 10 minutes');
+    expect(b.err.join('\n')).toMatch(/skmp\/drums/);
+    expect(featuredPins()?.map((p) => p.projectId)).toEqual([DRUMS]);
+    await store.refresh();
+    expect(store.ofUser(1).block).not.toBeNull();
+    await store.unblock(1);
+    const b2 = run(['block', 'skmp', '--reason', 'spam']);
+    expect(await b2.code).toBe(0);
+    expect(b2.out.join('\n')).toMatch(/unpinned skmp\/drums from the Featured page \(was 1\)/);
+    expect(featuredPins()).toEqual([]);
+    // (one manual clock: the records carry the same time, so they are compared sorted)
+    const lines = (await audited()).filter((e) => e[0] === 'featured-unpin').sort();
+    expect(lines).toEqual([
+      ['featured-unpin', 'skmp/drums', 'ok', 'blocked'],
+      ['featured-unpin', 'skmp/synth', 'ok', 'quarantined'],
+    ]);
+  });
+
+  it('list marks featured works (featured N; --json featured: n)', async () => {
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    const t = run(['list']);
+    expect(await t.code).toBe(0);
+    expect(t.out.join('\n')).toMatch(/skmp\s+drums\s.*served\s+featured 1/);
+    expect(t.out.join('\n')).toMatch(/skmp\s+synth\s.*served\s+featured 2/);
+    const j = run(['list', '--json']);
+    expect(await j.code).toBe(0);
+    const data = JSON.parse(j.out.join('\n'));
+    expect(data.sites.find((s: { projectId: string }) => s.projectId === SYNTH).featured).toBe(2);
+    expect(data.sites.find((s: { projectId: string }) => s.projectId === ANNA).featured).toBeUndefined();
+  });
+
+  it('featured: the pins in order — position, place or state, the work, its title, the builds, who pinned and approved it', async () => {
+    const empty = run(['featured']);
+    expect(await empty.code).toBe(0);
+    expect(empty.out.join('\n')).toMatch(/no pins/);
+    expect(await run(['pin', 'skmp', 'synth']).code).toBe(0);
+    expect(await run(['pin', 'skmp', 'drums']).code).toBe(0);
+    await republish(1, DRUMS, 'drums', '20261002-120000');
+    const t = run(['featured']);
+    expect(await t.code).toBe(0);
+    const text = t.out.join('\n');
+    expect(text).toMatch(/1\s+hero\s+skmp\/synth\s+20261001-120000\s+20261001-120000\s+halugraph-cloud \(host\)/);
+    expect(text).toMatch(/2\s+changed\s+skmp\/drums\s+20261001-120000\s+20261002-120000/);
+    expect(text).toMatch(/1 shown of 2 \(at most 50\)/);
+    const j = run(['featured', '--json']);
+    expect(await j.code).toBe(0);
+    const data = JSON.parse(j.out.join('\n'));
+    expect(data).toMatchObject({ storage: 'ok', max: 50 });
+    expect(data.pins).toEqual([
+      expect.objectContaining({ position: 1, place: 1, state: 'shown', login: 'skmp', slug: 'synth', title: 'synth', compile: '20261001-120000', live: expect.objectContaining({ compile: '20261001-120000' }), pinnedBy: FEATURED_BY_HOST }),
+      expect.objectContaining({ position: 2, state: 'changed', login: 'skmp', slug: 'drums', compile: '20261001-120000', live: expect.objectContaining({ compile: '20261002-120000' }) }),
+    ]);
+    expect(data.pins[1].place).toBeUndefined();
+    // the ACL cannot be read: every state unknown
+    const u = run(['featured', '--json'], { decide: null });
+    expect(await u.code).toBe(0);
+    expect(JSON.parse(u.out.join('\n')).pins.map((p: { state: string }) => p.state)).toEqual(['unknown', 'unknown']);
+    // over the limit
+    const o = run(['featured', '--json'], { config: { publish: { ...PUBLISH, maxFeatured: 0 } } });
+    expect(await o.code).toBe(0);
+    expect(JSON.parse(o.out.join('\n')).pins.map((p: { state: string }) => p.state)).toEqual(['over-limit', 'changed']);
+  });
+
+  it('featured, pin and unpin on a damaged featured.json: the problem (never the content), exit 1, nothing changed', async () => {
+    fs.writeFileSync(path.join(dataDir, 'sites', 'featured.json'), '{"schema":1,"pins":[ SECRET');
+    for (const argv of [['featured'], ['featured', '--json'], ['pin', 'skmp', 'synth'], ['unpin', 'skmp', '--all']]) {
+      const r = run(argv);
+      expect(await r.code, argv.join(' ')).toBe(1);
+      const all = r.out.join('\n') + r.err.join('\n');
+      expect(all, argv.join(' ')).toMatch(/featured\.json/);
+      expect(all, argv.join(' ')).not.toContain('SECRET');
+    }
+    expect(fs.readFileSync(path.join(dataDir, 'sites', 'featured.json'), 'utf8')).toContain('SECRET');
+    // takedowns go on without touching it
+    expect(await run(['unpublish', 'skmp', 'synth']).code).toBe(0);
   });
 });

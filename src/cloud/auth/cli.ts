@@ -47,8 +47,9 @@ import fsp from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { normalizeLogin } from '../../shared/cloudNames';
+import { FEATURED_WRITE_WARNING } from '../../shared/featured';
 import type { CloudRole } from '../../shared/cloudApi';
-import type { AclEntry, Clock, CloudConfig, GatewaySecrets, UserProfile, WsdApi } from '../contracts';
+import type { AclEntry, Clock, CloudConfig, FeaturedOut, GatewaySecrets, UserProfile, WsdApi } from '../contracts';
 import { readLine } from '../job/protocol';
 import { adminSocketPath, isWsdErrorCode, MAX_RESPONSE_LINE_BYTES, WsdError } from '../wsd/protocol';
 import { aclEntryFingerprint, decideAcl, entryLogin, parseAcl, readAclFile, revocationStands, type AclParse } from './acl';
@@ -561,6 +562,8 @@ async function retire(io: CliIo, config: CloudConfig, profile: UserProfile, cloc
 
 /** The host-audit event of a site takedown (spec §13.13): not one of the identity area, the host CLI may report it (hostAudit.ts). */
 const SITE_UNPUBLISHED: HostAuditEvent = 'site-unpublished';
+/** *(featured, spec §13.16)* The host-audit event of a pin the takedown removed (reason `retired`). */
+const FEATURED_UNPIN: HostAuditEvent = 'featured-unpin';
 
 /** Whether this host ever published (`data_dir/sites/` exists). */
 async function hasSites(config: CloudConfig): Promise<boolean> {
@@ -586,6 +589,8 @@ async function countSites(config: CloudConfig, userId: number, clock: Clock, own
  * `users retire` (spec §13.13 Access and takedown): every site of the retired user is unpublished (reason `retired`;
  * deleted by the gateway's sweep after 5 min), each with a `site-unpublished` host-audit record. A takedown: a record
  * that cannot be written, or a damaged site store, is a warning (the user's sites are not served anyway).
+ * *(featured, spec §13.16)* The same write removes every pin of the user (`featured.json` first): each is printed and
+ * recorded as `featured-unpin` (reason `retired`) after the fact; a removal the store could not write is a warning.
  */
 async function unpublishRetired(io: CliIo, config: CloudConfig, profile: UserProfile, clock: Clock, owner: Owner | null): Promise<void> {
   if (!(await hasSites(config))) return;
@@ -593,7 +598,8 @@ async function unpublishRetired(io: CliIo, config: CloudConfig, profile: UserPro
   const store = await openSiteStore({ dataDir: config.dataDir, clock, owner, create: false, refreshMs: 0 });
   try {
     const sites = store.ofUser(profile.id).sites;
-    if (sites.length === 0) return;
+    // *(featured)* pins without a site left (a restored older featured.json) go too
+    if (sites.length === 0 && !store.featured().pins.some((p) => p.userId === profile.id)) return;
     const slugOf = (projectId: string, fallback: string) => {
       const p = Object.prototype.hasOwnProperty.call(profile.projects, projectId) ? profile.projects[projectId] : undefined;
       return p?.id === projectId ? p.slug : fallback;
@@ -610,8 +616,9 @@ async function unpublishRetired(io: CliIo, config: CloudConfig, profile: UserPro
     }
     let result: 'ok' | 'failed' = 'ok';
     let reason = 'retired';
+    const unpinned: FeaturedOut = {};
     try {
-      const gone = await store.unpublishAll(profile.id, 'retired');
+      const gone = await store.unpublishAll(profile.id, 'retired', unpinned);
       io.stdout(`unpublished ${gone.length} published site(s) of ${profile.login} (deleted by the gateway within minutes).\n`);
     } catch (e) {
       result = 'failed';
@@ -619,6 +626,20 @@ async function unpublishRetired(io: CliIo, config: CloudConfig, profile: UserPro
       io.stderr(`halugraph-cloud: warning: the published sites of ${profile.login} could not be unpublished (${(e as Error).message}); they are not served (the ACL denies ${profile.login}) — repair the site storage (halugraph-cloud sites rebuild-index), then: halugraph-cloud sites unpublish ${profile.login} --all\n`);
     }
     for (const t of tickets) await t?.finish({ result, reason }).catch(() => undefined);
+    // the pins went in the same write, first (also when the rest of it failed)
+    for (const r of unpinned.unpinned ?? []) {
+      const target = `${profile.login}/${slugOf(r.pin.projectId, sites.find((s) => s.projectId === r.pin.projectId)?.slug ?? r.pin.projectId)}`;
+      if (r.pending) {
+        io.stderr(`halugraph-cloud: warning: ${target}: ${FEATURED_WRITE_WARNING}\n`);
+        continue;
+      }
+      io.stdout(`unpinned ${target} from the Featured page (was ${r.position}).\n`);
+      const t = await beginHostAudit(config.dataDir, { event: FEATURED_UNPIN, target }, clock, owner).catch((e: Error) => {
+        io.stderr(`halugraph-cloud: warning: not recorded in the audit log: featured-unpin ${target} (${e.message}); the takedown goes on\n`);
+        return null;
+      });
+      await t?.finish({ result: 'ok', reason: r.reason }).catch(() => undefined);
+    }
   } finally {
     await store.close();
   }

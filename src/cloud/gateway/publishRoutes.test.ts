@@ -1,15 +1,18 @@
 import { Readable } from 'node:stream';
-import { CLOUD_ROUTES, PUBLISH_PROBLEM_TEXT, PUBLISH_ROUTE_KEYS, type CloudOperation } from '../../shared/cloudApi';
+import { CLOUD_ROUTES, FEATURED_ROUTE_KEYS, PUBLISH_PROBLEM_TEXT, PUBLISH_ROUTE_KEYS, type CloudOperation } from '../../shared/cloudApi';
 import { SiteArchiveError, type AclDecision, type GatewayDeps, type GatewayRoute, type ProjectRecord, type PublishConfig, type SiteArchiveRequest, type UserProfile } from '../contracts';
 import { fakeDeps, fakeSupervisor, invokeRoute, profile, testConfig } from '../testing/serviceFakes';
 import { SiteArchiveFailure } from '../workspace/client';
 import { adminRoutes } from './adminRoutes';
 import { apiRoutes } from './apiRoutes';
 import { fakeSites, type FakeSites } from './fakeSites';
+import { featuredRoutes } from './featuredRoutes';
+import { createFeaturedView } from './featuredView';
 import { gitRoutes } from './gitRoutes';
 import { createOperationStore, PUBLISH_COOLDOWN_MS, servicesState } from './operations';
 import { publishRoutes, publishRoutesWith, SITES_SPARE_INODES, type StatFs } from './publishRoutes';
-import { siteArchiveBytes, type ArchiveFile, type ArchiveSpec } from './serverTestKit';
+import { fakeSiteCards, pictureCard, siteArchiveBytes, type ArchiveFile, type ArchiveSpec } from './serverTestKit';
+import type { PublishingConfig } from './siteViews';
 import { createWorkspaceManager } from './workspaces';
 
 const GIB = 1024 ** 3;
@@ -29,6 +32,8 @@ interface Setup {
   /** The ACL decision's `publish` key per user id (absent: not written). */
   aclPublish?: Record<number, boolean>;
   timing?: Parameters<typeof publishRoutesWith>[0] extends infer O ? (O extends { timing?: infer T } ? T : never) : never;
+  /** *(featured)* A gateway with Featured works: the card cache and the view over the fake store. */
+  featured?: boolean;
 }
 
 function setup(o: Setup = {}) {
@@ -76,7 +81,9 @@ function setup(o: Setup = {}) {
     readyPollMs: 10,
   });
   const sites = fakeSites(base.clock, { maxSites: publish?.maxSites ?? 10 });
-  const deps = { ...base, workspaces, operations, sites } as GatewayDeps & typeof base & { sites: FakeSites; workspaces: typeof workspaces; operations: typeof operations };
+  const cards = fakeSiteCards();
+  const featured = o.featured ? createFeaturedView({ config: base.config as PublishingConfig, sites, cards, users: base.users, acl: base.acl, clock: base.clock, log: base.log }) : undefined;
+  const deps = { ...base, workspaces, operations, sites, ...(featured ? { featured, cards } : {}) } as GatewayDeps & typeof base & { sites: FakeSites; workspaces: typeof workspaces; operations: typeof operations };
   const disk = { bytes: 1000 * GIB, inodes: 10_000_000 };
   const statfs: StatFs = async () => ({ bavail: Math.floor(disk.bytes / 4096), bsize: 4096, ffree: disk.inodes });
   const rateCalls: [string, string][] = [];
@@ -119,7 +126,7 @@ function setup(o: Setup = {}) {
     return { release };
   };
   const audits = (event = 'publish') => base.audit.entries.filter((e) => e.event === event).map((e) => `${e.result} ${e.reason ?? ''}`.trim());
-  return { deps, routes, all, supervisor, archives, answer, operations, workspaces, sites, disk, rate, rateCalls, call, user, opDone, publishOk, held, audits, config };
+  return { deps, routes, all, supervisor, archives, answer, operations, workspaces, sites, cards, disk, rate, rateCalls, call, user, opDone, publishOk, held, audits, config };
 }
 
 describe('publishing routes: structure (spec §13.13 API)', () => {
@@ -132,9 +139,9 @@ describe('publishing routes: structure (spec §13.13 API)', () => {
     expect(publishRoutes).toBeTypeOf('function');
   });
 
-  it('the structural rule over all modules: every admin* key with auth admin, every PUBLISH_ROUTE_KEYS route with auth user and scope gateway', () => {
+  it('the structural rule over all modules: every admin* key with auth admin, every PUBLISH_ROUTE_KEYS and FEATURED_ROUTE_KEYS route with auth user and scope gateway', () => {
     const t = setup();
-    const modules: GatewayRoute[] = [...t.routes, ...apiRoutes(t.deps), ...gitRoutes(t.deps), ...adminRoutes(t.deps)];
+    const modules: GatewayRoute[] = [...t.routes, ...apiRoutes(t.deps), ...gitRoutes(t.deps), ...adminRoutes(t.deps), ...featuredRoutes(t.deps)];
     const key = (r: GatewayRoute) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`;
     for (const [k, v] of Object.entries(CLOUD_ROUTES)) {
       const served = modules.filter((r) => r.scope === 'gateway' && key(r) === v);
@@ -142,7 +149,7 @@ describe('publishing routes: structure (spec §13.13 API)', () => {
         expect(served.length, k).toBe(1);
         expect(served[0].auth, k).toBe('admin');
       }
-      if ((PUBLISH_ROUTE_KEYS as readonly string[]).includes(k)) {
+      if ((PUBLISH_ROUTE_KEYS as readonly string[]).includes(k) || (FEATURED_ROUTE_KEYS as readonly string[]).includes(k)) {
         expect(served.map((r) => [r.auth, r.scope]), k).toEqual([['user', 'gateway']]);
       }
     }
@@ -645,3 +652,86 @@ describe.skipIf(skipWin)('POST /_/api/sites/<id>/unpublish and /_/api/sites/defa
     expect(t.sites.ofUser(1).defaultProjectId).toBeNull();
   });
 });
+
+describe.skipIf(skipWin)('publishing a featured work (spec §13.16) — cloud mode is Linux-only (spec §13)', () => {
+  /** alice's synth published and pinned; the card a picture. */
+  async function featuredSetup() {
+    const t = setup({ featured: true });
+    const op = await t.publishOk('synth');
+    const live = t.sites.ofUser(1).sites[0];
+    t.cards.cards.set(live.version, pictureCard(live.version));
+    await t.sites.pin({ userId: 1, projectId: 'aaaaaaaaaaaa', by: 'root', max: 50 });
+    t.deps.featured!.invalidate(); // as the admin's pin route does
+    t.deps.audit.entries.length = 0;
+    return { ...t, op };
+  }
+
+  it('an unpublish of a pinned work removes the pin in the same write: site-unpublished, then featured-unpin unpublished by the owner', async () => {
+    const t = await featuredSetup();
+    const r = await t.call('POST', '/api/sites/aaaaaaaaaaaa/unpublish', {});
+    expect(r.status).toBe(200);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect(t.deps.audit.entries.map((e) => [e.event, e.target, e.result, e.reason, e.actor?.login])).toEqual([
+      ['site-unpublished', 'alice/synth', 'ok', 'user', 'alice'],
+      ['featured-unpin', 'alice/synth', 'ok', 'unpublished', 'alice'],
+    ]);
+    expect(r.json.publish.artist).toEqual({ shownName: 'alice', noFeature: false });
+  });
+
+  it('with the audit log failing, it still unpublishes and unpins (the journal gets both lines)', async () => {
+    const t = await featuredSetup();
+    t.deps.audit.fail = true;
+    expect((await t.call('POST', '/api/sites/aaaaaaaaaaaa/unpublish', {})).status).toBe(200);
+    expect(t.sites.ofUser(1).sites).toEqual([]);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect(t.deps.logs.filter((l) => l.includes('site-unpublished') || l.includes('featured-unpin'))).toHaveLength(2);
+  });
+
+  it('a store that fails after featured.json was written (the index write): the removed pin still gets its featured-unpin line', async () => {
+    const t = await featuredSetup();
+    const unpublish = t.sites.unpublish.bind(t.sites);
+    t.sites.unpublish = async (...a) => {
+      await unpublish(...a);
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    };
+    expect((await t.call('POST', '/api/sites/aaaaaaaaaaaa/unpublish', {})).status).toBeGreaterThanOrEqual(500);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect(t.deps.audit.entries.map((e) => [e.event, e.target, e.result, e.reason, e.actor?.login])).toEqual([
+      ['site-unpublished', 'alice/synth', 'ok', 'user', 'alice'],
+      ['featured-unpin', 'alice/synth', 'ok', 'unpublished', 'alice'],
+    ]);
+  });
+
+  it('a featured.json write that fails never fails the unpublish: the pin is hidden at once and the line still written', async () => {
+    const t = await featuredSetup();
+    t.sites.faults.featuredWrite = () => new Error('EIO');
+    expect((await t.call('POST', '/api/sites/aaaaaaaaaaaa/unpublish', {})).status).toBe(200);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect(t.sites.pending).toHaveLength(1);
+    expect(t.deps.audit.entries.filter((e) => e.event === 'featured-unpin').map((e) => e.reason)).toEqual(['unpublished']);
+    expect(t.deps.logs.some((l) => l.includes('featured.json could not be written'))).toBe(true);
+  });
+
+  it('a republish of a pinned work: the ok line adds "; featured: waits for approval"; the operation\'s site and project say waiting', async () => {
+    const t = await featuredSetup();
+    expect(t.op.site?.featured).toBeUndefined(); // published before it was pinned
+    const op = await t.publishOk('synth');
+    expect(op.state).toBe('done');
+    const ok = t.audits().find((l) => l.startsWith('ok 2026'));
+    expect(ok).toMatch(/, manifest sha256 [0-9a-f]{64}; featured: waits for approval$/);
+    expect(op.site?.featured).toEqual({ url: 'https://halugraph.cc/', waiting: true });
+    expect(op.project?.site?.featured).toEqual({ url: 'https://halugraph.cc/', waiting: true });
+    // a work that is not pinned: no such reason
+    await t.publishOk('drums');
+    expect(t.audits().filter((l) => l.startsWith('ok 2026')).at(-1)).not.toContain('featured');
+  });
+
+  it('the default route\'s answer carries the artist and the chips', async () => {
+    const t = await featuredSetup();
+    const r = await t.call('POST', '/api/sites/default', { projectId: 'aaaaaaaaaaaa' });
+    expect(r.status).toBe(200);
+    expect(r.json.publish.sites[0].featured).toEqual({ url: 'https://halugraph.cc/', hero: true });
+    expect(r.json.publish.artist.shownName).toBe('alice');
+  });
+});
+

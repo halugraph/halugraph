@@ -5,6 +5,7 @@
  */
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
 import { newestSucceeded } from '../../shared/compileIds';
+import { FEATURED_TEXT } from '../../shared/featured';
 import type { CompileRecord } from '../../shared/types';
 import { ApiRequestError } from '../api/client';
 import { useStore } from '../state/store';
@@ -419,6 +420,18 @@ describe('unpublish, the default switch, the preview link', () => {
     expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'success', message: 'Unpublished neon-synth' });
   });
 
+  // *(featured, spec §13.16)* a featured work's unpublish confirmation adds that it leaves the Featured page for good
+  it('Unpublish of a featured work (shown or waiting) adds FEATURED_TEXT.unpublish to the confirmation', async () => {
+    for (const featured of [{ url: 'https://halugraph.cc/', hero: true as const }, { url: 'https://halugraph.cc/', waiting: true as const }]) {
+      onPage(meWith(publishInfo({ sites: [site({ featured })] })));
+      const p = unpublishSite({ client: client() });
+      const d = await answer('Cancel');
+      await p;
+      expect(d.markdown).toBe(`\`${URL_}\` stops working at once. Your project and its builds are not changed. ${FEATURED_TEXT.unpublish('halugraph.cc')}`);
+      expect(FEATURED_TEXT.unpublish('halugraph.cc')).toBe("It is also taken off halugraph.cc, and publishing again doesn't bring it back.");
+    }
+  });
+
   it('a failed unpublish shows the error inline', async () => {
     onPage(meWith(publishInfo({ sites: [site()] })));
     const c = client();
@@ -520,5 +533,7 @@ describe('the same sentences on the project page and the dashboard (spec §13.13
     expect(SITE_TEXT.restarted).toBe(PUBLISH_TEXT.restarted);
     expect(SITE_TEXT.unpublish('`https://skmp.halugraph.cc/x/`')).toBe(PUBLISH_TEXT.unpublishBody('`https://skmp.halugraph.cc/x/`'));
     expect(ROTATE_PREVIEW_TEXT).toBe(PUBLISH_TEXT.rotateBody);
+    // (featured, spec §13.16) neither holds a Featured works sentence: both pages take those from FEATURED_TEXT
+    for (const text of [SITE_TEXT, PUBLISH_TEXT]) expect(JSON.stringify(text)).not.toMatch(/Featured at|Awaiting review|administrator approves/);
   });
 });

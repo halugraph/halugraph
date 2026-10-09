@@ -7,6 +7,7 @@ import express from 'express';
 import { makeRng } from '../../shared/testHelpers';
 import type { SiteRecord, UserSites } from '../contracts';
 import {
+  featuredPinState,
   ifRangeAllows,
   lookupSiteFile,
   MAX_SITE_TARGET_CHARS,
@@ -310,5 +311,72 @@ describe('siteStateOf (the admin page\'s and `sites list`\'s state of a site, sp
     expect(siteStateOf({ ...base, publish: { ...publish, access: 'everyone' }, decision: { ...allowed, publish: undefined } })).toBe('served');
     expect(siteStateOf({ ...base, publish: null })).toBe('off');
     expect(siteStateOf({ ...base, decision: null })).toBe('unknown');
+  });
+});
+
+describe('*(featured)* featuredPinState (spec §13.16 Which pins are shown: rules 1–5, the first that fails)', () => {
+  const PID = 'aaaaaaaaaaaa';
+  const V1 = '0123456789abcdef01234567';
+  const V2 = 'fedcba9876543210fedcba98';
+  const publish = { domain: 'halugraph.cc', access: 'acl' as const, maxSites: 10, maxSiteBytes: 1, maxSiteFiles: 1 };
+  const allowed = { allowed: true as const, role: 'user' as const, limits: {} as never, publish: true };
+  const denied = { allowed: false as const, code: 'cloud-acl-denied' as const, reason: 'x' };
+  const projects = { [PID]: { id: PID, slug: 's', previewId: 'abcdefghijklmnop', createdAt: '' } };
+  type Input = Parameters<typeof featuredPinState>[0];
+  const base: Input = { publish, decision: allowed, profile: { login: 'skmp', projects }, blocked: false, pin: { projectId: PID, version: V1 }, site: { version: V1 } };
+  /** Each rule failing alone (the order of the spec's list). */
+  const FAIL: [string, (i: Input) => Input, ReturnType<typeof featuredPinState>][] = [
+    ['the profile could not be read', (i) => ({ ...i, profile: undefined }), 'unknown'],
+    ['no profile (an orphan)', (i) => ({ ...i, profile: null }), 'project-gone'],
+    ['the project record is gone', (i) => ({ ...i, profile: i.profile && { ...i.profile, projects: {} } }), 'project-gone'],
+    ['the project record is another project', (i) => ({ ...i, profile: i.profile && { ...i.profile, projects: { [PID]: { ...projects[PID], id: 'bbbbbbbbbbbb' } } } }), 'project-gone'],
+    ['publishing is off (siteStateOf: off)', (i) => ({ ...i, publish: null }), 'unknown'],
+    ['the ACL could not be read', (i) => ({ ...i, decision: null }), 'unknown'],
+    ['the ACL denies the owner', (i) => ({ ...i, decision: denied }), 'access'],
+    ['the login cannot be a host (users rebind: _unbound-<id>)', (i) => ({ ...i, profile: i.profile && { ...i.profile, login: '_unbound-7' } }), 'login'],
+    ['the login is reserved', (i) => ({ ...i, profile: i.profile && { ...i.profile, login: 'www' } }), 'login'],
+    ['a block stands', (i) => ({ ...i, blocked: true }), 'blocked'],
+    ['publishing access removed', (i) => ({ ...i, decision: { ...allowed, publish: false } }), 'not-allowed'],
+    ['not published', (i) => ({ ...i, site: null }), 'not-published'],
+    ['the owner opted out', (i) => ({ ...i, profile: i.profile && { ...i.profile, noFeature: true } }), 'opted-out'],
+    ['the live build is not the approved one', (i) => ({ ...i, site: i.site && { version: V2 } }), 'changed'],
+  ];
+
+  it('shown when every rule holds (noFeature absent or false; access everyone without a publish key)', () => {
+    expect(featuredPinState(base)).toBe('shown');
+    expect(featuredPinState({ ...base, profile: { login: 'skmp', projects, noFeature: false } })).toBe('shown');
+    expect(featuredPinState({ ...base, publish: { ...publish, access: 'everyone' }, decision: { ...allowed, publish: undefined } })).toBe('shown');
+    expect(featuredPinState({ ...base, publish: { ...publish, maxFeatured: 0 } })).toBe('shown'); // rule 6 (over-limit) is the view's
+  });
+
+  it.each(FAIL)('alone: %s', (_name, change, state) => {
+    expect(featuredPinState(change(base))).toBe(state);
+  });
+
+  it.each([
+    ['an unreadable profile before everything (publishing off, a block, no site)', { ...base, profile: undefined, publish: null, blocked: true, site: null }, 'unknown'],
+    ['project-gone before publishing off', { ...base, profile: null, publish: null }, 'project-gone'],
+    ['project-gone before an unreadable ACL', { ...base, profile: { login: 'skmp', projects: {} }, decision: null }, 'project-gone'],
+    ['an unreadable ACL before a block', { ...base, decision: null, blocked: true }, 'unknown'],
+    ['access before login and block', { ...base, decision: denied, profile: { login: '_unbound-7', projects }, blocked: true }, 'access'],
+    ['login before block', { ...base, profile: { login: '_unbound-7', projects }, blocked: true }, 'login'],
+    ['blocked before not-allowed', { ...base, blocked: true, decision: { ...allowed, publish: false } }, 'blocked'],
+    ['not-allowed before not-published', { ...base, decision: { ...allowed, publish: false }, site: null }, 'not-allowed'],
+    ['blocked before opted-out', { ...base, blocked: true, profile: { login: 'skmp', projects, noFeature: true } }, 'blocked'],
+    ['not-published before opted-out', { ...base, site: null, profile: { login: 'skmp', projects, noFeature: true } }, 'not-published'],
+    ['opted-out before changed', { ...base, site: { version: V2 }, profile: { login: 'skmp', projects, noFeature: true } }, 'opted-out'],
+  ] as [string, Input, string][])('order: %s', (_name, input, state) => {
+    expect(featuredPinState(input)).toBe(state);
+  });
+
+  it('every combination of failing rules (2^14) names the first in the spec\'s order', () => {
+    for (let mask = 0; mask < 1 << FAIL.length; mask++) {
+      let input = base;
+      let first: string | null = null;
+      // apply in reverse so that the project-gone variants (which replace the profile) never undo an earlier change
+      for (let k = FAIL.length - 1; k >= 0; k--) if (mask & (1 << k)) input = FAIL[k][1](input);
+      for (let k = 0; k < FAIL.length && first === null; k++) if (mask & (1 << k)) first = FAIL[k][2];
+      expect(featuredPinState(input), `mask ${mask.toString(2)}`).toBe(first ?? 'shown');
+    }
   });
 });

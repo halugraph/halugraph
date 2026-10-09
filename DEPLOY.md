@@ -8,7 +8,7 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 |---|---|
 | the cloud runbook (ornio: every step, the owner's approvals) | [deploy/ornio/README.md](deploy/ornio/README.md) |
 | the workspace image and its pins | [deploy/workspace/README.md](deploy/workspace/README.md), [deploy/workspace/versions.env](deploy/workspace/versions.env) |
-| the contracts (config keys, vhosts, units, release) | [docs/spec.md](docs/spec.md) §13.9 (configuration, deployment, releases), §13.12 (facts to measure), §13.4 (the image), §13.13 (published sites: keys, vhosts, the owner's DNS, the order of the steps), §13.14 (the public pages and the release's editor screenshot) |
+| the contracts (config keys, vhosts, units, release) | [docs/spec.md](docs/spec.md) §13.9 (configuration, deployment, releases), §13.12 (facts to measure), §13.4 (the image), §13.13 (published sites: keys, vhosts, the owner's DNS, the order of the steps), §13.14 (the public pages and the release's editor screenshot), *(featured)* §13.16 the Featured page on the publish domain's apex |
 | the release's editor screenshot (link previews, the landing page) | [deploy/workspace/README.md](deploy/workspace/README.md) (`og-shot.mjs`), [deploy/ornio/README.md](deploy/ornio/README.md) step 7 |
 | *(installers)* the desktop packages (Windows installer, `install.sh`, updates) and how they are built and signed | [packaging/README.md](packaging/README.md), [docs/spec.md](docs/spec.md) §14 |
 | local use for people | [docs/user/getting-started.md](docs/user/getting-started.md) |
@@ -87,8 +87,9 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 **Live:** `https://halugraph.com` (password sign-in), previews on `https://<preview-id>.halugraph.com`, through
 Cloudflare (proxied, SSL Full (strict)) to ornio.nilware.io. **Built, not yet deployed:** publishing finished builds
 to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default project at `https://<login>.halugraph.cc/`
-(spec §13.13). The code is in the release; on ornio it waits for the owner's steps (below) and stays off while
-`/etc/halugraph/cloud.yaml` has no `publish_domain`.
+(spec §13.13), and *(featured)* **Featured works**: administrators pin published works to `https://halugraph.cc/`
+itself, the Featured page (spec §13.16). The code is in the release; on ornio it waits for the owner's steps (below)
+and stays off while `/etc/halugraph/cloud.yaml` has no `publish_domain`.
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1), `iproute2` (`tc`, `ip`) and
@@ -187,16 +188,29 @@ to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default pro
     `max_sites` 10, `max_site_mb` 100, `max_site_files` 5000); the ACL's per-entry `publish: true | false` (with
     `access: acl` only `publish: true` entries may publish; with `everyone`, `publish: false` opts one out). Then
     `systemctl restart halugraph-gateway.service` and `halugraph-cloud doctor --no-probe` (`publish-config`,
-    `tls-publish`, `aop-publish`, `e2e-publish-apex`, `e2e-publish-site`, `sites-dir`).
+    `tls-publish`, `aop-publish`, `e2e-publish-apex`, `e2e-publish-site`, `sites-dir`). *(featured)*
+    `publishing.max_featured` (optional; default 50; 0 turns the apex page off and keeps the pins; a gateway older than
+    this release refuses the key); `e2e-publish-apex` accepts the 302, the Featured page or a 503 warning, and checks
+    `www.`'s 302; `sites-dir` reads `featured.json` too.
   * **Rollback** to a release without publishing: remove `publish_domain` and `publishing` from `cloud.yaml`, and
     every `publish:` line from `acl.yaml` (an older gateway denies every login over that key), first;
     `release.sh --rollback` runs the target release's `doctor --no-probe --json` on the installed configuration and
     refuses to switch when its `config` or `acl` check fails. `sites/` stays as it is.
   * **Operating:** `halugraph-cloud sites list | unpublish <login> (<slug> | --project <id> | --all) [--purge] |
     block <login> --reason … | unblock <login> | rebuild-index [--apply]`; the admin page's **Published sites** card
-    (unpublish with a reason: quarantined 30 days; block / unblock). **Emergency takedown** without touching the disk:
-    a Cloudflare WAF custom rule blocking `<login>.halugraph.cc`, or `a2dissite halugraph-publish && systemctl reload
-    apache2` for every site at once.
+    (unpublish with a reason: quarantined 30 days; block / unblock). **Emergency takedown** without touching the disk: a
+    Cloudflare WAF custom rule blocking `<login>.halugraph.cc`, or `a2dissite halugraph-publish && systemctl reload
+    apache2` for every site at once; *(featured)* a featured work: unpin it too, or also block `http.host eq
+    "halugraph.cc"` (its poster and texts are served by the apex itself).
+  * *(featured)* **Featured works** (spec §13.16; runbook "Featured works on a running install"): no vhost, systemd
+    unit, Cloudflare or DNS change — the apex records are proxied already; the zone's Cache Rule, Rocket Loader, Email
+    Obfuscation and Zaraz are as step 4 of §13.13 Deployment requires, and no cache exception may ever be added for the
+    apex or `/_/featured/`. The pins are `/var/lib/halugraph/sites/featured.json` (copied with `index.json` and
+    `blocks.json`; never touched by `sites rebuild-index`). Operating: the admin page's **Featured works** card
+    (**Approve** after a republish), `halugraph-cloud sites featured | pin | unpin`; unpublish, block, quarantine,
+    retire and the owner's opt-out unpin at once; ACL and access changes unpin after 10 minutes. A rollback leaves
+    `featured.json` and the profiles' artist fields as they are (an older gateway ignores them; the apex redirects
+    again) — remove a `publishing.max_featured` line first.
 * **The workspace image** `halugraph-workspace:<version>-<sha7>`, built on the host from `deploy/workspace/Dockerfile`
   with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.287,
   Codex 0.160.0, OpenCode 1.18.34 (npm `opencode-ai`, a version of `OPENCODE_CHECKED_VERSIONS`: a newer one needs a

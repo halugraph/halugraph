@@ -13,7 +13,8 @@
  *   picture above about 300 KB).
  * - `robotsTxt` (the public host), `PREVIEW_ROBOTS_TXT` (every preview host), `sitemapXml`, `jsonLd` (one line that
  *   cannot end its `<script>` element), `shareTags` (the landing page's and the sign-in page's head tags, in the
- *   spec's order, every attribute escaped).
+ *   spec's order, every attribute escaped). *(featured, spec §13.16)* `scriptSafeJson` and `escapeXml` are exported:
+ *   the Featured page's JSON-LD and the apex's sitemap use the same escaping.
  * - *(installers)* `downloadsDataBlock`: the password sign-in page's `#hlg-downloads` data block (a `DownloadsBlock` of
  *   `src/shared/desktop.ts` as one line of JSON, escaped like the JSON-LD); the words of the downloads are
  *   `DOWNLOADS_TEXT` there (shared with the dashboard).
@@ -300,8 +301,8 @@ export function robotsSitemaps(text: string): string[] {
 // ---------------------------------------------------------------------------------------------------------------------
 // sitemap.xml, JSON-LD, the share tags
 
-/** Text for XML content: the five entities, and no character XML 1.0 forbids. */
-function escapeXml(s: string): string {
+/** Text for XML content: the five entities, and no character XML 1.0 forbids. *(featured)* Also the apex's sitemap. */
+export function escapeXml(s: string): string {
   return s
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
     .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]!);
@@ -347,8 +348,11 @@ export function jsonLd(o: { publicUrl: string; version: string; ogImageUrl: stri
   return scriptSafeJson(data);
 }
 
-/** `JSON.stringify` with `<`, `>`, `&`, U+2028 and U+2029 as `\u` escapes: it can neither end its element nor open a comment. */
-function scriptSafeJson(value: unknown): string {
+/**
+ * `JSON.stringify` with `<`, `>`, `&`, U+2028 and U+2029 as `\u` escapes: it can neither end its element nor open a
+ * comment. *(featured)* Also the Featured page's JSON-LD (`featuredPage.ts`).
+ */
+export function scriptSafeJson(value: unknown): string {
   return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 

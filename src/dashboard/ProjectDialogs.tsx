@@ -25,6 +25,11 @@
  * template create (progress, **Hide** hands it to the Projects card, the build it published, or the gateway's message
  * and hint; `outdated` offers **Restart workspace**, `preview-link` the **Preview link…** dialog). With
  * `me.publish.problem` its text replaces the publishing controls (**Unpublish…** stays: it is always allowed).
+ *
+ * *(featured, spec §13.16 UI: the dashboard)* A featured work's site dialog adds its facts (`site-featured`, from
+ * `FEATURED_TEXT`): shown — "Featured at <d>: …", "It is first on the page." on the hero, the text-card reason, what
+ * republishing and unpublishing do; waiting — "Your new build waits for an administrator …". Its unpublish confirmation
+ * and the trash dialog add "It is also taken off <d>, …". `SITE_TEXT` stays the project page's `PUBLISH_TEXT`.
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import {
@@ -51,6 +56,7 @@ import {
 import type { CloudOperation, CloudProject, CloudProjectCreateRequest, CloudProjectTemplate, CloudPublishInfo, CloudSite } from '../shared/cloudApi';
 import { slugProblem } from '../shared/cloudNames';
 import { escapeSitePath } from '../shared/sitePaths';
+import { FEATURED_TEXT } from '../shared/featured';
 import { MAX_ZIP_UPLOAD_MB, slugFromZipName, zipMiB } from '../shared/zipRules';
 import UploadFile from '@mui/icons-material/UploadFileOutlined';
 import { CloudApiError } from './api';
@@ -631,6 +637,8 @@ function TrashDialogOpen({ project, publish, onClose, onTrashed }: Omit<TrashPro
   const { api } = useDashEnv();
   // the trash unpublishes the project's site (spec §13.13 Access and takedown)
   const siteUrl = publish && project.site ? (safeSiteUrl(project.site.url) ?? siteAddressOf(publish, project.slug)) : null;
+  // (featured, spec §13.16) the trash unpins it for good
+  const featured = publish && project.site?.featured ? ` ${FEATURED_TEXT.unpublish(publish.domain)}` : '';
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; hint?: string } | null>(null);
@@ -656,7 +664,7 @@ function TrashDialogOpen({ project, publish, onClose, onTrashed }: Omit<TrashPro
       <DialogContent>
         <DialogContentText sx={{ fontSize: 13, mb: 2 }}>
           The project stops and its folder moves to the trash, which is emptied after 7 days (or with Empty trash). Push it first if you want to keep a copy.
-          {siteUrl ? ` ${trashSiteText(siteUrl)}` : ''}
+          {siteUrl ? ` ${trashSiteText(siteUrl)}${featured}` : ''}
         </DialogContentText>
         <TextField
           label={label}
@@ -829,6 +837,8 @@ function SiteDialogOpen({ project, publish, running = false, onClose, onChanged,
   const defaultSite = publish.defaultProjectId ? publish.sites.find((x) => x.projectId === publish.defaultProjectId) : undefined;
   const otherDefault = defaultSite && defaultSite.projectId !== project.id ? defaultSite : undefined;
   const full = !site && publish.sites.length >= publish.maxSites;
+  /** *(featured, spec §13.16)* Shown on the Featured page, or pinned and waiting for approval. */
+  const featured = site?.featured ?? null;
 
   const [makeDefault, setMakeDefault] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -984,6 +994,13 @@ function SiteDialogOpen({ project, publish, running = false, onClose, onChanged,
             </Typography>
           ) : null}
           {site?.shadowed?.length && host ? <Alert severity="warning">{SITE_TEXT.shadowed(host, site.shadowed, project.slug)}</Alert> : null}
+          {featured ? (
+            <Alert severity={featured.waiting ? 'warning' : 'info'} data-testid="site-featured" sx={{ fontSize: 13 }}>
+              {featured.waiting
+                ? FEATURED_TEXT.siteWaiting(publish.domain)
+                : [FEATURED_TEXT.siteFeatured(publish.domain), featured.hero ? FEATURED_TEXT.siteHero : null, featured.textCard ? FEATURED_TEXT.siteTextCard : null, FEATURED_TEXT.siteRepublish(publish.domain)].filter(Boolean).join(' ')}
+            </Alert>
+          ) : null}
           {!problem && (!site || url) ? (
             <Box data-testid="site-default">
               <FormControlLabel
@@ -1093,7 +1110,10 @@ function SiteDialogOpen({ project, publish, running = false, onClose, onChanged,
           }
         }}
       >
-        <Typography sx={{ fontSize: 13 }}>{url ? SITE_TEXT.unpublish(url) : SITE_TEXT.unpublishOffline}</Typography>
+        <Typography sx={{ fontSize: 13 }}>
+          {url ? SITE_TEXT.unpublish(url) : SITE_TEXT.unpublishOffline}
+          {featured ? ` ${FEATURED_TEXT.unpublish(publish.domain)}` : ''}
+        </Typography>
       </ConfirmDialog>
     </Dialog>
   );

@@ -21,6 +21,7 @@ import {
   freePort,
   HARNESS_PASSWORD_N,
   harnessConfig,
+  harnessGatewayOptions,
   loopbackLookup,
   PUBLISH_DOMAIN,
   wsdToEndpoint,
@@ -137,6 +138,15 @@ describe('harness configuration', () => {
     expect(cloudConfigProblem(small)).toBeNull();
   });
 
+  it('(featured, spec §13.16) passes the gateway\'s featured intervals through as given — the sweep, its grace, the card extractions — and nothing it was not given', () => {
+    expect(harnessGatewayOptions({ users: [], featuredSweepIntervalMs: 300, featuredGraceMs: 5_000, siteCardConcurrency: 2 })).toEqual({ featuredSweepIntervalMs: 300, featuredGraceMs: 5_000, siteCardConcurrency: 2 });
+    expect(harnessGatewayOptions({ users: [], siteSweepIntervalMs: 300, idleIntervalMs: 1000, usageIntervalMs: 2000 })).toEqual({ siteSweepIntervalMs: 300, idleIntervalMs: 1000, usageIntervalMs: 2000 });
+    expect(harnessGatewayOptions({ users: [], featuredGraceMs: 0 })).toStrictEqual({ featuredGraceMs: 0 });
+    // absent stays absent (not even an undefined key): the gateway's defaults (60 s, FEATURED_UNPIN_GRACE_MS, 4)
+    expect(harnessGatewayOptions({ users: [] })).toStrictEqual({});
+    expect(harnessGatewayOptions({ users: [], ogDir: null, downloadsDir: null })).toStrictEqual({ ogDir: null, downloadsDir: null });
+  });
+
   it('finds free ports', async () => {
     const p = await freePort();
     expect(p).toBeGreaterThan(0);
@@ -233,12 +243,30 @@ describe.skipIf(linuxOnly)('published sites of the harness (spec §13.13, §13.1
     }
   }, 60_000);
 
+  it('(featured, spec §13.16) apexHost / apexOrigin: the publish domain itself with the preview port rule (<A>); nothing pinned → the apex redirects to public_url', async () => {
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }], featuredSweepIntervalMs: 300 });
+    try {
+      expect(h.apexHost()).toBe(`hlgpub.localhost:${h.port}`);
+      expect(h.apexOrigin()).toBe(`http://hlgpub.localhost:${h.port}`);
+      // <A> is <login>'s origin without the login: the scheme of public_url and the same port
+      expect(h.apexOrigin()).toBe(h.siteOrigin('alice').replace('//alice.', '//'));
+      expect(publishHostOf(h.apexHost(), h.config.publish!.domain)).toEqual({ kind: 'apex' });
+      const apex = await h.request({ path: '/', host: h.apexHost() });
+      expect([apex.status, apex.headers.location]).toEqual([302, `${h.url}/`]);
+      expect(apex.headers['set-cookie']).toBeUndefined();
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
+
   it('publishing off (config.publish: null): siteHost / siteOrigin throw, and the publish domain is no host of halugraph', async () => {
     const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }], config: { publish: null } });
     try {
       expect(h.config.publish).toBeNull();
       expect(() => h.siteOrigin('alice')).toThrow(/publishing is off/);
       expect(() => h.siteHost('alice')).toThrow(/publishing is off/);
+      expect(() => h.apexOrigin()).toThrow(/publishing is off/);
+      expect(() => h.apexHost()).toThrow(/publishing is off/);
       expect((await h.request({ path: '/', host: `alice.${PUBLISH_DOMAIN}:${h.port}` })).status).toBe(421);
     } finally {
       await h.close();

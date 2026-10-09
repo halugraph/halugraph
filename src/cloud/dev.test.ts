@@ -165,6 +165,21 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     }
   });
 
+  it('(featured, spec §13.16) the banner names the Featured page on the apex, right after the sites; the harness keeps the gateway\'s featured defaults', async () => {
+    for (const argv of [[], ['--auth', 'password'], ['--port', '4791', '--preview-same-site']]) {
+      const f = fakeDeps();
+      const run = runDev(argv, f.deps);
+      await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
+      const line = '  Featured: http://hlgpub.localhost:43123/ — the Featured page, once alice pins a published work on the admin page';
+      expect(f.out, argv.join(' ')).toContain(line);
+      expect(f.out.indexOf(line), argv.join(' ')).toBe(f.out.findIndex((l) => l.startsWith('  Sites:')) + 1);
+      // the sweep, its 10-minute grace and the card extractions as in production
+      for (const k of ['featuredSweepIntervalMs', 'featuredGraceMs', 'siteCardConcurrency']) expect(f.started[0], `${argv.join(' ')} ${k}`).not.toHaveProperty(k);
+      f.stop();
+      expect(await run).toBe(0);
+    }
+  });
+
   it('without --port the harness picks a free port', async () => {
     const f = fakeDeps();
     const run = runDev([], f.deps);

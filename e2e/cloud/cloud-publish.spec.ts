@@ -15,34 +15,14 @@
  * Every page runs under the gateway's real CSP and fails the test on a violation (`preview-steps.ts`'s `csp` fixture).
  */
 import { expect, type BrowserContext, type Page } from '@playwright/test';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { BROWSER_ARGS } from '../project';
-import { CLOUD_BROWSER_ARGS, type Cloud, type CloudApiSession } from '../cloud';
-import { HEADING, SLOW, compile, connectAgent, openUi, project, test, userIdOf } from './preview-steps';
+import { CLOUD_BROWSER_ARGS, type Cloud } from '../cloud';
+import { HEADING, SLOW, compile, connectAgent, openUi, project, publishVia, seedBuild, test, userIdOf } from './preview-steps';
 
 test.use({ launchOptions: { args: [...BROWSER_ARGS, ...CLOUD_BROWSER_ARGS] } });
 test.skip(process.platform === 'win32', 'cloud mode is Linux-only (spec §13); cloudPlatformProblem is tested on every OS');
 
 const NOT_FOUND = 'Not found — there is nothing at this address.';
-
-/** A succeeded compile `id` of `slug` written into the user's home (setup, not under test: no agent needed). */
-async function seedBuild(cloud: Cloud, s: CloudApiSession, slug: string, id: string, html: string): Promise<void> {
-  const dir = cloud.projectDir(await userIdOf(s), slug);
-  mkdirSync(join(dir, 'agents', 'compiles', id), { recursive: true });
-  writeFileSync(join(dir, 'agents', 'compiles', id, 'compile.json'), JSON.stringify({ id, graph: 'main', requestedAt: '2026-10-02T10:00:00.000Z', state: 'succeeded', finishedAt: '2026-10-02T10:00:01.000Z' }));
-  mkdirSync(join(dir, 'agents', 'compiles', 'build', id), { recursive: true });
-  writeFileSync(join(dir, 'agents', 'compiles', 'build', id, 'index.html'), html);
-}
-
-/** Publish through the API (setup) and wait for it → the site's URL. */
-async function publishVia(s: CloudApiSession, slug: string, compile = 'latest'): Promise<string> {
-  const r = await s.post(`/_/api/projects/${slug}/publish`, { compile });
-  expect(r.status, r.text).toBe(202);
-  const op = await s.finished(`/_/api/operations/${r.json().operation.id}`);
-  expect(op.state, JSON.stringify(op.error)).toBe('done');
-  return op.site.url as string;
-}
 
 /** What a site host answers `path` (node-side, no cookie). */
 const siteStatus = async (cloud: Cloud, login: string, path: string) => (await cloud.request({ host: cloud.siteHost(login), path })).status;

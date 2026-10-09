@@ -4,6 +4,11 @@ import path from 'node:path';
 import {
   assetCsp,
   CLEAR_SITE_DATA,
+  FEATURED_IMAGE_CSP,
+  FEATURED_PERMISSIONS_POLICY,
+  featuredImageHeaders,
+  featuredPageCsp,
+  featuredPageHeaders,
   HANDOFF_PAGE_CSP,
   handoffPageHeaders,
   hstsHeaders,
@@ -231,5 +236,78 @@ describe('published sites (spec §13.13 Headers)', () => {
 
   it('CLEAR_SITE_DATA clears the registrable domain\'s cookies (on 200 HTML answers)', () => {
     expect(CLEAR_SITE_DATA).toEqual({ 'clear-site-data': '"cookies"' });
+  });
+});
+
+describe('(featured) the Featured page and its pictures (spec §13.16 Headers)', () => {
+  const HASH = 'abcDEF0123+/=';
+  it('featuredPageCsp: exactly the spec\'s policy — the script\'s hash, the works\' origins, Trusted Types', () => {
+    expect(featuredPageCsp(['https://bob.halugraph.cc', 'https://carol.halugraph.cc'], HASH)).toBe(
+      "default-src 'none'; script-src 'sha256-abcDEF0123+/='; style-src 'unsafe-inline'; img-src 'self' data:; " +
+        'frame-src https://bob.halugraph.cc https://carol.halugraph.cc; ' +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+    );
+  });
+  it('frame-src: the distinct origins, development ports kept; none → \'none\'; anything but a plain origin is dropped (no directive injection)', () => {
+    const frame = (o: string[]) => /(?:^|; )frame-src ([^;]*)/.exec(featuredPageCsp(o, HASH))![1];
+    expect(frame(['http://bob.hlgpub.localhost:4321', 'http://bob.hlgpub.localhost:4321', 'http://ann.hlgpub.localhost:4321'])).toBe('http://bob.hlgpub.localhost:4321 http://ann.hlgpub.localhost:4321');
+    expect(frame([])).toBe("'none'");
+    const evil = ['https://x.halugraph.cc; script-src *', "https://x.halugraph.cc 'unsafe-inline'", '*', 'https://*.halugraph.cc', 'data:', 'https://x.halugraph.cc/path', 'javascript:alert(1)', 'https://x.halugraph.cc,y', ''];
+    expect(frame(evil)).toBe("'none'");
+    for (const e of evil) expect(featuredPageCsp([e], HASH).split(';').filter((d) => d.trim().startsWith('script-src'))).toHaveLength(1);
+  });
+  it('never allows a script without its hash, eval or a wildcard script source', () => {
+    const script = featuredPageCsp(['https://bob.halugraph.cc'], HASH)
+      .split(';')
+      .find((d) => d.trim().startsWith('script-src'))!;
+    expect(script).not.toMatch(/unsafe-inline|unsafe-eval|\*|'self'|data:|blob:|https?:/);
+    expect(() => featuredPageCsp([], "x' 'unsafe-inline")).toThrow();
+    expect(() => featuredPageCsp([], '')).toThrow();
+  });
+  it('featuredPageHeaders: the page\'s column of the table — never Set-Cookie, X-Robots-Tag, CORS or COEP', () => {
+    expect(featuredPageHeaders('https://halugraph.com')).toEqual({
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY',
+      'cross-origin-resource-policy': 'same-origin',
+      'cross-origin-opener-policy': 'same-origin',
+      'origin-agent-cluster': '?1',
+      'clear-site-data': '"cookies"',
+      'permissions-policy': FEATURED_PERMISSIONS_POLICY,
+      'referrer-policy': 'strict-origin-when-cross-origin',
+      'strict-transport-security': 'max-age=31536000; includeSubDomains',
+    });
+    expect(FEATURED_PERMISSIONS_POLICY).toBe('browsing-topics=(), join-ad-interest-group=(), run-ad-auction=(), attribution-reporting=(), private-aggregation=(), shared-storage=(), shared-storage-select-url=()');
+    expect(featuredPageHeaders('http://hlg.localhost:4321')['strict-transport-security']).toBeUndefined();
+    for (const h of ['set-cookie', 'x-robots-tag', 'access-control-allow-origin', 'cross-origin-embedder-policy']) expect(featuredPageHeaders('https://halugraph.com')[h]).toBeUndefined();
+  });
+  it('featuredImageHeaders: the type from the extension, immutable but never in a CDN, sandboxed, cross-origin (a link preview)', () => {
+    for (const [ext, type] of [['png', 'image/png'], ['jpg', 'image/jpeg'], ['webp', 'image/webp']] as const) {
+      expect(featuredImageHeaders('https://halugraph.com', ext)).toEqual({
+        'content-type': type,
+        'content-security-policy': "default-src 'none'; sandbox",
+        'cache-control': 'public, max-age=31536000, immutable',
+        'cdn-cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'cross-origin-resource-policy': 'cross-origin',
+        'referrer-policy': 'strict-origin-when-cross-origin',
+        'strict-transport-security': 'max-age=31536000; includeSubDomains',
+      });
+    }
+    expect(FEATURED_IMAGE_CSP).toBe("default-src 'none'; sandbox");
+    expect(featuredImageHeaders('http://hlg.localhost:4321', 'png')['strict-transport-security']).toBeUndefined();
+  });
+  it('sitePageHeaders with the apex origin: frame-ancestors <A> in place of \'none\'; X-Frame-Options: DENY stays', () => {
+    const h = sitePageHeaders('https://halugraph.com', { frameAncestors: 'https://halugraph.cc' });
+    expect(h['content-security-policy']).toBe(PLAIN_PAGE_CSP.replace("frame-ancestors 'none'", 'frame-ancestors https://halugraph.cc'));
+    expect(h['x-frame-options']).toBe('DENY');
+    expect(sitePageHeaders('http://hlg.localhost:4321', { frameAncestors: 'http://hlgpub.localhost:4321', cache: 'no-cache' })).toMatchObject({
+      'content-security-policy': expect.stringContaining('frame-ancestors http://hlgpub.localhost:4321'),
+      'cache-control': 'no-cache',
+    });
+    // never a source list that is not one plain origin
+    for (const bad of ["'self'", 'https://*.halugraph.cc', 'https://halugraph.cc; script-src *', '*']) {
+      expect(sitePageHeaders('https://halugraph.com', { frameAncestors: bad })['content-security-policy']).toBe(PLAIN_PAGE_CSP);
+    }
   });
 });

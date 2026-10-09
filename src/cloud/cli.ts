@@ -46,7 +46,7 @@ const DESCRIPTIONS: Record<CloudSubcommand, string> = {
   users: 'users {list,revoke,rebind,retire}',
   audit: 'audit verify: check the audit chain',
   workspaces: 'workspaces {list,stop,stop-all}',
-  sites: 'sites {list,unpublish,block,unblock,rebuild-index}: published sites and their takedowns (spec §13.13)',
+  sites: "sites {list,unpublish,block,unblock,featured,pin,unpin,rebuild-index}: published sites, their takedowns and the Featured page's pins (spec §13.13, §13.16)",
   volume: 'volume {check,shrink}',
   downloads: 'downloads --check <dir> [--release <R>]: check the desktop packages as the gateway reads them (spec §13.14); release.sh runs it',
   dev: 'a development gateway on hlg.localhost with two fake users: a fake GitHub, or passwords with --auth password',

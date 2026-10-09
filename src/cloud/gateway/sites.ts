@@ -11,7 +11,10 @@
  *                              bytes}], quarantined: [{version, userId, projectId, slug, by, at, reason, until, compile,
  *                              publishedAt, bytes, files}]}
  *     blocks.json              0600: {schema:1, users: {<id>: {by, at, reason}}} — apart, so rebuilding the index never lifts one
- *     .lock                    `withFileLock`, shared with the host CLI; both files are written atomically under it
+ *     featured.json            *(featured, spec §13.16)* 0600: the pins of the Featured page in page order (the format:
+ *                              `featuredFile.ts`); missing = no pins, written at the first pin; never touched by
+ *                              `rebuildSiteIndex`
+ *     .lock                    `withFileLock`, shared with the host CLI; the files are written atomically under it
  *     .staging/<24 hex>/       a publish in progress: f/<n>, then manifest.json (same file system as v/)
  *     v/<24 hex>/              one snapshot: manifest.json ({schema:1, userId, projectId, slug, compile, publishedAt,
  *                              skipped, files: [[path, size, sha256 first 32 hex, n], …]} in code-point order of path),
@@ -52,6 +55,28 @@
  *   `fstat` size differs from it, throws `sites-unavailable` (503, logged as damaged storage).
  * * The host CLI (`sitesCli.ts`, `users retire`) opens the same store with `create: false, refreshMs: 0`; it marks
  *   (retired / quarantined), the gateway's sweep deletes.
+ * * *(featured, spec §13.16 Pins)* `featured.json` is read like the other two files (the same freshness, the same
+ *   `O_NOFOLLOW|O_NONBLOCK` regular file of at most 64 MiB) and checked by `featuredTextProblem`; every change runs
+ *   under the lock on a fresh read and writes `featured.json` **first**, then `index.json` and `blocks.json`, then fsyncs
+ *   `sites/` — so a crash between them leaves a pin removed and a site still up, never the reverse.
+ *   * **Damage is contained**: a damaged `featured.json` (`cloud-featured-damaged`, logged once) makes `featured()`
+ *     answer `{state: 'damaged', pins: [], problem}` and `pin` / `unpin` / `markHidden` refuse (`featured-unavailable`);
+ *     `state()` stays `ok`, sites are served, and takedowns go on without touching the file.
+ *   * `pin` (pin, approve, move; `FeaturedPinResult`): under the lock it re-reads the files, refuses a request whose
+ *     `expectPinned` no longer holds (`pins-changed`: a move or an approval of a work unpinned meanwhile never becomes
+ *     a new pin), a new pin or an approval without a live site (`not-published`), calls the caller's `check`, then
+ *     `build-changed`, `bad-position`, `too-many-pins` (new pins only). A new pin takes the live build; `approve` takes
+ *     it and renews `approvedAt` / `approvedBy`, also when it is the build already approved; `at` alone moves and never
+ *     approves; nothing to do is `unchanged` and writes nothing.
+ *   * `unpin` and `markHidden` compare on `pinnedAt` when given (a pin unpinned and pinned again meanwhile is left
+ *     alone).
+ *   * **Takedowns** (`unpublish`, `unpublishAll`, `block`) remove the work's (the user's) pins in their own locked write
+ *     — also when no site is left — and push them to `out.unpinned` (`FEATURED_TAKEDOWN_REASON`; `block` → `blocked`).
+ *     A failed `featured.json` write never fails a takedown: it is logged, the removals are kept in memory as
+ *     **pending** (`pending: true` in `out`; `featured()` leaves them out at once) and written at the next locked write
+ *     of this process (a publish, a pin, the sweep …); a failed retry stays pending.
+ *   * The sweep **re-keys** the pin of a re-attached orphan to the new project id in the same write
+ *     (`SiteSweepEvents.repinned`; the approval kept — the snapshot is the same bytes), unless that id is pinned too.
  *
  * Library code: the injected clock, never `Date.now`; no `localeCompare`.
  */
@@ -63,9 +88,19 @@ import { isValidSlug } from '../../shared/cloudNames';
 import { isCompileIdText } from '../../shared/compileIds';
 import { MAX_SITE_PATH_BYTES, MAX_SITE_PATH_TOTAL_BYTES, siteManifestProblem, sitePathProblem, siteUtf8Bytes, type SiteRefusal } from '../../shared/sitePaths';
 import { ensurePrivateDir, errCode, withFileLock, writeFileAtomic, type Owner } from '../auth/files';
+import type { FeaturedUnpinReason } from '../../shared/cloudApi';
+import { FEATURED_REFUSAL_TEXT } from '../../shared/featured';
 import type {
   AuditLog,
   Clock,
+  FeaturedFileState,
+  FeaturedHiddenUpdate,
+  FeaturedOut,
+  FeaturedPin,
+  FeaturedPinRequest,
+  FeaturedPinResult,
+  FeaturedRemoved,
+  FeaturedStoreErrorCode,
   PublishConfig,
   QuarantinedSnapshot,
   SiteManifest,
@@ -77,6 +112,7 @@ import type {
   UserProfile,
   UserSites,
 } from '../contracts';
+import { approvePin, checkedFeaturedText, FEATURED_FILE, FEATURED_TAKEDOWN_REASON, featuredTextProblem, findPin, insertPin, movePin, parseFeatured, removePins, setHidden } from './featuredFile';
 
 export const SITE_INDEX_SCHEMA = 1;
 /** A retired snapshot is deleted this long after it was retired (a request that looked it up just before can finish). */
@@ -116,7 +152,15 @@ export type SiteStoreErrorCode =
   | 'project-gone'
   | 'not-published'
   | 'refused-content'
-  | 'too-large';
+  | 'too-large'
+  // *(featured, spec §13.16)* SiteStore.pin's refusals (`FeaturedStoreErrorCode`)
+  | 'not-served'
+  | 'build-changed'
+  | 'feature-opt-out'
+  | 'too-many-pins'
+  | 'bad-position'
+  | 'pins-changed'
+  | 'featured-unavailable';
 
 /** A refusal of the store: `code` is the API / operation code (spec §13.13 API); `refusal` the structured reason. */
 export class SiteStoreError extends Error {
@@ -142,6 +186,8 @@ export interface SiteStoreFaults {
   manifestRead?(version: string): void;
   /** A refresh read changed files and is about to put them in memory. */
   refreshRead?(): void | Promise<void>;
+  /** *(featured)* Before `featured.json` is written (a takedown goes on and keeps its removals pending). */
+  featuredWrite?(): void | Promise<void>;
 }
 
 export interface SiteStoreOptions {
@@ -175,9 +221,13 @@ export interface LocalSiteStore extends SiteStore {
   quarantined(): QuarantinedSnapshot[];
   /** Why the storage is damaged, or null. */
   damage(): string | null;
-  /** Re-read both files now when they changed (what the timer does). */
+  /** Re-read the files now when they changed (what the timer does; `featured.json` too). */
   refresh(): Promise<void>;
-  unpublish(userId: number, projectId: string, reason: SiteUnpublishReason, quarantine?: { by: string; reason: string; purge?: boolean }): Promise<SiteRecord | null>;
+  unpublish(userId: number, projectId: string, reason: SiteUnpublishReason, quarantine?: { by: string; reason: string; purge?: boolean }, out?: FeaturedOut): Promise<SiteRecord | null>;
+  featured(): FeaturedFileState;
+  pin(r: FeaturedPinRequest): Promise<FeaturedPinResult>;
+  unpin(userId: number, projectId: string | null, reason: FeaturedUnpinReason, o?: { pinnedAt?: string }): Promise<FeaturedRemoved[]>;
+  markHidden(updates: readonly FeaturedHiddenUpdate[]): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------------------------- the files
@@ -220,6 +270,23 @@ interface Block {
 interface BlocksFile {
   schema: 1;
   users: Record<string, Block>;
+}
+
+/** *(featured)* `featured.json` as a locked step read it. */
+interface FeaturedNow {
+  /** `(ino, size, mtime, ctime)` when it was read. */
+  key: string;
+  /** As on disk (empty while damaged). */
+  raw: FeaturedPin[];
+  /** Without the pending removals: what every change starts from. */
+  pins: FeaturedPin[];
+  damage: string | null;
+}
+/** *(featured)* What a locked step writes to `featured.json`. */
+interface FeaturedChange {
+  pins: FeaturedPin[];
+  /** A takedown's removals: a failed write never fails it (they stay pending); they go to `out` either way. */
+  takedown?: { removed: FeaturedRemoved[]; out?: FeaturedOut };
 }
 
 const emptyIndex = (): SitesIndex => ({ schema: 1, users: {}, retired: [], quarantined: [] });
@@ -553,6 +620,7 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
   const dir = path.join(o.dataDir, 'sites');
   const indexFile = path.join(dir, 'index.json');
   const blocksFile = path.join(dir, 'blocks.json');
+  const featuredFile = path.join(dir, FEATURED_FILE);
   const lockFile = path.join(dir, '.lock');
   const vRoot = path.join(dir, 'v');
   const stagingRoot = path.join(dir, '.staging');
@@ -597,13 +665,42 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
   let closed = false;
   /** Staging folders of publishes in progress in this process → their bytes so far. */
   const inProgress = new Map<string, { bytes: number }>();
+  /** *(featured)* `featured.json` as last read or written (empty while damaged), its stat key and its damage. */
+  let featuredPins: FeaturedPin[] = [];
+  let featuredKey: string | null = null;
+  let featuredDamage: string | null = null;
+  let reportedFeaturedDamage: string | null = null;
+  /** A takedown's removals whose `featured.json` write failed: hidden from `featured()`, written at the next locked write. */
+  let pending: FeaturedRemoved[] = [];
 
   const damage = () => indexDamage ?? blocksDamage;
   const noteDamage = () => {
     const d = damage();
     if (d !== null && d !== reportedDamage) log(`gateway: cloud-sites-damaged: ${d} — nothing is served or deleted until it is repaired (restore index.json, or halugraph-cloud sites rebuild-index)`);
     reportedDamage = d;
+    const f = featuredDamage;
+    if (f !== null && f !== reportedFeaturedDamage) log(`gateway: cloud-featured-damaged: ${f} — the Featured page shows nothing and pins cannot change until it is repaired (restore featured.json, or delete it: every pin is lost); sites are served as usual`);
+    reportedFeaturedDamage = f;
   };
+  /** The pins without the pending removals (what `featured()` shows and every change starts from). */
+  const effective = (pins: readonly FeaturedPin[]): FeaturedPin[] =>
+    pending.length === 0 ? [...pins] : pins.filter((p) => !pending.some((r) => r.pin.userId === p.userId && r.pin.projectId === p.projectId && r.pin.pinnedAt === p.pinnedAt));
+
+  /** `featured.json` from disk (no cache); never throws: damage is reported, not raised. */
+  async function readFeatured(): Promise<FeaturedNow> {
+    const key = await statKey(featuredFile);
+    try {
+      const buf = await readPrivate(featuredFile, MAX_SITES_FILE_BYTES);
+      if (buf === null) return { key, raw: [], pins: [], damage: null };
+      const text = buf.toString('utf8');
+      const problem = featuredTextProblem(text);
+      if (problem !== null) return { key, raw: [], pins: [], damage: problem };
+      const raw = parseFeatured(text);
+      return { key, raw, pins: effective(raw), damage: null };
+    } catch (e) {
+      return { key, raw: [], pins: [], damage: e instanceof Damaged ? e.message : `featured.json cannot be read (${errCode(e) ?? (e as Error).message})` };
+    }
+  }
 
   /** Whether `v/` holds a snapshot (a missing index is then damaged, not empty). */
   async function hasSnapshots(): Promise<boolean> {
@@ -632,7 +729,7 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
   let generation = 0;
   async function doRefresh(): Promise<void> {
     const gen = generation;
-    const [ik, bk] = await Promise.all([statKey(indexFile), statKey(blocksFile)]);
+    const [ik, bk, fk] = await Promise.all([statKey(indexFile), statKey(blocksFile), statKey(featuredFile)]);
     // a missing index is re-checked every time: snapshots may appear or go
     let nextIndex: { index: SitesIndex; damage: string | null } | null = null;
     let nextBlocks: { blocks: BlocksFile; damage: string | null } | null = null;
@@ -655,7 +752,8 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
         nextBlocks = { blocks, damage: e instanceof Damaged ? e.message : `blocks.json: ${(e as Error).message}` };
       }
     }
-    if (nextIndex || nextBlocks) await faults.refreshRead?.();
+    const nextFeatured = fk !== featuredKey ? await readFeatured() : null;
+    if (nextIndex || nextBlocks || nextFeatured) await faults.refreshRead?.();
     // a write of this process meanwhile has newer files in memory; the next refresh compares again
     if (gen !== generation) return;
     if (nextIndex) {
@@ -668,6 +766,11 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
       blocksDamage = nextBlocks.damage;
       blocksKey = bk;
     }
+    if (nextFeatured) {
+      featuredPins = nextFeatured.raw;
+      featuredDamage = nextFeatured.damage;
+      featuredKey = nextFeatured.key;
+    }
     noteDamage();
   }
   const refresh = () => (refreshing ??= doRefresh().finally(() => (refreshing = null)));
@@ -678,11 +781,16 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
   timer?.unref();
 
   /**
-   * A change under the lock: both files fresh from disk (damaged → `sites-unavailable`), `fn` returns the new files to
-   * write (atomically; `sites/` fsynced after), and the memory follows. `ctx.indexWritten` tells a caller that must
-   * undo work whether the new index reached the disk.
+   * A change under the lock: the files fresh from disk (a damaged index or blocks file → `sites-unavailable`; a
+   * damaged `featured.json` is passed on in `cur.featured.damage`), `fn` returns the new files to write (atomically:
+   * `featured.json` first, then the index and the blocks; `sites/` fsynced after), and the memory follows. Pending
+   * removals are written with any `featured.json` change, or alone (best effort) when `fn` changes none.
+   * `ctx.indexWritten` tells a caller that must undo work whether the new index reached the disk.
    */
-  async function locked<T>(fn: (cur: { index: SitesIndex; blocks: BlocksFile }) => Promise<{ result: T; index?: SitesIndex; blocks?: BlocksFile }>, ctx: { indexWritten?: boolean } = {}): Promise<T> {
+  async function locked<T>(
+    fn: (cur: { index: SitesIndex; blocks: BlocksFile; featured: FeaturedNow }) => Promise<{ result: T; index?: SitesIndex; blocks?: BlocksFile; featured?: FeaturedChange }>,
+    ctx: { indexWritten?: boolean } = {},
+  ): Promise<T> {
     if (closed) throw new Error('the site store is closed');
     if (o.create === false) {
       try {
@@ -694,9 +802,9 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
     return withFileLock(
       lockFile,
       async () => {
-        let cur: { index: SitesIndex; blocks: BlocksFile };
+        let cur: { index: SitesIndex; blocks: BlocksFile; featured: FeaturedNow };
         try {
-          cur = await readBoth();
+          cur = { ...(await readBoth()), featured: await readFeatured() };
         } catch (e) {
           if (e instanceof Damaged) {
             await refresh();
@@ -704,11 +812,23 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
           }
           throw e;
         }
+        // the memory follows what was just read under the lock, so that `fn` and a caller's `check` (`pin`) see the
+        // store as it is on disk, not as the last refresh saw it
+        generation++;
+        index = cur.index;
+        blocks = cur.blocks;
+        indexDamage = null;
+        blocksDamage = null;
+        featuredPins = cur.featured.raw;
+        featuredDamage = cur.featured.damage;
+        featuredKey = cur.featured.key;
         const out = await fn(cur);
         // checked before anything is written: a file this store could not read again is never written
         const indexText = out.index ? checkedIndexText(out.index) : null;
         const blocksText = out.blocks ? checkedBlocksText(out.blocks) : null;
         if (out.index || out.blocks) generation++;
+        // featured.json first: removing a pin is the safe direction when a crash comes between the files
+        const featuredWritten = await writeFeatured(cur.featured, out.featured);
         if (indexText !== null) {
           await faults.indexWrite?.();
           await writeFileAtomic(indexFile, indexText, { owner });
@@ -722,11 +842,57 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
         blocksDamage = null;
         [indexKey, blocksKey] = await Promise.all([statKey(indexFile), statKey(blocksFile)]);
         noteDamage();
-        if (out.index || out.blocks) await fsyncDir(dir);
+        if (out.index || out.blocks || featuredWritten) await fsyncDir(dir);
         return out.result;
       },
       { owner },
     );
+  }
+
+  /**
+   * *(featured)* The `featured.json` part of a locked step, before the other files: a damaged file is never written;
+   * `change` (or, without one, the pending removals) is written atomically after `checkedFeaturedText`. A failure
+   * throws — except for a takedown's removals and the pending ones, which are logged and stay pending. → whether the
+   * file was written.
+   */
+  async function writeFeatured(now: FeaturedNow, change: FeaturedChange | undefined): Promise<boolean> {
+    if (now.damage !== null) return false;
+    // pending removals that are no longer on disk (another process removed them) are done
+    if (pending.length > 0 && now.pins.length === now.raw.length) pending = [];
+    if (!change && pending.length === 0) return false;
+    const next = change?.pins ?? now.pins;
+    const soft = !change || change.takedown !== undefined;
+    let failed: Error | null = null;
+    try {
+      const text = checkedFeaturedText(next);
+      await faults.featuredWrite?.();
+      generation++;
+      await writeFileAtomic(featuredFile, text, { owner });
+      generation++;
+      featuredPins = next;
+      pending = [];
+      featuredKey = await statKey(featuredFile);
+    } catch (e) {
+      if (!soft) throw e;
+      failed = e as Error;
+      const n = (change?.takedown?.removed.length ?? 0) + pending.length;
+      log(`gateway: sites: featured.json could not be written (${failed.message}): ${n} removed pin(s) stay hidden and are written at the next change or sweep`);
+    }
+    const t = change?.takedown;
+    if (t) {
+      const removed = t.removed.map((r): FeaturedRemoved => (failed ? { ...r, pending: true } : r));
+      if (failed) pending.push(...removed.map((r) => structuredClone(r)));
+      if (t.out) (t.out.unpinned ??= []).push(...removed.map((r) => structuredClone(r)));
+    }
+    return failed === null;
+  }
+
+  /** *(featured)* A takedown's pins (spec §13.16): removed in the takedown's write; nothing while the file is damaged. */
+  function takedownPins(now: FeaturedNow, userId: number, projectId: string | null, reason: FeaturedUnpinReason, out: FeaturedOut | undefined): FeaturedChange | undefined {
+    if (now.damage !== null) return undefined;
+    const r = removePins(now.pins, userId, projectId);
+    if (r.removed.length === 0) return undefined;
+    return { pins: r.pins, takedown: { removed: r.removed.map((x) => ({ pin: x.pin, position: x.position, reason })), out } };
   }
 
   const clone = <T>(v: T): T => structuredClone(v);
@@ -977,15 +1143,17 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
 
   // ---------------------------------------------------------------- takedowns, defaults, blocks
 
-  async function unpublish(userId: number, projectId: string, reason: SiteUnpublishReason, quarantine?: { by: string; reason: string; purge?: boolean }): Promise<SiteRecord | null> {
+  async function unpublish(userId: number, projectId: string, reason: SiteUnpublishReason, quarantine?: { by: string; reason: string; purge?: boolean }, out?: FeaturedOut): Promise<SiteRecord | null> {
     const ctx: { indexWritten?: boolean } = {};
     const marks: [string, string][] = [];
     return locked(async (cur) => {
       const next = clone(cur.index);
       const u = userOf(next, userId);
       u.epoch = nextEpoch(u.epoch);
-      const site = u.sites[projectId];
-      if (!site) return { result: null, index: next };
+      // the work's pin goes in the same write, also when no site is left
+      const featured = takedownPins(cur.featured, userId, projectId, FEATURED_TAKEDOWN_REASON[reason], out);
+      const site = Object.prototype.hasOwnProperty.call(u.sites, projectId) ? u.sites[projectId] : undefined;
+      if (!site) return { result: null, index: next, featured };
       delete u.sites[projectId];
       if (u.default === projectId) delete u.default;
       const at = iso(now());
@@ -1012,22 +1180,21 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
         next.retired.push({ version: site.version, since: at, bytes: site.bytes });
         if (await mark(site.version, RETIRED_MARK, { at })) marks.push([site.version, RETIRED_MARK]);
       }
-      void reason;
-      return { result: recordOf(userId, projectId, site), index: next };
+      return { result: recordOf(userId, projectId, site), index: next, featured };
     }, ctx).catch(async (e: unknown) => {
       if (!ctx.indexWritten) await unmark(marks);
       throw e;
     });
   }
 
-  async function unpublishAll(userId: number, reason: SiteUnpublishReason): Promise<SiteRecord[]> {
-    void reason;
+  async function unpublishAll(userId: number, reason: SiteUnpublishReason, out?: FeaturedOut): Promise<SiteRecord[]> {
     const ctx: { indexWritten?: boolean } = {};
     const marks: [string, string][] = [];
     return locked(async (cur) => {
       const next = clone(cur.index);
       const u = userOf(next, userId);
       u.epoch = nextEpoch(u.epoch);
+      const featured = takedownPins(cur.featured, userId, null, FEATURED_TAKEDOWN_REASON[reason], out);
       const at = iso(now());
       const gone: SiteRecord[] = [];
       for (const [pid, s] of Object.entries(u.sites)) {
@@ -1037,7 +1204,7 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
       }
       u.sites = {};
       delete u.default;
-      return { result: gone, index: next };
+      return { result: gone, index: next, featured };
     }, ctx).catch(async (e: unknown) => {
       if (!ctx.indexWritten) await unmark(marks);
       throw e;
@@ -1056,14 +1223,14 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
     });
   }
 
-  async function block(userId: number, by: string, reason: string): Promise<void> {
+  async function block(userId: number, by: string, reason: string, out?: FeaturedOut): Promise<void> {
     await locked(async (cur) => {
       const next = clone(cur.index);
       const u = userOf(next, userId);
       u.epoch = nextEpoch(u.epoch);
       const nb = clone(cur.blocks);
       nb.users[String(userId)] = { by, at: iso(now()), reason };
-      return { result: undefined, index: next, blocks: nb };
+      return { result: undefined, index: next, blocks: nb, featured: takedownPins(cur.featured, userId, null, 'blocked', out) };
     });
   }
 
@@ -1073,6 +1240,87 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
       const nb = clone(cur.blocks);
       delete nb.users[String(userId)];
       return { result: undefined, blocks: nb };
+    });
+  }
+
+  // ---------------------------------------------------------------- the pins (spec §13.16)
+
+  const usableFeatured = (now: FeaturedNow) => {
+    if (now.damage !== null) throw new SiteStoreError('featured-unavailable', `the Featured page's pins are unavailable: ${now.damage}`);
+  };
+
+  /** The sentence of a refusal of `pin` (the API's hints, `FEATURED_REFUSAL_TEXT`, where the store knows enough). */
+  function pinRefusal(code: FeaturedStoreErrorCode, who: { login: string; slug: string }, o: { count?: number; max?: number; positions?: number } = {}): SiteStoreError {
+    const text: Record<FeaturedStoreErrorCode, () => string> = {
+      'not-published': () => `${who.login} has no published site of that project`,
+      'not-served': () => `${who.login}/${who.slug} can't be shown on the Featured page now`,
+      'build-changed': () => FEATURED_REFUSAL_TEXT.buildChanged(who.login, who.slug),
+      'feature-opt-out': () => FEATURED_REFUSAL_TEXT.optedOut(who.login),
+      'too-many-pins': () => (o.max === 0 ? FEATURED_REFUSAL_TEXT.turnedOff : FEATURED_REFUSAL_TEXT.tooMany(o.count ?? 0, o.max ?? 0)),
+      'bad-position': () => `the position must be a whole number from 1 to ${o.positions ?? 1}`,
+      'pins-changed': () => FEATURED_REFUSAL_TEXT.pinsChanged(who.login, who.slug),
+      'featured-unavailable': () => "the Featured page's pins are unavailable",
+    };
+    return new SiteStoreError(code, (text[code] ?? (() => code))());
+  }
+
+  async function pin(r: FeaturedPinRequest): Promise<FeaturedPinResult> {
+    if (!(Number.isSafeInteger(r.userId) && r.userId > 0) || !HEX12.test(r.projectId)) throw new Error('pin: a user id and a 12-hex project id');
+    // a limit that is not a whole number ≥ 0 admits no new pin
+    const max = Number.isSafeInteger(r.max) && r.max > 0 ? r.max : 0;
+    return locked<FeaturedPinResult>(async (cur) => {
+      usableFeatured(cur.featured);
+      const u = cur.index.users[String(r.userId)];
+      const live = u && Object.prototype.hasOwnProperty.call(u.sites, r.projectId) ? u.sites[r.projectId] : undefined;
+      const who = { login: u?.login || `user ${r.userId}`, slug: live?.slug ?? r.projectId };
+      const pins = cur.featured.pins;
+      const i = findPin(pins, r.userId, r.projectId);
+      // the caller decided on a pin that is gone (a move, an approval) or there now (a new pin): never turn one into the other
+      if (r.expectPinned !== undefined && r.expectPinned !== i >= 0) throw pinRefusal('pins-changed', who);
+      // a new pin and an approval take the live build; a move needs none (allowed in any state)
+      if (!live && (i < 0 || r.approve === true || r.build !== undefined)) throw pinRefusal('not-published', who);
+      if (r.check) {
+        const refused = await r.check();
+        if (refused !== null) throw pinRefusal(refused, who, { count: pins.length, max });
+      }
+      if (live && r.build !== undefined && r.build !== live.compile) throw pinRefusal('build-changed', who);
+      const n = pins.length;
+      const last = i < 0 ? n + 1 : n;
+      if (r.at !== undefined && !(Number.isInteger(r.at) && r.at >= 1 && r.at <= last)) throw pinRefusal('bad-position', who, { positions: last });
+      const at = iso(now());
+      if (i < 0) {
+        if (n >= max) throw pinRefusal('too-many-pins', who, { count: n, max });
+        const added = insertPin(pins, { userId: r.userId, projectId: r.projectId, version: live!.version, compile: live!.compile, pinnedAt: at, pinnedBy: r.by }, r.at);
+        if (!added) throw pinRefusal('bad-position', who, { positions: last });
+        return { result: { action: 'pinned', position: added.position, pin: { ...added.pins[added.position - 1] } }, featured: { pins: added.pins } };
+      }
+      // an approval takes the live build and renews approvedAt / approvedBy, also of the build the pin holds already
+      const approving = r.approve === true;
+      let next = approving ? approvePin(pins, i, { version: live!.version, compile: live!.compile }, r.by, at) : pins;
+      let position = i + 1;
+      if (r.at !== undefined && r.at !== position) {
+        next = movePin(next, i, r.at)!.pins;
+        position = r.at;
+      }
+      if (!approving && position === i + 1) return { result: { action: 'unchanged', position, pin: { ...pins[i] } } };
+      return { result: { action: approving ? 'approved' : 'moved', from: i + 1, position, pin: { ...next[position - 1] } }, featured: { pins: next } };
+    });
+  }
+
+  async function unpin(userId: number, projectId: string | null, reason: FeaturedUnpinReason, o: { pinnedAt?: string } = {}): Promise<FeaturedRemoved[]> {
+    return locked(async (cur) => {
+      usableFeatured(cur.featured);
+      const r = removePins(cur.featured.pins, userId, projectId, o.pinnedAt);
+      if (r.removed.length === 0) return { result: [] };
+      return { result: r.removed.map((x) => ({ pin: { ...x.pin }, position: x.position, reason })), featured: { pins: r.pins } };
+    });
+  }
+
+  async function markHidden(updates: readonly FeaturedHiddenUpdate[]): Promise<void> {
+    await locked(async (cur) => {
+      usableFeatured(cur.featured);
+      const r = setHidden(cur.featured.pins, updates);
+      return r.changed ? { result: undefined, featured: { pins: r.pins } } : { result: undefined };
     });
   }
 
@@ -1102,6 +1350,7 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
 
   async function sweep(profiles: readonly UserProfile[]): Promise<SiteSweepEvents> {
     const events: SiteSweepEvents = { orphaned: [], reattached: [], hostChanged: [], deleted: [], stagingRemoved: 0 };
+    const repinned: NonNullable<SiteSweepEvents['repinned']> = [];
     await refresh();
     if (damage() !== null || closed) return events;
     const removeStagings: string[] = [];
@@ -1113,6 +1362,8 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
         const t = now();
         const next = clone(cur.index);
         let changed = false;
+        /** *(featured)* The pins, re-keyed when an orphan is re-attached (null: unchanged, or the file is damaged). */
+        let pins: FeaturedPin[] | null = null;
         // retired and quarantined snapshots whose time is up
         const keepRetired: IndexRetired[] = [];
         for (const r of next.retired) {
@@ -1161,6 +1412,15 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
               if (u.default === pid) u.default = twin.id;
               events.reattached.push({ userId, login: p.login, slug: s.slug, fromProjectId: pid, projectId: twin.id });
               changed = true;
+              // the pin follows, approval and all (the same snapshot); never onto a project pinned already
+              if (cur.featured.damage === null) {
+                const list: FeaturedPin[] = pins ?? cur.featured.pins;
+                const k = findPin(list, userId, pid);
+                if (k >= 0 && findPin(list, userId, twin.id) < 0) {
+                  pins = list.map((x, j) => (j === k ? { ...x, projectId: twin.id } : x));
+                  repinned.push({ userId, fromProjectId: pid, projectId: twin.id });
+                }
+              }
             } else if (!s.orphaned) {
               s.orphaned = true;
               events.orphaned.push({ userId, login: p.login, projectId: pid, slug: s.slug });
@@ -1183,8 +1443,10 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
           removeStagings.push(name);
         }
         decided = true;
-        return changed ? { result: undefined, index: next } : { result: undefined };
+        const featured = pins ? { pins } : undefined;
+        return changed ? { result: undefined, index: next, featured } : { result: undefined, featured };
       });
+      if (repinned.length > 0) events.repinned = repinned;
     } catch (e) {
       if (e instanceof SiteStoreError && e.code === 'sites-unavailable') return { orphaned: [], reattached: [], hostChanged: [], deleted: [], stagingRemoved: 0 };
       if (!decided) throw e;
@@ -1250,6 +1512,10 @@ export async function openSiteStore(o: SiteStoreOptions): Promise<LocalSiteStore
     block,
     unblock,
     sweep,
+    featured: () => (featuredDamage !== null ? { state: 'damaged', pins: [], problem: featuredDamage } : { state: 'ok', pins: effective(featuredPins).map((p) => ({ ...p })) }),
+    pin,
+    unpin,
+    markHidden,
     totals() {
       let users = 0;
       let sites = 0;

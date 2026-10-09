@@ -586,16 +586,53 @@ describe('the gateway\'s pages on a published site\'s host (spec §13.13 Headers
     expect(siteNotFoundPage({ publicUrl: 'http://hlg.localhost:4321' }).headers['strict-transport-security']).toBeUndefined();
   });
 
-  it('the user index: "<login>\'s published projects", links /<slug>/ in slug order, no-cache, clears cookies, indexable', () => {
+  it('the user index without an artist: "Published projects by <login>", links /<slug>/ in slug order, no-cache, clears cookies, indexable', () => {
     const p = siteIndexPage(ctx, 'skmp', ['neon-synth', 'drums', 'a-b']);
     onSiteHost(p, 'no-cache');
     expect(p.status).toBe(200);
     expect(p.headers['clear-site-data']).toBe('"cookies"');
-    expect(p.body).toContain('<title>skmp&#39;s published projects</title>');
+    expect(p.body).toContain('<title>Published projects by skmp</title>');
     expect([...p.body.matchAll(/<a href="(\/[^"]*)">/g)].map((m) => m[1])).toEqual(['/a-b/', '/drums/', '/neon-synth/']);
     expect(p.body).not.toContain('noindex');
     expect(siteIndexPage(ctx, 'x<y', ['a"b']).body).toContain('x&lt;y');
     expect(siteIndexPage(ctx, 'x<y', ['a"b']).body).toContain('href="/a&quot;b/"');
+  });
+
+  it('(featured) the user index with an artist: "Published projects by <shown name>" (isolated), the homepage link under it', () => {
+    const p = siteIndexPage(ctx, 'skmp', ['drums'], { shownName: 'Ann Lee', homepage: 'https://ann.example.net/works/2026' });
+    onSiteHost(p, 'no-cache');
+    expect(SITE_PAGE_TEXT.indexTitle('Ann Lee')).toBe('Published projects by Ann Lee');
+    expect(p.body).toContain('<title>Published projects by Ann Lee</title>');
+    expect(p.body).toContain('<h1>Published projects by <bdi dir="auto">Ann Lee</bdi></h1>');
+    expect(p.body).toContain('<p class="homepage"><a href="https://ann.example.net/works/2026" rel="noopener nofollow ugc" target="_blank">ann.example.net/works/2026</a></p>');
+    // the homepage comes right under the heading, before the links
+    expect(p.body.indexOf('class="homepage"')).toBeLessThan(p.body.indexOf('href="/drums/"'));
+  });
+
+  it('(featured) the index escapes the name and keeps `$` sequences; an http (or any non-https) homepage is dropped', () => {
+    const name = "</title><script>x</script> $`$'$&$1 & \"q\"";
+    const p = siteIndexPage(ctx, 'skmp', ['a'], { shownName: name, homepage: 'http://ann.example.net/' });
+    expect(p.body).not.toContain('<script>');
+    expect(p.body).toContain(`<title>Published projects by ${escapeHtml(name)}</title>`);
+    expect(p.body).toContain(`<h1>Published projects by <bdi dir="auto">${escapeHtml(name)}</bdi></h1>`);
+    expect(p.body).not.toContain('ann.example.net');
+    for (const bad of ['javascript:alert(1)', 'https://u:p@ann.example.net/', 'data:text/html,x', 'not a url']) {
+      expect(siteIndexPage(ctx, 'skmp', ['a'], { shownName: 'Ann', homepage: bad }).body, bad).not.toContain('class="homepage"');
+    }
+    // the 404 page and the error pages are unchanged by an odd `$` in a title or a message
+    const e = siteErrorPage(ctx, 400, "A $` $' $& title", "x $' y");
+    expect(e.body).toContain("<h1>A $` $&#39; $&amp; title</h1>");
+    expect(e.body).toContain('<p>x $&#39; y</p>');
+  });
+
+  it('(featured) with the apex origin, the site host\'s pages may be framed by the Featured page (frame-ancestors <A>), still DENY', () => {
+    const apexCtx = { ...ctx, apex: 'https://halugraph.cc' };
+    for (const p of [siteNotFoundPage(apexCtx), siteIndexPage(apexCtx, 'skmp', ['a']), siteErrorPage(apexCtx, 503, 'Busy', 'x')]) {
+      expect(p.headers['content-security-policy']).toBe(PLAIN_PAGE_CSP.replace("frame-ancestors 'none'", 'frame-ancestors https://halugraph.cc'));
+      expect(p.headers['x-frame-options']).toBe('DENY');
+    }
+    // the bytes do not change with the context: the 404 page is the same for every miss
+    expect(siteNotFoundPage(apexCtx).body).toBe(siteNotFoundPage(ctx).body);
   });
 
   it('400, 403, 405, 429 and 503: the error, extra headers kept, noindex in the page', () => {

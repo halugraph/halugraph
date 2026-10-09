@@ -41,9 +41,12 @@
  *     own site: no published site can set cookies for a parent domain; two-part public suffixes are not supported); it
  *     must not equal, contain or be inside the public host or the preview domain, nor share a site with either (no
  *     escape hatch); `publishing.access` `acl` (default) | `everyone`, `max_sites` 1…100 (10), `max_site_mb` 1…1024 (100;
- *     `maxSiteBytes` in bytes), `max_site_files` 1…20 000 (5000), whole numbers. `cloudConfigProblem` repeats the domain
- *     and clash rules for a configuration built in code (the harness, `halugraph-cloud dev`), whose limits may be smaller
- *     than cloud.yaml's minimums (tests), never larger than its maximums.
+ *     `maxSiteBytes` in bytes), `max_site_files` 1…20 000 (5000), whole numbers; *(featured, spec §13.16)*
+ *     `max_featured` 0…200, a whole number, optional: `maxFeatured` is set only when the key is written (readers take
+ *     `featuredMax(publish)`, 50 when absent), so a cloud.yaml without it gives the configuration of before; a release
+ *     older than Featured works refuses it as an unknown key. `cloudConfigProblem` repeats the domain and clash rules
+ *     for a configuration built in code (the harness, `halugraph-cloud dev`), whose limits may be smaller than
+ *     cloud.yaml's minimums (tests), never larger than its maximums (`maxFeatured`: absent, or 0…200 as in cloud.yaml).
  *
  * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`;
  * with `auth: password` only `session-key` — the client secret is neither needed nor loaded); the `HALUGRAPH_DEV_*`
@@ -60,6 +63,7 @@ import path from 'node:path';
 import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
 import { isValidBranchName, isValidSlug, previewHostId } from '../shared/cloudNames';
+import { FEATURED_MAX_DEFAULT, FEATURED_MAX_LIMIT } from '../shared/featured';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
 import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig } from './contracts';
@@ -334,16 +338,23 @@ const TOP_KEYS = [
 // Published sites (spec §13.13 Configuration)
 
 const MIB = 1024 * 1024;
-/** `publishing:`'s defaults and bounds (spec §13.13 Configuration). */
+/**
+ * `publishing:`'s defaults and bounds (spec §13.13 Configuration). *(featured)* `maxFeatured`'s default is what
+ * `featuredMax` reads when the key is absent; the parsed configuration never carries it (spec §13.16).
+ */
 export const PUBLISHING_LIMITS = {
   maxSites: { def: 10, min: 1, max: 100 },
   maxSiteMb: { def: 100, min: 1, max: 1024 },
   maxSiteFiles: { def: 5000, min: 1, max: 20_000 },
+  maxFeatured: { def: FEATURED_MAX_DEFAULT, min: 0, max: FEATURED_MAX_LIMIT },
 } as const;
 export const PUBLISH_ACCESS = ['acl', 'everyone'] as const;
-const PUBLISHING_KEYS = ['access', 'max_sites', 'max_site_mb', 'max_site_files'] as const;
+const PUBLISHING_KEYS = ['access', 'max_sites', 'max_site_mb', 'max_site_files', 'max_featured'] as const;
 
-/** A `PublishConfig` for `domain` with the defaults of §13.13 (`over` replaces them): the harness, `halugraph-cloud dev`. */
+/**
+ * A `PublishConfig` for `domain` with the defaults of §13.13 (`over` replaces them): the harness, `halugraph-cloud dev`.
+ * *(featured)* No `maxFeatured` unless `over` names it, as a cloud.yaml without the key.
+ */
 export function publishConfig(domain: string, over: Partial<Omit<PublishConfig, 'domain'>> = {}): PublishConfig {
   return {
     domain,
@@ -398,17 +409,21 @@ function parsePublishing(root: Obj): PublishConfig | null {
   const maxSites = num(p, 'max_sites', 'publishing.max_sites', L.maxSites.def, { min: L.maxSites.min, max: L.maxSites.max, int: true });
   const maxSiteMb = num(p, 'max_site_mb', 'publishing.max_site_mb', L.maxSiteMb.def, { min: L.maxSiteMb.min, max: L.maxSiteMb.max, int: true });
   const maxSiteFiles = num(p, 'max_site_files', 'publishing.max_site_files', L.maxSiteFiles.def, { min: L.maxSiteFiles.min, max: L.maxSiteFiles.max, int: true });
+  // *(featured, spec §13.16)* optional: set only when written
+  const featured: Pick<PublishConfig, 'maxFeatured'> =
+    p.max_featured === undefined || p.max_featured === null ? {} : { maxFeatured: num(p, 'max_featured', 'publishing.max_featured', undefined, { min: L.maxFeatured.min, max: L.maxFeatured.max, int: true }) };
   if (root.publish_domain === undefined || root.publish_domain === null) return null;
   const domain = str(root, 'publish_domain', 'publish_domain').toLowerCase().replace(/\.$/, '');
   const shape = publishDomainShapeProblem(domain);
   if (shape) fail(shape);
-  return { domain, access: accessRaw === 'everyone' ? 'everyone' : 'acl', maxSites, maxSiteBytes: maxSiteMb * MIB, maxSiteFiles };
+  return { domain, access: accessRaw === 'everyone' ? 'everyone' : 'acl', maxSites, maxSiteBytes: maxSiteMb * MIB, maxSiteFiles, ...featured };
 }
 
 /**
  * `cloudConfigProblem`'s part for `publish` (spec §13.13): the domain's form and the clash rules as cloud.yaml's, the
  * access, and the limits as whole numbers of at least 1 and at most cloud.yaml's maximum (a configuration built in code
- * — a test's — may use smaller limits than cloud.yaml allows, never larger ones).
+ * — a test's — may use smaller limits than cloud.yaml allows, never larger ones); *(featured, spec §13.16)*
+ * `maxFeatured` absent, or a whole number 0…200 as in cloud.yaml.
  */
 function publishProblem(c: CloudConfig, publicHost: string): string | null {
   const p: unknown = c.publish;
@@ -424,6 +439,10 @@ function publishProblem(c: CloudConfig, publicHost: string): string | null {
   if (!whole(p.maxSites, L.maxSites.max)) return `"publishing.max_sites" must be a whole number from 1 to ${L.maxSites.max}`;
   if (!whole(p.maxSiteBytes, L.maxSiteMb.max * MIB)) return `"publishing.max_site_mb" must be from 1 to ${L.maxSiteMb.max} (MiB)`;
   if (!whole(p.maxSiteFiles, L.maxSiteFiles.max)) return `"publishing.max_site_files" must be a whole number from 1 to ${L.maxSiteFiles.max}`;
+  const mf = p.maxFeatured;
+  if (mf !== undefined && !(typeof mf === 'number' && Number.isInteger(mf) && mf >= L.maxFeatured.min && mf <= L.maxFeatured.max)) {
+    return `"publishing.max_featured" must be a whole number from ${L.maxFeatured.min} to ${L.maxFeatured.max}`;
+  }
   return null;
 }
 

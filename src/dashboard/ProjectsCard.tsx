@@ -5,7 +5,9 @@
  * pushes to the remote its page asks for, with the user's own git sign-in (spec §13.8).
  * *(spec §13.13)* With publishing on (`publishing`): a published project's row shows its site link
  * (`<login>.<domain>/<slug>/`, a new tab without opener) and a **default** chip — or "published site offline" while it
- * is not served — and its ⋮ menu has **Published site…**.
+ * is not served — and its ⋮ menu has **Published site…**. *(featured, spec §13.16)* A featured work's site line adds a chip
+ * (`project-site-featured`): **Featured at <d>** while shown, **Awaiting review at <d>** while its new build waits for an
+ * administrator, a link to the Featured page in a new tab; the line wraps, and below 600 px the chip has its own line.
  * *(M7, zip; spec §13.15 Warnings)* An operation the page followed (a New project hidden after its upload) that ended
  * with warnings stays at the top of the card — "Created <slug>" and the gateway's sentences, each path one monospace
  * span (`SpanText`) — until its **Close** (`onDismissOp`).
@@ -17,8 +19,10 @@ import CloudDownload from '@mui/icons-material/CloudDownloadOutlined';
 import GitHubIcon from '@mui/icons-material/GitHub';
 import MoreVert from '@mui/icons-material/MoreVert';
 import Public from '@mui/icons-material/Public';
+import Star from '@mui/icons-material/StarBorder';
 import Visibility from '@mui/icons-material/VisibilityOutlined';
 import type { CloudOperation, CloudProject } from '../shared/cloudApi';
+import { featuredLabel, featuredWaitingLabel } from '../shared/featured';
 import { Section, SpanText } from './components';
 import { formatBytes, safeSiteUrl, siteAddressText } from './format';
 import { DASH_LABELS } from './labels';
@@ -60,29 +64,51 @@ export const EMPTY_PROJECTS_TEXT = {
   password: 'Create one, or clone one in a terminal tab of your workspace into ~/projects/<name>.',
 } as const;
 
-/** A published project's site: its link and the default chip, or that it is offline (spec §13.13). */
-function SiteLine({ project: p }: { project: CloudProject }) {
+/**
+ * A published project's site: its link and the default chip, or that it is offline (spec §13.13); *(featured)* the
+ * Featured chip, a link to the Featured page when its address is http(s).
+ */
+function SiteLine({ project: p, domain }: { project: CloudProject; domain?: string }) {
   const site = p.site;
   if (!site) return null;
   const url = safeSiteUrl(site.url);
+  const featured = site.featured && domain ? site.featured : null;
+  const featuredUrl = featured ? safeSiteUrl(featured.url) : null;
   return (
-    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0, mt: 0.25 }}>
-      <Public sx={{ fontSize: 14, opacity: 0.75, flexShrink: 0 }} aria-hidden="true" />
-      {url ? (
-        <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" data-testid="project-site-link" sx={{ fontSize: 12, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {siteAddressText(url)}
-        </Link>
-      ) : (
-        <Typography color="text.secondary" data-testid="project-site-offline" sx={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-          published site offline
-        </Typography>
-      )}
-      {site.isDefault ? <Chip label="default" color="primary" variant="outlined" sx={{ height: 18, fontSize: 11, flexShrink: 0 }} /> : null}
-    </Stack>
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 0.75, rowGap: 0.5, minWidth: 0, mt: 0.25 }}>
+      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
+        <Public sx={{ fontSize: 14, opacity: 0.75, flexShrink: 0 }} aria-hidden="true" />
+        {url ? (
+          <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" data-testid="project-site-link" sx={{ fontSize: 12, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {siteAddressText(url)}
+          </Link>
+        ) : (
+          <Typography color="text.secondary" data-testid="project-site-offline" sx={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+            published site offline
+          </Typography>
+        )}
+        {site.isDefault ? <Chip label="default" color="primary" variant="outlined" sx={{ height: 18, fontSize: 11, flexShrink: 0 }} /> : null}
+      </Stack>
+      {featured && domain ? (
+        // below 600 px the chip takes its own line (spec §13.16 Projects card)
+        <Box sx={{ flexBasis: { xs: '100%', sm: 'auto' }, minWidth: 0 }}>
+          <Chip
+            data-testid="project-site-featured"
+            icon={<Star sx={{ fontSize: 14 }} />}
+            label={featured.waiting ? featuredWaitingLabel(domain) : featuredLabel(domain)}
+            color={featured.waiting ? 'warning' : 'secondary'}
+            variant="outlined"
+            size="small"
+            {...(featuredUrl ? { component: 'a', href: featuredUrl, target: '_blank', rel: 'noopener noreferrer', clickable: true } : {})}
+            sx={{ height: 20, fontSize: 11, maxWidth: '100%' }}
+          />
+        </Box>
+      ) : null}
+    </Box>
   );
 }
 
-function ProjectRow({ project: p, actions, github, publishing }: { project: CloudProject; actions: ProjectActions; github: boolean; publishing: boolean }) {
+function ProjectRow({ project: p, actions, github, publishing, publishDomain }: { project: CloudProject; actions: ProjectActions; github: boolean; publishing: boolean; publishDomain?: string }) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const size = sizeText(p);
   const run = (fn: (p: CloudProject) => void) => () => {
@@ -122,7 +148,7 @@ function ProjectRow({ project: p, actions, github, publishing }: { project: Clou
           </Box>
           {size ? ` · ${size}` : ''}
         </Typography>
-        {publishing ? <SiteLine project={p} /> : null}
+        {publishing ? <SiteLine project={p} domain={publishDomain} /> : null}
       </Box>
       {github ? (
         <Box sx={{ minWidth: 0, display: { xs: 'none', md: 'block' } }}>
@@ -175,6 +201,7 @@ export function ProjectsCard({
   actions,
   github = true,
   publishing = false,
+  publishDomain,
   onDismissOp,
 }: {
   projects: CloudProject[];
@@ -187,6 +214,8 @@ export function ProjectsCard({
   github?: boolean;
   /** *(spec §13.13)* The site has a publish domain (`me.publish`): site links and **Published site…**. */
   publishing?: boolean;
+  /** *(featured, spec §13.16)* That domain ("halugraph.cc"), which the Featured chip names. */
+  publishDomain?: string;
 }) {
   const atLimit = projects.length >= maxProjects;
   return (
@@ -251,7 +280,7 @@ export function ProjectsCard({
       ) : (
         <Box>
           {projects.map((p) => (
-            <ProjectRow key={p.id} project={p} actions={actions} github={github} publishing={publishing} />
+            <ProjectRow key={p.id} project={p} actions={actions} github={github} publishing={publishing} publishDomain={publishDomain} />
           ))}
         </Box>
       )}

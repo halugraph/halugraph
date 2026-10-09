@@ -10,6 +10,8 @@
  *   the CLI refuses the action — the rule "a failure to write the audit log refuses the action".
  * * `ticket.finish({result, reason})` rewrites it with the outcome (`state: 'done'`). A record still pending after
  *   `HOST_AUDIT_PENDING_MAX_MS` (30 min: the command died) is audited as `failed`, "outcome unknown".
+ * * *(featured)* `ticket.cancel()` removes a pending record whose action turned out to change nothing (`sites pin` on a
+ *   work already where it was asked to be): a request that changes nothing writes nothing (spec §13.16 Audit).
  * * `drainHostAudit` audits finished (or abandoned) records in the order they were made, as
  *   `{event, actor: null, target, result, reason: "halugraph-cloud at <time>: <reason>"}`. A record stays when the
  *   audit write fails (retried by the next sweep; written exactly once). A damaged record, or one naming an event the
@@ -26,16 +28,20 @@ export const HOST_AUDIT_PENDING_MAX_MS = 30 * 60_000;
 
 /**
  * The events the host CLI may report (spec §13.10): `volume-retired` (`users retire`), `workspace-stopped`
- * (`workspaces stop` / `stop --outdated` / `stop-all`, `gateway/workspacesCli.ts`) and *(spec §13.13)* the site
+ * (`workspaces stop` / `stop --outdated` / `stop-all`, `gateway/workspacesCli.ts`), *(spec §13.13)* the site
  * takedowns `site-unpublished` (`sites unpublish`, `users retire`), `site-blocked` and `site-unblocked` (`sites block`
- * / `unblock`, `gateway/sitesCli.ts`).
+ * / `unblock`, `gateway/sitesCli.ts`) and *(featured, spec §13.16)* the pins `featured-pin` / `featured-move` (`sites
+ * pin`) and `featured-unpin` (`sites unpin`, and every pin `sites unpublish`, `sites block` and `users retire` remove).
  */
-export const HOST_AUDIT_EVENTS = ['volume-retired', 'workspace-stopped', 'site-unpublished', 'site-blocked', 'site-unblocked'] as const satisfies readonly (
+export const HOST_AUDIT_EVENTS = ['volume-retired', 'workspace-stopped', 'site-unpublished', 'site-blocked', 'site-unblocked', 'featured-pin', 'featured-move', 'featured-unpin'] as const satisfies readonly (
   | IdentityAuditEvent
   | 'workspace-stopped'
   | 'site-unpublished'
   | 'site-blocked'
   | 'site-unblocked'
+  | 'featured-pin'
+  | 'featured-move'
+  | 'featured-unpin'
 )[];
 export type HostAuditEvent = (typeof HOST_AUDIT_EVENTS)[number];
 
@@ -56,6 +62,8 @@ export interface HostAuditTicket {
   file: string;
   /** Record the outcome; throws when the record cannot be written. */
   finish(r: { result: Result; reason: string }): Promise<void>;
+  /** Remove the pending record: the action changed nothing (never throws; a record already gone is fine). */
+  cancel(): Promise<void>;
 }
 
 const FILE_RE = /^\d{8}T\d{9}Z-[0-9a-f]{8}\.json$/;
@@ -84,6 +92,9 @@ export async function beginHostAudit(
     async finish({ result, reason }) {
       const done: HostAuditRecord = { ...base, state: 'done', result, reason: cleanText(reason, 1024) ?? '' };
       await writeFileAtomic(file, JSON.stringify(done) + '\n', { owner });
+    },
+    async cancel() {
+      await fsp.rm(file, { force: true }).catch(() => undefined);
     },
   };
 }

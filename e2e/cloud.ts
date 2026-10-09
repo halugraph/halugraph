@@ -41,6 +41,8 @@
  * `PublishConfig` of the test's, e.g. `access: 'acl'` or small limits). `cloud.siteOrigin(login)` is
  * `http://<login>.hlgpub.localhost:<port>` (the preview port rule; Chromium resolves `*.localhost` like the previews),
  * `cloud.siteHost(login)` its host, `cloud.publishDomain` the gateway's own (null while off: then both throw).
+ * *(featured, spec §13.16)* The publish domain itself is the apex, the Featured page: `cloud.apexOrigin()` =
+ * `http://hlgpub.localhost:<port>` (`<A>`), `cloud.apexHost()` its host (both throw while publishing is off).
  *
  * `startCloud({ auth: 'password' })` (spec §13.3 Password sign-in, the demo setup): no fake GitHub at all; the ACL is a
  * password file (each invited user's `password`, default `<login>-demo` as `halugraph-cloud dev --auth password`,
@@ -281,6 +283,10 @@ export interface Cloud {
   siteHost(login: string): string;
   /** *(spec §13.13)* `http://` + `siteHost(login)`; throws while publishing is off. */
   siteOrigin(login: string): string;
+  /** *(featured, spec §13.16)* `<publishDomain>:<port>`: the apex, where the Featured page is; throws while publishing is off. */
+  apexHost(): string;
+  /** *(featured, spec §13.16)* `http://` + `apexHost()` (`<A>`); throws while publishing is off. */
+  apexOrigin(): string;
   /** A user's `plain-dir` home (the workspace's HOME): `<data>/homes/<id>`. */
   homeOf(userId: number): string;
   /** A project's folder inside a user's home. */
@@ -620,6 +626,11 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     if (publishDomain === null) throw new Error('publishing is off in this cloud (cloudOptions.config.publish: null)');
     return `${login.toLowerCase()}.${publishDomain}:${port}`;
   };
+  // (featured, spec §13.16) the publish domain itself: the Featured page
+  const apexHostOf = (): string => {
+    if (publishDomain === null) throw new Error('publishing is off in this cloud (cloudOptions.config.publish: null)');
+    return `${publishDomain}:${port}`;
+  };
 
   const gitEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
@@ -777,6 +788,8 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     publishDomain,
     siteHost: siteHostOf,
     siteOrigin: (login) => `http://${siteHostOf(login)}`,
+    apexHost: apexHostOf,
+    apexOrigin: () => `http://${apexHostOf()}`,
     homeOf: (userId) => join(info.dataDir, 'homes', String(userId)),
     projectDir: (userId, slug) => join(info.dataDir, 'homes', String(userId), 'projects', slug),
     aclYaml: (u = users) => cloudAclYaml(u, auth),

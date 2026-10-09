@@ -1,17 +1,23 @@
-import { CLOUD_ROUTES } from '../../shared/cloudApi';
+import { CLOUD_ROUTES, type AdminSitesResponse } from '../../shared/cloudApi';
 import type { PublishConfig } from '../contracts';
 import { fakeDeps, fakeSupervisor, invokeRoute, profile, testConfig } from '../testing/serviceFakes';
 import { adminRoutes, adminRoutesWith } from './adminRoutes';
 import { fakeSites } from './fakeSites';
+import { createFeaturedView } from './featuredView';
 import { createOperationStore, servicesState } from './operations';
+import { fakeSiteCards, pictureCard } from './serverTestKit';
+import type { PublishingConfig } from './siteViews';
 import { createWorkspaceManager } from './workspaces';
+
+/** *(featured)* The admin keys featuredRoutes.ts serves (spec §13.16). */
+const FEATURED_ADMIN_KEYS = ['adminPinSite', 'adminUnpinSite', 'adminSiteCardPicture'];
 
 const PUBLISH: PublishConfig = { domain: 'halugraph.cc', access: 'everyone', maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 };
 
 const GIB = 1024 ** 3;
 const skipWin = process.platform === 'win32';
 
-function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * GIB, disk: 300 * GIB }, o: { publish?: PublishConfig | null } = {}) {
+function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * GIB, disk: 300 * GIB }, o: { publish?: PublishConfig | null; featured?: boolean } = {}) {
   const base = fakeDeps({
     config: testConfig({ publish: o.publish === undefined ? PUBLISH : o.publish }),
     users: [
@@ -38,12 +44,15 @@ function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * G
     readyPollMs: 10,
   });
   const sites = fakeSites(base.clock);
-  const deps = { ...base, workspaces, operations, sites };
+  // (featured) a gateway with Featured works: the card cache and the view over the fake store
+  const cards = fakeSiteCards();
+  const featured = o.featured ? createFeaturedView({ config: base.config as PublishingConfig, sites, cards, users: base.users, acl: base.acl, clock: base.clock, log: base.log }) : undefined;
+  const deps = { ...base, workspaces, operations, sites, ...(featured ? { featured, cards } : {}) };
   const statfs = async () => ({ bavail: 1000, bsize: 4096, ffree: 77 });
   const routes = adminRoutesWith({ statfs })(deps);
   const call = async (method: 'GET' | 'POST', path: string, as = 1, body: unknown = undefined) =>
     invokeRoute(routes, { method, path, user: (await base.users.get(as))!, body });
-  return { deps, routes, workspaces, call, sites };
+  return { deps, routes, workspaces, call, sites, cards, featured };
 }
 
 /** Publish `files` for `projectId` of `userId` straight into the fake store. */
@@ -59,7 +68,7 @@ describe('admin routes (spec §13.3)', () => {
     const { routes } = setup();
     const have = routes.map((r) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`).sort();
     const want = Object.entries(CLOUD_ROUTES)
-      .filter(([k]) => k.startsWith('admin'))
+      .filter(([k]) => k.startsWith('admin') && !FEATURED_ADMIN_KEYS.includes(k))
       .map(([, v]) => v)
       .sort();
     expect(have).toEqual(want);
@@ -270,3 +279,110 @@ describe.skipIf(skipWin)('admin routes — cloud mode is Linux-only (spec §13)'
     expect(t.deps.logs.filter((l) => /audit log could not be written \(admin-(end-sessions|stop-workspace)\)/.test(l))).toHaveLength(2);
   });
 });
+
+describe.skipIf(skipWin)('admin site routes with Featured works (spec §13.16) — cloud mode is Linux-only (spec §13)', () => {
+  /** Give the users of `setup` the project records of these works (a pin is shown only while its project exists). */
+  const own = (t: ReturnType<typeof setup>, works: [number, string, string][]) => {
+    const profiles = (t.deps.users as unknown as { profiles: Map<number, { projects: Record<string, unknown> }> }).profiles;
+    for (const [u, id, slug] of works) profiles.get(u)!.projects[id] = { id, slug, previewId: 'b'.repeat(16), createdAt: 'x' };
+  };
+  it('the rows carry the position while pinned, the shown name, the opt-out and the card; the response carries the Featured works card', async () => {
+    const t = setup(undefined, { featured: true });
+    own(t, [[2, 'bbbbbbbbbbbb', 'b'], [3, 'cccccccccccc', 'c']]);
+    await published(t.sites, 2, 'bbbbbbbbbbbb', 'b');
+    await published(t.sites, 3, 'cccccccccccc', 'c');
+    const live = t.sites.ofUser(2).sites[0];
+    t.cards.cards.set(live.version, pictureCard(live.version, { title: 'Bob\u2019s waves' }));
+    t.cards.cards.set(t.sites.ofUser(3).sites[0].version, {});
+    await t.sites.pin({ userId: 2, projectId: 'bbbbbbbbbbbb', by: 'root-admin', max: 50 });
+    (t.deps.users as unknown as { profiles: Map<number, { noFeature?: true; artistName?: string }> }).profiles.get(3)!.noFeature = true;
+    const r = await t.call('GET', '/api/admin/sites');
+    expect(r.status).toBe(200);
+    const body = r.json as AdminSitesResponse;
+    expect(body.sites.map((x) => [x.login, x.featured, x.artist, x.noFeature, x.title, x.hasPicture])).toEqual([
+      ['alice', undefined, 'alice', true, undefined, undefined],
+      ['bob', 1, 'bob', undefined, 'Bob\u2019s waves', true],
+    ]);
+    expect(body.featured).toMatchObject({ url: 'https://halugraph.cc/', max: 50, live: true, storage: 'ok', waiting: 0 });
+    expect(body.featured!.pins.map((p) => [p.position, p.place, p.login, p.state, p.title])).toEqual([[1, 1, 'bob', 'shown', 'Bob\u2019s waves']]);
+    // the cards were asked for once, for the live builds, within the view's budget
+    expect(t.cards.asked.at(-1)).toEqual({ versions: expect.arrayContaining([live.version, t.sites.ofUser(3).sites[0].version]), budgetMs: 2000 });
+  });
+
+  it('a gateway without Featured works: no featured card, no featured fields', async () => {
+    const t = setup();
+    await published(t.sites, 2, 'bbbbbbbbbbbb', 'b');
+    const body = (await t.call('GET', '/api/admin/sites')).json as AdminSitesResponse;
+    expect('featured' in body).toBe(false);
+    for (const k of ['featured', 'artist', 'noFeature', 'title', 'hasPicture']) expect(k in body.sites[0], k).toBe(false);
+  });
+
+  it('an admin unpublish removes the pin in the same write: featured-unpin quarantined, by the admin, after site-unpublished', async () => {
+    const t = setup(undefined, { featured: true });
+    await published(t.sites, 2, 'bbbbbbbbbbbb', 'b');
+    await t.sites.pin({ userId: 2, projectId: 'bbbbbbbbbbbb', by: 'root-admin', max: 50 });
+    const r = await t.call('POST', '/api/admin/users/2/sites/bbbbbbbbbbbb/unpublish', 1, { reason: 'malware' });
+    expect(r.status).toBe(200);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect((r.json as AdminSitesResponse).featured!.pins).toEqual([]);
+    expect(t.deps.audit.entries.map((e) => [e.event, e.target, e.reason, e.actor?.login])).toEqual([
+      ['site-unpublished', 'bob/b', 'admin: malware', 'root-admin'],
+      ['featured-unpin', 'bob/b', 'quarantined', 'root-admin'],
+    ]);
+    // with the audit log failing, the takedown and the unpin still happen
+    await published(t.sites, 2, 'bbbbbbbbbbbb', 'b');
+    await t.sites.pin({ userId: 2, projectId: 'bbbbbbbbbbbb', by: 'root-admin', max: 50 });
+    t.deps.audit.fail = true;
+    expect((await t.call('POST', '/api/admin/users/2/sites/bbbbbbbbbbbb/unpublish', 1, {})).status).toBe(200);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect(t.deps.logs.some((l) => l.includes('featured-unpin'))).toBe(true);
+  });
+
+  it('a takedown whose store fails after featured.json was written (the index write): the removed pins still get their featured-unpin lines', async () => {
+    const t = setup(undefined, { featured: true });
+    await published(t.sites, 2, 'bbbbbbbbbbbb', 'b');
+    await published(t.sites, 2, 'bbbbbbbbbbb2', 'b2');
+    await t.sites.pin({ userId: 2, projectId: 'bbbbbbbbbbbb', by: 'root-admin', max: 50 });
+    await t.sites.pin({ userId: 2, projectId: 'bbbbbbbbbbb2', by: 'root-admin', max: 50 });
+    const enospc = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    // the store removes the pins (featured.json first, out filled), then its index write fails
+    const unpublish = t.sites.unpublish.bind(t.sites);
+    t.sites.unpublish = async (...a) => {
+      await unpublish(...a);
+      throw enospc();
+    };
+    const u = await t.call('POST', '/api/admin/users/2/sites/bbbbbbbbbbbb/unpublish', 1, { reason: 'malware' });
+    expect(u.status).toBeGreaterThanOrEqual(500);
+    const block = t.sites.block.bind(t.sites);
+    t.sites.block = async (...a) => {
+      await block(...a);
+      throw enospc();
+    };
+    const b = await t.call('POST', '/api/admin/users/2/publishing', 1, { blocked: true, reason: 'spam' });
+    expect(b.status).toBeGreaterThanOrEqual(500);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect(t.deps.audit.entries.filter((e) => e.event === 'featured-unpin').map((e) => [e.target, e.reason, e.actor?.login])).toEqual([
+      ['bob/b', 'quarantined', 'root-admin'],
+      ['bob/b2', 'blocked', 'root-admin'],
+    ]);
+  });
+
+  it('a block removes every pin of the user: featured-unpin blocked for each, in position order', async () => {
+    const t = setup(undefined, { featured: true });
+    await published(t.sites, 2, 'bbbbbbbbbbbb', 'b');
+    await published(t.sites, 2, 'bbbbbbbbbbb2', 'b2');
+    await published(t.sites, 3, 'cccccccccccc', 'c');
+    for (const [u, p] of [[2, 'bbbbbbbbbbbb'], [3, 'cccccccccccc'], [2, 'bbbbbbbbbbb2']] as const) await t.sites.pin({ userId: u, projectId: p, by: 'root-admin', max: 50 });
+    const r = await t.call('POST', '/api/admin/users/2/publishing', 1, { blocked: true, reason: 'spam' });
+    expect(r.status).toBe(200);
+    expect(t.sites.featured().pins.map((p) => p.projectId)).toEqual(['cccccccccccc']);
+    expect(t.deps.audit.entries.filter((e) => e.event === 'featured-unpin').map((e) => [e.target, e.reason, e.actor?.login])).toEqual([
+      ['bob/b', 'blocked', 'root-admin'],
+      ['bob/b2', 'blocked', 'root-admin'],
+    ]);
+    // an unblock brings nothing back
+    expect((await t.call('POST', '/api/admin/users/2/publishing', 1, { blocked: false })).status).toBe(200);
+    expect(t.sites.featured().pins.map((p) => p.projectId)).toEqual(['cccccccccccc']);
+  });
+});
+

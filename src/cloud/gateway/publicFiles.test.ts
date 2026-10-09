@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildPublicFiles, defaultOgDir, OG_FILE, OG_FILE_2X, publicFileFor, PUBLIC_FILE_PATHS, readOgImages, type OgImages, type PublicFiles } from './publicFiles';
+import { buildPublicFiles, defaultOgDir, FEATURED_ICON_ANSWERS, FEATURED_ICON_PATHS, OG_FILE, OG_FILE_2X, publicFileFor, PUBLIC_FILE_PATHS, readOgImages, type OgImages, type PublicFiles } from './publicFiles';
 import { NOINDEX, ogImagePath, robotsTxt, sitemapXml } from './site';
 import { APPLE_TOUCH_ICON_PNG_BASE64, FAVICON_ICO_BASE64, SITE_ICON_SVG } from './siteIconData';
 import { ogPng } from './serverTestKit';
@@ -349,5 +349,29 @@ describe('(installers) the downloads as public files (spec §13.14 What is publi
     for (const p of ['/install.sh', '/_/dl/latest.json', '/_/dl/latest.json.sig', `/_/dl/${t.files[0].sha256.slice(0, 16)}/${t.files[0].name}`, '/_/dl/x', '/_/download']) expect(publicFileFor(p, none), p).toBeNull();
     expect(publicFileFor('/robots.txt', none)).not.toBeNull();
     expect(buildPublicFiles({ publicUrl: P, auth: 'github', og: null, downloads: null }).byPath.has('/install.sh')).toBe(false);
+  });
+});
+
+describe('(featured) the icons the apex answers (spec §13.16 Serving the apex)', () => {
+  it('are the public host\'s answers, byte for byte and header for header — the four icon paths, nothing else', () => {
+    expect(FEATURED_ICON_PATHS).toEqual(['/favicon.svg', '/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png']);
+    expect([...FEATURED_ICON_ANSWERS.keys()]).toEqual([...FEATURED_ICON_PATHS]);
+    for (const auth of ['github', 'password'] as const) {
+      const files = buildPublicFiles({ publicUrl: P, auth, og: null });
+      for (const p of FEATURED_ICON_PATHS) {
+        const pub = publicFileFor(p, files)!;
+        const apex = FEATURED_ICON_ANSWERS.get(p)!;
+        expect(apex.status, p).toBe(200);
+        expect(apex.headers, p).toEqual(pub.headers);
+        expect(apex.body.equals(pub.body), p).toBe(true);
+      }
+    }
+    expect(FEATURED_ICON_ANSWERS.get('/robots.txt')).toBeUndefined();
+    expect(FEATURED_ICON_ANSWERS.get('/sitemap.xml')).toBeUndefined();
+  });
+  it('a caller cannot change the shared answers (frozen headers)', () => {
+    const a = FEATURED_ICON_ANSWERS.get('/favicon.svg')!;
+    expect(Object.isFrozen(a.headers)).toBe(true);
+    expect(Object.isFrozen(a)).toBe(true);
   });
 });

@@ -1167,6 +1167,94 @@ describe('the runbook on published sites (deploy/ornio/README.md, spec §13.13)'
     expect(operating).toMatch(/index\.json.*blocks\.json.*v\//);
     expect(operating).toMatch(/users\//);
   });
+
+  describe('(featured, spec §13.16) the Featured page on the apex', () => {
+    const deploy = () => flat(fs.readFileSync(path.join(REPO, 'DEPLOY.md'), 'utf8'));
+
+    it('step 10 checks the apex (the literal kept: a 302, or with a pin the page), www. and a pinned picture; the doctor prose names the three outcomes and featured.json', () => {
+      const ten = runbookSection('10. Verify');
+      expect(ten).toContain('curl -sI https://halugraph.cc/ |');
+      expect(flat(ten)).toMatch(/curl -sI https:\/\/halugraph\.cc\/ .*# 302 to https:\/\/halugraph\.com\/ while nothing is featured; with a pin: 200 text\/html, cache-control: no-cache, clear-site-data, no set-cookie/);
+      expect(flat(ten)).toMatch(/curl -sI https:\/\/www\.halugraph\.cc\/ .*# 302 to https:\/\/halugraph\.com\/, always/);
+      expect(flat(ten)).toMatch(/curl -sI https:\/\/halugraph\.cc\/_\/featured\/<hash>\.png .*# with a pinned picture: 200 image\/png, cdn-cache-control: no-store/);
+      const doctorProse = flat(ten);
+      expect(doctorProse).toContain('`e2e-publish-apex` the apex (302, the Featured page, or 503) and `www.`\'s 302');
+      expect(doctorProse).toMatch(/`sites-dir` .*`featured\.json`/);
+    });
+
+    it('step 8 and "Publishing on a running install": www. redirects, the apex redirects until a work is featured', () => {
+      const eight = flat(runbookSection('8. Cloudflare, DNS and certificates (the owner, in the Cloudflare dashboard)'));
+      expect(eight).toContain('www. redirects; the apex redirects until a work is featured');
+      expect(eight).not.toContain('the apex and `www.` redirect');
+      const running = flat(runbookSection('Publishing on a running install'));
+      expect(running).toMatch(/curl -sI https:\/\/halugraph\.cc\/ .*# 302 to https:\/\/halugraph\.com\/ while nothing is featured; with a pin: 200 text\/html/);
+    });
+
+    it('the manual checklist has the Featured works item: pin, layout, one live work, controls, approval, the owner\'s side, unpins, inside the frame, the last unpin', () => {
+      const text = read('README.md');
+      const lists = [...text.matchAll(/\*\*(?:Manual checklist|Checklist)\*\*[^\n]*\n\n((?:- \[ \][^\n]*\n(?: {6}[^\n]*\n)*)+)/g)].map((m) => m[1]);
+      const items = lists[0].split(/\n(?=- \[ \])/).map(flat);
+      const featured = items.filter((i) => i.startsWith('- [ ] *(featured)*'));
+      expect(featured.map((i) => i.slice(0, 40))).toHaveLength(9);
+      const all = featured.join(' ');
+      for (const word of ['**Pin.**', '**Layout.**', '**One live work.**', '**Controls.**', '**Approval.**', "**The owner's side.**", '**Unpins.**', '**Inside the frame.**', '**The last unpin.**']) expect(all, word).toContain(word);
+      for (const s of ['reduced motion', 'More works ↓', '**Approve**', '**Awaiting review at halugraph.cc**', '**Featured at halugraph.cc**', "**Don't feature my works**", '`featured-unpin`', 'curl -sI https://halugraph.cc/']) expect(all, s).toContain(s);
+    });
+
+    it('the emergency takedown reaches the apex: unpin first, or also block http.host eq "halugraph.cc"; never a cache exception for the apex or /_/featured/', () => {
+      const take = flat(runbookSection('Emergency takedown'));
+      expect(take).toContain('sudo halugraph-cloud sites unpin <login> <slug>');
+      expect(take).toContain('http.host eq "halugraph.cc"');
+      expect(take).toMatch(/A featured work stays on the apex/);
+      expect(take).toContain('Never add a Cloudflare cache exception for `halugraph.cc` or `/_/featured/`');
+      // the spec says the same (§13.16 Emergency takedown, §13.13 Access and takedown)
+      const spec = flat(specSection('13.16'));
+      expect(spec).toMatch(/\*\*Emergency takedown of a featured work\.\*\* .*Unpin it first.*also block `http\.host eq "<d>"`/);
+      expect(spec).toMatch(/Never add a cache exception for the apex or\s+`\/_\/featured\/`/);
+      // nowhere a cache exception for them: a sentence that names /_/featured/ with an exception says never / no
+      for (const [name, doc] of [['runbook', read('README.md')], ['DEPLOY.md', fs.readFileSync(path.join(REPO, 'DEPLOY.md'), 'utf8')]] as const) {
+        const sentences = flat(doc).split(/(?<=[.:;])\s+(?=[A-Z*(`])/);
+        const naming = sentences.filter((t) => /\/_\/featured\//.test(t) && /exception/i.test(t));
+        expect(naming.length, name).toBeGreaterThan(0);
+        for (const t of naming) expect(t, name).toMatch(/\b(never|no)\b/i);
+      }
+    });
+
+    it('rollback: featured.json and the artist fields are left as they are; publishing.max_featured goes first (the word order kept)', () => {
+      const text = flat(read('README.md'));
+      expect(text).toMatch(/Rollback.*publish_domain.*publishing.*project_templates/);
+      expect(text).toMatch(/`featured\.json` and the profiles' artist fields are left as they are: an older gateway ignores them, and the apex is a 302 again/);
+      expect(text).toMatch(/A `publishing\.max_featured` line must be removed first, like `project_templates`/);
+    });
+
+    it('operating: the Featured works card and sites featured | pin | unpin; backups copy featured.json with index.json and blocks.json; an older copy can list pins removed since', () => {
+      const operating = flat(runbookSection('Operating'));
+      // (a table cell: the pipes inside the code are escaped, as in the other rows)
+      expect(operating).toMatch(/\| Featured works \| the admin page's \*\*Featured works\*\* card; `sudo halugraph-cloud sites featured \\\| pin \\\| unpin`/);
+      expect(operating).toMatch(/index\.json.*blocks\.json.*featured\.json.*v\//);
+      expect(operating).toMatch(/a restored older `featured\.json` can list pins removed since; the sweep removes those of blocked, opted-out or unpublished works, and republished ones wait for \*\*Approve\*\*/);
+    });
+
+    it('what to measure: the runbook names §13.12\'s (featured) rows', () => {
+      const text = flat(read('README.md'));
+      expect(text).toMatch(/\*\*What to measure\*\* \(spec §13\.12's \*\(featured\)\* rows/);
+      for (const fact of ['time to the hero', '12 pins', 'ten times', 'silent', 'focus', 'iPhone Safari', '`history.back()`', "Safari frames the user host's 404 page", 'link previews', '50 pins', '4 MiB']) expect(text, fact).toContain(fact);
+    });
+
+    it('DEPLOY.md: the key, the doctor wording, the Featured works card and the takedowns, no vhost / unit / Cloudflare / DNS change, the emergency takedown reaches the apex', () => {
+      const d = deploy();
+      expect(d).toContain('`publishing.max_featured` (optional; default 50; 0 turns the apex page off and keeps the pins; a gateway older than this release refuses the key)');
+      expect(d).toContain('`e2e-publish-apex` accepts the 302, the Featured page or a 503 warning, and checks `www.`\'s 302');
+      expect(d).toContain('no vhost, systemd unit, Cloudflare or DNS change');
+      expect(d).toMatch(/\*\*Featured works\*\* card \(\*\*Approve\*\* after a republish\)/);
+      expect(d).toMatch(/unpublish, block, quarantine, retire and the owner's opt-out unpin at once; ACL and access changes unpin after 10 minutes/);
+      expect(d).toContain('`halugraph-cloud sites featured | pin | unpin`');
+      expect(d).toMatch(/\*\*Emergency takedown\*\*.*a featured work: unpin it too, or also block `http\.host eq "halugraph\.cc"`/);
+      expect(d).toMatch(/§13\.16 the Featured page on the publish domain's apex/);
+      // the publishing rollback sentence is unchanged (the test above matches it)
+      expect(d).toMatch(/\*\*Rollback\*\* to a release without publishing:.*publish:.*acl\.yaml/);
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------

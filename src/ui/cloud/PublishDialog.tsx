@@ -12,6 +12,10 @@
  * - **Published** — "Published: <slug>": the URL with **Copy link** (`publish-copy`) and **Open** (`publish-open`,
  *   `safeHttpUrl`, `noopener`), the facts, the default switch (applied at once, errors inline), the shadowed paths,
  *   the build and **Republish** / **Republish latest build**, **Unpublish…** (`publish-unpublish`, confirmed).
+ *   *(featured, spec §13.16)* A featured work: the chip next to the address (`publish-featured`, **Featured at <d>** or,
+ *   while its new build waits, **Awaiting review at <d>**; it opens the Featured page through `safeHttpUrl`) and, while
+ *   shown, "Republishing takes it off <d> until an administrator approves the new build." (`publish-featured-republish`)
+ *   above **Republish** — `FEATURED_TEXT`, so `PUBLISH_TEXT` is unchanged.
  *
  * Nothing here comes from the workspace's `HostedInfo`; URLs are shown as text and opened only through
  * `safeHttpUrl`.
@@ -21,6 +25,7 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -36,7 +41,10 @@ import {
 import Check from '@mui/icons-material/Check';
 import ContentCopy from '@mui/icons-material/ContentCopy';
 import OpenInNew from '@mui/icons-material/OpenInNew';
+import StarBorder from '@mui/icons-material/StarBorder';
+import type { CloudSiteFeatured } from '../../shared/cloudApi';
 import { compareCompileIdTexts } from '../../shared/compileIds';
+import { FEATURED_TEXT, featuredLabel, featuredWaitingLabel } from '../../shared/featured';
 import { formatBytes } from '../attachments/model';
 import { COPIED_MS, copyText } from '../components/CopyButton';
 import { timeAgo } from '../components/time';
@@ -195,6 +203,28 @@ function RunState({ view, deps }: { view: PublishView; deps: PublishDeps }) {
   );
 }
 
+/**
+ * *(featured, spec §13.16)* **Featured at <d>** (or **Awaiting review at <d>**): opens the Featured page in a new tab, only
+ * through `safeHttpUrl`.
+ */
+function FeaturedChip({ featured, domain, open }: { featured: CloudSiteFeatured; domain: string; open: (url: string) => void }) {
+  const safe = safeHttpUrl(featured.url);
+  return (
+    <Chip
+      data-testid="publish-featured"
+      icon={<StarBorder sx={{ fontSize: 15 }} />}
+      label={featured.waiting ? featuredWaitingLabel(domain) : featuredLabel(domain)}
+      color={featured.waiting ? 'warning' : 'secondary'}
+      variant="outlined"
+      size="small"
+      onClick={() => {
+        if (safe) open(safe);
+      }}
+      sx={{ alignSelf: 'center', maxWidth: '100%' }}
+    />
+  );
+}
+
 function Para({ children, secondary }: { children: ReactNode; secondary?: boolean }) {
   return <Typography sx={{ fontSize: secondary ? 12.5 : 13.5, color: secondary ? 'text.secondary' : 'text.primary', lineHeight: 1.5 }}>{children}</Typography>;
 }
@@ -285,11 +315,12 @@ export function PublishDialog({ client, openUrl, copy = copyText, restart, sleep
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
           <UrlField label={PUBLISH_TEXT.address} value={url} testId="publish-address" />
         </Box>
-        <Box sx={{ display: 'flex', gap: 0.5, mt: -1 }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: -1 }}>
           {url && <CopyLinkButton url={url} copy={copy} />}
           <Button size="small" color="inherit" data-testid="publish-open" disabled={!safe} startIcon={<OpenInNew sx={{ fontSize: 15 }} />} onClick={() => safe && openSite(safe)}>
             {PUBLISH_TEXT.open}
           </Button>
+          {site.featured && <FeaturedChip featured={site.featured} domain={info.domain} open={openSite} />}
         </Box>
         {site.isDefault && siteUrl && <Para secondary>{PUBLISH_TEXT.defaultAlso(siteUrl)}</Para>}
         <Typography data-testid="publish-facts" sx={{ fontSize: 12.5, color: 'text.secondary' }}>
@@ -322,6 +353,11 @@ export function PublishDialog({ client, openUrl, copy = copyText, restart, sleep
         )}
         <BuildSelect builds={builds} value={selected} disabled={view.running} />
         {newerExists && newest && <Para secondary>{PUBLISH_TEXT.newer(newest.id)}</Para>}
+        {site.featured && !site.featured.waiting && (
+          <Typography data-testid="publish-featured-republish" sx={{ fontSize: 12.5, color: 'text.secondary', lineHeight: 1.5 }}>
+            {FEATURED_TEXT.republish(info.domain)}
+          </Typography>
+        )}
         <RunState view={view} deps={deps} />
       </>
     );

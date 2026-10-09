@@ -22,15 +22,24 @@
  * and a block take content down: they abort the owner's running publish and go ahead when their audit line cannot be
  * written (`site-unpublished` reason `admin: <reason>`, `site-blocked`; the journal gets it). An unblock is refused
  * without its line (`site-unblocked`, 503 `audit-failed`). Damaged storage refuses the changes (503 `sites-unavailable`).
+ *
+ * *(featured, spec §13.16)* With Featured works (`deps.featured`, `deps.cards`): every row carries the work's position
+ * while pinned, the owner's shown name and opt-out, and the live build's card title and picture (the cards waited for
+ * at most `FEATURED_CARD_BUDGET_MS` in all); `AdminSitesResponse.featured` is the Featured works card
+ * (`adminFeaturedOf`). The admin unpublish and the block also remove the pins in the same store write (the `out`
+ * collector) and write a `featured-unpin` line per removed pin (`quarantined`, `blocked`; `auditEndingAccess`) — also
+ * when the store fails after `featured.json` was written (its index write): the pins are gone then. The
+ * pin routes themselves are featuredRoutes.ts; they share `requireAdmin`, `adminUserIdParam` and `adminSitesResponse`.
  */
 import fsp from 'node:fs/promises';
 import type { AdminOverviewResponse, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow } from '../../shared/cloudApi';
-import type { GatewayModule, GatewayRoute, RouteContext, SiteStore, UserProfile } from '../contracts';
-import { auditEndingAccess, auditOrRefuse } from './apiRoutes';
+import type { FeaturedOut, GatewayDeps, GatewayModule, GatewayRoute, RouteContext, SiteCard, SiteStore, UserProfile } from '../contracts';
+import { auditEndingAccess, auditFeaturedUnpins, auditOrRefuse } from './apiRoutes';
+import { FEATURED_CARD_BUDGET_MS, featuredGraceMs } from './featuredView';
 import { servicesState } from './operations';
 import { diskFreeOf, type StatFs } from './publishRoutes';
 import { HttpError, sendJson } from './respond';
-import { adminSiteRowOf, publishingOn, siteSlug } from './siteViews';
+import { adminFeaturedOf, adminSiteRowOf, currentFeatured, featuredTargetOf, publishingOn, siteSlug } from './siteViews';
 import { workspacesExt } from './workspaces';
 
 const GIB = 1024 ** 3;
@@ -54,28 +63,80 @@ function reasonOf(b: Record<string, unknown>): string {
   return v;
 }
 
+/** The signed-in admin, or the same 404 as an unknown path (spec §13.3 Admins). */
+export function requireAdmin(deps: Pick<GatewayDeps, 'acl'>, c: RouteContext): UserProfile {
+  const u = c.user;
+  if (!u || !c.session || c.session.userId !== u.id) throw new HttpError(404, 'not found');
+  const d = deps.acl.decide({ id: u.id, login: u.login, name: u.name, avatarUrl: u.avatarUrl });
+  if (!d.allowed || d.role !== 'admin') throw new HttpError(404, 'not found');
+  return u;
+}
+
+/** The `<id>` of an admin route (a GitHub or password id), else 404 "no such user". */
+export function adminUserIdParam(c: RouteContext): number {
+  const raw = c.params.id;
+  if (!/^[1-9]\d{0,15}$/.test(raw ?? '')) throw new HttpError(404, 'no such user');
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id)) throw new HttpError(404, 'no such user');
+  return id;
+}
+
+/**
+ * `AdminSitesResponse` (spec §13.13 Admin page): every site and quarantined snapshot, the blocks, the totals, the free
+ * disk; *(featured)* with the rows' featured fields and the Featured works card when the gateway has them.
+ */
+export async function adminSitesResponse(deps: GatewayDeps, store: SiteStore, statfs: StatFs): Promise<AdminSitesResponse> {
+  const config = deps.config;
+  if (!publishingOn(config)) throw new HttpError(404, 'not found');
+  const profiles = new Map((await deps.users.list()).map((p) => [p.id, p]));
+  const view = await currentFeatured(deps.featured);
+  const all = store.all();
+  // the live builds' cards (each made once per version; the admin page waits for them at most the view's budget)
+  let cards: ReadonlyMap<string, SiteCard> = new Map();
+  if (view !== undefined && deps.cards) {
+    const versions = [...new Set(all.flatMap((us) => us.sites.map((r) => r.version)))];
+    try {
+      cards = versions.length > 0 ? await deps.cards.getAll(versions, FEATURED_CARD_BUDGET_MS) : cards;
+    } catch (e) {
+      deps.log(`gateway: featured: the cards could not be read for the admin page: ${(e as Error).message}`);
+    }
+  }
+  const positions = new Map<string, number>();
+  if (view) for (const e of [...view.items, ...view.hidden]) positions.set(`${e.pin.userId} ${e.pin.projectId}`, e.position);
+  const sites: AdminSiteRow[] = [];
+  const blocks: AdminSiteBlock[] = [];
+  for (const us of all) {
+    const p = profiles.get(us.userId) ?? null;
+    const d = p ? deps.acl.decide({ id: p.id, login: p.login, name: p.name, avatarUrl: p.avatarUrl }) : null;
+    // a host change of the last 30 days (the store keeps it on the user's sites)
+    const prev = us.previousLogin;
+    const at = prev ? Date.parse(prev.at) : NaN;
+    const recent = prev && deps.clock.now() - at < HOST_CHANGE_SHOWN_MS ? prev.login : undefined;
+    for (const rec of us.sites) {
+      const featured = view !== undefined ? { position: positions.get(`${us.userId} ${rec.projectId}`), card: cards.get(rec.version) ?? null } : undefined;
+      sites.push(adminSiteRowOf(config, p, d, us, rec, recent, featured));
+    }
+    if (us.block) blocks.push({ userId: us.userId, login: p?.login ?? us.login, ...us.block });
+  }
+  for (const q of store.quarantined?.() ?? []) {
+    sites.push({ userId: q.userId, login: profiles.get(q.userId)?.login ?? '', projectId: q.projectId, slug: q.slug, compile: q.compile, publishedAt: q.publishedAt, bytes: q.bytes, files: q.files, isDefault: false, state: 'quarantined', quarantinedUntil: q.until });
+  }
+  const order = (a: AdminSiteRow, b: AdminSiteRow) => (a.login < b.login ? -1 : a.login > b.login ? 1 : a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
+  sites.sort(order);
+  blocks.sort((a, b) => (a.login < b.login ? -1 : a.login > b.login ? 1 : a.userId - b.userId));
+  const totals = store.totals();
+  const free = await diskFreeOf(statfs, config.dataDir);
+  const body: AdminSitesResponse = { sites, blocks, totalBytes: totals.bytes, quarantinedBytes: totals.quarantinedBytes, diskFreeBytes: free?.bytes ?? null, diskFreeInodes: free?.inodes ?? null, storage: store.state() };
+  if (view) body.featured = adminFeaturedOf(config, view, { profiles, cards, graceMs: featuredGraceMs(deps.featured) });
+  return body;
+}
+
 export const adminRoutes: GatewayModule = (deps) => adminRoutesWith()(deps);
 
 export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
   return (deps) => {
-    function requireAdmin(c: RouteContext): UserProfile {
-      const u = c.user;
-      if (!u || !c.session || c.session.userId !== u.id) throw new HttpError(404, 'not found');
-      const d = deps.acl.decide({ id: u.id, login: u.login, name: u.name, avatarUrl: u.avatarUrl });
-      if (!d.allowed || d.role !== 'admin') throw new HttpError(404, 'not found');
-      return u;
-    }
-
-    function userIdParam(c: RouteContext): number {
-      const raw = c.params.id;
-      if (!/^[1-9]\d{0,15}$/.test(raw ?? '')) throw new HttpError(404, 'no such user');
-      const id = Number(raw);
-      if (!Number.isSafeInteger(id)) throw new HttpError(404, 'no such user');
-      return id;
-    }
-
     async function overview(c: RouteContext) {
-      requireAdmin(c);
+      requireAdmin(deps, c);
       const ext = workspacesExt(deps.workspaces);
       const profiles = await deps.users.list();
       let allocated = 0;
@@ -122,7 +183,7 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
     }
 
     async function audit(c: RouteContext) {
-      requireAdmin(c);
+      requireAdmin(deps, c);
       const before = c.url.searchParams.get('before') ?? undefined;
       if (before !== undefined && (before.length > 200 || !/^[A-Za-z0-9._:-]*$/.test(before))) throw new HttpError(400, 'invalid cursor');
       const rawLimit = c.url.searchParams.get('limit');
@@ -135,8 +196,8 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
     }
 
     async function stopWorkspace(c: RouteContext) {
-      requireAdmin(c);
-      const id = userIdParam(c);
+      requireAdmin(deps, c);
+      const id = adminUserIdParam(c);
       const target = await deps.users.get(id);
       if (!target) throw new HttpError(404, 'no such user');
       // ending access never waits on the audit log (spec §13.10): a failed write goes to the journal
@@ -146,8 +207,8 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
     }
 
     async function endSessions(c: RouteContext) {
-      requireAdmin(c);
-      const id = userIdParam(c);
+      requireAdmin(deps, c);
+      const id = adminUserIdParam(c);
       const target = await deps.users.get(id);
       if (!target) throw new HttpError(404, 'no such user');
       await auditEndingAccess(deps, c, { event: 'admin-end-sessions', target: `${target.login} (${target.id})` });
@@ -172,41 +233,16 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
       return b as Record<string, unknown>;
     }
 
-    async function sitesResponse(store: SiteStore): Promise<AdminSitesResponse> {
-      const config = deps.config;
-      if (!publishingOn(config)) throw new HttpError(404, 'not found');
-      const profiles = new Map((await deps.users.list()).map((p) => [p.id, p]));
-      const sites: AdminSiteRow[] = [];
-      const blocks: AdminSiteBlock[] = [];
-      for (const us of store.all()) {
-        const p = profiles.get(us.userId) ?? null;
-        const d = p ? deps.acl.decide({ id: p.id, login: p.login, name: p.name, avatarUrl: p.avatarUrl }) : null;
-        // a host change of the last 30 days (the store keeps it on the user's sites)
-        const prev = us.previousLogin;
-        const at = prev ? Date.parse(prev.at) : NaN;
-        const recent = prev && deps.clock.now() - at < HOST_CHANGE_SHOWN_MS ? prev.login : undefined;
-        for (const rec of us.sites) sites.push(adminSiteRowOf(config, p, d, us, rec, recent));
-        if (us.block) blocks.push({ userId: us.userId, login: p?.login ?? us.login, ...us.block });
-      }
-      for (const q of store.quarantined?.() ?? []) {
-        sites.push({ userId: q.userId, login: profiles.get(q.userId)?.login ?? '', projectId: q.projectId, slug: q.slug, compile: q.compile, publishedAt: q.publishedAt, bytes: q.bytes, files: q.files, isDefault: false, state: 'quarantined', quarantinedUntil: q.until });
-      }
-      const order = (a: AdminSiteRow, b: AdminSiteRow) => (a.login < b.login ? -1 : a.login > b.login ? 1 : a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
-      sites.sort(order);
-      blocks.sort((a, b) => (a.login < b.login ? -1 : a.login > b.login ? 1 : a.userId - b.userId));
-      const totals = store.totals();
-      const free = await diskFreeOf(statfs, config.dataDir);
-      return { sites, blocks, totalBytes: totals.bytes, quarantinedBytes: totals.quarantinedBytes, diskFreeBytes: free?.bytes ?? null, diskFreeInodes: free?.inodes ?? null, storage: store.state() };
-    }
+    const sitesResponse = (store: SiteStore) => adminSitesResponse(deps, store, statfs);
 
     async function adminSites(c: RouteContext) {
-      requireAdmin(c);
+      requireAdmin(deps, c);
       sendJson(c.res, 200, await sitesResponse(storeOr503({ changing: false })));
     }
 
     async function adminUnpublishSite(c: RouteContext) {
-      const admin = requireAdmin(c);
-      const id = userIdParam(c);
+      const admin = requireAdmin(deps, c);
+      const id = adminUserIdParam(c);
       const reason = reasonOf(objectOf(c, ['reason']));
       const store = storeOr503({ changing: true });
       const projectId = c.params.project ?? '';
@@ -218,13 +254,21 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
       // a takedown always wins: the owner's running publish stops now, and a failed audit write never stops it
       servicesState(deps).publishing.abort(id);
       await auditEndingAccess(deps, c, { event: 'site-unpublished', target: `${login}/${owner ? siteSlug(owner, rec) : rec.slug}`, reason: reason ? `admin: ${reason}` : 'admin' });
-      await store.unpublish(id, projectId, 'admin', { by: admin.login, reason });
+      // (featured) the work's pin goes in the same write; each removed pin gets its line — also when the store fails
+      // after featured.json was written (its index write), since the pin is gone then and a retry finds nothing
+      const out: FeaturedOut = {};
+      try {
+        await store.unpublish(id, projectId, 'admin', { by: admin.login, reason }, out);
+      } finally {
+        deps.featured?.invalidate();
+        await auditFeaturedUnpins(deps, c, out.unpinned, (pid) => featuredTargetOf(login, owner, us.sites, pid));
+      }
       sendJson(c.res, 200, await sitesResponse(store));
     }
 
     async function adminPublishing(c: RouteContext) {
-      const admin = requireAdmin(c);
-      const id = userIdParam(c);
+      const admin = requireAdmin(deps, c);
+      const id = adminUserIdParam(c);
       const b = objectOf(c, ['blocked', 'reason']);
       if (typeof b.blocked !== 'boolean') throw new HttpError(400, 'blocked must be true or false', undefined, 'bad-request');
       const reason = reasonOf(b);
@@ -236,7 +280,14 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
       if (b.blocked) {
         servicesState(deps).publishing.abort(id);
         await auditEndingAccess(deps, c, { event: 'site-blocked', target: login, ...(reason ? { reason } : {}) });
-        await store.block(id, admin.login, reason);
+        // (featured) every pin of the user goes in the same write; their lines also when the store fails after it
+        const out: FeaturedOut = {};
+        try {
+          await store.block(id, admin.login, reason, out);
+        } finally {
+          deps.featured?.invalidate();
+          await auditFeaturedUnpins(deps, c, out.unpinned, (pid) => featuredTargetOf(login, owner, us.sites, pid));
+        }
       } else {
         await auditOrRefuse(deps, c, { event: 'site-unblocked', target: login, ...(reason ? { reason } : {}) });
         await store.unblock(id);

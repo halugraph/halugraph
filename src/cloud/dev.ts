@@ -20,7 +20,9 @@
  *
  * Published sites *(spec §13.13)*: publishing is on for everyone (`publish_domain: hlgpub.localhost`,
  * `publishing.access: everyone`), so Publish works out of the box; alice's sites are at
- * `http://alice.hlgpub.localhost:<port>/` (the banner says so), bob's at `bob.…` — the preview port rule.
+ * `http://alice.hlgpub.localhost:<port>/` (the banner says so), bob's at `bob.…` — the preview port rule. *(featured,
+ * spec §13.16)* The publish domain itself, `http://hlgpub.localhost:<port>/`, is the Featured page once alice (admin)
+ * pins a published work on `/_/admin/` (the banner's `Featured:` line); until then it redirects to halugraph.
  *
  * `--og-dir <dir>` *(spec §13.14)*: the release's link-preview pictures (`editor.png`, `editor@2x.png`, e.g. from
  * `node deploy/workspace/og-shot.mjs --out <dir>`) for the landing page, the share tags and `/_/og/…`; from the sources
@@ -386,6 +388,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
       : `  Previews: http://<preview id>.hlgpv.localhost:${port}/ — a site of their own; only for their owner`,
   );
   out(`  Sites:    http://alice.${DEV_PUBLISH_DOMAIN}:${port}/ — alice's published projects (bob's at http://bob.${DEV_PUBLISH_DOMAIN}:${port}/); everyone may publish`);
+  out(`  Featured: http://${DEV_PUBLISH_DOMAIN}:${port}/ — the Featured page, once alice pins a published work on the admin page`);
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);
   if (parsed.downloadsDir !== null) {

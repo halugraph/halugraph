@@ -19,14 +19,21 @@
  * *(M7, zip; spec §13.15)* Download .zip: `downloadCheck` and `download` (their 429 keeps the gateway's words: which limit,
  * and when); the download itself is a navigation, never fetched. New project from a `.zip`: `uploadZip` (`PUT` of the
  * raw file through XHR, `uploadZip.ts`).
+ *
+ * *(featured, spec §13.16)* Featured works: `setArtist` (the caller's artist profile → the user's `CloudPublishInfo`), the
+ * admin's `adminPinSite` (pin, approve with `{approve: true, build}`, or move with `{at}`) and `adminUnpinSite` (→ the
+ * new `AdminSitesResponse`); bodies carry only the contract's keys. The card picture is a thumbnail's `<img src>`
+ * (`adminCardPictureUrl`, its address naming the build shown: `?build=<compile>`), never fetched.
  */
 import type { ApiError } from '../shared/api';
 import type {
   AdminAuditResponse,
   AdminOverviewResponse,
+  AdminPinRequest,
   AdminPublishingRequest,
   AdminSitesResponse,
   AdminUnpublishSiteRequest,
+  CloudArtistRequest,
   CloudDefaultSiteRequest,
   CloudDownloadRequest,
   CloudDownloadResponse,
@@ -120,6 +127,15 @@ export interface CloudApi {
    * `uploadZip.ts`; never `fetch`) → the operation, or null when the answer has none.
    */
   uploadZip(path: string, file: Blob, o?: { onProgress?(loaded: number, total: number): void; signal?: AbortSignal }): Promise<CloudOperation | null>;
+  /**
+   * *(featured, spec §13.16)* The caller's artist profile: an absent key is unchanged, `null` clears a text → the user's
+   * publishing info afterwards (with `artist`).
+   */
+  setArtist(r: CloudArtistRequest): Promise<CloudPublishInfo>;
+  /** *(featured)* Pin a work (at `at`, default last), approve its live build (`{approve: true, build}`) or move it (`{at}`). */
+  adminPinSite(userId: number, projectId: string, r: AdminPinRequest): Promise<AdminSitesResponse>;
+  /** *(featured)* Unpin a work (not pinned: nothing changes). */
+  adminUnpinSite(userId: number, projectId: string): Promise<AdminSitesResponse>;
 }
 
 export interface CloudApiOptions {
@@ -175,6 +191,36 @@ function adminSitesOf(body: unknown): AdminSitesResponse {
   const b = body as Partial<AdminSitesResponse> | null | undefined;
   if (!b || !Array.isArray(b.sites) || !Array.isArray(b.blocks)) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no sites)');
   return b as AdminSitesResponse;
+}
+
+/** *(featured)* `POST /_/api/artist`'s body: only the keys given (a text or `null`; `noFeature` a boolean). */
+function artistBody(r: CloudArtistRequest): CloudArtistRequest {
+  const body: CloudArtistRequest = {};
+  if (typeof r.artistName === 'string' || r.artistName === null) body.artistName = r.artistName;
+  if (typeof r.homepage === 'string' || r.homepage === null) body.homepage = r.homepage;
+  if (typeof r.noFeature === 'boolean') body.noFeature = r.noFeature;
+  return body;
+}
+
+/** *(featured)* The pin route's body: `at` a number, `approve` only `true`, `build` a text — nothing else. */
+function pinBody(r: AdminPinRequest): AdminPinRequest {
+  const body: AdminPinRequest = {};
+  if (typeof r.at === 'number') body.at = r.at;
+  if (r.approve === true) body.approve = true;
+  if (typeof r.build === 'string') body.build = r.build;
+  return body;
+}
+
+/**
+ * *(featured, spec §13.16 The admin's preview of a picture)* The address of a work's card picture (its live build's), for
+ * an `<img src>` on the admin page (the page's `img-src 'self'`); the browser loads it, the API client never does.
+ * `build` (the compile the page shows) goes into the query: a new build is a new address. Browsers reuse an image
+ * already in the document for the same address whatever its `no-store`, so without it a republished work would keep
+ * showing the old build's picture next to an **Approve** of the new one. The route reads only the path.
+ */
+export function adminCardPictureUrl(userId: number, projectId: string, build?: string): string {
+  const path = routeRequest('adminSiteCardPicture', { id: userId, project: projectId }).path;
+  return build ? `${path}?build=${encodeURIComponent(build)}` : path;
 }
 
 /** An admin's reason, trimmed; absent when empty. */
@@ -303,5 +349,8 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
       return { url: body.url, file: body.file };
     },
     uploadZip: (path, file, opts = {}) => xhrUploadZip(path, file, { ...opts, onSignedOut: o.onSignedOut }),
+    setArtist: async (r) => publishOf(await call('setArtist', {}, artistBody(r))),
+    adminPinSite: async (id, project, r) => adminSitesOf(await call('adminPinSite', { id, project }, pinBody(r))),
+    adminUnpinSite: async (id, project) => adminSitesOf(await call('adminUnpinSite', { id, project }, {})),
   };
 }

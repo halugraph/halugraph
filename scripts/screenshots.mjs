@@ -1299,6 +1299,24 @@ const SCENES = [
       await s.settle(300);
       await s.shot('unpublish-confirm');
       await s.page.getByRole('dialog', { name: 'Unpublish neon-garden?' }).getByRole('button', { name: 'Cancel' }).click();
+      await s.page.getByRole('dialog', { name: 'Unpublish neon-garden?' }).waitFor({ state: 'detached' });
+      // 5b. (featured, spec §13.16) a featured work: the chip next to the address, the republish sentence, and the
+      // unpublish confirmation's sentence; then waiting for approval
+      const featuredSite = { ...neonSite, isDefault: true, shadowed: ['home'], featured: { url: 'https://halugraph.cc/', hero: true } };
+      await setMe(me(info({ defaultProjectId: NEON, defaultTopNames: ['assets', 'home', 'index.html'], sites: [{ ...homeSite, isDefault: false }, featuredSite] })));
+      await dialog.getByTestId('publish-featured').waitFor();
+      await s.settle(300);
+      await s.shot('dialog-featured');
+      await dialog.getByTestId('publish-unpublish').click();
+      await s.page.getByRole('dialog', { name: 'Unpublish neon-garden?' }).waitFor();
+      await s.settle(300);
+      await s.shot('unpublish-featured');
+      await s.page.getByRole('dialog', { name: 'Unpublish neon-garden?' }).getByRole('button', { name: 'Cancel' }).click();
+      await s.page.getByRole('dialog', { name: 'Unpublish neon-garden?' }).waitFor({ state: 'detached' });
+      await setMe(me(info({ defaultProjectId: NEON, defaultTopNames: ['assets', 'home', 'index.html'], sites: [{ ...homeSite, isDefault: false }, { ...featuredSite, featured: { url: 'https://halugraph.cc/', waiting: true } }] })));
+      await dialog.getByTestId('publish-featured').getByText('Awaiting review at halugraph.cc').waitFor();
+      await s.settle(300);
+      await s.shot('dialog-featured-waiting');
       await dialog.getByRole('button', { name: 'Close' }).click();
       await dialog.waitFor({ state: 'detached' });
       // 6. the menu bar's button (published: a green globe) and the status bar's "Published"

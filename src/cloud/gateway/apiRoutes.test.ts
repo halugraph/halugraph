@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream';
-import { CLOUD_ROUTES, PUBLISH_ROUTE_KEYS, ZIP_ROUTE_KEYS, type CloudOperation } from '../../shared/cloudApi';
+import { CLOUD_ROUTES, FEATURED_ROUTE_KEYS, PUBLISH_ROUTE_KEYS, ZIP_ROUTE_KEYS, type CloudOperation } from '../../shared/cloudApi';
 import { ZipWorkspaceError, type ProjectRecord, type UserProfile } from '../contracts';
 import { escapeSitePath } from '../../shared/sitePaths';
 import { ZIP_SPAN_CLOSE, ZIP_SPAN_OPEN } from '../../shared/zipText';
@@ -17,7 +17,10 @@ import { INERT_GITHUB } from '../config';
 import { apiRoutes, apiRoutesWith, NO_BACKUPS_NOTICE, splitFullName } from './apiRoutes';
 import { zipRoutesWith } from './zipRoutes';
 import { fakeSites } from './fakeSites';
+import { createFeaturedView } from './featuredView';
 import { previewServiceFor } from './previewHost';
+import { fakeSiteCards, pictureCard } from './serverTestKit';
+import type { PublishingConfig } from './siteViews';
 import { createOperationStore, servicesState } from './operations';
 import { createWorkspaceManager } from './workspaces';
 
@@ -26,7 +29,7 @@ const skipWin = process.platform === 'win32';
 
 const rec = (id: string, slug: string, extra: Partial<ProjectRecord> = {}): ProjectRecord => ({ id, slug, previewId: 'abcdefghijklmnop', createdAt: '2026-09-01T00:00:00.000Z', ...extra });
 
-function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?: ReturnType<typeof testConfig> } = {}) {
+function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?: ReturnType<typeof testConfig>; featured?: boolean } = {}) {
   const base = fakeDeps({
     config: o.config,
     users: o.users ?? [profile(1, 'alice', 1, [rec('aaaaaaaaaaaa', 'synth', { target: { installationId: 5, repoId: 50, fullName: 'alice/synth' } })]), profile(2, 'bob')],
@@ -49,7 +52,10 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
     readyPollMs: 10,
   });
   const sites = fakeSites(base.clock);
-  const deps = { ...base, workspaces, operations, sites };
+  // (featured) a gateway with Featured works: the card cache and the view over the fake store
+  const cards = fakeSiteCards();
+  const featured = o.featured ? createFeaturedView({ config: base.config as PublishingConfig, sites, cards, users: base.users, acl: base.acl, clock: base.clock, log: base.log }) : undefined;
+  const deps = { ...base, workspaces, operations, sites, ...(featured ? { featured, cards } : {}) };
   const routes = apiRoutesWith({ zipTickMs: 5 })(deps);
   const zip = zipRoutesWith({ tickMs: 5 })(deps);
   const user = async (id: number) => (await base.users.get(id))!;
@@ -65,7 +71,7 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
     await vi.waitFor(() => expect(operations.get(id, as)?.state).not.toBe('running'), { timeout: 3000 });
     return operations.get(id, as)!;
   };
-  return { deps, routes, supervisor, workspaces, operations, call, put, user, running, opDone, sites };
+  return { deps, routes, supervisor, workspaces, operations, call, put, user, running, opDone, sites, cards, featured };
 }
 
 /** A published site of user 1's project straight in the fake store. */
@@ -79,10 +85,10 @@ async function publishedSite(sites: ReturnType<typeof fakeSites>, projectId: str
 const PUBLISHING = { domain: 'halugraph.cc', access: 'everyone' as const, maxSites: 10, maxSiteBytes: 100 * 1024 * 1024, maxSiteFiles: 5000 };
 
 describe('the gateway API routes (spec §13.2)', () => {
-  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in), admin, publishing (publishRoutes.ts) and project archives (zipRoutes.ts)', () => {
+  it('serves every CLOUD_ROUTES entry except identity (logout, sessions, password sign-in), admin, publishing (publishRoutes.ts), Featured works (featuredRoutes.ts) and project archives (zipRoutes.ts)', () => {
     const { routes } = setup();
     const have = new Set(routes.map((r) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`));
-    const publishing: readonly string[] = PUBLISH_ROUTE_KEYS;
+    const publishing: readonly string[] = [...PUBLISH_ROUTE_KEYS, ...FEATURED_ROUTE_KEYS];
     const archives: readonly string[] = ZIP_ROUTE_KEYS;
     const owned = Object.entries(CLOUD_ROUTES)
       .filter(([k]) => !['logout', 'sessions', 'endSession', 'endAllSessions', 'passwordSignIn'].includes(k) && !k.startsWith('admin') && !publishing.includes(k) && !archives.includes(k))
@@ -359,6 +365,62 @@ describe.skipIf(skipWin)('publishing in the dashboard API (spec §13.13) — clo
     }
     expect((await t.call('POST', '/api/projects/drums/rename', { to: 'drums2' })).status).toBe(200);
     expect(t.supervisor.calls.some((c) => c.method === 'trash')).toBe(false);
+  });
+});
+
+describe.skipIf(skipWin)('Featured works in the dashboard API (spec §13.16) — cloud mode is Linux-only (spec §13)', () => {
+  const users = () => [{ ...profile(1, 'alice', 1, [rec('aaaaaaaaaaaa', 'synth'), rec('bbbbbbbbbbbb', 'drums')]), artistName: 'Ann Lee' }, profile(2, 'bob')];
+  /** alice's synth published and pinned (a picture card), drums published. */
+  async function featuredSetup() {
+    const t = setup({ users: users(), config: testConfig({ publish: PUBLISHING }), featured: true });
+    t.supervisor.projectsBySlug.set('drums', { running: false, token: 'x'.repeat(43) });
+    await publishedSite(t.sites, 'aaaaaaaaaaaa', 'synth');
+    await publishedSite(t.sites, 'bbbbbbbbbbbb', 'drums');
+    for (const s of t.sites.ofUser(1).sites) t.cards.cards.set(s.version, pictureCard(s.version));
+    await t.sites.pin({ userId: 1, projectId: 'aaaaaaaaaaaa', by: 'root', max: 50 });
+    t.featured!.invalidate(); // as the admin's pin route does
+    return t;
+  }
+
+  it('/_/api/me: publish.artist, and the featured project\'s site its chip', async () => {
+    const t = await featuredSetup();
+    const r = await t.call('GET', '/api/me');
+    expect(r.json.publish.artist).toEqual({ shownName: 'Ann Lee', artistName: 'Ann Lee', noFeature: false });
+    const synth = r.json.projects.find((p: { slug: string }) => p.slug === 'synth');
+    expect(synth.site.featured).toEqual({ url: 'https://halugraph.cc/', hero: true });
+    expect(r.json.projects.find((p: { slug: string }) => p.slug === 'drums').site.featured).toBeUndefined();
+    // a gateway without Featured works: no artist
+    const plain = setup({ users: users(), config: testConfig({ publish: PUBLISHING }) });
+    expect('artist' in (await plain.call('GET', '/api/me')).json.publish).toBe(false);
+  });
+
+  it('a rename keeps the chip in its answer (the dashboard replaces the project with it)', async () => {
+    const t = await featuredSetup();
+    expect((await t.featured!.current()).items.map((i) => i.url)).toEqual(['https://alice.halugraph.cc/synth/']);
+    const r = await t.call('POST', '/api/projects/synth/rename', { to: 'neon-synth' });
+    expect(r.status).toBe(200);
+    expect(r.json.project.site).toMatchObject({ slug: 'neon-synth', url: 'https://alice.halugraph.cc/neon-synth/', featured: { url: 'https://halugraph.cc/', hero: true } });
+    // the apex follows at once (the rename invalidates the view; no clock moved)
+    expect((await t.featured!.current()).items.map((i) => i.url)).toEqual(['https://alice.halugraph.cc/neon-synth/']);
+    const stop = await t.call('POST', '/api/projects/neon-synth/stop', {});
+    expect(stop.json.project.site.featured).toEqual({ url: 'https://halugraph.cc/', hero: true });
+  });
+
+  it('a trash of a pinned project removes the pin in the same write: site-unpublished trash, then featured-unpin trashed', async () => {
+    const t = await featuredSetup();
+    t.deps.audit.entries.length = 0;
+    expect((await t.call('POST', '/api/projects/synth/trash', { confirm: 'synth' })).status).toBe(200);
+    expect(t.sites.featured().pins).toEqual([]);
+    expect(t.deps.audit.entries.filter((e) => e.event === 'site-unpublished' || e.event === 'featured-unpin').map((e) => [e.event, e.target, e.reason, e.actor?.login])).toEqual([
+      ['site-unpublished', 'alice/synth', 'trash', 'alice'],
+      ['featured-unpin', 'alice/synth', 'trashed', 'alice'],
+    ]);
+    // with the audit log failing: still taken down and unpinned
+    const f = await featuredSetup();
+    f.deps.audit.failIf = (e) => e.event === 'site-unpublished' || e.event === 'featured-unpin';
+    expect((await f.call('POST', '/api/projects/synth/trash', { confirm: 'synth' })).status).toBe(200);
+    expect(f.sites.featured().pins).toEqual([]);
+    expect(f.deps.logs.some((l) => l.includes('featured-unpin'))).toBe(true);
   });
 });
 

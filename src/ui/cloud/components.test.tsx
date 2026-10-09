@@ -15,6 +15,7 @@ import { installCloud } from './install';
 import { PublishButton } from './PublishButton';
 import { PublishDialog } from './PublishDialog';
 import { PUBLISH_TEXT, resetPublishForTests, usePublish } from './publish';
+import { FEATURED_TEXT, featuredLabel, featuredWaitingLabel } from '../../shared/featured';
 import { SessionDialog } from './SessionDialog';
 import { SESSION_END_TEXT, reportSessionEnd, resetCloudSessionForTests, useCloudSession } from './session';
 import { resetCloudMeForTests, useCloudMe } from './usage';
@@ -544,6 +545,40 @@ describe('publishing', () => {
       act(() => useUi.getState().resolveLocalDialog(useUi.getState().localDialogs[0].id, { action: 'Unpublish' }));
       await vi.waitFor(() => expect(c.unpublishSite).toHaveBeenCalledWith(PID));
       await vi.waitFor(() => expect(dialog()).toHaveAttribute('data-state', 'not-published'));
+    });
+
+    // *(featured, spec §13.16 UI: the project page's Publish dialog)* the chip next to the address, the republish sentence
+    it.each(['dark', 'light'] as const)('a featured work: the chip "Featured at <d>" next to the address opens the Featured page; the republish sentence (%s)', (mode) => {
+      page(me(info({ sites: [site({ featured: { url: 'https://halugraph.cc/', hero: true } })] })));
+      const openUrl = vi.fn();
+      openDialog({ openUrl }, mode);
+      const chip = within(dialog()).getByTestId('publish-featured');
+      expect(chip).toHaveTextContent(featuredLabel('halugraph.cc'));
+      fireEvent.click(chip);
+      expect(openUrl).toHaveBeenCalledWith('https://halugraph.cc/');
+      expect(within(dialog()).getByTestId('publish-featured-republish')).toHaveTextContent(FEATURED_TEXT.republish('halugraph.cc'));
+      expect(FEATURED_TEXT.republish('halugraph.cc')).toBe('Republishing takes it off halugraph.cc until an administrator approves the new build.');
+    });
+
+    it('waiting for approval: "Awaiting review at <d>"; no republish sentence (it is off already)', () => {
+      page(me(info({ sites: [site({ featured: { url: 'https://halugraph.cc/', waiting: true } })] })));
+      openDialog();
+      expect(within(dialog()).getByTestId('publish-featured')).toHaveTextContent(featuredWaitingLabel('halugraph.cc'));
+      expect(within(dialog()).queryByTestId('publish-featured-republish')).toBeNull();
+    });
+
+    it('a featured address that is not http(s) never opens; a work not featured has no chip', () => {
+      page(me(info({ sites: [site({ featured: { url: 'javascript:alert(1)' } })] })));
+      const openUrl = vi.fn();
+      const r = openDialog({ openUrl });
+      fireEvent.click(within(dialog()).getByTestId('publish-featured'));
+      expect(openUrl).not.toHaveBeenCalled();
+      r.unmount();
+      resetPublishForTests();
+      page(me(info({ sites: [site()] })));
+      openDialog();
+      expect(within(dialog()).queryByTestId('publish-featured')).toBeNull();
+      expect(within(dialog()).queryByTestId('publish-featured-republish')).toBeNull();
     });
 
     it('after the session ended the actions are off', () => {

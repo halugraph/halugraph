@@ -34,14 +34,20 @@ describe('siteHostKind (spec §13.13 Host names: the publish domain\'s hosts, th
     expect(siteHostKind('skmp.hlgpub.test', PUBLISH, null)).toEqual({ kind: 'site', label: 'skmp', trailingDot: false });
     expect(siteHostKind('SKMP.HlgPub.Test', PUBLISH, null)).toEqual({ kind: 'site', label: 'skmp', trailingDot: false });
     expect(siteHostKind('skmp.hlgpub.test.', PUBLISH, null)).toEqual({ kind: 'site', label: 'skmp', trailingDot: true });
-    expect(siteHostKind('hlgpub.test', PUBLISH, null)).toEqual({ kind: 'publish-apex' });
-    expect(siteHostKind('www.hlgpub.test', PUBLISH, null)).toEqual({ kind: 'publish-apex' });
+    expect(siteHostKind('hlgpub.test', PUBLISH, null)).toEqual({ kind: 'publish-apex', www: false, trailingDot: false });
+    expect(siteHostKind('www.hlgpub.test', PUBLISH, null)).toEqual({ kind: 'publish-apex', www: true, trailingDot: false });
+  });
+  it('(featured) the apex and www. report www and a trailing dot (the apex\'s 301 needs it)', () => {
+    expect(siteHostKind('hlgpub.test.', PUBLISH, null)).toEqual({ kind: 'publish-apex', www: false, trailingDot: true });
+    expect(siteHostKind('WWW.HlgPub.Test.', PUBLISH, null)).toEqual({ kind: 'publish-apex', www: true, trailingDot: true });
+    expect(siteHostKind('hlgpub.test.:4321', PUBLISH, 4321)).toEqual({ kind: 'publish-apex', www: false, trailingDot: true });
+    expect(siteHostKind('hlgpub.test..', PUBLISH, null)).toBeNull();
   });
   it('the port must be the preview port (none in production; the listen port in development)', () => {
     expect(siteHostKind('skmp.hlgpub.test:443', PUBLISH, null)).toBeNull();
     expect(siteHostKind('skmp.hlgpub.test:4321', PUBLISH, 4321)).toEqual({ kind: 'site', label: 'skmp', trailingDot: false });
     expect(siteHostKind('skmp.hlgpub.test', PUBLISH, 4321)).toBeNull();
-    expect(siteHostKind('hlgpub.test:4321', PUBLISH, 4321)).toEqual({ kind: 'publish-apex' });
+    expect(siteHostKind('hlgpub.test:4321', PUBLISH, 4321)).toEqual({ kind: 'publish-apex', www: false, trailingDot: false });
   });
   it('two labels deep, other domains, IP literals and no host are not publish hosts (421)', () => {
     for (const h of ['a.b.hlgpub.test', 'hlgpub.test.evil', 'skmp.hlgpub.testx', 'xhlgpub.test', '[::1]', '127.0.0.1', '', undefined, 'skmp.hlgpub.test:x'])
@@ -173,14 +179,22 @@ describe.skipIf(WIN)('serving published sites (spec §13.13 Serving, Headers) �
     for (const h of ['set-cookie', 'x-robots-tag', 'access-control-allow-origin', 'service-worker-allowed', 'last-modified']) expect(r.headers[h], h).toBeUndefined();
   }
 
-  it('the apex and www. → 302 to <public_url>/ (the path dropped), no-store, HSTS with includeSubDomains', async () => {
-    for (const h of [DOMAIN, `www.${DOMAIN}`]) {
+  it('without a featured view, the apex and www. → 302 to <public_url>/ (the path dropped), no-store, HSTS with includeSubDomains — no site token taken', async () => {
+    for (const h of [DOMAIN, `www.${DOMAIN}`, `${DOMAIN}.`, `www.${DOMAIN}.`]) {
       const r = await get('/some/path?q=1', { host: h });
       expect(r.status).toBe(302);
       expect(r.headers.location).toBe('https://halugraph.test/');
       expect(r.headers['cache-control']).toBe('no-store');
       expect(r.headers['strict-transport-security']).toBe('max-age=31536000; includeSubDomains');
       expectNever(r);
+    }
+    expect(rateCalls).toEqual([]);
+  });
+
+  it('(featured) the gateway\'s pages on a site host may be framed by the apex (frame-ancestors <A>), still DENY', async () => {
+    for (const r of [await get('/drums/nope'), await get('/', { host: `nobody.${DOMAIN}` }), await get('/x', { method: 'POST' })]) {
+      expect(r.headers['content-security-policy']).toMatch(/(?:^|; )frame-ancestors https:\/\/hlgpub\.test(?:;|$)/);
+      expect(r.headers['x-frame-options']).toBe('DENY');
     }
   });
 
@@ -351,6 +365,8 @@ describe.skipIf(WIN)('serving published sites (spec §13.13 Serving, Headers) �
     try {
       const r = await get('/');
       expect(r.status).toBe(200);
+      expect(r.text).toContain('<h1>Published projects by <bdi dir="auto">skmp</bdi></h1>');
+      expect(r.text).not.toContain('class="homepage"');
       expect([...r.text.matchAll(/<a href="(\/[^"]*)">/g)].map((m) => m[1])).toEqual(['/drums/', '/home/', '/synth/']);
       expect(r.headers['cache-control']).toBe('no-cache');
       expect(r.headers['clear-site-data']).toBe('"cookies"');
@@ -364,6 +380,29 @@ describe.skipIf(WIN)('serving published sites (spec §13.13 Serving, Headers) �
     const h2 = createSiteHost({ config: config() as Parameters<typeof createSiteHost>[0]['config'], sites, users: orphanOnly, acl, clock: { now: () => Date.now() }, log: () => undefined, rate: { take: () => ({ ok: true }) } });
     host = h2;
     expect((await get('/', { host: `anna.${DOMAIN}` })).status).toBe(404);
+  });
+
+  it('(featured) the user index names the artist (artistOf: the artist name, else a GitHub name that passes, else the login) and links the homepage', async () => {
+    await sites.setDefault(1, null);
+    const saved = structuredClone(users.profiles.get(1)!);
+    // a fresh index on every request (the fallback listing is kept for a second)
+    users.loginIndex = async () => ({ byLogin: new Map([...users.profiles.values()].map((p) => [p.login, p])), maybeDamaged: new Set<string>() });
+    try {
+      users.profiles.set(1, { ...saved, name: 'Sam Kim', artistName: 'Sam K. \u00c5berg', homepage: 'https://sam.example.net/art' });
+      const r = await get('/');
+      expect(r.text).toContain('<title>Published projects by Sam K. \u00c5berg</title>');
+      expect(r.text).toContain('<p class="homepage"><a href="https://sam.example.net/art" rel="noopener nofollow ugc" target="_blank">sam.example.net/art</a></p>');
+      users.profiles.set(1, { ...saved, name: 'Sam Kim', homepage: 'http://sam.example.net/' });
+      const g = await get('/');
+      expect(g.text).toContain('Published projects by <bdi dir="auto">Sam Kim</bdi>');
+      expect(g.text).not.toContain('sam.example.net');
+      users.profiles.set(1, { ...saved, name: 'HaluGraph Team' });
+      expect((await get('/')).text).toContain('Published projects by <bdi dir="auto">skmp</bdi>');
+    } finally {
+      delete users.loginIndex;
+      users.profiles.set(1, saved);
+      await sites.setDefault(1, P.home);
+    }
   });
 
   it('rate: the site bucket per client IP → 429; the byte bucket takes each body\'s MiB before it is sent (not for HEAD or 304)', async () => {

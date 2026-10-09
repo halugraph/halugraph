@@ -572,6 +572,50 @@ describe.skipIf(LINUX_ONLY)('halugraph-cloud users retire — cloud mode is Linu
     ]);
   });
 
+  it('*(featured)* also unpins every pinned work of the user (reason retired), each with a featured-unpin record (spec §13.16)', async () => {
+    await seed();
+    await publishSites(2, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']);
+    await publishSites(1, ['cccccccccccc']);
+    const sites = await openSiteStore({ dataDir, clock: io.clock!, create: false, refreshMs: 0 });
+    try {
+      for (const [user, id] of [
+        [2, 'bbbbbbbbbbbb'],
+        [1, 'cccccccccccc'],
+        [2, 'aaaaaaaaaaaa'],
+      ] as const)
+        await sites.pin({ userId: user, projectId: id, by: 'skmp', max: 50 });
+    } finally {
+      await sites.close();
+    }
+    expect(await runUsersCli(['retire', 'artist'], { ...io, wsd: fakeWsd().factory })).toBe(0);
+    expect(text()).toMatch(/unpinned artist\/site-bbbbbbbbbbbb from the Featured page \(was 1\)/);
+    expect(text()).toMatch(/unpinned artist\/site-aaaaaaaaaaaa from the Featured page \(was 3\)/);
+    const pins = JSON.parse(fs.readFileSync(path.join(dataDir, 'sites', 'featured.json'), 'utf8')).pins;
+    expect(pins.map((p: { userId: number; projectId: string }) => [p.userId, p.projectId])).toEqual([[1, 'cccccccccccc']]);
+    const entries = await auditedEntries();
+    expect(entries.filter((e) => e.event === 'featured-unpin').map((e) => [e.target, e.result, e.reason?.replace(/^.*: /, '')]).sort()).toEqual([
+      ['artist/site-aaaaaaaaaaaa', 'ok', 'retired'],
+      ['artist/site-bbbbbbbbbbbb', 'ok', 'retired'],
+    ]);
+  });
+
+  it('*(featured)* a featured.json that cannot be written is a warning: the retire and the unpublish go on', async () => {
+    await seed();
+    await publishSites(2, ['aaaaaaaaaaaa']);
+    const sites = await openSiteStore({ dataDir, clock: io.clock!, create: false, refreshMs: 0 });
+    try {
+      await sites.pin({ userId: 2, projectId: 'aaaaaaaaaaaa', by: 'skmp', max: 50 });
+    } finally {
+      await sites.close();
+    }
+    // a damaged featured.json is left alone (the gateway reports it): the retire goes on, nothing is unpinned here
+    fs.writeFileSync(path.join(dataDir, 'sites', 'featured.json'), '{');
+    expect(await runUsersCli(['retire', 'artist'], { ...io, wsd: fakeWsd().factory })).toBe(0);
+    expect(text()).toMatch(/unpublished 1 published site\(s\) of artist/);
+    expect(fs.readFileSync(path.join(dataDir, 'sites', 'featured.json'), 'utf8')).toBe('{');
+    expect((await auditedEntries()).filter((e) => e.event === 'featured-unpin')).toEqual([]);
+  });
+
   it('a retire that fails unpublishes nothing', async () => {
     await seed();
     await publishSites(2, ['aaaaaaaaaaaa']);

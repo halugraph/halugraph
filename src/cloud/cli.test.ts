@@ -38,8 +38,8 @@ describe('halugraph-cloud (spec §13.1)', () => {
       expect(t.out.join('\n')).toMatch(/acl passwd <login>/);
       expect(t.out.join('\n')).toMatch(/acl hash/);
       expect(t.out.join('\n')).toMatch(/--auth password/);
-      // published sites (spec §13.13): the host CLI's takedowns
-      expect(t.out.join('\n')).toMatch(/^\s+sites\s+sites \{list,unpublish,block,unblock,rebuild-index\}/m);
+      // published sites (spec §13.13): the host CLI's takedowns; *(featured)* the Featured page's pins (§13.16)
+      expect(t.out.join('\n')).toMatch(/^\s+sites\s+sites \{list,unpublish,block,unblock,featured,pin,unpin,rebuild-index\}: .*Featured page.*§13\.16/m);
       // dev: a fake GitHub, or passwords — never "a fake GitHub" for both
       const dev = t.out.join('\n').split('\n').find((l) => /^\s+dev\s/.test(l));
       expect(dev).toMatch(/fake GitHub, or .*--auth password/);

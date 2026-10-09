@@ -522,7 +522,9 @@ while `/_/health` still passes), with `sudoedit` (**Needs the host owner's appro
 checks both before anything changes: it runs the target release's own
 `halugraph-cloud doctor --no-probe --json --config /etc/halugraph/cloud.yaml` and refuses to switch when that
 release's configuration check or its ACL check fails (or is missing), naming the key. `/var/lib/halugraph/sites/` is
-left as it is; setting `publish_domain` again later serves the same sites.
+left as it is; setting `publish_domain` again later serves the same sites. *(featured)* `featured.json` and the
+profiles' artist fields are left as they are: an older gateway ignores them, and the apex is a 302 again. A
+`publishing.max_featured` line must be removed first, like `project_templates`.
 
 ```sh
 ls /opt/halugraph/releases
@@ -594,9 +596,9 @@ sites, is at the end of this step):
   time (the gateway answers within 95 s).
 
 **The publish zone `halugraph.cc`** (published sites, spec §13.13 Deployment; on a running install in the order of
-"Publishing on a running install"). Every user's sites are `https://<login>.halugraph.cc/` (the apex and `www.`
-redirect to `https://halugraph.com/`), so this zone serves the apex and one wildcard level, `*.halugraph.cc`, and
-nothing else:
+"Publishing on a running install"). Every user's sites are `https://<login>.halugraph.cc/` (www. redirects; the apex
+redirects until a work is featured — both to `https://halugraph.com/`; a featured apex is the Featured page, spec
+§13.16), so this zone serves the apex and one wildcard level, `*.halugraph.cc`, and nothing else:
 
 1. **The zone.** `halugraph.cc` registered with more than two years left (a Public Suffix List requirement, step 0);
    add the zone to the owner's Cloudflare account, set the registrar's nameservers to Cloudflare's, and wait until it
@@ -740,7 +742,9 @@ installed copies count a 404 for `latest.json` as "nothing new" (spec §14.7 ste
 Published sites (spec §13.13), read-only:
 
 ```sh
-curl -sI https://halugraph.cc/ | grep -iE '^(HTTP|location|cache-control|cf-ray)'                     # 302 to https://halugraph.com/, no-store (www.halugraph.cc the same)
+curl -sI https://halugraph.cc/ | grep -iE '^(HTTP|location|cache-control|clear-site-data|set-cookie|cf-ray)'   # 302 to https://halugraph.com/ while nothing is featured; with a pin: 200 text/html, cache-control: no-cache, clear-site-data, no set-cookie
+curl -sI https://www.halugraph.cc/ | grep -iE '^(HTTP|location|cf-ray)'                                 # 302 to https://halugraph.com/, always
+curl -sI https://halugraph.cc/_/featured/<hash>.png | grep -iE '^(HTTP|content-type|cdn-cache-control|cf-cache-status)'   # with a pinned picture: 200 image/png, cdn-cache-control: no-store (<hash>: the og:image of https://halugraph.cc/); twice: never HIT
 curl -sI https://doctor.halugraph.cc/hlg-cache-probe.js | grep -iE '^(HTTP|cache-control|etag|cf-cache-status|set-cookie|x-content-type-options)'   # 200, no-cache, nosniff, no set-cookie; run it twice: the same etag, never HIT
 curl -sI https://nobody-here.halugraph.cc/ | grep -iE '^(HTTP|cache-control|set-cookie)'             # 404 (the same page for every login), no set-cookie
 curl -sv --connect-timeout 5 --resolve halugraph.cc:443:<the host's public address> https://halugraph.cc/ 2>&1 | grep -iE 'alert|certificate required|HTTP/'   # direct to the origin: 403 (the ranges vhost) or a failed handshake (Authenticated Origin Pulls)
@@ -772,11 +776,14 @@ unset)* `publish-config` names the access, how many users may publish, the sites
 `access: everyone` (until `halugraph.cc` is on the Public Suffix List in stable browsers every user's site is one site —
 expected on ornio, the host owner's decision) and for GitHub ACL entries without `id` (a GitHub rename picks the host);
 `tls-publish` checks `origin-halugraph.cc.pem`; `aop-publish` that the publish vhost refuses a direct request **with its
-own certificate** (a `default-ssl` catch-all answering for `halugraph.cc` fails); `e2e-publish-apex` the apex's 302;
+own certificate** (a `default-ssl` catch-all answering for `halugraph.cc` fails); `e2e-publish-apex` the apex (302, the
+Featured page, or 503) and `www.`'s 302 (*(featured)* with pins and no page it warns "N pins, none shown"; the page's
+script hash must match its CSP, so a Cloudflare rewrite fails, and its picture must never be a `HIT`);
 `e2e-publish-site` the probe host `doctor.halugraph.cc` twice (`no-cache`, the same ETag, never a `HIT`, no cookie);
-`sites-dir` `/var/lib/halugraph/sites/` (halugraph 0700; `index.json` and `blocks.json` read without following a link,
-never printed; a missing index while snapshots exist fails, with `sites rebuild-index` as the fix) and the free space and
-inodes of `/var/lib/halugraph`. Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
+`sites-dir` `/var/lib/halugraph/sites/` (halugraph 0700; `index.json`, `blocks.json` and `featured.json` read without
+following a link, never printed; a missing index while snapshots exist fails, with `sites rebuild-index` as the fix; a
+damaged `featured.json` fails, with "restore it, or delete it" as the fix) and the free space and inodes of
+`/var/lib/halugraph`. Its probe workspace must fail to reach the host's addresses, the LAN gateway, another probe and port 25,
 must reach `https://api.github.com`, and must show no `/dev/nv*`, `CapEff: 0`, `NoNewPrivs: 1`, `Seccomp: 2`, its
 own uid and a read-only `/usr`. *(spec §13.4)* `blocked-hosts` lists each name of `firewall.extra_blocked_hosts` with
 the addresses wsd drops and their age (fails when one is not in `HLG-HOSTS`, when `HLG-HOSTS` is out of order or holds
@@ -857,6 +864,25 @@ afterwards.
       a dashboard rename (the old path 404s, the new one serves, the default follows); stop the workspace: the site stays
       up; Unpublish (404 at once); an admin's Unpublish on `/_/admin/` (taken down, kept 30 days); Block publishing and
       Unblock (offline and back).
+- [ ] *(featured)* **Pin.** Pin two works on the admin page's **Featured works** card: `https://halugraph.cc/` shows
+      the first as the hero, running and silent; with reduced motion on (the OS setting) it shows its poster and a
+      start control instead.
+- [ ] *(featured)* **Layout.** With six or more works: two per row for places 2–5, three per row from place 6, one per
+      row on a phone; the hero's strip and **More works ↓** are on the first screen; a wheel or a swipe on the strip
+      scrolls the page.
+- [ ] *(featured)* **One live work.** Start a card: the hero goes back to its poster; start another: the first goes
+      back.
+- [ ] *(featured)* **Controls.** ⓘ shows the work and the artist with the homepage link; ⛶ goes fullscreen (on an
+      iPhone: full window); Tab from a running work reaches its strip.
+- [ ] *(featured)* **Approval.** Republish a pinned work: it leaves the page, the admin card offers **Approve**, the
+      owner's row says **Awaiting review at halugraph.cc**; **Approve** brings it back.
+- [ ] *(featured)* **The owner's side.** **Featured at halugraph.cc** on the dashboard and in the project page's
+      Publish dialog; **Don't feature my works** unpins the owner's works and disables **Pin** on the admin page.
+- [ ] *(featured)* **Unpins.** Unpublish, an admin's Unpublish and Block publishing each unpin, with `featured-unpin`
+      and the reason in the audit log; publishing again does not bring a work back.
+- [ ] *(featured)* **Inside the frame.** A work that needs the camera or MIDI, or offers a download, says so or does
+      nothing on the page: check it at its own address.
+- [ ] *(featured)* **The last unpin.** `curl -sI https://halugraph.cc/` is a 302 again.
 
 ---
 
@@ -925,7 +951,7 @@ sudo halugraph-cloud doctor --no-probe
 **8. The checks** — step 10's "Published sites" lines (read-only), then the checklist item "Published sites":
 
 ```sh
-curl -sI https://halugraph.cc/ | grep -iE '^(HTTP|location|cf-ray)'                                     # 302 to https://halugraph.com/
+curl -sI https://halugraph.cc/ | grep -iE '^(HTTP|location|cf-ray)'                                     # 302 to https://halugraph.com/ while nothing is featured; with a pin: 200 text/html (spec §13.16)
 curl -sI https://doctor.halugraph.cc/hlg-cache-probe.js | grep -iE '^(HTTP|cache-control|etag|cf-cache-status|set-cookie)'   # twice: 200, no-cache, the same etag, never HIT, no set-cookie
 curl -sv --connect-timeout 5 --resolve halugraph.cc:443:<the host's public address> https://halugraph.cc/ 2>&1 | grep -iE 'alert|certificate required|HTTP/'   # 403 or a failed handshake
 ```
@@ -934,6 +960,30 @@ curl -sv --connect-timeout 5 --resolve halugraph.cc:443:<the host's public addre
 (**Needs the host owner's approval.**): every host of `halugraph.cc` then answers 421, and `/var/lib/halugraph/sites/`
 is kept — setting it again serves the same sites. A rollback to a release from before publishing needs the same edit
 first, and every `publish:` line out of `acl.yaml` too ("Rollback", step 7).
+
+---
+
+## Featured works on a running install
+
+Featured works (spec §13.16) come with the release: no vhost, systemd unit, Cloudflare or DNS change. The apex records
+of `halugraph.cc` are proxied already (step 8, item 7), and the publish zone's Cache Rule, Rocket Loader, Email
+Obfuscation and Zaraz are as step 8 sets them; never add a cache exception for the apex. `https://halugraph.cc/` keeps
+its 302 until an administrator pins a work on the admin page's **Featured works** card (or `sites pin`, "Operating").
+One optional key, `publishing.max_featured` (default 50, 0…200; 0 turns the page off and keeps the pins): leave it out
+of `cloud.yaml` unless you need it, and remove it before a rollback to an older release ("Rollback", step 7). After the
+release, `sudo halugraph-cloud doctor --no-probe` checks the apex (`e2e-publish-apex`: the 302, the Featured page, or a
+503 warning) and `featured.json` (`sites-dir`); then step 10's apex lines and the checklist's *(featured)* items.
+
+**What to measure** (spec §13.12's *(featured)* rows; write the answers there; nothing here needs root): through
+Cloudflare, the time to the hero's poster and to its frame's `load` (desktop, and a phone on 4G), `cf-cache-status`,
+a 304 on reload and the script hash unchanged; the bytes of a first visit with the largest pinned hero, and whether
+`site` 429s or 503s show inside the hero while 12 pins load; one live work on a phone while switching cards ten times
+quickly (memory, WebGL contexts); that the auto-started hero stays silent in Chrome, Safari and Firefox; whether an
+auto-started hero takes focus, and the one-time focus return; ⛶ on iPad Safari, iPhone Safari (full window), Android
+Chrome and a desktop; `history.back()` inside the hero; Safari frames the user host's 404 page; the link previews of
+`https://halugraph.cc/` (X, Slack, Discord, WhatsApp, LinkedIn, Facebook); the page with 50 pins (its size, the
+gateway's CPU per build, the time to make 50 cards after a restart); and the sizes of real `og-image.png` pictures
+against the 4 MiB cap.
 
 ---
 
@@ -962,6 +1012,18 @@ sudo a2dissite halugraph-publish && sudo systemctl reload apache2
 sudo halugraph-cloud sites block <login> --reason "phishing, report #123"
 sudo halugraph-cloud sites unpublish <login> <slug> --reason "phishing, report #123"
 sudo halugraph-cloud sites list
+```
+
+* *(featured, spec §13.16)* **A featured work stays on the apex** after a rule on `<login>.halugraph.cc` or
+  `a2dissite`: its poster, title and description are served by `https://halugraph.cc/` itself. **Unpin** it first — the
+  admin page's **Featured works** card (instant), or the command below — or unpublish / block it (both unpin). With no
+  disk write possible, also block `(http.host eq "halugraph.cc")` at Cloudflare, like the rule above. Never add a
+  Cloudflare cache exception for `halugraph.cc` or `/_/featured/`: an unpinned work's picture must be gone within 5
+  minutes. **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud sites unpin <login> <slug>
+sudo halugraph-cloud sites featured
 ```
 
 ---
@@ -1230,6 +1292,7 @@ sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
 | stop a user's publishing | `sudo halugraph-cloud sites block <login> --reason "…"` (their sites offline, kept); `sudo halugraph-cloud sites unblock <login>` |
 | a damaged or lost site index | `sudo halugraph-cloud sites rebuild-index` (a dry run: what it would write), then `--apply` (refused while `index.json` is valid, unless `--force`; quarantined copies, and copies that were unpublished or replaced, never come back — the dry run lists them —, defaults are not recoverable, `blocks.json` is never touched) |
 | disk and inodes of the sites | `df -h /var/lib/halugraph; df -i /var/lib/halugraph` (`doctor`'s `sites-dir`; the admin page shows both) |
+| Featured works | the admin page's **Featured works** card; `sudo halugraph-cloud sites featured \| pin \| unpin` (spec §13.16: `sites pin <login> <slug>` pins the live build, or approves it when the work is pinned — also the build already approved, which renews the approval; a pin whose site is gone only moves, with `--at`) |
 | reboot the host | first `sudo halugraph-cloud doctor --no-probe`: not while its "volume maintenance" finding warns — it lists wsd's maintenance as `#<seq> <verb> since <time>` and says "do not reboot or power off the host now" (a reboot or poweroff is forced after 30 min, `resize2fs` too — "A reboot or poweroff does not wait 6 hours", step 7); reboot when it passes |
 
 `users retire` and `volume …` are done by wsd itself, on its admin socket (`/run/halugraph-wsd/admin.sock`,
@@ -1245,6 +1308,8 @@ says the id came from the data folder.
 **Backups are not part of M7.** Push or Download .zip is every user's backup; the dashboard says so ("halugraph.com
 keeps no backups — Push or Download .zip is your backup."). Published sites
 (`/var/lib/halugraph/sites/`) are not backed up either: they are copies of builds, which their owners can publish
-again. To copy them consistently, stop the gateway first, or copy `index.json` and `blocks.json` first and `v/` within
-5 minutes (an old version is deleted 5 minutes after a republish); a restore also needs `users/` (sites are keyed by
-user and project ids).
+again. To copy them consistently, stop the gateway first, or copy `index.json`, `blocks.json` and `featured.json` first,
+then `v/` within 5 minutes (an old version is deleted 5 minutes after a republish); a restore also needs `users/` (sites
+are keyed by user and project ids). *(featured)* a restored older `featured.json` can list pins removed since; the sweep
+removes those of blocked, opted-out or unpublished works, and republished ones wait for **Approve** — look at the
+Featured works card.

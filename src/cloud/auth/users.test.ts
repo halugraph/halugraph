@@ -106,6 +106,26 @@ describe.skipIf(WIN)('user store (spec §13.3: identity is the numeric GitHub id
     expect(await s.releaseLogin('not a login')).toBeNull();
   });
 
+  it('*(featured, spec §13.16 Artist profile)* every other profile writer keeps the artist fields: a sign-in, a GitHub rename with a new name, releaseLogin, the sign-in after a rebind, a password sign-in', async () => {
+    const s = store();
+    const artist = { artistName: 'Ann Lee', homepage: 'https://ann.example/', noFeature: true as const, artistUpdatedAt: '2026-10-09T10:00:00.000Z' };
+    const keeps = (p: UserProfile | null | undefined) => expect(p).toMatchObject(artist);
+    ok(await s.upsertOnLogin({ id: 7, login: 'ann', name: 'Ann' }));
+    await s.update(7, (cur) => ({ ...cur, ...artist }));
+    keeps(ok(await s.upsertOnLogin({ id: 7, login: 'ann' })).profile);
+    const renamed = ok(await s.upsertOnLogin({ id: 7, login: 'ann-lee', name: 'A. Lee' })).profile;
+    expect(renamed).toMatchObject({ login: 'ann-lee', name: 'A. Lee' });
+    keeps(renamed);
+    keeps(await s.releaseLogin('ann-lee'));
+    keeps(await s.get(7));
+    keeps(ok(await s.upsertOnLogin({ id: 7, login: 'ann-lee-2' })).profile);
+    keeps(await s.get(7));
+    const pw = ok(await s.upsertPasswordLogin('bob')).profile;
+    await s.update(pw.id, (cur) => ({ ...cur, ...artist }));
+    keeps(ok(await s.upsertPasswordLogin('BOB')).profile);
+    keeps(await s.get(pw.id));
+  });
+
   it('never reuses a sequence number, even after a profile is removed', async () => {
     const s = store();
     ok(await s.upsertOnLogin({ id: 1, login: 'a' }));

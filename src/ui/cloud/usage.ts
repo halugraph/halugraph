@@ -34,7 +34,18 @@ const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => 
 const NOT_SERVED = new Set(['project-gone', 'login', 'not-allowed', 'blocked']);
 const PROBLEM_CODES = new Set(['login', 'not-allowed', 'blocked']);
 
-/** *(Publishing, spec §13.13)* A well-formed `CloudSite` (the shape the Publish dialog and the status bar act on). */
+/** A mark of `CloudSite.featured`: absent or exactly `true`. */
+const mark = (x: unknown): boolean => x === undefined || x === true;
+
+/** *(featured, spec §13.16)* A well-formed `CloudSite.featured`: the Featured page's address and the optional marks. */
+function isCloudSiteFeatured(v: unknown): boolean {
+  return obj(v) && typeof v.url === 'string' && mark(v.hero) && mark(v.waiting) && mark(v.textCard);
+}
+
+/**
+ * *(Publishing, spec §13.13)* A well-formed `CloudSite` (the shape the Publish dialog and the status bar act on);
+ * *(featured)* its `featured`, when present, too.
+ */
 export function isCloudSite(v: unknown): v is CloudSite {
   return (
     obj(v) &&
@@ -48,7 +59,8 @@ export function isCloudSite(v: unknown): v is CloudSite {
     optional(v.skipped, num) &&
     typeof v.isDefault === 'boolean' &&
     optional(v.shadowed, texts) &&
-    optional(v.notServed, (x) => typeof x === 'string' && NOT_SERVED.has(x))
+    optional(v.notServed, (x) => typeof x === 'string' && NOT_SERVED.has(x)) &&
+    optional(v.featured, isCloudSiteFeatured)
   );
 }
 

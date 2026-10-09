@@ -89,6 +89,42 @@ describe.skipIf(LINUX_ONLY)('host CLI audit records (spec §13.10) — cloud mod
     expect(records()).toEqual([]);
   });
 
+  it('*(featured)* the host CLI’s pins (sites pin, unpin; the unpins of unpublish, block and users retire) are audited as featured-pin / featured-move / featured-unpin (spec §13.16 Audit)', async () => {
+    const w = world();
+    expect(HOST_AUDIT_EVENTS).toEqual(expect.arrayContaining(['featured-pin', 'featured-move', 'featured-unpin']));
+    for (const [event, target, reason] of [
+      ['featured-pin', 'skmp/neon-synth', 'at 1, build 20261001-120000'],
+      ['featured-move', 'skmp/neon-synth', '1 → 2'],
+      ['featured-unpin', 'skmp/neon-synth', 'cli'],
+    ] as const) {
+      const t = await beginHostAudit(dataDir, { event, target }, w.clock);
+      await t.finish({ result: 'ok', reason });
+      w.clock.advance(1);
+    }
+    expect(await drainHostAudit({ dataDir, ...w })).toBe(3);
+    expect((await w.audit.read()).entries.map((e) => [e.event, e.target, e.result, e.reason?.replace(/^.*?: /, '')])).toEqual(
+      expect.arrayContaining([
+        ['featured-pin', 'skmp/neon-synth', 'ok', 'at 1, build 20261001-120000'],
+        ['featured-move', 'skmp/neon-synth', 'ok', '1 → 2'],
+        ['featured-unpin', 'skmp/neon-synth', 'ok', 'cli'],
+      ]),
+    );
+    expect(records()).toEqual([]);
+  });
+
+  it('*(featured)* a record whose action turned out to change nothing is cancelled: removed, never audited', async () => {
+    const w = world();
+    const t = await beginHostAudit(dataDir, { event: 'featured-pin', target: 'skmp/neon-synth' }, w.clock);
+    expect(records()).toHaveLength(1);
+    await t.cancel();
+    expect(records()).toEqual([]);
+    // twice, or after the file is gone: no error
+    await t.cancel();
+    w.clock.advance(HOST_AUDIT_PENDING_MAX_MS);
+    expect(await drainHostAudit({ dataDir, ...w })).toBe(0);
+    expect((await w.audit.read()).entries).toEqual([]);
+  });
+
   it('a record the CLI never finished is audited as failed (outcome unknown) after 30 minutes', async () => {
     const w = world();
     await beginHostAudit(dataDir, { event: 'volume-retired', target: 'artist (2)' }, w.clock);

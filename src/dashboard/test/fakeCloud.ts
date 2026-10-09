@@ -17,6 +17,17 @@
  * `state.adminSites` (`makeAdminSites()`; null = 404) backs the admin routes: an unpublish quarantines the row, a block
  * takes the owner's rows offline and lists the block.
  *
+ * *(featured, spec §13.16)* `makePublish` carries an `artist` (`makeArtist`); `setArtist` checks the shared rules (400
+ * `bad-request` with the rule's sentence), stores the normalised values and, turning `noFeature` on, takes every site's
+ * `featured` away. `makeAdminSites` holds a Featured works card (alice's my-synth the hero, bob's drum-kit waiting for
+ * approval); `makeFeaturedScene` a fuller one (a hero, shown works, an `access` pin about to be unpinned, a waiting one,
+ * an opted-out owner, an unpinned work). `adminPinSite` / `adminUnpinSite` follow the API's rules (a new pin takes the
+ * live build; `approve` approves it — also the build a pin holds already: *(lead decision D1)* that renews `approvedAt` /
+ * `approvedBy` and clears `profileChanged` —, `at` alone moves in any state and never approves; `build` must be the live build
+ * → 409 `build-changed`; on a work not pinned, `approve` or `at` without `build` → 409 `pins-changed` (the page thought
+ * it pinned); 409 `feature-opt-out`, `not-served`, `too-many-pins`, 404 `not-published`, 400 `bad-request`
+ * for `at` out of range, 503 `featured-unavailable` while damaged); the admin's Unpublish and Block unpin.
+ *
  * Project archives (spec §13.15): `downloadCheck` answers `state.zipCheck(slug)` (`makeZipCheck`), `download` a link
  * under `/_/api/downloads/`; `state.downloadOutcome` makes the mint refuse with that error. A create with `upload` is
  * an operation of `source: 'upload'`: "Starting your workspace…", then (next poll) `uploadUrl` and "Waiting for the
@@ -26,9 +37,13 @@
  * `maxZipUploadBytes` → 413.
  */
 import type {
+  AdminFeatured,
+  AdminFeaturedPin,
   AdminOverviewResponse,
+  AdminSiteRow,
   AdminSitesResponse,
   AuditEntry,
+  CloudArtist,
   CloudMeResponse,
   CloudOperation,
   CloudProject,
@@ -46,6 +61,7 @@ import { PUBLISH_PROBLEM_TEXT } from '../../shared/cloudApi';
 import type { Mock } from 'vitest';
 import type { CloudUsage } from '../../shared/types';
 import { publishLoginProblem, usageLevel } from '../../shared/cloudNames';
+import { FEATURED_REFUSAL_TEXT, artistNameProblem, homepageProblem, normalizeArtistName, normalizeHomepage } from '../../shared/featured';
 import { CloudApiError, type CloudApi } from '../api';
 import type { DashEnv } from '../env';
 
@@ -177,7 +193,15 @@ export function makeSite(slug: string, extra: Partial<CloudSite> = {}): CloudSit
   };
 }
 
-/** alice's publishing info with these sites (`usedBytes` and the default follow them). */
+/** *(featured, spec §13.16)* The Featured page of the fake's publish domain. */
+export const FEATURED_URL = `https://${PUBLISH_DOMAIN}/`;
+
+/** *(featured)* alice's artist profile as `me.publish.artist` carries it (no artist name: her GitHub name is shown). */
+export function makeArtist(extra: Partial<CloudArtist> = {}): CloudArtist {
+  return { shownName: 'Alice', noFeature: false, ...extra };
+}
+
+/** alice's publishing info with these sites (`usedBytes` and the default follow them), *(featured)* with her artist. */
 export function makePublish(sites: CloudSite[] = [], extra: Partial<CloudPublishInfo> = {}): CloudPublishInfo {
   const def = sites.find((x) => x.isDefault);
   return {
@@ -189,6 +213,7 @@ export function makePublish(sites: CloudSite[] = [], extra: Partial<CloudPublish
     usedBytes: sites.reduce((n, x) => n + x.bytes, 0),
     ...(def ? { defaultProjectId: def.projectId, defaultTopNames: ['assets', 'index.html', 'ideas'] } : {}),
     sites,
+    artist: makeArtist(),
     ...extra,
   };
 }
@@ -236,12 +261,15 @@ export function syncProjectSites(me: CloudMeResponse): void {
   }
 }
 
-/** The admin page's Published sites: served (one a host change), an orphan, a quarantined snapshot, a blocked owner. */
+/**
+ * The admin page's Published sites: served (one a host change), an orphan, a quarantined snapshot, a blocked owner;
+ * *(featured)* the Featured works card: alice's my-synth the hero, bob's drum-kit pinned but republished since (waiting).
+ */
 export function makeAdminSites(): AdminSitesResponse {
-  return {
+  const all: AdminSitesResponse = {
     sites: [
-      { userId: 1001, login: 'alice', projectId: 'id-my-synth', slug: 'my-synth', url: `https://alice.${PUBLISH_DOMAIN}/my-synth/`, compile: '20261001-101500', publishedAt: '2026-10-01T11:00:00Z', bytes: 12.4 * MB, files: 84, isDefault: true, state: 'served' },
-      { userId: 1002, login: 'bob', projectId: 'b0b000000001', slug: 'drum-kit', url: `https://bob.${PUBLISH_DOMAIN}/drum-kit/`, compile: '20260930-090000', publishedAt: '2026-09-30T09:10:00Z', bytes: 48 * MB, files: 310, isDefault: false, state: 'served', previousLogin: 'bobby' },
+      { userId: 1001, login: 'alice', projectId: 'id-my-synth', slug: 'my-synth', url: `https://alice.${PUBLISH_DOMAIN}/my-synth/`, compile: '20261001-101500', publishedAt: '2026-10-01T11:00:00Z', bytes: 12.4 * MB, files: 84, isDefault: true, state: 'served', artist: 'Alice', title: 'My synth', hasPicture: true },
+      { userId: 1002, login: 'bob', projectId: 'b0b000000001', slug: 'drum-kit', url: `https://bob.${PUBLISH_DOMAIN}/drum-kit/`, compile: '20260930-090000', publishedAt: '2026-09-30T09:10:00Z', bytes: 48 * MB, files: 310, isDefault: false, state: 'served', previousLogin: 'bobby', artist: 'Bob Builder', title: 'Drum kit' },
       { userId: 1002, login: 'bob', projectId: 'b0b000000002', slug: 'old-demo', compile: '20260901-090000', publishedAt: '2026-09-01T09:10:00Z', bytes: 2 * MB, files: 9, isDefault: false, state: 'project-gone' },
       { userId: 1003, login: 'carol', projectId: 'ca7000000001', slug: 'free-prizes', compile: '20260929-120000', publishedAt: '2026-09-29T12:05:00Z', bytes: 1 * MB, files: 3, isDefault: true, state: 'quarantined', quarantinedUntil: '2026-10-31T12:00:00Z' },
       { userId: 1004, login: 'dave', projectId: 'da7e00000001', slug: 'landing', compile: '20260925-100000', publishedAt: '2026-09-25T10:05:00Z', bytes: 5 * MB, files: 20, isDefault: false, state: 'blocked' },
@@ -253,6 +281,116 @@ export function makeAdminSites(): AdminSitesResponse {
     diskFreeInodes: 48_000_000,
     storage: 'ok',
   };
+  const [synth, drums] = all.sites;
+  all.featured = makeFeatured([
+    makePin(synth, { approvedAt: '2026-10-01T11:30:00Z', approvedBy: 'alice' }),
+    makePin(drums, { state: 'changed', approvedCompile: '20260929-180000', approvedAt: '2026-09-29T19:00:00Z', approvedBy: 'alice' }),
+  ]);
+  syncFeatured(all);
+  return all;
+}
+
+/** *(featured)* A pin of `row` (its live build approved, shown; `extra` changes that), positioned by `syncFeatured`. */
+export function makePin(row: AdminSiteRow, extra: Partial<AdminFeaturedPin> = {}): AdminFeaturedPin {
+  return {
+    position: 0,
+    userId: row.userId,
+    login: row.login,
+    projectId: row.projectId,
+    slug: row.slug,
+    ...(row.url ? { url: row.url } : {}),
+    artist: row.artist ?? row.login,
+    title: row.title ?? row.slug,
+    hasPicture: row.hasPicture === true,
+    bytes: row.bytes,
+    compile: row.compile,
+    publishedAt: row.publishedAt,
+    approvedCompile: row.compile,
+    pinnedAt: '2026-09-30T12:00:00Z',
+    pinnedBy: 'alice',
+    state: 'shown',
+    ...extra,
+  };
+}
+
+/** *(featured)* The Featured works card around these pins (positions, places and counts follow `syncFeatured`). */
+export function makeFeatured(pins: AdminFeaturedPin[], extra: Partial<AdminFeatured> = {}): AdminFeatured {
+  return { url: FEATURED_URL, max: 50, live: false, storage: 'ok', waiting: 0, pins, ...extra };
+}
+
+/**
+ * *(featured)* Positions 1…n in file order, places 1… for the shown pins (at most `max`), the waiting count, `live`,
+ * and each site row's `featured` (its pin's position).
+ */
+export function syncFeatured(all: AdminSitesResponse): void {
+  const f = all.featured;
+  for (const r of all.sites) delete r.featured;
+  if (!f) return;
+  let place = 0;
+  f.pins.forEach((pin, i) => {
+    pin.position = i + 1;
+    delete pin.place;
+    if (pin.state === 'shown' && place < f.max) pin.place = ++place;
+    const row = all.sites.find((r) => r.userId === pin.userId && r.projectId === pin.projectId && r.state !== 'quarantined');
+    if (row) row.featured = pin.position;
+  });
+  f.waiting = f.pins.filter((x) => x.state === 'changed').length;
+  f.live = f.storage === 'ok' && place > 0;
+}
+
+/**
+ * *(featured)* A fuller Featured works card for the card's own tests: alice's hero (30 MiB, scripts from a CDN, a
+ * homepage), bob's text card, carol's work whose owner lost access (unpinned at 12:06 unless that changes), dave's
+ * republished work waiting for approval, erin's (profile changed since approved), frank's; unpinned: gina's work and
+ * hank's (hank opted out).
+ */
+export function makeFeaturedScene(): AdminSitesResponse {
+  const row = (userId: number, login: string, slug: string, extra: Partial<AdminSiteRow> = {}): AdminSiteRow => ({
+    userId,
+    login,
+    projectId: `${userId.toString(16).padStart(4, '0')}00000${slug.length.toString(16).padStart(3, '0')}`,
+    slug,
+    url: `https://${login}.${PUBLISH_DOMAIN}/${slug}/`,
+    compile: '20261001-101500',
+    publishedAt: '2026-10-01T11:00:00Z',
+    bytes: 4 * MB,
+    files: 20,
+    isDefault: false,
+    state: 'served',
+    ...extra,
+  });
+  const sites = [
+    row(1001, 'alice', 'neon-synth', { title: 'Neon synth ✨', artist: 'Alice Moreau', hasPicture: true, bytes: 30 * MB }),
+    row(1002, 'bob', 'drum-kit', { title: 'Drum kit', artist: 'bob' }),
+    row(1003, 'carol', 'granular', { title: 'Granular clouds', artist: 'Carol', hasPicture: true, state: 'access', url: undefined }),
+    row(1004, 'dave', 'landing', { title: 'Landing lights', artist: 'Dave', hasPicture: true, compile: '20261001-090000' }),
+    row(1005, 'erin', 'tiles', { title: 'Tiles', artist: 'Erin', hasPicture: true }),
+    row(1006, 'frank', 'noise', { title: 'Noise garden', artist: 'Frank', hasPicture: true }),
+    row(1007, 'gina', 'bloom', { title: 'Bloom', artist: 'Gina Park', hasPicture: true }),
+    row(1008, 'hank', 'quiet', { title: 'Quiet room', artist: 'Hank', noFeature: true }),
+  ];
+  for (const r of sites) if (r.url === undefined) delete r.url;
+  const [alice, bob, carol, dave, erin, frank] = sites;
+  const all: AdminSitesResponse = {
+    sites,
+    blocks: [],
+    totalBytes: sites.reduce((n, r) => n + r.bytes, 0),
+    quarantinedBytes: 0,
+    diskFreeBytes: 812 * GB,
+    diskFreeInodes: 48_000_000,
+    storage: 'ok',
+    featured: makeFeatured([
+      makePin(alice, { homepage: 'https://alice.example/works', scriptHosts: ['cdn.jsdelivr.net'], approvedAt: '2026-10-01T11:30:00Z', approvedBy: 'alice' }),
+      makePin(bob, { description: 'Eight pads and a sequencer.' }),
+      makePin(carol, { state: 'access', unpinAt: '2026-10-01T12:06:00Z', bytes: undefined, compile: undefined, publishedAt: undefined }),
+      makePin(dave, { state: 'changed', approvedCompile: '20260925-100000', approvedAt: '2026-09-25T11:00:00Z', approvedBy: 'alice' }),
+      makePin(erin, { profileChanged: true, approvedAt: '2026-09-30T12:00:00Z', approvedBy: 'alice' }),
+      makePin(frank),
+    ]),
+  };
+  for (const pin of all.featured!.pins) for (const k of Object.keys(pin) as (keyof AdminFeaturedPin)[]) if (pin[k] === undefined) delete pin[k];
+  syncFeatured(all);
+  return all;
 }
 
 /** *(M7, zip)* What a download of `slug` would hold: files and history, nothing left out. */
@@ -593,6 +731,9 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
       row.quarantinedUntil = '2026-10-31T12:00:00Z';
       delete row.url;
       all.quarantinedBytes += row.bytes;
+      // (featured) a takedown unpins (spec §13.16 What unpins a work)
+      if (all.featured) all.featured.pins = all.featured.pins.filter((x) => !(x.userId === userId && x.projectId === projectId));
+      syncFeatured(all);
       return clone(all);
     },
     adminPublishing: async (userId, blocked, reason) => {
@@ -610,6 +751,90 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
           row.url = `https://${row.login}.${PUBLISH_DOMAIN}/${row.slug}/`;
         }
       }
+      // (featured) a block unpins every work of the user; an unblock brings none back
+      if (blocked && all.featured) all.featured.pins = all.featured.pins.filter((x) => x.userId !== userId);
+      syncFeatured(all);
+      return clone(all);
+    },
+    setArtist: async (r) => {
+      const pub = publishInfo();
+      const artist: CloudArtist = { ...(pub.artist ?? makeArtist()) };
+      if (r.artistName !== undefined) {
+        if (r.artistName === null || r.artistName.trim() === '') delete artist.artistName;
+        else {
+          const problem = artistNameProblem(r.artistName);
+          if (problem) throw new CloudApiError(400, 'that artist name cannot be used', problem, 'bad-request');
+          artist.artistName = normalizeArtistName(r.artistName)!;
+        }
+      }
+      if (r.homepage !== undefined) {
+        if (r.homepage === null || r.homepage.trim() === '') delete artist.homepage;
+        else {
+          const problem = homepageProblem(r.homepage);
+          if (problem) throw new CloudApiError(400, 'that homepage cannot be used', problem, 'bad-request');
+          artist.homepage = normalizeHomepage(r.homepage)!;
+        }
+      }
+      if (r.noFeature !== undefined) {
+        artist.noFeature = r.noFeature;
+        // turning it on unpins every work of the user (spec §13.16 The opt-out)
+        if (r.noFeature) for (const x of pub.sites) delete x.featured;
+      }
+      const github = state.me.user.name ? normalizeArtistName(state.me.user.name) : null;
+      artist.shownName = artist.artistName ?? github ?? state.me.user.login;
+      pub.artist = artist;
+      syncProjectSites(state.me);
+      return clone(pub);
+    },
+    adminPinSite: async (userId, projectId, r) => {
+      const all = adminSites();
+      const f = all.featured;
+      if (!f) throw new CloudApiError(404, 'not found');
+      if (f.storage === 'damaged') throw new CloudApiError(503, 'featured.json is damaged', 'Repair it on the host (see the operator runbook).', 'featured-unavailable');
+      const row = all.sites.find((x) => x.userId === userId && x.projectId === projectId && x.state !== 'quarantined');
+      const pinned = f.pins.find((x) => x.userId === userId && x.projectId === projectId);
+      const n = f.pins.length;
+      const servable = () => {
+        if (!row) throw new CloudApiError(404, 'that user has no site of that project', undefined, 'not-published');
+        // as the gateway: a short error, the FEATURED_REFUSAL_TEXT sentence as the hint; rules 1–2 before the opt-out
+        if (row.state !== 'served') throw new CloudApiError(409, "this work can't be featured", FEATURED_REFUSAL_TEXT.notServed(row.state === 'quarantined' ? 'not-published' : row.state), 'not-served');
+        if (row.noFeature) throw new CloudApiError(409, "this work can't be featured", FEATURED_REFUSAL_TEXT.optedOut(row.login), 'feature-opt-out');
+        if (r.build !== undefined && r.build !== row.compile) throw new CloudApiError(409, 'the live build is not the one shown', FEATURED_REFUSAL_TEXT.buildChanged(row.login, row.slug), 'build-changed');
+        return row;
+      };
+      if (!pinned) {
+        // a request from a page that thought it pinned (Move, Approve): never a new pin of the live build
+        if (r.approve || (r.at !== undefined && r.build === undefined)) {
+          throw new CloudApiError(409, 'the pins changed', FEATURED_REFUSAL_TEXT.pinsChanged(row?.login ?? String(userId), row?.slug ?? projectId), 'pins-changed');
+        }
+        const live = servable();
+        const at = r.at ?? n + 1;
+        if (!Number.isInteger(at) || at < 1 || at > n + 1) throw new CloudApiError(400, `at must be 1…${n + 1}`, undefined, 'bad-request');
+        if (n >= f.max) throw new CloudApiError(409, 'no more works can be pinned', f.max === 0 ? FEATURED_REFUSAL_TEXT.turnedOff : FEATURED_REFUSAL_TEXT.tooMany(n, f.max), 'too-many-pins');
+        f.pins.splice(at - 1, 0, makePin(live, { pinnedAt: '2026-10-01T12:00:00Z' }));
+      } else {
+        if (r.approve) {
+          // (D1) approving the build the pin holds is an approval too: renewed, and the profile note goes
+          const live = servable();
+          Object.assign(pinned, { compile: live.compile, approvedCompile: live.compile, approvedAt: '2026-10-01T12:00:00Z', approvedBy: 'alice', state: 'shown' });
+          delete pinned.profileChanged;
+          delete pinned.unpinAt;
+        }
+        if (r.at !== undefined) {
+          if (!Number.isInteger(r.at) || r.at < 1 || r.at > n) throw new CloudApiError(400, `at must be 1…${n}`, undefined, 'bad-request');
+          f.pins = f.pins.filter((x) => x !== pinned);
+          f.pins.splice(r.at - 1, 0, pinned);
+        }
+      }
+      syncFeatured(all);
+      return clone(all);
+    },
+    adminUnpinSite: async (userId, projectId) => {
+      const all = adminSites();
+      if (!all.featured) throw new CloudApiError(404, 'not found');
+      if (all.featured.storage === 'damaged') throw new CloudApiError(503, 'featured.json is damaged', undefined, 'featured-unavailable');
+      all.featured.pins = all.featured.pins.filter((x) => !(x.userId === userId && x.projectId === projectId));
+      syncFeatured(all);
       return clone(all);
     },
   };

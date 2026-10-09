@@ -238,6 +238,24 @@ describe('isCloudMe — publishing', () => {
     expect(isCloudMe({ ...makeCloudMe(), projects: [null] })).toBe(false);
   });
 
+  // *(featured, spec §13.16)* the Publish dialog shows the chip and the sentences from `site.featured`
+  it('accepts a well-formed featured: the Featured page and the optional hero, waiting and textCard marks', () => {
+    const url = 'https://halugraph.cc/';
+    for (const featured of [{ url }, { url, hero: true as const }, { url, waiting: true as const }, { url, hero: true as const, textCard: true as const }]) {
+      expect(isCloudSite(site({ featured })), JSON.stringify(featured)).toBe(true);
+      expect(isCloudMe(makeCloudMe({ publish: publish({ sites: [site({ featured })] }), projects: [project({ site: site({ featured }) })] })), JSON.stringify(featured)).toBe(true);
+    }
+  });
+
+  it('refuses a malformed featured (a mark other than true, no address, not an object)', () => {
+    const url = 'https://halugraph.cc/';
+    const bad: unknown[] = [null, 'yes', true, [], {}, { url: 3 }, { url, hero: 'true' }, { url, hero: false }, { url, waiting: 1 }, { url, textCard: {} }];
+    for (const featured of bad) {
+      expect(isCloudSite({ ...site(), featured }), JSON.stringify(featured)).toBe(false);
+      expect(isCloudMe({ ...makeCloudMe(), publish: { ...publish(), sites: [{ ...site(), featured }] } }), JSON.stringify(featured)).toBe(false);
+    }
+  });
+
   it('a refused answer keeps the last good one (the Publish button does not flicker away)', async () => {
     const good = makeCloudMe({ publish: publish() });
     await refreshMe(fakeClient(async () => good));

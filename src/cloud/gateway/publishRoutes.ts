@@ -39,6 +39,12 @@
  * **Unpublish** always wins: it aborts the user's running publish, is audited `site-unpublished` (reason `user`; a
  * failed write goes to the journal, the unpublish goes ahead) and gone at once. **Default** (`site-default-set`,
  * `auditOrRefuse`): one of the caller's served sites, or null.
+ *
+ * *(featured, spec §13.16)* An unpublish removes the work's pin in the same store write (the `out` collector) and writes
+ * `featured-unpin` reason `unpublished` after it (`auditEndingAccess`), also when the store fails after `featured.json`
+ * was written (its index write); a republish of a pinned work adds `; featured:
+ * waits for approval` to its `ok` line (the pin stays, `changed`, until an administrator approves the build). The
+ * answers carry the featured view's chips and the artist (`publishInfoOf`), and the operation's `site` too.
  */
 import fsp from 'node:fs/promises';
 import type { CloudDefaultSiteRequest, CloudOperation, CloudPublishRequest, CloudSitesResponse } from '../../shared/cloudApi';
@@ -46,13 +52,13 @@ import { PUBLISH_PROBLEM_TEXT } from '../../shared/cloudApi';
 import { isCompileIdText } from '../../shared/compileIds';
 import { asSiteRefusal, escapeSitePath, siteRefusalText, type SiteRefusal } from '../../shared/sitePaths';
 import { publishProblem } from '../publishAccess';
-import { SiteArchiveError, WorkspaceUnavailable, type GatewayModule, type GatewayRoute, type ProjectRecord, type RouteContext, type SiteStaging, type SiteStore, type UserProfile } from '../contracts';
+import { SiteArchiveError, WorkspaceUnavailable, type FeaturedOut, type GatewayModule, type GatewayRoute, type ProjectRecord, type RouteContext, type SiteStaging, type SiteStore, type UserProfile } from '../contracts';
 import { SiteArchiveFailure } from '../workspace/client';
-import { auditEndingAccess, auditLater, auditOrRefuse, cloudProjectOf, objectBody, requireUser } from './apiRoutes';
+import { auditEndingAccess, auditFeaturedUnpins, auditLater, auditOrRefuse, cloudProjectOf, objectBody, requireUser } from './apiRoutes';
 import { MAX_CONCURRENT_PUBLISHES, servicesState } from './operations';
 import { HttpError, sendJson } from './respond';
 import { receiveSite, type SiteReceiveTiming } from './siteReceive';
-import { cloudSiteOf, publishInfoOf, publishingOn, siteSlug, userSitesOf, type PublishingConfig } from './siteViews';
+import { cloudSiteOf, currentFeatured, featuredTargetOf, publishInfoOf, publishingOn, siteSlug, userSitesOf, type PublishingConfig } from './siteViews';
 import { failureOf, operationScopeOf, recordBySlug, workspacesExt } from './workspaces';
 
 const GIB = 1024 ** 3;
@@ -160,7 +166,7 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
 
     async function sitesAnswer(c: RouteContext, user: UserProfile): Promise<void> {
       const profile = (await deps.users.get(user.id)) ?? user;
-      const body: CloudSitesResponse = { publish: await publishInfoOf(config, deps.sites, profile, decisionOf(profile)) };
+      const body: CloudSitesResponse = { publish: await publishInfoOf(config, deps.sites, profile, decisionOf(profile), await currentFeatured(deps.featured)) };
       sendJson(c.res, 200, body);
     }
 
@@ -318,6 +324,8 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
           const sealed = await staging.seal({ slug: project.slug, compile: header.compile, skipped: header.skipped });
           // a republish of the default (the dialog sends makeDefault: isDefault) changes nothing at the root URL
           const becomesDefault = makeDefault && store.ofUser(user.id).defaultProjectId !== project.id;
+          // (featured) a pinned work leaves the apex until an administrator approves this build
+          const pinned = store.featured?.().pins.some((p) => p.userId === user.id && p.projectId === project.id) === true;
           // spec §13.10: the result line comes before the switch; without it nothing is switched
           try {
             await deps.audit.write({
@@ -327,7 +335,7 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
               requestId: c.requestId,
               target,
               result: 'ok',
-              reason: `${header.compile}, ${header.files} files, ${header.bytes} bytes, version ${sealed.version}, manifest sha256 ${sealed.sha256}${becomesDefault ? ', made the default' : ''}`,
+              reason: `${header.compile}, ${header.files} files, ${header.bytes} bytes, version ${sealed.version}, manifest sha256 ${sealed.sha256}${becomesDefault ? ', made the default' : ''}${pinned ? '; featured: waits for approval' : ''}`,
             });
           } catch (e) {
             deps.log(`gateway: the audit log could not be written (publish ${target}); nothing was published: ${(e as Error).message}`);
@@ -371,12 +379,13 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
           committed = true;
           // the root URL now serves this project: the event an investigation of https://<login>.<d>/ looks for
           if (becomesDefault) auditLater(deps, user, c, { event: 'site-default-set', target: `${user.login}/${project.slug}`, result: 'ok', reason: 'publish' });
+          deps.featured?.invalidate();
           const profile = (await deps.users.get(user.id)) ?? user;
           const decisionNow = decisionOf(profile);
           const us2 = store.ofUser(user.id);
           const record: ProjectRecord | undefined = profile.projects[project.id];
-          const site = cloudSiteOf(config, profile, decisionNow, us2, rec);
-          deps.operations.update(op.id, { state: 'done', progress: 'Done', site, ...(record ? { project: cloudProjectOf(deps, profile, record) } : {}) });
+          const site = cloudSiteOf(config, profile, decisionNow, us2, rec, await currentFeatured(deps.featured));
+          deps.operations.update(op.id, { state: 'done', progress: 'Done', site, ...(record ? { project: cloudProjectOf(deps, profile, record, undefined, undefined, site) } : {}) });
         } catch (e) {
           if (abort.signal.aborted && !switching) return fail({ code: 'cancelled', message: CANCELLED, result: 'failed', reason: 'cancelled' });
           if (e instanceof WorkspaceUnavailable) return fail({ code: e.reason, message: e.message, result: 'failed', reason: e.reason });
@@ -419,7 +428,15 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
       // an unpublish always wins: a running publish of the user stops now (and its epoch check would cancel it anyway)
       state.publishing.abort(user.id);
       await auditEndingAccess(deps, c, { event: 'site-unpublished', target: `${user.login}/${siteSlug(user, rec)}`, reason: 'user' });
-      await store.unpublish(user.id, id, 'user');
+      // (featured) the work's pin goes in the same write; its line after it — also when the store fails after
+      // featured.json was written (its index write): the pin is gone then, and a retry finds nothing to report
+      const out: FeaturedOut = {};
+      try {
+        await store.unpublish(user.id, id, 'user', undefined, out);
+      } finally {
+        deps.featured?.invalidate();
+        await auditFeaturedUnpins(deps, c, out.unpinned, (pid) => featuredTargetOf(user.login, user, [rec], pid));
+      }
       await sitesAnswer(c, user);
     }
 

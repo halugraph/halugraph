@@ -6,10 +6,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import type { FeaturedUnpinReason } from '../../shared/cloudApi';
 import { IDENTITY_AUDIT_EVENTS } from '../auth/audit';
 import { HOST_AUDIT_EVENTS } from '../auth/hostAudit';
 import { CALLBACK_KINDS } from '../auth/loginStartAudit';
 import { LOGIN_REFUSALS } from '../auth/routes';
+import { FEATURED_GRACED_STATES, FEATURED_TAKEDOWN_REASON } from './featuredFile';
 import { PREVIEW_NOT_OWNER } from './previewHost';
 import { REFUSED_AUDIT_REASON } from './workspaces';
 
@@ -82,9 +84,31 @@ describe('audit event names (spec §13.10)', () => {
       'volume-created',
       'volume-grown',
       'volume-check-failed',
+      // (featured, spec §13.16 Audit)
+      'featured-pin',
+      'featured-move',
+      'featured-unpin',
+      'artist-updated',
     ]) {
       expect(written.has(name), name).toBe(true);
     }
+  });
+
+  /** Every `FeaturedUnpinReason` (spec §13.16 What unpins a work); the type check below fails when one is missing. */
+  const UNPIN_REASONS = ['admin', 'cli', 'unpublished', 'trashed', 'quarantined', 'blocked', 'retired', 'opted-out', 'not-published', 'project-gone', 'access', 'not-allowed', 'login'] as const satisfies readonly FeaturedUnpinReason[];
+  const everyReason: Exclude<FeaturedUnpinReason, (typeof UNPIN_REASONS)[number]> extends never ? true : false = true;
+
+  it('every featured-unpin reason is one the spec lists, and the spec lists no other (spec §13.10, §13.16)', () => {
+    expect(everyReason).toBe(true);
+    const listed = specReasons('featured-unpin');
+    expect([...listed].sort()).toEqual([...UNPIN_REASONS].sort());
+    // the reasons the store's takedowns, the sweep's graced states and the routes write
+    const written = new Set<string>([...Object.values(FEATURED_TAKEDOWN_REASON), 'blocked', 'admin', 'opted-out', 'unpublished', ...FEATURED_GRACED_STATES]);
+    expect([...written].filter((r) => !listed.has(r))).toEqual([]);
+    // the gateway's literal reasons for it (the admin's unpin, the opt-out)
+    const routes = fs.readFileSync(path.join(root, 'src', 'cloud', 'gateway', 'featuredRoutes.ts'), 'utf8');
+    expect(routes).toMatch(/event: 'featured-unpin', target: o\.target, reason: 'admin'/);
+    expect(routes).toMatch(/unpin\?\.\(user\.id, null, 'opted-out'\)/);
   });
 
   /** The reasons the spec lists for an event: "`<event>` (<a>, <b>, …)" or "(reason: <a>, …)". */

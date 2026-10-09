@@ -33,6 +33,9 @@
  * of halugraph-gateway.service: workspaces keep running, in-memory operations are gone, sessions and sites stay. A
  * hostile workspace for the publish pipeline goes through `wrapWsd` (applied once, kept across restarts);
  * `siteSweepIntervalMs` runs the site store's background sweep (orphans, re-attaches, host changes, leftovers) faster.
+ * *(featured, spec §13.16)* The apex, the Featured page: `apexHost()` = `hlgpub.localhost:<port>`, `apexOrigin()` = `<A>`
+ * (`http://` + that); `featuredSweepIntervalMs`, `featuredGraceMs` and `siteCardConcurrency` reach `startGateway` as
+ * given (`harnessGatewayOptions`; the grace counts on the harness's `clock`, so an offset clock passes it at once).
  *
  * `templates` (spec §13.8 New project from a template, §13.11): each `HarnessTemplate` becomes a bare repository
  * `<templateGit.root>/templates/<id>.git` (`seedTemplateRepo`: a halugraph project made by `halugraph init` plus files,
@@ -64,7 +67,7 @@ import v8 from 'node:v8';
 import vm from 'node:vm';
 import type { Clock, CloudConfig, GatewaySecrets, WorkspaceEndpoint, WsdApi } from '../contracts';
 import { hashPassword } from '../auth/passwords';
-import { startGateway } from '../gateway/server';
+import { startGateway, type StartGatewayOptions } from '../gateway/server';
 import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
 import { devReleaseName, INERT_GITHUB, publishConfig } from '../config';
@@ -186,6 +189,13 @@ export interface CloudHarnessOptions {
   usageIntervalMs?: number;
   /** *(spec §13.13)* The site store's background sweep (default 60 s): orphans, re-attaches, host changes, leftovers. */
   siteSweepIntervalMs?: number;
+  /**
+   * *(featured, spec §13.16)* The featured sweep's interval (default 60 s), its unpin grace (default
+   * `FEATURED_UNPIN_GRACE_MS`, 10 minutes of the harness's clock) and the card extractions at once (default 4).
+   */
+  featuredSweepIntervalMs?: number;
+  featuredGraceMs?: number;
+  siteCardConcurrency?: number;
   /** Template repositories to serve and list in `project_templates` (spec §13.8), in this order. */
   templates?: HarnessTemplate[];
   /**
@@ -296,6 +306,13 @@ export interface CloudHarness<G extends FakeGithub | null = FakeGithub> {
   /** *(spec §13.13)* "http://" + `siteHost(login)`: `siteOriginOf` of the configuration. Throws while publishing is off. */
   siteOrigin(login: string): string;
   /**
+   * *(featured, spec §13.16)* The publish domain itself, the apex: "hlgpub.localhost:<port>" (the preview port rule).
+   * Throws while publishing is off.
+   */
+  apexHost(): string;
+  /** *(featured, spec §13.16)* `<A>`, "http://" + `apexHost()`: where the Featured page is. Throws while publishing is off. */
+  apexOrigin(): string;
+  /**
    * *(spec §13.13 Restarts, §13.11)* Close the gateway and start a new one with the same configuration (data folder,
    * port), secrets, clock, builds and wsd — a restart of halugraph-gateway.service: workspaces keep running, sessions,
    * profiles and published sites stay, in-memory operations are gone. → the new gateway (also `gateway` from now on).
@@ -335,6 +352,24 @@ export const PUBLISH_DOMAIN = 'hlgpub.localhost';
 const SAME_SITE_PREVIEW_DOMAIN = 'hlg.localhost';
 /** Where a hand-off walk lands when the test names no path. */
 const DEFAULT_PREVIEW_PATH = '/preview/latest/';
+
+/** The options of `startGateway` the harness passes through as given (absent: the gateway's defaults). */
+type HarnessGatewayOptions = Pick<
+  StartGatewayOptions,
+  'ogDir' | 'downloadsDir' | 'downloadKeys' | 'idleIntervalMs' | 'usageIntervalMs' | 'siteSweepIntervalMs' | 'featuredSweepIntervalMs' | 'featuredGraceMs' | 'siteCardConcurrency'
+>;
+
+/**
+ * What `startGateway` gets of the harness's options, exactly as given — an absent one stays absent, so the gateway's
+ * default applies (*(featured)* the featured sweep every 60 s, the 10-minute grace, 4 card extractions at once).
+ * `restartGateway` starts the next gateway with the same.
+ */
+export function harnessGatewayOptions(o: CloudHarnessOptions): HarnessGatewayOptions {
+  const out: HarnessGatewayOptions = {};
+  const keys = ['ogDir', 'downloadsDir', 'downloadKeys', 'idleIntervalMs', 'usageIntervalMs', 'siteSweepIntervalMs', 'featuredSweepIntervalMs', 'featuredGraceMs', 'siteCardConcurrency'] as const satisfies readonly (keyof HarnessGatewayOptions & keyof CloudHarnessOptions)[];
+  for (const k of keys) if (o[k] !== undefined) (out as Record<string, unknown>)[k] = o[k];
+  return out;
+}
 
 /** A free TCP port on 127.0.0.1 (the gateway then listens on it; retried on EADDRINUSE). */
 /** *(plugins)* The local wsd's environment: `base` through both agent guards (module header). */
@@ -647,12 +682,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
         deps: { wsd: o.wrapWsd ? o.wrapWsd(wsd) : wsd },
         ...(o.uiDir !== undefined ? { uiDir: o.uiDir } : {}),
         ...(o.dashboardDir !== undefined ? { dashboardDir: o.dashboardDir } : {}),
-        ...(o.ogDir !== undefined ? { ogDir: o.ogDir } : {}),
-        ...(o.downloadsDir !== undefined ? { downloadsDir: o.downloadsDir } : {}),
-        ...(o.downloadKeys !== undefined ? { downloadKeys: o.downloadKeys } : {}),
-        ...(o.idleIntervalMs !== undefined ? { idleIntervalMs: o.idleIntervalMs } : {}),
-        ...(o.usageIntervalMs !== undefined ? { usageIntervalMs: o.usageIntervalMs } : {}),
-        ...(o.siteSweepIntervalMs !== undefined ? { siteSweepIntervalMs: o.siteSweepIntervalMs } : {}),
+        ...harnessGatewayOptions(o),
         log,
       };
       gateway = await startGateway(startOptions);
@@ -776,6 +806,12 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
   };
   const siteOrigin = (login: string) => siteOriginOf(cfg.publicUrl, publishDomain(), cfg.previewPort, login);
   const siteHost = (login: string) => new URL(siteOrigin(login)).host;
+  // (featured, spec §13.16) <A>: the scheme of public_url, the publish domain itself, the preview port rule
+  const apexOrigin = () => {
+    const domain = publishDomain().toLowerCase();
+    return `${new URL(cfg.publicUrl).protocol}//${domain}${cfg.previewPort ? `:${cfg.previewPort}` : ''}`;
+  };
+  const apexHost = () => new URL(apexOrigin()).host;
 
   /** A restart of halugraph-gateway.service: the same data folder, port, secrets and wsd (spec §13.13 Restarts). */
   async function restartGateway(): Promise<Gateway> {
@@ -871,6 +907,8 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     previewOrigin: previewOriginOf,
     siteHost,
     siteOrigin,
+    apexHost,
+    apexOrigin,
     restartGateway,
     previewStart,
     previewAccess,

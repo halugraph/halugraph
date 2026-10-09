@@ -14,11 +14,27 @@
  * * **The default** counts only while its site is served ("a default whose site is not served counts as no default").
  *   Its `shadowed` are its top-level names equal to a served slug of the user (its own included); `defaultTopNames`
  *   are all of them (≤ 200 each), for the warning before publishing.
+ *
+ * *(featured, spec §13.16)* From the featured view (featuredView.ts; `currentFeatured` reads it, null when it cannot be
+ * read), when the gateway has Featured works:
+ * * `CloudSite.featured` (`cloudSiteFeaturedOf`): `{url: <A>/}` while the work is shown — with `hero` at place 1 and
+ *   `textCard` when its card has no picture —, `{url, waiting}` while its pin is `changed`; nothing in any other state
+ *   or while the view is not `ok`. `<A>/` is `featuredPageUrl`.
+ * * `CloudPublishInfo.artist` (`artistOf` of the profile), set whenever a view (or null) is passed.
+ * * The admin rows' `featured` (the 1-based position in `featured.json`), `noFeature`, `artist` (the shown name),
+ *   `title` (the live build's card) and `hasPicture`, when the featured part is passed.
+ * * `adminFeaturedOf`: the admin page's Featured works card — every pin in file order with its state (`shown` with
+ *   its place, or the view's hidden state), the live build's card (title, else the slug), facts and address (the
+ *   address while rules 1–3 pass), the approved build, who pinned and approved it, `profileChanged` (the artist name or
+ *   homepage changed after the approval, else the pin), and for a graced state the sweep's `unpinAt`.
  */
-import type { AdminSiteRow, CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
+import type { AdminFeatured, AdminFeaturedPin, AdminSiteRow, CloudPublishInfo, CloudSite, CloudSiteFeatured } from '../../shared/cloudApi';
 import { publishLoginProblem, siteOriginOf } from '../../shared/cloudNames';
+import { artistOf, featuredMax } from '../../shared/featured';
 import { mayPublish, publishProblem } from '../publishAccess';
-import type { AclDecision, CloudConfig, PublishConfig, SiteRecord, SiteStore, UserProfile, UserSites } from '../contracts';
+import { FEATURED_GRACED_STATES } from './featuredFile';
+import { featuredApexOrigin } from './featuredPage';
+import type { AclDecision, CloudConfig, FeaturedView, FeaturedViewSource, PublishConfig, SiteCard, SiteRecord, SiteStore, UserProfile, UserSites } from '../contracts';
 
 /** At most this many names in `defaultTopNames` and `shadowed`. */
 export const MAX_SITE_NAMES = 200;
@@ -33,6 +49,44 @@ export function publishingOn(config: CloudConfig): config is PublishingConfig {
 /** The user's host, "https://skmp.halugraph.cc" (no trailing slash). */
 export function siteOrigin(config: PublishingConfig, login: string): string {
   return siteOriginOf(config.publicUrl, config.publish.domain, config.previewPort, login);
+}
+
+/** *(featured)* The Featured page, `<A>/`: the publish domain with `public_url`'s scheme and the preview port rule. */
+export function featuredPageUrl(config: PublishingConfig): string {
+  return `${featuredApexOrigin(config.publicUrl, config.publish.domain, config.previewPort)}/`;
+}
+
+/**
+ * *(featured)* `<login>/<slug>` of a pinned work for an audit line: the project's current slug, else its site's (an
+ * orphan, or a project just trashed), else the project id.
+ */
+export function featuredTargetOf(login: string, profile: Pick<UserProfile, 'projects'> | null | undefined, sites: readonly Pick<SiteRecord, 'projectId' | 'slug'>[], projectId: string): string {
+  const record = profile && Object.prototype.hasOwnProperty.call(profile.projects, projectId) ? profile.projects[projectId] : undefined;
+  return `${login}/${record?.slug ?? sites.find((s) => s.projectId === projectId)?.slug ?? projectId}`;
+}
+
+/** *(featured)* The view now: undefined without Featured works (no source), null when it cannot be read. */
+export async function currentFeatured(source: FeaturedViewSource | undefined): Promise<FeaturedView | null | undefined> {
+  if (!source) return undefined;
+  try {
+    return await source.current();
+  } catch {
+    return null;
+  }
+}
+
+/** *(featured)* `CloudSite.featured` of the user's work (see the module header), or undefined. */
+export function cloudSiteFeaturedOf(config: PublishingConfig, view: FeaturedView | null | undefined, userId: number, projectId: string): CloudSiteFeatured | undefined {
+  if (!view || view.state !== 'ok') return undefined;
+  const item = view.items.find((i) => i.pin.userId === userId && i.pin.projectId === projectId);
+  if (item) {
+    const f: CloudSiteFeatured = { url: featuredPageUrl(config) };
+    if (item.place === 1) f.hero = true;
+    if (!item.card.image) f.textCard = true;
+    return f;
+  }
+  const waiting = view.hidden.some((h) => h.state === 'changed' && h.pin.userId === userId && h.pin.projectId === projectId);
+  return waiting ? { url: featuredPageUrl(config), waiting: true } : undefined;
 }
 
 /** Why a site is not served now (the owner's order, see the module header), or null when it is. */
@@ -57,8 +111,11 @@ export function effectiveDefault(config: PublishingConfig, profile: Pick<UserPro
   return rec && notServedOf(config, profile, decision, us, rec) === null ? id : null;
 }
 
-/** One site as its owner sees it (without `shadowed`, which needs the manifest: `publishInfoOf` adds it). */
-export function cloudSiteOf(config: PublishingConfig, profile: Pick<UserProfile, 'login' | 'projects'>, decision: AclDecision, us: UserSites, rec: SiteRecord): CloudSite {
+/**
+ * One site as its owner sees it (without `shadowed`, which needs the manifest: `publishInfoOf` adds it); *(featured)*
+ * with `featured` from the view when one is given.
+ */
+export function cloudSiteOf(config: PublishingConfig, profile: Pick<UserProfile, 'login' | 'projects'>, decision: AclDecision, us: UserSites, rec: SiteRecord, featured?: FeaturedView | null): CloudSite {
   const slug = siteSlug(profile, rec);
   const why = notServedOf(config, profile, decision, us, rec);
   const site: CloudSite = {
@@ -73,6 +130,8 @@ export function cloudSiteOf(config: PublishingConfig, profile: Pick<UserProfile,
   if (why === null) site.url = `${siteOrigin(config, profile.login)}/${slug}/`;
   else site.notServed = why;
   if (rec.skipped > 0) site.skipped = rec.skipped;
+  const f = cloudSiteFeaturedOf(config, featured, us.userId, rec.projectId);
+  if (f) site.featured = f;
   return site;
 }
 
@@ -89,11 +148,14 @@ export function userSitesOf(store: SiteStore | undefined, userId: number): UserS
   }
 }
 
-/** `CloudPublishInfo` of a user (spec §13.13 API: `GET /_/api/me`'s `publish`). */
-export async function publishInfoOf(config: PublishingConfig, store: SiteStore | undefined, profile: UserProfile, decision: AclDecision): Promise<CloudPublishInfo> {
+/**
+ * `CloudPublishInfo` of a user (spec §13.13 API: `GET /_/api/me`'s `publish`). *(featured)* `featured`: the view of a
+ * gateway with Featured works (null: it could not be read) — the sites' chips and the artist.
+ */
+export async function publishInfoOf(config: PublishingConfig, store: SiteStore | undefined, profile: UserProfile, decision: AclDecision, featured?: FeaturedView | null): Promise<CloudPublishInfo> {
   const us = userSitesOf(store, profile.id);
   const p = config.publish;
-  const sites = us.sites.map((rec) => cloudSiteOf(config, profile, decision, us, rec)).sort(bySlug);
+  const sites = us.sites.map((rec) => cloudSiteOf(config, profile, decision, us, rec, featured)).sort(bySlug);
   const info: CloudPublishInfo = {
     domain: p.domain,
     maxSites: p.maxSites,
@@ -119,11 +181,16 @@ export async function publishInfoOf(config: PublishingConfig, store: SiteStore |
       if (view && shadowed.length > 0) view.shadowed = shadowed;
     }
   }
+  if (featured !== undefined) info.artist = artistOf(profile);
   return info;
 }
 
-/** One admin row of a live site (spec §13.13 Admin page): `state` with `access` first. */
-export function adminSiteRowOf(config: PublishingConfig, profile: UserProfile | null, decision: AclDecision | null, us: UserSites, rec: SiteRecord, previousLogin?: string): AdminSiteRow {
+/**
+ * One admin row of a live site (spec §13.13 Admin page): `state` with `access` first. *(featured)* `featured`: the
+ * work's 1-based position in `featured.json` while pinned and the live build's card (null: none) — then the row also
+ * gets the owner's shown name and opt-out, the card's title and whether it has a picture.
+ */
+export function adminSiteRowOf(config: PublishingConfig, profile: UserProfile | null, decision: AclDecision | null, us: UserSites, rec: SiteRecord, previousLogin?: string, featured?: { position?: number; card?: SiteCard | null }): AdminSiteRow {
   const login = profile?.login ?? us.login;
   const known: Pick<UserProfile, 'login' | 'projects'> = profile ?? { login, projects: {} };
   let state: AdminSiteRow['state'];
@@ -144,5 +211,77 @@ export function adminSiteRowOf(config: PublishingConfig, profile: UserProfile | 
   };
   if (state === 'served') row.url = `${siteOrigin(config, login)}/${slug}/`;
   if (previousLogin !== undefined && previousLogin !== login) row.previousLogin = previousLogin;
+  if (featured) {
+    if (featured.position !== undefined) row.featured = featured.position;
+    if (profile) {
+      const artist = artistOf(profile);
+      row.artist = artist.shownName;
+      if (artist.noFeature) row.noFeature = true;
+    }
+    if (featured.card?.title !== undefined) row.title = featured.card.title;
+    if (featured.card?.image) row.hasPicture = true;
+  }
   return row;
+}
+
+const GRACED_STATES: ReadonlySet<string> = new Set<string>(FEATURED_GRACED_STATES);
+/** Pin states whose work is still addressable (rules 1–3 of spec §13.16 pass). */
+const ADDRESSABLE: ReadonlySet<string> = new Set(['shown', 'changed', 'opted-out', 'over-limit']);
+
+/**
+ * *(featured)* The admin page's Featured works card (spec §13.16 Admin) from the view, the profiles (by id) and the
+ * live builds' cards (by version; absent: a text card); `graceMs` is the sweep's (`unpinAt`).
+ */
+export function adminFeaturedOf(config: PublishingConfig, view: FeaturedView, o: { profiles: ReadonlyMap<number, UserProfile>; cards: ReadonlyMap<string, SiteCard>; graceMs: number }): AdminFeatured {
+  const pins: AdminFeaturedPin[] = [];
+  const entries = [
+    ...view.items.map((i) => ({ position: i.position, pin: i.pin, state: 'shown' as const, place: i.place, site: i.site as SiteRecord | undefined, login: i.login as string | undefined, slug: i.slug as string | undefined, card: i.card as SiteCard | undefined })),
+    ...view.hidden.map((h) => ({ position: h.position, pin: h.pin, state: h.state, place: undefined, site: h.site, login: h.login, slug: h.slug, card: h.site ? o.cards.get(h.site.version) : undefined })),
+  ].sort((a, b) => a.position - b.position);
+  for (const e of entries) {
+    const profile = o.profiles.get(e.pin.userId);
+    const login = e.login ?? profile?.login ?? String(e.pin.userId);
+    const slug = e.slug ?? e.pin.projectId;
+    const artist = profile ? artistOf(profile) : null;
+    const card = e.card ?? {};
+    const p: AdminFeaturedPin = {
+      position: e.position,
+      userId: e.pin.userId,
+      login,
+      projectId: e.pin.projectId,
+      slug,
+      artist: artist?.shownName ?? login,
+      title: card.title ?? slug,
+      hasPicture: card.image !== undefined,
+      approvedCompile: e.pin.compile,
+      pinnedAt: e.pin.pinnedAt,
+      pinnedBy: e.pin.pinnedBy,
+      state: e.state,
+    };
+    if (e.place !== undefined) p.place = e.place;
+    if (e.site && ADDRESSABLE.has(e.state)) p.url = `${siteOrigin(config, login)}/${slug}/`;
+    if (artist?.homepage !== undefined) p.homepage = artist.homepage;
+    if (card.description !== undefined) p.description = card.description;
+    if (card.scriptHosts && card.scriptHosts.length > 0) p.scriptHosts = [...card.scriptHosts];
+    if (e.site) {
+      p.bytes = e.site.bytes;
+      p.compile = e.site.compile;
+      p.publishedAt = e.site.publishedAt;
+    }
+    if (e.pin.approvedAt !== undefined) p.approvedAt = e.pin.approvedAt;
+    if (e.pin.approvedBy !== undefined) p.approvedBy = e.pin.approvedBy;
+    const changedAt = profile?.artistUpdatedAt !== undefined ? Date.parse(profile.artistUpdatedAt) : NaN;
+    if (changedAt > Date.parse(e.pin.approvedAt ?? e.pin.pinnedAt)) p.profileChanged = true;
+    const since = e.pin.hiddenSince !== undefined ? Date.parse(e.pin.hiddenSince) : NaN;
+    if (GRACED_STATES.has(e.state) && e.pin.hiddenAs === e.state && Number.isFinite(since)) p.unpinAt = new Date(since + o.graceMs).toISOString();
+    pins.push(p);
+  }
+  return {
+    url: featuredPageUrl(config),
+    max: featuredMax(config.publish),
+    live: view.state === 'ok' && view.items.length > 0,
+    storage: view.state,
+    waiting: view.hidden.filter((h) => h.state === 'changed').length,
+    pins,
+  };
 }

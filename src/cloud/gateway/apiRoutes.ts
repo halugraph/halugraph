@@ -32,7 +32,11 @@
  * siteViews.ts) and each project its `site`; while a project publishes, renaming it or moving it to the trash answers
  * 409 `busy`; a trash unpublishes its site (reason `trash`, audited `site-unpublished`; a failed audit write goes to
  * the journal, the takedown goes ahead) and aborts the user's running publish. The publishing routes themselves are
- * publishRoutes.ts.
+ * publishRoutes.ts. *(featured, spec §13.16)* With Featured works: `publish.artist` and each site's `featured` chip
+ * (from the featured view), also in the answers of rename, stop, preview rotation and push target (the dashboard
+ * replaces the project with them); a rename invalidates the featured view (a featured work's address follows at once);
+ * a trash also removes the project's pin in the same store write and writes `featured-unpin` reason `trashed`
+ * (`auditFeaturedUnpins`). The Featured works routes are featuredRoutes.ts.
  *
  * Identity comes from the session only (`c.user`, `c.session`). A dashboard action that needs the workspace starts
  * it and waits (bounded); long ones answer 202 with an operation. Everything the supervisor answers is untrusted.
@@ -72,9 +76,12 @@ import { zipUploadMaxBytes } from '../config';
 import {
   WorkspaceUnavailable,
   ZipWorkspaceError,
+  type FeaturedOut,
+  type FeaturedRemoved,
   type GatewayDeps,
   type GatewayModule,
   type GatewayRoute,
+  type FeaturedView,
   type ProjectRecord,
   type ProjectTemplateConfig,
   type RouteContext,
@@ -83,7 +90,7 @@ import {
 } from '../contracts';
 import { markZipStreamsChanged, servicesState, type UploadWaiter } from './operations';
 import { safePreviewPath } from './previewAccess';
-import { cloudSiteOf, publishInfoOf, publishingOn, siteSlug, userSitesOf } from './siteViews';
+import { cloudSiteOf, currentFeatured, featuredTargetOf, publishInfoOf, publishingOn, siteSlug, userSitesOf } from './siteViews';
 import { previewServiceFor } from './previewHost';
 import { githubNotAvailable, HttpError, sendJson } from './respond';
 import { fullError, hostLowError, toCloudUsage, usageGate } from './usage';
@@ -211,6 +218,19 @@ export async function auditEndingAccess(deps: GatewayDeps, c: RouteContext, entr
   }
 }
 
+/**
+ * *(featured, spec §13.16 What unpins a work)* A `featured-unpin` line for each pin a takedown (or an opt-out) removed,
+ * by whoever acted; like the takedown, it never waits on the audit log (`auditEndingAccess`). A removal the store could
+ * not write yet (`pending`) is noted in the journal: the store writes it at its next write or sweep.
+ */
+export async function auditFeaturedUnpins(deps: GatewayDeps, c: RouteContext, removed: readonly FeaturedRemoved[] | undefined, targetOf: (projectId: string) => string): Promise<void> {
+  for (const r of removed ?? []) {
+    const target = targetOf(r.pin.projectId);
+    if (r.pending) deps.log(`gateway: featured: the pin of ${target} was removed, but featured.json could not be written yet; the store writes it at its next write or sweep`);
+    await auditEndingAccess(deps, c, { event: 'featured-unpin', target, reason: r.reason });
+  }
+}
+
 /** Audit without refusing (the action already happened; the failure is logged). */
 export function auditLater(deps: GatewayDeps, actor: UserProfile, c: Pick<RouteContext, 'clientIp' | 'requestId'>, entry: { event: string; target?: string; result: 'ok' | 'refused' | 'failed'; reason?: string }): void {
   void deps.audit
@@ -272,14 +292,19 @@ export function cloudProjectOf(deps: GatewayDeps, user: UserProfile, r: ProjectR
   return p;
 }
 
-/** The project's published site from the store (no `shadowed`), or null (spec §13.13). */
-function siteOfProject(deps: GatewayDeps, user: UserProfile, r: ProjectRecord): CloudSite | null {
+/** The project's published site from the store (no `shadowed`), or null (spec §13.13); *(featured)* with its chip from `featured`. */
+function siteOfProject(deps: GatewayDeps, user: UserProfile, r: ProjectRecord, featured?: FeaturedView | null): CloudSite | null {
   const config = deps.config;
   if (!publishingOn(config) || !deps.sites) return null;
   const us = userSitesOf(deps.sites, user.id);
   const rec = us.sites.find((s) => s.projectId === r.id);
   if (!rec) return null;
-  return cloudSiteOf(config, user, deps.acl.decide({ id: user.id, login: user.login, name: user.name, avatarUrl: user.avatarUrl }), us, rec);
+  return cloudSiteOf(config, user, deps.acl.decide({ id: user.id, login: user.login, name: user.name, avatarUrl: user.avatarUrl }), us, rec, featured);
+}
+
+/** *(featured)* `cloudProjectOf` with the site's chip from the featured view now (the answers that replace a project). */
+export async function cloudProjectNow(deps: GatewayDeps, user: UserProfile, r: ProjectRecord, listed?: ListedProject | null): Promise<CloudProject> {
+  return cloudProjectOf(deps, user, r, listed, undefined, siteOfProject(deps, user, r, await currentFeatured(deps.featured)));
 }
 
 /** The session's GitHub user token, or 409 auth-required with the one-click re-authorization. */
@@ -535,7 +560,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     }
     const listedBySlug = new Map((listed ?? []).map((p) => [p.slug, p]));
     // spec §13.13: publishing's facts (only while the site has a publish domain), each project with its site
-    const publish = publishingOn(config) ? await publishInfoOf(config, deps.sites, user, d) : undefined;
+    const publish = publishingOn(config) ? await publishInfoOf(config, deps.sites, user, d, await currentFeatured(deps.featured)) : undefined;
     const siteOf = (r: ProjectRecord): CloudSite | null => publish?.sites.find((s) => s.projectId === r.id) ?? null;
     const projects = Object.values(user.projects)
       .map((r) => cloudProjectOf(deps, user, r, listedBySlug.get(r.slug), sizes.bySlug.get(r.slug), siteOf(r)))
@@ -579,11 +604,15 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     // an unpublish always wins: a running publish of the user stops (its epoch moves anyway)
     if (rec) servicesState(deps).publishing.abort(user.id);
     if (rec) await auditEndingAccess(deps, c, { event: 'site-unpublished', target: `${user.login}/${siteSlug(user, rec)}`, reason: 'trash' });
+    // (featured) the project's pin goes in the same write — also when no site is left — and gets its line
+    const out: FeaturedOut = {};
     try {
-      await store.unpublish(user.id, r.id, 'trash');
+      await store.unpublish(user.id, r.id, 'trash', undefined, out);
     } catch (e) {
       deps.log(`gateway: the site of ${user.login}/${r.slug} could not be taken down after its trash: ${(e as Error).message}`);
     }
+    deps.featured?.invalidate();
+    await auditFeaturedUnpins(deps, c, out.unpinned, (pid) => featuredTargetOf(user.login, null, [{ projectId: r.id, slug: r.slug }], pid));
   }
 
   async function createProject(c: RouteContext) {
@@ -917,10 +946,12 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
       .catch((e: unknown) => {
         throw supervisorError(e, 'rename');
       });
+    // (featured) a featured work's address on the apex follows the slug at once
+    deps.featured?.invalidate();
     const profile = view?.profile ?? (await deps.users.get(user.id)) ?? user;
     const rec = profile.projects[r.id] ?? recordBySlug(profile, to);
     if (!rec) throw new HttpError(502, 'the workspace sent an invalid answer');
-    sendJson(c.res, 200, { project: cloudProjectOf(deps, profile, rec, view?.listed?.find((p) => p.slug === rec.slug)) });
+    sendJson(c.res, 200, { project: await cloudProjectNow(deps, profile, rec, view?.listed?.find((p) => p.slug === rec.slug)) });
   }
 
   async function trash(c: RouteContext) {
@@ -959,7 +990,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
       .catch((e: unknown) => {
         throw supervisorError(e, 'stop');
       });
-    sendJson(c.res, 200, { project: cloudProjectOf(deps, user, r, { slug: r.slug, running: false }) });
+    sendJson(c.res, 200, { project: await cloudProjectNow(deps, user, r, { slug: r.slug, running: false }) });
   }
 
   async function rotatePreview(c: RouteContext) {
@@ -980,7 +1011,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     await ext()
       .restartProject(profile, rec)
       .catch((e: unknown) => deps.log(`gateway: restarting ${user.login}/${rec.slug} after a preview rotation failed: ${failureOf(e).message}`));
-    sendJson(c.res, 200, { project: cloudProjectOf(deps, profile, rec, deps.workspaces.peekProject(user.id, rec.slug) ? { slug: rec.slug, running: true } : null) });
+    sendJson(c.res, 200, { project: await cloudProjectNow(deps, profile, rec, deps.workspaces.peekProject(user.id, rec.slug) ? { slug: rec.slug, running: true } : null) });
   }
 
   async function setTarget(c: RouteContext) {
@@ -1016,7 +1047,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     );
     const rec = profile.projects[r.id];
     if (!rec) throw new HttpError(404, 'no such project');
-    sendJson(c.res, 200, { project: cloudProjectOf(deps, profile, rec, deps.workspaces.peekProject(user.id, rec.slug) ? { slug: rec.slug, running: true } : null) });
+    sendJson(c.res, 200, { project: await cloudProjectNow(deps, profile, rec, deps.workspaces.peekProject(user.id, rec.slug) ? { slug: rec.slug, running: true } : null) });
   }
 
   async function emptyTrash(c: RouteContext) {

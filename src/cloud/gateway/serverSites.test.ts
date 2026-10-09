@@ -3,10 +3,12 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import type { AdminSitesResponse } from '../../shared/cloudApi';
 import type { GatewayDeps, ProjectRecord, PublishConfig, SiteStore, UserProfile } from '../contracts';
-import { fakeAcl, fakeGithubApi, memoryAudit, memoryTokens, memoryUserStore, profile } from '../testing/serviceFakes';
-import { startGateway, type GatewayHandle } from './server';
-import { cloudConfig, cookieSessions, fakeWorkspaces, openWs, request, startKit, type Kit } from './serverTestKit';
+import { fakeAcl, fakeGithubApi, manualClock, memoryAudit, memoryTokens, memoryUserStore, profile } from '../testing/serviceFakes';
+import { fakeSites } from './fakeSites';
+import { routeModulesFor, startGateway, type GatewayHandle } from './server';
+import { cloudConfig, cookieSessions, fakeSiteCards, fakeWorkspaces, ogPng, openWs, request, startKit, type Kit } from './serverTestKit';
 import { openSiteStore } from './sites';
 
 const WIN = process.platform === 'win32';
@@ -15,10 +17,10 @@ const PUBLISH: PublishConfig = { domain: 'hlgpub.test', access: 'everyone', maxS
 const SYNTH = 'aaaaaaaaaaaa';
 const DRUMS = 'bbbbbbbbbbbb';
 
-async function put(sites: SiteStore, userId: number, projectId: string, slug: string, files: Record<string, string>, makeDefault = false) {
+async function put(sites: SiteStore, userId: number, projectId: string, slug: string, files: Record<string, string | Buffer>, makeDefault = false) {
   const st = await sites.stage(userId, projectId);
   for (const [p, body] of Object.entries(files)) {
-    const b = Buffer.from(body);
+    const b = Buffer.isBuffer(body) ? body : Buffer.from(body);
     await st.add(p, b.length, (async function* () {
       yield b;
     })());
@@ -48,9 +50,11 @@ describe.skipIf(WIN)('the gateway with publishing on (spec §13.13 Serving) — 
     expect(r.text).toContain('the Preview shows it at once, and Publish puts it online for everyone.');
   });
 
-  it('opens the real site store as deps.sites, with data_dir/sites 0700', () => {
+  it('opens the real site store as deps.sites, with data_dir/sites 0700; (featured) the card cache and the featured view with it', () => {
     expect(k.gw.deps.sites).toBeDefined();
     expect(fs.statSync(path.join(k.config.dataDir, 'sites')).mode & 0o777).toBe(0o700);
+    expect(typeof k.gw.deps.cards?.getAll).toBe('function');
+    expect(typeof k.gw.deps.featured?.current).toBe('function');
   });
 
   it('serves <login>.<publish_domain>: the default at /, a project at /<slug>/ — no session read, no Set-Cookie even with cookies, no X-Robots-Tag', async () => {
@@ -105,6 +109,7 @@ describe.skipIf(WIN)('the gateway with publishing off (spec §13.13 Off unless c
     const k = await startKit();
     try {
       expect(k.gw.deps.sites).toBeUndefined();
+      expect([k.gw.deps.cards, k.gw.deps.featured]).toEqual([undefined, undefined]);
       expect(fs.existsSync(path.join(k.config.dataDir, 'sites'))).toBe(false);
       // the landing page does not promise Publish
       const landing = await request(k, { path: '/' });
@@ -221,3 +226,112 @@ describe.skipIf(WIN)('the site store\'s background sweep (spec §13.13 Cleanup) 
     expect(events).toHaveLength(3);
   });
 });
+
+describe.skipIf(WIN)('Featured works through the real gateway (spec §13.16) — cloud mode is Linux-only (spec §13)', () => {
+  const json = { 'content-type': 'application/json' };
+  const ANNA_SYNTH = 'cccccccccccc';
+  const post = (k: Kit, p: string, cookie: string, body: unknown = {}) => request(k, { method: 'POST', path: p, cookie, headers: { ...json, origin: k.origin }, body: JSON.stringify(body) });
+
+  it('the default modules serve the Featured works routes; an admin pins a work with the real store and the apex shows it', async () => {
+    const k = await startKit({ config: { publish: PUBLISH }, modules: await routeModulesFor('github') });
+    try {
+      const png = ogPng(1200, 630);
+      await put(k.gw.deps.sites!, 2, ANNA_SYNTH, 'synth', { 'index.html': '<html><head><title>Anna synth</title><meta property="og:image" content="og.png"></head><body></body></html>', 'og.png': png });
+      // signed out: 401 from the route (it exists)
+      expect((await request(k, { method: 'POST', path: '/_/api/artist', headers: { ...json, origin: k.origin }, body: '{}' })).status).toBe(401);
+      // anna is no admin: 404
+      expect((await post(k, `/_/api/admin/users/2/sites/${ANNA_SYNTH}/pin`, 'anna-cookie')).status).toBe(404);
+      const pin = await post(k, `/_/api/admin/users/2/sites/${ANNA_SYNTH}/pin`, 'skmp-cookie');
+      expect(pin.status, pin.text).toBe(200);
+      const body = pin.json() as AdminSitesResponse;
+      expect(body.featured?.pins.map((p) => [p.position, p.login, p.slug, p.state])).toEqual([[1, 'anna', 'synth', 'shown']]);
+      expect(k.audit.entries.filter((e) => e.event === 'featured-pin').map((e) => [e.target, e.actor?.login])).toEqual([['anna/synth', 'skmp']]);
+      // the apex serves the Featured page (spec §13.16 Serving the apex: featuredHost.ts)
+      const apex = await request(k, { path: '/', host: 'hlgpub.test' });
+      expect(apex.status, `${apex.text.slice(0, 300)} ${k.logs.slice(-5).join(' | ')}`).toBe(200);
+      expect(apex.headers['content-type']).toBe('text/html; charset=utf-8');
+      // the artist profile through the core (exact Origin, JSON)
+      const artist = await post(k, '/_/api/artist', 'anna-cookie', { artistName: 'Anna K' });
+      expect(artist.status, artist.text).toBe(200);
+      expect((artist.json() as { publish: { artist: { shownName: string } } }).publish.artist.shownName).toBe('Anna K');
+      // unpinned: the apex redirects again
+      expect((await post(k, `/_/api/admin/users/2/sites/${ANNA_SYNTH}/unpin`, 'skmp-cookie')).status).toBe(200);
+      const gone = await request(k, { path: '/', host: 'hlgpub.test' });
+      expect([gone.status, gone.headers.location]).toEqual([302, 'https://halugraph.test/']);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('the admin\'s card picture comes from the real card cache: the snapshot\'s bytes', async () => {
+    const k = await startKit({ config: { publish: PUBLISH }, modules: await routeModulesFor('github') });
+    try {
+      const png = ogPng(1200, 630);
+      await put(k.gw.deps.sites!, 2, ANNA_SYNTH, 'synth', { 'index.html': '<html><head><meta property="og:image" content="og.png"></head></html>', 'og.png': png });
+      const r = await request(k, { path: `/_/api/admin/users/2/sites/${ANNA_SYNTH}/card-picture`, cookie: 'skmp-cookie' });
+      expect(r.status, r.text).toBe(200);
+      expect(r.headers['content-type']).toBe('image/png');
+      expect(r.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+      expect(Buffer.compare(r.body, png)).toBe(0);
+      expect((await request(k, { path: `/_/api/admin/users/2/sites/${ANNA_SYNTH}/card-picture`, cookie: 'anna-cookie' })).status).toBe(404);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('the featured sweep runs in the background beside the site sweep: a blocked owner\'s pin is removed, the line has no actor', async () => {
+    const clock = manualClock();
+    const sites = fakeSites(clock);
+    const cards = fakeSiteCards();
+    const k = await startKit({ config: { publish: PUBLISH }, deps: { sites, cards }, featuredSweepIntervalMs: 20 });
+    try {
+      expect(k.gw.deps.cards).toBe(cards);
+      const st = await sites.stage(2, ANNA_SYNTH);
+      await st.add('index.html', 1, (async function* () { yield Buffer.from('x'); })());
+      await st.seal({ slug: 'synth', compile: '20261001-100000', skipped: 0 });
+      await st.commit({ epoch: 0, makeDefault: false, stillValid: async () => true });
+      await sites.pin({ userId: 2, projectId: ANNA_SYNTH, by: 'skmp', max: 50 });
+      sites.users.get(2)!.block = { by: 'host', at: 'x', reason: 'a block whose own unpin was lost' };
+      for (let i = 0; sites.featured().pins.length > 0 && i < 300; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(sites.featured().pins).toEqual([]);
+      expect(k.audit.entries.filter((e) => e.event === 'featured-unpin')).toEqual([{ event: 'featured-unpin', actor: null, target: 'anna/synth', result: 'ok', reason: 'blocked' }]);
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('a version the site sweep deletes is forgotten by the card cache', async () => {
+    const clock = manualClock();
+    const sites = fakeSites(clock);
+    sites.sweep = async () => ({ orphaned: [], reattached: [], hostChanged: [], deleted: [{ version: 'a'.repeat(24), why: 'retired' }], stagingRemoved: 0 });
+    const cards = fakeSiteCards();
+    const k = await startKit({ config: { publish: PUBLISH }, deps: { sites, cards }, siteSweepIntervalMs: 20 });
+    try {
+      for (let i = 0; cards.forgotten.length === 0 && i < 300; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(cards.forgotten[0]).toBe('a'.repeat(24));
+    } finally {
+      await k.close();
+    }
+  });
+
+  it('a damaged site store with pins: the apex answers 503 Retry-After 60 (it can\'t tell), never the redirect', async () => {
+    const clock = manualClock();
+    const sites = fakeSites(clock);
+    const cards = fakeSiteCards();
+    const k = await startKit({ config: { publish: PUBLISH }, deps: { sites, cards } });
+    try {
+      const st = await sites.stage(2, ANNA_SYNTH);
+      await st.add('index.html', 1, (async function* () { yield Buffer.from('x'); })());
+      await st.seal({ slug: 'synth', compile: '20261001-100000', skipped: 0 });
+      await st.commit({ epoch: 0, makeDefault: false, stillValid: async () => true });
+      await sites.pin({ userId: 2, projectId: ANNA_SYNTH, by: 'skmp', max: 50 });
+      sites.damaged = true;
+      k.gw.deps.featured!.invalidate();
+      const r = await request(k, { path: '/', host: 'hlgpub.test' });
+      expect([r.status, r.headers['retry-after']]).toEqual([503, '60']);
+    } finally {
+      await k.close();
+    }
+  });
+});
+

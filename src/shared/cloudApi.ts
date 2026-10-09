@@ -126,6 +126,23 @@ export interface CloudSite {
   shadowed?: string[];
   /** Why the site is not served: its project is gone (an orphan), the login cannot publish, publishing is not allowed, or a block. */
   notServed?: 'project-gone' | 'login' | 'not-allowed' | 'blocked';
+  /**
+   * *(featured, spec §13.16)* Set while the work is shown on the publish domain's Featured page, or `waiting` while it
+   * is pinned and its live build awaits an administrator's approval (state `changed`).
+   */
+  featured?: CloudSiteFeatured;
+}
+
+/** `CloudSite.featured` (spec §13.16). */
+export interface CloudSiteFeatured {
+  /** The Featured page, `<A>/` (e.g. "https://halugraph.cc/"). */
+  url: string;
+  /** Place 1: the hero. */
+  hero?: true;
+  /** Pinned, but the live build waits for an administrator's approval (not shown). */
+  waiting?: true;
+  /** Shown without a picture: the build has no usable link-preview picture (the dashboard says why). */
+  textCard?: true;
 }
 
 /** Why a user cannot publish (spec §13.13 Who may publish). */
@@ -154,6 +171,26 @@ export interface CloudPublishInfo {
   defaultTopNames?: string[];
   /** Every site of the user, orphans included. */
   sites: CloudSite[];
+  /** *(featured, spec §13.16)* The caller's artist profile (always set by a gateway with Featured works). */
+  artist?: CloudArtist;
+}
+
+/** `CloudPublishInfo.artist` (spec §13.16 Artist profile). */
+export interface CloudArtist {
+  /** What the publish domain shows: `artistName`, else the GitHub name when it passes the rule, else the login. */
+  shownName: string;
+  artistName?: string;
+  /** `https:` only, ≤ 200 characters, normalised (`normalizeHomepage`). */
+  homepage?: string;
+  /** "Don't feature my works". */
+  noFeature: boolean;
+}
+
+/** `POST /_/api/artist` (spec §13.16): an absent key is unchanged; `null` clears a text. → 200 `CloudSitesResponse`. */
+export interface CloudArtistRequest {
+  artistName?: string | null;
+  homepage?: string | null;
+  noFeature?: boolean;
 }
 
 /** `POST /_/api/projects/<slug>/publish` → 202 `CloudOperationResponse` (kind `publish`). */
@@ -190,6 +227,16 @@ export interface AdminSiteRow {
   quarantinedUntil?: string;
   /** The login's previous host, when it changed in the last 30 days. */
   previousLogin?: string;
+  /** *(featured, spec §13.16)* The 1-based position in `featured.json` while pinned. */
+  featured?: number;
+  /** The owner turned on "Don't feature my works". */
+  noFeature?: true;
+  /** The owner's shown name (`artistOf`). */
+  artist?: string;
+  /** The live build's cleaned card title (absent: none; the slug is shown). */
+  title?: string;
+  /** The live build's card has a picture (the admin page shows `adminSiteCardPicture`). */
+  hasPicture?: true;
 }
 
 export interface AdminSiteBlock {
@@ -210,6 +257,86 @@ export interface AdminSitesResponse {
   diskFreeBytes: number | null;
   diskFreeInodes: number | null;
   storage: 'ok' | 'damaged';
+  /** *(featured, spec §13.16)* The Featured works card; absent from a gateway without it. */
+  featured?: AdminFeatured;
+}
+
+/** Why a pin is not shown (spec §13.16 Which pins are shown): the sites' vocabulary plus the featured states. */
+export type FeaturedState =
+  | 'project-gone' | 'access' | 'login' | 'blocked' | 'not-allowed'
+  | 'not-published' | 'opted-out' | 'changed' | 'over-limit' | 'unknown';
+
+/** The reason of a `featured-unpin` line (spec §13.16 What unpins a work). */
+export type FeaturedUnpinReason =
+  | 'admin' | 'cli' | 'unpublished' | 'trashed' | 'quarantined' | 'blocked' | 'retired' | 'opted-out'
+  | 'not-published' | 'project-gone' | 'access' | 'not-allowed' | 'login';
+
+/** One pin of the admin page's Featured works card. */
+export interface AdminFeaturedPin {
+  /** 1-based position in `featured.json`. */
+  position: number;
+  /** Place on the page while shown; 1 = the hero. */
+  place?: number;
+  userId: number;
+  login: string;
+  projectId: string;
+  /** The project's current slug (an orphan: its slug at the last publish). */
+  slug: string;
+  /** The work's address while it is servable. */
+  url?: string;
+  /** The shown name (`artistOf`). */
+  artist: string;
+  homepage?: string;
+  /** The live build's card: its title (else the slug), description, whether it has a picture. */
+  title: string;
+  description?: string;
+  hasPicture: boolean;
+  /** Hosts the live build's `<head>` loads scripts from (≤ 3). */
+  scriptHosts?: string[];
+  /** The live site's size (`SiteRecord.bytes`), build and publish time; absent while not published. */
+  bytes?: number;
+  compile?: string;
+  publishedAt?: string;
+  /** The approved build's compile id. */
+  approvedCompile: string;
+  pinnedAt: string;
+  pinnedBy: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  /** The artist name or homepage changed after the last approval. */
+  profileChanged?: true;
+  state: 'shown' | FeaturedState;
+  /** For a graced state: when the sweep unpins it unless that changes. */
+  unpinAt?: string;
+}
+
+/** `AdminSitesResponse.featured` (spec §13.16 Admin: the Featured works card). */
+export interface AdminFeatured {
+  /** The Featured page, `<A>/`. */
+  url: string;
+  /** `featuredMax(publish)`. */
+  max: number;
+  /** Whether the apex shows the page now (else it redirects, or answers 503 while it can't tell). */
+  live: boolean;
+  /** `unknown`: the apex answers 503 (the site storage or the ACL); `damaged`: `featured.json` is damaged. */
+  storage: 'ok' | 'unknown' | 'damaged';
+  /** Pins in state `changed`. */
+  waiting: number;
+  pins: AdminFeaturedPin[];
+}
+
+/**
+ * `POST /_/api/admin/users/<id>/sites/<project>/pin`: pin (at `at`, default last), approve the live build (`approve`;
+ * `at` moves it too; also the build already approved: the approval is renewed) or move (`at`). `build`: the compile id
+ * the admin saw, refused with `build-changed` when the live build differs. On a work that is not pinned, `approve`, or
+ * `at` without `build`, is refused with `pins-changed` (the page thought it pinned): Pin and Undo send `build`.
+ */
+export interface AdminPinRequest {
+  /** New pin: 1…n+1 (default n+1). Pinned: 1…n (absent: stays). */
+  at?: number;
+  /** On a pinned work: approve its live build (the admin page's Approve). A new pin always takes the live build. */
+  approve?: true;
+  build?: string;
 }
 
 /** `POST /_/api/admin/users/<id>/sites/<project>/unpublish`; `reason` ≤ 200 characters. */
@@ -236,6 +363,16 @@ export const PUBLISH_ERROR_CODES = [
   'refused-content', 'preview-link', 'changed', 'interrupted', 'outdated', 'cancelled', 'timeout', 'failed',
 ] as const;
 export type CloudPublishErrorCode = (typeof PUBLISH_ERROR_CODES)[number];
+
+/**
+ * *(featured, spec §13.16 API)* The `error.code`s Featured works add: `not-served` (a pin or an approval would not be
+ * shown), `build-changed` (the live build is not the one the admin saw), `feature-opt-out`, `too-many-pins`,
+ * `pins-changed` (the request was made for a pin that is gone — a Move or an Approve — or one that is there now — a
+ * Pin), `featured-unavailable` (`featured.json` is damaged). `not-published`, `bad-request`, `sites-unavailable` and
+ * `audit-failed` are shared.
+ */
+export const FEATURED_ERROR_CODES = ['not-served', 'build-changed', 'feature-opt-out', 'too-many-pins', 'pins-changed', 'featured-unavailable'] as const;
+export type CloudFeaturedErrorCode = (typeof FEATURED_ERROR_CODES)[number];
 
 /** `GET /_/api/me`. */
 export interface CloudMeResponse {
@@ -503,6 +640,11 @@ export const CLOUD_ROUTES = {
   adminSites: 'GET /_/api/admin/sites',
   adminUnpublishSite: 'POST /_/api/admin/users/<id>/sites/<project>/unpublish',
   adminPublishing: 'POST /_/api/admin/users/<id>/publishing',
+  /** *(featured, spec §13.16)* The artist profile (a user route) and the admin's pins; only while publishing is on. */
+  setArtist: 'POST /_/api/artist',
+  adminPinSite: 'POST /_/api/admin/users/<id>/sites/<project>/pin',
+  adminUnpinSite: 'POST /_/api/admin/users/<id>/sites/<project>/unpin',
+  adminSiteCardPicture: 'GET /_/api/admin/users/<id>/sites/<project>/card-picture',
   /**
    * *(M7, zip; spec §13.15)* Download .zip: the check, the mint (→ `CloudDownloadResponse`), the download itself (a
    * same-origin navigation answering `application/zip`, never fetched), and the upload of a New project's `.zip` (the
@@ -516,6 +658,9 @@ export const CLOUD_ROUTES = {
 
 /** The user routes of publishing (`publishRoutes.ts`: `auth: 'user'`, scope `gateway`); the admin ones are `admin*`. */
 export const PUBLISH_ROUTE_KEYS = ['publishSite', 'unpublishSite', 'setDefaultSite'] as const satisfies readonly (keyof typeof CLOUD_ROUTES)[];
+
+/** *(featured, spec §13.16)* The user route of Featured works (`featuredRoutes.ts`); the admin ones are `admin*`. */
+export const FEATURED_ROUTE_KEYS = ['setArtist'] as const satisfies readonly (keyof typeof CLOUD_ROUTES)[];
 
 // ---------------------------------------------------------------------------
 // *(M7, zip)* Project archives (spec §13.15) — `src/cloud/gateway/zipRoutes.ts`; the rules in zipRules.ts

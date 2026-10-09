@@ -34,6 +34,9 @@
  *
  * Any other path under `/_/dl/` → 302 `/_/download` (`no-store`). Without downloads none of these is a public file
  * (the caller's 404 page).
+ *
+ * *(featured, spec §13.16 Serving the apex)* The icons' answers are `FEATURED_ICON_ANSWERS` (frozen): the apex serves
+ * the same bytes and headers while it shows the Featured page (`featuredHost.ts`).
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -160,6 +163,23 @@ const ICON_SVG = Buffer.from(SITE_ICON_SVG, 'utf8');
 
 const PRIVATE_TEXT = { 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin', 'x-robots-tag': NOINDEX };
 const ICON = { 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin' };
+
+/** The icon paths, in the spec's order (a part of `PUBLIC_FILE_PATHS`). */
+export const FEATURED_ICON_PATHS = ['/favicon.svg', '/favicon.ico', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png'] as const;
+
+const icon = (type: string, body: Buffer, extra: Record<string, string> = {}): PublicAnswer => Object.freeze({ status: 200, headers: Object.freeze({ 'content-type': type, ...ICON, ...extra }), body });
+
+/**
+ * The halugraph mark's answers (the same for every deployment): the public host's, and *(featured, spec §13.16
+ * Serving the apex)* the apex's while it shows the Featured page — the same bytes and headers (the apex adds its HSTS).
+ * Frozen: shared by every answer.
+ */
+export const FEATURED_ICON_ANSWERS: ReadonlyMap<string, PublicAnswer> = new Map<string, PublicAnswer>([
+  ['/favicon.svg', icon('image/svg+xml', ICON_SVG, { 'content-security-policy': "default-src 'none'" })],
+  ['/favicon.ico', icon('image/x-icon', ICON_ICO)],
+  ['/apple-touch-icon.png', icon('image/png', ICON_TOUCH)],
+  ['/apple-touch-icon-precomposed.png', icon('image/png', ICON_TOUCH)],
+]);
 const OG = { 'content-type': 'image/png', 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin' };
 const DL_PREFIX = '/_/dl/';
 
@@ -194,14 +214,10 @@ export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'passw
   const base = o.publicUrl.replace(/\/+$/, '');
   const ogPath = o.og ? ogImagePath(o.og.x1.hash) : null;
   const text = (type: string, body: string): PublicAnswer => ({ status: 200, headers: { 'content-type': type, ...PRIVATE_TEXT }, body: Buffer.from(body, 'utf8') });
-  const icon = (type: string, body: Buffer, extra: Record<string, string> = {}): PublicAnswer => ({ status: 200, headers: { 'content-type': type, ...ICON, ...extra }, body });
   const byPath = new Map<string, PublicAnswer>([
     ['/robots.txt', text('text/plain; charset=utf-8', robotsTxt({ publicUrl: base, auth: o.auth }))],
     ['/sitemap.xml', text('application/xml; charset=utf-8', sitemapXml({ publicUrl: base, ogImageUrl: ogPath === null ? null : `${base}${ogPath}` }))],
-    ['/favicon.svg', icon('image/svg+xml', ICON_SVG, { 'content-security-policy': "default-src 'none'" })],
-    ['/favicon.ico', icon('image/x-icon', ICON_ICO)],
-    ['/apple-touch-icon.png', icon('image/png', ICON_TOUCH)],
-    ['/apple-touch-icon-precomposed.png', icon('image/png', ICON_TOUCH)],
+    ...FEATURED_ICON_ANSWERS,
     ...(o.downloads ? downloadAnswers(o.downloads) : []),
   ]);
   const og = new Map<string, PublicAnswer>();

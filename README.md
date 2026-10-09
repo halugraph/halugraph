@@ -79,11 +79,15 @@ agent replaces the compiler.
   `/<login>/<project>/`, previews on their own domain — or, for demos, **password sign-in** instead of GitHub
   (`auth: password`). **Publish** puts a finished build on the internet at `https://<login>.<publish domain>/<project>/`
   (on halugraph.com: `halugraph.cc`), with the artist's chosen default project at `https://<login>.<publish domain>/`;
-  published sites stay up while the workspace sleeps. **Download .zip** gives the artist the project with its history
+  published sites stay up while the workspace sleeps. Administrators can **pin** published works to the publish domain
+  itself (`https://halugraph.cc/`), the **Featured page**: the first work fills the screen and starts at once, the
+  others start one at a time. A republished work waits for an administrator's approval, and an artist can turn on
+  **Don't feature my works** (spec §13.16). **Download .zip** gives the artist the project with its history
   (no hooks, only its remotes and branch settings), and New project → Start from → **Upload a .zip** makes a new
   project from one, checked as hostile in the workspace (cloud only: locally the project is a folder of your own).
   "halugraph.com keeps no backups — Push or Download .zip is your backup." Try it locally with `npm run dev:cloud` (fake GitHub users alice
-  and bob, sites on `http://alice.hlgpub.localhost:<port>/`; add `-- --auth password` for passwords: alice /
+  and bob, sites on `http://alice.hlgpub.localhost:<port>/`, the Featured page on `http://hlgpub.localhost:<port>/` once
+  alice pins a work on the admin page; add `-- --auth password` for passwords: alice /
   alice-demo, bob / bob-demo); the design and its security model are in [spec §13](docs/spec.md).
 * **Learn** with the interactive tutorial (Help → Tutorial), the built-in user guide (Help →
   Documentation) and the shortcuts overview (Ctrl+/). Dark and light themes.

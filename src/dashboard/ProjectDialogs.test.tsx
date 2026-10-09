@@ -30,7 +30,9 @@ import {
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider, useToast } from './toast';
 import { zipSpan, zipWarningText } from '../shared/zipText';
-import { makeFakeCloud, makeMe, makeProject, makeTemplates, makeTestEnv, TEMPLATE_UNAVAILABLE, type FakeCloud } from './test/fakeCloud';
+import { FEATURED_TEXT } from '../shared/featured';
+import { SITE_TEXT } from './ProjectDialogs';
+import { FEATURED_URL, PUBLISH_DOMAIN, makeFakeCloud, makeMe, makeProject, makePublishedMe, makeSite, makeTemplates, makeTestEnv, syncProjectSites, TEMPLATE_UNAVAILABLE, type FakeCloud } from './test/fakeCloud';
 
 function renderPage(fake: FakeCloud, extra: Partial<DashEnv> = {}) {
   const env = makeTestEnv(fake, extra);
@@ -838,5 +840,98 @@ describe('PreviewDialog — only you', () => {
     await user.click(within(confirm).getByRole('button', { name: 'Rotate' }));
     expect(fake.api.rotatePreview).toHaveBeenCalledWith('my-synth');
     await waitFor(() => expect(onRotated).toHaveBeenCalled());
+  });
+});
+
+/**
+ * *(featured, spec §13.16 UI: the dashboard)* The site dialog of a featured work, its unpublish confirmation and the trash
+ * dialog add `FEATURED_TEXT`'s sentences; `SITE_TEXT` stays the project page's `PUBLISH_TEXT` (src/ui/cloud/publish.test.ts).
+ */
+describe('SiteDialog, unpublish and trash of a featured work (spec §13.16)', () => {
+  const D = PUBLISH_DOMAIN;
+  const featuredMe = (featured: NonNullable<ReturnType<typeof makeSite>['featured']>) => {
+    const me = makePublishedMe();
+    me.publish!.sites[0].featured = featured;
+    me.publish!.sites.push(makeSite('ideas', { projectId: 'id-ideas' }));
+    syncProjectSites(me);
+    return me;
+  };
+  async function openSite(fake: FakeCloud, slug: string) {
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await user.click(within(row(slug)!).getByRole('button', { name: `More actions for ${slug}` }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Published site…' }));
+    return { user, dlg: await screen.findByRole('dialog', { name: `Published site of ${slug}` }) };
+  }
+
+  it('shown: "Featured at <d>: …", the hero sentence, the text-card reason and what republishing and unpublishing do', async () => {
+    const { dlg } = await openSite(makeFakeCloud({ me: featuredMe({ url: FEATURED_URL, hero: true, textCard: true }) }), 'my-synth');
+    const facts = within(dlg).getByTestId('site-featured');
+    expect(facts).toHaveTextContent(FEATURED_TEXT.siteFeatured(D));
+    expect(FEATURED_TEXT.siteFeatured(D)).toBe('Featured at halugraph.cc: an administrator pinned it to that page.');
+    expect(facts).toHaveTextContent(FEATURED_TEXT.siteHero);
+    expect(facts).toHaveTextContent(FEATURED_TEXT.siteTextCard);
+    expect(facts).toHaveTextContent(FEATURED_TEXT.siteRepublish(D));
+    expect(facts).not.toHaveTextContent(FEATURED_TEXT.siteWaiting(D));
+  });
+
+  it('not the hero, with a picture: neither of those two sentences', async () => {
+    const { dlg } = await openSite(makeFakeCloud({ me: featuredMe({ url: FEATURED_URL }) }), 'my-synth');
+    const facts = within(dlg).getByTestId('site-featured');
+    expect(facts).toHaveTextContent(FEATURED_TEXT.siteFeatured(D));
+    expect(facts).not.toHaveTextContent(FEATURED_TEXT.siteHero);
+    expect(facts).not.toHaveTextContent('text card');
+  });
+
+  it('waiting: "Your new build waits for an administrator before <d> shows it again." — and nothing about being shown', async () => {
+    const { dlg } = await openSite(makeFakeCloud({ me: featuredMe({ url: FEATURED_URL, waiting: true, textCard: true }) }), 'my-synth');
+    const facts = within(dlg).getByTestId('site-featured');
+    expect(facts).toHaveTextContent(FEATURED_TEXT.siteWaiting(D));
+    expect(facts).not.toHaveTextContent(FEATURED_TEXT.siteFeatured(D));
+    expect(facts).not.toHaveTextContent('text card');
+  });
+
+  it('a work that is not featured: no such facts', async () => {
+    const { dlg } = await openSite(makeFakeCloud({ me: featuredMe({ url: FEATURED_URL }) }), 'ideas');
+    expect(within(dlg).queryByTestId('site-featured')).toBeNull();
+    expect(dlg).not.toHaveTextContent(`off ${D}`);
+  });
+
+  it('the unpublish confirmation adds that it is taken off <d> for good; not for a work that is not featured', async () => {
+    const fake = makeFakeCloud({ me: featuredMe({ url: FEATURED_URL, waiting: true }) });
+    const { user, dlg } = await openSite(fake, 'my-synth');
+    await user.click(within(dlg).getByTestId('site-unpublish'));
+    const confirm = await screen.findByRole('dialog', { name: 'Unpublish my-synth?' });
+    expect(confirm).toHaveTextContent(`${SITE_TEXT.unpublish('https://alice.halugraph.cc/my-synth/')} ${FEATURED_TEXT.unpublish(D)}`);
+    expect(FEATURED_TEXT.unpublish(D)).toBe("It is also taken off halugraph.cc, and publishing again doesn't bring it back.");
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Unpublish my-synth?' })).toBeNull());
+    await user.click(within(dlg).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(within(row('ideas')!).getByRole('button', { name: 'More actions for ideas' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Published site…' }));
+    await user.click(within(await screen.findByRole('dialog', { name: 'Published site of ideas' })).getByTestId('site-unpublish'));
+    expect(await screen.findByRole('dialog', { name: 'Unpublish ideas?' })).not.toHaveTextContent(FEATURED_TEXT.unpublish(D));
+  });
+
+  it('the trash dialog of a featured work adds the same sentence; of another, not', async () => {
+    const user = userEvent.setup();
+    renderPage(makeFakeCloud({ me: featuredMe({ url: FEATURED_URL }) }));
+    await loaded();
+    await user.click(within(row('my-synth')!).getByRole('button', { name: 'More actions for my-synth' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Move to trash…' }));
+    const dlg = await screen.findByRole('dialog', { name: 'Move my-synth to the trash' });
+    expect(dlg).toHaveTextContent(`Its published site https://alice.halugraph.cc/my-synth/ is taken down. ${FEATURED_TEXT.unpublish(D)}`);
+    await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(within(row('ideas')!).getByRole('button', { name: 'More actions for ideas' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Move to trash…' }));
+    expect(await screen.findByRole('dialog', { name: 'Move ideas to the trash' })).not.toHaveTextContent(FEATURED_TEXT.unpublish(D));
+  });
+
+  it('SITE_TEXT holds none of the Featured works sentences (they are FEATURED_TEXT, shared with the project page)', () => {
+    const all = JSON.stringify(Object.values(SITE_TEXT).map((v) => (typeof v === 'function' ? (v as (...a: unknown[]) => string)('A', ['B'], 'C') : v)));
+    expect(all).not.toMatch(/administrator|Featured at|taken off/);
   });
 });

@@ -8,14 +8,26 @@
  * totals, `data_dir`'s free disk and inodes, the store's state (damaged → its fix); **Unpublish** (a reason, the
  * snapshot quarantined for 30 days) and **Block publishing** / **Unblock**. Published URLs are public, so they are links
  * (a new tab, `rel="noopener noreferrer"`) — still never a link into a user's dashboard or project.
+ *
+ * *(featured, spec §13.16 UI: Admin)* While the gateway sends `sites.featured`: the **Featured works** card
+ * (`FeaturedCard.tsx`) under Published sites; each Published sites row gets a pin toggle first (`admin-site-pin`: Pin
+ * sends the live build it shows, Unpin; named for what it does, no `aria-pressed`; a refused Pin is `aria-disabled`,
+ * still focusable, its reason the tooltip and the description), the card's title and the owner's shown name; the
+ * **Unpublish** and **Block** confirmations name the pins they remove (`FEATURED_TEXT.adminPinned`; Block lists every
+ * pin of the user). An Unpin asks nothing: a toast offers **Undo** (`UndoSnackbar`), which pins the work again at its
+ * former position — at most the end of the list — with the build it had approved (`{at, build}`), so Undo never
+ * approves a new build; afterwards the focus goes back where the Unpin was (the toggle, or the card's pin).
+ * One pin request at a time for the toggles and the card (`pinBusy`); the second click of a double click does nothing —
+ * else a double click on Unpin would Pin the live, unapproved build (R4-2).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Alert,
   Box,
   Button,
   Chip,
   CircularProgress,
+  IconButton,
   LinearProgress,
   Link,
   Stack,
@@ -30,10 +42,14 @@ import {
   Typography,
 } from '@mui/material';
 import Refresh from '@mui/icons-material/Refresh';
-import type { AdminOverviewResponse, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
+import PushPinFilled from '@mui/icons-material/PushPin';
+import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
+import type { AdminFeatured, AdminFeaturedPin, AdminOverviewResponse, AdminPinRequest, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
+import { FEATURED_TEXT } from '../shared/featured';
 import { CloudApiError } from './api';
 import { ConfirmDialog, Header, Section, UsageBar } from './components';
 import { useDashEnv } from './env';
+import { FEATURED_CARD_TEXT, FeaturedCard, REFUSED_SX, UndoSnackbar, featuredDomain, pinKey, pinRefusal, repeatedClick, type FocusRequest, type PinTarget, type UndoOffer } from './FeaturedCard';
 import { formatBytes, formatCount, formatDateTime, formatRelative, safeSiteUrl, siteAddressText, workspaceStatusLabel } from './format';
 import { DASH_LABELS } from './labels';
 import { errorText, useToast } from './toast';
@@ -214,20 +230,68 @@ function siteStateText(r: AdminSiteRow): string {
   return r.state === 'quarantined' ? ADMIN_SITES_TEXT.quarantined(r.quarantinedUntil ? dateOf(r.quarantinedUntil) : '?') : ADMIN_SITES_TEXT.state[r.state];
 }
 
+/**
+ * *(featured)* A Published sites row's pin button: **Unpin** while pinned; else **Pin**, or — refused — off but focusable
+ * (`aria-disabled`) with the refusal as its tooltip and description (R4-9). Named for what it does, so no `aria-pressed`
+ * (a toggle's name must not change with its state). One element for both, so the focus stays on it (R4-4); the second
+ * click of a double click does nothing (R4-2).
+ */
+function PinToggle({ row: r, featured, onPin, onUnpin }: { row: AdminSiteRow; featured: AdminFeatured; onPin: (r: AdminSiteRow) => void; onUnpin: (r: AdminSiteRow) => void }) {
+  const why = useId();
+  const pinned = r.featured !== undefined;
+  const refusal = pinned ? null : pinRefusal(r, featured);
+  const off = refusal !== null;
+  const label = `${pinned ? DASH_LABELS.unpin : DASH_LABELS.pin} ${r.login}/${r.slug}`;
+  return (
+    <>
+      <Tooltip title={refusal ?? label}>
+        <IconButton
+          size="small"
+          color={pinned ? 'primary' : 'default'}
+          data-testid="admin-site-pin"
+          aria-label={label}
+          aria-disabled={off || undefined}
+          aria-describedby={off ? why : undefined}
+          disableRipple={off}
+          sx={off ? REFUSED_SX : undefined}
+          onClick={(e) => {
+            if (off || repeatedClick(e)) return;
+            if (pinned) onUnpin(r);
+            else onPin(r);
+          }}
+        >
+          {pinned ? <PushPinFilled fontSize="small" /> : <PushPinOutlined fontSize="small" />}
+        </IconButton>
+      </Tooltip>
+      {off ? (
+        <span id={why} hidden>
+          {refusal}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 function SitesCard({
   data,
   now,
   onUnpublish,
   onBlock,
   onUnblock,
+  onPin,
+  onUnpin,
 }: {
   data: AdminSitesResponse;
   now: number;
   onUnpublish: (r: AdminSiteRow) => void;
   onBlock: (r: AdminSiteRow) => void;
   onUnblock: (b: AdminSiteBlock) => void;
+  /** *(featured)* The row's pin toggle (only while the gateway sends `featured`). */
+  onPin: (r: AdminSiteRow) => void;
+  onUnpin: (r: AdminSiteRow) => void;
 }) {
   const blocked = new Set(data.blocks.map((b) => b.userId));
+  const featured = data.featured;
   return (
     <Section title={DASH_LABELS.publishedSites} subtitle={`${data.sites.length}`} testId="admin-sites">
       {data.storage === 'damaged' ? (
@@ -247,9 +311,12 @@ function SitesCard({
         </Typography>
       ) : (
         <TableContainer sx={{ mx: -2, width: 'auto', overflowX: 'auto' }}>
-          <Table size="small" aria-label="Published sites" sx={{ minWidth: 900 }}>
+          <Table size="small" aria-label="Published sites" sx={{ minWidth: featured ? 1100 : 900 }}>
             <TableHead>
               <TableRow>
+                {featured ? (
+                  <TableCell sx={{ ...head, width: 44 }}>{DASH_LABELS.pin}</TableCell>
+                ) : null}
                 <TableCell sx={head}>Site</TableCell>
                 <TableCell sx={head}>Owner</TableCell>
                 <TableCell sx={head} align="right">
@@ -271,7 +338,13 @@ function SitesCard({
                 const url = safeSiteUrl(r.url);
                 return (
                   <TableRow key={`${r.userId}-${r.projectId}-${r.state}`} data-testid="admin-site" data-slug={r.slug} data-login={r.login}>
+                    {featured ? <TableCell sx={{ ...cell, px: 0.5 }}>{r.state !== 'quarantined' ? <PinToggle row={r} featured={featured} onPin={onPin} onUnpin={onUnpin} /> : null}</TableCell> : null}
                     <TableCell sx={{ ...cell, maxWidth: 320 }}>
+                      {r.title ? (
+                        <Typography sx={{ fontSize: 13, fontWeight: 600, overflowWrap: 'anywhere' }}>
+                          <bdi>{r.title}</bdi>
+                        </Typography>
+                      ) : null}
                       {url ? (
                         <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" sx={{ fontFamily: 'monospace', fontSize: 12.5, overflowWrap: 'anywhere' }}>
                           {siteAddressText(url)}
@@ -283,15 +356,20 @@ function SitesCard({
                         build {r.compile}
                       </Typography>
                     </TableCell>
-                    <TableCell sx={cell}>
+                    <TableCell sx={{ ...cell, maxWidth: 220 }}>
                       <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{r.login}</Typography>
+                      {r.artist && r.artist.toLowerCase() !== r.login.toLowerCase() ? (
+                        <Typography sx={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                          <bdi>{r.artist}</bdi>
+                        </Typography>
+                      ) : null}
                       {r.previousLogin ? (
                         <Typography color="text.secondary" sx={{ fontSize: 11.5 }}>
                           {ADMIN_SITES_TEXT.was(r.previousLogin)}
                         </Typography>
                       ) : null}
                     </TableCell>
-                    <TableCell sx={cell} align="right">
+                    <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }} align="right">
                       {formatBytes(r.bytes)}
                     </TableCell>
                     <TableCell sx={cell} align="right">
@@ -422,6 +500,33 @@ function AuditCard({ entries, hasMore, loading, onMore, onRefresh, now }: { entr
 
 type Pending = { kind: 'stop' | 'end'; user: AdminUserRow } | { kind: 'unpublish' | 'block'; site: AdminSiteRow } | null;
 
+/** *(featured)* What an Unpin removed, for its Undo: the former position and the build it had approved. */
+type Unpinned = PinTarget & { position: number; approvedCompile: string };
+
+/** The focus is lost: on the body (its element was removed or turned off), or nowhere. */
+const focusLost = () => !document.activeElement || document.activeElement === document.body;
+
+/**
+ * *(featured, spec §13.16)* The pins an admin Unpublish (one work) or Block (every work of the user) removes, as the
+ * confirmation names them: "Pinned at place N on <d> — this unpins it; …" (N = the pin's position, the number the
+ * Featured works card shows).
+ */
+function PinnedSentences({ data, site, all }: { data: AdminSitesResponse | null; site: AdminSiteRow; all: boolean }) {
+  const f = data?.featured;
+  if (!f) return null;
+  const d = featuredDomain(f);
+  const rows = all ? data.sites.filter((r) => r.userId === site.userId && r.featured !== undefined) : site.featured !== undefined ? [site] : [];
+  if (rows.length === 0) return null;
+  if (!all) return <Typography sx={{ fontSize: 13, mb: 1.5 }}>{FEATURED_TEXT.adminPinned(site.featured!, d)}</Typography>;
+  return (
+    <Box component="ul" data-testid="admin-confirm-pins" sx={{ m: 0, mb: 1.5, pl: 2.5, fontSize: 13 }}>
+      {rows.map((r) => (
+        <li key={r.projectId}>{`${r.slug}: ${FEATURED_TEXT.adminPinned(r.featured!, d)}`}</li>
+      ))}
+    </Box>
+  );
+}
+
 export function AdminPage() {
   const env = useDashEnv();
   const { api } = env;
@@ -439,6 +544,16 @@ export function AdminPage() {
   const [sites, setSites] = useState<AdminSitesResponse | null>(null);
   const [sitesOff, setSitesOff] = useState(false);
   const [sitesError, setSitesError] = useState<string | null>(null);
+  /** *(featured)* The toast with Undo after an Unpin. */
+  const [undo, setUndo] = useState<UndoOffer | null>(null);
+  const undoKey = useRef(0);
+  /** *(featured)* One pin request at a time, from the card or the Published sites toggles. */
+  const pinBusy = useRef(false);
+  /** *(featured)* After Undo: the card focuses the pin's Unpin again. */
+  const [pinFocus, setPinFocus] = useState<FocusRequest | null>(null);
+  const focusSeq = useRef(0);
+  const sitesNow = useRef<AdminSitesResponse | null>(null);
+  sitesNow.current = sites;
   const alive = useRef(true);
 
   useEffect(() => {
@@ -537,6 +652,55 @@ export function AdminPage() {
   };
   const siteName = (r: AdminSiteRow) => safeSiteUrl(r.url) ?? `${r.login}/${r.slug}`;
 
+  /** *(featured)* One pin request at a time: a click meanwhile does nothing. */
+  const pinOnce = async (fn: () => Promise<void>) => {
+    if (pinBusy.current) return;
+    pinBusy.current = true;
+    try {
+      await fn();
+    } finally {
+      pinBusy.current = false;
+    }
+  };
+
+  /** *(featured)* Pin, approve or move a work (`{at}`, `{approve: true, build}`, `{build}`); the answer is the new list. */
+  const pinWork = (t: PinTarget, req: AdminPinRequest, done: string) =>
+    pinOnce(() => siteAction(() => api.adminPinSite(t.userId, t.projectId, req), done, `Could not change the pin of ${t.login}/${t.slug}`));
+
+  /**
+   * *(featured)* Unpin asks nothing; its toast offers Undo: the former position (at most the end) and the approved build.
+   * After Undo the focus goes back to where the Unpin was: the row's toggle, else the card's pin (its Unpin).
+   */
+  const unpinWork = (t: Unpinned) =>
+    pinOnce(async () => {
+      const origin = document.activeElement;
+      try {
+        const s = await api.adminUnpinSite(t.userId, t.projectId);
+        if (alive.current) setSites(s);
+        setUndo({
+          key: ++undoKey.current,
+          message: FEATURED_CARD_TEXT.unpinned(t.login, t.slug),
+          run: () => {
+            const n = sitesNow.current?.featured?.pins.length ?? 0;
+            const at = Math.max(1, Math.min(t.position, n + 1));
+            const from = document.activeElement; // Undo itself
+            void pinWork(t, { at, build: t.approvedCompile }, FEATURED_CARD_TEXT.pinnedAgain(t.login, t.slug)).then(() => {
+              if (!alive.current || !(focusLost() || document.activeElement === from)) return;
+              if (origin instanceof HTMLElement && origin.isConnected && origin !== document.body) origin.focus();
+              else setPinFocus({ pin: pinKey(t), action: 'unpin', from, seq: ++focusSeq.current });
+            });
+          },
+        });
+      } catch (e) {
+        fail(e, `Could not unpin ${t.login}/${t.slug}`);
+      }
+    });
+  const unpinPin = (p: AdminFeaturedPin) => unpinWork({ userId: p.userId, projectId: p.projectId, login: p.login, slug: p.slug, position: p.position, approvedCompile: p.approvedCompile });
+  const unpinRow = (r: AdminSiteRow) => {
+    const p = sites?.featured?.pins.find((x) => x.userId === r.userId && x.projectId === r.projectId);
+    return unpinWork({ userId: r.userId, projectId: r.projectId, login: r.login, slug: r.slug, position: p?.position ?? r.featured ?? 1, approvedCompile: p?.approvedCompile ?? r.compile });
+  };
+
   const signOut = async () => {
     try {
       await api.logout();
@@ -599,6 +763,8 @@ export function AdminPage() {
                   setPending({ kind: 'block', site: r });
                 }}
                 onUnblock={(b) => void siteAction(() => api.adminPublishing(b.userId, false), `Unblocked ${b.login}`, `Could not unblock ${b.login}`)}
+                onPin={(r) => void pinWork(r, { build: r.compile }, FEATURED_CARD_TEXT.pinned(r.login, r.slug))}
+                onUnpin={(r) => void unpinRow(r)}
               />
             ) : sitesError && !sitesOff ? (
               <Alert
@@ -612,6 +778,7 @@ export function AdminPage() {
                 Could not load the published sites: {sitesError}
               </Alert>
             ) : null}
+            {sites?.featured && !sitesOff ? <FeaturedCard featured={sites.featured} sites={sites.sites} now={now} publicHost={env.location.host} onPin={pinWork} onUnpin={unpinPin} focusRequest={pinFocus} /> : null}
             <AuditCard entries={audit} hasMore={next !== undefined} loading={auditLoading} onMore={() => void loadAudit(next)} onRefresh={() => void loadAudit()} now={now} />
             <Typography color="text.secondary" sx={{ fontSize: 12 }}>
               Retire, grow, shrink and rebind are done on the host with <code>halugraph-cloud</code> (see the operator runbook).
@@ -671,6 +838,7 @@ export function AdminPage() {
         }}
       >
         <Typography sx={{ fontSize: 13, mb: 1.5 }}>{ADMIN_SITES_TEXT.unpublish}</Typography>
+        {pending?.kind === 'unpublish' ? <PinnedSentences data={sites} site={pending.site} all={false} /> : null}
         <TextField
           label={ADMIN_SITES_TEXT.reason}
           value={reason}
@@ -693,6 +861,7 @@ export function AdminPage() {
         }}
       >
         <Typography sx={{ fontSize: 13, mb: 1.5 }}>{ADMIN_SITES_TEXT.block}</Typography>
+        {pending?.kind === 'block' ? <PinnedSentences data={sites} site={pending.site} all /> : null}
         <TextField
           label={ADMIN_SITES_TEXT.reason}
           value={reason}
@@ -702,6 +871,7 @@ export function AdminPage() {
           slotProps={{ htmlInput: { 'aria-label': ADMIN_SITES_TEXT.reason, maxLength: 200 } }}
         />
       </ConfirmDialog>
+      <UndoSnackbar offer={undo} onClose={() => setUndo(null)} />
     </Box>
   );
 }

@@ -28,6 +28,12 @@
  *   `uploadUrl` and the raw `PUT` (variants `upload-small`: a 1 MB limit, `upload-hold`: the upload never answers,
  *   `upload-unpack`, `upload-warn`: done with warnings — in the dialog, and after Hide in the Projects card —,
  *   `upload-fail`: a refusal in the gateway's words).
+ *   *(featured, spec §13.16)* `me.publish.artist` and `POST /_/api/artist` (the shared rules of src/shared/featured.ts);
+ *   the variant `featured` pins neon-synth (the hero, a text card) and has drum-machine published and waiting for
+ *   approval; the admin's Published sites carry titles and shown names, and `featured` a Featured works card (bob's
+ *   30 MB hero loading scripts from CDNs, three more shown, carol-sound's work whose owner lost access, gina's waiting
+ *   for approval; unpinned: hank, who opted out, and ivy) with the pin / unpin routes and the card pictures
+ *   (`card-picture`, PNGs made here); `featured-unknown` / `featured-damaged` show the card's other states.
  *   *(installers, spec §13.14 Downloads)* The mock also serves the gateway's own pages from src/cloud/gateway/pages.ts
  *   under their headers: the landing page `/` (scenes `landing`: without downloads, as today; `landing-downloads`:
  *   with them) and `/_/download` (`download-page`); the variants `downloads` / `password-downloads` put the gateway's
@@ -45,6 +51,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import { register } from 'tsx/esm/api';
 import { chromium } from '@playwright/test';
 
@@ -59,6 +66,8 @@ const { downloadsDataBlock } = await import(join(REPO, 'src', 'cloud', 'gateway'
 const { injectAfterCharset } = await import(join(REPO, 'src', 'cloud', 'gateway', 'uiStatic.ts'));
 const { FAVICON_ICO_BASE64, SITE_ICON_SVG } = await import(join(REPO, 'src', 'cloud', 'gateway', 'siteIconData.ts'));
 const { MACOS_PREVIEW } = await import(join(REPO, 'src', 'shared', 'desktop.ts'));
+// (featured) the artist profile's rules, as the gateway applies them
+const { FEATURED_REFUSAL_TEXT, artistNameProblem, homepageProblem, normalizeArtistName, normalizeHomepage } = await import(join(REPO, 'src', 'shared', 'featured.ts'));
 
 const USAGE = `usage: node scripts/screenshots-cloud.mjs <outDir> [--theme dark|light|both] [--size 1440x900,390x844]
                                          [--dash-dir <built dashboard>] [--only <regex>]`;
@@ -231,22 +240,75 @@ function fixture(variant) {
       site('neon-synth', { isDefault: true, skipped: 3, shadowed: ['ideas-board'] }),
       site('old-demo', { projectId: 'p-gone', url: undefined, notServed: 'project-gone', compile: '20260920-080000', publishedAt: iso(86_400_000 * 12), bytes: 3.1 * MB, files: 14 }),
     ],
+    // (featured, spec §13.16) no artist name yet: the GitHub name is shown
+    artist: { shownName: 'Alice Moreau', noFeature: false },
   };
+  if (variant === 'featured') {
+    // neon-synth: the hero, shown as a text card; drum-machine: published and republished since (waiting)
+    me.publish.sites[0].featured = { url: 'https://halugraph.cc/', hero: true, textCard: true };
+    me.publish.sites.push(site('drum-machine', { compile: '20261002-111500', bytes: 31.4 * MB, files: 212, featured: { url: 'https://halugraph.cc/', waiting: true } }));
+  }
+  const served = (userId, login, projectId, slug, extra = {}) => ({ userId, login, projectId, slug, url: `https://${login}.halugraph.cc/${slug}/`, compile: '20261001-181500', publishedAt: iso(86_400_000), bytes: 6.2 * MB, files: 41, isDefault: false, state: 'served', ...extra });
   const adminSites = {
     sites: [
-      { userId: 1001, login: 'alice', projectId: 'p-neon-synth', slug: 'neon-synth', url: 'https://alice.halugraph.cc/neon-synth/', compile: '20261002-101500', publishedAt: iso(3_600_000 * 2), bytes: 14.2 * MB, files: 96, isDefault: true, state: 'served' },
-      { userId: 1002, login: 'bob', projectId: 'b0b000000001', slug: 'drum-kit', url: 'https://bob.halugraph.cc/drum-kit/', compile: '20260930-090000', publishedAt: iso(86_400_000 * 2), bytes: 48 * MB, files: 310, isDefault: false, state: 'served', previousLogin: 'bobby' },
-      { userId: 1002, login: 'bob', projectId: 'b0b000000002', slug: 'old-demo', compile: '20260901-090000', publishedAt: iso(86_400_000 * 31), bytes: 2 * MB, files: 9, isDefault: false, state: 'project-gone' },
+      { userId: 1001, login: 'alice', projectId: 'p-neon-synth', slug: 'neon-synth', url: 'https://alice.halugraph.cc/neon-synth/', compile: '20261002-101500', publishedAt: iso(3_600_000 * 2), bytes: 14.2 * MB, files: 96, isDefault: true, state: 'served', title: 'Neon synth ✨', artist: 'Alice Moreau', hasPicture: true },
+      { userId: 1002, login: 'bob', projectId: 'b0b000000001', slug: 'drum-kit', url: 'https://bob.halugraph.cc/drum-kit/', compile: '20260930-090000', publishedAt: iso(86_400_000 * 2), bytes: 30 * MB, files: 310, isDefault: false, state: 'served', previousLogin: 'bobby', title: 'Drum kit — sixteen steps', artist: 'Bob Ferreira', hasPicture: true },
+      { userId: 1002, login: 'bob', projectId: 'b0b000000002', slug: 'old-demo', compile: '20260901-090000', publishedAt: iso(86_400_000 * 31), bytes: 2 * MB, files: 9, isDefault: false, state: 'project-gone', artist: 'Bob Ferreira' },
       { userId: 1003, login: 'carol-sound', projectId: 'ca7000000001', slug: 'free-prizes', compile: '20260929-120000', publishedAt: iso(86_400_000 * 3), bytes: 1 * MB, files: 3, isDefault: true, state: 'quarantined', quarantinedUntil: iso(-86_400_000 * 27) },
+      { userId: 1003, login: 'carol-sound', projectId: 'ca7000000002', slug: 'granular', compile: '20260928-140000', publishedAt: iso(86_400_000 * 4), bytes: 8.4 * MB, files: 52, isDefault: false, state: 'access', title: 'Granular clouds', artist: 'Carol', hasPicture: true },
       { userId: 1004, login: 'dave', projectId: 'da7e00000001', slug: 'landing', compile: '20260925-100000', publishedAt: iso(86_400_000 * 7), bytes: 5 * MB, files: 20, isDefault: false, state: 'blocked' },
+      served(1005, 'erin', 'e41000000001', 'tiles', { title: 'Tiles that listen', artist: 'Erin Okafor', bytes: 2.1 * MB }),
+      served(1006, 'frank', 'f4a000000001', 'noise-garden', { title: 'Noise garden', artist: 'Frank', hasPicture: true, bytes: 11.8 * MB }),
+      served(1007, 'gina', '91aa00000001', 'bloom', { title: 'Bloom', artist: 'Gina Park', hasPicture: true, compile: '20261002-091000', publishedAt: iso(3_600_000 * 3) }),
+      served(1008, 'hank', 'ba4c00000001', 'quiet-room', { title: 'Quiet room', artist: 'Hank', noFeature: true }),
+      served(1009, 'ivy', '1e1000000001', 'aurora', { title: 'Aurora over the fjord', artist: 'Ivy Lund', hasPicture: true }),
     ],
     blocks: [{ userId: 1004, login: 'dave', by: 'alice', at: iso(86_400_000 * 2), reason: 'phishing reports from two visitors' }],
-    totalBytes: 70.2 * MB,
+    totalBytes: 0,
     quarantinedBytes: 1 * MB,
     diskFreeBytes: 812 * GB,
     diskFreeInodes: 48_213_771,
     storage: 'ok',
   };
+  adminSites.totalBytes = adminSites.sites.filter((r) => r.state !== 'quarantined').reduce((n, r) => n + r.bytes, 0);
+  // (featured, spec §13.16) the Featured works card: a 30 MB hero that loads scripts from CDNs, three more shown, a pin
+  // whose owner lost access (unpinned in 6 minutes unless that changes), one waiting for approval
+  const pinOf = (r, extra = {}) => ({
+    position: 0,
+    userId: r.userId,
+    login: r.login,
+    projectId: r.projectId,
+    slug: r.slug,
+    ...(r.state === 'served' ? { url: r.url, bytes: r.bytes, compile: r.compile, publishedAt: r.publishedAt } : {}),
+    artist: r.artist ?? r.login,
+    title: r.title ?? r.slug,
+    hasPicture: r.hasPicture === true,
+    approvedCompile: r.compile,
+    pinnedAt: iso(86_400_000 * 2),
+    pinnedBy: 'alice',
+    state: 'shown',
+    ...extra,
+  });
+  const row = (slug) => adminSites.sites.find((r) => r.slug === slug);
+  adminSites.featured = {
+    url: 'https://halugraph.cc/',
+    max: 50,
+    live: true,
+    storage: variant === 'featured-unknown' ? 'unknown' : variant === 'featured-damaged' ? 'damaged' : 'ok',
+    waiting: 0,
+    pins:
+      variant === 'featured-damaged'
+        ? []
+        : [
+            pinOf(row('drum-kit'), { homepage: 'https://bob-beats.example/works', scriptHosts: ['cdn.jsdelivr.net', 'unpkg.com'], approvedAt: iso(86_400_000), approvedBy: 'alice' }),
+            pinOf(row('neon-synth'), { approvedAt: iso(3_600_000), approvedBy: 'bob', pinnedBy: 'halugraph-cloud (host)' }),
+            pinOf(row('tiles'), { description: 'Tap the floor tiles: each one is a note, and the room remembers the tune.' }),
+            pinOf(row('noise-garden'), { profileChanged: true, approvedAt: iso(86_400_000 * 2), approvedBy: 'alice' }),
+            pinOf(row('granular'), { state: 'access', unpinAt: iso(-6 * 60_000) }),
+            pinOf(row('bloom'), { state: 'changed', approvedCompile: '20260929-160000', approvedAt: iso(86_400_000 * 3), approvedBy: 'alice' }),
+          ],
+  };
+  syncFeatured(adminSites);
   if (variant === 'publish-problem') {
     me.publish.problem = { code: 'blocked', text: 'The administrator turned publishing off for your account. Your published sites are offline.' };
     for (const x of me.publish.sites) {
@@ -270,6 +332,79 @@ function fixture(variant) {
   if (variant === 'zip-slow') me.workspace = { status: 'stopped', since: iso(3_600_000), reason: 'idle' };
   const downloads = variant === 'downloads' || variant === 'password-downloads';
   return { me, sessions, repos, overview, audit, adminSites, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail', variant, downloads };
+}
+
+/** (featured) Positions, places, the waiting count, `live` and each row's `featured`, as the gateway computes them. */
+function syncFeatured(all) {
+  const f = all.featured;
+  for (const r of all.sites) delete r.featured;
+  if (!f) return;
+  let place = 0;
+  f.pins.forEach((pin, i) => {
+    pin.position = i + 1;
+    delete pin.place;
+    if (pin.state === 'shown' && place < f.max) pin.place = ++place;
+    const r = all.sites.find((x) => x.userId === pin.userId && x.projectId === pin.projectId && x.state !== 'quarantined');
+    if (r) r.featured = pin.position;
+  });
+  f.waiting = f.pins.filter((x) => x.state === 'changed').length;
+  f.live = f.storage === 'ok' && place > 0;
+}
+
+/** (featured) A 320×180 PNG with a diagonal gradient and soft rings, its colours seeded by `seed`: a card picture. */
+function cardPng(seed) {
+  let h = 2166136261;
+  for (const c of seed) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  const W = 320;
+  const H = 180;
+  const hue = (h % 360) / 360;
+  const rgb = (hh, s, l) => {
+    const f = (n) => {
+      const k = (n + hh * 12) % 12;
+      const a = s * Math.min(l, 1 - l);
+      return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+    };
+    return [f(0), f(8), f(4)];
+  };
+  const a = rgb(hue, 0.65, 0.32);
+  const b = rgb((hue + 0.18) % 1, 0.7, 0.55);
+  const cx = 60 + (h % 200);
+  const cy = 40 + ((h >> 8) % 100);
+  const raw = Buffer.alloc((W * 3 + 1) * H);
+  for (let y = 0; y < H; y++) {
+    raw[y * (W * 3 + 1)] = 0;
+    for (let x = 0; x < W; x++) {
+      const t = (x / W + y / H) / 2;
+      const d = Math.hypot(x - cx, y - cy);
+      const ring = Math.max(0, 1 - Math.abs((d % 34) - 17) / 6) * (d < 150 ? 0.35 : 0);
+      const o = y * (W * 3 + 1) + 1 + x * 3;
+      for (let c = 0; c < 3; c++) raw[o + c] = Math.min(255, Math.round(a[c] * (1 - t) + b[c] * t + ring * 120));
+    }
+  }
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const x of buf) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, sum]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0);
+  ihdr.writeUInt32BE(H, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
 /** Each project's `site` from `me.publish.sites` (by project id; the address follows the slug), and the bytes used. */
@@ -445,12 +580,69 @@ function startMock(dashDir) {
       return json(res, 200, { publish: pub });
     }
     if (method === 'GET' && path === '/_/api/admin/sites') return json(res, 200, s.adminSites);
+    // (featured, spec §13.16) the artist profile, the pins, the card pictures
+    if (method === 'POST' && path === '/_/api/artist') {
+      const pub = s.me.publish;
+      if (!pub) return json(res, 404, { error: 'not found' });
+      const artist = { ...pub.artist };
+      for (const [key, problemOf, normalize] of [['artistName', artistNameProblem, normalizeArtistName], ['homepage', homepageProblem, normalizeHomepage]]) {
+        if (!(key in body)) continue;
+        if (body[key] === null || String(body[key]).trim() === '') delete artist[key];
+        else {
+          const problem = problemOf(body[key]);
+          if (problem) return json(res, 400, { error: `that ${key === 'homepage' ? 'homepage' : 'artist name'} cannot be used`, hint: problem, code: 'bad-request' });
+          artist[key] = normalize(body[key]);
+        }
+      }
+      if (typeof body.noFeature === 'boolean') {
+        artist.noFeature = body.noFeature;
+        if (body.noFeature) for (const x of pub.sites) delete x.featured;
+      }
+      artist.shownName = artist.artistName ?? s.me.user.name ?? s.me.user.login;
+      pub.artist = artist;
+      syncSites(s.me);
+      return json(res, 200, { publish: pub });
+    }
+    if ((m = /^\/_\/api\/admin\/users\/(\d+)\/sites\/([^/]+)\/card-picture$/.exec(path))) {
+      const r = s.adminSites.sites.find((x) => x.userId === Number(m[1]) && x.projectId === m[2]);
+      if (!r || !r.hasPicture) return json(res, 404, { error: 'no picture' });
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'cross-origin-resource-policy': 'same-origin', 'content-security-policy': "default-src 'none'; sandbox", 'x-content-type-options': 'nosniff' });
+      return res.end(cardPng(r.projectId));
+    }
+    if (method === 'POST' && (m = /^\/_\/api\/admin\/users\/(\d+)\/sites\/([^/]+)\/(pin|unpin)$/.exec(path))) {
+      const f = s.adminSites.featured;
+      const userId = Number(m[1]);
+      const pinned = f.pins.find((x) => x.userId === userId && x.projectId === m[2]);
+      const r = s.adminSites.sites.find((x) => x.userId === userId && x.projectId === m[2] && x.state !== 'quarantined');
+      if (m[3] === 'unpin') f.pins = f.pins.filter((x) => x !== pinned);
+      else if (!pinned) {
+        if (!r) return json(res, 404, { error: 'that user has no site of that project', code: 'not-published' });
+        if (r.noFeature) return json(res, 409, { error: FEATURED_REFUSAL_TEXT.optedOut(r.login), code: 'feature-opt-out' });
+        if (body.build !== undefined && body.build !== r.compile) return json(res, 409, { error: FEATURED_REFUSAL_TEXT.buildChanged(r.login, r.slug), code: 'build-changed' });
+        f.pins.splice((body.at ?? f.pins.length + 1) - 1, 0, { position: 0, userId, login: r.login, projectId: r.projectId, slug: r.slug, url: r.url, artist: r.artist ?? r.login, title: r.title ?? r.slug, hasPicture: r.hasPicture === true, bytes: r.bytes, compile: r.compile, publishedAt: r.publishedAt, approvedCompile: r.compile, pinnedAt: new Date().toISOString(), pinnedBy: 'alice', state: 'shown' });
+      } else {
+        // (D1) approving the build the pin holds renews the approval and clears "Artist profile changed since approved"
+        if (body.approve) {
+          if (body.build !== undefined && body.build !== r?.compile) return json(res, 409, { error: FEATURED_REFUSAL_TEXT.buildChanged(pinned.login, pinned.slug), code: 'build-changed' });
+          Object.assign(pinned, { compile: r?.compile ?? pinned.compile, approvedCompile: r?.compile ?? pinned.compile, approvedAt: new Date().toISOString(), approvedBy: 'alice', state: 'shown' });
+          delete pinned.profileChanged;
+        }
+        if (body.at !== undefined) {
+          f.pins = f.pins.filter((x) => x !== pinned);
+          f.pins.splice(body.at - 1, 0, pinned);
+        }
+      }
+      syncFeatured(s.adminSites);
+      return json(res, 200, s.adminSites);
+    }
     if (method === 'POST' && (m = /^\/_\/api\/admin\/users\/(\d+)\/sites\/([^/]+)\/unpublish$/.exec(path))) {
       const row = s.adminSites.sites.find((x) => x.userId === Number(m[1]) && x.projectId === m[2] && x.state !== 'quarantined');
       if (!row) return json(res, 404, { error: 'no such site', code: 'not-published' });
       Object.assign(row, { state: 'quarantined', quarantinedUntil: iso(-86_400_000 * 30) });
       delete row.url;
       s.adminSites.quarantinedBytes += row.bytes;
+      s.adminSites.featured.pins = s.adminSites.featured.pins.filter((x) => !(x.userId === row.userId && x.projectId === row.projectId));
+      syncFeatured(s.adminSites);
       return json(res, 200, s.adminSites);
     }
     if (method === 'POST' && (m = /^\/_\/api\/admin\/users\/(\d+)\/publishing$/.exec(path))) {
@@ -468,6 +660,8 @@ function startMock(dashDir) {
           row.url = `https://${row.login}.halugraph.cc/${row.slug}/`;
         }
       }
+      if (body.blocked) s.adminSites.featured.pins = s.adminSites.featured.pins.filter((x) => x.userId !== userId);
+      syncFeatured(s.adminSites);
       return json(res, 200, s.adminSites);
     }
     if (method === 'GET' && (m = /^\/_\/api\/operations\/([^/]+)$/.exec(path))) {
@@ -626,6 +820,13 @@ async function openZip(p, slug = 'neon-synth') {
   const dlg = p.getByTestId('zip-download-dialog');
   await dlg.waitFor();
   return dlg;
+}
+/** (featured) The card's thumbnails are `loading="lazy"`: bring each into view, then wait until every one has loaded. */
+async function loadThumbnails(p, card) {
+  const imgs = card.locator('img');
+  const n = await imgs.count();
+  for (let i = 0; i < n; i++) await imgs.nth(i).scrollIntoViewIfNeeded();
+  await p.waitForFunction(() => [...document.querySelectorAll('[data-testid="admin-featured"] img')].every((i) => i.complete && i.naturalWidth > 0));
 }
 async function openUpload(p, size = 3 * MB) {
   await p.getByRole('button', { name: 'New project', exact: true }).click();
@@ -1091,6 +1292,136 @@ const SCENES = [
       await shot();
     },
   ],
+  // (featured, spec §13.16) the Artist profile card, the Featured chips, a featured work's site dialog, the admin's card
+  [
+    'artist-card',
+    'featured',
+    '/alice/',
+    async (p, shot) => {
+      const card = p.getByTestId('artist');
+      await card.getByRole('textbox', { name: 'Homepage' }).fill('https://alice-moreau.example/works');
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+      await shot({ element: card, suffix: 'card' });
+    },
+  ],
+  [
+    'artist-card-error',
+    'default',
+    '/alice/',
+    async (p, shot) => {
+      const card = p.getByTestId('artist');
+      await card.getByRole('textbox', { name: 'Artist name' }).fill('Security Team');
+      await card.getByRole('textbox', { name: 'Homepage' }).fill('http://alice-moreau.example/');
+      await card.scrollIntoViewIfNeeded();
+      await shot({ element: card });
+    },
+  ],
+  [
+    'artist-optout-confirm',
+    'featured',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByTestId('artist').getByRole('switch', { name: "Don't feature my works" }).click();
+      await p.getByRole('dialog', { name: "Don't feature my works" }).waitFor();
+      await shot();
+    },
+  ],
+  [
+    'projects-featured-chip',
+    'featured',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByTestId('project-site-featured').nth(1).waitFor();
+      await shot();
+      await shot({ element: p.getByTestId('projects'), suffix: 'card' });
+    },
+  ],
+  [
+    'site-dialog-featured',
+    'featured',
+    '/alice/',
+    async (p, shot) => {
+      await p.getByRole('button', { name: 'More actions for neon-synth' }).click();
+      await p.getByRole('menuitem', { name: 'Published site…' }).click();
+      const dlg = p.getByRole('dialog', { name: 'Published site of neon-synth' });
+      await dlg.getByTestId('site-featured').waitFor();
+      await shot();
+      await dlg.getByTestId('site-unpublish').click();
+      await p.getByRole('dialog', { name: 'Unpublish neon-synth?' }).waitFor();
+      await shot({ suffix: 'unpublish' });
+    },
+  ],
+  [
+    'admin-featured',
+    'default',
+    '/_/admin/',
+    async (p, shot) => {
+      const card = p.getByTestId('admin-featured');
+      await card.getByTestId('admin-featured-pin').first().waitFor();
+      await loadThumbnails(p, card);
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+      await shot({ element: card, suffix: 'card' });
+      // the Published sites rows: the pin toggles, titles and shown names
+      await shot({ element: p.getByTestId('admin-sites'), suffix: 'sites' });
+    },
+  ],
+  [
+    'admin-featured-search',
+    'default',
+    '/_/admin/',
+    async (p, shot) => {
+      const card = p.getByTestId('admin-featured');
+      const search = card.getByRole('searchbox', { name: 'Find a published work' });
+      await search.scrollIntoViewIfNeeded();
+      await search.fill('room');
+      await card.getByRole('button', { name: 'Pin hank/quiet-room' }).hover(); // off (aria-disabled) but hoverable and focusable
+      await p.getByRole('tooltip').waitFor();
+      await shot();
+      await search.fill('');
+      await p.mouse.move(2, 2);
+      await loadThumbnails(p, card);
+      await shot({ element: card, suffix: 'all' });
+    },
+  ],
+  [
+    'admin-unpin-undo',
+    'default',
+    '/_/admin/',
+    async (p, shot) => {
+      const card = p.getByTestId('admin-featured');
+      await card.getByRole('button', { name: 'Unpin erin/tiles' }).click();
+      await p.getByTestId('featured-undo').waitFor();
+      await shot();
+      await p.getByTestId('featured-undo').getByRole('button', { name: 'Undo' }).click();
+      await card.locator('[data-testid="admin-featured-pin"][data-slug="tiles"]').waitFor();
+      await p.getByTestId('toast').waitFor();
+      await shot({ suffix: 'undone' });
+    },
+  ],
+  [
+    'admin-featured-unknown',
+    'featured-unknown',
+    '/_/admin/',
+    async (p, shot) => {
+      const card = p.getByTestId('admin-featured');
+      await card.getByRole('alert').waitFor();
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+    },
+  ],
+  [
+    'admin-featured-damaged',
+    'featured-damaged',
+    '/_/admin/',
+    async (p, shot) => {
+      const card = p.getByTestId('admin-featured');
+      await card.getByRole('alert').waitFor();
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+    },
+  ],
   [
     'admin-acl-invalid',
     'acl-invalid',
@@ -1155,10 +1486,16 @@ async function main() {
             if (m.type() === 'error' && !expected.test(m.text())) problems.push(`${theme}-${size} ${name}: console: ${m.text()}`);
           });
           page.on('pageerror', (e) => problems.push(`${theme}-${size} ${name}: page error: ${e.message}`));
+          /** `opts.element`: a locator to picture alone (a tall card), else the viewport or `fullPage`. */
           const shot = async (opts = {}) => {
             await sleep(250); // transitions settle
             const file = join(dir, `${String(n).padStart(2, '0')}-${name}${opts.suffix ? `-${opts.suffix}` : ''}.png`);
-            await page.screenshot({ path: file, fullPage: opts.fullPage ?? false });
+            if (opts.element) {
+              // the sticky header would cover the top of a card taller than the window
+              await page.evaluate(() => document.querySelectorAll('header').forEach((h) => (h.style.position = 'static')));
+              await opts.element.screenshot({ path: file });
+              await page.evaluate(() => document.querySelectorAll('header').forEach((h) => (h.style.position = '')));
+            } else await page.screenshot({ path: file, fullPage: opts.fullPage ?? false });
             files.push(file);
           };
           try {

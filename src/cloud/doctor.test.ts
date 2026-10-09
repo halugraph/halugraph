@@ -9,7 +9,10 @@ import type { BlockedHostRow, CloudConfig } from './contracts';
 import {
   ageText,
   classifyDirectAnswer,
+  cspDirective,
+  cspHashOf,
   defaultGatewayFromRoute,
+  inlineScripts,
   doctor,
   exitCodeOf,
   parseMeminfo,
@@ -32,6 +35,9 @@ import {
   type FileInfo,
 } from './doctor';
 import { jsonLd, NOINDEX, OG_WARN_BYTES, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, SITE_TITLE, sitemapXml } from './gateway/site';
+import { checkedFeaturedText, featuredTextProblem } from './gateway/featuredFile';
+import { featuredPage } from './gateway/featuredPage';
+import type { FeaturedItem, FeaturedPin, SiteCard } from './contracts';
 import { readDownloads, type DownloadsResult } from './gateway/downloads';
 import { REALISTIC_PACKAGE_SIZES, testReleaseKey, writeTestDownloads } from './gateway/downloadsTestKit';
 import { startFakeDocker, type FakeDocker } from './testing/fakeDocker';
@@ -184,6 +190,25 @@ describe('doctor rules (spec §13.4, §13.9)', () => {
     ]);
     expect(parseProbeOutput('')[0].status).toBe('fail');
     expect(parseProbeOutput('{"probe":[}')[0].status).toBe('fail');
+  });
+
+  it('(featured, spec §13.16) inlineScripts: executable blocks (no type, a JavaScript type, module) apart from data blocks; src scripts and other tags skipped; an unclosed block ends the scan', () => {
+    const page = [
+      '<SCRIPT>a()</SCRIPT>',
+      '<script type="module">b()</script>',
+      "<script type='Text/JavaScript'>c()</script>",
+      '<script type="application/ld+json">{"@type":"ItemList"}</script>',
+      '<script type="text/plain">not run</script>',
+      '<script src="/x.js"></script>',
+      '<scripts>not a script</scripts>',
+      '<script\ttype=module>d()</script>',
+      '<script>e(',
+    ].join('');
+    expect(inlineScripts(page)).toEqual({ executable: ['a()', 'b()', 'c()', 'd()'], data: ['{"@type":"ItemList"}', 'not run'] });
+    expect(inlineScripts('')).toEqual({ executable: [], data: [] });
+    expect(cspHashOf('a()')).toBe(`'sha256-${createHash('sha256').update('a()').digest('base64')}'`);
+    expect(cspDirective("default-src 'none'; Script-Src 'sha256-x' 'sha256-y'; frame-src https://a.example", 'script-src')).toEqual(["'sha256-x'", "'sha256-y'"]);
+    expect(cspDirective("default-src 'none'", 'frame-src')).toEqual([]);
   });
 
   it('exit code: 1 on any failure, 2 on warnings only, else 0 (skips do not count)', () => {
@@ -1102,6 +1127,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
         texts: { '/etc/halugraph/tls/origin-halugraph.cc.pem': pubPem, ...over.texts },
         responses: {
           'https://halugraph.cc/': () => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/', 'cache-control': 'no-store', 'cf-ray': '8abc-AMS' } }),
+          // (featured, spec §13.16) www. always redirects
+          'https://www.halugraph.cc/': () => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/', 'cache-control': 'no-store', 'cf-ray': '8abc-AMS' } }),
           [PROBE]: probeAnswers(),
           ...over.responses,
         },
@@ -1119,7 +1146,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       for (const id of IDS) expect(find(r, id)?.status, id).toBe('pass');
       expect(find(r, 'publish-config').detail).toBe('publishing on halugraph.cc: access acl, 1 user may publish, 2 sites, 3.8 MB');
       expect(find(r, 'aop-publish').detail).toMatch(/the publish vhost's certificate/);
-      expect(r.facts.publish).toEqual({ domain: 'halugraph.cc', access: 'acl', users: 1, sites: 2, bytes: 4_000_000, quarantinedBytes: 777, dataDirFreeBytes: 500 * GIB, dataDirFreeInodes: 1_000_000 });
+      expect(r.facts.publish).toEqual({ domain: 'halugraph.cc', access: 'acl', users: 1, sites: 2, bytes: 4_000_000, quarantinedBytes: 777, dataDirFreeBytes: 500 * GIB, dataDirFreeInodes: 1_000_000, featured: 0 });
+      expect(find(r, 'e2e-publish-apex').detail).toBe('302 to https://halugraph.example/ through Cloudflare (nothing featured); www.halugraph.cc 302 too');
       // its certificate is checked like the others, by name and expiry
       expect(find(r, 'tls-publish').detail).toMatch(/^valid until /);
     });
@@ -1200,11 +1228,215 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       expect(await aop('refused', fingerprint(pubPem), { '/etc/halugraph/tls/origin-halugraph.cc.pem': null })).toMatchObject({ status: 'fail', detail: expect.stringMatching(/origin-halugraph\.cc\.pem is missing/) });
     });
 
-    it('e2e-publish-apex: 302 to <public_url>/ through Cloudflare', async () => {
-      const apex = async (res: () => Response) => find(await run({ responses: { 'https://halugraph.cc/': res } }), 'e2e-publish-apex');
-      expect(await apex(() => new Response('hi', { status: 200, headers: { 'cf-ray': 'x' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/HTTP 200, not 302/), fix: expect.stringMatching(/apex record.*publish vhost/) });
+    it('e2e-publish-apex: 302 to <public_url>/ through Cloudflare; www. too; another Location, no cf-ray, another status fail', async () => {
+      const apex = async (res: () => Response, www?: () => Response) => find(await run({ responses: { 'https://halugraph.cc/': res, ...(www ? { 'https://www.halugraph.cc/': www } : {}) } }), 'e2e-publish-apex');
+      expect(await apex(() => new Response('hi', { status: 404, headers: { 'cf-ray': 'x' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/HTTP 404, not 302, 200 or 503/), fix: expect.stringMatching(/apex and www records.*publish vhost/) });
       expect(await apex(() => new Response(null, { status: 302, headers: { location: 'https://evil.example/', 'cf-ray': 'x' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/Location https:\/\/evil\.example\/, not https:\/\/halugraph\.example\//) });
       expect(await apex(() => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/no cf-ray/) });
+      // (featured, spec §13.16) www. always redirects, also while the apex shows the Featured page
+      const redirect = () => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/', 'cf-ray': 'x' } });
+      expect(await apex(redirect, () => new Response('a page', { status: 200, headers: { 'cf-ray': 'x' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/www\.halugraph\.cc answered HTTP 200, not 302/) });
+      expect(await apex(redirect, () => new Response(null, { status: 302, headers: { location: 'https://halugraph.cc/', 'cf-ray': 'x' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/www\.halugraph\.cc: Location https:\/\/halugraph\.cc\/, not https:\/\/halugraph\.example\//) });
+      expect(await apex(redirect, () => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/' } }))).toMatchObject({ status: 'fail', detail: expect.stringMatching(/www\.halugraph\.cc: no cf-ray/) });
+    });
+
+    describe('(featured, spec §13.16) the apex with pins', () => {
+      const SITES_FEATURED = `${SITES}/featured.json`;
+      const PIN = (userId: number, projectId: string, n: number): FeaturedPin => ({ userId, projectId, version: String(n).repeat(24).slice(0, 24), compile: '20261001-120000', pinnedAt: '2026-10-01T12:00:00.000Z', pinnedBy: 'alice' });
+      const PINS = checkedFeaturedText([PIN(1001, 'aaaaaaaaaaaa', 1), PIN(1001, 'bbbbbbbbbbbb', 2)]);
+      const withPins = { [SITES_FEATURED]: { ok: true, text: PINS } } as const;
+      const SCRIPT = 'document.documentElement.classList.add("js");\n';
+      const LD = '{"@context":"https://schema.org","@graph":[{"@type":"CollectionPage","name":"Featured works — halugraph.cc"}]}';
+      const PICTURE = `/_/featured/${'c'.repeat(32)}.png`;
+      const hash = (t: string) => `'sha256-${createHash('sha256').update(t, 'utf8').digest('base64')}'`;
+      /** The Featured page as the gateway writes it: one executable inline script, the JSON-LD block, a picture. */
+      const pageHtml = (o: { scripts?: string[]; ld?: string; body?: string; picture?: string | null } = {}) =>
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Featured works — halugraph.cc</title>${o.picture === null ? '' : `<meta property="og:image" content="https://halugraph.cc${o.picture ?? PICTURE}">`}<script type="application/ld+json">${o.ld ?? LD}</script><style>body{margin:0}</style></head><body><h1>Featured works</h1>` +
+        `<article aria-labelledby="w1"><a href="https://alice.halugraph.cc/neon-synth/">${o.picture === null ? '' : `<img src="https://halugraph.cc${o.picture ?? PICTURE}" width="1200" height="630" alt="">`}</a><h2 id="w1">Neon synth</h2></article>${o.body ?? ''}` +
+        (o.scripts ?? [SCRIPT]).map((s) => `<script>${s}</script>`).join('') +
+        '</body></html>';
+      const CSP = (scriptSrc: string, frameSrc: string | null = 'https://alice.halugraph.cc') =>
+        `default-src 'none'; script-src ${scriptSrc}; style-src 'unsafe-inline'; img-src 'self' data:;${frameSrc === null ? '' : ` frame-src ${frameSrc};`} base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'`;
+      /** The gateway's ETag: the first 32 hex of the body's SHA-256. */
+      const etagOf = (body: string) => `"${createHash('sha256').update(body, 'utf8').digest('hex').slice(0, 32)}"`;
+      const pageHeaders = (scriptSrc = hash(SCRIPT)): Record<string, string> => ({
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-cache',
+        'clear-site-data': '"cookies"',
+        'content-security-policy': CSP(scriptSrc),
+        'x-frame-options': 'DENY',
+        'x-content-type-options': 'nosniff',
+        'cf-ray': '8abc-AMS',
+        'cf-cache-status': 'DYNAMIC',
+      });
+      const page = (o: { html?: string; headers?: Record<string, string | null> } = {}) => () => {
+        const html = o.html ?? pageHtml();
+        const headers = Object.fromEntries(Object.entries({ ...pageHeaders(), etag: etagOf(html), ...o.headers }).filter((e): e is [string, string] => e[1] !== null));
+        return new Response(html, { status: 200, headers });
+      };
+      /** The picture's two fetches (spec: never a Cloudflare HIT). */
+      const picture = (o: { second?: Record<string, string>; status?: number; type?: string } = {}) => {
+        let n = 0;
+        return () => new Response(new Uint8Array(PNG1), { status: o.status ?? 200, headers: { 'content-type': o.type ?? 'image/png', 'cache-control': 'public, max-age=31536000, immutable', 'cdn-cache-control': 'no-store', 'cf-ray': '8abc-AMS', 'cf-cache-status': 'DYNAMIC', ...(n++ > 0 ? o.second : {}) } });
+      };
+      const apex = async (o: { res?: () => Response; pic?: () => Response; files?: Record<string, GatewayFile>; config?: CloudConfig; fetched?: string[] } = {}) => {
+        const r = await run({
+          gatewayFiles: o.files ?? withPins,
+          ...(o.config ? { loadConfig: async () => o.config! } : {}),
+          responses: { 'https://halugraph.cc/': o.res ?? page(), [`https://halugraph.cc${PICTURE}`]: o.pic ?? picture() },
+        });
+        return find(r, 'e2e-publish-apex');
+      };
+
+      it('a 302 while featured.json holds pins warns (none shown — the admin page says why); not with max_featured: 0, nor with no pins', async () => {
+        const redirect = () => new Response(null, { status: 302, headers: { location: 'https://halugraph.example/', 'cache-control': 'no-store', 'cf-ray': '8abc-AMS' } });
+        expect(await apex({ res: redirect })).toMatchObject({ status: 'warn', detail: expect.stringContaining("2 pins, none shown — the admin page's Featured works card says why"), fix: expect.stringMatching(/Featured works card/) });
+        const off = { ...pubConfig, publish: { ...PUB, maxFeatured: 0 } } as CloudConfig;
+        expect(await apex({ res: redirect, config: off })).toMatchObject({ status: 'pass', detail: expect.stringMatching(/max_featured: 0/) });
+        expect(await apex({ res: redirect, files: {} })).toMatchObject({ status: 'pass' });
+        // one pin: the singular
+        const one = { [SITES_FEATURED]: { ok: true, text: checkedFeaturedText([PIN(1001, 'aaaaaaaaaaaa', 1)]) } } as Record<string, GatewayFile>;
+        expect((await apex({ res: redirect, files: one })).detail).toContain('1 pin, none shown');
+      });
+
+      it('the Featured page (200) passes: its headers, the executable script\'s hash only, frame-src, the picture fetched twice', async () => {
+        const fetched: string[] = [];
+        const base = pubDeps({ gatewayFiles: withPins, responses: { 'https://halugraph.cc/': page(), [`https://halugraph.cc${PICTURE}`]: picture() } });
+        const r = await doctor({ ...base, fetch: ((url: string | URL, init?: RequestInit) => (fetched.push(String(url)), base.fetch(url, init))) as typeof fetch }, { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+        const f = find(r, 'e2e-publish-apex');
+        expect(f, JSON.stringify(f)).toMatchObject({ status: 'pass', detail: 'the Featured page through Cloudflare (2 pins): no-cache, its script hash, no cookie; the picture twice, never cached; www.halugraph.cc 302' });
+        expect(fetched.filter((u) => u === `https://halugraph.cc${PICTURE}`)).toHaveLength(2);
+        expect(r.facts.publish).toMatchObject({ featured: 2 });
+        // a relative picture address is fetched on the apex; a page without a picture fetches none
+        expect((await apex({ res: page({ html: pageHtml({ picture: null }) }) })).status).toBe('pass');
+      });
+
+      it('the Featured page fails on each of: a script hash that does not match, the JSON-LD block\'s hash, an injected script, /cdn-cgi/, a cookie, X-Robots-Tag, no Clear-Site-Data, no frame-src, cache-control, no ETag, X-Frame-Options, a cached page, no pins in featured.json, a picture that is cached, not a picture or missing', async () => {
+        const rewritten = 'document.documentElement.classList.add("js");/* rocket loader */\n';
+        for (const [label, o, re] of [
+          ['Rocket Loader rewrote the script', { res: page({ html: pageHtml({ scripts: [rewritten] }) }) }, /script-src does not match the page's executable inline scripts/],
+          ['the JSON-LD hash in script-src', { res: page({ headers: { 'content-security-policy': CSP(`${hash(SCRIPT)} ${hash(LD)}`) } }) }, /script-src allows the JSON-LD block/],
+          ['an injected script', { res: page({ html: pageHtml({ scripts: [SCRIPT, 'window.zaraz={}'] }) }) }, /script-src does not match the page's executable inline scripts/],
+          ['unsafe-inline', { res: page({ headers: { 'content-security-policy': CSP(`${hash(SCRIPT)} 'unsafe-inline'`) } }) }, /script-src does not match/],
+          ['an external script', { res: page({ html: pageHtml({ body: '<script src="/cdn-cgi/scripts/x/cloudflare-static/rocket-loader.min.js"></script>' }) }) }, /\/cdn-cgi\//],
+          ['email obfuscation', { res: page({ html: pageHtml({ body: '<a href="/cdn-cgi/l/email-protection">x</a>' }) }) }, /\/cdn-cgi\//],
+          ['a cookie', { res: page({ headers: { 'set-cookie': '__cf_bm=abc; path=/' } }) }, /set-cookie/],
+          ['X-Robots-Tag', { res: page({ headers: { 'x-robots-tag': 'noindex' } }) }, /x-robots-tag: noindex/],
+          ['no Clear-Site-Data', { res: page({ headers: { 'clear-site-data': null } }) }, /clear-site-data: missing/],
+          ['no frame-src', { res: page({ headers: { 'content-security-policy': CSP(hash(SCRIPT), null) } }) }, /no frame-src/],
+          ['no CSP', { res: page({ headers: { 'content-security-policy': null } }) }, /no content-security-policy/],
+          ['a cache-control rewritten', { res: page({ headers: { 'cache-control': 'public, max-age=14400' } }) }, /cache-control: public, max-age=14400 \(not no-cache\)/],
+          ['no ETag', { res: page({ headers: { etag: null } }) }, /no ETag/],
+          ['bytes that are not its ETag\'s (rewritten in front)', { res: page({ headers: { etag: '"0123456789abcdef0123456789abcdef"' } }) }, /not the page the gateway sent \(its ETag names another SHA-256\)/],
+          ['an ETag the gateway never sends', { res: page({ headers: { etag: 'W/"cf-1234"' } }) }, /not the page the gateway sent/],
+          ['no X-Frame-Options', { res: page({ headers: { 'x-frame-options': null } }) }, /x-frame-options: missing/],
+          ['a cached page', { res: page({ headers: { 'cf-cache-status': 'HIT' } }) }, /cf-cache-status: HIT/],
+          ['not through Cloudflare', { res: page({ headers: { 'cf-ray': null } }) }, /no cf-ray/],
+          ['not HTML', { res: page({ headers: { 'content-type': 'text/plain' } }) }, /content-type text\/plain/],
+          ['no pins in featured.json', { files: {} }, /featured\.json holds no pin/],
+          ['a cached picture', { pic: picture({ second: { 'cf-cache-status': 'HIT' } }) }, /the picture .*cf-cache-status: HIT/],
+          ['a picture that is not one', { pic: picture({ type: 'text/html' }) }, /the picture .*content-type text\/html/],
+          ['a missing picture', { pic: picture({ status: 404 }) }, /the picture .*HTTP 404/],
+        ] as const) {
+          const f = await apex(o as Parameters<typeof apex>[0]);
+          expect(f.status, label).toBe('fail');
+          expect(f.detail, label).toMatch(re);
+          expect(f.fix, label).toMatch(/Rocket Loader, Email Obfuscation and Zaraz off.*no cache exception/);
+        }
+      });
+
+      it('a weak ETag (Cloudflare compressed it) of the same bytes passes', async () => {
+        expect(await apex({ res: page({ headers: { etag: `W/${etagOf(pageHtml())}` } }) })).toMatchObject({ status: 'pass' });
+      });
+
+      it('workspace text never trips the checks: /cdn-cgi/ or a /_/featured/ name in a title, a description, an alt or a homepage (the real page) — only the page\'s own tags and its og:image count', async () => {
+        const name = 'd'.repeat(32);
+        const sneaky = `Old copy at my.example/cdn-cgi/ too; src=/cdn-cgi/x.js and /_/featured/${name}.png`;
+        const item = (n: number, o: { picture: boolean }): FeaturedItem => {
+          const projectId = `${n}`.repeat(12);
+          const login = n === 1 ? 'alice' : 'bob';
+          const card: SiteCard = { title: `Work ${n} /cdn-cgi/`, description: sneaky };
+          if (o.picture) card.image = { path: 'og.png', index: 0, etag: `"${'e'.repeat(32)}"`, mime: 'image/png', width: 1200, height: 630, size: 4096, alt: sneaky };
+          return {
+            place: n,
+            position: n,
+            pin: PIN(1000 + n, projectId, n),
+            login,
+            slug: `work-${n}`,
+            url: `https://${login}.halugraph.cc/work-${n}/`,
+            origin: `https://${login}.halugraph.cc`,
+            artist: login,
+            homepage: 'https://my.example/cdn-cgi/l/email-protection',
+            site: { userId: 1000 + n, projectId, slug: `work-${n}`, version: String(n).repeat(24), compile: '20261001-120000', publishedAt: '2026-10-01T12:00:00.000Z', bytes: 1000, files: 2, skipped: 0, sha256: '0'.repeat(64) },
+            card,
+            ...(o.picture ? { picture: `/_/featured/${'e'.repeat(32)}.png` } : {}),
+          };
+        };
+        const real = (items: FeaturedItem[]) => () => {
+          const pg = featuredPage({ items }, { publicUrl: 'https://halugraph.example', domain: 'halugraph.cc', apex: 'https://halugraph.cc' });
+          return new Response(pg.body, { status: 200, headers: { ...pg.headers, 'cf-ray': '8abc-AMS', 'cf-cache-status': 'DYNAMIC' } });
+        };
+        // text cards only: no og:image, so no picture is fetched (the /_/featured/ name in the text is not one)
+        const fetched: string[] = [];
+        const base = pubDeps({ gatewayFiles: withPins, responses: { 'https://halugraph.cc/': real([item(1, { picture: false }), item(2, { picture: false })]) } });
+        const r = await doctor({ ...base, fetch: ((url: string | URL, init?: RequestInit) => (fetched.push(String(url)), base.fetch(url, init))) as typeof fetch }, { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+        const f = find(r, 'e2e-publish-apex');
+        expect(f, JSON.stringify(f)).toMatchObject({ status: 'pass', detail: 'the Featured page through Cloudflare (2 pins): no-cache, its script hash, no cookie; www.halugraph.cc 302' });
+        expect(fetched.filter((u) => u.includes('/_/featured/'))).toEqual([]);
+        // with a picture: the page's og:image is fetched, never a name in the text
+        const fetched2: string[] = [];
+        const pic = `https://halugraph.cc/_/featured/${'e'.repeat(32)}.png`;
+        const base2 = pubDeps({ gatewayFiles: withPins, responses: { 'https://halugraph.cc/': real([item(1, { picture: true }), item(2, { picture: false })]), [pic]: picture() } });
+        const r2 = await doctor({ ...base2, fetch: ((url: string | URL, init?: RequestInit) => (fetched2.push(String(url)), base2.fetch(url, init))) as typeof fetch }, { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+        expect(find(r2, 'e2e-publish-apex'), JSON.stringify(find(r2, 'e2e-publish-apex'))).toMatchObject({ status: 'pass', detail: expect.stringContaining('the picture twice, never cached') });
+        expect(fetched2.filter((u) => u.includes('/_/featured/'))).toEqual([pic, pic]);
+      });
+
+      it('a 503 warns: the gateway can\'t tell which works to show (the site storage or the ACL)', async () => {
+        const f = await apex({ res: () => new Response('busy', { status: 503, headers: { 'retry-after': '60', 'cf-ray': '8abc-AMS' } }) });
+        expect(f).toMatchObject({ status: 'warn', detail: expect.stringContaining("the gateway can't tell which works to show: the site storage or the ACL"), fix: expect.stringMatching(/sites-dir.*acl/) });
+        // without cf-ray it fails like any answer that did not pass Cloudflare
+        expect((await apex({ res: () => new Response('busy', { status: 503 }) })).status).toBe('fail');
+      });
+
+      it('sites-dir: featured.json valid, missing, damaged, a link or not regular — content never printed; facts.publish.featured', async () => {
+        const ok = await run({ gatewayFiles: withPins });
+        expect(find(ok, 'sites-dir').status).toBe('pass');
+        expect(ok.facts.publish).toMatchObject({ featured: 2 });
+        const missing = await run({ gatewayFiles: {} });
+        expect(find(missing, 'sites-dir').status).toBe('pass');
+        expect(missing.facts.publish).toMatchObject({ featured: 0 });
+        const SECRET = 'SECRET-PIN-LOGIN';
+        for (const [label, read, re] of [
+          ['not JSON', { ok: true, text: `{"schema":1,"pins":[${SECRET}` }, /featured\.json is not valid JSON/],
+          ['another schema', { ok: true, text: JSON.stringify({ schema: 2, pins: [], note: SECRET }) }, /featured\.json has schema 2, not 1/],
+          ['a bad pin', { ok: true, text: JSON.stringify({ schema: 1, pins: [{ ...PIN(1001, 'aaaaaaaaaaaa', 1), pinnedBy: `${SECRET}\u0007` }] }) }, /featured\.json: pin 1: /],
+          ['a symbolic link', { ok: false, problem: 'link' }, /featured\.json is a symbolic link \(not followed\)/],
+          ['a FIFO', { ok: false, problem: 'not-regular' }, /featured\.json is not a regular file \(not opened\)/],
+          ['too large', { ok: false, problem: 'too-large' }, /featured\.json is larger than 64 MiB/],
+        ] as const) {
+          const r = await run({ gatewayFiles: { [SITES_FEATURED]: read as GatewayFile } });
+          const f = find(r, 'sites-dir');
+          expect(f.status, label).toBe('fail');
+          expect(f.detail, label).toMatch(re);
+          expect(f.fix, label).toMatch(/restore featured\.json, or delete it \(every pin is lost\)/);
+          expect(f.fix, label).not.toMatch(/rebuild-index/);
+          expect(JSON.stringify(r), label).not.toContain(SECRET);
+          expect(r.facts.publish, label).toMatchObject({ featured: null });
+        }
+        // the doctor's rule is the store's: featuredTextProblem decides
+        const text = JSON.stringify({ schema: 1, pins: [PIN(1001, 'aaaaaaaaaaaa', 1), PIN(1001, 'aaaaaaaaaaaa', 2)] });
+        expect(featuredTextProblem(text)).not.toBeNull();
+        expect(find(await run({ gatewayFiles: { [SITES_FEATURED]: { ok: true, text } } }), 'sites-dir').detail).toContain(`${SITES}/${featuredTextProblem(text)}`);
+      });
+
+      it('publish-config with access: everyone names the Featured page while pins exist', async () => {
+        const everyone = { ...pubConfig, publish: { ...PUB, access: 'everyone' } } as CloudConfig;
+        const r = await run({ gatewayFiles: withPins, loadConfig: async () => everyone, responses: { 'https://halugraph.cc/': page(), [`https://halugraph.cc${PICTURE}`]: picture() } });
+        expect(find(r, 'publish-config')).toMatchObject({ status: 'warn', detail: expect.stringContaining("every user's site is one site — §13.13, and the Featured page shows works under halugraph.cc itself (§13.16)") });
+        const none = await run({ gatewayFiles: {}, loadConfig: async () => everyone });
+        expect(find(none, 'publish-config').detail).not.toContain('Featured page');
+      });
     });
 
     it('e2e-publish-site: the probe fetched twice — 200, cache-control no-cache exactly, the same ETag, never a HIT, cf-ray, no set-cookie, nosniff', async () => {

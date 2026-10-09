@@ -29,6 +29,7 @@ import { siteRefusalText } from '../../../shared/sitePaths';
 import { HOSTED_NETWORK_HINT } from '../../api/client';
 import { OUTDATED_TEXT } from '../../cloud/CloudBanner';
 import { PUBLISH_TEXT } from '../../cloud/publish';
+import { FEATURED_TEXT, featuredLabel, featuredWaitingLabel } from '../../../shared/featured';
 import { HOSTED_CODEX_LINE } from '../../cloud/hosted';
 import { RESTART_TIMEOUT_TEXT } from '../../cloud/restart';
 import { SESSION_END_TEXT } from '../../cloud/session';
@@ -199,6 +200,47 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
 
     it("the project page's labels", () => {
       for (const q of [PUBLISH_TEXT.buttonLabel, PUBLISH_TEXT.makeDefault, PUBLISH_TEXT.statusLabel, PUBLISH_TEXT.unpublish, PUBLISH_TEXT.republishLatest]) expect(sec, q).toContain(q);
+    });
+
+    // *(featured, spec §13.16)* the chips, the artist profile, the opt-out and the admin's buttons, as the product says them
+    it('Featured on halugraph.cc: the chips as featuredLabel and featuredWaitingLabel write them', () => {
+      expect(featuredLabel('halugraph.cc')).toBe('Featured at halugraph.cc');
+      expect(featuredWaitingLabel('halugraph.cc')).toBe('Awaiting review at halugraph.cc');
+      const md = oneLine(section(read('cloud'), 'Publishing'));
+      expect(md).toContain(`**${featuredLabel('halugraph.cc')}**`);
+      expect(md).toContain(`**${featuredWaitingLabel('halugraph.cc')}**`);
+    });
+
+    it('Featured on halugraph.cc: the artist profile, the opt-out and the admin card, in bold where the dashboard has them', () => {
+      const md = oneLine(section(read('cloud'), 'Publishing'));
+      for (const label of [DASH_LABELS.artistProfile, DASH_LABELS.artistName, DASH_LABELS.homepage, DASH_LABELS.noFeature, DASH_LABELS.featuredWorks, DASH_LABELS.pin, DASH_LABELS.unpin, DASH_LABELS.approve, DASH_LABELS.moveUp, DASH_LABELS.moveDown, DASH_LABELS.moveTo, DASH_LABELS.makeHero]) {
+        expect(md, label).toContain(`**${label}**`);
+      }
+      // what the dashboard and the editor say, in their words
+      expect(sec).toContain(`always shown with your login`);
+      expect(FEATURED_TEXT.artistNameHelp('halugraph.cc')).toBe('Shown with your works on halugraph.cc, with your login.');
+      expect(FEATURED_TEXT.noFeatureHelp('halugraph.cc')).toContain('Works featured now are taken off.');
+      expect(sec).toContain('turning it on takes off any that are pinned now');
+      expect(FEATURED_TEXT.unpublish('halugraph.cc')).toContain("publishing again doesn't bring it back");
+      expect(sec).toContain("publishing again doesn't bring it back");
+      expect(FEATURED_TEXT.siteTextCard).toContain('PNG, JPEG or WebP, still, at most 4 MiB, 100–4096 px');
+      expect(sec).toContain('a still PNG, JPEG or WebP of at most 4 MB and 100–4096 pixels');
+    });
+
+    it('Featured on halugraph.cc: the chip shows while the work is shown (or awaits review), not for every pin; what does not work inside the page (R4-7)', () => {
+      // the chip follows cloudSiteFeaturedOf: shown, or a pin waiting for approval — nothing in any other state
+      const md = oneLine(section(read('cloud'), 'Publishing'));
+      expect(md).toContain(`While one of your works is shown there, its row on the dashboard and the project page's Publish dialog say **${featuredLabel('halugraph.cc')}**`);
+      expect(md).not.toContain('When one of your works is pinned, its row');
+      // the artists get the admins' sentence: the frame on halugraph.cc allows less than the work's own address
+      const inside = "use the camera, microphone, MIDI or motion sensors, offer downloads, or navigate away don't work";
+      expect(FEATURED_TEXT.adminPinHelp('halugraph.cc')).toContain(inside);
+      expect(sec).toContain(`On halugraph.cc your work runs inside the page: works that ${inside} there`);
+    });
+
+    it('Featured on halugraph.cc: Approve also for a work whose artist profile changed since it was approved (lead decision D1)', () => {
+      const md = oneLine(section(read('cloud'), 'Publishing'));
+      expect(md).toContain(`**${DASH_LABELS.approve}** (for a work republished since: it puts the new build you looked at on the page; and for one whose artist profile changed since you approved it: approving it again says you have looked)`);
     });
   });
 

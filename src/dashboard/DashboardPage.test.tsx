@@ -5,7 +5,9 @@ import { DashboardPage } from './DashboardPage';
 import { DashEnvProvider, type DashEnv } from './env';
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
-import { PUBLISH_PROBLEMS, makeFakeCloud, makeMe, makeProject, makePublish, makePublishedMe, makeSite, makeTestEnv, makeUsage, type FakeCloud } from './test/fakeCloud';
+import { FEATURED_TEXT, featuredLabel, featuredWaitingLabel } from '../shared/featured';
+import { DASH_LABELS } from './labels';
+import { FEATURED_URL, PUBLISH_DOMAIN, PUBLISH_PROBLEMS, makeFakeCloud, makeMe, makeProject, makePublish, makePublishedMe, makeSite, makeTestEnv, makeUsage, syncProjectSites, type FakeCloud } from './test/fakeCloud';
 
 function renderPage(fake: FakeCloud, extra: Partial<DashEnv> = {}, login = 'alice') {
   const env = makeTestEnv(fake, extra);
@@ -923,6 +925,106 @@ describe('DashboardPage — published sites (spec §13.13)', () => {
     const { unmount } = renderPage(one);
     await waitFor(() => expect(screen.getAllByTestId('published-sites')[1]).toHaveTextContent('No default: https://alice.halugraph.cc/ lists your published projects.'));
     unmount();
+  });
+});
+
+/**
+ * *(featured, spec §13.16 UI: the dashboard)* A featured work's row says **Featured at <d>** (or **Awaiting review at
+ * <d>** while its new build waits); the **Artist profile** card sits under **Published sites** with publishing on.
+ */
+describe('DashboardPage — Featured works (spec §13.16)', () => {
+  const D = PUBLISH_DOMAIN;
+  /** alice: my-synth featured (the hero), ideas published and waiting for approval. */
+  function featuredMe() {
+    const me = makePublishedMe();
+    me.publish!.sites[0].featured = { url: FEATURED_URL, hero: true };
+    me.publish!.sites.push(makeSite('ideas', { projectId: 'id-ideas', featured: { url: FEATURED_URL, waiting: true } }));
+    syncProjectSites(me);
+    return me;
+  }
+
+  it('a featured row says "Featured at <d>" (the Featured page in a new tab), a waiting one "Awaiting review at <d>"; others neither', async () => {
+    const plain = renderPage(makeFakeCloud({ me: makePublishedMe() }));
+    await loaded();
+    expect(within(row('my-synth')).getByTestId('project-site-link')).toBeInTheDocument();
+    expect(screen.queryByTestId('project-site-featured')).toBeNull();
+    plain.unmount();
+    renderPage(makeFakeCloud({ me: featuredMe() }));
+    await loaded();
+    const chip = within(row('my-synth')).getByTestId('project-site-featured');
+    expect(chip).toHaveTextContent(featuredLabel(D));
+    expect(featuredLabel(D)).toBe('Featured at halugraph.cc');
+    expect(chip).toHaveAttribute('href', FEATURED_URL);
+    expect(chip).toHaveAttribute('target', '_blank');
+    expect(chip).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(within(row('ideas')).getByTestId('project-site-featured')).toHaveTextContent(featuredWaitingLabel(D));
+    expect(featuredWaitingLabel(D)).toBe('Awaiting review at halugraph.cc');
+  });
+
+  it('a featured address that is not http(s) is no link, but the row still says it is featured', async () => {
+    const me = featuredMe();
+    me.projects[0].site!.featured!.url = 'javascript:alert(1)';
+    renderPage(makeFakeCloud({ me }));
+    await loaded();
+    const chip = within(row('my-synth')).getByTestId('project-site-featured');
+    expect(chip).toHaveTextContent(featuredLabel(D));
+    expect(chip).not.toHaveAttribute('href');
+    for (const a of document.querySelectorAll('a')) expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
+  });
+
+  it("is still there after a rename answer that leaves it out (the gateway's next answer decides)", async () => {
+    const fake = makeFakeCloud({ me: featuredMe() });
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    fake.api.renameProject.mockImplementationOnce(async (_slug, to) => {
+      const p = makeProject(to, { id: 'id-my-synth', running: true });
+      p.site = makeSite(to, { projectId: 'id-my-synth', isDefault: true });
+      return p;
+    });
+    fake.failNext('me', new CloudApiError(503, 'halugraph is busy'));
+    await openMenu(user, 'my-synth', 'Rename…');
+    const dlg = await screen.findByRole('dialog', { name: 'Rename my-synth' });
+    const field = within(dlg).getByRole('textbox', { name: 'New name' });
+    await user.clear(field);
+    await user.type(field, 'synth-2');
+    await user.click(within(dlg).getByRole('button', { name: 'Rename' }));
+    await waitFor(() => expect(row('synth-2')).toBeDefined());
+    expect(within(row('synth-2')).getByTestId('project-site-featured')).toHaveTextContent(featuredLabel(D));
+  });
+
+  it('the Artist profile card sits under Published sites only with publishing on and an artist from the gateway', async () => {
+    const off = renderPage(makeFakeCloud());
+    await loaded();
+    expect(screen.queryByTestId('artist')).toBeNull();
+    off.unmount();
+    const old = makePublishedMe();
+    delete old.publish!.artist;
+    const before = renderPage(makeFakeCloud({ me: old }));
+    await loaded();
+    expect(screen.getByTestId('published-sites')).toBeInTheDocument();
+    expect(screen.queryByTestId('artist')).toBeNull();
+    before.unmount();
+    renderPage(makeFakeCloud({ me: makePublishedMe() }));
+    await loaded();
+    const order = [...document.querySelectorAll('[data-testid="published-sites"], [data-testid="artist"], [data-testid="sessions"]')].map((e) => e.getAttribute('data-testid'));
+    expect(order).toEqual(['published-sites', 'artist', 'sessions']);
+    expect(screen.getByTestId('artist')).toHaveAccessibleName(DASH_LABELS.artistProfile);
+  });
+
+  it("turning on Don't feature my works (confirmed) updates the page: the rows are no longer featured", async () => {
+    const fake = makeFakeCloud({ me: featuredMe() });
+    const user = userEvent.setup();
+    renderPage(fake);
+    await loaded();
+    await user.click(within(screen.getByTestId('artist')).getByRole('switch', { name: DASH_LABELS.noFeature }));
+    const confirm = await screen.findByRole('dialog');
+    expect(confirm).toHaveTextContent(FEATURED_TEXT.optOutConfirm(2, D));
+    await user.click(within(confirm).getByRole('button', { name: 'Turn on' }));
+    expect(fake.api.setArtist).toHaveBeenCalledWith({ noFeature: true });
+    await waitFor(() => expect(screen.queryByTestId('project-site-featured')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(within(screen.getByTestId('artist')).getByRole('switch', { name: DASH_LABELS.noFeature })).toBeChecked();
   });
 });
 

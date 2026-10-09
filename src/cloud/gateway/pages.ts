@@ -25,10 +25,15 @@
  * host's `plainPageHeaders` and its noindex) — `siteNotFoundPage` (the same bytes for every miss, unknown login and
  * refused owner), `siteIndexPage` (the user index: 200, `no-cache`, `Clear-Site-Data`, indexable) and `siteErrorPage`
  * (400, 403, 405, 429, 503). Plain, with no link into halugraph.com but the small footer "Published with halugraph".
+ * *(featured, spec §13.16)* With `PageContext.apex` they may be framed by the Featured page (`frame-ancestors <A>`); the
+ * user index says "Published projects by <shown name>" with the artist's homepage under it. Headings and footers are
+ * put in place, never by a string replacement (a `$` sequence in a name stays as it is). `MARK_SVG` and
+ * `LANDING_TOKENS` are the Featured page's too.
  */
 import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
 import { DESKTOP_DEPENDENCIES, dependencyLabel, DOWNLOAD_PAGE_PATH, DOWNLOADS_TEXT, fillText, formatMb, formatSize, needsSegments, oneLinerPieces, type DesktopOs, type PackageKind } from '../../shared/desktop';
+import { homepageLabel, normalizeHomepage } from '../../shared/featured';
 import type { WorkspaceUnavailable } from '../contracts';
 import { CLEAR_SITE_DATA, handoffPageHeaders, plainPageHeaders, previewPageHeaders, PUBLIC_PAGE_CSP, publicPageHeaders, sitePageHeaders } from './csp';
 import { jsonLd, LANDING_TEXT, landingHowText, OG_IMAGE_ALT, OG_SIZES, shareTags, SITE_TITLE } from './site';
@@ -48,9 +53,18 @@ export interface PageContext {
   publicUrl: string;
   /** How this deployment signs in (spec §13.3); absent = `github`. Password mode never mentions GitHub. */
   auth?: 'github' | 'password';
+  /**
+   * *(featured, spec §13.16 Headers)* The apex origin `<A>`: the gateway's pages on a site host may be framed by the
+   * Featured page there (`frame-ancestors <A>`). Absent: never framed.
+   */
+  apex?: string;
 }
 
-function template(title: string, body: string, refreshSec?: number, o: { indexable?: boolean } = {}): string {
+/**
+ * A plain page. `heading`: the h1's HTML when it differs from the escaped title; `footer`: HTML after `</main>`. Both are
+ * put in place, never by a string replacement (a `$` sequence in a text must stay as it is).
+ */
+function template(title: string, body: string, refreshSec?: number, o: { indexable?: boolean; heading?: string; footer?: string } = {}): string {
   const refresh = refreshSec === undefined ? '' : `<meta http-equiv="refresh" content="${Math.max(1, Math.round(refreshSec))}">`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${refresh}
@@ -68,7 +82,7 @@ ${o.indexable ? '' : '<meta name="robots" content="noindex">\n'}<title>${escapeH
   footer { position: fixed; bottom: .75rem; left: 0; right: 0; text-align: center; font-size: .8rem; }
   footer a { color: var(--muted); }
 </style></head>
-<body><main><h1>${escapeHtml(title)}</h1>${body}</main></body></html>
+<body><main><h1>${o.heading ?? escapeHtml(title)}</h1>${body}</main>${o.footer ?? ''}</body></html>
 `;
 }
 
@@ -116,9 +130,13 @@ export interface DownloadsView {
   files: { kind: PackageKind; name: string; href: string; size: number; sha256: string }[];
 }
 
-/** The halugraph mark (src/ui/index.html's favicon), inline: the CSP loads no image for it. */
-const MARK_SVG =
+/** The halugraph mark (src/ui/index.html's favicon), inline: the CSP loads no image for it. *(featured)* Also the Featured page's bar. */
+export const MARK_SVG =
   '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M6 7C12 7 10 17 18 17" fill="none" stroke="#8a7cf0" stroke-width="2" stroke-linecap="round"/><rect x="2" y="4" width="7" height="6" rx="2" fill="#3794ff"/><rect x="15" y="3" width="7" height="6" rx="2" fill="#8a7cf0"/><rect x="15" y="14" width="7" height="6" rx="2" fill="#c586c0"/></svg>';
+
+/** *(featured)* The landing page's colour tokens, dark and light (by `prefers-color-scheme`); also the Featured page's. */
+export const LANDING_TOKENS = `  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #d4d4d4; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; --line: #3c3c3c; --accent: #8a7cf0; --card: #252526; --code: #181818; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; --line: #dcdcdc; --accent: #6b5bd6; --card: #fff; --code: #f0f0f0; } }`;
 
 /**
  * The landing page's style: the plain pages' tokens, colours by `prefers-color-scheme` (right from the first frame),
@@ -126,8 +144,7 @@ const MARK_SVG =
  * when it loads. Two columns for How it works / Your own workspace, one below 40rem.
  */
 const LANDING_STYLE = `
-  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #d4d4d4; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; --line: #3c3c3c; --accent: #8a7cf0; --card: #252526; --code: #181818; }
-  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; --line: #dcdcdc; --accent: #6b5bd6; --card: #fff; --code: #f0f0f0; } }
+${LANDING_TOKENS}
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); overflow-wrap: break-word; }
@@ -496,31 +513,65 @@ export const SITE_PAGE_TEXT = {
   notFoundTitle: 'Not found',
   notFound: 'Not found — there is nothing at this address.',
   footer: 'Published with halugraph',
-  indexTitle: (login: string) => `${login}'s published projects`,
+  /** *(featured, spec §13.16 Artist profile)* The user index: the owner's shown name (`artistOf`), else the login. */
+  indexTitle: (shownName: string) => `Published projects by ${shownName}`,
+  /** The error pages of site hosts and *(featured)* of the apex (spec §13.13 Serving, §13.16 Serving the apex). */
+  unavailableTitle: 'Not available right now',
+  unavailable: 'This site cannot be shown right now — try again in a minute.',
+  tooManyTitle: 'Too many requests',
+  slowDown: 'Slow down a little.',
+  streaming: 'Too many answers to your network are streaming — try again in a few seconds.',
+  busyTitle: 'Busy',
+  busy: 'Too many requests are being answered — try again in a few seconds.',
+  notAllowedTitle: 'Not allowed',
+  methods: 'A published site only answers GET and HEAD.',
+  noWorkers: 'Published sites cannot install service workers.',
+  badRequestTitle: 'Bad request',
+  badPath: 'This address is not valid.',
 } as const;
 
-/** A site host's page: the plain template, the site host's headers and the footer link to `public_url`. */
+/**
+ * A site host's page: the plain template, the site host's headers (framed only by the apex, `ctx.apex`) and the footer
+ * link to `public_url`. `heading`: the h1's HTML (built by the caller, escaped).
+ */
 function sitePage(ctx: PageContext, status: number, title: string, body: string, o: { headers?: Record<string, string>; heading?: string; cache?: 'no-store' | 'no-cache'; indexable?: boolean } = {}): Page {
   const footer = `<footer><a href="${escapeHtml(`${ctx.publicUrl.replace(/\/+$/, '')}/`)}">${escapeHtml(SITE_PAGE_TEXT.footer)}</a></footer>`;
-  let html = template(title, body, undefined, { indexable: o.indexable }).replace('</main></body>', `</main>${footer}</body>`);
-  if (o.heading !== undefined) html = html.replace(`<h1>${escapeHtml(title)}</h1>`, `<h1>${escapeHtml(o.heading)}</h1>`);
   return {
     status,
-    headers: { ...sitePageHeaders(ctx.publicUrl, { cache: o.cache }), 'content-type': 'text/html; charset=utf-8', ...(o.headers ?? {}) },
-    body: html,
+    headers: { ...sitePageHeaders(ctx.publicUrl, { cache: o.cache, frameAncestors: ctx.apex }), 'content-type': 'text/html; charset=utf-8', ...(o.headers ?? {}) },
+    body: template(title, body, undefined, { indexable: o.indexable, heading: o.heading, footer }),
   };
 }
 
 /** The site host's 404: the same bytes for a miss, an unknown or reserved login, and every owner that is not served. */
 export function siteNotFoundPage(ctx: PageContext): Page {
-  return sitePage(ctx, 404, SITE_PAGE_TEXT.notFoundTitle, '', { heading: SITE_PAGE_TEXT.notFound });
+  return sitePage(ctx, 404, SITE_PAGE_TEXT.notFoundTitle, '', { heading: escapeHtml(SITE_PAGE_TEXT.notFound) });
 }
 
-/** `/` of a user without a default: their published projects, linked as `/<slug>/` in slug order. */
-export function siteIndexPage(ctx: PageContext, login: string, slugs: readonly string[]): Page {
+/** *(featured)* What the user index shows of the owner (`artistOf(profile)`). */
+export interface SiteIndexArtist {
+  shownName: string;
+  homepage?: string;
+}
+
+/**
+ * `/` of a user without a default: their published projects, linked as `/<slug>/` in slug order. *(featured, spec
+ * §13.16 Where the artist shows)* With `artist`: the heading "Published projects by <shown name>" (isolated in a
+ * `<bdi>`) and, under it, the homepage link (`https:` only, `homepageLabel`, `rel="noopener nofollow ugc"`, a new tab);
+ * without it, the login stands for the name.
+ */
+export function siteIndexPage(ctx: PageContext, login: string, slugs: readonly string[], artist?: SiteIndexArtist): Page {
   const sorted = [...slugs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const items = sorted.map((s) => `<li><a href="${escapeHtml(`/${s}/`)}">${escapeHtml(s)}</a></li>`).join('');
-  const p = sitePage(ctx, 200, SITE_PAGE_TEXT.indexTitle(login), `<ul>${items}</ul>`, { cache: 'no-cache', indexable: true });
+  const name = artist && typeof artist.shownName === 'string' && artist.shownName !== '' ? artist.shownName : login;
+  const lead = SITE_PAGE_TEXT.indexTitle('');
+  const href = artist?.homepage !== undefined ? normalizeHomepage(artist.homepage) : null;
+  const homepage = href === null ? '' : `<p class="homepage"><a href="${escapeHtml(href)}" rel="noopener nofollow ugc" target="_blank">${escapeHtml(homepageLabel(href))}</a></p>`;
+  const p = sitePage(ctx, 200, SITE_PAGE_TEXT.indexTitle(name), `${homepage}<ul>${items}</ul>`, {
+    cache: 'no-cache',
+    indexable: true,
+    heading: `${escapeHtml(lead)}<bdi dir="auto">${escapeHtml(name)}</bdi>`,
+  });
   return { ...p, headers: { ...p.headers, ...CLEAR_SITE_DATA } };
 }
 

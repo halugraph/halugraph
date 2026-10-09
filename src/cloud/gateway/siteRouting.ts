@@ -24,6 +24,9 @@
  *   is gone (an orphan), the ACL denies the owner (`access`), the login cannot be a host (`login`), a block, or
  *   `publishing.access` with the entry's `publish` key (`not-allowed`); `off` while publishing is off, `unknown` when
  *   the ACL could not be read.
+ * * *(featured, spec §13.16)* `featuredPinState`: whether a pin is shown, or the first of the rules 1–5 of "Which pins
+ *   are shown" that fails (rule 6, `over-limit`, counts the shown pins: the view's). The view, the pin routes and
+ *   `sites pin` / `sites featured` share it; a pin or an approval needs `shown` or `changed` (rules 1–4 pass).
  * * `siteContentType`: `mime-types`' `contentType(extname)` — the lookup the preview's `express.static` (`send`) makes,
  *   so a build gets the same types published as in the preview (text types with `; charset=utf-8`); unknown →
  *   `application/octet-stream`.
@@ -31,7 +34,8 @@
 import path from 'node:path';
 import { contentType } from 'mime-types';
 import { publishLoginProblem } from '../../shared/cloudNames';
-import type { AclDecision, ProjectRecord, PublishConfig, SiteRecord, UserSites } from '../contracts';
+import type { FeaturedState } from '../../shared/cloudApi';
+import type { AclDecision, FeaturedPin, ProjectRecord, PublishConfig, SiteRecord, UserSites } from '../contracts';
 import { mayPublish } from '../publishAccess';
 
 /** The longest request target a site host answers (path and query, in characters). */
@@ -252,4 +256,31 @@ export function siteStateOf(o: {
   if (publishLoginProblem(o.profile.login, o.publish.domain) !== null) return 'login';
   if (o.blocked) return 'blocked';
   return mayPublish({ publish: o.publish }, o.decision, false) ? 'served' : 'not-allowed';
+}
+
+/**
+ * *(featured)* A pin's state by spec §13.16's rules 1–5: `unknown` when the owner's profile could not be read
+ * (`profile` undefined); `siteStateOf`'s reason (its `off` read as `unknown`); `not-published` without a live site of
+ * the project; `opted-out`; `changed` when the live build is not the approved one; else `shown`.
+ */
+export function featuredPinState(o: {
+  /** null / undefined: publishing is off (`siteStateOf`'s `off`) → `unknown`. */
+  publish: PublishConfig | null | undefined;
+  /** The owner's ACL decision; null when the ACL could not be read. */
+  decision: AclDecision | null;
+  /** The owner's profile; null: none (`project-gone`); undefined: it could not be read (`unknown`). */
+  profile: { login: string; projects: Readonly<Record<string, ProjectRecord>>; noFeature?: boolean } | null | undefined;
+  blocked: boolean;
+  pin: Pick<FeaturedPin, 'projectId' | 'version'>;
+  /** The live site of the pin's project, or null. */
+  site: Pick<SiteRecord, 'version'> | null;
+}): 'shown' | Exclude<FeaturedState, 'over-limit'> {
+  if (o.profile === undefined) return 'unknown';
+  const s = siteStateOf({ publish: o.publish, decision: o.decision, profile: o.profile, blocked: o.blocked, projectId: o.pin.projectId });
+  if (s === 'off') return 'unknown';
+  if (s !== 'served') return s;
+  if (!o.site) return 'not-published';
+  if (o.profile?.noFeature === true) return 'opted-out';
+  if (o.site.version !== o.pin.version) return 'changed';
+  return 'shown';
 }

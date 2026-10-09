@@ -19,7 +19,7 @@ import type { FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../shared/api';
-import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, CloudZipCheckResponse, GithubReposResponse } from '../shared/cloudApi';
+import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, CloudZipCheckResponse, FeaturedState, FeaturedUnpinReason, GithubReposResponse } from '../shared/cloudApi';
 import type { SiteRefusal } from '../shared/sitePaths';
 import type { ZipRefusalInfo, ZipWarning } from '../shared/zipRules';
 import type { CloudUsage, HostedInfo } from '../shared/types';
@@ -133,6 +133,11 @@ export interface PublishConfig {
   maxSiteBytes: number;
   /** Files per snapshot, 1…20 000; default 5000. */
   maxSiteFiles: number;
+  /**
+   * *(featured, spec §13.16)* `publishing.max_featured`, 0…200: works the apex shows and pins the API / CLI keep.
+   * Absent unless the key is written — read it with `featuredMax(publish)` (default 50, `src/shared/featured.ts`).
+   */
+  maxFeatured?: number;
 }
 
 /** One cloud.yaml `project_templates` entry (spec §13.8 New project from a template). */
@@ -250,6 +255,17 @@ export interface UserProfile {
   projects: Record<string, ProjectRecord>;
   /** How this user signs in; absent = `github`. Password users have ids from 2^50 + n (spec §13.3). */
   source?: 'github' | 'password';
+  /**
+   * *(featured, spec §13.16 Artist profile)* Written only by `POST /_/api/artist`; every other writer spreads the
+   * profile, so a sign-in keeps them. Read leniently (`artistOf`): a value failing its rule is ignored.
+   */
+  artistName?: string;
+  /** `https:` only, normalised (`normalizeHomepage`). */
+  homepage?: string;
+  /** "Don't feature my works". Absent = false. */
+  noFeature?: true;
+  /** When `artistName` or `homepage` last changed (the admin card's "Artist profile changed since approved"). */
+  artistUpdatedAt?: string;
 }
 
 export interface UserStore {
@@ -827,6 +843,11 @@ export interface SiteSweepEvents {
   deleted: { version: string; why: 'retired' | 'quarantine' | 'leftover' }[];
   /** Staging folders deleted (unowned, older than 1 h). */
   stagingRemoved: number;
+  /**
+   * *(featured)* Pins that followed a re-attached orphan to its new project id in the same write (the approval kept;
+   * no audit line: `site-reattached` says it).
+   */
+  repinned?: { userId: number; fromProjectId: string; projectId: string }[];
 }
 
 /** `data_dir/sites/` (spec §13.13 Storage), owned by src/cloud/gateway/sites.ts. */
@@ -840,19 +861,243 @@ export interface SiteStore {
   /** The snapshot's file `index` (`O_RDONLY|O_NOFOLLOW`; its size checked against the manifest). */
   open(version: string, index: number): Promise<FileHandle>;
   stage(userId: number, projectId: string): Promise<SiteStaging>;
-  /** Raises the epoch; `quarantine` (admin, CLI) keeps the snapshot 30 days as evidence. null when there was no site. */
-  unpublish(userId: number, projectId: string, reason: SiteUnpublishReason, quarantine?: { by: string; reason: string }): Promise<SiteRecord | null>;
-  unpublishAll(userId: number, reason: SiteUnpublishReason): Promise<SiteRecord[]>;
+  /**
+   * Raises the epoch; `quarantine` (admin, CLI) keeps the snapshot 30 days as evidence. null when there was no site.
+   * *(featured)* Also removes the work's pin in the same write — first, and even when there was no site — and pushes
+   * it to `out.unpinned` (reason: user → `unpublished`, trash → `trashed`, admin / cli → `quarantined`, retired →
+   * `retired`). A failed `featured.json` write never fails the takedown (see `featured`).
+   */
+  unpublish(userId: number, projectId: string, reason: SiteUnpublishReason, quarantine?: { by: string; reason: string }, out?: FeaturedOut): Promise<SiteRecord | null>;
+  /** As `unpublish`, for every site of the user; every pin of the user goes to `out.unpinned`. */
+  unpublishAll(userId: number, reason: SiteUnpublishReason, out?: FeaturedOut): Promise<SiteRecord[]>;
   setDefault(userId: number, projectId: string | null): Promise<UserSites>;
-  /** Raises the epoch (a running publish is cancelled). */
-  block(userId: number, by: string, reason: string): Promise<void>;
+  /** Raises the epoch (a running publish is cancelled). *(featured)* Removes every pin of the user (reason `blocked`). */
+  block(userId: number, by: string, reason: string, out?: FeaturedOut): Promise<void>;
   unblock(userId: number): Promise<void>;
   /** Retired and quarantined snapshots, leftovers, orphans and host changes (every 60 s, in the background). */
   sweep(profiles: readonly UserProfile[]): Promise<SiteSweepEvents>;
   totals(): { users: number; sites: number; bytes: number; quarantinedBytes: number; pendingBytes: number };
   /** Every quarantined snapshot (the admin page lists them); a store without it shows none. */
   quarantined?(): QuarantinedSnapshot[];
+  /**
+   * *(featured, spec §13.16)* The pins in page order, in memory (fresh within 1 s). Pins a takedown removed whose
+   * `featured.json` write failed are left out (kept in memory and written at the next locked write or sweep).
+   * `damaged`: the file exists but cannot be used (`problem` names the file and the rule, never its content); then
+   * `pins` is empty. A store without it has no pins.
+   */
+  featured?(): FeaturedFileState;
+  /**
+   * Pin (not pinned: at `at`, default last), approve (`approve` on a pinned work: it takes the live build) or move
+   * (`at` on a pinned work). Under `sites/.lock` it re-reads `featured.json` and the index, then calls `check` (the
+   * caller re-reads the owner's profile), then checks `build` against the live build. Throws `SiteStoreError` with a
+   * `FeaturedStoreErrorCode` (or `sites-unavailable`); a refusal writes nothing.
+   */
+  pin?(r: FeaturedPinRequest): Promise<FeaturedPinResult>;
+  /**
+   * Remove the pin of `projectId`, or every pin of the user (`null`), with `reason`. `pinnedAt`: compare and delete —
+   * only a pin pinned at that time is removed. → what was removed (empty when nothing was pinned).
+   */
+  unpin?(userId: number, projectId: string | null, reason: FeaturedUnpinReason, o?: { pinnedAt?: string }): Promise<FeaturedRemoved[]>;
+  /** The featured sweep's sightings (`hiddenSince` / `hiddenAs`; null clears both); a pin whose `pinnedAt` moved is left alone. */
+  markHidden?(updates: readonly FeaturedHiddenUpdate[]): Promise<void>;
   close(): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// *(featured)* Featured works on the publish domain (spec §13.16) — the pins (sites.ts, featuredFile.ts), the cards
+// (siteCard.ts, siteCards.ts), the view (featuredView.ts), the sweep (featuredSweep.ts), the apex (featuredHost.ts)
+// ---------------------------------------------------------------------------
+
+/** A state the featured sweep waits 10 minutes on before it unpins (`FEATURED_UNPIN_GRACE_MS`). */
+export type FeaturedGracedState = 'not-published' | 'project-gone' | 'access' | 'not-allowed' | 'login';
+
+/** One pin of `data_dir/sites/featured.json` (the format: `src/cloud/gateway/featuredFile.ts`). */
+export interface FeaturedPin {
+  userId: number;
+  /** 12 hex. */
+  projectId: string;
+  /** The approved build: its snapshot version (24 hex) and compile id. */
+  version: string;
+  compile: string;
+  pinnedAt: string;
+  /** The admin's login, or `halugraph-cloud (host)` (`FEATURED_BY_HOST`). */
+  pinnedBy: string;
+  /** Both or neither: the last approval of a new build. */
+  approvedAt?: string;
+  approvedBy?: string;
+  /** Both or neither: the featured sweep's first sighting of a graced state (persisted, so a restart does not reset it). */
+  hiddenSince?: string;
+  hiddenAs?: FeaturedGracedState;
+}
+
+/** `SiteStore.featured()`. */
+export interface FeaturedFileState {
+  state: 'ok' | 'damaged';
+  pins: readonly FeaturedPin[];
+  /** For `damaged`: the file and the rule (`cloud-featured-damaged`), never the content. */
+  problem?: string;
+}
+
+/** A pin a store write removed; the caller writes its `featured-unpin` line. */
+export interface FeaturedRemoved {
+  pin: FeaturedPin;
+  /** Its 1-based position before the removal. */
+  position: number;
+  reason: FeaturedUnpinReason;
+  /** The removal is not on disk yet (a failed `featured.json` write; the store retries it). */
+  pending?: true;
+}
+
+/** The optional collector of `unpublish` / `unpublishAll` / `block`. */
+export interface FeaturedOut {
+  unpinned?: FeaturedRemoved[];
+}
+
+/** The refusal codes of `SiteStore.pin` (thrown as `SiteStoreError`). */
+export type FeaturedStoreErrorCode = 'not-published' | 'not-served' | 'build-changed' | 'feature-opt-out' | 'too-many-pins' | 'bad-position' | 'pins-changed' | 'featured-unavailable';
+
+export interface FeaturedPinRequest {
+  userId: number;
+  projectId: string;
+  /** New pin: 1…n+1 (default n+1). Pinned: 1…n (absent: stays). Else `bad-position`. */
+  at?: number;
+  /**
+   * On a pinned work: take the live build and renew `approvedAt` / `approvedBy` — also when it is the build the pin
+   * holds already (the admin looked again). A new pin always takes the live build.
+   */
+  approve?: boolean;
+  /** The compile id the caller saw; `build-changed` when the live build differs. */
+  build?: string;
+  /** `pinnedBy` / `approvedBy`. */
+  by: string;
+  /** `featuredMax(publish)`: a new pin past it is `too-many-pins` (0: always). */
+  max: number;
+  /** Under the lock, before the write: the caller's re-check (the owner's profile re-read) → null, or a refusal. */
+  check?: () => Promise<FeaturedStoreErrorCode | null>;
+  /**
+   * What the caller decided on: the work is pinned (true: an approval or a move) or not (false: a new pin). Under the
+   * lock a work that is not (or is) pinned any more is `pins-changed`, before anything else is checked, so a move never
+   * becomes a new pin of the live build. Absent: either.
+   */
+  expectPinned?: boolean;
+}
+
+export type FeaturedPinResult =
+  | { action: 'pinned'; position: number; pin: FeaturedPin }
+  | { action: 'approved' | 'moved'; from: number; position: number; pin: FeaturedPin }
+  | { action: 'unchanged'; position: number; pin: FeaturedPin };
+
+export interface FeaturedHiddenUpdate {
+  userId: number;
+  projectId: string;
+  /** The pin as the sweep saw it (compare and update). */
+  pinnedAt: string;
+  /** null clears both. */
+  hidden: { since: string; as: FeaturedGracedState } | null;
+}
+
+/** A published build's card (spec §13.16 Card data); every text cleaned by `cleanDisplayText`. `{}`: a text card with the slug. */
+export interface SiteCard {
+  title?: string;
+  description?: string;
+  image?: SiteCardImage;
+  /** Hosts the build's `<head>` loads scripts from, off the snapshot (≤ 3). */
+  scriptHosts?: string[];
+}
+
+/** The card's picture: a file of the snapshot that passed the checks. */
+export interface SiteCardImage {
+  /** The snapshot path (NFC). */
+  path: string;
+  /** Its index in the manifest. */
+  index: number;
+  /** The manifest's strong ETag, `"<32 hex>"`. */
+  etag: string;
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+  /** As displayed (EXIF orientations 5–8 swap the sides). */
+  width: number;
+  height: number;
+  /** Bytes. */
+  size: number;
+  alt?: string;
+}
+
+/** The per-version card cache (`src/cloud/gateway/siteCards.ts`). */
+export interface SiteCardSource {
+  /** The card of a snapshot version, made at most once; null while it cannot be made (gone, or an I/O error retried after 60 s). */
+  get(version: string): Promise<SiteCard | null>;
+  /** The cards ready within `budgetMs` (in all); the rest are absent and arrive through `onLate`. */
+  getAll(versions: readonly string[], budgetMs: number): Promise<Map<string, SiteCard>>;
+  /** A card finished after its `getAll` budget ran out (the view rebuilds). */
+  onLate(cb: (version: string) => void): () => void;
+  /** The version was deleted (the site sweep's `deleted`). */
+  forget(version: string): void;
+}
+
+/** One shown work of the Featured page. */
+export interface FeaturedItem {
+  /** 1 = the hero. */
+  place: number;
+  /** 1-based position in `featured.json`. */
+  position: number;
+  pin: FeaturedPin;
+  login: string;
+  /** The project's current slug. */
+  slug: string;
+  /** `<scheme>//<login>.<d>[:port]/<slug>/`. */
+  url: string;
+  /** `siteOriginOf(…)`, for `frame-src`. */
+  origin: string;
+  /** `artistOf(profile).shownName`. */
+  artist: string;
+  homepage?: string;
+  /** The live site (its version is the approved one). */
+  site: SiteRecord;
+  card: SiteCard;
+  /** `/_/featured/<32 hex>.<png|jpg|webp>` when the card has a picture. */
+  picture?: string;
+}
+
+/** A pin the view does not show, and why. */
+export interface FeaturedHidden {
+  position: number;
+  pin: FeaturedPin;
+  state: FeaturedState;
+  /** The owner's login and the project's slug, when known. */
+  login?: string;
+  slug?: string;
+  /** The live site, when published (e.g. `changed`: the build waiting for approval). */
+  site?: SiteRecord;
+}
+
+/** A picture `/_/featured/` answers. */
+export interface FeaturedPicture {
+  version: string;
+  index: number;
+  size: number;
+  etag: string;
+  mime: SiteCardImage['mime'];
+}
+
+/** What the apex shows now (`src/cloud/gateway/featuredView.ts`). */
+export interface FeaturedView {
+  /** `damaged`: `featured.json`; `unknown`: the site store is not ok or the ACL never loaded valid. Then nothing is shown or unpinned. */
+  state: 'ok' | 'unknown' | 'damaged';
+  /** Changes iff what the page shows changes (the page's memo and ETag). */
+  key: string;
+  items: readonly FeaturedItem[];
+  hidden: readonly FeaturedHidden[];
+  /** Pins in `featured.json`. */
+  pins: number;
+  /** `<32 hex>.<ext>` → the picture, while shown or within `RETIRED_KEEP_MS` after; else null. */
+  picture(name: string): FeaturedPicture | null;
+}
+
+export interface FeaturedViewSource {
+  /** Memoised 1 s; rebuilt at once after `invalidate()`. */
+  current(): Promise<FeaturedView>;
+  /** After a write of this gateway (pin, unpin, takedown, profile). */
+  invalidate(): void;
 }
 
 // ---------------------------------------------------------------------------
@@ -968,6 +1213,9 @@ export interface GatewayDeps {
   log: (line: string) => void;
   /** The site store (spec §13.13), present while publishing is on (`config.publish`). */
   sites?: SiteStore;
+  /** *(featured, spec §13.16)* The featured view and the card cache, present while publishing is on. */
+  featured?: FeaturedViewSource;
+  cards?: SiteCardSource;
 }
 
 /** A route module: identity (login / callback / logout), services (dashboard API, git, admin). */

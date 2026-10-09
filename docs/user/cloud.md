@@ -562,6 +562,31 @@ sites** card lists it with **Unpublish…** (it comes back by itself when a proj
 person who runs the site can take a site down, and can **Block publishing** for an account — its sites go
 offline and it cannot publish until they **Unblock** it.
 
+**Featured on halugraph.cc.** The people who run halugraph can **Pin** published works to `https://halugraph.cc/`.
+The first one fills the screen and starts by itself; the others are cards a visitor starts one at a time. A card
+shows your build's link-preview picture — the one the App node makes, a still PNG, JPEG or WebP of at most 4 MB and
+100–4096 pixels — or, without one, your work's description, always with its title and your name. On halugraph.cc your
+work runs inside the page: works that use the camera, microphone, MIDI or motion sensors, offer downloads, or navigate
+away don't work there — make sure yours still makes sense without them. While one of your works is shown there, its row
+on the dashboard and the project page's Publish dialog say **Featured at halugraph.cc**. Republishing takes it off until
+an administrator has looked at the new build (the row says **Awaiting review at halugraph.cc** meanwhile).
+Unpublishing it, moving its project to the trash, a takedown or losing access to publishing takes it off for good —
+publishing again doesn't bring it back; only the administrators can pin it again.
+
+**Your artist profile.** The **Artist profile** card on the dashboard sets how halugraph.cc shows you: an **Artist
+name** (without one, your GitHub name, else your login), always shown with your login, and a **Homepage** (an
+`https://` address, linked from your name on halugraph.cc and at the top of `https://<your login>.halugraph.cc/` when
+you have no default site). Names that look like halugraph or its staff are refused. Turn on **Don't feature my
+works** and the administrators can't pin your works; turning it on takes off any that are pinned now.
+
+**For administrators.** The admin page's **Featured works** card lists the pins in order — the first one shown is the
+hero — with **Approve** (for a work republished since: it puts the new build you looked at on the page; and for one
+whose artist profile changed since you approved it: approving it again says you have looked), **Move up**, **Move
+down**, **Move to…**, **Make hero** and **Unpin** (the toast that follows offers **Undo**). Moving never approves.
+**Pin** is in the card's search and on the **Published sites** rows; it takes the build you see, and is off, saying
+why, for an owner who turned on **Don't feature my works**, when the most pins are reached, or while `featured.json`
+is damaged.
+
 ## Privacy and backups
 
 * **The person who runs halugraph.com can read your workspace** — your files, your projects, your

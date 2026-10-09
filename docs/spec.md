@@ -5928,7 +5928,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 | `https://<preview-id>.<preview_domain>/preview/<build>/` | the previews of **one project**, for its owner only (§13.7) |
 | `https://<login>.<publish_domain>/` | the user's default published site; with no default, an index of the user's published projects; with nothing served, 404 (§13.13) |
 | `https://<login>.<publish_domain>/<slug>/…` | the published project `<slug>` of that user (§13.13) |
-| `https://<publish_domain>/…`, `https://www.<publish_domain>/…` | 302 to `<public_url>/`, the path dropped (§13.13) |
+| `https://<publish_domain>/` | *(featured)* the Featured page while administrators have pinned works that can be shown; otherwise 302 to `<public_url>/`, the path dropped (§13.16) |
+| `https://www.<publish_domain>/…` | 302 to `<public_url>/`, the path dropped (§13.13) |
 
 * **Reserved prefix.** Every gateway-owned path starts with `/_/`. A GitHub login is never `_`, so no user
   can shadow these paths.
@@ -5947,8 +5948,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   * Signed out: page requests → 302 `/_/auth/login?return=<path>`; API requests → 401
     `{error:'signed out', hint}`; WebSocket upgrades → 401.
 * **Hosts.** `halugraph.com` (the host of `public_url`), `^[a-z2-7]{16}\.<preview_domain>$` and, while publishing
-  is on, `<login>.<publish_domain>` (one label, §13.13); `www.` + the public host → 301 to it; the publish domain
-  itself and its `www.` → 302 to `public_url`; anything else → 421 with `Connection: close`. Every answer of the
+  is on, `<login>.<publish_domain>` (one label, §13.13); `www.` + the public host → 301 to it; the publish domain's
+  `www.` → 302 to `public_url`; the publish domain itself → the Featured page, or that 302 when nothing is featured
+  (§13.16); anything else → 421 with `Connection: close`. Every answer of the
   public host except §13.14's public ones carries `X-Robots-Tag: noindex, nofollow`.
 * On a preview host every `/_` path is the gateway's (`/_/preview-auth`, `/_/preview-denied`); nothing there is
   proxied. So is `/robots.txt`: the same file that disallows everything, for every visitor and every id (§13.14
@@ -5988,7 +5990,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   Logins); that account gets its login back at its next sign-in,
   with its data and number. A GitHub rename (same id, new login) updates the profile and
   the user's URL; an ACL entry that names only the old login no longer matches (denied until the ACL is
-  updated).
+  updated). *(featured)* The profile also keeps the user's artist profile (`artistName`, `homepage`, `noFeature`,
+  `artistUpdatedAt`; §13.16). A sign-in never changes them.
 * **The ACL** (`acl:` in `cloud.yaml`, default `/etc/halugraph/acl.yaml`) is **re-read on every login
   attempt**, and also whenever its `(dev, ino, size, mtime, ctime, mode, uid)` changes (checked every 10 s).
   * It is valid only when it is a regular file of at most 1 MiB, owned by root and not writable by group or
@@ -8107,8 +8110,9 @@ in `app_id`, `app_slug` and `client_id` (the placeholders are refused). The `pro
 halugraph's public showcase repository; an operator may delete it or list repositories of their own (a `repo`
 holding `<` or `>` is refused as a placeholder not filled in; §13.8 New project from a template). `publish_domain`
 (unset = no publishing) and the optional `publishing:` mapping (`access`: `acl`, the default, or `everyone`;
-`max_sites` 10; `max_site_mb` 100; `max_site_files` 5000) are §13.13's; ornio's `access: everyone` is the host
-owner's decision (2026-10-02), and the default stays `acl`. Two more keys exist for development
+`max_sites` 10; `max_site_mb` 100; `max_site_files` 5000) are §13.13's, and *(featured)* its optional
+`max_featured` (50, not in the example) is §13.16's; ornio's `access: everyone` is the host owner's decision
+(2026-10-02), and the default stays `acl`. Two more keys exist for development
 and special setups: `preview_port` (the port added to preview origins; `0` = the gateway's own port when
 `listen` is `<host>:0`) and `docker.wsd_socket` (default `/run/halugraph-wsd/wsd.sock`). A `public_url` with
 port 0 needs `insecure_dev` and `listen: <host>:0`. *(M7, zip)* Two optional `limits` keys, not in the example
@@ -8247,8 +8251,9 @@ landing page's `og:image` is served as an immutable 1200 × 630 PNG and cached b
 (`e2e-public`: the landing page is indexable, has no injected script and carries its canonical and `og:image`;
 robots.txt allows the landing page and the picture to every link-preview bot and keeps `/_/` closed; private
 answers carry `X-Robots-Tag`); a preview host's robots.txt disallows everything (§13.14 doctor); with a publish
-domain, the publishing checks of §13.13 (the configuration, the publish vhost's own certificate, the apex redirect,
-the probe host answering uncached, `data_dir/sites/`). It then
+domain, the publishing checks of §13.13 (the configuration, the publish vhost's own certificate, the apex — a
+redirect, the Featured page, or 503 while it can't tell (§13.16) — and `www.`'s redirect, the probe host answering
+uncached, `data_dir/sites/`). It then
 starts a **probe workspace** (numbers from 900000, label `org.halugraph.test=doctor-<hex>`; `--no-probe`
 skips it) that must fail to reach the host's addresses on 22 / 80 / 443, the LAN gateway,
 another probe workspace and port 25 on the internet, must reach `https://api.github.com` and resolve DNS, and
@@ -8347,8 +8352,10 @@ in `deploy/ornio/`.
   `acl-invalid`; `revoked`; `workspace-started` (duration) / `workspace-stopped` (reason: idle, unattended,
   admin, acl, shutdown, outdated, user, restart) / `workspace-refused` (capacity, firewall, store, maintenance) /
   `workspace-failed`; `volume-created` / `volume-grown` (reported by wsd in its `ensure_workspace` answer) /
-  `volume-check-failed` / `volume-retired`; host-CLI stops and the host CLI's site takedowns (`sites unpublish`,
-  `block`, `unblock`, §13.13) leave a host-audit record the gateway writes; `usage-threshold`; `project-created` (from a template the reason ends in ` (template <id>)`, §13.8; *(M7, zip)* from a `.zip` in
+  `volume-check-failed` / `volume-retired`; host-CLI stops, the host CLI's site takedowns (`sites unpublish`,
+  `block`, `unblock`, §13.13) and *(featured)* its featured pins (`sites pin`, `unpin`, and the unpins of `sites
+  unpublish` / `block` / `users retire`, §13.16) leave a host-audit record the gateway writes; `usage-threshold`;
+  `project-created` (from a template the reason ends in ` (template <id>)`, §13.8; *(M7, zip)* from a `.zip` in
   ` (upload)` or ` (upload, <rule>)`, §13.15) / `project-renamed` / `project-trashed`; *(M7, zip)* `project-downloaded`
   (target the slug; `started (with history | without history)` before the download link is given, then
   `done (…, <n> bytes)` / `cut (…, browser | slow | silent | too long | budget)` / `failed (…, upstream | project changed)`,
@@ -8356,7 +8363,9 @@ in `deploy/ornio/`.
   `terminal-closed` (ids only); `target-bound` / `target-unbound`; `push` / `pull` / `import` (repo, branch,
   old → new, result); `publish` (target, compile, result) / `site-unpublished` / `site-default-set` /
   `site-blocked` / `site-unblocked` / `site-orphaned` / `site-reattached` / `site-host-changed` (§13.13 Audit);
-  `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
+  *(featured)* `featured-pin` / `featured-move` / `featured-unpin` (admin, cli, unpublished, trashed, quarantined,
+  blocked, retired, opted-out, not-published, project-gone, access, not-allowed, login) / `artist-updated` (§13.16
+  Audit); `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
   Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
   or `fetch-site-other`; a signed-in preview hand-off or completion for an id the user does not own, reason
   `preview-not-owner` — the path only, never the query, §13.7 Preview access; at most 1 per minute per session,
@@ -8515,6 +8524,27 @@ in `deploy/ornio/`.
     and no workspace text in the operation or the audit; an unpublish during a slow publish → `cancelled`; a gateway
     restart mid-publish → the sites served, the operation 404, its staging swept; `access: acl` with and without
     `publish: true`, in password mode; `ps` shows nothing left running.
+* *(featured)* **Featured works** (§13.16):
+  * **pure, on every OS:** `src/shared/featured.ts` (artist names: lengths, each refused character class, ZWNJ / ZWJ
+    in words, mark runs, the reserved skeletons and look-alike alphabets, staff words; homepages; `homepageLabel`'s
+    left-cut host; `cleanDisplayText`'s classes, grapheme cuts and its fallback, seeded random strings with
+    `makeRng`; `artistOf` / `artistByline`; the labels); `featuredFile` (format, checked writes, damage, the list
+    operations at their bounds); `siteCard` (the linear head scanner incl. adversarial 256 KiB inputs under `cpuMs`,
+    precedence, picture resolution, byte and animation checks, seeded fuzzing that never throws); `featuredPage`
+    (escaping incl. `$` sequences, sections, the executable-script hash only, no inline handlers or HTML sinks,
+    contrast for all hues, robots / sitemap / JSON-LD) and its script in jsdom;
+  * **gateway (Linux):** `siteCards` (concurrency, budget, memo, retry); the store (takedowns unpin in the same write
+    and first; pending removals; re-key; approve; compare-and-delete; `rebuild-index` leaves the file; the opt-out /
+    pin race under the lock); `featuredPinState` and `featuredView` (the states in order; `unknown`; `damaged`);
+    `featuredSweep` (the graces with a fake clock, the persisted sighting, the `publishedAt` rule, no-grace states);
+    `featuredHost` (302 / 301 / 503 / 200 / 304, pictures, buckets, shared slots, never a cookie); the routes
+    (refusals; approve vs move; the audit lines); the host CLI (`sites featured|pin|unpin`, the unpins of `sites
+    unpublish` / `block` and `users retire`);
+  * **integration** (`src/cloud/integration/featured.test.ts`, the `process` backend): the apex 302 / 200 / 503, every
+    takedown unpins, the graces across a gateway restart, the opt-out, approval after a republish, renames and
+    re-attach, cards from real archives, `max_featured`, a damaged `featured.json`;
+  * **doctor:** the outcomes of `e2e-publish-apex` (302 with and without pins, the Featured page's headers and script
+    hashes, 503, `www.`) and `sites-dir` with `featured.json`.
 * *(OpenCode)* **The workspace image and the release:** `src/cloud/wsd/workspaceImage.test.ts`: `OPENCODE_VERSION`
   is `X.Y.Z` and one of `OPENCODE_CHECKED_VERSIONS`, installed in the agents' `npm install` line without
   `--ignore-scripts`, checked with `grep -qx "${OPENCODE_VERSION}"` under a throw-away `HOME` (the step itself runs
@@ -8656,7 +8686,17 @@ Info-ZIP `unzip` passes `git fsck --strict` with `git status` as on the server; 
 phases → done → History shows the source's commits; the hosted File → Download project as .zip…; a hostile `.zip`
 fails in the dialog with its sentence and nothing created; a `.zip` with a changed `.claude/settings.json` → done
 with the `agent-files` warning, the hosted launcher shows the note, **Hide this note** removes it; no CSP
-violation), and `local-push` (local mode).
+violation), `cloud-featured` (`e2e/cloud/cloud-featured.spec.ts`, *§13.16*: the apex 302 with no pins; an admin pins a
+work from Published sites → the apex hero runs it and the owner's dashboard row and Publish dialog say **Featured at
+<d>**; a work without a picture is a text card; a republish → **Awaiting review at <d>**, **Approve** brings it back;
+Make hero, Move down, Move to…; an owner's unpublish and **Don't feature my works** unpin, and republishing does not
+bring a work back; Unpin and Undo; the last unpin → the 302 again), and `local-push` (local mode).
+`e2e/featured-page.spec.ts` (*§13.16*, every OS, no gateway: `e2e/featuredDemo.ts` serves `featuredPage()` for fixture
+views and demo works on `hlgpub.localhost`) checks the Featured page in the browser: the layout at 1600, 900 and 390
+px wide, scrolling past a hero that swallows wheel and touch, the frames' `allow` (no `autoplay` for the auto-started
+hero), the skip link and Tab from a running frame, the focus return, one live work and ■ Stop, "Starting…", ⛶ and the
+full-window fallback, ⓘ, a work that navigates itself blocked by `frame-src`, a picture that fails → its text card,
+text cards that never overflow, and no other CSP violation.
 `cloud-password` also publishes once in password mode, and its sign-in screen names the only host that asks for
 the password.
 
@@ -8765,6 +8805,19 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | *(plugins)* The seed step of the release build: its time, the size of `/opt/claude-plugins` (1.9 MB, 195 files locally), the two `claude plugins: the add of … downloaded these files of its tip` lines (the manifest and the root's files only) and the `claude plugins: seed ok` line; the image's git (Ubuntu 24.04's 2.43): the pinned clones' sparse checkout fetches the allowlisted blobs, no remote or promisor setting left after `remote remove`, `GIT_NO_LAZY_FETCH` honoured | §13.4 *The step*; the image size row above | — |
 | *(plugins)* The smoke's `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)` as `nobody` on the root-owned seed (git reads the clones through `git config --system` `safe.directory`; locally the seed was read-only but the user's own) | §13.4 *The release smoke* | — |
 | *(plugins)* In a workspace, online: `claude plugin install` of an official plugin from another repository (`figma`) and of a plugin of another marketplace — into `~/.claude/plugins/cache/`, the seed untouched | §13.4 *What a user can install*; docs/user/cloud.md | — |
+| *(featured)* the page through Cloudflare: time to the hero's poster and to its frame's `load` (desktop; a phone on 4G); `cf-cache-status` `DYNAMIC`/`BYPASS`; a 304 on reload; the body unchanged (the script hash matches, no `/cdn-cgi/`) | §13.16 Headers | — |
+| *(featured)* bytes from ornio per first visit (the page, the hero poster, the hero's site) with the largest pinned hero, and whether `site` 429s / 503s appear inside the hero while 12 pins load (shared answer slots) | §13.16 hero start; the 20 MiB warning | — |
+| *(featured)* one live work on a phone (iPhone Safari, Android Chrome): memory while switching cards ten times quickly, WebGL contexts lost or not, the main-thread CPU while the hero runs scrolled out of view | the one-live rule; whether "stop when out of view" is needed | — |
+| *(featured)* sound in Chrome, Safari and Firefox: the auto-started hero stays silent (no `autoplay` delegated) also for a returning visitor; a clicked card plays after the click, or shows the work's own "click to start the sound" | the frames' `allow` | — |
+| *(featured)* focus: does an auto-started hero with a start overlay take focus (Chrome, Firefox, Safari), and does the script's one-time return work | §13.16 Focus | — |
+| *(featured)* ⛶: iPad Safari (element fullscreen), iPhone Safari (full window), Android Chrome, desktop; Esc / ✕ return with the work running | the fullscreen fallback | — |
+| *(featured)* `history.back()` inside the hero after it navigated itself: the apex tab does not go back | the sandbox | — |
+| *(featured)* Safari frames the user host's 404 page (`frame-ancestors <A>` with `X-Frame-Options: DENY`) | §13.16 Headers | — |
+| *(featured)* the link previews of `https://halugraph.cc/` (X, Slack, Discord, WhatsApp, LinkedIn's Post Inspector, Facebook's Sharing Debugger): the hero's picture and the title | §13.16 Search engines | — |
+| *(featured)* the page with 50 pins: its size, the gateway's CPU per page build, the time to make 50 cards after a restart | the 1 s memo; the lazy cards | — |
+| *(featured)* the sizes of real `og-image.png` screenshots (1200 × 630) of published works against the 4 MiB cap | `CARD_IMAGE_MAX_BYTES` | — |
+| *(featured)* the console of the Featured page in Chrome, Safari and Firefox: Playwright's Chromium warns "Unrecognized feature" for six of the seven `Permissions-Policy` features (only `browsing-topics` is known there) and "Allow attribute will take precedence over allowfullscreen" — warnings, not errors; WebKit (Safari) logs an **error** per started work, "Error while parsing the 'sandbox' attribute: 'allow-orientation-lock' is an invalid sandbox flag" — expected: WebKit does not know that token and still applies every other flag (scripts run; top navigation, forms, modals and the opener stay blocked); which features each browser knows | §13.16 Headers, The frame | — |
+| *(featured)* the ⓘ panel opened by a click with the native Popover API: placed in the `toggle` event, after the browser showed it — whether one frame shows the browser's centred position (phones, Safari) | §13.16 ⓘ | — |
 
 ### 13.13 Published sites *(M7, publishing — implemented; first deployment pending)*
 
@@ -8794,7 +8847,8 @@ workspace once the copy is done.
     domain, which must be its own registrable domain and a different site from the public host and the preview
     domain.
   * Text from the workspace never reaches a page, a toast or the audit log: the gateway writes every sentence
-    the user sees (see "Refusals").
+    the user sees (see "Refusals") — *(featured)* except the cleaned title, description and picture text of a
+    featured work, on the Featured page and the admin page only (§13.16).
 
 **Addresses**
 
@@ -8802,7 +8856,8 @@ workspace once the copy is done.
 |---|---|
 | `https://<login>.<publish_domain>/` | the user's default site; with no default, an index of the user's published projects; with nothing served, 404 |
 | `https://<login>.<publish_domain>/<slug>/…` | the published project `<slug>` of that user |
-| `https://<publish_domain>/…`, `https://www.<publish_domain>/…` | 302 to `<public_url>/` (the path is dropped) |
+| `https://<publish_domain>/` | *(featured)* the Featured page while administrators have pinned works that can be shown; otherwise 302 to `<public_url>/` (the path is dropped) (§13.16) |
+| `https://www.<publish_domain>/…` | 302 to `<public_url>/` (the path is dropped) |
 
 * **One origin per user, not per project.** All of a user's published projects share the origin
   `https://<login>.<publish_domain>`, and with it their browser storage (localStorage, IndexedDB, caches). The
@@ -8847,6 +8902,8 @@ What halugraph does about it:
   `access: everyone` (the host owner's decision of 2026-10-02: every allowed user may publish unless their ACL entry
   says `publish: false`); doctor's `publish-config` warning about it is expected there.
 * The PSL request is runbook step 0, and abuse handling (blocks, takedowns, the emergency takedown) is below.
+* *(featured)* The Featured page (§13.16) frames works under `<publish_domain>` itself and sends
+  `Clear-Site-Data: "cookies"`; its works are approved builds.
 
 **Routing on a user's host** (pure `routeSitePath` in `src/cloud/gateway/siteRouting.ts`):
 
@@ -8980,6 +9037,7 @@ Sites of a user who may not publish are kept, not served (404), and come back wh
 | `publishing.max_sites` | 10 | published projects per user, 1…100 (orphans count) |
 | `publishing.max_site_mb` | 100 | MiB per snapshot, 1…1024 |
 | `publishing.max_site_files` | 5000 | files per snapshot, 1…20 000 |
+| `publishing.max_featured` | 50 | *(featured)* works the apex shows and pins kept by the API, 0…200; 0 shows none (pins kept); optional — `publishConfig()` leaves it out (§13.16) |
 
 * `publishing:` is an optional top-level mapping, apart from `limits:` because nothing in it is a per-user
   limit the ACL overrides. While `publish_domain` is unset it is still checked (a typo is refused) and otherwise
@@ -8999,7 +9057,9 @@ Sites of a user who may not publish are kept, not served (404), and come back wh
 * **Upgrades and rollbacks.** A gateway older than this feature refuses `publish_domain` and `publishing` as
   unknown keys, and its ACL parser refuses an entry's `publish` key (`acl.yaml`; its gateway then denies every
   login). So a release comes before the config edit, and a rollback goes after removing every key the target
-  release does not know, in both files (see "Deployment").
+  release does not know, in both files (see "Deployment"). *(featured)* A gateway older than Featured works refuses
+  `publishing.max_featured`; remove it before such a rollback (§13.16). It ignores `featured.json` and the profiles'
+  artist fields.
 * **Turning it off.** Removing `publish_domain` stops serving (421) but keeps `data_dir/sites/`; setting it again
   serves the same sites.
 
@@ -9168,7 +9228,8 @@ regular files"; "the build has 6203 files (the most is 5000)"; "the build is 131
 |---|---|
 | `index.json` (0600; written empty at start when it is missing and `v/` holds no snapshot, so that a missing one is always a lost one and a crash in the first publish's switch leaves an unnamed leftover, not damaged storage) | `{schema:1, users: {<id>: {login, default?, epoch, previousLogin?, previousLoginAt?, sites: {<project id>: {version, compile, slug, publishedAt, bytes, files, skipped, sha256, orphaned?}}}}, retired: [{version, since, bytes}], quarantined: [{version, userId, projectId, slug, by, at, reason, until, compile, publishedAt, bytes, files}]}`. `login` is the login last seen (for `site-host-changed`; the one before a change is `previousLogin`, shown on the admin page for 30 days); `slug` is the slug at the last publish (shown for orphans); `orphaned: true` once the sweep reported the site's project gone |
 | `blocks.json` (0600) | `{schema:1, users: {<id>: {by, at, reason}}}`: admin blocks (kept apart from `index.json`, so rebuilding the index never lifts one) |
-| `.lock` | `withFileLock`, shared with the host CLI; both files are written atomically under it |
+| `featured.json` (0600) | *(featured)* the pins of the Featured page (§13.16); written first and atomically under `.lock`; never touched by `rebuild-index`; damage does not stop serving |
+| `.lock` | `withFileLock`, shared with the host CLI; the three files are written atomically under it |
 | `.staging/<random>/` | a publish in progress: `f/<n>`, then `manifest.json` (same file system, so the final `rename(2)` works; `/tmp` is private to the unit and another mount) |
 | `v/<version>/manifest.json`, `v/<version>/f/<n>` | one snapshot. `<version>` is 24 random hex. The manifest is `{schema:1, userId, projectId, slug, compile, publishedAt, skipped, files: [[path, size, sha256 first 32 hex], …]}` in code-point order of `path`; `n` is the position in the publish's arrival order, kept as a fourth element |
 | `v/<version>/quarantine.json` | `{by, at, reason, until}`: taken down by an admin or the CLI (`by` is the admin's login, or `halugraph-cloud (host)`), kept as evidence (never served, never re-indexed; the sweep never deletes a `v/*` that holds one, whatever the index says) |
@@ -9215,7 +9276,7 @@ regular files"; "the build has 6203 files (the most is 5000)"; "the build is 131
   `halugraph-cloud sites rebuild-index` (see "Access and takedown"). A missing `index.json` with no snapshot is
   an empty index (the gateway writes it at start). A damage message names the file and the rule it breaks, never its content; a symbolic link or a
   FIFO in place of either file is never followed or waited on.
-* **Freshness.** The gateway keeps both files in memory and re-reads one when its `(ino, size, mtime, ctime)`
+* **Freshness.** The gateway keeps the three files in memory and re-reads one when its `(ino, size, mtime, ctime)`
   changed, checked at most once a second, so a host-CLI change is seen within 1 s. The profiles behind the login
   index follow the same rule (a change from outside within 1 s), and the gateway's own profile writes — a dashboard
   rename, a trash, a reconcile — show in it at once. Epochs are
@@ -9265,6 +9326,10 @@ page calls these routes from the page's own origin.
 | `GET /_/api/admin/sites` | admins (`auth: 'admin'`) → `AdminSitesResponse`: every site and every quarantined snapshot with owner, URL, size, state; the blocks; `totalBytes`; `diskFreeBytes` and `diskFreeInodes` of `data_dir`; the store's state |
 | `POST /_/api/admin/users/<id>/sites/<project>/unpublish {reason?}` | admins → 200 `AdminSitesResponse`; the snapshot is quarantined for 30 days |
 | `POST /_/api/admin/users/<id>/publishing {blocked, reason?}` | admins → 200 `AdminSitesResponse`; `blocked: true` blocks the user (their sites go offline, publishing refused), `false` lifts the block |
+| `POST /_/api/artist {artistName?, homepage?, noFeature?}` | *(featured)* the caller's artist profile → 200 `CloudSitesResponse` (§13.16) |
+| `POST /_/api/admin/users/<id>/sites/<project>/pin {at?, approve?, build?}` | *(featured)* admins: pin, approve or move a work on the Featured page → 200 `AdminSitesResponse` (§13.16) |
+| `POST /_/api/admin/users/<id>/sites/<project>/unpin {}` | *(featured)* admins → 200 `AdminSitesResponse` (§13.16) |
+| `GET /_/api/admin/users/<id>/sites/<project>/card-picture` | *(featured)* admins: the live build's card picture (§13.16) |
 
 `GET /_/api/me` carries `publish?: CloudPublishInfo` (absent when publishing is off):
 
@@ -9272,11 +9337,13 @@ page calls these routes from the page's own origin.
 * `problem?: {code: 'login' | 'not-allowed' | 'blocked', text}`;
 * `maxSites`, `maxSiteBytes`, `maxSiteFiles`, `usedBytes`;
 * `defaultProjectId?`, `defaultTopNames?` (≤ 200 names);
-* `sites` (every site, orphans included).
+* `sites` (every site, orphans included);
+* *(featured)* `artist?: CloudArtist` (the caller's artist profile, §13.16).
 
 Each `CloudProject` has `site?: CloudSite`: `projectId`, `slug`, `url?`, `compile`, `publishedAt`, `bytes`,
 `files`, `skipped?`, `isDefault`, `shadowed?`, `notServed?: 'project-gone' | 'login' | 'not-allowed' |
-'blocked'`.
+'blocked'`, *(featured)* `featured?: CloudSiteFeatured` (while shown on the Featured page, or `waiting` for approval,
+§13.16).
 
 Synchronous refusals (`ApiError {error, hint?, code}`):
 
@@ -9294,6 +9361,7 @@ Synchronous refusals (`ApiError {error, hint?, code}`):
 | 507 `sites-full` | the disk gate (see "Disk"): "halugraph's disk for published sites is full — try again later" |
 | 503 `sites-unavailable` | damaged storage (or publishing is on but the gateway has no site store) |
 | 503 `audit-failed` | the start line, the default line or a block line could not be written (§13.10) |
+| 409 `not-served`, `build-changed`, `feature-opt-out`, `too-many-pins`, `pins-changed`; 503 `featured-unavailable` | *(featured)* the pin routes (`FEATURED_ERROR_CODES`, §13.16 API) |
 
 The operation (`CloudOperation`, kind `publish`, polled at `GET /_/api/operations/<id>`, kept 1 h):
 
@@ -9319,7 +9387,8 @@ The operation (`CloudOperation`, kind `publish`, polled at `GET /_/api/operation
 | `failed` | anything else (an invalid answer of the workspace, its 404 `not-found`); the detail goes to the journal only |
 
 **Serving** (`src/cloud/gateway/siteHost.ts`; a host kind `site` beside `public`, `www` and `preview`; the apex and
-`www.` of the publish domain are kind `publish-apex`). Site hosts never read a cookie, never set one, have no
+`www.` of the publish domain are kind `publish-apex` (*(featured)* with `www` and `trailingDot`); the apex is §13.16's).
+Site hosts never read a cookie, never set one, have no
 API, no login and no WebSocket (an upgrade is refused with 404). Steps, in order:
 
 1. Rate: the bucket `site` (1200 requests a minute per IP, keyed like `preview`, an IPv6 client by its /64, and
@@ -9390,20 +9459,23 @@ default's root is the host's), `X-Frame-Options` or `Service-Worker-Allowed` is 
   `If-Range` with the strong ETag → the range, anything else → 200.
 * **Files are opened** `O_RDONLY|O_NOFOLLOW`. The `fstat` size must equal the manifest's. The body is the open
   descriptor, so a switch or a delete during a download never mixes versions.
-* **The gateway's pages on site hosts** (`sitePageHeaders`, `csp.ts`): `PLAIN_PAGE_CSP`, nosniff, CORP
-  `same-origin`, `X-Frame-Options: DENY`, `Cache-Control: no-store` (the user index: `no-cache`),
+* **The gateway's pages on site hosts** (`sitePageHeaders`, `csp.ts`): `PLAIN_PAGE_CSP` *(featured)* with
+  `frame-ancestors <apex origin>` in place of `'none'` (§13.16: a work taken down shows this page in its frame),
+  nosniff, CORP `same-origin`, `X-Frame-Options: DENY`, `Cache-Control: no-store` (the user index: `no-cache`),
   `Referrer-Policy: strict-origin-when-cross-origin`, and the site host's HSTS — never built on `plainPageHeaders`,
   whose HSTS, referrer policy and `X-Robots-Tag: noindex, nofollow` are the public host's (§13.14: a published-site
   host never sends that header; the error pages keep the `noindex` meta of every plain page, the user index has
   none). Plain, with no link into halugraph.com except a small
   "Published with halugraph" footer link to `public_url`:
   * the 404 page: "Not found — there is nothing at this address.";
-  * the user index: "<login>'s published projects" and the links;
+  * the user index: *(featured)* "Published projects by <shown name>" (§13.16 Artist profile), the artist's homepage
+    link when there is one, and the links;
   * 400, 405, 429 and 503.
 * **The doctor's probe.** On the reserved host `doctor.<publish_domain>` the gateway serves exactly
   `/hlg-cache-probe.js` (a fixed one-line comment, `text/javascript; charset=utf-8`, a fixed strong ETag,
   `Cache-Control: no-cache`); every other path there is the 404 page.
-* **Apex and `www.`.** 302 `Location: <public_url>/`, `Cache-Control: no-store`, HSTS as above.
+* **Apex and `www.`.** `www.`: 302 `Location: <public_url>/`, `Cache-Control: no-store`, HSTS as above. The apex:
+  the same 302 while nothing is featured, else §13.16's headers.
 
 **Disk.** Published sites live on the gateway's disk (`data_dir/sites/`), not in the user's image:
 
@@ -9418,35 +9490,40 @@ default's root is the host's), `X-Frame-Options` or `Service-Worker-Allowed` is 
 * **Shown:** the dashboard: "Published: N of M sites, X MB"; the admin page and `doctor --json`: the total, the
   quarantined bytes, and `data_dir`'s free space and inodes.
 * **Backups.** `sites/` is not in a backup (§13.9 Backups). To copy it consistently, stop the gateway (or copy
-  `index.json` and `blocks.json` first and `v/` within 5 min). A restore also needs `users/` (sites are keyed by
-  user and project ids).
+  `index.json`, `blocks.json` and *(featured)* `featured.json` first and `v/` within 5 min). A restore also needs
+  `users/` (sites are keyed by user and project ids). *(featured)* A restored older `featured.json` can list pins
+  removed since (§13.16 Pins: "Damage is contained").
 
 **Access and takedown**
 
 * **ACL.** A user the ACL denies (not listed, or a `users revoke` stands): their sites answer 404 at once
   (serving checks the decision in memory). `publish: false` on their entry (or no `publish: true` with
   `access: acl`) takes their sites offline and refuses publishing. The sites are kept; lifting the condition
-  brings them back.
+  brings them back. *(featured)* A featured work of such a user is hidden at once and unpinned after 10 minutes
+  (§13.16).
 * **Blocks** (abuse handling that lasts). An admin blocks a user from the admin page (**Block publishing**,
   with a reason) or the host CLI (`sites block <login> --reason …`). While the block stands their sites are
   offline (kept) and publishing answers 403 `publish-blocked`; the owner sees the `blocked` text. A block raises
   the user's epoch (a running publish is cancelled). **Unblock** lifts it. Audited `site-blocked` /
-  `site-unblocked`.
+  `site-unblocked`. *(featured)* A block also unpins the user's featured works (§13.16); an unblock brings no pin
+  back.
 * **Admin unpublish.** Admins list and unpublish any site (admin page **Published sites**). The snapshot is
   **quarantined** for 30 days as evidence (`v/<version>/quarantine.json`, never served), then deleted. Published
   URLs are public, so the admin page shows them as links (new tab, `rel="noopener noreferrer"`); it still never
   links into a user's dashboard or project. The owner sees the site gone; only the audit log says who took it
-  down.
+  down. *(featured)* It also unpins the work from the Featured page (§13.16).
 * **Retired users.** `users retire <login>` (§13.1, refused while the user may still sign in) also unpublishes
-  every site of that user (reason `retired`; deleted after 5 min).
-* **Trash.** Moving a project to the trash unpublishes its site (reason `trash`) and raises the epoch. The trash
-  dialog says so.
+  every site of that user (reason `retired`; deleted after 5 min), and unpins its featured works (§13.16).
+* **Trash.** Moving a project to the trash unpublishes its site (reason `trash`) and raises the epoch, and unpins its
+  featured work (§13.16). The trash dialog says so.
 * **Host CLI** (`halugraph-cloud sites …`; started as root, it reads the ACL, then drops to the data folder's
   owner, like `users`; every change goes through `sites/.lock`, and the gateway sees it within 1 s):
   * `sites list [--json]`;
   * `sites unpublish <login> (<slug> | --project <id> | --all) [--purge] [--reason …]`: quarantined for
-    30 days, or deleted at the next sweep with `--purge` (content that must not be kept);
-  * `sites block <login> --reason …` and `sites unblock <login>`;
+    30 days, or deleted at the next sweep with `--purge` (content that must not be kept), and unpins its featured
+    works (§13.16);
+  * `sites block <login> --reason …`, which unpins the user's featured works (§13.16), and `sites unblock <login>`;
+  * *(featured)* `sites featured`, `sites pin` and `sites unpin` (§13.16 Host CLI);
   * `sites rebuild-index [--apply] [--force]`: rebuilds `index.json` from the manifests (the newest `publishedAt`
     per user and project; defaults are not recoverable). **It never makes live again what was taken down or
     replaced** ("Unpublish always wins"): a snapshot holding `quarantine.json` or `retired.json`, or named in the
@@ -9463,7 +9540,8 @@ default's root is the host's), `X-Frame-Options` or `Service-Worker-Allowed` is 
   leaves none (no event exists for it: it changes no site's state, and its backup is the trace).
 * **Emergency takedown** (no disk write on the host; runbook): a Cloudflare WAF custom rule blocking the
   hostname (`http.host eq "<login>.<publish_domain>"`), instant at the edge; or, for every site at once,
-  `a2dissite halugraph-publish && systemctl reload apache2`.
+  `a2dissite halugraph-publish && systemctl reload apache2`. *(featured)* A featured work stays on the apex: unpin
+  it first, or also block `http.host eq "<publish_domain>"` (§13.16).
 
 **Audit** (§13.10):
 
@@ -9475,8 +9553,12 @@ default's root is the host's), `X-Frame-Options` or `Service-Worker-Allowed` is 
 | `site-blocked`, `site-unblocked` | `<login>` | the reason. A block goes ahead without its line (journal); an unblock is refused without it |
 | `site-orphaned`, `site-reattached` | `<login>/<slug>` | written by the sweep (`auditLater`) |
 | `site-host-changed` | `<old>.<d> → <new>.<d>` | written by the sweep (`auditLater`) |
+| `featured-pin`, `featured-move` | `<login>/<slug>` | *(featured)* a new pin, an approval, a move (§13.16 Audit). `auditOrRefuse`; a store refusal after the line adds a `failed` line |
+| `featured-unpin` | `<login>/<slug>` | *(featured)* `admin`, `cli`, a takedown's cause, or the featured sweep's state (§13.16 Audit). It goes ahead when its line cannot be written (the journal gets it) |
+| `artist-updated` | `<login>` | *(featured)* the new artist name, homepage or opt-out (§13.16 Audit). `auditOrRefuse`, except turning the opt-out on |
 
-The host CLI's allowed host-audit events gain `site-unpublished`, `site-blocked` and `site-unblocked`.
+The host CLI's allowed host-audit events gain `site-unpublished`, `site-blocked` and `site-unblocked`, and
+*(featured)* `featured-pin`, `featured-move` and `featured-unpin`.
 
 **UI: the hosted project page** (`src/ui/cloud/`; only when `useHostedPage()` and `me.publish`). Gateway facts come
 from `GET /_/api/me` (`useCloudMe`), never from `HostedInfo`. `refreshMe()` runs after every publish, unpublish or
@@ -9572,6 +9654,8 @@ default change.
     in a "Blocked from publishing" list under the table (`admin-site-block` too; no confirmation — it lifts a
     takedown's block and is refused only when its audit line cannot be written);
   * a 404 from the sites route (publishing off) hides the card.
+* *(featured)* **Featured works**: the **Artist profile** card, the **Featured at <d>** chip on the dashboard and the
+  project page, and the admin page's **Featured works** card (§13.16 UI).
 * **The sign-in page** (`auth: password`) says, under its form: "halugraph asks for your password only on
   <host>." — the page's own host as the address bar shows it (`SIGN_IN_TEXT.onlyHere`). It says so whether or not
   publishing is on (the sentence is true either way, and the page has no session to ask `/_/api/me`), so a published
@@ -9727,17 +9811,18 @@ default change.
 
 | id | passes when | fix |
 |---|---|---|
-| `publish-config` | publishing on `<d>`: access, N users may publish (the ACL entries the access setting allows whose login can be a host name), M sites, X MB. Warns with `access: everyone` ("until <d> is on the Public Suffix List in stable browsers, every user's site is one site — §13.13") and for GitHub ACL entries without `id` (a GitHub rename picks the host) | keep `access: acl` until the PSL entry ships; add `id` to the entries |
+| `publish-config` | publishing on `<d>`: access, N users may publish (the ACL entries the access setting allows whose login can be a host name), M sites, X MB. Warns with `access: everyone` ("until <d> is on the Public Suffix List in stable browsers, every user's site is one site — §13.13"; *(featured)* while pins exist, "and the Featured page shows works under <d> itself") and for GitHub ACL entries without `id` (a GitHub rename picks the host) | keep `access: acl` until the PSL entry ships; add `id` to the entries |
 | `tls-publish` | `/etc/halugraph/tls/origin-<d>.pem` names `<d>` and `*.<d>`; expiry as the other certificates | issue an Origin CA certificate for exactly these names |
 | `aop-publish` | `tlsWithoutClientCert(<d>)`: the handshake fails (AOP) or Apache answers 403 (ranges), **and** the certificate presented is `origin-<d>.pem` (the probe returns the peer certificate's fingerprint, so the `default-ssl` catch-all is caught; it is compared first, so a catch-all that answers is named as the cause rather than a missing origin check). Warns when the handshake ended before a certificate was seen, or nothing listened | enable `halugraph-publish` (deploy/ornio/README.md) |
-| `e2e-publish-apex` | `GET https://<d>/` (no redirects followed) → 302, `Location` = `<public_url>/`, `cf-ray` present | the proxied apex record; the publish vhost |
+| `e2e-publish-apex` | `GET https://<d>/`, no redirects followed. Either **302** with `Location` `<public_url>/` — *(featured)* a warning when `featured.json` holds pins and `max_featured` is not 0 ("N pins, none shown — the admin page's Featured works card says why"); or *(featured)* **200** `text/html` with `cache-control: no-cache`, an ETag that names the body as delivered (the first 32 hex of its SHA-256, as the gateway sends it; `W/` allowed — another value means something in front rewrote the page), `clear-site-data: "cookies"`, a CSP with `frame-src` whose `script-src` is exactly the hashes of the page's executable inline scripts (not its `application/ld+json` or any other data block; any other source fails), `x-frame-options: DENY`, no `set-cookie`, no `x-robots-tag`, no `/cdn-cgi/` address in the page's tags (a `<script>`, `<link>`, `<img>` or `<iframe>` `src` / `href`, or a relative `<a href>`, read attribute by attribute — never the workspace text the page carries: titles, descriptions, alt texts and homepages may name anything), `cf-cache-status` never `HIT` — failing when `featured.json` holds no pin; when the page's `og:image` is a `/_/featured/` picture on the apex (a page of text cards has none, and a name in the text is never fetched), two GETs of it: 200 `image/*`, never `cf-cache-status: HIT`; or **503** — a warning ("the gateway can't tell which works to show: the site storage or the ACL"). And `GET https://www.<d>/` → 302 `<public_url>/`. `cf-ray` on all | the proxied apex and `www` records; the publish vhost; Rocket Loader, Email Obfuscation and Zaraz off and no cache exception for the apex in the publish zone (§13.16) |
 | `e2e-publish-site` | `GET https://doctor.<d>/hlg-cache-probe.js` twice: 200 both times, `cache-control: no-cache` exactly, the same ETag, `cf-cache-status` never `HIT`, `cf-ray` present, no `set-cookie`, `nosniff` | the proxied `*` record; the Cache Rule "bypass cache"; Browser Cache TTL "Respect Existing Headers"; no challenge or bot rule |
-| `sites-dir` | `data_dir/sites` is a folder (`lstat`, not a link), owned like `data_dir`, mode 0700; `index.json` and `blocks.json` opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, `fstat` a regular file ≤ 64 MiB, valid by the site store's own check (`siteIndexTextProblem` / `siteBlocksTextProblem` of `sites.ts`: the doctor fails exactly what the gateway would refuse to serve; content never printed); not "index missing with snapshots"; a missing `sites/` warns (the gateway makes it at start, with an empty `index.json`); a missing `index.json` with no snapshot, or a missing `blocks.json`, is normal and passes (`blocks.json` is written at the first block); free space ≥ `store.host_min_free_gb` and free inodes ≥ `2 × max_site_files + 10 000` (else warn) | restore `index.json`, or `halugraph-cloud sites rebuild-index`; free disk |
+| `sites-dir` | `data_dir/sites` is a folder (`lstat`, not a link), owned like `data_dir`, mode 0700; `index.json` and `blocks.json` opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, `fstat` a regular file ≤ 64 MiB, valid by the site store's own check (`siteIndexTextProblem` / `siteBlocksTextProblem` of `sites.ts`: the doctor fails exactly what the gateway would refuse to serve; content never printed); not "index missing with snapshots"; a missing `sites/` warns (the gateway makes it at start, with an empty `index.json`); a missing `index.json` with no snapshot, or a missing `blocks.json`, is normal and passes (`blocks.json` is written at the first block); free space ≥ `store.host_min_free_gb` and free inodes ≥ `2 × max_site_files + 10 000` (else warn); *(featured)* `featured.json`, when present: opened like the other two, valid by `featuredTextProblem` (`featuredFile.ts`), content never printed (`cloud-featured-damaged`) | restore `index.json`, or `halugraph-cloud sites rebuild-index`; free disk; *(featured)* restore `featured.json`, or delete it (every pin is lost) |
 
 `doctor --json` adds `facts.publish = {domain, access, users, sites, bytes, quarantinedBytes, dataDirFreeBytes,
-dataDirFreeInodes}`: `users` counts the users with at least one site; `quarantinedBytes` is the sum of the file
-sizes under `v/<version>/f` of the quarantined versions (24 hex only; `lstat`, links never followed; no manifest is
-opened).
+dataDirFreeInodes, featured}`: `users` counts the users with at least one site; `quarantinedBytes` is the sum of the
+file sizes under `v/<version>/f` of the quarantined versions (24 hex only; `lstat`, links never followed; no manifest
+is opened); *(featured)* `featured` is the number of pins in `featured.json` (0 without it, null while it is damaged;
+§13.16).
 
 **Not in this version:**
 
@@ -10075,6 +10160,8 @@ og picture.
 * **Published-site hosts (§13.13) must never get it:** a published site is public and may be indexed. Their pages
   use §13.13's `sitePageHeaders` (and its files `siteFileHeaders`), which are separate from `plainPageHeaders` and
   must stay so (neither spreads `plainPageHeaders`; a test checks no site answer carries the header).
+* *(featured)* The publish domain's apex, while it shows the Featured page (§13.16), is indexable: no `X-Robots-Tag`,
+  its own robots.txt and sitemap.xml, share tags and JSON-LD; its pictures are under `/_/featured/`.
 * `plainPageHeaders` itself carries the header, so every page without script has it, the auth routes' error pages
   and the gateway's pages on preview hosts included.
 * Plain pages keep `<meta name="robots" content="noindex">`.
@@ -10168,7 +10255,7 @@ Sitemap: <P>/sitemap.xml
   * A card that matters belongs to a published site (§13.13), not to a preview.
 * A published site's robots.txt and sitemap are its own: the default project's files at the root of
   `<login>.<publish_domain>` (§13.13 Headers: no `X-Robots-Tag` there, and the gateway writes no robots.txt or
-  sitemap of its own for a site host).
+  sitemap of its own for a site host); *(featured)* the apex's robots.txt and sitemap are the gateway's (§13.16).
 
 #### Fetch Metadata and routing
 
@@ -11309,6 +11396,997 @@ It is a **hint, not a boundary** (*What it cannot judge*).
   remote-tracking refs; submodule contents; ignored files; file times.
 * **History formats:** SHA-256; shallow clones; reftable; partial clones.
 * **Administrators:** no download of a user's project by an administrator (§13.3: admins never see contents).
+
+### 13.16 Featured works on the publish domain *(M7, featured — implemented; first deployment pending)*
+
+Administrators **pin** published works to the bare publish domain, `https://<publish_domain>/`, called *the apex*
+(`https://halugraph.cc/` on halugraph.com). While at least one pin can be shown, the apex serves the **Featured page**:
+the first work fills the screen and starts at once; the others are cards that a visitor starts **one at a time**. When
+nothing can be shown, the apex keeps its 302 to `public_url` (§13.13 Addresses).
+
+* **Off unless publishing is on.** The pins, the page, the artist profile and their routes exist only while
+  `publish_domain` is set (§13.13 "Off unless configured"). `publishing.max_featured: 0` keeps the pins and shows none.
+  Local mode has none of this.
+* **A pin approves one build.** A pin names a project **and the build an administrator approved** (its snapshot
+  version). A republish does not unpin the work, but the apex stops showing it (state `changed`) until an
+  administrator approves the new build — **Approve** on the admin page. Moving a pin never approves it. So nothing an
+  administrator has not looked at starts on the apex, and the apex's link preview never shows an unapproved picture.
+  Approval covers the snapshot's files only: a published site has no CSP, so code or media it loads from elsewhere at
+  run time can change without a new build (the admin page shows the hosts a work's `<head>` loads scripts from).
+* **The one exception to "text from the workspace never reaches a page"** (§13.13 Security stance). Three texts of a
+  work's own published `index.html` are shown: its title, its description and its picture's alt text ("Card data").
+  * They reach only the Featured page, the admin page (Published sites and Featured works), and the owner's own
+    dashboard sentence about a text card (which quotes no text).
+  * Each is decoded, cleaned, capped and HTML-escaped (`cleanDisplayText`), and shown isolated (`<bdi>`).
+  * They never reach the audit log, a toast, `/_/api/me` or a sentence the gateway writes. Audit targets name
+    `<login>/<slug>`.
+* **Code:** the pure rules and texts `src/shared/featured.ts`; the file format `src/cloud/gateway/featuredFile.ts`; the
+  pins in the site store `sites.ts`; the pin states `siteRouting.ts` `featuredPinState`; the cards `siteCard.ts`
+  (extraction) and `siteCards.ts` (the cache); `featuredView.ts`, `featuredSweep.ts`, `featuredRoutes.ts`,
+  `featuredHost.ts` and `featuredPage.ts`; the host CLI `sitesCli.ts`; types in `src/shared/cloudApi.ts` and
+  `src/cloud/contracts.ts`.
+
+**Notation** in this section:
+
+* `<d>` = `publish_domain`.
+* `<A>` = the apex origin `<scheme>//<d>[:<preview_port>]`: the scheme of `public_url` and the preview origins' port
+  rule. In development it is `http://hlgpub.localhost:<port>`.
+* `<P>` = `public_url` without a trailing slash.
+* A **work** is one published site, keyed by its owner's user id and its project id.
+
+**Pins** (`data_dir/sites/featured.json`; the format is pure, in `src/cloud/gateway/featuredFile.ts`; the site store
+owns the file, `sites.ts`):
+
+| path | what |
+|---|---|
+| `featured.json` (0600) | `{schema:1, pins:[{userId, projectId, version, compile, pinnedAt, pinnedBy, approvedAt?, approvedBy?, hiddenSince?, hiddenAs?}, …]}` in page order. `version` / `compile`: the approved build. `pinnedBy` / `approvedBy`: the admin's login or `halugraph-cloud (host)` (`FEATURED_BY_HOST`). `hiddenSince` / `hiddenAs`: written by the featured sweep (below). Missing = no pins; written at the first pin |
+
+* **Rules** (`parseFeatured`):
+  * `schema` is 1; `pins` has at most 1000 entries (`FEATURED_FILE_MAX_PINS`, a parse bound above the configuration's
+    maximum);
+  * `userId` a positive safe integer; `projectId` 12 hex; `version` 24 hex; `compile` a compile id as
+    `SiteRecord.compile`; `pinnedAt`, `approvedAt`, `hiddenSince` ISO times (`YYYY-MM-DDTHH:MM:SS[.f]` with `Z` or
+    `±HH:MM`; the store writes `toISOString()`); `pinnedBy`, `approvedBy` text of 1…64 characters without control
+    characters (`FEATURED_BY_MAX`; the CLI prints them); `hiddenAs` one of the graced states
+    (`FEATURED_GRACED_STATES`, below); `approvedAt` and `approvedBy` both or neither; `hiddenSince` and `hiddenAs`
+    both or neither;
+  * no `(userId, projectId)` appears twice; unknown keys are ignored and not written back.
+* **Writes.** Every new text passes the same check before it is written (`checkedFeaturedText`). It is written
+  atomically under `sites/.lock` in the same locked step as `index.json` and `blocks.json`, **before** them (removing
+  a pin is always the safe direction: a crash between the files leaves a pin removed and a site still up, never the
+  reverse), then `sites/` is fsynced. The gateway and the host CLI both write it. The list operations are pure
+  (`insertPin`, `movePin`, `approvePin`, `removePins`, `setHidden`).
+* **Freshness.** Read like the other two files (`O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, a regular file of at most 64 MiB),
+  kept in memory, re-read when its `(ino, size, mtime, ctime)` changes (checked at most once a second).
+* **Damage is contained.** If the file exists but cannot be read, fails the check, or is a link or a FIFO,
+  `featuredTextProblem` names the file and the rule, never its content (`cloud-featured-damaged`: journal, doctor
+  `sites-dir`, the admin card; `SiteStore.featured()` answers `{state: 'damaged', pins: [], problem}`). Then the apex
+  answers its 302; pinning, approving, moving and unpinning answer 503 `featured-unavailable`; takedowns go ahead
+  without touching it; **sites are served as usual**, unlike damage to `index.json` or `blocks.json`. The fix: restore
+  the file, or delete it (every pin is lost). A **restored older copy** can hold pins removed since; the sweep removes
+  those whose state removes a pin (below), and a pin whose work was republished since is `changed`, so it is not shown
+  until approved again — but the admin card lists it.
+* `sites rebuild-index` never touches `featured.json`, as it never touches `blocks.json`. Backups copy it with
+  `index.json` and `blocks.json` (§13.13 Disk).
+
+**Configuration**: one optional key, `publishing.max_featured` (default 50, an integer 0…200).
+
+* The most works the page shows (the first `max_featured` pins in file order that can be shown), and the most pins
+  the file may hold through the API and the CLI (409 `too-many-pins`). Lowering it never removes pins: pins past it
+  are `over-limit` (kept, not shown). `0` shows none, so the apex redirects. A change needs a restart.
+* `PublishConfig.maxFeatured?` is absent unless the key is written; readers call `featuredMax(publish) = maxFeatured ??
+  50` (`src/shared/featured.ts`). The shipped `cloud.yaml` (§13.9) does not carry the key.
+
+**Which pins are shown.** The **featured view** (`src/cloud/gateway/featuredView.ts`, a `FeaturedViewSource`) decides
+in memory: `current()` is memoised for a second and rebuilt at once after this gateway's own writes (`invalidate()`).
+
+* **The whole view** is `damaged` while `featured.json` is damaged, and `unknown` while the site store is not `ok` or
+  the ACL has never loaded valid (`acl.lastValid()` null). Nothing is shown and nothing is unpinned.
+* **Each pin** gets a state; the first rule that fails names it. Rules 1–5 are one pure function,
+  `featuredPinState` (`src/cloud/gateway/siteRouting.ts`), which the view, the pin routes and the host CLI (`sites
+  pin`, `sites featured`) share. It builds on `siteStateOf`, so the states reuse the sites' vocabulary and the admin
+  page names a reason the same way in **Published sites** and **Featured works**:
+  1. The login index can read the owner's profile; if it reports a profile it could not read: `unknown`.
+  2. `siteStateOf({publish, decision, profile, blocked, projectId})` is `served`; otherwise its state:
+     `project-gone` (no profile, or the project record is gone: an orphan), `access` (the ACL no longer admits the
+     owner), `login` (the login can't be a host, e.g. parked as `_unbound-<id>` by `users rebind`), `blocked`,
+     `not-allowed` (publishing access removed), or `unknown` (the ACL could not be read).
+  3. The index holds a site for the project id; otherwise `not-published`.
+  4. The owner did not opt out (`noFeature`); otherwise `opted-out`.
+  5. The live site's version is the pin's approved `version`; otherwise `changed`.
+  6. Fewer than `max_featured` pins before it are shown; otherwise `over-limit` (the view counts; `featuredPinState`
+     never answers it).
+
+  A pin that passes all six is **shown**. Its **place** is its rank among the shown pins; place 1 is the **hero**. A
+  hidden pin's slot is skipped and the rest move up. A pin or an approval needs `shown` or `changed` (rules 1–4 pass).
+* **What the view holds** (`FeaturedView {state, key, items, hidden, pins, picture(name)}`): the shown items in place
+  order, each with its pin and position, the live `SiteRecord`, its card (below), the work's address and origin, the
+  shown name and homepage, and its picture's path; the hidden pins with their state (and the live site while it is
+  published, e.g. the build a `changed` pin waits with); the number of pins; and the pictures `/_/featured/` answers
+  (kept 5 minutes after a picture stops being shown, `RETIRED_KEEP_MS`, so a page already open does not lose it at
+  once). `key` changes exactly when what the page shows changes.
+
+**What unpins a work.** A pin is **removed, not hidden**: republishing never brings it back; an administrator pins it
+again. Every removal writes `featured-unpin` ("Audit").
+
+| cause | when | reason | actor |
+|---|---|---|---|
+| the owner's **Unpublish** (dashboard or editor) | in the same `sites/.lock` write as the unpublish | `unpublished` | the owner |
+| moving the project to the trash | same write | `trashed` | the owner |
+| an admin's **Unpublish** (quarantine) | same write | `quarantined` | the admin |
+| `sites unpublish` (with or without `--purge`) | same write | `quarantined` | host CLI |
+| **Block publishing**, `sites block` | same write | `blocked` | the admin / host CLI |
+| `users retire` | same write | `retired` | host CLI |
+| the owner turns on **Don't feature my works** | right after the profile write | `opted-out` | the owner |
+| an admin's **Unpin**, `sites unpin` | at once | `admin`, `cli` | the admin / host CLI |
+| the featured sweep (every 60 s), by the state it sees | see the next table | that state | none (`actor: null`) |
+
+| state the sweep sees | shown? | the sweep removes the pin |
+|---|---|---|
+| `blocked`, `opted-out` | no, at once | at its next run (≤ 60 s): no grace |
+| `not-published` | no, at once | after 10 minutes (`FEATURED_UNPIN_GRACE_MS`); **at once** (reason `unpublished`) if the site is back with a `publishedAt` later than `hiddenSince` |
+| `project-gone`, `access`, `not-allowed`, `login` | no, at once | after the same state has been seen for 10 minutes |
+| `changed` | no | never: an administrator approves the new build or unpins |
+| `over-limit` | no | never |
+| `unknown` (a pin, or the whole view) | no | never; nothing about the pin changes |
+
+* **The grace** covers only states that follow from the ACL, `cloud.yaml`, a profile or the index — so a mistaken ACL
+  or `cloud.yaml` edit fixed within minutes does not undo the curation, and `rebuild-index` right after a re-attach
+  (whose manifests still name the old project id until the next site sweep re-attaches it) does not unpin. Explicit
+  acts never wait.
+* **The sighting is persisted.** The sweep writes `hiddenSince` (the first run that saw the state) and `hiddenAs` into
+  the pin (`SiteStore.markHidden`), and clears both when the pin is shown again or its state changes. A gateway
+  restart does not restart the 10 minutes. Time while the view is `unknown` counts only if the same state is seen
+  again after it.
+* **Compare and delete.** The sweep removes a pin only if `(userId, projectId, pinnedAt)` still matches what it saw
+  (`SiteStore.unpin(…, {pinnedAt})`), so a pin unpinned and pinned again in between survives. Its lines are written
+  with `actor: null` (`audit.write(…).catch(log)`, as `startSiteSweeps` does); a failed line goes to the journal and
+  the unpin stays.
+* **Takedowns unpin atomically.** The store's `unpublish`, `unpublishAll` and `block` remove the work's pins (all the
+  user's for the last two) in the same locked write — even when no site is left to remove — and hand them to the
+  caller in an optional last argument, `out: FeaturedOut` (`out.unpinned`: `FeaturedRemoved {pin, position, reason,
+  pending?}`, the former 1-based position). This holds for the gateway and for the host CLI, which opens the same
+  store. Whoever made the call writes the lines: the gateway with `auditEndingAccess`, the CLI as host-audit records —
+  also when the takedown then fails after `featured.json` was written (its `index.json` write: ENOSPC, EIO), since
+  the pins are gone by then and a retry finds nothing to report.
+* **A failed `featured.json` write never fails a takedown.** The takedown goes on; in the gateway the store keeps the
+  removal in memory (`pending: true`), never shows the pin again (`featured()` leaves it out), and retries the write at
+  its next locked write or sweep; the CLI prints a warning ("the pin could not be removed from featured.json; the
+  gateway removes it within 10 minutes"). The states above then remove it: `blocked` at the next sweep,
+  `not-published` after the grace or at once on a republish.
+* **What does not unpin:** a republish (the pin waits as `changed`); a project rename (the address follows the current
+  slug); a GitHub rename to a login that can publish (the address follows); a change of the default site;
+  `rebuild-index`; damaged storage, a damaged profile, or an ACL that never loaded (`unknown`). Lifting a block or an
+  ACL condition, or turning the opt-out off, brings nothing back.
+* **Re-attached orphans** (§13.13 Routing): when the site sweep re-attaches an orphan to a project of the same slug, a
+  pin on the old project id follows the new id in the same write (`SiteSweepEvents.repinned`). The approval stays:
+  the snapshot is the same bytes. No line is written (`site-reattached` already says it).
+
+**Pinning, approving and moving** are one route and one store call (`SiteStore.pin`, `FeaturedPinRequest` →
+`FeaturedPinResult`: `pinned`, `approved`, `moved` or `unchanged`):
+
+* **Pin** (the work is not pinned): the pin takes the live build's `version` and `compile` and goes to `at` (1…n+1;
+  default n+1). A new pin always takes the live build; `build`, when given, must be it.
+* **Approve** (`approve: true` on a pinned work): the pin takes the live build's `version` and `compile`, `approvedAt`
+  and `approvedBy`, clears its sighting, and keeps its place (or moves to `at`). The admin page's **Approve** sends
+  `{approve: true, build}`, `build` being the live build it showed; if the live build is another one by then, the
+  answer is 409 `build-changed` and nothing changes. **Approve always re-approves**: approving the build a pin already
+  holds renews `approvedAt` / `approvedBy` (the administrator looked again) and answers like any approval (`approved`,
+  the same `featured-pin` line), so it clears "Artist profile changed since approved" (`profileChanged`). The admin
+  page offers **Approve** for `changed` pins and for shown pins with `profileChanged`.
+* **Move** (`at` alone, on a pinned work: the admin page's **Move up**, **Move down**, **Move to…** and **Make
+  hero**): to `at` (1…n). Moving is allowed in any state and **never approves**: a `changed` pin stays `changed`.
+  Without `at` or `approve`, or with `at` at its own place, nothing changes (`unchanged`, 200, no line).
+* **A request for the pins the page saw.** On a work that is **not pinned**, `approve`, or `at` without `build`, is
+  refused with 409 `pins-changed` ("<login>/<slug> was pinned or unpinned since this page loaded — reload the page",
+  `FEATURED_REFUSAL_TEXT.pinsChanged`) and nothing is written: it came from a page that thought the work pinned (Move,
+  Make hero, Approve), and a work an administrator just unpinned must not come back as a new pin of its live build.
+  The admin page's **Pin** and **Undo** send `build`; `{}` (no page sends it) still pins the live build. Under
+  `sites/.lock` the store refuses the same way when the pin went or came between the route's look and its write
+  (`FeaturedPinRequest.expectPinned`: another admin's Unpin or Pin, the host CLI, the owner's opt-out): a move or an
+  approval never becomes a new pin, and a pin never a move. Its line has then been written: a second line follows,
+  result `failed`, reason `refused pins-changed`.
+* **Pin and Approve need a servable work**: `featuredPinState` `shown` or `changed`. An owner who opted out → 409
+  `feature-opt-out`; no live site → 404 `not-published`; another state of rules 1–2 → 409 `not-served`. Moving and
+  unpinning are allowed in any state, also when the site is gone. `build`, when given, is checked on every request —
+  a move too: not the live build → 409 `build-changed`, no live site → 404 `not-published`.
+* **Under the lock.** The route checks in memory first. Under `sites/.lock` the store re-reads `featured.json` and the
+  index (its memory follows that read, so `check` sees the disk), calls the route's `check` (which re-reads the
+  owner's profile: the opt-out, the project), then compares `build` with the live build, and only then writes. So an
+  owner who opts out while an admin pins never keeps a pin. The store's order: `featured-unavailable`,
+  `pins-changed` (`expectPinned`), `not-published`, `check`, `build-changed`, `bad-position`, `too-many-pins` (new
+  pins only). The route checks in memory in the same order (`pins-changed` first).
+* **Undo of an unpin** re-pins with `{at: <former position>, build: <the compile it had approved>}`: a new pin, so it
+  is refused with 409 `build-changed` when the live build is another — Undo never approves a build. The admin page
+  sends at most n+1 (other pins may have gone meanwhile).
+
+**Card data** (pure extraction in `src/cloud/gateway/siteCard.ts`; the per-version cache in
+`src/cloud/gateway/siteCards.ts`). A card is read from a published snapshot. A snapshot never changes, so a card is made
+**once per version, lazily**, the first time the view or the admin page needs it — never at publish, so publishing is
+unchanged and nothing new is written to disk.
+
+* **The cache** (`SiteCardSource`): `get(version)` makes a card at most once (null while it cannot be made);
+  `getAll(versions, budgetMs)` answers the cards ready within the budget; `onLate(cb)` reports a card that came after
+  its budget; `forget(version)` drops a version the site sweep deleted. At most 4 extractions run at once
+  (`SITE_CARD_CONCURRENCY`; the gateway's option `siteCardConcurrency`). A view build waits for the cards it needs for
+  at most 2 s in all; a card not ready by then is a text card for this build, and the view is rebuilt when it
+  arrives. Definitive outcomes (a card, or "no picture by the rules") are kept per version (at most 4096 versions,
+  `SITE_CARD_CACHE_VERSIONS`, or as many as the largest `getAll` so far asked for when that is more — the admin page
+  asks for every live site's card, so with more live sites than 4096 a page load still never evicts the cards the next
+  one needs; least recently used first out) until the version is deleted; an I/O error (`EMFILE`, a manifest that is
+  not available) is retried after 60 s (`SITE_CARD_RETRY_MS`).
+* **The shape** (`SiteCard`): `{title?, description?, image?: {path, index, etag, mime, width, height, size, alt?},
+  scriptHosts?}`; `{}` is a text card under the slug.
+
+| field | sources, in order (`<meta property=…>` or `<meta name=…>`, keys matched without case; the first that is not empty once cleaned) | at most |
+|---|---|---|
+| title | `og:title`, `twitter:title`, the `<title>` text | 120 code points |
+| description | `og:description`, `twitter:description`, `description` | 300 |
+| image | `og:image`, `og:image:url`, `og:image:secure_url`, `twitter:image`, `twitter:image:src`: the first that resolves to a picture that passes the checks; at most 4 distinct values are tried | — |
+| alt | `og:image:alt`, `twitter:image:alt`; else the title; only with a picture | 200 |
+| scriptHosts | the hosts (`URL.host`, with a port other than the default) of `<script src>` in the head that resolve off the snapshot (absolute http(s) URLs not under a base folder, see below) | 3 hosts |
+
+* **Reading `index.html`** (`headScan`). Only its first 256 KiB (`CARD_HTML_MAX_BYTES`) is read, decoded as UTF-8 (a
+  BOM dropped, invalid bytes U+FFFD). One forward pass by index, never a regular expression over the document and
+  never a rescan: each character is examined a bounded number of times.
+  * A comment `<!--` skips to `-->`; `<!…>` and `<?…>` skip to `>`; an end tag skips to `>`. The raw-text elements
+    `script`, `style`, `template`, `noscript`, `textarea` and `title` skip to their end tag (found by searching a
+    lower-cased copy once; `title`'s text is kept).
+  * A start tag reads its name and attributes: names lower-cased; values unquoted, `'…'` or `"…"`.
+  * **When a closing `-->`, `>`, quote or end tag is missing, the scan stops there**: the rest is text.
+  * It stops at `</head>` or a `<body` start tag; at 2000 tags (`CARD_MAX_TAGS`); a tag's attributes past 64 are
+    skipped; a value over 8 KiB is ignored.
+  * Character references in values and the title: the named ones `amp lt gt quot apos nbsp`; numeric ones by HTML's
+    rules (0, surrogates and values above 0x10FFFF → U+FFFD; 0x80–0x9F through HTML's Windows-1252 table); any other
+    reference stays as written. For each key the first occurrence wins.
+* **Cleaning** (`cleanDisplayText`, `src/shared/featured.ts`; the same character policy as artist names, without the
+  reserved check):
+  1. NFC.
+  2. Tabs, line breaks, NEL and U+2028/2029 become a space (so the words they separate stay apart). Removed: the other
+     controls (`\p{Cc}`), lone surrogates, private use (`\p{Co}`), unassigned (`\p{Cn}`), every format character
+     (`\p{Cf}`: bidi controls, U+FEFF, U+00AD, U+2060, tag characters …) except ZWNJ and ZWJ between two letters,
+     marks or emoji, and the blank-looking letters U+115F, U+1160, U+3164, U+FFA0, U+2800. The joiners are judged
+     after the other removals and after composing again (NFC), so the result is always NFC.
+  3. A run of more than 3 combining marks (`\p{M}`, `MAX_COMBINING_MARKS`) is cut to its first 3.
+  4. Runs of white space become one space; the ends are trimmed.
+  5. A text over its limit is cut on a grapheme boundary (`Intl.Segmenter`; without it, never inside a surrogate pair,
+     before a mark or a skin tone, around a ZWJ or inside a flag's pair of regional indicators — and at the limit
+     when no place qualifies) to at most the limit in code points; a trailing space or joiner is dropped, and "…" is
+     added.
+  6. A text empty after cleaning is absent. A work without a title is shown under its current slug.
+* **Where the picture is in the snapshot.** The App node writes absolute `og:image` addresses under the page's own
+  `og:url` (`templates/project/nodes/output.yaml`); that address can be a foreign domain (the `url` input) or a
+  `publishUrl` gone stale after a rename. Without an address the node writes relative ones (`assets/<node>/<file>`).
+  1. The value is trimmed and at most 2048 characters; a relative reference or an `http:` / `https:` URL, anything
+     else (`data:`, `blob:`, `javascript:` …) gives no picture.
+  2. **Bases**: `og:url`, then `<link rel="canonical" href>`, each only when an absolute http(s) URL. A base's
+     *folder* is the base up to and including the last `/` of its path, without query or fragment.
+  3. The value is resolved with the WHATWG URL parser against the first base; with no base, against
+     `https://snapshot.invalid/` (a stand-in for the snapshot root).
+  4. The resolved URL must start with one base's folder, or the stand-in root, compared without the scheme, with the
+     host lower-cased, the default port dropped, the query and fragment ignored. The rest of its path is the
+     **snapshot path**. Otherwise no picture: nothing elsewhere on the web, or in another project of the user, is ever
+     fetched.
+  5. The snapshot path is split at `/`; each segment is percent-decoded with a fatal UTF-8 decoder and taken in NFC,
+     by `parseSiteTarget`'s rules (`siteRouting.ts`). An empty segment, `.`, `..`, a segment starting with `.`, or one
+     holding `/`, `\` or a control character gives no picture.
+  6. The live manifest's `lookup` must find a file; otherwise no picture.
+* **Picture checks**, by the file's bytes (its name and the `og:image:type` / `:width` / `:height` tags are ignored):
+  * 1 byte to 4 MiB (`CARD_IMAGE_MAX_BYTES`);
+  * `sniffAsset` (`src/server/assetSniff.ts`) on the first 256 KiB says `image/png`, `image/jpeg` or `image/webp`.
+    SVG is active content, GIF and AVIF are left out;
+  * **still pictures only**: a PNG with an `acTL` chunk before its first `IDAT` (APNG), or a WebP whose VP8X flags
+    byte has the animation bit (0x02) or that holds an `ANIM` chunk, gives no picture (they move before anyone starts
+    the work, also for visitors who asked for reduced motion);
+  * the sniff gives a width and a height (a PNG without IHDR, a JPEG that loses sync or a WebP chunk it does not know
+    gives none), each 100…4096 px as displayed (`CARD_IMAGE_MIN_PX`, `CARD_IMAGE_MAX_PX`; EXIF orientations 5–8 swap
+    the sides).
+
+  The card keeps the picture's path, manifest index, manifest ETag, sniffed type, size in pixels and in bytes.
+
+**Serving a picture**: `GET <A>/_/featured/<h>.<ext>`.
+
+* `<h>` is the 32 hex of the file's manifest ETag (the first 32 hex of its SHA-256); `<ext>` is `png`, `jpg` or `webp`
+  from the sniffed type. **The Content-Type comes from the extension** (`png` → `image/png`, `jpg` → `image/jpeg`,
+  `webp` → `image/webp`), and the extension must match the card's sniffed type, else 404.
+* Only the pictures of works shown now (or within the last 5 minutes) are answered (`FeaturedView.picture(name)`);
+  anything else under `/_/featured/` is the site 404 page (`no-store`).
+* The bytes are **the gateway's own copy, the snapshot**: opened with `sites.open` (`O_NOFOLLOW`, the size checked
+  against the manifest) and streamed like a site file. The gateway never requests the user's host, whose files carry
+  `Cross-Origin-Resource-Policy: same-origin` (§13.13 Headers), so the page could not use them.
+* The URL names the content: an unchanged picture keeps its URL across republishes; nothing has to be deleted; an
+  unpinned work's picture is a 404 five minutes later at most. **No cache in front may keep it**: answers carry
+  `CDN-Cache-Control: no-store`, and `/_/featured/` must never get a Cloudflare cache exception (unlike halugraph.com's
+  `/_/og/`); the doctor checks it.
+
+**The admin's preview of a picture**: `GET /_/api/admin/users/<id>/sites/<project>/card-picture` on the public host
+(admins only; others 404) answers the live build's card picture — what **Pin** or **Approve** would put on the apex —
+with `Cache-Control: no-store`, `Cross-Origin-Resource-Policy: same-origin`, `Content-Security-Policy: default-src
+'none'; sandbox`, nosniff, the extension-mapped Content-Type; 404 when the card has none. The admin page shows it as a
+thumbnail (its `img-src 'self'`).
+
+**Artist profile.** New `UserProfile` fields, all optional. `PROFILE_SCHEMA` stays 1 (§13.9 makes a gateway refuse to
+start on a newer schema, which would break a rollback).
+
+| field | rule (`src/shared/featured.ts`) |
+|---|---|
+| `artistName?` | `artistNameProblem` (below). An empty value or `null` clears it |
+| `homepage?` | `homepageProblem`: at most 200 characters as written and as stored; a WHATWG URL; `https:` only; no user name or password; the host a DNS name of letters, digits and hyphens with a dot, not an IP literal (a port is allowed). Stored as the URL's `href` (host lower-cased, in punycode; `normalizeHomepage`) |
+| `noFeature?: true` | **Don't feature my works**. Absent means false |
+| `artistUpdatedAt?` | when `artistName` or `homepage` last changed (the admin card's "Artist profile changed since approved") |
+
+* **The artist-name rule** (`artistNameProblem`; the sentence is the 400 hint and the dashboard's inline help):
+  1. NFC and trimmed of white space (`\p{White_Space}`); 1…60 code points (`ARTIST_NAME_MAX`).
+  2. The character policy of `cleanDisplayText` step 2 holds without removing anything (a name holding such a
+     character is refused, "remove invisible or control characters"), and no run of more than 3 combining marks.
+  3. At least one letter or digit (`\p{L}`, `\p{N}`).
+  4. **No look-alike alphabets in one word**: a word (split at white space and punctuation) must not hold Latin letters
+     together with Cyrillic, Greek, Armenian or Cherokee letters.
+  5. **Not reserved.** The name's *skeleton* — NFKD, combining marks and default-ignorable code points removed,
+     lower-cased, the letters of `LATIN_LOOKALIKES` mapped to a–z (about 100 Cyrillic, Greek, Armenian, Cherokee and
+     Latin-extended letters taken from Unicode's confusables.txt, listed in the module), `i` and `1` read as `l` and
+     `0` as `o`, then every character but a–z and 0–9 a space (`artistNameSkeleton`) — must not: contain `halugraph`
+     once its spaces are removed (as logins: any `halugraph`, §13.13 Logins); hold `hlg` as a word; or consist only
+     of staff words, also written together (`ARTIST_STAFF_WORDS`: admin(s), administrator(s), moderator(s), mod(s),
+     official, staff, support, security, team, help, helpdesk, service(s), verify, verified, verification,
+     account(s), billing, login, signin, system, operator(s), root, owner, trust, safety, abuse, legal, noreply),
+     ignoring the words the, of, and, for, at, on, by (`ARTIST_FILLER_WORDS`). "Team Rocket" passes; "Security Team",
+     "SecurityTeam", "No-Reply" and "ｈａｌｕｇｒａｐｈ" do not.
+* **Writing and reading.** Only `POST /_/api/artist` writes these fields, through `users.update` (under `users/.lock`).
+  Every other profile writer spreads the existing profile, so a sign-in never drops them; a GitHub sign-in still
+  rewrites `name`, a separate field. Reading is lenient (`artistOf`): a value that fails its rule (a hand edit) is
+  ignored and never makes a profile "bad".
+* **The shown name** is the artist name; else the GitHub `name` if it passes the artist-name rule; else the login.
+  Password users have no GitHub name, so theirs is the login.
+* **The name always comes with the login** on the publish domain and the admin page: "by <shown name> (<login>)",
+  just "by <login>" when they are equal ignoring case (`artistByline`). A refusal sentence names the login only.
+* **The homepage label** (`homepageLabel`) is the host (punycode, never decoded, so it cannot use look-alike letters)
+  plus the path when not `/`, at most 40 characters (`HOMEPAGE_LABEL_MAX`). **The host is never cut from the right**:
+  a host over 40 characters shows as "…" plus as many of its last whole labels as fit, at least two
+  (`…verify.example.net`), else "…" plus its last 39 characters, and no path; otherwise only the path is cut, with
+  "…". It is a link with `rel="noopener nofollow ugc" target="_blank"`, shown only on the publish
+  domain and the admin page (the dashboard shows the field's value).
+* **The opt-out.** Admins and the CLI cannot pin or approve the owner's works (409 `feature-opt-out`). Turning it on
+  unpins all of them at once (reason `opted-out`) and goes ahead even when its audit line cannot be written (the
+  journal gets it), like a takedown. If the store cannot write then, the answer is still 200: the profile already
+  hides the works and the next sweep removes them. Turning it off brings nothing back.
+* **Where the artist shows:** the Featured page (every item's strip, the ⓘ panels, JSON-LD `author`); the user's index
+  page (`https://<login>.<d>/` without a default) — the heading "Published projects by <shown name>" with the homepage
+  link under it; the admin page's site rows and Featured works card. The audit log records the new values of
+  `artistName` and `homepage` (they are the user's own words, like an admin's block reason), never card texts.
+
+**Serving the apex** (`src/cloud/gateway/featuredHost.ts`, called by `siteHost.ts` when `SiteHostOptions.featured` is
+set). `siteHostKind` gives `{kind: 'publish-apex', www: boolean, trailingDot: boolean}` (the two fields are additive).
+The apex shares the site hosts' answer slots — one accountant, so the per-client, per-network and global caps stay
+global — and their buckets.
+
+0. Before the rate limit, as today:
+   * `www.<d>`, with or without a trailing dot → 302 `<P>/` (unchanged);
+   * the apex with a trailing dot → 301 to the same path and query on `<A>`, like site hosts;
+   * the apex while the view is known and shows no work (no pins, all hidden for known reasons, `max_featured: 0`, a
+     damaged `featured.json`) → 302 `<P>/` for every path (unchanged).
+1. Otherwise the site hosts' steps 1–4: the `site` bucket and the answer slots, GET and HEAD only, no service workers,
+   the path rules.
+2. **Can't tell**: when the view is `unknown` and `featured.json` holds pins, no pin is shown and one is `unknown`, or
+   the view itself fails → the site hosts' 503 page, `Retry-After: 60`, `no-store`. An outage is not hidden behind a
+   redirect.
+3. Then, by path:
+
+| path (apex) | answer |
+|---|---|
+| `/` (any query) | the Featured page |
+| `/_/featured/<32 hex>.<png\|jpg\|webp>` | a picture shown now or within the last 5 minutes; else the site 404 page. Its ETag must be `"<those 32 hex>"` and the opened file's size the card's, else 503 (logged as damaged storage); no Range |
+| `/robots.txt`, `/sitemap.xml` | see "Search engines and link previews" |
+| `/favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark: the public host's bytes and headers (§13.14, `siteIconData`) |
+| any other path under `/_/` | the site 404 page |
+| anything else | 302 `<A>/`, `no-store` (a mistyped address lands on the page) |
+
+* Bodies take from the `site-bytes` bucket; the 30 s idle cut-off applies; error pages are the site hosts'
+  (`siteErrorPage`) with the apex's HSTS.
+* The apex never reads a cookie or sets one, and accepts no WebSocket.
+
+**The Featured page** (`src/cloud/gateway/featuredPage.ts`, pure: `featuredPage(view, ctx) → Page`; texts in
+`FEATURED_PAGE_TEXT`).
+
+* **One document**: `<!doctype html>`, `lang="en"`; one inline `<style>`; one inline executable `<script>` at the end
+  of `<body>`, the constant `FEATURED_SCRIPT`; the JSON-LD data block. Nothing external except the pictures under
+  `/_/featured/` and the frames.
+* **It works without JavaScript**: each work's start control is a link to its address; ⛶ is a link that opens it in a
+  new tab; ⓘ is a declarative popover (`popovertarget`). Without the script nothing runs inside the page.
+* **Layout.** Places are the shown pins, in order.
+  * **The bar**, 3rem: the halugraph mark and "Featured works" (`<h1>`); at ≥ 64rem the tagline "Interactive works
+    made with halugraph"; at the right "Make your own at <public host>" → `<P>/` (only "<public host>" below 40rem).
+    Where even that does not fit (below about 18rem) the heading and the link end in an ellipsis: the page never
+    scrolls sideways. Before it, the **skip link** "Skip to the works" → `#works` (visually hidden until focused; only
+    with more than one place).
+  * **Place 1, the hero**: the full viewport width, outside the content cap, no gutters. Its media box is
+    `max(18rem, calc(100svh - 6.25rem))` high, so the bar, the hero and its strip fill the first screen.
+  * `#works` holds the other places: at most 110rem wide (the cap is on `#works` and the footer, so the hero stays in
+    `<main>` at full width), centred, 1rem gutters and gaps. **Places 2–5**: two
+    per row. **Places 6 on**: three per row (two below 64rem). Below 40rem every place is one per row. A short last row
+    is centred.
+  * **The footer**: the footer text and a link to `<P>/`.
+* **An item** (every place, the hero included) is an `<article aria-labelledby>` of two parts:
+  * **the media box** — `aspect-ratio: 16 / 9` on every card (the hero: the height above). It holds the **start
+    control**: one `<a href="<the work's address>">` named "Start <title> by <shown name>", holding the poster (or the
+    text card) and a "▶ Start" pill, always visible, stronger on hover and focus. When the work runs, the frame takes
+    the box;
+  * **the strip** under it, 3.25rem, never over the work: line 1 the title (`<h2>`), line 2 "by <shown name>
+    (<login>)" — the name is a link to the homepage when there is one (outside the start control, so the artist is
+    linked wherever the page shows them); on the hero, line 2 adds " · <login>.<d>" at ≥ 40rem. Both lines are one
+    line each, cut with an ellipsis. On the hero with more than one place: **More works ↓** (an `<a href="#works">`; a
+    44 px ↓ with that name below 40rem). At the right, the **controls**: **■ Stop** (only on the running item),
+    **ⓘ**, **⛶** — so ⓘ is at the item's bottom right and ⛶ to its right, always visible, and they never cover the
+    work's own corner. The glyphs are drawn icons (CSS masks of `data:` SVG, `ButtonText` in forced colours), not font
+    characters; each button's name is its `aria-label`.
+* **Posters.** A picture shows with `object-fit: cover`; `width` / `height` are the sniffed size; `alt` is the alt text.
+  Cards use `loading="lazy" decoding="async" fetchpriority="low"`; the hero's is eager with `fetchpriority="high"`.
+  When the picture's aspect ratio differs from its box's by more than 25 % (the gateway knows both for cards; for
+  the hero it emits `max-aspect-ratio` and `min-aspect-ratio` media rules from the picture's ratio, for a narrow
+  viewport and for a portrait picture on a wide one), it is shown with `object-fit: contain`
+  over the item's gradient, so a portrait phone does not cut a 1200 × 630 picture to a sliver. If a picture fails to
+  load (a page open since its unpin, or an answer refused for a moment: the answer slots' 429 / 503 with
+  `Retry-After: 5`), the script swaps that item to its text card at once and asks for the picture once more 5 s later
+  (eagerly: a hidden lazy picture might never load); if it loads, the poster comes back, else it is removed for good.
+* **Text card** (a work without a picture): its description (at most 4 lines; 3 below 26rem of card width, 2 below
+  20rem, by container queries) — or, without one, the title in large type — over a gradient of two hues from the
+  project id (`h1` = its first 4 hex mod 360; `h2` = `h1` + 40 + (its next 2 hex mod 80); colours `hsl(h 55% 24%)`),
+  in white at ≥ 4.5:1 for every hue (a test checks all 360), in both themes. The title and the artist are in the
+  strip, as on every item.
+* **Text** from the workspace or a profile is each its own `<bdi dir="auto">` box — the element that is cut with an
+  ellipsis or clamped, so a right-to-left title is cut at its end (a container's `dir="auto"` would ignore the
+  contents of a `<bdi>`); text boxes have `unicode-bidi: isolate; overflow: hidden; overflow-wrap: anywhere`.
+* **ⓘ** is `<button popovertarget>` opening a `popover="auto"` panel, labelled by its title: the title; "by <shown
+  name> (<login>)", the name a link to the homepage plus its label when there is one; the description; "Published <d
+  Month yyyy>" (from `publishedAt`, UTC, English month names, no locale API); "Open <login>.<d>/<slug>/" (a new tab;
+  opening the running work this way stops its copy in the page). Click, tap, Enter or Space toggle it; Esc or a click
+  outside closes it and focus returns to ⓘ — after a click or a tap without scrolling the page back to ⓘ (the panel
+  follows the viewport, so the visitor may have scrolled far away meanwhile); after Esc as focus does. With a mouse
+  (`(hover: hover) and (pointer: fine)`), resting 400 ms on ⓘ opens it, and a panel opened that way closes 300 ms
+  after the pointer left ⓘ and the panel; a click on ⓘ within those 400 ms cancels the pending open, so a panel the
+  visitor clicked open never closes when the pointer leaves, and one closed again at once stays closed. The script
+  places it above ⓘ, right-aligned, inside the viewport, again on scroll and resize, and closes it when the window
+  loses focus (focus went into a frame). Without the script the browser centres it; without the popover API the script
+  toggles a class instead.
+* **⛶ full screen.** Where the browser has element fullscreen (`document.fullscreenEnabled` /
+  `webkitFullscreenEnabled`): in the same click it starts the item if it is not running, then calls
+  `requestFullscreen()` (`webkitRequestFullscreen()`) on the item's frame; Esc returns to the page with the work still
+  running. Where it has none (iPhone Safari) or the request is refused: **full window** — the same frame, not reloaded,
+  fills the viewport (`position: fixed; inset: 0; height: 100dvh`) under a 3rem bar with the title, "by <shown name>
+  (<login>)" and a 44 px **✕ Exit full window**; the page does not scroll meanwhile. Without the script, ⛶ is a link
+  that opens the work in a new tab (`target="_blank" rel="noopener"`).
+* **■ Stop** unloads the item and shows its poster again; focus moves to its start control.
+* **One live work.** The page holds at most one frame. Starting an item (its start control or its ⛶) first removes the
+  running item's frame, and with it that work's sound, timers and WebGL context; that item shows its poster again.
+  The hero is no exception and can be started again. Ctrl-, Cmd-, Shift-, Alt- and middle-clicks on a start control
+  are left to the browser.
+* **The hero starts by itself** once the script runs, without moving focus, when all of these hold; while one does
+  not, it waits, and it starts when they hold the first time (unless the visitor has started or stopped an item):
+  * the visitor did not ask for reduced motion (`prefers-reduced-motion: reduce`) or for data saving
+    (`navigator.connection.saveData`) — otherwise the hero shows its poster and start control like any card;
+  * the page is visible (`document.visibilityState`) and the hero's media box at least half in view
+    (IntersectionObserver), so a background tab or a restored scroll position does not start it;
+  * the page's `load` event has fired, or 1.5 s have passed since the script ran.
+* **Starting.** The frame is created behind the poster with `opacity: 0`; the poster stays on top showing "Starting…"
+  (`aria-busy`, a polite live region; a spinner unless reduced motion) until the frame's `load` event or 10 s; a click
+  on it meanwhile shows the frame at once. So the first paint is the poster and no white canvas flashes.
+* **Focus.** A frame started by a click gets focus, so keys reach the work. The auto-started hero does not; and if
+  within 5 s of its start the window loses focus to the hero's frame while the visitor has not pressed a key or a
+  pointer on the page, the script puts focus back where it was, once. The page cannot take focus back from a frame
+  later: the skip link, the strip and ■ Stop are the ways out, and Tab from a running frame reaches its own strip
+  (DOM order follows the visual order: media box, then strip).
+* **The frame** is created by the script, never in the HTML:
+
+  ```html
+  <iframe src="<the work's address>" title="<title> by <shown name>"
+          allow="autoplay; fullscreen; gamepad" allowfullscreen
+          sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-orientation-lock"
+          referrerpolicy="strict-origin-when-cross-origin"></iframe>
+  ```
+
+  * **The auto-started hero** gets `allow="fullscreen; gamepad"`: no autoplay delegation, so a returning visitor's
+    browser never lets it play sound before they click inside it (a work made with the App node then shows its own
+    "click to start the sound"). Frames started by a click keep `autoplay`.
+  * **The work's address** is `<scheme>//<login>.<d>[:port]/<slug>/`, the current slug path, also for a default site.
+    The script checks every address before creating a frame: same scheme as the page, host `<label>.` + the page's
+    own host (`location.host`) with the label `[a-z0-9-]{1,63}`, path `/<slug>/` with the slug `[a-z0-9-]{1,40}`, no
+    query, fragment, user name or password, `@`, white space or backslash, and its parsed `href` exactly the given
+    text; anything else is not started (a click on it does nothing).
+  * **`allow-same-origin`** keeps the work's own origin `<login>.<d>`, so its storage is the one it has at its own
+    address while `<d>` is not on the Public Suffix List (§13.13 "One site"); once the PSL entry ships, frames are
+    cross-site and their storage is partitioned under the apex. It still cannot reach the page, another origin — which
+    is why the apex never serves a work.
+  * **`allow-orientation-lock`** is for Chromium and Firefox. WebKit does not know the token and logs a console error
+    for each frame it parses ("… is an invalid sandbox flag"); the other flags still apply there (§13.12 measures
+    it), so the error is expected, not a fault.
+  * **Not granted**: top navigation and modals (a work cannot move the page away or block it with a dialog; `_top`
+    links do nothing, `_blank` opens a tab); form submission; downloads; camera, microphone, geolocation, MIDI,
+    WebXR, payment, clipboard, accelerometer, gyroscope, magnetometer. A work that needs them opens at its own address
+    (ⓘ → Open); the admin page says so next to **Pin**.
+  * **`frame-src`** lists exactly the origins of the works on the page: a work that moves its own frame to another
+    origin is blocked by the browser (an e2e case proves it).
+  * **A work taken down after the page loaded** shows the user host's 404 page in its frame, because the gateway's
+    pages on site hosts may now be framed by `<A>` (Headers).
+* **The script** (`FEATURED_SCRIPT`, constant, about 11 KB with indentation and blank lines stripped;
+  `FEATURED_SCRIPT_HASH`, its SHA-256, computed once at module load):
+  * reads its data from `data-*` attributes (the address, the title, the labels), never from the JSON-LD;
+  * builds nodes only with `createElement`, `textContent`, `setAttribute` and `classList` — never `innerHTML`,
+    `outerHTML`, `insertAdjacentHTML`, `document.write` or `srcdoc` (the CSP's Trusted Types enforce it where
+    supported);
+  * uses `addEventListener` only; no inline handlers, `eval`, `Function`, timers given strings, network requests,
+    `window.open`, storage, cookies or `message` listeners;
+  * its only state is the running item, the hover timers, the hero's start conditions, whether the last input was a
+    key (the focus return above) and each failed picture's one retry.
+* **Accessibility.** One `<h1>`; each item an `<article aria-labelledby>` with its `<h2>` in the strip; the controls are
+  real buttons and links with names ("Start <title> by <artist>", "About <title>", "<title> full screen", "Stop
+  <title>", "More works", "Exit full window"); focus always visible; targets at least 44 px; text contrast at least
+  4.5:1; colours follow `prefers-color-scheme` with the landing page's tokens (`LANDING_TOKENS`, `pages.ts`); reduced
+  motion also removes the poster's fade, the spinner and smooth scrolling. Smooth scrolling is the script's, for the
+  skip link and **More works** only (they also move focus to `#works`); the page has no CSS `scroll-behavior`, so the
+  browser's own jumps stay instant and a scroll-then-click never lands in a running frame.
+* **The first paint is final**, as on §13.14's landing page: every box is reserved (the hero by its height, cards by
+  `aspect-ratio`, strips by their height, pictures by `width` / `height`); the only later changes are pictures loading
+  and frames replacing posters.
+
+| `FEATURED_PAGE_TEXT` | text |
+|---|---|
+| title | `Featured works — <d>` |
+| description | `Interactive works made with halugraph. Start one right here, or open it at its own address.` |
+| heading | `Featured works` |
+| tagline | `Interactive works made with halugraph` |
+| skip | `Skip to the works` |
+| make | `Make your own at <public host>` |
+| start | `Start <title> by <artist>` |
+| startPill | `▶ Start` |
+| starting | `Starting…` |
+| about | `About <title>` |
+| fullscreen | `<title> full screen` |
+| exitFullWindow | `Exit full window` |
+| stop | `Stop <title>` |
+| more | `More works` |
+| by | `by <artist>` |
+| published | `Published <date>` |
+| open | `Open <login>.<d>/<slug>/` |
+| footer | `Works by halugraph artists, each running from its artist's own address on <d>.` |
+
+**Headers** (the gateway makes every header):
+
+| header | the page | a picture |
+|---|---|---|
+| `Content-Type` | `text/html; charset=utf-8` | by the extension (`image/png`, `image/jpeg`, `image/webp`) |
+| `Content-Security-Policy` | `default-src 'none'; script-src 'sha256-<S>'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src <origins>; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'` | `default-src 'none'; sandbox` |
+| `Cache-Control` | `no-cache` | `public, max-age=31536000, immutable` |
+| `CDN-Cache-Control` | — | `no-store` |
+| `ETag` | `"<first 32 hex of the body's SHA-256>"` | the file's |
+| `X-Content-Type-Options` | `nosniff` | `nosniff` |
+| `X-Frame-Options` | `DENY` | — |
+| `Cross-Origin-Resource-Policy` | `same-origin` | `cross-origin` (a link-preview picture, like `/_/og/`) |
+| `Cross-Origin-Opener-Policy` | `same-origin` | — |
+| `Origin-Agent-Cluster` | `?1` | — |
+| `Clear-Site-Data` | `"cookies"` on the 200, as site HTML (`CLEAR_SITE_DATA`): a cookie tossed by a work does not survive the next visit to the apex | — |
+| `Permissions-Policy` | `browsing-topics=(), join-ad-interest-group=(), run-ad-auction=(), attribution-reporting=(), private-aggregation=(), shared-storage=(), shared-storage-select-url=()` — features allowed to every frame by default that no work is given here | — |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | same |
+| `Strict-Transport-Security` | over https, `max-age=31536000; includeSubDomains` (`publishApexHsts`) | same |
+
+* `<S>` is `FEATURED_SCRIPT_HASH`: **only the executable script is hashed**. The JSON-LD block carries workspace text,
+  so its hash is never in `script-src` (a test and the doctor check it).
+* `<origins>` are the distinct `siteOriginOf(public_url, d, preview_port, login)` of the works on the page.
+* **Never sent**: `Set-Cookie`, `X-Robots-Tag`, CORS headers; COEP (with `require-corp` the works' `same-origin` CORP
+  would stop them in the frames).
+* **Conditional requests.** `If-None-Match` is compared weakly (`siteConditional`; Cloudflare weakens ETags when it
+  compresses) → 304 with `ETag` and `Cache-Control` (a picture's also with `CDN-Cache-Control: no-store`, so a cache
+  in front that revalidates a stored copy does not keep it). The page is rebuilt when what it shows changes (the
+  view's `key`), at most once a second. HEAD gets the same headers.
+* **Cloudflare stores nothing.** The publish zone's Cache Rule bypasses every request (§13.13 Deployment), so a pin, an
+  unpin, an approval or a takedown shows at the next request. **Never add a cache exception for the apex or
+  `/_/featured/`.**
+* **If Cloudflare rewrote the page** (Rocket Loader, Email Obfuscation, Zaraz — all off in the publish zone), the
+  script hash would stop matching: the page still works without its script, and the doctor notices.
+* **The gateway's own pages on user hosts** (`sitePageHeaders`: the 404 page, the user index, 400/405/429/503) put
+  `frame-ancestors <A>` in their CSP in place of `'none'`, so a work unpublished after the page loaded shows "Not found
+  — there is nothing at this address." in its frame instead of a browser error. `X-Frame-Options: DENY` stays:
+  browsers that know `frame-ancestors` ignore it (§13.12 measures Safari).
+
+**Search engines and link previews.**
+
+* **The page is indexable**: no `X-Robots-Tag`, `<meta name="robots" content="index, follow,
+  max-image-preview:large">`, canonical `<A>/`.
+* **Share tags**, in `shareTags`' order: the description, `color-scheme`, two `theme-color`s and the icon links, as on
+  the landing page; `og:type website`, `og:site_name <d>`, `og:url <A>/`, `og:title`, `og:description`; from the hero,
+  else the first shown work with a picture: `og:image <A>/_/featured/<h>.<ext>` with `og:image:width`,
+  `og:image:height`, `og:image:type`, `og:image:alt`, plus `twitter:card summary_large_image` and `twitter:image`; with
+  no picture at all, `twitter:card summary` and no image tags.
+* **JSON-LD** (`@graph`; escaped by `scriptSafeJson`, exported from `site.ts`): a `CollectionPage` (`url`, `name`,
+  `description`) whose `mainEntity` is an `ItemList` of `ListItem {position, item: CreativeWork {name, url,
+  description?, image?, datePublished, author: Person {name, url?}}}` in page order; `url` is the homepage.
+* **`GET <A>/robots.txt`**, only while the page is shown (`text/plain; charset=utf-8`, `public, max-age=3600`,
+  `X-Robots-Tag: noindex, nofollow`):
+
+  ```
+  User-agent: *
+  Allow: /
+  Disallow: /_/
+  Allow: /_/featured/
+
+  Sitemap: <A>/sitemap.xml
+  ```
+
+  Under RFC 9309's longest match the pictures are allowed and the rest of `/_/` is not (`robotsVerdict` checks it).
+* **`GET <A>/sitemap.xml`**: one `<url>` for `<A>/` with an `<image:image>` per shown picture (`sitemapXml`'s
+  namespaces and escaping).
+* The works are indexed at their own addresses (§13.14: no gateway robots.txt for a user host); the page links to them.
+
+**API** (`src/shared/cloudApi.ts`; `src/cloud/gateway/featuredRoutes.ts`). The routes inherit every request check of
+§13.3 and exist only while publishing is on.
+
+| route | does |
+|---|---|
+| `POST /_/api/artist {artistName?, homepage?, noFeature?}` | The caller's artist profile; an absent key is unchanged, `null` clears a text, `noFeature` is a boolean. → 200 `CloudSitesResponse` with `publish.artist`. Turning `noFeature` on unpins every work of the caller after the profile is written |
+| `POST /_/api/admin/users/<id>/sites/<project>/pin {at?, approve?, build?}` | Admins → 200 `AdminSitesResponse`. Not pinned: `{build}`, `{at, build}` (or `{}`) pin the live build at `at` (1…n+1; default n+1); `approve`, or `at` without `build`, is 409 `pins-changed`. Pinned: `approve: true` approves the live build — also the one already approved: the approval is renewed — (and moves it to `at` when given); `at` alone moves it (1…n) in any state and never approves; neither: nothing changes. `build` (the compile id the admin saw) must be the live build when given. The route checks in memory first; under `sites/.lock` the store re-reads `featured.json` and the index, and calls back to re-read the owner's profile (`check`) before it writes ("Pinning, approving and moving") |
+| `POST /_/api/admin/users/<id>/sites/<project>/unpin {}` | Admins → 200 `AdminSitesResponse`; not pinned: 200, nothing changes |
+| `GET /_/api/admin/users/<id>/sites/<project>/card-picture` | Admins → the live build's card picture ("The admin's preview of a picture"); 404 none |
+
+| status, `code` | when |
+|---|---|
+| 404 | publishing is off; the caller is not an admin (the admin routes) |
+| 404 `not-published` | a pin, an approval or a request with `build` for a project id without a site of that user (a move needs no site) |
+| 400 `bad-request` | an unknown key; `artistName` / `homepage` neither text nor `null`, or failing its rule (the hint is the rule's sentence); `noFeature` not a boolean; `at` not an integer in range (also when the list changed meanwhile: the store's `bad-position`); `approve` other than `true`; `build` not a compile id |
+| 409 `not-served` | a pin or an approval would not be shown: the work fails rule 1 or 2 of "Which pins are shown". The hint is `FEATURED_REFUSAL_TEXT.notServed`: "it can't be shown: <`FEATURED_STATE_TEXT`>", e.g. "it can't be shown: the owner may no longer publish". Moving and unpinning are allowed in any state |
+| 409 `build-changed` | `build` is not the live build: "<login>/<slug> was republished since this page loaded — look at the new build first" |
+| 409 `feature-opt-out` | "<login> asked not to feature their works" |
+| 409 `too-many-pins` | a new pin with `max_featured` pins: "N works are pinned — the most is M; unpin one first"; with `max_featured: 0`: "featuring is turned off on this site (publishing.max_featured: 0)" |
+| 409 `pins-changed` | the request was made for a pin that is gone or there now ("A request for the pins the page saw"): "<login>/<slug> was pinned or unpinned since this page loaded — reload the page" |
+| 503 `featured-unavailable` | `featured.json` is damaged |
+| 503 `sites-unavailable` | the site storage is damaged |
+| 503 `audit-failed` | the `featured-pin`, `featured-move` or `artist-updated` line could not be written (not for turning the opt-out on, and never for an unpin) |
+
+The refusal sentences are `FEATURED_REFUSAL_TEXT` (`src/shared/featured.ts`), shared by the routes, the host CLI and the
+admin page's disabled **Pin**; every 409 carries its sentence as the answer's `hint`, under a short `error` ("this work
+can't be featured", "the live build is not the one shown", "no more works can be pinned", "the featured works changed
+since this page loaded"). The state sentences are
+`FEATURED_STATE_TEXT`:
+
+| state | `FEATURED_STATE_TEXT` |
+|---|---|
+| `project-gone` | its project is gone (renamed away, trashed or deleted) |
+| `access` | the owner is no longer allowed on this site |
+| `login` | the owner's login can't be a web address on the publish domain |
+| `blocked` | the owner's publishing is blocked |
+| `not-allowed` | the owner may no longer publish |
+| `not-published` | the work is not published |
+| `opted-out` | the owner asked not to feature their works |
+| `changed` | a new build waits for approval |
+| `over-limit` | it is past publishing.max_featured |
+| `unknown` | halugraph can't tell now (the site storage, the ACL or the owner's profile) |
+
+**Types** (`src/shared/cloudApi.ts`, additive; as in the source):
+
+```ts
+// CloudSite gains:
+  /**
+   * *(featured, spec §13.16)* Set while the work is shown on the publish domain's Featured page, or `waiting` while it
+   * is pinned and its live build awaits an administrator's approval (state `changed`).
+   */
+  featured?: CloudSiteFeatured;
+
+/** `CloudSite.featured` (spec §13.16). */
+export interface CloudSiteFeatured {
+  /** The Featured page, `<A>/` (e.g. "https://halugraph.cc/"). */
+  url: string;
+  /** Place 1: the hero. */
+  hero?: true;
+  /** Pinned, but the live build waits for an administrator's approval (not shown). */
+  waiting?: true;
+  /** Shown without a picture: the build has no usable link-preview picture (the dashboard says why). */
+  textCard?: true;
+}
+
+// CloudPublishInfo gains:
+  /** *(featured, spec §13.16)* The caller's artist profile (always set by a gateway with Featured works). */
+  artist?: CloudArtist;
+
+/** `CloudPublishInfo.artist` (spec §13.16 Artist profile). */
+export interface CloudArtist {
+  /** What the publish domain shows: `artistName`, else the GitHub name when it passes the rule, else the login. */
+  shownName: string;
+  artistName?: string;
+  /** `https:` only, ≤ 200 characters, normalised (`normalizeHomepage`). */
+  homepage?: string;
+  /** "Don't feature my works". */
+  noFeature: boolean;
+}
+
+/** `POST /_/api/artist` (spec §13.16): an absent key is unchanged; `null` clears a text. → 200 `CloudSitesResponse`. */
+export interface CloudArtistRequest {
+  artistName?: string | null;
+  homepage?: string | null;
+  noFeature?: boolean;
+}
+
+// AdminSiteRow gains:
+  /** *(featured, spec §13.16)* The 1-based position in `featured.json` while pinned. */
+  featured?: number;
+  /** The owner turned on "Don't feature my works". */
+  noFeature?: true;
+  /** The owner's shown name (`artistOf`). */
+  artist?: string;
+  /** The live build's cleaned card title (absent: none; the slug is shown). */
+  title?: string;
+  /** The live build's card has a picture (the admin page shows `adminSiteCardPicture`). */
+  hasPicture?: true;
+
+// AdminSitesResponse gains:
+  /** *(featured, spec §13.16)* The Featured works card; absent from a gateway without it. */
+  featured?: AdminFeatured;
+
+/** Why a pin is not shown (spec §13.16 Which pins are shown): the sites' vocabulary plus the featured states. */
+export type FeaturedState =
+  | 'project-gone' | 'access' | 'login' | 'blocked' | 'not-allowed'
+  | 'not-published' | 'opted-out' | 'changed' | 'over-limit' | 'unknown';
+
+/** The reason of a `featured-unpin` line (spec §13.16 What unpins a work). */
+export type FeaturedUnpinReason =
+  | 'admin' | 'cli' | 'unpublished' | 'trashed' | 'quarantined' | 'blocked' | 'retired' | 'opted-out'
+  | 'not-published' | 'project-gone' | 'access' | 'not-allowed' | 'login';
+
+/** One pin of the admin page's Featured works card. */
+export interface AdminFeaturedPin {
+  /** 1-based position in `featured.json`. */
+  position: number;
+  /** Place on the page while shown; 1 = the hero. */
+  place?: number;
+  userId: number;
+  login: string;
+  projectId: string;
+  /** The project's current slug (an orphan: its slug at the last publish). */
+  slug: string;
+  /** The work's address while it is servable. */
+  url?: string;
+  /** The shown name (`artistOf`). */
+  artist: string;
+  homepage?: string;
+  /** The live build's card: its title (else the slug), description, whether it has a picture. */
+  title: string;
+  description?: string;
+  hasPicture: boolean;
+  /** Hosts the live build's `<head>` loads scripts from (≤ 3). */
+  scriptHosts?: string[];
+  /** The live site's size (`SiteRecord.bytes`), build and publish time; absent while not published. */
+  bytes?: number;
+  compile?: string;
+  publishedAt?: string;
+  /** The approved build's compile id. */
+  approvedCompile: string;
+  pinnedAt: string;
+  pinnedBy: string;
+  approvedAt?: string;
+  approvedBy?: string;
+  /** The artist name or homepage changed after the last approval. */
+  profileChanged?: true;
+  state: 'shown' | FeaturedState;
+  /** For a graced state: when the sweep unpins it unless that changes. */
+  unpinAt?: string;
+}
+
+/** `AdminSitesResponse.featured` (spec §13.16 Admin: the Featured works card). */
+export interface AdminFeatured {
+  /** The Featured page, `<A>/`. */
+  url: string;
+  /** `featuredMax(publish)`. */
+  max: number;
+  /** Whether the apex shows the page now (else it redirects, or answers 503 while it can't tell). */
+  live: boolean;
+  /** `unknown`: the apex answers 503 (the site storage or the ACL); `damaged`: `featured.json` is damaged. */
+  storage: 'ok' | 'unknown' | 'damaged';
+  /** Pins in state `changed`. */
+  waiting: number;
+  pins: AdminFeaturedPin[];
+}
+
+/**
+ * `POST /_/api/admin/users/<id>/sites/<project>/pin`: pin (at `at`, default last), approve the live build (`approve`;
+ * `at` moves it too; also the build already approved: the approval is renewed) or move (`at`). `build`: the compile id
+ * the admin saw, refused with `build-changed` when the live build differs. On a work that is not pinned, `approve`, or
+ * `at` without `build`, is refused with `pins-changed` (the page thought it pinned): Pin and Undo send `build`.
+ */
+export interface AdminPinRequest {
+  /** New pin: 1…n+1 (default n+1). Pinned: 1…n (absent: stays). */
+  at?: number;
+  /** On a pinned work: approve its live build (the admin page's Approve). A new pin always takes the live build. */
+  approve?: true;
+  build?: string;
+}
+
+/**
+ * *(featured, spec §13.16 API)* The `error.code`s Featured works add: `not-served` (a pin or an approval would not be
+ * shown), `build-changed` (the live build is not the one the admin saw), `feature-opt-out`, `too-many-pins`,
+ * `pins-changed` (the request was made for a pin that is gone — a Move or an Approve — or one that is there now — a
+ * Pin), `featured-unavailable` (`featured.json` is damaged). `not-published`, `bad-request`, `sites-unavailable` and
+ * `audit-failed` are shared.
+ */
+export const FEATURED_ERROR_CODES = ['not-served', 'build-changed', 'feature-opt-out', 'too-many-pins', 'pins-changed', 'featured-unavailable'] as const;
+export type CloudFeaturedErrorCode = (typeof FEATURED_ERROR_CODES)[number];
+
+// CLOUD_ROUTES gains:
+  /** *(featured, spec §13.16)* The artist profile (a user route) and the admin's pins; only while publishing is on. */
+  setArtist: 'POST /_/api/artist',
+  adminPinSite: 'POST /_/api/admin/users/<id>/sites/<project>/pin',
+  adminUnpinSite: 'POST /_/api/admin/users/<id>/sites/<project>/unpin',
+  adminSiteCardPicture: 'GET /_/api/admin/users/<id>/sites/<project>/card-picture',
+
+/** *(featured, spec §13.16)* The user route of Featured works (`featuredRoutes.ts`); the admin ones are `admin*`. */
+export const FEATURED_ROUTE_KEYS = ['setArtist'] as const satisfies readonly (keyof typeof CLOUD_ROUTES)[];
+```
+
+`UserProfile` (`src/cloud/contracts.ts`) gains `artistName?`, `homepage?`, `noFeature?: true`, `artistUpdatedAt?`.
+
+**The gateway's contracts** (`src/cloud/contracts.ts`, additive):
+
+* `FeaturedPin` (one entry of `featured.json`), `FeaturedGracedState` (`not-published`, `project-gone`, `access`,
+  `not-allowed`, `login`), `FeaturedFileState {state: 'ok' | 'damaged', pins, problem?}`.
+* `SiteStore` gains `featured?()`, `pin?(FeaturedPinRequest)` → `FeaturedPinResult`, `unpin?(userId, projectId | null,
+  reason, {pinnedAt?})` → `FeaturedRemoved[]` and `markHidden?(FeaturedHiddenUpdate[])`, optional like
+  `quarantined?()`; a store without them has no pins. `pin` throws `SiteStoreError` with a `FeaturedStoreErrorCode`:
+  `not-published`, `not-served`, `build-changed`, `feature-opt-out`, `too-many-pins`, `bad-position`,
+  `pins-changed`, `featured-unavailable`. `FeaturedPinRequest.expectPinned?`: the caller's view (pinned: an approval
+  or a move; not: a new pin), refused with `pins-changed` under the lock when it no longer holds.
+* `unpublish`, `unpublishAll` and `block` take an optional last `out?: FeaturedOut` (`{unpinned?: FeaturedRemoved[]}`;
+  `FeaturedRemoved {pin, position, reason, pending?}`), so their callers and return values stay as they were.
+* `SiteSweepEvents.repinned?: {userId, fromProjectId, projectId}[]`.
+* `SiteCard`, `SiteCardImage`, `SiteCardSource` (`get`, `getAll`, `onLate`, `forget`); `FeaturedItem`,
+  `FeaturedHidden`, `FeaturedPicture`, `FeaturedView`, `FeaturedViewSource` (`current()`, `invalidate()`).
+* `GatewayDeps.featured?: FeaturedViewSource` and `cards?: SiteCardSource`, present while publishing is on;
+  `SiteHostOptions.featured?` (absent: the apex keeps its 302); `PublishConfig.maxFeatured?`.
+* `StartGatewayOptions` (`server.ts`) gains `featuredSweepIntervalMs` (default 60 s), `featuredGraceMs` (default
+  `FEATURED_UNPIN_GRACE_MS`) and `siteCardConcurrency` (default 4), for tests.
+
+The pure rules and texts live in `src/shared/featured.ts`: `FEATURED_MAX_DEFAULT` (50), `FEATURED_MAX_LIMIT` (200),
+`FEATURED_UNPIN_GRACE_MS` (10 min), `FEATURED_BY_HOST`, `featuredMax`, `ARTIST_NAME_MAX` (60), `HOMEPAGE_MAX` (200),
+`HOMEPAGE_LABEL_MAX` (40), `MAX_COMBINING_MARKS` (3), `artistNameProblem`, `normalizeArtistName`,
+`artistNameSkeleton`, `ARTIST_STAFF_WORDS`, `ARTIST_FILLER_WORDS`, `LATIN_LOOKALIKES`, `homepageProblem`,
+`normalizeHomepage`, the rules' sentences (`ARTIST_NAME_PROBLEM_TEXT`, `HOMEPAGE_PROBLEM_TEXT`), `homepageLabel`,
+`artistOf`, `artistByline`, `cleanDisplayText`, the card limits (`CARD_TITLE_MAX`, `CARD_DESCRIPTION_MAX`,
+`CARD_ALT_MAX`, `CARD_IMAGE_MAX_BYTES`, `CARD_IMAGE_MIN_PX`, `CARD_IMAGE_MAX_PX`), `featuredLabel(domain)` = `Featured
+at <domain>`, `featuredWaitingLabel(domain)` = `Awaiting review at <domain>`, `FEATURED_TEXT` (the dashboard's, the
+editor's and the admin page's sentences), `FEATURED_REFUSAL_TEXT`, `FEATURED_STATE_TEXT` and `FEATURED_WRITE_WARNING`
+(the host CLI's). The admin card's own words that the UI section quotes ("N shown of M", "text card", …) are
+`FEATURED_CARD_TEXT` in `src/dashboard/FeaturedCard.tsx`, the one place that shows them.
+
+**Host CLI** (`halugraph-cloud sites …`, `sitesCli.ts`; it reads the ACL as root, then drops to the data folder's
+owner; every change goes through `sites/.lock`, and the gateway sees it within 1 s):
+
+* `sites featured [--json]`: the pins in order — position, place (`hero`, `place N`) or state, `<login>/<slug>`,
+  title, the approved and live builds, who pinned and approved it when — and "N shown of M (at most K)". `--json`:
+  `{storage, max, shown, pins: [{position, place?, state, userId, login, projectId, slug, title, version, compile,
+  live?, pinnedAt, pinnedBy, approvedAt?, approvedBy?, hiddenSince?, hiddenAs?}]}`. A damaged `featured.json` or
+  damaged site storage exits 1.
+* `sites pin <login> (<slug> | --project <id>) [--at N] [--build <compile>]`: pins the live build at `--at` (default
+  last); on a work already pinned it **approves its live build** — also the build already approved: the approval is
+  renewed, as the admin page's Approve — and moves it with `--at`; so it needs a servable work there too (a pin that
+  can't be shown now is moved on the admin page, or unpinned). A pinned work **whose site is gone** can only be moved:
+  `--at` moves it (`featured-move`, no approval); without `--at`, or with `--build`, it is refused as not published.
+  `--build` is checked against the live build when given (`build-changed`). The API's checks (`featuredPinState` with
+  the ACL as read at start, the profile, the store) and refusals (`FEATURED_REFUSAL_TEXT`); under `sites/.lock` it
+  re-checks as the route does — the profile and the work's state on the store as it is then on disk (a block or an
+  unpublish since the command started) — and `expectPinned` (a pin gone or there now: "<login>/<slug> was unpinned
+  meanwhile, so nothing was changed"). `pinnedBy` / `approvedBy` is `halugraph-cloud (host)` (`FEATURED_BY_HOST`).
+  Its host-audit record is written first; without it nothing changes (like `unblock`). A request that changes nothing
+  (a move to its own place) prints "nothing to change", exits 0 and writes no record (a record written before the
+  store found nothing to do is cancelled); a refusal found in memory writes none; a store refusal after the record
+  finishes it as `failed`, `refused <code>`.
+* `sites unpin <login> (<slug> | --project <id> | --all)`: reason `cli`. It goes on without its record (a warning and
+  the journal), like a takedown. A work that is not pinned: "nothing to unpin", exit 0.
+* `sites unpublish`, `sites block` and `users retire` print, and record as `featured-unpin`, every pin they remove
+  (`quarantined`, `blocked`, `retired`); the records are written after the removal, which is known only then. When
+  `featured.json` could not be written they warn (`FEATURED_WRITE_WARNING`) and record nothing: the gateway's sweep
+  removes the pin and writes its own line.
+* `sites list` marks featured works (`featured 3`; with `--json`, `featured?: n`).
+
+**Audit** (§13.10). These events join §13.13's Audit table:
+
+| event | target | result, reason |
+|---|---|---|
+| `featured-pin` | `<login>/<slug>` | `at <n>, build <compile>` for a new pin; `approved build <compile>` (`, at <n>`) for an approval (also a renewed one). `auditOrRefuse` (a failed write → 503, nothing changes). If the store then refuses (the re-check under the lock, a full disk), a second line with result `failed`, reason `refused <code>`. A request that changes nothing writes nothing. The CLI: a host-audit record |
+| `featured-move` | `<login>/<slug>` | `<from> → <to>`; as `featured-pin` |
+| `featured-unpin` | `<login>/<slug>` | `admin`, `cli`, or the cause (`unpublished`, `trashed`, `quarantined`, `blocked`, `retired`, `opted-out`), the actor being whoever acted; or, from the featured sweep with no actor, the state (`blocked`, `opted-out`, `not-published`, `unpublished`, `project-gone`, `access`, `not-allowed`, `login`). It goes ahead when its line cannot be written (the journal gets it). An admin's Unpin writes its line first: if the store then cannot write, a second line, result `failed`, reason `refused <code>` (and 503). A takedown's lines are written also when the takedown then fails after `featured.json` (its `index.json` write): the pins are gone by then |
+| `artist-updated` | `<login>` | the new values: `name "<artist name>"` (JSON-quoted) / `name cleared`, `homepage <href>` / `homepage cleared`, `opt-out on` / `opt-out off`. `auditOrRefuse`, except a request that turns the opt-out on, which goes ahead (the journal gets a failed line). A failed profile write after the line: a second line, result `failed`, and 503. A request that changes nothing writes nothing |
+
+The existing `publish` ok line of a featured work adds `; featured: waits for approval` to its reason. The host CLI's
+allowed host-audit events gain `featured-pin`, `featured-move` and `featured-unpin`.
+
+**UI: the dashboard, the project page and the admin page** (labels in `DASH_LABELS`; sentences in `FEATURED_TEXT`,
+quoted here exactly; `<d>` is the publish domain):
+
+* **Artist profile card** (`artist`, only with `me.publish`), under **Published sites**:
+  * **Artist name**: its placeholder is the name it falls back to; helper "Shown with your works on <d>, with your
+    login." (`artistNameHelp`).
+  * **Homepage** (`https://…`): helper "Linked from your name on <d> and on https://<login>.<d>/." (`homepageHelp`).
+  * **Save** for the two fields; problems show inline, by the shared rules. While a request runs, Save is off, the
+    fields are read-only and the switch ignores changes (`aria-disabled`): nothing is `disabled`, so a keyboard user
+    who saved with Enter or switched with Space keeps the focus.
+  * **Don't feature my works**, a switch that saves on its own (`noFeature` only). Helper "Administrators can't pin
+    your works to <d>. Works featured now are taken off." (`noFeatureHelp`). Turning it on while works are featured
+    (shown or awaiting review) first asks (`optOutConfirm`): "Take your N featured works off <d>? Administrators can't
+    pin them again until you turn this off."; for one work, "Take your featured work off <d>? Administrators can't pin
+    it again until you turn this off."
+* **Projects card.** A featured site's row gets a chip: **Featured at <d>** (`featuredLabel`) while shown, **Awaiting
+  review at <d>** (`featuredWaitingLabel`) while `changed`; `project-site-featured`; a link to `<A>/` in a new tab. The
+  site line wraps; below 600 px the chip has its own line.
+* **Site dialog.** Its facts add, while featured: "Featured at <d>: an administrator pinned it to that page."
+  (`siteFeatured`) — "It is first on the page." (`siteHero`) on the hero — "It is shown as a text card: its build has
+  no usable link-preview picture (PNG, JPEG or WebP, still, at most 4 MiB, 100–4096 px)." (`siteTextCard`) when
+  `textCard` — and "Republishing takes it off <d> until an administrator approves the new build. Unpublishing takes it
+  off for good: publishing again doesn't bring it back." (`siteRepublish`); while waiting: "Your new build waits for an
+  administrator before <d> shows it again." (`siteWaiting`). The unpublish confirmation and the trash dialog add "It is
+  also taken off <d>, and publishing again doesn't bring it back." (`unpublish`). These are `FEATURED_TEXT`, not
+  `SITE_TEXT` (a test keeps `SITE_TEXT` equal to `PUBLISH_TEXT`).
+* **The project page's Publish dialog** (`src/ui/cloud/PublishDialog.tsx`, `publish.ts`): the same chip next to the
+  address; next to **Republish**, "Republishing takes it off <d> until an administrator approves the new build."
+  (`republish`); the **Unpublish…** confirmation adds the same sentence as the dashboard's (`unpublish`). Also from
+  `FEATURED_TEXT`, so `PUBLISH_TEXT` is unchanged.
+* **Admin: the Featured works card** (`admin-featured`), under **Published sites**, only when `sites.featured` is set:
+  * **Header**: "N shown of M" (M: `max_featured`; and "K waiting for approval"), **Open <d>** (a new tab). Its state
+    (`storage`, `live`):
+    "Shown at <d>"; "Not shown — <d> redirects to <P>"; "halugraph can't tell now — <d> answers 503" (`unknown`); or
+    damaged, with the fix.
+  * **Each pin** (`admin-featured-pin`), in order: a thumbnail from the card-picture route, its address naming the
+    build the row shows (`?build=<compile>`; the route reads only the path) — a republish is a new address, because a
+    browser reuses an image already in the page for the same address whatever its `no-store`, and would keep the old
+    build's picture next to an **Approve** of the new one — (or "text card"); the
+    position, and a **Hero** chip on place 1; the title, or the slug, as a link to the work (`rel="noopener
+    noreferrer"`); "by <shown name> (<login>)" and the homepage link; the size, with a warning on the hero above 20 MiB
+    ("every visitor loads <size>"); "Loads scripts from <hosts>" when `scriptHosts`; who pinned and approved it, when;
+    "Artist profile changed since approved" when it did (with **Approve**, which renews the approval and clears it);
+    for a hidden pin its state text (`FEATURED_STATE_TEXT`) and
+    "unpinned at <time> unless that changes" (`unpinAt`), or "waiting for approval: build <live> (approved:
+    <approved>)" with **Approve**.
+  * **Buttons**: **Approve** (when `changed`, and on a shown pin with `profileChanged`; it sends `{approve: true,
+    build}` with the live build it shows; a work unpinned meanwhile answers 409 `pins-changed`),
+    **Move up**, **Move down**, **Move to…** (a position 1…n, the number each pin shows), **Make hero** (these four
+    send only `{at}`; they work in any state and never approve; a work unpinned meanwhile answers 409
+    `pins-changed`), **Unpin**. Unpin asks nothing: a toast offers **Undo**, which pins the work again at its former
+    position with the build it had approved (`{at, build}`), so Undo never approves a new build: when the
+    live build is another, it is refused (409 `build-changed`) and the admin pins it as any work. Below 600 px the
+    buttons are icon buttons with names.
+  * **Clicks and focus.** One pin request runs at a time (the card's and the Published sites table's); a click
+    meanwhile does nothing, and so does the second click of a double click (`detail > 1`): after a fast answer the next
+    pin's button — or, in the table, **Pin** of the build just unpinned — is under the pointer. A button is never
+    turned off while its request runs, so the focus stays: after the answer it is on the same action, else on the
+    pin's nearest action that is on (the later ones first, **Unpin** last); after an **Unpin** on the toast's **Undo**
+    (the toast stays while it has the focus), after **Undo** back where the Unpin was; after a search's **Pin** on the
+    search field.
+  * **A search field** over the served, unpinned sites (by login, slug, shown name and title; while empty, the first
+    10), each with its thumbnail and **Pin**. **Pin** is off — `aria-disabled` and still focusable, the refusal
+    sentence its tooltip and its description — for a work that is not served (`notServed`), an owner who opted out
+    ("<login> asked not to feature their works", `FEATURED_REFUSAL_TEXT.optedOut`), at the limit ("N works are pinned
+    — the most is M; unpin one first", `tooMany`; with `max_featured: 0`, `turnedOff`), and while `featured.json` is
+    damaged ("featured.json is damaged — pins can't change until it is repaired"). Next to it (`adminPinHelp`): "Works
+    that use the camera, microphone, MIDI or motion sensors, offer downloads, or navigate away don't work inside <d> —
+    check the work at its own address first."
+  * **The Published sites table**: each row gets a pin button first (`admin-site-pin`, apart from the red actions:
+    **Unpin** while pinned, else **Pin** — named for what it does, so no `aria-pressed` —, off as the search's is),
+    the title, and the shown name in the Owner cell (at most 220 px wide, wrapping; the Size never wraps). The admin
+    **Unpublish** and **Block** confirmations add "Pinned at place N on <d> — this unpins it; only pinning again brings
+    it back." (`adminPinned`, N the pin's position on the Featured works card; Block lists every pin of the user.)
+
+**Emergency takedown of a featured work.** A Cloudflare rule on `http.host eq "<login>.<d>"` or `a2dissite` (§13.13
+Access and takedown) does not remove it from the apex: its poster, title and description are served by `<A>`. Unpin it
+first (the admin page, instant; or `sites unpin`), or unpublish / block it (which unpin). With no disk write possible,
+also block `http.host eq "<d>"` at the edge.
+
+**Not in this version:**
+
+* more than one live work, and stopping a work that is scrolled out of view (browsers throttle frames that cannot be
+  seen);
+* pins that follow republishes without an approval;
+* scheduled or rotating pins, sections, per-visitor order, or a sort other than the administrators';
+* featuring by artists themselves, nominations, or a public list of every published site;
+* a gateway-made screenshot or emblem when a work has no picture (a text card instead);
+* GIF, AVIF, SVG and animated pictures, and pictures off the snapshot;
+* camera, microphone, geolocation, MIDI, motion sensors, WebXR, downloads or form submission inside the page;
+* edge caching of the page or the pictures;
+* telling an owner when a work is pinned, unpinned or awaiting review, other than the dashboard and the project page;
+* a featured page on `www.<d>` (it keeps its 302) or on halugraph.com.
 
 ## 14. Desktop packages *(installers — implemented; first release pending)*
 
@@ -12762,6 +13840,7 @@ decisive but has no description — the agent goes by the action).
 | `cloud-site-too-large` | *(publishing)* the build has more files, bytes or path bytes than `max_site_files`, `max_site_mb` or 2 MiB |
 | `cloud-site-preview-link` | *(publishing)* the build contains the user's private preview address |
 | `cloud-sites-damaged` | *(publishing)* `index.json` or `blocks.json` cannot be read, or `index.json` is missing while snapshots exist: nothing is served (503), publishing answers 503, nothing under `sites/` is deleted until it is repaired |
+| `cloud-featured-damaged` | *(featured, journal)* `data_dir/sites/featured.json` exists but cannot be read, fails its check, or is a link or a FIFO (§13.16 Pins; the message names the file and the rule, never its content): sites are served as usual, the apex answers its 302, the pin routes answer 503 `featured-unavailable`, takedowns go ahead without touching the file; doctor `sites-dir` and the admin page's Featured works card show it |
 | `cloud-sites-full` | *(publishing)* the disk gate refused a publish (§13.13 Disk) |
 | `cloud-login-not-publishable` | *(publishing)* the user's login cannot be a host name under `publish_domain` (§13.13 Logins) |
 | `cloud-publish-not-allowed` | *(publishing)* `publishing.access` and the ACL's `publish` key do not let this user publish, or a block stands |
@@ -12780,6 +13859,12 @@ template codes above (`PUBLISH_ERROR_CODES` in `src/shared/cloudApi.ts`): `not-p
 `publish-not-allowed`, `publish-blocked`, `too-many-sites`, `busy`, `sites-full`, `sites-unavailable`,
 `audit-failed`, and the operation's `nothing-built`, `no-such-build`, `too-large`, `refused-content`,
 `preview-link`, `changed`, `interrupted`, `outdated`, `cancelled`, `timeout` and `failed`.
+
+*(M7, featured)* Featured works (§13.16 API) add API codes, answers of the pin routes like the publishing codes above
+(`FEATURED_ERROR_CODES` in `src/shared/cloudApi.ts`): `not-served`, `build-changed`, `feature-opt-out`,
+`too-many-pins`, `pins-changed` and `featured-unavailable`; they share `not-published`, `bad-request`, `sites-unavailable` and
+`audit-failed`. They are never audited as refusals: a store refusal after a `featured-pin` or `featured-move` line is
+that event's second line, reason `refused <code>`.
 
 *(M7, zip)* Download .zip and New project from a `.zip` (§13.15) add API codes (`ZIP_ERROR_CODES` in
 `src/shared/cloudApi.ts`). Like the template codes they answer the editor and the dashboard and end the

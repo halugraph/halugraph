@@ -7,6 +7,7 @@ import path from 'node:path';
 import { cpuMs, makeRng } from '../../shared/testHelpers';
 import {
   downloadsDataBlock,
+  escapeXml,
   jsonLd,
   LANDING_TEXT,
   landingHowText,
@@ -21,6 +22,7 @@ import {
   robotsSitemaps,
   robotsTxt,
   robotsVerdict,
+  scriptSafeJson,
   shareTags,
   SITE_DESCRIPTION,
   SITE_NAME,
@@ -942,5 +944,22 @@ describe('site.ts stays pure (no I/O, no node:*; doctor and the gateway share it
     expect(src).not.toMatch(/from ['"]node:|\brequire\(|\bprocess\.|Date\.now|Math\.random|localeCompare|new Date\(/);
     // there is no PNG code here: the gateway and doctor use sniffAsset
     expect(src).not.toMatch(/IHDR|inflate|zlib/);
+  });
+});
+
+describe('(featured) scriptSafeJson and escapeXml, exported for the Featured page (spec §13.16 Search engines)', () => {
+  it('scriptSafeJson: JSON that can neither end its <script> element nor open a comment, and parses back unchanged', () => {
+    const value = { a: '</script><!-- & -->', b: 'line\u2028sep\u2029par', c: ['<', '>', '&'], d: 1 };
+    const s = scriptSafeJson(value);
+    expect(s).not.toMatch(/[<>&\u2028\u2029]/);
+    expect(s).toContain('\\u003c/script\\u003e');
+    expect(JSON.parse(s)).toEqual(value);
+    // the landing page's JSON-LD is built with it (one escaping rule for every data block)
+    expect(jsonLd({ publicUrl: P, version: '<1>', ogImageUrl: null })).toContain('"softwareVersion":"\\u003c1\\u003e"');
+  });
+  it('escapeXml: the five entities, and no character XML 1.0 forbids (lone surrogates, C0 controls)', () => {
+    expect(escapeXml(`a&b<c>d"e'f`)).toBe('a&amp;b&lt;c&gt;d&quot;e&apos;f');
+    expect(escapeXml('x\u0000\u0008\u000b\ufffe\ud800y\udc00z\ud83d\ude00')).toBe('xyz\ud83d\ude00');
+    expect(escapeXml('tab\tline\nret\r')).toBe('tab\tline\nret\r');
   });
 });

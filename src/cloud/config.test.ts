@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
-import { CloudConfigError, cloudConfigProblem, downloadBytesPerDay, INERT_GITHUB, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, releaseName, resolveListenPort, sameSite, zipUploadMaxBytes } from './config';
+import { CloudConfigError, cloudConfigProblem, downloadBytesPerDay, INERT_GITHUB, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, publishConfig, releaseName, resolveListenPort, sameSite, zipUploadMaxBytes } from './config';
 import type { CloudConfig } from './contracts';
 
 const MIN = `
@@ -447,7 +447,47 @@ describe('publish_domain and publishing: (spec §13.13 Configuration)', () => {
     expect(refusal(ON(line))).toBe(message);
   });
 
-  const TWO_LABELS = 'must be a registrable domain of exactly two labels, like halugraph.cc';
+  describe('*(featured)* publishing.max_featured (spec §13.16 Configuration)', () => {
+    it('absent → no field (readers take featuredMax: 50), so a configuration without the key is the one of before', () => {
+      for (const text of [ON(), ON('publishing: {}\n'), ON('publishing: { max_featured: null }\n'), ON('publishing: { access: everyone }\n')]) {
+        expect(parse(text).publish).not.toHaveProperty('maxFeatured');
+      }
+      expect(parse(ON()).publish).toEqual(DEFAULTS);
+    });
+
+    it.each([0, 1, 50, 199, 200])('accepts max_featured: %s and sets it', (n) => {
+      expect(parse(ON(`publishing: { max_featured: ${n} }\n`)).publish).toEqual({ ...DEFAULTS, maxFeatured: n });
+    });
+
+    it('reads it with the other keys (block style too)', () => {
+      expect(parse(ON('publishing:\n  access: everyone\n  max_sites: 3\n  max_featured: 12\n')).publish).toEqual({ ...DEFAULTS, access: 'everyone', maxSites: 3, maxFeatured: 12 });
+    });
+
+    it.each([
+      ['publishing: { max_featured: -1 }\n', '"publishing.max_featured" must be at least 0'],
+      ['publishing: { max_featured: 201 }\n', '"publishing.max_featured" must be at most 200'],
+      ['publishing: { max_featured: 1.5 }\n', '"publishing.max_featured" must be a whole number'],
+      ['publishing: { max_featured: "10" }\n', '"publishing.max_featured" must be a number'],
+      ['publishing: { max_featured: .inf }\n', '"publishing.max_featured" must be a number'],
+      ['publishing: { max_featured: true }\n', '"publishing.max_featured" must be a number'],
+      ['publishing: { max_featured: [5] }\n', '"publishing.max_featured" must be a number'],
+      ['publishing: { max_feature: 5 }\n', 'unknown key "publishing.max_feature"'],
+    ])('refuses %j', (line, message) => {
+      expect(refusal(ON(line))).toBe(message);
+    });
+
+    it('is checked while publishing is off, like every publishing key (a typo never waits for the domain)', () => {
+      expect(parse(`${MIN}publishing: { max_featured: 5 }\n`).publish).toBeNull();
+      expect(refusal(`${MIN}publishing: { max_featured: 201 }\n`)).toBe('"publishing.max_featured" must be at most 200');
+    });
+
+    it('publishConfig leaves it out unless it is given', () => {
+      expect(publishConfig('hlgpub.localhost')).not.toHaveProperty('maxFeatured');
+      expect(publishConfig('hlgpub.localhost', { maxFeatured: 0 })).toMatchObject({ maxFeatured: 0 });
+    });
+  });
+
+  const TWO_LABELS ='must be a registrable domain of exactly two labels, like halugraph.cc';
   it.each([
     ['halugraph.co.uk', `"publish_domain" halugraph.co.uk ${TWO_LABELS}`],
     ['pub.halugraph.cc', `"publish_domain" pub.halugraph.cc ${TWO_LABELS}`],
@@ -512,6 +552,12 @@ describe('publish_domain and publishing: (spec §13.13 Configuration)', () => {
       expect(cloudConfigProblem(withPublish({ maxSiteBytes: 1000, maxSiteFiles: 3, maxSites: 1 }))).toBeNull();
     });
 
+    it('*(featured)* max_featured: absent, 0 and 200 pass (0 is allowed in code as in cloud.yaml)', () => {
+      expect(cloudConfigProblem(withPublish({ maxFeatured: undefined }))).toBeNull();
+      expect(cloudConfigProblem(withPublish({ maxFeatured: 0 }))).toBeNull();
+      expect(cloudConfigProblem(withPublish({ maxFeatured: 200 }))).toBeNull();
+    });
+
     it.each([
       ['upper case', { domain: 'HlgPub.localhost' }, '"publish_domain" must be lower case, without a trailing dot'],
       ['a trailing dot', { domain: 'hlgpub.localhost.' }, '"publish_domain" must be lower case, without a trailing dot'],
@@ -530,6 +576,12 @@ describe('publish_domain and publishing: (spec §13.13 Configuration)', () => {
       ['no files', { maxSiteFiles: 0 }, '"publishing.max_site_files" must be a whole number from 1 to 20000'],
       ['too many files', { maxSiteFiles: 20001 }, '"publishing.max_site_files" must be a whole number from 1 to 20000'],
       ['NaN files', { maxSiteFiles: Number.NaN }, '"publishing.max_site_files" must be a whole number from 1 to 20000'],
+      ['*(featured)* fewer than no works', { maxFeatured: -1 }, '"publishing.max_featured" must be a whole number from 0 to 200'],
+      ['*(featured)* too many works', { maxFeatured: 201 }, '"publishing.max_featured" must be a whole number from 0 to 200'],
+      ['*(featured)* a fraction of a work', { maxFeatured: 1.5 }, '"publishing.max_featured" must be a whole number from 0 to 200'],
+      ['*(featured)* NaN works', { maxFeatured: Number.NaN }, '"publishing.max_featured" must be a whole number from 0 to 200'],
+      ['*(featured)* works as text', { maxFeatured: '10' }, '"publishing.max_featured" must be a whole number from 0 to 200'],
+      ['*(featured)* works null', { maxFeatured: null }, '"publishing.max_featured" must be a whole number from 0 to 200'],
     ])('%s', (_name, over, message) => {
       expect(cloudConfigProblem(withPublish(over))).toMatch(new RegExp(`^${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     });

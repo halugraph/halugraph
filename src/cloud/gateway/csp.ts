@@ -20,6 +20,13 @@
  *     site host (`PLAIN_PAGE_CSP`, DENY, `no-store` — the user index `no-cache`). None of them builds on
  *     `plainPageHeaders`, whose HSTS, referrer policy and `X-Robots-Tag` are the public host's: a published site is
  *     public and may be indexed. `publishApexHsts`: the apex and `www.` of the publish domain (`includeSubDomains`).
+ *     *(featured, spec §13.16 Headers)* `sitePageHeaders` with `frameAncestors` (the apex origin `<A>`): the Featured
+ *     page may frame those pages; `X-Frame-Options: DENY` stays.
+ *   - *(featured, spec §13.16 Headers)* the Featured page on the apex: `featuredPageCsp` (only the executable script's
+ *     hash — never the JSON-LD's —, `frame-src` exactly the works' origins, Trusted Types with no policy),
+ *     `featuredPageHeaders` (no-cache, DENY, COOP / CORP same-origin, Origin-Agent-Cluster, `Clear-Site-Data`,
+ *     `FEATURED_PERMISSIONS_POLICY`, the apex HSTS); its pictures `featuredImageHeaders` (type by extension, immutable
+ *     but `CDN-Cache-Control: no-store`, `FEATURED_IMAGE_CSP`, CORP cross-origin).
  * HSTS only over https (development runs on plain http).
  */
 import { createHash } from 'node:crypto';
@@ -226,18 +233,99 @@ export function siteFileHeaders(publicUrl: string): Record<string, string> {
  */
 export const CLEAR_SITE_DATA: Readonly<Record<string, string>> = Object.freeze({ 'clear-site-data': '"cookies"' });
 
+/** A plain origin as `frame-src` / `frame-ancestors` may name it: scheme, a DNS host, an optional port; nothing else. */
+const PLAIN_ORIGIN = /^https?:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{1,5})?$/;
+
 /**
  * The gateway's own pages on a site host (404, the user index, 400, 403, 405, 429, 503): no script, never framed,
  * `no-store` (the user index `no-cache`), the site host's HSTS and referrer policy — not `plainPageHeaders`.
+ * *(featured, spec §13.16 Headers)* `frameAncestors`, the apex origin `<A>`: these pages may be framed by the Featured
+ * page (a work taken down after the page loaded shows the 404 page in its frame); `X-Frame-Options: DENY` stays (a
+ * browser that knows `frame-ancestors` ignores it). Anything but one plain origin keeps `'none'`.
  */
-export function sitePageHeaders(publicUrl: string, o: { cache?: 'no-store' | 'no-cache' } = {}): Record<string, string> {
+export function sitePageHeaders(publicUrl: string, o: { cache?: 'no-store' | 'no-cache'; frameAncestors?: string } = {}): Record<string, string> {
+  const framed = o.frameAncestors !== undefined && PLAIN_ORIGIN.test(o.frameAncestors);
   return {
-    'content-security-policy': PLAIN_PAGE_CSP,
+    'content-security-policy': framed ? plainCspFramedBy(o.frameAncestors!) : PLAIN_PAGE_CSP,
     'x-content-type-options': 'nosniff',
     'cross-origin-resource-policy': 'same-origin',
     'x-frame-options': 'DENY',
     'cache-control': o.cache ?? 'no-store',
     'referrer-policy': 'strict-origin-when-cross-origin',
     ...siteHsts(publicUrl),
+  };
+}
+
+// ---------------------------------------------------------------------------- the Featured page (spec §13.16 Headers)
+
+/** Features every frame may use by default that no featured work is given (the advertising and attribution APIs). */
+export const FEATURED_PERMISSIONS_POLICY =
+  'browsing-topics=(), join-ad-interest-group=(), run-ad-auction=(), attribution-reporting=(), private-aggregation=(), shared-storage=(), shared-storage-select-url=()';
+
+/**
+ * The Featured page's policy: only its one executable script (`'sha256-<scriptHash>'`, never the JSON-LD's), inline
+ * styles, its own pictures, frames from exactly `frameOrigins` (the works on the page; distinct, in order; anything but
+ * a plain origin is dropped, so no text can add a directive; none → `'none'`), Trusted Types with no policy (no HTML
+ * sink can be used). Throws on a hash that is not base64 (a programming error).
+ */
+export function featuredPageCsp(frameOrigins: readonly string[], scriptHash: string): string {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(scriptHash)) throw new Error('featuredPageCsp: the script hash must be base64');
+  const frames = [...new Set(frameOrigins.filter((x) => typeof x === 'string' && PLAIN_ORIGIN.test(x)))];
+  return [
+    "default-src 'none'",
+    `script-src 'sha256-${scriptHash}'`,
+    "style-src 'unsafe-inline'",
+    "img-src 'self' data:",
+    `frame-src ${frames.length ? frames.join(' ') : "'none'"}`,
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "require-trusted-types-for 'script'",
+    "trusted-types 'none'",
+  ].join('; ');
+}
+
+/**
+ * The Featured page's headers, its CSP, Content-Type and ETag aside: `no-cache` (revalidated, a 304 is cheap),
+ * DENY, CORP / COOP same-origin, `Origin-Agent-Cluster`, `Clear-Site-Data: "cookies"` (a cookie a work tossed does not
+ * survive the next visit; only on the 200), the Permissions-Policy, the apex's HSTS with includeSubDomains. Never
+ * Set-Cookie, X-Robots-Tag (the page is indexable), CORS or COEP (`require-corp` would stop the works in their frames).
+ */
+export function featuredPageHeaders(publicUrl: string): Record<string, string> {
+  return {
+    'cache-control': 'no-cache',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'cross-origin-resource-policy': 'same-origin',
+    'cross-origin-opener-policy': 'same-origin',
+    'origin-agent-cluster': '?1',
+    ...CLEAR_SITE_DATA,
+    'permissions-policy': FEATURED_PERMISSIONS_POLICY,
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    ...publishApexHsts(publicUrl),
+  };
+}
+
+/** A picture of `/_/featured/` runs nothing, even opened on its own. */
+export const FEATURED_IMAGE_CSP = "default-src 'none'; sandbox";
+
+const FEATURED_IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' } as const;
+
+/**
+ * A picture of `/_/featured/` (ETag and length aside): the Content-Type from the extension, immutable (the URL names
+ * the content) but `CDN-Cache-Control: no-store` (no cache in front may keep a picture after an unpin), sandboxed,
+ * CORP cross-origin (link-preview crawlers fetch it), the apex's HSTS.
+ */
+export function featuredImageHeaders(publicUrl: string, ext: keyof typeof FEATURED_IMAGE_TYPES): Record<string, string> {
+  return {
+    'content-type': FEATURED_IMAGE_TYPES[ext],
+    'content-security-policy': FEATURED_IMAGE_CSP,
+    'cache-control': 'public, max-age=31536000, immutable',
+    'cdn-cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'cross-origin',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    ...publishApexHsts(publicUrl),
   };
 }

@@ -68,6 +68,14 @@ tests that start servers skip on Windows with "cloud mode is Linux-only (spec §
   workspace endpoint is a fake supervisor (`../gateway/serverTestKit.ts`'s `site-archive` modes) — `wsdToEndpoint`
   makes one; `wrapWsd` is applied once and kept across restarts. **`siteSweepIntervalMs`** runs the site store's
   background sweep (orphans, re-attaches, host changes, leftovers) that often instead of every 60 s.
+* **Featured works** *(spec §13.16)* — **`h.apexHost()`** = `hlgpub.localhost:<port>` and **`h.apexOrigin()`** =
+  `http://` + that (`<A>`, the publish domain itself with the preview port rule): the Featured page, a 302 to `h.url`
+  while nothing is featured; both throw while publishing is off. **`featuredSweepIntervalMs`** runs the featured sweep
+  that often (default 60 s), **`featuredGraceMs`** sets its unpin grace (default 10 minutes of the harness's `clock`:
+  an offset clock passes it at once), **`siteCardConcurrency`** the card extractions at once (default 4).
+  `harnessGatewayOptions(o)` is what reaches `startGateway` of these and the other pass-through options (`ogDir`,
+  `downloadsDir`, `downloadKeys`, the intervals): exactly the ones given, so an absent one keeps the gateway's default;
+  `restartGateway` starts the next gateway with the same.
 * **`h.restartGateway()`** *(spec §13.13 Restarts)* — closes the gateway and starts a new one with the same
   configuration (data folder, port), secrets, clock, builds and wsd: a restart of halugraph-gateway.service. Workspaces
   keep running; sessions, profiles and published sites stay; in-memory operations are gone (a poll of one answers 404).

@@ -4,6 +4,62 @@
 
 ### Follow-ups after the first deployment
 
+- **Featured works on halugraph.cc** (asked for: "proceed with featured" — administrators pin published works to the
+  publish domain's apex, the owner's answers of 2026-10-09 in the design; "keep approval after republish"). Spec
+  §13.16 (new), §13.3, §13.10, §13.12, §13.13, §13.14, Appendix A; DEPLOY.md, the runbook, docs/user *cloud*.
+  - **Visitors** of `https://halugraph.cc/` see the Featured page while at least one pinned work can be shown (else the
+    302 to halugraph.com as before; `www.` stays a 302): the first pin fills the screen and starts by itself (with
+    reduced motion: its poster and a start button), pins 2–5 two per row, 6 and later three per row, 16:9 cards that
+    start on a click over the build's link-preview picture — or a text card with the work's name, description and
+    artist. Every item has ⓘ (title, "by <name> (<login>)", homepage, description, date, its own address) and ⛶ (full
+    screen, a full-window fallback on iPhone); only one work runs at a time, the hero goes back to its poster.
+  - **Artists:** the dashboard's **Artist profile** card — an **Artist name** (default: the GitHub name, else the
+    login; names that look like halugraph or its staff are refused), a linked **Homepage** (`https://` only) and
+    **Don't feature my works** (administrators can't pin, and turning it on unpins at once). A shown work's row and the
+    Publish dialog say **Featured at halugraph.cc**; after a republish **Awaiting review at halugraph.cc**.
+  - **Approval after a republish (the owner's decision):** a pin shows the one build an administrator approved. A
+    republish keeps the pin in its place but hides it (state `changed`) until **Approve** on the admin page or
+    `sites pin`. Approve always re-approves — also the build already approved, which renews the approval and clears
+    *Artist profile changed since approved* (lead's call); moving never approves.
+  - **Administrators:** the admin page's **Featured works** card (N shown of M, the states with their reasons, Approve,
+    Move up / down / to…, Make hero, Unpin with Undo, the card picture as visitors see it, the size and the script
+    hosts each work loads) and a **Pin** on every **Published sites** row and in the card's search; the host CLI
+    `halugraph-cloud sites featured | pin | unpin`. A request made for pins that changed since the page loaded is
+    refused (409 `pins-changed`), so a stale page never pins an unapproved build.
+  - **Unpinned automatically, with a `featured-unpin` audit line**, never restored by a republish: unpublish, the
+    trash, a quarantine, retire and block in the same locked write as the takedown (`featured.json` first); the owner's
+    opt-out at once; an unpublished site after 10 minutes (at once when it comes back republished); a project gone,
+    access lost, a login no longer allowed after 10 minutes (the admin card shows when). The sweep runs every 60 s.
+  - **Safety:** the apex serves its own copy of each picture (`/_/featured/<hash>.<ext>`, `CDN-Cache-Control:
+    no-store`; still PNG, JPEG or WebP ≤ 4 MiB, 100–4096 px; APNG and animated WebP refused), read lazily per build by
+    a linear head scanner (4 at a time, a 2 s budget per page build, an LRU); the page's CSP allows only its own script
+    by hash, with Trusted Types; the frames are sandboxed without forms, downloads or autoplay delegation;
+    `Clear-Site-Data: "cookies"`. `featured.json` (`data_dir/sites/`, 0600, at most 1000 pins) that is damaged is
+    contained: the apex redirects, pin routes answer 503 `featured-unavailable`, the sites are served as before.
+  - **Config, API:** `publishing.max_featured` (default 50, 0–200; 0 turns the page off and keeps the pins). New
+    routes `POST /_/api/artist`, `POST /_/api/admin/users/<id>/sites/<project>/pin` / `unpin`, `GET …/card-picture`;
+    new error codes; new audit events `featured-pin`, `featured-move`, `featured-unpin`, `artist-updated`; the profile
+    fields `artistName`, `homepage`, `noFeature`, `artistUpdatedAt` — all additive. The doctor counts the pins and
+    checks the apex page's headers (`e2e-publish-apex`). Local mode is unchanged.
+  - **Deploying:** no vhost, systemd unit, Cloudflare or DNS change; never add a Cloudflare cache exception for the
+    apex or `/_/featured/`. A rollback ignores `featured.json` and the artist fields (the apex redirects again) —
+    remove a `publishing.max_featured` line first: an older gateway refuses the key.
+  - Reviewed by five independent reviewers after the build (27 findings, all fixed with mutation-checked tests: a move
+    of a pin removed meanwhile pinned the unapproved build; double clicks on Unpin / Move landed on the next pin; ⓘ
+    reopened after a click; a lost `featured-unpin` line when the index write failed after `featured.json`; the admin's
+    thumbnail of an older build; keyboard focus after pin actions, and more).
+  - **Tests:** `src/shared/featured.test.ts` (names, homepages, text cleaning — seeded property tests, `cpuMs`
+    budgets), `src/cloud/gateway/featuredFile.test.ts`, `sitesFeatured.test.ts`, `siteCard.test.ts`,
+    `siteCards.test.ts`, `featuredView.test.ts`, `featuredSweep.test.ts`, `featuredRoutes.test.ts`,
+    `featuredPage.test.ts` + `featuredPage.dom.test.ts`, `featuredHost.test.ts`, `fakeSites.test.ts`, the featured
+    cases of `serverSites.test.ts`, `siteHost.test.ts`, `sitesCli.test.ts`, `auth/cli.test.ts`, `doctor.test.ts`,
+    `auditEvents.test.ts`; `src/cloud/integration/featured.test.ts` (four users, real workspaces, a gateway restart,
+    the graces on an offset clock); `src/dashboard/ArtistCard.test.tsx`, `FeaturedCard.test.tsx`, `AdminPage.test.tsx`;
+    e2e `e2e/featured-page.spec.ts` (the page in Chromium: one live work, focus, ⓘ, full screen, refused pictures) and
+    `e2e/cloud/cloud-featured.spec.ts` (an admin pins, approves, reorders, unpins and undoes; an owner unpublishes and
+    opts out); screenshots `scripts/screenshots-featured.mjs` (74 pictures). Not measured here: the §13.12 rows and
+    the runbook's *(featured)* checklist at the next release on ornio (with the owner's approval).
+
 - **halugraph.com: terminal tabs start bash** (found while reviewing the plugins' image seed, below). A workspace
   container's environment named no `SHELL`, so by spec §11.2 its terminal tabs ran `/bin/sh -l` — dash — although
   docs/user *cloud* says they open bash and the workspace's own `passwd` gives the artist `/bin/bash`. wsd now sets

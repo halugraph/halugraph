@@ -8,7 +8,9 @@
  * supervisor also answers the site-archive route
  * (`FakeSupervisor.siteArchive`: an archive — honest or built hostile with `siteArchiveBytes` —, dripped, cut, reset,
  * under another content type, or a JSON refusal). *(installers)* `downloadsDir`, `downloadKeys` and `env` (the gateway's
- * downloads; the kit never passes the test process's own environment). Never imported by production code.
+ * downloads; the kit never passes the test process's own environment). *(featured)* `deps` over the kit's fakes, the
+ * sweeps' intervals and the grace; `fakeSiteCards` (an in-memory card cache) and `pictureCard`. Never imported by
+ * production code.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -34,6 +36,9 @@ import {
   type SessionEndReason,
   type SessionRecord,
   type SessionStore,
+  type SiteCard,
+  type SiteCardImage,
+  type SiteCardSource,
   type SupervisorClient,
   type UserProfile,
   type WorkspaceManager,
@@ -272,6 +277,74 @@ export function fakeWorkspaces(): FakeWorkspaces {
     },
   };
   return w;
+}
+
+// ---------------------------------------------------------------------------
+// *(featured, spec §13.16)* a fake card cache for the view's, the sweep's, the routes' and the server's tests
+// ---------------------------------------------------------------------------
+
+/** An in-memory `SiteCardSource`: the cards tests put in, slow ones that arrive later, and what was asked. */
+export interface FakeSiteCards extends SiteCardSource {
+  /** version → card (absent: `get` answers null). */
+  cards: Map<string, SiteCard>;
+  /** Versions not ready yet: `getAll` leaves them out (as after its budget); `arrive` makes them ready and late. */
+  slow: Set<string>;
+  /** Every `getAll` call. */
+  asked: { versions: string[]; budgetMs: number }[];
+  forgotten: string[];
+  /** `get` and `getAll` throw this. */
+  fail: Error | null;
+  /** The card of a slow version is ready now: `onLate` callbacks hear of it. */
+  arrive(version: string, card?: SiteCard): void;
+}
+
+export function fakeSiteCards(): FakeSiteCards {
+  const late = new Set<(version: string) => void>();
+  const c: FakeSiteCards = {
+    cards: new Map(),
+    slow: new Set(),
+    asked: [],
+    forgotten: [],
+    fail: null,
+    async get(version) {
+      if (c.fail) throw c.fail;
+      return c.slow.has(version) ? null : structuredClone(c.cards.get(version) ?? null);
+    },
+    async getAll(versions, budgetMs) {
+      c.asked.push({ versions: [...versions], budgetMs });
+      if (c.fail) throw c.fail;
+      const out = new Map<string, SiteCard>();
+      for (const v of versions) {
+        const card = c.cards.get(v);
+        if (card && !c.slow.has(v)) out.set(v, structuredClone(card));
+      }
+      return out;
+    },
+    onLate(cb) {
+      late.add(cb);
+      return () => late.delete(cb);
+    },
+    forget(version) {
+      c.forgotten.push(version);
+      c.cards.delete(version);
+    },
+    arrive(version, card) {
+      c.slow.delete(version);
+      if (card) c.cards.set(version, card);
+      for (const cb of [...late]) cb(version);
+    },
+  };
+  return c;
+}
+
+/** A card with a PNG picture for `version` (its ETag made from the version, so each version's picture differs). */
+export function pictureCard(version: string, o: { title?: string; description?: string; width?: number; height?: number; size?: number; mime?: SiteCardImage['mime']; etag?: string; index?: number } = {}): SiteCard {
+  const hex = createHash('sha256').update(`picture ${version}`).digest('hex').slice(0, 32);
+  return {
+    title: o.title ?? `Work ${version.slice(0, 6)}`,
+    ...(o.description !== undefined ? { description: o.description } : {}),
+    image: { path: 'og.png', index: o.index ?? 0, etag: o.etag ?? `"${hex}"`, mime: o.mime ?? 'image/png', width: o.width ?? 1200, height: o.height ?? 630, size: o.size ?? 2048, alt: 'A picture' },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +591,13 @@ export interface KitOptions {
   downloadKeys?: readonly ReleaseKey[];
   /** *(installers)* The environment the gateway reads `HALUGRAPH_UPDATE_KEYS` from (default: none — never the test's own). */
   env?: Record<string, string | undefined>;
+  /** *(featured)* Dependencies to inject over the kit's fakes (e.g. `sites`, `cards`, `featured`). */
+  deps?: Partial<GatewayDeps>;
+  /** *(featured)* The site sweep's and the featured sweep's intervals, the unpin grace and the card extractions at once. */
+  siteSweepIntervalMs?: number;
+  featuredSweepIntervalMs?: number;
+  featuredGraceMs?: number;
+  siteCardConcurrency?: number;
 }
 
 /** skmp (id 1, admin) with projects synth + drums; anna (id 2) with project synth; eve (3) is denied by the ACL. */
@@ -569,6 +649,7 @@ export async function startKit(o: KitOptions = {}): Promise<Kit> {
     wsd: {} as GatewayDeps['wsd'],
     workspaces: ws,
     operations: {} as GatewayDeps['operations'],
+    ...o.deps,
   };
   for (const name of o.defaultDeps ?? []) delete deps[name];
   const gw = await startGateway({
@@ -584,6 +665,10 @@ export async function startKit(o: KitOptions = {}): Promise<Kit> {
     ...(o.ogDir !== undefined ? { ogDir: o.ogDir } : {}),
     ...(o.downloadsDir !== undefined ? { downloadsDir: o.downloadsDir } : {}),
     ...(o.downloadKeys !== undefined ? { downloadKeys: o.downloadKeys } : {}),
+    ...(o.siteSweepIntervalMs !== undefined ? { siteSweepIntervalMs: o.siteSweepIntervalMs } : {}),
+    ...(o.featuredSweepIntervalMs !== undefined ? { featuredSweepIntervalMs: o.featuredSweepIntervalMs } : {}),
+    ...(o.featuredGraceMs !== undefined ? { featuredGraceMs: o.featuredGraceMs } : {}),
+    ...(o.siteCardConcurrency !== undefined ? { siteCardConcurrency: o.siteCardConcurrency } : {}),
     env: o.env ?? {},
   });
   const pub = new URL(gw.url);
