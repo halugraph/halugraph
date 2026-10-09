@@ -38,7 +38,7 @@
 #      the build fails on a HEAD off its pin, a remote, an excluded path or blob, a cache folder of another name, and
 #      any copied file whose licence is not Apache-2.0 or MIT — but the one manifest without a licence,
 #      anthropics/skills' .claude-plugin/marketplace.json, which Claude Code needs to register the marketplace: the
-#      check's exemption by name, pending the owner's decision.
+#      check's exemption by name; the owner accepted the exemption on 2026-10-09.
 # Claude Code runs with a throw-away HOME, from an empty folder (both removed at the end, also on a failure): nothing
 # lands in the build's home, and no project settings around it install anything. Its environment is the step's own,
 # for every call (the image's ENV comes after this step): CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1,

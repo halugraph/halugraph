@@ -355,8 +355,8 @@ already too: the commits of `anthropics/claude-plugins-official` and `anthropics
 build turns them into Claude Code's read-only plugin seed `/opt/claude-plugins` (spec §13.4): `frontend-design` and the
 eleven Apache-2.0 example skills with the two marketplaces' manifests, nothing else (1.9 MB, 195 files; the skills
 marketplace's manifest is the one file without a licence, which Claude Code needs to register it and the check exempts
-by name, pending the owner's decision). It needs github.com (one partial fetch per pin — its trees, then its
-allowlisted files — and two
+by name; the owner accepted the exemption on 2026-10-09). It needs github.com (one partial fetch per pin — its
+trees, then its allowlisted files — and two
 `claude plugin marketplace add --sparse .claude-plugin`, which bring only the manifest's folder and the root's files of
 each default branch's tip, the step stops on anything more: no proprietary file reaches the host, not even for the
 length of the build), and its last line is

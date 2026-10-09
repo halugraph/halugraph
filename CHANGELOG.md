@@ -4,6 +4,22 @@
 
 ### Follow-ups after the first deployment
 
+- **The docs say what is live on halugraph.com; the plugin seed's one exemption is accepted.** The owner accepted the
+  licence check's one exemption on 2026-10-09: `anthropics/skills`' `.claude-plugin/marketplace.json`, the one file in
+  the seed without a licence, which Claude Code needs to register the marketplace (*halugraph.com: Claude Code's plugins
+  built into the workspace image*, below, was written while the decision was still open). Spec §13.4, DEPLOY.md, the
+  runbook, the image README, `src/cloud/wsd/README.md` and the Dockerfile's, the seed script's and the check's comments
+  say so, and `src/cloud/wsd/workspaceImage.test.ts` checks that none still calls it pending. DEPLOY.md lists the
+  releases on ornio, each named `<version>-<sha7>`: `0.1.0-de9c6fb` (2026-10-02: the first deployment of cloud mode —
+  password sign-in, the Cloudflare proxy, previews on `*.halugraph.com`), `0.1.0-3f75389` (2026-10-03: published sites
+  on halugraph.cc, project archives, the network caps), `0.1.0-547ebb3` (2026-10-03: the first release with the desktop
+  packages, signed by the owner, key id `6173ea065d7af2a0`) and `0.1.0-ff92939` (2026-10-09: agent compiles, the
+  template's plugins and halugraph's skills, Claude Code's plugin seed in the workspace image, bash in workspace
+  terminals, Featured works — nothing is pinned yet, so `https://halugraph.cc/` still redirects —, the homepage and
+  sign-in fixes). The spec's status note and the headings of §13, §13.13, §13.15, §13.16 and §14, README.md and
+  PROCESS.md's milestone table name the release each went live in instead of a pending first deployment;
+  `src/shared/README.md` names the owner's key in `RELEASE_KEYS`. §13.12 has nothing measured recorded yet, and says so.
+
 - **halugraph.com: the front page also when signed in; Sign in only signs in** (asked for: "halugraph.com should
   display the homepage (with the sign in button) even when logged in. Sign in shouldn't display the installation
   instructions, only the sign in. Sign in should redirect to your account if signed on."). Spec §13.2, §13.3 (*Already

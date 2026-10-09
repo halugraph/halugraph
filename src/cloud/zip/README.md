@@ -2,7 +2,7 @@
 
 The hand-written codec of **Download .zip** (the writer) and **New project from a .zip** (the reader and the
 extractor), on `node:zlib`, no dependency (spec §13.15 *The format*, *Reading*, *Writing the working tree*; the
-binding text is [`docs/spec.md` §13.15](../../../docs/spec.md#1315-project-archives-zip-m7-zip)). Linux only, like all
+binding text is [`docs/spec.md` §13.15](../../../docs/spec.md#1315-project-archives-zip-m7-zip--implemented-live-since-010-3f75389-2026-10-03)). Linux only, like all
 of `src/cloud`. The frozen interface is [`types.ts`](types.ts) (WP-0); the pure rules (limits, rule and warning names)
 are `src/shared/zipRules.ts`.
 

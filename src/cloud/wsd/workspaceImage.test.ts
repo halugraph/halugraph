@@ -939,30 +939,55 @@ describe('(plugins) the docs describe the plugin seed as the image builds it (sp
     for (const [where, text] of docs.slice(1)) expect(text, where).toMatch(/root files|root's files/);
   });
 
-  it('the one file the image carries without a licence — the skills marketplace\'s manifest — is the check\'s exemption, pending the owner\'s decision (theirs is Apache-2.0 / MIT only); no doc says nothing unlicensed ships', () => {
+  it('the one file the image carries without a licence — the skills marketplace\'s manifest — is the check\'s exemption, which the owner accepted on 2026-10-09 (theirs is Apache-2.0 / MIT only); no doc says nothing unlicensed ships, and none still calls it pending', () => {
     const exempt = /^const MANIFEST = '([^']+)';$/m.exec(pluginsCheck)?.[1];
     expect(exempt, 'the check\'s exemption').toBe('.claude-plugin/marketplace.json');
     const skillsRepo = pluginCatalog.marketplaces['anthropic-agent-skills'].repository;
-    const PENDING = "pending the owner's decision";
-    // the owner decided on Apache-2.0 / MIT only (2026-10-08); the manifest is the check's exemption, never theirs
+    const ACCEPTED = 'the owner accepted the exemption on 2026-10-09';
+    // the owner decided on Apache-2.0 / MIT only (2026-10-08) and accepted the manifest as the check's exemption
+    // (2026-10-09); it is the check's exemption, never theirs
     const inIt = sub('What is in it');
     expect(inIt).toContain(
-      "**What is in it**: files under the Apache License 2.0 or the MIT License only (the owner's licence decision of 2026-10-08, after a check of both repositories at the pins), but for one manifest that the licence check exempts by name, pending the owner's decision (below).",
+      `**What is in it**: files under the Apache License 2.0 or the MIT License only (the owner's licence decision of 2026-10-08, after a check of both repositories at the pins), but for one manifest that the licence check exempts by name (below; ${ACCEPTED}).`,
     );
     expect(inIt).not.toMatch(/at the pins\): files under the Apache License 2\.0 or the MIT License only, but for one manifest/);
     expect(inIt).toContain(`**The one file without a licence** is \`${skillsRepo}\`' manifest \`${exempt}\``);
-    expect(inIt).toContain(`The licence rule exempts it by name (below), ${PENDING}.`);
-    expect(sub('The licence rule')).toContain(`only a root's \`${exempt}\` is exempt (${PENDING};`);
+    expect(inIt).toContain(`The licence rule exempts it by name (below); ${ACCEPTED}.`);
+    expect(sub('The licence rule')).toContain(`only a root's \`${exempt}\` is exempt (${ACCEPTED};`);
     const image = flat(read('DEPLOY.md').split('\n* ').find((b) => b.startsWith('**The workspace image**'))!);
     expect(image).not.toMatch(/nothing proprietary or unlicensed is shipped|nothing without a licence but/);
     expect(image).toContain(
-      `(the owner's licence decision: Apache-2.0 or MIT only, nothing proprietary; the one file without a licence, \`${skillsRepo}\`' manifest \`${exempt}\`, which Claude Code needs to register the marketplace, is the check's exemption by name, ${PENDING} — spec §13.4)`,
+      `(the owner's licence decision: Apache-2.0 or MIT only, nothing proprietary; the one file without a licence, \`${skillsRepo}\`' manifest \`${exempt}\`, which Claude Code needs to register the marketplace, is the check's exemption by name; ${ACCEPTED} — spec §13.4)`,
     );
     const readme = flat(read('deploy', 'workspace', 'README.md'));
     expect(readme).toContain(`the one file without a licence: \`${skillsRepo}\` has none`);
-    expect(readme).toContain(`is exempt by name, ${PENDING}:`);
+    expect(readme).toContain(`is exempt by name — the one file without a licence, above; ${ACCEPTED})`);
     const step7 = flat(between(read('deploy', 'ornio', 'README.md'), '\n## 7. ', '\n## 8. '));
-    expect(step7).toContain(`the skills marketplace's manifest is the one file without a licence, which Claude Code needs to register it and the check exempts by name, ${PENDING}`);
+    expect(step7).toContain(`the skills marketplace's manifest is the one file without a licence, which Claude Code needs to register it and the check exempts by name; ${ACCEPTED})`);
+    expect(flat(read('src', 'cloud', 'wsd', 'README.md'))).toContain(`the one file without a licence (exempt by name; ${ACCEPTED})`);
+    // the Dockerfile's, the seed script's and the check's comments, their marks dropped, say so too
+    const comments = (text: string, mark: RegExp) => text.split('\n').filter((l) => mark.test(l)).map((l) => l.replace(mark, '')).join('\n');
+    const commented: [string, string][] = [
+      ['the Dockerfile\'s comments', flat(comments(dockerfile, /^\s*#+/))],
+      ['the seed script\'s comments', flat(comments(seedScript, /^\s*#+/))],
+      ['the check\'s comments', flat(comments(pluginsCheck, /^\s*\/\/+/))],
+    ];
+    for (const [where, text] of commented) expect(text, where).toContain(`the check's exemption by name; ${ACCEPTED}`);
+    // the decision is made: no doc or comment still calls it pending
+    const everywhere: [string, string][] = [
+      ['docs/spec.md', spec],
+      ['DEPLOY.md', read('DEPLOY.md')],
+      ['the runbook', read('deploy', 'ornio', 'README.md')],
+      ['the image README', read('deploy', 'workspace', 'README.md')],
+      ['src/cloud/wsd/README.md', read('src', 'cloud', 'wsd', 'README.md')],
+      ['docs/user/cloud.md', read('docs', 'user', 'cloud.md')],
+      ['the Dockerfile', dockerfile],
+      ['the seed script', seedScript],
+      ['the check', pluginsCheck],
+    ];
+    for (const [where, text] of everywhere) {
+      expect(flat(comments(text, /^\s*(#+|\/\/+)/) + '\n' + text), where).not.toMatch(/pending the owner's decision|the owner's decision is pending/i);
+    }
   });
 
   it('spec §13.4, what sessions do: the measured environment had CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 (a workspace does not set it); a home made before the seed was measured', () => {

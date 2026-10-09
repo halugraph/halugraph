@@ -84,12 +84,20 @@ config key, a domain, a certificate, a vhost, a unit or a release step updates t
 
 ## Cloud mode (halugraph.com on ornio)
 
-**Live:** `https://halugraph.com` (password sign-in), previews on `https://<preview-id>.halugraph.com`, through
-Cloudflare (proxied, SSL Full (strict)) to ornio.nilware.io. **Built, not yet deployed:** publishing finished builds
-to `https://<login>.halugraph.cc/<project>/`, with the user's chosen default project at `https://<login>.halugraph.cc/`
-(spec §13.13), and *(featured)* **Featured works**: administrators pin published works to `https://halugraph.cc/`
-itself, the Featured page (spec §13.16). The code is in the release; on ornio it waits for the owner's steps (below)
-and stays off while `/etc/halugraph/cloud.yaml` has no `publish_domain`.
+**Live:** `https://halugraph.com` (password sign-in), previews on `https://<preview-id>.halugraph.com`
+(`preview_same_site`), through Cloudflare (proxied, SSL Full (strict)) to ornio.nilware.io. Published sites are live
+on `https://<login>.halugraph.cc/<project>/`, with the user's chosen default project at
+`https://<login>.halugraph.cc/` (spec §13.13; the owner set `publish_domain: halugraph.cc`). *(featured)* **Featured
+works** are live too: administrators pin published works to `https://halugraph.cc/` itself, the Featured page (spec
+§13.16). Nothing is pinned yet, so `https://halugraph.cc/` still redirects. The releases on ornio (each named
+`<version>-<sha7>`):
+
+| release | date | what went live |
+|---|---|---|
+| `0.1.0-de9c6fb` | 2026-10-02 | the first deployment of cloud mode (spec §13): `auth: password`, the Cloudflare proxy, previews on `*.halugraph.com` (`preview_same_site`) |
+| `0.1.0-3f75389` | 2026-10-03 | published sites on `halugraph.cc` (spec §13.13), project archives (.zip, spec §13.15), the network caps |
+| `0.1.0-547ebb3` | 2026-10-03 | the first release with the desktop packages (spec §14), signed by the owner (key id `6173ea065d7af2a0`) |
+| `0.1.0-ff92939` | 2026-10-09 | agent compiles, the template's plugins and halugraph's skills, Claude Code's plugin seed in the workspace image (`release.sh` built the seed; the smoke passed), bash in workspace terminals, Featured works (spec §13.16; nothing pinned yet), the homepage and sign-in fixes |
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
   systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1), `iproute2` (`tc`, `ip`) and
@@ -228,9 +236,9 @@ and stays off while `/etc/halugraph/cloud.yaml` has no `publish_domain`.
   of each default branch's tip, the step stops on anything more: no proprietary file is ever downloaded) and **fails on
   any copied file whose licence is not Apache-2.0 or MIT** (the owner's licence decision: Apache-2.0 or MIT only,
   nothing proprietary; the one file without a licence, `anthropics/skills`' manifest `.claude-plugin/marketplace.json`,
-  which Claude Code needs to register the marketplace, is the check's exemption by name, pending the owner's decision —
-  spec §13.4), on a HEAD off its pin or an excluded file or blob, naming the file. The release smoke runs the check
-  again with two `claude -p` sessions against a local stub and requires
+  which Claude Code needs to register the marketplace, is the check's exemption by name; the owner accepted the
+  exemption on 2026-10-09 — spec §13.4), on a HEAD off its pin or an excluded file or blob, naming the file. The
+  release smoke runs the check again with two `claude -p` sessions against a local stub and requires
   `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)`. **Escape hatch:** both pins `none` (never empty; one
   alone stops the build) ships an image without the seed — the smoke then requires
   `claude plugins: none (no seed), 8 skills`. A pin moves only with the opt-in checks first, then the catalogue and
@@ -277,8 +285,8 @@ refused: <reason> — run npm run package and npm run sign-release (DEPLOY.md)*.
 explicit way past this: `sudo sh ~/halugraph-build/deploy/ornio/release.sh --no-downloads ~/halugraph-build` releases
 without `dist/downloads/` (not copied; the landing page shows no downloads, `doctor`'s `downloads` row warns, and
 installed copies get a 404 for `/_/dl/latest.json`, which they count as "nothing new", not as a failed check — spec
-§14.7 step 2) — every release before the first packaged one (while `RELEASE_KEYS` is empty every check refuses), and a
-cloud hotfix. The
+§14.7 step 2) — every release before the first packaged one (while `RELEASE_KEYS` was empty every check refused), and
+a cloud hotfix. The
 first release with packages needs the build tools and the signing key of "Dependencies" above, the owner's manual
 Windows check of a wip build (spec §14.10), and the owner's Cloudflare step (`/_/dl/*` in the cache rule's
 exceptions). **After each release with packages**, submit the Windows installer and `halugraph.exe` to Microsoft's

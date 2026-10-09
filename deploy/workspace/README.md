@@ -71,13 +71,13 @@ loads them from there (`CLAUDE_CODE_PLUGIN_SEED_DIR`) instead of cloning both ma
   `Copyright 2024 Foo. Not for resale.` is none), and nothing after it (Apache's appendix aside) — a text with a
   condition added or a sentence taken out is neither, nor is the SIL Open Font License (it carries MIT's first phrase),
   a `NOTICE`, an EULA or a `COPYRIGHT` file; every file lies under such a licence in its folder or above (only a root's
-  `.claude-plugin/marketplace.json` is exempt by name, pending the owner's decision: the one file without a licence,
-  above); every skill folder is under the licence the catalogue records for it and every plugin folder under its
-  `license`, and a `SKILL.md` frontmatter or a `plugin.json` names no other. Also: both HEADs are the pins, the clones
-  have no remote or promisor setting, every file is allowlisted and the pin's own, the object stores hold no excluded
-  blob (only one an included path shares, such as the empty file; read with `GIT_NO_LAZY_FETCH=1`), the cache folders
-  are named as Claude Code names them, each holds the empty folder of a left-out skill and no other empty folder but
-  Claude Code's `.in_use`, both registries name exactly the catalogue.
+  `.claude-plugin/marketplace.json` is exempt by name — the one file without a licence, above; the owner accepted the
+  exemption on 2026-10-09); every skill folder is under the licence the catalogue records for it and every plugin folder
+  under its `license`, and a `SKILL.md` frontmatter or a `plugin.json` names no other. Also: both HEADs are the pins,
+  the clones have no remote or promisor setting, every file is allowlisted and the pin's own, the object stores hold no
+  excluded blob (only one an included path shares, such as the empty file; read with `GIT_NO_LAZY_FETCH=1`), the cache
+  folders are named as Claude Code names them, each holds the empty folder of a left-out skill and no other empty folder
+  but Claude Code's `.in_use`, both registries name exactly the catalogue.
 - **The escape hatch.** Both pins `none` in `versions.env` (never empty: `release.sh` refuses an empty pin): no seed and
   no skeleton registry, the build prints `claude plugins: none (no seed; both pins are "none")`; the `ENV` stays and is
   harmless (a session without the seed folder runs normally, with halugraph's skills and no plugins). One `none` alone

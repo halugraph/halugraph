@@ -42,11 +42,11 @@
 //     isCopyrightLine);
 //   - every file lies in a folder that has such a licence file, itself or above (up to the clone or the copy), but
 //     a root's .claude-plugin/marketplace.json: anthropics/skills' has no licence, and Claude Code needs it to
-//     register the marketplace — the check's exemption by name, pending the owner's decision. Each skill folder
-//     (SKILL.md) is under the licence the catalogue records for it ("skillLicenses"), each plugin folder under its
-//     "license" (null: judged by its skills); a SKILL.md frontmatter "license:" says Apache-2.0, MIT or "Complete
-//     terms in <its licence file>", a plugin.json "license" Apache-2.0, MIT or "SEE LICENSE IN <file>" (the document
-//     skills' "Proprietary. LICENSE.txt has complete terms" never passes);
+//     register the marketplace — the check's exemption by name; the owner accepted the exemption on 2026-10-09.
+//     Each skill folder (SKILL.md) is under the licence the catalogue records for it ("skillLicenses"), each plugin
+//     folder under its "license" (null: judged by its skills); a SKILL.md frontmatter "license:" says Apache-2.0, MIT
+//     or "Complete terms in <its licence file>", a plugin.json "license" Apache-2.0, MIT or "SEE LICENSE IN <file>"
+//     (the document skills' "Proprietary. LICENSE.txt has complete terms" never passes);
 //   - every file is allowlisted and the pin's own (its git blob id), and every allowlisted file of the pin is there;
 //   - each plugin copy holds an empty folder for every skill path the plugin's entry in the pinned marketplace.json
 //     lists and the image leaves out (doc-coauthoring: Claude Code reports a missing one as a plugin error in every

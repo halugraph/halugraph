@@ -216,8 +216,9 @@ seed step's `COPY`s, `RUN` and `ENV` in place, the seed script's only downloads 
 `claude plugin marketplace add … --sparse .claude-plugin`), and the docs (spec, DEPLOY.md, the runbook, the image
 README) against the scripts: the `claude plugins:` lines (seed ok, ok, the two none lines, each add's downloads line),
 the allowlists, the git steps, the smoke's two sessions, one seed size, the adds' root files (also in the Dockerfile's
-and the seed script's comments), the one file without a licence (the check's exemption, pending the owner's decision),
-what a new home gets from `/etc/skel`, the pins as `versions.env` has them.
+and the seed script's comments), the one file without a licence (exempt by name; the owner accepted the exemption on
+2026-10-09), no doc or comment calling it pending, what a new home gets from `/etc/skel`, the pins as `versions.env` has
+them.
 `claudePluginsSeed.test.ts` — the check's licence classifier (the canonical Apache-2.0 / MIT texts word for word,
 licence files by name); `deploy/workspace/claude-plugins-seed.sh` and `claude-plugins-check.cjs` run for real (bash,
 node, git) against local repositories that mimic both upstreams (a pack hook keeps every pack they send) and a fake

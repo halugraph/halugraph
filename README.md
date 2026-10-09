@@ -24,10 +24,10 @@ agent replaces the compiler.
 > **Status:** early development. Milestones M1 (headless core), M2 (the web UI), M3 (node attachments:
 > sketches, screenshots, sounds, files), M4 (Windows support), M5 (an integrated terminal with an agent
 > launcher for Claude Code or Codex), M6 (halugraph as MCP tools for the agent) and M7 (a Push button, and a
-> multi-user **cloud mode** for halugraph.com — built and tested on a development machine, not yet deployed)
-> are done: you can patch, sketch, attach, save, start the agent, compile, preview and push entirely in the
-> browser, on Linux or Windows. **Desktop packages** — a Windows installer and a one-line install for Linux and
-> macOS (a preview there), with signed automatic updates — are built; the first release with them is pending.
+> multi-user **cloud mode**, live on halugraph.com since release 0.1.0-de9c6fb, 2026-10-02) are done: you can
+> patch, sketch, attach, save, start the agent, compile, preview and push entirely in the browser, on Linux or
+> Windows. **Desktop packages** — a Windows installer and a one-line install for Linux and macOS (a preview
+> there), with signed automatic updates — are on halugraph.com since release 0.1.0-547ebb3 (2026-10-03).
 > Next: integration (M8) — see [`PROCESS.md`](PROCESS.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What you can do
@@ -74,7 +74,7 @@ agent replaces the compiler.
   Generated apps run on their own origin, so they cannot reach the halugraph API.
 * **Push** your project to GitHub (or any git remote) with the Push button; a rejected push offers Pull
   and merge or Push as a new branch, and nothing is ever force-pushed.
-* **Work in the cloud** *(M7, not yet deployed)*: `halugraph-cloud` runs halugraph as one service for many
+* **Work in the cloud** *(M7, live on halugraph.com)*: `halugraph-cloud` runs halugraph as one service for many
   artists — GitHub sign-in, an allow list, an isolated workspace per artist, the same UI at
   `/<login>/<project>/`, previews on their own domain — or, for demos, **password sign-in** instead of GitHub
   (`auth: password`). **Publish** puts a finished build on the internet at `https://<login>.<publish domain>/<project>/`

@@ -10,12 +10,17 @@
 > Behaviour added on top of the original contract is written into the section it belongs to (details marked
 > *(M1)* … *(M6)*); the complete list of diagnostic codes is in [Appendix A](#appendix-a--diagnostic-codes).
 > **M7** (Push, and cloud mode, §13) is implemented and tested on a development machine (the `process`
-> backend, a fake GitHub); its first deployment on ornio and the opt-in Docker / loop / network suites are
-> still to come (§13.11, §13.12). Some tables and texts are **parsed by tests** (§2.3, §3.4, §4, §4.3,
-> §6.1, §6.2, §6.5 — see §9.1): keep their shape.
+> backend, a fake GitHub). halugraph.com runs it on ornio; each release is named `<version>-<sha7>`. Cloud mode
+> is live since **0.1.0-de9c6fb** (2026-10-02: password sign-in, Cloudflare, previews on `*.halugraph.com`).
+> Published sites on `halugraph.cc` (§13.13), project archives (§13.15) and the network caps are live since
+> **0.1.0-3f75389** (2026-10-03). Featured works (§13.16) are live since **0.1.0-ff92939** (2026-10-09); nothing
+> is pinned yet, so `https://halugraph.cc/` still redirects. The opt-in Docker / loop / network suites are still
+> to come (§13.11), and §13.12's facts are not recorded yet. Some tables and texts are **parsed by tests** (§2.3,
+> §3.4, §4, §4.3, §6.1, §6.2, §6.5 — see §9.1): keep their shape.
 > *(installers)* Desktop packages (§14: a Windows installer, a one-line install for Linux and macOS, a desktop
 > entry with a folder picker, signed automatic updates, downloads on halugraph.com) are implemented and tested on
-> Linux; the first release with them is pending (the owner's signing key, the manual Windows check, §14.10).
+> Linux. halugraph.com serves them since **0.1.0-547ebb3** (2026-10-03), signed with the owner's release key (key
+> id `6173ea065d7af2a0`).
 
 ## 1. Vision
 
@@ -4088,9 +4093,9 @@ change to these tables needs the matching code / template change **in the same c
   the Dockerfile's, the smoke's command and `release.sh`'s refusal word for word (the same lines in DEPLOY.md, the
   runbook and the image README), the seed size of the opt-in seed build in the docs; what the docs claim was measured:
   the adds' root files (also in the Dockerfile's and the seed script's comments), the check's one exempt file named as
-  the one without a licence, pending the owner's decision, the sessions' environment, a home made before the seed (on an
-  earlier seed), what a new home gets from `/etc/skel`, and the pins as `versions.env` has them; the image's excludes in
-  `templates/README.md`.
+  the one without a licence and its exemption as the owner accepted it on 2026-10-09 (no doc or comment calls it
+  pending), the sessions' environment, a home made before the seed (on an earlier seed), what a new home gets from
+  `/etc/skel`, and the pins as `versions.env` has them; the image's excludes in `templates/README.md`.
   `templates/claude-plugins.test.ts` — §2.1: the seed's `Read` denies name the folder of the Dockerfile's seed step,
   and the *Plugins* bullet's halugraph.com paragraph names the one example skill the image leaves out and covers a
   home made before the seed.
@@ -5690,7 +5695,7 @@ template (`process/compile.md`, `hlg-runtime.ts` 2.1.0). The deviations from the
   embed is swept), `example-assets.test.ts` (the seeded sketch parses with zero warnings and re-serializes
   byte for byte), `seed.test.ts` (hints, drop mapping, zero attachment diagnostics).
 
-## 13. Cloud mode *(M7 — implemented; first deployment pending)*
+## 13. Cloud mode *(M7 — implemented; live since 0.1.0-de9c6fb, 2026-10-02)*
 
 One halugraph deployment for many artists, on the internet. They sign in with GitHub, get their own isolated
 workspace, and use the same web UI as locally. The first deployment is **ornio** (`ornio.nilware.io`: Ubuntu
@@ -6335,12 +6340,12 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `root`-owned and read-only for everyone else, and §2.1's `Read` denies name its folders.
     * **What is in it**: files under the Apache License 2.0 or the MIT License only (the owner's licence decision of
       2026-10-08, after a check of both repositories at the pins), but for one manifest that the licence check exempts
-      by name, pending the owner's decision (below). Of `anthropics/claude-plugins-official`: `plugins/frontend-design`
-      (Apache-2.0), the marketplace manifest `.claude-plugin/marketplace.json` and the repository's `LICENSE`
-      (Apache-2.0; it covers the manifest's folder). Of `anthropics/skills`: its manifest and the eleven Apache-2.0
-      skills of `example-skills` — algorithmic-art, brand-guidelines, canvas-design (without its fonts),
-      frontend-design, internal-comms, mcp-builder, skill-creator, slack-gif-creator, theme-factory (without its
-      showcase PDF), web-artifacts-builder (without its shadcn archive), webapp-testing. In a workspace
+      by name (below; the owner accepted the exemption on 2026-10-09). Of `anthropics/claude-plugins-official`:
+      `plugins/frontend-design` (Apache-2.0), the marketplace manifest `.claude-plugin/marketplace.json` and the
+      repository's `LICENSE` (Apache-2.0; it covers the manifest's folder). Of `anthropics/skills`: its manifest and
+      the eleven Apache-2.0 skills of `example-skills` — algorithmic-art, brand-guidelines, canvas-design (without its
+      fonts), frontend-design, internal-comms, mcp-builder, skill-creator, slack-gif-creator, theme-factory (without
+      its showcase PDF), web-artifacts-builder (without its shadcn archive), webapp-testing. In a workspace
       `example-skills` has these eleven skills, not twelve. **The one file without a licence** is
       `anthropics/skills`' manifest `.claude-plugin/marketplace.json` (2,213 bytes at the pin), in its clone and in
       `example-skills`' cache copy (whose source is the repository root): that repository has no licence file at its
@@ -6348,7 +6353,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
       cannot register the marketplace, and so cannot load `example-skills`, without it. It is metadata, no code: the
       marketplace's name and description, its owner's name and e-mail address, and five plugin entries with their
       skill paths and one-line descriptions (`document-skills` among them). The licence rule exempts it by name
-      (below), pending the owner's decision.
+      (below); the owner accepted the exemption on 2026-10-09.
     * **What is left out, and why:**
       * the rest of the official marketplace: `plugins/claude-security` is proprietary (its licence forbids
         distributing it to any third party); ten in-repository stubs of third-party plugins (context7, playwright,
@@ -6468,13 +6473,13 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
         by its words and sentences, a heuristic (`Copyright 2024 Foo (CC BY-NC 4.0)` passes): a licence change at a pin
         bump is the owner's to read (*Pin bumps*, below);
       * every file (outside `.git/`) lies in a folder that has such a licence file, itself or above, up to its clone or
-        cache copy; only a root's `.claude-plugin/marketplace.json` is exempt (pending the owner's decision; the skills
-        repository has no licence at its root). Each skill folder (with a `SKILL.md`) is under the licence the catalogue
-        records for it (`skillLicenses`; a skill the catalogue does not record, or records under another licence, stops
-        the build), and each plugin folder under its `license` (`null` — `example-skills`, whose folder is the
-        repository root — is judged by its skills); what a file says of itself agrees: a `SKILL.md` frontmatter
-        `license:` is `Apache-2.0`, `MIT` or `Complete terms in <its licence file>`, a `plugin.json` `"license"`
-        `Apache-2.0`, `MIT` or `SEE LICENSE IN <file>` (the document skills'
+        cache copy; only a root's `.claude-plugin/marketplace.json` is exempt (the owner accepted the exemption on
+        2026-10-09; the skills repository has no licence at its root). Each skill folder (with a `SKILL.md`) is under
+        the licence the catalogue records for it (`skillLicenses`; a skill the catalogue does not record, or records
+        under another licence, stops the build), and each plugin folder under its `license` (`null` — `example-skills`,
+        whose folder is the repository root — is judged by its skills); what a file says of itself agrees: a `SKILL.md`
+        frontmatter `license:` is `Apache-2.0`, `MIT` or `Complete terms in <its licence file>`, a `plugin.json`
+        `"license"` `Apache-2.0`, `MIT` or `SEE LICENSE IN <file>` (the document skills'
         `Proprietary. LICENSE.txt has complete terms` never passes);
       * both HEADs are the pins; neither clone has a remote or a promisor setting; every file of a clone or a cache
         copy is allowlisted and byte-identical to the pin's blob (its git blob id); every allowlisted file of the pin
@@ -8783,7 +8788,7 @@ fast-forwards → a change saved on top pushes as a fast-forward.
 
 ### 13.12 Facts to measure on ornio
 
-Filled in during the first deployment; `doctor --json` prints most of them.
+Filled in on ornio as they are measured (none is recorded here yet); `doctor --json` prints most of them.
 
 | fact | why | measured |
 |---|---|---|
@@ -8839,7 +8844,7 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | *(featured)* the console of the Featured page in Chrome, Safari and Firefox: Playwright's Chromium warns "Unrecognized feature" for six of the seven `Permissions-Policy` features (only `browsing-topics` is known there) and "Allow attribute will take precedence over allowfullscreen" — warnings, not errors; WebKit (Safari) logs an **error** per started work, "Error while parsing the 'sandbox' attribute: 'allow-orientation-lock' is an invalid sandbox flag" — expected: WebKit does not know that token and still applies every other flag (scripts run; top navigation, forms, modals and the opener stay blocked); which features each browser knows | §13.16 Headers, The frame | — |
 | *(featured)* the ⓘ panel opened by a click with the native Popover API: placed in the `toggle` event, after the browser showed it — whether one frame shows the browser's centred position (phones, Safari) | §13.16 ⓘ | — |
 
-### 13.13 Published sites *(M7, publishing — implemented; first deployment pending)*
+### 13.13 Published sites *(M7, publishing — implemented; live since 0.1.0-3f75389, 2026-10-03)*
 
 A user can **publish** a finished build of a project to a public web address. The gateway copies a snapshot of
 one succeeded build out of the workspace into its own storage and serves it from the **publish domain**
@@ -10735,7 +10740,7 @@ page share them; §9.1). `<size>` is `formatMb` of the installer's size, `<R>` t
   would mean an extra tag that browsers might also apply. §13.12 records what Discord shows.
 * **Link previews of preview links:** a preview opens only for its owner (§13.7); a card for an app is Publish's.
 
-### 13.15 Project archives (.zip) *(M7, zip — implemented; first deployment pending)*
+### 13.15 Project archives (.zip) *(M7, zip — implemented; live since 0.1.0-3f75389, 2026-10-03)*
 
 A user can **download** a project as a `.zip` and make a **new project from a .zip**. Both exist in cloud mode
 only; local mode has neither (unpack a `.zip` yourself and run `halugraph <folder>`; zip a folder with your
@@ -11425,7 +11430,7 @@ It is a **hint, not a boundary** (*What it cannot judge*).
 * **History formats:** SHA-256; shallow clones; reftable; partial clones.
 * **Administrators:** no download of a user's project by an administrator (§13.3: admins never see contents).
 
-### 13.16 Featured works on the publish domain *(M7, featured — implemented; first deployment pending)*
+### 13.16 Featured works on the publish domain *(M7, featured — implemented; live since 0.1.0-ff92939, 2026-10-09)*
 
 Administrators **pin** published works to the bare publish domain, `https://<publish_domain>/`, called *the apex*
 (`https://halugraph.cc/` on halugraph.com). While at least one pin can be shown, the apex serves the **Featured page**:
@@ -12416,7 +12421,7 @@ also block `http.host eq "<d>"` at the edge.
 * telling an owner when a work is pinned, unpinned or awaiting review, other than the dashboard and the project page;
 * a featured page on `www.<d>` (it keeps its 302) or on halugraph.com.
 
-## 14. Desktop packages *(installers — implemented; first release pending)*
+## 14. Desktop packages *(installers — implemented; live since 0.1.0-547ebb3, 2026-10-03)*
 
 halugraph can be installed on a computer without a checkout. halugraph.com serves three small packages for each
 release: a Windows installer, and one `.tar.gz` each for macOS and Linux, installed by a one-line script. The
@@ -13642,8 +13647,8 @@ line stops the release ("release: dist/downloads/ would be refused: <reason> —
 sign-release (DEPLOY.md)"), so a release never goes live with downloads its gateway drops. **`--no-downloads`** is the
 owner's explicit way past this: the release goes out without `dist/downloads/` (it is not copied; the gateway logs
 `gateway: no downloads`, doctor's `downloads` row warns, `/_/dl/latest.json` answers 404 — which installed copies
-count as nothing new, §14.7 step 2), and `release.sh` says so. That is how releases go out before the first packaged one — while
-`RELEASE_KEYS` is still empty (owner step S4) every check refuses — and how a cloud hotfix goes out without
+count as nothing new, §14.7 step 2), and `release.sh` says so. That is how releases went out before the first packaged one
+— while `RELEASE_KEYS` was still empty (owner step S4) every check refused — and how a cloud hotfix goes out without
 packages. The workspace image keeps copying `dist/` as today.
 `npm run wip` copies `dist/downloads/` into the wip build when it exists (test-key signed); its README then gives
 the test public key (`npm run wip -- --test-key <file>`, the key `npm run package -- --signing-key` used; `--dist` and

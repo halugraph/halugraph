@@ -120,8 +120,8 @@ RUN for browser in chromium firefox; do \
 # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 and the official autoinstall off, and ends with
 # claude-plugins-check.cjs --seed-only: the build fails on any copied file whose licence is not Apache-2.0 or MIT (but
 # anthropics/skills' .claude-plugin/marketplace.json, which has none and Claude Code needs to register the marketplace:
-# the check's exemption by name, pending the owner's decision), an excluded path or blob, a HEAD off its pin, a cache
-# folder of another name, a left-out skill's empty folder missing.
+# the check's exemption by name; the owner accepted the exemption on 2026-10-09), an excluded path or blob, a HEAD off
+# its pin, a cache folder of another name, a left-out skill's empty folder missing.
 # It also gives /etc/skel the seed's registry with "autoUpdate": false, so a new home's first session loads the
 # plugins. Both pins "none": no seed (versions.env), and the ENV stays harmless. The ENV comes after the RUN: the
 # build's own claude must not take the seed it is building for a seed. release.sh's smoke runs the check again, with
