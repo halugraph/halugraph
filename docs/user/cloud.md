@@ -212,7 +212,9 @@ Your workspace is yours alone: no other user can see your files, terminals or bu
 is `/home/artist`; terminal tabs open a `bash` there, and git, Node.js, npm, Python, the agents
 (`claude`, `codex`, `opencode`) and Playwright with its browsers (Chromium, Firefox, WebKit) are installed.
 A new workspace's home starts with Ubuntu's usual `.bashrc`, `.profile` and `.bash_logout`; an older workspace's
-home is left as it was.
+home is left as it was. As on any Linux, bash keeps the commands you type in `~/.bash_history`, where the agents in
+your workspace can read them too: don't type a secret on a command line (in a new workspace, whose `.bashrc` says
+so, a command that starts with a space is not kept).
 
 * **Starting.** It starts when you open a project (*Starting your workspace…* — usually a few seconds,
   up to a minute the first time).

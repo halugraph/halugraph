@@ -4,6 +4,20 @@
 
 ### Follow-ups after the first deployment
 
+- **halugraph.com: terminal tabs start bash** (found while reviewing the plugins' image seed, below). A workspace
+  container's environment named no `SHELL`, so by spec §11.2 its terminal tabs ran `/bin/sh -l` — dash — although
+  docs/user *cloud* says they open bash and the workspace's own `passwd` gives the artist `/bin/bash`. wsd now sets
+  `SHELL=/bin/bash` next to `HOME` (`src/cloud/wsd/docker.ts`, one constant with the `passwd` entry in `passwd.ts`), so
+  a tab starts `bash -l`. In a new workspace's home (from `/etc/skel`, below) its `.profile` then sources Ubuntu's
+  `.bashrc`: a coloured prompt, and a tab title that follows it (`artist@workspace: ~/projects/<name>`); an older home
+  has no `.profile`, so bash reads only `/etc/profile` and `/etc/bash.bashrc`. Bash keeps typed commands in
+  `~/.bash_history` (dash kept none). The agents run their commands in bash as before (Claude Code, Codex and OpenCode
+  already found it); Claude Code's environment now names the shell. A workspace running during the release keeps its
+  old environment until it restarts (**Restart workspace**). Spec §13.4, §13.12; the runbook's checklist; docs/user
+  *cloud*. Tests: `src/cloud/wsd/docker.test.ts` (the environment against the `passwd` entry, the spec's `docker run`
+  and §11.2's choice: `bash -l`), `workspaceImage.test.ts` (the spec's and the runbook's sentences), opt-in
+  `docker.real.test.ts` on ornio (in the image: `$SHELL`, `getent passwd`, a login bash).
+
 - **halugraph.com: Claude Code's plugins built into the workspace image** (the template plugins' second half; the
   owner's licence decision of 2026-10-08: only `frontend-design` and the eleven Apache-2.0 example skills, and the
   build fails on any licence but Apache-2.0 or MIT). Spec §2.1, §9.1, §13.4, §13.9, §13.11, §13.12; DEPLOY.md, the

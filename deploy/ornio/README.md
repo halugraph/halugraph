@@ -838,9 +838,10 @@ afterwards.
       sessions `ls ~/.claude/plugins` shows no `cache` or `marketplaces` (spec §13.12).
 - [ ] *(plugins)* In a new workspace's terminal, `ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude`
       among its entries (the image's `/etc/skel`, which no home got before this release; spec §13.4); the terminal
-      starts as before (`echo $0` names its shell — write it into spec §13.12), and **Start agent** still finds the
+      starts bash (`echo $0` prints `/bin/bash`; before this release `/bin/sh`), and **Start agent** still finds the
       image's `claude` (`command -v claude`: `/usr/local/bin/claude`, unless the user installed their own into
-      `~/.local/bin`). A workspace made before this release keeps its home as it was (spec §13.12).
+      `~/.local/bin`). A workspace made before this release keeps its home as it was (spec §13.12); if it was running
+      during the release, its tabs still show `/bin/sh` until **Restart workspace**, then `/bin/bash`.
 - [ ] A compile runs; its preview opens in the Preview panel and on a phone after signing in there; another account
       gets 404; rotating makes the old link 404; a hashed preview asset fetched without the cookie answers 401 with
       `cf-cache-status` DYNAMIC or BYPASS: in the browser that shows the build, copy a hashed asset's URL from the

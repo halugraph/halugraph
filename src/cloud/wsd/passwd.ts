@@ -19,6 +19,8 @@ export const RUN_MOUNT = '/run/halugraph';
 export const KEY_FILE_IN_CONTAINER = `${RUN_MOUNT}/workspace.key`;
 /** The user's home inside the container (the bind-mounted image). */
 export const HOME_IN_CONTAINER = '/home/artist';
+/** The user's login shell: passwd's shell field and the container's `SHELL` (spec §11.2 starts terminals with `$SHELL -l`). */
+export const SHELL_IN_CONTAINER = '/bin/bash';
 
 /** A host uid / gid: a positive integer below 2^31 - 1 that is not root or nobody. */
 export function isValidWorkspaceUid(uid: number): boolean {
@@ -36,7 +38,7 @@ export function passwdFile(uid: number, login: string): string {
   return [
     'root:x:0:0:root:/root:/usr/sbin/nologin',
     'nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin',
-    `artist:x:${uid}:${uid}:${login}:${HOME_IN_CONTAINER}:/bin/bash`,
+    `artist:x:${uid}:${uid}:${login}:${HOME_IN_CONTAINER}:${SHELL_IN_CONTAINER}`,
     '',
   ].join('\n');
 }

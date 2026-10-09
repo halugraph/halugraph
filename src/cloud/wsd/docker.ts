@@ -13,7 +13,7 @@ import type { Duplex } from 'node:stream';
 import { PassThrough, Readable } from 'node:stream';
 import { LOGIN_RE } from '../../shared/cloudNames';
 import { parseHostName } from '../workspace/home';
-import { cleanDisplayName, HOME_IN_CONTAINER, KEY_FILE_IN_CONTAINER, RUN_MOUNT } from './passwd';
+import { cleanDisplayName, HOME_IN_CONTAINER, KEY_FILE_IN_CONTAINER, RUN_MOUNT, SHELL_IN_CONTAINER } from './passwd';
 
 export const DOCKER_API_VERSION = '1.44';
 export const DOCKER_SOCKET = '/var/run/docker.sock';
@@ -208,7 +208,7 @@ export function workspaceContainerSpec(i: WorkspaceContainerInput): ContainerSpe
     ],
     User: `${i.uid}:${i.uid}`,
     Hostname: 'workspace',
-    Env: [`HOME=${HOME_IN_CONTAINER}`, 'NVIDIA_VISIBLE_DEVICES=void'],
+    Env: [`HOME=${HOME_IN_CONTAINER}`, `SHELL=${SHELL_IN_CONTAINER}`, 'NVIDIA_VISIBLE_DEVICES=void'],
     Labels: { [LABEL_WORKSPACE]: String(i.user), [LABEL_VERSION]: i.version, [LABEL_SEQ]: String(i.seq), ...i.extraLabels },
     StopTimeout: 10,
     AttachStdin: false,

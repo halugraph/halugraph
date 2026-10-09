@@ -989,17 +989,21 @@ describe('(plugins) the docs describe the plugin seed as the image builds it (sp
     const first = flat(between(spec, '\n  * The first start seeds an empty home', SEED_LEAD));
     expect(first).toMatch(/one that holds nothing but ext4's `lost\+found`, as every new volume's root does, counts as empty/);
     expect(first).toContain("`/etc/skel` holds Ubuntu's `.bashrc`, `.profile` and `.bash_logout` and the plugin registry `.claude/plugins/known_marketplaces.json`");
-    // a login shell runs .profile (spec §11.2's shell: $SHELL -l, else /bin/sh -l); only bash sources .bashrc from it
-    expect(first).toContain("halugraph's terminals start a login shell (§11.2: `$SHELL -l`, else `/bin/sh -l`, or `bash -l` when bash is picked), so `.profile` runs: it puts `~/.local/bin` and `~/bin` first on the PATH when they exist and, in bash, sources `.bashrc`");
+    // a login shell runs .profile (spec §11.2's shell: $SHELL -l, else /bin/sh -l; a workspace's SHELL is bash, docker.ts
+    // and passwd.ts); only bash sources .bashrc from it
+    expect(first).toContain("halugraph's terminals start a login shell (§11.2: `$SHELL -l`, else `/bin/sh -l`, or `bash -l` when bash is picked; in a workspace `SHELL` is `/bin/bash`, above), so `.profile` runs: it puts `~/.local/bin` and `~/bin` first on the PATH when they exist and, in bash, sources `.bashrc`");
     expect(spec).toContain('POSIX — the login shell `$SHELL -l` (an absolute path that exists), else `/bin/sh -l`.');
+    expect(flat(spec)).toContain("`HOME` and `SHELL` in the container's environment are that entry's home and shell (`passwd.ts`), so a terminal tab starts `bash -l`");
     expect(first).toMatch(/no home on halugraph\.com got the skeleton/);
     expect(first).toMatch(/Homes made earlier are not changed/);
     const row = flat(between(spec, "| *(plugins)* A new workspace's home from `/etc/skel`", '\n'));
     expect(row).toContain('`ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude`');
     expect(row).toMatch(/a terminal still starts, and \*\*Start agent\*\* still finds the image's `claude`/);
+    expect(row).toContain('a new tab starts bash (`echo $0` prints `/bin/bash`: the container\'s `SHELL`');
     const checklist = flat(between(read('deploy', 'ornio', 'README.md'), '\n## 10. Verify', '\n## Publishing on a running install'));
     expect(checklist).toContain("- [ ] *(plugins)* In a new workspace's terminal, `ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude`");
     expect(checklist).toMatch(/\*\*Start agent\*\* still finds the image's `claude` \(`command -v claude`: `\/usr\/local\/bin\/claude`/);
+    expect(checklist).toContain('starts bash (`echo $0` prints `/bin/bash`; before this release `/bin/sh`)');
     const cloud = flat(between(read('docs', 'user', 'cloud.md'), '\n## Your workspace\n', '\n## Testing sites with Playwright'));
     expect(cloud).toContain("A new workspace's home starts with Ubuntu's usual `.bashrc`, `.profile` and `.bash_logout`; an older workspace's home is left as it was.");
   });

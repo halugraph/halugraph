@@ -110,6 +110,12 @@ describe.skipIf(reason !== null)(`wsd on the real Docker Engine${reason ? ` — 
     expect(r.stdout.match(/Read-only file system/g)?.length).toBe(2);
   });
 
+  it('a terminal\'s login shell is bash: SHELL is the account\'s shell in the image\'s /etc/passwd (spec §11.2, §13.4)', async () => {
+    const { seq, spec } = await workspace(5, ['/bin/sh', '-c', 'echo "$SHELL"; getent passwd "$(id -u)" | cut -d: -f7; "$SHELL" -l -c \'echo "$BASH"; shopt -q login_shell && echo login\'']);
+    const r = await runToEnd(docker, `hlg-ws-${seq}`, spec, { timeoutMs: 60_000 });
+    expect(r.stdout.trim().split('\n')).toEqual(['/bin/bash', '/bin/bash', '/bin/bash', 'login']);
+  });
+
   it('the token of a job is in neither the configuration nor docker inspect', async () => {
     const used = (await docker.listNetworks()).flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet ?? '')).filter(Boolean);
     if (!(await docker.inspectNetwork('hlg-jobs'))) await docker.createNetwork(jobsNetworkSpec(allocateSubnet('10.213.0.0/16', used, 0)!, labels()));

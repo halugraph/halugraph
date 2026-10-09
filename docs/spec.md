@@ -6242,7 +6242,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     --shm-size 256m --ulimit nofile=65536:65536 --ulimit core=0 --oom-score-adj 500
     --init --restart no --stop-timeout 10
     --log-driver local --log-opt max-size=5m --log-opt max-file=2
-    --env HOME=/home/artist --env NVIDIA_VISIBLE_DEVICES=void
+    --env HOME=/home/artist --env SHELL=/bin/bash --env NVIDIA_VISIBLE_DEVICES=void
     halugraph-workspace:<version> halugraph-cloud workspace --listen 0.0.0.0:7070
       --key-file /run/halugraph/workspace.key --max-running-projects <n> --user-id <id> --login <login> [--name <name>]
       [--public-host <host>]                            # auth: password: the host of public_url (a password user's git e-mail)
@@ -6262,7 +6262,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     passwordless sudo — and users would share the per-uid kernel limits (inotify instances, processes). `doctor`
     checks that the range overlaps neither `/etc/passwd` nor `/etc/subuid`. `/etc/passwd` and `/etc/group` in
     the image are symlinks to `/run/halugraph/`, where `wsd` writes `root`, `nobody` and
-    `artist:x:<uid>:<uid>:<login>:/home/artist:/bin/bash`.
+    `artist:x:<uid>:<uid>:<login>:/home/artist:/bin/bash`. `HOME` and `SHELL` in the container's environment are
+    that entry's home and shell (`passwd.ts`), so a terminal tab starts `bash -l` (§11.2's `$SHELL -l`; a container
+    without `SHELL` falls back to `/bin/sh -l`, dash).
   * **The image** `halugraph-workspace:<version>` (`deploy/workspace/Dockerfile`, versions pinned in
     `deploy/workspace/versions.env`): Ubuntu 24.04 by digest, Node 22 from nodejs.org (checksum-verified),
     git, python3 + venv, build-essential, ripgrep, `claude`, `codex` and *(OpenCode)* `opencode` (npm
@@ -6297,9 +6299,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     there is none, never replacing the user's own. *(plugins)* `/etc/skel` holds Ubuntu's `.bashrc`, `.profile` and
     `.bash_logout` and the plugin registry `.claude/plugins/known_marketplaces.json` (*The home skeleton's registry*,
     below). halugraph's terminals start a login shell (§11.2: `$SHELL -l`, else `/bin/sh -l`, or `bash -l` when bash
-    is picked), so `.profile` runs: it puts `~/.local/bin` and `~/bin` first on the PATH when they exist and, in bash,
-    sources `.bashrc`. Until that `lost+found` rule no home on halugraph.com got the skeleton: each home is the root of
-    a new ext4 volume (§13.5). Homes made earlier are not changed (no skeleton files, no registry).
+    is picked; in a workspace `SHELL` is `/bin/bash`, above), so `.profile` runs: it puts `~/.local/bin` and `~/bin`
+    first on the PATH when they exist and, in bash, sources `.bashrc`. Until that `lost+found` rule no home on
+    halugraph.com got the skeleton: each home is the root of a new ext4 volume (§13.5). Homes made earlier are not
+    changed (no skeleton files, no registry).
   * *(plugins)* **Claude Code's plugins: a pinned, read-only seed.** The image holds `/opt/claude-plugins`, a Claude
     Code plugin seed with the two plugins the template turns on (§2.1), `frontend-design@claude-plugins-official` and
     `example-skills@anthropic-agent-skills`, at the commits `CLAUDE_PLUGINS_OFFICIAL_COMMIT` and
@@ -8758,7 +8761,7 @@ Filled in during the first deployment; `doctor --json` prints most of them.
 | *(zip)* A browser's `PUT` of a 95 MiB body (HTTP/2 to Cloudflare): does it reach the origin with `Content-Length` or chunked? | §13.15 API step 2: the gateway counts the body either way; the progress text | — |
 | *(plugins)* A new workspace (its home from the skeleton): the first interactive Claude Code session, started by **Start agent**, lists `frontend-design` and the eleven example skills in its first request, from `/opt/claude-plugins/cache/…`; `~/.claude/plugins/` holds no `cache/` or `marketplaces/` after two sessions, online, without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` (a workspace does not set it; every local session did); `/plugin` › Errors shows no plugin error | §13.4 *Claude Code's plugins* (measured locally in `-p` sessions and one offline interactive `/plugin`) | — |
 | *(plugins)* A home made before the seed, as an existing workspace has it (its Claude Code got both marketplaces online by itself, in halugraph's terminals): its first session after the release loads both plugins from the seed and lists the 20 skills, its registry becomes the skeleton's, its earlier clones and copies stay unused | §13.4 *What sessions do* (measured locally, offline, with 2.1.287, on an earlier seed and a home whose marketplaces came from `claude plugin marketplace add`, which also declared them in the home's user settings) | — |
-| *(plugins)* A new workspace's home from `/etc/skel` (a home that holds only `lost+found` counts as empty; before, no home got the skeleton): `ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude` (among others, such as `projects`, `.gitconfig` and `lost+found`); a terminal still starts, and **Start agent** still finds the image's `claude` (a login shell now runs `.profile`); which shell a new tab starts (`echo $0`: the workspace's environment names no `SHELL`, so by §11.2 `/bin/sh -l`, and `.profile` sources `.bashrc` only in bash); a workspace made before the release keeps its home as it was | §13.4 (the first start seeds an empty home) | — |
+| *(plugins)* A new workspace's home from `/etc/skel` (a home that holds only `lost+found` counts as empty; before, no home got the skeleton): `ls -A ~` shows `.bashrc`, `.profile`, `.bash_logout` and `.claude` (among others, such as `projects`, `.gitconfig` and `lost+found`); a terminal still starts, and **Start agent** still finds the image's `claude` (a login shell now runs `.profile`); a new tab starts bash (`echo $0` prints `/bin/bash`: the container's `SHELL`; before this release the environment named no `SHELL`, so tabs ran `/bin/sh -l`, dash); a workspace made before the release keeps its home as it was | §13.4 (the first start seeds an empty home) | — |
 | *(plugins)* The seed step of the release build: its time, the size of `/opt/claude-plugins` (1.9 MB, 195 files locally), the two `claude plugins: the add of … downloaded these files of its tip` lines (the manifest and the root's files only) and the `claude plugins: seed ok` line; the image's git (Ubuntu 24.04's 2.43): the pinned clones' sparse checkout fetches the allowlisted blobs, no remote or promisor setting left after `remote remove`, `GIT_NO_LAZY_FETCH` honoured | §13.4 *The step*; the image size row above | — |
 | *(plugins)* The smoke's `claude plugins: ok (2 plugins, 20 skills @ d182ca4 8a1541c)` as `nobody` on the root-owned seed (git reads the clones through `git config --system` `safe.directory`; locally the seed was read-only but the user's own) | §13.4 *The release smoke* | — |
 | *(plugins)* In a workspace, online: `claude plugin install` of an official plugin from another repository (`figma`) and of a plugin of another marketplace — into `~/.claude/plugins/cache/`, the seed untouched | §13.4 *What a user can install*; docs/user/cloud.md | — |

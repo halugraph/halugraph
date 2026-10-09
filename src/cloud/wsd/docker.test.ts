@@ -1,7 +1,11 @@
 import { once } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { makeRng } from '../../shared/testHelpers';
 import { MAX_BUNDLE_BYTES } from '../job/protocol';
+import { resolveShell } from '../../server/terminal/shells';
 import { startFakeDocker, type FakeDocker } from '../testing/fakeDocker';
 import {
   allocateSubnet,
@@ -20,6 +24,17 @@ import {
   workspaceNetworkSpec,
   type WorkspaceContainerInput,
 } from './docker';
+import { passwdFile } from './passwd';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+
+/** The text between `start` (included) and the next `end` after it. */
+function between(text: string, start: string, end: string): string {
+  const i = text.indexOf(start);
+  if (i < 0) throw new Error(`not found: ${start}`);
+  const j = text.indexOf(end, i + start.length);
+  return text.slice(i, j < 0 ? undefined : j);
+}
 
 const LINUX_ONLY = process.platform === 'win32' ? describe.skip : describe;
 
@@ -64,7 +79,7 @@ describe('workspace container (spec §13.4)', () => {
       ],
       User: '2000007:2000007',
       Hostname: 'workspace',
-      Env: ['HOME=/home/artist', 'NVIDIA_VISIBLE_DEVICES=void'],
+      Env: ['HOME=/home/artist', 'SHELL=/bin/bash', 'NVIDIA_VISIBLE_DEVICES=void'],
       Labels: { 'org.halugraph.workspace': '1234567', 'org.halugraph.version': '0.7.0', 'org.halugraph.seq': '7' },
       StopTimeout: 10,
       AttachStdin: false,
@@ -104,6 +119,19 @@ describe('workspace container (spec §13.4)', () => {
       },
       NetworkingConfig: { EndpointsConfig: { 'hlg-net-7': {} } },
     });
+  });
+
+  it('sets HOME and SHELL as the artist\'s passwd entry has them, so a terminal tab starts bash -l (spec §11.2, §13.4); the spec\'s docker run lists the same --env', () => {
+    const spec = workspaceContainerSpec(WS);
+    const env = Object.fromEntries(spec.Env.map((e) => [e.slice(0, e.indexOf('=')), e.slice(e.indexOf('=') + 1)]));
+    const artist = passwdFile(WS.uid, WS.login).split('\n').find((l) => l.startsWith('artist:'))!.split(':');
+    expect([env.HOME, env.SHELL]).toEqual([artist[5], artist[6]]);
+    expect(env.SHELL).toBe('/bin/bash');
+    // without SHELL, spec §11.2 falls back to /bin/sh -l (dash on Ubuntu) although the account's shell is bash
+    const image = new Set(['/bin/bash', '/bin/sh']);
+    expect(resolveShell(undefined, { platform: 'linux', env, exists: (f) => image.has(f) })).toEqual({ kind: 'bash', file: '/bin/bash', args: ['-l'], title: 'bash' });
+    const run = between(fs.readFileSync(path.join(ROOT, 'docs', 'spec.md'), 'utf8'), '  docker run --name hlg-ws-<n>', '\n  ```');
+    expect([...run.matchAll(/--env (\S+)/g)].map((m) => m[1])).toEqual(spec.Env);
   });
 
   it('names the runtime (gVisor too) and never uses anything of the never-used list', () => {
