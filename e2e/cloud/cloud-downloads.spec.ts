@@ -7,8 +7,9 @@
  *  - both sign-in kinds: the landing page shows **Run it on your computer** (Windows, macOS with its preview tag,
  *    Linux), then "or", then the page's one sign-in link; **Download for Windows** saves exactly the bytes the manifest
  *    names; **All downloads and checksums** opens `/_/download`, which lists every file with its SHA-256;
- *  - password mode: `/_/signin` shows the downloads card, "or", then the form — and signing in still works; the
- *    dashboard's Workspace card then links **Run halugraph on your computer** to `/_/download`.
+ *  - password mode: the landing page keeps the downloads, while `/_/signin` shows only the sign-in (no downloads card,
+ *    no "or"; the Login field focused) — and signing in works; the dashboard's Workspace card then links **Run
+ *    halugraph on your computer** to `/_/download`.
  *
  * The GitHub sign-in itself stays `cloud-login.spec.ts`'s (unchanged).
  */
@@ -123,28 +124,26 @@ test.describe('password sign-in', () => {
     await expect(page.locator('body')).not.toContainText('GitHub');
   });
 
-  test('/_/signin: the downloads card, "or", then the form — signing in still works; the Workspace card links /_/download', async ({ page, cloud, downloads }) => {
+  test('/_/signin shows only the sign-in — no downloads, no "or", Login focused — while the landing page keeps them; signing in works; the Workspace card links /_/download', async ({ page, cloud }) => {
     await page.goto(cloud.url);
+    await expect(page.getByRole('heading', { name: 'Run it on your computer' })).toBeVisible();
     await page.getByRole('link', { name: 'Sign in', exact: true }).click();
     await page.waitForURL((u) => u.pathname === '/_/signin');
-    const card = page.getByTestId('downloads');
-    const or = page.getByRole('separator');
     const title = page.getByRole('heading', { name: 'Sign in to halugraph' });
-    await expect(card).toBeVisible();
-    await expect(card.getByRole('heading', { name: 'Run it on your computer' })).toBeVisible();
-    await expect(or).toHaveText('or');
     await expect(title).toBeVisible();
-    await expectBefore(card, or);
-    await expectBefore(or, title);
-    const setup = downloads.files.find((f) => f.kind === 'windows-setup')!;
-    await expect(card.getByRole('link', { name: 'Download for Windows' })).toHaveAttribute('href', `/_/dl/${setup.sha256.slice(0, 16)}/${setup.name}`);
-    // the one-liner of macOS and Linux names this site's install.sh
-    await expect(card.getByText(`curl -fsSL ${cloud.origin}/install.sh | sh`, { exact: true })).toHaveCount(2);
+    await expect(page.getByLabel('Login', { exact: true })).toBeFocused();
+    // nothing of the downloads: no card, no heading, no link, no one-liner, no divider — and no data block in the page
+    await expect(page.getByTestId('downloads')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Run it on your computer' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Download for Windows' })).toHaveCount(0);
+    await expect(page.getByText(`curl -fsSL ${cloud.origin}/install.sh | sh`)).toHaveCount(0);
+    await expect(page.getByRole('separator')).toHaveCount(0);
+    expect(await page.locator('#hlg-downloads').count()).toBe(0);
     // exactly one thing named "Sign in": the button
     await expect(page.getByRole('button', { name: /sign in/i })).toHaveCount(1);
     await expect(page.getByRole('link', { name: /sign in/i })).toHaveCount(0);
 
-    // signing in still works
+    // signing in works
     await page.getByLabel('Login', { exact: true }).fill('alice');
     await page.getByLabel('Password', { exact: true }).fill('alice-demo');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();

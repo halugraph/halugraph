@@ -38,29 +38,33 @@
  *   7. User activity (§13.4): a proxied request other than GET / HEAD, a client data frame on a terminal socket, a
  *      load of the project page; `noteWebSocket` counts proxied sockets.
  *
- * *(spec §13.14)* The public host's **public answers**: the landing page (`/` signed out — indexable, the share tags,
- * the editor screenshot), and, matched by exact path after the `bad-request` / `redirect` cases of step 2 and before
- * the session is read (step 3), robots.txt, sitemap.xml, the icons and `/_/og/editor-<16 hex>.png` (publicFiles.ts; GET
- * / HEAD from any site — `RequestFacts.isPublicFile`). Every other answer of the public host is private: step 1 sets
+ * *(spec §13.14)* The public host's **public answers**: the landing page (`/` for everyone, signed in or not — never a
+ * redirect; indexable, the share tags, the editor screenshot; answered before the session is read: it never depends on
+ * it), and, matched by exact path after the `bad-request` / `redirect` cases of step 2 and before the session is read
+ * (step 3), robots.txt, sitemap.xml, the icons and `/_/og/editor-<16 hex>.png` (publicFiles.ts; GET / HEAD from any
+ * site — `RequestFacts.isPublicFile`). Every other answer of the public host is private: step 1 sets
  * `X-Robots-Tag: noindex, nofollow` on it (next to HSTS, the public host only — never `www.`, other hosts or preview
  * hosts, whose pages carry their own), and only the landing page (`Page.indexable`), the icons and the pictures remove
  * it. The link-preview pictures (`ogDir`: `<app>/og` from the bundle, none from the sources; `--og-dir`) are read once
  * at start; a refusal is logged (`gateway: no link-preview picture (…)`) and never stops the start. With `auth:
  * password` `/_/signin` is the dashboard template with the share tags right after its `<meta charset>` and the title
- * `Sign in — halugraph`, rewritten once (its inline-script hashes stay the dashboard's).
+ * `Sign in — halugraph`, rewritten once (its inline-script hashes stay the dashboard template's; no downloads block).
  * *(installers, spec §13.14 Downloads)* The release's desktop packages (`downloadsDir`: `<app>/dist/downloads` from the
  * bundle — then also checked to be this release —, none from the sources; `--downloads-dir`), read and verified once
  * at start by `downloads.ts` (a refusal is logged, `gateway: no downloads (<reason>)`, and never stops the start): the
  * public files `/install.sh`, `/_/dl/latest.json(.sig)`, `/_/dl/<16 hex>/<name>` and the page `/_/download`, the landing
- * page's downloads section, and the data block `#hlg-downloads` after the sign-in page's share tags — also in the
- * dashboard pages, whose account card links `/_/download` only then; each page's CSP hashes the final HTML.
+ * page's downloads section, and the data block `#hlg-downloads` in the dashboard and admin pages (right after their
+ * `<meta charset>`; the account card links `/_/download` only then; their CSP hashes the final HTML) — never in the
+ * sign-in page, which shows only the sign-in.
  *
  * With `auth: password` (spec §13.3 Password sign-in, §13.8): `GET /_/signin` is the dashboard build (its sign-in
- * screen, no session needed, the dashboard CSP — like `/_/admin/`); its `POST /_/auth/password` (identity's route)
- * gets the usual checks of step 2 (exact Origin, JSON, Fetch Metadata) and needs no session; the landing page says
- * "Sign in"; the GitHub user API is not built (every call answers 409 `not-available`); the default modules leave out
- * the gateway's git routes, so a project's `api/git/…` is proxied to its project server like any API call (Push runs
- * in the workspace with the user's own credentials).
+ * screen, no session needed, the dashboard CSP — like `/_/admin/`); a browser already signed in (a session the ACL
+ * admits) gets 302 to its account instead — `signedInLocation` of the `return`, as a completed sign-in redirects, with
+ * `no-store`, `no-referrer` and nosniff, no audit line (spec §13.3 Already signed in); its `POST /_/auth/password`
+ * (identity's route) gets the usual checks of step 2 (exact Origin, JSON, Fetch Metadata) and needs no session; the
+ * landing page says "Sign in"; the GitHub user API is not built (every call answers 409 `not-available`); the default
+ * modules leave out the gateway's git routes, so a project's `api/git/…` is proxied to its project server like any API
+ * call (Push runs in the workspace with the user's own credentials).
  *
  * WebSockets are closed with 4401 when their session ends (logout, expiry, admin), 4403 when it is revoked, 4503 when
  * the workspace stops (`onStatus` of the default manager, else the upstream's close); every socket re-checks its session
@@ -93,6 +97,7 @@ import { normalizeLogin, parseCloudPath, previewHostId, type CloudPath } from '.
 import { auditIdle } from '../auth/audit';
 import type { RevocationHandle } from '../auth/revoke';
 import { readCookie, sessionCookieName } from '../auth/cookies';
+import { signedInLocation } from '../auth/loginRecords';
 import { zipMiB } from '../../shared/zipRules';
 import { CloudConfigError, cloudConfigProblem, DEFAULT_CONFIG_PATH, downloadBytesPerDay, loadCloudConfig, loadGatewaySecrets, resolveListenPort, zipUploadMaxBytes } from '../config';
 import {
@@ -577,7 +582,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     og,
     downloads: downloads && pageCtx.downloads ? { downloads, page: downloadsPage({ ...pageCtx, downloads: pageCtx.downloads }) } : null,
   });
-  // (installers) the data block of the downloads (spec §13.14 The sign-in page), in every page of the dashboard build
+  // (installers) the data block of the downloads (spec §13.14 The sign-in page), in the dashboard and admin pages (the
+  // Workspace card's link) — never in the sign-in page, which shows only the sign-in
   const dlBlock = downloads ? downloadsDataBlock(downloadsBlock(downloads, publicUrl)) : null;
   /** The dashboard and admin pages: the template, with the data block right after its <meta charset> when downloads exist. */
   let dashPage: { from: DashTemplate; page: DashTemplate } | null = null;
@@ -591,14 +597,14 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     return dashPage.page;
   };
   // auth: password — the sign-in page: the dashboard template with its own title and the share tags right after its
-  // <meta charset> (nothing scripted), then (installers) the data block; its hashes are the final page's
+  // <meta charset> (nothing scripted, no downloads: it shows only the sign-in); its hashes are the final page's
   const signInTags = shareTags({ publicUrl, ogImageUrl: ogUrls?.url ?? null, page: 'signin' });
   let signIn: { from: DashTemplate; page: DashTemplate } | null = null;
   const signInPage = async (): Promise<DashTemplate | null> => {
     const t = await dashboardTemplate();
     if (!t) return null;
     if (signIn?.from !== t) {
-      const html = injectAfterCharset(replaceTitle(t.html, SIGN_IN_PAGE_TITLE), dlBlock ? `${signInTags}\n${dlBlock}` : signInTags);
+      const html = injectAfterCharset(replaceTitle(t.html, SIGN_IN_PAGE_TITLE), signInTags);
       signIn = { from: t, page: { html, hashes: inlineScriptHashes(html) } };
     }
     return signIn.page;
@@ -684,6 +690,11 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const signInLocation = (rawUrl: string) => `/_/auth/login?return=${encodeURIComponent(rawUrl)}`;
   const redirect = (res: ServerResponse, status: 301 | 302, location: string) => {
     res.writeHead(status, { location, 'cache-control': 'no-store', 'content-length': '0', 'x-content-type-options': 'nosniff' });
+    res.end();
+  };
+  /** "Sign in" at a signed-in browser (`/_/signin`, spec §13.3): the headers of identity's sign-in redirects. */
+  const toAccount = (res: ServerResponse, location: string) => {
+    res.writeHead(302, { location, 'cache-control': 'no-store', 'content-length': '0', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
     res.end();
   };
   const isHead = (req: IncomingMessage) => req.method === 'HEAD';
@@ -811,8 +822,12 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       if (rest === '/admin') return redirect(res, 301, '/_/admin/');
       return sendDashboard(req, res);
     }
-    // auth: password — the dashboard's sign-in screen (no session needed; it posts to POST /_/auth/password)
-    if (rest === '/signin' && config.auth === 'password' && (method === 'GET' || method === 'HEAD')) return sendDashboard(req, res, 'signin');
+    // auth: password — the dashboard's sign-in screen (no session needed; it posts to POST /_/auth/password). A browser
+    // already signed in (a session the ACL admits) goes to the account instead, as a completed sign-in would (spec §13.3)
+    if (rest === '/signin' && config.auth === 'password' && (method === 'GET' || method === 'HEAD')) {
+      if (ctx.who?.allowed) return toAccount(res, signedInLocation(new URL(req.url ?? '/', publicUrl).searchParams.get('return'), ctx.who.user.login));
+      return sendDashboard(req, res, 'signin');
+    }
     // (M7, zip; spec §13.15) the .zip upload: a Content-Length over max_zip_upload_mb is refused before a byte is read; a
     // body without one is counted by the route and cut at the size its operation announced (never above the limit)
     if (isZipUploadPath(method, rest)) {
@@ -975,15 +990,17 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     if (parsed.kind === 'redirect') return redirect(res, 301, parsed.location + query);
     // the public files, before the session is read: a crawler's request never touches the session store
     if (publicFile) return sendPublicFile(req, res, publicFile);
+    // the landing page (spec §13.14), before the session is read too: the same page for everyone, signed in or not —
+    // never a redirect (its "Sign in" takes a signed-in browser to the account: identity's /_/auth/login)
+    if (parsed.kind === 'root') {
+      if (method !== 'GET' && method !== 'HEAD') return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: 'GET, HEAD' });
+      return sendPage(res, landingPage(pageCtx), isHead(req));
+    }
     const who = await resolveWho(req);
     const ctx = { requestId, ip, who };
     switch (parsed.kind) {
       case 'not-found':
         return notFound(req, res, ip, who, false);
-      case 'root':
-        if (method !== 'GET' && method !== 'HEAD') return sendError(res, 405, `${method} is not supported here`, undefined, undefined, { allow: 'GET, HEAD' });
-        if (who && who.allowed) return redirect(res, 302, dashboardUrl(normalizeLogin(who.user.login) ?? who.user.login));
-        return sendPage(res, landingPage(pageCtx), isHead(req));
       case 'gateway':
         return handleGatewayScope(req, res, parsed.rest, ctx);
       case 'dashboard':

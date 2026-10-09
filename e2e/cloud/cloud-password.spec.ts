@@ -5,8 +5,9 @@
  *
  *  - the landing page says "Sign in" (never GitHub) → the dashboard's sign-in screen `/_/signin` → a wrong password and
  *    an unknown login get the same answer, "Wrong login or password" (401 `cloud-password-wrong`, no session cookie;
- *    the password field cleared) → the right one opens the dashboard with an HttpOnly Lax session cookie; a new
- *    password in the file counts at the next sign-in, without a restart;
+ *    the password field cleared) → the right one opens the dashboard with an HttpOnly Lax session cookie; signed in,
+ *    the landing page stays and its Sign in (and `/_/signin`) open the account without the form; a new password in the
+ *    file counts at the next sign-in, without a restart;
  *  - the dashboard has no GitHub: "New project" works, "New project from GitHub", "Connect a repository" and
  *    "Push target…" are not there, `?target=<slug>` opens no picker; the GitHub routes answer 409 `not-available`;
  *  - Push runs in the workspace with the user's own git (`HostedInfo.push` = `workspace`, the gateway passes
@@ -96,9 +97,21 @@ test('the landing page signs in with a password: a wrong password and an unknown
   expect(session).toMatchObject({ httpOnly: true, sameSite: 'Lax', secure: false, path: '/' });
   expect(session!.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
 
-  // signed in, the landing page is the dashboard
-  await page.goto(cloud.url);
+  // signed in, the landing page stays the landing page (spec §13.14) — and its Sign in opens the dashboard without the
+  // form, as does the sign-in page itself (spec §13.3 Already signed in); the session stays the same
+  const again = await page.goto(cloud.url);
+  expect(again?.status()).toBe(200);
+  expect(page.url()).toBe(cloud.url);
+  await expect(page.getByRole('heading', { name: 'halugraph' })).toBeVisible();
+  await page.getByRole('link', { name: 'Sign in', exact: true }).click();
   await page.waitForURL(`${cloud.origin}/alice/`);
+  await expect(page.getByTestId('account-login')).toHaveText('alice');
+  const direct = await page.goto(`${cloud.origin}/_/signin?return=%2F_%2Fadmin%2F`);
+  expect(new URL(direct!.url()).pathname).toBe('/_/admin/');
+  expect(direct?.request().redirectedFrom()?.url()).toBe(`${cloud.origin}/_/signin?return=%2F_%2Fadmin%2F`);
+  expect((await sessionCookie(page, cloud.origin))?.value).toBe(session!.value);
+  // the e2e helper says so at once at a browser that is already signed in (no form to wait for)
+  await expect(cloud.signIn(page, 'alice', { timeoutMs: 5_000 })).rejects.toThrow(/already signed in .*sign out first/);
   const me = await (await cloud.api('alice')).me();
   expect(me.auth).toBe('password');
   expect(me.user).toMatchObject({ login: 'alice', role: 'admin' });

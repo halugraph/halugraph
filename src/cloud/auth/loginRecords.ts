@@ -18,7 +18,10 @@
  *
  * `safeReturnPath`: where the browser goes after the login — only a path on this site (`/…`, not `//` or `/\`, no
  * control characters or backslashes, dot segments resolved first, at most 2048 characters, never back into
- * `/_/auth/`); anything else is `/`.
+ * `/_/auth/`); anything else is `/`. It limits its input, not its output (percent-encoding can grow a path past 2048
+ * characters), so it runs once per return: a login record keeps its result, and the callback answers that as kept.
+ * `signedInLocation`: that path for a signed-in user, `/` becoming `/<login>/` — where a password sign-in goes, and
+ * where "Sign in" sends a browser that is already signed in (spec §13.3).
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -154,6 +157,17 @@ export function safeReturnPath(raw: string | null | undefined): string {
   // never back into the sign-in itself (no loops): the GitHub login and callback, the password sign-in page and route
   if (/^\/_\/(?:auth|signin)(?:\/|$)/i.test(u.pathname)) return '/';
   return out;
+}
+
+/**
+ * Where a signed-in `login` goes for the return `raw` (spec §13.3): `safeReturnPath(raw)`, with `/` → `/<login>/` (the
+ * user's dashboard; `login` is a profile's, already lower case). The password sign-in and the "already signed in"
+ * redirects of `/_/auth/login` (`auth: password`) and `/_/signin` answer this; the GitHub callback answers its login
+ * record's return (already validated — never validated twice) the same way.
+ */
+export function signedInLocation(raw: string | null | undefined, login: string): string {
+  const back = safeReturnPath(raw);
+  return back === '/' ? `/${login}/` : back;
 }
 
 /** Constant-time comparison of a `state` parameter with the stored SHA-256. */

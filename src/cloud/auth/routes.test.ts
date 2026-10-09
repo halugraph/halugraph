@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CloudSessionsResponse } from '../../shared/cloudApi';
 import type { AuditLog, GatewayDeps } from '../contracts';
-import { LOGIN_TTL_MS } from './loginRecords';
+import { LOGIN_TTL_MS, safeReturnPath } from './loginRecords';
 import { aggregateLoginStarts } from './loginStartAudit';
 import { requestRevocation, startRevocation } from './revoke';
 import { startAuthGateway } from './testAuthGateway';
@@ -125,6 +125,15 @@ describe.skipIf(LINUX_ONLY)('auth routes (spec §13.3) — cloud mode is Linux-o
     const text = fs.readdirSync(path.join(gw.dataDir, 'gateway', 'audit')).map((f) => fs.readFileSync(path.join(gw.dataDir, 'gateway', 'audit', f), 'utf8')).join('');
     expect(text).not.toContain(gw.jar.get('hlg_session')!);
     expect(text).not.toMatch(/ghu_/);
+  });
+
+  it('the callback answers the return the login start kept, unchanged — also one whose percent-encoding passes 2048 characters (validated once, at the start)', async () => {
+    const ret = `/skmp/synth/?q=${'ü'.repeat(400)}`;
+    const kept = safeReturnPath(ret);
+    expect(kept.length).toBeGreaterThan(2048); // the encoding grew it past the input limit
+    const { res } = await gw.signIn('skmp', { ret });
+    expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe(kept);
   });
 
   it('without a return path the user lands on /<login>/ (lower case)', async () => {
@@ -435,12 +444,12 @@ describe.skipIf(LINUX_ONLY)('auth routes (spec §13.3) — cloud mode is Linux-o
     expect((await gw.deps.audit.verify()).ok).toBe(true);
   }, 120_000);
 
-  it('a new sign-in of the same user at the same browser replaces its session (finding #31)', async () => {
+  it('a new sign-in of the same user at the same browser (the re-authorization: it names its return) replaces its session (finding #31)', async () => {
     const jar = new Map<string, string>();
     await gw.signIn('skmp', { jar });
     const first = ((await (await gw.get('/_/api/sessions', { jar })).json()) as CloudSessionsResponse).sessions[0].id;
     expect(gw.deps.tokens.get(first)).not.toBeNull();
-    expect((await gw.signIn('skmp', { jar })).res.status).toBe(302);
+    expect((await gw.signIn('skmp', { jar, ret: '/skmp/?target=synth' })).res.status).toBe(302);
     const now = await gw.deps.sessions.list(1);
     expect(now).toHaveLength(1);
     expect(now[0].publicId).not.toBe(first);
@@ -452,6 +461,60 @@ describe.skipIf(LINUX_ONLY)('auth routes (spec §13.3) — cloud mode is Linux-o
     const other = new Map<string, string>();
     await gw.signIn('skmp', { jar: other });
     expect(await gw.deps.sessions.list(1)).toHaveLength(2);
+  });
+
+  it('signed in (a session the ACL admits), "Sign in" goes to the account: GET /_/auth/login with no return or return / → 302 /<login>/ — no login record, no cookie, no audit line, no login token', async () => {
+    const jar = new Map<string, string>();
+    await gw.signIn('skmp', { jar });
+    const sessions = await gw.deps.sessions.list(1);
+    const records = () => fs.readdirSync(path.join(gw.dataDir, 'gateway', 'login')).length;
+    const before = { audit: (await gw.auditEvents()).length, records: records() };
+    const real = gw.deps.rate;
+    const taken: string[] = [];
+    // a limiter without levels: every take (takeLevels included) comes through `take`
+    gw.deps.rate = { take: (bucket) => (taken.push(bucket), { ok: true }) };
+    try {
+      // the landing page's button (return=%2F), the refusal pages' "Sign in again" (none), an empty return (none either)
+      for (const p of ['/_/auth/login', '/_/auth/login?return=%2F', '/_/auth/login?return=']) {
+        const r = await gw.get(p, { jar });
+        expect([p, r.status, r.headers.get('location')]).toEqual([p, 302, '/skmp/']);
+        expect(r.headers.getSetCookie(), p).toEqual([]);
+        expect(r.headers.get('cache-control'), p).toBe('no-store');
+        expect(r.headers.get('referrer-policy'), p).toBe('no-referrer');
+        expect(r.headers.get('x-content-type-options'), p).toBe('nosniff');
+      }
+      expect(taken).toEqual([]);
+    } finally {
+      gw.deps.rate = real;
+    }
+    expect((await gw.auditEvents()).length).toBe(before.audit);
+    expect(records()).toBe(before.records);
+    // the session is untouched: the same one, its GitHub token kept
+    expect(await gw.deps.sessions.list(1)).toEqual(sessions);
+    expect(gw.deps.tokens.get(sessions[0].publicId)).not.toBeNull();
+  });
+
+  it('signed in, any other return starts the GitHub login as before (the one-click re-authorization names its return) — one the return rule refuses too', async () => {
+    const jar = new Map<string, string>();
+    await gw.signIn('skmp', { jar });
+    for (const ret of ['/skmp/', '/skmp/?target=synth', '/skmp/synth/', '//evil.example/', '/_/auth/login', '/./', `/skmp/${'x'.repeat(2100)}/`]) {
+      const r = await gw.get(`/_/auth/login?return=${encodeURIComponent(ret)}`, { jar });
+      expect(r.status, ret).toBe(302);
+      expect(new URL(r.headers.get('location')!, gw.publicUrl).origin, ret).toBe(gw.github.url);
+    }
+  });
+
+  it('a session the ACL no longer admits, or a cookie of no session: /_/auth/login starts the GitHub login as signed out', async () => {
+    const jar = new Map<string, string>();
+    await gw.signIn('artist', { jar });
+    gw.editAcl('version: 1\nusers:\n  - github: skmp\n    id: 1\n    role: admin\n');
+    await gw.deps.acl.reload();
+    expect(await gw.deps.sessions.list(2)).toHaveLength(1); // no revocation sweep in this harness: the session is there
+    const removed = await gw.get('/_/auth/login?return=%2F', { jar });
+    expect(removed.status).toBe(302);
+    expect(new URL(removed.headers.get('location')!).origin).toBe(gw.github.url);
+    const forged = await gw.get('/_/auth/login', { jar: new Map([['hlg_session', 'x'.repeat(43)]]) });
+    expect(new URL(forged.headers.get('location')!).origin).toBe(gw.github.url);
   });
 
   it('every login makes a new session; logout ends one with Clear-Site-Data and drops its token', async () => {
@@ -541,11 +604,11 @@ describe.skipIf(LINUX_ONLY)('auth routes (spec §13.3) — cloud mode is Linux-o
     }, { timeout: 10_000 });
   });
 
-  it('a login from a browser that holds another user’s session ends that session first, audited as logout', async () => {
+  it('a login from a browser that holds another user’s session (a link that names its return) ends that session first, audited as logout', async () => {
     const jar = new Map<string, string>();
     await gw.signIn('artist', { jar });
     const theirs = ((await (await gw.get('/_/api/sessions', { jar })).json()) as CloudSessionsResponse).sessions[0].id;
-    expect((await gw.signIn('skmp', { jar })).res.status).toBe(302);
+    expect((await gw.signIn('skmp', { jar, ret: '/skmp/' })).res.status).toBe(302);
     expect(await gw.deps.sessions.list(2)).toEqual([]);
     expect((await gw.auditEvents()).filter((e) => e.event === 'logout')).toEqual([
       expect.objectContaining({ actor: { id: 2, login: 'artist' }, target: `session ${theirs}`, result: 'ok', reason: expect.stringContaining('another account signed in') }),

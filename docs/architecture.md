@@ -512,7 +512,8 @@ checked and linked, never installed.
   a download outside halugraph.com exists while the repository is private (spec §14.11).
 * **On halugraph.com** (`src/cloud/gateway/downloads.ts`): the gateway reads the release's `dist/downloads/` once at
   start and serves it from memory — accepted only as a whole (signature, manifest, every file's size and SHA-256,
-  this release) — on the landing page, `/_/download`, the password sign-in page and the dashboard's account link;
+  this release) — on the landing page, `/_/download` and the dashboard's account link (the password sign-in page
+  shows only the sign-in);
   `release.sh` runs the same reader (`halugraph-cloud downloads --check`) before a release goes live.
 
 ## Key flows

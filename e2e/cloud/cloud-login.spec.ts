@@ -1,8 +1,9 @@
 /**
  * Cloud sign-in in the browser (spec §13.2, §13.3, §13.11 "cloud-login"): the landing page, GitHub's consent page
- * (the fake GitHub), the session cookie, a GitHub account that is not invited, an ACL edit that takes effect without
- * a restart, a cancelled sign-in, and the return path (a deep link survives the sign-in; a path to another site never
- * does). A real gateway with the `process` backend (e2e/cloud.ts).
+ * (the fake GitHub), the session cookie, signed in the landing page stays and its Sign in opens the dashboard without
+ * GitHub, a GitHub account that is not invited, an ACL edit that takes effect without a restart, a cancelled sign-in,
+ * and the return path (a deep link survives the sign-in; a path to another site never does). A real gateway with the
+ * `process` backend (e2e/cloud.ts).
  */
 import { test as base, expect, type Page, type Response } from '@playwright/test';
 import { BROWSER_ARGS } from '../project';
@@ -60,9 +61,25 @@ test.describe('signing in', () => {
     expect(session!.value).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(cookies.find((c) => c.name === 'hlg_login')).toBeUndefined(); // single use: cleared at the callback
 
-    // signed in, the landing page is the dashboard
-    await page.goto(cloud.url);
+    // signed in, the landing page stays the landing page (spec §13.14: the same page for everyone, never a redirect) …
+    const again = await page.goto(cloud.url);
+    expect(again?.status()).toBe(200);
+    expect(page.url()).toBe(cloud.url);
+    await expect(page.getByRole('heading', { name: 'halugraph' })).toBeVisible();
+    // … and its Sign in opens the dashboard at once (spec §13.3 Already signed in): no GitHub, the same session
+    const toGithub: string[] = [];
+    const onRequest = (r: { url(): string }) => {
+      if (r.url().startsWith(cloud.githubUrl)) toGithub.push(r.url());
+    };
+    page.on('request', onRequest);
+    await page.getByRole('link', { name: 'Sign in with GitHub' }).click();
     await page.waitForURL(`${cloud.origin}/alice/`);
+    await expect(page.getByTestId('account-login')).toHaveText('alice');
+    page.off('request', onRequest);
+    expect(toGithub).toEqual([]);
+    expect((await page.context().cookies(cloud.origin)).find((c) => c.name === 'hlg_session')?.value).toBe(session!.value);
+    // the e2e helper says so at once for the landing page's return (no consent page to wait for)
+    await expect(cloud.signIn(page, 'alice', { returnPath: '/', timeoutMs: 5_000 })).rejects.toThrow(/already signed in .*sign out first/);
     // another user's pages are a 404 for alice, like any path that does not exist
     const bobs = await page.goto(`${cloud.origin}/bob/`);
     expect(bobs?.status()).toBe(404);

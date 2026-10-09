@@ -298,7 +298,9 @@ export interface Cloud {
   /**
    * The real sign-in in the browser: `/_/auth/login?return=…` → the fake GitHub's consent page → "Authorize as <login>"
    * → `returnPath` (default `/<login>/`). With `auth: 'password'`: → the sign-in screen (`/_/signin`) → Login, Password
-   * (`password`, default the user's) → "Sign in" → `returnPath`.
+   * (`password`, default the user's) → "Sign in" → `returnPath`. Throws at once at a browser the gateway sends straight
+   * to the account (already signed in, spec §13.3: with a password always, with GitHub for `returnPath` `/`) — sign out
+   * first.
    */
   signIn(page: PageLike, login: string, opts?: { returnPath?: string; timeoutMs?: number; password?: string }): Promise<void>;
   /**
@@ -802,6 +804,12 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       const returnPath = o.returnPath ?? `/${login.toLowerCase()}/`;
       const timeout = o.timeoutMs ?? 30_000;
       await page.goto(`${origin}/_/auth/login?return=${encodeURIComponent(returnPath)}`);
+      // a browser that is already signed in gets no sign-in to complete (spec §13.3 Already signed in: the gateway sent
+      // it to the account) — say so now rather than wait `timeout` for a form or a consent page that never comes
+      const landed = new URL(page.url());
+      if (landed.origin === origin && landed.pathname !== '/_/signin' && !landed.pathname.startsWith('/_/auth/')) {
+        throw new Error(`signing in as ${login}: this browser is already signed in — the gateway sent it to ${page.url()} without a sign-in; sign out first`);
+      }
       await cloud.completeSignIn(page, login, { timeoutMs: timeout, ...(o.password !== undefined ? { password: o.password } : {}) });
       await page.waitForURL((u) => u.origin === origin && !u.pathname.startsWith('/_/auth/') && u.pathname !== '/_/signin', { timeout, waitUntil: 'commit' });
       const at = new URL(page.url());

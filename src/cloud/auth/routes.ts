@@ -1,12 +1,14 @@
 /**
  * The identity routes of the gateway (spec §13.2, §13.3), a `GatewayModule`. With `auth: github` (the default):
  *
- *   GET    /_/auth/login[?return=<path>]   a login record (state, PKCE S256, return), the login cookie, 302 to GitHub
+ *   GET    /_/auth/login[?return=<path>]   a login record (state, PKCE S256, return), the login cookie, 302 to GitHub;
+ *                                           already signed in, with no return or return / → 302 /<login>/
  *   GET    /_/auth/callback                 checks, code exchange, /user, ACL, profile, a NEW session, 302 back
  *
  * With `auth: password` (spec §13.3 Password sign-in; the GitHub routes do not exist — 404):
  *
- *   GET    /_/auth/login[?return=<path>]   302 to /_/signin[?return=<validated path>] (the dashboard's sign-in page)
+ *   GET    /_/auth/login[?return=<path>]   302 to /_/signin[?return=<validated path>] (the dashboard's sign-in page);
+ *                                           already signed in → 302 to the account (the validated return, / → /<login>/)
  *   POST   /_/auth/password                 JSON {login, password, return?} → 200 {redirect} and a NEW session
  *
  * And in both:
@@ -37,9 +39,21 @@
  * write refuses a login start and a login with 503 (spec §13.10); ending a session (logout, one session, end-all) is
  * never refused — the failure goes to the journal.
  *
- * A login at a browser that already holds a session ends that session: another user's (a shared computer, audited
- * as `logout`) or the same user's (a re-authorization: the new session replaces it, audited as `session-ended`), so
- * repeated sign-ins never pile up sessions that push the user's other browsers out through the per-user cap.
+ * **Already signed in** (spec §13.3): "Sign in" at a browser whose session's user the ACL admits (`signedInUser`: the
+ * decision the core's `resolveWho` makes) goes to that account — with `auth: password` for every return
+ * (`signedInLocation`: the validated return, / → /<login>/, exactly where a completed sign-in goes; `/_/signin` does
+ * the same in the core), with `auth: github` for no return or return / (the refusal pages' "Sign in again", the
+ * landing page's button) → /<login>/; any other return starts the GitHub login, even one the return rule refuses: the
+ * one-click re-authorization always names its return. The redirect comes before the rate limit (it starts no login),
+ * writes no audit line (nothing is signed in) and carries `no-store`, `no-referrer` and nosniff; without a valid
+ * session nobody reaches it. The callback answers the return its login record kept, as kept (validated once, at the
+ * start: `safeReturnPath` limits its input, not its output).
+ *
+ * A login at a browser that still holds a session ends that session: another user's (a session the ACL no longer
+ * admits, a sign-in link that names its return, a password form loaded before — audited as `logout`; another person
+ * at a signed-in browser signs out first) or the same user's (a re-authorization: the new session replaces it, audited
+ * as `session-ended`), so repeated sign-ins never pile up sessions that push the user's other browsers out through
+ * the per-user cap.
  *
  * Audit events (spec §13.10): `login-started`, `login-succeeded`, `login-refused` (reason `<code>: …` with a code of
  * `LOGIN_REFUSALS`, or `github: …` when GitHub answered an error or failed), `logout` (also the other user's session
@@ -88,7 +102,7 @@ import { firstLoginFits } from './allocation';
 import type { IdentityAuditEntry } from './audit';
 import { callbackUrl, GithubError } from './github';
 import { effectiveLimits, entryLogin } from './acl';
-import { createLoginRecordStore, LOGIN_TTL_MS, safeReturnPath, stateMatches } from './loginRecords';
+import { createLoginRecordStore, LOGIN_TTL_MS, safeReturnPath, signedInLocation, stateMatches } from './loginRecords';
 import { createPasswordChecker, PASSWORD_MAX_BYTES, typicalParams, type PasswordChecker, type PasswordParams } from './passwords';
 import { createFailureLimiter, createSuccessLimiter, refundLevels, takeLevels, type FailureReservation, type RateLevels } from './rateLimit';
 import { revocationBlocksLogin } from './revoke';
@@ -290,6 +304,21 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
 
   const clearLogin = clearCookie(deps.config, loginCookie);
 
+  /**
+   * The account of a browser that is already signed in (spec §13.3): its session's user when the ACL admits them (the
+   * decision the core's `resolveWho` makes on every request), else null — no session, or a user no longer allowed,
+   * signs in as a signed-out browser does.
+   */
+  const signedInUser = (c: RouteContext): UserProfile | null => {
+    if (!c.session || !c.user || c.session.userId !== c.user.id) return null;
+    return deps.acl.decide({ id: c.user.id, login: c.user.login }).allowed ? c.user : null;
+  };
+  /** "Sign in" at a signed-in browser: 302 to `location` (`signedInLocation`), the headers of the sign-in's redirects. */
+  const toAccount = (c: RouteContext, location: string): void => {
+    c.res.writeHead(302, { location, 'content-length': '0', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
+    c.res.end();
+  };
+
   /** Every profile for the store budget — the ones this gateway cannot use too (their users keep an image). */
   async function everyProfile(): Promise<{ id: number; login: string }[]> {
     const scan = (deps.users as { scan?: () => Promise<{ profiles: UserProfile[]; problems: { id: number; login?: string }[] }> }).scan;
@@ -373,9 +402,16 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
     auth: 'none',
     body: 'none',
     async handle(c) {
+      // already signed in: the landing page's "Sign in" (return /) and the refusal pages' "Sign in again" (no return) go
+      // to the account — before the rate limit (it starts no login) and without an audit line (nothing is signed in).
+      // Any other return starts the GitHub login as below: the dashboard's one-click re-authorization always names its
+      // return (even one the return rule turns into / — it would land on /<login>/ after a fresh authorization anyway).
+      const raw = c.url.searchParams.get('return');
+      const account = signedInUser(c);
+      if (account && (raw === null || raw === '' || raw === '/')) return toAccount(c, `/${account.login}/`);
       const wait = loginLimit(c.clientIp);
       if (wait !== null) return refuse(c, 'cloud-rate-limited', null, wait);
-      const rec = await logins.create(c.url.searchParams.get('return') ?? '/', c.clientIp);
+      const rec = await logins.create(raw ?? '/', c.clientIp);
       if (!(await audit(c, { event: 'login-started', actor: null, result: 'ok' }))) {
         return page(deps, c.res, 503, 'Sign-in is unavailable', '<p>halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.</p>');
       }
@@ -480,6 +516,8 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
       deps.tokens.set(record.publicId, token.accessToken, deps.clock.now() + lifetime);
       const maxAge = deps.config.sessions.absoluteDays * 24 * 3600;
       c.res.writeHead(302, {
+        // the return the start kept, as kept: validated once (safeReturnPath limits its input, not its output — a second
+        // pass could refuse a long return whose percent-encoding passes 2048 characters)
         location: rec.returnTo === '/' ? `/${profile.login}/` : rec.returnTo,
         'set-cookie': [serializeCookie(sessionCookie, cookieValue, cookieAttrs(deps.config, maxAge)), clearLogin],
         'cache-control': 'no-store',
@@ -544,7 +582,11 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
     auth: 'none',
     body: 'none',
     async handle(c) {
-      const ret = safeReturnPath(c.url.searchParams.get('return'));
+      const raw = c.url.searchParams.get('return');
+      // already signed in: to the account, as a completed sign-in redirects (the sign-in page itself does the same)
+      const account = signedInUser(c);
+      if (account) return toAccount(c, signedInLocation(raw, account.login));
+      const ret = safeReturnPath(raw);
       c.res.writeHead(302, {
         location: ret === '/' ? '/_/signin' : `/_/signin?return=${encodeURIComponent(ret)}`,
         'content-length': '0',
@@ -689,8 +731,7 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
       if (!started) return sendError(c.res, 503, 'Sign-in is unavailable', 'halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.', undefined, noStore);
       // a sign-in, not a guess: its address and network tokens go back (a workshop behind one NAT)
       refundLevels(deps.rate, 'login', c.clientIp, 'all');
-      const back = safeReturnPath(ret);
-      const answer: PasswordSignInResponse = { redirect: back === '/' ? `/${profile.login}/` : back };
+      const answer: PasswordSignInResponse = { redirect: signedInLocation(ret, profile.login) };
       sendJson(c.res, 200, answer, {
         ...noStore,
         'set-cookie': serializeCookie(sessionCookie, started.cookieValue, cookieAttrs(deps.config, deps.config.sessions.absoluteDays * 24 * 3600)),

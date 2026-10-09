@@ -173,14 +173,23 @@ describe.skipIf(process.platform === 'win32')('gateway pipeline — cloud mode i
       expect(k.ws.calls).toEqual([]);
       expect(k.sup.seen).toEqual([]);
     });
-    it('the landing page; signed in → 302 to the dashboard', async () => {
+    it('the landing page, for everyone (spec §13.14): signed in, access removed or an unknown cookie — the same bytes, never a redirect, no session read', async () => {
       const l = await request(k, { path: '/' });
       expect(l.status).toBe(200);
       expect(l.text).toContain('Sign in with GitHub');
       expect(l.headers['content-security-policy']).toMatch(/default-src 'none'/);
-      const s = await request(k, { path: '/', cookie: 'skmp-cookie' });
-      expect(s.status).toBe(302);
-      expect(s.headers.location).toBe('/skmp/');
+      const reads = k.sessions.calls.get;
+      for (const cookie of ['skmp-cookie', 'anna-cookie', 'eve-cookie', 'forged']) {
+        for (const method of ['GET', 'HEAD']) {
+          const s = await request(k, { method, path: '/', cookie });
+          expect([cookie, method, s.status, s.headers.location]).toEqual([cookie, method, 200, undefined]);
+          expect(s.text, `${cookie} ${method}`).toBe(method === 'HEAD' ? '' : l.text);
+          expect(s.headers['content-length'], `${cookie} ${method}`).toBe(l.headers['content-length']);
+        }
+      }
+      // the landing page never depends on the session: it is not even read
+      expect(k.sessions.calls.get).toBe(reads);
+      expect(k.ws.calls).toEqual([]);
     });
     it('only the session cookie of this scheme counts (the http name is ignored over https)', async () => {
       const r = await request(k, { path: '/_/api/me', headers: { cookie: 'hlg_session=skmp-cookie' } });
@@ -432,10 +441,42 @@ describe.skipIf(process.platform === 'win32')('auth: password in the core (spec 
       expect(r.headers['x-frame-options']).toBe('SAMEORIGIN');
     }
     expect((await request(k, { method: 'HEAD', path: '/_/signin' })).status).toBe(200);
-    // signed in (a shared computer: someone else may sign in here) — still the page
-    expect((await request(k, { path: '/_/signin', cookie: 'anna-cookie', headers: navigate })).status).toBe(200);
+    // a session of a user the ACL no longer admits, or an unknown cookie: the page, as signed out
+    for (const cookie of ['eve-cookie', 'forged']) expect((await request(k, { path: '/_/signin', cookie, headers: navigate })).status, cookie).toBe(200);
     expect(k.ws.calls).toEqual([]);
     expect(k.sup.seen).toEqual([]);
+  });
+
+  it('GET / HEAD /_/signin signed in (a session the ACL admits) → 302 to the account: the validated return, / → /<login>/, as a completed sign-in', async () => {
+    const cases: [string, string][] = [
+      ['/_/signin', '/anna/'],
+      ['/_/signin?return=%2F', '/anna/'],
+      ['/_/signin?return=', '/anna/'],
+      ['/_/signin?return=%2Fanna%2Fsynth%2F%3Fx%3D1', '/anna/synth/?x=1'],
+      ['/_/signin?return=%2F_%2Fpreview-handoff%3Fid%3Dabcdefghijklmnop%26r%3D%252F', '/_/preview-handoff?id=abcdefghijklmnop&r=%2F'],
+      // the return rule (spec §13.3): never another site, never back into the sign-in
+      ['/_/signin?return=%2F%2Fevil.example%2F', '/anna/'],
+      ['/_/signin?return=https%3A%2F%2Fevil.example%2F', '/anna/'],
+      ['/_/signin?return=%2F_%2Fsignin', '/anna/'],
+      ['/_/signin?return=%2F_%2Fauth%2Flogin%3Freturn%3D%2Fx', '/anna/'],
+    ];
+    for (const method of ['GET', 'HEAD']) {
+      for (const [p, location] of cases) {
+        const r = await request(k, { method, path: p, cookie: 'anna-cookie', headers: navigate });
+        expect([method, p, r.status, r.headers.location]).toEqual([method, p, 302, location]);
+        expect(r.headers['cache-control'], p).toBe('no-store');
+        expect(r.headers['referrer-policy'], p).toBe('no-referrer');
+        expect(r.headers['x-content-type-options'], p).toBe('nosniff');
+        expect(r.headers['set-cookie'], p).toBeUndefined();
+        expect(r.body.length, p).toBe(0);
+      }
+    }
+    // the admin's account is their own dashboard too
+    expect((await request(k, { path: '/_/signin', cookie: 'skmp-cookie', headers: navigate })).headers.location).toBe('/skmp/');
+    // nothing is signed in: no audit line, no login token, no workspace
+    expect(k.audit.entries.filter((e) => /login|session|logout/.test(e.event))).toEqual([]);
+    expect(k.rateCalls.filter(([b]) => b === 'login')).toEqual([]);
+    expect(k.ws.calls).toEqual([]);
   });
 
   it('only /_/signin itself: a deeper path or a file → 404; another method → 404 (never a form target)', async () => {
@@ -1269,6 +1310,10 @@ describe.skipIf(process.platform === 'win32')('the public host (spec §13.14): p
     const head = await request(k, { method: 'HEAD', path: '/' });
     expect(without(head.headers)).toEqual(without(r.headers));
     expect(head.body.length).toBe(0);
+    // signed in: the same answer, indexable too (it never depends on the session)
+    const signedIn = await request(k, { path: '/', cookie: 'skmp-cookie' });
+    expect(without(signedIn.headers)).toEqual(without(r.headers));
+    expect(signedIn.text).toBe(r.text);
   });
 
   it('default deny: every other answer of the public host carries X-Robots-Tag: noindex, nofollow', async () => {
@@ -1287,7 +1332,6 @@ describe.skipIf(process.platform === 'win32')('the public host (spec §13.14): p
       ['admin', await request(k, { path: '/_/admin/', cookie: 'skmp-cookie' })],
       ['project page', await request(k, { path: '/skmp/synth/', cookie: 'skmp-cookie' })],
       ['proxied api', await request(k, { path: '/skmp/synth/api/state', cookie: 'skmp-cookie' })],
-      ['signed in /', await request(k, { path: '/', cookie: 'skmp-cookie' })],
       ['access removed', await request(k, { path: '/eve/', cookie: 'eve-cookie' })],
       ['405 on /', await request(k, { method: 'DELETE', path: '/', headers: { origin: k.origin, 'content-type': 'application/json' } })],
       ['OPTIONS', await request(k, { method: 'OPTIONS', path: '/' })],
@@ -1309,7 +1353,6 @@ describe.skipIf(process.platform === 'win32')('the public host (spec §13.14): p
       'admin 200',
       'project page 200',
       'proxied api 200',
-      'signed in / 302',
       'access removed 403',
       '405 on / 405',
       'OPTIONS 405',
@@ -1651,7 +1694,7 @@ describe.skipIf(process.platform === 'win32')('(installers) the downloads refuse
   });
 });
 
-describe.skipIf(process.platform === 'win32')('(installers) the password sign-in page\'s data block (spec §13.14 The sign-in page) — cloud mode is Linux-only (spec §13)', () => {
+describe.skipIf(process.platform === 'win32')('(installers) the downloads data block: the dashboard pages only, never the sign-in page (spec §13.14 The sign-in page) — cloud mode is Linux-only (spec §13)', () => {
   const REAL_DASH = fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'index.html'), 'utf8');
   let root: string;
   let t: TestDownloads;
@@ -1675,36 +1718,38 @@ describe.skipIf(process.platform === 'win32')('(installers) the password sign-in
     return downloadsDataBlock({ windows: { href: `/_/dl/${setup.sha256.slice(0, 16)}/${setup.name}`, size: setup.size }, installSh: 'https://halugraph.test/install.sh', all: '/_/download', macosPreview: MACOS_PREVIEW });
   };
 
-  it('once, right after the share tags; the share tags still right after <meta charset>', async () => {
+  it('the sign-in page shows only the sign-in: no data block with downloads installed — the same bytes and CSP as without them', async () => {
     const r = await request(k, { path: '/_/signin?return=%2F' });
     expect(r.status).toBe(200);
+    expect(r.text).not.toContain('hlg-downloads');
+    expect(r.text).not.toContain(block());
+    // the share tags still right after <meta charset>, the page's own hashes (the template's: nothing scripted added)
     const charset = '<meta charset="UTF-8" />';
     const tags = shareTags({ publicUrl: 'https://halugraph.test', ogImageUrl: null, page: 'signin' });
-    expect(r.text).toContain(`${charset}${tags}\n${block()}`);
-    expect(r.text.split('id="hlg-downloads"')).toHaveLength(2);
-    // what the page reads back is a DownloadsBlock
-    const json = /<script type="application\/json" id="hlg-downloads">([^<]*)<\/script>/.exec(r.text)![1];
-    expect(parseDownloadsBlock(JSON.parse(json))).not.toBeNull();
+    expect(r.text).toContain(`${charset}${tags}`);
+    expect(hashesOf(r)).toEqual(inlineScriptHashes(r.text));
+    const without_ = await request(plain, { path: '/_/signin?return=%2F' });
+    expect(r.text).toBe(without_.text);
+    expect(r.headers['content-security-policy']).toBe(without_.headers['content-security-policy']);
+    // HEAD: the same headers
+    const head = await request(k, { method: 'HEAD', path: '/_/signin' });
+    expect(without(head.headers)).toEqual(without(await request(k, { path: '/_/signin' }).then((g) => g.headers)));
   });
 
-  it('the CSP is computed after the injection: inlineScriptHashes of the final page, one hash more than without', async () => {
-    const withDl = await request(k, { path: '/_/signin' });
-    const without_ = await request(plain, { path: '/_/signin' });
-    expect(hashesOf(withDl)).toEqual(inlineScriptHashes(withDl.text));
-    expect(hashesOf(withDl)).toHaveLength(hashesOf(without_).length + 1);
-    expect(hashesOf(withDl)).toEqual(expect.arrayContaining(hashesOf(without_)));
-    // without downloads the sign-in page is exactly as before: no block
-    expect(without_.text).not.toContain('hlg-downloads');
-  });
-
-  it('the dashboard pages carry the same block (the account card\'s link to /_/download shows only with downloads), hashed the same way', async () => {
-    const dash = await request(k, { path: '/skmp/', cookie: 'skmp-cookie' });
-    expect(dash.status).toBe(200);
-    expect(dash.text.split('id="hlg-downloads"')).toHaveLength(2);
-    expect(dash.text).toContain(block());
-    expect(dash.text).not.toContain('og:title');
-    expect(hashesOf(dash)).toEqual(inlineScriptHashes(dash.text));
-    const plainDash = await request(plain, { path: '/skmp/', cookie: 'skmp-cookie' });
-    expect(plainDash.text).not.toContain('hlg-downloads');
+  it('the dashboard pages carry the block (the account card\'s link to /_/download shows only with downloads), hashed after the injection', async () => {
+    for (const p of ['/skmp/', '/_/admin/']) {
+      const dash = await request(k, { path: p, cookie: 'skmp-cookie' });
+      expect(dash.status, p).toBe(200);
+      expect(dash.text.split('id="hlg-downloads"'), p).toHaveLength(2);
+      expect(dash.text, p).toContain(block());
+      expect(dash.text, p).not.toContain('og:title');
+      expect(hashesOf(dash), p).toEqual(inlineScriptHashes(dash.text));
+      // what the page reads back is a DownloadsBlock
+      const json = /<script type="application\/json" id="hlg-downloads">([^<]*)<\/script>/.exec(dash.text)![1];
+      expect(parseDownloadsBlock(JSON.parse(json)), p).not.toBeNull();
+      const plainDash = await request(plain, { path: p, cookie: 'skmp-cookie' });
+      expect(plainDash.text, p).not.toContain('hlg-downloads');
+      expect(hashesOf(dash), p).toHaveLength(hashesOf(plainDash).length + 1);
+    }
   });
 });

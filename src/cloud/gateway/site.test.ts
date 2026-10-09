@@ -790,7 +790,7 @@ describe('jsonLd (spec §13.14 JSON-LD)', () => {
   });
 });
 
-describe('(installers) downloadsDataBlock (spec §13.14 The sign-in page: the data block)', () => {
+describe('(installers) downloadsDataBlock (spec §13.14 The sign-in page: the dashboard pages\' data block)', () => {
   const block = { windows: { href: '/_/dl/0123456789abcdef/halugraph-0.7.0-abc1234-windows-setup.exe', size: 3412345 }, installSh: 'https://halugraph.com/install.sh', all: '/_/download', macosPreview: true };
 
   it('is the spec\'s element: <script type="application/json" id="hlg-downloads">, one line of JSON in the spec\'s key order', () => {

@@ -15,9 +15,9 @@
  *   cannot end its `<script>` element), `shareTags` (the landing page's and the sign-in page's head tags, in the
  *   spec's order, every attribute escaped). *(featured, spec §13.16)* `scriptSafeJson` and `escapeXml` are exported:
  *   the Featured page's JSON-LD and the apex's sitemap use the same escaping.
- * - *(installers)* `downloadsDataBlock`: the password sign-in page's `#hlg-downloads` data block (a `DownloadsBlock` of
- *   `src/shared/desktop.ts` as one line of JSON, escaped like the JSON-LD); the words of the downloads are
- *   `DOWNLOADS_TEXT` there (shared with the dashboard).
+ * - *(installers)* `downloadsDataBlock`: the dashboard and admin pages' `#hlg-downloads` data block (a `DownloadsBlock`
+ *   of `src/shared/desktop.ts` as one line of JSON, escaped like the JSON-LD; never in the sign-in page, which shows
+ *   only the sign-in); the words of the downloads are `DOWNLOADS_TEXT` there.
  * - `robotsVerdict` evaluates a robots.txt the way RFC 9309 says (the groups naming an agent merge, else the `*`
  *   groups apply; the longest match wins and Allow wins a tie; `*` and a final `$`; octets compared percent-encoded),
  *   so doctor checks what a file **means** — Cloudflare's managed robots.txt may put its own groups in front of ours.
@@ -357,9 +357,10 @@ export function scriptSafeJson(value: unknown): string {
 }
 
 /**
- * *(installers, spec §13.14 The sign-in page)* The password sign-in page's data block, after the share tags:
- * `<script type="application/json" id="hlg-downloads">{…}</script>` — the spec's keys in its order, escaped like the
- * JSON-LD. A browser never runs it; `SignInPage` reads it with `parseDownloadsBlock`.
+ * *(installers, spec §13.14 The sign-in page)* The dashboard and admin pages' data block, right after their
+ * `<meta charset>`: `<script type="application/json" id="hlg-downloads">{…}</script>` — the spec's keys in its order,
+ * escaped like the JSON-LD. A browser never runs it; the dashboard reads it with `parseDownloadsBlock`
+ * (`readDownloadsBlock`: the Workspace card's link to `/_/download`). The sign-in page has none.
  */
 export function downloadsDataBlock(block: DownloadsBlock): string {
   const ordered = { windows: { href: block.windows.href, size: block.windows.size }, installSh: block.installSh, all: block.all, macosPreview: block.macosPreview };

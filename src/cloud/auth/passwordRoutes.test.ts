@@ -103,6 +103,51 @@ describe.skipIf(LINUX_ONLY)('password sign-in (auth: password, spec §13.3) — 
     expect((await gw.get('/_/auth/callback?code=x&state=y')).status).toBe(404);
   });
 
+  it('signed in (a session the ACL admits): GET /_/auth/login → 302 to the account — the validated return, / → /<login>/, as a completed sign-in; nothing is signed in or audited', async () => {
+    await start();
+    expect((await gw.passwordSignIn('alice', ALICE_PW)).res.status).toBe(200);
+    const before = (await gw.auditEvents()).length;
+    const real = gw.deps.rate;
+    const taken: string[] = [];
+    gw.deps.rate = { take: (bucket) => (taken.push(bucket), { ok: true }) };
+    try {
+      const cases: [string, string][] = [
+        ['/_/auth/login', '/alice/'],
+        ['/_/auth/login?return=%2F', '/alice/'],
+        ['/_/auth/login?return=%2Falice%2Fsynth%2F%3Fx%3D1', '/alice/synth/?x=1'],
+        ['/_/auth/login?return=%2F_%2Fadmin%2F', '/_/admin/'],
+        ['/_/auth/login?return=%2F%2Fevil.example%2F', '/alice/'],
+        ['/_/auth/login?return=%2F_%2Fsignin%3Freturn%3D%2Fx', '/alice/'],
+      ];
+      for (const [p, location] of cases) {
+        const r = await gw.get(p);
+        expect([p, r.status, r.headers.get('location')]).toEqual([p, 302, location]);
+        expect(r.headers.getSetCookie(), p).toEqual([]);
+        expect(r.headers.get('cache-control'), p).toBe('no-store');
+        expect(r.headers.get('referrer-policy'), p).toBe('no-referrer');
+        expect(r.headers.get('x-content-type-options'), p).toBe('nosniff');
+      }
+      expect(taken).toEqual([]);
+    } finally {
+      gw.deps.rate = real;
+    }
+    expect((await gw.auditEvents()).length).toBe(before);
+    expect(await gw.deps.sessions.list(ALICE_ID)).toHaveLength(1);
+  });
+
+  it('a session the ACL no longer admits, or a cookie of no session: GET /_/auth/login → /_/signin as signed out', async () => {
+    await start();
+    const jar = new Map<string, string>();
+    expect((await gw.passwordSignIn('bob', BOB_PW, { jar })).res.status).toBe(200);
+    gw.editAcl(ACL.replace(/  - login: bob\n.*\n.*\n/, ''));
+    await gw.deps.acl.reload();
+    const bob = (await gw.deps.users.byLogin('bob'))!;
+    expect(gw.deps.acl.decide({ id: bob.id, login: bob.login }).allowed).toBe(false);
+    expect(await gw.deps.sessions.list(bob.id)).toHaveLength(1); // no revocation sweep in this harness: the session is there
+    expect((await gw.get('/_/auth/login?return=%2Fbob%2F', { jar })).headers.get('location')).toBe('/_/signin?return=%2Fbob%2F');
+    expect((await gw.get('/_/auth/login', { jar: new Map([['hlg_session', 'x'.repeat(43)]]) })).headers.get('location')).toBe('/_/signin');
+  });
+
   it('with auth: github there is no password route (404)', async () => {
     gw = await startAuthGateway({ aclText: 'version: 1\nusers: []\n', users: [] });
     expect((await gw.passwordSignIn('alice', ALICE_PW)).res.status).toBe(404);

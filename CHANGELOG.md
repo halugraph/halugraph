@@ -4,6 +4,40 @@
 
 ### Follow-ups after the first deployment
 
+- **halugraph.com: the front page also when signed in; Sign in only signs in** (asked for: "halugraph.com should
+  display the homepage (with the sign in button) even when logged in. Sign in shouldn't display the installation
+  instructions, only the sign in. Sign in should redirect to your account if signed on."). Spec §13.2, §13.3 (*Already
+  signed in*, Password sign-in), §13.11, §13.14 (What is public, The landing page, The sign-in page, Downloads), §14.8,
+  §14.10; docs/user *cloud* (Signing in, Password sign-in); the runbook's manual checklist.
+  - **`/`** answers the landing page to everyone — signed out, signed in, a session the ACL no longer admits, a forged
+    cookie —, never a redirect (it was a 302 to `/<login>/` for a signed-in browser). It is answered before the session
+    is read, like the public files: the same bytes for every visitor, `no-store` as before. Visiting only `/` no longer
+    counts as session activity (the 72-hour idle expiry); the dashboard and project pages still do.
+  - **`/_/signin`** (`auth: password`) shows only the sign-in card, with Login focused again: no downloads card, no
+    *or*, and no `#hlg-downloads` data block (the landing page and `/_/download` keep the downloads; the dashboard and
+    admin pages keep the block, for the Workspace card's *Run halugraph on your computer*). `Downloads.tsx` keeps only
+    `readDownloadsBlock` and `DOWNLOAD_LINK_TEXT`; `DownloadsCard` is gone.
+  - **Sign in at a signed-in browser** (a session whose user the ACL admits) goes to the account: 302 with `no-store`,
+    `no-referrer` and nosniff, no audit line, before the rate limit.
+    - `auth: password`: `GET` / `HEAD` `/_/auth/login` and `/_/signin` → `signedInLocation(return)` (new in
+      `loginRecords.ts`: the validated return, `/` → `/<login>/` — where a completed sign-in goes; the password route
+      uses it too).
+    - `auth: github`: only no return, an empty one or `/` (the landing page's button, the refusal pages' *Sign in
+      again*) → `/<login>/`, without a login record, cookie or GitHub round trip. Any other return still starts the
+      GitHub login, because the dashboard's one-click re-authorization (a fresh GitHub token after 8 hours) is a
+      sign-in link that names its return.
+    - The GitHub callback answers its login record's return as kept (validated once, at the start: `safeReturnPath`
+      limits its input, not its output — a review found a second pass would drop a long non-ASCII return).
+    - Another person at a signed-in browser signs out first.
+  - Tests: `server.test.ts` (the landing page for everyone, its bytes and headers signed in, no session read; the
+    sign-in page without the block; `/_/signin` signed in → the account, open-redirect returns, a removed user),
+    `routes.test.ts` / `passwordRoutes.test.ts` / `loginRecords.test.ts` (both modes, the re-authorization returns,
+    no login token taken, the callback's long return), `integration/login.test.ts` / `password.test.ts`,
+    `SignInPage.test.tsx`, `Downloads.test.tsx`, the docs tests; e2e `cloud-login` / `cloud-password` (the landing page
+    signs in, stays the landing page signed in, Sign in → the dashboard) and `cloud-downloads`; the e2e helper
+    `cloud.signIn` now fails at once at an already-signed-in browser ("sign out first") instead of timing out.
+    `scripts/screenshots-cloud.mjs`: the sign-in scene runs with downloads and fails if they appear.
+
 - **Featured works on halugraph.cc** (asked for: "proceed with featured" — administrators pin published works to the
   publish domain's apex, the owner's answers of 2026-10-09 in the design; "keep approval after republish"). Spec
   §13.16 (new), §13.3, §13.10, §13.12, §13.13, §13.14, Appendix A; DEPLOY.md, the runbook, docs/user *cloud*.

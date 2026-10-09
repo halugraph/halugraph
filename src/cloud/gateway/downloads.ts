@@ -15,7 +15,7 @@
  * or with `insecure_dev` — a bundled production gateway trusts `RELEASE_KEYS` alone. `defaultDownloadsDir`:
  * `<app>/dist/downloads` from the bundle (ornio: the release's own folder), none from the sources.
  *
- * The pages' views (`downloadsView`: the landing page, `/_/download`; `downloadsBlock`: the password sign-in page's
+ * The pages' views (`downloadsView`: the landing page, `/_/download`; `downloadsBlock`: the dashboard and admin pages'
  * data block) and `halugraph-cloud downloads --check <dir> [--release <R>]` (`runDownloads`, which `release.sh` runs
  * from the candidate release before anything is switched) use the same reader.
  */
@@ -216,7 +216,7 @@ export function downloadsView(d: Downloads, publicUrl: string, macosPreview: boo
   };
 }
 
-/** The password sign-in page's data block (spec §13.14 The sign-in page): the spec's keys, in its order. */
+/** The dashboard and admin pages' data block (spec §13.14 The sign-in page): the spec's keys, in its order. */
 export function downloadsBlock(d: Downloads, publicUrl: string, macosPreview: boolean = MACOS_PREVIEW): DownloadsBlock {
   const setup = d.files.find((f) => f.kind === 'windows-setup')!;
   return { windows: { href: setup.path, size: setup.size }, installSh: `${originOf(publicUrl)}${INSTALL_SH_PATH}`, all: DOWNLOAD_PAGE_PATH, macosPreview };

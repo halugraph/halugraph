@@ -33,16 +33,34 @@ describe.skipIf(skip)('login and the ACL — cloud mode is Linux-only (spec §13
     expect(descendantProcesses().filter((p) => /halugraph-cloud|halugraph\.js|http-backend/.test(p.args))).toEqual([]);
   }, 60_000);
 
-  it('signs in through GitHub: a session cookie, /_/api/me, and / redirects to the dashboard', async () => {
+  it('signs in through GitHub: a session cookie, /_/api/me; signed in, / stays the landing page and its Sign in goes to the dashboard', async () => {
     const alice = await h.signIn('alice');
     expect(alice.cookie).toMatch(/^hlg_session=[A-Za-z0-9_-]{43}$/);
     const me = await alice.get('/_/api/me');
     expect(me.status).toBe(200);
     expect(me.headers['cache-control']).toBe('no-store');
     expect(me.json()).toMatchObject({ user: { id: 1001, login: 'alice', name: 'Alice', role: 'admin' }, githubAuthorized: true, projects: [] });
-    const root = await alice.request({ path: '/', headers: { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' } });
-    expect(root.status).toBe(302);
-    expect(root.headers.location).toBe('/alice/');
+    const navigate = { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    // the landing page, signed in too: the same page as signed out (spec §13.14)
+    const root = await alice.request({ path: '/', headers: navigate });
+    expect(root.status).toBe(200);
+    expect(root.text).toContain('href="/_/auth/login?return=%2F"');
+    expect(root.text).toBe((await h.request({ path: '/', headers: navigate })).text);
+    // its Sign in (and a sign-in without a return): the dashboard, GET and HEAD, no GitHub round trip, no audit line
+    const before = (await h.gateway.deps.audit.read(undefined, 500)).entries.length;
+    for (const method of ['GET', 'HEAD'])
+      for (const p of ['/_/auth/login?return=%2F', '/_/auth/login']) {
+        const r = await alice.request({ method, path: p, headers: navigate });
+        expect([method, p, r.status, r.headers.location]).toEqual([method, p, 302, '/alice/']);
+        expect(r.headers['set-cookie'] ?? [], p).toEqual([]);
+        expect(r.headers['cache-control'], p).toBe('no-store');
+        expect(r.headers['referrer-policy'], p).toBe('no-referrer');
+      }
+    expect((await h.gateway.deps.audit.read(undefined, 500)).entries.length).toBe(before);
+    // the dashboard's one-click re-authorization names its return: GitHub, as before
+    const reauth = await alice.request({ path: `/_/auth/login?return=${encodeURIComponent('/alice/?target=synth')}`, headers: navigate });
+    expect(reauth.status).toBe(302);
+    expect(String(reauth.headers.location)).toMatch(/\/login\/oauth\/authorize\?/);
   });
 
   it('refuses a GitHub account the ACL does not list, without a session', async () => {

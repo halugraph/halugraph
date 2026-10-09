@@ -27,6 +27,10 @@ Everything in the other pages of this guide works here too. This page is about w
 * Open `https://halugraph.com`: the page says what halugraph is and shows a picture of the editor. Choose
   **Sign in with GitHub** there. GitHub asks once whether halugraph may know who you are; then you land on your
   dashboard.
+* The front page stays the front page when you are signed in — `https://halugraph.com` never jumps to your dashboard.
+  **Sign in with GitHub** there then takes you straight to your dashboard (`https://halugraph.com/<your login>/`),
+  without asking GitHub again. Someone else at a browser where you are signed in chooses **Sign out** on your
+  dashboard first.
 * The same page starts with **Run it on your computer**: **Download for Windows**, and the one line to paste into a
   terminal on macOS (a preview there) and Linux — halugraph on your own computer, without halugraph.com
   ([Download](getting-started.md#download)). Then comes *or*, then the sign-in link. **All downloads and
@@ -59,11 +63,13 @@ Some halugraph sites — a demo, a workshop, a trial on a small server — are n
 person who runs one gives you a login and a password instead.
 
 * Open the site — its front page says what halugraph is — and choose **Sign in**. The page *Sign in to
-  halugraph* asks for your **Login** and **Password** (when the site offers halugraph for your own computer, the
-  page shows **Run it on your computer** first, then *or*, then the form); press **Sign in** and you land on your dashboard (or
-  back on the page you came from). It names the only address that ever asks for your password — *halugraph
-  asks for your password only on <the site's address>.* — so a published site (which anyone can make look
-  like anything, [Publishing](#publishing)) cannot pass for it.
+  halugraph* asks for your **Login** and **Password** — nothing else (halugraph for your own computer is on the front
+  page); press **Sign in** and you land on your dashboard (or back on the page you came from). The sign-in page names
+  the only address that ever asks for your password — *halugraph asks for your password only on <the site's
+  address>.* — so a published site (which anyone can make look like anything, [Publishing](#publishing)) cannot pass
+  for it.
+* When you are already signed in, **Sign in** on the front page takes you straight to your dashboard, without the
+  form.
 * A typo says *Wrong login or password* — the same words whether the login or the password was wrong.
   After 10 failed attempts at your login from one network (a home, an office, a workshop room) within
   10 minutes, that network cannot try your login for a while (others still can); after 100 failed

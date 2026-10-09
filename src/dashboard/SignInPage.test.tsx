@@ -3,7 +3,7 @@
  * password, **Sign in** → `POST /_/auth/password`; then where the gateway says (a same-site path only). Errors:
  * 401 "Wrong login or password", 429 / 503 with when to try again, 503 `cloud-acl-invalid` with the gateway's hint.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { PasswordSignInResponse } from '../shared/cloudApi';
 import { DOWNLOADS_BLOCK_ID, DOWNLOADS_TEXT } from '../shared/desktop';
@@ -141,63 +141,33 @@ describe('SignInPage', () => {
   });
 });
 
-describe('(installers) SignInPage with the downloads (spec §13.14 The sign-in page)', () => {
+describe('(installers) SignInPage shows only the sign-in, also where the release has downloads (spec §13.14 The sign-in page)', () => {
   const BLOCK = { windows: { href: '/_/dl/0123456789abcdef/halugraph-0.7.0-abc1234-windows-setup.exe', size: 3_412_345 }, installSh: 'https://halugraph.com/install.sh', all: '/_/download', macosPreview: true };
   const addBlock = (text: string) => document.head.insertAdjacentHTML('beforeend', `<script type="application/json" id="${DOWNLOADS_BLOCK_ID}">${text}</script>`);
   afterEach(() => document.getElementById(DOWNLOADS_BLOCK_ID)?.remove());
-  const before = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
-  it('with #hlg-downloads: the downloads card, the "or" divider, then the sign-in card — in the first render', () => {
-    addBlock(JSON.stringify(BLOCK));
-    renderSignIn(makeFakeCloud());
-    const downloads = screen.getByRole('heading', { name: DOWNLOADS_TEXT.heading });
-    const or = screen.getByRole('separator');
-    expect(or).toHaveTextContent(/^or$/);
-    const signIn = screen.getByRole('heading', { name: SIGN_IN_TEXT.title });
-    expect(before(downloads, or)).toBe(true);
-    expect(before(or, signIn)).toBe(true);
-    expect(before(or, signInButton())).toBe(true);
-    expect(screen.getByRole('link', { name: DOWNLOADS_TEXT.windowsButton })).toHaveAttribute('href', BLOCK.windows.href);
+  it('with or without a #hlg-downloads block on the page: no downloads, no "or" divider — the sign-in card alone, Login focused', () => {
+    for (const text of [null, JSON.stringify(BLOCK)]) {
+      if (text !== null) addBlock(text);
+      const { unmount } = render(<DashboardApp env={makeTestEnv(makeFakeCloud(), { location: { pathname: '/_/signin', search: '', host: 'halugraph.com' } })} theme="dark" />);
+      const what = text === null ? 'no block' : 'a block';
+      expect(screen.queryByText(DOWNLOADS_TEXT.heading), what).toBeNull();
+      expect(screen.queryByTestId('downloads'), what).toBeNull();
+      expect(screen.queryByRole('link', { name: DOWNLOADS_TEXT.windowsButton }), what).toBeNull();
+      expect(screen.queryByRole('separator'), what).toBeNull();
+      expect(screen.getByRole('heading', { name: SIGN_IN_TEXT.title })).toBeInTheDocument();
+      // the page opens on the form: Login is focused, as before the downloads existed
+      expect(loginBox(), what).toHaveFocus();
+      unmount();
+      document.getElementById(DOWNLOADS_BLOCK_ID)?.remove();
+    }
   });
 
-  it('the page opens at its top: with the downloads above the form, the Login field is not focused (focusing it would scroll the downloads away); without them it is', () => {
-    addBlock(JSON.stringify(BLOCK));
-    const first = renderSignIn(makeFakeCloud());
-    expect(loginBox()).not.toHaveFocus();
-    expect(first).toBeTruthy();
-    cleanup();
-    document.getElementById(DOWNLOADS_BLOCK_ID)?.remove();
-    renderSignIn(makeFakeCloud());
-    expect(loginBox()).toHaveFocus();
-  });
-
-  it('still exactly one element named "Sign in": the button (the e2e tests click it by name)', () => {
+  it('exactly one element named "Sign in": the button (the e2e tests click it by name)', () => {
     addBlock(JSON.stringify(BLOCK));
     renderSignIn(makeFakeCloud());
     expect(screen.getAllByRole('button', { name: /sign in/i })).toHaveLength(1);
     expect(screen.queryAllByRole('link', { name: /sign in/i })).toEqual([]);
     expect(signInButton()).toBeInTheDocument();
-  });
-
-  it('signing in still works with the downloads on the page', async () => {
-    addBlock(JSON.stringify(BLOCK));
-    const fake = makeFakeCloud();
-    const user = userEvent.setup();
-    const env = renderSignIn(fake);
-    await user.type(loginBox(), 'alice');
-    await user.type(passwordBox(), 'alice-demo{Enter}');
-    await waitFor(() => expect(env.navigated).toEqual(['/alice/my-synth/']));
-  });
-
-  it('without the block, or with one that does not parse: the page as before — no downloads, no divider', () => {
-    for (const text of [null, 'not json', JSON.stringify({ ...BLOCK, all: 'https://evil.example/' })]) {
-      if (text !== null) addBlock(text);
-      const { unmount } = render(<DashboardApp env={makeTestEnv(makeFakeCloud(), { location: { pathname: '/_/signin', search: '', host: 'halugraph.com' } })} theme="dark" />);
-      expect(screen.queryByText(DOWNLOADS_TEXT.heading), String(text)).toBeNull();
-      expect(screen.queryByRole('separator'), String(text)).toBeNull();
-      expect(screen.getByRole('heading', { name: SIGN_IN_TEXT.title })).toBeInTheDocument();
-      unmount();
-      document.getElementById(DOWNLOADS_BLOCK_ID)?.remove();
-    }
   });
 });

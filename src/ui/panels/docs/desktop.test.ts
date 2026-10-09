@@ -173,8 +173,9 @@ describe('docs/user on the desktop packages (spec §14)', () => {
     expect(fs.readFileSync(path.join(REPO, 'README.md'), 'utf8')).not.toMatch(/openssl pkeyutl|fingerprint/i);
   });
 
-  it('cloud: the sign-in page\'s downloads and the dashboard\'s link, in their own words', () => {
+  it('cloud: the landing page\'s downloads and the dashboard\'s link, in their own words; the sign-in page shows only the sign-in', () => {
     const cloud = plain(md('cloud').markdown);
+    expect(plain(section(md('cloud').markdown, /^Password sign-in \(demos\)$/))).not.toContain(DOWNLOADS_TEXT.heading);
     expect(cloud).toContain(DOWNLOADS_TEXT.heading);
     expect(cloud).toContain(DOWNLOAD_LINK_TEXT);
     expect(cloud).toContain(SIGN_IN_TEXT.title);

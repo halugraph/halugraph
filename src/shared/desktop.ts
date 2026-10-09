@@ -216,7 +216,7 @@ export function oneLinerPieces(url: string): string[] {
 
 /**
  * `DOWNLOADS_TEXT.needs` (spec §13.14) cut into text and links: each dependency's name, in the table's order, linked
- * to its official page ("get it"). The landing page and the sign-in page use it. Throws when a name is missing.
+ * to its official page ("get it"). The landing page and `/_/download` use it. Throws when a name is missing.
  */
 export function needsSegments(text: string = DOWNLOADS_TEXT.needs): NeedsSegment[] {
   const out: NeedsSegment[] = [];
@@ -340,7 +340,7 @@ export const DESKTOP_TEXT = {
 
 export type DesktopTextKey = keyof typeof DESKTOP_TEXT;
 
-/** The words of the downloads on halugraph.com (spec §13.14 Downloads): landing page, `/_/download`, sign-in page. */
+/** The words of the downloads on halugraph.com (spec §13.14 Downloads): the landing page and `/_/download`. */
 export const DOWNLOADS_TEXT = {
   heading: 'Run it on your computer',
   windowsButton: 'Download for Windows',
@@ -1113,10 +1113,13 @@ export function formatSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** The id of the sign-in page's data block (spec §13.14 The sign-in page). */
+/** The id of the dashboard pages' data block (spec §13.14 The sign-in page: the dashboard and admin pages carry it). */
 export const DOWNLOADS_BLOCK_ID = 'hlg-downloads';
 
-/** The sign-in page's data block: what the password sign-in page shows of the downloads. */
+/**
+ * The dashboard pages' data block: the release's downloads as the gateway announces them (the Workspace card links
+ * `/_/download` only while it is there). The sign-in page has none.
+ */
 export interface DownloadsBlock {
   windows: { href: string; size: number };
   installSh: string;

@@ -37,8 +37,9 @@
  *   *(installers, spec §13.14 Downloads)* The mock also serves the gateway's own pages from src/cloud/gateway/pages.ts
  *   under their headers: the landing page `/` (scenes `landing`: without downloads, as today; `landing-downloads`:
  *   with them) and `/_/download` (`download-page`); the variants `downloads` / `password-downloads` put the gateway's
- *   `#hlg-downloads` data block into the dashboard template (`signin-downloads`: the password sign-in page with the
- *   downloads card; `dashboard-downloads`: the Workspace card's "Run halugraph on your computer").
+ *   `#hlg-downloads` data block into the dashboard and admin pages, never into `/_/signin`, as the gateway does
+ *   (`dashboard-downloads`: the Workspace card's "Run halugraph on your computer"; `signin`: the password sign-in page
+ *   of a release with downloads — the form alone).
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -60,7 +61,7 @@ register();
 const span = (p) => `\u2068${p}\u2069`;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { inlineScriptHashes, pageCsp, uiPageHeaders } = await import(join(REPO, 'src', 'cloud', 'gateway', 'csp.ts'));
-// (installers) the gateway's landing page, /_/download and the sign-in page's data block (spec §13.14 Downloads)
+// (installers) the gateway's landing page, /_/download and the dashboard pages' data block (spec §13.14 Downloads)
 const { downloadsPage, landingPage } = await import(join(REPO, 'src', 'cloud', 'gateway', 'pages.ts'));
 const { downloadsDataBlock } = await import(join(REPO, 'src', 'cloud', 'gateway', 'site.ts'));
 const { injectAfterCharset } = await import(join(REPO, 'src', 'cloud', 'gateway', 'uiStatic.ts'));
@@ -464,11 +465,12 @@ function startMock(dashDir) {
         }
       });
     });
-  const page = (res) => {
+  const page = (res, path) => {
     const publicUrl = `http://hlg.localhost:${port}`;
     const raw = readFileSync(join(dashDir, 'index.html'), 'utf8');
-    // (installers) the gateway's data block, as it adds it to the dashboard template's pages when downloads exist
-    const html = state.downloads ? injectAfterCharset(raw, downloadsDataBlock(dlBlock(publicUrl))) : raw;
+    // (installers) the gateway's data block, as it adds it to the dashboard and admin pages when downloads exist — never
+    // to the sign-in page, which shows only the sign-in (spec §13.14 The sign-in page)
+    const html = state.downloads && path !== '/_/signin' ? injectAfterCharset(raw, downloadsDataBlock(dlBlock(publicUrl))) : raw;
     // the gateway allows the template's inline script (the theme painter) by its hash, as here
     const csp = pageCsp({ publicUrl, previewDomain: 'hlgpv.localhost', previewPort: port, scriptPath: '/_/dash/', scriptHashes: inlineScriptHashes(html) });
     res.writeHead(200, { ...uiPageHeaders({ publicUrl }, csp), 'content-type': 'text/html; charset=utf-8' });
@@ -773,7 +775,7 @@ function startMock(dashDir) {
         res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'cache-control': 'public, max-age=31536000, immutable' });
         return res.end(readFileSync(file));
       }
-      if (path === '/alice/' || path === '/_/admin/' || path === '/_/signin') return page(res);
+      if (path === '/alice/' || path === '/_/admin/' || path === '/_/signin') return page(res, path);
       // (installers) the gateway's own public pages, rendered by pages.ts under their own headers
       const publicUrl = `http://hlg.localhost:${port}`;
       const ctx = { publicUrl, auth: state.me.auth === 'password' ? 'password' : 'github', version: DL_RELEASE, og: null, downloads: state.downloads ? dlView(publicUrl) : null };
@@ -1158,24 +1160,16 @@ const SCENES = [
   ['landing-downloads', 'downloads', '/', async (p, shot) => shot({ fullPage: true })],
   ['landing-downloads-password', 'password-downloads', '/', async (p, shot) => shot({ fullPage: true })],
   ['download-page', 'downloads', '/_/download', async (p, shot) => shot({ fullPage: true })],
-  [
-    'signin-downloads',
-    'password-downloads',
-    '/_/signin?return=%2Falice%2F',
-    async (p, shot) => {
-      await p.getByRole('heading', { name: 'Sign in to halugraph' }).waitFor();
-      await p.getByTestId('downloads').waitFor();
-      await shot({ fullPage: true });
-    },
-  ],
   ['dashboard-downloads', 'downloads', '/alice/', async (p, shot) => shot({ fullPage: true })],
-  // (auth: password, spec §13.3) the sign-in page and the dashboard without GitHub
+  // (auth: password, spec §13.3) the sign-in page and the dashboard without GitHub; the sign-in page of a release with
+  // downloads (spec §13.14): only the sign-in — the downloads are the landing page's
   [
     'signin',
-    'default',
+    'password-downloads',
     '/_/signin?return=%2Falice%2Fneon-synth%2F',
     async (p, shot) => {
       await p.getByRole('heading', { name: 'Sign in to halugraph' }).waitFor();
+      if ((await p.getByTestId('downloads').count()) !== 0 || (await p.locator('#hlg-downloads').count()) !== 0) throw new Error('the sign-in page shows downloads');
       await shot();
       await p.getByRole('textbox', { name: 'Login' }).fill('alice');
       await p.getByLabel('Password').fill('alice-demo');

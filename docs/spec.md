@@ -5907,10 +5907,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
 | URL | what |
 |---|---|
-| `https://halugraph.com/` | landing page (what halugraph is, the editor screenshot, one sign-in link; indexable, §13.14); signed in → 302 `/<login>/` |
-| `GET /_/auth/login?return=<path>` | starts the GitHub login (§13.3) |
+| `https://halugraph.com/` | landing page (what halugraph is, the editor screenshot, one sign-in link; indexable, §13.14) — the same page for everyone, signed in or not, never a redirect |
+| `GET /_/auth/login?return=<path>` | starts the GitHub login (§13.3); already signed in, with no return or return `/` (the landing page's link) → 302 `/<login>/`. *(`auth: password`)* 302 `/_/signin[?return=]`; already signed in → 302 to the account for any return (§13.3 Password sign-in) |
 | `GET /_/auth/callback` | the GitHub callback |
-| `GET /_/signin?return=<path>` | *(`auth: password`)* the sign-in page (the dashboard build) |
+| `GET /_/signin?return=<path>` | *(`auth: password`)* the sign-in page (the dashboard build); signed in → 302 to the account (§13.3) |
 | `POST /_/auth/password` | *(`auth: password`)* JSON `{login, password, return?}` → a new session (§13.3 Password sign-in) |
 | `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
 | `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only. *(M7, zip)* Two answers are not JSON: `GET /_/api/downloads/<token>` answers a `.zip`, and `PUT /_/api/operations/<id>/upload` takes one (§13.15) |
@@ -5967,9 +5967,19 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   * permissions: Repository → **Contents: read and write**, Metadata: read. No organization or account
     permissions. "Any account" may install it.
 * **Login flow.**
+  * **Already signed in.** `GET /_/auth/login` from a browser whose session's user the ACL admits (the decision every
+    request makes), with no `return` (an empty one counts as none; the refusal pages' **Sign in again**) or `return`
+    exactly `/` (the landing page's **Sign in** sends `return=%2F`), answers 302 `/<login>/` — before the rate limit
+    (no login starts), with no login record, no cookie and no audit line (nothing is signed in), `Cache-Control:
+    no-store`, `Referrer-Policy: no-referrer` and `nosniff`. Any other `return` — even one the rule below turns into
+    `/` — starts the GitHub login as below: the one-click re-authorization (the dashboard's `authorizeUrl`, the project
+    page's `authorizeUrl`, the 409 `auth-required` hints) always names its return. A
+    session the ACL no longer admits, or no session, signs in as a signed-out browser does. The redirect needs a valid
+    session, so a signed-out flood cannot reach it; it costs one session read, which every request makes anyway.
   * `GET /_/auth/login[?return=<path>]` creates a login record: `state` (32 random bytes), a PKCE
     `code_verifier` (64 random bytes, `S256`), `return` (only a path starting with `/`, not `//` or `/\`, no
-    control characters; else `/`), expiry 10 minutes. It sets `__Host-halugraph-login=<record id>; Secure;
+    control characters; else `/`; checked once, here — the callback sends the browser to it as kept, `/` →
+    `/<login>/`), expiry 10 minutes. It sets `__Host-halugraph-login=<record id>; Secure;
     HttpOnly; SameSite=Lax; Path=/; Max-Age=600` and redirects to
     `<github.web_url>/login/oauth/authorize?client_id=…&redirect_uri=…&state=…&code_challenge=…&code_challenge_method=S256&allow_signup=false`.
     `redirect_uri` is a constant derived from `public_url`, never from a request header.
@@ -6075,6 +6085,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `cloud-login-rebound` (the login belongs to a GitHub profile); 503 `cloud-profile-damaged`, 503
     `cloud-store-full`; 503 "Sign-in is unavailable" when `login-succeeded` cannot be audited (the session is
     ended again). The dashboard shows a 401 always as "Wrong login or password".
+    **Already signed in** (a session whose user the ACL admits): `GET /_/auth/login[?return=<path>]` and
+    `GET /_/signin[?return=<path>]` (GET and HEAD) answer 302 to the validated `return`, `/` → `/<login>/` — exactly
+    where a completed sign-in goes (`signedInLocation`) — with `Cache-Control: no-store`, `Referrer-Policy:
+    no-referrer` and `nosniff`; no audit line, no rate-limit token. A session the ACL no longer admits, or none, gets
+    the sign-in as above (the sign-in page shows only the form, §13.14 The sign-in page).
   * **Limits.** Every attempt takes a token from the login limits of §13.3 per address and network (refused:
     429, not audited); a successful sign-in gives them back, so a workshop behind one address is not locked
     out by its own sign-ins. Failed attempts are limited per login *and* network (10 per 10 min per login from
@@ -6146,7 +6161,9 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 * **Refusals** are pages with these statuses: `cloud-login-state` 400; `cloud-acl-denied`,
   `cloud-acl-id-mismatch` and `cloud-login-rebound` 403; `cloud-acl-invalid`, `cloud-profile-damaged` and `cloud-store-full` 503;
   rate limited 429; GitHub's `error` parameter 403 ("Sign-in cancelled"); a GitHub failure 502. A login from a browser that holds another user's session ends that
-  session first.
+  session first (a session the ACL no longer admits, a sign-in link that names its return, a sign-in form loaded
+  before). **Sign in** at a browser that is signed in leads to that account, so another person at a shared browser
+  signs out first (**Sign out** on the dashboard).
 * **Sessions.**
   * Cookie `__Host-halugraph=<id>; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute_days>`; `id` = 32
     random bytes, base64url. Over plain http (development only) the names are `hlg_session` and `hlg_login`, without
@@ -8448,7 +8465,8 @@ in `deploy/ornio/`.
   * **gateway in process:** the public files (robots.txt, sitemap.xml, the icons, and the og route with its
     content-addressed name, its 302 and its headers); the default `X-Robots-Tag` on every private answer of the
     public host, and its absence on the public ones and on other hosts; the landing page's tags in both auth modes,
-    with and without a 2× picture; the password-mode sign-in page's injected tags under an unchanged CSP; preview
+    with and without a 2× picture; the landing page the same for every visitor, signed in or not, with no session
+    read; the password-mode sign-in page's injected tags under an unchanged CSP, and no downloads block in it; preview
     robots.txt for an unknown and an asleep id, with no store read; `robotsVerdict` against RFC 9309's examples and
     merged Cloudflare-style groups; the icons against the mark (`siteIcon.test.ts`); the dashboard's theme script in
     jsdom (`src/dashboard/indexHtml.test.ts`: each stored value, none, and a storage that throws);
@@ -8661,7 +8679,8 @@ in `deploy/ornio/`.
 gateway (`process` backend) on `http://hlg.localhost:<port>`, previews on `http://<id>.hlgpv.localhost:<port>` (a
 different site, like production; Chromium resolves `*.localhost` to loopback);
 `startCloud({ previewSameSite: true })` puts previews on `<id>.hlg.localhost` (same site, like ornio), as
-`startCloudHarness({ previewSameSite: true })` does. Specs: `cloud-login`, `cloud-isolation` (two browser
+`startCloudHarness({ previewSameSite: true })` does. Specs: `cloud-login` (signed in, `/` stays the landing page and
+its **Sign in** opens the dashboard without GitHub), `cloud-isolation` (two browser
 contexts), `cloud-project` (create; the UI under its base path and the hosted CSP with no violation; edit and save;
 layouts kept apart per project; attachments; a terminal; the launcher with the fake Claude; a compile over MCP with
 the fake agent; the preview on its own origin, which cannot navigate the top window), `cloud-push` (bind a target →
@@ -8720,7 +8739,8 @@ repository on the machine the user names (§13.8 password mode). In both modes N
 `startCloud({templates})`) — the real one on GitHub is configured on ornio. A data folder first used with the other
 kind is refused. The harness (`startCloudHarness({auth: 'password'})`: hashes at N = 2^14, sign-in through `/_/signin`)
 and e2e (`startCloud({auth: 'password'})`, `e2e/cloud/cloud-password.spec.ts`: the same 401 for a wrong
-password and an unknown login, a new password without a restart, the dashboard without GitHub and 409
+password and an unknown login; signed in, `/` stays the landing page, its **Sign in** and `/_/signin` open the
+dashboard without the form; a new password without a restart, the dashboard without GitHub and 409
 `not-available`, Push in the workspace to a bare repository) cover password mode; `scripts/deploy-blocks.test.ts`
 has an opt-in `HALUGRAPH_TEST_SYSTEMD_USER=1` that runs the drop-ins under the user's systemd manager.
 
@@ -9877,19 +9897,23 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 
 | path (public host) | answer | `X-Robots-Tag` | `Cache-Control` |
 |---|---|---|---|
-| `GET /` signed out, or with a session the ACL no longer admits | the landing page, 200 | none (indexable) | `no-store` |
+| `GET /`, signed in or not | the landing page, 200 | none (indexable) | `no-store` |
 | `GET /robots.txt` | text, below | `noindex, nofollow` | `public, max-age=3600` |
 | `GET /sitemap.xml` | XML, below | `noindex, nofollow` | `public, max-age=3600` |
 | `GET /favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png` | the halugraph mark | none | `public, max-age=86400` |
 | `GET /_/og/editor-<16 hex>.png` | an editor screenshot of this release | none | `public, max-age=31536000, immutable` |
-| `GET /_/signin` (`auth: password` only) | the sign-in page with share tags, not indexable | `noindex, nofollow` | `no-store` |
+| `GET /_/signin` (`auth: password` only) | signed out: the sign-in page with share tags, not indexable; signed in: 302 to the account (§13.3 Password sign-in, Already signed in) | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /_/download` | the downloads page: every file of `<D>`, size, SHA-256, what halugraph needs, updates, uninstall, what the checksums protect | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /install.sh` | the release's install script (§14.4), `text/plain; charset=utf-8` | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /_/dl/latest.json`, `/_/dl/latest.json.sig` | the manifest and its signature (§14.7, §14.8) | `noindex, nofollow` | `no-store` |
 | *(installers)* `GET /_/dl/<16 hex>/<name>` | a package of `<D>`, `content-disposition: attachment` | `noindex, nofollow` | `public, max-age=31536000, immutable` |
 
-* These answers accept GET and HEAD only, and ignore the query string.
-* `/` with an admitted session still answers 302 `/<login>/`, as before.
+* These answers accept GET and HEAD only, and ignore the query string — except `/_/signin` at a signed-in browser,
+  whose 302 follows its `return` (the validated path, `/` → `/<login>/`).
+* `/` answers the landing page to everyone — signed out, signed in, or with a session the ACL no longer admits — and
+  never redirects. It is the same bytes for every visitor (it never depends on the session, which is not even read for
+  it: like the public files, it is answered before the session lookup), so its headers need nothing per visitor. Its
+  **Sign in** takes a signed-in browser to the account (§13.3 Already signed in).
 * *(installers)* `/_/download` answers the same signed in or out. Any other path under `/_/dl/` (an older release's
   file, an unknown name) answers 302 `/_/download` with `no-store`, `x-robots-tag: noindex, nofollow` and `nosniff`;
   without downloads installed, `/_/download`,
@@ -9899,6 +9923,9 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 #### The landing page
 
 **What it is.**
+* `GET /` for **everyone**: signed out, signed in, or with a session the ACL no longer admits — the same bytes, never a
+  redirect to the dashboard (the gateway answers it before it reads the session). A signed-in user reaches the
+  dashboard through the page's **Sign in** (§13.3 Already signed in) or at `/<login>/`.
 * Server-rendered by `pages.ts` (`landingPage`) with **no JavaScript**. Its only `<script>` is the JSON-LD data
   block, which a browser never runs.
 * No web fonts and no external resources. One inline `<style>`.
@@ -9935,15 +9962,17 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
          while `MACOS_PREVIEW` is true, until §14.10's Mac run has passed), `<code class="cmd">curl -fsSL
          <P>/install.sh | sh</code>` (`user-select: all`, so one click selects it; a `<wbr>` between the pieces of
          `oneLinerPieces` — after the scheme, and before `/install.sh` — so a narrow screen breaks the line only
-         there, never inside `install.sh`; the dashboard's card does the same), then `<span class="muted">`
+         there, never inside `install.sh`), then `<span class="muted">`
          with `macosNote` / `linuxNote`;
      * `<p class="needs">`: `needs`, each dependency name a link to its official page (§14.2; `needsSegments` in
-       `src/shared/desktop.ts`, which the sign-in page's downloads card uses too);
+       `src/shared/desktop.ts`, which `/_/download` uses too);
      * `<p class="all"><a href="/_/download">` with `allDownloads`.
   4. *(installers)* `<p class="or"><span>or</span></p>` (`or`), only with the downloads section — a line on both
      sides of the word, drawn in CSS.
   5. `<p class="cta">`: **the page's only sign-in link**,
      `<a class="button" href="/_/auth/login?return=%2F" rel="nofollow">…</a>`, then `<span class="muted">`.
+     The same link for everyone: at a browser that is already signed in it leads to the dashboard, `/<login>/`
+     (§13.3 Already signed in), with no GitHub round trip and no sign-in form.
      The e2e tests click it by its role and name, so a second sign-in link would make them ambiguous.
      *(installers)* No download link may be named "Sign in".
   6. The picture, only when one is installed:
@@ -10088,8 +10117,9 @@ not edit" header.
 
 #### The sign-in page (`auth: password`)
 
-`GET /_/signin` still serves the dashboard build under its page CSP (§13.6). The gateway rewrites the cached template
-**once**, for this route only:
+`GET /_/signin` still serves the dashboard build under its page CSP (§13.6) — to a browser that is not signed in; a
+signed-in one goes to the account (§13.3 Already signed in). The page shows **only the sign-in**: no downloads (the
+landing page and `/_/download` have them). The gateway rewrites the cached template **once**, for this route only:
 * `<title>` becomes `Sign in — halugraph`, the same title `SignInPage` sets, so the tab title never changes.
 * **Right after the template's `<meta charset>`** (so the charset stays in the first 1024 bytes), it adds
   `shareTags({…, page: 'signin'})`:
@@ -10100,24 +10130,25 @@ not edit" header.
   * `og:type`, `og:site_name`, `og:locale`, `og:title` = `Sign in to halugraph` (`SIGN_IN_TEXT.title`, kept equal by a
     test), `og:description`, `og:url` = `<P>/_/signin`, the `og:image*` tags
   * the `twitter:*` tags, with the same title.
-* *(installers)* With `<D>` installed, after the share tags, one data block
-  `<script type="application/json" id="hlg-downloads">{"windows":{"href":"/_/dl/<16 hex>/<name>","size":<bytes>},"installSh":"<P>/install.sh","all":"/_/download","macosPreview":true}</script>`
-  (`DownloadsBlock`, `DOWNLOADS_BLOCK_ID`; the page shape-checks it with `parseDownloadsBlock`), escaped like the
-  JSON-LD (`<`, `>`, `&`, U+2028, U+2029). `inlineScriptHashes` hashes every inline script without `src`, whatever
-  its `type`, and the sign-in page's hashes are computed after the injection, so the page CSP gains this block's
-  hash. That is harmless: a browser never runs a data block, and the hash allows only a script whose text is this
-  JSON, which is not valid script.
-* *(installers)* The dashboard and admin pages carry the same data block (right after their `<meta charset>`, no
-  share tags; their hashes, too, are the final page's): the dashboard's **Workspace** card then links **Run halugraph
-  on your computer** (`DOWNLOAD_LINK_TEXT`, `src/dashboard/AccountCards.tsx`) to `/_/download`. Without the block
-  there is no link, as `/_/download` is the 404 page then.
+* *(installers)* No data block: the sign-in page carries no `#hlg-downloads`, with `<D>` installed or not, so its
+  bytes and hashes are the same either way.
 * No canonical, no `color-scheme` tag, no icon link but the touch icon, and no JSON-LD.
-* Nothing scripted is added, so the inline-script hashes do not change (*(installers)* but for the data block
-  above).
+* Nothing scripted is added to the sign-in page, so its inline-script hashes stay the dashboard template's.
 * Without a `<meta charset>` in the template the tags go right after `<head …>`, and with neither at the start
   (`injectAfterCharset`; a charset in a comment, a script or an attribute value does not count); `replaceTitle`
   replaces the first `<title>` only. The page `<title>` is `SIGN_IN_PAGE_TITLE`
   of `server.ts`.
+
+*(installers)* **The dashboard and admin pages' data block** (never the sign-in page's): with `<D>` installed, the
+gateway adds one data block right after their `<meta charset>` (no share tags):
+`<script type="application/json" id="hlg-downloads">{"windows":{"href":"/_/dl/<16 hex>/<name>","size":<bytes>},"installSh":"<P>/install.sh","all":"/_/download","macosPreview":true}</script>`
+(`DownloadsBlock`, `DOWNLOADS_BLOCK_ID`; the page shape-checks it with `parseDownloadsBlock`), escaped like the
+JSON-LD (`<`, `>`, `&`, U+2028, U+2029). The dashboard's **Workspace** card then links **Run halugraph on your
+computer** (`DOWNLOAD_LINK_TEXT`, `src/dashboard/AccountCards.tsx`) to `/_/download`. Without the block there is no
+link, as `/_/download` is the 404 page then. `inlineScriptHashes` hashes every inline script without `src`, whatever
+its `type`, and these pages' hashes are computed after the injection, so their CSP gains this block's hash. That is
+harmless: a browser never runs a data block, and the hash allows only a script whose text is this JSON, which is not
+valid script.
 
 **No theme flash** (every dashboard page, the sign-in page included):
 * The dashboard's `index.html` gains one inline script of one line, like the project UI's (`src/ui/index.html`). It
@@ -10125,18 +10156,14 @@ not edit" header.
   one of those is stored: otherwise, and when storage throws, the stylesheet's `prefers-color-scheme` stays in charge
   (`src/dashboard/indexHtml.test.ts`).
 * The gateway already allows the template's inline scripts by hash (§13.6), so the policy stays as strict.
-* The form then mounts into the page. Nothing is shown and then hidden.
-  *(installers)* `SignInPage` reads `#hlg-downloads` at mount and, when it is there, renders in this order: the
-  downloads card (`src/dashboard/Downloads.tsx`: the landing page's texts and three platforms in the same fixed
-  order), a divider with `or`, then the sign-in card as before. Without the block the page is unchanged. Everything
-  renders in the first mount, so nothing appears afterwards. With the downloads shown, **Login** is not focused at
-  mount (focusing it would scroll the downloads out of view on a 1280 × 800 screen).
+* The form then mounts into the page. Nothing is shown and then hidden. `SignInPage` renders the sign-in card alone
+  (no downloads card, no `or` divider) and focuses **Login** at mount.
 
 **robots.txt** allows `/_/signin`, so that Twitterbot, which obeys robots.txt, can build a card for a shared sign-in
 link. The `noindex` keeps the page out of search results.
 
 With `auth: github` there is no sign-in page: `/_/signin` stays 404. The landing page's link leads through
-`/_/auth/login` to GitHub, and robots.txt disallows `/_/auth/`.
+`/_/auth/login` to GitHub (a browser already signed in: to the dashboard), and robots.txt disallows `/_/auth/`.
 
 #### Private answers
 
@@ -10598,7 +10625,8 @@ docker rm -f "$_og_container" >/dev/null 2>&1 || true
   no key and is logged (`gateway: HALUGRAPH_UPDATE_KEYS is not a list of base64 ed25519 public keys — ignored`).
 
 Otherwise the gateway logs `gateway: no downloads (<reason>)` and runs without them: the landing page has no
-downloads section and no "or" line, the sign-in page no data block, and the paths of "What is public" are the
+downloads section and no "or" line, the dashboard pages no data block (their Workspace card no link to
+`/_/download`), and the paths of "What is public" are the
 404 page. (`release.sh` runs the same check first, so this happens only outside releases, or in a release made
 with `--no-downloads`, §14.9.)
 
@@ -13470,7 +13498,7 @@ release `current` names:
 ### 14.8 Downloads on halugraph.com
 
 The gateway serves the files of §14.1 from the release that runs. §13.14 has the details: what is public, the
-landing page, the sign-in page and `doctor`. The manifest's format is this section's.
+landing page, `/_/download`, the dashboard's data block and `doctor`. The manifest's format is this section's.
 
 **`latest.json`** (`parseManifest`, `src/shared/desktop.ts`; at most 64 KiB):
 
@@ -13644,7 +13672,7 @@ is the real check.
 | where | what |
 |---|---|
 | Linux, `npm test` | `src/shared/desktop.test.ts`: §14.2 and the **Texts** tables of §14.4, §14.5, §14.7 and §13.14 Downloads parsed against the constants; `installPaths` for three platforms and their env variants; `parseManifest` with hostile inputs, unknown keys and kinds **ignored**, a duplicate kind refused, `seq` bounds, schema 2; `parseSignatureLine`; `keyIdOf`; `updateDue`; `isLoopbackHttpUrl`; the texts' placeholders. `src/server/desktop/*.test.ts`: picker and dialog command builders for all three platforms (pure, `platform` argument), the PowerShell script reading only `$env:HLG_*` with values holding `$(…)`, `'`, `"`, `;` and backticks (the script text is fixed, so it never contains them); the runner against fake programs (prints, cancels, "cannot open display", hangs, slow exit after printing — **asserted by order**: the answer is used before the fake exits, the fake waits on a file the test writes only after the answer); `classifyFolder` on temp folders (every row of §14.5 step 4: install folder, `<H>`, home with and without `.hlg`, root, a folder that holds home, `<H>` or the install folder, the user folders and their subfolders, a project and its sub-sub-folder, a `.hlg` above home ignored, a `.hlg` planted in a 1777 or world-writable parent ignored, `searchVerdict`, the Windows rule as pure paths, empty, ignorable entries, `.git` without and with a commit, non-empty; spaces and unicode); `insideInstallFolder`; the flow with fake dialogs (the loop, already running, errors, `--desktop <path>` classified like a picked folder: home and Documents refused, a non-empty folder asked); `shellEnv` with fake shells (noisy rc, a hang → killed at the **injected** limit, fish / nu / csh command forms) and the picker started **before** the shell finished; `deps` with fake PATHs (fake `node`, `git`, `python3`, Store-stub exit 9009, the macOS `xcode-select` guard); `update` against a local HTTP server with injected keys and URL (good, bad, unknown-key and missing signature; a redirect refused; a manifest of 64 KiB + 1 cut while streaming; SHA-256 mismatch; truncated; a lower `seq` (replay) kept out; equal; higher with the same release; the lock with a live and a dead pid; opt-outs; the 10-minute self-timeout with an injected clock; test overrides ignored in a `release` channel payload; cleanup with live instances with and without `app`, a version folder holding `.hlg` kept, a release-like folder halugraph did not make kept, nothing removed through a linked `<B>/versions`; a 404 for `latest.json` is nothing new; an uncaught exception during a run recorded as `failed` with the lock released; `install.json`'s `base` used for the stable files; a 16 MB download from a server that closes the connection after the body, in a child process); `unpack` with the real system `tar` (a link in the archive refused, caps); the idle stop with an injected clock and fake activity; the start page's routes, one-time token, cookie and guard; `cli.test.ts` (the no-path rules, `--desktop`, `--detach` spawns detached and exits, `check`, `update`, `uninstall` in a checkout, `stop --all` and `--app-under`, `startServer` refusing init inside an install folder and `<H>` and in a folder that holds them or home; a planted `.hlg` in a 1777 parent never adopted by a no-path start; `--desktop <Documents>` refused, then the picker; an installed Windows copy started from a terminal using its `halugraph.exe`). `packaging/windows.test.ts` reads `installer.nsi` for the rules no Windows run checks here: the reparse-point and identity checks before `RMDir /r`, the uninstall key's `DisplayName` / `InstallLocation`, the retried renames, the broken-`halugraph.exe` path (`Left in place`, no RunOnce), `installBaseRefused`. `bin/halugraph.js` (`scripts/bin-entry.test.ts`): compiled with esbuild for `node12.17` and for `esnext`, which must give the same output (any difference is newer syntax), no top-level `await`, no `?.` / `??` / class fields (it must load on Node 12.17+). `packaging/*.test.ts`: `install.sh` under dash and bash (busybox when present), with a temp `HOME` / `XDG_DATA_HOME`, a loopback HTTP server and fake `node` / `git` / `python3` / `xdg-user-dir` on the PATH: the layout, the symlink, the entry (`desktop-file-validate` when present), the desktop icon only when the folder exists and is not `$HOME`, `created` recorded, PATH hints, the report, refusals (root, SHA-256 mismatch, a non-empty foreign `<B>`, an `http://` non-loopback URL), no app entry for a `<B>` with a control character or a `%`, `install.json`'s `base`, re-runs, a newer release side by side; `uninstall.sh`: `HOME` byte-for-byte as before the install (a recursive snapshot with modes, including folders the install created), a `.hlg` under `<B>` kept, a release-like folder halugraph did not make kept and named, nothing removed through a linked `<B>/versions`, a foreign `~/.local/bin/halugraph` kept, refusal without `install.json`, the detached path inside a fake halugraph terminal (order: the job outlives the parent; its log a `mktemp` file, 0600); the launcher: the Node search order, and `--desktop` **returns before the fake node finishes** (the fake node waits on a file the test writes after the launcher exited); the macOS branch with a faked `uname` (the `.app` layout, `Info.plist` parsed, a fake `lsregister` called); `sh -n` of every script, shellcheck when present. `scripts/package.test.ts` (always `--dist <tmp> --out <tmp> --allow-dirty`, `--only linux,macos` unless the tools exist): the staging allow list per OS, ASCII paths, budgets, the manifest and a test-key signature, `release.json`, two runs give the same archive bytes, notices; the zig build and its static checks (PE headers, subsystem, imports, `RT_MANIFEST`), and the NSIS compile, when the tools are there (a skipped test names the missing tool in its title). `scripts/sign-release.test.ts`: `--new-key` into a temp `HOME` (encrypted PEM, `0600`, refuses to overwrite), signing through a pseudo-terminal answer and refusal without a TTY, `--resign`, a test-channel set (or one already signed by another key) refused before the passphrase. `scripts/desktop-icons.test.ts`: the icon files decode, their sizes, the nodes' colours. Gateway, dashboard and UI: §13.14 and §7 tests. |
-| Linux, e2e | `e2e/desktop-start.spec.ts`: `halugraph --desktop` with `HALUGRAPH_DIALOGS=none` and the fake `BROWSER` → the start page (the one-time URL, then the clean URL); a new folder → the project opens; a non-empty folder → the question → opens; home refused; a running project → its URL. `e2e/cloud/cloud-downloads.spec.ts`: the landing page in both auth modes (downloads, "or", the one sign-in link; the Windows link downloads the bytes the manifest names), `/_/download`, the password sign-in page's order. `e2e/install-sh.spec.ts`: the real `install.sh` against `halugraph-cloud dev --downloads-dir <tmp>` with packages from `npm run package -- --dist <tmp> --out <tmp> --allow-dirty --signing-key <test key> --release-name <R> --seq <n>` over `scripts/build.mjs --server-only --no-cloud --outdir <tmp>` — the full set, because the gateway serves only a set that names all five kinds (§13.14 Downloads), so the file skips, naming the missing tool, without zig 0.17.0 or makensis —, in a temp `HOME` (under dash, and again under busybox sh when present); the installed `halugraph` starts a project (`--no-open`) and stops; `halugraph update` against a second set (`--release-name`, a higher `seq`) switches `current`; then the first set served again does **not** switch back; `halugraph uninstall --yes` leaves `HOME` as before. The updater's pid (from `update.lock`) is recorded for the leftover guard. |
+| Linux, e2e | `e2e/desktop-start.spec.ts`: `halugraph --desktop` with `HALUGRAPH_DIALOGS=none` and the fake `BROWSER` → the start page (the one-time URL, then the clean URL); a new folder → the project opens; a non-empty folder → the question → opens; home refused; a running project → its URL. `e2e/cloud/cloud-downloads.spec.ts`: the landing page in both auth modes (downloads, "or", the one sign-in link; the Windows link downloads the bytes the manifest names), `/_/download`, the password sign-in page shows only the sign-in (no downloads), and the dashboard's Workspace card links `/_/download`. `e2e/install-sh.spec.ts`: the real `install.sh` against `halugraph-cloud dev --downloads-dir <tmp>` with packages from `npm run package -- --dist <tmp> --out <tmp> --allow-dirty --signing-key <test key> --release-name <R> --seq <n>` over `scripts/build.mjs --server-only --no-cloud --outdir <tmp>` — the full set, because the gateway serves only a set that names all five kinds (§13.14 Downloads), so the file skips, naming the missing tool, without zig 0.17.0 or makensis —, in a temp `HOME` (under dash, and again under busybox sh when present); the installed `halugraph` starts a project (`--no-open`) and stops; `halugraph update` against a second set (`--release-name`, a higher `seq`) switches `current`; then the first set served again does **not** switch back; `halugraph uninstall --yes` leaves `HOME` as before. The updater's pid (from `update.lock`) is recorded for the leftover guard. |
 | Real Windows (`scripts/win-test.mjs --key installers-<package>`; skipped, with the reason, when no Windows machine is reachable) | Every run's env: `USERPROFILE`, `HALUGRAPH_HOME`, `BROWSER`, the OpenCode guards and `HALUGRAPH_NO_UPDATE=1` in the test world; every dialog title carries the run key. `halugraph.exe`: a desktop start opens **no** window — the probe enumerates top-level windows **of the started process tree only** — while the server saves (git), opens a terminal (the inbox ConPTY; the payload's bundled `conpty/` stays unused) and runs a fake agent; the log gets the output; no Node → the message (the probe answers it by its run-keyed title); a shim `node.exe` without `ProductName` Node.js → the `node -p` probe; a Node found only by the `%ProgramFiles%` fallback → on the child's PATH. `--pick-folder` with a unicode `--start`: the probe presses OK and the folder comes back as UTF-8; Esc → exit 1, and the line is read before the exit. `--confirm` / `--message` exit codes. `--check-deps` with a 4000-character PATH in a test key and fake `node.cmd` / `git.cmd` / `py.cmd`. `--lnk-target`. `--path` against a test key: `REG_EXPAND_SZ` kept, idempotent, ignores case, a 4000-character PATH survives, `remove` removes only ours. The PE carries `RT_MANIFEST` and loads. The installer, silent with `/D` and `/TEST-ROOT` in a temp folder: the files, the shortcuts' targets and icons, the test uninstall key, the test PATH key, `current`, `install.json`; `/D=` into a non-empty foreign folder → exit 2 and nothing written; the installed `bin\halugraph.cmd --version` in cmd and Windows PowerShell 5.1, `bin/halugraph --version` in Git Bash; the `.cmd` replaced while it runs (it still exits with node's code); a project starts and stops from the installed copy; `/CHECKS`; uninstall `/S` with a server running from the install and one from a checkout → only the first stopped; a project folder saved under `versions\` kept; a locked file → the test RunOnce value and the cleanup script, which removes only the allow list when run; the temp root otherwise left as before. Updates: a server from version A runs, an update installs B, A's files are untouched, `current` names B, cleanup skips A (in use), and removes it after `halugraph stop`; unpacking uses `System32\tar.exe`. No test writes the real uninstall key, PATH, RunOnce, Desktop, Start menu or `%USERPROFILE%\.halugraph`. |
 | By hand, Windows (the owner, on a wip build) | A browser download → the browser's warning → SmartScreen → *More info* → *Run anyway*. The Apps & features entry (name, version, size, icon) uninstalls. The icon is on a OneDrive Desktop. Double-click → the picker **in front** of the browser; a non-empty folder → the question; the browser opens; a second double-click on the same project → its tab; two projects side by side; File → Stop halugraph; the idle stop after 30 min. An update is applied at the next start: the wip build is test-key signed, so the second set (`npm run wip -- --update-set`) is served from the wip folder by a plain static server on the Windows PC itself (`py -m http.server 8765 --bind 127.0.0.1`: a loopback URL, as the test channel requires; no tunnel to the build machine), the installer is run with `/SOURCE=http://127.0.0.1:8765` (or `setx HALUGRAPH_UPDATE_URL http://127.0.0.1:8765` before the first start), and `setx HALUGRAPH_UPDATE_KEYS <test public key>` reaches desktop starts (Explorer passes it on); a start checks at most once a day, a failed check included, so `update-state.json` is deleted before the icon route, or `halugraph update` is run; the wip README gives the lines, and `setx` is undone afterwards (`reg delete HKCU\Environment /v …`). With Smart App Control on (a machine that allows it): the block matches the docs. **Until the real-Windows suites have run once**, it also covers what only they would: the installer's pages (the needs page with a missing Node, **Check again** after installing it), a silent `/S` install and uninstall, the PATH entry in a new Command Prompt, PowerShell (plain `halugraph`) and Git Bash, `halugraph check`, a desktop start that opens no console window and writes the log, the picker with a unicode folder name, a project's terminal (the inbox ConPTY), an update that replaces `halugraph.exe` and `bin\halugraph.cmd` while they run, the older version kept as the one `current` replaced (a third release removes it once its server stopped), uninstalling with a project running from the install (stopped) and one from a checkout (kept, named), with a file still in use (the RunOnce clean-up at the next sign-in), and refused inside halugraph's own terminal. |
 | By hand, macOS (none of it has run yet: the landing page says **preview**; no CI runs it) | The one-liner on Apple silicon (zsh; Node from Homebrew, then from nvm). `~/Applications/halugraph.app` in Spotlight; the picker in front; the browser opens; the Agent panel finds `claude` (the login-shell PATH). The TCC prompt for a project in `~/Documents/…`. The server survives the app's exit (`--detach`). `halugraph uninstall`. An Intel Mac, or Rosetta Node (`darwin-x64` PTY). When it passes, `MACOS_PREVIEW` becomes false. |

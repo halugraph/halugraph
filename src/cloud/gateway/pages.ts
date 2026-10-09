@@ -194,8 +194,9 @@ ${LANDING_TOKENS}
 `;
 
 /**
- * `/` for a signed-out visitor (spec §13.14 The landing page): what halugraph is, the editor screenshot and the page's
- * only sign-in link ("Sign in with GitHub", or "Sign in" with `auth: password` — which never says GitHub). Static,
+ * `/` for every visitor, signed in or not (spec §13.14 The landing page; the same bytes for all — it never depends on
+ * the session): what halugraph is, the editor screenshot and the page's only sign-in link ("Sign in with GitHub", or
+ * "Sign in" with `auth: password` — which never says GitHub; at a signed-in browser it leads to the dashboard). Static,
  * no JavaScript (its one `<script>` is the JSON-LD data block), indexable (`indexable`, `publicPageHeaders`), with the
  * share tags of site.ts. The h1 is the only heading that names halugraph (the e2e tests find the page by it).
  */

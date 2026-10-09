@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createLoginRecordStore, LOGIN_TTL_MS, PENDING_PER_NETWORK, safeReturnPath, stateMatches } from './loginRecords';
+import { createLoginRecordStore, LOGIN_TTL_MS, PENDING_PER_NETWORK, safeReturnPath, signedInLocation, stateMatches } from './loginRecords';
 import { fakeClock } from './testTimers';
 
 const WIN = process.platform === 'win32';
@@ -13,6 +13,26 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await fsp.rm(dataDir, { recursive: true, force: true });
+});
+
+describe('signedInLocation (spec §13.3: where a signed-in user goes — a completed sign-in, "Sign in" when already signed in)', () => {
+  it('the validated return; / (none, empty, or one the return rule refuses) → the user\'s dashboard', () => {
+    for (const ret of [null, undefined, '', '/', '//evil.com', 'https://evil.com/', '/_/auth/login?return=/x', '/_/signin', '/a/..//evil.com'])
+      expect(signedInLocation(ret, 'skmp'), JSON.stringify(ret)).toBe('/skmp/');
+    expect(signedInLocation('/skmp/synth/?x=1', 'skmp')).toBe('/skmp/synth/?x=1');
+    expect(signedInLocation('/_/admin/', 'skmp')).toBe('/_/admin/');
+    expect(signedInLocation('/anna/', 'skmp')).toBe('/anna/');
+    expect(signedInLocation('/skmp/ünï/', 'skmp')).toBe('/skmp/%C3%BCn%C3%AF/');
+  });
+  it('is safeReturnPath\'s rule: a short validated path comes back unchanged', () => {
+    for (const p of ['/skmp/%C3%BCn%C3%AF/', '/skmp/?target=my-synth', '/_/preview-handoff?id=abcdefghijklmnop&r=%2F'])
+      expect(signedInLocation(safeReturnPath(p), 'skmp')).toBe(safeReturnPath(p));
+  });
+  it('safeReturnPath limits its input, not its output: a second pass may refuse what the first kept (so the callback answers its record\'s return as kept, never signedInLocation of it)', () => {
+    const kept = safeReturnPath(`/skmp/?q=${'ü'.repeat(400)}`);
+    expect(kept.length).toBeGreaterThan(2048);
+    expect(safeReturnPath(kept)).toBe('/');
+  });
 });
 
 describe('safeReturnPath (spec §13.3: only a path; never //, /\\, control characters)', () => {

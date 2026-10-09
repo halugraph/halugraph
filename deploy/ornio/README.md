@@ -817,10 +817,12 @@ afterwards.
       Linux), then "or", then the one sign-in link; **Download for Windows** downloads
       `halugraph-<R>-windows-setup.exe`; on a Linux machine, as an ordinary user, the one-liner installs,
       `halugraph check` lists the dependencies, and `halugraph uninstall --yes` removes it; `/_/download` lists every
-      file with its SHA-256. In password mode the same order is on `/_/signin`.
+      file with its SHA-256. In password mode `/_/signin` shows only the sign-in form (no downloads).
 - [ ] *(installers)* The Windows installer and `halugraph.exe` of this release were submitted to Microsoft's
       false-positive form (https://www.microsoft.com/en-us/wdsi/filesubmission, "software developer").
 - [ ] Sign in with GitHub as the admin; the dashboard shows "halugraph.com keeps no backups — Push or Download .zip is your backup."
+- [ ] Signed in, `https://halugraph.com/` still shows the landing page (no redirect); its **Sign in** opens the dashboard
+      at once (with `auth: password` so does `/_/signin`).
 - [ ] `/_/admin/` shows the host, the ACL as loaded (valid, its SHA-256) and the audit log.
 - [ ] A user who is not in the ACL is refused; an edit of `acl.yaml` takes effect at the next sign-in, without a
       restart; removing a signed-in user ends their session and stops their workspace within 15 s.

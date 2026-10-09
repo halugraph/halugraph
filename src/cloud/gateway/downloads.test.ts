@@ -229,7 +229,7 @@ describe('downloadsSource (spec §13.14 Downloads: Source)', () => {
   });
 });
 
-describe('the views of the pages (spec §13.14: the landing page, /_/download, the sign-in page\'s data block)', () => {
+describe('the views of the pages (spec §13.14: the landing page, /_/download, the dashboard pages\' data block)', () => {
   it('downloadsView: the Windows installer\'s path and size, install.sh on <P>, every file for the files table', async () => {
     const t = await folder({ sizes: REALISTIC_PACKAGE_SIZES });
     const r = await readDownloads(t.dir, { keys: KEYS });

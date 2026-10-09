@@ -79,8 +79,26 @@ describe.skipIf(skip)('password sign-in (auth: password) — cloud mode is Linux
     expect(body).toMatchObject({ auth: 'password', user: { login: 'alice', role: 'admin' }, githubAuthorized: false, githubInstallUrl: '' });
     expect(body.user.id).toBeGreaterThan(PASSWORD_ID_BASE);
     expect(Number.isSafeInteger(body.user.id)).toBe(true);
+    // signed in, / stays the landing page (spec §13.14); its Sign in and the sign-in page go to the account (spec §13.3)
     const root = await alice.request({ path: '/', headers: navigate });
-    expect(root.headers.location).toBe('/alice/');
+    expect([root.status, root.headers.location]).toEqual([200, undefined]);
+    expect(root.text).toContain('href="/_/auth/login?return=%2F"');
+    for (const method of ['GET', 'HEAD']) {
+      for (const [p, location] of [
+        ['/_/auth/login?return=%2F', '/alice/'],
+        ['/_/auth/login', '/alice/'],
+        ['/_/auth/login?return=%2Falice%2Fsynth%2F', '/alice/synth/'],
+        ['/_/signin', '/alice/'],
+        ['/_/signin?return=%2F_%2Fadmin%2F', '/_/admin/'],
+        ['/_/signin?return=%2F%2Fevil.example%2F', '/alice/'],
+      ]) {
+        const r = await alice.request({ method, path: p, headers: navigate });
+        expect([method, p, r.status, r.headers.location]).toEqual([method, p, 302, location]);
+        expect(r.headers['cache-control'], p).toBe('no-store');
+        expect(r.headers['referrer-policy'], p).toBe('no-referrer');
+        expect(r.headers['x-content-type-options'], p).toBe('nosniff');
+      }
+    }
     expect((await alice.request({ path: '/_/admin/', headers: navigate })).status).toBe(200);
     // the same login gets the same profile at its next sign-in (bound to the login)
     expect((await (await h.signIn('alice')).get('/_/api/me')).json().user.id).toBe(body.user.id);

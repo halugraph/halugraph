@@ -1147,7 +1147,7 @@ describe('isLoopbackHttpUrl (spec §14.4 environment, §14.7 step 2): a strict t
   });
 });
 
-describe('parseDownloadsBlock (spec §13.14 the sign-in page)', () => {
+describe('parseDownloadsBlock (spec §13.14 The sign-in page: the dashboard pages\' data block)', () => {
   const block = { windows: { href: `/_/dl/0123456789abcdef/${packageFileName(R, 'windows-setup')}`, size: 3_400_000 }, installSh: 'https://halugraph.com/install.sh', all: '/_/download', macosPreview: true };
 
   it('accepts the spec shape, ignoring extra keys', () => {

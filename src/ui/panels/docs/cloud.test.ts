@@ -77,6 +77,21 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
     expect(oneLine(section(read('cloud'), 'Password sign-in (demos)'))).toContain(`choose **${LANDING_TEXT.password.signIn}**`);
   });
 
+  // *(spec §13.3 Already signed in, §13.14)* signed in, the front page stays; its Sign in leads to the dashboard
+  it('signed in: the front page stays the front page, and its Sign in goes to the dashboard (both sign-in kinds)', () => {
+    const github = oneLine(section(read('cloud'), 'Signing in'));
+    expect(github).toContain('The front page stays the front page when you are signed in');
+    expect(github).toContain(`**${LANDING_TEXT.github.signIn}** there then takes you straight to your dashboard`);
+    expect(github).toContain('chooses **Sign out** on your dashboard first');
+    const password = oneLine(section(read('cloud'), 'Password sign-in (demos)'));
+    expect(password).toContain(`When you are already signed in, **${LANDING_TEXT.password.signIn}** on the front page takes you straight to your dashboard`);
+    // the sign-in page shows only the sign-in: the downloads are the front page's
+    expect(password).not.toContain('Run it on your computer');
+    // the anti-phishing hint names its page, whatever sentence comes before it
+    expect(password).toContain('The sign-in page names the only address that ever asks for your password');
+    expect(oneLine(read('cloud'))).not.toMatch(/landing page is the dashboard|lands? you on your dashboard when you open/);
+  });
+
   it('the update offer, the lost connection and the connect card', () => {
     expect(doc).toContain(OUTDATED_TEXT);
     expect(doc).toContain(RESTART_TIMEOUT_TEXT);
