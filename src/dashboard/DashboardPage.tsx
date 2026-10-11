@@ -12,13 +12,15 @@
  * ("Created <slug> with 2 warnings — see Projects") and the Projects card keeps them until closed (`RunningOp.warnings`).
  * *(featured, spec §13.16)* The rows' **Featured at <d>** / **Awaiting review at <d>** chips, and the **Artist profile**
  * card under **Published sites** (while the gateway sends `me.publish.artist`); its answers update the page at once.
+ * *(halugraph AI, spec §13.17)* The **halugraph AI** card right after Storage while `me.ai` is sent (cloud.yaml has `ai:`
+ * and this user's budget is above 0): today's use, the reset, the problem, where to start it (`HalugraphAiCard`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/material';
 import AdminPanel from '@mui/icons-material/AdminPanelSettingsOutlined';
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudPublishInfo, CloudSessionInfo } from '../shared/cloudApi';
 import { CloudApiError } from './api';
-import { AboutCard, isNoBackupsNotice, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
+import { AboutCard, HalugraphAiCard, isNoBackupsNotice, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
 import { ArtistCard } from './ArtistCard';
 import { Header } from './components';
 import { useDashEnv } from './env';
@@ -358,6 +360,7 @@ export function DashboardPage({ login }: { login: string }) {
                     void load();
                   }}
                 />
+                {me.ai ? <HalugraphAiCard ai={me.ai} host={hostName(env.location.host)} now={now} /> : null}
                 {publish ? (
                   <PublishedSitesCard
                     publish={publish}

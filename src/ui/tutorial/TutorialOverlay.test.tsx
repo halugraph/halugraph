@@ -688,6 +688,33 @@ describe('card', () => {
     }
   });
 
+  it('*(halugraph AI, spec §13.17)* hosted: once /me brings this user\u2019s halugraph AI, step 10 names it — without any other change of the store', async () => {
+    const { makeCloudMe, makeHosted } = await import('../test/fixtures');
+    const { resetCloudMeForTests, useCloudMe } = await import('../cloud/usage');
+    loadProject();
+    const server = useStore.getState().server!;
+    useStore.setState({ server: { ...server, project: { ...server.project, terminal: { available: true }, hosted: makeHosted() } } });
+    setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents: [{ id: 'opencode', found: true, version: '1.18.34', halugraphAi: { model: 'gemini-3.8-flash' } }] }))));
+    resetCloudMeForTests();
+    try {
+      renderOverlay();
+      goTo('agent');
+      expect(card()).toHaveTextContent(/OpenCode asks nothing, but it needs a model/);
+      act(() => useCloudMe.setState({ me: makeCloudMe({ ai: { model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' } }) }));
+      expect(card()).toHaveTextContent(/choose halugraph AI in the Agent panel \(no sign-in; Gemini paid for by .+, up to \$5\.00 a day\)/);
+      expect(card()).not.toHaveTextContent(/OpenCode asks nothing/);
+      // the launcher's agent check of this step ends inside this test
+      const { refreshAgents } = await import('../launcher/state');
+      await act(async () => {
+        await refreshAgents();
+      });
+    } finally {
+      resetCloudMeForTests();
+      setLauncherFetchForTests(null);
+      resetLauncherForTests();
+    }
+  });
+
   it('*(M5)* "Do it for me" when the agent cannot start by itself (not installed): says so instead of doing nothing', async () => {
     const user = userEvent.setup();
     loadProject();

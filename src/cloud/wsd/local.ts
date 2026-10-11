@@ -28,6 +28,11 @@
  *    `not-configured`, as the real wsd does without a `github-app-key`: no App is built, the key variable is never
  *    read, nothing is started (Push runs inside the workspace there, spec §13.8).
  *  - `grow` is a no-op; `firewallCheck` is ok (there is no firewall).
+ *  - *(halugraph AI, spec §13.17 Host layout)* each start makes `data_dir/run/<id>/ai/` (0700; anything else there —
+ *    a link, a file — is removed, never followed), where the broker that `halugraph-cloud dev` and the harness run in this
+ *    process binds the workspace's socket (`aiSocketPath`), and the supervisor gets `--ai-listen 127.0.0.1:0 --ai-socket
+ *    <run>/ai/gemini.sock --ai-dir <run>/ai-files` (its forwarder on an ephemeral port, its OpenCode files next to the
+ *    key). No Gemini or Google variable reaches it (the allow list).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -172,6 +177,14 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
     const run = path.join(runDir, String(r.user));
     await fsp.mkdir(home, { recursive: true, mode: 0o700 });
     await fsp.mkdir(run, { recursive: true, mode: 0o700 });
+    // (halugraph AI) the broker's socket folder: a real folder, private to the gateway's user (the broker runs here)
+    const aiDir = path.join(run, 'ai');
+    const old = await fsp.lstat(aiDir).catch(() => null);
+    if (old && !old.isDirectory()) await fsp.unlink(aiDir);
+    await fsp.mkdir(aiDir, { mode: 0o700 }).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'EEXIST') throw err;
+    });
+    await fsp.chmod(aiDir, 0o700);
     // a fresh key for every start, in a 0600 file only the supervisor reads (never the environment)
     const key = crypto.randomBytes(32).toString('base64url');
     await fsp.rm(ws.keyFile, { force: true });
@@ -197,6 +210,13 @@ export function createLocalWsd(o: LocalWsdOptions): LocalWsd {
       ...(publicHost ? ['--public-host', publicHost] : []),
       '--no-skel',
       '--exit-with-stdin',
+      // (halugraph AI, spec §13.17) the forwarder on an ephemeral port, the socket the broker binds, the OpenCode files
+      '--ai-listen',
+      '127.0.0.1:0',
+      '--ai-socket',
+      path.join(aiDir, 'gemini.sock'),
+      '--ai-dir',
+      path.join(run, 'ai-files'),
     ]);
     const env = childEnv(baseEnv, { ...cmd.env, HOME: home, HALUGRAPH_HOME: path.join(home, '.halugraph'), USER: r.login, LOGNAME: r.login }, WORKSPACE_ENV_PASSTHROUGH);
     const child = spawn(cmd.command, cmd.args, { cwd: home, env, stdio: ['pipe', 'pipe', 'pipe'], detached: POSIX, windowsHide: true });

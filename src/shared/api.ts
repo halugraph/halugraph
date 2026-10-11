@@ -553,6 +553,13 @@ export interface AgentLaunchRequest {
   cols: number;
   /** 1…500 (else 400). */
   rows: number;
+  /**
+   * *(halugraph AI, spec §11.6, §13.17)* `halugraph`: start OpenCode with halugraph AI — the typed line is
+   * `/tmp/halugraph-ai/opencode --prompt "Read AGENTS.md and strictly follow it."` (POSIX shells; hosted terminals are
+   * bash), always with the first prompt. Only with `agent: 'opencode'` (else 400); another value → 400; 409 when
+   * this project server has no halugraph AI (`AgentCliInfo.halugraphAi` absent) or the default shell is not POSIX.
+   */
+  ai?: 'halugraph';
 }
 export interface AgentLaunchResponse {
   terminal: TerminalInfo;
@@ -562,6 +569,8 @@ export interface AgentLaunchResponse {
    * absent: it does.
    */
   firstPrompt?: false;
+  /** *(halugraph AI)* Echoes the request's `ai`: the terminal runs OpenCode with halugraph AI (`TerminalInfo.ai`). */
+  ai?: 'halugraph';
 }
 
 /**

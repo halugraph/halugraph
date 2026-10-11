@@ -49,6 +49,8 @@
  * *(auth: password)* `hosted.push: 'workspace'` (or `info.push`; `hostedPushMode`): no GitHub App — the git routes
  * are local mode's (add a remote, push / pull with the user's own credentials in the workspace, the sign-in hint
  * names a terminal tab) and `ProjectInfo.hosted.push` says `workspace`.
+ * *(halugraph AI, spec §11.6, §13.17)* `hosted.ai` (the workspace's model, `opencode.json` and launcher script; checked
+ * by `checkHosted`): the launcher offers OpenCode with halugraph AI while both files exist (terminal/agents.ts).
  *
  * *(installers, spec §5.1, §5.2, §14.5)* A folder that is not a project yet is never initialized inside an install folder or
  * inside `$HALUGRAPH_HOME` (`initRefusal`: a `StartupError` with code `init-refused`; an existing project there still
@@ -72,6 +74,7 @@ import path from 'node:path';
 import type { AgentFilesInfo, SaveResponse } from '../shared/api';
 import type { AssetInfo, CompileRecord, FileChange, HostedInfo, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
 import { DESKTOP_TEXT } from '../shared/desktop';
+import { isAiModel } from '../shared/halugraphAi';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
 import { AgentActivity } from './activity';
@@ -96,7 +99,7 @@ import type { SeedCopyOptions } from './seedCopy';
 import { HeadTracker, buildServerState } from './state';
 import { ProjectStore } from './store';
 import { pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
-import { CODEX_HOSTED_SANDBOX_ARGS, agentLauncher } from './terminal/agents';
+import { CODEX_HOSTED_SANDBOX_ARGS, agentLauncher, type HalugraphAiDeps } from './terminal/agents';
 import { prepareTerminals, type TerminalConfig } from './terminal/config';
 import { attachTerminalWebSocket, type TerminalAccess, type TerminalRoutePlugin, type TerminalWs } from './terminal/routes';
 import { TerminalManager } from './terminal/sessions';
@@ -153,6 +156,13 @@ export interface HostedStartOptions {
    * (src/cloud/workspace/projectServer.ts); a local server never has it.
    */
   agentCompileGate?: AgentCompileGate;
+  /**
+   * *(halugraph AI, spec §11.6, §13.17)* The workspace's halugraph AI: the model and the two files its supervisor
+   * wrote for this project (`ProjectServerSpec.ai` — absolute paths, `AI_MODEL_RE`). The launcher then offers OpenCode
+   * with halugraph AI (`AgentCliInfo.halugraphAi`) while both files exist. Set by the supervisor's project-server entry
+   * when the start options carry `ai` (src/cloud/workspace/projectServer.ts); a local server never has it.
+   */
+  ai?: HalugraphAiDeps;
 }
 
 /**
@@ -617,6 +627,18 @@ function checkHosted(h: HostedStartOptions): void {
   if (h.push !== undefined && h.info.push !== undefined && h.push !== h.info.push) {
     throw new StartupError(`hosted: push "${h.push}" contradicts info.push "${h.info.push}"`, 'The cloud supervisor passes one push mode (spec §13.8).');
   }
+  // *(halugraph AI, spec §13.17)* the model and two absolute file paths, or nothing
+  if (h.ai !== undefined) {
+    const ai: unknown = h.ai;
+    const hint = 'The cloud supervisor passes the workspace\'s halugraph AI files (spec §13.17).';
+    if (typeof ai !== 'object' || ai === null || Array.isArray(ai)) throw new StartupError('hosted: ai must be an object', hint);
+    const a = ai as Record<string, unknown>;
+    if (!isAiModel(a.model)) throw new StartupError(`hosted: ai.model ${JSON.stringify(a.model)} is not a Gemini model name`, hint);
+    for (const field of ['opencodeConfig', 'launcher'] as const) {
+      const p = a[field];
+      if (typeof p !== 'string' || !path.isAbsolute(p) || p.includes('\0')) throw new StartupError(`hosted: ai.${field} ${JSON.stringify(p)} is not an absolute path`, hint);
+    }
+  }
 }
 
 /** *(installers)* `appDir()`, or undefined when this halugraph has no templates folder (it could not start a project anyway). */
@@ -737,11 +759,14 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   // *(M7, zip)* hosted: the agent-files record of an imported project (spec §11.6), bound to this root
   const readAgentFiles = hosted?.agentFiles;
   const dismissAgentFiles = hosted?.dismissAgentFiles;
+  // *(halugraph AI, spec §13.17)* hosted: OpenCode with the workspace's halugraph AI while its files exist (local: never)
   const launcher = hosted
     ? agentLauncher({
         codexArgs: hosted.codexSandbox === 'none' ? CODEX_HOSTED_SANDBOX_ARGS : [],
         loginHints: true,
         projectRoot: root,
+        hosted: true,
+        ...(hosted.ai ? { halugraphAi: hosted.ai } : {}),
         ...(readAgentFiles ? { agentFiles: () => readAgentFiles(root) } : {}),
         ...(dismissAgentFiles ? { dismissAgentFiles: () => dismissAgentFiles(root) } : {}),
       })

@@ -12,6 +12,7 @@ import { HOST_AUDIT_EVENTS } from '../auth/hostAudit';
 import { CALLBACK_KINDS } from '../auth/loginStartAudit';
 import { LOGIN_REFUSALS } from '../auth/routes';
 import { FEATURED_GRACED_STATES, FEATURED_TAKEDOWN_REASON } from './featuredFile';
+import { AI_EVENT_TYPES } from '../ai/protocol';
 import { PREVIEW_NOT_OWNER } from './previewHost';
 import { REFUSED_AUDIT_REASON } from './workspaces';
 
@@ -45,8 +46,9 @@ describe('audit event names (spec §13.10)', () => {
     const listed = specEvents();
     expect(listed.has('request-refused')).toBe(true);
     const written = gatewayEvents();
-    // the names computed from a kind (gitRoutes: push / pull; apiRoutes: import / project-created)
-    for (const computed of ['push', 'pull', 'import', 'project-created']) written.set(computed, [...(written.get(computed) ?? []), '(computed)']);
+    // the names computed from a kind (gitRoutes: push / pull; apiRoutes: import / project-created; *(halugraph AI)*
+    // aiClient.ts: the broker's event types, spec §13.17)
+    for (const computed of ['push', 'pull', 'import', 'project-created', ...AI_EVENT_TYPES]) written.set(computed, [...(written.get(computed) ?? []), '(computed)']);
     expect(written.size).toBeGreaterThan(15);
     const unknown = [...written.entries()].filter(([name]) => !listed.has(name)).map(([name, files]) => `${name} (${files.join(', ')})`);
     expect(unknown).toEqual([]);

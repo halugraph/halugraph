@@ -1,6 +1,6 @@
 /**
  * `halugraph-cloud wsd` (spec §13.1): the root daemon. No network listener; two unix sockets in
- * `/run/halugraph-wsd/` (folder 0750 root:halugraph): `wsd.sock` (0660 root:halugraph) for the gateway, and
+ * `/run/halugraph-wsd/` (folder 0751 root:halugraph): `wsd.sock` (0660 root:halugraph) for the gateway, and
  * `admin.sock` (0600 root:root) for the CLI on the host — the host-only verbs (grow, retire, volume_check,
  * volume_shrink) are served there only. One request per connection with the verbs of `protocol.ts`. It checks the
  * firewall at its start and every 60 s (the names of `firewall.extra_blocked_hosts` read back and looked up first,
@@ -17,6 +17,11 @@
  * loop still guarding; then running jobs are killed (their tokens revoked), both sockets close, and the commands of
  * requests still in flight get SIGTERM.
  *
+ * *(halugraph AI, spec §13.17 Host layout)* The folder is 0751 (was 0750) and its `ws/` 0711 — set when the gateway
+ * socket starts, before it listens, also when they exist (tmpfiles makes both at boot; wsd's `UMask=0077` made `ws/`
+ * 0700): others may traverse both — `halugraph-ai.service` reaches the `ai/` it owns in each run folder
+ * (halugraph-ai:<workspace gid> 0710, core.ts) — and list neither.
+ *
  * `startWsd` serves any `WsdCore` on one socket (tests drive it with fakes); `serveWsd` is the daemon's sequence
  * over its parts; `runWsd` builds the real parts from cloud.yaml and the `github-app-key` credential (`githubAppKey`:
  * with `auth: password` a loaded one is ignored — there is no App — and wsd runs no jobs).
@@ -28,7 +33,7 @@ import path from 'node:path';
 import { cloudPlatformProblem } from '../../shared/cloudNames';
 import type { Clock, CloudConfig } from '../contracts';
 import { MAX_BUNDLE_BYTES, readLine } from '../job/protocol';
-import { createWsdCore, type WsdCore } from './core';
+import { createWsdCore, groupId, type WsdCore } from './core';
 import { createDockerClient, DOCKER_SOCKET } from './docker';
 import { BLOCKED_HOSTS_FILE, createBlockedHosts, systemResolve4, type BlockedHosts } from './blockedHosts';
 import { createFirewall, type Firewall } from './firewall';
@@ -43,8 +48,9 @@ export interface WsdServerOptions {
   socketPath: string;
   core: WsdCore;
   /**
-   * 'gateway' (default): wsd.sock, 0660, the folder 0750 root:<group>; the host-only verbs do not exist there.
-   * 'admin': admin.sock, 0600 root:root, every verb; the folder is left as the gateway socket made it.
+   * 'gateway' (default): wsd.sock, 0660, the folder 0751 root:<group> and its `ws/` 0711 (halugraph AI); the host-only
+   * verbs do not exist there. 'admin': admin.sock, 0600 root:root, every verb; the folder is left as the gateway socket
+   * made it.
    */
   scope?: WsdScope;
   /** gid that may connect to the gateway socket (the `halugraph` group); the folder and the socket get it. Omitted in tests. */
@@ -84,10 +90,17 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
   const log = o.log ?? (() => undefined);
   const scope: WsdScope = o.scope ?? 'gateway';
   const dir = path.dirname(o.socketPath);
-  await fsp.mkdir(dir, { recursive: true, mode: 0o750 });
+  await fsp.mkdir(dir, { recursive: true, mode: 0o751 });
   if (scope === 'gateway') {
-    await fsp.chmod(dir, 0o750);
+    // (halugraph AI) the broker's user (not in the group) traverses to the ws/<n>/ai/ it owns: 0751 and ws/ 0711,
+    // before the socket listens — also when they exist (tmpfiles, or an older wsd's 0750 / 0700)
+    await fsp.chmod(dir, 0o751);
     if (o.group !== undefined) await fsp.chown(dir, 0, o.group);
+    const ws = path.join(dir, 'ws');
+    await fsp.mkdir(ws, { mode: 0o711 }).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'EEXIST') throw e;
+    });
+    await fsp.chmod(ws, 0o711);
   }
   const old = await fsp.lstat(o.socketPath).catch(() => null);
   if (old) {
@@ -249,14 +262,8 @@ export async function startWsd(o: WsdServerOptions): Promise<RunningWsd> {
   };
 }
 
-/** The gid of `name` in an /etc/group text, or null. */
-export function groupId(etcGroup: string, name: string): number | null {
-  for (const line of etcGroup.split('\n')) {
-    const [n, , gid] = line.split(':');
-    if (n === name && /^\d+$/.test(gid ?? '')) return Number(gid);
-  }
-  return null;
-}
+/** The gid of `name` in an /etc/group text, or null (core.ts also reads user `halugraph-ai`'s uid at every start: `passwdUserId`). */
+export { groupId };
 
 /**
  * One bad promise must not take the root daemon down (every user's in-flight start, stop and job with it, and the

@@ -26,6 +26,20 @@
  *                     be cut short — and the starts in flight and the caps round have (at most `drainMs`, 300 s: a
  *                     start cut short could leave a workspace without its uplink limit); then no caps round begins
  *
+ * The run folder (`<runDir>/ws/<n>`, root 0755, mounted read-only at `/run/halugraph`): `passwd`, `group` (0644), a new
+ * `workspace.key` (0640 root:<workspace gid>) at every start, and *(halugraph AI, spec §13.17 Host layout)* `ai/`, where
+ * `halugraph-ai.service` binds this workspace's socket: **halugraph-ai:<workspace gid> 0710** — the broker (the owner)
+ * binds there, the container's user (the workspace's gid, the one `workspace.key` has) only passes through, and every
+ * other host account (the gateway's user, Apache's) gets nothing. The uid of user `halugraph-ai` is read from the user
+ * database at every start (a user added while wsd runs counts at the next start); while that user does not exist there
+ * is NO `ai/` folder (said once per wsd start; the forwarder answers its retried `unreachable`), and one left from an
+ * earlier start is closed (root:root 0700), never removed. wsd only ever `lstat`s `ai` itself: anything there that is
+ * not a folder (a link, a file, a socket) is removed, never followed; the folder is opened `O_DIRECTORY | O_NOFOLLOW`
+ * for its owner and mode; nothing inside it — the broker's own — is ever listed, read, followed or removed by any verb
+ * at all: a stop removes only `ws/<n>/workspace.key` and leaves `ai/`; no verb removes a run folder. `ws/<n>` stays
+ * root 0755, so the broker cannot replace its `ai/`. A folder that cannot be prepared leaves halugraph AI out of that
+ * workspace (closed, logged), never the start. `ws/` itself is 0711: others may traverse it, list nothing.
+ *
  * wsd remembers which user owns which workspace number (`<store>/wsd-state.json`, root 0600): a user keeps
  * one number and a number belongs to one user, whatever a caller sends. The file fails closed: a damaged one
  * stops every new binding (stop and status still work, by the containers' labels); a missing one is rebuilt from
@@ -40,6 +54,7 @@
  * cached), what drifted is reinstalled under the user's lock, and the workspace is stopped when that fails twice
  * (`cloud-net-limits-missing`; a failed netns proof counts as a missing cap, a Docker error as nothing).
  */
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -148,6 +163,46 @@ export interface WsdCoreOptions {
   chownKey?: boolean;
   /** Labels added to everything created (test runs: org.halugraph.test). */
   extraLabels?: Record<string, string>;
+  /** *(halugraph AI)* The user database the uid of `halugraph-ai` is read from, at every start (default `/etc/passwd`). */
+  passwdDatabase?: string;
+  /**
+   * *(halugraph AI)* How a run folder's `ai/` gets halugraph-ai:<workspace gid> (or root:root when closed) — default:
+   * `fchown` when running as root, else nothing (tests cannot chown to another user, and record the call here).
+   */
+  chownAiDir?: (dir: fsp.FileHandle, uid: number, gid: number) => Promise<void>;
+}
+
+/** *(halugraph AI, spec §13.17)* The user of `halugraph-ai.service`: it owns a run folder's `ai/` and binds there. */
+export const AI_USER = 'halugraph-ai';
+/** *(halugraph AI)* The run folder's folder for the broker's socket (`/run/halugraph/ai/` in the container). */
+export const AI_RUN_DIR = 'ai';
+/** *(halugraph AI)* `ai/`'s mode: the owner (the broker) binds, the group (the workspace's gid) passes through. */
+export const AI_DIR_MODE = 0o710;
+
+/** The gid of `name` in an /etc/group text (a whole number below 2^32 − 1), or null. */
+export function groupId(etcGroup: string, name: string): number | null {
+  for (const line of etcGroup.split('\n')) {
+    const [n, , gid] = line.split(':');
+    if (n !== name || !/^\d{1,10}$/.test(gid ?? '')) continue;
+    const id = Number(gid);
+    if (id <= 4_294_967_294) return id;
+  }
+  return null;
+}
+
+/**
+ * *(halugraph AI)* The uid of `name` in an /etc/passwd text — the first line of that name, as `getpwnam` reads the file:
+ * seven fields, a whole uid above 0 and below 2^32 − 1 — or null (no such user, a malformed line, root).
+ */
+export function passwdUserId(etcPasswd: string, name: string): number | null {
+  for (const line of etcPasswd.split('\n')) {
+    const f = line.split(':');
+    if (f[0] !== name) continue;
+    if (f.length !== 7 || !/^\d{1,10}$/.test(f[2])) return null;
+    const id = Number(f[2]);
+    return id > 0 && id <= 4_294_967_294 ? id : null;
+  }
+  return null;
 }
 
 interface WsdState {
@@ -169,6 +224,10 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
   const log = o.log ?? (() => undefined);
   const stateFile = o.stateFile ?? path.join(path.dirname(config.store.images), 'wsd-state.json');
   const chownKey = o.chownKey ?? process.getuid?.() === 0;
+  const passwdDb = o.passwdDatabase ?? '/etc/passwd';
+  const chownAiDir = o.chownAiDir ?? (process.getuid?.() === 0 ? (fh: fsp.FileHandle, uid: number, gid: number) => fh.chown(uid, gid) : null);
+  /** (halugraph AI) what was said about the user database (once per message and wsd start). */
+  const saidUser = new Set<string>();
   const fwLock = keyedMutex<'fw'>();
   const stateLock = keyedMutex<'state'>();
   let refusing = false;
@@ -351,13 +410,77 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     await fsp.rename(tmp, file);
   }
   async function writeRunFolder(seq: number, uid: number, login: string, key: string): Promise<void> {
-    await fsp.mkdir(path.join(o.runDir, 'ws'), { recursive: true, mode: 0o755 });
+    const ws = path.join(o.runDir, 'ws');
+    await fsp.mkdir(ws, { recursive: true, mode: 0o711 });
+    // (halugraph AI) others traverse ws/ to a workspace's ai/ (the broker's user); they list nothing — also when an
+    // older wsd made it 0700 (UMask=0077)
+    await fsp.chmod(ws, 0o711);
     const dir = runFolder(seq);
     await fsp.mkdir(dir, { recursive: true, mode: 0o755 });
     await fsp.chmod(dir, 0o755);
     await writeFileAtomic(path.join(dir, 'passwd'), passwdFile(uid, login), 0o644);
     await writeFileAtomic(path.join(dir, 'group'), groupFile(uid, login), 0o644);
     await writeFileAtomic(path.join(dir, 'workspace.key'), key + '\n', 0o640, chownKey ? uid : undefined);
+    // (halugraph AI) ai/ gets the gid workspace.key has: the container's user passes through it to its socket
+    await writeAiFolder(seq, uid);
+  }
+  /** (halugraph AI) Say `why` once per wsd start. */
+  function sayOnce(why: string): void {
+    if (saidUser.has(why)) return;
+    saidUser.add(why);
+    log(why);
+  }
+  /** (halugraph AI) The uid of user `halugraph-ai` now (null: none — or a database that cannot be read; said once). */
+  async function aiUserId(): Promise<number | null> {
+    let text: string;
+    try {
+      text = await fsp.readFile(passwdDb, 'utf8');
+    } catch (e) {
+      sayOnce(`wsd: the user database ${passwdDb} cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}): workspaces start without halugraph AI (no ai/ folder in their run folders) until it can`);
+      return null;
+    }
+    const uid = passwdUserId(text, AI_USER);
+    if (uid === null) sayOnce(`wsd: no user ${AI_USER} in ${passwdDb}: workspaces start without halugraph AI (no ai/ folder in their run folders) until it exists`);
+    return uid;
+  }
+  /**
+   * (halugraph AI, spec §13.17 Host layout) `ws/<n>/ai/`: lstat only — not a folder (a link, a file, a socket) →
+   * removed, never followed. With user `halugraph-ai`: made closed (0700); opened `O_DIRECTORY | O_NOFOLLOW`; `fchmod
+   * 0700`, `fchown halugraph-ai:<gid>` (the workspace's gid), `fchmod 0710`. Without it: none is made, and one left
+   * from an earlier start is closed (root:root 0700). Nothing inside it is touched. A failure leaves it closed (or as
+   * it was) and is logged; the start goes on.
+   */
+  async function writeAiFolder(seq: number, gid: number): Promise<void> {
+    const ai = path.join(runFolder(seq), AI_RUN_DIR);
+    const owner = await aiUserId();
+    try {
+      const st = await fsp.lstat(ai).catch((e: NodeJS.ErrnoException) => {
+        if (e.code === 'ENOENT') return null;
+        throw e;
+      });
+      if (st && !st.isDirectory()) await fsp.unlink(ai);
+      if (owner === null && !st?.isDirectory()) return;
+      if (owner !== null) {
+        await fsp.mkdir(ai, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== 'EEXIST') throw e;
+        });
+      }
+      const fh = await fsp.open(ai, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+      try {
+        await fh.chmod(0o700);
+        if (owner === null) {
+          // no broker can run: closed to everyone but root
+          await chownAiDir?.(fh, 0, 0);
+          return;
+        }
+        await chownAiDir?.(fh, owner, gid);
+        await fh.chmod(AI_DIR_MODE);
+      } finally {
+        await fh.close();
+      }
+    } catch (e) {
+      log(`wsd: workspace ${seq}: its ai/ folder could not be prepared (${(e as Error).message}): no halugraph AI in it until its next start`);
+    }
   }
   async function readKey(seq: number): Promise<string | null> {
     const k = (await fsp.readFile(path.join(runFolder(seq), 'workspace.key'), 'utf8').catch(() => '')).trim();

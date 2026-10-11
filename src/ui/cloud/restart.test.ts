@@ -46,9 +46,21 @@ describe('Restart workspace (spec §13.6 item 3)', () => {
     const d = await answer('Cancel');
     await p;
     expect(d.title).toBe('Restart workspace?');
+    expect(d.markdown).toMatch(/^halugraph was updated\. Restarting your workspace starts it again with the new version\.\n/);
     expect(d.actions).toEqual(['Cancel', 'Restart workspace']);
     expect(c.restartWorkspace).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('*(halugraph AI, spec §13.17)* opened for halugraph AI: the dialog says what the restart gives, the rest is the same', async () => {
+    const c = client([op({ state: 'done' })]);
+    const p = restartWorkspace({ client: c, reload: vi.fn(), sleep, reason: 'halugraph-ai' });
+    const d = await answer('Cancel');
+    await p;
+    expect(d.title).toBe('Restart workspace?');
+    expect(d.markdown).toMatch(/^Restarting your workspace gives this project halugraph AI\.\n\n- Its \*\*terminals and agents stop\*\*/);
+    expect(d.markdown).not.toMatch(/updated|new version/);
+    expect(d.actions).toEqual(['Cancel', 'Restart workspace']);
   });
 
   it('restarts, waits for the operation and reloads; the stop it causes is not "your workspace stopped"', async () => {

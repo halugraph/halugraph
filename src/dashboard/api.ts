@@ -24,9 +24,15 @@
  * admin's `adminPinSite` (pin, approve with `{approve: true, build}`, or move with `{at}`) and `adminUnpinSite` (→ the
  * new `AdminSitesResponse`); bodies carry only the contract's keys. The card picture is a thumbnail's `<img src>`
  * (`adminCardPictureUrl`, its address naming the build shown: `?build=<compile>`), never fetched.
+ *
+ * *(halugraph AI, spec §13.17)* `me()` drops a malformed `ai` (`isCloudAiInfo`) and `adminOverview()` a malformed `ai`
+ * of the card or of a user's row (`isAdminAiOverview`, `isAdminAiRow`), keeping the rest of the answer: the cards never
+ * show a half-read figure.
  */
 import type { ApiError } from '../shared/api';
 import type {
+  AdminAiOverview,
+  AdminAiRow,
   AdminAuditResponse,
   AdminOverviewResponse,
   AdminPinRequest,
@@ -50,6 +56,7 @@ import type {
   CloudZipCheckResponse,
 } from '../shared/cloudApi';
 import { CLOUD_ROUTES } from '../shared/cloudApi';
+import { isAiModel, isAiText, isCloudAiInfo, isIsoInstant, isUtcDay } from '../shared/halugraphAi';
 import { xhrUploadZip } from './uploadZip';
 
 export type CloudRouteKey = keyof typeof CLOUD_ROUTES;
@@ -223,6 +230,52 @@ export function adminCardPictureUrl(userId: number, projectId: string, build?: s
   return build ? `${path}?build=${encodeURIComponent(build)}` : path;
 }
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** A count or an amount in micro-USD: a safe integer ≥ 0. */
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
+/** *(halugraph AI)* A well-formed `AdminUserRow.ai`. */
+export function isAdminAiRow(v: unknown): v is AdminAiRow {
+  return isObject(v) && isCount(v.usedMicroUsd) && isCount(v.budgetMicroUsd) && isCount(v.requests) && (v.listening === undefined || typeof v.listening === 'boolean');
+}
+
+/** *(halugraph AI)* A well-formed `AdminOverviewResponse.ai` (the admin page's halugraph AI card). */
+export function isAdminAiOverview(v: unknown): v is AdminAiOverview {
+  if (!isObject(v)) return false;
+  const charged = v.chargedAsReserved;
+  const problem = v.upstreamProblem;
+  return (
+    (v.service === 'running' || v.service === 'unreachable') &&
+    typeof v.on === 'boolean' &&
+    (v.reason === undefined || isAiText(v.reason)) &&
+    isAiModel(v.model) &&
+    isUtcDay(v.day) &&
+    isCount(v.usedMicroUsd) &&
+    isCount(v.budgetMicroUsd) &&
+    isCount(v.requests) &&
+    isCount(v.users) &&
+    isObject(charged) &&
+    isCount(charged.requests) &&
+    isCount(charged.microUsd) &&
+    isCount(v.estimateBelowActual) &&
+    (problem === undefined || (isObject(problem) && isIsoInstant(problem.at) && isAiText(problem.text)))
+  );
+}
+
+/** *(halugraph AI)* The overview without a malformed `ai` (the card's, or a row's); the rest as sent. */
+function withAiChecked(o: AdminOverviewResponse): AdminOverviewResponse {
+  const out = { ...o };
+  if ('ai' in out && !isAdminAiOverview(out.ai)) delete out.ai;
+  if (Array.isArray(out.users)) {
+    out.users = out.users.map((u) => {
+      if (!isObject(u) || !('ai' in u) || isAdminAiRow(u.ai)) return u;
+      const { ai: _dropped, ...rest } = u;
+      return rest;
+    });
+  }
+  return out;
+}
+
 /** An admin's reason, trimmed; absent when empty. */
 function reasonOf(reason: string | undefined): { reason?: string } {
   const r = reason?.trim() ?? '';
@@ -298,6 +351,11 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
       if (!body || typeof body.user !== 'object' || body.user === null || !Array.isArray(body.projects)) {
         throw new CloudApiError(200, 'halugraph sent an unexpected answer (no user or projects)');
       }
+      // (halugraph AI) a malformed ai is dropped, the rest kept
+      if ('ai' in body && !isCloudAiInfo(body.ai)) {
+        const { ai: _dropped, ...rest } = body;
+        return rest as CloudMeResponse;
+      }
       return body as CloudMeResponse;
     },
     logout: () => done(call('logout')),
@@ -323,7 +381,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
       return op;
     },
     githubRepos: async () => ((await call('githubRepos')) as GithubReposResponse).repos ?? [],
-    adminOverview: async () => (await call('adminOverview')) as AdminOverviewResponse,
+    adminOverview: async () => withAiChecked((await call('adminOverview')) as AdminOverviewResponse),
     adminAudit: async (before) => (await call('adminAudit', {}, undefined, { before })) as AdminAuditResponse,
     adminStopWorkspace: (id) => done(call('adminStopWorkspace', { id })),
     adminEndSessions: (id) => done(call('adminEndSessions', { id })),

@@ -609,6 +609,33 @@ describe('fake backend — rules', () => {
     expect(m.createSession({ cols: 80, rows: 24 }).id).toMatch(/^t2-/);
   });
 
+  it('(halugraph AI) CreateSessionOptions.ai → TerminalInfo.ai, kept after the exit and in the list; absent → no field', async () => {
+    const f = fakeBackend();
+    const m = manager(f.backend);
+    const ai = m.createSession({ cols: 80, rows: 24, kind: 'agent', agent: 'opencode', title: 'OpenCode · halugraph AI', ai: 'halugraph' });
+    expect(ai).toMatchObject({ kind: 'agent', agent: 'opencode', ai: 'halugraph', title: 'OpenCode · halugraph AI' });
+    const own = m.createSession({ cols: 80, rows: 24, kind: 'agent', agent: 'opencode', title: 'OpenCode' });
+    expect('ai' in own).toBe(false);
+    expect('ai' in m.createSession({ cols: 80, rows: 24 })).toBe(false);
+    f.ptys[0].end({ exitCode: 0, signal: null });
+    await new Promise((r) => setTimeout(r, 0));
+    const listed = m.list().find((t) => t.id === ai.id)!;
+    expect(listed).toMatchObject({ running: false, exitCode: 0, ai: 'halugraph' });
+    expect(m.get(ai.id)!.info().ai).toBe('halugraph');
+  });
+
+  it('(halugraph AI) defaultShellKind(): the kind a session without a shell would run; null when this system has none', () => {
+    const zsh = manager(fakeBackend().backend, { platform: 'linux', shellSystem: { platform: 'linux', env: { SHELL: '/bin/zsh', PATH: '/bin' }, exists: (p) => ['/bin/zsh', '/bin/sh'].includes(p) } });
+    expect(zsh.defaultShellKind()).toBe('zsh');
+    const none = manager(fakeBackend().backend, { platform: 'linux', shellSystem: { platform: 'linux', env: { PATH: '' }, exists: () => false } });
+    expect(none.defaultShellKind()).toBeNull();
+    const pwsh = manager(fakeBackend().backend, {
+      platform: 'win32',
+      shellSystem: { platform: 'win32', env: { PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows' }, exists: (p) => /powershell\.exe$/i.test(p) },
+    });
+    expect(pwsh.defaultShellKind()).toBe('powershell');
+  });
+
   it('the initial command waits for the prompt: typed after 200 ms of quiet following output', async () => {
     vi.useFakeTimers();
     const f = fakeBackend();

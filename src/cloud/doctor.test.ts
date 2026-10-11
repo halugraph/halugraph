@@ -1,11 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import fsp from 'node:fs/promises';
+import https from 'node:https';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
-import type { BlockedHostRow, CloudConfig } from './contracts';
+import type { AiPrice } from '../shared/halugraphAi';
+import type { AiConfig, BlockedHostRow, CloudConfig } from './contracts';
 import {
   ageText,
   classifyDirectAnswer,
@@ -32,6 +35,14 @@ import {
   netCapsNeeded,
   uidRangeProblems,
   versionAtLeast,
+  ahostsV6Addresses,
+  aiConfigFinding,
+  aiControlLine,
+  geminiKeyProblem,
+  parseEtcGroup,
+  parseEtcPasswd,
+  procGroups,
+  unixListeners,
   type DoctorDeps,
   type FileInfo,
   type Finding,
@@ -44,8 +55,9 @@ import type { FeaturedItem, FeaturedPin, SiteCard } from './contracts';
 import { readDownloads, type DownloadsResult } from './gateway/downloads';
 import { REALISTIC_PACKAGE_SIZES, testReleaseKey, writeTestDownloads } from './gateway/downloadsTestKit';
 import { startFakeDocker, type FakeDocker } from './testing/fakeDocker';
-import type { WsdCore } from './wsd/core';
+import { passwdUserId, type WsdCore } from './wsd/core';
 import { createDockerClient, LABEL_SEQ, LABEL_WORKSPACE, workspaceNetworkSpec } from './wsd/docker';
+import { AI_CONTROL_SOCKET, encodeControlAnswer, parseControlRequest } from './ai/protocol';
 import { adminSocketPath } from './wsd/protocol';
 import { recordingRunner, type CommandResult } from './wsd/runner';
 import { createShaper, NET_MODULES, uplinkNetnsOf, type ShapingTarget } from './wsd/shaping';
@@ -237,6 +249,138 @@ describe('doctor rules (spec §13.4, §13.9)', () => {
     // an ACL that failed its check (null) contributes nothing (the acl finding fails already); a config without limits
     expect(netCapsNeeded({ limits: {}, aclEntries: null, networks: null })).toEqual({ down: false, up: false });
     expect(netCapsNeeded({ aclEntries: null, networks: [net({})] })).toEqual({ down: false, up: false });
+  });
+});
+
+/** *(halugraph AI, spec §13.17)* Google's two price periods of Gemini 3.8 Flash (pico-USD per token). */
+const P2026: AiPrice = { model: 'gemini-3.8-flash', from: '2026-09-02', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 };
+const P2027: AiPrice = { model: 'gemini-3.8-flash', from: '2027-01-01', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 150_000, audioInputPico: 1_500_000 };
+const AI_ON: AiConfig = {
+  access: 'everyone',
+  dailyBudgetMicroUsd: 5_000_000,
+  totalBudgetMicroUsd: 15_000_000,
+  model: 'gemini-3.8-flash',
+  thinking: 'medium',
+  upstreamIp: 'ipv6',
+  prices: [P2026, P2027],
+  maxOutputTokens: 32_000,
+  contextTokens: 1_048_576,
+  maxRequestBytes: 50 * 1024 * 1024,
+  concurrencyPerUser: 4,
+  concurrencyTotal: 12,
+};
+/** /proc/net/unix as Linux prints it (the real one of ornio is still to record, spec §13.12): listeners have flag 00010000. */
+const NET_UNIX_HEAD = 'Num       RefCount Protocol Flags    Type St Inode Path\n';
+const unixRow = (path: string, o: { flags?: string; type?: string; st?: string; inode?: number } = {}) => `0000000000000000: 00000002 00000000 ${o.flags ?? '00010000'} ${o.type ?? '0001'} ${o.st ?? '01'} ${o.inode ?? 88123}${path ? ` ${path}` : ''}\n`;
+/** glibc's getent ahostsv6: AI_V4MAPPED, so a name without AAAA answers with ::ffff: addresses. */
+const GETENT_V6 = '2a00:1450:4001:82f::200a STREAM generativelanguage.googleapis.com\n2a00:1450:4001:82f::200a DGRAM  \n2a00:1450:4001:82f::200a RAW    \n2a00:1450:4001:830::200a STREAM \n2a00:1450:4001:830::200a DGRAM  \n2a00:1450:4001:830::200a RAW    \n';
+const GETENT_MAPPED = '::ffff:142.250.185.74 STREAM generativelanguage.googleapis.com\n::ffff:142.250.185.74 DGRAM  \n::ffff:142.250.185.74 RAW    \n';
+
+describe('halugraph AI rules (spec §13.17 doctor; pure: every OS)', () => {
+  it('unixListeners: the paths of listening stream sockets in /proc/net/unix (a path may hold a space; connected, datagram and unnamed sockets are not listeners)', () => {
+    const text =
+      NET_UNIX_HEAD +
+      unixRow('/run/systemd/private') +
+      unixRow('/run/halugraph-wsd/ws/7/ai/gemini.sock') +
+      // a connection accepted on it: not a listener
+      unixRow('/run/halugraph-wsd/ws/7/ai/gemini.sock', { flags: '00000000', st: '03', inode: 88200 }) +
+      unixRow('/run/halugraph-wsd/ws/8/ai/gemini.sock', { flags: '00000000', st: '03' }) +
+      unixRow('/run/systemd/notify', { flags: '00000000', type: '0002' }) +
+      unixRow('/tmp/with space.sock') +
+      unixRow('@/tmp/.X11-unix/X0') +
+      unixRow('', { flags: '00000000', st: '03' }) +
+      'garbage line\n';
+    expect([...unixListeners(text)].sort()).toEqual(['/run/halugraph-wsd/ws/7/ai/gemini.sock', '/run/systemd/private', '/tmp/with space.sock', '@/tmp/.X11-unix/X0']);
+    expect(unixListeners('').size).toBe(0);
+  });
+
+  it('parseEtcGroup / parseEtcPasswd / procGroups: the fields doctor reads (comments, blank and broken lines skipped)', () => {
+    const group = parseEtcGroup('root:x:0:\n# a comment\n\ndocker:x:999:skmp,halugraph\nhalugraph:x:998:\nhalugraph-ai:x:997:halugraph\nbroken\nbad:x:notanumber:\n');
+    expect(group.get('halugraph-ai')).toEqual({ gid: 997, members: ['halugraph'] });
+    expect(group.get('halugraph')).toEqual({ gid: 998, members: [] });
+    expect(group.get('docker')).toEqual({ gid: 999, members: ['skmp', 'halugraph'] });
+    expect(group.has('broken') || group.has('bad')).toBe(false);
+    const passwd = parseEtcPasswd('root:x:0:0:root:/root:/bin/bash\nhalugraph-ai:x:997:997::/var/lib/halugraph-ai:/usr/sbin/nologin\nbad:x:a:b::/:/bin/false\n');
+    expect(passwd.get('halugraph-ai')).toEqual({ uid: 997, gid: 997 });
+    expect(passwd.has('bad')).toBe(false);
+    // as getpwnam and wsd read it (wsd/core.ts passwdUserId): the first line of a name wins; seven fields
+    const twice = 'halugraph-ai:x:998:998::/:/usr/sbin/nologin\nhalugraph-ai:x:997:997::/:/usr/sbin/nologin\n';
+    expect(parseEtcPasswd(twice).get('halugraph-ai')).toEqual({ uid: 998, gid: 998 });
+    expect(passwdUserId(twice, 'halugraph-ai')).toBe(998);
+    expect(parseEtcPasswd('halugraph-ai:x:998:998\n').has('halugraph-ai')).toBe(false);
+    expect(procGroups('Name:\tnode\nUid:\t998\t998\t998\t998\nGid:\t998\t998\t998\t998\nGroups:\t997 998 \nNStgid:\t1234\n')).toEqual([997, 998]);
+    expect(procGroups('Name:\tnode\nGroups:\t\n')).toEqual([]);
+    expect(procGroups('Name:\tnode\n')).toBeNull();
+  });
+
+  it('ahostsV6Addresses: real IPv6 addresses only — glibc maps an IPv4-only name to ::ffff: addresses, which are no route to Google over IPv6', () => {
+    expect(ahostsV6Addresses(GETENT_V6)).toEqual(['2a00:1450:4001:82f::200a', '2a00:1450:4001:830::200a']);
+    expect(ahostsV6Addresses(GETENT_MAPPED)).toEqual([]);
+    expect(ahostsV6Addresses('::FFFF:8.8.8.8 STREAM x\n')).toEqual([]);
+    expect(ahostsV6Addresses('')).toEqual([]);
+    expect(ahostsV6Addresses('not-an-address STREAM x\n142.250.185.74 STREAM x\n')).toEqual([]);
+  });
+
+  it('geminiKeyProblem: the rules of the broker (spec §13.17 Secrets and environment) — trimmed; empty, a control character or more than 512 bytes — never quoting the key', () => {
+    const b = (s: string) => new TextEncoder().encode(s);
+    expect(geminiKeyProblem(b('AIzaSyA-not-a-real-key-0123456789abcdef\n'))).toBeNull();
+    expect(geminiKeyProblem(b(`${'k'.repeat(512)}\n`))).toBeNull();
+    expect(geminiKeyProblem(b(''))).toBe('is empty');
+    expect(geminiKeyProblem(b(' \n\t\n'))).toBe('is empty');
+    expect(geminiKeyProblem(b('AIza\u0007key'))).toBe('holds a control character');
+    expect(geminiKeyProblem(b('AIza\nsecond line'))).toBe('holds a control character');
+    expect(geminiKeyProblem(b('AIza\u007fkey'))).toBe('holds a control character');
+    // the broker's own rule (aiKey.ts googleKeyProblem): a C1 control character too
+    expect(geminiKeyProblem(b('AIza\u0085key'))).toBe('holds a control character');
+    expect(geminiKeyProblem(b('k'.repeat(513)))).toBe('has more than 512 bytes');
+    // bytes, not characters
+    expect(geminiKeyProblem(b('é'.repeat(257)))).toBe('has more than 512 bytes');
+  });
+
+  describe('aiConfigFinding (ai-config)', () => {
+    const NOW_AI = Date.UTC(2026, 9, 1, 12, 0, 0);
+    const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
+    it('on: model, thinking, access, the budgets, today\'s price and upstream_ip', () => {
+      expect(aiConfigFinding(AI_ON, { now: NOW_AI, runtime: 'runc' })).toEqual({
+        status: 'pass',
+        detail: "gemini-3.8-flash, thinking medium, access everyone; $5.00 per user and $15.00 in all per UTC day; today's price (from 2026-09-02): $0.75 input, $3.75 output, $0.075 cached input per 1M tokens; upstream_ip ipv6",
+      });
+      expect(aiConfigFinding(AI_ON, { now: day('2027-01-01'), runtime: 'runc' }).detail).toContain("today's price (from 2027-01-01): $1.50 input, $7.50 output, $0.15 cached input per 1M tokens");
+    });
+    it('daily_usd_per_user: 0 → skip (off for everyone)', () => {
+      expect(aiConfigFinding({ ...AI_ON, dailyBudgetMicroUsd: 0 }, { now: NOW_AI, runtime: 'runc' })).toEqual({ status: 'skip', detail: 'halugraph AI is off for everyone (daily_usd_per_user: 0)' });
+    });
+    it('no price for the model today → fail (the broker is off), also when only another model has one', () => {
+      for (const prices of [[P2027], [], [{ ...P2026, model: 'gemini-3-pro-preview' }]]) {
+        const f = aiConfigFinding({ ...AI_ON, prices }, { now: NOW_AI, runtime: 'runc' });
+        expect(f.status).toBe('fail');
+        expect(f.detail).toMatch(/^no price for gemini-3\.8-flash on 2026-10-01/);
+        expect(f.fix).toMatch(/add a prices entry \(the owner confirms Google's prices\)/);
+      }
+    });
+    it('warns: a per-user budget above the total, the newest price older than 365 days, gVisor (runsc)', () => {
+      const over = aiConfigFinding({ ...AI_ON, dailyBudgetMicroUsd: 20_000_000 }, { now: NOW_AI, runtime: 'runc' });
+      expect(over.status).toBe('warn');
+      expect(over.detail).toContain('daily_usd_per_user ($20.00) is above daily_usd_total ($15.00)');
+      const runsc = aiConfigFinding(AI_ON, { now: NOW_AI, runtime: 'runsc' });
+      expect(runsc.status).toBe('warn');
+      expect(runsc.detail).toContain('docker.runtime: runsc');
+      expect(runsc.fix).toContain('halugraph AI needs runc, or runsc with --host-uds=open');
+      // one period, from 2026-09-02: 365 days later is fine, 366 days later warns
+      const one = { ...AI_ON, prices: [P2026] };
+      expect(aiConfigFinding(one, { now: day('2027-09-02') + 3_600_000, runtime: 'runc' }).status).toBe('pass');
+      const stale = aiConfigFinding(one, { now: day('2027-09-03') + 3_600_000, runtime: 'runc' });
+      expect(stale.status).toBe('warn');
+      expect(stale.detail).toContain('the newest gemini-3.8-flash price is from 2026-09-02, 366 days ago');
+      expect(stale.fix).toMatch(/pricing page/);
+      // a newer period listed (even one still to come) is no stale price
+      expect(aiConfigFinding(AI_ON, { now: day('2027-10-01'), runtime: 'runc' }).status).toBe('pass');
+      // all three at once: one finding, every detail and fix
+      const all = aiConfigFinding({ ...one, dailyBudgetMicroUsd: 20_000_000 }, { now: day('2028-01-01'), runtime: 'runsc' });
+      expect(all.status).toBe('warn');
+      expect(all.detail.split('; ').length).toBeGreaterThanOrEqual(6);
+      expect(all.fix).toMatch(/daily_usd_per_user[\s\S]*pricing page[\s\S]*--host-uds=open/);
+    });
   });
 });
 
@@ -2021,5 +2165,487 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(fake.containers.size).toBe(0);
     expect(fake.networks.size).toBe(0);
     expect(await fsp.readdir(runDir)).toEqual([]);
+  });
+
+  describe('halugraph AI (spec §13.17 doctor): never calls Google, never prints the key', () => {
+    const RUN = '/run/halugraph-wsd';
+    const KEY_FILE = '/etc/halugraph/credentials/gemini-api-key';
+    const KEY_LOADED = '/run/credentials/halugraph-ai.service/gemini-api-key';
+    const UNIT_FILE = '/etc/systemd/system/halugraph-ai.service';
+    const TMPFILES_FILE = '/etc/tmpfiles.d/halugraph.conf';
+    const STATE = '/var/lib/halugraph-ai';
+    /** Not a key: a marker that must never reach any output. */
+    const SENTINEL = 'AIzaSy-hlg-doctor-SENTINEL-never-print-0123';
+    const G_HALUGRAPH = 998;
+    const G_AI = 997;
+    const AI_UID = 997;
+    /** Workspace 7's uid and gid (uid_base 2000000 + 7): the group of its ai/ folder. */
+    const WS7_GID = 2000007;
+    const aiCfg = { ...config, docker: { ...config.docker, wsdSocket: `${RUN}/wsd.sock` }, ai: AI_ON } as CloudConfig;
+    const UNIT = '# halugraph AI broker (spec §13.17)\n[Service]\nUser=halugraph-ai\nGroup=halugraph-ai\nLoadCredential=gemini-api-key:/etc/halugraph/credentials/gemini-api-key\n';
+    const TMPFILES = 'd /run/halugraph-wsd 0751 root halugraph -\nd /run/halugraph-wsd/ws 0711 root root -\n';
+    const GROUP = `root:x:0:\nhalugraph:x:${G_HALUGRAPH}:\nhalugraph-ai:x:${G_AI}:halugraph\n`;
+    const PASSWD = `root:x:0:0::/root:/bin/bash\nhalugraph:x:998:${G_HALUGRAPH}::/var/lib/halugraph:/usr/sbin/nologin\nhalugraph-ai:x:${AI_UID}:${G_AI}::/var/lib/halugraph-ai:/usr/sbin/nologin\n`;
+    const STATUS = (groups: string) => `Name:\tnode\nUmask:\t0022\nState:\tS (sleeping)\nPid:\t1234\nUid:\t998\t998\t998\t998\nGid:\t998\t998\t998\t998\nGroups:\t${groups}\n`;
+    const NET_UNIX = NET_UNIX_HEAD + unixRow('/run/systemd/private') + unixRow(`${RUN}/ws/7/ai/gemini.sock`) + unixRow(`${RUN}/ws/7/ai/gemini.sock`, { flags: '00000000', st: '03', inode: 88201 });
+    const ROUTE = 'default via fe80::1 dev eno1 proto ra metric 100 expires 1797sec pref medium\n';
+    const HELLO = (state: { on: true } | { on: false; reason: string } = { on: true }, over: { model?: string; version?: string } = {}) =>
+      encodeControlAnswer({ protocol: 1, version: over.version ?? '0.7.0', state, model: over.model ?? 'gemini-3.8-flash', day: '2026-10-01' });
+    const usageFile = (schema: number, day: string) =>
+      JSON.stringify({ schema, day, total: { microUsd: 0, reservedMicroUsd: 0, requests: 0, chargedAsReserved: { requests: 0, microUsd: 0 }, estimateBelowActual: 0 }, users: {}, usedUp: { total: false, users: [] }, summarized: false, damaged: false });
+    const dirInfo = (mode: number, uid = 0, gid = 0): FileInfo => ({ uid, gid, mode: 0o40000 | mode, size: 4096, isFile: false, isDir: true });
+    const fileInfo = (mode: number, uid = 0, gid = 0): FileInfo => ({ uid, gid, mode: 0o100000 | mode, size: 44, isFile: true, isDir: false });
+    const socketInfo: FileInfo = { uid: AI_UID, gid: G_AI, mode: 0o140666, size: 0, isFile: false, isDir: false, isSocket: true };
+    const linkInfo: FileInfo = { uid: 0, gid: 0, mode: 0o120777, size: 9, isFile: false, isDir: false, isSymlink: true };
+    type GatewayFile = Awaited<ReturnType<NonNullable<DoctorDeps['readGatewayFile']>>>;
+    type AiOver = Parameters<typeof deps>[0] & {
+      commands?: Record<string, CommandResult>;
+      listing?: string[] | null;
+      usage?: Record<string, GatewayFile>;
+      hello?: () => Promise<string>;
+      key?: string | null;
+    };
+    const IDS = ['ai-config', 'ai-service', 'cred:gemini-api-key', 'ai-broker', 'ai-groups', 'ai-run-dir', 'ai-ipv6', 'ai-usage'];
+    const find = (r: Awaited<ReturnType<typeof doctor>>, id: string) => r.findings.find((f) => f.id === id)!;
+
+    /** A healthy halugraph AI host; `o` changes a part. Every access is recorded (`seen`). */
+    function aiDeps(o: AiOver = {}) {
+      const { commands, listing, usage, hello, key, ...over } = o;
+      const results: Record<string, CommandResult> = {
+        'systemctl is-active halugraph-ai.service': { code: 0, stdout: 'active\n', stderr: '' },
+        'systemctl is-enabled halugraph-ai.service': { code: 0, stdout: 'enabled\n', stderr: '' },
+        'systemctl show --property=MainPID --value halugraph-gateway.service': { code: 0, stdout: '1234\n', stderr: '' },
+        'getent ahostsv6 generativelanguage.googleapis.com': { code: 0, stdout: GETENT_V6, stderr: '' },
+        'ip -6 route show default': { code: 0, stdout: ROUTE, stderr: '' },
+        ...commands,
+      };
+      const runner = recordingRunner((f, a) => {
+        const line = [f, ...a].join(' ');
+        if (line in results) return results[line];
+        // the slice check (not halugraph AI's)
+        if (f === 'systemctl' && a[0] === 'show') return { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' };
+        return undefined;
+      });
+      const seen: { fn: string; path: string }[] = [];
+      const files: Record<string, GatewayFile> = {
+        [`${STATE}/usage-2026-10-01.json`]: { ok: true, text: usageFile(1, '2026-10-01') },
+        [`${STATE}/usage-2026-09-30.json`]: { ok: true, text: usageFile(1, '2026-09-30') },
+        ...usage,
+      };
+      const base = deps({
+        loadConfig: async () => aiCfg,
+        runner,
+        aiControl: async (p: string, line: string) => {
+          seen.push({ fn: 'aiControl', path: p });
+          expect(parseControlRequest(line)).toEqual({ ok: true, request: { verb: 'hello' } });
+          return (hello ?? (async () => HELLO()))();
+        },
+        wsdStatus: async () => [{ user: 1001, seq: 7 }],
+        listDir: async (d: string) => (d === STATE ? (listing === undefined ? ['usage-2026-10-01.json', 'usage-2026-09-30.json', '.usage-2026-10-01.json.tmp', 'outbox.json', 'attachments.json', 'safety-salt'] : listing) : null),
+        readGatewayFile: async (f: string) => files[f] ?? { ok: false, problem: 'missing' },
+        ...over,
+        files: {
+          [RUN]: dirInfo(0o751, 0, G_HALUGRAPH),
+          [`${RUN}/ws`]: dirInfo(0o711),
+          // the broker owns it, the workspace's gid (uid_base 2000000 + 7) passes through: halugraph-ai:2000007 0710
+          [`${RUN}/ws/7/ai`]: dirInfo(0o710, AI_UID, WS7_GID),
+          [`${RUN}/ws/7/ai/gemini.sock`]: socketInfo,
+          [KEY_FILE]: fileInfo(0o400),
+          [KEY_LOADED]: fileInfo(0o400, AI_UID),
+          [UNIT_FILE]: fileInfo(0o644),
+          [TMPFILES_FILE]: fileInfo(0o644),
+          [STATE]: dirInfo(0o700, AI_UID, G_AI),
+          ...over.files,
+        },
+        texts: {
+          '/etc/group': GROUP,
+          '/etc/passwd': PASSWD,
+          '/proc/1234/status': STATUS(`${G_AI} ${G_HALUGRAPH} `),
+          '/proc/net/unix': NET_UNIX,
+          [UNIT_FILE]: UNIT,
+          [`${APP}/deploy/ornio/systemd/halugraph-ai.service`]: UNIT,
+          [TMPFILES_FILE]: TMPFILES,
+          [`${APP}/deploy/ornio/tmpfiles/halugraph.conf`]: TMPFILES,
+          ...over.texts,
+        },
+        bytes: { [KEY_FILE]: key === null ? null : new TextEncoder().encode(key ?? `${SENTINEL}\n`), ...over.bytes },
+      });
+      // record every file access (lstat-only under ai/)
+      const wrap = <A extends unknown[], R>(fn: string, f: ((p: string, ...a: A) => Promise<R>) | undefined) =>
+        f &&
+        (async (p: string, ...a: A): Promise<R> => {
+          seen.push({ fn, path: p });
+          return f(p, ...a);
+        });
+      const d: DoctorDeps = {
+        ...base,
+        fileInfo: wrap('lstat', base.fileInfo)!,
+        readText: wrap('readText', base.readText)!,
+        readBytes: wrap('readBytes', base.readBytes),
+        readGatewayFile: wrap('readGatewayFile', base.readGatewayFile),
+        listDir: wrap('listDir', base.listDir),
+        treeBytes: wrap('treeBytes', base.treeBytes),
+      };
+      return { deps: d, runner, seen };
+    }
+    const run = async (o: AiOver = {}) => {
+      const a = aiDeps(o);
+      return { r: await doctor(a.deps, { configPath: '/etc/halugraph/cloud.yaml', probe: false }), ...a };
+    };
+
+    it('a healthy halugraph AI host passes every check (exit 0), with facts.ai; the key never reaches the output', async () => {
+      const { r, deps: d } = await run();
+      const bad = r.findings.filter((f) => f.status === 'fail' || f.status === 'warn');
+      expect(bad, JSON.stringify(bad)).toEqual([]);
+      expect(r.exitCode).toBe(0);
+      for (const id of IDS) expect(find(r, id)?.status, id).toBe('pass');
+      expect(find(r, 'ai-config').detail).toBe("gemini-3.8-flash, thinking medium, access everyone; $5.00 per user and $15.00 in all per UTC day; today's price (from 2026-09-02): $0.75 input, $3.75 output, $0.075 cached input per 1M tokens; upstream_ip ipv6");
+      expect(find(r, 'ai-service').detail).toBe("active, enabled; the release's unit");
+      expect(find(r, 'cred:gemini-api-key').detail).toBe(`${KEY_FILE}: root 0400; loaded by the running service`);
+      expect(find(r, 'ai-broker').detail).toBe('on: gemini-3.8-flash, day 2026-10-01 (UTC), broker 0.7.0');
+      expect(find(r, 'ai-groups').detail).toBe('halugraph-ai (gid 997) lists halugraph; halugraph-ai is not in group halugraph; the running gateway (pid 1234) has the group');
+      expect(find(r, 'ai-run-dir').detail).toBe(`${RUN} 0751 root:halugraph, ws/ 0711 root:root, ${TMPFILES_FILE} as released; the broker listens for #7`);
+      expect(find(r, 'ai-ipv6').detail).toBe(`generativelanguage.googleapis.com: 2a00:1450:4001:82f::200a, 2a00:1450:4001:830::200a; ${ROUTE.trim()}`);
+      expect(find(r, 'ai-usage').detail).toBe('halugraph-ai 0700; 2 usage files, none of a newer schema; nothing damaged today');
+      expect(r.facts.ai).toEqual({
+        model: 'gemini-3.8-flash',
+        thinking: 'medium',
+        access: 'everyone',
+        upstreamIp: 'ipv6',
+        dailyBudgetMicroUsd: 5_000_000,
+        totalBudgetMicroUsd: 15_000_000,
+        day: '2026-10-01',
+        price: P2026,
+        service: 'active',
+        enabled: true,
+        broker: { protocol: 1, version: '0.7.0', state: { on: true }, model: 'gemini-3.8-flash', day: '2026-10-01' },
+        ipv6: { addresses: ['2a00:1450:4001:82f::200a', '2a00:1450:4001:830::200a'], route: ROUTE.trim() },
+        workspaces: [{ seq: 7, listening: true }],
+        usage: { files: 2, damagedToday: [] },
+      });
+      // the JSON and the text output of halugraph-cloud doctor
+      for (const json of [true, false]) {
+        let out = '';
+        await runDoctor([...(json ? ['--json'] : []), '--no-probe'], d, (s) => void (out += s));
+        expect(out).toContain(json ? '"id": "cred:gemini-api-key"' : `PASS  credential gemini-api-key — ${KEY_FILE}: root 0400`);
+        expect(out).not.toContain(SENTINEL);
+        expect(out).not.toContain(SENTINEL.slice(0, 12));
+      }
+    });
+
+    it('without ai: every halugraph AI check is skipped and nothing of halugraph AI is asked or read', async () => {
+      const { r, runner, seen } = await run({ loadConfig: async () => ({ ...aiCfg, ai: null }) as CloudConfig });
+      expect(find(r, 'ai-config')).toMatchObject({ status: 'skip', detail: 'halugraph AI is off (no ai: in cloud.yaml)' });
+      for (const id of IDS.slice(1)) expect(find(r, id), id).toMatchObject({ status: 'skip', detail: 'no ai: in cloud.yaml' });
+      expect(runner.lines().filter((l) => /halugraph-ai|getent|ip -6|MainPID/.test(l))).toEqual([]);
+      expect(seen.filter((s) => s.fn === 'aiControl' || /gemini|halugraph-ai|tmpfiles|\/ws(\/|$)|net\/unix|\/etc\/group/.test(s.path))).toEqual([]);
+      expect(r.facts.ai).toBeUndefined();
+      expect(r.exitCode).toBe(0);
+      // absent (a configuration built in code) is the same
+      const absent = await run({ loadConfig: async () => ({ ...aiCfg, ai: undefined }) as CloudConfig });
+      expect(find(absent.r, 'ai-config').status).toBe('skip');
+    });
+
+    it('ai-config: no price for the model today fails (exit 1); daily_usd_per_user: 0 skips it, the other checks still run', async () => {
+      const { r } = await run({ loadConfig: async () => ({ ...aiCfg, ai: { ...AI_ON, prices: [P2027] } }) as CloudConfig });
+      expect(find(r, 'ai-config')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/^no price for gemini-3\.8-flash on 2026-10-01/), fix: expect.stringContaining("add a prices entry (the owner confirms Google's prices)") });
+      expect(r.exitCode).toBe(1);
+      const off = await run({ loadConfig: async () => ({ ...aiCfg, ai: { ...AI_ON, dailyBudgetMicroUsd: 0 } }) as CloudConfig });
+      expect(find(off.r, 'ai-config')).toMatchObject({ status: 'skip', detail: 'halugraph AI is off for everyone (daily_usd_per_user: 0)' });
+      for (const id of IDS.slice(1)) expect(find(off.r, id).status, id).toBe('pass');
+      const runsc = await run({ loadConfig: async () => ({ ...aiCfg, docker: { ...aiCfg.docker, runtime: 'runsc' } }) as CloudConfig });
+      expect(find(runsc.r, 'ai-config')).toMatchObject({ status: 'warn', fix: expect.stringContaining('--host-uds=open') });
+    });
+
+    it('ai-service: the unit not installed, not active, or not the release\'s warns — with the fix', async () => {
+      const missing = find((await run({ files: { [UNIT_FILE]: null } })).r, 'ai-service');
+      expect(missing).toMatchObject({ status: 'warn', detail: `${UNIT_FILE} is not installed`, fix: expect.stringMatching(/^install it \(deploy\/ornio\/README\.md "halugraph AI", step 4\)/) });
+      for (const state of ['failed', 'inactive', 'activating']) {
+        const f = find((await run({ commands: { 'systemctl is-active halugraph-ai.service': { code: 3, stdout: `${state}\n`, stderr: '' } } })).r, 'ai-service');
+        expect(f, state).toMatchObject({ status: 'warn', detail: expect.stringContaining(`systemctl is-active: ${state}`) });
+        expect(f.fix, state).toMatch(/systemctl status halugraph-ai.*journalctl -u halugraph-ai/);
+      }
+      const differs = find((await run({ texts: { [UNIT_FILE]: `${UNIT}# edited by hand\n` } })).r, 'ai-service');
+      expect(differs).toMatchObject({ status: 'warn', detail: expect.stringContaining(`${UNIT_FILE} differs from this release's deploy/ornio/systemd/halugraph-ai.service`), fix: expect.stringContaining('daemon-reload') });
+      // a release without the unit (a build from the sources): nothing to compare
+      const none = find((await run({ texts: { [`${APP}/deploy/ornio/systemd/halugraph-ai.service`]: null } })).r, 'ai-service');
+      expect(none).toMatchObject({ status: 'pass', detail: 'active, enabled' });
+    });
+
+    it('cred:gemini-api-key: missing fails while the unit is enabled (it cannot start), else warns; the owner, the mode and the content are checked — the content is never shown', async () => {
+      const enabled = find((await run({ files: { [KEY_FILE]: null } })).r, 'cred:gemini-api-key');
+      expect(enabled).toMatchObject({ status: 'fail', detail: `${KEY_FILE} is missing: halugraph-ai.service cannot start`, fix: expect.stringContaining('0400') });
+      const disabled = await run({ files: { [KEY_FILE]: null }, commands: { 'systemctl is-enabled halugraph-ai.service': { code: 1, stdout: 'disabled\n', stderr: '' }, 'systemctl is-active halugraph-ai.service': { code: 3, stdout: 'inactive\n', stderr: '' } } });
+      expect(find(disabled.r, 'cred:gemini-api-key')).toMatchObject({ status: 'warn', detail: `${KEY_FILE} is missing (halugraph-ai.service is not enabled)` });
+      for (const [info, detail] of [
+        [fileInfo(0o400, 1000), 'uid 1000, mode 0400'],
+        [fileInfo(0o440), 'uid 0, mode 0440'],
+        [fileInfo(0o600), 'uid 0, mode 0600'],
+        [fileInfo(0o000), 'uid 0, mode 0000'],
+        [linkInfo, `${KEY_FILE} is not a regular file (not followed)`],
+        [dirInfo(0o700), `${KEY_FILE} is not a regular file (not followed)`],
+      ] as const) {
+        const { r, seen } = await run({ files: { [KEY_FILE]: info } });
+        expect(find(r, 'cred:gemini-api-key'), detail).toMatchObject({ status: 'fail', detail });
+        // a key that is not root's 0400 regular file is not read
+        expect(seen.filter((s) => s.path === KEY_FILE && s.fn !== 'lstat'), detail).toEqual([]);
+      }
+      for (const [key, problem] of [
+        ['', 'is empty'],
+        ['\n', 'is empty'],
+        [`${SENTINEL}\u0007\n`, 'holds a control character'],
+        [`${SENTINEL}\nsecond line ${SENTINEL}\n`, 'holds a control character'],
+        [SENTINEL.repeat(13), 'has more than 512 bytes'],
+      ] as const) {
+        const { r, deps: d } = await run({ key });
+        expect(find(r, 'cred:gemini-api-key'), problem).toMatchObject({ status: 'fail', detail: `${KEY_FILE} ${problem} (its content is not shown)` });
+        let out = '';
+        await runDoctor(['--json', '--no-probe'], d, (s) => void (out += s));
+        await runDoctor(['--no-probe'], d, (s) => void (out += s));
+        expect(JSON.stringify(r)).not.toContain(SENTINEL.slice(0, 12));
+        expect(out, problem).not.toContain(SENTINEL.slice(0, 12));
+      }
+      expect(find((await run({ key: `${'k'.repeat(512)}\n` })).r, 'cred:gemini-api-key').status).toBe('pass');
+      // unreadable although lstat said a file
+      expect(find((await run({ key: null })).r, 'cred:gemini-api-key')).toMatchObject({ status: 'fail', detail: `${KEY_FILE} cannot be read` });
+      // the running unit without its credential: warns; a stopped one need not have it
+      const unloaded = find((await run({ files: { [KEY_LOADED]: null } })).r, 'cred:gemini-api-key');
+      expect(unloaded).toMatchObject({ status: 'warn', detail: expect.stringContaining(`the running halugraph-ai.service has no ${KEY_LOADED}`) });
+      const stopped = find((await run({ files: { [KEY_LOADED]: null }, commands: { 'systemctl is-active halugraph-ai.service': { code: 3, stdout: 'inactive\n', stderr: '' } } })).r, 'cred:gemini-api-key');
+      expect(stopped).toMatchObject({ status: 'pass', detail: `${KEY_FILE}: root 0400` });
+    });
+
+    it('ai-broker: hello on the control socket — on passes with the day, off warns with the reason, no answer warns; a broker of another model or release warns', async () => {
+      const seenOn = await run();
+      expect(seenOn.seen.filter((s) => s.fn === 'aiControl')).toEqual([{ fn: 'aiControl', path: AI_CONTROL_SOCKET }]);
+      const off = find((await run({ hello: async () => HELLO({ on: false, reason: 'no gemini-api-key credential' }) })).r, 'ai-broker');
+      expect(off).toMatchObject({ status: 'warn', detail: 'off: no gemini-api-key credential', fix: expect.stringContaining('sudo systemctl restart halugraph-ai') });
+      for (const [why, hello] of [
+        ['refused', async () => Promise.reject(Object.assign(new Error('connect ECONNREFUSED /run/halugraph-ai/control.sock'), { code: 'ECONNREFUSED' }))],
+        ['malformed', async () => 'not json'],
+        ['a refusal', async () => '{"ok":false,"error":"stopping","code":"busy"}'],
+        ['a wrong shape', async () => '{"ok":true,"protocol":1}'],
+      ] as const) {
+        const f = find((await run({ hello })).r, 'ai-broker');
+        expect(f, why).toMatchObject({ status: 'warn', detail: expect.stringMatching(/^the broker does not answer/), fix: expect.stringContaining('journalctl -u halugraph-ai') });
+      }
+      const model = find((await run({ hello: async () => HELLO({ on: true }, { model: 'gemini-3-pro-preview' }) })).r, 'ai-broker');
+      expect(model).toMatchObject({ status: 'warn', detail: expect.stringContaining('the broker runs gemini-3-pro-preview, cloud.yaml says gemini-3.8-flash'), fix: expect.stringContaining('sudo systemctl restart halugraph-ai') });
+      const version = find((await run({ hello: async () => HELLO({ on: true }, { version: '0.6.0' }) })).r, 'ai-broker');
+      expect(version).toMatchObject({ status: 'warn', detail: expect.stringContaining('the broker runs 0.6.0, this is 0.7.0') });
+    });
+
+    it('ai-groups: the group lists halugraph, the broker is not in group halugraph, the running gateway has the group', async () => {
+      const cases: [string, Record<string, string | null>, 'fail' | 'warn' | 'pass', RegExp][] = [
+        ['no group', { '/etc/group': `root:x:0:\nhalugraph:x:${G_HALUGRAPH}:\n` }, 'fail', /no group halugraph-ai/],
+        ['no user', { '/etc/passwd': 'root:x:0:0::/root:/bin/bash\n' }, 'fail', /no user halugraph-ai/],
+        ['halugraph not a member', { '/etc/group': `root:x:0:\nhalugraph:x:${G_HALUGRAPH}:\nhalugraph-ai:x:${G_AI}:\n` }, 'fail', /halugraph is not in group halugraph-ai: the gateway cannot reach the broker's control socket/],
+        ['the broker in group halugraph', { '/etc/group': `root:x:0:\nhalugraph:x:${G_HALUGRAPH}:halugraph-ai\nhalugraph-ai:x:${G_AI}:halugraph\n` }, 'fail', /halugraph-ai is in group halugraph: the broker could reach wsd\.sock/],
+        ['the broker\'s primary group halugraph', { '/etc/passwd': `root:x:0:0::/root:/bin/bash\nhalugraph-ai:x:${AI_UID}:${G_HALUGRAPH}::/:/usr/sbin/nologin\n` }, 'fail', /halugraph-ai is in group halugraph: the broker could reach wsd\.sock/],
+        ['the gateway without it', { '/proc/1234/status': STATUS(`${G_HALUGRAPH} `) }, 'warn', /the running gateway \(pid 1234\) is not in group halugraph-ai yet/],
+        ['no /etc/group', { '/etc/group': null }, 'fail', /\/etc\/group cannot be read/],
+        // wsd's rule (passwdUserId): a line wsd does not take is no user for it — no workspace gets an ai/ folder
+        ['a line wsd does not read', { '/etc/passwd': `root:x:0:0::/root:/bin/bash\nhalugraph-ai:x:${AI_UID}:${G_AI}\n` }, 'fail', /no user halugraph-ai/],
+        ['uid 0', { '/etc/passwd': `root:x:0:0::/root:/bin/bash\nhalugraph-ai:x:0:${G_AI}::/:/usr/sbin/nologin\n` }, 'fail', /user halugraph-ai has uid 0: wsd makes no ai\/ folder for it/],
+      ];
+      for (const [name, texts, status, detail] of cases) {
+        const f = find((await run({ texts })).r, 'ai-groups');
+        expect(f.status, name).toBe(status);
+        expect(f.detail, name).toMatch(detail);
+        expect(f.fix, name).toBeTruthy();
+      }
+      expect(find((await run({ texts: { '/proc/1234/status': STATUS(`${G_HALUGRAPH} `) } })).r, 'ai-groups').fix).toMatch(/sudo systemctl restart halugraph-gateway\.service/);
+      // the gateway not running (socket activation): it gets the group at its start
+      const idle = find((await run({ commands: { 'systemctl show --property=MainPID --value halugraph-gateway.service': { code: 0, stdout: '0\n', stderr: '' } } })).r, 'ai-groups');
+      expect(idle).toMatchObject({ status: 'pass', detail: expect.stringContaining('the gateway is not running (it gets the group at its start)') });
+    });
+
+    describe('ai-run-dir: lstat only — nothing under ai/ is ever followed, read, listed or connected to', () => {
+      /** Nothing but an lstat under a workspace's ai/ folder (and none past a link). */
+      const onlyLstatUnder = (seen: { fn: string; path: string }[], dir: string) => seen.filter((s) => s.path.startsWith(`${dir}/`) && s.fn !== 'lstat');
+
+      it('wsd\'s run folder 0750 (an older wsd) warns; ws/ without others-x fails; ws/ missing fails', async () => {
+        const old = find((await run({ files: { [RUN]: dirInfo(0o750, 0, G_HALUGRAPH) } })).r, 'ai-run-dir');
+        expect(old).toMatchObject({ status: 'warn', detail: expect.stringContaining(`${RUN}: mode 0750, not 0751 root:halugraph`), fix: expect.stringContaining('restart halugraph-wsd') });
+        const closed = await run({ files: { [`${RUN}/ws`]: dirInfo(0o700) } });
+        expect(find(closed.r, 'ai-run-dir')).toMatchObject({ status: 'fail', detail: expect.stringContaining(`${RUN}/ws: mode 0700 — others cannot pass through it`), fix: expect.stringContaining(`chmod 0711 ${RUN}/ws`) });
+        expect(closed.r.exitCode).toBe(1);
+        for (const mode of [0o710, 0o750, 0o770]) expect(find((await run({ files: { [`${RUN}/ws`]: dirInfo(mode) } })).r, 'ai-run-dir').status, mode.toString(8)).toBe('fail');
+        // others may pass but also list: a warning
+        expect(find((await run({ files: { [`${RUN}/ws`]: dirInfo(0o755) } })).r, 'ai-run-dir')).toMatchObject({ status: 'warn', detail: expect.stringContaining(`${RUN}/ws: mode 0755, not 0711 root:root`) });
+        const gone = find((await run({ files: { [`${RUN}/ws`]: null } })).r, 'ai-run-dir');
+        expect(gone).toMatchObject({ status: 'fail', detail: expect.stringContaining(`${RUN}/ws is missing: halugraph-ai.service cannot start`), fix: expect.stringContaining('systemd-tmpfiles --create') });
+        const linked = await run({ files: { [RUN]: linkInfo } });
+        expect(find(linked.r, 'ai-run-dir')).toMatchObject({ status: 'fail', detail: expect.stringContaining(`${RUN} is not a directory (not followed)`) });
+        expect(linked.seen.filter((s) => s.path.startsWith(`${RUN}/`))).toEqual([]);
+      });
+
+      it('per running workspace: ai/ 0710 halugraph-ai:<the workspace gid>, else a warning (an older wsd, or no user then: restarts get it); no listener warns naming #n', async () => {
+        for (const [info, detail] of [
+          // the older 0771 shape: the gateway's user (group halugraph-ai) could write there, every host account connect
+          [dirInfo(0o771, 0, G_AI), '#7: ai/ is 0771 root:halugraph-ai, not 0710 halugraph-ai:2000007'],
+          [dirInfo(0o711, 0, 0), '#7: ai/ is 0711 root:root, not 0710 halugraph-ai:2000007'],
+          // closed by a wsd that found no user halugraph-ai at that start
+          [dirInfo(0o700, 0, 0), '#7: ai/ is 0700 root:root, not 0710 halugraph-ai:2000007'],
+          // another workspace's gid: that workspace's user could reach this one's socket
+          [dirInfo(0o710, AI_UID, WS7_GID + 1), '#7: ai/ is 0710 halugraph-ai:2000008, not 0710 halugraph-ai:2000007'],
+          [dirInfo(0o710, 0, WS7_GID), '#7: ai/ is 0710 root:2000007, not 0710 halugraph-ai:2000007'],
+          [dirInfo(0o711, AI_UID, WS7_GID), '#7: ai/ is 0711 halugraph-ai:2000007, not 0710 halugraph-ai:2000007'],
+          [dirInfo(0o730, AI_UID, WS7_GID), '#7: ai/ is 0730 halugraph-ai:2000007, not 0710 halugraph-ai:2000007'],
+          [null, '#7: no ai/ folder'],
+        ] as const) {
+          const f = find((await run({ files: { [`${RUN}/ws/7/ai`]: info } })).r, 'ai-run-dir');
+          expect(f, detail).toMatchObject({ status: 'warn', detail: expect.stringContaining(detail), fix: expect.stringContaining('restart the workspace') });
+          expect(f.detail, detail).toContain('started by an older wsd, or before user halugraph-ai existed: restarts get it');
+        }
+        // a user wsd does not read (uid 0): restarts do not get it — the hint says where to look instead
+        const noUser = find((await run({ texts: { '/etc/passwd': `root:x:0:0::/root:/bin/bash\nhalugraph-ai:x:0:${G_AI}::/:/usr/sbin/nologin\n` }, files: { [`${RUN}/ws/7/ai`]: null } })).r, 'ai-run-dir');
+        expect(noUser.detail).toContain('#7: no ai/ folder (wsd reads no usable user halugraph-ai: see ai-groups)');
+        expect(noUser.detail).not.toContain('restarts get it');
+        const deaf = find((await run({ texts: { '/proc/net/unix': NET_UNIX_HEAD + unixRow('/run/systemd/private') } })).r, 'ai-run-dir');
+        expect(deaf).toMatchObject({ status: 'warn', detail: expect.stringContaining('the broker does not listen for #7') });
+        const gone = find((await run({ files: { [`${RUN}/ws/7/ai/gemini.sock`]: null } })).r, 'ai-run-dir');
+        expect(gone).toMatchObject({ status: 'warn', detail: expect.stringContaining('#7: the broker listens on ai/gemini.sock, but the file is gone') });
+        const notSocket = find((await run({ files: { [`${RUN}/ws/7/ai/gemini.sock`]: fileInfo(0o644, AI_UID) } })).r, 'ai-run-dir');
+        expect(notSocket).toMatchObject({ status: 'warn', detail: expect.stringContaining('#7: ai/gemini.sock is not a socket') });
+        // no workspace running: nothing per workspace
+        expect(find((await run({ wsdStatus: async () => [] })).r, 'ai-run-dir').detail).toContain('no workspace running');
+        // wsd does not answer: the folders of the workspaces are not checked (a warning)
+        const silent = find((await run({ wsdStatus: async () => Promise.reject(new Error('connect ENOENT')) })).r, 'ai-run-dir');
+        expect(silent).toMatchObject({ status: 'warn', detail: expect.stringContaining("wsd does not answer: the running workspaces' ai/ folders are not checked") });
+      });
+
+      it('a symbolic link at ai/gemini.sock is reported, never followed; a link at ai/ itself is not even looked through', async () => {
+        const sock = await run({ files: { [`${RUN}/ws/7/ai/gemini.sock`]: linkInfo } });
+        expect(find(sock.r, 'ai-run-dir')).toMatchObject({ status: 'warn', detail: expect.stringContaining('#7: ai/gemini.sock is a symbolic link (not followed)'), fix: expect.stringContaining('rm removes a link, never its target') });
+        expect(onlyLstatUnder(sock.seen, `${RUN}/ws/7/ai`)).toEqual([]);
+        expect(sock.seen.some((s) => s.path === `${RUN}/ws/7/ai/gemini.sock` && s.fn === 'lstat')).toBe(true);
+        const ai = await run({ files: { [`${RUN}/ws/7/ai`]: linkInfo } });
+        expect(find(ai.r, 'ai-run-dir')).toMatchObject({ status: 'warn', detail: expect.stringContaining('#7: ai/ is a symbolic link (not followed)') });
+        // an lstat of ai/gemini.sock would follow the link at ai/: never made
+        expect(ai.seen.filter((s) => s.path.startsWith(`${RUN}/ws/7/ai/`))).toEqual([]);
+        // and the healthy host: lstat only under ai/
+        expect(onlyLstatUnder((await run()).seen, `${RUN}/ws/7/ai`)).toEqual([]);
+      });
+
+      it('/etc/tmpfiles.d/halugraph.conf not installed or not the release\'s warns', async () => {
+        const missing = find((await run({ files: { [TMPFILES_FILE]: null }, texts: { [TMPFILES_FILE]: null } })).r, 'ai-run-dir');
+        expect(missing).toMatchObject({ status: 'warn', detail: expect.stringContaining(`${TMPFILES_FILE} is not installed`), fix: expect.stringContaining(`install -m 0644 /opt/halugraph/current/deploy/ornio/tmpfiles/halugraph.conf ${TMPFILES_FILE}`) });
+        const differs = find((await run({ texts: { [TMPFILES_FILE]: 'd /run/halugraph-wsd 0750 root halugraph -\n' } })).r, 'ai-run-dir');
+        expect(differs).toMatchObject({ status: 'warn', detail: expect.stringContaining(`${TMPFILES_FILE} differs from this release's deploy/ornio/tmpfiles/halugraph.conf`) });
+      });
+    });
+
+    it('ai-ipv6: an IPv6 address for Google and an IPv6 default route — DNS and the routing table only; skipped for ipv4', async () => {
+      const FIX = "this host has no IPv6 route to Google: set ai.upstream_ip: ipv4 (and restrict the key to this host's IPv4 address, which workspaces share), then sudo systemctl restart halugraph-ai";
+      for (const [name, commands, detail] of [
+        ['IPv4 only (mapped)', { 'getent ahostsv6 generativelanguage.googleapis.com': { code: 0, stdout: GETENT_MAPPED, stderr: '' } }, 'no IPv6 address for generativelanguage.googleapis.com (getent ahostsv6)'],
+        ['no answer', { 'getent ahostsv6 generativelanguage.googleapis.com': { code: 2, stdout: '', stderr: '' } }, 'no IPv6 address for generativelanguage.googleapis.com (getent ahostsv6)'],
+        ['no route', { 'ip -6 route show default': { code: 0, stdout: '', stderr: '' } }, 'no IPv6 default route (ip -6 route show default prints nothing)'],
+        ['no ip', { 'ip -6 route show default': { code: 127, stdout: '', stderr: 'ip: not found' } }, 'ip -6 route show default failed (ip: not found)'],
+      ] as const) {
+        const { r } = await run({ commands });
+        expect(find(r, 'ai-ipv6'), name).toMatchObject({ status: 'fail', detail: expect.stringContaining(detail), fix: FIX });
+      }
+      const v4 = await run({ loadConfig: async () => ({ ...aiCfg, ai: { ...AI_ON, upstreamIp: 'ipv4' } }) as CloudConfig });
+      expect(find(v4.r, 'ai-ipv6')).toMatchObject({ status: 'skip', detail: 'upstream_ip: ipv4' });
+      expect(v4.runner.lines().filter((l) => /getent|ip -6/.test(l))).toEqual([]);
+      // what it runs: the lookup and the routing table, nothing that connects
+      const ok = await run();
+      expect(ok.runner.lines().filter((l) => /getent|ip -6|curl|wget|nc |ping/.test(l))).toEqual(['getent ahostsv6 generativelanguage.googleapis.com', 'ip -6 route show default']);
+    });
+
+    it('ai-usage: the state folder halugraph-ai 0700, no usage file of a newer schema, nothing damaged today', async () => {
+      for (const [name, o, status, detail] of [
+        ['mode', { files: { [STATE]: dirInfo(0o755, AI_UID, G_AI) } }, 'warn', `${STATE}: uid ${AI_UID}, mode 0755 (halugraph-ai 0700 expected)`],
+        ['owner', { files: { [STATE]: dirInfo(0o700) } }, 'warn', `${STATE}: uid 0, mode 0700 (halugraph-ai 0700 expected)`],
+        ['newer schema', { usage: { [`${STATE}/usage-2026-10-01.json`]: { ok: true, text: usageFile(2, '2026-10-01') } } }, 'warn', 'usage-2026-10-01.json has schema 2, newer than this release\'s 1'],
+        ['damaged today', { listing: ['usage-2026-10-01.json', 'usage-2026-10-01.damaged-1.json'] }, 'warn', 'the usage file of 2026-10-01 was damaged (usage-2026-10-01.damaged-1.json): halugraph AI is closed for everyone until 00:00 UTC'],
+        ['not JSON', { usage: { [`${STATE}/usage-2026-09-30.json`]: { ok: true, text: '{"schema":1,' } } }, 'warn', 'usage-2026-09-30.json is not valid JSON'],
+        ['a link', { usage: { [`${STATE}/usage-2026-09-30.json`]: { ok: false, problem: 'link' } } }, 'warn', 'usage-2026-09-30.json is a symbolic link (not followed)'],
+      ] as const) {
+        const f = find((await run(o as AiOver)).r, 'ai-usage');
+        expect(f, name).toMatchObject({ status, detail: expect.stringContaining(detail) });
+        expect(f.fix, name).toBeTruthy();
+      }
+      expect(find((await run({ listing: ['usage-2026-10-01.json', 'usage-2026-10-01.damaged-1.json'] })).r, 'ai-usage').fix).toContain('"A damaged usage file"');
+      // yesterday's damage is history: not a warning
+      expect(find((await run({ listing: ['usage-2026-10-01.json', 'usage-2026-09-30.damaged-1.json'] })).r, 'ai-usage').status).toBe('pass');
+      expect(find((await run({ files: { [STATE]: null } })).r, 'ai-usage')).toMatchObject({ status: 'skip', detail: `${STATE} is not made yet: systemd makes it at halugraph-ai.service's first start` });
+      const linked = await run({ files: { [STATE]: linkInfo } });
+      expect(find(linked.r, 'ai-usage')).toMatchObject({ status: 'warn', detail: `${STATE} is not a directory (not followed)` });
+      expect(linked.seen.filter((s) => s.path.startsWith(`${STATE}/`) || (s.path === STATE && s.fn !== 'lstat'))).toEqual([]);
+    });
+
+    it('no network: with ai: on doctor fetches nothing it did not fetch before, never Google, and opens no https connection', async () => {
+      const fetched = (urls: string[]) => (async (url: string | URL) => {
+        urls.push(String(url));
+        return deps().fetch(url);
+      }) as typeof fetch;
+      const off: string[] = [];
+      const on: string[] = [];
+      await doctor(aiDeps({ loadConfig: async () => ({ ...aiCfg, ai: null }) as CloudConfig, fetch: fetched(off) }).deps, { configPath: '/x', probe: false });
+      const request = vi.spyOn(https, 'request');
+      const get = vi.spyOn(https, 'get');
+      const connect = vi.spyOn(tls, 'connect');
+      try {
+        await doctor(aiDeps({ fetch: fetched(on) }).deps, { configPath: '/x', probe: false });
+        expect(request).not.toHaveBeenCalled();
+        expect(get).not.toHaveBeenCalled();
+        expect(connect).not.toHaveBeenCalled();
+      } finally {
+        request.mockRestore();
+        get.mockRestore();
+        connect.mockRestore();
+      }
+      const random = (u: string) => u.replace(/^https:\/\/[a-z2-7]{16}\./, 'https://<random>.');
+      expect(on.map(random).sort()).toEqual(off.map(random).sort());
+      expect(on.filter((u) => /googleapis|google\.com|gemini/i.test(u))).toEqual([]);
+    });
+  });
+
+  it.skipIf(process.platform !== 'linux')('aiControlLine: one request line per connection on a unix socket; a timeout, a closed socket, a missing socket and an endless answer are errors (unix sockets: Linux)', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-ai-control ü-'));
+    const sock = path.join(tmp, 'control.sock');
+    const got: string[] = [];
+    let mode: 'answer' | 'silent' | 'close' | 'endless' | 'nonl' = 'answer';
+    const server = net.createServer((c) => {
+      let buf = '';
+      c.setEncoding('utf8');
+      c.on('data', (d: string) => {
+        buf += d;
+        if (!buf.includes('\n')) return;
+        got.push(buf);
+        if (mode === 'answer') c.end('{"ok":true,"x":1}\n{"ignored":true}\n');
+        else if (mode === 'close') c.end();
+        else if (mode === 'nonl') c.end('{"ok":true}');
+        else if (mode === 'endless') {
+          const chunk = 'x'.repeat(1024 * 1024);
+          const write = () => {
+            while (c.writable && c.write(chunk));
+            if (c.writable) c.once('drain', write);
+          };
+          write();
+        }
+      });
+      c.on('error', () => undefined);
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    try {
+      expect(await aiControlLine(sock, '{"verb":"hello"}')).toBe('{"ok":true,"x":1}');
+      expect(got).toEqual(['{"verb":"hello"}\n']);
+      mode = 'nonl';
+      expect(await aiControlLine(sock, '{"verb":"hello"}')).toBe('{"ok":true}');
+      mode = 'silent';
+      await expect(aiControlLine(sock, '{"verb":"hello"}', 150)).rejects.toThrow(/no answer within 150 ms/);
+      mode = 'close';
+      await expect(aiControlLine(sock, '{"verb":"hello"}')).rejects.toThrow(/closed without an answer/);
+      mode = 'endless';
+      await expect(aiControlLine(sock, '{"verb":"hello"}', 10_000)).rejects.toThrow(/answer is longer than/);
+      await expect(aiControlLine(path.join(tmp, 'missing.sock'), '{"verb":"hello"}')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
   });
 });

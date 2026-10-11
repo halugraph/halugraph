@@ -4,6 +4,49 @@
 
 ### Follow-ups after the first deployment
 
+- **halugraph AI on halugraph.com: Gemini for OpenCode, paid for by the site, with daily budgets** (asked for on
+  2026-10-11: "have halugraph server have a real gemini key with a fixed budget per user per day, and a total per day
+  cap. then we could provide this as a "auto mode" in addition to "bring your own AI""; the owner's decisions the same
+  day: an access option like publishing's but on by default, $5 per user and $15 in all per day by default with the
+  per-user amount in the config and 0 turning it off, `gemini-3.8-flash` with medium thinking, the name lower case,
+  a stop with a message when a budget is used up; ornio's `cloud.yaml` says `daily_usd_total: 8` because the owner
+  stays on Google's Tier 1, which caps the billing account at $250 a month, and ships only today's prices — $0.75 in,
+  $3.75 out, $0.075 cached per 1M tokens, read on Google's pricing page on 2026-10-11 — so Google's 2027-01-01 prices
+  are added by hand before then). Spec §13.17 (new), the status note, §5.4 (`GET /api/agents/available`'s `modelHint`
+  / `halugraphAi`, `POST /api/agents/launch`'s `ai`), §7.1 and §13.6 (the storage key `halugraph.launcher.ai.v1`),
+  §11.1, §11.3, §11.6, §13 (invariants 2 and 4), §13.1 (the broker and its control protocol), §13.3 (`ai_daily_usd`),
+  §13.4, §13.9, §13.10, §13.11, §13.12, Appendix A.5 (`cloud-ai-*`); DEPLOY.md, the runbook ("halugraph AI"),
+  docs/user *cloud* (a section "halugraph AI", the sign-in, the idle stop, privacy) and *terminal-and-agents*. A
+  separate service, `halugraph-ai.service` (user `halugraph-ai`, not in group `halugraph`), holds Google's key — the
+  gateway never handles model traffic and its unit does not change. Each workspace reaches the broker only through its
+  own unix socket in wsd's run folder (`ai/`, made by wsd — owned by user `halugraph-ai` with the workspace's gid,
+  0710, so no other host account reaches the socket; wsd's folder is now 0751 and its `ws/` 0711, also from
+  `/etc/tmpfiles.d/halugraph.conf`) through the supervisor's byte forwarder on `127.0.0.1:7078`, with a key derived
+  from the workspace's per-start key. The supervisor writes OpenCode's config and a fail-closed launcher,
+  `/tmp/halugraph-ai/opencode` (`OPENCODE_CONFIG_CONTENT` pins the provider, so a project's `opencode.json` cannot
+  redirect it); the Agent panel's *Model for OpenCode* offers **halugraph AI** next to **Your own AI**, and a first
+  start is always from that card, where it says project files go to Google. The broker scans every request without
+  parsing it whole (an allow-list per position, keys compared decoded, at most 64 top-level members; about 40 ms of
+  its own CPU at worst, never the gateway's), rewrites it (thinking medium, no Google-side tools), reserves a sound
+  upper bound of its cost on disk before forwarding, settles on Google's usage, and stops at the budgets with texts
+  OpenCode does not retry — Google's own refusal texts that OpenCode 1.18.34 would retry or compact on are replaced.
+  Sound and video reach Gemini only once OpenCode passes them (1.18.34 sends text, pictures and PDFs). Operators: the
+  new unit, user and group, `ai:` in cloud.yaml, the `gemini-api-key` credential, the tmpfiles snippet and the
+  release's wsd unit (DEPLOY.md; the owner's root steps, runbook "halugraph AI", with Google's key restriction, a
+  spend cap and the IPv6 check `ip -6 route show default` first); `release.sh` restarts the broker where it is
+  enabled, notes changed drop-ins and the tmpfiles snippet, and refuses a rollback that would leave an enabled broker
+  without `ai-broker`. `halugraph-cloud ai usage` shows a day's use (read-only); doctor gains eight halugraph AI
+  checks. Tests never reach Google: a fake Gemini only — `halugraph-cloud dev` shows halugraph AI with it; the opt-in
+  run of a real OpenCode against the fake (`src/cloud/integration/aiOpencode.test.ts`) has not run yet (no OpenCode
+  on the build machine): §13.12 lists it with the facts the owner's first trial records. A design with a critique
+  round (three critics, 56 findings settled) and the owner's answers; a foundation, eight builders in parallel and an
+  integrator; four decisions of the lead (the socket folder closed to other host accounts, Google texts that would
+  make OpenCode retry replaced, the control line sized for 10 000 workspaces, the wsd unit's comment); five verifiers
+  in private copies (the 82 planned mutations and their own probes as 256 runs, the 49 survivors either named
+  equivalent or killed by new tests, a security review, a spec / docs check); a fixer (61 items, test-first,
+  mutation-checked); a re-verifier; a last round (a load-robust timing test, the event outbox's bound, one more
+  mutant, every reference pointed at the spec).
+
 - **Workspaces: the uplink cap without IFB; doctor's module check without the false alarm** (asked for on 2026-10-02:
   "limit each workspace to 100 mbps downlink and 50 mbps uplink (the line is 1000 mbps / 500 mbps)"; on 2026-10-03:
   "for the connection limits, configure them to 100 mbps down/5 mbps up", then "hmm raise it again back to 20 mbps" —

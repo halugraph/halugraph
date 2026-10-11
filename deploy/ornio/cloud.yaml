@@ -35,3 +35,15 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
 project_templates:                      # New project → Start from (§13.8); Empty project is always first
   - { id: haluworld, title: haluworld, description: "The halugraph showcase: four audiovisual worlds with an attract mode.",
       repo: "https://github.com/halugraph/haluworld.git" }   # halugraph's public showcase; delete or add your own
+ai:                                     # halugraph AI (§13.17): Gemini for OpenCode in workspaces; absent = off
+  access: everyone                      # or acl: only ACL entries with ai_daily_usd (above 0, or default)
+  daily_usd_per_user: 5                 # USD per user and UTC day (an ACL entry's ai_daily_usd overrides it); 0 = off for everyone
+  daily_usd_total: 8                    # USD per UTC day, all users together (default 15). ornio: 8 × 31 = $248 a month —
+                                        # Google's Tier 1 caps the billing account at $250 a month
+  model: gemini-3.8-flash
+  thinking: medium                      # low, medium or high: set on every request
+  upstream_ip: ipv6                     # how the broker reaches Google: ipv6 (the key restricted to ornio's IPv6 address) or ipv4
+  prices:                               # USD per 1M tokens, Google's paid Standard tier, per model; none for the model today = off
+    - { model: gemini-3.8-flash, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075 }
+                                        # Google lists these through 2026-12-31 and 1.50 / 7.50 / 0.15 from 2027-01-01:
+                                        # add that entry before then, or the meter counts half the real cost

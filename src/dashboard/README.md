@@ -109,6 +109,26 @@ domain, else nothing of this shows and no publishing route is called; tested in 
 | admin **Featured works** (`FeaturedCard.tsx`, `admin-featured`, under Published sites while `sites.featured` is sent) | "N shown of M" (M = `max_featured`) and "K waiting for approval", **Open <d>**, the apex's state ("Shown at <d>", "Not shown — <d> redirects to <P>", "halugraph can't tell now — <d> answers 503", the damaged `featured.json` with its fix); each pin (`admin-featured-pin`, `data-pin`, `data-slug`, `data-state`): the live build's thumbnail (`adminCardPictureUrl` with `?build=<compile>`: a new build is a new address, `img-src 'self'`) or "text card", position and **Hero**, the title linking to the work, "by <name> (<login>)" and the homepage (`homepageLabel`, `rel="noopener noreferrer nofollow ugc"`), size with "every visitor loads <size>" on a hero above 20 MiB, "Loads scripts from …", who pinned / approved it, "Artist profile changed since approved", a hidden pin's `FEATURED_STATE_TEXT` and "unpinned at <time> unless that changes", "waiting for approval: build <live> (approved: <approved>)"; **Approve** (`changed`, and *(D1)* a shown pin with `profileChanged`: `{approve: true, build}`; approving the held build renews the approval), **Move up**, **Move down**, **Move to…** (a position 1…n), **Make hero** (only `{at}`, any state, never approving), **Unpin** (no question; `UndoSnackbar` `featured-undo` offers **Undo**: `{at: former position, at most n+1, build: the approved compile}`, so a republished work's Undo is refused `build-changed`); below 600 px icon buttons with names. The search (`admin-featured-result`) over served, unpinned works by login, slug, shown name and title, each with its thumbnail and **Pin** (`{build}` with the live build), off (`aria-disabled`, focusable) with the refusal sentence as tooltip and description (`pinRefusal`: `featured.json` damaged, not served, opted out, turned off, at the limit); `adminPinHelp` beside it. One pin request at a time (the card's and the table's), the second click of a double click ignored (`repeatedClick`); buttons are never turned off while a request runs, so the focus stays — after the answer on the same action or the pin's nearest one that is on (`focusPinAction`, Unpin last), after Unpin on **Undo** (`UndoSnackbar`), after Undo back where the Unpin was, after a search's Pin on the search field |
 | admin Published sites rows | with `featured`: a pin button first (`admin-site-pin`: **Pin** `{build}` / **Unpin** with Undo, named for what it does — no `aria-pressed`; one element, so the focus stays; a double click's second click ignored; off — `aria-disabled`, focusable — with `pinRefusal`'s sentence as tooltip and description), the title above the address, the shown name in the Owner cell (at most 220 px; Size never wraps); the **Unpublish** confirmation adds `adminPinned` (N = the pin's position, the number the card shows), **Block** lists every pin of the user (`admin-confirm-pins`) |
 
+*(halugraph AI, spec §13.17)* While `me.ai` is sent (cloud.yaml has `ai:` and the user's budget is above 0), the
+dashboard shows the **halugraph AI** card right after Storage (`HalugraphAiCard`, `AI_CARD_TEXT`, test id `halugraph-ai`;
+in `AccountCards.tsx`). It reads "Today: **$0.42** of $5.00 — resets at 00:00 UTC (in 5 h)." with a bar that shows the
+use (never the remainder, `aiUsedPercent`) and stops at 100 % (`aria-valuetext` "$0.42 of $5.00"; error colour with a
+problem, else warning from 80 %). Below it come the problem's text (`me.ai.problem`: used up, everyone's budget used up,
+off), the model and the site that pays, where to start it, and the restart hint. With a budget of 0 (the gateway could
+not ask the service) only the problem is shown, never "$0.00 of $0.00". The admin page (`AdminPage.tsx`,
+`ADMIN_AI_TEXT`) shows the **halugraph AI** card while the overview has `ai` (`admin-ai`, `data-service`, `data-on`). Its
+Section title is "halugraph AI" (never a `Figure` label, which upper-cases: `AdminPage.test.tsx` checks that no element
+holding it is upper-cased or capitalized, ancestors included). Its subtitle is the UTC day and an On / Off chip sits
+beside it. The card says "Service running" or "Service does not answer (`systemctl status halugraph-ai`)"; then
+"Off: <reason>" when the service runs but is off; the model; "Today (UTC): $3.10 of $15.00 · 212 requests · 4 users"
+with a bar; "Charged as reserved: …" (a tooltip explains it); "Input above the bound: N" (above 0 is a warning: report
+it); "Google, <time>: <text>"; and where per-user budgets are set. When the service does not answer, no totals are
+shown (the gateway sends 0 for what it cannot know). There are no buttons. The Users table gets an **AI today** column
+(`admin-user-ai`: "$0.42 / $5.00", the requests, "not listening" when a running workspace's row says
+`listening: false`; "—" without a budget), shown only while `overview.ai` is present. `api.ts` drops a malformed `ai`
+from `/me` (`isCloudAiInfo`) and from the overview's card or a row (`isAdminAiOverview`, `isAdminAiRow`) and keeps the
+rest of the answer. "halugraph AI" is always lower-case.
+
 *(auth: password)* With `me.auth === 'password'` there is no GitHub App: **New project from GitHub**, the push target
 column, **Push target…**, the `?target=<slug>` deep link and the GitHub authorization are hidden and GitHub is never
 asked; the empty list says to clone a project in a terminal tab into `~/projects/<name>`, and **About your data**
@@ -145,6 +165,9 @@ node scripts/screenshots-cloud.mjs <private dir>   # dark + light pictures under
 node scripts/screenshots-cloud.mjs <dir> --only '^(signin|dashboard-password)'   # (auth: password) sign-in + no-GitHub dashboard
 node scripts/screenshots-cloud.mjs <dir> --only '^new-project'   # New project: Start from, cloning, a failed clone
 node scripts/screenshots-cloud.mjs <dir> --only 'site|publish'   # (§13.13) site dialog, unpublish, Published sites card, admin sites
+node scripts/screenshots-cloud.mjs <dir> --size 1600x1000,390x844 --only '^(dashboard-ai|admin-ai)'
+                                  # (halugraph AI, §13.17) dashboard-ai, dashboard-ai-used-up, dashboard-ai-unreachable,
+                                  #   admin-ai, admin-ai-off, admin-ai-unreachable
 node scripts/screenshots-cloud.mjs <dir> --size 1600x1000,390x844 --only '^(artist|projects-featured|site-dialog-featured|admin-featured|admin-unpin|admin-sites$)'
                                                    # (featured, §13.16) the Artist profile card, the chips, the admin's Featured works
 npm run build:dashboard                            # dist/dashboard only

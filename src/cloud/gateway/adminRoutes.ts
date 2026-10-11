@@ -30,6 +30,11 @@
  * collector) and write a `featured-unpin` line per removed pin (`quarantined`, `blocked`; `auditEndingAccess`) — also
  * when the store fails after `featured.json` was written (its index write): the pins are gone then. The
  * pin routes themselves are featuredRoutes.ts; they share `requireAdmin`, `adminUserIdParam` and `adminSitesResponse`.
+ *
+ * *(halugraph AI, spec §13.17)* With the broker's client (`deps.ai`, cloud.yaml `ai:`) the overview carries the card
+ * `ai` (the broker's state and today's totals, `service: 'unreachable'` when it does not answer) and each user's row
+ * `ai` (today's use and budget, whether the broker listens for a running workspace) — one `overview` call for the whole
+ * table (aiClient.ts caches it). A client that fails anyway costs the overview nothing but its `ai`. No buttons.
  */
 import fsp from 'node:fs/promises';
 import type { AdminOverviewResponse, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow } from '../../shared/cloudApi';
@@ -140,6 +145,19 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
       const ext = workspacesExt(deps.workspaces);
       const profiles = await deps.users.list();
       let allocated = 0;
+      // (halugraph AI) the card first: the rows below come from its overview (one call to the broker)
+      const ai = deps.ai;
+      const aiCard = ai ? await ai.adminOverview().catch((e: unknown) => void deps.log(`gateway: halugraph AI's admin card failed: ${(e as Error)?.message ?? String(e)}`)) : undefined;
+      const aiRows = new Map<number, NonNullable<AdminUserRow['ai']>>();
+      if (ai) {
+        await Promise.all(
+          profiles.map(async (p) => {
+            const d = deps.acl.decide({ id: p.id, login: p.login, name: p.name, avatarUrl: p.avatarUrl });
+            const row = await ai.adminRow(p.id, d).catch(() => undefined);
+            if (row) aiRows.set(p.id, row);
+          }),
+        );
+      }
       const users: AdminUserRow[] = profiles.map((p) => {
         const d = deps.acl.decide({ id: p.id, login: p.login, name: p.name, avatarUrl: p.avatarUrl });
         allocated += d.allowed ? d.limits.quotaBytes : deps.config.limits.quotaGb * GIB;
@@ -153,6 +171,8 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
           projects: Object.keys(p.projects).length,
         };
         if (p.lastLoginAt) row.lastLoginAt = p.lastLoginAt;
+        const aiRow = aiRows.get(p.id);
+        if (aiRow) row.ai = aiRow;
         return row;
       });
       users.sort((a, b) => (a.login < b.login ? -1 : a.login > b.login ? 1 : a.id - b.id));
@@ -179,6 +199,7 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
           budgetBytes: deps.config.store.budgetGb * GIB,
         },
       };
+      if (aiCard) body.ai = aiCard;
       sendJson(c.res, 200, body);
     }
 

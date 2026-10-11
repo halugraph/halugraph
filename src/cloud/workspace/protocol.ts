@@ -13,7 +13,8 @@ import { isValidBranchName, isValidSlug, LOGIN_RE } from '../../shared/cloudName
 import type { HostedInfo } from '../../shared/types';
 import type { CloudZipPartSize } from '../../shared/cloudApi';
 import { AGENT_FILES_LIMITS, MAX_ZIP_UPLOAD_MB, ZIP_HISTORY_PROBLEMS, ZIP_SKIP_REASONS, asAgentFilesInfo, type ZipHistoryProblem, type ZipSkipReason } from '../../shared/zipRules';
-import type { SupervisorActivity, SupervisorClient, SupervisorDiskState, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
+import { isAiModel } from '../../shared/halugraphAi';
+import type { AiStartOptions, SupervisorActivity, SupervisorClient, SupervisorDiskState, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
 
 export { WORKSPACE_KEY_HEADER, ZIP_CONTENT_TYPE } from '../../shared/cloudApi';
 
@@ -350,6 +351,35 @@ function isPushMode(v: unknown): v is 'gateway' | 'workspace' {
   return v === 'gateway' || v === 'workspace';
 }
 
+/**
+ * *(halugraph AI, spec §13.17)* The ranges of `SupervisorStartOptions.ai` — cloud.yaml's: the context
+ * 32768…2097152 tokens, the output clamp 1024…65536, a price in USD per 1M tokens above 0 and at most 1000.
+ */
+export const AI_START_LIMITS = { contextTokens: [32_768, 2_097_152], maxOutputTokens: [1024, 65_536], maxPrice: 1000 } as const;
+
+const AI_THINKING: readonly unknown[] = ['low', 'medium', 'high'];
+
+/**
+ * *(halugraph AI, spec §13.17 Start options)* `SupervisorStartOptions.ai` checked field by field → a fresh object with
+ * only the known fields (a newer gateway's extra field is dropped), or the name of the first bad field.
+ */
+function asAiStartOptions(v: unknown): AiStartOptions | string {
+  if (!isObj(v)) return 'ai';
+  if (!isAiModel(v.model)) return 'ai.model';
+  if (!AI_THINKING.includes(v.thinking)) return 'ai.thinking';
+  const within = (x: unknown, [lo, hi]: readonly [number, number]): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= lo && x <= hi;
+  if (!within(v.contextTokens, AI_START_LIMITS.contextTokens)) return 'ai.contextTokens';
+  if (!within(v.maxOutputTokens, AI_START_LIMITS.maxOutputTokens)) return 'ai.maxOutputTokens';
+  const out: AiStartOptions = { model: v.model, thinking: v.thinking as AiStartOptions['thinking'], contextTokens: v.contextTokens, maxOutputTokens: v.maxOutputTokens };
+  if (v.price !== undefined) {
+    const p = v.price;
+    const usd = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= AI_START_LIMITS.maxPrice;
+    if (!isObj(p) || !usd(p.input) || !usd(p.output) || !usd(p.cachedInput)) return 'ai.price';
+    out.price = { input: p.input, output: p.output, cachedInput: p.cachedInput };
+  }
+  return out;
+}
+
 /** Check the body of `POST /control/projects/<slug>/start`. */
 export function asStartOptions(v: unknown, slug: string): { ok: true; value: StartOptionsIn } | { ok: false; error: string } {
   const bad = (field: string): { ok: false; error: string } => ({ ok: false, error: `invalid start options: ${field}` });
@@ -391,6 +421,12 @@ export function asStartOptions(v: unknown, slug: string): { ok: true; value: Sta
   if (v.maxRunningProjects !== undefined) {
     if (typeof v.maxRunningProjects !== 'number' || !Number.isInteger(v.maxRunningProjects) || v.maxRunningProjects < 1 || v.maxRunningProjects > MAX_RUNNING_PROJECTS_CAP) return bad('maxRunningProjects');
     value.maxRunningProjects = v.maxRunningProjects;
+  }
+  // (halugraph AI, spec §13.17) the capability, the same for every user: the supervisor writes the OpenCode files
+  if (v.ai !== undefined) {
+    const ai = asAiStartOptions(v.ai);
+    if (typeof ai === 'string') return bad(ai);
+    value.ai = ai;
   }
   return { ok: true, value };
 }

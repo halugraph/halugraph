@@ -65,6 +65,12 @@
  * are reconciled as for a template. `zipFailure` words every failure by `code` + `rule` (src/shared/zipText.ts; audit
  * `<code> (upload, <rule>)`, never a path or the file name), `warnings` are the gateway's sentences. `GET /_/api/me` adds
  * the two site-wide limits (`zipLimits`) to the user's limits; `NO_BACKUPS_NOTICE` is the owner's sentence.
+ *
+ * *(halugraph AI, spec §13.17)* `GET /_/api/me` carries `ai` (`CloudAiInfo`) when the gateway has the broker's client
+ * (`deps.ai`, cloud.yaml `ai:`) and it answers for this user with the ACL decision (a budget above 0): today's use, the
+ * budget, the reset, the problem and the last refusal that stopped OpenCode — `problem: off` when the broker does not
+ * answer (aiClient.ts; asked with a 1 s timeout, cached 5 s). Never anything else of halugraph AI, and a failure costs
+ * `/me` nothing but its `ai`.
  */
 import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, CloudProject, CloudProjectCreateRequest, CloudSite, CloudUser, CloudZipUpload, GithubReposResponse } from '../../shared/cloudApi';
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
@@ -586,6 +592,14 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     };
     if (sizes.trashBytes !== undefined) body.trashBytes = sizes.trashBytes;
     if (publish) body.publish = publish;
+    // (halugraph AI, spec §13.17) this user's halugraph AI today; the client never rejects — a failure is no `ai`
+    if (deps.ai) {
+      const ai = await deps.ai.infoFor(user, d).catch((e: unknown) => {
+        deps.log(`gateway: halugraph AI's /me part failed: ${(e as Error)?.message ?? String(e)}`);
+        return undefined;
+      });
+      if (ai) body.ai = ai;
+    }
     sendJson(c.res, 200, body);
   }
 

@@ -196,6 +196,26 @@ the card picture from the real cache, the featured sweep, forget on deleted vers
 `auditEvents.test.ts` (the four events; the `featured-unpin` reasons against spec §13.10); the real thing in
 `../integration/featured.test.ts`, `e2e/cloud/cloud-featured.spec.ts` and `e2e/featured-page.spec.ts`.
 
+## halugraph AI (spec §13.17)
+
+The gateway never handles model traffic: the broker (`../ai/`, `halugraph-ai.service`) holds Google's key and serves
+each workspace on its own socket. The gateway keeps the users, the ACL (`ai_daily_usd`), the audit log and the
+workspaces' lifecycle, and talks to the broker over the control protocol (`../ai/protocol.ts`).
+
+| file | what |
+|---|---|
+| `aiClient.ts` | `createAiClient` (`GatewayDeps.ai`, made when cloud.yaml has `ai:`): `requestSync()` — debounced 200 ms, never rejects, one sync at a time — on every workspace status change, ACL change, every 30 s and at start: one entry per running workspace `{userId, login, seq, aiKey: aiKeyOf(key), budgetMicroUsd: aiBudgetFor(…)}` (the derived key only, never the workspace key), retried after 2 s … 30 s, each failure kind logged once; the answer's events → audit lines (`ai-budget-used-up`, `ai-usage`, `ai-refused`, `ai-upstream-failed`, `ai-usage-reset`, spec §13.10), acked with the next sync (at least once); `infoFor` → `/me`'s `CloudAiInfo` (1 s, cached 5 s; no answer → `problem: off`); `adminOverview` / `adminRow` (one `overview`, 2 s, cached 5 s; `service: 'unreachable'`); `startOptions()` / `aiStartOptionsFor(ai, now)` (the start options' `ai`: model, thinking, limits, today's price — the same for every user); `socketTransport(path)`; `close()` without I/O. Every answer through `parseControlAnswer`: a malformed one is dropped and logged, never written or acked. Without a broker (the process backend outside `halugraph-cloud dev` and the harness): off, `AI_NO_BROKER_TEXT` |
+| `server.ts` | builds the client when `config.ai` is present — the docker backend's socket transport to `/run/halugraph-ai/control.sock`, or `StartGatewayOptions.aiTransport` (the in-process broker `halugraph-cloud dev` / the harness pass in; none otherwise: off) — and hands status changes to `requestSync` (the client follows the ACL itself), once more after the re-attach at start — the client is made `paused` until then (`resume()`): a sync with only the workspaces re-attached so far would make the broker cut the others' requests; an injected `deps.ai` wins, and the gateway closes only a client it built; its `close()` only stops the client |
+| `workspaces.ts` | each project start carries `SupervisorStartOptions.ai` whenever cloud.yaml has `ai:` (the capability; who may use it is `/me`'s and the broker's business); `runningEndpoints()` lists the running workspaces with their number and per-start key for the sync — never part of an API answer |
+| `apiRoutes.ts` | `GET /_/api/me` carries `ai` when the client answers for this user (a budget above 0); a failure costs `/me` nothing but its `ai` |
+| `adminRoutes.ts` | the overview's card `ai` and each user row's `ai` (today's use and budget, whether the broker listens for the running workspace); no buttons |
+
+Tests: `aiClient.test.ts` (a fake control server and an in-process transport: the sync never carries the workspace
+key, debounce and backoff on a fake clock, events written then acked, malformed answers dropped, `infoFor`'s timeout and
+cache), `serverAi.test.ts` (the real pipeline — `startGateway` with the API and admin routes, the real workspace manager
+over the service fakes — with a protocol-speaking fake broker, and once with the real broker in process against the fake
+Gemini) and `../integration/ai.test.ts`.
+
 ## The pipeline (`server.ts`)
 
 1. **Host.** The public host (*(spec §13.14)* every answer gets `x-robots-tag: noindex, nofollow` here, next to HSTS; only the public files and the landing page remove it); `www.` + it → 301; `^[a-z2-7]{16}\.<preview_domain>$` (+ `preview_port` in

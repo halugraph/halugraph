@@ -570,6 +570,36 @@ describe('restart', () => {
     expect(fakeApi.createTerminal).toHaveBeenCalledWith({ cols: 80, rows: 24 });
   });
 
+  it('(halugraph AI) an OpenCode started with halugraph AI restarts with halugraph AI; an own-AI OpenCode without it', async () => {
+    await renderWorkbench();
+    setState([
+      info('t1', { kind: 'agent', agent: 'opencode', ai: 'halugraph', title: 'OpenCode · halugraph AI', running: false, exitCode: 0 }),
+      info('t2', { kind: 'agent', agent: 'opencode', title: 'OpenCode', running: false, exitCode: 0 }),
+    ]);
+    expect(dock().getPanel('terminal:t1')!.title).toBe('OpenCode · halugraph AI');
+    await act(async () => void (await restartTerminal('t1')));
+    expect(fakeApi.launchAgent).toHaveBeenLastCalledWith({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+    await act(async () => void (await restartTerminal('t2')));
+    expect(fakeApi.launchAgent).toHaveBeenLastCalledWith({ agent: 'opencode', cols: 80, rows: 24 });
+  });
+
+  it('(halugraph AI) an ended tab (server restarted) restarts with halugraph AI from what it remembers', async () => {
+    await renderWorkbench();
+    setState([info('t1', { kind: 'agent', agent: 'opencode', ai: 'halugraph', title: 'OpenCode · halugraph AI' })], { pid: 1 });
+    setState([], { pid: 2 });
+    await act(async () => void (await restartTerminal('t1')));
+    expect(fakeApi.launchAgent).toHaveBeenCalledWith({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+  });
+
+  it('(halugraph AI) launchAgentTerminal(agent, nextTo, onAnswer, ai) sends ai; without it the body is unchanged', async () => {
+    await renderWorkbench();
+    setState([]);
+    await act(async () => void (await launchAgentTerminal('opencode', undefined, undefined, 'halugraph')));
+    expect(fakeApi.launchAgent).toHaveBeenLastCalledWith({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+    await act(async () => void (await launchAgentTerminal('opencode')));
+    expect(fakeApi.launchAgent.mock.calls.at(-1)![0]).toEqual({ agent: 'opencode', cols: 80, rows: 24 });
+  });
+
   it('an ended tab (server restarted) restarts from what it remembers', async () => {
     await renderWorkbench();
     setState([info('t1', { shell: 'bash' })], { pid: 1 });

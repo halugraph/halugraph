@@ -5,10 +5,14 @@
  * `opencode --continue` next to `claude --continue`. *(installers, spec §13.14 Downloads)* The Workspace card links
  * **Run halugraph on your computer** → `/_/download` while the release's desktop packages are installed (the gateway's
  * `#hlg-downloads` block is on the page; without it `/_/download` is the 404 page, so no link).
+ * *(halugraph AI, spec §13.17 Dashboard and admin)* The **halugraph AI** card (`HalugraphAiCard`, while `me.ai` is sent): today's
+ * use against the user's budget (UTC day) with a bar, when it resets, the problem that stops it (`me.ai.problem`, the
+ * gateway's own text), and where to start it — the restart hint included. "halugraph AI" is always lower-case.
  */
 import { useState } from 'react';
-import { Alert, Box, Button, Chip, Link, Stack, Tooltip, Typography } from '@mui/material';
-import type { CloudPublishInfo, CloudSessionInfo, CloudSite, CloudWorkspace } from '../shared/cloudApi';
+import { Alert, Box, Button, Chip, LinearProgress, Link, Stack, Tooltip, Typography } from '@mui/material';
+import type { CloudAiInfo, CloudPublishInfo, CloudSessionInfo, CloudSite, CloudWorkspace } from '../shared/cloudApi';
+import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
 import type { CloudUsage } from '../shared/types';
 import { ConfirmDialog, Section, UsageBar } from './components';
 import { DOWNLOAD_LINK_TEXT, readDownloadsBlock } from './Downloads';
@@ -287,6 +291,67 @@ export function PublishedSitesCard({ publish, onUnpublish }: { publish: CloudPub
       >
         <Typography sx={{ fontSize: 13 }}>{SITES_CARD_TEXT.unpublishOrphan}</Typography>
       </ConfirmDialog>
+    </Section>
+  );
+}
+
+/** *(halugraph AI, spec §13.17 Dashboard and admin)* The halugraph AI card's sentences. */
+export const AI_CARD_TEXT = {
+  barLabel: 'halugraph AI used today',
+  /** "$0.42 of $5.00" (the bar's value text). */
+  ofBudget: (usedMicroUsd: number, budgetMicroUsd: number) => `${formatUsd(usedMicroUsd)} of ${formatUsd(budgetMicroUsd)}`,
+  about: (model: string, host: string) =>
+    `${geminiDisplayName(model)} for OpenCode, paid for by ${host}. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace). Everything OpenCode works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`,
+} as const;
+
+/** The day's use in percent of the budget (0 … 100; the use, never the remainder). */
+export function aiUsedPercent(usedMicroUsd: number, budgetMicroUsd: number): number {
+  if (!(budgetMicroUsd > 0) || !(usedMicroUsd > 0)) return 0;
+  return Math.min(100, (usedMicroUsd * 100) / budgetMicroUsd);
+}
+
+/**
+ * *(halugraph AI, spec §13.17 Dashboard and admin)* "Today: **$0.42** of $5.00 — resets at 00:00 UTC (in 5 h)." with a bar,
+ * the problem's text when there is one, and what halugraph AI is and where to start it. With a budget of 0 (the
+ * gateway could not ask the service: then `problem` is `off` and the numbers are 0) only the problem is shown.
+ */
+export function HalugraphAiCard({ ai, host, now }: { ai: CloudAiInfo; host: string; now: number }) {
+  const value = aiUsedPercent(ai.usedMicroUsd, ai.budgetMicroUsd);
+  const resetsIn = formatRelative(ai.resetsAt, now);
+  const level = ai.problem ? 'error' : value >= 80 ? 'warning' : 'primary';
+  return (
+    <Section title={HALUGRAPH_AI} testId="halugraph-ai" data-problem={ai.problem?.code}>
+      <Stack spacing={1}>
+        {ai.budgetMicroUsd > 0 ? (
+          <Box>
+            <Typography sx={{ fontSize: 13 }}>
+              Today: <strong>{formatUsd(ai.usedMicroUsd)}</strong> of {formatUsd(ai.budgetMicroUsd)} — resets at 00:00 UTC
+              {resetsIn !== '—' ? (
+                <Tooltip title={formatDateTime(ai.resetsAt)}>
+                  <span>{` (${resetsIn})`}</span>
+                </Tooltip>
+              ) : null}
+              .
+            </Typography>
+            <LinearProgress
+              variant="determinate"
+              value={value}
+              color={level}
+              aria-label={AI_CARD_TEXT.barLabel}
+              aria-valuetext={AI_CARD_TEXT.ofBudget(ai.usedMicroUsd, ai.budgetMicroUsd)}
+              sx={{ mt: 0.75, height: 8, borderRadius: 4, bgcolor: (t) => t.palette.hlg.input }}
+            />
+          </Box>
+        ) : null}
+        {ai.problem ? (
+          <Alert severity={ai.problem.code === 'off' ? 'warning' : 'error'} sx={{ '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' } }}>
+            {ai.problem.text}
+          </Alert>
+        ) : null}
+        <Typography color="text.secondary" sx={{ fontSize: 12.5 }}>
+          {AI_CARD_TEXT.about(ai.model, host)}
+        </Typography>
+      </Stack>
     </Section>
   );
 }

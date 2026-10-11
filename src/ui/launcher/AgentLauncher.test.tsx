@@ -5,12 +5,14 @@ import type { AgentCli, AgentCliInfo, AgentPresence, TerminalInfo } from '../../
 import { onUiEvent, type UiEvents } from '../state/events';
 import { useStore } from '../state/store';
 import { resetTerminalShellForTests } from '../state/terminalShell';
-import { resetUiForTests } from '../state/ui';
+import { resetUiForTests, useUi } from '../state/ui';
 import { resetWorkbenchForTests } from '../state/workbench';
-import { flushPromises, makeHosted, makeProject, makeServerState } from '../test/fixtures';
+import { flushPromises, makeCloudMe, makeHosted, makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { AgentLauncher, AgentTerminalButton } from './AgentLauncher';
-import { LAUNCH_OPEN_TIMEOUT_MS, LAUNCH_SLOW_HELLO_MS, OPENCODE_TYPE_PROMPT, loadChoice, saveChoice } from './model';
+import { HALUGRAPH_AI_NOTE, HALUGRAPH_AI_RESTART_HINT, LAUNCH_OPEN_TIMEOUT_MS, LAUNCH_SLOW_HELLO_MS, OPENCODE_MODEL_NOTE, OPENCODE_TYPE_PROMPT, loadAiChoice, loadChoice, saveAiChoice, saveChoice } from './model';
+import { cloudApi } from '../cloud/client';
+import { resetCloudMeForTests, useCloudMe } from '../cloud/usage';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent, useLauncher } from './state';
 import { resetTerminalsForTests, setTerminalDepsForTests, useTerminalUi } from '../terminal/terminals';
 import { ApiRequestError } from '../api/client';
@@ -835,5 +837,227 @@ describe('AgentLauncher — imported agent files (hosted, spec §11.6)', () => {
     const progress = await screen.findByTestId('launcher-progress');
     expect(within(progress).queryByTestId('launcher-agent-files')).toBeNull();
     expect(progress.innerHTML).toContain(LOCAL_TRUST_HTML.claude);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI, spec §13.17 The launcher)* hosted pages with `me.ai` and the capability
+// ---------------------------------------------------------------------------
+
+describe('AgentLauncher — halugraph AI (hosted)', () => {
+  const SITE = window.location.hostname;
+  const AI_INFO = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+  const NO_CONFIG = 'This project has no opencode.json yet.';
+  const SIGN_IN = 'Sign in to a model provider first: run `opencode auth login` in a terminal tab.';
+  const capable = (patch: Partial<AgentCliInfo> = {}) => [cli('claude'), cli('codex'), cli('opencode', { firstPrompt: false, modelHint: SIGN_IN, halugraphAi: { model: 'gemini-3.8-flash' }, ...patch })];
+  const subGroup = () => screen.getByRole('radiogroup', { name: 'Model for OpenCode' });
+  const sub = (name: RegExp) => within(subGroup()).getByRole('radio', { name });
+  function hosted(ai: Partial<typeof AI_INFO> & { problem?: { code: 'budget-user' | 'budget-total' | 'off'; text: string } } | null = {}) {
+    hostedServer();
+    useCloudMe.setState({ me: makeCloudMe(ai === null ? {} : { ai: { ...AI_INFO, ...ai } }) });
+  }
+  /** The hosted project server's state (its terminals). */
+  function hostedServer(terminals: TerminalInfo[] = []) {
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: ROOT, terminal: { available: true }, hosted: makeHosted() }), terminals }) });
+  }
+  let meSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    resetCloudMeForTests();
+    meSpy = vi.spyOn(cloudApi, 'me').mockImplementation(async () => useCloudMe.getState().me ?? makeCloudMe());
+  });
+  afterEach(() => resetCloudMeForTests());
+
+  it('offered: OpenCode preselected (nothing remembered), its own radiogroup "Model for OpenCode" below the agents with the two options; halugraph AI shows its note, the hint but not the model hint', async () => {
+    hosted();
+    serve(capable({ hint: NO_CONFIG }));
+    renderLauncher();
+    await waitFor(() => expect(launcher()).toHaveAttribute('data-choice', 'opencode'));
+    const group = subGroup();
+    // a separate group, not inside the OpenCode row (a radio inside a radio is invalid)
+    expect(within(option(/OpenCode/)).queryByRole('radiogroup')).toBeNull();
+    expect(screen.getByRole('radiogroup', { name: 'Agent' }).contains(group)).toBe(false);
+    expect(within(group).getAllByRole('radio').map((r) => r.getAttribute('data-ai'))).toEqual(['halugraph', 'own']);
+    expect(sub(/halugraph AI/)).toHaveTextContent(`Gemini 3.8 Flash from ${SITE} · today $0.42 of $5.00`);
+    expect(sub(/Your own AI/)).toHaveTextContent('Sign in to a model provider first');
+    // no model of its own → halugraph AI preselected
+    expect(sub(/halugraph AI/)).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('launcher-trust')).toHaveTextContent(HALUGRAPH_AI_NOTE(SITE, 'gemini-3.8-flash', 5_000_000).replace(/\*\*/g, ''));
+    expect(screen.getByTestId('launcher-sign-in')).toHaveTextContent(NO_CONFIG);
+    expect(screen.getByTestId('launcher-sign-in')).not.toHaveTextContent('Sign in to a model provider first');
+    expect(screen.getByRole('button', { name: 'Start OpenCode' })).toBeEnabled();
+    // Your own AI: the model hint after the hint, and OpenCode's model note
+    await userEvent.setup().click(sub(/Your own AI/));
+    expect(sub(/Your own AI/)).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('launcher-sign-in')).toHaveTextContent(`${NO_CONFIG} ${SIGN_IN}`.replace(/`/g, ''));
+    expect(screen.getByTestId('launcher-trust')).toHaveTextContent(OPENCODE_MODEL_NOTE.replace(/\*\*|`/g, ''));
+    // picking does not remember it yet (only Start does)
+    expect(loadAiChoice(ROOT)).toBeNull();
+  });
+
+  it('a model of its own → Your own AI preselected; the remembered sub-choice wins', async () => {
+    hosted();
+    serve(capable({ firstPrompt: undefined, modelHint: undefined }));
+    const r = renderLauncher();
+    await waitFor(() => expect(sub(/Your own AI/)).toHaveAttribute('aria-checked', 'true'));
+    r.unmount();
+    saveAiChoice(ROOT, 'halugraph');
+    renderLauncher();
+    await waitFor(() => expect(sub(/halugraph AI/)).toHaveAttribute('aria-checked', 'true'));
+  });
+
+  it('keyboard: arrows move within the agents and within the model group; Tab moves between them', async () => {
+    const user = userEvent.setup();
+    hosted();
+    serve(capable());
+    renderLauncher();
+    await waitFor(() => expect(sub(/halugraph AI/)).toHaveAttribute('aria-checked', 'true'));
+    option(/OpenCode/).focus();
+    await user.keyboard('{ArrowDown}');
+    expect(launcher()).toHaveAttribute('data-choice', 'manual');
+    expect(screen.queryByRole('radiogroup', { name: 'Model for OpenCode' })).toBeNull();
+    await user.keyboard('{ArrowUp}');
+    expect(launcher()).toHaveAttribute('data-choice', 'opencode');
+    expect(document.activeElement).toBe(option(/OpenCode/));
+    await user.tab();
+    expect(document.activeElement).toBe(sub(/halugraph AI/));
+    await user.keyboard('{ArrowDown}');
+    expect(sub(/Your own AI/)).toHaveAttribute('aria-checked', 'true');
+    expect(document.activeElement).toBe(sub(/Your own AI/));
+    await user.keyboard('{ArrowDown}'); // a ring of two
+    expect(document.activeElement).toBe(sub(/halugraph AI/));
+    await user.keyboard('{End}');
+    expect(sub(/Your own AI/)).toHaveAttribute('aria-checked', 'true');
+    await user.keyboard('{Home}');
+    expect(sub(/halugraph AI/)).toHaveAttribute('aria-checked', 'true');
+    expect(launcher()).toHaveAttribute('data-choice', 'opencode'); // the agent group did not move
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(option(/OpenCode/));
+  });
+
+  it('a problem: its text replaces the note and Start is off for halugraph AI only; Your own AI starts', async () => {
+    const used = 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.';
+    hosted({ problem: { code: 'budget-user', text: used } });
+    serve(capable());
+    renderLauncher();
+    await waitFor(() => expect(sub(/halugraph AI/)).toHaveAttribute('aria-checked', 'true'));
+    expect(screen.getByTestId('launcher-ai-problem')).toHaveTextContent(used);
+    expect(screen.queryByTestId('launcher-trust')).toBeNull();
+    expect(launcher()).not.toHaveTextContent('paid for by');
+    expect(screen.getByRole('button', { name: 'Start OpenCode' })).toBeDisabled();
+    await userEvent.setup().click(sub(/Your own AI/));
+    expect(screen.queryByTestId('launcher-ai-problem')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start OpenCode' })).toBeEnabled();
+  });
+
+  it('Start with halugraph AI: the launch carries ai and the sub-choice is remembered; the progress shows its note, never the type-the-prompt or the model note; Try again sends ai again', async () => {
+    const user = userEvent.setup();
+    hosted();
+    serve(capable());
+    const launch = fakeLaunch((req) => Promise.resolve({ terminal: term('t1', { agent: 'opencode', ai: req.ai, title: 'OpenCode · halugraph AI' }), ...(req.ai ? { ai: req.ai } : {}) }));
+    renderLauncher();
+    await user.click(await screen.findByRole('button', { name: 'Start OpenCode' }));
+    expect(launch).toHaveBeenCalledWith({ agent: 'opencode', ai: 'halugraph', cols: expect.any(Number), rows: expect.any(Number) });
+    expect(loadAiChoice(ROOT)).toBe('halugraph');
+    act(() => hostedServer([term('t1', { agent: 'opencode', ai: 'halugraph' })]));
+    const progress = await screen.findByTestId('launcher-progress');
+    await waitFor(() => expect(progress).toHaveAttribute('data-phase', 'starting'));
+    expect(progress).not.toHaveTextContent(OPENCODE_TYPE_PROMPT);
+    expect(progress).not.toHaveTextContent('Before the first start');
+    expect(progress).toHaveTextContent('paid for by');
+    // it stops before it connected → Try again: with ai again
+    act(() => hostedServer([term('t1', { agent: 'opencode', ai: 'halugraph', running: false, exitCode: 1 })]));
+    await waitFor(() => expect(progress).toHaveAttribute('data-phase', 'exited'));
+    await user.click(within(progress).getByRole('button', { name: 'Try again' }));
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(launch.mock.calls[1][0]).toMatchObject({ agent: 'opencode', ai: 'halugraph' });
+  });
+
+  it('Start with Your own AI remembers "own" and launches without ai', async () => {
+    const user = userEvent.setup();
+    hosted();
+    serve(capable());
+    const launch = fakeLaunch();
+    renderLauncher();
+    await waitFor(() => expect(sub(/halugraph AI/)).toHaveAttribute('aria-checked', 'true'));
+    await user.click(sub(/Your own AI/));
+    await user.click(screen.getByRole('button', { name: 'Start OpenCode' }));
+    expect(launch.mock.calls[0][0]).not.toHaveProperty('ai');
+    expect(loadAiChoice(ROOT)).toBe('own');
+  });
+
+  it('without the capability (a project started before ai:) but with me.ai: no model group, the restart line with Restart workspace; the launch has no ai', async () => {
+    const user = userEvent.setup();
+    hosted();
+    serve([cli('claude'), cli('codex'), cli('opencode', { firstPrompt: false, modelHint: SIGN_IN })]);
+    const launch = fakeLaunch();
+    renderLauncher();
+    await waitFor(() => expect(launcher()).toHaveAttribute('data-choice', 'claude'));
+    await user.click(option(/OpenCode/));
+    expect(screen.queryByRole('radiogroup', { name: 'Model for OpenCode' })).toBeNull();
+    const line = screen.getByTestId('launcher-ai-restart');
+    expect(line).toHaveTextContent(HALUGRAPH_AI_RESTART_HINT);
+    // the sign-in hint stays (own AI is what starts)
+    expect(screen.getByTestId('launcher-sign-in')).toHaveTextContent('Sign in to a model provider first');
+    await user.click(within(line).getByRole('button', { name: 'Restart workspace' }));
+    await waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Restart workspace?'));
+    // the dialog says what this restart is for (not "halugraph was updated")
+    expect(useUi.getState().localDialogs[0]?.markdown).toMatch(/^Restarting your workspace gives this project halugraph AI\./);
+    await user.click(screen.getByRole('button', { name: 'Start OpenCode' }));
+    expect(launch.mock.calls[0][0]).not.toHaveProperty('ai');
+  });
+
+  it('remembered halugraph AI, not offered now: the card says why in one line', async () => {
+    saveAiChoice(ROOT, 'halugraph');
+    saveChoice(ROOT, 'opencode');
+    // the capability missing → restart
+    hosted();
+    serve([cli('claude'), cli('opencode')]);
+    const r = renderLauncher();
+    await waitFor(() => expect(screen.getByTestId('launcher-ai-unavailable')).toHaveTextContent('halugraph AI is not available right now: restart your workspace to get it'));
+    expect(screen.queryByTestId('launcher-ai-restart')).toBeNull(); // one line, not two
+    r.unmount();
+    // no ai for this user any more (me without ai)
+    resetLauncherForTests();
+    hosted(null);
+    serve(capable());
+    renderLauncher();
+    await waitFor(() => expect(screen.getByTestId('launcher-ai-unavailable')).toHaveTextContent('halugraph AI is not available right now.'));
+    expect(screen.queryByRole('radiogroup', { name: 'Model for OpenCode' })).toBeNull();
+  });
+
+  it('asks the gateway for me.ai on mount, at most once a minute (fresh numbers and problems)', async () => {
+    let now = 5_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    hosted();
+    serve(capable());
+    const r = renderLauncher();
+    await waitFor(() => expect(meSpy).toHaveBeenCalledTimes(1));
+    r.unmount();
+    renderLauncher().unmount();
+    expect(meSpy).toHaveBeenCalledTimes(1);
+    now += 60_000;
+    renderLauncher();
+    await waitFor(() => expect(meSpy).toHaveBeenCalledTimes(2));
+  });
+
+  it('local mode: none of it — no model group, no gateway request, the hint and the model hint read as before, Start without ai', async () => {
+    const user = userEvent.setup();
+    // a forged capability and me (a local page never has them)
+    useCloudMe.setState({ me: makeCloudMe({ ai: AI_INFO }) });
+    serve(capable({ hint: NO_CONFIG }));
+    const launch = fakeLaunch();
+    renderLauncher();
+    await waitFor(() => expect(option(/OpenCode/)).toHaveTextContent('Ready'));
+    await user.click(option(/OpenCode/));
+    expect(screen.queryByRole('radiogroup', { name: 'Model for OpenCode' })).toBeNull();
+    expect(screen.queryByTestId('launcher-ai-restart')).toBeNull();
+    expect(screen.queryByTestId('launcher-ai-unavailable')).toBeNull();
+    // the server's split hints, joined: exactly the old single hint
+    expect(screen.getByTestId('launcher-sign-in').textContent).toBe(`${NO_CONFIG} ${SIGN_IN}`.replace(/`/g, '') + 'Open a terminal');
+    expect(screen.getByTestId('launcher-trust')).toHaveTextContent(OPENCODE_MODEL_NOTE.replace(/\*\*|`/g, ''));
+    await user.click(screen.getByRole('button', { name: 'Start OpenCode' }));
+    expect(launch.mock.calls[0][0]).toEqual({ agent: 'opencode', cols: expect.any(Number), rows: expect.any(Number) });
+    expect(meSpy).not.toHaveBeenCalled();
+    expect(Object.keys(localStorage).some((k) => k.includes('launcher.ai'))).toBe(false);
   });
 });

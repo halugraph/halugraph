@@ -22,13 +22,20 @@
  *   project holds an agent-files record; shape-checked, `parseAgentFiles`) — the launcher shows it only on a hosted page.
  *   `dismissAgentFiles()` (**Hide this note**) sends `POST /api/agents/agent-files/dismiss` and looks again
  *   (`?refresh=1`).
+ * - *(halugraph AI, spec §13.17 The launcher)* whether halugraph AI is offered (`halugraphAiOffered`: the
+ *   capability on the OpenCode entry, the gateway's `me.ai`, a hosted page), the sub-choice picked in this page per
+ *   project (`useAiChoice`; remembered in localStorage only at Start), `startAgent('opencode', 'halugraph')` (the launch
+ *   carries `ai`; `pending.ai`, never `firstPrompt: false`), and the one-click starts through `opencodeQuickChoice`
+ *   (`opencodeOneClick`): halugraph AI only when it is the remembered choice and offered now.
  */
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
-import { ApiRequestError, api, createApiClient, type ApiClient, type FetchLike } from '../api/client';
+import { ApiRequestError, api, createApiClient, isHostedPage, type ApiClient, type FetchLike } from '../api/client';
 import type { AgentFilesInfo, AgentLaunchResponse } from '../../shared/api';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
+import { hostedOf, useHostedPage } from '../cloud/hosted';
 import { refuseAfterSessionEnd, sessionEnded } from '../cloud/session';
+import { useCloudMe } from '../cloud/usage';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
@@ -37,17 +44,24 @@ import { launchAgentTerminal, useTerminalUi } from '../terminal/terminals';
 import { readTerminalToken } from '../terminal/token';
 import {
   agentTerminals,
+  aiPreselection,
   autoChoice,
   cliStatus,
+  halugraphAiOffered,
   launchPhase,
+  loadAiChoice,
   loadChoice,
+  opencodeQuickChoice,
   parseAgentFiles,
   parseAgentsAvailable,
   quickStartBlocker,
+  saveAiChoice,
   saveChoice,
   terminalsOf,
+  type AiChoice,
   type LaunchPending,
   type LauncherChoice,
+  type OpencodeQuickChoice,
 } from './model';
 
 /** A check younger than this is reused (the server caches ~10 s too). */
@@ -70,9 +84,11 @@ interface LauncherState {
   agentFiles: AgentFilesInfo | null;
   /** *(M7, zip)* **Hide this note** is being sent. */
   dismissing: boolean;
+  /** *(halugraph AI)* Sub-choices picked in this page, by project root (remembered in localStorage only at Start). */
+  aiPicks: Record<string, AiChoice>;
 }
 
-const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, dismissing: false };
+const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, dismissing: false, aiPicks: {} };
 
 export const useLauncher = create<LauncherState>()(() => ({ ...INITIAL }));
 
@@ -89,7 +105,7 @@ export function setLauncherFetchForTests(f: FetchLike | null): void {
 export function resetLauncherForTests(): void {
   stopWatching();
   inFlight = null;
-  useLauncher.setState({ ...INITIAL, picks: {} }, true);
+  useLauncher.setState({ ...INITIAL, picks: {}, aiPicks: {} }, true);
 }
 
 /** The per-launch terminal token the server put into index.html (spec §11 Security), if any. */
@@ -222,11 +238,94 @@ export function useLauncherChoice(): LauncherChoiceView {
   const stored = useMemo(() => loadChoice(root), [root]);
   const remembered = pick ?? stored;
   const available = terminalsOf({ terminal }).available;
+  const offered = useHalugraphAiOffered();
   return {
-    choice: autoChoice(remembered, agents, available),
+    choice: autoChoice(remembered, agents, available, offered),
     remembered,
     setChoice: (choice) => rememberChoice(root, choice),
   };
+}
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI, spec §13.17 The launcher)*
+// ---------------------------------------------------------------------------
+
+/** Whether this page runs behind the gateway, now (outside React): the project says hosted, or the page's meta. */
+function hostedPageNow(): boolean {
+  return hostedOf(useStore.getState().server?.project) !== null || isHostedPage();
+}
+
+/** Is halugraph AI offered now (outside React: one-click starts, the launch)? */
+export function halugraphAiOfferedNow(): boolean {
+  return halugraphAiOffered(useLauncher.getState().agents, useCloudMe.getState().me, hostedPageNow());
+}
+
+/** Is halugraph AI offered (the capability, `me.ai`, a hosted page)? */
+export function useHalugraphAiOffered(): boolean {
+  const agents = useLauncher((s) => s.agents);
+  const me = useCloudMe((s) => s.me);
+  const hosted = useHostedPage();
+  return halugraphAiOffered(agents, me, hosted);
+}
+
+export interface AiChoiceView {
+  /** The sub-choice shown (picked in this page, else remembered, else preselected); null while not offered. */
+  choice: AiChoice | null;
+  /** The sub-choice remembered at the last Start (null: never). */
+  remembered: AiChoice | null;
+  setChoice(choice: AiChoice): void;
+}
+
+/** The sub-choice "Model for OpenCode" of the current project (only while halugraph AI is offered). */
+export function useAiChoice(): AiChoiceView {
+  const root = useStore((s) => s.server?.project.root);
+  const offered = useHalugraphAiOffered();
+  const pick = useLauncher((s) => (root !== undefined && Object.hasOwn(s.aiPicks, root) ? s.aiPicks[root] : undefined));
+  // read again after a launch (Start saves it)
+  const pending = useLauncher((s) => s.pending);
+  const remembered = useMemo(() => loadAiChoice(root), [root, pending]);
+  const opencode = useLauncher((s) => s.agents?.find((a) => a.id === 'opencode'));
+  return {
+    choice: offered ? (pick ?? aiPreselection(remembered, true, opencode)) : null,
+    remembered,
+    setChoice: (choice) => {
+      if (root !== undefined) useLauncher.setState((s) => ({ aiPicks: { ...s.aiPicks, [root]: choice } }));
+    },
+  };
+}
+
+/**
+ * What one click does for OpenCode now: start it with halugraph AI or its own AI, or why not. Locally
+ * (never offered, nothing remembered) always its own AI, as before.
+ */
+export function opencodeOneClick(): OpencodeQuickChoice {
+  const root = useStore.getState().server?.project.root;
+  return opencodeQuickChoice({
+    offered: halugraphAiOfferedNow(),
+    remembered: loadAiChoice(root),
+    problem: useCloudMe.getState().me?.ai?.problem?.text,
+  });
+}
+
+/** A one-click start that may not start halugraph AI: OpenCode chosen in the Agent panel, which is shown, and why. */
+function showAiBlocker(text: string): void {
+  chooseLauncherOption('opencode');
+  workbench.showPanel('agent');
+  notify(text, 'info', { title: 'Start the agent' });
+}
+
+/**
+ * *(halugraph AI)* One click on OpenCode (the status bar's entry, the quick start): starts what `opencodeOneClick`
+ * says, or shows the Agent panel with the reason. Returns whether it started.
+ */
+export function startOpenCodeOneClick(): boolean {
+  const pick = opencodeOneClick();
+  if ('blocked' in pick) {
+    showAiBlocker(pick.blocked);
+    return false;
+  }
+  void startAgent('opencode', pick.start === 'halugraph' ? 'halugraph' : undefined);
+  return true;
 }
 
 /** Select (and remember) an option for the current project — e.g. from the status bar menu. */
@@ -269,16 +368,21 @@ function watchLaunch(): void {
 /**
  * Start an agent CLI in a new terminal tab (the terminal feature's `launchAgentTerminal`:
  * `POST /api/agents/launch` + the tab). Remembers the choice; the launch is followed until hello.
- * Resolves once the request answered (the launch is then followed through the state).
+ * Resolves once the request answered (the launch is then followed through the state). *(halugraph AI)* `ai`: OpenCode
+ * with halugraph AI (the launcher brings the model: always the first prompt); while halugraph AI is offered, an
+ * OpenCode start remembers the sub-choice (`halugraph` / `own`).
  */
-export async function startAgent(agent: AgentCli): Promise<void> {
+export async function startAgent(agent: AgentCli, ai?: 'halugraph'): Promise<void> {
   if (refuseAfterSessionEnd()) return; // (M7) the cloud session ended: a launch would only fail
   const server = useStore.getState().server;
   if (!terminalsOf(server?.project).available) return;
+  const halugraph = agent === 'opencode' && ai === 'halugraph';
   rememberChoice(server?.project.root, agent);
-  const noPrompt = useLauncher.getState().agents?.find((a) => a.id === agent)?.firstPrompt === false;
+  if (agent === 'opencode' && (halugraph || halugraphAiOfferedNow())) saveAiChoice(server?.project.root, halugraph ? 'halugraph' : 'own');
+  const noPrompt = !halugraph && useLauncher.getState().agents?.find((a) => a.id === agent)?.firstPrompt === false;
   const pending: LaunchPending = {
     agent,
+    ...(halugraph ? { ai: 'halugraph' as const } : {}),
     startedAt: Date.now(),
     knownIds: (server?.terminals ?? []).map((t) => t.id),
     wasConnected: !!server?.agent.connected,
@@ -294,7 +398,7 @@ export async function startAgent(agent: AgentCli): Promise<void> {
   let info: TerminalInfo | null = null;
   const got: { answer?: AgentLaunchResponse } = {};
   try {
-    info = await launchAgentTerminal(agent, undefined, (a) => (got.answer = a));
+    info = await launchAgentTerminal(agent, undefined, (a) => (got.answer = a), halugraph ? 'halugraph' : undefined);
   } catch (e) {
     console.error('halugraph: agent launch failed', e); // launchAgentTerminal reports its own errors
   }
@@ -306,7 +410,8 @@ export async function startAgent(agent: AgentCli): Promise<void> {
     // *(OpenCode)* the server checked the model again at launch time: its answer says whether the line had the
     // first prompt (a model set up or removed since the last check), so the progress shows "type the prompt" or not
     const { firstPrompt: _was, ...rest } = current;
-    const typed = got.answer ? got.answer.firstPrompt === false : noPrompt;
+    // (halugraph AI) always the first prompt: the launcher brings the model
+    const typed = !halugraph && (got.answer ? got.answer.firstPrompt === false : noPrompt);
     useLauncher.setState({ pending: { ...rest, ...(typed ? { firstPrompt: false as const } : {}), terminalId: info.id, requestEndedAt } });
     if (noPrompt) void recheckFirstPrompt(pending.startedAt, agent);
     return;
@@ -349,6 +454,7 @@ export type QuickStartResult = 'started' | 'pending' | 'connected' | 'panel';
  * terminal tab without having connected yet — shows its terminal; an agent already
  * connected, a missing / outdated CLI, Manual or terminals off show the Agent panel (the launcher there
  * says what to do); `explain` also says why in a notification (a click that seems to do nothing is worse).
+ * *(halugraph AI)* OpenCode starts through `startOpenCodeOneClick` (a blocked halugraph AI always says why).
  */
 export async function quickStartAgent(opts: { explain?: boolean } = {}): Promise<QuickStartResult> {
   if (refuseAfterSessionEnd()) return 'panel'; // (M7) the session dialog says what to do
@@ -374,7 +480,7 @@ export async function quickStartAgent(opts: { explain?: boolean } = {}): Promise
   const { agents } = useLauncher.getState();
   const root = useStore.getState().server?.project.root;
   const remembered = root !== undefined ? (useLauncher.getState().picks[root] ?? loadChoice(root)) : null;
-  const choice = autoChoice(remembered, agents, terminalsAvailable());
+  const choice = autoChoice(remembered, agents, terminalsAvailable(), halugraphAiOfferedNow());
   const status = choice === 'manual' ? null : cliStatus(agents?.find((a) => a.id === choice), false);
   // already running in a tab of its own (a reload, another browser tab), not connected yet: show it
   const running = choice === 'manual' ? undefined : agentTerminals(useStore.getState().server?.terminals, choice).find((t) => t.running);
@@ -382,6 +488,8 @@ export async function quickStartAgent(opts: { explain?: boolean } = {}): Promise
     openAgentTerminal(running.id);
     return 'pending';
   }
+  // *(halugraph AI)* OpenCode goes through the quick choice: halugraph AI only when remembered and offered now
+  if (choice === 'opencode' && status === 'ready') return startOpenCodeOneClick() ? 'started' : 'panel';
   if (choice !== 'manual' && status === 'ready') {
     void startAgent(choice);
     return 'started';

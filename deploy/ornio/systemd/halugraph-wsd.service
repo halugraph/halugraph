@@ -1,5 +1,5 @@
 # halugraph wsd (spec §13.1, §13.9): the only privileged component — root, no network listener, a fixed set of
-# verbs on two unix sockets it creates in /run/halugraph-wsd/ (directory 0750 root:halugraph): wsd.sock (socket
+# verbs on two unix sockets it creates in /run/halugraph-wsd/ (directory 0751 root:halugraph): wsd.sock (socket
 # 0660, the gateway's) and admin.sock (root:root 0600, the CLI on the host: users retire, volume check / shrink —
 # the host-only verbs are served there only). It talks to Docker through the Engine API, runs fallocate /
 # mkfs.ext4 / e2fsck / losetup / mount / umount / resize2fs / iptables with fixed argv, holds the GitHub App key
@@ -21,7 +21,11 @@
 # NO mount-namespace options (ProtectSystem, ProtectHome, PrivateTmp, PrivateDevices, PrivateMounts,
 # ReadWritePaths, ProtectKernel*, ProtectControlGroups …): the loop mounts under /srv/halugraph/mnt must be
 # visible to dockerd. Restarting wsd never stops workspaces; its runtime folder (/run/halugraph-wsd/ws/<n>, bind-
-# mounted into running workspaces) is wsd's own, not a systemd RuntimeDirectory, so a restart keeps it.
+# mounted into running workspaces) is wsd's own, not a systemd RuntimeDirectory, so a restart keeps it. The modes wsd
+# sets at its start and each workspace start (spec §13.17; /etc/tmpfiles.d/halugraph.conf makes the first two at
+# boot): /run/halugraph-wsd/ 0751 and its ws/ 0711 root:root (others may pass, list nothing); each run folder
+# ws/<n> root 0755; each ws/<n>/ai/ (halugraph-ai:<the workspace's gid> 0710) — the halugraph AI broker binds the
+# workspace's socket there, the workspace's own user passes through, no other account; none without user halugraph-ai.
 [Unit]
 Description=halugraph workspace daemon (wsd)
 Documentation=file:///opt/halugraph/current/deploy/ornio/README.md

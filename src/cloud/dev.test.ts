@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../server/testSpawn';
-import { DEV_AUTH_FILE, DEV_PASSWORD_USERS, DEV_PUBLISH_DOMAIN, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
+import { DEV_AUTH_FILE, DEV_GEMINI_TEXT, DEV_PASSWORD_USERS, DEV_PUBLISH_DOMAIN, DEV_TEMPLATES, DEV_USERS, fileDataDirAuth, GEMINI_KEY_ENV_NAMES, geminiKeyEnvProblem, runDev, type DataDirAuth, type DevDeps, type DevHarnessOptions } from './dev';
 import { ogHash, ogPng } from './gateway/serverTestKit';
 import type { CloudHarnessOptions } from './testing/harness';
 
@@ -45,6 +45,7 @@ function fakeDeps(extra: Partial<DevDeps> = {}) {
     out: (l) => out.push(l),
     err: (l) => err.push(l),
     platform: 'linux',
+    env: {},
     appRoot: '/opt/halugraph',
     exists: () => true,
     waitForStop: () => stopped,
@@ -360,6 +361,30 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(await run).toBe(0);
   });
 
+  it("(halugraph AI, spec §13.17) halugraph AI is on with the fake Gemini, whose reply says it is the fake; the banner says so", async () => {
+    const f = fakeDeps();
+    const run = runDev([], f.deps);
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain('Stop:'));
+    expect(f.started[0].ai).toBe(true);
+    const reply = f.started[0].geminiReply as { chunks: string[] };
+    expect(reply.chunks.join('')).toBe('halugraph-cloud dev: this is the fake Gemini — no model was asked.');
+    expect(DEV_GEMINI_TEXT).toBe('halugraph-cloud dev: this is the fake Gemini — no model was asked.');
+    const line = f.out.find((l) => /^\s+AI:\s/.test(l));
+    expect(line).toMatch(/halugraph AI.*fake Gemini.*no model/);
+    expect(line).toMatch(/Model for OpenCode/);
+    expect(f.out.join('\n')).not.toMatch(/Halugraph AI/);
+    f.stop();
+    expect(await run).toBe(0);
+  });
+
+  it.each(GEMINI_KEY_ENV_NAMES.map((n) => [n]))('(halugraph AI) refuses to start with %s in its environment: exit 1, nothing started, the value never shown', async (name) => {
+    const f = fakeDeps({ env: { PATH: '/usr/bin', [name]: 'AIza-the-value-never-shown' } });
+    expect(await runDev([], f.deps)).toBe(1);
+    expect(f.started).toHaveLength(0);
+    expect(f.err.join('\n')).toContain(name);
+    expect([...f.out, ...f.err].join('\n')).not.toContain('AIza-the-value-never-shown');
+  });
+
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {
     for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', ''], ['--downloads-dir'], ['--downloads-dir', '']]) {
       const f = fakeDeps();
@@ -423,6 +448,28 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     f.stop();
     expect(await run).toBe(1);
     expect(f.err.join('\n')).toMatch(/would not stop/);
+  });
+});
+
+describe('(halugraph AI, spec §13.17) geminiKeyEnvProblem: never a Gemini key near halugraph-cloud dev or the harness', () => {
+  it('names the three variables', () => {
+    expect([...GEMINI_KEY_ENV_NAMES]).toEqual(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']);
+  });
+
+  it('none set → null; others (other *_API_KEY, GOOGLE_CLOUD_PROJECT) do not count', () => {
+    expect(geminiKeyEnvProblem({})).toBeNull();
+    expect(geminiKeyEnvProblem({ PATH: '/bin', OPENAI_API_KEY: 'x', GOOGLE_CLOUD_PROJECT: 'p' })).toBeNull();
+  });
+
+  it('each one set — also empty, also in another letter case — is named; several are all named; never the value', () => {
+    for (const n of GEMINI_KEY_ENV_NAMES) expect(geminiKeyEnvProblem({ [n]: 'secret-value' })).toContain(n);
+    expect(geminiKeyEnvProblem({ GOOGLE_API_KEY: '' })).toContain('GOOGLE_API_KEY');
+    expect(geminiKeyEnvProblem({ gemini_api_key: 'x' })).toContain('gemini_api_key');
+    const both = geminiKeyEnvProblem({ GEMINI_API_KEY: 'a', GOOGLE_API_KEY: 'b' })!;
+    expect(both).toContain('GEMINI_API_KEY');
+    expect(both).toContain('GOOGLE_API_KEY');
+    expect(geminiKeyEnvProblem({ GEMINI_API_KEY: 'secret-value' })).not.toContain('secret-value');
+    expect(geminiKeyEnvProblem({ GEMINI_API_KEY: 'x' })).toMatch(/fake Gemini/);
   });
 });
 

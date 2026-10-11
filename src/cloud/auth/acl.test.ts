@@ -7,7 +7,7 @@ import path from 'node:path';
 import { makeRng } from '../../shared/testHelpers';
 import type { AclLoad } from '../contracts';
 import { parseWsdRequest } from '../wsd/protocol';
-import { ACL_LIMIT_MIN, aclEntryFingerprint, createAclSource, decideAcl, effectiveLimits, parseAcl, readAclFile, yamlProblemText, zipLimits } from './acl';
+import { ACL_LIMIT_MIN, aclEntryFingerprint, createAclSource, decideAcl, effectiveLimits, entryFingerprintIn, parseAcl, readAclFile, revocationStands, yamlProblemText, zipLimits } from './acl';
 import { hashPasswordSync, PASSWORD_ID_BASE } from './passwords';
 import { testConfig } from './testConfig';
 import { manualTimers } from './testTimers';
@@ -763,7 +763,7 @@ describe.skipIf(!POSIX)('createAclSource: file checks and reloads — cloud mode
     write('version: 1\nusers:\n  - github: a\n    quota: 5\n');
     const s = source();
     const load = await s.reload();
-    expect(load).toMatchObject({ ok: false, error: `${file}:4:5: unknown key "quota" (allowed: github, id, role, publish, quota_gb, cpus, memory_gb, pids, max_projects, max_running_projects, net_down_mbit, net_up_mbit)` });
+    expect(load).toMatchObject({ ok: false, error: `${file}:4:5: unknown key "quota" (allowed: github, id, role, publish, ai_daily_usd, quota_gb, cpus, memory_gb, pids, max_projects, max_running_projects, net_down_mbit, net_up_mbit)` });
     expect(load.sha256).toMatch(/^[0-9a-f]{64}$/);
     s.close();
   });
@@ -994,5 +994,171 @@ describe('project archives (spec §13.9, §13.15): site-wide limits, never ACL k
     // what the gateway must never do: hand them to wsd
     const wrong = JSON.stringify({ verb: 'ensure_workspace', user: 7, seq: 1, login: 'a', limits: { ...limits, ...zipLimits(c), tmpBytes: 1024 * 1024 }, version: '0.7.0-dev' });
     expect(parseWsdRequest(wrong)).toMatchObject({ ok: false });
+  });
+});
+
+describe('ai_daily_usd of both entry kinds (spec §13.3; §13.17 halugraph AI)', () => {
+  const ghText = (lines: string) => `version: 1\nusers:\n  - github: alice\n    id: 7\n${lines}  - github: bob\n`;
+  const pwText = (lines: string) => `version: 1\nusers:\n  - login: alice\n    password: ${H1}\n${lines}  - login: bob\n`;
+  const acl = (r: ReturnType<typeof parseAcl>) => {
+    if (!r.ok) throw new Error(r.error);
+    return r.acl;
+  };
+  const GH_ALICE = { id: 7, login: 'alice' };
+  const PW_ALICE = { id: PASSWORD_ID_BASE + 1, login: 'alice' };
+
+  it('reads it as written for both kinds — US dollars a day (cents at most) or default; absent stays absent', () => {
+    for (const [v, usd] of [
+      ['0', 0],
+      ['7.5', 7.5],
+      ['5', 5],
+      ['0.01', 0.01],
+      ['999.99', 999.99],
+      ['1000', 1000],
+      ['-0', 0],
+      ['1e2', 100],
+      ['default', 'default'],
+      ['"default"', 'default'],
+    ] as const) {
+      for (const r of [parseAcl(ghText(`    ai_daily_usd: ${v}\n`), MAX), parseAcl(pwText(`    ai_daily_usd: ${v}\n`), MAX, 'password')]) {
+        const [alice, bob] = acl(r).users;
+        // toBe: Object.is, so a -0 would show
+        expect(alice.aiDailyUsd, v).toBe(usd);
+        expect('aiDailyUsd' in bob, v).toBe(false);
+      }
+    }
+    expect(acl(parseAcl(ghText('    ai_daily_usd: 7.5\n    publish: true\n'), MAX)).users).toEqual([
+      { github: 'alice', id: 7, role: 'user', overrides: {}, publish: true, aiDailyUsd: 7.5 },
+      { github: 'bob', role: 'user', overrides: {} },
+    ]);
+    expect(acl(parseAcl(pwText('    ai_daily_usd: default\n    role: admin\n'), MAX, 'password')).users[0]).toEqual({ login: 'alice', password: H1, role: 'admin', overrides: {}, aiDailyUsd: 'default' });
+  });
+
+  it('refuses anything else, with line:column — a text, out of range, more than cents, a boolean, another case of default', () => {
+    const NOT = 'ai_daily_usd must be a number of US dollars a day (0 to 1000, at most 2 decimals) or default';
+    for (const [v, message] of [
+      ['"5"', NOT],
+      ["'7.5'", NOT],
+      ['true', NOT],
+      ['Default', NOT],
+      ['DEFAULT', NOT],
+      ['null', NOT],
+      ['', NOT],
+      ['[5]', NOT],
+      ['{a: 1}', NOT],
+      ['.inf', NOT],
+      ['.nan', NOT],
+      ['-1', 'ai_daily_usd must be between 0 and 1000 (US dollars a day); it is -1'],
+      ['-0.01', 'ai_daily_usd must be between 0 and 1000 (US dollars a day); it is -0.01'],
+      ['1001', 'ai_daily_usd must be between 0 and 1000 (US dollars a day); it is 1001'],
+      ['1000.01', 'ai_daily_usd must be between 0 and 1000 (US dollars a day); it is 1000.01'],
+      ['1.234', 'ai_daily_usd must have at most 2 decimals (cents); it is 1.234'],
+      ['0.001', 'ai_daily_usd must have at most 2 decimals (cents); it is 0.001'],
+    ] as const) {
+      expect(bad(ghText(`    ai_daily_usd: ${v}\n`)).error, v).toMatch(new RegExp(`^5:(5|19): ${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+      expect(badPw(pwText(`    ai_daily_usd: ${v}\n`)).error, v).toMatch(new RegExp(`^5:(5|19): ${message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+    }
+    // the value's position
+    expect(bad(ghText('    ai_daily_usd: "5"\n')).error).toBe(`5:19: ${NOT}`);
+    // a typo of the key names the allowed keys, ai_daily_usd among them (both kinds)
+    expect(bad(ghText('    ai_daily_usd_: 5\n')).error).toMatch(/unknown key "ai_daily_usd_" \(allowed: github, id, role, publish, ai_daily_usd, quota_gb, /);
+    // (a key right below a password line is not quoted: the line may continue the hash)
+    expect(badPw('version: 1\nusers:\n  - login: a\n    ai_dailyusd: 5\n').error).toMatch(/^4:5: unknown key "ai_dailyusd" \(allowed: login, password, role, publish, ai_daily_usd, quota_gb, /);
+  });
+
+  it('the other kind keeps its own words: ai_daily_usd is no reason to accept a login: in a GitHub ACL or a github: in a password file', () => {
+    expect(bad('version: 1\nusers:\n  - github: a\n    ai_daily_usd: 5\n    login: a\n').error).toMatch(/^5:5: login: and password: are for auth: password/);
+    expect(badPw('version: 1\nusers:\n  - login: a\n    ai_daily_usd: 5\n    github: a\n').error).toMatch(/^5:5: github: is for auth: github/);
+    expect(badPw('version: 1\nusers:\n  - login: a\n    ai_daily_usd: 5\n    id: 5\n').error).toMatch(/^5:5: id: is for GitHub users/);
+  });
+
+  it('a seeded range of amounts: whole cents parse to exactly that many micro-USD in the decision; more decimals never parse', () => {
+    const SEED = 5_2_2026;
+    const rng = makeRng(SEED);
+    for (let i = 0; i < 300; i++) {
+      const cents = rng.int(100_001);
+      const text = (cents / 100).toFixed(2);
+      const a = acl(parseAcl(ghText(`    ai_daily_usd: ${text}\n`), MAX));
+      expect(decideAcl(a, GH_ALICE, config), `seed ${SEED} round ${i}: ${text}`).toMatchObject({ allowed: true, aiDailyMicroUsd: cents * 10_000 });
+      const thousandths = (cents * 10 + 1 + rng.int(9)) / 1000;
+      if (thousandths <= 1000) expect(parseAcl(ghText(`    ai_daily_usd: ${thousandths.toFixed(3)}\n`), MAX).ok, `seed ${SEED} round ${i}: ${thousandths}`).toBe(false);
+    }
+  });
+
+  it("decideAcl carries it in micro-USD (or default) only when written; a refusal never does", () => {
+    const a = acl(parseAcl('version: 1\nusers:\n  - github: alice\n    id: 7\n    ai_daily_usd: 7.5\n  - github: bob\n    ai_daily_usd: 0\n  - github: carol\n    ai_daily_usd: default\n  - github: dave\n', MAX));
+    expect(decideAcl(a, GH_ALICE, config)).toEqual({ allowed: true, role: 'user', limits: effectiveLimits(config, {}), aiDailyMicroUsd: 7_500_000 });
+    expect(decideAcl(a, { id: 8, login: 'bob' }, config)).toEqual({ allowed: true, role: 'user', limits: effectiveLimits(config, {}), aiDailyMicroUsd: 0 });
+    expect(decideAcl(a, { id: 9, login: 'carol' }, config)).toEqual({ allowed: true, role: 'user', limits: effectiveLimits(config, {}), aiDailyMicroUsd: 'default' });
+    const dave = decideAcl(a, { id: 10, login: 'dave' }, config);
+    expect(dave).toEqual({ allowed: true, role: 'user', limits: effectiveLimits(config, {}) });
+    expect('aiDailyMicroUsd' in dave).toBe(false);
+    const mismatch = decideAcl(a, { id: 99, login: 'alice' }, config);
+    expect(mismatch).toEqual({ allowed: false, code: 'cloud-acl-id-mismatch', reason: expect.any(String) });
+    expect('aiDailyMicroUsd' in mismatch).toBe(false);
+    // a budget, not a limit: never in the limits that go to wsd
+    expect(Object.keys((decideAcl(a, GH_ALICE, config) as { limits: object }).limits)).not.toContain('aiDailyMicroUsd');
+    const p = acl(parseAcl(pwText('    ai_daily_usd: 1000\n'), MAX, 'password'));
+    expect(decideAcl(p, PW_ALICE, config)).toMatchObject({ allowed: true, aiDailyMicroUsd: 1_000_000_000 });
+  });
+
+  it('never part of the fingerprint (a budget, not access): an entry with it hashes like the same entry without it, whatever the amount (both kinds)', () => {
+    const before = (canonical: unknown[]) => createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+    const gh0 = aclEntryFingerprint(acl(parseAcl(ghText(''), MAX)), GH_ALICE);
+    const pw0 = aclEntryFingerprint(acl(parseAcl(pwText(''), MAX, 'password')), PW_ALICE);
+    // the canonical form of the releases before it
+    expect(gh0).toBe(before(['alice', null, 7, null, 'user', []]));
+    expect(pw0).toBe(before([null, 'alice', null, H1, 'user', []]));
+    for (const v of ['0', '7.5', '1000', 'default']) {
+      expect(aclEntryFingerprint(acl(parseAcl(ghText(`    ai_daily_usd: ${v}\n`), MAX)), GH_ALICE), v).toBe(gh0);
+      expect(aclEntryFingerprint(acl(parseAcl(pwText(`    ai_daily_usd: ${v}\n`), MAX, 'password')), PW_ALICE), v).toBe(pw0);
+    }
+    // with the publish key too: only publish changes it
+    const withPublish = aclEntryFingerprint(acl(parseAcl(ghText('    publish: true\n'), MAX)), GH_ALICE);
+    expect(aclEntryFingerprint(acl(parseAcl(ghText('    publish: true\n    ai_daily_usd: 3\n'), MAX)), GH_ALICE)).toBe(withPublish);
+  });
+
+  it('a standing users revoke stays when ai_daily_usd is added, changed or removed — and goes with a real change of the entry', () => {
+    const load = (text: string, kind: 'github' | 'password' = 'github'): AclLoad => ({ ok: true, acl: acl(parseAcl(text, MAX, kind)), sha256: 'sha', loadedAt: 0 });
+    for (const [who, text, kind] of [
+      [GH_ALICE, ghText, 'github'],
+      [PW_ALICE, pwText, 'password'],
+    ] as const) {
+      const applied = { handled: true, aclSha256: 'sha', entry: entryFingerprintIn(load(text(''), kind), who) };
+      for (const lines of ['    ai_daily_usd: 5\n', '    ai_daily_usd: 0\n', '    ai_daily_usd: default\n', '']) {
+        expect(revocationStands(applied, entryFingerprintIn(load(text(lines), kind), who)), `${kind} ${lines}`).toBe(true);
+      }
+      // a change of what the entry says (a role) lifts it, as before
+      expect(revocationStands(applied, entryFingerprintIn(load(text('    role: admin\n    ai_daily_usd: 5\n'), kind), who))).toBe(false);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('the ACL source decides with it, and a revoke applied before ai_daily_usd was added still denies (POSIX file owner: cloud mode is Linux-only, spec §13)', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-acl-ai ü-'));
+    try {
+      const file = path.join(dir, 'acl.yaml');
+      const write = (text: string) => {
+        fs.writeFileSync(`${file}.tmp`, text, { mode: 0o600 });
+        fs.renameSync(`${file}.tmp`, file);
+      };
+      write('version: 1\nusers:\n  - github: alice\n    id: 7\n  - github: bob\n    ai_daily_usd: 2.5\n');
+      const src = createAclSource({ path: file, config: { ...config, aclPath: file, insecureDev: true }, clock: { now: () => 1 }, log: () => undefined, timers: manualTimers() });
+      try {
+        const first = await src.reload();
+        expect(src.decide({ id: 8, login: 'bob' })).toMatchObject({ allowed: true, aiDailyMicroUsd: 2_500_000 });
+        src.setRevocations(new Map([[7, { handled: true, aclSha256: first.sha256!, entry: entryFingerprintIn(first, GH_ALICE) }]]));
+        expect(src.decide(GH_ALICE)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+        // the operator gives alice a budget: the revoke stands (a budget is not access)
+        write('version: 1\nusers:\n  - github: alice\n    id: 7\n    ai_daily_usd: default\n  - github: bob\n    ai_daily_usd: 2.5\n');
+        const second = await src.reload();
+        expect(second.ok).toBe(true);
+        expect(src.decide(GH_ALICE)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+        expect(src.decide(GH_ALICE, second)).toMatchObject({ allowed: false, code: 'cloud-acl-denied' });
+      } finally {
+        src.close();
+      }
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
   });
 });

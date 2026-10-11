@@ -31,7 +31,27 @@ import {
   terminalsOf,
   type LaunchPending,
   type StorageLike,
+  AI_CHOICE_KEY,
+  AI_STOPPED_TITLE,
+  AI_SUBCHOICE_LABEL,
+  AI_SWITCHED_TEXT,
+  HALUGRAPH_AI_CHOOSE_FIRST,
+  HALUGRAPH_AI_LABEL,
+  HALUGRAPH_AI_NOTE,
+  HALUGRAPH_AI_NOT_OFFERED,
+  HALUGRAPH_AI_RESTART_HINT,
+  HALUGRAPH_AI_SECONDARY,
+  HALUGRAPH_AI_STATUS_LABEL,
+  OWN_AI_LABEL,
+  aiPreselection,
+  aiStoppedOf,
+  halugraphAiOffered,
+  halugraphAiUnavailable,
+  loadAiChoice,
+  opencodeQuickChoice,
+  saveAiChoice,
 } from './model';
+import type { CloudAiInfo } from '../../shared/cloudApi';
 
 function memStorage(init: Record<string, string> = {}): StorageLike & { data: Record<string, string> } {
   const data = { ...init };
@@ -478,5 +498,228 @@ describe('imported agent files: the hosted note (spec §11.6)', () => {
     expect(parts.lead).toBe("This project was imported with agent files that differ from halugraph's own: ");
     expect(AGENT_FILES_HIDE).toBe('Hide this note');
     expect(AGENT_FILES_TUTORIAL).toBe("this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI, spec §13.17 The launcher)*
+// ---------------------------------------------------------------------------
+
+const AI: CloudAiInfo = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+const OFFERED = [cli('claude'), cli('codex'), cli('opencode', { halugraphAi: { model: 'gemini-3.8-flash' } })];
+
+describe('(halugraph AI) parseAgentsAvailable keeps halugraphAi and modelHint', () => {
+  it('halugraphAi {model} with a Gemini model name only (the model alone); modelHint as a string; malformed ones dropped', () => {
+    const [oc] = parseAgentsAvailable({ agents: [{ id: 'opencode', found: true, halugraphAi: { model: 'gemini-3.8-flash', extra: 1 }, modelHint: 'Sign in first', hint: 'no config' }] });
+    expect(oc).toEqual({ id: 'opencode', found: true, halugraphAi: { model: 'gemini-3.8-flash' }, modelHint: 'Sign in first', hint: 'no config' });
+    for (const bad of ['gemini-3.8-flash', null, [], { model: 1 }, { model: 'Gemini-3' }, { model: 'models/gemini-3.8-flash' }, {}]) {
+      const [a] = parseAgentsAvailable({ agents: [{ id: 'opencode', found: true, halugraphAi: bad, modelHint: 7 }] });
+      expect(a, JSON.stringify(bad)).toEqual({ id: 'opencode', found: true });
+    }
+  });
+});
+
+describe('(halugraph AI) halugraphAiOffered: the capability, me.ai and a hosted page — all three', () => {
+  it('only with all three', () => {
+    const me = { ai: AI };
+    expect(halugraphAiOffered(OFFERED, me, true)).toBe(true);
+    expect(halugraphAiOffered(OFFERED, me, false)).toBe(false);
+    expect(halugraphAiOffered(OFFERED, {}, true)).toBe(false);
+    expect(halugraphAiOffered(OFFERED, null, true)).toBe(false);
+    expect(halugraphAiOffered([cli('claude'), cli('opencode')], me, true)).toBe(false);
+    expect(halugraphAiOffered(null, me, true)).toBe(false);
+    // with a problem it is still offered (Start is disabled for it, the card says why)
+    expect(halugraphAiOffered(OFFERED, { ai: { ...AI, problem: { code: 'budget-user', text: 'used up' } } }, true)).toBe(true);
+  });
+});
+
+describe('(halugraph AI) aiPreselection — the sub-choice before the user picks', () => {
+  it('remembered (and offered) > OpenCode without a model of its own → halugraph AI > your own AI; not offered → none', () => {
+    const noModel = cli('opencode', { firstPrompt: false });
+    const model = cli('opencode');
+    expect(aiPreselection('own', true, noModel)).toBe('own');
+    expect(aiPreselection('halugraph', true, model)).toBe('halugraph');
+    expect(aiPreselection(null, true, noModel)).toBe('halugraph');
+    expect(aiPreselection(null, true, model)).toBe('own');
+    expect(aiPreselection(null, true, undefined)).toBe('own');
+    for (const r of [null, 'own', 'halugraph'] as const) expect(aiPreselection(r, false, noModel), String(r)).toBeNull();
+  });
+});
+
+describe('(halugraph AI) autoChoice: hosted with halugraph AI offered and nothing remembered → OpenCode', () => {
+  it('OpenCode; locally (not offered) unchanged; a remembered choice stays; terminals off → manual', () => {
+    expect(autoChoice(null, OFFERED, true, true)).toBe('opencode');
+    expect(autoChoice(null, OFFERED, true, false)).toBe('claude');
+    expect(autoChoice(null, OFFERED, true)).toBe('claude');
+    expect(autoChoice('claude', OFFERED, true, true)).toBe('claude');
+    expect(autoChoice('manual', OFFERED, true, true)).toBe('manual');
+    expect(autoChoice(null, OFFERED, false, true)).toBe('manual');
+  });
+});
+
+describe('(halugraph AI) opencodeQuickChoice — one-click starts', () => {
+  const PROBLEM = 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.';
+  it.each([
+    // [offered, remembered, problem, result]
+    [false, null, undefined, { start: 'own' }],
+    [false, 'own', undefined, { start: 'own' }],
+    [false, 'halugraph', undefined, { blocked: HALUGRAPH_AI_NOT_OFFERED }],
+    [false, null, PROBLEM, { start: 'own' }],
+    [false, 'own', PROBLEM, { start: 'own' }],
+    [false, 'halugraph', PROBLEM, { blocked: HALUGRAPH_AI_NOT_OFFERED }],
+    [true, null, undefined, { blocked: HALUGRAPH_AI_CHOOSE_FIRST }],
+    [true, 'own', undefined, { start: 'own' }],
+    [true, 'halugraph', undefined, { start: 'halugraph' }],
+    [true, null, PROBLEM, { blocked: HALUGRAPH_AI_CHOOSE_FIRST }],
+    [true, 'own', PROBLEM, { start: 'own' }],
+    [true, 'halugraph', PROBLEM, { blocked: PROBLEM }],
+  ] as const)('offered %s, remembered %s, problem %s → %j', (offered, remembered, problem, result) => {
+    expect(opencodeQuickChoice({ offered, remembered, problem })).toEqual(result);
+  });
+  it('never starts halugraph AI unless it was remembered and is offered: a seeded sweep', () => {
+    const rng = makeRng(0x16a1);
+    for (let i = 0; i < 500; i++) {
+      const offered = rng.chance(0.5);
+      const remembered = rng.pick([null, 'own', 'halugraph'] as const);
+      const problem = rng.chance(0.5) ? 'x' : undefined;
+      const r = opencodeQuickChoice({ offered, remembered, problem });
+      if ('start' in r && r.start === 'halugraph') expect(offered && remembered === 'halugraph' && !problem, `seed 0x16a1 step ${i}`).toBe(true);
+    }
+  });
+});
+
+describe('(halugraph AI) the remembered sub-choice (halugraph.launcher.ai.v1)', () => {
+  it('round-trips per root; the agent choice (LAUNCHER_KEY) is untouched', () => {
+    const st = memStorage({ [LAUNCHER_KEY]: '{"projects":[["/a","codex"]]}' });
+    expect(AI_CHOICE_KEY).toBe('halugraph.launcher.ai.v1');
+    expect(loadAiChoice('/a', st)).toBeNull();
+    saveAiChoice('/a', 'halugraph', st);
+    saveAiChoice('/b ✨', 'own', st);
+    expect(loadAiChoice('/a', st)).toBe('halugraph');
+    expect(loadAiChoice('/b ✨', st)).toBe('own');
+    expect(st.data[LAUNCHER_KEY]).toBe('{"projects":[["/a","codex"]]}');
+    expect(loadChoice('/a', st)).toBe('codex');
+    expect(loadAiChoice(undefined, st)).toBeNull();
+    saveAiChoice(undefined, 'own', st);
+    expect(JSON.parse(st.data[AI_CHOICE_KEY]).projects).toEqual([['/a', 'halugraph'], ['/b ✨', 'own']]);
+  });
+  it(`at most ${CHOICE_LIMIT} projects, the least recently chosen forgotten; malformed entries ignored`, () => {
+    const st = memStorage();
+    for (let i = 0; i < CHOICE_LIMIT + 5; i++) saveAiChoice(`/p${i}`, i % 2 ? 'own' : 'halugraph', st);
+    expect(loadAiChoice('/p0', st)).toBeNull();
+    expect(loadAiChoice('/p4', st)).toBeNull();
+    expect(loadAiChoice('/p5', st)).toBe('own');
+    expect(JSON.parse(st.data[AI_CHOICE_KEY]).projects).toHaveLength(CHOICE_LIMIT);
+    saveAiChoice('/p5', 'halugraph', st); // moves to the end
+    expect(JSON.parse(st.data[AI_CHOICE_KEY]).projects.at(-1)).toEqual(['/p5', 'halugraph']);
+    const bad = memStorage({ [AI_CHOICE_KEY]: '{"projects":[["/a","claude"],["/b"],7,["/c","own"]]}' });
+    expect(loadAiChoice('/a', bad)).toBeNull();
+    expect(loadAiChoice('/c', bad)).toBe('own');
+    expect(loadAiChoice('/a', memStorage({ [AI_CHOICE_KEY]: 'not json' }))).toBeNull();
+  });
+  it('storage that throws never breaks the launcher', () => {
+    const throwing: StorageLike = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('quota');
+      },
+    };
+    expect(loadAiChoice('/a', throwing)).toBeNull();
+    expect(() => saveAiChoice('/a', 'halugraph', throwing)).not.toThrow();
+    expect(loadAiChoice('/a', null)).toBeNull();
+    expect(() => saveAiChoice('/a', 'own', null)).not.toThrow();
+  });
+});
+
+describe('(halugraph AI) the texts (pinned)', () => {
+  it("HALUGRAPH_AI_NOTE('halugraph.com', 'gemini-3.8-flash', $5) is the spec's note", () => {
+    expect(HALUGRAPH_AI_NOTE('halugraph.com', 'gemini-3.8-flash', 5_000_000)).toBe(
+      "**halugraph AI** is Gemini 3.8 Flash on Google's Gemini API, paid for by halugraph.com: up to $5.00 a day for you, reset at 00:00 UTC. Everything OpenCode works with — your messages, the files it reads, the output of its commands — goes through halugraph.com to Google, which keeps it for a limited time to detect abuse and does not use it to improve its products. halugraph.com records how much you used, not what you sent.",
+    );
+    expect(HALUGRAPH_AI_NOTE('hlg.localhost', 'gemini-3-pro-preview', 7_500_000)).toContain('Gemini 3 Pro Preview on Google');
+    expect(HALUGRAPH_AI_NOTE('hlg.localhost', 'gemini-3-pro-preview', 7_500_000)).toContain('paid for by hlg.localhost: up to $7.50 a day');
+  });
+  it('the secondary line, the labels and the one-liners', () => {
+    expect(HALUGRAPH_AI_SECONDARY('halugraph.com', 'gemini-3.8-flash', 420_000, 5_000_000)).toBe('Gemini 3.8 Flash from halugraph.com · today $0.42 of $5.00');
+    expect(HALUGRAPH_AI_SECONDARY('halugraph.com', 'gemini-3.8-flash', 0, 5_000_000)).toBe('Gemini 3.8 Flash from halugraph.com · today $0.00 of $5.00');
+    expect(HALUGRAPH_AI_LABEL).toBe('halugraph AI');
+    expect(OWN_AI_LABEL).toBe('Your own AI');
+    expect(AI_SUBCHOICE_LABEL).toBe('Model for OpenCode');
+    expect(HALUGRAPH_AI_CHOOSE_FIRST).toBe('Choose halugraph AI or your own AI for OpenCode in the Agent panel first.');
+    expect(HALUGRAPH_AI_NOT_OFFERED).toBe('halugraph AI is not available right now — choose in the Agent panel.');
+    expect(HALUGRAPH_AI_RESTART_HINT).toBe('halugraph AI: restart your workspace to get it');
+    expect(AI_STOPPED_TITLE).toBe('OpenCode stopped');
+    expect(AI_SWITCHED_TEXT).toBe('Compile again once your own AI is connected.');
+    expect(HALUGRAPH_AI_STATUS_LABEL).toBe('OpenCode (halugraph AI)');
+    expect(halugraphAiUnavailable('restart your workspace to get it')).toBe('halugraph AI is not available right now: restart your workspace to get it');
+    expect(halugraphAiUnavailable('Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.')).toBe(
+      'halugraph AI is not available right now: Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.',
+    );
+    expect(halugraphAiUnavailable()).toBe('halugraph AI is not available right now.');
+  });
+  it('every text names "halugraph AI" with a lower-case "halugraph" and no other spelling', () => {
+    const texts = [
+      HALUGRAPH_AI_NOTE('halugraph.com', 'gemini-3.8-flash', 5_000_000),
+      HALUGRAPH_AI_SECONDARY('halugraph.com', 'gemini-3.8-flash', 1, 2),
+      HALUGRAPH_AI_LABEL,
+      HALUGRAPH_AI_CHOOSE_FIRST,
+      HALUGRAPH_AI_NOT_OFFERED,
+      HALUGRAPH_AI_RESTART_HINT,
+      HALUGRAPH_AI_STATUS_LABEL,
+      halugraphAiUnavailable(),
+      AI_SUBCHOICE_LABEL,
+      OWN_AI_LABEL,
+      AI_STOPPED_TITLE,
+      AI_SWITCHED_TEXT,
+    ];
+    for (const t of texts) {
+      expect(t, t).not.toMatch(/Halugraph|HALUGRAPH/);
+      expect(t, t).not.toMatch(/halugraph ai\b/);
+    }
+  });
+});
+
+describe('(halugraph AI) aiStoppedOf — when halugraph AI stopped OpenCode', () => {
+  const START = '2026-10-11T10:00:00.000Z';
+  const aiTerm = (id: string, patch: Partial<TerminalInfo> = {}) => term(id, { agent: 'opencode', ai: 'halugraph', createdAt: START, ...patch });
+  const NONE = { errorAt: null, problem: null };
+  const err = (at: string, code = 'budget-request', text = 'This step needs more of your halugraph AI budget than you have left today.') => ({ ...AI, lastError: { code, text, at } });
+
+  it('a lastError newer than the running halugraph AI terminal → the notice (its text, that terminal)', () => {
+    expect(aiStoppedOf(err('2026-10-11T10:05:00.000Z'), [aiTerm('t1')], NONE)).toEqual({
+      key: 'error:2026-10-11T10:05:00.000Z',
+      code: 'budget-request',
+      text: 'This step needs more of your halugraph AI budget than you have left today.',
+      terminalId: 't1',
+    });
+  });
+  it('an error older than the terminal, or no halugraph AI terminal running → nothing', () => {
+    expect(aiStoppedOf(err('2026-10-11T09:59:59.999Z'), [aiTerm('t1')], NONE)).toBeNull();
+    expect(aiStoppedOf(err(START), [aiTerm('t1')], NONE)).toBeNull();
+    expect(aiStoppedOf(err('2026-10-11T10:05:00.000Z'), [aiTerm('t1', { running: false })], NONE)).toBeNull();
+    expect(aiStoppedOf(err('2026-10-11T10:05:00.000Z'), [term('t2', { agent: 'opencode' })], NONE)).toBeNull();
+    expect(aiStoppedOf(err('2026-10-11T10:05:00.000Z'), undefined, NONE)).toBeNull();
+    expect(aiStoppedOf(undefined, [aiTerm('t1')], NONE)).toBeNull();
+    expect(aiStoppedOf(AI, [aiTerm('t1')], NONE)).toBeNull();
+  });
+  it('a problem → the notice (before a lastError); a dismissed one does not come back, a new one does', () => {
+    const problem = { code: 'budget-user' as const, text: 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.' };
+    const both = { ...err('2026-10-11T10:05:00.000Z', 'budget-user', problem.text), problem };
+    expect(aiStoppedOf(both, [aiTerm('t1')], NONE)).toMatchObject({ key: 'problem:budget-user', code: 'budget-user', text: problem.text, terminalId: 't1' });
+    // dismissed: the problem and the error of that moment stay away
+    expect(aiStoppedOf(both, [aiTerm('t1')], { errorAt: '2026-10-11T10:05:00.000Z', problem: 'budget-user' })).toBeNull();
+    // a newer error after the dismissal shows again
+    expect(aiStoppedOf({ ...both, lastError: { ...both.lastError, at: '2026-10-11T10:09:00.000Z' } }, [aiTerm('t1')], { errorAt: '2026-10-11T10:05:00.000Z', problem: 'budget-user' })).toMatchObject({
+      key: 'error:2026-10-11T10:09:00.000Z',
+    });
+    // another problem shows
+    expect(aiStoppedOf({ ...AI, problem: { code: 'budget-total', text: 'all used' } }, [aiTerm('t1')], { errorAt: null, problem: 'budget-user' })).toMatchObject({ key: 'problem:budget-total' });
+  });
+  it('the newest running halugraph AI terminal counts (its start)', () => {
+    const terms = [aiTerm('old', { createdAt: '2026-10-11T08:00:00.000Z' }), aiTerm('new', { createdAt: '2026-10-11T10:06:00.000Z' })];
+    expect(aiStoppedOf(err('2026-10-11T10:05:00.000Z'), terms, NONE)).toBeNull();
+    expect(aiStoppedOf(err('2026-10-11T10:07:00.000Z'), terms, NONE)).toMatchObject({ terminalId: 'new' });
   });
 });

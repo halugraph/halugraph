@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { CloudConfig, EnsureWorkspaceRequest } from '../contracts';
@@ -26,6 +27,12 @@ const LIMITS: EnsureWorkspaceRequest['limits'] = {
   tmpBytes: 2 * GIB,
 };
 const REQ: EnsureWorkspaceRequest = { user: 1001, seq: 7, login: 'skmp', name: 'Stefanos', limits: LIMITS, version: '0.7.0' };
+/** (halugraph AI) `/etc/passwd` without the broker's user. */
+const PASSWD_BASE = 'root:x:0:0:root:/root:/bin/bash\nhalugraph:x:998:998::/var/lib/halugraph:/usr/sbin/nologin\n';
+/** (halugraph AI) The broker's user as `useradd --system --user-group` writes it: uid 996, its own group 995. */
+const AI_USER_LINE = 'halugraph-ai:x:996:995::/var/lib/halugraph-ai:/usr/sbin/nologin\n';
+/** The workspace's uid and gid (uid_base 2000000 + 7): the gid `workspace.key` and `ai/` get. */
+const WS_GID = 2000007;
 /** An endpoint without the volume events of ensure_workspace. */
 const bare = <T extends { volume?: unknown }>(e: T): Omit<T, 'volume'> => {
   const { volume: _v, ...rest } = e;
@@ -59,12 +66,14 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     const runner = nf.runner;
     const gated = { run: (f: string, a: readonly string[], o?: { timeoutMs?: number }) => (denied.value ? Promise.resolve({ code: 4, stdout: '', stderr: 'Permission denied' }) : runner.run(f, a, o)) };
     const firewall = createFirewall({ runner: gated, extraBlocked: [], hostAddresses: () => ['203.0.113.7'] });
-    return createWsdCore({ config, clock: { now: () => 0 }, docker: createDockerClient(fake.socketPath), volumes, firewall, jobs: null, runDir: path.join(dir, 'run'), log: (l) => logs.push(l), chownKey: false, ...over });
+    return createWsdCore({ config, clock: { now: () => 0 }, docker: createDockerClient(fake.socketPath), volumes, firewall, jobs: null, runDir: path.join(dir, 'run'), log: (l) => logs.push(l), chownKey: false, passwdDatabase: path.join(dir, 'etc-passwd'), ...over });
   };
 
   beforeEach(async () => {
     fake = await startFakeDocker();
     dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg wsd ü-'));
+    // (halugraph AI) the host's user database as wsd reads it: no user halugraph-ai yet
+    await fsp.writeFile(path.join(dir, 'etc-passwd'), PASSWD_BASE);
     store = { images: path.join(dir, 'store', 'images'), mounts: path.join(dir, 'mnt'), preallocate: true, budgetGb: 600, overcommit: 2, hostMinFreeGb: 100 };
     host = fakeHost();
     nf = fakeNetfilter();
@@ -607,6 +616,279 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     core = make();
     await core.stopWorkspace(1001, 'revoked');
     expect(fake.containers.size).toBe(0);
+  });
+
+  // ---------------------------------------------------------------------------- halugraph AI (spec §13.17)
+  describe('(halugraph AI, spec §13.17 Host layout) the run folder\'s ai/ — the broker binds the workspace\'s socket in it', () => {
+    const run = () => path.join(dir, 'run', 'ws', '7');
+    const ai = () => path.join(run(), 'ai');
+    const modeOf = (p: string) => fs.lstatSync(p).mode & 0o777;
+    /** lstat only: a dangling link counts as there. */
+    const exists = (p: string) => {
+      try {
+        fs.lstatSync(p);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const setUsers = (text: string) => fsp.writeFile(path.join(dir, 'etc-passwd'), text);
+    const noUserLines = () => logs.filter((l) => /no user halugraph-ai/.test(l));
+    /** What a test records of `chownAiDir` (wsd runs as root; tests cannot chown to another user). */
+    const chowns: [number, number][] = [];
+    const recordChown = async (_fh: unknown, uid: number, gid: number) => void chowns.push([uid, gid]);
+    beforeEach(() => {
+      chowns.length = 0;
+    });
+
+    it('made at every start: halugraph-ai:<the workspace gid> 0710 with the uid read from the user database AT EACH START (a user added later counts at the next start); no user → no ai/ folder, said once per wsd start', async () => {
+      core = make({ chownAiDir: recordChown });
+      await core.ensureWorkspace(REQ);
+      // no user halugraph-ai (halugraph AI not installed): no ai/ folder — the workspace gets no forwarder (no halugraph AI until it restarts)
+      expect(exists(ai())).toBe(false);
+      expect(chowns).toEqual([]);
+      expect(noUserLines()).toEqual([`wsd: no user halugraph-ai in ${path.join(dir, 'etc-passwd')}: workspaces start without halugraph AI (no ai/ folder in their run folders) until it exists`]);
+      // the owner adds the user while wsd runs (deploy/ornio/README.md "halugraph AI"): the next start uses it
+      await core.stopWorkspace(REQ.user, 'test');
+      await setUsers(PASSWD_BASE + AI_USER_LINE);
+      await core.ensureWorkspace(REQ);
+      expect(fs.lstatSync(ai()).isDirectory()).toBe(true);
+      // the broker (owner) binds there, the container's user (the workspace's gid) only passes through, no one else
+      expect(modeOf(ai())).toBe(0o710);
+      expect(chowns).toEqual([[996, WS_GID]]);
+      // the same gid as workspace.key's (a wsd started as root chowns the key; recorded here, tests cannot)
+      await core.stopWorkspace(REQ.user, 'test');
+      const keyGids: number[] = [];
+      const spy = vi.spyOn(fsp, 'chown').mockImplementation(async (_p, _u, g) => void keyGids.push(Number(g)));
+      try {
+        core = make({ chownAiDir: recordChown, chownKey: true });
+        await core.ensureWorkspace(REQ);
+        await core.stopWorkspace(REQ.user, 'test');
+      } finally {
+        spy.mockRestore();
+      }
+      expect(keyGids).toEqual([WS_GID]);
+      expect(chowns.at(-1)).toEqual([996, WS_GID]);
+      // the user removed again (a new wsd start): a folder left from an earlier start is closed (root:root 0700), never removed
+      core = make({ chownAiDir: recordChown });
+      await setUsers(PASSWD_BASE + 'halugraph-ai-old:x:996:995::/var/lib/halugraph-ai:/usr/sbin/nologin\n');
+      await core.ensureWorkspace(REQ);
+      expect(fs.lstatSync(ai()).isDirectory()).toBe(true);
+      expect(modeOf(ai())).toBe(0o700);
+      expect(chowns.at(-1)).toEqual([0, 0]);
+      // said once per wsd start: this wsd (made above) said it once; one more start says nothing new
+      await core.stopWorkspace(REQ.user, 'test');
+      await core.ensureWorkspace(REQ);
+      expect(noUserLines()).toHaveLength(2);
+      // the rest of the run folder as before; the container's mounts are exactly the two (no mount of its own)
+      expect(modeOf(run())).toBe(0o755);
+      const hc = (fake.find('POST', /^\/containers\/create$/).at(-1)!.body as { HostConfig: { Mounts: { Source: string; ReadOnly: boolean }[] } }).HostConfig;
+      expect(hc.Mounts.map((m) => [m.Source, m.ReadOnly])).toEqual([
+        [path.join(store.mounts, '7'), false],
+        [run(), true],
+      ]);
+    });
+
+    it('not root (no chownAiDir): nothing is chowned, the mode is still 0710', async () => {
+      await setUsers(PASSWD_BASE + AI_USER_LINE);
+      await core.ensureWorkspace(REQ);
+      expect(modeOf(ai())).toBe(0o710);
+      expect(fs.lstatSync(ai()).gid).toBe(process.getgid!());
+      expect(fs.lstatSync(ai()).uid).toBe(process.getuid!());
+    });
+
+    it('a link swapped in at ai/ after it was made is never followed (O_NOFOLLOW): its target keeps its mode, nothing is chowned; logged, the start goes on', async () => {
+      await setUsers(PASSWD_BASE + AI_USER_LINE);
+      core = make({ chownAiDir: recordChown });
+      const elsewhere = path.join(dir, 'elsewhere');
+      await fsp.mkdir(elsewhere, { mode: 0o755 });
+      await fsp.chmod(elsewhere, 0o755);
+      const real = fsp.mkdir.bind(fsp);
+      // the race: right after wsd made ai/, something puts a link to a folder elsewhere in its place
+      const spy = vi.spyOn(fsp, 'mkdir').mockImplementation((async (p: fs.PathLike, o?: fs.MakeDirectoryOptions) => {
+        if (String(p) !== ai()) return real(p, o);
+        await fsp.symlink(elsewhere, ai());
+        return undefined;
+      }) as typeof fsp.mkdir);
+      try {
+        await core.ensureWorkspace(REQ);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(fs.lstatSync(ai()).isSymbolicLink()).toBe(true);
+      expect(modeOf(elsewhere)).toBe(0o755);
+      expect(chowns).toEqual([]);
+      expect(logs.some((l) => /workspace 7: its ai\/ folder could not be prepared/.test(l))).toBe(true);
+    });
+
+    it('reads the user as /etc/passwd writes it: a malformed or unreadable database, or uid 0, counts as no user (no ai/ folder), said once', async () => {
+      core = make({ chownAiDir: recordChown });
+      for (const text of [
+        'halugraph-ai:x::995::/var/lib/halugraph-ai:/usr/sbin/nologin\n',
+        'halugraph-ai:x:abc:995::/var/lib/halugraph-ai:/usr/sbin/nologin\n',
+        'halugraph-ai:x:996:995\n',
+        'halugraph-ai:x:997:halugraph\n', // a group line, not a user
+        'halugraph-ai\n',
+        'Halugraph-ai:x:996:995::/var/lib/halugraph-ai:/usr/sbin/nologin\n',
+        ' halugraph-ai:x:996:995::/var/lib/halugraph-ai:/usr/sbin/nologin\n',
+        'halugraph-ai:x:0:0::/root:/bin/bash\n', // the broker never runs as root
+        'halugraph-ai:x:4294967295:995::/var/lib/halugraph-ai:/usr/sbin/nologin\n',
+      ]) {
+        await setUsers(PASSWD_BASE + text);
+        await core.ensureWorkspace(REQ);
+        expect(exists(ai()), JSON.stringify(text)).toBe(false);
+        expect(chowns, JSON.stringify(text)).toEqual([]);
+        await core.stopWorkspace(REQ.user, 'test');
+      }
+      await fsp.rm(path.join(dir, 'etc-passwd'));
+      await core.ensureWorkspace(REQ);
+      await core.stopWorkspace(REQ.user, 'test');
+      await core.ensureWorkspace(REQ);
+      expect(exists(ai())).toBe(false);
+      expect(logs.filter((l) => /user database/.test(l))).toHaveLength(1);
+      // and the first line of the user wins, as for getpwnam
+      await setUsers(PASSWD_BASE + AI_USER_LINE + 'halugraph-ai:x:1234:995::/x:/bin/false\n');
+      await core.stopWorkspace(REQ.user, 'test');
+      await core.ensureWorkspace(REQ);
+      expect(chowns).toEqual([[996, WS_GID]]);
+    });
+
+    it('a link at ai/ (to a folder elsewhere) is removed, never followed — the target untouched — and a real folder made; a file or a socket there is replaced; without the user only removed', async () => {
+      await setUsers(PASSWD_BASE + AI_USER_LINE);
+      const outside = path.join(dir, 'outside');
+      await fsp.mkdir(outside, { mode: 0o700 });
+      await fsp.chmod(outside, 0o700);
+      await fsp.writeFile(path.join(outside, 'secret'), 'keep me', { mode: 0o600 });
+      await fsp.mkdir(run(), { recursive: true });
+      await fsp.symlink(outside, ai());
+      core = make({ chownAiDir: recordChown });
+      await core.ensureWorkspace(REQ);
+      expect(fs.lstatSync(ai()).isDirectory()).toBe(true);
+      expect(modeOf(ai())).toBe(0o710);
+      expect(modeOf(outside)).toBe(0o700);
+      expect(fs.readdirSync(outside)).toEqual(['secret']);
+      expect(fs.readFileSync(path.join(outside, 'secret'), 'utf8')).toBe('keep me');
+      expect(fs.readdirSync(ai())).toEqual([]);
+      // a dangling link, a file, a socket in its place: replaced too
+      for (const make of [
+        async () => fsp.symlink(path.join(dir, 'nowhere'), ai()),
+        async () => fsp.writeFile(ai(), 'a file'),
+        async () => {
+          const s = net.createServer();
+          await new Promise<void>((r) => s.listen(ai(), () => r()));
+          (s as unknown as { _handle: { close(): void } | null })._handle?.close();
+        },
+      ]) {
+        await core.stopWorkspace(REQ.user, 'test');
+        await fsp.rm(ai(), { recursive: true, force: true });
+        await make();
+        await core.ensureWorkspace(REQ);
+        expect(fs.lstatSync(ai()).isDirectory()).toBe(true);
+        expect(modeOf(ai())).toBe(0o710);
+      }
+      // without the user: a link there is removed (never followed) and nothing is made
+      await core.stopWorkspace(REQ.user, 'test');
+      await fsp.rm(ai(), { recursive: true, force: true });
+      await fsp.symlink(outside, ai());
+      await setUsers(PASSWD_BASE);
+      await core.ensureWorkspace(REQ);
+      expect(exists(ai())).toBe(false);
+      expect(modeOf(outside)).toBe(0o700);
+      expect(fs.readFileSync(path.join(outside, 'secret'), 'utf8')).toBe('keep me');
+    });
+
+    it('what the broker (the owner of ai/) puts inside — its socket, a file, links out, one named like the key — is never touched or followed by any verb (lstat only): stop, stop-all and retire leave ai/ and the run folder\'s other files as they are', async () => {
+      await setUsers(PASSWD_BASE + AI_USER_LINE);
+      core = make({ chownAiDir: recordChown });
+      await core.ensureWorkspace(REQ);
+      // what the broker (and a hostile one: it owns ai/) may put there
+      const outsideFile = path.join(dir, 'outside-file');
+      const outsideDir = path.join(dir, 'outside-dir');
+      const outsideKey = path.join(dir, 'outside-key');
+      await fsp.writeFile(outsideFile, 'outside', { mode: 0o600 });
+      await fsp.chmod(outsideFile, 0o600);
+      await fsp.writeFile(outsideKey, 'not a workspace key', { mode: 0o600 });
+      await fsp.mkdir(outsideDir, { mode: 0o700 });
+      await fsp.chmod(outsideDir, 0o700);
+      await fsp.writeFile(path.join(outsideDir, 'x'), 'x');
+      const broker = net.createServer((s) => s.end('pong'));
+      await new Promise<void>((resolve, reject) => {
+        broker.once('error', reject);
+        broker.listen(path.join(ai(), 'gemini.sock'), () => resolve());
+      });
+      try {
+        await fsp.writeFile(path.join(ai(), 'note'), 'the broker\'s');
+        await fsp.symlink(outsideFile, path.join(ai(), 'escape'));
+        await fsp.symlink(outsideDir, path.join(ai(), 'escape-dir'));
+        await fsp.symlink(outsideKey, path.join(ai(), 'workspace.key'));
+        await fsp.symlink(run(), path.join(ai(), 'up'));
+        await fsp.mkdir(path.join(ai(), 'sub'));
+        await fsp.symlink(outsideDir, path.join(ai(), 'sub', 'deeper'));
+        const snapshot = () =>
+          JSON.stringify({
+            inside: ['', 'sub'].flatMap((d) =>
+              fs.readdirSync(path.join(ai(), d)).sort().map((n) => {
+                const st = fs.lstatSync(path.join(ai(), d, n));
+                return [d, n, st.ino, st.mode, st.mtimeMs, st.isSymbolicLink() ? fs.readlinkSync(path.join(ai(), d, n)) : null];
+              }),
+            ),
+            outside: [outsideFile, outsideKey, outsideDir, path.join(outsideDir, 'x')].map((p) => {
+              const st = fs.lstatSync(p);
+              return [p, st.ino, st.mode, st.mtimeMs, st.isFile() ? fs.readFileSync(p, 'utf8') : fs.readdirSync(p)];
+            }),
+          });
+        const before = snapshot();
+        await core.status();
+        await core.usage(REQ.user);
+        await core.firewallCheck();
+        await core.firewallTick();
+        await core.ensureWorkspace(REQ); // reused
+        await core.stopWorkspace(REQ.user, 'test');
+        // stop removed the key of the run folder (never through ai/), and left ai/ and all inside it
+        expect(exists(path.join(run(), 'workspace.key'))).toBe(false);
+        expect(fs.lstatSync(ai()).isDirectory()).toBe(true);
+        expect(snapshot()).toBe(before);
+        await core.ensureWorkspace(REQ); // a fresh start: ai/ again, its contents left alone
+        expect(modeOf(ai())).toBe(0o710);
+        await core.stopAll('shutdown');
+        expect(snapshot()).toBe(before);
+        await core.retire(REQ.user);
+        expect(snapshot()).toBe(before);
+        expect(fs.readFileSync(path.join(ai(), 'note'), 'utf8')).toBe('the broker\'s');
+        expect(fs.readFileSync(outsideKey, 'utf8')).toBe('not a workspace key');
+        expect(fs.readdirSync(run()).sort()).toEqual(['ai', 'group', 'passwd']);
+        // the broker's socket still answers: nothing unlinked or replaced it
+        const answer = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(path.join(ai(), 'gemini.sock'));
+          let d = '';
+          c.on('data', (b) => (d += b.toString()));
+          c.on('end', () => resolve(d));
+          c.on('error', reject);
+        });
+        expect(answer).toBe('pong');
+      } finally {
+        broker.close();
+      }
+    });
+
+    it('a folder that cannot be prepared (chown refused) leaves halugraph AI out of that workspace — closed, never open to all — and the workspace still starts', async () => {
+      await setUsers(PASSWD_BASE + AI_USER_LINE);
+      core = make({ chownAiDir: async () => Promise.reject(Object.assign(new Error('EPERM: operation not permitted, fchown'), { code: 'EPERM' })) });
+      const ep = await core.ensureWorkspace(REQ);
+      expect(ep.key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(fs.lstatSync(ai()).isDirectory()).toBe(true);
+      expect(modeOf(ai()) & 0o077).toBe(0);
+      expect(logs.some((l) => /^wsd: workspace 7: its ai\/ folder could not be prepared \(.*EPERM.*\): no halugraph AI in it until its next start$/.test(l))).toBe(true);
+    });
+
+    it('ws/ is 0711 after every start, also when it was there with 0700 (wsd\'s UMask=0077): others traverse, list nothing', async () => {
+      await core.ensureWorkspace(REQ);
+      expect(modeOf(path.join(dir, 'run', 'ws'))).toBe(0o711);
+      await core.stopWorkspace(REQ.user, 'test');
+      await fsp.chmod(path.join(dir, 'run', 'ws'), 0o700);
+      await core.ensureWorkspace(REQ);
+      expect(modeOf(path.join(dir, 'run', 'ws'))).toBe(0o711);
+    });
   });
 
   // ---------------------------------------------------------------------------- leftover jobs after a restart (#57)

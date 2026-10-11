@@ -3,22 +3,34 @@
  * of the workspace and whether it runs an older halugraph than the gateway. Asked at load and every
  * {@link ME_POLL_MS} while the page runs in the cloud; never after the session ended. `CloudBanner` shows the
  * usage from 80 % on and the "Restart workspace" offer; a critical or full disk also gets a toast at every load.
+ *
+ * *(halugraph AI, spec §13.17 The launcher)* `me.ai` (today's use, the budget, a problem, the last refusal that
+ * stopped OpenCode) is kept when well formed (`isCloudAiInfo`) and dropped otherwise — the rest of the answer stays.
+ * While a terminal runs OpenCode with halugraph AI (`TerminalInfo.ai`), `me` is asked every {@link AI_ME_POLL_MS} too
+ * (`startAiMePolling`, part of `startMePolling`), so the editor sees a refusal within a minute; the Agent launcher
+ * asks at most once a minute when it shows halugraph AI (`refreshMeIfStale`).
  */
 import { create } from 'zustand';
 import type { CloudMeResponse, CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
 import { usageLevel } from '../../shared/cloudNames';
-import type { CloudUsage } from '../../shared/types';
+import { isCloudAiInfo } from '../../shared/halugraphAi';
+import type { CloudUsage, ServerState } from '../../shared/types';
+import { useStore } from '../state/store';
 import { notify } from '../state/ui';
 import { cloudApi, type CloudClient } from './client';
 import { onSessionEnded, sessionEnded } from './session';
 
 /** How often the usage is asked again (the gateway measures every 60 s). */
 export const ME_POLL_MS = 5 * 60_000;
+/** *(halugraph AI)* How often `me` is asked while OpenCode runs with halugraph AI. */
+export const AI_ME_POLL_MS = 60_000;
 
 export interface CloudMeState {
   me: CloudMeResponse | null;
   /** The last failure, cleared by the next success. */
   error: string | null;
+  /** *(halugraph AI)* e2e only (`window.__halugraph.cloudMe.setState`): the halugraph AI poll's interval instead of {@link AI_ME_POLL_MS}. */
+  aiPollMs?: number;
 }
 
 export const useCloudMe = create<CloudMeState>()(() => ({ me: null, error: null }));
@@ -124,12 +136,24 @@ export function usageNotice(usage: CloudUsage | null | undefined): UsageNotice |
   return { level, text: `Your workspace is full (${amounts}): uploads, compiles and pulls are refused. ${howTo}` };
 }
 
+/** *(halugraph AI)* The answer without a malformed `ai` (the rest of `me` is kept; the launcher then offers no halugraph AI). */
+export function withWellFormedAi(me: CloudMeResponse): CloudMeResponse {
+  if (me.ai === undefined || isCloudAiInfo(me.ai)) return me;
+  const { ai: _malformed, ...rest } = me;
+  return rest;
+}
+
+/** `Date.now()` of the last ask (`refreshMeIfStale`), null before the first. */
+let lastAskAt: number | null = null;
+
 /** Ask the gateway again (failures keep the last answer). No-op once the session ended. */
 export async function refreshMe(client: CloudClient = cloudApi): Promise<void> {
   if (sessionEnded()) return;
+  lastAskAt = Date.now();
   try {
-    const me: unknown = await client.me();
-    if (!isCloudMe(me)) throw new Error('unexpected answer from the gateway');
+    const answer: unknown = await client.me();
+    if (!isCloudMe(answer)) throw new Error('unexpected answer from the gateway');
+    const me = withWellFormedAi(answer);
     useCloudMe.setState({ me, error: null });
     const notice = usageNotice(me.usage);
     if (!warnedThisLoad && notice && notice.level !== 'warn') {
@@ -141,16 +165,73 @@ export async function refreshMe(client: CloudClient = cloudApi): Promise<void> {
   }
 }
 
-/** Ask now and every {@link ME_POLL_MS} until stopped or the session ends. Returns stop. */
+/** *(halugraph AI)* Ask again unless an ask started less than `minAgeMs` ago (the launcher card: at most once a minute). */
+export async function refreshMeIfStale(client: CloudClient = cloudApi, minAgeMs = AI_ME_POLL_MS): Promise<void> {
+  if (lastAskAt !== null && Date.now() - lastAskAt < minAgeMs) return;
+  await refreshMe(client);
+}
+
+/** *(halugraph AI)* Does a terminal run OpenCode with halugraph AI now? */
+function halugraphAiRunning(server: ServerState | null): boolean {
+  return (server?.terminals ?? []).some((t) => t.running && t.kind === 'agent' && t.ai === 'halugraph');
+}
+
+/** The halugraph AI poll's interval: {@link AI_ME_POLL_MS}, or the e2e hook's (at least 100 ms). */
+function aiPollInterval(): number {
+  const ms = useCloudMe.getState().aiPollMs;
+  return typeof ms === 'number' && Number.isFinite(ms) && ms >= 100 ? ms : AI_ME_POLL_MS;
+}
+
+/**
+ * *(halugraph AI)* Ask every {@link AI_ME_POLL_MS} while a terminal runs OpenCode with halugraph AI (the
+ * first ask a minute after it started); nothing otherwise. Follows the server's state; ends with the session. Returns stop.
+ */
+export function startAiMePolling(client: CloudClient = cloudApi): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+  let offEnd: () => void = () => {};
+  const halt = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+  const tick = async () => {
+    timer = null;
+    if (stopped || !halugraphAiRunning(useStore.getState().server)) return;
+    await refreshMe(client);
+    follow();
+  };
+  const follow = () => {
+    if (stopped) return;
+    if (!halugraphAiRunning(useStore.getState().server)) halt();
+    else if (timer === null) timer = setTimeout(() => void tick(), aiPollInterval());
+  };
+  const offStore = useStore.subscribe((s, prev) => {
+    if (s.server !== prev.server) follow();
+  });
+  const stop = () => {
+    stopped = true;
+    halt();
+    offStore();
+    offEnd();
+  };
+  offEnd = onSessionEnded(() => stop());
+  if (sessionEnded()) stop();
+  else follow();
+  return stop;
+}
+
+/** Ask now and every {@link ME_POLL_MS} (*(halugraph AI)* and {@link startAiMePolling}) until stopped or the session ends. Returns stop. */
 export function startMePolling(client: CloudClient = cloudApi): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   let offEnd: () => void = () => {};
+  const stopAi = startAiMePolling(client);
   const stop = () => {
     stopped = true;
     if (timer !== null) clearTimeout(timer);
     timer = null;
     offEnd();
+    stopAi();
   };
   offEnd = onSessionEnded(() => stop());
   const tick = async () => {
@@ -166,5 +247,6 @@ export function startMePolling(client: CloudClient = cloudApi): () => void {
 /** Test helper. */
 export function resetCloudMeForTests(): void {
   warnedThisLoad = false;
-  useCloudMe.setState({ me: null, error: null });
+  lastAskAt = null;
+  useCloudMe.setState({ me: null, error: null, aiPollMs: undefined });
 }

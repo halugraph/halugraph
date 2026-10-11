@@ -114,11 +114,51 @@ d('wsd socket server and client (cloud mode is Linux-only (spec §13))', () => {
     await fsp.rm(dir, { recursive: true, force: true });
   });
 
-  it('listens on a 0660 socket in a 0750 folder', async () => {
-    expect((await fsp.stat(path.dirname(sockPath))).mode & 0o777).toBe(0o750);
+  it('listens on a 0660 socket in a 0751 folder (halugraph AI, spec §13.17: others may traverse to ws/<n>/ai/, list nothing)', async () => {
+    expect((await fsp.stat(path.dirname(sockPath))).mode & 0o777).toBe(0o751);
     const st = await fsp.lstat(sockPath);
     expect(st.isSocket()).toBe(true);
     expect(st.mode & 0o777).toBe(0o660);
+    // ws/ next to it: 0711
+    expect((await fsp.lstat(path.join(path.dirname(sockPath), 'ws'))).mode & 0o777).toBe(0o711);
+  });
+
+  it('(halugraph AI) a ws/ that is there with 0700 (wsd\'s UMask=0077, an older wsd) is 0711 once the socket accepts; a folder at 0750 becomes 0751', async () => {
+    await server.close();
+    const run = path.dirname(sockPath);
+    await fsp.chmod(path.join(run, 'ws'), 0o700);
+    await fsp.chmod(run, 0o750);
+    server = await startWsd({ socketPath: sockPath, core: stub.core, log: (l) => logs.push(l), lineTimeoutMs: 300 });
+    expect((await fsp.lstat(path.join(run, 'ws'))).mode & 0o777).toBe(0o711);
+    expect((await fsp.stat(run)).mode & 0o777).toBe(0o751);
+    expect(await createWsdClient(sockPath).ping()).toEqual({ version: '0.7.0' });
+    // the admin socket leaves both as the gateway socket made them
+    await fsp.chmod(path.join(run, 'ws'), 0o700);
+    const admin = await startWsd({ socketPath: adminSocketPath(sockPath), core: stub.core, scope: 'admin' });
+    try {
+      expect((await fsp.lstat(path.join(run, 'ws'))).mode & 0o777).toBe(0o700);
+      expect((await fsp.stat(run)).mode & 0o777).toBe(0o751);
+    } finally {
+      await admin.close();
+    }
+  });
+
+  it('(halugraph AI) a run folder without ws/ gets one (0711) before the socket listens', async () => {
+    const fresh = path.join(dir, 'fresh', 'wsd.sock');
+    const order: string[] = [];
+    const watcher = setInterval(() => {
+      const ws = fs.existsSync(path.join(path.dirname(fresh), 'ws'));
+      const sock = fs.existsSync(fresh);
+      if (sock && !order.includes('socket')) order.push(ws ? 'socket after ws' : 'socket before ws');
+    }, 1);
+    const s = await startWsd({ socketPath: fresh, core: stub.core });
+    clearInterval(watcher);
+    try {
+      expect((await fsp.lstat(path.join(path.dirname(fresh), 'ws'))).mode & 0o777).toBe(0o711);
+      expect(order.includes('socket before ws')).toBe(false);
+    } finally {
+      await s.close();
+    }
   });
 
   it('every gateway verb round-trips through the client (ensure_workspace with what happened to the volume)', async () => {
@@ -189,7 +229,7 @@ d('wsd socket server and client (cloud mode is Linux-only (spec §13))', () => {
     const admin = await startWsd({ socketPath: adminPath, core: stub.core, scope: 'admin' });
     try {
       expect((await fsp.lstat(adminPath)).mode & 0o777).toBe(0o600);
-      expect((await fsp.stat(path.dirname(sockPath))).mode & 0o777).toBe(0o750);
+      expect((await fsp.stat(path.dirname(sockPath))).mode & 0o777).toBe(0o751);
       expect((await fsp.lstat(sockPath)).mode & 0o777).toBe(0o660);
       const c = createWsdClient(adminPath);
       await c.grow(1001, 60);

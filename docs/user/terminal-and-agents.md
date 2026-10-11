@@ -264,6 +264,10 @@ OpenCode Zen yourself. To turn it off for good, add this to your own OpenCode se
 "disabled_providers": ["opencode"]
 ```
 
+On halugraph.com the OpenCode card also offers **halugraph AI** (see [halugraph AI](cloud.md#halugraph-ai)): no
+sign-in, a daily budget, and the line `/tmp/halugraph-ai/opencode --prompt "Read AGENTS.md and strictly follow it."`.
+You choose it under **Model for OpenCode**; the other choice, **Your own AI**, is the model you set up here.
+
 ## Claude Code, Codex or OpenCode?
 
 All three compile your graphs the same way: they follow the same `AGENTS.md`, use the same halugraph tools

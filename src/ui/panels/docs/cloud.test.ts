@@ -3,7 +3,9 @@
  * `docs/user/cloud.md` (halugraph.com), `git-and-history.md` › Push and `troubleshooting.md` › A preview does not
  * open (halugraph.com). The sentences, button labels and limits below come from the modules that show them; reword
  * one there and this test fails until the docs follow. *(OpenCode)* The workspace's three agents, OpenCode's sign-in
- * (spec §13.4) and where it keeps it.
+ * (spec §13.4) and where it keeps it. *(halugraph AI, spec §13.17)* The section "halugraph AI": the refusal texts of
+ * `src/shared/halugraphAi.ts` verbatim, the launcher's labels and the facts of its note (`src/ui/launcher/model.ts`),
+ * the launcher's `--continue` line, what goes where, and "halugraph AI" never capitalised.
  *
  * Test-only (reads the repository with node:fs).
  */
@@ -21,6 +23,8 @@ import { UPLOAD_BROKE_OFF_TEXT } from '../../../dashboard/uploadZip';
 import { zipErrorText } from '../../../shared/zipText';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB, ZIP_DOWNLOAD_LIMITS, ZIP_STREAM_LIMITS, ZIP_UPLOAD_LIMITS } from '../../../shared/zipRules';
 import { AGENT_FILES_HIDE, AGENT_FILES_TUTORIAL, agentFilesNote, agentFilesNoteText } from '../../launcher/model';
+import { AI_STOPPED_TITLE, AI_SUBCHOICE_LABEL, HALUGRAPH_AI_LABEL, HALUGRAPH_AI_NOTE, OWN_AI_LABEL } from '../../launcher/model';
+import { AI_BUDGET_TOTAL_TEXT, AI_BUDGET_USER_TEXT, AI_DIR_IN_CONTAINER, AI_REFUSALS, HALUGRAPH_AI } from '../../../shared/halugraphAi';
 import { ZIP_SKIP_TEXT, ZIP_TEXT, zipTooLargeText } from '../../cloud/zip/text';
 import { SIGN_IN_TEXT } from '../../../dashboard/SignInPage';
 import { PUBLISH_PROBLEM_TEXT } from '../../../shared/cloudApi';
@@ -49,6 +53,8 @@ const flat = (md: string) => md.replace(/\*\*|(?<![`\w])\*(?!\*)|(?<!\w)_(?!\w)/
 const oneLine = (md: string) => md.replace(/\s*\n\s*/g, ' ');
 /** The project's field for the workspace-local preview address, spelled at runtime (src/ui never names it: hostedFrame.test.ts). */
 const LOCAL_FIELD = ['hosted.local', 'Preview', 'BaseUrl'].join('');
+/** *(halugraph AI)* The launcher script the supervisor writes in the workspace (spec §13.17 The workspace's side). */
+const AI_LAUNCHER = `${AI_DIR_IN_CONTAINER}/opencode`;
 /** The section under heading `## <title>`, up to the next `## ` heading. */
 function section(md: string, title: string): string {
   const start = md.indexOf(`\n## ${title}\n`);
@@ -261,10 +267,12 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
 
   // *(OpenCode, spec §13.4)* the third agent of the workspace: how it signs in, where it keeps that, how it continues
   describe('the agents in your workspace (OpenCode)', () => {
-    it('the workspace has all three agents; Claude Code and OpenCode continue after a stop', () => {
+    it('the workspace has all three agents; Claude Code and OpenCode continue after a stop — (halugraph AI) through its launcher, else with your own AI', () => {
       const ws = oneLine(section(read('cloud'), 'Your workspace'));
       expect(ws).toContain('the agents (`claude`, `codex`, `opencode`)');
-      expect(ws).toContain('Claude Code picks up where it was with `claude --continue`, OpenCode with `opencode --continue`');
+      expect(ws).toContain(
+        `Claude Code picks up where it was with \`claude --continue\`, OpenCode with \`${AI_LAUNCHER} --continue\` if you used halugraph AI, else \`opencode --continue\` (with your own AI — without a model of your own, that is OpenCode Zen's free trial model)`,
+      );
     });
 
     it("OpenCode's sign-in: opencode auth login, a device code (ChatGPT's setting first) or an API key, no browser sign-in, the first prompt withheld until a model is set up", () => {
@@ -278,6 +286,10 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
       expect(sec).toMatch(/starts it without the first prompt/);
       expect(sec).toMatch(/free trial model of OpenCode Zen/);
       expect(sec).toContain('Sign-ins are kept in your workspace (`~/.claude`, `~/.codex`, `~/.local/share/opencode`)');
+      // *(halugraph AI)* no key of a model provider in the workspace; OpenCode may use halugraph AI instead
+      expect(sec).toContain("For Claude Code and Codex, sign in to your own account — halugraph.com never puts a model provider's key into your workspace.");
+      expect(sec).toContain('For OpenCode you can also use halugraph AI');
+      expect(flat(read('cloud'))).not.toContain('never puts any key of its own into your workspace');
     });
   });
 
@@ -289,6 +301,79 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
     // *(M7, zip)* the owner's sentence (spec §13.9 Backups), as the dashboard says it
     expect(doc).toContain('halugraph.com keeps no backups — Push or Download .zip is your backup.');
     expect(doc).not.toContain('Push is your backup');
+  });
+});
+
+// *(halugraph AI, spec §13.17)* OpenCode with Gemini paid for by the site: how to start it, what goes where, the texts
+describe('docs/user/cloud.md › halugraph AI', () => {
+  const sec = () => flat(section(read('cloud'), 'halugraph AI'));
+
+  it('has its own section, and "halugraph AI" is never capitalised on any page', () => {
+    expect(HALUGRAPH_AI).toBe('halugraph AI');
+    expect(read('cloud')).toContain('\n## halugraph AI\n');
+    for (const page of PAGE_ORDER) expect(read(page), page).not.toMatch(/Halugraph AI/);
+  });
+
+  it("how to start it: OpenCode, then halugraph AI under Model for OpenCode, then Start — in the launcher's own words; not there: restart", () => {
+    const s = sec();
+    expect(s).toContain("In a project's Agent panel choose OpenCode, then halugraph AI under Model for OpenCode, then Start. Nothing to sign in to.");
+    expect(s).toContain('Not there? Restart your workspace (File → Restart workspace…).');
+    // the launcher's own labels
+    for (const label of [HALUGRAPH_AI_LABEL, OWN_AI_LABEL, AI_SUBCHOICE_LABEL]) expect(s, label).toContain(label);
+  });
+
+  it('what goes where: everything OpenCode works with goes to Google; abuse logging; the pseudonymous id; amounts, not contents', () => {
+    const s = sec();
+    expect(s).toContain(
+      "Everything OpenCode works with — your messages, the project files it reads, the output of the commands it runs — goes through halugraph.com to Google's Gemini API.",
+    );
+    expect(s).toContain('Google does not use it to improve its products, but keeps it for a limited time to detect abuse.');
+    expect(s).toContain('halugraph.com records how much you used per day, not what you sent');
+    expect(s).toContain('a pseudonymous id for your account (not your name)');
+    expect(s).toContain('OpenCode keeps its own sessions in your workspace, as always.');
+    // Privacy and backups points there
+    const privacy = flat(section(read('cloud'), 'Privacy and backups'));
+    expect(privacy).toContain('halugraph AI requests pass through halugraph.com to Google');
+    expect(privacy).toContain('halugraph.com keeps only how much each request used and how it ended (its size, cost, status and time, and for a day the last error you got) — not what you sent');
+  });
+
+  it("the launcher's note (HALUGRAPH_AI_NOTE) and this section say the same facts", () => {
+    const text = flat(HALUGRAPH_AI_NOTE('halugraph.com', 'gemini-3.8-flash', 5_000_000));
+    for (const fact of ['Gemini 3.8 Flash', "Google's Gemini API", 'paid for by halugraph.com', '00:00 UTC', 'to detect abuse', 'does not use it to improve its products', 'not what you sent']) {
+      expect(text, fact).toContain(fact);
+      expect(sec(), fact).toContain(fact);
+    }
+  });
+
+  it('the budget texts verbatim, and what to do when it stops OpenCode mid-compile', () => {
+    const s = sec();
+    expect(s).toContain(AI_BUDGET_USER_TEXT);
+    expect(s).toContain(AI_BUDGET_TOTAL_TEXT);
+    expect(s).toContain(`halugraph shows a notice ("${AI_STOPPED_TITLE}: …") with Use your own AI`);
+    expect(s).toMatch(/cancel it \(the notice's Cancel compile\), start your own AI, and compile again/);
+    expect(s).toContain('continue the session with your own AI through `opencode --continue`');
+    // a step bigger than what is left (spec §13.17 The bound and admission: not "used up" while the dashboard shows money left)
+    expect(s).toContain(AI_REFUSALS['budget-request'].text);
+  });
+
+  it('pictures and PDFs are sent again with every step; sound and video are not heard or seen', () => {
+    const s = sec();
+    expect(s).toContain('Pictures and PDFs OpenCode reads are sent again with every later step');
+    expect(s).toContain('Sound and video files are not heard or seen through OpenCode.');
+  });
+
+  it("continuing a session: the launcher's --continue line; a plain opencode --continue uses your own AI", () => {
+    const s = sec();
+    expect(s).toContain(`Continuing a session after your workspace stopped: \`${AI_LAUNCHER} --continue\` in a terminal tab.`);
+    expect(s).toContain('A plain `opencode --continue` uses your own AI.');
+  });
+
+  it('the key works only inside the workspace and changes at every start; the model and thinking are fixed; no Google tools', () => {
+    const s = sec();
+    expect(s).toContain(`its key (in \`${AI_DIR_IN_CONTAINER}/\`) is useless anywhere else and changes at every start`);
+    expect(s).toContain('Anything in your workspace can use it within your budget');
+    expect(s).toContain('Thinking is set to medium and the model to Gemini 3.8 Flash');
+    expect(s).toContain('nor add Google Search or other Google tools');
   });
 });
 

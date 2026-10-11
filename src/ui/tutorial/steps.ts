@@ -33,8 +33,10 @@ import type { StepContext, StepEnv, StoreView, TargetContext, TutorialStep } fro
 import { deleteTutorialGraph } from './scratch';
 import { terminalsOf } from '../launcher/model';
 import { quickStartAgent, refreshAgents, useLauncher } from '../launcher/state';
-import { AGENT_FILES_TUTORIAL } from '../launcher/model';
+import { AGENT_FILES_TUTORIAL, halugraphAiSite } from '../launcher/model';
 import { HOSTED_CODEX_LINE, hostedOf } from '../cloud/hosted';
+import { useCloudMe } from '../cloud/usage';
+import { formatUsd } from '../../shared/halugraphAi';
 import { byTour, canvasNodes, graphEditor, graphNodeElement, inspectorAction, libraryItem } from './targets';
 
 export const AGENT_PROMPT = 'Read AGENTS.md and strictly follow it.';
@@ -64,6 +66,21 @@ const isHosted = (s: Pick<StoreView, 'server'>) => hostedOf(s.server?.project) !
 const HOSTED_CODEX_HINT = `Using Codex? Run \`${HOSTED_CODEX_LINE}\` instead of \`claude\`. Using OpenCode? Run \`opencode\` instead of \`claude\`.`;
 /** *(OpenCode)* The three agents of the launcher. */
 const AGENTS = '**Claude Code**, **Codex** or **OpenCode**';
+
+/**
+ * *(halugraph AI, spec §13.17 The launcher)* Hosted step 10's OpenCode sentence: with `me.ai` (this user has a
+ * budget) halugraph AI first — chosen in the Agent panel, where its first start always is — and the sign-in for
+ * your own; without it, today's sentence. The site is the page's own host.
+ */
+function hostedOpenCodeSentence(): string {
+  const ai = useCloudMe.getState().me?.ai;
+  if (!ai) return 'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.';
+  const site = halugraphAiSite();
+  return (
+    `OpenCode needs a model: choose **halugraph AI** in the Agent panel (no sign-in; Gemini paid for by ${site}, up to ${formatUsd(ai.budgetMicroUsd)} a day), ` +
+    'or sign in to your own with `opencode auth login` in a terminal tab. The first halugraph AI start is from the Agent panel.'
+  );
+}
 
 function hostedRunLine(s: Pick<StoreView, 'server'>, lead: string): string {
   return `${lead} (${formatKeybinding('Ctrl+Shift+`', IS_MAC)}):\n\n\`\`\`\n${startAgentCommand('posix', s.server?.project.root)}\n\`\`\``;
@@ -330,8 +347,9 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
           // *(M7, zip; spec §11.6)* a project imported with agent files that differ from halugraph's own: the Agent
           // panel's note says which, instead of "it is your project"
           (useLauncher.getState().agentFiles ? `${AGENT_FILES_TUTORIAL}.\n\n` : 'it is your project, so choose yes.\n\n') +
-          // *(OpenCode, spec §11.6)* no trust question: its first-time note is about the model
-          'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.\n\n' +
+          // *(OpenCode, spec §11.6)* no trust question: its first-time note is about the model; *(halugraph AI)* with
+          // `me.ai`: halugraph AI, or your own
+          `${hostedOpenCodeSentence()}\n\n` +
           'This step goes on by itself once the agent is connected — or press Next and connect it later.'
         );
       }

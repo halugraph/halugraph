@@ -26,6 +26,8 @@ import {
   type WorkspaceContainerInput,
 } from './docker';
 import { passwdFile } from './passwd';
+import { AI_SOCKET_IN_CONTAINER } from '../../shared/halugraphAi';
+import { aiSocketPath } from '../ai/protocol';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -174,6 +176,20 @@ describe('workspace container (spec §13.4)', () => {
     expect(resolveShell(undefined, { platform: 'linux', env, exists: (f) => image.has(f) })).toEqual({ kind: 'bash', file: '/bin/bash', args: ['-l'], title: 'bash' });
     const run = between(fs.readFileSync(path.join(ROOT, 'docs', 'spec.md'), 'utf8'), '  docker run --name hlg-ws-<n>', '\n  ```');
     expect([...run.matchAll(/--env (\S+)/g)].map((m) => m[1])).toEqual(spec.Env);
+  });
+
+  it('(halugraph AI, spec §13.17) no mount and no flag of its own: the broker\'s socket comes through the read-only run folder mount (ws/<n>/ai/gemini.sock → /run/halugraph/ai/gemini.sock); the never-used list still passes', () => {
+    const spec = workspaceContainerSpec(WS);
+    expect(spec.HostConfig.Mounts).toEqual([
+      { Type: 'bind', Source: '/srv/halugraph/mnt/7', Target: '/home/artist', ReadOnly: false, BindOptions: { Propagation: 'rprivate' } },
+      { Type: 'bind', Source: '/run/halugraph-wsd/ws/7', Target: '/run/halugraph', ReadOnly: true, BindOptions: { Propagation: 'rprivate' } },
+    ]);
+    // the supervisor's defaults are the container's paths: wsd's command line names nothing of halugraph AI
+    const run = spec.HostConfig.Mounts.find((m) => m.Target === '/run/halugraph')!;
+    expect(AI_SOCKET_IN_CONTAINER).toBe(path.posix.join(run.Target, 'ai', 'gemini.sock'));
+    expect(aiSocketPath({ backend: 'docker', dataDir: '/var/lib/halugraph', docker: { wsdSocket: '/run/halugraph-wsd/wsd.sock' } }, { userId: 1234567, seq: 7 })).toBe(path.posix.join(run.Source, 'ai', 'gemini.sock'));
+    expect(spec.Cmd.filter((a) => a.startsWith('--ai-'))).toEqual([]);
+    expect(neverUsedProblems(spec)).toEqual([]);
   });
 
   it('names the runtime (gVisor too) and never uses anything of the never-used list', () => {

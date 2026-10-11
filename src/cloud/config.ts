@@ -46,7 +46,18 @@
  *     `featuredMax(publish)`, 50 when absent), so a cloud.yaml without it gives the configuration of before; a release
  *     older than Featured works refuses it as an unknown key. `cloudConfigProblem` repeats the domain and clash rules
  *     for a configuration built in code (the harness, `halugraph-cloud dev`), whose limits may be smaller than
- *     cloud.yaml's minimums (tests), never larger than its maximums (`maxFeatured`: absent, or 0…200 as in cloud.yaml).
+ *     cloud.yaml's minimums (tests), never larger than its maximums (`maxFeatured`: absent, or 0…200 as in cloud.yaml);
+ *   - *(halugraph AI, spec §13.17 Configuration)* `ai:` → `CloudConfig.ai` (absent or null: off, `null`): `access`
+ *     `everyone` (default) | `acl`, `daily_usd_per_user` 0…1000 (5; 0 = off for everyone) and `daily_usd_total`
+ *     0.01…100 000 (15) with at most 2 decimals → micro-USD, `model` (`isAiModel`), `thinking` low | medium | high,
+ *     `upstream_ip` ipv6 | ipv4, `prices` (at most 40 `{model, from, input, output, cached_input, input_audio?}`: `from` a
+ *     real day, quoted or not, strictly increasing per model as written; prices USD per 1M tokens, above 0, at most 1000,
+ *     at most 6 decimals → pico-USD per token; `input_audio` absent = `input`; sorted by (model, from); none, or none for
+ *     the model on a day, is off that day — not an error), `max_output_tokens`, `context_tokens`, `max_request_mb` (→
+ *     bytes), `concurrency_per_user`, `concurrency_total` (`AI_LIMITS`). Unknown keys are refused with their path —
+ *     there is no key or upstream URL among them; a release older than halugraph AI refuses `ai:` itself.
+ *     `cloudConfigProblem` holds an `AiConfig` built in code to the same rules (`aiProblem`), `aiConfig(over)` and
+ *     `aiPrice(usd)` build one for the harness and `halugraph-cloud dev`.
  *
  * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`;
  * with `auth: password` only `session-key` — the client secret is neither needed nor loaded); the `HALUGRAPH_DEV_*`
@@ -64,9 +75,10 @@ import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
 import { isValidBranchName, isValidSlug, previewHostId } from '../shared/cloudNames';
 import { FEATURED_MAX_DEFAULT, FEATURED_MAX_LIMIT } from '../shared/featured';
+import { AI_DEFAULT_MODEL, isAiModel, isUtcDay, type AiPrice } from '../shared/halugraphAi';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
-import type { CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig } from './contracts';
+import type { AiConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
 import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
@@ -332,6 +344,8 @@ const TOP_KEYS = [
   'project_templates',
   'publish_domain',
   'publishing',
+  // (spec §13.17) a release older than halugraph AI refuses a cloud.yaml with ai: (an unknown key): the rollback order
+  'ai',
 ] as const;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -527,6 +541,209 @@ function projectTemplatesProblem(list: unknown, insecureDev: boolean): string | 
   return null;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// halugraph AI (spec §13.17 Configuration)
+
+/**
+ * `ai:`'s defaults and bounds. Money is USD in cloud.yaml and integers in `AiConfig`: budgets micro-USD
+ * (at most 2 decimals: cents), prices pico-USD per token (USD per 1M tokens, at most 6 decimals: $0.75 = 750 000).
+ * The code default of `daily_usd_total` stays 15 (the owner's decision; ornio's shipped cloud.yaml sets 8).
+ */
+export const AI_LIMITS = {
+  dailyUsdPerUser: { def: 5, min: 0, max: 1000 },
+  dailyUsdTotal: { def: 15, min: 0.01, max: 100_000 },
+  maxOutputTokens: { def: 32_000, min: 1024, max: 65_536 },
+  contextTokens: { def: 1_048_576, min: 32_768, max: 2_097_152 },
+  maxRequestMb: { def: 50, min: 1, max: 100 },
+  concurrencyPerUser: { def: 4, min: 1, max: 16 },
+  concurrencyTotal: { def: 12, min: 1, max: 64 },
+  /** Price entries in all models. */
+  prices: { max: 40 },
+  /** A price in USD per 1M tokens: above 0, at most this. */
+  priceUsd: { max: 1000 },
+} as const;
+export const AI_ACCESS = ['everyone', 'acl'] as const;
+export const AI_THINKING = ['low', 'medium', 'high'] as const;
+export const AI_UPSTREAM_IP = ['ipv6', 'ipv4'] as const;
+const AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'model', 'thinking', 'upstream_ip', 'prices', 'max_output_tokens', 'context_tokens', 'max_request_mb', 'concurrency_per_user', 'concurrency_total'] as const;
+const AI_PRICE_KEYS = ['model', 'from', 'input', 'output', 'cached_input', 'input_audio'] as const;
+const AI_PRICES_LIST = `"ai.prices" must be a list of prices (${AI_PRICE_KEYS.join(', ')})`;
+const AI_PRICES_MANY = `"ai.prices" may list at most ${AI_LIMITS.prices.max} prices`;
+const aiModelProblem = (where: string) => `"${where}" must be a Gemini model name such as ${AI_DEFAULT_MODEL} (gemini- and lower-case letters, digits, dots and hyphens; at most 64 characters)`;
+const aiFromProblem = (where: string) => `"${where}" must be a date YYYY-MM-DD (the first UTC day of the price)`;
+
+/**
+ * A cloud.yaml amount with at most `decimals` decimals, times 10^6, exactly — micro-USD for a budget in USD, pico-USD per
+ * token for a price in USD per 1M tokens (a float not within 1e-6 of a whole number of 10^-`decimals` has more
+ * decimals); never −0.
+ */
+function millionths(v: number, where: string, decimals: 2 | 6): number {
+  const x = v * 10 ** decimals;
+  const n = Math.round(x);
+  if (Math.abs(x - n) > 1e-6) fail(`"${where}" must have at most ${decimals} decimals${decimals === 2 ? ' (cents)' : ''}`);
+  return n * 10 ** (6 - decimals) + 0;
+}
+
+/** A price of `ai.prices[i]` (USD per 1M tokens, above 0, at most 1000, at most 6 decimals) in pico-USD per token. */
+function aiPriceUnits(o: Obj, key: string, where: string): number {
+  return millionths(num(o, key, where, undefined, { min: 0, max: AI_LIMITS.priceUsd.max, minExclusive: true }), where, 6);
+}
+
+/** `ai.prices[i].from`: a real day `YYYY-MM-DD`, quoted or not (a YAML 1.1 timestamp of a day too). */
+function aiPriceDay(v: unknown, where: string): string {
+  if (v === undefined || v === null) fail(`"${where}" is required`);
+  // YAML 1.1 (a %YAML 1.1 directive) reads an unquoted date as a timestamp at 00:00 UTC
+  const day = v instanceof Date && !Number.isNaN(v.getTime()) && v.getTime() % 86_400_000 === 0 ? v.toISOString().slice(0, 10) : v;
+  if (!isUtcDay(day)) fail(aiFromProblem(where));
+  return day;
+}
+
+/** The order of `AiConfig.prices`: by model, then by `from` (plain code-unit order: never `localeCompare`). */
+function byModelThenFrom(a: AiPrice, b: AiPrice): number {
+  if (a.model !== b.model) return a.model < b.model ? -1 : 1;
+  return a.from < b.from ? -1 : a.from > b.from ? 1 : 0;
+}
+
+/** One entry of `ai.prices` (exactly its keys) → `AiPrice`; `input_audio` absent = `input`. */
+function parseAiPrice(entry: unknown, i: number): AiPrice {
+  const where = `ai.prices[${i}]`;
+  if (!isObj(entry)) fail(`"${where}" must be a mapping (${AI_PRICE_KEYS.join(', ')})`);
+  for (const k of Object.keys(entry)) if (!(AI_PRICE_KEYS as readonly string[]).includes(k)) fail(`unknown key "${where}.${k}"`);
+  const model = str(entry, 'model', `${where}.model`);
+  if (!isAiModel(model)) fail(aiModelProblem(`${where}.model`));
+  const from = aiPriceDay(entry.from, `${where}.from`);
+  const inputPico = aiPriceUnits(entry, 'input', `${where}.input`);
+  const outputPico = aiPriceUnits(entry, 'output', `${where}.output`);
+  const cachedInputPico = aiPriceUnits(entry, 'cached_input', `${where}.cached_input`);
+  const audioInputPico = entry.input_audio === undefined || entry.input_audio === null ? inputPico : aiPriceUnits(entry, 'input_audio', `${where}.input_audio`);
+  return { model, from, inputPico, outputPico, cachedInputPico, audioInputPico };
+}
+
+/**
+ * `ai.prices` → `AiPrice[]` sorted by (model, from). Absent, null or `[]` → none (halugraph AI is then off, with its
+ * reason — not a startup error). At most 40; each model's entries in strictly increasing `from` order as written (two
+ * models may share a day).
+ */
+function parseAiPrices(raw: unknown): AiPrice[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) fail(AI_PRICES_LIST);
+  if (raw.length > AI_LIMITS.prices.max) fail(AI_PRICES_MANY);
+  const last = new Map<string, string>();
+  const prices = raw.map((entry: unknown, i) => {
+    const p = parseAiPrice(entry, i);
+    const before = last.get(p.model);
+    if (before !== undefined && p.from <= before) fail(`"ai.prices[${i}].from" ${p.from} must be after ${before}, the ${p.model} price before it (each model's prices in date order)`);
+    last.set(p.model, p.from);
+    return p;
+  });
+  return prices.sort(byModelThenFrom);
+}
+
+/**
+ * `ai:` of cloud.yaml → `CloudConfig.ai` (spec §13.17 Configuration). Absent or null (a bare `ai:` whose lines are
+ * commented out) → null: halugraph AI off. Unknown keys are refused with their path (`ai.thinkng`); money becomes
+ * integers (`AI_LIMITS`). An `ai:` without prices, or without one for its model today, parses: the broker is then off
+ * with its reason (`aiState`).
+ */
+function parseAi(root: Obj): AiConfig | null {
+  if (root.ai === undefined || root.ai === null) return null;
+  const a = section(root, 'ai', 'ai', AI_KEYS);
+  const L = AI_LIMITS;
+  const usd = (key: string, rule: { def: number; min: number; max: number }) => millionths(num(a, key, `ai.${key}`, rule.def, rule), `ai.${key}`, 2);
+  const whole = (key: string, rule: { def: number; min: number; max: number }) => num(a, key, `ai.${key}`, rule.def, { ...rule, int: true });
+  const model = str(a, 'model', 'ai.model', AI_DEFAULT_MODEL);
+  if (!isAiModel(model)) fail(aiModelProblem('ai.model'));
+  return {
+    access: oneOf(a, 'access', 'ai.access', 'everyone', AI_ACCESS),
+    dailyBudgetMicroUsd: usd('daily_usd_per_user', L.dailyUsdPerUser),
+    totalBudgetMicroUsd: usd('daily_usd_total', L.dailyUsdTotal),
+    model,
+    thinking: oneOf(a, 'thinking', 'ai.thinking', 'medium', AI_THINKING),
+    upstreamIp: oneOf(a, 'upstream_ip', 'ai.upstream_ip', 'ipv6', AI_UPSTREAM_IP),
+    prices: parseAiPrices(a.prices),
+    maxOutputTokens: whole('max_output_tokens', L.maxOutputTokens),
+    contextTokens: whole('context_tokens', L.contextTokens),
+    maxRequestBytes: whole('max_request_mb', L.maxRequestMb) * MIB,
+    concurrencyPerUser: whole('concurrency_per_user', L.concurrencyPerUser),
+    concurrencyTotal: whole('concurrency_total', L.concurrencyTotal),
+  };
+}
+
+/**
+ * An `AiConfig` with `ai:`'s defaults (`over` replaces them): the harness, `halugraph-cloud dev`. No price
+ * unless `over` gives some (`aiPrice`), as an `ai:` without `prices`.
+ */
+export function aiConfig(over: Partial<AiConfig> = {}): AiConfig {
+  const L = AI_LIMITS;
+  return {
+    access: 'everyone',
+    dailyBudgetMicroUsd: L.dailyUsdPerUser.def * 1e6,
+    totalBudgetMicroUsd: L.dailyUsdTotal.def * 1e6,
+    model: AI_DEFAULT_MODEL,
+    thinking: 'medium',
+    upstreamIp: 'ipv6',
+    prices: [],
+    maxOutputTokens: L.maxOutputTokens.def,
+    contextTokens: L.contextTokens.def,
+    maxRequestBytes: L.maxRequestMb.def * MIB,
+    concurrencyPerUser: L.concurrencyPerUser.def,
+    concurrencyTotal: L.concurrencyTotal.def,
+    ...over,
+  };
+}
+
+/**
+ * One price in cloud.yaml's units (USD per 1M tokens) as `AiPrice`, by the rules of `ai.prices` (the harness,
+ * `halugraph-cloud dev`); throws `CloudConfigError` naming `ai.prices[0].<key>`.
+ */
+export function aiPrice(p: { model: string; from: string; input: number; output: number; cachedInput: number; inputAudio?: number }): AiPrice {
+  const entry: Obj = { model: p.model, from: p.from, input: p.input, output: p.output, cached_input: p.cachedInput };
+  if (p.inputAudio !== undefined) entry.input_audio = p.inputAudio;
+  return parseAiPrice(entry, 0);
+}
+
+/**
+ * `cloudConfigProblem`'s part for `ai` (a configuration built in code: the harness, `halugraph-cloud dev`): the shape
+ * and rules of a parsed one — whole micro-USD budgets, whole pico-USD prices sorted by (model, from) without repeats,
+ * the token bounds of cloud.yaml (they reach OpenCode's config and the project start options). Tests may use smaller
+ * budgets, requests and concurrency than cloud.yaml allows, never larger ones.
+ */
+function aiProblem(ai: unknown): string | null {
+  if (ai === undefined || ai === null) return null;
+  const FIELDS = 'access, dailyBudgetMicroUsd, totalBudgetMicroUsd, model, thinking, upstreamIp, prices, maxOutputTokens, contextTokens, maxRequestBytes, concurrencyPerUser, concurrencyTotal';
+  if (!isObj(ai)) return `"ai" must be a halugraph AI configuration (${FIELDS})`;
+  const whole = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
+  const L = AI_LIMITS;
+  if (!(AI_ACCESS as readonly unknown[]).includes(ai.access)) return `"ai.access" must be one of ${AI_ACCESS.join(', ')}`;
+  if (!whole(ai.dailyBudgetMicroUsd, 0, L.dailyUsdPerUser.max * 1e6)) return `"ai.daily_usd_per_user" must be whole micro-USD from 0 to ${L.dailyUsdPerUser.max * 1e6} (dailyBudgetMicroUsd)`;
+  if (!whole(ai.totalBudgetMicroUsd, 1, L.dailyUsdTotal.max * 1e6)) return `"ai.daily_usd_total" must be whole micro-USD from 1 to ${L.dailyUsdTotal.max * 1e6} (totalBudgetMicroUsd)`;
+  if (!isAiModel(ai.model)) return aiModelProblem('ai.model');
+  if (!(AI_THINKING as readonly unknown[]).includes(ai.thinking)) return `"ai.thinking" must be one of ${AI_THINKING.join(', ')}`;
+  if (!(AI_UPSTREAM_IP as readonly unknown[]).includes(ai.upstreamIp)) return `"ai.upstream_ip" must be one of ${AI_UPSTREAM_IP.join(', ')}`;
+  const prices: unknown = ai.prices;
+  if (!Array.isArray(prices)) return '"ai.prices" must be a list of prices (model, from, inputPico, outputPico, cachedInputPico, audioInputPico)';
+  if (prices.length > L.prices.max) return AI_PRICES_MANY;
+  for (let i = 0; i < prices.length; i++) {
+    const p: unknown = prices[i];
+    const where = `ai.prices[${i}]`;
+    if (!isObj(p)) return `"${where}" must be a price (model, from, inputPico, outputPico, cachedInputPico, audioInputPico)`;
+    if (!isAiModel(p.model)) return aiModelProblem(`${where}.model`);
+    if (!isUtcDay(p.from)) return aiFromProblem(`${where}.from`);
+    for (const [key, name] of [['inputPico', 'input'], ['outputPico', 'output'], ['cachedInputPico', 'cached_input'], ['audioInputPico', 'input_audio']] as const) {
+      if (!whole(p[key], 1, L.priceUsd.max * 1e6)) return `"${where}.${name}" must be whole pico-USD per token from 1 to ${L.priceUsd.max * 1e6} (${key})`;
+    }
+    if (i > 0 && byModelThenFrom(prices[i - 1] as AiPrice, p as unknown as AiPrice) >= 0) return `"${where}" must come after "ai.prices[${i - 1}]": prices sorted by model, then from, each (model, from) once`;
+  }
+  const bounded = (v: unknown, key: string, r: { min: number; max: number }) => (whole(v, r.min, r.max) ? null : `"ai.${key}" must be a whole number from ${r.min} to ${r.max}`);
+  return (
+    bounded(ai.maxOutputTokens, 'max_output_tokens', L.maxOutputTokens) ??
+    bounded(ai.contextTokens, 'context_tokens', L.contextTokens) ??
+    (whole(ai.maxRequestBytes, 1, L.maxRequestMb.max * MIB) ? null : `"ai.max_request_mb" must be whole bytes from 1 to ${L.maxRequestMb.max * MIB} (maxRequestBytes)`) ??
+    bounded(ai.concurrencyPerUser, 'concurrency_per_user', L.concurrencyPerUser) ??
+    bounded(ai.concurrencyTotal, 'concurrency_total', L.concurrencyTotal)
+  );
+}
+
 export interface ParseConfigOptions {
   /** The halugraph version of this gateway (default: the bundle's). */
   version?: string;
@@ -686,6 +903,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
   };
   const projectTemplates = parseProjectTemplates(root, insecureDev);
   const publish = parsePublishing(root);
+  const ai = parseAi(root);
 
   const config: CloudConfig = {
     publicUrl,
@@ -709,6 +927,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     sessions,
     projectTemplates,
     publish,
+    ai,
     version: o.version ?? devReleaseName(),
   };
   const problem = cloudConfigProblem(config);
@@ -796,7 +1015,7 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
     if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
-  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname);
+  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname) ?? aiProblem(c.ai);
 }
 
 /** The release name when running from the sources: `<version>-dev`. */

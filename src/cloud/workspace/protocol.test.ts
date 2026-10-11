@@ -239,12 +239,71 @@ describe('untrusted answers are shape-checked', () => {
       if (!r.ok) expect(r.error).toContain('hosted.publishUrl');
     }
   });
+  describe('(halugraph AI, spec §13.17 Start options) asStartOptions keeps a valid `ai` (the capability, from cloud.yaml)', () => {
+    const AI = { model: 'gemini-3.8-flash', thinking: 'medium', contextTokens: 1048576, maxOutputTokens: 32000, price: { input: 0.75, output: 3.75, cachedInput: 0.075 } };
+    it('kept as given (a fresh object with only the known fields); without a price too; absent stays absent', () => {
+      expect(asStartOptions({ ...START, ai: AI }, 'my-synth')).toEqual({ ok: true, value: { ...START, ai: AI } });
+      const { price: _p, ...noPrice } = AI;
+      void _p;
+      expect(asStartOptions({ ...START, ai: noPrice }, 'my-synth')).toEqual({ ok: true, value: { ...START, ai: noPrice } });
+      const plain = asStartOptions(START, 'my-synth');
+      expect(plain.ok && 'ai' in plain.value).toBe(false);
+      // a newer gateway's extra field is dropped, never passed on
+      const extra = asStartOptions({ ...START, ai: { ...AI, extra: 'x', price: { ...AI.price, audio: 1 } } }, 'my-synth');
+      expect(extra).toEqual({ ok: true, value: { ...START, ai: AI } });
+      // the edges of cloud.yaml's ranges (spec §13.17 Configuration)
+      for (const ai of [
+        { ...AI, thinking: 'low', contextTokens: 32768, maxOutputTokens: 1024 },
+        { ...AI, thinking: 'high', contextTokens: 2097152, maxOutputTokens: 65536 },
+        { ...AI, model: 'gemini-3-pro-preview', price: { input: 1000, output: 0.000001, cachedInput: 1 } },
+      ]) {
+        expect(asStartOptions({ ...START, ai }, 'my-synth'), JSON.stringify(ai)).toEqual({ ok: true, value: { ...START, ai } });
+      }
+    });
+    it('refuses each bad field (the supervisor answers 400 bad-request)', () => {
+      const bad: unknown[] = [
+        null,
+        'gemini-3.8-flash',
+        [],
+        { ...AI, model: 'x' },
+        { ...AI, model: 'models/gemini-3.8-flash' },
+        { ...AI, model: `gemini-${'a'.repeat(58)}` },
+        { ...AI, model: undefined },
+        { ...AI, thinking: 'minimal' },
+        { ...AI, thinking: 'MEDIUM' },
+        { ...AI, contextTokens: 1 },
+        { ...AI, contextTokens: 32767 },
+        { ...AI, contextTokens: 2097153 },
+        { ...AI, contextTokens: 1048576.5 },
+        { ...AI, contextTokens: '1048576' },
+        { ...AI, maxOutputTokens: 1023 },
+        { ...AI, maxOutputTokens: 65537 },
+        { ...AI, maxOutputTokens: Number.NaN },
+        { ...AI, price: null },
+        { ...AI, price: 'free' },
+        { ...AI, price: { ...AI.price, input: 0 } },
+        { ...AI, price: { ...AI.price, output: -1 } },
+        { ...AI, price: { ...AI.price, cachedInput: Number.POSITIVE_INFINITY } },
+        { ...AI, price: { ...AI.price, input: 1000.5 } },
+        { ...AI, price: { input: 1, output: 1 } },
+      ];
+      for (const ai of bad) {
+        const r = asStartOptions({ ...START, ai }, 'my-synth');
+        expect(r.ok, JSON.stringify(ai)).toBe(false);
+        if (!r.ok) expect(r.error).toMatch(/^invalid start options: ai\b/);
+      }
+    });
+  });
   it('never throws on random JSON (seed 7)', () => {
     const rng = makeRng(7);
     const values: unknown[] = [null, true, 0, -1, 1e308, '', 'x', [], {}, { slug: 'a' }, ...TRICKY_STRINGS];
     for (let i = 0; i < 500; i++) {
       const v = { slug: values[rng.int(values.length)], running: values[rng.int(values.length)], port: values[rng.int(values.length)], projects: [values[rng.int(values.length)]] };
       expect(() => [asSupervisorProject(v), asSupervisorActivity(v), asSupervisorUsage(v), asGitRemoteInfo(v), asGitOperation(v), asStartOptions(v, 'a')]).not.toThrow();
+      // (halugraph AI) a start with a random `ai` (and random fields inside it)
+      const pick = () => values[rng.int(values.length)];
+      const ai = rng.chance(0.3) ? pick() : { model: pick(), thinking: pick(), contextTokens: pick(), maxOutputTokens: pick(), price: rng.chance(0.5) ? pick() : { input: pick(), output: pick(), cachedInput: pick() } };
+      expect(() => asStartOptions({ ...START, ai }, 'my-synth'), `seed 7, round ${i}`).not.toThrow();
     }
   });
 });

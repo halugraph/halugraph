@@ -181,6 +181,41 @@ describe('the tutorial steps (spec §7.8)', () => {
     }
   });
 
+  // *(halugraph AI, spec §13.17 The launcher)* hosted step 10 with `me.ai`
+  it('(halugraph AI) hosted with me.ai: OpenCode needs a model — halugraph AI in the Agent panel (no sign-in, the budget), or your own with `opencode auth login`; without me.ai, and locally, unchanged', async () => {
+    const { makeCloudMe, makeHosted } = await import('../test/fixtures');
+    const { resetCloudMeForTests, useCloudMe } = await import('../cloud/usage');
+    const s = step('agent');
+    const body = (server: ReturnType<typeof makeServerState>) => (typeof s.body === 'function' ? s.body(view(undefined, { server }), ctx) : s.body);
+    const hosted = makeProject({ root: '/home/artist/projects/my-synth', platform: 'linux', hosted: makeHosted(), terminal: { available: true } });
+    const local = makeProject({ root: '/tmp/my project', terminal: { available: true } });
+    const site = window.location.hostname;
+    const AI_SENTENCE = `OpenCode needs a model: choose **halugraph AI** in the Agent panel (no sign-in; Gemini paid for by ${site}, up to $5.00 a day), or sign in to your own with \`opencode auth login\` in a terminal tab. The first halugraph AI start is from the Agent panel.`;
+    const TODAY = 'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.';
+    try {
+      resetCloudMeForTests();
+      const before = body(makeServerState({ project: hosted }));
+      expect(before).toContain(TODAY);
+      expect(before).not.toContain('halugraph AI');
+      useCloudMe.setState({ me: makeCloudMe({ ai: { model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' } }) });
+      const withAi = body(makeServerState({ project: hosted }));
+      expect(withAi).toContain(AI_SENTENCE);
+      expect(withAi).not.toContain(TODAY);
+      // the trust sentence of Claude Code and Codex stays; halugraph AI never with a capital H
+      expect(withAi).toContain('whether you trust this folder — it is your project, so choose yes.');
+      expect(withAi).not.toMatch(/Halugraph AI/);
+      // another budget
+      useCloudMe.setState({ me: makeCloudMe({ ai: { model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 7_500_000, resetsAt: '2026-10-12T00:00:00.000Z' } }) });
+      expect(body(makeServerState({ project: hosted }))).toContain('up to $7.50 a day');
+      // locally a me (which a local page never has) changes nothing
+      const localBody = body(makeServerState({ project: local }));
+      expect(localBody).not.toContain('halugraph AI');
+      expect(localBody).toContain('OpenCode asks nothing, but it needs a model: set one up in it with /connect (the Agent panel says how).');
+    } finally {
+      resetCloudMeForTests();
+    }
+  });
+
   it('the agent step speaks the Windows shell the user picked (PowerShell by default)', async () => {
     resetTerminalShellForTests();
     const winServer = makeServerState({ project: makeProject({ root: 'C:\\Users\\Ada\\my synth', platform: 'win32' }) });

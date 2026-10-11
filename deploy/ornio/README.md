@@ -29,6 +29,8 @@ and 8).
 | `systemd/halugraph-wsd.service` | `/etc/systemd/system/` | wsd: root, no network listener, credential `github-app-key` (step 4), no mount-namespace options; its sockets `/run/halugraph-wsd/wsd.sock` (the gateway's) and `/run/halugraph-wsd/admin.sock` (root 0600: `users retire`, `volume …`, `doctor`) |
 | `systemd/halugraph-workspaces.service` | `/etc/systemd/system/` | at shutdown stops every workspace before wsd and Docker |
 | `systemd/halugraph-ws.slice` | `/etc/systemd/system/` | the cgroup of every workspace and job: `MemoryMax=22G`, `MemoryHigh=20G`, `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` |
+| `systemd/halugraph-ai.service` | `/etc/systemd/system/` (only when the owner turns halugraph AI on: "halugraph AI") | the halugraph AI broker (spec §13.17): user `halugraph-ai`, not in group `halugraph`; credentials `gemini-api-key` and a copy of `cloud.yaml`; its sockets in wsd's run folder (`ws/<n>/ai/gemini.sock`) and `/run/halugraph-ai/control.sock` (the gateway's); `LimitCORE=0`, `MemoryMax=1G`; exactly the block of spec §13.17 |
+| `tmpfiles/halugraph.conf` | `/etc/tmpfiles.d/halugraph.conf` (with halugraph AI: "halugraph AI") | makes `/run/halugraph-wsd` (0751 root:halugraph) and its `ws/` at boot with wsd's own modes, before wsd and the broker start — exactly the block of spec §13.17 |
 | `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` (first asks the target release's own doctor whether it can read `cloud.yaml` and `acl.yaml`; refuses a release that caps the uplink through an IFB while `net_up_mbit` is set) |
 
 `scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml`, `acl-password.yaml` and the
@@ -40,6 +42,10 @@ ranges vhost lists the same Cloudflare ranges, that the shipped `cloud.yaml` par
 access it names), what this runbook says about publishing, and that `release.sh --rollback` refuses a release whose
 doctor cannot read the configuration or the ACL. For the network caps (spec §13.4) it checks the modules lines against
 wsd's own list, the uplink steps below and the rollback's refusal of a release that caps the uplink through an IFB.
+For halugraph AI (spec §13.17) it checks the broker's unit and the tmpfiles snippet against the spec's blocks (and the
+snippet's modes against wsd's), that the gateway's unit has not changed, the shipped `ai:` block, what "halugraph AI"
+below says, and that `release.sh` restarts the broker only where it is enabled and refuses a rollback that would leave
+it without one.
 
 **A demo without GitHub?** Sign-in with passwords (`auth: password`) needs no GitHub App, no GitHub account and no
 GitHub credential: follow the steps below with the changes of "Demo setup without GitHub (`auth: password`)" at the
@@ -221,6 +227,8 @@ Which unit loads which credential (step 6 installs the units; `systemctl cat <un
 | `halugraph-gateway.service` | `LoadCredential=github-client-secret:/etc/halugraph/credentials/github-client-secret` |
 | `halugraph-gateway.service` | `LoadCredential=session-key:/etc/halugraph/credentials/session-key` |
 | `halugraph-wsd.service` | `LoadCredential=github-app-key:/etc/halugraph/credentials/github-app-key` — the App key signs the installation tokens of push / pull jobs; only wsd (root) has it |
+| `halugraph-ai.service` | `LoadCredential=gemini-api-key:/etc/halugraph/credentials/gemini-api-key` — *(halugraph AI)* Google's Gemini API key; only the broker has it, written by the owner in "halugraph AI" (not here) |
+| `halugraph-ai.service` | `LoadCredential=cloud.yaml:/etc/halugraph/cloud.yaml` — *(halugraph AI)* the broker's own copy of the configuration (readable by its user only; a change needs `systemctl restart halugraph-ai`) |
 
 The session key also keys the audit chain (spec §13.10): replacing it starts a new chain (`audit verify` reports
 the break at the replacement).
@@ -280,6 +288,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable halugraph-gateway.socket halugraph-gateway.service halugraph-wsd.service halugraph-workspaces.service
 sudo ln -sfn /opt/halugraph/current/bin/halugraph-cloud.js /usr/local/bin/halugraph-cloud
 ```
+
+`systemd/halugraph-ai.service` is not installed here: it comes with halugraph AI, once the owner turns it on ("halugraph
+AI" below).
 
 The admin's numeric GitHub id for `acl.yaml` (no login needed): `curl -fsS https://api.github.com/users/<login>`
 (the `"id"` field). When the host is behind NAT, put its public address into `firewall.extra_blocked` in
@@ -535,12 +546,15 @@ last one before the container-egress uplink caps the uplink through an IFB devic
 refuses one while `net_up_mbit` is set — in `limits` of `/etc/halugraph/cloud.yaml` or in an entry of
 `/etc/halugraph/acl.yaml`; an ACL it cannot read refuses too: remove it first (that wsd would fail every start with an
 uplink cap, and its 60 s round stops each running workspace started with one — `cloud-net-limits-missing`; they start
-again without it).
+again without it). *(halugraph AI)* To a release from before halugraph AI: stop and disable `halugraph-ai.service`
+(`sudo systemctl disable --now halugraph-ai`) and remove `ai:` from `cloud.yaml` and every `ai_daily_usd` from
+`acl.yaml` first ("halugraph AI"); `release.sh --rollback` refuses while the unit is enabled and the target's bundle
+names no `ai-broker`.
 
 ```sh
 ls /opt/halugraph/releases
-sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, …; to an IFB-era release: net_up_mbit
-sudoedit /etc/halugraph/acl.yaml              # only to a release from before publishing: remove every publish: line; to an IFB-era release: every net_up_mbit:
+sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, ai, …; to an IFB-era release: net_up_mbit
+sudoedit /etc/halugraph/acl.yaml              # only to a release from before publishing: remove every publish: line (before halugraph AI: every ai_daily_usd:); to an IFB-era release: every net_up_mbit:
 sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha7>
 ```
 
@@ -1201,6 +1215,170 @@ until the user restarts it from the dashboard.
 - a delta-bomb `.zip` (the suite's `deltaBombPack`, `src/cloud/workspace/testZipFakes.ts`) uploaded into a real
   workspace: the capped git dies, the supervisor, the agent and the project servers live.
 
+## halugraph AI
+
+halugraph AI (spec §13.17) gives OpenCode in the workspaces Google's Gemini 3.8 Flash, paid for by the owner, through
+its own service, `halugraph-ai.service` (user `halugraph-ai`), which holds Google's key. The gateway never handles
+model traffic, and its unit does not change. It stays off until `/etc/halugraph/cloud.yaml` has the `ai:` block.
+**The key is the owner's alone:** no agent writes, reads or uses it, and the first trial with the real key is the
+owner's, at the owner's terminal. Every root block below is run by the owner, in this order.
+
+**1. The release first** (step 7 above). Nothing changes until `ai:` is configured: wsd makes its run folder
+traversable for the broker (`/run/halugraph-wsd` 0751, `/run/halugraph-wsd/ws` 0711: others may pass, not list). Each
+workspace's `ai/` — where the broker binds its socket — and with it the workspace's forwarder come only once the user
+`halugraph-ai` exists (step 4): wsd makes it at each workspace start, owned by that user with
+the workspace's gid, 0710, so only the broker and the workspace's own user get in (not `www-data`, not the gateway's
+user). A release older than halugraph AI refuses `ai:` and `ai_daily_usd`. `doctor`'s `ai-run-dir` warns for
+workspaces started before step 4 until they restart.
+
+**2. IPv6 first** (read-only, your own user). If `ip -6 route show default` prints nothing, ornio has no IPv6 route
+to Google: write `upstream_ip: ipv4` in step 5 and restrict the key to ornio's IPv4 address in step 3 instead —
+weaker, because every workspace leaves through that address too (`doctor`'s `ai-ipv6` fails with `ipv6` and no route).
+The last line prints ornio's IPv6 address, the key's restriction in step 3.
+
+```sh
+ip -6 route show default
+getent ahostsv6 generativelanguage.googleapis.com
+curl -6 -s https://ifconfig.co
+```
+
+**3. The owner, at Google** (AI Studio / Cloud Console, the paid project), in this order:
+
+- **Billing: ornio stays on Google's Tier 1** (the owner's decision, 2026-10-11). Tier 1 caps the whole billing account
+  at **$250 a month** — reaching it pauses every project of that account — and allows **$10 per 10 minutes** (past it
+  Google answers 429, which halugraph AI passes on as its retried `upstream-rate`). That is why ornio's `cloud.yaml`
+  says `daily_usd_total: 8`: 8 × 31 = $248 a month at most, under the cap (the code's default is 15).
+- **The key**: create it; API restriction → the Generative Language API; application restriction → IP addresses →
+  ornio's IPv6 address (step 2).
+- **Backstops**: a **monthly spend cap of at most $250**, a **daily request quota of 5 000** ("GenerateContent requests
+  per day" for gemini-3.8-flash), and **budget alerts at 50 / 90 / 100 % of $248**.
+- AI Studio's "Logs and datasets" off for the project.
+
+**4. The user, the tmpfiles snippet, the credential, the unit.** **Needs the host owner's approval.** The gateway's user
+joins group `halugraph-ai` (the broker's control socket; it takes effect at the gateway's restart in step 5), while
+`halugraph-ai` stays out of group `halugraph` (which reaches `wsd.sock`). The tmpfiles snippet makes wsd's run folder at
+boot with wsd's own modes, before either unit starts. The key is pasted on stdin (paste it, Enter, Ctrl+D), never typed
+as an argument; the file is root 0400 and only `halugraph-ai.service` loads it. The release's `halugraph-wsd.service`
+goes in with the broker's unit (only its comment changed: the modes wsd sets now), so `release.sh` stops flagging it;
+step 5's `daemon-reload` reads both, and wsd need not restart.
+
+```sh
+sudo useradd --system --user-group --home-dir /var/lib/halugraph-ai --no-create-home --shell /usr/sbin/nologin halugraph-ai
+sudo usermod -aG halugraph-ai halugraph
+sudo install -m 0644 /opt/halugraph/current/deploy/ornio/tmpfiles/halugraph.conf /etc/tmpfiles.d/halugraph.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/halugraph.conf
+sudo sh -c 'umask 077; cat > /etc/halugraph/credentials/gemini-api-key.new'    # paste the key, Enter, Ctrl+D
+sudo chmod 0400 /etc/halugraph/credentials/gemini-api-key.new
+sudo mv /etc/halugraph/credentials/gemini-api-key.new /etc/halugraph/credentials/gemini-api-key
+sudo install -m 0644 /opt/halugraph/current/deploy/ornio/systemd/halugraph-ai.service /etc/systemd/system/halugraph-ai.service
+sudo install -m 0644 /opt/halugraph/current/deploy/ornio/systemd/halugraph-wsd.service /etc/systemd/system/halugraph-wsd.service
+```
+
+**5. The configuration.** **Needs the host owner's approval.** Add the `ai:` block of `deploy/ornio/cloud.yaml` (spec
+§13.9) to `/etc/halugraph/cloud.yaml`: `access: everyone`, `daily_usd_per_user: 5`, `daily_usd_total: 8` (step 3),
+`model: gemini-3.8-flash`, `thinking: medium`, `upstream_ip: ipv6` (or `ipv4`, step 2) and one price. The prices are
+Google's Gemini API pricing page, https://ai.google.dev/gemini-api/docs/pricing (Gemini 3.8 Flash, paid tier,
+Standard; "Last updated 2026-10-09 UTC", read 2026-10-11): $0.75 input, $3.75 output and $0.075 cached input per 1M
+tokens. Google lists these through 2026-12-31 and **$1.50 / $7.50 / $0.15 from 2027-01-01**: add that entry —
+`- { model: gemini-3.8-flash, from: 2027-01-01, input: 1.50, output: 7.50, cached_input: 0.15 }` — before then, or the
+meter counts half the real cost. When Google changes its prices, add an entry with its `model` and `from`.
+
+```sh
+sudoedit /etc/halugraph/cloud.yaml               # the ai: block of deploy/ornio/cloud.yaml
+```
+
+Then **doctor before any restart**, the broker enabled and started, the gateway restarted (it picks up its new group;
+workspaces keep running, open pages reconnect), and doctor again. **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud doctor --no-probe           # ai-config, cred:gemini-api-key, ai-groups, ai-run-dir, ai-ipv6: no fail
+sudo systemctl daemon-reload
+sudo systemctl enable --now halugraph-ai.service
+sudo systemctl restart halugraph-gateway.service  # picks up the group membership
+sudo halugraph-cloud doctor --no-probe           # ai-service, ai-broker: pass
+```
+
+The first doctor (before `enable --now`) has warnings and no failure: `ai-service` (inactive), `ai-broker` (does not
+answer), `ai-groups` (the running gateway is not in group `halugraph-ai` yet) and possibly `ai-run-dir` for workspaces
+started before step 4 (no `ai/` folder yet: they get it when they restart). Only `ai-config`, `cred:gemini-api-key`, `ai-groups`, `ai-run-dir` and `ai-ipv6` can fail.
+
+Workspaces get halugraph AI at their next start; the dashboard's card and the Agent panel say "restart your workspace
+to get it" until then.
+
+**6. The facts of spec §13.12**, measured once, by hand, before the first trial (write the answers into §13.12's
+table): the broker's state, the folders' modes, its listeners, Google's IPv6 address and route, a workspace's
+`connect()` to its socket, and that no other host account gets one (`EACCES` for `www-data` and for `halugraph`, the
+gateway's user). **Needs the host owner's approval.**
+
+```sh
+systemctl is-active halugraph-ai; sudo ls -la /run/halugraph-wsd /run/halugraph-wsd/ws /run/halugraph-wsd/ws/<n>/ai
+grep gemini.sock /proc/net/unix; getent ahostsv6 generativelanguage.googleapis.com; ip -6 route show default
+sudo docker exec -u <uid> hlg-ws-<n> node -e "require('net').connect('/run/halugraph/ai/gemini.sock').on('connect',()=>{console.log('ok');process.exit(0)}).on('error',e=>{console.log(e.code);process.exit(1)})"
+for u in www-data halugraph; do sudo -u "$u" node -e "require('net').connect('/run/halugraph-wsd/ws/<n>/ai/gemini.sock').on('connect',()=>{console.log('REACHABLE');process.exit(1)}).on('error',e=>{console.log(e.code);process.exit(0)})"; done   # EACCES twice
+```
+
+**7. The owner's first trial** (the owner's own workspace, the real key):
+
+- [ ] Restart your workspace; Agent panel: OpenCode → *Model for OpenCode* → **halugraph AI** → **Start**; the tab reads
+      "OpenCode · halugraph AI".
+- [ ] Ask it to read a picture of the project and to compile; the dashboard's halugraph AI card counts up.
+- [ ] `journalctl -u halugraph-ai | grep 'ai: '` shows one line per request — amounts, never contents.
+- [ ] Press Esc once in the middle of an answer and note its `charged-as-reserved` line; the admin page's halugraph AI
+      card shows it, and its "input above the bound" stays 0.
+- [ ] Compare with Google's console over a whole week, never per day: Google's days follow Pacific time, 7–8 h off UTC.
+- [ ] If OpenCode shows "Gemini: Requests ending with a model turn …" or a function-response error, note it for spec
+      §13.12, with what Google billed for the cancelled answer.
+
+**Rotating the key**: create the new key at Google (the same restrictions), write it with the `.new` + `mv` lines of
+step 4, check, restart the broker, then revoke the old key at Google. **Needs the host owner's approval.**
+
+```sh
+sudo sh -c 'umask 077; cat > /etc/halugraph/credentials/gemini-api-key.new'    # paste the new key, Enter, Ctrl+D
+sudo chmod 0400 /etc/halugraph/credentials/gemini-api-key.new
+sudo mv /etc/halugraph/credentials/gemini-api-key.new /etc/halugraph/credentials/gemini-api-key
+sudo halugraph-cloud doctor --no-probe
+sudo systemctl restart halugraph-ai
+```
+
+**Turning it off.** For the day or longer: `daily_usd_per_user: 0` (`sudoedit`), then `sudo systemctl restart
+halugraph-ai` — users see "halugraph AI is off on this site right now"; the card shows halugraph AI as off (Start off
+for it) until the gateway restarts too (it reads `cloud.yaml` at its start), which hides the option. (Stopping the
+unit instead gives them "halugraph AI cannot be reached right now", which OpenCode retries.) For good: disable and stop
+the unit, revoke the key at Google, shred the file, remove `ai:`. **Needs the host owner's approval.**
+
+```sh
+sudoedit /etc/halugraph/cloud.yaml               # off for now: daily_usd_per_user: 0 — for good: remove the ai: block
+sudo systemctl restart halugraph-ai              # off for now
+sudo systemctl disable --now halugraph-ai        # for good, then revoke the key at Google
+sudo shred -u /etc/halugraph/credentials/gemini-api-key
+sudo systemctl restart halugraph-gateway.service # for good, once ai: is gone
+```
+
+**A damaged usage file.** The admin card and `doctor`'s `ai-usage` say so; halugraph AI stays closed for everyone until
+00:00 UTC (the day's file starts used up: fail closed). To reopen the day at $0 — the operator's decision, recorded in
+the audit log as `ai-usage-reset` — look first, then stop the broker, remove today's file (the damaged copy
+`usage-<today>.damaged-<n>.json` stays) and start it. **Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud ai usage --day <today>
+sudo systemctl stop halugraph-ai
+sudo rm /var/lib/halugraph-ai/usage-<today>.json
+sudo systemctl start halugraph-ai
+```
+
+**Operating**: `sudo halugraph-cloud ai usage --day <YYYY-MM-DD> [--json]` (a day's totals and users, read-only);
+`journalctl -u halugraph-ai` (one line per request, refusals summed up per minute); the admin page's halugraph AI card
+and its "AI today" column; per-user budgets in `acl.yaml` (`ai_daily_usd: 0` turns it off for one user, `default` gives
+the default — with `access: acl` only those entries get it).
+
+**Rollback** to a release without halugraph AI: stop and disable `halugraph-ai.service`, then remove `ai:` and every
+`ai_daily_usd` (from `cloud.yaml` and `acl.yaml`) first — that release refuses both: its gateway would not start, or
+would deny every login. `release.sh --rollback` refuses while the unit is enabled and the target has no broker, and
+asks the target's doctor about the rest ("Rollback", step 7 above). The older wsd sets its run folder back to 0750 at its
+start (harmless without the broker).
+
+---
+
 ## Demo setup without GitHub (`auth: password`)
 
 For a demo, halugraph signs users in with a login and a password instead of the GitHub App (spec §13.3 "Password
@@ -1359,6 +1537,7 @@ sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
 | a damaged or lost site index | `sudo halugraph-cloud sites rebuild-index` (a dry run: what it would write), then `--apply` (refused while `index.json` is valid, unless `--force`; quarantined copies, and copies that were unpublished or replaced, never come back — the dry run lists them —, defaults are not recoverable, `blocks.json` is never touched) |
 | disk and inodes of the sites | `df -h /var/lib/halugraph; df -i /var/lib/halugraph` (`doctor`'s `sites-dir`; the admin page shows both) |
 | Featured works | the admin page's **Featured works** card; `sudo halugraph-cloud sites featured \| pin \| unpin` (spec §13.16: `sites pin <login> <slug>` pins the live build, or approves it when the work is pinned — also the build already approved, which renews the approval; a pin whose site is gone only moves, with `--at`) |
+| halugraph AI (spec §13.17) | `sudo halugraph-cloud ai usage --day <YYYY-MM-DD> [--json]` (a day's totals and users, read-only); `journalctl -u halugraph-ai`; off for one user: `ai_daily_usd: 0` in `acl.yaml`; for everyone: "halugraph AI", Turning it off |
 | reboot the host | first `sudo halugraph-cloud doctor --no-probe`: not while its "volume maintenance" finding warns — it lists wsd's maintenance as `#<seq> <verb> since <time>` and says "do not reboot or power off the host now" (a reboot or poweroff is forced after 30 min, `resize2fs` too — "A reboot or poweroff does not wait 6 hours", step 7); reboot when it passes |
 
 `users retire` and `volume …` are done by wsd itself, on its admin socket (`/run/halugraph-wsd/admin.sock`,

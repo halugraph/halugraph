@@ -20,6 +20,7 @@ import {
   descendantProcesses,
   freePort,
   HARNESS_PASSWORD_N,
+  harnessAiConfig,
   harnessConfig,
   harnessGatewayOptions,
   loopbackLookup,
@@ -38,6 +39,8 @@ import {
 } from './harness';
 import type { FakeGithub } from './fakeGithub';
 import { OPENCODE_GUARD_ENV } from './opencodeGuards';
+import { FAKE_GEMINI_KEY } from './fakeGemini';
+import { aiSocketPath } from '../ai/protocol';
 
 const linuxOnly = process.platform === 'win32';
 
@@ -201,6 +204,75 @@ describe.skipIf(linuxOnly)('the harness — cloud mode is Linux-only (spec §13)
       await h.close();
     }
   }, 90_000);
+});
+
+describe('(halugraph AI, spec §13.17) harnessAiConfig: cloud.yaml\'s defaults, a price for any clock', () => {
+  it('true → the defaults; a partial changes only what it names; the config passes cloudConfigProblem', () => {
+    const d = harnessAiConfig();
+    expect(d).toMatchObject({ access: 'everyone', dailyBudgetMicroUsd: 5_000_000, totalBudgetMicroUsd: 15_000_000, model: 'gemini-3.8-flash', thinking: 'medium', maxOutputTokens: 32_000, contextTokens: 1_048_576, maxRequestBytes: 50 * 1024 * 1024, concurrencyPerUser: 4, concurrencyTotal: 12 });
+    expect(d.prices).toEqual([{ model: 'gemini-3.8-flash', from: '2000-01-01', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 }]);
+    expect(harnessAiConfig(true)).toEqual(d);
+    expect(harnessAiConfig({ dailyBudgetMicroUsd: 0, access: 'acl' })).toEqual({ ...d, dailyBudgetMicroUsd: 0, access: 'acl' });
+    const cfg = harnessConfig({ port: 4000, dataDir: '/tmp/x', aclPath: '/tmp/x/acl.yaml', githubUrl: 'http://127.0.0.1:9', overrides: { ai: d } });
+    expect(cloudConfigProblem(cfg)).toBeNull();
+  });
+});
+
+describe.skipIf(linuxOnly)('(halugraph AI, spec §13.17) the harness and the fake Gemini — cloud mode is Linux-only (spec §13)', () => {
+  it.each(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'])('refuses to start with %s in its environment (with or without ai), before anything starts', async (name) => {
+    const saved = process.env[name];
+    process.env[name] = 'AIza-a-key-that-must-never-be-used';
+    try {
+      const before = descendantProcesses().length;
+      await expect(startCloudHarness({ users: [{ id: 1001, login: 'alice' }] })).rejects.toThrow(new RegExp(`${name}.*fake Gemini`));
+      await expect(startCloudHarness({ users: [{ id: 1001, login: 'alice' }], ai: true })).rejects.toThrow(name);
+      expect(descendantProcesses().length).toBe(before);
+    } finally {
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    }
+  });
+
+  it('without ai: no fake Gemini, no ai: in the configuration, no broker client', async () => {
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }] });
+    try {
+      expect(h.ai).toBeNull();
+      expect(h.config.ai ?? null).toBeNull();
+      expect(h.gateway.deps.ai).toBeUndefined();
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("ai: true — the fake Gemini on loopback, the broker in process (state in data_dir), /me's ai; a workspace start makes its socket; close leaves nothing", async () => {
+    const h = await startCloudHarness({ users: [{ id: 1001, login: 'alice' }], ai: true });
+    let geminiUrl = '';
+    try {
+      expect(h.ai).not.toBeNull();
+      geminiUrl = h.ai!.gemini.url;
+      expect(geminiUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(h.ai!.stateDir).toBe(path.join(h.dataDir, 'halugraph-ai'));
+      expect(h.config.ai).toEqual(harnessAiConfig());
+      expect(h.gateway.deps.ai).toBeDefined();
+      const alice = await h.signIn('alice');
+      const me = (await alice.get('/_/api/me')).json();
+      expect(me.ai).toMatchObject({ model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 5_000_000 });
+      expect(me.ai.problem).toBeUndefined();
+      h.gateway.deps.workspaces.start((await h.gateway.deps.users.get(1001))!);
+      await eventually(async () => (h.gateway.deps.workspaces.status(1001).status === 'running' ? true : undefined), 60_000);
+      const sock = aiSocketPath(h.config, { userId: 1001, seq: (await h.gateway.deps.users.get(1001))!.seq });
+      await eventually(async () => (fs.existsSync(sock) ? true : undefined), 20_000);
+      // the broker restarts on the same state (attachments.json): its socket is back without a sync
+      await h.ai!.restartBroker();
+      await eventually(async () => (fs.existsSync(sock) ? true : undefined), 20_000);
+      expect(FAKE_GEMINI_KEY).not.toBe('');
+    } finally {
+      await h.close();
+    }
+    // the fake is closed with the harness
+    await expect(new Promise((resolve, reject) => http.get(geminiUrl, resolve).on('error', reject))).rejects.toThrow();
+    expect(descendantProcesses().filter((p) => /halugraph-cloud|git http-backend/.test(p.args))).toEqual([]);
+  }, 120_000);
 });
 
 /** One GET through a real http client on `url`, every name resolved to 127.0.0.1 (`loopbackLookup`). */

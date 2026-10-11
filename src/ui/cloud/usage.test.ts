@@ -1,10 +1,11 @@
-import type { CloudUsage } from '../../shared/types';
+import type { CloudUsage, TerminalInfo } from '../../shared/types';
 import { ApiRequestError } from '../api/client';
-import { makeCloudMe, T0 } from '../test/fixtures';
+import { useStore } from '../state/store';
+import { makeCloudMe, makeServerState, T0 } from '../test/fixtures';
 import { resetUiForTests, useUi } from '../state/ui';
 import { reportSessionEnd, resetCloudSessionForTests } from './session';
 import type { CloudProject, CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
-import { formatGb, isCloudMe, isCloudPublishInfo, isCloudSite, ME_POLL_MS, refreshMe, resetCloudMeForTests, startMePolling, usageNotice, useCloudMe } from './usage';
+import { AI_ME_POLL_MS, formatGb, isCloudMe, isCloudPublishInfo, isCloudSite, ME_POLL_MS, refreshMe, refreshMeIfStale, resetCloudMeForTests, startAiMePolling, startMePolling, usageNotice, useCloudMe } from './usage';
 import type { CloudClient } from './client';
 
 const GB = 2 ** 30;
@@ -262,5 +263,171 @@ describe('isCloudMe — publishing', () => {
     await refreshMe(fakeClient(async () => ({ ...good, publish: { ...publish(), sites: 'x' } })));
     expect(useCloudMe.getState().me).toBe(good);
     expect(useCloudMe.getState().error).toBe('unexpected answer from the gateway');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI, spec §13.17 The launcher)*
+// ---------------------------------------------------------------------------
+
+describe('(halugraph AI) me.ai', () => {
+  const AI = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+
+  it('a well-formed ai is kept (with its problem and lastError)', async () => {
+    const ai = { ...AI, problem: { code: 'budget-user' as const, text: 'used up' }, lastError: { code: 'budget-request', text: 'too much', at: '2026-10-11T10:05:00.000Z' } };
+    expect(isCloudMe(makeCloudMe({ ai }))).toBe(true);
+    await refreshMe(fakeClient(async () => makeCloudMe({ ai })));
+    expect(useCloudMe.getState().me?.ai).toEqual(ai);
+  });
+
+  it('a malformed ai is dropped, the rest of the answer kept (never a whole answer refused for it)', async () => {
+    for (const bad of [
+      'x',
+      { ...AI, model: 'Gemini' },
+      { ...AI, usedMicroUsd: -1 },
+      { ...AI, resetsAt: 'tomorrow' },
+      { ...AI, problem: { code: 'other', text: 'x' } },
+      { ...AI, lastError: { code: 'budget-user', text: 'x', at: 'yesterday' } },
+      { ...AI, lastError: { code: 'nope', text: 'x', at: '2026-10-11T10:05:00.000Z' } },
+    ]) {
+      const answer = { ...makeCloudMe({ usage: usage(0.5) }), ai: bad };
+      expect(isCloudMe(answer), JSON.stringify(bad)).toBe(true);
+      await refreshMe(fakeClient(async () => answer));
+      const me = useCloudMe.getState().me!;
+      expect(me, JSON.stringify(bad)).not.toHaveProperty('ai');
+      expect(me.usage, JSON.stringify(bad)).toEqual(usage(0.5));
+      expect(useCloudMe.getState().error).toBeNull();
+    }
+  });
+});
+
+describe('(halugraph AI) the 60 s poll while a halugraph AI terminal runs (AI_ME_POLL_MS)', () => {
+  const initialStore = useStore.getState();
+  const aiTerm = (patch: Partial<TerminalInfo> = {}): TerminalInfo => ({
+    id: 't1',
+    title: 'OpenCode · halugraph AI',
+    kind: 'agent',
+    agent: 'opencode',
+    ai: 'halugraph',
+    shell: 'bash',
+    cols: 80,
+    rows: 24,
+    running: true,
+    createdAt: T0,
+    ...patch,
+  });
+  const setTerminals = (terminals: TerminalInfo[]) => useStore.setState({ server: makeServerState({ terminals }) });
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    useStore.setState(initialStore, true);
+  });
+
+  it('AI_ME_POLL_MS is 60 s', () => {
+    expect(AI_ME_POLL_MS).toBe(60_000);
+  });
+
+  it('asks every 60 s only while one runs; stops when it exits or closes; an own-AI OpenCode does not count', async () => {
+    const client = fakeClient(async () => makeCloudMe());
+    setTerminals([aiTerm({ ai: undefined, title: 'OpenCode' })]);
+    const stop = startAiMePolling(client);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS * 3);
+    expect(client.me).not.toHaveBeenCalled();
+    setTerminals([aiTerm()]);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS - 1);
+    expect(client.me).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS * 2);
+    expect(client.me).toHaveBeenCalledTimes(3);
+    // a state broadcast that changes nothing about it keeps the rhythm (no extra ask, no restart)
+    setTerminals([aiTerm(), aiTerm({ id: 't2', kind: 'shell', agent: undefined, ai: undefined })]);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS);
+    expect(client.me).toHaveBeenCalledTimes(4);
+    // it exits: no more asks
+    setTerminals([aiTerm({ running: false, exitCode: 0 })]);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS * 3);
+    expect(client.me).toHaveBeenCalledTimes(4);
+    // another one starts, then its tab closes
+    setTerminals([aiTerm({ id: 't3' })]);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS);
+    expect(client.me).toHaveBeenCalledTimes(5);
+    setTerminals([]);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS * 3);
+    expect(client.me).toHaveBeenCalledTimes(5);
+    stop();
+  });
+
+  it('the e2e hook `aiPollMs` (state of useCloudMe) shortens it; resetCloudMeForTests forgets it', async () => {
+    const client = fakeClient(async () => makeCloudMe());
+    useCloudMe.setState({ aiPollMs: 1500 });
+    setTerminals([aiTerm()]);
+    const stop = startAiMePolling(client);
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(client.me).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1500 * 2);
+    expect(client.me).toHaveBeenCalledTimes(3);
+    stop();
+    resetCloudMeForTests();
+    expect(useCloudMe.getState().aiPollMs).toBeUndefined();
+  });
+
+  it('an `aiPollMs` below 100 ms (0, 50, negative, NaN, Infinity) is ignored: every 60 s, never a tight loop of /me', async () => {
+    for (const ms of [0, 50, 99, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const client = fakeClient(async () => makeCloudMe());
+      useCloudMe.setState({ aiPollMs: ms });
+      setTerminals([aiTerm()]);
+      const stop = startAiMePolling(client);
+      await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS - 1);
+      expect(client.me, String(ms)).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(client.me, String(ms)).toHaveBeenCalledTimes(1);
+      stop();
+      resetCloudMeForTests();
+    }
+  });
+
+  it('stop() and the end of the session end it', async () => {
+    const client = fakeClient(async () => makeCloudMe());
+    setTerminals([aiTerm()]);
+    const stop = startAiMePolling(client);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    stop();
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS * 3);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    const again = startAiMePolling(client);
+    reportSessionEnd('workspace-stopped');
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS * 3);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    again();
+  });
+
+  it('startMePolling runs it too (a hosted page): the 5-minute rhythm plus 60 s while halugraph AI runs', async () => {
+    const client = fakeClient(async () => makeCloudMe());
+    setTerminals([aiTerm()]);
+    const stop = startMePolling(client);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS);
+    expect(client.me).toHaveBeenCalledTimes(2);
+    stop();
+    await vi.advanceTimersByTimeAsync(ME_POLL_MS * 2);
+    expect(client.me).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshMeIfStale: at most once a minute', async () => {
+    const client = fakeClient(async () => makeCloudMe());
+    await refreshMeIfStale(client);
+    await refreshMeIfStale(client);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(AI_ME_POLL_MS - 1);
+    await refreshMeIfStale(client);
+    expect(client.me).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await refreshMeIfStale(client);
+    expect(client.me).toHaveBeenCalledTimes(2);
   });
 });

@@ -710,6 +710,11 @@ export interface TerminalInfo {
    * schedules a `state` broadcast (spec §11.2, §13.4 idle rules).
    */
   lastIoAt?: string;
+  /**
+   * *(halugraph AI, spec §11.6, §13.17)* `halugraph`: OpenCode started with halugraph AI (the workspace's launcher
+   * `/tmp/halugraph-ai/opencode`); tab title "OpenCode · halugraph AI". Restarting the terminal starts it the same way.
+   */
+  ai?: 'halugraph';
 }
 
 /** What the launcher found for an agent CLI on the server's PATH. */
@@ -740,6 +745,18 @@ export interface AgentCliInfo {
    * the artist sets one up and types the prompt); absent: it does.
    */
   firstPrompt?: boolean;
+  /**
+   * *(halugraph AI, spec §11.6, §13.17)* On the OpenCode entry of a hosted project server whose start options carry
+   * halugraph AI and whose two files (the workspace's `opencode.json` and launcher) exist: OpenCode can start with
+   * halugraph AI, this model (`AI_MODEL_RE`). Absent: it cannot (locally, other CLIs, a project started before `ai:`).
+   */
+  halugraphAi?: { model: string };
+  /**
+   * *(halugraph AI)* The model / sign-in hint of OpenCode (`OPENCODE_SIGN_IN_HINT` hosted, `OPENCODE_NO_MODEL_HINT`
+   * locally), apart from `hint` (the no-config and version hints), so the launcher can hide it while halugraph AI is
+   * chosen. A server older than halugraph AI keeps it in `hint`.
+   */
+  modelHint?: string;
 }
 
 // ---------------------------------------------------------------------------

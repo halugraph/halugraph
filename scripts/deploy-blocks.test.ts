@@ -32,6 +32,7 @@
  *   bundle names `hlgup`) while `net_up_mbit` is set in cloud.yaml's `limits` or the ACL (stubs, Linux only).
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -40,10 +41,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
 import { parseAcl } from '../src/cloud/auth/acl';
+import { AI_REFUSAL_CODES } from '../src/shared/halugraphAi';
 import { runAclCli, type CliIo } from '../src/cloud/auth/cli';
 import { verifyPasswordSync } from '../src/cloud/auth/passwords';
 import { parseCloudConfig } from '../src/cloud/config';
-import type { WsdCore } from '../src/cloud/wsd/core';
+import { AI_DIR_MODE, type WsdCore } from '../src/cloud/wsd/core';
 import { startWsd, type RunningWsd } from '../src/cloud/wsd/server';
 import { NET_MODULES } from '../src/cloud/wsd/shaping';
 import { removeTree, spawnNodeWatched } from '../src/server/testSpawn';
@@ -336,8 +338,9 @@ const one = (u: Record<string, Record<string, string[]>>, section: string, key: 
 };
 
 describe('systemd units (spec §13.4, §13.9)', () => {
-  it('the units are exactly the five of the spec', () => {
+  it('the units are exactly the six of the spec (halugraph-ai.service: installed only when the owner turns halugraph AI on, §13.17)', () => {
     expect(fs.readdirSync(path.join(DEPLOY, 'systemd')).sort()).toEqual([
+      'halugraph-ai.service',
       'halugraph-gateway.service',
       'halugraph-gateway.socket',
       'halugraph-workspaces.service',
@@ -451,6 +454,20 @@ describe('systemd units (spec §13.4, §13.9)', () => {
     expect(comment).not.toMatch(/shutdown during a long repair therefore waits up to 6 h/);
   });
 
+  it("(halugraph AI) the wsd unit's comment states the modes wsd sets now: its folder 0751, ws/ 0711, each ws/<n>/ai/ halugraph-ai:<the workspace's gid> 0710 — never the 0750 of before", () => {
+    const comment = read('systemd', 'halugraph-wsd.service')
+      .split('\n')
+      .filter((l) => l.startsWith('#'))
+      .map((l) => l.replace(/^#\s?/, ''))
+      .join(' ');
+    // the same modes as the tmpfiles snippet (wsd's own, set again at each start) and core.ts's AI_DIR_MODE
+    const [top, ws] = tmpfilesLines(read('tmpfiles', 'halugraph.conf'));
+    expect(comment).toContain(`/run/halugraph-wsd/ (directory ${top[2]} root:halugraph)`);
+    expect(comment).toContain(`ws/ ${ws[2]} root:root`);
+    expect(comment).toContain(`ws/<n>/ai/ (halugraph-ai:<the workspace's gid> 0${AI_DIR_MODE.toString(8)})`);
+    expect(comment).not.toMatch(/0750/);
+  });
+
   it('reads systemd time spans', () => {
     expect([systemdSeconds('15'), systemdSeconds('6h'), systemdSeconds('30min'), systemdSeconds('1h 30min'), systemdSeconds('90s')]).toEqual([15, 21600, 1800, 5400, 90]);
     expect(() => systemdSeconds('infinity')).toThrow();
@@ -470,6 +487,163 @@ describe('systemd units (spec §13.4, §13.9)', () => {
     expect(u.Slice).toEqual({ MemoryMax: ['22G'], MemoryHigh: ['20G'], CPUQuota: ['1000%'], TasksMax: ['16384'], IOWeight: ['50'] });
     // the same numbers the spec quotes
     for (const v of ['MemoryMax=22G', 'MemoryHigh=20G', 'CPUQuota=1000%', 'TasksMax=16384', 'IOWeight=50']) expect(specSection('13.4')).toContain(v);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// (halugraph AI, spec §13.17) the broker's unit, the tmpfiles snippet, the gateway unit left alone, cloud.yaml's ai:
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The non-comment lines of a tmpfiles.d file, split into their fields. */
+const tmpfilesLines = (text: string) =>
+  text
+    .split('\n')
+    .filter((l) => l.trim() !== '' && !l.startsWith('#'))
+    .map((l) => l.trim().split(/\s+/));
+/**
+ * The SHA-256 of `halugraph-gateway.service` before halugraph AI: the gateway unit never changes for it — no
+ * credential, no group, no path — so release.sh shows no "differs" note on every host after the release.
+ */
+const GATEWAY_UNIT_SHA256 = '64cfb6ea353a12214351ccebec14acb66c02c57e61fae428a19ccaa54104e3aa';
+/** The `ai:` keys the shipped cloud.yaml and the spec's quoted block hold (spec §13.17 Configuration: only the first seven). */
+const SHIPPED_AI_KEYS = ['access', 'daily_usd_per_user', 'daily_usd_total', 'model', 'thinking', 'upstream_ip', 'prices'];
+
+describe('(halugraph AI, spec §13.17) the broker unit, the tmpfiles snippet and cloud.yaml', () => {
+  it('halugraph-ai.service is the unit spec §13.17 quotes, byte for byte', () => {
+    const blocks = codeBlocks(specSection('13.17'), 'ini');
+    expect(blocks).toHaveLength(1);
+    expect(read('systemd', 'halugraph-ai.service')).toBe(blocks[0]);
+  });
+
+  it('halugraph-ai.service: its own user (not in group halugraph), its two credentials, wsd\'s ws/ writable, no core dumps, its own memory cap, a 40 s drain', () => {
+    const u = unit('halugraph-ai.service');
+    expect(one(u, 'Service', 'User')).toBe('halugraph-ai');
+    expect(one(u, 'Service', 'Group')).toBe('halugraph-ai');
+    // never in group halugraph: that group reaches wsd.sock
+    expect(u.Service.SupplementaryGroups).toBeUndefined();
+    expect(u.Service.LoadCredential).toEqual(['gemini-api-key:/etc/halugraph/credentials/gemini-api-key', 'cloud.yaml:/etc/halugraph/cloud.yaml']);
+    // no key in the environment, ever: the unit has no Environment= at all
+    expect(u.Service.Environment).toBeUndefined();
+    expect(u.Service.EnvironmentFile).toBeUndefined();
+    // the CLI reads its cloud.yaml from the credential copy ($CREDENTIALS_DIRECTORY/cloud.yaml): no --config
+    expect(one(u, 'Service', 'ExecStart')).toBe('/usr/bin/node /opt/halugraph/current/bin/halugraph-cloud.js ai-broker');
+    // the workspaces' sockets live in wsd's run folder; without "-" a missing ws/ fails this unit loudly, never the gateway
+    expect(one(u, 'Service', 'ReadWritePaths')).toBe('/run/halugraph-wsd/ws');
+    expect(one(u, 'Service', 'LimitCORE')).toBe('0'); // the process that holds bodies and the key never dumps core
+    expect(one(u, 'Service', 'MemoryMax')).toBe('1G');
+    expect(one(u, 'Service', 'TimeoutStopSec')).toBe('40'); // the drain: 30 s, then the store's flush
+    expect(one(u, 'Service', 'RuntimeDirectory')).toBe('halugraph-ai');
+    expect(one(u, 'Service', 'RuntimeDirectoryMode')).toBe('0750');
+    expect(one(u, 'Service', 'StateDirectory')).toBe('halugraph-ai');
+    expect(one(u, 'Service', 'StateDirectoryMode')).toBe('0700');
+    const expected: Record<string, string> = {
+      Type: 'simple',
+      Restart: 'on-failure',
+      NoNewPrivileges: 'yes',
+      ProtectSystem: 'strict',
+      ProtectHome: 'yes',
+      PrivateTmp: 'yes',
+      PrivateDevices: 'yes',
+      CapabilityBoundingSet: '',
+      AmbientCapabilities: '',
+      RestrictAddressFamilies: 'AF_UNIX AF_INET AF_INET6',
+      SystemCallFilter: '@system-service',
+      UMask: '0077',
+    };
+    for (const [k, v] of Object.entries(expected)) expect(one(u, 'Service', k), k).toBe(v);
+    expect(one(u, 'Unit', 'After').split(/\s+/)).toEqual(expect.arrayContaining(['network-online.target', 'systemd-tmpfiles-setup.service', 'halugraph-wsd.service']));
+    // it depends on nothing of the gateway's, and the gateway on nothing of it
+    expect(read('systemd', 'halugraph-ai.service')).not.toMatch(/^(Requires|BindsTo|PartOf)=/m);
+    // started = its control socket exists (the gateway's control calls find it)
+    const post = one(u, 'Service', 'ExecStartPost');
+    expect(post).toContain('[ -S /run/halugraph-ai/control.sock ]');
+    expect(post).toMatch(/\$\$\(seq 100\)/);
+    expect(one(u, 'Install', 'WantedBy')).toBe('multi-user.target');
+  });
+
+  it('the gateway unit is untouched by halugraph AI: no gemini, no halugraph-ai, byte for byte as before', () => {
+    const text = read('systemd', 'halugraph-gateway.service');
+    expect(text).not.toMatch(/gemini/i);
+    expect(text).not.toContain('halugraph-ai');
+    expect(createHash('sha256').update(text).digest('hex')).toBe(GATEWAY_UNIT_SHA256);
+  });
+
+  it('tmpfiles/halugraph.conf is the block spec §13.17 quotes: wsd\'s run folder 0751 root:halugraph and its ws/ 0711 root:root from boot', () => {
+    const blocks = codeBlocks(specSection('13.17'), 'conf');
+    expect(blocks).toHaveLength(1);
+    const text = read('tmpfiles', 'halugraph.conf');
+    expect(text).toBe(blocks[0]);
+    expect(tmpfilesLines(text)).toEqual([
+      ['d', '/run/halugraph-wsd', '0751', 'root', 'halugraph', '-'],
+      ['d', '/run/halugraph-wsd/ws', '0711', 'root', 'root', '-'],
+    ]);
+    // the spec's files table names both modes (§13.9)
+    const files = specSection('13.9').replace(/\s+/g, ' ');
+    expect(files).toContain('`/etc/tmpfiles.d/halugraph.conf`');
+    expect(files).toMatch(/`\/run\/halugraph-wsd`[^|]*\| root:halugraph 0751/);
+  });
+
+  it.skipIf(LINUX_ONLY)('the tmpfiles modes are the ones wsd sets at its start, also over a ws/ left 0700 (unix sockets and modes: Linux only)', async () => {
+    const root = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-tmpfiles-')));
+    tmpDirs.push(root);
+    const lines = tmpfilesLines(read('tmpfiles', 'halugraph.conf'));
+    const runDir = path.join(root, 'run', 'halugraph-wsd');
+    // what an older wsd under UMask=0077 left (or nothing at all: tmpfiles makes both at boot)
+    await fsp.mkdir(path.join(runDir, 'ws'), { recursive: true, mode: 0o700 });
+    await fsp.chmod(runDir, 0o700);
+    await fsp.chmod(path.join(runDir, 'ws'), 0o700);
+    const core = { ping: async () => ({ ok: true }) } as unknown as WsdCore;
+    const w = await startWsd({ socketPath: path.join(runDir, 'wsd.sock'), core, scope: 'gateway' });
+    try {
+      const mode = (p: string) => (fs.statSync(p).mode & 0o7777).toString(8).padStart(4, '0');
+      expect(mode(runDir)).toBe(lines[0][2]);
+      expect(mode(path.join(runDir, 'ws'))).toBe(lines[1][2]);
+    } finally {
+      await w.close();
+    }
+  });
+
+  it("the shipped cloud.yaml turns halugraph AI on with the owner's values: $5 per user, $8 in all, one price", () => {
+    const text = read('cloud.yaml');
+    const block = /^ai:[^\n]*\n((?:[ ]+[^\n]*\n)*)/m.exec(text);
+    expect(block, 'an ai: block').not.toBeNull();
+    // only the seven keys of the example (the others keep their defaults)
+    expect([...block![1].matchAll(/^ {2}([a-z_]+):/gm)].map((m) => m[1])).toEqual(SHIPPED_AI_KEYS);
+    const cfg = parseCloudConfig(text.replace('Iv23…', 'Iv23liAbCdEf0123456789'), { version: '0.1.0' });
+    expect(cfg.ai).toEqual({
+      access: 'everyone',
+      dailyBudgetMicroUsd: 5_000_000,
+      // ornio: 8 × 31 = $248, under Google Tier 1's $250 a month for the whole billing account
+      totalBudgetMicroUsd: 8_000_000,
+      model: 'gemini-3.8-flash',
+      thinking: 'medium',
+      upstreamIp: 'ipv6',
+      // ONE entry, today's (the owner edits cloud.yaml when Google's prices change); USD per 1M tokens → pico-USD per token
+      prices: [{ model: 'gemini-3.8-flash', from: '2026-09-02', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 }],
+      maxOutputTokens: 32_000,
+      contextTokens: 1_048_576,
+      maxRequestBytes: 50 * 1024 * 1024,
+      concurrencyPerUser: 4,
+      concurrencyTotal: 12,
+    });
+    // the code's default for the total stays $15: the 8 is ornio's, written in the file
+    const withoutTotal = text.replace('Iv23…', 'Iv23liAbCdEf0123456789').replace(/^ {2}daily_usd_total:[^\n]*\n(?: {40}#[^\n]*\n)*/m, '');
+    expect(withoutTotal).not.toContain('daily_usd_total');
+    expect(parseCloudConfig(withoutTotal, { version: '0.1.0' }).ai?.totalBudgetMicroUsd).toBe(15_000_000);
+  });
+
+  it("the ai: block's comments: why ornio sets 8, and Google's 2027 prices to add before then", () => {
+    const comments = /^ai:[^\n]*\n((?:[ ]+[^\n]*\n)*)/m
+      .exec(read('cloud.yaml'))![1]
+      .split('\n')
+      .map((l) => l.replace(/^[^#]*#?/, '').trim())
+      .join(' ');
+    expect(comments).toMatch(/Tier 1 caps the billing account at \$250 a month/);
+    expect(comments).toMatch(/8 × 31 = \$248/);
+    expect(comments).toMatch(/default 15/);
+    expect(comments).toContain('1.50 / 7.50 / 0.15 from 2027-01-01');
+    expect(comments).toMatch(/add that entry before then, or the meter counts half the real cost/);
+    expect(read('cloud.yaml')).not.toMatch(/from: 2027-01-01/);
   });
 });
 
@@ -999,7 +1173,11 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
   it('makes /srv/halugraph and its mnt/ root 0700 (no host account traverses into a mounted home), never 0711', () => {
     const text = read('README.md');
     expect(text).toContain('sudo install -d -m 0700 -o root -g root /srv/halugraph /srv/halugraph/mnt');
-    expect(text).not.toMatch(/0711/);
+    // (halugraph AI, spec §13.17) 0711 is wsd's run folder's ws/ only (its tmpfiles line), never the volumes' folders
+    for (const line of text.split('\n').filter((l) => l.includes('0711'))) {
+      expect(line, line).not.toMatch(/\/srv\b|mnt\//);
+      expect(line, line).toMatch(/ws\/|halugraph-wsd/);
+    }
   });
 
   it('keeps nightly updatedb out of the volumes (PRUNEPATHS), notes fail2ban / ufw, and the admin socket', () => {
@@ -1048,7 +1226,8 @@ describe('the operator runbook (deploy/ornio/README.md)', () => {
         n++;
       }
     }
-    expect(n).toBe(3); // github-client-secret, session-key (gateway), github-app-key (wsd)
+    // github-client-secret, session-key (gateway), github-app-key (wsd); (halugraph AI) gemini-api-key, cloud.yaml (the broker)
+    expect(n).toBe(5);
   });
 
   it('covers the GitHub App settings of §13.3 and the Cloudflare settings of §13.9', () => {
@@ -1267,6 +1446,162 @@ describe('the runbook on published sites (deploy/ornio/README.md, spec §13.13)'
       // the publishing rollback sentence is unchanged (the test above matches it)
       expect(d).toMatch(/\*\*Rollback\*\* to a release without publishing:.*publish:.*acl\.yaml/);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// (halugraph AI, spec §13.17) the runbook's section "halugraph AI", DEPLOY.md and the spec's rollout facts
+// ---------------------------------------------------------------------------------------------------------------
+
+describe('(halugraph AI, spec §13.17) the runbook\'s "halugraph AI", DEPLOY.md and the spec', () => {
+  const flat = (t: string) => t.replace(/\s+/g, ' ');
+  const section = () => runbookSection('halugraph AI');
+  const blocks = () => runbookBlocks().filter((b) => b.section === 'halugraph AI');
+
+  it("doctor's fixes name the runbook step that holds their commands (the user, the tmpfiles snippet, the .new + mv block, the unit)", () => {
+    const doctor = fs.readFileSync(path.join(REPO, 'src', 'cloud', 'doctor.ts'), 'utf8');
+    const named = [...new Set([...doctor.matchAll(/README\.md "halugraph AI", step (\d+)/g)].map((m) => Number(m[1])))];
+    expect(named.length).toBeGreaterThan(0);
+    const text = section();
+    for (const n of named) {
+      const start = text.indexOf(`**${n}. `);
+      expect(start, `step ${n}`).toBeGreaterThanOrEqual(0);
+      const next = text.indexOf(`**${n + 1}. `, start);
+      const step = text.slice(start, next < 0 ? undefined : next);
+      for (const cmd of ['useradd', 'systemd-tmpfiles --create', 'gemini-api-key.new', 'halugraph-ai.service /etc/systemd/system/halugraph-ai.service']) expect(step, `step ${n}: ${cmd}`).toContain(cmd);
+    }
+  });
+
+  it('installs the user, the tmpfiles snippet, the credential and the unit at their exact paths; every root block is marked', () => {
+    const body = blocks()
+      .map((b) => b.body)
+      .join('\n');
+    for (const line of [
+      'sudo useradd --system --user-group --home-dir /var/lib/halugraph-ai --no-create-home --shell /usr/sbin/nologin halugraph-ai',
+      'sudo usermod -aG halugraph-ai halugraph',
+      'sudo install -m 0644 /opt/halugraph/current/deploy/ornio/tmpfiles/halugraph.conf /etc/tmpfiles.d/halugraph.conf',
+      'sudo systemd-tmpfiles --create /etc/tmpfiles.d/halugraph.conf',
+      'sudo install -m 0644 /opt/halugraph/current/deploy/ornio/systemd/halugraph-ai.service /etc/systemd/system/halugraph-ai.service',
+      'sudo install -m 0644 /opt/halugraph/current/deploy/ornio/systemd/halugraph-wsd.service /etc/systemd/system/halugraph-wsd.service',
+      'sudo chmod 0400 /etc/halugraph/credentials/gemini-api-key.new',
+      'sudo mv /etc/halugraph/credentials/gemini-api-key.new /etc/halugraph/credentials/gemini-api-key',
+    ]) {
+      expect(body, line).toContain(line);
+    }
+    // the release's wsd unit (its comment names wsd's modes now) goes in with the broker's, right after it, before
+    // the daemon-reload of step 5 (release.sh would otherwise flag it as changed at every release)
+    const lines = body.split('\n').map((l) => l.trim());
+    const aiUnit = lines.indexOf('sudo install -m 0644 /opt/halugraph/current/deploy/ornio/systemd/halugraph-ai.service /etc/systemd/system/halugraph-ai.service');
+    expect(lines[aiUnit + 1]).toBe('sudo install -m 0644 /opt/halugraph/current/deploy/ornio/systemd/halugraph-wsd.service /etc/systemd/system/halugraph-wsd.service');
+    expect(aiUnit + 1).toBeLessThan(lines.indexOf('sudo systemctl daemon-reload'));
+    // the key: pasted by the owner on stdin into a root file made under umask 077 — never an argument, never echoed
+    expect(body).toMatch(/^sudo sh -c 'umask 077; cat > \/etc\/halugraph\/credentials\/gemini-api-key\.new'/m);
+    expect(body).not.toMatch(/echo [^|\n]*gemini-api-key/);
+    expect(body).not.toMatch(/AIza/);
+    const rootBlocks = blocks().filter((b) => /^\s*sudo\s/m.test(b.body));
+    expect(rootBlocks.length).toBeGreaterThanOrEqual(4);
+    for (const b of rootBlocks) expect(b.before, b.body.slice(0, 120)).toMatch(APPROVAL);
+    // the files table at the top: where each goes
+    const table = read('README.md')
+      .split('\n')
+      .filter((l) => l.startsWith('| `'));
+    expect(table.find((l) => l.startsWith('| `systemd/halugraph-ai.service`'))).toContain('/etc/systemd/system/');
+    expect(table.find((l) => l.startsWith('| `tmpfiles/halugraph.conf`'))).toContain('/etc/tmpfiles.d/halugraph.conf');
+  });
+
+  it('runs doctor before any restart, then enables the broker and restarts the gateway (its new group), then doctor again', () => {
+    const turnOn = blocks().find((b) => b.body.includes('sudo systemctl enable --now halugraph-ai.service'));
+    expect(turnOn, 'the block that turns it on').toBeDefined();
+    const lines = turnOn!.body
+      .split('\n')
+      .map((l) => l.replace(/\s+#.*$/, '').trim())
+      .filter(Boolean);
+    const at = (l: string) => lines.indexOf(l);
+    expect(at('sudo halugraph-cloud doctor --no-probe')).toBe(0);
+    expect(at('sudo systemctl daemon-reload')).toBeGreaterThan(0);
+    expect(at('sudo systemctl enable --now halugraph-ai.service')).toBeGreaterThan(at('sudo systemctl daemon-reload'));
+    expect(at('sudo systemctl restart halugraph-gateway.service')).toBeGreaterThan(at('sudo systemctl enable --now halugraph-ai.service'));
+    expect(lines.lastIndexOf('sudo halugraph-cloud doctor --no-probe')).toBe(lines.length - 1);
+    // the ai: block is added before that doctor (with sudoedit), and the rotation runs doctor before its restart too
+    const text = section();
+    expect(text.indexOf('sudoedit /etc/halugraph/cloud.yaml')).toBeGreaterThan(0);
+    expect(text.indexOf('sudoedit /etc/halugraph/cloud.yaml')).toBeLessThan(text.indexOf('sudo systemctl enable --now halugraph-ai.service'));
+    const rotate = flat(text.slice(text.indexOf('Rotating the key')));
+    expect(rotate.indexOf('sudo halugraph-cloud doctor --no-probe')).toBeGreaterThan(0);
+    expect(rotate.indexOf('sudo halugraph-cloud doctor --no-probe')).toBeLessThan(rotate.indexOf('sudo systemctl restart halugraph-ai'));
+  });
+
+  it("the owner's steps at Google: why ornio sets 8 (Tier 1's $250 a month), the backstops, the IPv6 check, the 2027 prices", () => {
+    const text = flat(section());
+    // Tier 1 caps the whole billing account at $250 a month; 8 × 31 = $248; the 10-minute limit answers 429
+    expect(text).toMatch(/Tier 1/);
+    expect(text).toMatch(/\$250 a month/);
+    expect(text).toMatch(/8 × 31 = \$248/);
+    expect(text).toMatch(/\$10 per 10 minutes/);
+    // the backstops at Google: a monthly spend cap ≤ $250, a daily request quota of 5 000, alerts at 50 / 90 / 100 % of $248
+    expect(text).toMatch(/monthly spend cap of at most \$250/);
+    expect(text).toMatch(/daily request quota of 5 000/);
+    expect(text).toMatch(/50 \/ 90 \/ 100 % of \$248/);
+    // whether ornio has IPv6 is not known yet — the owner looks before turning it on, and sets ipv4 when it prints nothing
+    expect(text).toContain('ip -6 route show default');
+    expect(text).toMatch(/prints nothing[^.]*`upstream_ip: ipv4`/);
+    // one price shipped; the sentence about 2027
+    expect(text).toContain('$1.50 / $7.50 / $0.15 from 2027-01-01');
+    expect(text).toMatch(/or the meter counts half the real cost/);
+    expect(text).toContain('https://ai.google.dev/gemini-api/docs/pricing');
+    expect(text).toContain('Last updated 2026-10-09 UTC');
+    // the key is the owner's alone, and the first trial with it is the owner's
+    expect(text).toMatch(/The key is the owner's alone/);
+  });
+
+  it('turning it off, a damaged usage file, the facts to measure, and the rollback', () => {
+    const text = flat(section());
+    expect(text).toContain('daily_usd_per_user: 0');
+    expect(text).toContain('sudo systemctl disable --now halugraph-ai');
+    expect(text).toContain('sudo shred -u /etc/halugraph/credentials/gemini-api-key');
+    expect(text).toContain('sudo halugraph-cloud ai usage --day <today>');
+    expect(text).toContain('sudo rm /var/lib/halugraph-ai/usage-<today>.json');
+    expect(text).toContain('ai-usage-reset');
+    for (const fact of ['grep gemini.sock /proc/net/unix', 'getent ahostsv6 generativelanguage.googleapis.com', "require('net').connect('/run/halugraph/ai/gemini.sock')"]) {
+      expect(text, fact).toContain(fact);
+    }
+    expect(text).toMatch(/[Cc]ompare[^.]*over a whole week[^.]*Pacific/);
+    // a rollback: the broker stopped and disabled, ai: and ai_daily_usd removed first; release.sh refuses otherwise
+    expect(text).toMatch(/stop and disable `halugraph-ai\.service`[^.]*`ai:`[^.]*`ai_daily_usd`/);
+    expect(text).toMatch(/`release\.sh --rollback` refuses/);
+    // step 7's rollback paragraph says the same
+    expect(flat(read('README.md'))).toMatch(/\*\*Rollback\*\* \(the previous release.*halugraph AI.*halugraph-ai\.service.*ai_daily_usd/);
+  });
+
+  it("DEPLOY.md: a bullet after Published sites — release first, the owner's Google steps, the host's pieces, off, prices, rollback, no new dependency", () => {
+    const d = flat(fs.readFileSync(path.join(REPO, 'DEPLOY.md'), 'utf8'));
+    const at = d.indexOf('* **halugraph AI**');
+    expect(at).toBeGreaterThan(d.indexOf('* **Published sites**'));
+    const bullet = d.slice(at, d.indexOf('* **The workspace image**'));
+    for (const s of ['runbook "halugraph AI"', 'release first', 'halugraph-ai.service', '/etc/tmpfiles.d/halugraph.conf', '/etc/halugraph/credentials/gemini-api-key', 'daily_usd_per_user: 0', 'ai_daily_usd', 'generativelanguage.googleapis.com:443', '$250 a month', 'daily_usd_total: 8', 'Tier 1']) {
+      expect(bullet, s).toContain(s);
+    }
+    expect(bullet).not.toMatch(/Tier 2 or more/);
+    expect(d).not.toMatch(/Halugraph AI/);
+  });
+
+  it('spec §13.12 lists what to measure for halugraph AI, §13.10 its audit events, Appendix A.5 its codes', () => {
+    const facts = flat(specSection('13.12'));
+    for (const f of ['halugraph AI', '/proc/net/unix', 'getent ahostsv6', 'systemctl is-active halugraph-ai', 'ProtectSystem=strict', 'Requests ending with a model turn', '2240']) {
+      expect(facts, f).toContain(f);
+    }
+    // the threat row "another account on the host connects to a workspace's socket" is measured too, in the
+    // runbook's step 6 as in §13.12
+    expect(facts).toMatch(/sudo -u www-data node -e .*\/run\/halugraph-wsd\/ws\/<n>\/ai\/gemini\.sock.* prints `EACCES`/);
+    const step6 = blocks().map((b) => b.body).join('\n');
+    expect(step6).toContain(`for u in www-data halugraph; do sudo -u "$u" node -e "require('net').connect('/run/halugraph-wsd/ws/<n>/ai/gemini.sock')`);
+    const audit = flat(specSection('13.10'));
+    for (const e of ['ai-budget-used-up', 'ai-usage', 'ai-refused', 'ai-upstream-failed', 'ai-usage-reset']) expect(audit, e).toContain(`\`${e}\``);
+    const a5 = SPEC.slice(SPEC.indexOf('### A.5 Cloud refusals'));
+    // one row per refusal code (the ErrorInfo reasons `cloud-ai-<code>`), and no row that is not one
+    const rows = [...a5.matchAll(/^\| `cloud-ai-([a-z-]+)` \|/gm)].map((m) => m[1]);
+    expect([...rows].sort()).toEqual([...AI_REFUSAL_CODES].sort());
+    expect(SPEC).not.toMatch(/Halugraph AI/);
   });
 });
 
@@ -1519,6 +1854,52 @@ describe('release.sh (static)', () => {
     expect(header).toMatch(/the workspace Dockerfile, \(plugins\) the plugin catalogue, seed script and check, the screenshot script/);
   });
 
+  it('(halugraph AI, spec §13.17) restarts halugraph-ai.service only where it is enabled, between wsd and the gateway', () => {
+    const text = read('release.sh');
+    const body = shellFunction(text, 'restart_services');
+    const wsd = body.indexOf('systemctl restart halugraph-wsd.service');
+    const ai = body.indexOf('systemctl restart halugraph-ai.service');
+    const gateway = body.indexOf('systemctl restart halugraph-gateway.service');
+    expect(wsd).toBeGreaterThan(-1);
+    expect(ai).toBeGreaterThan(wsd);
+    expect(gateway).toBeGreaterThan(ai);
+    // never unconditionally: an install without halugraph AI has no such unit
+    expect(body[ai - 1]).toBe('if systemctl is-enabled --quiet halugraph-ai.service; then');
+    expect(body[ai + 1]).toBe('fi');
+    expect(text.match(/systemctl restart halugraph-ai\.service/g)).toHaveLength(1);
+  });
+
+  it('(halugraph AI) warn_changed_units: skips an uninstalled halugraph-ai.service, compares installed drop-ins and the tmpfiles file', () => {
+    const text = read('release.sh');
+    expect(text).toMatch(/^SYSTEMD_DIR=\/etc\/systemd\/system$/m);
+    expect(text).toMatch(/^TMPFILES_DIR=\/etc\/tmpfiles\.d$/m);
+    const body = shellFunction(text, 'warn_changed_units').join('\n');
+    expect(body).toContain('halugraph-ai.service');
+    expect(body).toContain('"$SYSTEMD_DIR"/halugraph-*.service.d/*.conf');
+    expect(body).toContain('"$1"/deploy/ornio/*/');
+    expect(body).toContain('$TMPFILES_DIR/halugraph.conf');
+    expect(body).toContain('deploy/ornio/tmpfiles/halugraph.conf');
+    expect(body).not.toContain('/etc/');
+  });
+
+  it('(halugraph AI) --rollback refuses while halugraph-ai.service is enabled and the target has no ai-broker; the doctor refusals name ai: and ai_daily_usd', () => {
+    const text = read('release.sh');
+    const rollback = text.slice(text.indexOf('  --rollback)'), text.indexOf('  --og)'));
+    const ai = rollback.indexOf('check_target_ai "$name"');
+    expect(ai).toBeGreaterThan(rollback.indexOf('check_target_uplink "$name"'));
+    expect(ai).toBeLessThan(rollback.indexOf('check_maintenance'));
+    const fn = shellFunction(text, 'check_target_ai').join('\n');
+    expect(fn).toContain('systemctl is-enabled --quiet halugraph-ai.service');
+    expect(fn).toContain("'ai-broker'");
+    expect(fn).toContain('dist/server/cloud.mjs');
+    const verdicts = shellFunction(text, 'check_target_config').join('\n');
+    expect(verdicts).toMatch(/publish_domain, publishing, project_templates, ai;/);
+    expect(verdicts).toMatch(/ai_daily_usd: before halugraph AI/);
+    const header = text.slice(0, text.indexOf('\nset -eu\n')).replace(/\n#\s*/g, ' ').replace(/\s+/g, ' ');
+    expect(header).toMatch(/restarts halugraph-wsd, halugraph-ai \(where it is enabled\) and halugraph-gateway/);
+    expect(header).toMatch(/refuses while halugraph-ai\.service is enabled and the target release has no ai-broker/);
+  });
+
   it('is a POSIX sh script with set -eu before any command, and executable', () => {
     const text = read('release.sh');
     expect(text.startsWith('#!/bin/sh\n')).toBe(true);
@@ -1582,7 +1963,8 @@ const STUBS: Record<string, string> = {
   // log keeps release.sh's own arguments
   timeout: 'echo "timeout $1 $2 $3 $4 $5" >> "$STUB_LOG"; if [ -n "${STUB_TIMEOUT_KILL:-}" ] && [ "$1" = -k ]; then shift 2; exec /usr/bin/timeout -k "$STUB_TIMEOUT_KILL" "$@"; fi; exec /usr/bin/timeout "$@"',
   // is-active: what release.sh asks when wsd's socket does not answer (stopped, starting, or stopping); "none": no output
-  systemctl: 'echo "systemctl $*" >> "$STUB_LOG"; if [ "$1" = is-active ]; then [ "${STUB_WSD_STATE:-inactive}" = none ] || echo "${STUB_WSD_STATE:-inactive}"; [ "${STUB_WSD_STATE:-inactive}" = active ]; fi',
+  // (halugraph AI) is-enabled: STUB_AI_ENABLED=1 says halugraph-ai.service is enabled (the owner turned halugraph AI on)
+  systemctl: 'echo "systemctl $*" >> "$STUB_LOG"; if [ "$1" = is-active ]; then [ "${STUB_WSD_STATE:-inactive}" = none ] || echo "${STUB_WSD_STATE:-inactive}"; [ "${STUB_WSD_STATE:-inactive}" = active ]; fi; if [ "$1" = is-enabled ]; then case "$*" in *halugraph-ai.service*) [ "${STUB_AI_ENABLED:-}" = 1 ]; exit $? ;; esac; exit 1; fi',
   sleep: 'exit 0',
   // the gateway reports the release it runs from (spec §13.9, D3: config.version is the release name)
   curl: 'echo "curl $*" >> "$STUB_LOG"; printf \'{"ok":true,"version":"%s"}\' "${STUB_HEALTH_VERSION:-$(basename "$(readlink "$STUB_CURRENT")")}"',
@@ -1762,6 +2144,9 @@ async function stubbed(): Promise<Stubbed> {
     .replace('CONFIG=/etc/halugraph/cloud.yaml', `CONFIG='${host}/etc/cloud.yaml'`)
     .replace('ACL_DEFAULT=/etc/halugraph/acl.yaml', `ACL_DEFAULT='${host}/etc/acl.yaml'`)
     .replace('WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock', `WSD_ADMIN_SOCKET='${host}/run/admin.sock'`)
+    // (halugraph AI) where the installed units, drop-ins and tmpfiles snippet are compared (warn_changed_units)
+    .replace('SYSTEMD_DIR=/etc/systemd/system', `SYSTEMD_DIR='${host}/etc/systemd/system'`)
+    .replace('TMPFILES_DIR=/etc/tmpfiles.d', `TMPFILES_DIR='${host}/etc/tmpfiles.d'`)
     .replace('NODE=/usr/bin/node', `NODE='${process.execPath}'`)
     // the screenshot step's host time limits (spec §13.14: 300 s / 180 s), 3 s here
     .replace('OG_LIMIT_1=300', 'OG_LIMIT_1=3')
@@ -1771,6 +2156,7 @@ async function stubbed(): Promise<Stubbed> {
   expect(text).not.toContain('/opt/halugraph/releases\n');
   expect(text).not.toMatch(/^(CONFIG|ACL_DEFAULT)=\/etc\//m); // never the host's own configuration
   expect(text).not.toContain('/run/halugraph-wsd/admin.sock\n');
+  expect(text).not.toMatch(/^(SYSTEMD_DIR|TMPFILES_DIR)=\/etc\//m);
   expect(text).not.toContain('NODE=/usr/bin/node\n');
   expect(text).not.toMatch(/^OG_LIMIT_[12]=(?!3$)/m);
   expect(text).not.toMatch(/^SMOKE_LIMIT=(?!3$)/m);
@@ -1804,6 +2190,9 @@ async function stubbed(): Promise<Stubbed> {
     await fsp.writeFile(path.join(build, rel), body);
   }
   await fsp.cp(path.join(DEPLOY, 'systemd'), path.join(build, 'deploy', 'ornio', 'systemd'), { recursive: true });
+  // (halugraph AI) the drop-ins and the tmpfiles snippet, which warn_changed_units compares with the installed ones
+  await fsp.cp(path.join(DEPLOY, 'auth-password'), path.join(build, 'deploy', 'ornio', 'auth-password'), { recursive: true });
+  await fsp.cp(path.join(DEPLOY, 'tmpfiles'), path.join(build, 'deploy', 'ornio', 'tmpfiles'), { recursive: true });
   // the pictures the screenshot stub prints (real PNGs; the refused ones too), one folder for every test
   const og = await ogFixtures();
   const log = path.join(root, 'calls.log');
@@ -1900,6 +2289,8 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
       'systemctl is-active halugraph-wsd.service',
       'systemctl daemon-reload',
       'systemctl restart halugraph-wsd.service',
+      // (halugraph AI) not enabled here: no restart of halugraph-ai.service
+      'systemctl is-enabled --quiet halugraph-ai.service',
       'systemctl restart halugraph-gateway.service',
     ]);
     expect(r.out).toMatch(/wsd is not running/);
@@ -1974,7 +2365,8 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     const r = await s.run(['--rollback', '0.1.0-abc1234']);
     expect(r.code, r.out).toBe(1);
     expect(r.out).toContain(`0.1.0-abc1234 cannot read the ACL: ${unknown}`);
-    expect(r.out).toMatch(/remove publish: from every entry of \/etc\/halugraph\/acl\.yaml/);
+    // the entry keys an older release does not know: publish (before publishing), (halugraph AI) ai_daily_usd
+    expect(r.out).toMatch(/remove the entry keys it does not know from \/etc\/halugraph\/acl\.yaml first\s+release: \(publish: before publishing, ai_daily_usd: before halugraph AI/);
     expect(r.out).toMatch(/nothing was switched/);
     expect(currentOf(s)).toBe('0.1.0-def5678');
     expect(s.calls().slice(before).filter((c) => /^systemctl (daemon-reload|restart)/.test(c))).toEqual([]);
@@ -1990,6 +2382,92 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(ok.code, ok.out).toBe(0);
     expect(ok.out).toMatch(/0\.1\.0-abc1234's doctor accepts .*cloud\.yaml and the ACL/);
     expect(currentOf(s)).toBe('0.1.0-abc1234');
+  });
+
+  it('(halugraph AI, spec §13.17) restarts halugraph-ai.service between wsd and the gateway where it is enabled — the release and a rollback', async () => {
+    const s = await stubbed();
+    const r = await s.run([s.build], { STUB_AI_ENABLED: '1' });
+    expect(r.code, r.out).toBe(0);
+    const restarts = (calls: string[]) => calls.filter((c) => /^systemctl (restart|is-enabled)/.test(c));
+    expect(restarts(s.calls())).toEqual([
+      'systemctl restart halugraph-wsd.service',
+      'systemctl is-enabled --quiet halugraph-ai.service',
+      'systemctl restart halugraph-ai.service',
+      'systemctl restart halugraph-gateway.service',
+    ]);
+    // a rollback to a release that has the broker restarts it the same way
+    await commit(s, 'def5678');
+    await fsp.writeFile(path.join(s.build, 'dist', 'server', 'cloud.mjs'), "const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'ai-broker', 'ai'];\n");
+    expect((await s.run([s.build], { STUB_AI_ENABLED: '1' })).code).toBe(0);
+    await fsp.writeFile(path.join(releasesOf(s), '0.1.0-abc1234', 'dist', 'server', 'cloud.mjs'), "const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'ai-broker', 'ai'];\n");
+    const before = s.calls().length;
+    const back = await s.run(['--rollback', '0.1.0-abc1234'], { STUB_AI_ENABLED: '1' });
+    expect(back.code, back.out).toBe(0);
+    expect(restarts(s.calls().slice(before)).filter((c) => c.startsWith('systemctl restart'))).toEqual([
+      'systemctl restart halugraph-wsd.service',
+      'systemctl restart halugraph-ai.service',
+      'systemctl restart halugraph-gateway.service',
+    ]);
+  });
+
+  it('(halugraph AI) --rollback refuses while halugraph-ai.service is enabled and the target has no ai-broker — nothing is switched; disabled, it goes on', async () => {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'def5678');
+    expect((await s.run([s.build])).code).toBe(0);
+    // the stub build's bundle (dist/server/cloud.mjs) names no ai-broker: a release from before halugraph AI
+    const before = s.calls().length;
+    const r = await s.run(['--rollback', '0.1.0-abc1234'], { STUB_AI_ENABLED: '1' });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('0.1.0-abc1234 has no halugraph AI broker (its bundle does not name ai-broker) while halugraph-ai.service is enabled');
+    expect(r.out).toMatch(/stop and disable halugraph-ai\.service first \(README\.md "halugraph AI"\) — nothing was switched/);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    expect(s.calls().slice(before).filter((c) => /^systemctl (daemon-reload|restart)/.test(c))).toEqual([]);
+    // the unit disabled (stopped and disabled by the owner): the rollback goes on and restarts no broker
+    const ok = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(ok.code, ok.out).toBe(0);
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+    expect(s.calls().filter((c) => c === 'systemctl restart halugraph-ai.service')).toEqual([]);
+  });
+
+  it('(halugraph AI) notes: an uninstalled halugraph-ai.service is none; a unit, drop-in or tmpfiles file of the release that differs from the installed one is one each', async () => {
+    const s = await stubbed();
+    const sysDir = path.join(s.root, 'host', 'etc', 'systemd', 'system');
+    const tmpfilesDir = path.join(s.root, 'host', 'etc', 'tmpfiles.d');
+    await fsp.mkdir(sysDir, { recursive: true });
+    await fsp.mkdir(tmpfilesDir, { recursive: true });
+    // every unit of the release installed as it is, except halugraph-ai.service (halugraph AI is not turned on)
+    for (const u of fs.readdirSync(path.join(DEPLOY, 'systemd')).filter((u) => u !== 'halugraph-ai.service')) {
+      await fsp.copyFile(path.join(DEPLOY, 'systemd', u), path.join(sysDir, u));
+    }
+    const notes = (out: string) => out.split('\n').filter((l) => l.startsWith('release: note:'));
+    const first = await s.run([s.build]);
+    expect(first.code, first.out).toBe(0);
+    expect(notes(first.out)).toEqual([]);
+    // installed now: equal ones (the unit, the password drop-in, the snippet) give no note …
+    await fsp.copyFile(path.join(DEPLOY, 'systemd', 'halugraph-ai.service'), path.join(sysDir, 'halugraph-ai.service'));
+    await fsp.mkdir(path.join(sysDir, 'halugraph-gateway.service.d'));
+    await fsp.copyFile(path.join(DEPLOY, 'auth-password', 'halugraph-gateway.service.d', 'auth-password.conf'), path.join(sysDir, 'halugraph-gateway.service.d', 'auth-password.conf'));
+    await fsp.copyFile(path.join(DEPLOY, 'tmpfiles', 'halugraph.conf'), path.join(tmpfilesDir, 'halugraph.conf'));
+    // … and neither does a drop-in of the owner's own (no file of that name in the release)
+    await fsp.writeFile(path.join(sysDir, 'halugraph-gateway.service.d', 'local.conf'), '[Service]\nNice=5\n');
+    await commit(s, 'def5678');
+    const second = await s.run([s.build]);
+    expect(second.code, second.out).toBe(0);
+    expect(notes(second.out)).toEqual([]);
+    // changed on the host: one note each, naming the installed file and the release's
+    await fsp.appendFile(path.join(sysDir, 'halugraph-ai.service'), '# edited\n');
+    await fsp.appendFile(path.join(sysDir, 'halugraph-gateway.service.d', 'auth-password.conf'), '# edited\n');
+    await fsp.appendFile(path.join(tmpfilesDir, 'halugraph.conf'), '# edited\n');
+    await commit(s, 'fed9876');
+    const third = await s.run([s.build]);
+    expect(third.code, third.out).toBe(0);
+    const n = notes(third.out);
+    expect(n).toHaveLength(3);
+    expect(n.find((l) => l.includes('halugraph-ai.service differs from'))).toContain(path.join(sysDir, 'halugraph-ai.service'));
+    expect(n.find((l) => l.includes('auth-password.conf'))).toContain('deploy/ornio/auth-password/halugraph-gateway.service.d/auth-password.conf');
+    expect(n.find((l) => l.includes('tmpfiles'))).toContain(path.join(tmpfilesDir, 'halugraph.conf'));
+    expect(n.join('\n')).not.toContain('local.conf');
   });
 
   it('refuses without root, without a complete build, and an existing release — current never changes', async () => {

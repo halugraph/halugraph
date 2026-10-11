@@ -17,6 +17,9 @@
  * | `download` | user id | *(M7, zip; spec §13.15)* Download .zip mints: 20, refilled 20 per hour |
  * | `download-bytes` | user id | *(M7, zip)* downloaded MB: `download_gb_per_day` × 1000 (default 10 000), refilled evenly over 24 hours (the gateway sets it from the configuration through `rules`); checked at the mint, charged as the stream sends |
  * | `upload` | user id | *(M7, zip)* New project from a `.zip`: 10, refilled 10 per hour |
+ * | `ai` | user id | *(halugraph AI, spec §13.17)* requests to the broker: 120, refilled 2 per second — taken first, before any other check (the broker's own limiter) |
+ * | `ai-bytes` | user id | *(halugraph AI)* request body MiB, taken with a `cost`: 512, refilled 512 per minute |
+ * | `ai-count` | user id | *(halugraph AI)* the broker's own countTokens refinements: 10, refilled one per 6 s |
  *
  * **Costs** (`take(bucket, key, cost)`, default 1; a finite number ≥ 0, fractions too): a take succeeds when every
  * level holds at least `min(cost, capacity)` tokens and then takes the whole cost, so a bucket may go below zero — a
@@ -98,6 +101,10 @@ export const RATE_RULES: Readonly<Record<RateBucket, RateRule>> = {
   download: { capacity: 20, refillPerSec: 20 / 3600 },
   'download-bytes': { capacity: 10_000, refillPerSec: 10_000 / 86_400 },
   upload: { capacity: 10, refillPerSec: 10 / 3600 },
+  // (halugraph AI, spec §13.17 One request steps 1 and 11, Refinement) the broker's own limiter, keyed by the user id
+  ai: { capacity: 120, refillPerSec: 2 },
+  'ai-bytes': { capacity: 512, refillPerSec: 512 / 60 },
+  'ai-count': { capacity: 10, refillPerSec: 1 / 6 },
 };
 
 /** Login starts and callbacks per network (on top of `login`'s per-/64 or per-address rule). */

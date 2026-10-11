@@ -37,6 +37,9 @@
  *  - *(M7)* `TerminalInfo.lastIoAt`: the last input or output, stamped at most every `IO_STAMP_MS` (10 s), so it
  *    is at most 10 s stale; `TerminalManager.lastIoAt()` is the newest over every session (also deleted ones) —
  *    `GET /api/activity` (spec §13.4). A new stamp alone never emits `'change'` (no state broadcast).
+ *  - *(halugraph AI, spec §11.6, §13.17)* `CreateSessionOptions.ai` → `TerminalInfo.ai` (kept for the session's whole
+ *    life, also after its exit: the tab's Restart starts it the same way); `defaultShellKind()` — the shell a session
+ *    without one runs (the launcher refuses a halugraph AI launch from a shell that is not POSIX).
  *
  * Emits `'change'` whenever the list or a TerminalInfo changed (server.ts → a state broadcast).
  */
@@ -109,6 +112,8 @@ export interface CreateSessionOptions {
    * (e.g. to quote for PowerShell vs Git Bash) — return '' to type nothing.
    */
   initialCommand?: string | ((shell: ResolvedShell) => string);
+  /** *(halugraph AI, spec §11.6, §13.17)* OpenCode started with halugraph AI (`TerminalInfo.ai`; the launcher sets it). */
+  ai?: 'halugraph';
 }
 
 export interface TerminalManagerOptions {
@@ -590,6 +595,18 @@ export class TerminalManager extends EventEmitter {
     return new StoreError(503, `terminals are unavailable: ${reason}`, 'Use the manual instructions: start the agent in a terminal of your own (Agent panel → Start agent → Manual).');
   }
 
+  /**
+   * *(halugraph AI)* The kind of shell a session started without one runs (`resolveShell('default')` with this
+   * manager's shell system), or null when this system has none. The launcher checks it before a halugraph AI launch.
+   */
+  defaultShellKind(): TerminalShellKind | null {
+    try {
+      return resolveShell(undefined, this.opts.shellSystem ?? currentShellSystem()).kind;
+    } catch {
+      return null;
+    }
+  }
+
   /** Start a session (see the module header). Throws StoreError 400 / 409 / 503. */
   createSession(opts: CreateSessionOptions): TerminalInfo {
     const backend = this.opts.backend;
@@ -618,6 +635,7 @@ export class TerminalManager extends EventEmitter {
       createdAt: new Date().toISOString(),
     };
     if (opts.agent) info.agent = opts.agent;
+    if (opts.ai === 'halugraph') info.ai = 'halugraph';
     const initialCommand = typeof opts.initialCommand === 'function' ? opts.initialCommand(shell) : opts.initialCommand;
     const session = new TerminalSession(id, shell, pty, info, {
       replayBytes: this.opts.replayBytes ?? REPLAY_BYTES,

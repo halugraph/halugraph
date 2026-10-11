@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { CLOUD_ROUTES, FEATURED_ROUTE_KEYS, PUBLISH_ROUTE_KEYS, ZIP_ROUTE_KEYS, type CloudOperation } from '../../shared/cloudApi';
-import { ZipWorkspaceError, type ProjectRecord, type UserProfile } from '../contracts';
+import { ZipWorkspaceError, type AclDecision, type AiClient, type ProjectRecord, type UserProfile } from '../contracts';
 import { escapeSitePath } from '../../shared/sitePaths';
 import { ZIP_SPAN_CLOSE, ZIP_SPAN_OPEN } from '../../shared/zipText';
 import {
@@ -29,7 +29,7 @@ const skipWin = process.platform === 'win32';
 
 const rec = (id: string, slug: string, extra: Partial<ProjectRecord> = {}): ProjectRecord => ({ id, slug, previewId: 'abcdefghijklmnop', createdAt: '2026-09-01T00:00:00.000Z', ...extra });
 
-function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?: ReturnType<typeof testConfig>; featured?: boolean } = {}) {
+function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?: ReturnType<typeof testConfig>; featured?: boolean; ai?: AiClient } = {}) {
   const base = fakeDeps({
     config: o.config,
     users: o.users ?? [profile(1, 'alice', 1, [rec('aaaaaaaaaaaa', 'synth', { target: { installationId: 5, repoId: 50, fullName: 'alice/synth' } })]), profile(2, 'bob')],
@@ -55,7 +55,7 @@ function setup(o: { users?: UserProfile[]; supervisor?: FakeSupervisor; config?:
   // (featured) a gateway with Featured works: the card cache and the view over the fake store
   const cards = fakeSiteCards();
   const featured = o.featured ? createFeaturedView({ config: base.config as PublishingConfig, sites, cards, users: base.users, acl: base.acl, clock: base.clock, log: base.log }) : undefined;
-  const deps = { ...base, workspaces, operations, sites, ...(featured ? { featured, cards } : {}) };
+  const deps = { ...base, workspaces, operations, sites, ...(featured ? { featured, cards } : {}), ...(o.ai ? { ai: o.ai } : {}) };
   const routes = apiRoutesWith({ zipTickMs: 5 })(deps);
   const zip = zipRoutesWith({ tickMs: 5 })(deps);
   const user = async (id: number) => (await base.users.get(id))!;
@@ -160,6 +160,66 @@ describe.skipIf(skipWin)('GET /_/api/me — cloud mode is Linux-only (spec §13)
     const t = setup();
     (t.deps.acl as unknown as { denied: Set<number> }).denied.add(1);
     expect((await t.call('GET', '/api/me')).status).toBe(403);
+  });
+});
+
+describe.skipIf(skipWin)("(halugraph AI, spec §13.17 The gateway's side, Dashboard and admin) GET /_/api/me's ai — cloud mode is Linux-only (spec §13)", () => {
+  /** An AiClient whose infoFor answers what the test says and records what it was asked. */
+  function stubAi(answer: (userId: number, d: AclDecision) => Promise<unknown>): AiClient & { asked: { userId: number; decision: AclDecision }[] } {
+    const asked: { userId: number; decision: AclDecision }[] = [];
+    return {
+      asked,
+      requestSync: () => {},
+      infoFor: async (user, decision) => {
+        asked.push({ userId: user.id, decision });
+        return (await answer(user.id, decision)) as never;
+      },
+      adminOverview: async () => undefined,
+      adminRow: async () => undefined,
+      startOptions: () => undefined,
+      close: () => {},
+    };
+  }
+  const INFO = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-02T00:00:00.000Z' };
+
+  it("carries the client's answer for the signed-in user, asked with the user's ACL decision", async () => {
+    const ai = stubAi(async () => INFO);
+    const t = setup({ ai });
+    const r = await t.call('GET', '/api/me');
+    expect(r.status).toBe(200);
+    expect(r.json.ai).toEqual(INFO);
+    expect(ai.asked).toHaveLength(1);
+    expect(ai.asked[0]).toMatchObject({ userId: 1, decision: { allowed: true, role: 'user' } });
+  });
+
+  it("with a problem and the last error as the client says (the UI's notice reads them)", async () => {
+    const info = { ...INFO, problem: { code: 'budget-user', text: 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.' }, lastError: { code: 'budget-user', text: 'x', at: '2026-10-01T09:00:00.000Z' } };
+    const t = setup({ ai: stubAi(async () => info) });
+    expect((await t.call('GET', '/api/me')).json.ai).toEqual(info);
+  });
+
+  it('absent when the client says undefined (no ai:, a budget of 0), or when there is no client; the rest of /me unchanged', async () => {
+    const without = await setup().call('GET', '/api/me');
+    const none = await setup({ ai: stubAi(async () => undefined) }).call('GET', '/api/me');
+    expect('ai' in without.json).toBe(false);
+    expect('ai' in none.json).toBe(false);
+    expect(none.json).toEqual(without.json);
+  });
+
+  it('a client that fails anyway (it never should) costs /me nothing but its ai', async () => {
+    const t = setup({ ai: stubAi(async () => { throw new Error('boom'); }) });
+    const r = await t.call('GET', '/api/me');
+    expect(r.status).toBe(200);
+    expect('ai' in r.json).toBe(false);
+    expect(r.json.user.login).toBe('alice');
+  });
+
+  it('a user the ACL no longer allows gets 403 before the client is asked', async () => {
+    const ai = stubAi(async () => INFO);
+    const t = setup({ ai });
+    (t.deps.acl as unknown as { denied: Set<number> }).denied.add(1);
+    expect((await t.call('GET', '/api/me')).status).toBe(403);
+    expect(ai.asked).toEqual([]);
   });
 });
 

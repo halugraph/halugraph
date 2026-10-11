@@ -38,6 +38,20 @@ export interface ProjectServerSpec {
    * /control/disk`), read for each agent compile request; absent → the project server measures its volume (statfs).
    */
   diskStateFile?: string;
+  /**
+   * *(halugraph AI, spec §13.17 Start options)* The workspace's OpenCode files for halugraph AI (absolute paths, the
+   * model `AI_MODEL_RE`), written by the supervisor for this start: present only when the start options carry `ai` and
+   * the supervisor's forwarder runs. The project server offers OpenCode with halugraph AI from them
+   * (`HostedStartOptions.ai`).
+   */
+  ai?: ProjectServerAi;
+}
+
+/** *(halugraph AI)* `ProjectServerSpec.ai`: the model, `<ai-dir>/opencode.json` and the launcher `<ai-dir>/opencode`. */
+export interface ProjectServerAi {
+  model: string;
+  opencodeConfig: string;
+  launcher: string;
 }
 
 export interface RunningProject {

@@ -7,6 +7,8 @@ import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
 import { FEATURED_REFUSAL_TEXT, FEATURED_TEXT } from '../shared/featured';
 import { makeFakeCloud, makeMe, makeTestEnv, syncFeatured, type FakeCloud } from './test/fakeCloud';
+import type { AdminAiOverview } from '../shared/cloudApi';
+import { ADMIN_AI_TEXT } from './AdminPage';
 
 function renderAdmin(fake: FakeCloud) {
   const env = makeTestEnv(fake, { location: { pathname: '/_/admin/', search: '', host: 'halugraph.com' } });
@@ -442,5 +444,132 @@ describe('AdminPage — Featured works on Published sites (spec §13.16)', () =>
     await waitFor(() => expect(fake.api.adminSites).toHaveBeenCalled());
     expect(screen.queryByTestId('admin-sites')).toBeNull();
     expect(screen.queryByTestId('admin-featured')).toBeNull();
+  });
+});
+
+/**
+ * *(halugraph AI, spec §13.17 Dashboard and admin)* The admin page's **halugraph AI** card (the service, on / off and why, the
+ * model, today's totals, the requests charged as reserved, input above the bound, Google's last refusal, where per-user
+ * budgets are set; no buttons) and the Users table's **AI today** column. Its title is the Section's: never a `Figure`
+ * label, which upper-cases.
+ */
+describe('(halugraph AI) AdminPage — the halugraph AI card and the AI today column', () => {
+  const overviewAi = (extra: Partial<AdminAiOverview> = {}): AdminAiOverview => ({
+    service: 'running',
+    on: true,
+    model: 'gemini-3.8-flash',
+    day: '2026-10-01',
+    usedMicroUsd: 3_100_000,
+    budgetMicroUsd: 15_000_000,
+    requests: 212,
+    users: 4,
+    chargedAsReserved: { requests: 3, microUsd: 390_000 },
+    estimateBelowActual: 0,
+    ...extra,
+  });
+  /** null: no `ai` at all (no ai: in cloud.yaml). */
+  const aiFake = (ai: AdminAiOverview | null = overviewAi()) => {
+    const fake = adminFake();
+    if (ai) {
+      fake.state.overview.ai = ai;
+      fake.state.overview.users[0].ai = { usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, requests: 31, listening: true };
+      fake.state.overview.users[1].ai = { usedMicroUsd: 0, budgetMicroUsd: 7_500_000, requests: 0 };
+    }
+    return fake;
+  };
+  const aiCard = () => screen.findByTestId('admin-ai');
+  const aiCell = (login: string) => within(userRow(login)).getByTestId('admin-user-ai');
+
+  it('running and on: the model, "Today (UTC): $3.10 of $15.00 · 212 requests · 4 users", charged as reserved, input above the bound, the per-user note', async () => {
+    renderAdmin(aiFake());
+    const card = await aiCard();
+    expect(within(card).getByRole('heading', { name: 'halugraph AI' })).toBeInTheDocument();
+    expect(card).toHaveTextContent('Service running');
+    expect(card).toHaveTextContent('On');
+    expect(card).toHaveTextContent('Model: gemini-3.8-flash (Gemini 3.8 Flash)');
+    expect(within(card).getByText('gemini-3.8-flash').tagName).toBe('CODE');
+    expect(card).toHaveTextContent('Today (UTC): $3.10 of $15.00 · 212 requests · 4 users');
+    expect(card).toHaveTextContent('Charged as reserved: 3 requests, $0.39');
+    expect(card).toHaveTextContent('Input above the bound: 0');
+    expect(card).toHaveTextContent('Per-user budgets: cloud.yaml ai.daily_usd_per_user, or the ACL\'s ai_daily_usd (0 = off for that user, default = the default).');
+    expect(within(card).getByText('ai.daily_usd_per_user').tagName).toBe('CODE');
+    expect(within(card).getByText('ai_daily_usd').tagName).toBe('CODE');
+    expect(within(card).getByRole('progressbar', { name: ADMIN_AI_TEXT.barLabel })).toHaveAttribute('aria-valuenow', String((3_100_000 * 100) / 15_000_000));
+    // no buttons in this version
+    expect(within(card).queryAllByRole('button')).toEqual([]);
+    expect(within(card).queryByRole('alert')).toBeNull();
+  });
+
+  it('one request: "1 request · 1 user"', async () => {
+    renderAdmin(aiFake(overviewAi({ requests: 1, users: 1, chargedAsReserved: { requests: 1, microUsd: 123_072 } })));
+    const card = await aiCard();
+    expect(card).toHaveTextContent('· 1 request · 1 user');
+    expect(card).toHaveTextContent('Charged as reserved: 1 request, $0.12');
+  });
+
+  it('the service does not answer: says how to look (systemctl status halugraph-ai); no totals it cannot know, no second "off" line', async () => {
+    renderAdmin(aiFake(overviewAi({ service: 'unreachable', on: false, reason: 'the halugraph AI service does not answer', usedMicroUsd: 0, requests: 0, users: 0, chargedAsReserved: { requests: 0, microUsd: 0 } })));
+    const card = await aiCard();
+    expect(card).toHaveTextContent('Service does not answer (systemctl status halugraph-ai)');
+    expect(within(card).getByText('systemctl status halugraph-ai').tagName).toBe('CODE');
+    expect(card).toHaveAttribute('data-on', 'false');
+    expect(within(card).getByText('Off')).toBeInTheDocument();
+    expect(card).not.toHaveTextContent('Today (UTC)');
+    expect(card).not.toHaveTextContent('Charged as reserved');
+    expect(card).not.toHaveTextContent('Input above the bound');
+    expect(within(card).queryByRole('progressbar')).toBeNull();
+    expect(within(card).queryByRole('alert')).toBeNull();
+    expect(card).toHaveTextContent('gemini-3.8-flash (Gemini 3.8 Flash)');
+  });
+
+  it('off with its reason (e.g. no price for the model today)', async () => {
+    renderAdmin(aiFake(overviewAi({ on: false, reason: 'no price for gemini-3.8-flash on 2026-10-01' })));
+    const card = await aiCard();
+    expect(card).toHaveTextContent('Service running');
+    expect(card).toHaveTextContent('Off: no price for gemini-3.8-flash on 2026-10-01');
+    expect(within(card).getByRole('alert')).toHaveTextContent('Off: no price for gemini-3.8-flash on 2026-10-01');
+  });
+
+  it("Google's last refusal with its time, and input above the bound > 0 is a warning to report", async () => {
+    renderAdmin(aiFake(overviewAi({ estimateBelowActual: 2, upstreamProblem: { at: '2026-10-01T11:55:00Z', text: 'Google refused the site\'s key (403 PERMISSION_DENIED)' } })));
+    const card = await aiCard();
+    expect(card).toHaveTextContent(`Input above the bound: 2 — ${ADMIN_AI_TEXT.belowActual}`);
+    expect(card).toHaveTextContent("Google, 5 min ago: Google refused the site's key (403 PERMISSION_DENIED)");
+  });
+
+  it('the Users table gets "AI today": "$0.42 / $5.00" and the requests; "—" without a budget; a running workspace the broker does not listen for is named', async () => {
+    const fake = aiFake();
+    fake.state.overview.users[1].ai = { usedMicroUsd: 0, budgetMicroUsd: 7_500_000, requests: 0, listening: false };
+    renderAdmin(fake);
+    await screen.findAllByTestId('admin-user');
+    expect(within(screen.getByTestId('users')).getByRole('columnheader', { name: 'AI today' })).toBeInTheDocument();
+    expect(aiCell('alice')).toHaveTextContent('$0.42 / $5.00');
+    expect(aiCell('alice')).toHaveTextContent('31 requests');
+    expect(aiCell('alice')).not.toHaveTextContent('not listening');
+    expect(aiCell('bob')).toHaveTextContent('$0.00 / $7.50');
+    expect(aiCell('bob')).toHaveTextContent('not listening');
+    expect(aiCell('carol')).toHaveTextContent('—');
+  });
+
+  it('no overview.ai (no ai: in cloud.yaml): no card and no column', async () => {
+    renderAdmin(aiFake(null));
+    await screen.findAllByTestId('admin-user');
+    expect(screen.queryByTestId('admin-ai')).toBeNull();
+    expect(within(screen.getByTestId('users')).queryByRole('columnheader', { name: 'AI today' })).toBeNull();
+    expect(screen.queryAllByTestId('admin-user-ai')).toEqual([]);
+  });
+
+  it('no element whose text holds "halugraph AI" is upper-cased or capitalized (itself or by an ancestor), and none says "Halugraph AI"', async () => {
+    renderAdmin(aiFake(overviewAi({ service: 'unreachable', on: false, reason: 'the halugraph AI service does not answer' })));
+    const card = await aiCard();
+    const holders = [...document.body.querySelectorAll<HTMLElement>('*')].filter((el) => el.textContent?.includes('halugraph AI'));
+    expect(holders.length).toBeGreaterThan(0);
+    for (const el of holders) {
+      for (let x: HTMLElement | null = el; x; x = x.parentElement) {
+        expect(getComputedStyle(x).textTransform, `${el.outerHTML.slice(0, 100)} (via ${x.tagName})`).not.toMatch(/uppercase|capitalize/);
+      }
+    }
+    expect(document.body.textContent).not.toMatch(/Halugraph AI|HALUGRAPH AI/);
+    expect(card).toBeInTheDocument();
   });
 });

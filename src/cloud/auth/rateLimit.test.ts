@@ -768,3 +768,24 @@ describe('project archives (spec §13.15 Slots and budget): download, download-b
     expect(fake.charge).toBeUndefined();
   });
 });
+
+describe('halugraph AI (spec §13.17 One request steps 1 and 11, Refinement): ai, ai-bytes and ai-count', () => {
+  it('has the numbers of spec §13.17: 120 requests, 2 a second; 512 MiB a minute; 10 countTokens, one per 6 s', () => {
+    expect(RATE_RULES.ai).toEqual({ capacity: 120, refillPerSec: 2 });
+    expect(RATE_RULES['ai-bytes']).toEqual({ capacity: 512, refillPerSec: 512 / 60 });
+    expect(RATE_RULES['ai-count']).toEqual({ capacity: 10, refillPerSec: 1 / 6 });
+  });
+
+  it('the three are keyed by the user as given (not client IPs)', () => {
+    const rl = createRateLimiter(fakeClock());
+    for (let i = 0; i < 120; i++) expect(rl.take('ai', '101').ok).toBe(true);
+    expect(rl.take('ai', '101')).toEqual({ ok: false, retryAfterSec: 1 });
+    expect(rl.take('ai', '102').ok).toBe(true);
+    // an address-looking key is still one key: no /64 or /24 folding
+    for (let i = 0; i < 10; i++) expect(rl.take('ai-count', '198.51.100.1').ok).toBe(true);
+    expect(rl.take('ai-count', '198.51.100.1').ok).toBe(false);
+    expect(rl.take('ai-count', '198.51.100.2').ok).toBe(true);
+    expect(rl.take('ai-bytes', '101', 512).ok).toBe(true);
+    expect(rl.take('ai-bytes', '101', 1).ok).toBe(false);
+  });
+});

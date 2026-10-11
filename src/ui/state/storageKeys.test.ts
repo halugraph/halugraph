@@ -13,6 +13,8 @@ import { UI_ROOT, stringLiterals, uiSourceModules } from '../test/sourceLiterals
 import { SCOPES_INDEX_KEY, STORAGE_KEY_SCOPES } from './storageScope';
 
 const KEY_RE = /^halugraph\.[A-Za-z0-9_.-]+$/;
+/** Literals that look like keys but are not: *(halugraph AI)* the site's name in texts when the page has no host. */
+const NOT_KEYS = new Set(['halugraph.com']);
 
 /** `key → modules that spell it`. */
 function keysInSource(): Map<string, string[]> {
@@ -20,7 +22,7 @@ function keysInSource(): Map<string, string[]> {
   const add = (key: string, rel: string) => found.set(key, [...new Set([...(found.get(key) ?? []), rel])]);
   for (const { rel, file } of uiSourceModules()) {
     if (rel === 'state/storageScope.ts') continue; // the decision table itself
-    for (const lit of stringLiterals(fs.readFileSync(file, 'utf8'), file)) if (KEY_RE.test(lit.text)) add(lit.text, rel);
+    for (const lit of stringLiterals(fs.readFileSync(file, 'utf8'), file)) if (KEY_RE.test(lit.text) && !NOT_KEYS.has(lit.text)) add(lit.text, rel);
   }
   const html = fs.readFileSync(path.join(UI_ROOT, 'index.html'), 'utf8');
   for (const m of html.matchAll(/['"](halugraph\.[A-Za-z0-9_.-]+)['"]/g)) add(m[1], 'index.html');

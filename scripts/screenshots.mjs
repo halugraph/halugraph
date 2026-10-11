@@ -37,6 +37,10 @@
  *   routed back to the local server (`GET /api/agents/available` gains an `agentFiles` record), so the File menu's
  *   Download project as .zip…, its dialog (ready; the gateway's refusals 409 `busy` and 429; agent files) and the
  *   launcher's agent-files note render as on halugraph.com.
+ * - *(halugraph AI, spec §13.17)* **`halugraph-ai`** plays a hosted page the same way: `/_/api/me` has `ai` and the
+ *   fake `opencode` gains `halugraphAi` (`GET /api/agents/available` is rewritten): the card's Model for OpenCode group
+ *   (halugraph AI and Your own AI, the note), a problem, the restart line, the status bar's Start agent menu, the
+ *   "OpenCode stopped" toast and the Agent panel's notice.
  * - *(agent compiles, spec §7.5, §7.6)* **`agent-compile`**: the agent (the python client) gets a typed message, then
  *   `compile request`s: the info toast, the Agent chip and its tooltip, the card queued and built;
  *   **`agent-compile-dirty`** (minimal, separate): unsaved edits in the window → the warning that stays, then the
@@ -1444,6 +1448,142 @@ const SCENES = [
       await welcome.getByTestId('launcher-trust').scrollIntoViewIfNeeded();
       await s.settle(300);
       await s.panelShot('welcome', 'hosted-agent-files-opencode');
+    },
+  },
+  // ---- (halugraph AI, spec §13.17) a hosted page whose /me has `ai` and whose OpenCode has `halugraphAi`: the card
+  // offered (halugraph AI, own AI, the note), a problem, the restart line, the status bar entry, the "OpenCode stopped"
+  // toast and the Agent panel's notice
+  {
+    name: 'halugraph-ai',
+    async run(s) {
+      const GB = 2 ** 30;
+      const MB = 2 ** 20;
+      const now = new Date().toISOString();
+      const ai = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+      const me = {
+        user: { id: 1, login: 'skmp', role: 'user', limits: { quotaBytes: 50 * GB, cpus: 4, memoryBytes: 6 * GB, pids: 2048, maxProjects: 20, maxRunningProjects: 4, maxAttachmentBytes: 50 * MB, maxZipUploadBytes: 95 * MB } },
+        workspace: { status: 'running', since: now, version: '0.7.0' },
+        usage: { usedBytes: 5 * GB, quotaBytes: 50 * GB, ratio: 0.1, level: 'ok', measuredAt: now },
+        projects: [],
+        githubAuthorized: true,
+        githubInstallUrl: 'https://github.com/apps/halugraph/installations/new',
+        notices: [],
+        ai,
+      };
+      const state = { capable: true, me };
+      await s.page.route('**/_/api/**', async (route) => {
+        const { pathname } = new URL(route.request().url());
+        const json = (status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+        if (pathname === '/_/api/me') return json(200, state.me);
+        return json(404, { error: 'not here' });
+      });
+      await s.page.route(/\/skmp\/neon-garden\/(api|preview)\//, (route) => route.continue({ url: route.request().url().replace('/skmp/neon-garden/', '/') }));
+      await s.page.route(/\/api\/agents\/available/, async (route) => {
+        const res = await route.fetch({ url: route.request().url().replace('/skmp/neon-garden/', '/') });
+        const body = await res.json();
+        const SIGN_IN = 'Sign in to a model provider first: run `opencode auth login` in a terminal tab and pick yours (GitHub Copilot, and ChatGPT with “ChatGPT Pro/Plus (headless)”, sign in with a code — for ChatGPT, turn on device-code login in ChatGPT’s settings first; others take an API key). A browser sign-in cannot work here: its page calls back to your own computer. Until then halugraph starts OpenCode without the first prompt.';
+        const agents = body.agents.map((a) => (a.id === 'opencode' ? { ...a, modelHint: a.modelHint ? SIGN_IN : undefined, ...(state.capable ? { halugraphAi: { model: 'gemini-3.8-flash' } } : {}) } : a));
+        await route.fulfill({ response: res, json: { ...body, agents } });
+      });
+      await s.open();
+      const hostIt = async () =>
+        s.hlg((h) => {
+          history.replaceState(null, '', '/skmp/neon-garden/');
+          const st = h.store.getState();
+          const o = location.origin;
+          const hosted = { publicUrl: `${o}/skmp/neon-garden/`, basePath: '/skmp/neon-garden', storageScope: '1.p', login: 'skmp', project: 'neon-garden', dashboardUrl: `${o}/skmp/`, signInUrl: `${o}/_/auth/login?return=%2Fskmp%2Fneon-garden%2F`, version: '0.7.0' };
+          h.store.setState({ server: { ...st.server, agent: { ...st.server.agent, connected: false, waiting: false }, project: { ...st.server.project, root: '/home/artist/projects/neon-garden', hosted } } });
+        });
+      await hostIt();
+      await s.hlg((h, m) => h.cloudMe.setState({ me: m, error: null }), me);
+      await s.showPanel('agent');
+      const launcher = s.panel('agent').getByTestId('agent-launcher');
+      await launcher.getByRole('radiogroup', { name: 'Model for OpenCode' }).waitFor({ timeout: 20_000 });
+      await s.settle(400);
+      await s.shot('offered');
+      await s.panelShot('agent', 'offered');
+      await launcher.getByTestId('launcher-trust').scrollIntoViewIfNeeded();
+      await s.settle(200);
+      await s.panelShot('agent', 'offered-note');
+      // your own AI
+      await launcher.getByRole('radio', { name: /Your own AI/ }).click();
+      await s.settle(300);
+      await s.panelShot('agent', 'own-ai');
+      await launcher.getByTestId('launcher-sign-in').scrollIntoViewIfNeeded();
+      await s.settle(200);
+      await s.panelShot('agent', 'own-ai-hints');
+      await launcher.getByRole('radio', { name: /halugraph AI/ }).click();
+      // a problem
+      await s.hlg((h, m) => h.cloudMe.setState({ me: { ...m, ai: { ...m.ai, usedMicroUsd: 4_910_000, problem: { code: 'budget-user', text: 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.' } } }, error: null }), me);
+      await launcher.getByTestId('launcher-ai-problem').waitFor();
+      await launcher.getByTestId('launcher-ai-problem').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('agent', 'problem');
+      // the Welcome card (more room)
+      await s.showPanel('welcome');
+      const welcome = s.panel('welcome').getByTestId('agent-launcher');
+      await welcome.getByRole('radiogroup', { name: 'Model for OpenCode' }).scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('welcome', 'problem-welcome');
+      await s.hlg((h, m) => h.cloudMe.setState({ me: m, error: null }), me);
+      await welcome.getByTestId('launcher-trust').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('welcome', 'offered-welcome');
+      // the restart line: no capability
+      state.capable = false;
+      await s.hlg((h) => h.runCommand('agent.recheck').catch(() => {}));
+      await s.page.reload();
+      await s.open();
+      await hostIt();
+      await s.hlg((h, m) => h.cloudMe.setState({ me: m, error: null }), me);
+      await s.showPanel('agent');
+      const l2 = s.panel('agent').getByTestId('agent-launcher');
+      await l2.getByRole('radio', { name: /OpenCode/ }).filter({ hasText: /Ready/ }).waitFor({ timeout: 20_000 });
+      await l2.getByRole('radio', { name: /OpenCode/ }).click();
+      await l2.getByTestId('launcher-ai-restart').waitFor({ timeout: 20_000 });
+      await l2.getByTestId('launcher-ai-restart').scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('agent', 'restart');
+      // the status bar with nothing remembered: the blocker toast (the first halugraph AI start is from the card)
+      state.capable = true;
+      await s.page.evaluate(() => localStorage.removeItem('halugraph.launcher.ai.v1'));
+      await s.page.reload();
+      await s.open();
+      await hostIt();
+      await s.hlg((h, m) => h.cloudMe.setState({ me: m, error: null }), me);
+      await s.page.getByTestId('status-start-agent').click();
+      await s.page.getByRole('menu', { name: 'Start agent' }).getByRole('menuitem', { name: /^OpenCode/ }).click({ timeout: 20_000 });
+      await s.page.getByText('Choose halugraph AI or your own AI for OpenCode in the Agent panel first.').first().waitFor({ timeout: 10_000 });
+      await s.settle(400);
+      await s.shot('statusbar-blocked');
+      // the status bar menu with halugraph AI remembered and offered
+      await s.page.evaluate(() => localStorage.setItem('halugraph.launcher.ai.v1', JSON.stringify({ projects: [['/home/artist/projects/neon-garden', 'halugraph']] })));
+      await s.page.reload();
+      await s.open();
+      await hostIt();
+      await s.hlg((h, m) => h.cloudMe.setState({ me: m, error: null }), me);
+      await s.page.getByTestId('status-start-agent').click();
+      const menu = s.page.getByRole('menu', { name: 'Start agent' });
+      await menu.getByRole('menuitem', { name: /OpenCode \(halugraph AI\)/ }).waitFor({ timeout: 20_000 });
+      await s.settle(300);
+      await s.shot('statusbar-menu');
+      await s.page.keyboard.press('Escape');
+      // the stopped toast: a halugraph AI terminal (in the store) and a refusal newer than its start
+      await s.hlg((h, m) => {
+        const st = h.store.getState();
+        const t = { id: 'tz1', title: 'OpenCode · halugraph AI', kind: 'agent', agent: 'opencode', ai: 'halugraph', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: '2026-10-11T10:00:00.000Z' };
+        h.store.setState({ server: { ...st.server, terminals: [...(st.server.terminals ?? []), t] } });
+        h.cloudMe.setState({ me: { ...m, ai: { ...m.ai, lastError: { code: 'budget-request', text: 'This step needs more of your halugraph AI budget than you have left today. Start a new session (/new) to send less, or use your own AI.', at: new Date().toISOString() } } }, error: null });
+      }, me);
+      await s.page.getByText('OpenCode stopped').first().waitFor({ timeout: 10_000 });
+      await s.settle(500);
+      await s.shot('stopped-toast');
+      await s.showPanel('agent');
+      const notice = s.panel('agent').getByTestId('ai-stopped');
+      await notice.waitFor({ timeout: 10_000 });
+      await notice.scrollIntoViewIfNeeded();
+      await s.settle(300);
+      await s.panelShot('agent', 'stopped-notice');
     },
   },
   // ---- (installers, spec §7.7, §14.5) File → Stop halugraph…: the question, then the stopped status bar. LAST: it

@@ -46,17 +46,21 @@
 #      and again here — and refuses while one does, also while wsd is stopping on its own and waits for one (ping's
 #      stopping: true), and when wsd does not answer while systemd says it is anything but inactive / failed (wsd's
 #      stop would wait for it: resize2fs must never be cut short; --force restarts anyway, and the restart then
-#      waits); switches /opt/halugraph/current atomically and restarts
-#      halugraph-wsd and halugraph-gateway (running workspaces keep their image until their next start; the UI offers
-#      "Restart workspace");
+#      waits); switches /opt/halugraph/current atomically and restarts halugraph-wsd, halugraph-ai (where it is enabled)
+#      and halugraph-gateway (running workspaces keep their image until their next start; the UI offers "Restart
+#      workspace"). halugraph-ai.service is enabled only where the owner turned halugraph AI on (spec §13.17); its stop
+#      drains requests up to 30 s. A unit, drop-in or tmpfiles snippet of the release that differs from the installed
+#      one is a note (halugraph-ai.service only when installed);
 #   6. checks /_/health on the gateway socket reports the new release name.
 # --rollback first runs the target release's own `halugraph-cloud doctor --no-probe --json --config
 # /etc/halugraph/cloud.yaml` and refuses to switch when its configuration check fails, naming the reason: an older
-# gateway refuses keys it does not know (publish_domain, publishing, project_templates …) and would not start (spec
-# §13.13 "Upgrades and rollbacks"); remove them first (README.md "Rollback"). It also refuses a release that caps the
-# uplink through an IFB while net_up_mbit is set — in limits of cloud.yaml or in an ACL entry; an ACL it cannot read
-# refuses too (spec §13.4, §13.9: such a release's bundle names hlgup<n>; ornio's kernel has no IFB, so its wsd would
-# fail every start with an uplink cap).
+# gateway refuses keys it does not know (publish_domain, publishing, project_templates, ai …) and would not start, and
+# an ACL entry key it does not know (publish, ai_daily_usd) denies every login (spec §13.13 "Upgrades and rollbacks",
+# §13.17); remove them first (README.md "Rollback"). It refuses while halugraph-ai.service is enabled and the target
+# release has no ai-broker (a release from before halugraph AI: stop and disable the unit first). It also refuses a
+# release that caps the uplink through an IFB while net_up_mbit is set — in limits of cloud.yaml or in an ACL entry; an
+# ACL it cannot read refuses too (spec §13.4, §13.9: such a release's bundle names hlgup<n>; ornio's kernel has no IFB,
+# so its wsd would fail every start with an uplink cap).
 # Nothing is deleted: older releases stay for a rollback (each with its own og/). Every command has fixed arguments;
 # set -eu stops at the first failure, before `current` changes — except inside the screenshot step, which falls back.
 set -eu
@@ -67,6 +71,9 @@ GATEWAY_SOCKET=/run/halugraph/gateway.sock
 CONFIG=/etc/halugraph/cloud.yaml
 # the ACL of a cloud.yaml without an acl: key (the gateway's default)
 ACL_DEFAULT=/etc/halugraph/acl.yaml
+# where the installed units, their drop-ins and the tmpfiles snippet are (warn_changed_units)
+SYSTEMD_DIR=/etc/systemd/system
+TMPFILES_DIR=/etc/tmpfiles.d
 IMAGE=halugraph-workspace
 WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock
 NODE=/usr/bin/node
@@ -113,6 +120,10 @@ switch_current() {
 restart_services() {
   systemctl daemon-reload
   systemctl restart halugraph-wsd.service
+  # (halugraph AI, spec §13.17) the broker only where the owner turned it on (README.md "halugraph AI"); it drains ≤ 30 s
+  if systemctl is-enabled --quiet halugraph-ai.service; then
+    systemctl restart halugraph-ai.service
+  fi
   systemctl restart halugraph-gateway.service
 }
 
@@ -235,11 +246,12 @@ process.stdin.on("data", (d) => (s += d)).on("end", () => {
   case "$_status" in
     0) echo "release: $_name's doctor accepts $CONFIG and the ACL" ;;
     3) die "$_name cannot read $CONFIG: $_verdict
-release: remove the keys that release does not know first (e.g. publish_domain, publishing, project_templates;
+release: remove the keys that release does not know first (e.g. publish_domain, publishing, project_templates, ai;
 release: README.md \"Rollback\"), then run this again — nothing was switched" ;;
     5) die "$_name cannot read the ACL: $_verdict
-release: its gateway would deny every login: remove publish: from every entry of /etc/halugraph/acl.yaml first
-release: (README.md \"Rollback\"), then run this again — nothing was switched" ;;
+release: its gateway would deny every login: remove the entry keys it does not know from /etc/halugraph/acl.yaml first
+release: (publish: before publishing, ai_daily_usd: before halugraph AI; README.md \"Rollback\"), then run this
+release: again — nothing was switched" ;;
     *) die "$_name's doctor did not check $CONFIG ($_verdict) — nothing was switched; see why with:
 release: sudo $NODE $_cli doctor --no-probe --config $CONFIG" ;;
   esac
@@ -266,6 +278,16 @@ release: cannot read the ACL $_acl to look for a net_up_mbit override — nothin
   [ -z "$_where" ] || die "$1 caps the uplink through an IFB device (its bundle names hlgup<n>), which this host's kernel may lack:
 release: its wsd would fail every workspace start with an uplink cap. Remove net_up_mbit from $_where first
 release: (README.md \"Rollback\"), then run this again — nothing was switched"
+}
+
+# (halugraph AI, spec §13.17) While halugraph-ai.service is enabled, the target release must have the broker: one from
+# before halugraph AI has no `ai-broker` subcommand (its bundle does not name it), and systemd would restart a unit it
+# cannot run, again and again. The owner stops and disables the unit first (README.md "halugraph AI").
+check_target_ai() {
+  systemctl is-enabled --quiet halugraph-ai.service || return 0
+  grep -q 'ai-broker' "$RELEASES/$1/dist/server/cloud.mjs" 2>/dev/null && return 0
+  die "$1 has no halugraph AI broker (its bundle does not name ai-broker) while halugraph-ai.service is enabled:
+release: stop and disable halugraph-ai.service first (README.md \"halugraph AI\") — nothing was switched"
 }
 
 # (installers) The desktop packages of the build in $1 for the release $2 (spec §14.9): dist/downloads/latest.json, its
@@ -304,13 +326,34 @@ for (const f of m.files) {
   esac
 }
 
+# Notes for the operator, never a refusal: a file of the release in $1 that differs from the installed one. Each unit;
+# (halugraph AI, spec §13.17) halugraph-ai.service only when it is installed (the owner installs it when turning
+# halugraph AI on); each installed drop-in halugraph-*.service.d/*.conf against the release's file of the same name
+# under deploy/ornio/*/ (a drop-in of the owner's own, with no such file, is not ours to judge); and
+# /etc/tmpfiles.d/halugraph.conf when installed.
 warn_changed_units() {
   for _unit in "$1"/deploy/ornio/systemd/*; do
     _uname=$(basename "$_unit")
-    if ! cmp -s "$_unit" "/etc/systemd/system/$_uname"; then
-      echo "release: note: $_uname differs from /etc/systemd/system/$_uname — review it and install it (README.md, step 6)" >&2
+    if [ "$_uname" = halugraph-ai.service ] && [ ! -e "$SYSTEMD_DIR/$_uname" ]; then
+      continue
+    fi
+    if ! cmp -s "$_unit" "$SYSTEMD_DIR/$_uname"; then
+      echo "release: note: $_uname differs from $SYSTEMD_DIR/$_uname — review it and install it (README.md, step 6)" >&2
     fi
   done
+  for _drop in "$SYSTEMD_DIR"/halugraph-*.service.d/*.conf; do
+    [ -f "$_drop" ] || continue
+    _dname="$(basename "$(dirname "$_drop")")/$(basename "$_drop")"
+    for _ours in "$1"/deploy/ornio/*/"$_dname"; do
+      [ -f "$_ours" ] || continue
+      if ! cmp -s "$_ours" "$_drop"; then
+        echo "release: note: $_drop differs from this release's ${_ours#"$1"/} — review it and install it (README.md)" >&2
+      fi
+    done
+  done
+  if [ -e "$TMPFILES_DIR/halugraph.conf" ] && ! cmp -s "$1/deploy/ornio/tmpfiles/halugraph.conf" "$TMPFILES_DIR/halugraph.conf"; then
+    echo "release: note: $TMPFILES_DIR/halugraph.conf differs from this release's deploy/ornio/tmpfiles/halugraph.conf — review it and install it (README.md \"halugraph AI\")" >&2
+  fi
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -482,6 +525,7 @@ case "${1:-}" in
     docker image inspect "$IMAGE:$name" >/dev/null 2>&1 || die "the image $IMAGE:$name is gone — run release.sh on $RELEASES/$name instead"
     check_target_config "$name"
     check_target_uplink "$name"
+    check_target_ai "$name"
     check_maintenance
     switch_current "$RELEASES/$name"
     restart_services

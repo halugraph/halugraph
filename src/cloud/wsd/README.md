@@ -1,7 +1,7 @@
 # src/cloud/wsd — the privileged daemon (M7, spec §13.1, §13.4, §13.5, §13.8, §13.9)
 
 `halugraph-cloud wsd` is the only privileged part of cloud mode: root, **no network listener**, two unix sockets in
-`/run/halugraph-wsd/` (folder `0750 root:halugraph`) with a fixed set of verbs: `wsd.sock` (`0660`, the gateway's)
+`/run/halugraph-wsd/` (folder `0751 root:halugraph`; *(halugraph AI)* it was `0750`) with a fixed set of verbs: `wsd.sock` (`0660`, the gateway's)
 and `admin.sock` (`root:root 0600`, the CLI on the host). The host-only verbs — `grow`, `retire`, `volume_check`,
 `volume_shrink` — exist on `admin.sock` only (`ADMIN_VERBS`); it serves every other verb too. It owns the Docker
 Engine API, the loop-mounted home images, the firewall and the GitHub App key, and runs push / pull / import jobs.
@@ -58,7 +58,7 @@ Rules that hold everywhere here (spec §13 invariants):
 | file | what |
 |---|---|
 | `protocol.ts` | the socket protocol (version 3): one request per connection, one JSON line in (≤ 64 KiB), push input as frames `[u32 BE length][bytes]` ended by a zero frame (≤ 1 MiB each, ≤ 2 GiB in all; a truncated input never looks complete), one JSON line out (+ N bytes of bundle). `parseWsdRequest(line, scope)` (strict keys and ranges per verb; the `ADMIN_VERBS` only with scope `admin`; `hours` 1–168 on the volume verbs), `adminSocketPath`, `WsdEndpoint` / `VolumeEvents` / `VolumeCheckOutcome`, `MaintenanceRow` + `maintenanceRowsOf` (ping's rows, checked), `WsdError` / codes (`maintenance` ≠ `busy`), `framedInput`, `readExactly` |
-| `server.ts` | `startWsd({socketPath, core, scope?, group?})` (gateway: 0660 + the folder 0750 root:<group>; admin: 0600 root:root, the folder untouched; refuses a live socket or a non-socket at the path; replaces a stale one; answers then closes; `stopListening()`: no new connection, a late line refused; `pingOnly()`: the socket stays, ping answers with `stopping: true`, everything else `busy`), `serveWsd` (the daemon's sequence: firewall — missing, or an install that throws → one tick —, `sweepJobs`, the first caps round begun (not awaited) before the sockets open, both sockets, the 60 s loop; on stop: `wsd.sock` stops listening and `admin.sock` answers ping only, `core.shutdown` (running maintenance, starts in flight, the caps round), loop, `jobs.stopAll`, connections, `commands.terminateAll`), `installCrashGuards`, `stopSignals` (SIGTERM / SIGINT → exit 0, an uncaught exception → the same stop, exit 1; a second signal is no kill), `githubAppKey(config, credDir, log)` (the `github-app-key` credential's PEM, or null: no jobs, `not-configured`; with `auth: password` a loaded key is ignored with one log line and never read — the inert `github:` block has no App, and `createGithubApp` would refuse app_id 0 and stop wsd), and `runWsd(argv)` (root, Linux, backend docker, the `halugraph` group, `githubAppKey`; SIGTERM never stops workspaces) |
+| `server.ts` | `startWsd({socketPath, core, scope?, group?})` (gateway: 0660 + the folder 0751 root:<group> and its `ws/` 0711, also when they exist — *(halugraph AI, spec §13.17)* others may traverse to a run folder's `ai/`, never list —; admin: 0600 root:root, the folder untouched; refuses a live socket or a non-socket at the path; replaces a stale one; answers then closes; `stopListening()`: no new connection, a late line refused; `pingOnly()`: the socket stays, ping answers with `stopping: true`, everything else `busy`), `serveWsd` (the daemon's sequence: firewall — missing, or an install that throws → one tick —, `sweepJobs`, the first caps round begun (not awaited) before the sockets open, both sockets, the 60 s loop; on stop: `wsd.sock` stops listening and `admin.sock` answers ping only, `core.shutdown` (running maintenance, starts in flight, the caps round), loop, `jobs.stopAll`, connections, `commands.terminateAll`), `installCrashGuards`, `stopSignals` (SIGTERM / SIGINT → exit 0, an uncaught exception → the same stop, exit 1; a second signal is no kill), `githubAppKey(config, credDir, log)` (the `github-app-key` credential's PEM, or null: no jobs, `not-configured`; with `auth: password` a loaded key is ignored with one log line and never read — the inert `github:` block has no App, and `createGithubApp` would refuse app_id 0 and stop wsd), and `runWsd(argv)` (root, Linux, backend docker, the `halugraph` group, `githubAppKey`; SIGTERM never stops workspaces) |
 | `client.ts` | `createWsdClient(socketPath, {connection?})` → `WsdApi` + `retire`, `volumeCheck`, `volumeShrink` (`{stop?, hours?}`; waits `volumeCallTimeoutMs`) on either socket; `ping` with the checked maintenance rows when wsd reports them (and `stopping: true` while wsd stops); `connectWsd` (a CLI connects as root, drops its privileges, then sends over that connection); validates answers (the volume events of `ensure_workspace`; a job's outcome like a job result line: `asJobResult` + `jobOutcomeOf` of `../job/protocol.ts`); a job request carries exactly the `JobRequest` fields (`sourceBranch` only when given); push bundles framed; pull / import bundles as a stream of exactly the announced size |
 | `core.ts` | `createWsdCore(o)` → `WsdApi` + `ping` (with `maintenance`), `retire`, `volumeCheck`, `volumeShrink`, `shutdown`, `sweepJobs`, `firewallTick`, `startFirewallLoop`, `refusing`: the verbs composed (see below) |
 | `docker.ts` | the Engine API client (API `/v1.44`; networks, containers, inspect, list by label, stats, attach with stdout / stderr demultiplexing, wait, logs size) and the pure builders `workspaceContainerSpec` / `jobContainerSpec` / `workspaceNetworkSpec` / `jobsNetworkSpec` (exactly the `docker run` of §13.4 / §13.8), `neverUsedProblems` (the never-used list as a check), `allocateSubnet` (a free /28 of `subnet_pool`, preferring block `n`) |
@@ -73,6 +73,43 @@ Rules that hold everywhere here (spec §13 invariants):
 | `runner.ts` | `CommandRunner`, `execRunner` (spawn, no shell, `COMMAND_ENV`, no stdin; output kept as its first and last MiB — never a kill for volume; on timeout SIGTERM, SIGKILL after 30 s; `terminateAll` — wsd's last step when it stops), `recordingRunner` (tests), `keyedMutex` |
 | `local.ts` | **owned by the workspace area, described in [`../workspace/README.md`](../workspace/README.md#wsdlocalts--the-process-backends-wsd)**: `createLocalWsd` — the process backend's stand-in for wsd, in the gateway's process, with the same `WsdApi` verbs (supervisors and `halugraph-cloud job` as children; no isolation, `insecure_dev` only). Its jobs follow the same rules as `jobs.ts`: the same request checks (incl. `sourceBranch`), the same `JobWireRequest` line, the outcome by `jobOutcomeOf`. Tests: `local.test.ts` |
 | `testHost.ts`, `testGithubApi.ts`, `testReal.ts` | test-only: a simulated host (loop devices, mounts), netfilter and tc (`fakeTc`: the host's own `eth0` and a network namespace per running container, linked to the fake Engine's SandboxKeys by `dockerSandboxes`); the GitHub calls wsd makes; helpers of the opt-in real suites (`guardedNetRunner`: refuses anything that could change the host's own network) |
+
+## halugraph AI's `ai/` (spec §13.17; `core.ts`, `server.ts`)
+
+At every fresh start `writeRunFolder` also makes `ws/<n>/ai/`. There `halugraph-ai.service` binds this workspace's
+socket (`/run/halugraph/ai/gemini.sock` in the container, through the read-only run folder mount). It needs no mount of
+its own and no `--ai-*` flag in the container's command; `docker.test.ts` pins the two mounts.
+
+- **Owner and mode.** `halugraph-ai:<the workspace's gid> 0710`: the broker (the owner) binds its socket there,
+  the container's user passes through it by its group — the workspace's gid, `uid_base + n`, the one `workspace.key`
+  has — and every other host account (Apache's `www-data`, the gateway's user, though it is in group `halugraph-ai`)
+  gets nothing, so no local account can take a user's `ai` bucket or a listener's connections. `gemini.sock` stays
+  0666: the folder guards it. The uid of user `halugraph-ai` is read from the user database at every start
+  (`passwdDatabase`, default `/etc/passwd`; `passwdUserId`: seven fields, the first line of the name, a uid above 0),
+  so a user added while wsd runs counts at the next start. While the user does not exist (or the database cannot be
+  read) there is **no** `ai/` folder — said once per wsd start; the forwarder answers its retried `unreachable` — and
+  one left from an earlier start is closed (`root:root 0700`), never removed.
+- **How it is made.** wsd only `lstat`s `ai` itself. Anything there that is not a folder (a link, a file, a socket) is
+  unlinked, never followed. The folder is made closed (`mkdir 0700`) and opened `O_DIRECTORY | O_NOFOLLOW`, then:
+  `fchmod 0700` → `fchown halugraph-ai:<gid>` (`chownAiDir`; only as root) → `fchmod 0710`, so a failed chown never
+  leaves it open. `ws/<n>` stays root 0755: the broker owns `ai/` (it may change its mode or put links in it) but can
+  never replace it. Like passwd / group / key, `ai/` is prepared only at a fresh start; a reused running container
+  keeps its folder as it was.
+- **What wsd never does.** Nothing inside `ai/` is ever listed, read, followed, connected to or removed by any verb
+  at all: a stop removes only `ws/<n>/workspace.key` and leaves `ai/` with all inside it (links the broker put there —
+  even one named `workspace.key` — are never followed); no verb removes a run folder (`core.test.ts` proves it for
+  stop, stop-all and retire).
+- **Failure.** A folder that cannot be prepared is logged (`wsd: workspace <n>: its ai/ folder could not be prepared
+  …: no halugraph AI in it until its next start`); the start itself goes on.
+- **The run folder.** At its start (scope `gateway`) `startWsd` makes `ws/` (non-recursive `mkdir 0711`) and chmods
+  `/run/halugraph-wsd` 0751 and `ws/` 0711 before `wsd.sock` listens, also when they exist (an older wsd left `ws/`
+  0700 under `UMask=0077`); `deploy/ornio/tmpfiles/halugraph.conf` makes both at boot with the same modes. The admin
+  scope leaves both alone. Others may traverse to a run folder by number: `ws/<n>/` (0755) lists passwd, group,
+  workspace.key (0640 root:<workspace gid>, unreadable) and ai (0710 halugraph-ai:<workspace gid>, closed to them):
+  nothing else becomes reachable (spec §13.17 *What becomes reachable*).
+- `core.ts` exports `AI_USER` (`halugraph-ai`), `AI_RUN_DIR` (`ai`), `AI_DIR_MODE` (0710; doctor's `ai-run-dir`
+  expects it), `passwdUserId` and `groupId` (moved here from `server.ts`, which re-exports it for the `halugraph` group;
+  a whole id below 2^32 − 1 only).
 
 ## The verbs (`core.ts`)
 

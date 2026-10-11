@@ -41,6 +41,12 @@
  * flips. One push at a time per workspace; a push asked for while one waits is merged into it (it sends the state of
  * the moment it begins). A supervisor without the route (404, `outdated`: an older image) is skipped — logged once —
  * until the workspace restarts; any other failure is logged and the next poll pushes again.
+ *
+ * *(halugraph AI, spec §13.17)* Each project start carries `SupervisorStartOptions.ai` whenever cloud.yaml has `ai:`
+ * (`aiStartOptionsFor`: the model, thinking, the limits and today's price on the manager's clock) — the capability, the
+ * same for every user: who may use it is `/me`'s and the broker's business. `runningEndpoints()` lists the
+ * running workspaces with their number (`seq`: the profile's at a start, wsd's at a re-attach) and per-start key for
+ * the broker's sync (aiClient.ts, which sends only `aiKeyOf(key)`); it is never part of an API answer.
  */
 import { randomBytes } from 'node:crypto';
 import { isValidSlug, publishLoginProblem, siteOriginOf } from '../../shared/cloudNames';
@@ -55,6 +61,7 @@ import {
   type OperationStore,
   type ProjectRecord,
   type ProjectTarget,
+  type AiStartOptions,
   type SupervisorClient,
   type SupervisorDiskState,
   type SupervisorStartOptions,
@@ -66,6 +73,7 @@ import {
   type WsdStatusRow,
 } from '../contracts';
 import { mayPublish } from '../publishAccess';
+import { aiStartOptionsFor } from './aiClient';
 import { createSupervisorClient } from '../workspace/client';
 import { BUSY_RETRY_SEC, decideAdmission } from './admission';
 import { chooseProjectToStop, idleDecision, projectActivityFromSupervisor, untrustedTime, workspaceActivityAt, type ProjectActivity } from './idle';
@@ -186,6 +194,10 @@ export function hostedInfoFor(config: CloudConfig, user: Pick<UserProfile, 'id' 
   };
 }
 
+/**
+ * The project server's start options. *(halugraph AI)* `ai`: the caller's `aiStartOptionsFor(config.ai, now)` — set
+ * whenever cloud.yaml has `ai:`, the same for every user; absent → no `ai`.
+ */
 export function startOptionsFor(
   config: CloudConfig,
   user: Pick<UserProfile, 'id' | 'login'>,
@@ -193,6 +205,7 @@ export function startOptionsFor(
   version: string,
   limits: CloudLimits,
   canPublish = false,
+  ai?: AiStartOptions,
 ): SupervisorStartOptions & { maxRunningProjects: number } {
   return {
     hosted: hostedInfoFor(config, user, project, version, canPublish),
@@ -204,6 +217,8 @@ export function startOptionsFor(
     maxRunningProjects: Math.min(64, Math.max(1, limits.maxRunningProjects)),
     // auth: password: Push in the workspace with the user's own credentials (spec §13.8); absent = the gateway's jobs
     ...(config.auth === 'password' ? { push: 'workspace' as const } : {}),
+    // (halugraph AI, spec §13.17) the capability: the supervisor writes the OpenCode files at this start
+    ...(ai ? { ai: structuredClone(ai) } : {}),
   };
 }
 
@@ -402,6 +417,8 @@ interface WsState {
   since: number;
   reason?: string;
   endpoint: WorkspaceEndpoint | null;
+  /** *(halugraph AI)* The workspace's number while it runs (the broker's socket path, `runningEndpoints`). */
+  seq: number | null;
   client: SupervisorClient | null;
   memoryBytes: number;
   startedAt: number;
@@ -548,6 +565,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         status: 'stopped',
         since: now(),
         endpoint: null,
+        seq: null,
         client: null,
         memoryBytes: 0,
         startedAt: 0,
@@ -804,6 +822,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         await waitReady(client, signal);
         if (signal.aborted) throw new Error('aborted');
         s.endpoint = endpoint;
+        s.seq = user.seq;
         s.client = client;
         s.login = user.login;
         s.diskOutdated = false;
@@ -838,6 +857,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
           }
         }
         s.endpoint = null;
+        s.seq = null;
         s.client = null;
         const code = f.code && (f.code.startsWith('cloud-') || f.code === 'busy' || f.code === 'maintenance') ? f.code : 'failed';
         s.failCode = code;
@@ -982,7 +1002,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     }
     let answer: unknown;
     try {
-      answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits, canPublish(user)));
+      answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits, canPublish(user), aiStartOptionsFor(config.ai, now())));
     } catch (e) {
       const f = failureOf(e);
       if (f.status === 409) {
@@ -1116,12 +1136,14 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
           log(`workspaces: stopping the workspace of user ${userId} failed: ${(e as Error).message}`);
           s.client = null;
           s.endpoint = null;
+          s.seq = null;
           s.running.clear();
           setStatus(s, 'failed', 'stop-failed');
           return;
         }
         s.client = null;
         s.endpoint = null;
+        s.seq = null;
         s.running.clear();
         s.activity.clear();
         s.webSockets = 0;
@@ -1145,6 +1167,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
   function markGone(s: WsState) {
     s.client = null;
     s.endpoint = null;
+    s.seq = null;
     s.running.clear();
     cancelOperations(s.userId, 'gone');
     setStatus(s, 'stopped', 'gone');
@@ -1202,6 +1225,8 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     }
     const client = makeClient(row.endpoint);
     s.endpoint = row.endpoint;
+    // (halugraph AI) wsd's number for the running workspace (the broker's socket path), else the profile's
+    s.seq = typeof row.seq === 'number' && Number.isSafeInteger(row.seq) && row.seq > 0 ? row.seq : p.seq;
     s.client = client;
     s.login = p.login;
     s.diskOutdated = false;
@@ -1439,6 +1464,11 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       return { memAvailableBytes: probed.memAvailableBytes, diskFreeBytes: probed.diskFreeBytes, loadAvg: probe.loadAvg() };
     },
     runningCount: () => [...states.values()].filter((s) => s.status === 'running').length,
+    // (halugraph AI, spec §13.17) the broker's sync: running workspaces only (stopping ones get no listener)
+    runningEndpoints: () =>
+      [...states.values()]
+        .filter((s) => s.status === 'running' && s.endpoint !== null && s.seq !== null)
+        .map((s) => ({ userId: s.userId, seq: s.seq!, key: s.endpoint!.key })),
     onStatus(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);

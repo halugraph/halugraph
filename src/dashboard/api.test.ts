@@ -529,3 +529,110 @@ describe('Download .zip and the .zip upload (spec §13.15)', () => {
     expect(((await bare.downloadCheck('a').catch((e: unknown) => e)) as CloudApiError).message).toBe('Too many requests — try again in 120 s.');
   });
 });
+
+/**
+ * *(halugraph AI, spec §13.17)* `GET /_/api/me`'s `ai` and `GET /_/api/admin/overview`'s `ai` (the card and each row's):
+ * a malformed one is dropped and the rest of the answer kept — the cards never show a half-read figure.
+ */
+describe('(halugraph AI) me() and adminOverview() drop a malformed ai, keep the rest', () => {
+  const ME = { user: { id: 1001, login: 'alice', role: 'user', limits: {} }, workspace: { status: 'running' }, usage: null, projects: [], githubAuthorized: true, githubInstallUrl: '', notices: [] };
+  const AI = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+  const meWith = async (ai: unknown) => {
+    const api = createCloudApi({ fetch: fakeFetch(() => json(200, { ...ME, ai })).fn });
+    return api.me();
+  };
+
+  it('keeps a well-formed ai (with a problem and the last error)', async () => {
+    const ai = { ...AI, problem: { code: 'budget-user', text: 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.' }, lastError: { code: 'budget-request', text: 'This step needs more.', at: '2026-10-11T18:00:00.000Z' } };
+    expect((await meWith(ai)).ai).toEqual(ai);
+  });
+
+  it.each([
+    ['not an object', 'halugraph'],
+    ['null', null],
+    ['an array', [AI]],
+    ['a model that is not a Gemini id', { ...AI, model: 'models/gemini-3.8-flash' }],
+    ['a negative use', { ...AI, usedMicroUsd: -1 }],
+    ['a fractional budget', { ...AI, budgetMicroUsd: 5.5 }],
+    ['a budget as a string', { ...AI, budgetMicroUsd: '5000000' }],
+    ['a reset that is not an instant', { ...AI, resetsAt: 'tomorrow' }],
+    ['an unknown problem code', { ...AI, problem: { code: 'budget-request', text: 'x' } }],
+    ['a problem text with a control character', { ...AI, problem: { code: 'off', text: 'off\u0007' } }],
+    ['a problem text over 500 characters', { ...AI, problem: { code: 'off', text: 'x'.repeat(501) } }],
+    ['a last error without a time', { ...AI, lastError: { code: 'budget-request', text: 'x' } }],
+  ])('drops %s, keeps the rest of me', async (_what, ai) => {
+    const me = await meWith(ai);
+    expect(me).not.toHaveProperty('ai');
+    expect(me.user.login).toBe('alice');
+    expect(me.workspace.status).toBe('running');
+  });
+
+  const OVERVIEW = {
+    users: [
+      { id: 1001, login: 'alice', role: 'admin', inAcl: true, workspace: { status: 'running' }, usage: null, projects: 1, ai: { usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, requests: 31, listening: true } },
+      { id: 1002, login: 'bob', role: 'user', inAcl: true, workspace: { status: 'stopped' }, usage: null, projects: 0, ai: { usedMicroUsd: 0, budgetMicroUsd: 5_000_000, requests: 0 } },
+    ],
+    acl: { ok: true, path: '/etc/halugraph/acl.yaml', loadedAt: '2026-10-11T08:00:00Z', users: 2 },
+    host: { diskFreeBytes: 1, memAvailableBytes: 1, loadAvg: [0, 0, 0], runningWorkspaces: 1, allocatedBytes: 0, budgetBytes: 1 },
+    ai: {
+      service: 'running',
+      on: false,
+      reason: 'no price for gemini-3.8-flash on 2026-10-11',
+      model: 'gemini-3.8-flash',
+      day: '2026-10-11',
+      usedMicroUsd: 420_000,
+      budgetMicroUsd: 15_000_000,
+      requests: 31,
+      users: 1,
+      chargedAsReserved: { requests: 1, microUsd: 123_072 },
+      estimateBelowActual: 0,
+      upstreamProblem: { at: '2026-10-11T17:00:00.000Z', text: 'Google answered with a redirect' },
+    },
+  };
+  const overviewWith = async (patch: (o: typeof OVERVIEW) => unknown) => {
+    const body = patch(structuredClone(OVERVIEW));
+    return createCloudApi({ fetch: fakeFetch(() => json(200, body)).fn }).adminOverview();
+  };
+
+  it('keeps a well-formed overview ai and row ai', async () => {
+    const o = await overviewWith((x) => x);
+    expect(o).toEqual(OVERVIEW);
+  });
+
+  it.each([
+    ['an unknown service state', (o: any) => ((o.ai.service = 'stopped'), o)],
+    ['on as a string', (o: any) => ((o.ai.on = 'yes'), o)],
+    ['a model that is not a Gemini id', (o: any) => ((o.ai.model = 'claude-x'), o)],
+    ['a day that is not a day', (o: any) => ((o.ai.day = '2026-02-30'), o)],
+    ['a negative total', (o: any) => ((o.ai.usedMicroUsd = -5), o)],
+    ['no requests count', (o: any) => (delete o.ai.requests, o)],
+    ['charged as reserved without its amount', (o: any) => ((o.ai.chargedAsReserved = { requests: 1 }), o)],
+    ['a fractional input-above-the-bound count', (o: any) => ((o.ai.estimateBelowActual = 0.5), o)],
+    ['a reason with a line break', (o: any) => ((o.ai.reason = 'off\nnow'), o)],
+    ["Google's problem without a time", (o: any) => ((o.ai.upstreamProblem = { text: 'x' }), o)],
+  ])('drops the card\'s ai with %s (the rest kept)', async (_what, patch) => {
+    const o = await overviewWith(patch);
+    expect(o).not.toHaveProperty('ai');
+    expect(o.users.map((u) => u.login)).toEqual(['alice', 'bob']);
+    expect(o.users[0].ai).toEqual(OVERVIEW.users[0].ai);
+  });
+
+  it.each([
+    ['a negative use', { usedMicroUsd: -1, budgetMicroUsd: 5_000_000, requests: 0 }],
+    ['a budget as a string', { usedMicroUsd: 0, budgetMicroUsd: '5', requests: 0 }],
+    ['listening as a string', { usedMicroUsd: 0, budgetMicroUsd: 5_000_000, requests: 0, listening: 'yes' }],
+    ['not an object', 7],
+  ])("drops a row's ai with %s (the row and the other rows kept)", async (_what, ai) => {
+    const o = await overviewWith((x) => ((x.users[1].ai = ai as never), x));
+    expect(o.users[1]).not.toHaveProperty('ai');
+    expect(o.users[1].login).toBe('bob');
+    expect(o.users[0].ai).toEqual(OVERVIEW.users[0].ai);
+    expect(o.ai).toEqual(OVERVIEW.ai);
+  });
+
+  it('an overview without ai stays without (no ai: in cloud.yaml)', async () => {
+    const o = await overviewWith((x: any) => (delete x.ai, x.users.forEach((u: any) => delete u.ai), x));
+    expect(o).not.toHaveProperty('ai');
+    for (const u of o.users) expect(u).not.toHaveProperty('ai');
+  });
+});

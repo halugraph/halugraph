@@ -15,7 +15,9 @@ import { onUiEvent, type UiEvents } from '../../state/events';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../../terminal/terminals';
 import type { AgentCli, TerminalInfo } from '../../../shared/types';
-import { makeProject } from '../../test/fixtures';
+import { makeCloudMe, makeHosted, makeProject } from '../../test/fixtures';
+import { resetCloudMeForTests, useCloudMe } from '../../cloud/usage';
+import { resetAiStoppedForTests } from '../../launcher/AiStoppedNotice';
 import { resetDialogHistoryForTests } from './dialogHistory';
 import { DRAFT_STORAGE_KEY } from './Composer';
 
@@ -956,5 +958,36 @@ describe('AgentPanel — themes', () => {
     useStore.setState({ server: null });
     renderPanel();
     expect(screen.getByTestId('agent-presence')).toHaveTextContent('No agent connected');
+  });
+});
+
+describe('AgentPanel — halugraph AI stopped OpenCode (spec §13.17)', () => {
+  const START = '2026-10-11T10:00:00.000Z';
+  const TEXT = 'This step needs more of your halugraph AI budget than you have left today. Start a new session (/new) to send less, or use your own AI.';
+  const aiTerm: TerminalInfo = { id: 't1', title: 'OpenCode · halugraph AI', kind: 'agent', agent: 'opencode', ai: 'halugraph', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: START };
+  beforeEach(() => {
+    resetCloudMeForTests();
+    resetAiStoppedForTests();
+  });
+  afterEach(() => resetCloudMeForTests());
+
+  it('the notice shows in the info column also while the agent stays connected (its MCP pipe), and not without a refusal', () => {
+    setServer({
+      project: makeProject({ terminal: { available: true }, hosted: makeHosted() }),
+      agent: { connected: true, waiting: true, name: 'OpenCode', transport: 'mcp' },
+      terminals: [aiTerm],
+    });
+    const ai = { model: 'gemini-3.8-flash', usedMicroUsd: 4_100_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+    useCloudMe.setState({ me: makeCloudMe({ ai }) });
+    const { unmount } = renderPanel();
+    expect(screen.queryByTestId('ai-stopped')).toBeNull();
+    unmount();
+    useCloudMe.setState({ me: makeCloudMe({ ai: { ...ai, lastError: { code: 'budget-request', text: TEXT, at: '2026-10-11T10:05:00.000Z' } } }) });
+    renderPanel('light');
+    expect(screen.queryByTestId('agent-launcher')).toBeNull();
+    const info = screen.getByTestId('agent-presence').parentElement as HTMLElement;
+    const notice = within(info).getByTestId('ai-stopped');
+    expect(notice).toHaveTextContent(`OpenCode stopped: ${TEXT}`);
+    expect(within(notice).getByRole('button', { name: 'Use your own AI' })).toBeInTheDocument();
   });
 });

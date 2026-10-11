@@ -21,11 +21,27 @@
  *    `refused: true`, so a launch line that passes the prompt bare fails the test that drives it. Without
  *    `--prompt` (the launcher's line while no model is set up) it says it waits, reads one line from its input
  *    (the prompt the artist types; printed as `fake opencode: prompt typed: <line>`), then says hello.
+ *  - *(halugraph AI, spec §13.17)* `opencode` started with `OPENCODE_CONFIG` naming a config with the `halugraph`
+ *    provider (what the workspace's launcher `/tmp/halugraph-ai/opencode` exports) talks to halugraph AI like OpenCode's
+ *    `@ai-sdk/google` does: it reads `provider.halugraph.options.baseURL` and the key behind `apiKey: "{file:<path>}"`
+ *    and POSTs `<baseURL>/models/<model>:streamGenerateContent?alt=sse` (`x-goog-api-key`, JSON; the model from
+ *    `--model halugraph/<model>`, else the config's) with
+ *    `{"contents":[{"role":"user","parts":[…]}],"generationConfig":{"maxOutputTokens":32000,"thinkingConfig":{"thinkingLevel":"high"}}}`
+ *    — `high`, so a test sees the broker set `medium`. One request ("step") for the first prompt (with the project's
+ *    `AGENTS.md`, as OpenCode reads it), one per `message` event (the message only), and two per `compile` event (after
+ *    `compile start`: `AGENTS.md` and `process/compile.md` each time, so a compile step costs more than the smallest
+ *    reservation; both answered → `compile done --failed`, the fake builds nothing). It prints
+ *    `fake opencode: halugraph AI said: <text>` or `fake opencode: halugraph AI refused: <message>` and appends
+ *    `{agent, ai: {step, status, text, reason?}}` to `$HLG_FAKE_AGENT_LOG` (`reason`: the error's ErrorInfo,
+ *    `cloud-ai-<code>`). A refusal stops what it was doing, like OpenCode: no `notify`, the compile stays started; a
+ *    refused first prompt sends no `hello` and waits for a typed line to send again. Statuses OpenCode retries (408,
+ *    429, ≥ 500) are retried up to 4 times. Its launch record carries `opencodeConfig` (the path) — only then.
  *
  * Plain JavaScript, no imports from the repo (it runs inside the terminal session's shell).
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, statSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync } from 'node:fs';
+import http from 'node:http';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -45,12 +61,20 @@ if (args[0] === '--version' || (agent === 'opencode' && args[0] === '-v')) {
 }
 
 function logLaunch(extra = {}) {
-  if (process.env.HLG_FAKE_AGENT_LOG) appendFileSync(process.env.HLG_FAKE_AGENT_LOG, JSON.stringify({ agent, args, cwd: process.cwd(), ...extra }) + '\n');
+  // (halugraph AI) the config OpenCode was started with, only when there is one (plain launch records stay as they were)
+  const config = process.env.OPENCODE_CONFIG ? { opencodeConfig: process.env.OPENCODE_CONFIG } : {};
+  if (process.env.HLG_FAKE_AGENT_LOG) appendFileSync(process.env.HLG_FAKE_AGENT_LOG, JSON.stringify({ agent, args, cwd: process.cwd(), ...config, ...extra }) + '\n');
 }
 
-/** *(OpenCode)* `opencode`'s command line, parsed like its yargs: `{ prompt, folder }` (undefined when absent). */
+/** *(halugraph AI)* One step's outcome, appended to the launch log (`{agent, ai: {step, status, text, reason?}}`). */
+function logAi(ai) {
+  if (process.env.HLG_FAKE_AGENT_LOG) appendFileSync(process.env.HLG_FAKE_AGENT_LOG, JSON.stringify({ agent, ai }) + '\n');
+}
+
+/** *(OpenCode)* `opencode`'s command line, parsed like its yargs: `{ prompt, folder, model }` (undefined when absent). */
 function parseOpenCode(argv) {
   let prompt;
+  let model;
   const positionals = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -63,11 +87,12 @@ function parseOpenCode(argv) {
     if (a.startsWith('-') && a !== '-') {
       const value = eq > 0 ? a.slice(eq + 1) : OPENCODE_VALUE_FLAGS.has(flag) ? (argv[++i] ?? '') : undefined;
       if (flag === '--prompt') prompt = value;
+      if (flag === '--model' || flag === '-m') model = value;
       continue;
     }
     positionals.push(a);
   }
-  return { prompt, folder: positionals[0] };
+  return { prompt, folder: positionals[0], model };
 }
 
 /** *(OpenCode)* One line the artist types into the tab (or a pipe gives); null: the input ended first. */
@@ -86,9 +111,141 @@ function readTypedLine() {
   });
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// (halugraph AI, spec §13.17) OpenCode with the workspace's halugraph AI provider
+// ---------------------------------------------------------------------------------------------------------
+
+/**
+ * The halugraph AI provider of `$OPENCODE_CONFIG` → `{url, key, model}` (`url` = `<baseURL>/models/<model>:…`), or
+ * `{problem}` when the config names it but it cannot be used (OpenCode's own error then), or null (no such config: the
+ * fake is OpenCode with your own AI).
+ */
+function halugraphAi(modelArg) {
+  const path = process.env.OPENCODE_CONFIG;
+  if (!path) return null;
+  let config;
+  try {
+    config = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null; // OpenCode reads a missing or broken OPENCODE_CONFIG as empty: no halugraph provider
+  }
+  const provider = config?.provider?.halugraph;
+  if (!provider || typeof provider !== 'object') return null;
+  const baseURL = String(provider.options?.baseURL ?? '').replace(/\/+$/, '');
+  const ref = /^\{file:(.+)\}$/.exec(String(provider.options?.apiKey ?? ''));
+  const fromArg = typeof modelArg === 'string' && modelArg.startsWith('halugraph/') ? modelArg.slice('halugraph/'.length) : undefined;
+  const fromConfig = typeof config.model === 'string' && config.model.startsWith('halugraph/') ? config.model.slice('halugraph/'.length) : undefined;
+  const model = fromArg ?? fromConfig ?? Object.keys(provider.models ?? {})[0];
+  if (!baseURL.startsWith('http://') || !model) return { problem: `the halugraph provider in ${path} has no baseURL or model` };
+  if (!ref) return { problem: `the halugraph provider in ${path} has no {file:} key` };
+  let key;
+  try {
+    key = readFileSync(ref[1], 'utf8').trim();
+  } catch (e) {
+    return { problem: `bad file reference: ${ref[1]} (${e.code ?? e.message})` }; // what OpenCode says
+  }
+  return { url: `${baseURL}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, key, model };
+}
+
+/** A file of the project as OpenCode's read tool gives it to the model ('' when missing). */
+function projectFile(name) {
+  try {
+    return `<file path="${name}">\n${readFileSync(name, 'utf8')}\n</file>`;
+  } catch {
+    return '';
+  }
+}
+
+/** One POST → `{status, body, retryAfter}`; `status` 0 when nothing answered (`body` = the error). */
+function post(url, key, body) {
+  return new Promise((done) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request(url, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, 'x-goog-api-key': key, 'user-agent': 'fake-opencode (ai-sdk/google)' }, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => done({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), retryAfter: Number(res.headers['retry-after']) }));
+      res.on('error', (e) => done({ status: 0, body: e.message }));
+    });
+    req.setTimeout(120_000, () => req.destroy(new Error('no answer within 120 s')));
+    req.on('error', (e) => done({ status: 0, body: e.message }));
+    req.end(data);
+  });
+}
+
+/** The text of an SSE answer: every `data:` event's candidate parts, thoughts left out. */
+function sseText(raw) {
+  let text = '';
+  for (const event of raw.split(/\r?\n\r?\n/)) {
+    const data = event
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => l.slice(5).replace(/^ /, ''))
+      .join('\n');
+    if (!data) continue;
+    try {
+      for (const part of JSON.parse(data)?.candidates?.[0]?.content?.parts ?? []) if (!part.thought && typeof part.text === 'string') text += part.text;
+    } catch {
+      // not JSON: skipped, as the AI SDK does
+    }
+  }
+  return text.trim();
+}
+
+/** Google's error JSON → `{text, reason}` (`reason`: the ErrorInfo's, e.g. `cloud-ai-budget-user`). */
+function errorOf(raw) {
+  try {
+    const e = JSON.parse(raw)?.error;
+    const info = (e?.details ?? []).find((d) => typeof d?.reason === 'string');
+    return { text: typeof e?.message === 'string' ? e.message : raw.slice(0, 300), ...(info ? { reason: info.reason } : {}) };
+  } catch {
+    return { text: raw.slice(0, 300) };
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * One step: the request OpenCode would send for `parts` (texts) → true when answered. Prints what halugraph AI said or
+ * why it refused, logs `{ai: {step, status, text, reason?}}`. Retries what OpenCode retries (408, 429, ≥ 500; at most 4).
+ */
+async function aiStep(ai, step, parts) {
+  if (ai.problem) {
+    console.log(`fake ${agent}: halugraph AI failed: ${ai.problem}`);
+    logAi({ step, status: 0, text: ai.problem });
+    return false;
+  }
+  const body = {
+    contents: [{ role: 'user', parts: parts.filter((t) => t !== '').map((text) => ({ text })) }],
+    generationConfig: { maxOutputTokens: 32000, thinkingConfig: { thinkingLevel: 'high' } },
+  };
+  for (let attempt = 0; ; attempt++) {
+    const r = await post(ai.url, ai.key, body);
+    if (r.status >= 200 && r.status < 300) {
+      const text = sseText(r.body);
+      console.log(`fake ${agent}: halugraph AI said: ${text}`);
+      logAi({ step, status: r.status, text });
+      return true;
+    }
+    const retried = r.status === 0 || r.status === 408 || r.status === 429 || r.status >= 500;
+    const { text, reason } = r.status === 0 ? { text: r.body } : errorOf(r.body);
+    if (retried && attempt < 4) {
+      console.log(`fake ${agent}: halugraph AI answered ${r.status}, retrying: ${text}`);
+      await sleep(Math.min(Number.isFinite(r.retryAfter) ? r.retryAfter * 1000 : 1000, 2000));
+      continue;
+    }
+    console.log(`fake ${agent}: halugraph AI refused: ${text}`);
+    logAi({ step, status: r.status, text, ...(reason ? { reason } : {}) });
+    return false;
+  }
+}
+
 let typedPrompt = false;
+let firstPrompt;
+let ai = null;
 if (agent === 'opencode') {
-  const { prompt, folder } = parseOpenCode(args);
+  const { prompt, folder, model } = parseOpenCode(args);
+  firstPrompt = prompt;
+  ai = halugraphAi(model);
   if (folder !== undefined) {
     const dir = resolve(process.cwd(), folder);
     let isDir = false;
@@ -121,6 +278,19 @@ if (typedPrompt) {
     process.exit(1);
   }
   console.log(`fake ${agent}: prompt typed: ${line.trim()}`);
+  firstPrompt = line.trim();
+}
+
+if (ai) {
+  // (halugraph AI) the first prompt goes to the model first (it then tells OpenCode to say hello); refused → OpenCode
+  // waits for the artist: each typed line is sent again, until one is answered
+  let answered = await aiStep(ai, 'start', [projectFile('AGENTS.md'), firstPrompt ?? '']);
+  while (!answered) {
+    console.log(`fake ${agent}: type a line to send it again`);
+    const line = await readTypedLine();
+    if (line === null) process.exit(0);
+    answered = await aiStep(ai, 'start', [projectFile('AGENTS.md'), line.trim()]);
+  }
 }
 
 /** Run the project's client; returns {code, json}. */
@@ -169,8 +339,22 @@ for (let failures = 0; failures < 20; ) {
   }
   if (event.type === 'message') {
     console.log(`fake ${agent}: message: ${event.text}`);
+    // (halugraph AI) one step per message; a refusal ends the turn (no notify)
+    if (ai && !(await aiStep(ai, 'message', [event.text ?? '']))) continue;
     client('notify', `fake ${agent} got: ${event.text}`, '--level', 'success');
   }
+  if (ai && event.type === 'compile' && typeof event.compileId === 'string') {
+    // (halugraph AI) a compile: started, then two steps (each with the manual it follows); both answered → failed (the
+    // fake builds nothing); a refusal leaves it started, as OpenCode stopped by halugraph AI does
+    const id = event.compileId;
+    console.log(`fake ${agent}: compile ${id}`);
+    client('compile', 'start', id);
+    const manual = [projectFile('AGENTS.md'), projectFile(join('process', 'compile.md'))];
+    if (!(await aiStep(ai, 'compile-plan', [...manual, `Compile ${id}: plan.`]))) continue;
+    if (!(await aiStep(ai, 'compile-build', [...manual, `Compile ${id}: build.`]))) continue;
+    client('compile', 'done', id, '--failed', '--summary', 'fake opencode builds nothing');
+  }
+  if (ai && event.type === 'cancel') console.log(`fake ${agent}: cancel ${event.compileId ?? ''}`.trim());
 }
 console.log(`fake ${agent}: giving up after repeated failures`);
 process.exit(1);

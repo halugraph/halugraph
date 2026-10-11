@@ -27,11 +27,12 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { diskRefusal, usageLevel } from '../../shared/cloudNames';
+import { isAiModel } from '../../shared/halugraphAi';
 import { AlreadyRunningError, StartupError, startServer, type HostedStartOptions, type RunningServer, type StartOptions } from '../../server/server';
 import type { SupervisorDiskState } from '../contracts';
 import { readAgentFilesRecord, removeAgentFilesRecord } from './agentFiles';
 import { asDiskState, asStartOptions, MAX_DISK_STATE_BYTES, TERMINAL_TOKEN_RE } from './protocol';
-import type { ProjectServerSpec } from './runner';
+import type { ProjectServerAi, ProjectServerSpec } from './runner';
 
 /** *(agent compiles)* The gate's refusal: `HostedStartOptions.agentCompileGate`'s answer (spec §5.6, §13.5). */
 export type AgentCompileRefusal = { status: 507; error: string; hint: string };
@@ -126,6 +127,18 @@ export function createAgentCompileGate(o: AgentCompileGateOptions): () => Promis
   };
 }
 
+const isSpecPath = (f: unknown): f is string => typeof f === 'string' && path.isAbsolute(f) && f.length <= 4096 && !f.includes('\0');
+
+/** *(halugraph AI, spec §13.17 Start options)* The spec's `ai` → a fresh object with only its three fields, or the problem. */
+function asProjectServerAi(v: unknown): ProjectServerAi | string {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return 'ai must be an object';
+  const a = v as Record<string, unknown>;
+  if (!isAiModel(a.model)) return 'ai.model must be a Gemini model id';
+  if (!isSpecPath(a.opencodeConfig)) return 'ai.opencodeConfig must be an absolute path';
+  if (!isSpecPath(a.launcher)) return 'ai.launcher must be an absolute path';
+  return { model: a.model, opencodeConfig: a.opencodeConfig, launcher: a.launcher };
+}
+
 /** Validate a spec file's JSON; a string is the problem. */
 export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return 'the spec is not a JSON object';
@@ -133,15 +146,23 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
   if (typeof s.root !== 'string' || !path.isAbsolute(s.root)) return 'root must be an absolute path';
   const hosted = s.hosted as { project?: unknown } | undefined;
   const slug = typeof hosted?.project === 'string' ? hosted.project : '';
-  const checked = asStartOptions(s, slug);
+  // (halugraph AI) the spec's `ai` is the files of this start, not the start options' `ai`: checked below
+  const { ai: _ai, ...options } = s;
+  void _ai;
+  const checked = asStartOptions(options, slug);
   if (!checked.ok) return checked.error;
   const { hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox, push } = checked.value;
   const out: ProjectServerSpec = { root: s.root, hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox };
   if (push !== undefined) out.push = push;
   if (s.diskStateFile !== undefined) {
     const f = s.diskStateFile;
-    if (typeof f !== 'string' || !path.isAbsolute(f) || f.length > 4096 || f.includes('\0')) return 'diskStateFile must be an absolute path';
+    if (!isSpecPath(f)) return 'diskStateFile must be an absolute path';
     out.diskStateFile = f;
+  }
+  if (s.ai !== undefined) {
+    const ai = asProjectServerAi(s.ai);
+    if (typeof ai === 'string') return ai;
+    out.ai = ai;
   }
   return out;
 }
@@ -154,6 +175,8 @@ export function hostedStartOptions(spec: ProjectServerSpec, log: (line: string) 
   hosted.agentCompileGate = createAgentCompileGate({ stateFile: spec.diskStateFile, root: spec.root });
   // auth: password: Push runs in the workspace — the server serves remote / push / pull itself (spec §13.8)
   if (spec.push !== undefined) hosted.push = spec.push;
+  // (halugraph AI, spec §13.17) the launcher offers OpenCode with halugraph AI from these two files
+  if (spec.ai !== undefined) hosted.ai = { ...spec.ai };
   return {
     root: spec.root,
     host: '127.0.0.1',

@@ -200,6 +200,14 @@ describe('api client — URLs, methods, bodies', () => {
       url: '/api/agents/launch',
       body: { agent: 'codex', cols: 80, rows: 24 },
     },
+    // *(halugraph AI, spec §13.17)* OpenCode with halugraph AI: `ai` goes along as given
+    {
+      name: 'launchAgent halugraph AI',
+      call: (a) => a.launchAgent({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 }),
+      method: 'POST',
+      url: '/api/agents/launch',
+      body: { agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 },
+    },
     // ---- push, pull (M7, spec §13.8)
     { name: 'gitRemote', call: (a) => a.gitRemote(), method: 'GET', url: '/api/git/remote' },
     {

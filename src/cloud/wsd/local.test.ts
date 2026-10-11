@@ -21,6 +21,7 @@ import type { CommandFor } from '../workspace/runner';
 import { INERT_GITHUB } from '../config';
 import { childEnv, createLocalWsd, DEV_APP_KEY_ENV, WORKSPACE_ENV_PASSTHROUGH, type LocalWsd } from './local';
 import { WsdError } from './protocol';
+import { aiKeyOf } from '../aiKey';
 
 const POSIX = process.platform !== 'win32';
 const LINUX = process.platform === 'linux';
@@ -321,6 +322,43 @@ describe.skipIf(!POSIX)('createLocalWsd (cloud mode is Linux-only, spec §13)', 
     expect(r.outcome.ok).toBe(true);
     const [rec] = jobRecords();
     for (const k of Object.keys(fake)) expect(rec.env[k], k).toBeUndefined();
+  });
+
+  it('(halugraph AI, spec §13.17) each start makes run/<id>/ai/ (0700) for the in-process broker, and the supervisor writes its key next to it in ai-files/', async () => {
+    const w = await make();
+    const run = path.join(dir, 'data dir ä', 'run', '7');
+    // a link left in its place is replaced by a real folder, never followed
+    const outside = path.join(dir, 'outside');
+    await fsp.mkdir(outside, { mode: 0o755 });
+    await fsp.chmod(outside, 0o755);
+    await fsp.mkdir(run, { recursive: true });
+    await fsp.symlink(outside, path.join(run, 'ai'));
+    const ep = await w.ensureWorkspace(ensureReq());
+    expect(fs.lstatSync(path.join(run, 'ai')).isDirectory()).toBe(true);
+    expect(fs.lstatSync(path.join(run, 'ai')).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(outside).mode & 0o777).toBe(0o755);
+    // the supervisor got the socket folder: its forwarder runs and its key is the gateway's derivation of this start's key
+    expect(fs.readFileSync(path.join(run, 'ai-files', 'ai.key'), 'utf8')).toBe(`${aiKeyOf(ep.key)}\n`);
+    expect(fs.statSync(path.join(run, 'ai-files', 'ai.key')).mode & 0o777).toBe(0o600);
+    // a new start, a new key (the folder stays)
+    await w.stopWorkspace(7, 'test');
+    expect(fs.lstatSync(path.join(run, 'ai')).isDirectory()).toBe(true);
+    const again = await w.ensureWorkspace(ensureReq());
+    expect(fs.readFileSync(path.join(run, 'ai-files', 'ai.key'), 'utf8')).toBe(`${aiKeyOf(again.key)}\n`);
+  });
+
+  it.skipIf(!LINUX)('Linux: (halugraph AI) the supervisor gets --ai-listen 127.0.0.1:0 --ai-socket <run>/ai/gemini.sock --ai-dir <run>/ai-files; no Gemini, Google or dev variable of the gateway reaches it', async () => {
+    const w = await make({ env: { ...process.env, GEMINI_API_KEY: 'g-not-passed', GOOGLE_API_KEY: 'go-not-passed', GOOGLE_GENERATIVE_AI_API_KEY: 'gg-not-passed', GOOGLE_CLOUD_PROJECT: 'proj-not-passed', HALUGRAPH_DEV_GEMINI: 'dev-not-passed', HALUGRAPH_DEV_SESSION_KEY: 'secret-session-key' } });
+    await w.ensureWorkspace(ensureReq());
+    const run = path.join(dir, 'data dir ä', 'run', '7');
+    const [pid] = pidsMentioning(path.join(run, 'workspace.key'));
+    const argv = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+    const at = argv.indexOf('--ai-listen');
+    expect(at).toBeGreaterThan(0);
+    expect(argv.slice(at, at + 6)).toEqual(['--ai-listen', '127.0.0.1:0', '--ai-socket', path.join(run, 'ai', 'gemini.sock'), '--ai-dir', path.join(run, 'ai-files')]);
+    const environ = fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+    expect(environ.filter((e) => /GEMINI|^GOOGLE_|^HALUGRAPH_DEV_/.test(e))).toEqual([]);
+    expect(environ.join('\n')).not.toMatch(/not-passed|secret-session-key/);
   });
 
   it('stopWorkspace ends the supervisor and removes its key; the next start has a new key', async () => {

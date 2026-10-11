@@ -13,8 +13,18 @@
  * agent files that differ from halugraph's own carries `agentFiles` in `GET /api/agents/available`
  * (`parseAgentFiles`); the launcher then replaces "It is your project, so choose …" with `agentFilesNote` and offers
  * **Hide this note**. A note, never a guard. Locally the field is ignored (the launcher checks `useHostedPage()`).
+ *
+ * *(halugraph AI, spec §13.17 The launcher)* On a hosted page whose OpenCode entry carries `halugraphAi` and whose
+ * gateway says `me.ai` (`halugraphAiOffered`), OpenCode gets a sub-choice "Model for OpenCode": **halugraph AI** or
+ * **Your own AI** (`AiChoice`; preselected by `aiPreselection`, remembered per project at Start under
+ * `halugraph.launcher.ai.v1`, `loadAiChoice` / `saveAiChoice`). One-click starts go through `opencodeQuickChoice`: they
+ * start halugraph AI only when it is the remembered choice and offered now (the card's note was seen first). `aiStoppedOf` says when halugraph AI
+ * stopped a running OpenCode. The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
+ * from `src/shared/halugraphAi.ts`. "halugraph AI" is always written with a lower-case "halugraph".
  */
 import type { AgentFilesInfo } from '../../shared/api';
+import type { CloudAiInfo, CloudMeResponse } from '../../shared/cloudApi';
+import { HALUGRAPH_AI, formatUsd, geminiDisplayName, isAiModel } from '../../shared/halugraphAi';
 import { escapeSitePath } from '../../shared/sitePaths';
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
 import { AGENT_FILES_LIMITS, asAgentFilesInfo } from '../../shared/zipRules';
@@ -178,6 +188,10 @@ export function parseAgentsAvailable(body: unknown): AgentCliInfo[] {
     if (typeof r.outdated === 'boolean') info.outdated = r.outdated;
     if (typeof r.hint === 'string') info.hint = r.hint;
     if (typeof r.firstPrompt === 'boolean') info.firstPrompt = r.firstPrompt;
+    // *(halugraph AI)* the capability (the model alone, a Gemini model name) and the model / sign-in hint
+    const ai = r.halugraphAi;
+    if (typeof ai === 'object' && ai !== null && !Array.isArray(ai) && isAiModel((ai as { model?: unknown }).model)) info.halugraphAi = { model: (ai as { model: string }).model };
+    if (typeof r.modelHint === 'string') info.modelHint = r.modelHint;
     byId.set(r.id, info);
   }
   return AGENT_CLIS.flatMap((id) => {
@@ -200,12 +214,14 @@ export function offeredChoices(agents: readonly AgentCliInfo[] | null, loaded: b
 /**
  * The option selected before the user picks one: Manual when terminals are off; else the remembered
  * choice (a remembered CLI that is missing now shows its install hint; *(OpenCode)* one the server does not
- * list at all — an older server — is not offered and falls back); else the first ready CLI (Claude Code, then
+ * list at all — an older server — is not offered and falls back); *(halugraph AI)* else OpenCode when halugraph AI
+ * is offered (hosted; the first start is always from the card); else the first ready CLI (Claude Code, then
  * Codex, then OpenCode); else Claude Code (with its install hint once the check is done).
  */
-export function autoChoice(remembered: LauncherChoice | null, agents: readonly AgentCliInfo[] | null, terminalsAvailable: boolean): LauncherChoice {
+export function autoChoice(remembered: LauncherChoice | null, agents: readonly AgentCliInfo[] | null, terminalsAvailable: boolean, halugraphAiOffered = false): LauncherChoice {
   if (!terminalsAvailable) return 'manual';
   if (remembered && offeredChoices(agents, agents !== null).includes(remembered)) return remembered;
+  if (halugraphAiOffered) return 'opencode';
   const ready = AGENT_CLIS.find((id) => cliStatus(agents?.find((a) => a.id === id), false) === 'ready');
   return ready ?? 'claude';
 }
@@ -283,6 +299,165 @@ export function saveChoice(root: string | undefined, choice: LauncherChoice, sto
 }
 
 // ---------------------------------------------------------------------------
+// *(halugraph AI, spec §13.17 The launcher)* OpenCode with halugraph AI — hosted pages only
+// ---------------------------------------------------------------------------
+
+/** The model OpenCode starts with: halugraph AI (the workspace's launcher) or the artist's own. */
+export type AiChoice = 'halugraph' | 'own';
+
+export const HALUGRAPH_AI_LABEL = HALUGRAPH_AI;
+export const OWN_AI_LABEL = 'Your own AI';
+/** The sub-choice's own radiogroup, below the agents. */
+export const AI_SUBCHOICE_LABEL = 'Model for OpenCode';
+/** One-click start with nothing remembered while halugraph AI is offered (the first start is from the card). */
+export const HALUGRAPH_AI_CHOOSE_FIRST = 'Choose halugraph AI or your own AI for OpenCode in the Agent panel first.';
+/** One-click start of a remembered halugraph AI that is not offered now. */
+export const HALUGRAPH_AI_NOT_OFFERED = 'halugraph AI is not available right now — choose in the Agent panel.';
+/** Hosted, `me.ai` present, but this project server has no halugraph AI (started before `ai:`). */
+export const HALUGRAPH_AI_RESTART_HINT = 'halugraph AI: restart your workspace to get it';
+/** The toast's title and the notice's lead when halugraph AI stopped OpenCode. */
+export const AI_STOPPED_TITLE = 'OpenCode stopped';
+/** The notice after **Use your own AI**. */
+export const AI_SWITCHED_TEXT = 'Compile again once your own AI is connected.';
+/** The status bar's OpenCode entry when one click would start halugraph AI. */
+export const HALUGRAPH_AI_STATUS_LABEL = `OpenCode (${HALUGRAPH_AI})`;
+
+/** The site the page runs on ("halugraph.com"), named by halugraph AI's texts: the page's own host, never the workspace's word. */
+export function halugraphAiSite(): string {
+  return typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'halugraph.com';
+}
+
+/**
+ * The note under Start and in the progress while halugraph AI is chosen (`**…**` renders bold): the model, who
+ * pays, the budget, and what goes where. `site` is the page's host ("halugraph.com"), `budgetMicroUsd` this user's.
+ */
+export function HALUGRAPH_AI_NOTE(site: string, model: string, budgetMicroUsd: number): string {
+  return (
+    `**${HALUGRAPH_AI}** is ${geminiDisplayName(model)} on Google's Gemini API, paid for by ${site}: up to ${formatUsd(budgetMicroUsd)} a day for you, reset at 00:00 UTC. ` +
+    `Everything OpenCode works with — your messages, the files it reads, the output of its commands — goes through ${site} to Google, which keeps it for a limited time to detect abuse and does not use it to improve its products. ` +
+    `${site} records how much you used, not what you sent.`
+  );
+}
+
+/** The halugraph AI option's second line: "Gemini 3.8 Flash from halugraph.com · today $0.42 of $5.00". */
+export function HALUGRAPH_AI_SECONDARY(site: string, model: string, usedMicroUsd: number, budgetMicroUsd: number): string {
+  return `${geminiDisplayName(model)} from ${site} · today ${formatUsd(usedMicroUsd)} of ${formatUsd(budgetMicroUsd)}`;
+}
+
+/** The card's one line when the remembered halugraph AI is not offered now: why, when known. */
+export function halugraphAiUnavailable(reason?: string): string {
+  return reason ? `${HALUGRAPH_AI} is not available right now: ${reason}` : `${HALUGRAPH_AI} is not available right now.`;
+}
+
+/** The OpenCode entry's halugraph AI capability (`AgentCliInfo.halugraphAi`), or null. */
+export function halugraphAiOf(agents: readonly AgentCliInfo[] | null | undefined): { model: string } | null {
+  return agents?.find((a) => a.id === 'opencode')?.halugraphAi ?? null;
+}
+
+/**
+ * Is halugraph AI offered? The OpenCode entry has `halugraphAi` (this project server can start it), the
+ * gateway's `me` carries `ai` (this user has a budget), and the page is hosted — all three. A problem does not take
+ * the offer away (Start is off for it, the card says why).
+ */
+export function halugraphAiOffered(agents: readonly AgentCliInfo[] | null | undefined, me: Pick<CloudMeResponse, 'ai'> | null | undefined, hosted: boolean): boolean {
+  return hosted && !!me?.ai && halugraphAiOf(agents) !== null;
+}
+
+/**
+ * The sub-choice shown before the user picks: none while halugraph AI is not offered; else the
+ * remembered one; else halugraph AI when OpenCode has no model of its own (`firstPrompt === false`); else own.
+ */
+export function aiPreselection(remembered: AiChoice | null, offered: boolean, opencode: AgentCliInfo | undefined): AiChoice | null {
+  if (!offered) return null;
+  if (remembered) return remembered;
+  return opencode?.firstPrompt === false ? 'halugraph' : 'own';
+}
+
+export type OpencodeQuickChoice = { start: AiChoice } | { blocked: string };
+
+/**
+ * What one click (Welcome, tutorial "Do it for me", the status bar) does for OpenCode: halugraph
+ * AI only when it is the remembered choice, offered now, and without a problem; nothing remembered while it is
+ * offered → choose in the card first (its note must have been seen); a remembered halugraph AI that is not offered → say so.
+ */
+export function opencodeQuickChoice(o: { offered: boolean; remembered: AiChoice | null; problem?: string }): OpencodeQuickChoice {
+  if (!o.offered) return o.remembered === 'halugraph' ? { blocked: HALUGRAPH_AI_NOT_OFFERED } : { start: 'own' };
+  if (o.remembered === null) return { blocked: HALUGRAPH_AI_CHOOSE_FIRST };
+  if (o.remembered === 'halugraph') return o.problem ? { blocked: o.problem } : { start: 'halugraph' };
+  return { start: 'own' };
+}
+
+/** localStorage key of the remembered sub-choice: `[root, 'halugraph' | 'own']` pairs (saved at Start). */
+export const AI_CHOICE_KEY = 'halugraph.launcher.ai.v1';
+
+const isAiChoice = (v: unknown): v is AiChoice => v === 'halugraph' || v === 'own';
+
+/** `[root, choice]` pairs of the sub-choice, least recently chosen first. */
+function readAiEntries(storage: StorageLike | null): [string, AiChoice][] {
+  if (!storage) return [];
+  try {
+    const parsed: unknown = JSON.parse(storage.getItem(scopedKey(AI_CHOICE_KEY)) ?? 'null');
+    const projects = typeof parsed === 'object' && parsed !== null ? (parsed as { projects?: unknown }).projects : undefined;
+    if (!Array.isArray(projects)) return [];
+    return (projects as unknown[]).filter((e): e is [string, AiChoice] => Array.isArray(e) && e.length === 2 && typeof e[0] === 'string' && isAiChoice(e[1]));
+  } catch {
+    return [];
+  }
+}
+
+export function loadAiChoice(root: string | undefined, storage: StorageLike | null = defaultStorage()): AiChoice | null {
+  if (root === undefined) return null;
+  const hit = readAiEntries(storage).find(([r]) => r === root);
+  return hit ? hit[1] : null;
+}
+
+/** Remember the sub-choice of a project (at Start); at most {@link CHOICE_LIMIT} projects, the least recent forgotten. */
+export function saveAiChoice(root: string | undefined, choice: AiChoice, storage: StorageLike | null = defaultStorage()): void {
+  if (root === undefined || !storage) return;
+  const entries = readAiEntries(storage).filter(([r]) => r !== root);
+  entries.push([root, choice]);
+  try {
+    storage.setItem(scopedKey(AI_CHOICE_KEY), JSON.stringify({ projects: entries.slice(-CHOICE_LIMIT) }));
+  } catch {
+    // storage full or blocked: the choice just isn't remembered
+  }
+}
+
+/** What halugraph AI's refusal stopped: the key of what was shown, the code and text, the terminal it stopped. */
+export interface AiStopped {
+  /** `problem:<code>` or `error:<at>` — shown (and dismissed) once. */
+  key: string;
+  code: string;
+  text: string;
+  terminalId: string;
+}
+
+/** What the user dismissed: the newest `lastError.at` and the problem code (cleared once the problem is gone). */
+export interface AiStoppedDismissed {
+  errorAt: string | null;
+  problem: string | null;
+}
+
+/**
+ * Did halugraph AI stop the OpenCode that runs with it? Only while a halugraph AI terminal runs
+ * (the newest one counts): `me.ai.problem` (unless that problem was dismissed), else a `lastError` newer than that
+ * terminal's start and than the last dismissed one. Times are compared as instants; one that does not parse never
+ * shows.
+ */
+export function aiStoppedOf(ai: CloudAiInfo | null | undefined, terminals: readonly TerminalInfo[] | undefined, dismissed: AiStoppedDismissed): AiStopped | null {
+  if (!ai) return null;
+  const terminal = agentTerminals(terminals, 'opencode').find((t) => t.running && t.ai === 'halugraph');
+  if (!terminal) return null;
+  if (ai.problem && dismissed.problem !== ai.problem.code) return { key: `problem:${ai.problem.code}`, code: ai.problem.code, text: ai.problem.text, terminalId: terminal.id };
+  const e = ai.lastError;
+  if (!e) return null;
+  const at = Date.parse(e.at);
+  if (!(at > Date.parse(terminal.createdAt))) return null;
+  if (dismissed.errorAt !== null && !(at > Date.parse(dismissed.errorAt))) return null;
+  return { key: `error:${e.at}`, code: e.code, text: e.text, terminalId: terminal.id };
+}
+
+// ---------------------------------------------------------------------------
 // Terminals of agents, and the phase of a launch
 // ---------------------------------------------------------------------------
 
@@ -295,6 +470,11 @@ export function agentTerminals(terminals: readonly TerminalInfo[] | undefined, a
 /** A launch the user started from this browser tab. */
 export interface LaunchPending {
   agent: AgentCli;
+  /**
+   * *(halugraph AI)* OpenCode started with halugraph AI: Try again starts it the same way, and the progress shows
+   * `HALUGRAPH_AI_NOTE` (never `OPENCODE_TYPE_PROMPT` / `OPENCODE_MODEL_NOTE`: the launcher brings the model).
+   */
+  ai?: 'halugraph';
   /** ms (browser clock). */
   startedAt: number;
   /** Terminal ids that existed before the launch (so the new one can be told apart). */

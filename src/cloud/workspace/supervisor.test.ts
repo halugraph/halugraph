@@ -18,8 +18,11 @@ import { WORKSPACE_KEY_HEADER } from './protocol';
 import { startAnonymousGitServer, type AnonymousGitServer } from '../testing/fakeGitHttp';
 import { descendantProcesses } from '../testing/harness';
 import { ProjectDirs } from './projects';
-import { BUNDLE_TMP_DIR, diskFolderName, parseSupervisorArgs, readKeyFile, saveBody, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
+import { BUNDLE_TMP_DIR, diskFolderName, parseSupervisorArgs, readKeyFile, runSupervisor, saveBody, startSupervisor, type RunningSupervisor, type SupervisorOptions } from './supervisor';
 import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
+import { AI_DIR_IN_CONTAINER, AI_FORWARD_PORT, AI_SOCKET_IN_CONTAINER, aiErrorBody } from '../../shared/halugraphAi';
+import { aiKeyOf } from '../aiKey';
+import { aiOpencodeConfig, aiOpencodeLauncher } from './aiOpencode';
 
 const POSIX = process.platform !== 'win32';
 const KEY = 'k'.repeat(43);
@@ -205,13 +208,44 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
   describe('flags', () => {
     it('parses every flag and refuses unknown ones', () => {
       const a = parseSupervisorArgs(['--listen', '127.0.0.1:0', '--key-file', '/k', '--home', '/h', '--max-running-projects', '2', '--user-id', '7', '--login', 'Abc', '--name', 'N', '--no-skel', '--exit-with-stdin'], {});
-      expect(a).toEqual({ listen: { host: '127.0.0.1', port: 0 }, keyFile: '/k', home: path.resolve('/h'), maxRunningProjects: 2, identity: { id: 7, login: 'abc', name: 'N' }, skelDir: null, exitWithStdin: true });
+      // (halugraph AI) the --ai-* defaults are Docker's: wsd's command line stays as it is
+      const ai = { listen: { host: '127.0.0.1', port: 7078 }, socketPath: '/run/halugraph/ai/gemini.sock', dir: '/tmp/halugraph-ai' };
+      expect(a).toEqual({ listen: { host: '127.0.0.1', port: 0 }, keyFile: '/k', home: path.resolve('/h'), maxRunningProjects: 2, identity: { id: 7, login: 'abc', name: 'N' }, skelDir: null, exitWithStdin: true, ai });
       expect(parseSupervisorArgs([], { HOME: '/x', HALUGRAPH_USER_ID: '9', HALUGRAPH_USER_LOGIN: 'z' })).toMatchObject({ listen: { host: '0.0.0.0', port: 7070 }, identity: { id: 9, login: 'z' }, home: path.resolve('/x') });
       expect(parseSupervisorArgs(['--bogus'], {})).toMatch(/unknown argument/);
       expect(parseSupervisorArgs(['--listen'], {})).toMatch(/needs a value/);
       expect(parseSupervisorArgs(['--listen', 'nope'], {})).toMatch(/--listen/);
       expect(parseSupervisorArgs(['--max-running-projects', '0'], {})).toMatch(/max-running/);
       expect(parseSupervisorArgs(['--user-id', 'x', '--login', 'a'], {})).toMatch(/user-id/);
+    });
+    it('(halugraph AI, spec §13.17 The supervisor) --ai-listen (loopback only), --ai-socket and --ai-dir (absolute)', () => {
+      expect(AI_FORWARD_PORT).toBe(7078);
+      expect(parseSupervisorArgs([], {})).toMatchObject({ ai: { listen: { host: '127.0.0.1', port: AI_FORWARD_PORT }, socketPath: AI_SOCKET_IN_CONTAINER, dir: AI_DIR_IN_CONTAINER } });
+      // the process backend's flags (src/cloud/wsd/local.ts)
+      const dev = parseSupervisorArgs(['--ai-listen', '127.0.0.1:0', '--ai-socket', '/data dir/run/7/ai/gemini.sock', '--ai-dir', '/data dir/run/7/ai-files'], {});
+      expect(dev).toMatchObject({ ai: { listen: { host: '127.0.0.1', port: 0 }, socketPath: '/data dir/run/7/ai/gemini.sock', dir: '/data dir/run/7/ai-files' } });
+      expect(parseSupervisorArgs(['--ai-listen', '[::1]:7078'], {})).toMatchObject({ ai: { listen: { host: '::1', port: 7078 } } });
+      expect(parseSupervisorArgs(['--ai-listen', '127.0.0.2:7078'], {})).toMatchObject({ ai: { listen: { host: '127.0.0.2', port: 7078 } } });
+      for (const bad of ['0.0.0.0:7078', '[::]:7078', '10.0.0.1:7078', 'localhost:7078', '172.17.0.2:7078', 'nope', '127.0.0.1']) {
+        expect(parseSupervisorArgs(['--ai-listen', bad], {}), bad).toMatch(/--ai-listen/);
+      }
+      for (const [flag, bad] of [['--ai-socket', 'gemini.sock'], ['--ai-socket', './ai/gemini.sock'], ['--ai-dir', 'halugraph-ai'], ['--ai-dir', '']] as const) {
+        expect(parseSupervisorArgs([flag, bad], {}), `${flag} ${bad}`).toMatch(new RegExp(flag));
+      }
+      expect(parseSupervisorArgs(['--ai-dir'], {})).toMatch(/needs a value/);
+    });
+    it('(halugraph AI) a forwarder on another address than loopback is a usage error: exit 2, nothing started', async () => {
+      const err: string[] = [];
+      const spy = vi.spyOn(process.stderr, 'write').mockImplementation((s: string | Uint8Array) => {
+        err.push(String(s));
+        return true;
+      });
+      try {
+        expect(await runSupervisor(['--ai-listen', '0.0.0.0:7078'])).toBe(2);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(err.join('')).toMatch(/--ai-listen/);
     });
     it('--public-host: the host of a password user\'s user.email at the first start (auth: password)', () => {
       expect(parseSupervisorArgs(['--public-host', 'Halugraph.COM.'], {})).toMatchObject({ publicHost: 'halugraph.com' });
@@ -1461,6 +1495,284 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       await sup!.close();
       sup = null;
       expect(fs.readdirSync(root)).toEqual([]);
+    });
+  });
+
+  describe('(halugraph AI, spec §13.17) the forwarder and the OpenCode files', () => {
+    const AI_START = { model: 'gemini-3.8-flash', thinking: 'medium', contextTokens: 1048576, maxOutputTokens: 32000, price: { input: 0.75, output: 3.75, cachedInput: 0.075 } } as const;
+    const socketDir = () => path.join(dir, 'run', 'ai');
+    const aiDir = () => path.join(dir, 'tmp', 'halugraph-ai');
+    const aiOptions = (over: Partial<NonNullable<SupervisorOptions['ai']>> = {}): NonNullable<SupervisorOptions['ai']> => ({ listen: { host: '127.0.0.1', port: 0 }, socketPath: path.join(socketDir(), 'gemini.sock'), dir: aiDir(), ...over });
+    const mode = (f: string) => fs.lstatSync(f).mode & 0o777;
+    /** The run folder's ai/ (wsd makes it) and the folder /tmp is in the container. */
+    async function hostFolders(): Promise<void> {
+      await fsp.mkdir(socketDir(), { recursive: true });
+      await fsp.mkdir(path.dirname(aiDir()), { recursive: true });
+    }
+    const specOf = (root: string) => JSON.parse(fs.readFileSync(path.join(root, 'fake-spec.json'), 'utf8')) as Record<string, unknown>;
+    /** A POST through the forwarder, as OpenCode sends one. */
+    const throughForwarder = (port: number): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/v1beta/models/gemini-3.8-flash:generateContent', headers: { 'content-type': 'application/json', 'content-length': '2' }, agent: false }, (res) => {
+          const c: Buffer[] = [];
+          res.on('data', (d: Buffer) => c.push(d));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(c).toString('utf8') }));
+        });
+        req.on('error', reject);
+        req.end('{}');
+      });
+
+    it('with the socket folder, ai.key (0600, aiKeyOf(the workspace key)) is in place before the supervisor is ready, and the forwarder pipes to the socket', async () => {
+      await hostFolders();
+      // a slow write: start() (the ready line comes right after it) still finds the key in place
+      let wrote = 0;
+      await start({ ai: aiOptions(), aiWriteHooks: { beforeWrite: async () => void (wrote++, await new Promise((r) => setTimeout(r, 300))) } });
+      expect(wrote).toBe(1);
+      const keyFile = path.join(aiDir(), 'ai.key');
+      expect(fs.readFileSync(keyFile, 'utf8')).toBe(`${aiKeyOf(KEY)}\n`);
+      expect(mode(keyFile)).toBe(0o600);
+      expect(mode(aiDir())).toBe(0o700);
+      expect(fs.readdirSync(aiDir())).toEqual(['ai.key']);
+      // the workspace key itself is in no file of the folder
+      expect(fs.readFileSync(keyFile, 'utf8')).not.toContain(KEY);
+      const port = sup!.aiPort!;
+      expect(port).toBeGreaterThan(0);
+      // nobody listens on the socket yet: the forwarder's own 503
+      expect(await throughForwarder(port)).toEqual({ status: 503, body: aiErrorBody('unreachable') });
+      // the broker binds: the bytes reach it
+      const broker = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ path: req.url, key: req.headers['x-goog-api-key'] ?? null }));
+      });
+      await new Promise<void>((r) => broker.listen(path.join(socketDir(), 'gemini.sock'), () => r()));
+      try {
+        expect(await throughForwarder(port)).toEqual({ status: 200, body: JSON.stringify({ path: '/v1beta/models/gemini-3.8-flash:generateContent', key: null }) });
+      } finally {
+        broker.close();
+      }
+    });
+
+    it("an earlier run's files in the folder are removed first; the key is the new start's", async () => {
+      await hostFolders();
+      await fsp.mkdir(aiDir(), { mode: 0o755 });
+      for (const f of ['ai.key', 'opencode.json', 'opencode', 'ai.key.tmp', 'stray']) await fsp.writeFile(path.join(aiDir(), f), 'old');
+      await fsp.mkdir(path.join(aiDir(), 'sub'));
+      await start({ ai: aiOptions() });
+      expect(fs.readdirSync(aiDir())).toEqual(['ai.key']);
+      expect(fs.readFileSync(path.join(aiDir(), 'ai.key'), 'utf8')).toBe(`${aiKeyOf(KEY)}\n`);
+      expect(mode(aiDir())).toBe(0o700);
+    });
+
+    it('without the socket folder (an older wsd): no files, no forwarder, the supervisor starts; a start with ai gets none', async () => {
+      await fsp.mkdir(path.dirname(aiDir()), { recursive: true });
+      await start({ ai: aiOptions() });
+      expect(sup!.aiPort).toBeNull();
+      expect(fs.existsSync(aiDir())).toBe(false);
+      expect(logs.some((l) => /^supervisor: ai: no socket folder \(an older wsd, or one started before user halugraph-ai existed\)/.test(l))).toBe(true);
+      const root = await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      expect('ai' in specOf(root)).toBe(false);
+      expect(fs.existsSync(aiDir())).toBe(false);
+    });
+
+    it('a socket "folder" that is a link or a file counts as none', async () => {
+      await fsp.mkdir(path.dirname(aiDir()), { recursive: true });
+      const real = path.join(dir, 'elsewhere');
+      await fsp.mkdir(real);
+      await fsp.mkdir(path.dirname(socketDir()), { recursive: true });
+      await fsp.symlink(real, socketDir());
+      await start({ ai: aiOptions() });
+      expect(sup!.aiPort).toBeNull();
+      expect(fs.existsSync(aiDir())).toBe(false);
+    });
+
+    it('a pre-existing folder that is a link (or a file) → unavailable; the target is never touched', async () => {
+      await hostFolders();
+      const target = path.join(dir, 'target');
+      await fsp.mkdir(target);
+      await fsp.writeFile(path.join(target, 'ai.key'), 'theirs');
+      await fsp.writeFile(path.join(target, 'keep'), 'mine');
+      await fsp.chmod(target, 0o755);
+      await fsp.symlink(target, aiDir());
+      await start({ ai: aiOptions() });
+      expect(sup!.aiPort).toBeNull();
+      expect(fs.readlinkSync(aiDir())).toBe(target);
+      expect(fs.readdirSync(target).sort()).toEqual(['ai.key', 'keep']);
+      expect(fs.readFileSync(path.join(target, 'ai.key'), 'utf8')).toBe('theirs');
+      expect(mode(target)).toBe(0o755);
+      expect(logs.some((l) => /^supervisor: ai: .*halugraph AI is unavailable/.test(l))).toBe(true);
+      const root = await fakeProject('p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      expect('ai' in specOf(root)).toBe(false);
+      expect(fs.readdirSync(target).sort()).toEqual(['ai.key', 'keep']);
+      await sup!.close();
+      sup = null;
+      // a file in its place: the same
+      await fsp.rm(aiDir());
+      await fsp.writeFile(aiDir(), 'a file');
+      await start({ ai: aiOptions() });
+      expect(sup!.aiPort).toBeNull();
+      expect(fs.readFileSync(aiDir(), 'utf8')).toBe('a file');
+    });
+
+    it('a forwarder that cannot listen (the port taken) → unavailable, logged; the supervisor still starts', async () => {
+      await hostFolders();
+      const taken = net.createServer();
+      await new Promise<void>((r) => taken.listen(0, '127.0.0.1', r));
+      try {
+        const port = (taken.address() as net.AddressInfo).port;
+        await start({ ai: aiOptions({ listen: { host: '127.0.0.1', port } }) });
+        expect(sup!.aiPort).toBeNull();
+        expect(logs.some((l) => /^supervisor: ai: .*EADDRINUSE/.test(l))).toBe(true);
+        const root = await fakeProject('p1');
+        expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+        expect('ai' in specOf(root)).toBe(false);
+      } finally {
+        taken.close();
+      }
+    });
+
+    it('a project start with ai writes opencode.json (0600) and the launcher (0700); the project server gets their paths; without ai they are removed', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      const port = sup!.aiPort!;
+      const root = await fakeProject('p1');
+      const r = await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      const config = path.join(aiDir(), 'opencode.json');
+      const launcher = path.join(aiDir(), 'opencode');
+      expect(specOf(root).ai).toEqual({ model: 'gemini-3.8-flash', opencodeConfig: config, launcher });
+      expect(JSON.parse(fs.readFileSync(config, 'utf8'))).toEqual(
+        aiOpencodeConfig({ model: 'gemini-3.8-flash', baseUrl: `http://127.0.0.1:${port}/v1beta`, keyFile: path.join(aiDir(), 'ai.key'), thinking: 'medium', contextTokens: 1048576, maxOutputTokens: 32000, price: AI_START.price }),
+      );
+      expect(fs.readFileSync(launcher, 'utf8')).toBe(aiOpencodeLauncher({ configPath: config, model: 'gemini-3.8-flash', baseUrl: `http://127.0.0.1:${port}/v1beta`, keyFile: path.join(aiDir(), 'ai.key') }));
+      expect(mode(config)).toBe(0o600);
+      expect(mode(launcher)).toBe(0o700);
+      expect(fs.readdirSync(aiDir()).sort()).toEqual(['ai.key', 'opencode', 'opencode.json']);
+      // a start without ai: no field, the two files go (the key stays: the forwarder still runs)
+      const root2 = await fakeProject('p2');
+      expect((await call('POST', '/control/projects/p2/start', { json: START('p2') })).status).toBe(200);
+      expect('ai' in specOf(root2)).toBe(false);
+      expect(fs.readdirSync(aiDir())).toEqual(['ai.key']);
+      // the folder removed meanwhile (the workspace cleaned /tmp): a start without ai has nothing to remove, quietly;
+      // a start with ai makes it again (0700) with all three files
+      await fsp.rm(aiDir(), { recursive: true });
+      const root3 = await fakeProject('p3');
+      expect((await call('POST', '/control/projects/p3/start', { json: START('p3') })).status).toBe(200);
+      expect(logs.filter((l) => /^supervisor: ai: /.test(l))).toEqual([]);
+      expect(fs.existsSync(aiDir())).toBe(false);
+      await call('POST', '/control/projects/p3/stop');
+      expect((await call('POST', '/control/projects/p3/start', { json: { ...START('p3'), ai: AI_START } })).status).toBe(200);
+      expect(specOf(root3).ai).toEqual({ model: 'gemini-3.8-flash', opencodeConfig: config, launcher });
+      expect(fs.readdirSync(aiDir()).sort()).toEqual(['ai.key', 'opencode', 'opencode.json']);
+      expect(mode(aiDir())).toBe(0o700);
+      expect(fs.readFileSync(path.join(aiDir(), 'ai.key'), 'utf8')).toBe(`${aiKeyOf(KEY)}\n`);
+    });
+
+    it('the same options again → nothing rewritten (mtimes kept); another model → rewritten; a removed key file is put back', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      await fakeProject('p1');
+      const files = ['ai.key', 'opencode.json', 'opencode'].map((f) => path.join(aiDir(), f));
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      const past = new Date(Date.UTC(2020, 0, 1));
+      for (const f of files) fs.utimesSync(f, past, past);
+      expect((await call('POST', '/control/projects/p1/stop')).status).toBe(200);
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      for (const f of files) expect(fs.statSync(f).mtimeMs, f).toBe(past.getTime());
+      // another model: both files rewritten, the key stays as it is
+      expect((await call('POST', '/control/projects/p1/stop')).status).toBe(200);
+      const root = path.join(home, 'projects', 'p1');
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: { ...AI_START, model: 'gemini-3-pro-preview' } } })).status).toBe(200);
+      expect(fs.statSync(files[0]).mtimeMs).toBe(past.getTime());
+      expect(fs.statSync(files[1]).mtimeMs).not.toBe(past.getTime());
+      expect(fs.statSync(files[2]).mtimeMs).not.toBe(past.getTime());
+      expect(fs.readFileSync(files[2], 'utf8')).toContain("exec opencode --model 'halugraph/gemini-3-pro-preview' \"$@\"");
+      expect(specOf(root).ai).toMatchObject({ model: 'gemini-3-pro-preview' });
+      // a key file the workspace removed (or changed) comes back at the next start
+      await fsp.rm(files[0]);
+      expect((await call('POST', '/control/projects/p1/stop')).status).toBe(200);
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      expect(fs.readFileSync(files[0], 'utf8')).toBe(`${aiKeyOf(KEY)}\n`);
+      expect(mode(files[0])).toBe(0o600);
+    });
+
+    it('a launcher with the right text but another mode (0644: not executable) is rewritten 0700 at the next start', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      await fakeProject('p1');
+      const launcher = path.join(aiDir(), 'opencode');
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      fs.chmodSync(launcher, 0o644);
+      expect((await call('POST', '/control/projects/p1/stop')).status).toBe(200);
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      expect(mode(launcher)).toBe(0o700);
+    });
+
+    it('never writes through a link the workspace put at a file name (a link to elsewhere stays untouched, the file is made in its place)', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      await fakeProject('p1');
+      const victim = path.join(dir, 'victim');
+      await fsp.writeFile(victim, 'untouched');
+      for (const name of ['opencode.json', 'opencode', 'opencode.tmp', 'opencode.json.tmp']) await fsp.symlink(victim, path.join(aiDir(), name));
+      expect((await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai: AI_START } })).status).toBe(200);
+      expect(fs.readFileSync(victim, 'utf8')).toBe('untouched');
+      for (const name of ['opencode.json', 'opencode']) expect(fs.lstatSync(path.join(aiDir(), name)).isFile(), name).toBe(true);
+      expect(fs.readdirSync(aiDir()).sort()).toEqual(['ai.key', 'opencode', 'opencode.json']);
+    });
+
+    it('many starts with ai at once: every answer 200, the files whole, no temp file left', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions(), maxRunningProjects: 8 });
+      const slugs = ['a1', 'b1', 'c1', 'd1', 'e1', 'f1'];
+      for (const s of slugs) await fakeProject(s);
+      const answers = await Promise.all(slugs.map((s, i) => call('POST', `/control/projects/${s}/start`, { json: { ...START(s), ai: { ...AI_START, model: i % 2 ? 'gemini-3-pro-preview' : 'gemini-3.8-flash' } } })));
+      expect(answers.map((a) => a.status)).toEqual(slugs.map(() => 200));
+      expect(fs.readdirSync(aiDir()).sort()).toEqual(['ai.key', 'opencode', 'opencode.json']);
+      expect(() => JSON.parse(fs.readFileSync(path.join(aiDir(), 'opencode.json'), 'utf8'))).not.toThrow();
+    });
+
+    it('a bad ai in the start options → 400 bad-request; nothing is written, nothing starts', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      const root = await fakeProject('p1');
+      for (const ai of [{ ...AI_START, model: 'x' }, { ...AI_START, thinking: 'minimal' }, { ...AI_START, contextTokens: 1 }]) {
+        const r = await call('POST', '/control/projects/p1/start', { json: { ...START('p1'), ai } });
+        expect(r.status, JSON.stringify(ai)).toBe(400);
+        expect(r.json.code).toBe('bad-request');
+        expect(r.json.error).toMatch(/invalid start options: ai/);
+      }
+      expect(fs.existsSync(path.join(root, 'fake-spec.json'))).toBe(false);
+      expect(fs.readdirSync(aiDir())).toEqual(['ai.key']);
+    });
+
+    it('shutdown closes the forwarder', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      const port = sup!.aiPort!;
+      await sup!.close();
+      sup = null;
+      await expect(throughForwarder(port)).rejects.toThrow(/ECONNREFUSED/);
+    });
+
+    it('a listener that cannot open (the port taken) closes the forwarder it started', async () => {
+      await hostFolders();
+      const taken = http.createServer();
+      await new Promise<void>((r) => taken.listen(0, '127.0.0.1', r));
+      // a port that was free a moment ago, for the forwarder
+      const probe = net.createServer();
+      await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
+      const fwdPort = (probe.address() as net.AddressInfo).port;
+      await new Promise<void>((r) => probe.close(() => r()));
+      try {
+        const port = (taken.address() as net.AddressInfo).port;
+        await expect(start({ port, ai: aiOptions({ listen: { host: '127.0.0.1', port: fwdPort } }) })).rejects.toThrow(/EADDRINUSE/);
+        sup = null;
+        await expect(throughForwarder(fwdPort)).rejects.toThrow(/ECONNREFUSED/);
+      } finally {
+        taken.close();
+      }
     });
   });
 

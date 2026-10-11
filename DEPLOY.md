@@ -108,7 +108,8 @@ works** are live too: administrators pin published works to `https://halugraph.c
   (`net.ipv4.conf.all.accept_source_route = 0`, the default) and `docker.dns` must not be on its loopback (`doctor`
   checks both). halugraph's units:
   `halugraph-gateway.socket` / `.service` (user `halugraph`), `halugraph-wsd.service` (root), `halugraph-workspaces.service`,
-  `halugraph-ws.slice`; password mode adds the drop-ins in `deploy/ornio/auth-password/`.
+  `halugraph-ws.slice`; password mode adds the drop-ins in `deploy/ornio/auth-password/`; *(halugraph AI)*
+  `halugraph-ai.service` (user `halugraph-ai`) and `/etc/tmpfiles.d/halugraph.conf`, once the owner turns it on (below).
 * **Cloudflare (the owner):** DNS `halugraph.com` and the preview names proxied to ornio; a Cloudflare Origin CA
   certificate per vhost in `/etc/halugraph/tls/`; the origin check is either Authenticated Origin Pulls
   (`apache/halugraph.conf`) or Cloudflare's address ranges (`apache/halugraph-cf-ranges.conf`, the one ornio runs).
@@ -231,6 +232,37 @@ works** are live too: administrators pin published works to `https://halugraph.c
     retire and the owner's opt-out unpin at once; ACL and access changes unpin after 10 minutes. A rollback leaves
     `featured.json` and the profiles' artist fields as they are (an older gateway ignores them; the apex redirects
     again) — remove a `publishing.max_featured` line first.
+* **halugraph AI** *(spec §13.17; runbook "halugraph AI"; every root block needs the owner's approval; **release
+  first**: an older release refuses `ai:` and `ai_daily_usd`)*: Gemini for OpenCode in workspaces, paid by the owner,
+  through its own service `halugraph-ai.service` (user `halugraph-ai`). Not turned on yet.
+  * **Google (the owner):** a Gemini API key of the **paid** project. The owner stays on **Tier 1** (2026-10-11), which
+    pauses all of the billing account's projects at **$250 a month** and allows $10 per 10 minutes — so ornio's
+    `cloud.yaml` says `daily_usd_total: 8` (8 × 31 = $248; the code's default is 15) and `daily_usd_per_user: 5`.
+    Restrict the key to the Generative Language API and to **ornio's IPv6 address** (`ai.upstream_ip: ipv6`; first
+    `ip -6 route show default` — if it prints nothing, `ipv4` and ornio's IPv4 address, which workspaces share). A
+    monthly spend cap of at most $250, a daily request quota of 5 000 for the model, budget alerts at 50 / 90 / 100 % of
+    $248; AI Studio's "Logs and datasets" off for the project.
+  * **Host:** user and group `halugraph-ai` (`halugraph` a member, `halugraph-ai` not in group `halugraph`),
+    `/etc/tmpfiles.d/halugraph.conf`, the credential `/etc/halugraph/credentials/gemini-api-key` (root 0400; the key is
+    the owner's alone), the unit `halugraph-ai.service` (state in `/var/lib/halugraph-ai`, its control socket
+    `/run/halugraph-ai/control.sock`), `ai:` in `cloud.yaml`, then `doctor --no-probe`, the unit enabled and the gateway
+    restarted. Workspaces get halugraph AI at their next start. wsd's run folder is now 0751 and its `ws/` 0711 (every
+    release from this one on); once user `halugraph-ai` exists, each workspace's `ws/<n>/ai/` is
+    `halugraph-ai:<the workspace's gid> 0710` (only the broker and that workspace's user get in). The release's
+    `halugraph-wsd.service` (its comment names these modes) is installed with the broker's unit.
+  * **Off:** `daily_usd_per_user: 0` + `systemctl restart halugraph-ai` (users see "off"); for good: stop and disable
+    the unit, revoke the key at Google, shred the file.
+  * **Prices** (USD per 1M tokens, Google's paid Standard tier, https://ai.google.dev/gemini-api/docs/pricing, "Last
+    updated 2026-10-09 UTC"): the shipped entry is today's, $0.75 / $3.75 / $0.075 for `gemini-3.8-flash` from
+    2026-09-02. Google lists $1.50 / $7.50 / $0.15 from 2027-01-01: add that entry before then, or the meter counts
+    half the real cost. Any later change: an entry with its `model` and `from` (doctor fails without a price for today,
+    and warns when the newest entry is over a year old).
+  * **Rollback** to a release without halugraph AI: stop and disable `halugraph-ai.service`, remove `ai:` from
+    `cloud.yaml` and `ai_daily_usd` from `acl.yaml` first (`release.sh --rollback` refuses otherwise). `release.sh`
+    restarts `halugraph-ai.service` between wsd and the gateway where it is enabled, and notes an installed unit,
+    drop-in or tmpfiles snippet that differs from the release's.
+  * **Dependencies:** none new (Node's `https`); the Google endpoint `generativelanguage.googleapis.com:443` over IPv6
+    (or IPv4) from the broker; tests and `halugraph-cloud dev` use only a fake Gemini on loopback.
 * **The workspace image** `halugraph-workspace:<version>-<sha7>`, built on the host from `deploy/workspace/Dockerfile`
   with the pins of `versions.env`: Ubuntu 24.04 by digest, Node 22.23.3 (sha256-checked), Claude Code 2.1.287,
   Codex 0.160.0, OpenCode 1.18.34 (npm `opencode-ai`, a version of `OPENCODE_CHECKED_VERSIONS`: a newer one needs a

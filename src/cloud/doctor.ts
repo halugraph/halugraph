@@ -84,6 +84,36 @@
  *   `facts.publish = {domain, access, users, sites, bytes, quarantinedBytes, dataDirFreeBytes, dataDirFreeInodes,
  *   featured}` (*(featured)* the pins in `featured.json`: 0 without the file, null while it is damaged).
  *
+ * *(halugraph AI, spec §13.17 doctor)* Each skipped with "no ai: in cloud.yaml" while cloud.yaml has no `ai:`;
+ * doctor never calls Google and never prints the key (nor any part of it):
+ * * `ai-config` — model, thinking, access, the budgets, today's price, `upstream_ip`; no price for the model today
+ *   fails (the broker is off); warns for a per-user budget above the total, the model's newest price older than 365
+ *   days, `runsc` (`aiConfigFinding`, pure); `daily_usd_per_user: 0` skips it (off for everyone);
+ * * `ai-service` — `/etc/systemd/system/halugraph-ai.service` installed (else a warning), `systemctl is-active` /
+ *   `is-enabled`, the installed unit against the release's (as release.sh's note);
+ * * `cred:gemini-api-key` — `/etc/halugraph/credentials/gemini-api-key`: missing fails while the unit is enabled (it
+ *   cannot start), else warns; not a regular root 0400 file fails (and is not read); empty, a control character or
+ *   more than 512 bytes after trimming fails (`geminiKeyProblem`, the broker's rules); while the unit runs, its loaded
+ *   copy `/run/credentials/halugraph-ai.service/gemini-api-key` exists;
+ * * `ai-broker` — `hello` on `/run/halugraph-ai/control.sock` (the broker's own socket; `DoctorDeps.aiControl`,
+ *   `aiControlLine`): on passes with its day; off, no answer, another model or release warn;
+ * * `ai-groups` — `/etc/group` and `/etc/passwd`: group `halugraph-ai` lists `halugraph`, user `halugraph-ai` exists and
+ *   is not in group `halugraph` (the broker never reaches wsd.sock); the running gateway's `/proc/<MainPID>/status`
+ *   holds the group (else a warning: restart it);
+ * * `ai-run-dir` — **lstat only**: wsd's run folder 0751 root:halugraph (else a warning), its `ws/` 0711 root:root
+ *   (missing, or without others-x, fails), `/etc/tmpfiles.d/halugraph.conf` as released; per running workspace
+ *   (wsd's `status`, `DoctorDeps.wsdStatus`: numbers only, never keys) `ws/<n>/ai` a folder 0710 owned by user
+ *   halugraph-ai with the group of the workspace's gid, `uid_base + n` (else a warning: an older wsd, or a start before
+ *   the user existed — restarts get it), `ai/gemini.sock` lstat'ed only through a real folder (a link is
+ *   reported, never followed) and a LISTEN entry for it in `/proc/net/unix` (`unixListeners`; never a connect);
+ * * `ai-ipv6` (`upstream_ip: ipv6`; skipped for ipv4) — `getent ahostsv6 generativelanguage.googleapis.com` gives a real
+ *   IPv6 address (`ahostsV6Addresses`: glibc maps an IPv4-only name to `::ffff:`) and `ip -6 route show default`
+ *   prints a route, else fails: DNS and the routing table only;
+ * * `ai-usage` — `/var/lib/halugraph-ai` halugraph-ai 0700; no `usage-*.json` of a newer schema (read
+ *   `O_NOFOLLOW | O_NONBLOCK`); today's `usage-<day>.damaged-<n>.json` warns (the day is closed).
+ * `doctor --json` adds `facts.ai` (the configuration, today's price, the service, the broker's hello, the IPv6 lookup,
+ * the workspaces' listeners, the usage files) — never the key.
+ *
  * With `auth: password` (spec §13.3 Password sign-in) there is no GitHub App: its checks and its credentials
  * (`github-client-secret`, `github-app-key`) are skipped, every ACL entry must hold a usable password hash (one without
  * warns — that user cannot sign in; a malformed one fails; a hash is never printed), and a warning says that password
@@ -96,12 +126,17 @@
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
 import { sniffAsset, SNIFF_HEAD_BYTES } from '../server/assetSniff';
 import { publishLoginProblem } from '../shared/cloudNames';
 import { featuredMax } from '../shared/featured';
-import type { BlockedHostRow, CloudConfig } from './contracts';
+import { cleanAiText, formatUsd, priceFor, utcDay } from '../shared/halugraphAi';
+import { GOOGLE_KEY_MAX_BYTES, googleKeyProblem } from './aiKey';
+import { AI_USAGE_SCHEMA } from './ai/usage';
+import { AI_CONTROL_MAX_ANSWER_BYTES, AI_CONTROL_SOCKET, AI_SOCKET_DIR, AI_SOCKET_NAME, encodeControlRequest, parseControlAnswer, type HelloAnswer } from './ai/protocol';
+import type { AiConfig, BlockedHostRow, CloudConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { readDownloads, trustedDownloadKeys, type DownloadsResult } from './gateway/downloads';
 import { formatSize } from '../shared/desktop';
@@ -109,6 +144,7 @@ import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitem
 import { siteBlocksTextProblem, siteIndexTextProblem } from './gateway/sites';
 import { featuredTextProblem, parseFeatured } from './gateway/featuredFile';
 import { createWsdClient } from './wsd/client';
+import { passwdUserId } from './wsd/core';
 import { createDockerClient, formatIpv4, LABEL_TEST, LABEL_WORKSPACE, parseCidr, type ContainerInspect, type DockerClient, workspaceBridgeName, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
 import { createGithubApp, type GithubApp } from './wsd/githubApp';
 import { groupFile, passwdFile } from './wsd/passwd';
@@ -117,7 +153,8 @@ import { execRunner, type CommandResult, type CommandRunner } from './wsd/runner
 import { lookupName, MAX_ADDRESSES_PER_HOST, sanitizeResolved, systemResolve4, type LookupAnswer } from './wsd/blockedHosts';
 import { everyHostIpv4, hostsChainProblems, hostsJumpFirst, listedRules } from './wsd/firewall';
 import { createShaper, NET_MODULES, shapingTargetOf, UPLINK_DEV, uplinkNetnsOf, type NetnsIdentity, type Shaper, type ShapingTarget } from './wsd/shaping';
-import { createVolumeManager, GIB, MAX_SEQ } from './wsd/volumes';
+import { createVolumeManager, GIB, MAX_SEQ, workspaceUid } from './wsd/volumes';
+import { AI_DIR_MODE } from './wsd/core';
 
 export type Status = 'pass' | 'warn' | 'fail' | 'skip';
 
@@ -143,6 +180,10 @@ export interface FileInfo {
   isFile: boolean;
   isDir?: boolean;
   isSymlink?: boolean;
+  /** *(halugraph AI)* The owning group (absent: not known, never compared). */
+  gid?: number;
+  /** *(halugraph AI)* A unix socket (lstat). */
+  isSocket?: boolean;
 }
 
 /** *(spec §13.13)* One ACL entry as doctor needs it (never a password hash). */
@@ -236,6 +277,16 @@ export interface DoctorDeps {
    * (absent): the real `stat` (shaping.ts `realNetnsIdentity`).
    */
   netnsIdentity?: NetnsIdentity;
+  /**
+   * *(halugraph AI, spec §13.17)* One request line on a unix socket and the answer line (the broker's control protocol:
+   * one request per connection). Default: `aiControlLine`.
+   */
+  aiControl?(socketPath: string, line: string): Promise<string>;
+  /**
+   * *(halugraph AI)* The running workspaces' user ids and numbers (wsd's `status` on its admin socket) — never their
+   * keys. Default: wsd's admin socket.
+   */
+  wsdStatus?(config: CloudConfig): Promise<{ user: number; seq: number }[]>;
 }
 
 export const CREDENTIALS_DIR = '/etc/halugraph/credentials';
@@ -332,6 +383,148 @@ export function prunePathsCover(updatedbConf: string, dir: string): boolean {
 /** ping's maintenance rows as text: `#<seq> <verb> since <since>`, "(waiting for its lock)" when not running yet. */
 export function maintenanceSummary(rows: readonly MaintenanceRow[]): string {
   return rows.map((m) => `#${m.seq} ${m.verb} since ${m.since}${m.running ? '' : ' (waiting for its lock)'}`).join('; ');
+}
+
+// ---------------------------------------------------------------------------
+// halugraph AI (spec §13.17 doctor): pure rules
+// ---------------------------------------------------------------------------
+
+export const AI_UNIT = 'halugraph-ai.service';
+export const AI_UNIT_FILE = '/etc/systemd/system/halugraph-ai.service';
+export const AI_KEY_FILE = `${CREDENTIALS_DIR}/gemini-api-key`;
+/** The copy systemd's `LoadCredential=` gives the running unit. */
+export const AI_KEY_LOADED = '/run/credentials/halugraph-ai.service/gemini-api-key';
+export const AI_STATE_DIR = '/var/lib/halugraph-ai';
+export const AI_TMPFILES_FILE = '/etc/tmpfiles.d/halugraph.conf';
+/** Only ever looked up (`getent ahostsv6`), never contacted. */
+export const AI_GOOGLE_HOST = 'generativelanguage.googleapis.com';
+/** The broker's largest key, after trimming (spec §13.17 Secrets and environment; aiKey.ts). */
+export const AI_KEY_MAX_BYTES = GOOGLE_KEY_MAX_BYTES;
+/** At most this much of a usage file is read. */
+const AI_FILE_MAX_BYTES = 16 * MIB;
+const GATEWAY_UNIT = 'halugraph-gateway.service';
+const AI_STEP4 = 'deploy/ornio/README.md "halugraph AI", step 4';
+
+/** A mode as doctor prints it: four octal digits (`0751`). */
+const mode4 = (i: FileInfo) => (i.mode & 0o7777).toString(8).padStart(4, '0');
+
+/**
+ * *(halugraph AI)* The paths of the listening stream sockets in `/proc/net/unix` (`__SO_ACCEPTCON` in its flags, type
+ * `0001`); connected, datagram and unnamed sockets are left out. A path is the rest of its line (it may hold a space).
+ */
+export function unixListeners(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const line of text.split('\n')) {
+    const m = /^\s*[0-9A-Fa-f]+:\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+([0-9A-Fa-f]+)\s+([0-9A-Fa-f]+)\s+[0-9A-Fa-f]+\s+\d+ (.+)$/.exec(line);
+    if (m && (Number.parseInt(m[1], 16) & 0x10000) !== 0 && Number.parseInt(m[2], 16) === 1) out.add(m[3]);
+  }
+  return out;
+}
+
+/** *(halugraph AI)* `/etc/group`: each group's gid and members (comments, blank and broken lines skipped). */
+export function parseEtcGroup(text: string): Map<string, { gid: number; members: string[] }> {
+  const out = new Map<string, { gid: number; members: string[] }>();
+  for (const line of text.split('\n')) {
+    const f = line.split(':');
+    if (line.startsWith('#') || f.length < 4 || f[0] === '' || !/^\d+$/.test(f[2])) continue;
+    out.set(f[0], { gid: Number(f[2]), members: f[3].split(',').map((m) => m.trim()).filter((m) => m !== '') });
+  }
+  return out;
+}
+
+/**
+ * *(halugraph AI)* `/etc/passwd`: each user's uid and primary gid, read as getpwnam and wsd (`passwdUserId`) read it —
+ * the first line of a name wins, and a line has exactly seven fields.
+ */
+export function parseEtcPasswd(text: string): Map<string, { uid: number; gid: number }> {
+  const out = new Map<string, { uid: number; gid: number }>();
+  const seen = new Set<string>();
+  for (const line of text.split('\n')) {
+    const f = line.split(':');
+    if (line.startsWith('#') || f[0] === '' || seen.has(f[0])) continue;
+    seen.add(f[0]);
+    if (f.length !== 7 || !/^\d+$/.test(f[2]) || !/^\d+$/.test(f[3])) continue;
+    out.set(f[0], { uid: Number(f[2]), gid: Number(f[3]) });
+  }
+  return out;
+}
+
+/** *(halugraph AI)* The supplementary groups of `/proc/<pid>/status` (`Groups:`), null without that line. */
+export function procGroups(status: string): number[] | null {
+  const m = /^Groups:[ \t]*(.*)$/m.exec(status);
+  return m ? m[1].split(/\s+/).filter((g) => /^\d+$/.test(g)).map(Number) : null;
+}
+
+/**
+ * *(halugraph AI)* The IPv6 addresses of a `getent ahostsv6` answer, each once — never an IPv4-mapped `::ffff:` one
+ * (glibc asks with AI_V4MAPPED, so a name without AAAA records answers with those: no route to Google over IPv6).
+ */
+export function ahostsV6Addresses(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split('\n')) {
+    const a = line.trim().split(/\s+/)[0] ?? '';
+    if (net.isIPv6(a) && !/^::ffff:/i.test(a) && !out.includes(a)) out.push(a);
+  }
+  return out;
+}
+
+/**
+ * *(halugraph AI)* Why the `gemini-api-key` credential is malformed for the broker, or null: the broker's
+ * own rule (aiKey.ts `googleKeyProblem`) — trimmed, it is empty, holds a control character or a character above U+00FF
+ * (no HTTP header carries it), or has more than 512 bytes.
+ * Never quotes it.
+ */
+export function geminiKeyProblem(bytes: Uint8Array): string | null {
+  return googleKeyProblem(new TextDecoder().decode(bytes));
+}
+
+/** pico-USD per token as USD per 1M tokens, at least two decimals (`0.75`, `0.075`, `1.50`). */
+function usdPer1M(pico: number): string {
+  return (pico / 1e6).toFixed(6).replace(/(\.\d\d\d*?)0+$/, '$1');
+}
+
+const DAY_MS = 86_400_000;
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
+
+/**
+ * *(halugraph AI)* The `ai-config` finding (pure): skip while `daily_usd_per_user` is 0 (off for everyone); fail without
+ * a price for the model today (the broker is off); warn for a per-user budget above the total (the total caps
+ * the day), the model's newest price period started more than 365 days ago, and gVisor (`runsc`); else pass with the
+ * model, thinking, access, budgets, today's price and `upstream_ip`.
+ */
+export function aiConfigFinding(ai: AiConfig, o: { now: number; runtime: string }): { status: Status; detail: string; fix?: string } {
+  if (ai.dailyBudgetMicroUsd === 0) return { status: 'skip', detail: 'halugraph AI is off for everyone (daily_usd_per_user: 0)' };
+  const day = utcDay(o.now);
+  const price = priceFor(ai.prices, ai.model, day);
+  const summary = [
+    `${ai.model}, thinking ${ai.thinking}, access ${ai.access}`,
+    `${formatUsd(ai.dailyBudgetMicroUsd)} per user and ${formatUsd(ai.totalBudgetMicroUsd)} in all per UTC day`,
+    ...(price ? [`today's price (from ${price.from}): $${usdPer1M(price.inputPico)} input, $${usdPer1M(price.outputPico)} output, $${usdPer1M(price.cachedInputPico)} cached input per 1M tokens`] : []),
+    `upstream_ip ${ai.upstreamIp}`,
+  ].join('; ');
+  const RESTART = 'then sudo systemctl restart halugraph-ai';
+  const fails: { detail: string; fix: string }[] = [];
+  const warns: { detail: string; fix: string }[] = [];
+  if (!price) fails.push({ detail: `no price for ${ai.model} on ${day}: halugraph AI is off`, fix: `add a prices entry (the owner confirms Google's prices) for ${ai.model} to ai.prices in cloud.yaml, ${RESTART}` });
+  if (ai.dailyBudgetMicroUsd > ai.totalBudgetMicroUsd) {
+    warns.push({
+      detail: `daily_usd_per_user (${formatUsd(ai.dailyBudgetMicroUsd)}) is above daily_usd_total (${formatUsd(ai.totalBudgetMicroUsd)}): the total caps everyone's day together`,
+      fix: `lower ai.daily_usd_per_user to daily_usd_total or below (or raise daily_usd_total), ${RESTART}`,
+    });
+  }
+  const newest = ai.prices.filter((p) => p.model === ai.model).reduce<string | null>((n, p) => (n === null || p.from > n ? p.from : n), null);
+  const age = newest === null ? 0 : daysBetween(newest, day);
+  if (newest !== null && age > 365) {
+    warns.push({
+      detail: `the newest ${ai.model} price is from ${newest}, ${age} days ago: Google may have changed its prices`,
+      fix: `check Google's Gemini API pricing page (the paid Standard tier) and add a prices entry with its model and from (the owner confirms the prices), ${RESTART}`,
+    });
+  }
+  if (o.runtime === 'runsc') warns.push({ detail: 'docker.runtime: runsc', fix: "halugraph AI needs runc, or runsc with --host-uds=open (gVisor refuses the workspace's connections to the broker's socket otherwise)" });
+  const fix = [...new Set([...fails, ...warns].map((w) => w.fix))].join('; ');
+  if (fails.length > 0) return { status: 'fail', detail: [...fails, ...warns].map((w) => w.detail).concat(summary).join('; '), fix };
+  if (warns.length > 0) return { status: 'warn', detail: [summary, ...warns.map((w) => w.detail)].join('; '), fix };
+  return { status: 'pass', detail: summary };
 }
 
 /** *(spec §13.13)* `index.json` / `blocks.json` larger than this are not read (doctor reads them as root). */
@@ -694,6 +887,345 @@ const UPLINK_RUNC_FIX = "the uplink cap needs docker.runtime: runc (gVisor takes
 /** *(spec §13.4)* An uplink missing this long after its container started is not a start still installing it. */
 const UPLINK_YOUNG_MS = 30_000;
 const SOURCE_ROUTE_FILE = '/proc/sys/net/ipv4/conf/all/accept_source_route';
+
+/** *(halugraph AI)* The titles of its findings; while cloud.yaml has no `ai:` each is skipped. */
+const AI_TITLES = {
+  'ai-config': 'halugraph AI configuration',
+  'ai-service': `halugraph AI service (${AI_UNIT})`,
+  'cred:gemini-api-key': 'credential gemini-api-key',
+  'ai-broker': `halugraph AI broker (${AI_CONTROL_SOCKET})`,
+  'ai-groups': 'halugraph AI groups',
+  'ai-run-dir': "halugraph AI sockets in wsd's run folder",
+  'ai-ipv6': 'IPv6 route to Google (ai.upstream_ip: ipv6)',
+  'ai-usage': `halugraph AI usage files (${AI_STATE_DIR})`,
+} as const;
+type AiFindingId = keyof typeof AI_TITLES;
+
+/**
+ * *(halugraph AI, spec §13.17 doctor)* The halugraph AI findings and `facts.ai` (see the module header). Never a
+ * connection to Google (a DNS lookup and the routing table only), never the key's content in a finding or a fact;
+ * under a workspace's `ai/` folder only `lstat`, and only through a real folder.
+ */
+async function halugraphAiFindings(deps: DoctorDeps, config: CloudConfig, app: string): Promise<{ findings: Finding[]; facts?: Record<string, unknown> }> {
+  const findings: Finding[] = [];
+  const add = (id: AiFindingId, status: Status, detail: string, fix?: string) => findings.push({ id, status, title: AI_TITLES[id], detail, ...(fix !== undefined && (status === 'warn' || status === 'fail') ? { fix } : {}) });
+  const ai = config.ai ?? null;
+  if (!ai) {
+    add('ai-config', 'skip', 'halugraph AI is off (no ai: in cloud.yaml)');
+    for (const id of Object.keys(AI_TITLES).slice(1) as AiFindingId[]) add(id, 'skip', 'no ai: in cloud.yaml');
+    return { findings };
+  }
+  /** Each check in its own guard: a probe that throws fails that finding, never the others. */
+  const guard = async (id: AiFindingId, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (e) {
+      add(id, 'fail', cleanAiText((e as Error).message).slice(0, 300), 'see the detail; rerun doctor after fixing it');
+    }
+  };
+  /** Warnings and failures of one finding: every detail, each fix once. */
+  const verdict = (id: AiFindingId, fails: readonly { detail: string; fix: string }[], warns: readonly { detail: string; fix: string }[], passDetail: string) => {
+    const all = [...fails, ...warns];
+    const fix = [...new Set(all.map((w) => w.fix))].join('; ');
+    if (fails.length > 0) add(id, 'fail', all.map((w) => w.detail).join('; '), fix);
+    else if (warns.length > 0) add(id, 'warn', all.map((w) => w.detail).join('; '), fix);
+    else add(id, 'pass', passDetail);
+  };
+  const run = (file: string, args: string[]) => deps.runner.run(file, args, { timeoutMs: 10_000 });
+  const now = deps.now();
+  const day = utcDay(now);
+  const facts: Record<string, unknown> = {
+    model: ai.model,
+    thinking: ai.thinking,
+    access: ai.access,
+    upstreamIp: ai.upstreamIp,
+    dailyBudgetMicroUsd: ai.dailyBudgetMicroUsd,
+    totalBudgetMicroUsd: ai.totalBudgetMicroUsd,
+    day,
+    price: priceFor(ai.prices, ai.model, day),
+    service: null,
+    enabled: null,
+    broker: null,
+    ipv6: null,
+    workspaces: null,
+    usage: null,
+  };
+
+  // ai-config (pure)
+  const c = aiConfigFinding(ai, { now, runtime: config.docker.runtime });
+  add('ai-config', c.status, c.detail, c.fix);
+
+  // ai-service: installed, running, enabled, the release's unit
+  let active: string | null = null;
+  let enabled = false;
+  await guard('ai-service', async () => {
+    const installed = (await deps.fileInfo(AI_UNIT_FILE)) !== null;
+    const isActive = await run('systemctl', ['is-active', AI_UNIT]);
+    active = isActive.stdout.trim().split('\n')[0] || null;
+    const isEnabled = await run('systemctl', ['is-enabled', AI_UNIT]);
+    enabled = isEnabled.code === 0 && /^enabled(-runtime)?$/.test(isEnabled.stdout.trim());
+    facts.service = active;
+    facts.enabled = enabled;
+    if (!installed) {
+      return add('ai-service', 'warn', `${AI_UNIT_FILE} is not installed`, `install it (${AI_STEP4}), then sudo systemctl daemon-reload && sudo systemctl enable --now ${AI_UNIT}`);
+    }
+    const warns: { detail: string; fix: string }[] = [];
+    if (active !== 'active') warns.push({ detail: `systemctl is-active: ${active ?? '(no answer)'}`, fix: `sudo systemctl status halugraph-ai; journalctl -u halugraph-ai -n 50 says why (sudo systemctl enable --now ${AI_UNIT} starts it)` });
+    else if (!enabled) warns.push({ detail: 'it runs, but is not enabled: it does not start at boot', fix: `sudo systemctl enable ${AI_UNIT}` });
+    const released = await deps.readText(path.join(app, 'deploy', 'ornio', 'systemd', AI_UNIT));
+    const same = released !== null && (await deps.readText(AI_UNIT_FILE)) === released;
+    if (released !== null && !same) {
+      warns.push({ detail: `${AI_UNIT_FILE} differs from this release's deploy/ornio/systemd/${AI_UNIT}`, fix: `review it and install it (${AI_STEP4}), then sudo systemctl daemon-reload && sudo systemctl restart halugraph-ai` });
+    }
+    verdict('ai-service', [], warns, `${active}, ${enabled ? 'enabled' : 'not enabled'}${same ? "; the release's unit" : ''}`);
+  });
+
+  // cred:gemini-api-key: root 0400, a key the broker takes — its content is read, judged and never shown
+  await guard('cred:gemini-api-key', async () => {
+    const FIX_WRITE = `write it as root 0400 (${AI_STEP4}: the .new + mv block), then sudo systemctl restart halugraph-ai`;
+    const info = await deps.fileInfo(AI_KEY_FILE);
+    if (!info) {
+      if (enabled) return add('cred:gemini-api-key', 'fail', `${AI_KEY_FILE} is missing: ${AI_UNIT} cannot start`, FIX_WRITE);
+      return add('cred:gemini-api-key', 'warn', `${AI_KEY_FILE} is missing (${AI_UNIT} is not enabled)`, FIX_WRITE);
+    }
+    if (info.isSymlink || !info.isFile) return add('cred:gemini-api-key', 'fail', `${AI_KEY_FILE} is not a regular file (not followed)`, `replace it with the key in a regular file, ${FIX_WRITE}`);
+    if (info.uid !== 0 || (info.mode & 0o7777) !== 0o400) return add('cred:gemini-api-key', 'fail', `uid ${info.uid}, mode ${mode4(info)}`, `sudo chown root:root ${AI_KEY_FILE} && sudo chmod 0400 ${AI_KEY_FILE}`);
+    const cap = 64 * 1024;
+    const bytes = await (deps.readBytes ?? readBytesNoFollow)(AI_KEY_FILE, cap + 1);
+    if (bytes === null) return add('cred:gemini-api-key', 'fail', `${AI_KEY_FILE} cannot be read`, FIX_WRITE);
+    const problem = bytes.length > cap ? `has more than ${AI_KEY_MAX_BYTES} bytes` : geminiKeyProblem(bytes);
+    if (problem) return add('cred:gemini-api-key', 'fail', `${AI_KEY_FILE} ${problem} (its content is not shown)`, `write the key again — only the key, on one line (${AI_STEP4}: the .new + mv block) —, then sudo systemctl restart halugraph-ai`);
+    if (active === 'active' && (await deps.fileInfo(AI_KEY_LOADED)) === null) {
+      return add('cred:gemini-api-key', 'warn', `the running ${AI_UNIT} has no ${AI_KEY_LOADED}: it runs off ("no gemini-api-key credential")`, `install the release's unit (its LoadCredential=gemini-api-key: line, ${AI_STEP4}), then sudo systemctl daemon-reload && sudo systemctl restart halugraph-ai`);
+    }
+    add('cred:gemini-api-key', 'pass', `${AI_KEY_FILE}: root 0400${active === 'active' ? '; loaded by the running service' : ''}`);
+  });
+
+  // ai-broker: hello on its control socket (the broker's own folder, never under a workspace's ai/)
+  await guard('ai-broker', async () => {
+    const FIX_ANSWER = 'sudo systemctl status halugraph-ai; journalctl -u halugraph-ai -n 50 says why (until it answers, users see "halugraph AI is off")';
+    const shown = (text: string) => cleanAiText(text).slice(0, 200);
+    let hello: HelloAnswer;
+    try {
+      const a = parseControlAnswer('hello', await (deps.aiControl ?? aiControlLine)(AI_CONTROL_SOCKET, encodeControlRequest({ verb: 'hello' })));
+      if (!a.ok) return add('ai-broker', 'warn', `the broker does not answer: ${a.code === 'malformed' ? shown(a.error) : `${a.code}: ${shown(a.error)}`}`, FIX_ANSWER);
+      hello = a.answer;
+    } catch (e) {
+      return add('ai-broker', 'warn', `the broker does not answer: ${shown((e as Error).message)}`, FIX_ANSWER);
+    }
+    facts.broker = hello;
+    const warns: { detail: string; fix: string }[] = [];
+    if (!hello.state.on) {
+      warns.push({ detail: `off: ${shown(hello.state.reason)}`, fix: 'see ai-config and cred:gemini-api-key; the broker reads cloud.yaml and the credential at its start: after a change, sudo systemctl restart halugraph-ai' });
+    }
+    if (hello.model !== ai.model) warns.push({ detail: `the broker runs ${hello.model}, cloud.yaml says ${ai.model}`, fix: 'sudo systemctl restart halugraph-ai (it reads its copy of cloud.yaml at its start)' });
+    if (hello.version !== config.version) warns.push({ detail: `the broker runs ${shown(hello.version)}, this is ${config.version}`, fix: 'sudo systemctl restart halugraph-ai after a release (release.sh restarts it where it is enabled)' });
+    verdict('ai-broker', [], warns, `on: ${hello.model}, day ${hello.day} (UTC), broker ${hello.version}`);
+  });
+
+  // ai-groups: the gateway reaches the broker's control socket, the broker never reaches wsd.sock
+  const groupText = await deps.readText('/etc/group').catch(() => null);
+  const groups = parseEtcGroup(groupText ?? '');
+  const passwdText = (await deps.readText('/etc/passwd').catch(() => null)) ?? '';
+  const users = parseEtcPasswd(passwdText);
+  const gidHalugraph = groups.get('halugraph')?.gid;
+  const gidAi = groups.get('halugraph-ai')?.gid;
+  // wsd's own rule (passwdUserId): the uid it gives every ai/ folder — none, and it makes no ai/ folder
+  const uidAi = passwdUserId(passwdText, 'halugraph-ai') ?? undefined;
+  await guard('ai-groups', async () => {
+    if (groupText === null) return add('ai-groups', 'fail', '/etc/group cannot be read', 'run doctor as root');
+    const FIX_USERS = `sudo useradd --system --user-group --home-dir ${AI_STATE_DIR} --no-create-home --shell /usr/sbin/nologin halugraph-ai && sudo usermod -aG halugraph-ai halugraph (${AI_STEP4})`;
+    const aiGroup = groups.get('halugraph-ai');
+    const aiUser = users.get('halugraph-ai');
+    const hg = groups.get('halugraph');
+    const fails: { detail: string; fix: string }[] = [];
+    if (!aiGroup) fails.push({ detail: 'no group halugraph-ai', fix: FIX_USERS });
+    if (!aiUser) fails.push({ detail: 'no user halugraph-ai', fix: FIX_USERS });
+    else if (uidAi === undefined) fails.push({ detail: `user halugraph-ai has uid ${aiUser.uid}: wsd makes no ai/ folder for it (never root)`, fix: `give it a system uid (sudo usermod -u <uid> halugraph-ai), then restart the workspaces (${AI_STEP4})` });
+    if (aiGroup && !aiGroup.members.includes('halugraph')) fails.push({ detail: "halugraph is not in group halugraph-ai: the gateway cannot reach the broker's control socket", fix: 'sudo usermod -aG halugraph-ai halugraph, then sudo systemctl restart halugraph-gateway.service' });
+    if (hg && (hg.members.includes('halugraph-ai') || aiUser?.gid === hg.gid)) {
+      fails.push({ detail: 'halugraph-ai is in group halugraph: the broker could reach wsd.sock', fix: 'sudo gpasswd -d halugraph-ai halugraph (and sudo usermod -g halugraph-ai halugraph-ai where it is the primary group): the broker must never reach wsd.sock; then sudo systemctl restart halugraph-ai' });
+    }
+    if (fails.length > 0 || !aiGroup) return verdict('ai-groups', fails, [], '');
+    const main = await run('systemctl', ['show', '--property=MainPID', '--value', GATEWAY_UNIT]);
+    const pid = main.code === 0 && /^\d+$/.test(main.stdout.trim()) ? Number(main.stdout.trim()) : 0;
+    let gateway: string;
+    if (pid === 0) gateway = 'the gateway is not running (it gets the group at its start)';
+    else {
+      const status = await deps.readText(`/proc/${pid}/status`);
+      const own = status === null ? null : procGroups(status);
+      if (own === null) gateway = `the running gateway's groups (pid ${pid}) cannot be read`;
+      else if (!own.includes(aiGroup.gid)) return add('ai-groups', 'warn', `the running gateway (pid ${pid}) is not in group halugraph-ai yet`, 'sudo systemctl restart halugraph-gateway.service (it gets the group at its start)');
+      else gateway = `the running gateway (pid ${pid}) has the group`;
+    }
+    add('ai-groups', 'pass', `halugraph-ai (gid ${aiGroup.gid}) lists halugraph; halugraph-ai is not in group halugraph; ${gateway}`);
+  });
+
+  // ai-run-dir: wsd's run folder, its ws/ and each running workspace's ai/ — lstat only, never a connect
+  await guard('ai-run-dir', async () => {
+    const runDir = path.posix.dirname(config.docker.wsdSocket);
+    const ws = `${runDir}/ws`;
+    const fails: { detail: string; fix: string }[] = [];
+    const warns: { detail: string; fix: string }[] = [];
+    const groupName = (gid: number | undefined) => (gid === undefined ? '?' : gid === 0 ? 'root' : gid === gidHalugraph ? 'halugraph' : gid === gidAi ? 'halugraph-ai' : String(gid));
+    const owner = (i: FileInfo) => `${i.uid === 0 ? 'root' : i.uid}:${groupName(i.gid)}`;
+    const isDir = (i: FileInfo) => !i.isSymlink && !i.isFile && i.isDir !== false;
+    const FIX_WSD = `restart halugraph-wsd after the release (it sets these modes at its start); ${AI_TMPFILES_FILE} sets them at boot`;
+    const FIX_MOVE = 'move it away and restart halugraph-wsd (it makes the folder itself)';
+    const top = await deps.fileInfo(runDir);
+    let open = false;
+    if (!top) warns.push({ detail: `${runDir} is missing (wsd makes it at its start)`, fix: `start halugraph-wsd; ${AI_TMPFILES_FILE} makes it at boot` });
+    else if (!isDir(top)) fails.push({ detail: `${runDir} is not a directory (not followed)`, fix: FIX_MOVE });
+    else {
+      const ownerOk = top.uid === 0 && (top.gid === undefined || gidHalugraph === undefined || top.gid === gidHalugraph);
+      if ((top.mode & 0o7777) !== 0o751 || !ownerOk) warns.push({ detail: `${runDir}: mode ${mode4(top)}${ownerOk ? '' : ` ${owner(top)}`}, not 0751 root:halugraph`, fix: FIX_WSD });
+      const w = await deps.fileInfo(ws);
+      if (!w) fails.push({ detail: `${ws} is missing: ${AI_UNIT} cannot start (ReadWritePaths) and no workspace runs`, fix: `sudo systemd-tmpfiles --create ${AI_TMPFILES_FILE} (install it first: ${AI_STEP4}), or restart halugraph-wsd` });
+      else if (!isDir(w)) fails.push({ detail: `${ws} is not a directory (not followed)`, fix: FIX_MOVE });
+      else {
+        open = true;
+        // others need x: the workspaces (other users) pass through it to their own ai/ socket
+        if ((w.mode & 0o001) === 0) fails.push({ detail: `${ws}: mode ${mode4(w)} — others cannot pass through it, so no workspace reaches its halugraph AI socket`, fix: `sudo chmod 0711 ${ws} (wsd sets it at its start: restart halugraph-wsd after the release)` });
+        else if ((w.mode & 0o7777) !== 0o711 || w.uid !== 0 || (w.gid !== undefined && w.gid !== 0)) warns.push({ detail: `${ws}: mode ${mode4(w)}${w.uid === 0 && (w.gid ?? 0) === 0 ? '' : ` ${owner(w)}`}, not 0711 root:root`, fix: FIX_WSD });
+      }
+    }
+    // the tmpfiles snippet: as released (a release without one has nothing to compare)
+    const releasedTmp = await deps.readText(path.join(app, 'deploy', 'ornio', 'tmpfiles', 'halugraph.conf'));
+    const FIX_TMP = `sudo install -m 0644 /opt/halugraph/current/deploy/ornio/tmpfiles/halugraph.conf ${AI_TMPFILES_FILE}`;
+    let tmpOk = false;
+    if (releasedTmp !== null) {
+      const installed = await deps.readText(AI_TMPFILES_FILE);
+      if (installed === null) warns.push({ detail: `${AI_TMPFILES_FILE} is not installed: after a reboot wsd's run folder gets its modes only when halugraph-wsd starts`, fix: FIX_TMP });
+      else if (installed !== releasedTmp) warns.push({ detail: `${AI_TMPFILES_FILE} differs from this release's deploy/ornio/tmpfiles/halugraph.conf`, fix: FIX_TMP });
+      else tmpOk = true;
+    }
+    // per running workspace (wsd's status: numbers only)
+    const perWs: string[] = [];
+    const links: { detail: string; fix: string }[] = [];
+    let running: string | null = null;
+    if (open) {
+      let rows: { user: number; seq: number }[] | null;
+      try {
+        rows = await (deps.wsdStatus ?? realWsdStatus)(config);
+      } catch {
+        rows = null;
+      }
+      if (rows === null) warns.push({ detail: "wsd does not answer: the running workspaces' ai/ folders are not checked", fix: 'see the firewall check (wsd answers on its admin socket); run doctor as root' });
+      else if (rows.length === 0) {
+        facts.workspaces = [];
+        running = 'no workspace running';
+      }
+      else {
+        const unixText = await deps.readText('/proc/net/unix');
+        const listeners = unixText === null ? null : unixListeners(unixText);
+        if (listeners === null) warns.push({ detail: '/proc/net/unix cannot be read: whether the broker listens is not checked', fix: 'run doctor as root' });
+        const OLDER = uidAi === undefined ? 'wsd reads no usable user halugraph-ai: see ai-groups' : 'started by an older wsd, or before user halugraph-ai existed: restarts get it';
+        const seen: { seq: number; listening: boolean }[] = [];
+        for (const seq of [...new Set(rows.map((r) => r.seq))].filter((n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_SEQ).sort((a, b) => a - b)) {
+          const dir = `${ws}/${seq}/${AI_SOCKET_DIR}`;
+          const sock = `${dir}/${AI_SOCKET_NAME}`;
+          const listens = listeners?.has(sock) ?? false;
+          const info = await deps.fileInfo(dir);
+          if (!info) perWs.push(`#${seq}: no ai/ folder (${OLDER})`);
+          else if (info.isSymlink) perWs.push(`#${seq}: ai/ is a symbolic link (not followed): wsd puts a folder there at the workspace's next start`);
+          else if (!isDir(info)) perWs.push(`#${seq}: ai/ is not a folder: wsd puts one there at the workspace's next start`);
+          else {
+            // the broker owns it and binds there; the workspace's gid (the one workspace.key has) only passes
+            // through; no other host account (the gateway's user, Apache's) gets anything
+            const wsGid = workspaceUid(config.docker.uidBase, seq);
+            const ownerOk = (uidAi === undefined || info.uid === uidAi) && (info.gid === undefined || info.gid === wsGid);
+            const who = `${info.uid === 0 ? 'root' : info.uid === uidAi ? 'halugraph-ai' : info.uid}:${info.gid === wsGid ? wsGid : groupName(info.gid)}`;
+            if ((info.mode & 0o7777) !== AI_DIR_MODE || !ownerOk) perWs.push(`#${seq}: ai/ is ${mode4(info)} ${who}, not 0710 halugraph-ai:${wsGid} (${OLDER})`);
+            // lstat only, and only through a real folder: an lstat of ai/gemini.sock would follow a link at ai/
+            const s = await deps.fileInfo(sock);
+            if (s?.isSymlink) links.push({ detail: `#${seq}: ai/gemini.sock is a symbolic link (not followed)`, fix: `sudo rm ${sock} (rm removes a link, never its target), then restart the workspace` });
+            else if (s && !s.isSocket) perWs.push(`#${seq}: ai/gemini.sock is not a socket`);
+            else if (!s && listens) perWs.push(`#${seq}: the broker listens on ai/gemini.sock, but the file is gone`);
+          }
+          if (listeners !== null && !listens) perWs.push(`the broker does not listen for #${seq}`);
+          seen.push({ seq, listening: listens });
+        }
+        facts.workspaces = seen;
+        const listening = seen.filter((w) => w.listening).map((w) => `#${w.seq}`);
+        running = listening.length > 0 ? `the broker listens for ${listening.join(', ')}` : 'the broker listens for no workspace';
+      }
+    }
+    const FIX_RESTART = `restart the workspace (Restart workspace in the UI, or sudo halugraph-cloud workspaces stop <login>): wsd makes its ai/ at each start, and the broker listens within a minute of the gateway's next sync; journalctl -u halugraph-ai names a socket it cannot make`;
+    const wsWarns = [...links, ...perWs.map((detail) => ({ detail, fix: FIX_RESTART }))];
+    verdict('ai-run-dir', fails, [...warns, ...wsWarns], [`${runDir} 0751 root:halugraph, ws/ 0711 root:root${tmpOk ? `, ${AI_TMPFILES_FILE} as released` : ''}`, ...(running ? [running] : [])].join('; '));
+  });
+
+  // ai-ipv6: Google's name has an IPv6 address and the host an IPv6 default route — DNS and the routing table only
+  if (ai.upstreamIp !== 'ipv6') add('ai-ipv6', 'skip', `upstream_ip: ${ai.upstreamIp}`);
+  else {
+    await guard('ai-ipv6', async () => {
+      const lookup = await run('getent', ['ahostsv6', AI_GOOGLE_HOST]);
+      const addresses = lookup.code === 0 ? ahostsV6Addresses(lookup.stdout) : [];
+      const route = await run('ip', ['-6', 'route', 'show', 'default']);
+      const routeLine = route.code === 0 ? (route.stdout.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? null) : null;
+      facts.ipv6 = { addresses: addresses.slice(0, 4), route: routeLine };
+      const problems: string[] = [];
+      if (addresses.length === 0) problems.push(`no IPv6 address for ${AI_GOOGLE_HOST} (getent ahostsv6)`);
+      if (route.code !== 0) problems.push(`ip -6 route show default failed (${(route.stderr || route.stdout).trim().slice(0, 200) || `exit ${route.code}`})`);
+      else if (routeLine === null) problems.push('no IPv6 default route (ip -6 route show default prints nothing)');
+      const FIX = "this host has no IPv6 route to Google: set ai.upstream_ip: ipv4 (and restrict the key to this host's IPv4 address, which workspaces share), then sudo systemctl restart halugraph-ai";
+      if (problems.length > 0) return add('ai-ipv6', 'fail', problems.join('; '), FIX);
+      add('ai-ipv6', 'pass', `${AI_GOOGLE_HOST}: ${addresses.slice(0, 4).join(', ')}; ${routeLine}`);
+    });
+  }
+
+  // ai-usage: the broker's state folder and its usage files (read without following a link; never written)
+  await guard('ai-usage', async () => {
+    const info = await deps.fileInfo(AI_STATE_DIR);
+    if (!info) return add('ai-usage', 'skip', `${AI_STATE_DIR} is not made yet: systemd makes it at ${AI_UNIT}'s first start`);
+    if (info.isSymlink || info.isFile || info.isDir === false) return add('ai-usage', 'warn', `${AI_STATE_DIR} is not a directory (not followed)`, `move it away and restart halugraph-ai: systemd makes ${AI_STATE_DIR} (StateDirectory=, halugraph-ai 0700)`);
+    const warns: { detail: string; fix: string }[] = [];
+    const aiUid = users.get('halugraph-ai')?.uid;
+    if ((info.mode & 0o7777) !== 0o700 || (aiUid === undefined ? info.uid === 0 : info.uid !== aiUid)) {
+      warns.push({ detail: `${AI_STATE_DIR}: uid ${info.uid}, mode ${mode4(info)} (halugraph-ai 0700 expected)`, fix: `sudo chown halugraph-ai:halugraph-ai ${AI_STATE_DIR} && sudo chmod 0700 ${AI_STATE_DIR} (systemd sets it at the unit's start: StateDirectoryMode=0700)` });
+    }
+    const names = (await (deps.listDir ?? listDirNoFollow)(AI_STATE_DIR)) ?? [];
+    const damagedToday = names.filter((n) => n.startsWith(`usage-${day}.damaged-`) && /^usage-\d{4}-\d{2}-\d{2}\.damaged-\d+\.json$/.test(n)).sort();
+    if (damagedToday.length > 0) {
+      warns.push({
+        detail: `the usage file of ${day} was damaged (${damagedToday.join(', ')}): halugraph AI is closed for everyone until 00:00 UTC`,
+        fix: `deploy/ornio/README.md "halugraph AI": "A damaged usage file" (look first: sudo halugraph-cloud ai usage --day ${day}; reopening the day at $0.00 is the operator's decision)`,
+      });
+    }
+    const files = names.filter((n) => /^usage-\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort();
+    const read = deps.readGatewayFile ?? readGatewayFileNoFollow;
+    const FIX_FILE = 'the broker writes its files itself: move this one away and restart halugraph-ai';
+    for (const name of files.slice(0, 64)) {
+      const r = await read(path.join(AI_STATE_DIR, name), AI_FILE_MAX_BYTES);
+      if (!r.ok) {
+        const why = { missing: null, link: 'is a symbolic link (not followed)', 'not-regular': 'is not a regular file (not opened)', 'too-large': `is larger than ${AI_FILE_MAX_BYTES / MIB} MiB (not read)`, unreadable: 'cannot be read' }[r.problem];
+        if (why) warns.push({ detail: `${name} ${why}`, fix: FIX_FILE });
+        continue;
+      }
+      let schema: unknown;
+      try {
+        schema = (JSON.parse(r.text) as { schema?: unknown } | null)?.schema;
+      } catch {
+        warns.push({ detail: `${name} is not valid JSON (at its next start the broker sets it aside and closes that day)`, fix: `deploy/ornio/README.md "halugraph AI": "A damaged usage file"` });
+        continue;
+      }
+      if (typeof schema === 'number' && schema > AI_USAGE_SCHEMA) {
+        warns.push({
+          detail: `${name} has schema ${schema}, newer than this release's ${AI_USAGE_SCHEMA}: a later release wrote it (the broker stays off and never overwrites it)`,
+          fix: 'switch back to the release that wrote it (sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <that release>), or stop halugraph-ai and move the file away (that day restarts at $0.00)',
+        });
+      }
+    }
+    facts.usage = { files: files.length, damagedToday };
+    verdict('ai-usage', [], warns, `halugraph-ai 0700; ${files.length} usage file${files.length === 1 ? '' : 's'}, none of a newer schema; nothing damaged today`);
+  });
+  return { findings, facts };
+}
+
+/** *(halugraph AI)* wsd's `status` on its admin socket, reduced to user ids and numbers (never a workspace key). */
+async function realWsdStatus(config: CloudConfig): Promise<{ user: number; seq: number }[]> {
+  return (await createWsdClient(adminSocketPath(config.docker.wsdSocket)).status()).map((r) => ({ user: r.user, seq: r.seq }));
+}
 
 export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<DoctorReport> {
   const findings: Finding[] = [];
@@ -1668,6 +2200,11 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   }
   if (o.slow) skip('e2e-websocket', 'a WebSocket survives 150 s idle', 'needs a signed-in session: open a project page, leave a terminal idle for 3 minutes, type again');
 
+  // (halugraph AI, spec §13.17) the broker's host side: never Google, never the key
+  const ai = await halugraphAiFindings(deps, config, app);
+  findings.push(...ai.findings);
+  if (ai.facts) facts.ai = ai.facts;
+
   // the probe workspace
   if (o.probe === false) skip('probe', 'probe workspace', '--no-probe');
   else if (!docker || config.backend !== 'docker') skip('probe', 'probe workspace', 'needs Docker and backend: docker');
@@ -1896,7 +2433,7 @@ export function realDoctorDeps(): DoctorDeps {
     },
     async fileInfo(file) {
       const st = await fsp.lstat(file).catch(() => null);
-      return st ? { uid: st.uid, mode: st.mode, size: st.size, isFile: st.isFile(), isDir: st.isDirectory(), isSymlink: st.isSymbolicLink() } : null;
+      return st ? { uid: st.uid, gid: st.gid, mode: st.mode, size: st.size, isFile: st.isFile(), isDir: st.isDirectory(), isSymlink: st.isSymbolicLink(), isSocket: st.isSocket() } : null;
     },
     readText: (file) => fsp.readFile(file, 'utf8').catch(() => null),
     async statfs(dir) {
@@ -1934,7 +2471,43 @@ export function realDoctorDeps(): DoctorDeps {
     listDir: listDirNoFollow,
     treeBytes: treeBytesNoFollow,
     tlsPeer: (servername) => tlsPeerProbe({ host: '127.0.0.1', port: 443, servername }),
+    aiControl: (socketPath, line) => aiControlLine(socketPath, line),
+    wsdStatus: realWsdStatus,
   };
+}
+
+/**
+ * *(halugraph AI, spec §13.17)* `DoctorDeps.aiControl` on a real unix socket: the broker's control protocol, one request
+ * per connection — write the line and a newline, read one answer line (at most `AI_CONTROL_MAX_ANSWER_BYTES`; a close
+ * after an unended line gives that line), then close. Rejects on a timeout, a close without an answer, an answer too
+ * long, or a connect error (its `code`, e.g. ENOENT).
+ */
+export function aiControlLine(socketPath: string, line: string, timeoutMs = 5000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const s = net.connect({ path: socketPath });
+    let buf = '';
+    let done = false;
+    const finish = (e: Error | null, answer?: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      s.destroy();
+      if (e) reject(e);
+      else resolve(answer!);
+    };
+    const timer = setTimeout(() => finish(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
+    s.setEncoding('utf8');
+    s.on('connect', () => s.write(`${line}\n`));
+    s.on('data', (d: string) => {
+      buf += d;
+      const nl = buf.indexOf('\n');
+      if (nl >= 0) finish(null, buf.slice(0, nl));
+      else if (buf.length > AI_CONTROL_MAX_ANSWER_BYTES) finish(new Error(`the answer is longer than ${AI_CONTROL_MAX_ANSWER_BYTES} bytes`));
+    });
+    s.on('end', () => (buf !== '' ? finish(null, buf) : finish(new Error('closed without an answer'))));
+    s.on('error', (e) => finish(e));
+    s.on('close', () => finish(new Error('closed without an answer')));
+  });
 }
 
 /**

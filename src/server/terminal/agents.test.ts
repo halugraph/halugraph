@@ -63,8 +63,16 @@ import {
   registerAgentRoutes,
   shellFamily,
   stripAnsi,
+  HALUGRAPH_AI_LOCAL_REFUSAL,
+  HALUGRAPH_AI_RESTART_REFUSAL,
+  HALUGRAPH_AI_SHELL_REFUSAL,
+  HALUGRAPH_AI_TERMINAL_TITLE,
+  halugraphAiFilesReady,
+  halugraphAiLaunchCommand,
+  type HalugraphAiDeps,
   type VersionOutput,
 } from './agents';
+import { aiOpencodeLauncher } from '../../cloud/workspace/aiOpencode';
 import type { CreateSessionOptions } from './sessions';
 import { currentShellSystem, findGitBash, resolveShell, terminalEnv, type ResolvedShell } from './shells';
 
@@ -93,6 +101,15 @@ function alive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/**
+ * *(halugraph AI)* What the launcher card shows of a CLI's hints while halugraph AI is not chosen: `hint`, then
+ * `modelHint` — the text a server before the split sent in `hint` alone (local mode reads exactly as before).
+ */
+function shownHint(info: AgentCliInfo): string | undefined {
+  const parts = [info.hint, info.modelHint].filter((h): h is string => !!h);
+  return parts.length ? parts.join(' ') : undefined;
 }
 
 async function until(fn: () => boolean, ms: number): Promise<boolean> {
@@ -705,7 +722,9 @@ describe('(OpenCode) detectAgent — versions and the broken install', () => {
     // the model and config checks run as for any current OpenCode
     const bare = await openCodeWorld({ config: false });
     const noModel = await detectAgent('opencode', { env: bare.env, probe: ocProbe({ output: v }), projectRoot: bare.project, loginHints: true });
-    expect(noModel).toMatchObject({ found: true, version: v, firstPrompt: false, hint: [OPENCODE_NO_CONFIG_HINT, opencodePreviewHint(v), OPENCODE_SIGN_IN_HINT].join(' ') });
+    // *(halugraph AI)* the sign-in hint is `modelHint`; the card shows both, in this order
+    expect(noModel).toMatchObject({ found: true, version: v, firstPrompt: false, hint: [OPENCODE_NO_CONFIG_HINT, opencodePreviewHint(v)].join(' '), modelHint: OPENCODE_SIGN_IN_HINT });
+    expect(shownHint(noModel)).toBe([OPENCODE_NO_CONFIG_HINT, opencodePreviewHint(v), OPENCODE_SIGN_IN_HINT].join(' '));
     expect(noModel.outdated).toBeUndefined();
   });
 
@@ -718,7 +737,9 @@ describe('(OpenCode) detectAgent — versions and the broken install', () => {
       expect(info.hint).toMatch(/^`opencode --version` .*It may still work — try it in a terminal\.$/);
       const noModel = await detectAgent('opencode', { env: w.env, probe: ocProbe(o), projectRoot: w.project, timeoutMs: 5000 });
       expect(noModel.firstPrompt).toBe(false);
-      expect(noModel.hint).toBe(`${info.hint} ${OPENCODE_NO_MODEL_HINT}`);
+      expect(noModel.hint).toBe(info.hint);
+      expect(noModel.modelHint).toBe(OPENCODE_NO_MODEL_HINT);
+      expect(shownHint(noModel)).toBe(`${info.hint} ${OPENCODE_NO_MODEL_HINT}`);
     }
   });
 });
@@ -726,10 +747,11 @@ describe('(OpenCode) detectAgent — versions and the broken install', () => {
 describe('(OpenCode) detectAgent — the project config, the model, firstPrompt and the hint order', () => {
   const current = ocProbe({ output: '1.18.34\n' });
 
-  it('no model set up → firstPrompt false and the no-model hint (local) / the sign-in hint (hosted); a model → neither', async () => {
+  it('no model set up → firstPrompt false and the no-model hint (local) / the sign-in hint (hosted), as `modelHint`; a model → neither', async () => {
     const w = await openCodeWorld();
-    expect(await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project })).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, hint: OPENCODE_NO_MODEL_HINT });
-    expect(await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project, loginHints: true })).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, hint: OPENCODE_SIGN_IN_HINT });
+    // *(halugraph AI)* the model / sign-in hint is `modelHint`, apart from `hint` (none here)
+    expect(await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project })).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, modelHint: OPENCODE_NO_MODEL_HINT });
+    expect(await detectAgent('opencode', { env: w.env, probe: current, projectRoot: w.project, loginHints: true })).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, modelHint: OPENCODE_SIGN_IN_HINT });
     for (const loginHints of [false, true]) {
       const info = await detectAgent('opencode', { env: w.withModel, probe: current, projectRoot: w.project, loginHints });
       expect(info).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34' });
@@ -770,13 +792,21 @@ describe('(OpenCode) detectAgent — the project config, the model, firstPrompt 
     expect(OPENCODE_NO_CONFIG_HINT).toContain('halugraph init .');
   });
 
-  it('the hint order: no-config → older (or the version could not be read) → no-model / sign-in', async () => {
+  it('the hint order: no-config → older (or the version could not be read) in `hint`, then no-model / sign-in in `modelHint`; shown together they read as before', async () => {
     const w = await openCodeWorld({ config: false });
     const older = ocProbe({ output: '1.2.3' });
-    expect((await detectAgent('opencode', { env: w.env, probe: older, projectRoot: w.project })).hint).toBe([OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3'), OPENCODE_NO_MODEL_HINT].join(' '));
-    expect((await detectAgent('opencode', { env: w.env, probe: older, projectRoot: w.project, loginHints: true })).hint).toBe([OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3'), OPENCODE_SIGN_IN_HINT].join(' '));
+    const local = await detectAgent('opencode', { env: w.env, probe: older, projectRoot: w.project });
+    expect(local).toMatchObject({ hint: [OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3')].join(' '), modelHint: OPENCODE_NO_MODEL_HINT });
+    expect(shownHint(local)).toBe([OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3'), OPENCODE_NO_MODEL_HINT].join(' '));
+    const hosted = await detectAgent('opencode', { env: w.env, probe: older, projectRoot: w.project, loginHints: true });
+    expect(hosted).toMatchObject({ hint: [OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3')].join(' '), modelHint: OPENCODE_SIGN_IN_HINT });
+    expect(hosted.hint).not.toContain(OPENCODE_SIGN_IN_HINT);
+    expect(shownHint(hosted)).toBe([OPENCODE_NO_CONFIG_HINT, opencodeOlderHint('1.2.3'), OPENCODE_SIGN_IN_HINT].join(' '));
     const silent = await detectAgent('opencode', { env: w.env, probe: ocProbe({ output: '' }), projectRoot: w.project });
-    expect(silent.hint).toBe([OPENCODE_NO_CONFIG_HINT, '`opencode --version` printed no version. It may still work — try it in a terminal.', OPENCODE_NO_MODEL_HINT].join(' '));
+    expect(silent.hint).toBe([OPENCODE_NO_CONFIG_HINT, '`opencode --version` printed no version. It may still work — try it in a terminal.'].join(' '));
+    expect(silent.modelHint).toBe(OPENCODE_NO_MODEL_HINT);
+    // a model set up: no modelHint at all
+    expect('modelHint' in (await detectAgent('opencode', { env: w.withModel, probe: older, projectRoot: w.project, loginHints: true }))).toBe(false);
   });
 
   it('Claude Code and Codex never get firstPrompt, the no-config or a model hint', async () => {
@@ -1283,57 +1313,72 @@ describe('parseLaunchRequest', () => {
   });
 });
 
+const terminal: TerminalInfo = { id: 't1', title: 'Claude Code', kind: 'agent', agent: 'claude', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: '2026-09-30T00:00:00.000Z' };
+const shellOf = (kind: TerminalShellKind): ResolvedShell => ({ kind, file: '/bin/sh', args: [], title: kind });
+
+/** The launcher routes on an express app with a probing detector and a recording session factory (tests below). */
+async function app(
+  opts: {
+    claude?: Partial<VersionOutput> | 'missing';
+    codex?: Partial<VersionOutput> | 'missing';
+    opencode?: Partial<VersionOutput> | 'missing';
+    env?: NodeJS.ProcessEnv;
+    projectRoot?: string;
+    loginHints?: boolean;
+    shell?: TerminalShellKind;
+    createSession?: (r: CreateSessionOptions) => Promise<TerminalInfo>;
+    /** *(halugraph AI)* The hosted server's halugraph AI files, the hosted flag, the files that exist, the default shell. */
+    halugraphAi?: HalugraphAiDeps;
+    hosted?: boolean;
+    files?: readonly string[];
+    defaultShell?: TerminalShellKind | null;
+  } = {},
+) {
+  const dir = await tmp();
+  if (opts.claude !== 'missing') await bin(dir, 'claude');
+  if (opts.codex !== 'missing') await bin(dir, 'codex');
+  if (opts.opencode !== 'missing') await bin(dir, 'opencode');
+  const outputs: Record<string, Partial<VersionOutput>> = {
+    claude: opts.claude && opts.claude !== 'missing' ? opts.claude : { output: '2.1.285 (Claude Code)' },
+    codex: opts.codex && opts.codex !== 'missing' ? opts.codex : { output: 'codex-cli 0.159.2' },
+    opencode: opts.opencode && opts.opencode !== 'missing' ? opts.opencode : { output: '1.18.34' },
+  };
+  const { probe, calls } = probeFor(outputs);
+  const files = new Set(opts.files ?? []);
+  const detector = new AgentDetector({
+    env: { PATH: dir, ...opts.env },
+    probe,
+    projectRoot: opts.projectRoot,
+    loginHints: opts.loginHints,
+    ...(opts.halugraphAi ? { halugraphAi: opts.halugraphAi, isRegularFile: (p: string) => files.has(p) } : {}),
+  });
+  const sessions: { opts: CreateSessionOptions; typed: string }[] = [];
+  const a = express();
+  a.use(express.json());
+  a.use(
+    '/api/agents',
+    registerAgentRoutes(express.Router(), {
+      detector,
+      platform: 'linux',
+      ...(opts.hosted ? { hosted: true } : {}),
+      ...(opts.defaultShell !== undefined ? { defaultShell: () => opts.defaultShell ?? null } : {}),
+      createSession:
+        opts.createSession ??
+        (async (o) => {
+          const typed = typeof o.initialCommand === 'function' ? o.initialCommand(shellOf(opts.shell ?? 'bash')) : (o.initialCommand ?? '');
+          sessions.push({ opts: o, typed });
+          return { ...terminal, title: o.title ?? '', agent: o.agent, cols: o.cols, rows: o.rows, ...(o.ai ? { ai: o.ai } : {}) };
+        }),
+    }),
+  );
+  a.use(((err, _req, res, _next) => {
+    if (isStoreError(err)) res.status(err.status).json(err.hint ? { error: err.message, hint: err.hint } : { error: err.message });
+    else res.status(500).json({ error: String(err) });
+  }) as express.ErrorRequestHandler);
+  return { app: a, sessions, calls, dir, detector };
+}
+
 describe('agent routes (registerAgentRoutes)', () => {
-  const terminal: TerminalInfo = { id: 't1', title: 'Claude Code', kind: 'agent', agent: 'claude', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: '2026-09-30T00:00:00.000Z' };
-  const shellOf = (kind: TerminalShellKind): ResolvedShell => ({ kind, file: '/bin/sh', args: [], title: kind });
-
-  async function app(
-    opts: {
-      claude?: Partial<VersionOutput> | 'missing';
-      codex?: Partial<VersionOutput> | 'missing';
-      opencode?: Partial<VersionOutput> | 'missing';
-      env?: NodeJS.ProcessEnv;
-      projectRoot?: string;
-      loginHints?: boolean;
-      shell?: TerminalShellKind;
-      createSession?: (r: CreateSessionOptions) => Promise<TerminalInfo>;
-    } = {},
-  ) {
-    const dir = await tmp();
-    if (opts.claude !== 'missing') await bin(dir, 'claude');
-    if (opts.codex !== 'missing') await bin(dir, 'codex');
-    if (opts.opencode !== 'missing') await bin(dir, 'opencode');
-    const outputs: Record<string, Partial<VersionOutput>> = {
-      claude: opts.claude && opts.claude !== 'missing' ? opts.claude : { output: '2.1.285 (Claude Code)' },
-      codex: opts.codex && opts.codex !== 'missing' ? opts.codex : { output: 'codex-cli 0.159.2' },
-      opencode: opts.opencode && opts.opencode !== 'missing' ? opts.opencode : { output: '1.18.34' },
-    };
-    const { probe, calls } = probeFor(outputs);
-    const detector = new AgentDetector({ env: { PATH: dir, ...opts.env }, probe, projectRoot: opts.projectRoot, loginHints: opts.loginHints });
-    const sessions: { opts: CreateSessionOptions; typed: string }[] = [];
-    const a = express();
-    a.use(express.json());
-    a.use(
-      '/api/agents',
-      registerAgentRoutes(express.Router(), {
-        detector,
-        platform: 'linux',
-        createSession:
-          opts.createSession ??
-          (async (o) => {
-            const typed = typeof o.initialCommand === 'function' ? o.initialCommand(shellOf(opts.shell ?? 'bash')) : (o.initialCommand ?? '');
-            sessions.push({ opts: o, typed });
-            return { ...terminal, title: o.title ?? '', agent: o.agent, cols: o.cols, rows: o.rows };
-          }),
-      }),
-    );
-    a.use(((err, _req, res, _next) => {
-      if (isStoreError(err)) res.status(err.status).json(err.hint ? { error: err.message, hint: err.hint } : { error: err.message });
-      else res.status(500).json({ error: String(err) });
-    }) as express.ErrorRequestHandler);
-    return { app: a, sessions, calls, dir };
-  }
-
   it('GET /api/agents/available lists the three CLIs, uncached by the browser; ?refresh=1 looks again', async () => {
     const { app: a, calls } = await app({ codex: 'missing' });
     const res = await request(a).get('/api/agents/available');
@@ -1371,7 +1416,8 @@ describe('agent routes (registerAgentRoutes)', () => {
     const w = await openCodeWorld();
     const { app: a, sessions, calls } = await app({ env: { HOME: w.home, USERPROFILE: w.home }, projectRoot: w.project });
     const before = (await request(a).get('/api/agents/available')).body.agents as AgentCliInfo[];
-    expect(before[2]).toMatchObject({ id: 'opencode', firstPrompt: false, hint: OPENCODE_NO_MODEL_HINT });
+    expect(before[2]).toMatchObject({ id: 'opencode', firstPrompt: false, modelHint: OPENCODE_NO_MODEL_HINT });
+    expect(before[2].hint).toBeUndefined();
     // the artist runs `opencode auth login` in a terminal tab, then clicks Start within the cache's 10 s
     const dataDir = path.join(w.home, '.local', 'share', 'opencode');
     await fsp.mkdir(dataDir, { recursive: true });
@@ -1383,6 +1429,7 @@ describe('agent routes (registerAgentRoutes)', () => {
     expect(calls.length, 'the stale list was dropped').toBeGreaterThan(probes);
     expect(after[2].firstPrompt).toBeUndefined();
     expect(after[2].hint).toBeUndefined();
+    expect(after[2].modelHint).toBeUndefined();
     // and back: the sign-in removed before Start → the plain line
     await fsp.rm(path.join(dataDir, 'auth.json'));
     expect((await request(a).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 })).status).toBe(200);
@@ -1592,7 +1639,8 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
     expect(path.basename(agents[0].path!)).toBe(WIN ? 'claude.cmd' : 'claude');
     expect(agents[1]).toMatchObject({ id: 'codex', found: true, outdated: true, hint: CODEX_OUTDATED_HINT });
     // (OpenCode) the seeded project has its opencode.json; this world has no model
-    expect(agents[2]).toEqual({ id: 'opencode', found: true, path: agents[2].path, version: '1.18.34', firstPrompt: false, hint: OPENCODE_NO_MODEL_HINT });
+    // (halugraph AI) a local server: the no-model hint as `modelHint`, never `halugraphAi`
+    expect(agents[2]).toEqual({ id: 'opencode', found: true, path: agents[2].path, version: '1.18.34', firstPrompt: false, modelHint: OPENCODE_NO_MODEL_HINT });
     expect(fs.statSync(path.join(root, 'opencode.json')).isFile()).toBe(true);
   });
 
@@ -1630,6 +1678,7 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
       const { agents } = (await (await call('api/agents/available')).json()) as { agents: AgentCliInfo[] };
       expect(agents[2].firstPrompt).toBeUndefined();
       expect(agents[2].hint).toBeUndefined();
+      expect(agents[2].modelHint).toBeUndefined();
     } finally {
       await fsp.rm(path.join(dataDir, 'auth.json'), { force: true });
     }
@@ -1641,13 +1690,16 @@ describe('agentLauncher() in a real server (real PTY, real shell, fake CLIs on P
     await fsp.rm(config);
     try {
       const { agents } = (await (await call('api/agents/available?refresh=1')).json()) as { agents: AgentCliInfo[] };
-      expect(agents[2].hint).toBe(`${OPENCODE_NO_CONFIG_HINT} ${OPENCODE_NO_MODEL_HINT}`);
+      expect(agents[2].hint).toBe(OPENCODE_NO_CONFIG_HINT);
+      expect(agents[2].modelHint).toBe(OPENCODE_NO_MODEL_HINT);
+      expect(shownHint(agents[2])).toBe(`${OPENCODE_NO_CONFIG_HINT} ${OPENCODE_NO_MODEL_HINT}`);
       expect(agents[0].hint).toBeUndefined();
     } finally {
       await fsp.writeFile(config, saved);
     }
     const { agents } = (await (await call('api/agents/available?refresh=1')).json()) as { agents: AgentCliInfo[] };
-    expect(agents[2].hint).toBe(OPENCODE_NO_MODEL_HINT);
+    expect(agents[2].hint).toBeUndefined();
+    expect(agents[2].modelHint).toBe(OPENCODE_NO_MODEL_HINT);
   });
 
   it('launching claude opens an agent tab whose shell runs the CLI with the prompt as ONE argument, and stays usable', async () => {
@@ -1790,7 +1842,7 @@ describe('(OpenCode) hosted mode — the sign-in hint and the held-back prompt',
     a.use(express.json());
     a.use('/api/agents', router);
     const agents = (await request(a).get('/api/agents/available')).body.agents as AgentCliInfo[];
-    expect(agents[2]).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, hint: `${OPENCODE_NO_CONFIG_HINT} ${OPENCODE_SIGN_IN_HINT}` });
+    expect(agents[2]).toEqual({ id: 'opencode', found: true, path: w.exe, version: '1.18.34', firstPrompt: false, hint: OPENCODE_NO_CONFIG_HINT, modelHint: OPENCODE_SIGN_IN_HINT });
     expect((await request(a).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 })).status).toBe(200);
     expect(typed).toEqual(['opencode']);
   });
@@ -1846,17 +1898,23 @@ describe('(OpenCode) hosted mode — the sign-in hint and the held-back prompt',
     };
 
     it('no model → the sign-in hint and firstPrompt false; the project root is known (no-config hint once opencode.json is gone); signed in → neither', async () => {
-      expect((await available())[2]).toMatchObject({ id: 'opencode', found: true, version: '1.18.34', firstPrompt: false, hint: OPENCODE_SIGN_IN_HINT });
+      const first = (await available())[2];
+      expect(first).toMatchObject({ id: 'opencode', found: true, version: '1.18.34', firstPrompt: false, modelHint: OPENCODE_SIGN_IN_HINT });
+      expect(first.hint).toBeUndefined();
+      // (halugraph AI) a hosted server started without `ai`: no capability
+      expect(first.halugraphAi).toBeUndefined();
       const config = path.join(root, 'opencode.json');
       const content = await fsp.readFile(config);
       await fsp.rm(config);
-      expect((await available())[2].hint).toBe(`${OPENCODE_NO_CONFIG_HINT} ${OPENCODE_SIGN_IN_HINT}`);
+      const noConfig = (await available())[2];
+      expect(noConfig).toMatchObject({ hint: OPENCODE_NO_CONFIG_HINT, modelHint: OPENCODE_SIGN_IN_HINT });
       await fsp.writeFile(config, content);
       const dataDir = path.join(base, '.local', 'share', 'opencode');
       await fsp.mkdir(dataDir, { recursive: true });
       await fsp.writeFile(path.join(dataDir, 'auth.json'), '{"openai":{"type":"oauth"}}');
       const signedIn = (await available())[2];
       expect(signedIn.hint).toBeUndefined();
+      expect(signedIn.modelHint).toBeUndefined();
       expect(signedIn.firstPrompt).toBeUndefined();
     });
   });
@@ -2033,4 +2091,425 @@ describe('(M7, zip) imported agent files — the hosted seam (spec §11.6, §13.
       expect(await get()).not.toHaveProperty('agentFiles');
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI, spec §11.6, §13.17 The launcher)* OpenCode with halugraph AI: the capability, the line, the
+// refusals; the server's model check and environment untouched
+// ---------------------------------------------------------------------------
+
+/** The workspace's files as the supervisor writes them (spec §13.17 The workspace's side), in the default folder. */
+const AI_DEPS: HalugraphAiDeps = { model: 'gemini-3.8-flash', opencodeConfig: '/tmp/halugraph-ai/opencode.json', launcher: '/tmp/halugraph-ai/opencode' };
+/**
+ * OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT as this test process started — before any launch of this file: a launch
+ * that leaked them into the server's own environment would otherwise hide in a snapshot taken after it.
+ */
+const OPENCODE_ENV_AT_LOAD = { config: process.env.OPENCODE_CONFIG, content: process.env.OPENCODE_CONFIG_CONTENT };
+const AI_FILES = [AI_DEPS.opencodeConfig, AI_DEPS.launcher];
+const AI_LINE = `/tmp/halugraph-ai/opencode --prompt ${PROMPT_DQ}`;
+
+/**
+ * The workspace's launcher script as the supervisor writes it (src/cloud/workspace/aiOpencode.ts): exports the
+ * config and the content that beats the project's config, then execs `opencode` with the model. It takes POSIX paths only
+ * (a Windows host never runs it: the launch is refused there first).
+ */
+function aiLauncherScript(configPath: string, model: string): string {
+  return WIN ? '#!/bin/sh\nexit 1\n' : aiOpencodeLauncher({ configPath, model, baseUrl: 'http://127.0.0.1:7078/v1beta', keyFile: path.posix.join(path.posix.dirname(configPath), 'ai.key') });
+}
+
+describe('(halugraph AI) the capability on the OpenCode entry', () => {
+  it('both files regular (lstat) → halugraphAi {model}; either missing, a folder or a symlink → absent; no deps → absent; never on other CLIs', async () => {
+    const dir = await tmp('hlg ai ✨ ');
+    const aiDir = path.join(dir, 'halugraph-ai');
+    const deps: HalugraphAiDeps = { model: 'gemini-3.8-flash', opencodeConfig: path.join(aiDir, 'opencode.json'), launcher: path.join(aiDir, 'opencode') };
+    await file(deps.opencodeConfig, '{}\n', 0o600);
+    await file(deps.launcher, aiLauncherScript(deps.opencodeConfig, deps.model), 0o700);
+    await bin(dir, 'opencode');
+    await bin(dir, 'claude');
+    await bin(dir, 'codex');
+    const { probe } = probeFor({ opencode: { output: '1.18.34' }, claude: { output: '2.1.285 (Claude Code)' }, codex: { output: 'codex-cli 0.159.2' } });
+    const env = { PATH: dir, HOME: dir };
+    expect(halugraphAiFilesReady(deps)).toBe(true);
+    const oc = await detectAgent('opencode', { env, probe, loginHints: true, halugraphAi: deps });
+    expect(oc.halugraphAi).toEqual({ model: 'gemini-3.8-flash' });
+    expect(Object.keys(oc.halugraphAi!)).toEqual(['model']); // never the paths
+    for (const other of ['claude', 'codex'] as const) expect((await detectAgent(other, { env, probe, loginHints: true, halugraphAi: deps })).halugraphAi).toBeUndefined();
+    expect((await detectAgent('opencode', { env, probe, loginHints: true })).halugraphAi).toBeUndefined();
+    // the config gone → absent
+    await fsp.rename(deps.opencodeConfig, `${deps.opencodeConfig}.away`);
+    expect(halugraphAiFilesReady(deps)).toBe(false);
+    expect((await detectAgent('opencode', { env, probe, halugraphAi: deps })).halugraphAi).toBeUndefined();
+    // a folder of that name → absent
+    await fsp.mkdir(deps.opencodeConfig);
+    expect(halugraphAiFilesReady(deps)).toBe(false);
+    await fsp.rmdir(deps.opencodeConfig);
+    await fsp.rename(`${deps.opencodeConfig}.away`, deps.opencodeConfig);
+    expect(halugraphAiFilesReady(deps)).toBe(true);
+    if (!WIN) {
+      // (POSIX: symlinks without privileges) a symlink to a real file → absent: lstat, never followed
+      const real = path.join(dir, 'real launcher');
+      await fsp.rename(deps.launcher, real);
+      await fsp.symlink(real, deps.launcher);
+      expect(fs.statSync(deps.launcher).isFile()).toBe(true);
+      expect(halugraphAiFilesReady(deps)).toBe(false);
+      expect((await detectAgent('opencode', { env, probe, halugraphAi: deps })).halugraphAi).toBeUndefined();
+    }
+  });
+
+  it('only on a found, current OpenCode: missing, outdated (0.x) or broken → no capability', async () => {
+    const files = new Set(AI_FILES);
+    const isRegularFile = (p: string) => files.has(p);
+    const dir = await tmp();
+    expect((await detectAgent('opencode', { env: { PATH: dir }, halugraphAi: AI_DEPS, isRegularFile })).halugraphAi).toBeUndefined();
+    await bin(dir, 'opencode');
+    expect((await detectAgent('opencode', { env: { PATH: dir }, probe: ocProbe({ output: '0.0.55' }), halugraphAi: AI_DEPS, isRegularFile })).halugraphAi).toBeUndefined();
+    expect((await detectAgent('opencode', { env: { PATH: dir }, probe: ocProbe({ output: PLACEHOLDER_TEXT, code: 1 }), halugraphAi: AI_DEPS, isRegularFile })).halugraphAi).toBeUndefined();
+    expect((await detectAgent('opencode', { env: { PATH: dir }, probe: ocProbe({ output: '1.18.34' }), halugraphAi: AI_DEPS, isRegularFile })).halugraphAi).toEqual({ model: 'gemini-3.8-flash' });
+    // a version that could not be read still counts as current
+    expect((await detectAgent('opencode', { env: { PATH: dir }, probe: ocProbe({ timedOut: true, code: null }), halugraphAi: AI_DEPS, isRegularFile })).halugraphAi).toEqual({ model: 'gemini-3.8-flash' });
+  });
+
+  it('GET /available: on the OpenCode entry with the detection (its cache; ?refresh=1 looks again); the model hint stays (the card hides it)', async () => {
+    const { app: a, calls } = await app({ halugraphAi: AI_DEPS, hosted: true, loginHints: true, files: AI_FILES });
+    let agents = (await request(a).get('/api/agents/available')).body.agents as AgentCliInfo[];
+    expect(agents.map((x) => x.halugraphAi)).toEqual([undefined, undefined, { model: 'gemini-3.8-flash' }]);
+    expect(agents[2]).toMatchObject({ firstPrompt: false, modelHint: OPENCODE_SIGN_IN_HINT });
+    await request(a).get('/api/agents/available');
+    expect(calls).toHaveLength(3); // cached with the detection
+    await request(a).get('/api/agents/available?refresh=1');
+    expect(calls).toHaveLength(6);
+    const none = await app({ halugraphAi: AI_DEPS, hosted: true, loginHints: true, files: [] });
+    agents = (await request(none.app).get('/api/agents/available')).body.agents as AgentCliInfo[];
+    expect(agents[2].halugraphAi).toBeUndefined();
+    const local = await app({});
+    expect(((await request(local.app).get('/api/agents/available')).body.agents as AgentCliInfo[])[2].halugraphAi).toBeUndefined();
+  });
+});
+
+describe('(halugraph AI) parseLaunchRequest: ai', () => {
+  it("ai: 'halugraph' only with OpenCode; another agent or another value → 400; absent stays absent", () => {
+    expect(parseLaunchRequest({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 })).toEqual({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+    const plain = parseLaunchRequest({ agent: 'opencode', cols: 80, rows: 24 });
+    expect(plain).toEqual({ agent: 'opencode', cols: 80, rows: 24 });
+    expect('ai' in plain).toBe(false);
+    for (const agent of ['claude', 'codex'] as const) {
+      try {
+        parseLaunchRequest({ agent, ai: 'halugraph', cols: 80, rows: 24 });
+        expect.unreachable(agent);
+      } catch (err) {
+        expect(err).toBeInstanceOf(StoreError);
+        expect((err as StoreError).status).toBe(400);
+        expect((err as StoreError).message).toBe('"ai" is for OpenCode only');
+      }
+    }
+    for (const ai of ['other', 'Halugraph', 'halugraph ', '', null, true, 1, {}, ['halugraph']]) {
+      try {
+        parseLaunchRequest({ agent: 'opencode', ai, cols: 80, rows: 24 });
+        expect.unreachable(JSON.stringify(ai));
+      } catch (err) {
+        expect((err as StoreError).status, JSON.stringify(ai)).toBe(400);
+        expect((err as StoreError).message).toBe('"ai" must be "halugraph" (or left out)');
+      }
+    }
+  });
+});
+
+describe('(halugraph AI) the line', () => {
+  it('POSIX shells: `<launcher> --prompt "<prompt>"` — the launcher quoted like any argument; any other shell → null', () => {
+    for (const shell of ['bash', 'zsh', 'sh', 'default'] as TerminalShellKind[]) expect(halugraphAiLaunchCommand(shell, AI_DEPS.launcher, 'linux'), shell).toBe(AI_LINE);
+    expect(halugraphAiLaunchCommand('default', AI_DEPS.launcher, 'darwin')).toBe(AI_LINE);
+    // a space → double quotes (literal there); `$` → single quotes (never expanded)
+    expect(halugraphAiLaunchCommand('bash', '/tmp/halugraph ai/opencode', 'linux')).toBe(`"/tmp/halugraph ai/opencode" --prompt ${PROMPT_DQ}`);
+    expect(halugraphAiLaunchCommand('bash', '/tmp/$HOME/opencode', 'linux')).toBe(`'/tmp/$HOME/opencode' --prompt ${PROMPT_DQ}`);
+    expect(halugraphAiLaunchCommand('bash', "/tmp/it's/opencode", 'linux')).toBe(`"/tmp/it's/opencode" --prompt ${PROMPT_DQ}`);
+    // hosted terminals are bash: PowerShell, cmd and Git Bash (a Windows server) are refused
+    for (const shell of ['powershell', 'pwsh', 'cmd', 'gitbash'] as TerminalShellKind[]) expect(halugraphAiLaunchCommand(shell, AI_DEPS.launcher, 'linux'), shell).toBeNull();
+    expect(halugraphAiLaunchCommand('default', AI_DEPS.launcher, 'win32')).toBeNull();
+  });
+
+  it.skipIf(WIN)('(POSIX: the launcher is a sh script; Windows refuses the line above) a real sh runs the launcher with exactly two arguments, from a folder with a space and `$`', async () => {
+    const dir = path.join(await tmp(), 'ai $dir ✨');
+    const launcher = await file(path.join(dir, 'opencode'), '#!/bin/sh\nprintf \'argc=%s [%s] [%s]\\n\' "$#" "$1" "$2"\n');
+    const line = halugraphAiLaunchCommand('sh', launcher, 'linux')!;
+    const out = spawnSync('/bin/sh', ['-c', line], { encoding: 'utf8' });
+    expect(out.stdout).toBe(`argc=2 [--prompt] [${AGENT_PROMPT}]\n`);
+  });
+});
+
+describe('(halugraph AI) POST /api/agents/launch {agent: "opencode", ai: "halugraph"}', () => {
+  it('without the capability → 409: hosted says to restart the workspace, local that it exists on halugraph.com only; nothing is started', async () => {
+    const body = { agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 };
+    const local = await app({});
+    const r1 = await request(local.app).post('/api/agents/launch').send(body);
+    expect(r1.status).toBe(409);
+    expect(r1.body).toEqual(HALUGRAPH_AI_LOCAL_REFUSAL);
+    expect(`${r1.body.error}.`).toBe('halugraph AI exists on halugraph.com only.');
+    const hostedNoDeps = await app({ hosted: true, loginHints: true });
+    const r2 = await request(hostedNoDeps.app).post('/api/agents/launch').send(body);
+    expect(r2.status).toBe(409);
+    expect(r2.body).toEqual(HALUGRAPH_AI_RESTART_REFUSAL);
+    expect(`${r2.body.error}. ${r2.body.hint}`).toBe('halugraph AI is not available in this workspace yet. Restart the workspace (File → Restart workspace…) to get it.');
+    // the files gone (an older supervisor, or removed): the same
+    const hostedNoFiles = await app({ hosted: true, loginHints: true, halugraphAi: AI_DEPS, files: [AI_DEPS.launcher] });
+    const r3 = await request(hostedNoFiles.app).post('/api/agents/launch').send(body);
+    expect(r3.status).toBe(409);
+    expect(r3.body).toEqual(HALUGRAPH_AI_RESTART_REFUSAL);
+    expect([...local.sessions, ...hostedNoDeps.sessions, ...hostedNoFiles.sessions]).toEqual([]);
+  });
+
+  it('with it: the launcher line with the first prompt (the model check is not asked), titled "OpenCode · halugraph AI", the terminal and the answer carry ai', async () => {
+    const w = await app({ hosted: true, loginHints: true, halugraphAi: AI_DEPS, files: AI_FILES, defaultShell: 'bash' });
+    const spy = vi.spyOn(w.detector, 'modelSetUp');
+    expect(w.detector.modelSetUp()).toBe(false); // no model of the artist's own in this world
+    spy.mockClear();
+    const res = await request(w.app).post('/api/agents/launch').send({ agent: 'opencode', ai: 'halugraph', cols: 90, rows: 25 });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(spy).not.toHaveBeenCalled();
+    expect(w.sessions).toHaveLength(1);
+    expect(w.sessions[0].opts).toMatchObject({ kind: 'agent', agent: 'opencode', title: HALUGRAPH_AI_TERMINAL_TITLE, ai: 'halugraph', cols: 90, rows: 25 });
+    expect(HALUGRAPH_AI_TERMINAL_TITLE).toBe('OpenCode · halugraph AI');
+    expect(w.sessions[0].typed).toBe(AI_LINE);
+    expect(res.body.ai).toBe('halugraph');
+    expect(res.body).not.toHaveProperty('firstPrompt');
+    expect(res.body.terminal).toMatchObject({ agent: 'opencode', ai: 'halugraph', title: 'OpenCode · halugraph AI' });
+    // the same server's own-AI launch is unchanged: plain `opencode` (no model), no ai
+    const own = await request(w.app).post('/api/agents/launch').send({ agent: 'opencode', cols: 80, rows: 24 });
+    expect(own.status).toBe(200);
+    expect(w.sessions[1].typed).toBe('opencode');
+    expect(w.sessions[1].opts.ai).toBeUndefined();
+    expect(w.sessions[1].opts.title).toBe('OpenCode');
+    expect(own.body).toEqual({ terminal: expect.objectContaining({ agent: 'opencode' }), firstPrompt: false });
+  });
+
+  it('a missing or outdated OpenCode is refused as for any launch (409 with its hint)', async () => {
+    const missing = await app({ opencode: 'missing', hosted: true, halugraphAi: AI_DEPS, files: AI_FILES, defaultShell: 'bash' });
+    const r1 = await request(missing.app).post('/api/agents/launch').send({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+    expect(r1.status).toBe(409);
+    expect(r1.body.hint).toBe(OPENCODE_INSTALL_HINT);
+    const old = await app({ opencode: { output: '0.0.55' }, hosted: true, halugraphAi: AI_DEPS, files: AI_FILES, defaultShell: 'bash' });
+    const r2 = await request(old.app).post('/api/agents/launch').send({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+    expect(r2.status).toBe(409);
+    expect(r2.body.hint).toBe(OPENCODE_OUTDATED_HINT);
+    expect([...missing.sessions, ...old.sessions]).toEqual([]);
+  });
+
+  it.each(['powershell', 'pwsh', 'cmd', 'gitbash'] as TerminalShellKind[])('a default shell that is not POSIX (%s) → 409 "halugraph AI starts from a bash terminal"; nothing is started', async (shell) => {
+    const w = await app({ hosted: true, halugraphAi: AI_DEPS, files: AI_FILES, defaultShell: shell });
+    const res = await request(w.app).post('/api/agents/launch').send({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual(HALUGRAPH_AI_SHELL_REFUSAL);
+    expect(res.body.error).toBe('halugraph AI starts from a bash terminal');
+    expect(w.sessions).toEqual([]);
+  });
+
+  it('a session whose shell turns out not to be POSIX types nothing (fail closed)', async () => {
+    const w = await app({ hosted: true, halugraphAi: AI_DEPS, files: AI_FILES, shell: 'powershell' });
+    expect((await request(w.app).post('/api/agents/launch').send({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 })).status).toBe(200);
+    expect(w.sessions[0].typed).toBe('');
+  });
+
+  it("the server's environment never gains OPENCODE_CONFIG*, and the model check answers the same after a halugraph AI launch", async () => {
+    // never anything but the value at the start or a guard's (applyOpenCodeGuard removes one, sets the other) —
+    // whatever ran before in this file
+    const unchanged = () => {
+      expect([OPENCODE_ENV_AT_LOAD.config, undefined]).toContain(process.env.OPENCODE_CONFIG);
+      expect([OPENCODE_ENV_AT_LOAD.content, '{"disabled_providers":["opencode"]}']).toContain(process.env.OPENCODE_CONFIG_CONTENT);
+    };
+    unchanged();
+    const before = Object.keys(process.env).filter((k) => k.startsWith('OPENCODE_CONFIG'));
+    const w = await app({ hosted: true, loginHints: true, halugraphAi: AI_DEPS, files: AI_FILES, defaultShell: 'bash' });
+    const was = w.detector.modelSetUp();
+    expect((await request(w.app).post('/api/agents/launch').send({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 })).status).toBe(200);
+    expect(Object.keys(process.env).filter((k) => k.startsWith('OPENCODE_CONFIG'))).toEqual(before);
+    unchanged();
+    expect(w.detector.modelSetUp()).toBe(was);
+    const agents = (await request(w.app).get('/api/agents/available?refresh=1')).body.agents as AgentCliInfo[];
+    expect(agents[2]).toMatchObject({ firstPrompt: false, modelHint: OPENCODE_SIGN_IN_HINT });
+  });
+});
+
+describe('(halugraph AI) server.ts: HostedStartOptions.ai reaches the launcher (real server, real PTY)', () => {
+  let restoreGuard: () => void = () => undefined;
+  const saved: Record<string, string | undefined> = {};
+  const KEYS = ['HALUGRAPH_AGENT_PATH', 'HALUGRAPH_HOME', 'HOME', 'USERPROFILE', 'PATH', 'Path'];
+  const sockets: WebSocket[] = [];
+  let s: RunningServer | undefined;
+  let base: string;
+  let aiDir: string;
+  let deps: HalugraphAiDeps;
+  let configKeys: string[] = [];
+
+  const HOSTED = {
+    publicUrl: 'https://halugraph.example/ada/my-synth/',
+    basePath: '/ada/my-synth',
+    storageScope: '12.p7',
+    login: 'ada',
+    project: 'my-synth',
+    dashboardUrl: 'https://halugraph.example/ada/',
+    signInUrl: 'https://halugraph.example/_/auth/login?return=%2Fada%2Fmy-synth%2F',
+    version: HALUGRAPH_VERSION,
+  };
+
+  beforeAll(async () => {
+    for (const k of KEYS) saved[k] = process.env[k];
+    restoreGuard = applyOpenCodeGuard();
+    configKeys = Object.keys(process.env).filter((k) => k.startsWith('OPENCODE_CONFIG')).sort();
+    base = await tmp('hlg-agents-ai-');
+    const fakes = path.join(base, 'fake agents ✨');
+    // the fake `opencode` (POSIX sh; Windows .cmd for the detection only): its arguments and the two variables
+    if (WIN) await file(path.join(fakes, 'opencode.cmd'), ['@echo off', 'if "%~1"=="--version" goto version', 'echo FAKE-OPENCODE', 'exit /b 0', ':version', 'echo 1.18.34', ''].join('\r\n'));
+    else {
+      await file(
+        path.join(fakes, 'opencode'),
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.18.34; exit 0; fi\n' +
+          'printf \'FAKE-OPENCODE argc=%s [%s] [%s] [%s] [%s] CONFIG=[%s] CONTENT=[%s]\\n\' "$#" "$1" "$2" "$3" "$4" "$OPENCODE_CONFIG" "$OPENCODE_CONFIG_CONTENT"\n',
+      );
+    }
+    process.env.HALUGRAPH_AGENT_PATH = fakes;
+    // the launcher execs `opencode` from the shell's PATH: the fake first (and HOME the test's own empty world)
+    const key = WIN ? (Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'Path') : 'PATH';
+    process.env[key] = `${fakes}${path.delimiter}${process.env[key] ?? ''}`;
+    process.env.HALUGRAPH_HOME = path.join(base, 'hlghome');
+    process.env.HOME = base;
+    if (WIN) process.env.USERPROFILE = base;
+    // the workspace's files in a folder with a space and unicode
+    aiDir = path.join(base, 'halugraph ai ✨');
+    deps = { model: 'gemini-3.8-flash', opencodeConfig: path.join(aiDir, 'opencode.json'), launcher: path.join(aiDir, 'opencode') };
+    await file(deps.opencodeConfig, '{}\n', 0o600);
+    await file(deps.launcher, aiLauncherScript(deps.opencodeConfig, deps.model), 0o700);
+    const cfg = path.join(base, 'gitconfig');
+    await fsp.writeFile(cfg, '');
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+    s = await startServer({ root: path.join(base, 'proj ✨'), port: 0, uiDir: null, git: { env }, hosted: { info: HOSTED, previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/', codexSandbox: 'none', ai: deps } });
+  }, 60_000);
+
+  afterAll(async () => {
+    for (const ws of sockets) ws.terminate();
+    await s?.close();
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    restoreGuard();
+  });
+
+  const call = (p: string, init: RequestInit = {}) => fetch(new URL(p, s!.url), { ...init, headers: { 'content-type': 'application/json', [TERMINAL_TOKEN_HEADER]: s!.terminalToken } });
+  const available = async () => ((await (await call('api/agents/available?refresh=1')).json()) as { agents: AgentCliInfo[] }).agents;
+  const launch = (body: unknown) => call('api/agents/launch', { method: 'POST', body: JSON.stringify(body) });
+
+  /** Where a session's shell finds `program` (asked the way a session starts it): the launch refuses unless it is the fake. */
+  function shellFinds(program: string): string {
+    const shell = resolveShell('default');
+    const env = terminalEnv(process.env, shell, { url: s!.url, root: base });
+    const r = spawnSync(shell.file, [...shell.args, ...(shell.args.includes('-i') ? [] : ['-i']), '-c', `command -v ${program}`], { env, cwd: base, encoding: 'utf8', timeout: 30_000 });
+    return (r.stdout ?? '').trim().split(/\r?\n/).pop() ?? '';
+  }
+
+  it('GET /available: OpenCode carries halugraphAi {model} while the two files exist; gone → absent, and the launch says to restart', async () => {
+    expect((await available())[2]).toMatchObject({ id: 'opencode', found: true, halugraphAi: { model: 'gemini-3.8-flash' }, firstPrompt: false, modelHint: OPENCODE_SIGN_IN_HINT });
+    await fsp.rename(deps.opencodeConfig, `${deps.opencodeConfig}.away`);
+    try {
+      expect((await available())[2].halugraphAi).toBeUndefined();
+      const res = await launch({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual(HALUGRAPH_AI_RESTART_REFUSAL);
+    } finally {
+      await fsp.rename(`${deps.opencodeConfig}.away`, deps.opencodeConfig);
+    }
+    expect((await available())[2].halugraphAi).toEqual({ model: 'gemini-3.8-flash' });
+  });
+
+  it(
+    WIN
+      ? '(Windows: the default shell is not POSIX — the counterpart of the real bash run on Linux / macOS) → 409 "halugraph AI starts from a bash terminal"'
+      : '(POSIX: the launcher is a sh script) the real shell runs the launcher: the fake opencode gets exactly --model halugraph/<model> --prompt <prompt>, and OPENCODE_CONFIG / OPENCODE_CONFIG_CONTENT; the server env and model check unchanged',
+    async () => {
+      if (WIN) {
+        const res = await launch({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 });
+        expect(res.status).toBe(409);
+        expect(await res.json()).toEqual(HALUGRAPH_AI_SHELL_REFUSAL);
+        return;
+      }
+      const found = shellFinds('opencode');
+      expect(found, `the terminal's shell finds "${found}", not the fake: refusing to launch (a test never starts a real agent)`).toContain('fake agents');
+      const res = await launch({ agent: 'opencode', ai: 'halugraph', cols: 100, rows: 30 });
+      const body = (await res.json()) as { terminal: TerminalInfo; ai?: string; firstPrompt?: boolean };
+      expect(res.status, JSON.stringify(body)).toBe(200);
+      expect(body.ai).toBe('halugraph');
+      expect(body).not.toHaveProperty('firstPrompt');
+      expect(body.terminal).toMatchObject({ kind: 'agent', agent: 'opencode', ai: 'halugraph', title: 'OpenCode · halugraph AI' });
+      const u = new URL(`ws/terminal/${encodeURIComponent(body.terminal.id)}`, s!.url.replace(/^http/, 'ws'));
+      u.searchParams.set('token', s!.terminalToken);
+      const ws = new WebSocket(u.href, { origin: new URL(s!.url).origin });
+      sockets.push(ws);
+      let out = '';
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) out += Buffer.from(data as Buffer).toString('utf8');
+      });
+      const plain = () => stripAnsi(out).replace(/\r|\n/g, '');
+      const keyFile = path.posix.join(path.posix.dirname(deps.opencodeConfig), 'ai.key');
+      const content = `{"enabled_providers":["halugraph"],"disabled_providers":["opencode"],"small_model":"halugraph/gemini-3.8-flash","provider":{"halugraph":{"npm":"@ai-sdk/google","options":{"baseURL":"http://127.0.0.1:7078/v1beta","apiKey":"{file:${keyFile}}"}}}}`;
+      const expected = `FAKE-OPENCODE argc=4 [--model] [halugraph/gemini-3.8-flash] [--prompt] [${AGENT_PROMPT}] CONFIG=[${deps.opencodeConfig}] CONTENT=[${content}]`;
+      expect(await until(() => plain().includes(expected), 20_000), plain().slice(-1200)).toBe(true);
+      // the session list keeps ai (a reload / another tab sees how it was started)
+      const list = (await (await call('api/terminals')).json()) as { terminals: TerminalInfo[] };
+      expect(list.terminals.find((t) => t.id === body.terminal.id)).toMatchObject({ ai: 'halugraph', title: 'OpenCode · halugraph AI' });
+      // the server's own environment and model check are untouched
+      expect(Object.keys(process.env).filter((k) => k.startsWith('OPENCODE_CONFIG')).sort()).toEqual(configKeys);
+      expect(process.env.OPENCODE_CONFIG).toBeUndefined();
+      expect(process.env.OPENCODE_CONFIG_CONTENT).toBe('{"disabled_providers":["opencode"]}'); // the guard's, not the launcher's
+      expect((await available())[2]).toMatchObject({ firstPrompt: false, modelHint: OPENCODE_SIGN_IN_HINT });
+    },
+    60_000,
+  );
+
+  it('a bad HostedStartOptions.ai refuses to start (StartupError naming the field)', async () => {
+    const root = path.join(base, 'other ✨');
+    const hosted = (ai: unknown) => ({ info: HOSTED, previewBaseUrl: 'https://abcdefghijklmnop.hlgpv.example/preview/', codexSandbox: 'none' as const, ai: ai as HalugraphAiDeps });
+    for (const [ai, field] of [
+      [{ ...deps, model: 'x' }, 'ai.model'],
+      [{ ...deps, model: 'models/gemini-3.8-flash' }, 'ai.model'],
+      [{ ...deps, opencodeConfig: 'halugraph-ai/opencode.json' }, 'ai.opencodeConfig'],
+      [{ ...deps, launcher: 'opencode' }, 'ai.launcher'],
+      [{ ...deps, launcher: '' }, 'ai.launcher'],
+      ['yes', 'ai'],
+      [null, 'ai'],
+    ] as [unknown, string][]) {
+      await expect(startServer({ root, port: 0, uiDir: null, hosted: hosted(ai) }), field).rejects.toThrow(new RegExp(`^hosted: ${field.replace('.', '\\.')} `));
+    }
+  });
+});
+
+describe('(halugraph AI) a local server (real server): no capability, the local refusal', () => {
+  it('local mode never has halugraphAi, and a halugraph AI launch is refused with the local text', async () => {
+    const saved = { home: process.env.HALUGRAPH_HOME, HOME: process.env.HOME, agentPath: process.env.HALUGRAPH_AGENT_PATH };
+    const base = await tmp('hlg-agents-ai-local-');
+    const fakes = path.join(base, 'fake agents ✨');
+    await fakeAgentCli(fakes, 'opencode', '1.18.34');
+    process.env.HALUGRAPH_AGENT_PATH = fakes;
+    process.env.HALUGRAPH_HOME = path.join(base, 'hlghome');
+    process.env.HOME = base;
+    const restoreGuard = applyOpenCodeGuard();
+    const cfg = path.join(base, 'gitconfig');
+    await fsp.writeFile(cfg, '');
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: '1', HOME: base, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+    const s = await startServer({ root: path.join(base, 'proj'), port: 0, uiDir: null, git: { env } });
+    try {
+      const headers = { 'content-type': 'application/json', [TERMINAL_TOKEN_HEADER]: s.terminalToken };
+      const { agents } = (await (await fetch(new URL('api/agents/available?refresh=1', s.url), { headers })).json()) as { agents: AgentCliInfo[] };
+      expect(agents[2]).toMatchObject({ id: 'opencode', found: true });
+      expect(agents[2].halugraphAi).toBeUndefined();
+      const res = await fetch(new URL('api/agents/launch', s.url), { method: 'POST', headers, body: JSON.stringify({ agent: 'opencode', ai: 'halugraph', cols: 80, rows: 24 }) });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual(HALUGRAPH_AI_LOCAL_REFUSAL);
+      expect(((await (await fetch(new URL('api/terminals', s.url), { headers })).json()) as { terminals: TerminalInfo[] }).terminals).toEqual([]);
+    } finally {
+      await s.close();
+      restoreGuard();
+      for (const [k, v] of [['HALUGRAPH_HOME', saved.home], ['HOME', saved.HOME], ['HALUGRAPH_AGENT_PATH', saved.agentPath]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  }, 60_000);
 });

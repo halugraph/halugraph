@@ -1,5 +1,5 @@
 import { CLOUD_ROUTES, type AdminSitesResponse } from '../../shared/cloudApi';
-import type { PublishConfig } from '../contracts';
+import type { AclDecision, AiClient, PublishConfig } from '../contracts';
 import { fakeDeps, fakeSupervisor, invokeRoute, profile, testConfig } from '../testing/serviceFakes';
 import { adminRoutes, adminRoutesWith } from './adminRoutes';
 import { fakeSites } from './fakeSites';
@@ -17,7 +17,7 @@ const PUBLISH: PublishConfig = { domain: 'halugraph.cc', access: 'everyone', max
 const GIB = 1024 ** 3;
 const skipWin = process.platform === 'win32';
 
-function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * GIB, disk: 300 * GIB }, o: { publish?: PublishConfig | null; featured?: boolean } = {}) {
+function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * GIB, disk: 300 * GIB }, o: { publish?: PublishConfig | null; featured?: boolean; ai?: AiClient } = {}) {
   const base = fakeDeps({
     config: testConfig({ publish: o.publish === undefined ? PUBLISH : o.publish }),
     users: [
@@ -47,7 +47,7 @@ function setup(probe: { mem: number | null; disk: number | null } = { mem: 7 * G
   // (featured) a gateway with Featured works: the card cache and the view over the fake store
   const cards = fakeSiteCards();
   const featured = o.featured ? createFeaturedView({ config: base.config as PublishingConfig, sites, cards, users: base.users, acl: base.acl, clock: base.clock, log: base.log }) : undefined;
-  const deps = { ...base, workspaces, operations, sites, ...(featured ? { featured, cards } : {}) };
+  const deps = { ...base, workspaces, operations, sites, ...(featured ? { featured, cards } : {}), ...(o.ai ? { ai: o.ai } : {}) };
   const statfs = async () => ({ bavail: 1000, bsize: 4096, ffree: 77 });
   const routes = adminRoutesWith({ statfs })(deps);
   const call = async (method: 'GET' | 'POST', path: string, as = 1, body: unknown = undefined) =>
@@ -223,6 +223,72 @@ describe.skipIf(skipWin)('admin routes — cloud mode is Linux-only (spec §13)'
     expect(r.json.acl).toMatchObject({ ok: true, path: '/nonexistent/acl.yaml', sha256: 'a'.repeat(64), users: 0 });
     expect(r.json.host).toEqual({ diskFreeBytes: 300 * GIB, memAvailableBytes: 7 * GIB, loadAvg: [1, 2, 3], runningWorkspaces: 0, allocatedBytes: 150 * GIB, budgetBytes: 600 * GIB });
     expect(r.body).not.toContain('secret');
+  });
+
+  it("(halugraph AI, spec §13.17 Dashboard and admin) the overview carries the client's card and each user's row", async () => {
+    const asked: { userId: number; decision: AclDecision }[] = [];
+    let overviews = 0;
+    const card = {
+      service: 'running' as const,
+      on: true,
+      model: 'gemini-3.8-flash',
+      day: '2026-10-01',
+      usedMicroUsd: 3_100_000,
+      budgetMicroUsd: 15_000_000,
+      requests: 212,
+      users: 4,
+      chargedAsReserved: { requests: 3, microUsd: 390_000 },
+      estimateBelowActual: 0,
+    };
+    const ai: AiClient = {
+      requestSync: () => {},
+      infoFor: async () => undefined,
+      adminOverview: async () => {
+        overviews++;
+        return card;
+      },
+      adminRow: async (userId, decision) => {
+        asked.push({ userId, decision });
+        return userId === 2 ? { usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, requests: 12, listening: true } : undefined;
+      },
+      startOptions: () => undefined,
+      close: () => {},
+    };
+    const t = setup(undefined, { ai });
+    (t.deps.acl as unknown as { denied: Set<number> }).denied.add(3);
+    const r = await t.call('GET', '/api/admin/overview');
+    expect(r.status).toBe(200);
+    expect(r.json.ai).toEqual(card);
+    expect(overviews).toBe(1);
+    const bob = r.json.users.find((u: { login: string }) => u.login === 'bob');
+    expect(bob.ai).toEqual({ usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, requests: 12, listening: true });
+    const alice = r.json.users.find((u: { login: string }) => u.login === 'alice');
+    expect('ai' in alice).toBe(false);
+    // every user's row is asked with that user's ACL decision (a denied one too: their use of today may show)
+    expect(asked.map((a) => a.userId).sort()).toEqual([1, 2, 3]);
+    expect(asked.find((a) => a.userId === 3)?.decision.allowed).toBe(false);
+  });
+
+  it('(halugraph AI) no client → no ai anywhere; a client that fails anyway costs the overview nothing but its ai', async () => {
+    const plain = await setup().call('GET', '/api/admin/overview');
+    expect('ai' in plain.json).toBe(false);
+    expect(plain.json.users.every((u: object) => !('ai' in u))).toBe(true);
+    const failing: AiClient = {
+      requestSync: () => {},
+      infoFor: async () => undefined,
+      adminOverview: async () => {
+        throw new Error('boom');
+      },
+      adminRow: async () => {
+        throw new Error('boom');
+      },
+      startOptions: () => undefined,
+      close: () => {},
+    };
+    const r = await setup(undefined, { ai: failing }).call('GET', '/api/admin/overview');
+    expect(r.status).toBe(200);
+    expect('ai' in r.json).toBe(false);
+    expect(r.json.users).toHaveLength(3);
   });
 
   it('host numbers it could not read are null ("unknown"), never 0 (AdminOverviewResponse)', async () => {

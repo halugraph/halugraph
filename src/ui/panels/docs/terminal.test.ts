@@ -6,6 +6,7 @@
  * one of them fails here until the docs follow. *(OpenCode)* Also OpenCode's launch lines (`agentLaunchCommand`, with
  * and without the first prompt), its install command, its outdated sentence, the model note and the type-the-prompt
  * text of the launcher (`src/ui/launcher/model.ts`), and the hint texts of the server (`src/server/terminal/agents.ts`).
+ * *(halugraph AI, spec §13.17)* The halugraph AI line on halugraph.com, as the server builds it (`halugraphAiLaunchCommand`).
  *
  * This file is a test only (it reads the repository with node:fs); UI code never imports `node:*`.
  */
@@ -16,7 +17,8 @@ import { builtinCommands } from '../../commands/builtin';
 import { commandKeys, formatKeybinding } from '../../commands/registry';
 import { CHOICE_LABEL, OPENCODE_MODEL_NOTE, OPENCODE_TYPE_PROMPT, installCommand, outdatedSentence } from '../../launcher/model';
 import { AGENT_PROMPT } from '../../../server/platform';
-import { OPENCODE_NO_CONFIG_HINT, OPENCODE_PROVIDER_KEY_VARS, agentLaunchCommand } from '../../../server/terminal/agents';
+import { OPENCODE_NO_CONFIG_HINT, OPENCODE_PROVIDER_KEY_VARS, agentLaunchCommand, halugraphAiLaunchCommand } from '../../../server/terminal/agents';
+import { AI_DIR_IN_CONTAINER } from '../../../shared/halugraphAi';
 import { TERMINAL_OFF_REASON, prepareTerminals } from '../../../server/terminal/config';
 import { DEFAULT_MAX_SESSIONS } from '../../../server/terminal/sessions';
 import { resolveShell } from '../../../server/terminal/shells';
@@ -108,6 +110,20 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     }
     expect(code).toContain(agentLaunchCommand('opencode', 'bash', undefined, 'linux'));
     expect(code).toContain(agentLaunchCommand('opencode', 'bash', undefined, 'linux', undefined, [], false));
+  });
+
+  it('(halugraph AI) the model section offers halugraph AI on halugraph.com: no sign-in, a daily budget, and its line', () => {
+    const model = section(page(), /^OpenCode: set up a model first$/);
+    expect(codeTexts(model)).toContain(`${AI_DIR_IN_CONTAINER}/opencode --prompt "${AGENT_PROMPT}"`);
+    expect(plain(model)).toMatch(/On halugraph\.com the OpenCode card also offers halugraph AI \(see \[halugraph AI\]\(cloud\.md#halugraph-ai\)\): no sign-in, a daily budget, and the line/);
+    expect(linkTargets(PAGE)).toContainEqual({ page: 'cloud', anchor: 'halugraph-ai' });
+    expect(page()).not.toMatch(/Halugraph AI/);
+  });
+
+  it('(halugraph AI) that line is the one the server types for the launcher in a bash terminal (halugraphAiLaunchCommand)', () => {
+    const line = halugraphAiLaunchCommand('bash', `${AI_DIR_IN_CONTAINER}/opencode`, 'linux');
+    expect(line).toBe(`/tmp/halugraph-ai/opencode --prompt "${AGENT_PROMPT}"`);
+    expect(codeTexts(page())).toContain(line);
   });
 
   it('(OpenCode) says what the card shows when OpenCode started without the first prompt, in its own words', () => {

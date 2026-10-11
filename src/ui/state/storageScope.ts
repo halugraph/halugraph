@@ -7,7 +7,7 @@
  * | scope | key in storage | keys |
  * |---|---|---|
  * | project | `<key>@<userId>.<projectId>` | layout, Explorer folders, Library recent, Agent draft, Preview on / off |
- * | user | `<key>@<userId>` | tutorial progress, the launcher's remembered agent |
+ * | user | `<key>@<userId>` | tutorial progress, the launcher's remembered agent and its halugraph AI sub-choice |
  * | browser | `<key>` | everything else (theme, panel preferences, auto-collapse of the bottom panel …) |
  *
  * Without the meta (local mode) every key stays as it is — no migration. Project scopes are capped at
@@ -33,6 +33,7 @@ export const STORAGE_KEY_SCOPES: Readonly<Record<string, StorageScopeKind>> = {
   'halugraph.preview.enabled': 'project',
   'halugraph.tutorial.v1': 'user',
   'halugraph.launcher.v1': 'user',
+  'halugraph.launcher.ai.v1': 'user',
   'halugraph.theme': 'browser',
   'halugraph.library.v1': 'browser',
   'halugraph.inspector.sections': 'browser',

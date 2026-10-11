@@ -20,6 +20,7 @@ import { useUi } from '../state/ui';
 import { useStore } from '../state/store';
 import { useTerminalShellPref } from '../state/terminalShell';
 import { useLauncher } from '../launcher/state';
+import { useCloudMe } from '../cloud/usage';
 import {
   bootTutorial,
   dismissInvitation,
@@ -608,7 +609,9 @@ function RunningTutorial() {
   const windowsShell = useTerminalShellPref((s) => s.windows);
   // *(M7, zip; spec §11.6)* the connect step's trust sentence follows the launcher's imported agent files (hosted)
   const agentFiles = useLauncher((s) => s.agentFiles);
-  const view = useMemo<StoreView>(() => ({ graphs, selection, server }), [graphs, selection, server, windowsShell, agentFiles]);
+  // *(halugraph AI, spec §13.17)* the connect step's OpenCode sentence follows /me's `ai` (hosted)
+  const meAi = useCloudMe((s) => s.me?.ai);
+  const view = useMemo<StoreView>(() => ({ graphs, selection, server }), [graphs, selection, server, windowsShell, agentFiles, meAi]);
   const steps = tutorialSteps();
   const step = steps[index] ?? null;
   const motion = !useMediaQuery('(prefers-reduced-motion: reduce)', { noSsr: true });

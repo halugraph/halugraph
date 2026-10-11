@@ -83,6 +83,16 @@ describe.skipIf(!POSIX)('ProjectRunner (cloud mode is Linux-only, spec §13)', (
     for (let i = 0; i < 50 && pidAlive(pid); i++) await new Promise((res) => setTimeout(res, 20));
     expect(pidAlive(pid)).toBe(false);
   });
+  it('(halugraph AI, spec §13.17) the spec file carries ai (the OpenCode files) to the project server as written; without it, none', async () => {
+    const r = await make();
+    const ai = { model: 'gemini-3.8-flash', opencodeConfig: path.join(dir, 'ai files', 'opencode.json'), launcher: path.join(dir, 'ai files', 'opencode') };
+    const withAi: ProjectServerSpec = { ...(await project('p1')), ai };
+    await r.start('p1', withAi, 2);
+    expect(JSON.parse(fs.readFileSync(path.join(withAi.root, 'fake-spec.json'), 'utf8')).ai).toEqual(ai);
+    const plain = await project('p2');
+    await r.start('p2', plain, 2);
+    expect('ai' in JSON.parse(fs.readFileSync(path.join(plain.root, 'fake-spec.json'), 'utf8'))).toBe(false);
+  });
   it('stopAll stops every project server in parallel', async () => {
     const r = await make({ stopGraceMs: 200 });
     const all = await Promise.all(['a1', 'b1', 'c1'].map(async (s) => r.start(s, await project(s, s === 'b1' ? ['fake-ignore-shutdown'] : []), 3)));

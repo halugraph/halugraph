@@ -19,6 +19,14 @@
  * approves a new build; afterwards the focus goes back where the Unpin was (the toggle, or the card's pin).
  * One pin request at a time for the toggles and the card (`pinBusy`); the second click of a double click does nothing —
  * else a double click on Unpin would Pin the live, unapproved build (R4-2).
+ *
+ * *(halugraph AI, spec §13.17 Dashboard and admin)* While the overview carries `ai` (cloud.yaml has `ai:`): the **halugraph AI**
+ * card (`AiCard`, `admin-ai`) — the service running or not answering (`systemctl status halugraph-ai`), on or off with
+ * the reason, the model, today's (UTC) totals against `daily_usd_total`, the requests charged as reserved, input above
+ * the bound (should stay 0: else report it), Google's last refusal with its time, and where per-user budgets are set; no
+ * buttons in this version — and the Users table's **AI today** column (`$0.42 / $5.00`, the requests, "not listening"
+ * when the broker does not listen for a running workspace; "—" without a budget). "halugraph AI" is the Section's title,
+ * never a `Figure` label: `Figure` upper-cases.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
@@ -44,8 +52,9 @@ import {
 import Refresh from '@mui/icons-material/Refresh';
 import PushPinFilled from '@mui/icons-material/PushPin';
 import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
-import type { AdminFeatured, AdminFeaturedPin, AdminOverviewResponse, AdminPinRequest, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
+import type { AdminAiOverview, AdminAiRow, AdminFeatured, AdminFeaturedPin, AdminOverviewResponse, AdminPinRequest, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
 import { FEATURED_TEXT } from '../shared/featured';
+import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
 import { CloudApiError } from './api';
 import { ConfirmDialog, Header, Section, UsageBar } from './components';
 import { useDashEnv } from './env';
@@ -127,16 +136,43 @@ function AclCard({ acl, now }: { acl: AdminOverviewResponse['acl']; now: number 
   );
 }
 
-function UsersCard({ users, now, onStop, onEndSessions }: { users: AdminUserRow[]; now: number; onStop: (u: AdminUserRow) => void; onEndSessions: (u: AdminUserRow) => void }) {
+/** *(halugraph AI)* A user's "AI today" cell: `$0.42 / $5.00`, the requests, and "not listening" when it applies. */
+function AiTodayCell({ ai }: { ai: AdminAiRow | undefined }) {
+  if (!ai) {
+    return (
+      <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+        —
+      </Typography>
+    );
+  }
+  return (
+    <>
+      <Typography sx={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>{ADMIN_AI_TEXT.row(ai.usedMicroUsd, ai.budgetMicroUsd)}</Typography>
+      <Typography color="text.secondary" sx={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
+        {ADMIN_AI_TEXT.requests(ai.requests)}
+        {ai.listening === false ? (
+          <Tooltip title={ADMIN_AI_TEXT.notListeningHint}>
+            <Box component="span" sx={{ color: 'warning.main' }}>
+              {` · ${ADMIN_AI_TEXT.notListening}`}
+            </Box>
+          </Tooltip>
+        ) : null}
+      </Typography>
+    </>
+  );
+}
+
+function UsersCard({ users, now, ai, onStop, onEndSessions }: { users: AdminUserRow[]; now: number; ai: boolean; onStop: (u: AdminUserRow) => void; onEndSessions: (u: AdminUserRow) => void }) {
   return (
     <Section title="Users" subtitle={`${users.length}`} testId="users">
       <TableContainer sx={{ mx: -2, width: 'auto', overflowX: 'auto' }}>
-        <Table size="small" aria-label="Users" sx={{ minWidth: 820 }}>
+        <Table size="small" aria-label="Users" sx={{ minWidth: ai ? 940 : 820 }}>
           <TableHead>
             <TableRow>
               <TableCell sx={head}>User</TableCell>
               <TableCell sx={head}>Workspace</TableCell>
               <TableCell sx={{ ...head, minWidth: 180 }}>Storage</TableCell>
+              {ai ? <TableCell sx={head}>{ADMIN_AI_TEXT.column}</TableCell> : null}
               <TableCell sx={head} align="right">
                 Projects
               </TableCell>
@@ -171,6 +207,11 @@ function UsersCard({ users, now, onStop, onEndSessions }: { users: AdminUserRow[
                     ) : null}
                   </TableCell>
                   <TableCell sx={cell}>{u.usage ? <UsageBar usage={u.usage} label={`Storage of ${u.login}`} dense /> : <Typography color="text.secondary" sx={{ fontSize: 12 }}>—</Typography>}</TableCell>
+                  {ai ? (
+                    <TableCell sx={cell} data-testid="admin-user-ai">
+                      <AiTodayCell ai={u.ai} />
+                    </TableCell>
+                  ) : null}
                   <TableCell sx={cell} align="right">
                     {u.projects}
                   </TableCell>
@@ -189,6 +230,103 @@ function UsersCard({ users, now, onStop, onEndSessions }: { users: AdminUserRow[
           </TableBody>
         </Table>
       </TableContainer>
+    </Section>
+  );
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** *(halugraph AI, spec §13.17 Dashboard and admin)* The admin page's halugraph AI words. */
+export const ADMIN_AI_TEXT = {
+  barLabel: 'halugraph AI used today, all users',
+  column: 'AI today',
+  row: (usedMicroUsd: number, budgetMicroUsd: number) => `${formatUsd(usedMicroUsd)} / ${formatUsd(budgetMicroUsd)}`,
+  requests: (n: number) => plural(n, 'request'),
+  notListening: 'not listening',
+  notListeningHint: "halugraph AI does not listen on this workspace's socket: its next start brings it back (journalctl -u halugraph-ai says why).",
+  running: 'Service running',
+  unreachable: 'Service does not answer',
+  unreachableHow: 'systemctl status halugraph-ai',
+  on: 'On',
+  offChip: 'Off',
+  off: (reason?: string) => (reason ? `Off: ${reason}` : 'Off'),
+  today: (o: AdminAiOverview) => `Today (UTC): ${formatUsd(o.usedMicroUsd)} of ${formatUsd(o.budgetMicroUsd)} · ${plural(o.requests, 'request')} · ${plural(o.users, 'user')}`,
+  charged: (o: AdminAiOverview) => `Charged as reserved: ${plural(o.chargedAsReserved.requests, 'request')}, ${formatUsd(o.chargedAsReserved.microUsd)}`,
+  chargedHint: "Requests that ended before Google's finish (Esc, a restart, a dropped connection) are charged their input and the whole output allowance.",
+  aboveBound: (n: number) => `Input above the bound: ${n}`,
+  belowActual: "Google billed more input than halugraph AI's bound: report it.",
+  upstream: (when: string, text: string) => `Google, ${when}: ${text}`,
+} as const;
+
+/**
+ * *(halugraph AI, spec §13.17 Dashboard and admin)* The broker's state and today's totals. Its title is the Section's ("halugraph
+ * AI"), never a `Figure` label (it upper-cases). No buttons in this version.
+ */
+function AiCard({ ai, now }: { ai: AdminAiOverview; now: number }) {
+  const value = ai.budgetMicroUsd > 0 ? Math.min(100, (ai.usedMicroUsd * 100) / ai.budgetMicroUsd) : 0;
+  const running = ai.service === 'running';
+  const line = { fontSize: 12.5 } as const;
+  return (
+    <Section
+      title={HALUGRAPH_AI}
+      subtitle={ai.day}
+      testId="admin-ai"
+      data-service={ai.service}
+      data-on={String(ai.on)}
+      actions={<Chip label={ai.on ? ADMIN_AI_TEXT.on : ADMIN_AI_TEXT.offChip} color={ai.on ? 'success' : 'warning'} variant={ai.on ? 'filled' : 'outlined'} />}
+    >
+      <Stack spacing={0.75} sx={{ maxWidth: 760 }}>
+        <Typography sx={{ ...line, color: running ? 'text.primary' : 'error.main' }}>
+          {running ? (
+            ADMIN_AI_TEXT.running
+          ) : (
+            <>
+              {ADMIN_AI_TEXT.unreachable} (<code>{ADMIN_AI_TEXT.unreachableHow}</code>)
+            </>
+          )}
+        </Typography>
+        {/* not answering: the reason is that, and the totals are unknown (the gateway sends 0) */}
+        {running && !ai.on ? (
+          <Alert severity="warning" sx={{ '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' } }}>
+            {ADMIN_AI_TEXT.off(ai.reason)}
+          </Alert>
+        ) : null}
+        <Typography sx={line}>
+          Model: <code>{ai.model}</code> ({geminiDisplayName(ai.model)})
+        </Typography>
+        {running ? (
+          <>
+            <Box>
+              <Typography sx={line}>{ADMIN_AI_TEXT.today(ai)}</Typography>
+              <LinearProgress
+                variant="determinate"
+                value={value}
+                color={value >= 95 ? 'error' : value >= 80 ? 'warning' : 'primary'}
+                aria-label={ADMIN_AI_TEXT.barLabel}
+                aria-valuetext={`${formatUsd(ai.usedMicroUsd)} of ${formatUsd(ai.budgetMicroUsd)}`}
+                sx={{ mt: 0.5, height: 6, borderRadius: 3 }}
+              />
+            </Box>
+            <Tooltip title={ADMIN_AI_TEXT.chargedHint}>
+              <Typography sx={{ ...line, alignSelf: 'flex-start' }}>{ADMIN_AI_TEXT.charged(ai)}</Typography>
+            </Tooltip>
+            <Typography sx={{ ...line, color: ai.estimateBelowActual > 0 ? 'warning.main' : 'text.primary' }}>
+              {ADMIN_AI_TEXT.aboveBound(ai.estimateBelowActual)}
+              {ai.estimateBelowActual > 0 ? ` — ${ADMIN_AI_TEXT.belowActual}` : ''}
+            </Typography>
+          </>
+        ) : null}
+        {ai.upstreamProblem ? (
+          <Alert severity="warning" sx={{ '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' } }}>
+            <Tooltip title={formatDateTime(ai.upstreamProblem.at)}>
+              <span>{ADMIN_AI_TEXT.upstream(formatRelative(ai.upstreamProblem.at, now), ai.upstreamProblem.text)}</span>
+            </Tooltip>
+          </Alert>
+        ) : null}
+        <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+          Per-user budgets: cloud.yaml <code>ai.daily_usd_per_user</code>, or the ACL's <code>ai_daily_usd</code> (0 = off for that user, <code>default</code> = the default).
+        </Typography>
+      </Stack>
     </Section>
   );
 }
@@ -749,7 +887,8 @@ export function AdminPage() {
               <HostCard host={overview.host} />
               <AclCard acl={overview.acl} now={now} />
             </Box>
-            <UsersCard users={overview.users} now={now} onStop={(u) => setPending({ kind: 'stop', user: u })} onEndSessions={(u) => setPending({ kind: 'end', user: u })} />
+            {overview.ai ? <AiCard ai={overview.ai} now={now} /> : null}
+            <UsersCard users={overview.users} now={now} ai={overview.ai !== undefined} onStop={(u) => setPending({ kind: 'stop', user: u })} onEndSessions={(u) => setPending({ kind: 'end', user: u })} />
             {sites && !sitesOff ? (
               <SitesCard
                 data={sites}

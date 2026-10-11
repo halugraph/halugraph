@@ -1,9 +1,9 @@
 /**
- * The cloud gateway's own JSON API (M7, spec §13.2, §13.3, §13.8, §13.13, §13.15): used by the dashboard, the admin
- * page and the project UI in hosted mode. Everything lives under `/_/api/`. Identity comes from the session cookie
- * only; mutating requests follow the gateway's request checks (exact Origin, JSON, Fetch Metadata — spec §13.3; the one
- * non-JSON body is a `.zip` upload, `CLOUD_ROUTES.uploadZip`, and the one non-JSON answer a download, `downloadFile`).
- * Pure types and constants, no Node or DOM dependencies.
+ * The cloud gateway's own JSON API (M7, spec §13.2, §13.3, §13.8, §13.13, §13.15, *(halugraph AI)* §13.17): used by
+ * the dashboard, the admin page and the project UI in hosted mode. Everything lives under `/_/api/`. Identity comes
+ * from the session cookie only; mutating requests follow the gateway's request checks (exact Origin, JSON, Fetch
+ * Metadata — spec §13.3; the one non-JSON body is a `.zip` upload, `CLOUD_ROUTES.uploadZip`, and the one non-JSON
+ * answer a download, `downloadFile`). Pure types and constants, no Node or DOM dependencies.
  */
 import type { CloudUsage } from './types';
 import type { AgentFilesInfo, GitOperation } from './api';
@@ -398,6 +398,34 @@ export interface CloudMeResponse {
   projectTemplates?: CloudProjectTemplate[];
   /** Publishing (spec §13.13); absent when the site has no publish domain. */
   publish?: CloudPublishInfo;
+  /**
+   * *(halugraph AI, spec §13.17)* Present when cloud.yaml has `ai:` and this user's budget is above 0 (also while the
+   * broker is off or does not answer: then with `problem`). A page drops a malformed one (`isCloudAiInfo`,
+   * `src/shared/halugraphAi.ts`) and keeps the rest.
+   */
+  ai?: CloudAiInfo;
+}
+
+/** *(halugraph AI, spec §13.17)* `GET /_/api/me` `ai`: this user's halugraph AI today (UTC). Money in micro-USD. */
+export interface CloudAiInfo {
+  /** e.g. "gemini-3.8-flash" (`AI_MODEL_RE`). */
+  model: string;
+  /** Today's (UTC) settled use. */
+  usedMicroUsd: number;
+  /** This user's budget today. */
+  budgetMicroUsd: number;
+  /** The next 00:00 UTC, ISO. */
+  resetsAt: string;
+  /**
+   * Why halugraph AI refuses this user now: the broker's rule (`settled + minReserve > budget`), so "used up" shows
+   * exactly when `budget-user` would be answered; `off` also when the broker does not answer (`AI_OFF_TEXT`).
+   */
+  problem?: { code: 'budget-user' | 'budget-total' | 'off'; text: string };
+  /**
+   * The latest refusal that stopped OpenCode (one it does not retry, or six retried ones in a row within 3 minutes;
+   * kept 24 h): the editor's "OpenCode stopped" notice (spec §13.17). `code` is an `AiRefusalCode`.
+   */
+  lastError?: { code: string; text: string; at: string };
 }
 
 /** One configured project template as the dashboard shows it (spec §13.8 New project from a template). */
@@ -543,6 +571,40 @@ export interface AdminUserRow {
   usage: CloudUsage | null;
   projects: number;
   lastLoginAt?: string;
+  /** *(halugraph AI, spec §13.17)* Today's use; present when cloud.yaml has `ai:` and the user has a budget (or used some). */
+  ai?: AdminAiRow;
+}
+
+/** *(halugraph AI)* One user's halugraph AI today (UTC), micro-USD. */
+export interface AdminAiRow {
+  usedMicroUsd: number;
+  budgetMicroUsd: number;
+  requests: number;
+  /** Whether the broker listens on the socket of this user's running workspace; absent when it is not running. */
+  listening?: boolean;
+}
+
+/** *(halugraph AI, spec §13.17)* The admin page's halugraph AI card: the broker's state and today's (UTC) totals. */
+export interface AdminAiOverview {
+  /** `unreachable`: the broker does not answer (`systemctl status halugraph-ai`); the numbers are then 0. */
+  service: 'running' | 'unreachable';
+  on: boolean;
+  /** Why it is off (spec §13.17 Who may use it: the broker's reasons; "the halugraph AI service does not answer"). */
+  reason?: string;
+  model: string;
+  /** The UTC day, `YYYY-MM-DD`. */
+  day: string;
+  usedMicroUsd: number;
+  /** cloud.yaml `ai.daily_usd_total`, micro-USD. */
+  budgetMicroUsd: number;
+  requests: number;
+  users: number;
+  /** Requests that ended before Google's finish and were charged their reservation's output (spec §13.17). */
+  chargedAsReserved: { requests: number; microUsd: number };
+  /** Requests Google billed more input than halugraph AI's bound for ("input above the bound"; should stay 0). */
+  estimateBelowActual: number;
+  /** The last time Google refused the site's key or billing, or redirected (no message text). */
+  upstreamProblem?: { at: string; text: string };
 }
 
 /** `GET /_/api/admin/overview` (admins only; never project contents). */
@@ -558,6 +620,8 @@ export interface AdminOverviewResponse {
     allocatedBytes: number;
     budgetBytes: number;
   };
+  /** *(halugraph AI, spec §13.17)* Present when cloud.yaml has `ai:`. */
+  ai?: AdminAiOverview;
 }
 
 /** One audit log line (spec §13.10). */

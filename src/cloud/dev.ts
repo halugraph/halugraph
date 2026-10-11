@@ -38,6 +38,12 @@
  * password alice, and a profile of one kind holding the login refuses the other (`cloud-login-rebound`, which dev has
  * no cloud.yaml to `users rebind` with), so the other kind is refused before anything starts.
  *
+ * *(halugraph AI, spec §13.17)* halugraph AI is on (the harness's `ai: true`: everyone, $5 a day): the broker runs in
+ * process against the fake Gemini, whose reply says "halugraph-cloud dev: this is the fake Gemini — no model was asked."
+ * (`DEV_GEMINI_TEXT`; the banner's `AI:` line) — never a real Google call or key: dev refuses to start when
+ * `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY` is set in its environment (`geminiKeyEnvProblem`,
+ * which the harness checks too). In a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI.
+ *
  * The gateway serves the project UI and the dashboard from this installation's `dist/ui` and `dist/dashboard`
  * (`npm run build`). Ctrl+C stops everything it started (workspaces, project servers).
  */
@@ -50,6 +56,23 @@ import type { CloudConfig } from './contracts';
 import type { HarnessTemplate } from './testing/harness';
 import { appRoot as defaultAppRoot } from './entry';
 import { cloudPlatformProblem } from '../shared/cloudNames';
+
+/** *(halugraph AI, spec §13.17)* What the fake Gemini of `halugraph-cloud dev` answers to every request. */
+export const DEV_GEMINI_TEXT = 'halugraph-cloud dev: this is the fake Gemini — no model was asked.';
+
+/** *(halugraph AI)* Variables that may carry a Gemini key: their presence refuses `halugraph-cloud dev` and the harness. */
+export const GEMINI_KEY_ENV_NAMES: readonly string[] = Object.freeze(['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']);
+
+/**
+ * *(halugraph AI, spec §13.17 Secrets and environment, §13.11)* Why `env` must not start a development or test
+ * gateway: a variable of `GEMINI_KEY_ENV_NAMES` is set (also empty, in any letter case) — never a real Gemini key near
+ * the fake. Names the variables, never their values; null when there is none.
+ */
+export function geminiKeyEnvProblem(env: Readonly<Record<string, string | undefined>>): string | null {
+  const set = Object.keys(env).filter((k) => env[k] !== undefined && GEMINI_KEY_ENV_NAMES.includes(k.toUpperCase()));
+  if (set.length === 0) return null;
+  return `${set.join(', ')} ${set.length === 1 ? 'is' : 'are'} set: halugraph AI here talks to the fake Gemini only, never with a real key — unset ${set.length === 1 ? 'it' : 'them'} first`;
+}
 
 /** *(spec §13.13)* The dev setup's publish domain: a site of its own, apart from `hlg.localhost` and the previews. */
 export const DEV_PUBLISH_DOMAIN = 'hlgpub.localhost';
@@ -118,6 +141,10 @@ export interface DevHarnessOptions {
   downloadsDir?: string;
   /** The gateway's and the workspaces' log lines; dev shows only the verdict on `--downloads-dir` (C-F3). */
   log?: (line: string) => void;
+  /** *(halugraph AI)* On, with the harness's defaults (src/cloud/testing/harness.ts `ai`). */
+  ai?: true;
+  /** *(halugraph AI)* The fake Gemini's reply: `DEV_GEMINI_TEXT`. */
+  geminiReply?: { chunks: string[] };
 }
 
 export interface DevHarness {
@@ -187,6 +214,8 @@ export interface DevDeps {
   waitForStop?: () => Promise<void>;
   /** The `--auth` a `--data-dir` folder was first used with (default: `fileDataDirAuth()`). */
   dataDirAuth?: DataDirAuth;
+  /** *(halugraph AI)* The environment checked for a Gemini key (default `process.env`). */
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
@@ -286,6 +315,12 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     out(DEV_USAGE);
     return 0;
   }
+  // (halugraph AI) never a real Gemini key near the fake: refused before anything starts
+  const keyProblem = geminiKeyEnvProblem(deps.env ?? process.env);
+  if (keyProblem) {
+    err(`halugraph-cloud dev: ${keyProblem}`);
+    return 1;
+  }
   // a data folder stays with the --auth of its first use: the other kind's alice and bob could not sign in there
   const dataDirAuth = deps.dataDirAuth ?? fileDataDirAuth();
   if (parsed.dataDir !== null) {
@@ -336,6 +371,9 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     ...(parsed.previewSameSite ? { previewSameSite: true } : {}),
     ...(parsed.ogDir !== null ? { ogDir: parsed.ogDir } : {}),
     ...(parsed.downloadsDir !== null ? { downloadsDir: parsed.downloadsDir } : {}),
+    // (halugraph AI, spec §13.17) on, with the fake Gemini saying what it is
+    ai: true,
+    geminiReply: { chunks: [DEV_GEMINI_TEXT] },
   };
   // (installers) the gateway's verdict on --downloads-dir is shown: a set it refuses (a test key not in
   // HALUGRAPH_UPDATE_KEYS, say) would otherwise only show as 404s for /install.sh and /_/download
@@ -390,6 +428,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   out(`  Sites:    http://alice.${DEV_PUBLISH_DOMAIN}:${port}/ — alice's published projects (bob's at http://bob.${DEV_PUBLISH_DOMAIN}:${port}/); everyone may publish`);
   out(`  Featured: http://${DEV_PUBLISH_DOMAIN}:${port}/ — the Featured page, once alice pins a published work on the admin page`);
   out(`  Admin:    ${base}/_/admin/  (alice)`);
+  out('  AI:       halugraph AI with the fake Gemini (it answers "this is the fake Gemini — no model was asked") — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI');
   if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);
   if (parsed.downloadsDir !== null) {
     out(

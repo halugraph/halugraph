@@ -23,6 +23,12 @@
  * published and served — a new-tab link to the site (`safeHttpUrl`), its build in the tooltip. From the gateway's
  * `me.publish` (`cloud/publish.ts`), never from the workspace's `HostedInfo`.
  *
+ * *(halugraph AI, spec §13.17 The launcher)* The menu's OpenCode entry goes through the one-click rule
+ * (`opencodeOneClick`): it reads "OpenCode (halugraph AI)" when it would start OpenCode with halugraph AI (remembered and
+ * offered now); nothing remembered while halugraph AI is offered, or a remembered halugraph AI that is not offered now,
+ * starts nothing — the Agent panel opens on OpenCode with a toast that says why. The bar also mounts the "OpenCode
+ * stopped" watch (`useAiStoppedWatch`, launcher/AiStoppedNotice.tsx): its toast when halugraph AI stopped OpenCode.
+ *
  * *(installers, spec §7.7, §14.5, §14.7)* After File → Stop halugraph… (`commands/stop.ts`) the item `status-stopped`
  * says `stoppedStatus` with the root quoted for the user's shell, in place of `Reconnecting…` (Start agent and `↑N` go:
  * both would only fail); when the connection comes
@@ -50,10 +56,12 @@ import MarkChatUnreadOutlined from '@mui/icons-material/MarkChatUnreadOutlined';
 import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
-import { AGENT_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, offeredChoices, terminalsOf } from '../launcher/model';
-import { chooseLauncherOption, openAgentTerminal, startAgent, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
+import { AGENT_LABEL, HALUGRAPH_AI_STATUS_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, offeredChoices, terminalsOf } from '../launcher/model';
+import { useAiStoppedWatch } from '../launcher/AiStoppedNotice';
+import { chooseLauncherOption, opencodeOneClick, openAgentTerminal, startAgent, startOpenCodeOneClick, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { useHosted } from '../cloud/hosted';
+import { useCloudMe } from '../cloud/usage';
 import { PUBLISH_TEXT, usePublishView } from '../cloud/publish';
 import { SESSION_END_TEXT, setSessionDialogHidden, useCloudSession } from '../cloud/session';
 import { runCommand } from '../commands/registry';
@@ -236,6 +244,8 @@ function StartAgentItem({ busy }: { busy: boolean }) {
   const available = terminalsOf(project).available;
   const { agents, loading, error } = useAgentsAvailable(available && !!anchor);
   const { remembered } = useLauncherChoice();
+  // *(halugraph AI)* re-render when the gateway's answer changes: the OpenCode entry says what one click starts
+  useCloudMe((s) => s.me?.ai);
   const now = useNow(!!pending, 1000);
   const color = busy ? undefined : 'primary.main';
 
@@ -283,6 +293,8 @@ function StartAgentItem({ busy }: { busy: boolean }) {
     const running = runningOf(id);
     // already running in a tab (at its first-run question?): show it rather than start a second one
     if (running) openAgentTerminal(running.id);
+    // *(halugraph AI)* OpenCode: halugraph AI only when remembered and offered now, else the panel says why
+    else if (id === 'opencode' && (status === 'ready' || status === 'unknown')) startOpenCodeOneClick();
     else if (status === 'ready' || status === 'unknown') void startAgent(id);
     else {
       chooseLauncherOption(id);
@@ -316,6 +328,9 @@ function StartAgentItem({ busy }: { busy: boolean }) {
           const info = agents?.find((a) => a.id === id);
           const status = cliStatus(info, loading || (!agents && !error));
           const Icon = MENU_ICON[id];
+          // *(halugraph AI)* what one click would start
+          const oneClick = id === 'opencode' ? opencodeOneClick() : null;
+          const label = oneClick && 'start' in oneClick && oneClick.start === 'halugraph' ? HALUGRAPH_AI_STATUS_LABEL : AGENT_LABEL[id];
           const secondary = runningOf(id)
             ? 'Running in a terminal tab — show it'
             : status === 'checking'
@@ -332,7 +347,7 @@ function StartAgentItem({ busy }: { busy: boolean }) {
               <ListItemIcon>
                 <Icon fontSize="small" />
               </ListItemIcon>
-              <ListItemText primary={AGENT_LABEL[id]} secondary={secondary} slotProps={{ secondary: { sx: { fontSize: 11.5, color: status === 'outdated' ? 'warning.main' : undefined } } }} />
+              <ListItemText primary={label} secondary={secondary} slotProps={{ secondary: { sx: { fontSize: 11.5, color: status === 'outdated' ? 'warning.main' : undefined } } }} />
             </MenuItem>
           );
         })}
@@ -406,6 +421,8 @@ export function StatusBar() {
   // *(installers)* stopped from this page; an update ready
   const stoppedLine = useStoppedLine(wsConnected);
   useUpdateNotice();
+  // *(halugraph AI)* the toast when halugraph AI stopped OpenCode (the bar is always there; mounted once)
+  useAiStoppedWatch();
 
   return (
     <Box

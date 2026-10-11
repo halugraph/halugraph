@@ -18,7 +18,7 @@ function io(over: Partial<RunOptions> = {}) {
 
 describe('halugraph-cloud (spec §13.1)', () => {
   it('lists every subcommand of the spec', () => {
-    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'audit', 'dev', 'doctor', 'downloads', 'gateway', 'job', 'project-server', 'sites', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
+    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'ai', 'ai-broker', 'audit', 'dev', 'doctor', 'downloads', 'gateway', 'job', 'project-server', 'sites', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
   });
 
   it.each(CLOUD_SUBCOMMANDS.map((s) => [s]))('dispatches %s with the rest of the arguments and returns its exit code', async (sub) => {
@@ -100,6 +100,32 @@ describe('halugraph-cloud (spec §13.1)', () => {
     const t = io();
     await run(['--help'], t.o);
     expect(t.out.join('\n')).toMatch(/ downloads +downloads --check <dir> \[--release <R>\]: /);
+  });
+
+  it('(halugraph AI, spec §13.17) the usage names ai-broker (the service) and ai usage (read-only, root)', async () => {
+    const t = io();
+    await run(['--help'], t.o);
+    const text = t.out.join('\n');
+    expect(text).toMatch(/^\s+ai-broker\s+halugraph AI's broker: .*halugraph-ai\.service/m);
+    expect(text).toMatch(/^\s+ai\s+ai usage \[--day YYYY-MM-DD\] \[--json\]: /m);
+    // the name is always lower-case
+    expect(text).not.toMatch(/Halugraph AI/);
+  });
+
+  it('(halugraph AI) ai-broker loads runAiBroker, ai loads runAiUsage (whose --help prints its usage)', async () => {
+    const { DEFAULT_LOADERS } = await import('./cli');
+    const { runAiBroker } = await import('./ai/server');
+    const { runAiUsage, AI_USAGE_HELP } = await import('./ai/usageCli');
+    expect(await DEFAULT_LOADERS['ai-broker']()).toBe(runAiBroker);
+    const ai = await DEFAULT_LOADERS.ai();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      expect(await ai(['--help'])).toBe(0);
+      expect(log).toHaveBeenCalledWith(AI_USAGE_HELP);
+    } finally {
+      log.mockRestore();
+    }
+    expect(typeof runAiUsage).toBe('function');
   });
 
   it('sites loads the host CLI of published sites (spec §13.13), whose --help prints its usage', async () => {

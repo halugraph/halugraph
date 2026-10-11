@@ -6,6 +6,8 @@
  * does not report it (`setWorkspaceRestarting`). The wait has an overall limit (`RESTART_TIMEOUT_MS`, 10 min): a
  * restart that never ends (a gateway that keeps answering "running", or keeps failing slowly) ends in a warning with
  * **Reload**, never in a spinner forever.
+ * *(halugraph AI, spec §13.17)* Opened from the launcher's "restart your workspace to get it" line (`reason:
+ * 'halugraph-ai'`), the dialog says what the restart gives instead of "halugraph was updated".
  */
 import { ApiRequestError } from '../api/client';
 import { reportError } from '../commands/registry';
@@ -31,7 +33,15 @@ export interface RestartDeps {
   sleep?: (ms: number) => Promise<void>;
   /** The clock of the overall limit (ms). */
   now?: () => number;
+  /** Why the page offers it: a release (default), or *(halugraph AI)* a project started before halugraph AI. */
+  reason?: 'update' | 'halugraph-ai';
 }
+
+/** The dialog's first line per reason. */
+const RESTART_LEAD: Record<NonNullable<RestartDeps['reason']>, string> = {
+  update: 'halugraph was updated. Restarting your workspace starts it again with the new version.',
+  'halugraph-ai': 'Restarting your workspace gives this project halugraph AI.',
+};
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -53,7 +63,7 @@ export async function restartWorkspace(deps: RestartDeps = {}): Promise<void> {
   const res = await showDialog({
     title: 'Restart workspace?',
     markdown:
-      'halugraph was updated. Restarting your workspace starts it again with the new version.\n\n' +
+      `${RESTART_LEAD[deps.reason ?? 'update']}\n\n` +
       '- Its **terminals and agents stop** (start them again afterwards).\n' +
       '- Your files stay.' +
       (dirty ? '\n- Your **unsaved changes are saved first**.' : '') +

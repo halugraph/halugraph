@@ -14,6 +14,8 @@
  *   last terminal, or open one. `newTerminal()` (Ctrl+Shift+`).
  * - The `openTerminal` UI event: `{id}` shows that session, `{agent}` launches the agent CLI
  *   (`POST /api/agents/launch`), `{}` opens a new shell.
+ * - *(halugraph AI, spec §13.17)* `launchAgentTerminal(…, ai)` sends `ai: 'halugraph'` (OpenCode with halugraph AI; its
+ *   tab is titled "OpenCode · halugraph AI" by the server), and Restart of such a terminal sends it again.
  * - **Ctrl+W** cannot be kept from the browser: while a terminal has the keyboard, leaving the page asks
  *   first (`beforeunload`); the sessions survive anyway and come back on the next visit.
  * - Terminals unavailable (`ProjectInfo.terminal.available` false, or a server without terminals) →
@@ -399,13 +401,14 @@ export function newTerminal(opts: { shell?: TerminalShellKind; nextTo?: string }
 
 /**
  * Start an agent CLI in a new terminal (the launcher's `openTerminal {agent}`). `onAnswer` gets the server's answer
- * (*(OpenCode)* its `firstPrompt: false` says the line had no first prompt).
+ * (*(OpenCode)* its `firstPrompt: false` says the line had no first prompt). *(halugraph AI, spec §13.17)* `ai`:
+ * OpenCode with halugraph AI (`AgentLaunchRequest.ai`; without it the request is unchanged).
  */
-export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?: (answer: AgentLaunchResponse) => void): Promise<TerminalInfo | null> {
+export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?: (answer: AgentLaunchResponse) => void, ai?: 'halugraph'): Promise<TerminalInfo | null> {
   const name = agentName(agent);
   return createSession(
     async (size) => {
-      const answer = await deps.api.launchAgent({ agent, ...size });
+      const answer = await deps.api.launchAgent({ agent, ...size, ...(ai ? { ai } : {}) });
       onAnswer?.(answer);
       return answer.terminal;
     },
@@ -523,11 +526,17 @@ function forgetEnded(id: string): void {
   useTerminalUi.setState({ ended: next });
 }
 
-/** Restart an exited / ended terminal: a new session with the same shell or agent, in the same place. */
+/**
+ * Restart an exited / ended terminal: a new session with the same shell or agent, in the same place. *(halugraph AI)*
+ * OpenCode started with halugraph AI starts with it again (`TerminalInfo.ai`).
+ */
 export async function restartTerminal(id: string): Promise<TerminalInfo | null> {
   const info = terminalInfo(id);
   const panelId = terminalPanelId(id);
-  const next = info?.kind === 'agent' && info.agent ? await launchAgentTerminal(info.agent, panelId) : await newTerminal({ ...(info?.shell && info.shell !== 'default' ? { shell: info.shell } : {}), nextTo: panelId });
+  const next =
+    info?.kind === 'agent' && info.agent
+      ? await launchAgentTerminal(info.agent, panelId, undefined, info.ai === 'halugraph' ? 'halugraph' : undefined)
+      : await newTerminal({ ...(info?.shell && info.shell !== 'default' ? { shell: info.shell } : {}), nextTo: panelId });
   if (next) await closeTerminal(id, { force: true });
   return next;
 }

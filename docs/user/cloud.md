@@ -103,6 +103,8 @@ takes you there; **Sign out** is at its top right. It has these cards:
   to them (`/_/download`).
 * **Storage** — how much of your disk is used (project files, compiles), the trash, and **Empty
   trash**.
+* **halugraph AI** — where your site offers it: how much of today's [halugraph AI](#halugraph-ai) budget you used, and
+  when it resets.
 * **Published sites** — where your site offers publishing: your public address, how many sites you have
   published and how much they hold, your default, and sites whose project is gone
   ([Publishing](#publishing)).
@@ -228,7 +230,9 @@ so, a command that starts with a space is not kept).
   compile, no agent work — it stops, and starts again the next time you open a project. An agent
   working alone keeps it running for up to 8 hours. Stopping ends terminals and agents; your files
   stay. An open page then says **Your workspace stopped — reload to start it**. Claude Code picks up
-  where it was with `claude --continue`, OpenCode with `opencode --continue`.
+  where it was with `claude --continue`, OpenCode with `/tmp/halugraph-ai/opencode --continue` if you used
+  halugraph AI, else `opencode --continue` (with your own AI — without a model of your own, that is
+  OpenCode Zen's free trial model).
 * **Updates.** When halugraph.com was updated, a running workspace keeps the old version until it
   restarts. The project page offers **halugraph was updated — Restart workspace** (also **File → Restart
   workspace…**, and **Restart workspace** on the dashboard): terminals and agents stop, your unsaved
@@ -282,8 +286,9 @@ sandbox of its own, and Codex's built-in one may not work inside it. For OpenCod
 locally: it has no sandbox to lose, and the project's `opencode.json` says what it may do without
 asking.
 
-The first start asks you to **sign in to your own account** — halugraph.com never provides one, and
-never puts any key of its own into your workspace:
+The first start asks you to sign in. For Claude Code and Codex, sign in to your own account — halugraph.com never puts
+a model provider's key into your workspace. For OpenCode you can also use **halugraph AI**
+([below](#halugraph-ai)), or your own provider:
 
 * **Claude Code** prints a sign-in link. Open it in your browser, sign in, and paste the code it shows
   back into the terminal tab.
@@ -291,8 +296,8 @@ never puts any key of its own into your workspace:
   computer: run `codex login --device-auth` in a terminal tab (first allow device code login in
   ChatGPT's security settings), or `codex login --with-api-key`. The launcher reminds you while Codex is
   not signed in.
-* **OpenCode** needs a model provider of yours: run `opencode auth login` in a terminal tab and pick
-  it. GitHub Copilot, and ChatGPT with “ChatGPT Pro/Plus (headless)”, sign in with a device code (for
+* **OpenCode** with your own AI needs a model provider of yours: run `opencode auth login` in a terminal
+  tab and pick it. GitHub Copilot, and ChatGPT with “ChatGPT Pro/Plus (headless)”, sign in with a device code (for
   ChatGPT, turn on device-code login in ChatGPT's settings first, as for Codex); other providers take
   an API key. A sign-in in the browser cannot work here: its page calls back to your own computer.
   Until OpenCode has a model, the launcher reminds you and starts it without the first prompt, so
@@ -354,6 +359,37 @@ asks nothing and loads them as it starts, so the note says to start it only if y
 sends you to that note too. **Hide this note** removes it for this project once you have looked. The note
 informs, it does not stop anything: **Start** works as always — and files that match halugraph's own do not make
 a project safe either ([New project from a .zip](#new-project-from-a-zip)).
+
+## halugraph AI
+
+halugraph.com can run OpenCode with **halugraph AI**: Google's Gemini 3.8 Flash, paid for by halugraph.com, up to a
+daily budget (on your dashboard; $5.00 a day unless the operator set another; it resets at 00:00 UTC). In a project's
+**Agent** panel choose **OpenCode**, then **halugraph AI** under **Model for OpenCode**, then **Start**. Nothing to sign
+in to. Not there? Restart your workspace (**File → Restart workspace…**). The other choice, **Your own AI**, is
+OpenCode with a model provider of yours, as above. The first halugraph AI start is always from the **Agent** panel,
+whose note says what goes where; after that, the one-click starts (Welcome, the status bar) use what you chose for the
+project.
+
+* **What goes where.** Everything OpenCode works with — your messages, the project files it reads, the output of the
+  commands it runs — goes through halugraph.com to Google's Gemini API. halugraph.com uses Google's paid tier: Google
+  does not use it to improve its products, but keeps it for a limited time to detect abuse. halugraph.com records how
+  much you used per day, not what you sent, and sends Google a pseudonymous id for your account (not your name) so
+  that misuse is traced to one account. OpenCode keeps its own sessions in your workspace, as always.
+* **Pictures and PDFs** OpenCode reads are sent again with every later step, so a long session with many of them uses
+  more of your budget. **Sound and video files are not heard or seen** through OpenCode.
+* **When the budget is used up**, OpenCode shows "Your halugraph AI budget for today is used up; it resets at 00:00
+  UTC. You can still use your own AI." and halugraph shows a notice ("OpenCode stopped: …") with **Use your own AI**.
+  If a compile was running: cancel it (the notice's **Cancel compile**), start your own AI, and compile again — or
+  continue the session with your own AI through `opencode --continue`. If everyone's budget for the day is used up, it
+  says "halugraph AI has used today's budget for everyone; it resets at 00:00 UTC." A single step that needs more than
+  you have left says "This step needs more of your halugraph AI budget than you have left today. Start a new session
+  (/new) to send less, or use your own AI."
+* **Continuing a session** after your workspace stopped: `/tmp/halugraph-ai/opencode --continue` in a terminal tab.
+  A plain `opencode --continue` uses your own AI.
+* halugraph AI works only inside your workspace; its key (in `/tmp/halugraph-ai/`) is useless anywhere else and
+  changes at every start. Anything in your workspace can use it within your budget, but it is meant for working on
+  your projects. Thinking is set to medium and the model to Gemini 3.8 Flash; your own OpenCode config cannot change
+  that, nor add Google Search or other Google tools.
 
 ## Push targets and the GitHub App
 
@@ -599,6 +635,9 @@ is damaged.
   agents' sign-ins. Do not keep anything there you would not show them.
 * Administrators can see your disk use and stop your workspace, but halugraph gives them no way to open
   your projects, terminals or files from the app.
+* halugraph AI requests pass through halugraph.com to Google (see [halugraph AI](#halugraph-ai)); halugraph.com
+  keeps only how much each request used and how it ended (its size, cost, status and time, and for a day the last
+  error you got) — not what you sent.
 * **halugraph.com keeps no backups — Push or Download .zip is your backup.** Push your projects to GitHub
   regularly, or download them ([Download .zip](#download-zip)); a project that only lives in your workspace is
   lost if the disk is.

@@ -8,7 +8,7 @@ installed.
 
 | file | what |
 |---|---|
-| `fake-agent.mjs` | the fake itself (plain Node, no repo imports): `--version` → the version; any other call is a launch (see below) |
+| `fake-agent.mjs` | the fake itself (plain Node, no repo imports): `--version` → the version; any other call is a launch (see below); *(halugraph AI)* `opencode` with a halugraph AI `OPENCODE_CONFIG` sends its steps to the workspace's halugraph AI (below) |
 | `claude`, `codex`, `opencode` | sh wrappers (LF, executable): `exec "${HLG_FAKE_NODE:-node}" fake-agent.mjs <agent> "$@"` — also what Git Bash runs on Windows (like npm's sh shim next to a `.cmd`) |
 | `claude.cmd`, `codex.cmd`, `opencode.cmd` | the same for cmd.exe / PowerShell and for Windows PATH lookup (CRLF, like npm's `.cmd` shims) |
 
@@ -29,6 +29,33 @@ parsed like OpenCode's yargs:
 | `opencode "<text>"` — the prompt passed bare | the first leftover positional is **the folder to open**: one that is not an existing folder prints `Error: Failed to change directory to <cwd>/<text>`, **exits 0** (like the real one) and logs `refused: true` — so a launch line that passes the prompt bare fails the test that drives it |
 | `opencode <existing folder> …` (`opencode . --prompt …`) | changes into that folder, then as above |
 | `opencode` (the launcher's line while no model is set up) | logs `args: []`, prints `fake opencode: no first prompt — type it and press Enter`, reads ONE line from its input (the test types the prompt into the tab), prints `fake opencode: prompt typed: <line>`, then says hello; input closed first → exit 1 |
+
+*(halugraph AI, spec §13.17)* **The fake `opencode` with halugraph AI.** Started with `OPENCODE_CONFIG` naming a config
+that has the `halugraph` provider — what the workspace's launcher `/tmp/halugraph-ai/opencode` exports before it runs
+`opencode --model halugraph/<model> --prompt "…"` — the fake talks to halugraph AI the way OpenCode's `@ai-sdk/google`
+does, through the workspace's forwarder: `POST <baseURL>/models/<model>:streamGenerateContent?alt=sse` with
+`x-goog-api-key` (read from the config's `apiKey: "{file:<path>}"`), `content-type: application/json`, no `Origin`, and
+`{"contents":[{"role":"user","parts":[…]}],"generationConfig":{"maxOutputTokens":32000,"thinkingConfig":{"thinkingLevel":"high"}}}`
+(`high`, so a test sees the broker rewrite it to `medium`). A missing or broken `OPENCODE_CONFIG`, or one without the
+provider, is your own AI, as for OpenCode (nothing is sent).
+
+| when | the request ("step") | then |
+|---|---|---|
+| the start (`--prompt`, or the typed first line) | `start`: the project's `AGENTS.md` (as OpenCode reads it) and the prompt | answered → `hello` and the `wait` loop as above; refused → no `hello`: it prints `fake opencode: type a line to send it again` and sends each typed line again until one is answered (input closed → exit 0) |
+| a `message` event | `message`: the message's text only (a small request) | answered → `notify "fake opencode got: <text>"` as above; refused → no `notify` (the turn ended) |
+| a `compile` event | `compile start <id>`, then `compile-plan` and `compile-build`: each with `AGENTS.md` and `process/compile.md` (≈ 80 KB, so a compile step costs more than the broker's smallest reservation) | both answered → `compile done <id> --failed --summary "fake opencode builds nothing"`; a refusal stops it there: the compile stays started, as OpenCode stopped by halugraph AI leaves it |
+| a `cancel` event | — | prints `fake opencode: cancel <id>` |
+
+Each step prints `fake opencode: halugraph AI said: <text>` (the SSE events' text parts, thoughts left out) or
+`fake opencode: halugraph AI refused: <message>` (Google's `error.message`), and appends
+`{agent: 'opencode', ai: {step, status, text, reason?}}` to `$HLG_FAKE_AGENT_LOG` (`reason`: the error's ErrorInfo,
+e.g. `cloud-ai-budget-request`; `status` 0 when nothing answered or the key file is missing — then it prints
+`fake opencode: halugraph AI failed: bad file reference: …`, as OpenCode does). Statuses OpenCode retries (408, 429,
+≥ 500, no answer) are retried up to 4 times (`… answered 503, retrying: …`, at most 2 s apart). The launch record of an
+`opencode` started with `OPENCODE_CONFIG` carries `opencodeConfig` (the path) — only then, so plain launch records keep
+their shape. In the cloud specs `cloud.fakeAgentLaunches()` lists the launches only and `cloud.fakeAgentAi()` the steps
+(`e2e/cloud.ts`); `e2e/cloud/cloud-ai.spec.ts` drives it, and `client/tests/fake-agents.test.ts` checks it against the
+fake Gemini.
 
 **Use them through the harness** (`e2e/project.ts`), never by hand:
 

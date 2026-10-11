@@ -142,6 +142,40 @@ describe('the project-server spec (spec §13.1)', () => {
     expect(parseProjectServerSpec(spec({ hosted: { ...base.hosted, push: 'x' } }))).toMatch(/hosted\.push/);
     expect(parseProjectServerSpec(spec({ push: 'gateway', hosted: { ...base.hosted, push: 'workspace' } }))).toMatch(/push/);
   });
+  it('(halugraph AI, spec §13.17 Start options) takes the workspace\'s OpenCode files and hands them to startServer as hosted.ai', () => {
+    const ai = { model: 'gemini-3.8-flash', opencodeConfig: '/tmp/halugraph-ai/opencode.json', launcher: '/tmp/halugraph-ai/opencode' };
+    const parsed = parseProjectServerSpec(spec({ ai: { ...ai, extra: 'dropped' } }));
+    if (typeof parsed === 'string') throw new Error(parsed);
+    expect(parsed.ai).toEqual(ai);
+    expect(hostedStartOptions(parsed, () => undefined).hosted!.ai).toEqual(ai);
+    // the process backend's paths (spaces, non-ASCII) are fine
+    const dev = { model: 'gemini-3-pro-preview', opencodeConfig: '/data dir ä/run/7/ai-files/opencode.json', launcher: '/data dir ä/run/7/ai-files/opencode' };
+    const parsedDev = parseProjectServerSpec(spec({ ai: dev }));
+    if (typeof parsedDev === 'string') throw new Error(parsedDev);
+    expect(parsedDev.ai).toEqual(dev);
+    // absent stays absent, all the way to startServer
+    const plain = parseProjectServerSpec(spec());
+    if (typeof plain === 'string') throw new Error(plain);
+    expect('ai' in plain).toBe(false);
+    expect('ai' in hostedStartOptions(plain, () => undefined).hosted!).toBe(false);
+    // the start options' `ai` (model, thinking, limits) is not the spec's: the spec's own shape is checked
+    for (const bad of [
+      null,
+      'gemini-3.8-flash',
+      { model: 'gemini-3.8-flash', thinking: 'medium', contextTokens: 1048576, maxOutputTokens: 32000 },
+      { ...ai, model: 'x' },
+      { ...ai, model: "gemini-3'x" },
+      { ...ai, opencodeConfig: 'opencode.json' },
+      { ...ai, launcher: './opencode' },
+      { ...ai, launcher: '' },
+      { ...ai, launcher: 42 },
+      { ...ai, launcher: '/tmp/a\u0000b' },
+      { ...ai, opencodeConfig: `/tmp/${'x'.repeat(5000)}` },
+      { model: ai.model, opencodeConfig: ai.opencodeConfig },
+    ]) {
+      expect(parseProjectServerSpec(spec({ ai: bad })), JSON.stringify(bad)).toMatch(/^ai\b/);
+    }
+  });
 });
 
 describe('HostedInfo.publishUrl (spec §13.13): the spec → startServer → ProjectInfo.hosted', () => {
@@ -182,6 +216,45 @@ describe('HostedInfo.publishUrl (spec §13.13): the spec → startServer → Pro
       const info = (await (await fetch(`http://127.0.0.1:${ready.ready!.port}/api/project`)).json()) as { hosted?: Record<string, unknown> };
       expect(info.hosted?.publishUrl).toBe(url);
       expect(info.hosted?.publicUrl).toBe(base.hosted.publicUrl);
+      await server!.close();
+      expect(await run).toBe(0);
+    } finally {
+      await server?.close().catch(() => undefined);
+      if (saved === undefined) delete process.env.HALUGRAPH_HOME;
+      else process.env.HALUGRAPH_HOME = saved;
+    }
+  }, 30_000);
+});
+
+describe('(halugraph AI, spec §13.17) the spec\'s ai → startServer', () => {
+  it('a real project server takes the hand-over (its own check of hosted.ai passes) and starts', async () => {
+    const saved = process.env.HALUGRAPH_HOME;
+    process.env.HALUGRAPH_HOME = path.join(dir, 'hlghome');
+    const gitconfig = path.join(dir, 'gitconfig');
+    await fsp.writeFile(gitconfig, '');
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1', HOME: dir, GIT_CEILING_DIRECTORIES: fs.realpathSync(os.tmpdir()) };
+    for (const k of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_DIR', 'GIT_WORK_TREE']) delete env[k];
+    const files = path.join(dir, 'ai files');
+    await fsp.mkdir(files);
+    const ai = { model: 'gemini-3.8-flash', opencodeConfig: path.join(files, 'opencode.json'), launcher: path.join(files, 'opencode') };
+    await fsp.writeFile(ai.opencodeConfig, '{}', { mode: 0o600 });
+    await fsp.writeFile(ai.launcher, '#!/bin/sh\n', { mode: 0o700 });
+    let server: RunningServer | undefined;
+    let seen: StartOptions | undefined;
+    try {
+      const out: string[] = [];
+      const run = runProjectServer([await specFile(spec({ ai }))], {
+        start: async (o) => {
+          seen = o;
+          return (server = await startServer({ ...o, git: { env } }));
+        },
+        out: (l) => out.push(l),
+        err: () => undefined,
+        forceExit: false,
+      });
+      await vi.waitFor(() => expect(out.length).toBeGreaterThan(0), { timeout: 20_000 });
+      expect(JSON.parse(out[0])).toHaveProperty('ready');
+      expect(seen?.hosted?.ai).toEqual(ai);
       await server!.close();
       expect(await run).toBe(0);
     } finally {

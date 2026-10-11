@@ -6,6 +6,7 @@ import { DashEnvProvider, type DashEnv } from './env';
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
 import { FEATURED_TEXT, featuredLabel, featuredWaitingLabel } from '../shared/featured';
+import { AI_BUDGET_USER_TEXT } from '../shared/halugraphAi';
 import { DASH_LABELS } from './labels';
 import { FEATURED_URL, PUBLISH_DOMAIN, PUBLISH_PROBLEMS, makeFakeCloud, makeMe, makeProject, makePublish, makePublishedMe, makeSite, makeTestEnv, makeUsage, syncProjectSites, type FakeCloud } from './test/fakeCloud';
 
@@ -1111,5 +1112,37 @@ describe('DashboardPage — Download .zip (spec §13.15)', () => {
     const { fireEvent } = await import('@testing-library/react');
     fireEvent.change(within(dlg).getByTestId('zip-file'), { target: { files: [f] } });
     expect(within(dlg).getByTestId('zip-file-problem')).toHaveTextContent('This file is 11 MB; an upload can be at most 10 MB.');
+  });
+});
+
+describe('(halugraph AI, spec §13.17) DashboardPage — the halugraph AI card', () => {
+  const AI = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-02T00:00:00.000Z' };
+
+  it('me.ai present: the card stands right after Storage, with today\'s use and when it resets', async () => {
+    const fake = makeFakeCloud({ me: makeMe({ ai: { ...AI } }) });
+    renderPage(fake);
+    await loaded();
+    const card = screen.getByTestId('halugraph-ai');
+    expect(card).toHaveTextContent('Today: $0.42 of $5.00 — resets at 00:00 UTC (in 12 h).');
+    expect(card).toHaveTextContent('paid for by halugraph.com');
+    expect(screen.getByTestId('storage').nextElementSibling).toBe(card);
+  });
+
+  it('no me.ai (no ai: in cloud.yaml, or no budget for this user): no card', async () => {
+    const fake = makeFakeCloud();
+    renderPage(fake);
+    await loaded();
+    expect(screen.getByTestId('storage')).toBeInTheDocument();
+    expect(screen.queryByTestId('halugraph-ai')).toBeNull();
+    expect(screen.queryByText(/halugraph AI/)).toBeNull();
+  });
+
+  it('a used-up budget shows the approved text; the site is named without its port', async () => {
+    const fake = makeFakeCloud({ me: makeMe({ ai: { ...AI, usedMicroUsd: 4_950_000, problem: { code: 'budget-user', text: AI_BUDGET_USER_TEXT } } }) });
+    renderPage(fake, { location: { pathname: '/alice/', search: '', host: 'hlg.localhost:4321' } });
+    await loaded();
+    const card = screen.getByTestId('halugraph-ai');
+    expect(within(card).getByRole('alert')).toHaveTextContent(AI_BUDGET_USER_TEXT);
+    expect(card).toHaveTextContent('paid for by hlg.localhost.');
   });
 });

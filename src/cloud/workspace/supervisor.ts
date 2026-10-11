@@ -54,8 +54,22 @@
  * place) is made again. Every project server gets the file's path (`ProjectServerSpec.diskStateFile`) and reads it for each
  * agent compile request (projectServer.ts). A push is not activity. The folder is removed at close.
  *
+ * *(halugraph AI, spec §13.17 The supervisor)* `--ai-listen` (default `127.0.0.1:7078`, loopback only), `--ai-socket`
+ * (`/run/halugraph/ai/gemini.sock`) and `--ai-dir` (`/tmp/halugraph-ai`); the defaults are the container's, so wsd's
+ * command line names none of them. Before the ready line: when the socket's folder is there (a wsd that makes `ai/`),
+ * the files' folder is made (0700; one that exists must be a real folder of this user, never a link — its files are
+ * removed first; else halugraph AI is unavailable, logged), `ai.key` = `aiKeyOf(workspace key)` is written into it
+ * (0600), and the forwarder (aiForward.ts) listens; a failure leaves halugraph AI out of this workspace, never the
+ * supervisor. A project start whose options carry `ai` (`asStartOptions`, a bad field → 400) writes `opencode.json`
+ * (0600) and the launcher `opencode` (0700) (aiOpencode.ts; the key again when it is missing) and gives the project
+ * server their paths (`ProjectServerSpec.ai`); without `ai` the two files go and the spec has none. Every write goes
+ * through the folder opened `O_DIRECTORY | O_NOFOLLOW` into a fresh temp file (`O_EXCL | O_NOFOLLOW`) renamed over the
+ * name — a link the workspace put at a name is replaced, never followed —, a file that already holds the text and mode
+ * is left alone, and the writes run one at a time.
+ *
  * On SIGTERM (and `POST /control/shutdown`) every running template clone and `.zip` import is stopped (git's process
- * group killed, the staging folder removed) and every project server is stopped in parallel, then it exits.
+ * group killed, the staging folder removed) and every project server is stopped in parallel, then it exits (the
+ * forwarder closes with it).
  */
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -68,8 +82,12 @@ import { finished } from 'node:stream/promises';
 import { rmrf } from '../../server/fsutil';
 import { isValidSlug } from '../../shared/cloudNames';
 import { isCompileIdText } from '../../shared/compileIds';
+import { AI_DIR_IN_CONTAINER, AI_FORWARD_PORT, AI_SOCKET_IN_CONTAINER } from '../../shared/halugraphAi';
 import { detectRunningInstance } from '../../server/instance';
-import type { Clock, SupervisorActivity, SupervisorDiskState, SupervisorProject, TemplateSource } from '../contracts';
+import type { AiStartOptions, Clock, SupervisorActivity, SupervisorDiskState, SupervisorProject, TemplateSource } from '../contracts';
+import { aiKeyOf } from '../aiKey';
+import { isLoopbackHost, startAiForwarder, type AiForwarder } from './aiForward';
+import { aiOpencodeConfig, aiOpencodeLauncher } from './aiOpencode';
 import { templateRepoProblem } from '../templateRepo';
 import { cloudCommand } from '../entry';
 import { HttpError, readJsonBody, sendError, sendJson } from '../gateway/respond';
@@ -112,7 +130,7 @@ import { ZipRefusal } from '../zip/types';
 import { isUploadFileName } from './client';
 import { DEFAULT_ZIP_CODEC, DOWNLOAD_LIMITS, checkProject, historyProblemOf, streamProject, type DownloadLimits, type StreamHooks, type ZipCodec } from './projectZip';
 import type { ZipImportCodec, ZipImportLimits } from './zipImport';
-import { ProjectRunner, type CommandFor, type ProjectServerSpec, type RunningProject } from './runner';
+import { ProjectRunner, type CommandFor, type ProjectServerAi, type ProjectServerSpec, type RunningProject } from './runner';
 import { CachedMeasure, walkUsage } from './usage';
 import { isInside } from '../../server/paths';
 
@@ -169,7 +187,26 @@ export interface SupervisorOptions {
   diskStateRoot?: string;
   /** *(agent compiles)* Test hooks of each disk state write (`DiskWriteHooks`): a swapped folder, a full /tmp. */
   diskWriteHooks?: DiskWriteHooks;
+  /** *(halugraph AI, spec §13.17)* The forwarder and the OpenCode files (`--ai-*`); absent → none (tests). */
+  ai?: SupervisorAiOptions;
+  /** *(halugraph AI)* Test hooks of each write into the files' folder (a slow write). */
+  aiWriteHooks?: { beforeWrite?: (name: string) => void | Promise<void> };
 }
+
+/** *(halugraph AI, spec §13.17 The supervisor)* `--ai-listen`, `--ai-socket` and `--ai-dir`. */
+export interface SupervisorAiOptions {
+  /** The forwarder: loopback only (127.0.0.0/8 or ::1); docker `127.0.0.1:7078`, the process backend `127.0.0.1:0`. */
+  listen: { host: string; port: number };
+  /** The workspace's own broker socket (absolute); its folder is wsd's `ai/` (no folder: an older wsd, or no user halugraph-ai then — no halugraph AI). */
+  socketPath: string;
+  /** The folder of `ai.key`, `opencode.json` and the launcher `opencode` (absolute). */
+  dir: string;
+}
+
+/** *(halugraph AI, spec §13.17 The files)* The names in the files' folder. */
+export const AI_KEY_FILE = 'ai.key';
+export const AI_CONFIG_FILE = 'opencode.json';
+export const AI_LAUNCHER_FILE = 'opencode';
 
 /** *(agent compiles)* Test hooks of `writeDiskState`. */
 export interface DiskWriteHooks {
@@ -207,6 +244,8 @@ export function siteArchiveRequest(b: Record<string, unknown>): { compile: strin
 
 export interface RunningSupervisor {
   port: number;
+  /** *(halugraph AI)* The forwarder's port, or null: halugraph AI is unavailable in this workspace. */
+  aiPort: number | null;
   /** Stop every project server, then the listener. */
   close(): Promise<void>;
   closed: Promise<void>;
@@ -462,6 +501,109 @@ async function writeDiskState(dir: string, state: SupervisorDiskState, hooks: Di
   }
 }
 
+/**
+ * *(halugraph AI)* The files' folder opened as this process's own real folder (`O_DIRECTORY | O_NOFOLLOW`: a link or a
+ * file in its place fails), a folder of another owner refused, its mode set back to 0700.
+ */
+async function openAiDir(dir: string): Promise<fsp.FileHandle> {
+  const dh = await fsp.open(dir, DISK_DIR_FLAGS);
+  try {
+    const st = await dh.stat();
+    if (!st.isDirectory()) throw new Error(`${dir} is not a folder`);
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error(`${dir} belongs to another user`);
+    if ((st.mode & 0o777) !== 0o700) await dh.chmod(0o700);
+    return dh;
+  } catch (err) {
+    await dh.close().catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * *(halugraph AI, spec §13.17 The supervisor)* The files' folder at start: made (0700) when missing; one that exists
+ * must be a real folder (never a link) of this user, and whatever is in it goes (an earlier run's key and files).
+ * Anything else throws: halugraph AI is then unavailable, and nothing there is touched.
+ */
+async function prepareAiDir(dir: string): Promise<void> {
+  const st = await fsp.lstat(dir).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  });
+  if (st === null) await fsp.mkdir(dir, { mode: 0o700 });
+  else if (!st.isDirectory()) throw new Error(`${dir} is a link or a file, not a folder`);
+  const dh = await openAiDir(dir);
+  try {
+    const base = diskFolderName(process.platform, dh.fd, dir);
+    for (const name of await fsp.readdir(base)) await fsp.rm(path.join(base, name), { recursive: true, force: true });
+  } finally {
+    await dh.close().catch(() => undefined);
+  }
+}
+
+/** *(halugraph AI)* Whether `file` (never through a link) is already a regular file of this user with exactly `text` and `mode`. */
+async function holdsText(file: string, text: string, mode: number): Promise<boolean> {
+  let fh: fsp.FileHandle;
+  try {
+    fh = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch {
+    return false;
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || (st.mode & 0o777) !== mode || st.size !== Buffer.byteLength(text)) return false;
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
+    return (await fh.readFile('utf8')) === text;
+  } catch {
+    return false;
+  } finally {
+    await fh.close().catch(() => undefined);
+  }
+}
+
+/**
+ * *(halugraph AI)* Write `<dir>/<name>` (`mode`) unless it holds `text` already → whether it was written. Through the
+ * open folder (`diskFolderName`) into a fresh temp file (`O_CREAT | O_EXCL | O_NOFOLLOW`; whatever is at its name goes
+ * first) renamed over the name: a link there is replaced, never followed; a folder there is removed first.
+ */
+async function writeAiFile(dir: string, name: string, text: string, mode: number, hooks: SupervisorOptions['aiWriteHooks']): Promise<boolean> {
+  const dh = await openAiDir(dir);
+  try {
+    const file = path.join(diskFolderName(process.platform, dh.fd, dir), name);
+    if (await holdsText(file, text, mode)) return false;
+    await hooks?.beforeWrite?.(name);
+    const tmp = `${file}.tmp`;
+    await fsp.rm(tmp, { recursive: true, force: true });
+    const fh = await fsp.open(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, mode);
+    try {
+      try {
+        await fh.writeFile(text);
+        await fh.chmod(mode);
+      } finally {
+        await fh.close();
+      }
+      if ((await fsp.lstat(file).catch(() => null))?.isDirectory()) await fsp.rm(file, { recursive: true, force: true });
+      await fsp.rename(tmp, file);
+    } catch (err) {
+      await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
+    }
+    return true;
+  } finally {
+    await dh.close().catch(() => undefined);
+  }
+}
+
+/** *(halugraph AI)* Remove `<dir>/<name>…` (never through a link: `rm` removes a link itself). */
+async function removeAiFiles(dir: string, names: readonly string[]): Promise<void> {
+  const dh = await openAiDir(dir);
+  try {
+    const base = diskFolderName(process.platform, dh.fd, dir);
+    for (const name of names) await fsp.rm(path.join(base, name), { recursive: true, force: true });
+  } finally {
+    await dh.close().catch(() => undefined);
+  }
+}
+
 export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupervisor> {
   if (!isValidWorkspaceKey(o.key)) throw new Error('the workspace key is missing or malformed');
   const clock = o.clock ?? systemClock;
@@ -476,6 +618,10 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const pollMs = o.pollMs ?? 200;
   // (agent compiles) one disk state write at a time (the folder is made right before the listener opens)
   let diskWrites: Promise<void> = Promise.resolve();
+  // (halugraph AI) the forwarder and its files' folder, once ready (null: unavailable); one write of the files at a time
+  let ai: { dir: string; forwarder: AiForwarder; baseUrl: string } | null = null;
+  let aiWrites: Promise<unknown> = Promise.resolve();
+  const aiKeyText = `${aiKeyOf(o.key)}\n`;
 
   const seeded = await seedHome({ home, identity: o.identity ?? null, skelDir: o.skelDir ?? null, emailHost: o.publicHost ?? null, now: clock.now() });
   if (seeded.movedAside) log(`supervisor: ~/projects was no folder inside the home (a file or a link); moved aside to ~/${seeded.movedAside}, a new ~/projects made`);
@@ -606,6 +752,49 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   };
   /** A private temp folder for one bundle, on the home volume (`~/.halugraph-tmp/bundle-XXXXXX`). */
   const tmpDir = async (): Promise<string> => fsp.mkdtemp(path.join(await bundleRoot(), 'bundle-'));
+
+  /**
+   * *(halugraph AI, spec §13.17 The files)* The OpenCode files of a project start (one write at a time): with `opts`
+   * the key (again when missing), `opencode.json` and the launcher — each written only when its text differs — and
+   * their paths for the project server; without, the two files go. A folder removed meanwhile is made again; any
+   * failure (a link put in the folder's place) leaves halugraph AI out of this start, logged, never the start itself.
+   */
+  const aiFilesFor = (opts: AiStartOptions | undefined): Promise<ProjectServerAi | undefined> => {
+    const job = aiWrites.then(async (): Promise<ProjectServerAi | undefined> => {
+      if (!ai) return undefined;
+      const { dir, baseUrl } = ai;
+      try {
+        const there = (await fsp.lstat(dir).catch(() => null)) !== null;
+        if (!opts) {
+          // a folder that is gone has nothing to remove
+          if (there) await removeAiFiles(dir, [AI_CONFIG_FILE, AI_LAUNCHER_FILE]);
+          return undefined;
+        }
+        const opencodeConfig = path.join(dir, AI_CONFIG_FILE);
+        const launcher = path.join(dir, AI_LAUNCHER_FILE);
+        const config = aiOpencodeConfig({
+          model: opts.model,
+          baseUrl,
+          keyFile: path.join(dir, AI_KEY_FILE),
+          thinking: opts.thinking,
+          contextTokens: opts.contextTokens,
+          maxOutputTokens: opts.maxOutputTokens,
+          ...(opts.price !== undefined ? { price: opts.price } : {}),
+        });
+        const script = aiOpencodeLauncher({ configPath: opencodeConfig, model: opts.model, baseUrl, keyFile: path.join(dir, AI_KEY_FILE) });
+        if (!there) await fsp.mkdir(dir, { mode: 0o700 });
+        await writeAiFile(dir, AI_KEY_FILE, aiKeyText, 0o600, o.aiWriteHooks);
+        await writeAiFile(dir, AI_CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 0o600, o.aiWriteHooks);
+        await writeAiFile(dir, AI_LAUNCHER_FILE, script, 0o700, o.aiWriteHooks);
+        return { model: opts.model, opencodeConfig, launcher };
+      } catch (err) {
+        log(`supervisor: ai: the OpenCode files could not be written (${(err as Error).message}); this project start has no halugraph AI`);
+        return undefined;
+      }
+    });
+    aiWrites = job.catch(() => undefined);
+    return job;
+  };
 
   // ---- routes ---------------------------------------------------------------
 
@@ -749,6 +938,9 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
       await seedGitconfigAtStart(opts.publicOrigin);
       const spec: ProjectServerSpec = { root, publicOrigin: opts.publicOrigin, maxAttachmentMb: opts.maxAttachmentMb, hosted: opts.hosted, previewBaseUrl: opts.previewBaseUrl, codexSandbox: opts.codexSandbox, diskStateFile };
       if (opts.push !== undefined) spec.push = opts.push; // auth: password — Push in the workspace (spec §13.8)
+      // (halugraph AI, spec §13.17) the OpenCode files of this start, when the options carry `ai` and the forwarder runs
+      const files = await aiFilesFor(opts.ai);
+      if (files) spec.ai = files;
       return runner.start(slug, spec, opts.maxRunningProjects ?? defaultLimit);
     });
     sendJson(res, 200, toProject(slug, await dirs.readName(r.root), r));
@@ -1136,10 +1328,13 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   const diskDir = await fsp.mkdtemp(path.join(o.diskStateRoot ?? os.tmpdir(), 'hlg-disk-'));
   await fsp.chmod(diskDir, 0o700);
   const diskStateFile = path.join(diskDir, DISK_STATE_FILE);
+  // (halugraph AI) the folder, the key and the forwarder before the ready line (the caller prints it)
+  ai = await startAi(o, aiKeyText, log);
   server.listen(o.port, o.host);
   try {
     await once(server, 'listening');
   } catch (err) {
+    await ai?.forwarder.close().catch(() => undefined);
     await fsp.rm(diskDir, { recursive: true, force: true }).catch(() => undefined);
     throw err;
   }
@@ -1173,6 +1368,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
         clearTimeout(timer);
       }
       await runner.stopAll().catch((err: Error) => log(`supervisor: stopping project servers failed: ${err.message}`));
+      await ai?.forwarder.close().catch((err: Error) => log(`supervisor: ai: closing the forwarder failed: ${err.message}`));
       server.closeIdleConnections();
       const force = setTimeout(() => server.closeAllConnections(), 2000);
       force.unref();
@@ -1189,7 +1385,40 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     })();
     return closing;
   };
-  return { port, close, closed };
+  return { port, aiPort: ai?.forwarder.port ?? null, close, closed };
+}
+
+/**
+ * *(halugraph AI, spec §13.17 The supervisor)* At start: no socket folder (`dirname(--ai-socket)` not a real folder:
+ * an older wsd) → none; the files' folder (`prepareAiDir`), `ai.key`, the forwarder — the first that fails leaves
+ * halugraph AI out of this workspace (logged). → the running forwarder and the files' folder, or null.
+ */
+async function startAi(o: SupervisorOptions, keyText: string, log: (line: string) => void): Promise<{ dir: string; forwarder: AiForwarder; baseUrl: string } | null> {
+  const a = o.ai;
+  if (!a) return null;
+  const folder = await fsp.lstat(path.dirname(a.socketPath)).catch(() => null);
+  if (!folder?.isDirectory()) {
+    log('supervisor: ai: no socket folder (an older wsd, or one started before user halugraph-ai existed); halugraph AI is unavailable in this workspace until it restarts');
+    return null;
+  }
+  const unavailable = (why: string): null => {
+    log(`supervisor: ai: ${why}; halugraph AI is unavailable in this workspace`);
+    return null;
+  };
+  try {
+    await prepareAiDir(a.dir);
+    await writeAiFile(a.dir, AI_KEY_FILE, keyText, 0o600, o.aiWriteHooks);
+  } catch (err) {
+    return unavailable(`${a.dir} cannot be used (${(err as Error).message})`);
+  }
+  let forwarder: AiForwarder;
+  try {
+    forwarder = await startAiForwarder({ host: a.listen.host, port: a.listen.port, socketPath: a.socketPath, log });
+  } catch (err) {
+    return unavailable(`the forwarder cannot listen on ${a.listen.host}:${a.listen.port} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`);
+  }
+  const host = a.listen.host.includes(':') ? `[${a.listen.host}]` : a.listen.host;
+  return { dir: a.dir, forwarder, baseUrl: `http://${host}:${forwarder.port}/v1beta` };
 }
 
 // ---------------------------------------------------------------------------
@@ -1209,11 +1438,14 @@ export interface SupervisorArgs {
   exitWithStdin: boolean;
   /** `--public-host` (a password user's e-mail host), when given. */
   publicHost?: string;
+  /** *(halugraph AI)* `--ai-listen`, `--ai-socket`, `--ai-dir` (the container's defaults when not given). */
+  ai: SupervisorAiOptions;
 }
 
 const USAGE = `usage: halugraph-cloud workspace [--listen <host:port>] [--key-file <file>] [--home <dir>]
   [--max-running-projects <n>] [--user-id <id> --login <login> [--name <name>]] [--public-host <host>]
-  [--skel <dir> | --no-skel] [--exit-with-stdin]`;
+  [--skel <dir> | --no-skel] [--exit-with-stdin]
+  [--ai-listen <loopback host:port>] [--ai-socket <file>] [--ai-dir <dir>]`;
 
 /** Parse the flags of `halugraph-cloud workspace`; a string is the error. */
 export function parseSupervisorArgs(argv: readonly string[], env: NodeJS.ProcessEnv): SupervisorArgs | string {
@@ -1225,7 +1457,7 @@ export function parseSupervisorArgs(argv: readonly string[], env: NodeJS.Process
       bool.add(a);
       continue;
     }
-    if (!['--listen', '--key-file', '--home', '--max-running-projects', '--user-id', '--login', '--name', '--public-host', '--skel'].includes(a)) return `unknown argument: ${a}\n${USAGE}`;
+    if (!['--listen', '--key-file', '--home', '--max-running-projects', '--user-id', '--login', '--name', '--public-host', '--skel', '--ai-listen', '--ai-socket', '--ai-dir'].includes(a)) return `unknown argument: ${a}\n${USAGE}`;
     const v = argv[i + 1];
     if (v === undefined) return `${a} needs a value\n${USAGE}`;
     flags.set(a, v);
@@ -1245,7 +1477,15 @@ export function parseSupervisorArgs(argv: readonly string[], env: NodeJS.Process
   }
   const home = path.resolve(flags.get('--home') ?? (env.HOME || os.homedir()));
   const skelDir = bool.has('--no-skel') ? null : (flags.get('--skel') ?? (process.platform === 'linux' ? '/etc/skel' : null));
-  const out: SupervisorArgs = { listen, keyFile: flags.get('--key-file') ?? DEFAULT_KEY_FILE, home, maxRunningProjects: max, identity, skelDir, exitWithStdin: bool.has('--exit-with-stdin') };
+  // (halugraph AI, spec §13.17 The supervisor) the forwarder on loopback only; absolute paths
+  const aiListen = parseListen(flags.get('--ai-listen') ?? `127.0.0.1:${AI_FORWARD_PORT}`);
+  if (!aiListen || !isLoopbackHost(aiListen.host)) return `invalid --ai-listen (a loopback address: 127.0.0.1:<port> or [::1]:<port>)\n${USAGE}`;
+  const aiSocket = flags.get('--ai-socket') ?? AI_SOCKET_IN_CONTAINER;
+  if (!path.isAbsolute(aiSocket)) return `invalid --ai-socket (an absolute path)\n${USAGE}`;
+  const aiDir = flags.get('--ai-dir') ?? AI_DIR_IN_CONTAINER;
+  if (!path.isAbsolute(aiDir)) return `invalid --ai-dir (an absolute path)\n${USAGE}`;
+  const ai: SupervisorAiOptions = { listen: aiListen, socketPath: aiSocket, dir: aiDir };
+  const out: SupervisorArgs = { listen, keyFile: flags.get('--key-file') ?? DEFAULT_KEY_FILE, home, maxRunningProjects: max, identity, skelDir, exitWithStdin: bool.has('--exit-with-stdin'), ai };
   const hostRaw = flags.get('--public-host');
   if (hostRaw !== undefined) {
     const host = parseHostName(hostRaw);
@@ -1283,7 +1523,7 @@ export async function runSupervisor(argv: readonly string[]): Promise<number> {
   let shutdownRequested!: () => void;
   const shutdown = new Promise<void>((r) => (shutdownRequested = r));
   try {
-    sup = await startSupervisor({ home: args.home, host: args.listen.host, port: args.listen.port, key, log, maxRunningProjects: args.maxRunningProjects, identity: args.identity, publicHost: args.publicHost ?? null, skelDir: args.skelDir, onShutdown: () => shutdownRequested() });
+    sup = await startSupervisor({ home: args.home, host: args.listen.host, port: args.listen.port, key, log, maxRunningProjects: args.maxRunningProjects, identity: args.identity, publicHost: args.publicHost ?? null, skelDir: args.skelDir, ai: args.ai, onShutdown: () => shutdownRequested() });
   } catch (err) {
     process.stderr.write(`halugraph-cloud workspace: ${(err as Error).message}\n`);
     return 1;

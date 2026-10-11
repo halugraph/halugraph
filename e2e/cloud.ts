@@ -60,6 +60,15 @@
  * `dist/downloads/` folder (`--downloads-dir`); `downloadKeys` (base64 public keys, comma-separated — test keys only)
  * reach it as `HALUGRAPH_UPDATE_KEYS`, which a gateway running from the sources trusts.
  *
+ * `startCloud({ ai: true | Partial<AiConfig> })` *(halugraph AI, spec §13.17)*: the harness turns halugraph AI on
+ * (`startCloudHarness({ ai })`: cloud.yaml `ai:` with the given keys, the in-process broker and the fake Gemini — never a
+ * real Google call or key) and the gateway process opens a control port on 127.0.0.1 to that fake (a random token in a
+ * header), so a spec scripts its replies and reads what it received: `cloud.ai.script(reply)`, `cloud.ai.scriptCount`,
+ * `cloud.ai.requests()` (method, path, query, lower-case headers, parsed body, status; no raw bytes). `startCloud` fails
+ * at once when `ai` was asked for and the gateway has no fake Gemini. A user's `aiDailyUsd` becomes the ACL's
+ * `ai_daily_usd` (a number or `default`). The fake `opencode` logs its halugraph AI steps next to its launches:
+ * `cloud.fakeAgentAi()` lists them, `cloud.fakeAgentLaunches()` only the launches.
+ *
  * The gateway process runs with `UV_THREADPOOL_SIZE=8`, as in production (spec §13.3: password checks never hold up
  * its file I/O); `startCloud` checks the ready line says so. Workspaces never get it.
  *
@@ -71,13 +80,15 @@
  * stops every workspace) and removes the world.
  */
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPasswordSync } from '../src/cloud/auth/passwords';
-import type { CloudConfig } from '../src/cloud/contracts';
+import type { AiConfig, CloudConfig } from '../src/cloud/contracts';
+import type { FakeGemini, FakeGeminiCountReply, FakeGeminiReply, FakeGeminiRequest } from '../src/cloud/testing/fakeGemini';
 import type { FakeGithub, FakeInstallation } from '../src/cloud/testing/fakeGithub';
 import type { CloudHarness, HarnessTemplate } from '../src/cloud/testing/harness';
 import { withClaudeGuards } from '../src/cloud/testing/claudeGuards';
@@ -123,6 +134,8 @@ export interface CloudUserSpec {
    * --auth password`); null: an entry without a hash, which never signs in.
    */
   password?: string | null;
+  /** *(halugraph AI, spec §13.17)* The ACL entry's `ai_daily_usd`: a USD amount per UTC day (0 = off) or `default`. */
+  aiDailyUsd?: number | 'default';
 }
 
 /** How a cloud signs users in (spec §13.3): the GitHub App (the fake GitHub) or a password file. */
@@ -197,6 +210,12 @@ export interface StartCloudOptions {
    */
   downloadsDir?: string;
   downloadKeys?: string;
+  /**
+   * *(halugraph AI, spec §13.17)* Turn halugraph AI on: `true` (the harness's defaults) or cloud.yaml `ai:` keys of the
+   * test's (e.g. `{ dailyBudgetMicroUsd: 1_000_000 }`). The harness runs the broker in process with the fake Gemini;
+   * `cloud.ai` scripts and reads that fake.
+   */
+  ai?: true | Partial<AiConfig>;
   /** The run's leftover ledger (default `HALUGRAPH_E2E_LEDGER`) and the test's title (named when something leaks). */
   ledger?: string;
   label?: string;
@@ -328,13 +347,51 @@ export interface Cloud {
   git(cwd: string, args: string[]): string;
   /** The folder of the fake `claude` / `codex` / `opencode` the workspaces see (first on their PATH, `HALUGRAPH_AGENT_PATH`). */
   fakeAgentsDir: string;
-  /** The fake CLIs' launches so far, oldest first (`--version` calls are not launches). */
+  /** The fake CLIs' launches so far, oldest first (`--version` calls are not launches; halugraph AI steps neither). */
   fakeAgentLaunches(): LaunchRecord[];
+  /** *(halugraph AI)* The fake `opencode`'s halugraph AI steps so far, oldest first (e2e/fake-agents/README.md). */
+  fakeAgentAi(): FakeAgentAiStep[];
+  /** *(halugraph AI, spec §13.17)* The harness's fake Gemini (`startCloud({ ai })`); null without `ai`. */
+  ai: CloudAi | null;
   /** Everything the gateway process printed (its log included). */
   output(): string;
   /** Stop the gateway (and with it every workspace) and remove the world. Idempotent. */
   close(): Promise<void>;
 }
+
+/** *(halugraph AI)* One step of the fake `opencode` with halugraph AI, as it logged it (e2e/fake-agents/fake-agent.mjs). */
+export interface FakeAgentAiStep {
+  /** `start` (the first prompt), `message`, `compile-plan`, `compile-build`. */
+  step: string;
+  /** The answer's status; 0 when nothing answered or the key file was missing. */
+  status: number;
+  /** What halugraph AI said, or the refusal's `error.message`. */
+  text: string;
+  /** The refusal's ErrorInfo reason, e.g. `cloud-ai-budget-request`. */
+  reason?: string;
+}
+
+/** *(halugraph AI)* A request the fake Gemini received, as the control port lists it (no raw bytes). */
+export type CloudGeminiRequest = Omit<FakeGeminiRequest, 'raw' | 'at' | 'sentAt'>;
+
+/** *(halugraph AI, spec §13.17)* The harness's fake Gemini, from the test process (through the gateway process's control port). */
+export interface CloudAi {
+  /** The fake's origin, `http://127.0.0.1:<port>` (the broker's upstream). */
+  geminiUrl: string;
+  /** The default stream's text (its three chunks joined): what halugraph AI "says" unless scripted. */
+  defaultText: string;
+  /** Queue replies for the next generate / stream requests (`FakeGemini.script`). */
+  script(next: FakeGeminiReply | FakeGeminiReply[]): Promise<void>;
+  /** Queue replies for the next countTokens requests (`FakeGemini.scriptCount`). */
+  scriptCount(next: FakeGeminiCountReply | FakeGeminiCountReply[]): Promise<void>;
+  /** Every request the fake received so far, oldest first. */
+  requests(): Promise<CloudGeminiRequest[]>;
+  /** Scripted generate / stream replies not used yet. */
+  queued(): Promise<number>;
+}
+
+/** The header that carries the control port's token (`serve` prints it in the ready line). */
+const AI_CONTROL_HEADER = 'x-hlg-e2e-control';
 
 /** What the gateway process reads from `<world>/spec.json`. */
 interface ServeSpec {
@@ -350,6 +407,8 @@ interface ServeSpec {
   templates?: HarnessTemplate[];
   previewSameSite?: boolean;
   downloadsDir?: string;
+  /** *(halugraph AI)* `startCloudHarness({ ai })`. */
+  ai?: true | Partial<AiConfig>;
 }
 
 /** What the gateway process reports once it listens. */
@@ -369,6 +428,8 @@ interface ServeInfo {
   previewDomain: string;
   /** *(spec §13.13)* The gateway's `publish_domain`, null while publishing is off. */
   publishDomain: string | null;
+  /** *(halugraph AI)* The control port of the harness's fake Gemini (`http://127.0.0.1:<port>`, its token, the fake's origin and text); null without one. */
+  aiControl: { url: string; token: string; geminiUrl: string; defaultText: string } | null;
 }
 
 /**
@@ -388,6 +449,8 @@ export function cloudAclYaml(users: readonly CloudUserSpec[], auth: CloudAuth = 
       lines.push(`  - github: ${u.login}`, `    id: ${u.id}`);
     }
     if (u.admin) lines.push('    role: admin');
+    // (halugraph AI, spec §13.17) the user's budget per UTC day (0 = off; `default` = cloud.yaml's)
+    if (u.aiDailyUsd !== undefined) lines.push(`    ai_daily_usd: ${u.aiDailyUsd}`);
   }
   return `${lines.join('\n')}\n`;
 }
@@ -572,6 +635,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       ...(opts.templates !== undefined ? { templates: opts.templates } : {}),
       ...(opts.previewSameSite !== undefined ? { previewSameSite: opts.previewSameSite } : {}),
       ...(opts.downloadsDir !== undefined ? { downloadsDir: opts.downloadsDir } : {}),
+      ...(opts.ai !== undefined ? { ai: opts.ai } : {}),
     };
     const specFile = join(world, 'spec.json');
     writeFileSync(specFile, JSON.stringify(spec, null, 2));
@@ -624,6 +688,32 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     removeTreeSync(world);
     throw new Error(`the cloud gateway publishes on ${publishDomain ?? '(nothing: publishing is off)'}; the test asked for ${askedPublish ?? 'publishing off'}`);
   }
+  // (halugraph AI) the harness's fake Gemini, checked against what the test asked for (a harness that ignored `ai` would
+  // run every halugraph AI test without halugraph AI, and fail far from the reason)
+  const aiControl = info.aiControl ?? null;
+  if (opts.ai !== undefined && aiControl === null) {
+    requestStop(launched.child, launched.url);
+    await waitForExit(launched.child, STOP_TIMEOUT_MS);
+    removeTreeSync(world);
+    throw new Error('the cloud gateway runs no fake Gemini: startCloud({ ai }) needs startCloudHarness({ ai }) to start one (harness.ai.gemini, src/cloud/testing/harness.ts)');
+  }
+  const aiCall = async (method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> => {
+    if (!aiControl) throw new Error('halugraph AI is off in this cloud (startCloud({ ai }) was not asked for)');
+    const u = new URL(aiControl.url);
+    const r = await rawRequest(Number(u.port), u.host, { method, path, headers: { [AI_CONTROL_HEADER]: aiControl.token, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    if (r.status >= 300) throw new Error(`the fake Gemini's control port answered ${r.status} to ${method} ${path}: ${r.text.slice(0, 300)}`);
+    return r.text === '' ? undefined : r.json();
+  };
+  const ai: CloudAi | null = aiControl
+    ? {
+        geminiUrl: aiControl.geminiUrl,
+        defaultText: aiControl.defaultText,
+        script: async (next) => void (await aiCall('POST', '/script', next)),
+        scriptCount: async (next) => void (await aiCall('POST', '/script-count', next)),
+        requests: async () => (await aiCall('GET', '/requests')) as CloudGeminiRequest[],
+        queued: async () => ((await aiCall('GET', '/')) as { queued: number }).queued,
+      }
+    : null;
   const siteHostOf = (login: string): string => {
     if (publishDomain === null) throw new Error('publishing is off in this cloud (cloudOptions.config.publish: null)');
     return `${login.toLowerCase()}.${publishDomain}:${port}`;
@@ -872,7 +962,9 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
     },
     git,
     fakeAgentsDir,
-    fakeAgentLaunches: () => fakeAgents.launches(),
+    fakeAgentLaunches: () => fakeAgents.launches().filter((l) => !('ai' in l)),
+    fakeAgentAi: () => fakeAgents.launches().flatMap((l) => ('ai' in l ? [(l as unknown as { ai: FakeAgentAiStep }).ai] : [])),
+    ai,
     output: () => launched.output(),
     close() {
       if (!closing) {
@@ -1167,6 +1259,7 @@ async function serve(specFile: string): Promise<void> {
       ...(spec.templates !== undefined ? { templates: spec.templates } : {}),
       ...(spec.previewSameSite !== undefined ? { previewSameSite: spec.previewSameSite } : {}),
       ...(spec.downloadsDir !== undefined ? { downloadsDir: spec.downloadsDir } : {}),
+      ...(spec.ai !== undefined ? { ai: spec.ai } : {}),
       log,
     };
     // (two calls: the harness's type says whether there is a fake GitHub)
@@ -1177,6 +1270,18 @@ async function serve(specFile: string): Promise<void> {
     process.exit(1);
   }
   const h = harness;
+  // (halugraph AI) the harness's fake Gemini, reachable from the test process through a control port on 127.0.0.1
+  const gemini = (h as unknown as { ai?: { gemini?: FakeGemini } | null }).ai?.gemini ?? null;
+  let aiControl: { server: http.Server; info: NonNullable<ServeInfo['aiControl']> } | null = null;
+  if (gemini) {
+    try {
+      aiControl = await startGeminiControl(gemini);
+    } catch (e) {
+      console.error(`halugraph-cloud e2e: the fake Gemini's control port did not start: ${(e as Error).message}`);
+      await h.close().catch(() => undefined);
+      process.exit(1);
+    }
+  }
   // the harness's own temp folder (fake GitHub repositories, its git home): gone however this process ends
   const ownTemp = [dirname(h.gitRoot), ...(h.templateGit ? [h.templateGit.root] : [])];
   process.on('exit', () => {
@@ -1192,6 +1297,8 @@ async function serve(specFile: string): Promise<void> {
   stop = () => {
     if (stopping) return;
     stopping = true;
+    aiControl?.server.close();
+    aiControl?.server.closeAllConnections();
     h.close()
       .catch((e) => console.error(`halugraph-cloud e2e: stopping failed: ${(e as Error).message}`))
       .finally(() => process.exit(0));
@@ -1208,12 +1315,58 @@ async function serve(specFile: string): Promise<void> {
     templateGitRoot: h.templateGit?.root ?? null,
     previewDomain: h.config.previewDomain,
     publishDomain: h.config.publish?.domain ?? null,
+    aiControl: aiControl?.info ?? null,
   };
   console.log(`${READY_PREFIX}${JSON.stringify(info)}`);
   console.log(`halugraph-cloud e2e: listening on ${h.url}/`);
   ready = true;
   for (const l of early) console.log(l);
   if (stopRequested) stop();
+}
+
+/**
+ * *(halugraph AI)* The control port of the harness's fake Gemini (gateway process side): 127.0.0.1, an ephemeral port,
+ * every request with the random token in `x-hlg-e2e-control` (else 403). `GET /` → `{queued}`; `GET /requests` → the
+ * requests without raw bytes; `POST /script` / `POST /script-count` (JSON, ≤ 4 MiB) → the fake's `script` /
+ * `scriptCount`, 204.
+ */
+export async function startGeminiControl(gemini: FakeGemini): Promise<{ server: http.Server; info: NonNullable<ServeInfo['aiControl']> }> {
+  const token = randomBytes(24).toString('base64url');
+  const answer = (res: http.ServerResponse, status: number, body?: unknown) => {
+    const text = body === undefined ? '' : JSON.stringify(body);
+    res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store' });
+    res.end(text);
+  };
+  const server = http.createServer((req, res) => {
+    if (req.headers[AI_CONTROL_HEADER] !== token) return answer(res, 403, { error: 'no control token' });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > 4 * 1024 * 1024) req.destroy();
+      else chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        const path = (req.url ?? '/').split('?')[0];
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : undefined;
+        if (req.method === 'GET' && path === '/') return answer(res, 200, { queued: gemini.queued() });
+        if (req.method === 'GET' && path === '/requests') return answer(res, 200, gemini.requests.map(({ raw: _raw, at: _at, sentAt: _sentAt, ...rest }) => rest));
+        if (req.method === 'POST' && path === '/script') return (gemini.script(body), answer(res, 204));
+        if (req.method === 'POST' && path === '/script-count') return (gemini.scriptCount(body), answer(res, 204));
+        answer(res, 404, { error: `no route ${req.method} ${path}` });
+      } catch (e) {
+        answer(res, 400, { error: (e as Error).message });
+      }
+    });
+  });
+  await new Promise<void>((done, fail) => {
+    server.once('error', fail);
+    server.listen(0, '127.0.0.1', () => done());
+  });
+  server.unref();
+  const port = (server.address() as { port: number }).port;
+  return { server, info: { url: `http://127.0.0.1:${port}`, token, geminiUrl: gemini.url, defaultText: gemini.defaultText } };
 }
 
 if (process.argv[2] === 'serve' && process.argv[1] && resolve(process.argv[1]) === SELF) {

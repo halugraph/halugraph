@@ -1,0 +1,269 @@
+/**
+ * halugraph AI with the REAL OpenCode (spec §13.17, §13.11) — opt-in: `HALUGRAPH_TEST_OPENCODE=<path to
+ * opencode>` (1.18.34, a checked version). Skipped otherwise, and on Windows (cloud mode is Linux-only, spec §13).
+ *
+ * The harness with `ai` (the process backend, the broker in process, the fake Gemini — **never a real model**: the
+ * only upstream is the fake on 127.0.0.1, and the harness refuses a Gemini key in its environment). OpenCode runs
+ * through the workspace's generated launcher (`<run>/ai-files/opencode`, the supervisor's files) with an allow-listed
+ * environment and a scratch home (XDG folders, TMPDIR), OpenCode's update check and models download off, every process
+ * it starts marked so the test finds what it left:
+ *
+ *  1. `opencode run "say hi"` prints the fake's text; the fake saw `streamGenerateContent?alt=sse`, its own key (the
+ *     broker's), `thinkingLevel: "medium"`, no `thinkingBudget`, no `x-opencode-session-id`; through a recording relay
+ *     the test notes whether OpenCode (Bun) sends Content-Length or chunked;
+ *  2. fail-closed: the config deleted → neither the fake Gemini nor a local stand-in for OpenCode Zen (the models
+ *     URL) receives anything;
+ *  3. a project `opencode.json` with `enabled_providers: ["anthropic"]` → still only halugraph;
+ *  4. compaction: a request over `max_request_mb` (1 MiB here) → 413 `too-big` → OpenCode compacts, and every
+ *     request that reached the fake fits.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { forceKill } from '../../server/testSpawn';
+import { FAKE_GEMINI_KEY } from '../testing/fakeGemini';
+import { createProject, makeFakeBuilds, openProject, startCloudHarness, type CloudHarness, type HarnessSession } from '../testing/harness';
+
+const OPENCODE = process.env.HALUGRAPH_TEST_OPENCODE;
+const SKIP_REASON = ' (skipped: set HALUGRAPH_TEST_OPENCODE=<path to opencode> — it runs against the fake Gemini only, never a model)';
+const MARK_VAR = 'HLG_AI_OPENCODE_TEST_MARK';
+const MIB = 1024 * 1024;
+const ALICE = { id: 4201, login: 'alice' };
+
+interface Run {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  pid: number;
+}
+
+/** Processes OpenCode left running (the mark in /proc/<pid>/environ; zombies are gone). */
+function survivors(mark: string): string[] {
+  const out: string[] = [];
+  for (const pid of fs.readdirSync('/proc').filter((p) => /^\d+$/.test(p))) {
+    try {
+      if (!fs.readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0').includes(`${MARK_VAR}=${mark}`)) continue;
+      if (/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'latin1'))) continue;
+      out.push(`${pid}: ${fs.readFileSync(`/proc/${pid}/cmdline`, 'latin1').split('\0').join(' ')}`);
+    } catch {
+      // gone meanwhile
+    }
+  }
+  return out;
+}
+
+/** A local listener that records every request it gets (OpenCode Zen's stand-in). */
+async function recorder(): Promise<{ url: string; hits: string[]; close(): Promise<void> }> {
+  const hits: string[] = [];
+  const server = http.createServer((req, res) => {
+    hits.push(`${req.method} ${req.url}`);
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  return { url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`, hits, close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+/** A byte relay to `port` that keeps the head of each request (Content-Length or chunked, as OpenCode sent it). */
+async function headRelay(port: number): Promise<{ port: number; heads: string[]; close(): Promise<void> }> {
+  const heads: string[] = [];
+  const server = net.createServer((client) => {
+    const upstream = net.connect(port, '127.0.0.1');
+    let head = '';
+    client.on('data', (c: Buffer) => {
+      if (head.length < 16_384 && !head.includes('\r\n\r\n')) {
+        head += c.toString('latin1');
+        if (head.includes('\r\n\r\n')) heads.push(head.slice(0, head.indexOf('\r\n\r\n')));
+      }
+    });
+    client.pipe(upstream).pipe(client);
+    client.on('error', () => upstream.destroy());
+    upstream.on('error', () => client.destroy());
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  return { port: (server.address() as net.AddressInfo).port, heads, close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+describe.skipIf(!OPENCODE || process.platform === 'win32')(`halugraph AI with the real OpenCode${OPENCODE ? '' : SKIP_REASON}`, () => {
+  vi.setConfig({ testTimeout: 300_000, hookTimeout: 300_000 });
+  let h: CloudHarness;
+  let tmp: string;
+  let alice: HarnessSession;
+  let zen: Awaited<ReturnType<typeof recorder>>;
+  const mark = randomBytes(8).toString('hex');
+  const logs: string[] = [];
+  const saved = { home: process.env.HALUGRAPH_HOME, agentPath: process.env.HALUGRAPH_AGENT_PATH };
+  const files = () => path.join(h.dataDir, 'run', String(ALICE.id), 'ai-files');
+  const projectDir = () => path.join(h.dataDir, 'homes', String(ALICE.id), 'projects', 'synth');
+
+  /** The allow-listed environment of an OpenCode run: a scratch home, no sign-in, no setting of the developer's. */
+  function env(home: string): NodeJS.ProcessEnv {
+    const e: NodeJS.ProcessEnv = {
+      PATH: [path.dirname(OPENCODE!), path.dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(path.delimiter),
+      TERM: 'dumb',
+      LANG: 'C.UTF-8',
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_DATA_HOME: path.join(home, '.local', 'share'),
+      XDG_CACHE_HOME: path.join(home, '.cache'),
+      XDG_STATE_HOME: path.join(home, '.local', 'state'),
+      TMPDIR: path.join(home, 'tmp'),
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      OPENCODE_DISABLE_MODELS_FETCH: '1',
+      // where a models download or a Zen request would go if one happened anyway
+      OPENCODE_MODELS_URL: zen.url,
+      [MARK_VAR]: mark,
+    };
+    fs.mkdirSync(e.TMPDIR!, { recursive: true });
+    return e;
+  }
+
+  /** `<launcher> <args>` in the project folder → status and output (killed after the timeout). */
+  async function launch(launcher: string, args: string[], timeoutMs = 180_000): Promise<Run> {
+    const home = await fsp.mkdtemp(path.join(tmp, 'home-'));
+    return new Promise((resolve) => {
+      const child: ChildProcess = spawn(launcher, args, { cwd: projectDir(), env: env(home), stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout!.on('data', (d: Buffer) => (stdout += d.toString('utf8')));
+      child.stderr!.on('data', (d: Buffer) => (stderr += d.toString('utf8')));
+      const timer = setTimeout(() => forceKill(child), timeoutMs);
+      child.on('close', (status) => {
+        clearTimeout(timer);
+        resolve({ status, stdout, stderr, pid: child.pid ?? -1 });
+      });
+    });
+  }
+
+  beforeAll(async () => {
+    tmp = fs.realpathSync(await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg ai opencode ü-')));
+    await fsp.mkdir(path.join(tmp, 'no-agents'));
+    process.env.HALUGRAPH_HOME = path.join(tmp, 'halugraph-home');
+    process.env.HALUGRAPH_AGENT_PATH = path.join(tmp, 'no-agents');
+    zen = await recorder();
+    // 1 MiB requests at most: OpenCode's own requests fit; the compaction case does not
+    h = await startCloudHarness({ users: [ALICE], ...(await makeFakeBuilds(tmp)), ai: { maxRequestBytes: MIB }, log: (l) => logs.push(l) });
+    alice = await h.signIn('alice');
+    await createProject(alice, 'synth');
+    await openProject(alice, 'synth', 180_000);
+  });
+
+  afterAll(async () => {
+    await h?.close();
+    await zen?.close();
+    for (const [k, v] of [
+      ['HALUGRAPH_HOME', saved.home],
+      ['HALUGRAPH_AGENT_PATH', saved.agentPath],
+    ] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fsp.rm(tmp, { recursive: true, force: true });
+  });
+
+  afterEach(async () => {
+    const until = performance.now() + 10_000;
+    let left = survivors(mark);
+    while (left.length > 0 && performance.now() < until) {
+      await new Promise((r) => setTimeout(r, 200));
+      left = survivors(mark);
+    }
+    expect(left, 'processes OpenCode left behind').toEqual([]);
+  });
+
+  it('opencode run "say hi" through the launcher: the fake\'s text; the fake saw the rewritten stream with its own key; Content-Length or chunked noted', async () => {
+    const before = h.ai!.gemini.requests.length;
+    const r = await launch(path.join(files(), 'opencode'), ['run', 'say hi']);
+    expect(r.status, `${r.stdout}\n${r.stderr}`.slice(-4000)).toBe(0);
+    expect(r.stdout).toContain(h.ai!.gemini.defaultText.trim().split(' ').slice(0, 3).join(' '));
+    const seen = h.ai!.gemini.requests.slice(before).filter((q) => q.rpc === 'streamGenerateContent');
+    expect(seen.length).toBeGreaterThan(0);
+    for (const q of seen) {
+      expect(q.query).toEqual({ alt: 'sse' });
+      expect(q.headers['x-goog-api-key']).toBe(FAKE_GEMINI_KEY);
+      expect(q.headers['x-opencode-session-id']).toBeUndefined();
+      const g = (q.body as { generationConfig?: { thinkingConfig?: Record<string, unknown> } }).generationConfig;
+      expect(g?.thinkingConfig?.thinkingLevel).toBe('medium');
+      expect(JSON.stringify(q.body)).not.toContain('thinkingBudget');
+    }
+    expect(zen.hits).toEqual([]);
+
+    // the same through a relay that keeps the request heads: a copy of the config whose baseURL is the relay
+    const config = JSON.parse(await fsp.readFile(path.join(files(), 'opencode.json'), 'utf8'));
+    const forwarderPort = Number(new URL(config.provider.halugraph.options.baseURL).port);
+    const relay = await headRelay(forwarderPort);
+    try {
+      const copyDir = await fsp.mkdtemp(path.join(tmp, 'relay-'));
+      config.provider.halugraph.options.baseURL = `http://127.0.0.1:${relay.port}/v1beta`;
+      await fsp.writeFile(path.join(copyDir, 'opencode.json'), JSON.stringify(config));
+      const launcher = (await fsp.readFile(path.join(files(), 'opencode'), 'utf8')).replace(path.join(files(), 'opencode.json'), path.join(copyDir, 'opencode.json'));
+      await fsp.writeFile(path.join(copyDir, 'opencode'), launcher, { mode: 0o700 });
+      const rr = await launch(path.join(copyDir, 'opencode'), ['run', 'say hi again']);
+      expect(rr.status, rr.stderr.slice(-2000)).toBe(0);
+      const heads = relay.heads.filter((hd) => /^POST /.test(hd));
+      expect(heads.length).toBeGreaterThan(0);
+      const chunked = heads.filter((hd) => /\r\ntransfer-encoding:\s*chunked/i.test(hd)).length;
+      const withLength = heads.filter((hd) => /\r\ncontent-length:/i.test(hd)).length;
+      // a fact for spec §13.12: how OpenCode's Bun sends its bodies
+      console.log(`halugraph AI: OpenCode sent ${withLength} request(s) with Content-Length and ${chunked} chunked`);
+      expect(chunked + withLength).toBe(heads.length);
+    } finally {
+      await relay.close();
+    }
+  });
+
+  it('fail-closed: the config deleted → nothing reaches the fake Gemini or the Zen stand-in', async () => {
+    const cfg = path.join(files(), 'opencode.json');
+    const kept = path.join(tmp, 'opencode.json.kept');
+    await fsp.rename(cfg, kept);
+    try {
+      const before = h.ai!.gemini.requests.length;
+      const r = await launch(path.join(files(), 'opencode'), ['run', 'say hi'], 120_000);
+      expect(r.status).not.toBe(0);
+      expect(h.ai!.gemini.requests.length).toBe(before);
+      expect(zen.hits).toEqual([]);
+    } finally {
+      await fsp.rename(kept, cfg);
+    }
+  });
+
+  it('a project opencode.json with enabled_providers: ["anthropic"] → still only halugraph', async () => {
+    const own = path.join(projectDir(), 'opencode.json');
+    const original = await fsp.readFile(own, 'utf8').catch(() => null);
+    const merged = { ...(original ? (JSON.parse(original) as object) : {}), enabled_providers: ['anthropic'], model: 'anthropic/claude-sonnet-4' };
+    await fsp.writeFile(own, JSON.stringify(merged, null, 2));
+    try {
+      const before = h.ai!.gemini.requests.length;
+      const r = await launch(path.join(files(), 'opencode'), ['run', 'say hi']);
+      expect(r.status, r.stderr.slice(-2000)).toBe(0);
+      expect(h.ai!.gemini.requests.length).toBeGreaterThan(before);
+      expect(zen.hits).toEqual([]);
+    } finally {
+      if (original === null) await fsp.rm(own, { force: true });
+      else await fsp.writeFile(own, original);
+    }
+  });
+
+  it('compaction: a request over max_request_mb → 413 too-big → OpenCode compacts; every request that reached the fake fits', async () => {
+    const big = path.join(projectDir(), 'big notes.txt');
+    // 2 MiB of text (deterministic): attached to the message, so the request is larger than the 1 MiB cap
+    let text = '';
+    for (let i = 0; text.length < 2 * MIB; i++) text += `line ${i}: the quick brown fox jumps over the lazy dog\n`;
+    await fsp.writeFile(big, text);
+    const before = h.ai!.gemini.requests.length;
+    const logsBefore = logs.length;
+    try {
+      const r = await launch(path.join(files(), 'opencode'), ['run', '-f', big, 'summarize the attached notes'], 240_000);
+      expect(logs.slice(logsBefore).some((l) => /too-big/.test(l) && /413/.test(l)), logs.slice(logsBefore).join('\n').slice(-2000)).toBe(true);
+      const after = h.ai!.gemini.requests.slice(before);
+      expect(after.length, `${r.stdout}\n${r.stderr}`.slice(-3000)).toBeGreaterThan(0);
+      for (const q of after) expect(q.bodyBytes).toBeLessThanOrEqual(MIB);
+    } finally {
+      await fsp.rm(big, { force: true });
+    }
+  });
+});

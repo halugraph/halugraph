@@ -7,7 +7,7 @@ import { resetUiForTests, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeDialog, makeProject, makeServerState, makeStatus } from '../test/fixtures';
 import { onUiEvent, type UiEvents } from '../state/events';
-import { loadChoice } from '../launcher/model';
+import { AI_STOPPED_TITLE, HALUGRAPH_AI_CHOOSE_FIRST, HALUGRAPH_AI_NOT_OFFERED, HALUGRAPH_AI_STATUS_LABEL, loadChoice, saveAiChoice } from '../launcher/model';
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
 import { createAppTheme } from '../theme';
@@ -431,6 +431,99 @@ describe('StatusBar — Start agent (M5)', () => {
       </ThemeProvider>,
     );
     expect(screen.getByTestId('status-start-agent')).toBeInTheDocument();
+  });
+});
+
+// *(halugraph AI, spec §13.17 The launcher)* the status bar's OpenCode entry goes through the quick choice
+describe('StatusBar — OpenCode with halugraph AI', () => {
+  const ROOT = '/home/artist/projects/my-synth';
+  const AI_INFO = { model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+  const serveAgents = (agents: unknown[]) => setLauncherFetchForTests(() => Promise.resolve(new Response(JSON.stringify({ agents }))));
+  const CAPABLE = [
+    { id: 'claude', found: true, version: '2.1.285' },
+    { id: 'opencode', found: true, version: '1.18.34', firstPrompt: false, halugraphAi: { model: 'gemini-3.8-flash' } },
+  ];
+  let launch: ReturnType<typeof fakeLaunch>;
+  function hosted(agents: unknown[] = CAPABLE) {
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: ROOT, terminal: { available: true }, hosted: makeHosted() }) }) });
+    useCloudMe.setState({ me: makeCloudMe({ ai: AI_INFO }) });
+    serveAgents(agents);
+  }
+  async function openMenu() {
+    const user = userEvent.setup();
+    renderBar();
+    await user.click(screen.getByTestId('status-start-agent'));
+    const menu = await screen.findByRole('menu', { name: 'Start agent' });
+    await waitFor(() => expect(within(menu).getByRole('menuitem', { name: /OpenCode/ })).toHaveTextContent('Ready · 1.18.34'));
+    return { user, menu };
+  }
+  beforeEach(() => {
+    resetLauncherForTests();
+    resetTerminalsForTests();
+    resetCloudMeForTests();
+    localStorage.clear();
+    launch = fakeLaunch('t7');
+  });
+  afterEach(() => {
+    setLauncherFetchForTests(null);
+    resetCloudMeForTests();
+  });
+
+  it('remembered halugraph AI and offered: the entry reads "OpenCode (halugraph AI)" and starts it', async () => {
+    hosted();
+    saveAiChoice(ROOT, 'halugraph');
+    const { user, menu } = await openMenu();
+    const item = within(menu).getByRole('menuitem', { name: /OpenCode/ });
+    await waitFor(() => expect(item).toHaveTextContent(HALUGRAPH_AI_STATUS_LABEL));
+    await user.click(item);
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode', ai: 'halugraph' }));
+  });
+
+  it('nothing remembered: no launch — the Agent panel on OpenCode and the "choose first" toast', async () => {
+    hosted();
+    const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    const { user, menu } = await openMenu();
+    const item = within(menu).getByRole('menuitem', { name: /OpenCode/ });
+    expect(item).not.toHaveTextContent('halugraph AI');
+    await user.click(item);
+    expect(launch).not.toHaveBeenCalled();
+    expect(showPanel).toHaveBeenCalledWith('agent');
+    expect(loadChoice(ROOT)).toBe('opencode');
+    expect(useUi.getState().toasts.map((t) => t.message)).toContain(HALUGRAPH_AI_CHOOSE_FIRST);
+  });
+
+  it('remembered halugraph AI, not offered now (no capability): no launch — the "not available right now" toast', async () => {
+    hosted([CAPABLE[0], { id: 'opencode', found: true, version: '1.18.34', firstPrompt: false }]);
+    saveAiChoice(ROOT, 'halugraph');
+    vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    const { user, menu } = await openMenu();
+    await user.click(within(menu).getByRole('menuitem', { name: /OpenCode/ }));
+    expect(launch).not.toHaveBeenCalled();
+    expect(useUi.getState().toasts.map((t) => t.message)).toContain(HALUGRAPH_AI_NOT_OFFERED);
+  });
+
+  it('remembered own AI: OpenCode starts without ai, the entry reads "OpenCode"', async () => {
+    hosted();
+    saveAiChoice(ROOT, 'own');
+    const { user, menu } = await openMenu();
+    const item = within(menu).getByRole('menuitem', { name: /OpenCode/ });
+    expect(item).not.toHaveTextContent('halugraph AI');
+    await user.click(item);
+    expect(launch.mock.calls[0][0]).not.toHaveProperty('ai');
+  });
+
+  it('mounts the "OpenCode stopped" watch: a refusal after a halugraph AI terminal started shows its toast', async () => {
+    hosted();
+    useStore.setState({
+      server: makeServerState({
+        project: makeProject({ root: ROOT, terminal: { available: true }, hosted: makeHosted() }),
+        terminals: [{ id: 't9', title: 'OpenCode · halugraph AI', kind: 'agent', agent: 'opencode', ai: 'halugraph', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: '2026-10-11T10:00:00.000Z' }],
+      }),
+    });
+    renderBar();
+    expect(useUi.getState().toasts.some((t) => t.title === AI_STOPPED_TITLE)).toBe(false);
+    act(() => useCloudMe.setState({ me: makeCloudMe({ ai: { ...AI_INFO, lastError: { code: 'budget-request', text: 'This step needs more.', at: '2026-10-11T10:05:00.000Z' } } }) }));
+    await waitFor(() => expect(useUi.getState().toasts.find((t) => t.title === AI_STOPPED_TITLE)?.message).toBe('This step needs more.'));
   });
 });
 

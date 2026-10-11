@@ -1,10 +1,29 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { AI_DEFAULT_MODEL, priceFor } from '../shared/halugraphAi';
+import { makeRng } from '../shared/testHelpers';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
-import { CloudConfigError, cloudConfigProblem, downloadBytesPerDay, INERT_GITHUB, isLoopbackHost, loadCloudConfig, loadGatewaySecrets, parseCloudConfig, publishConfig, releaseName, resolveListenPort, sameSite, zipUploadMaxBytes } from './config';
-import type { CloudConfig } from './contracts';
+import {
+  AI_LIMITS,
+  aiConfig,
+  aiPrice,
+  CloudConfigError,
+  cloudConfigProblem,
+  downloadBytesPerDay,
+  INERT_GITHUB,
+  isLoopbackHost,
+  loadCloudConfig,
+  loadGatewaySecrets,
+  parseCloudConfig,
+  publishConfig,
+  releaseName,
+  resolveListenPort,
+  sameSite,
+  zipUploadMaxBytes,
+} from './config';
+import type { AiConfig, CloudConfig } from './contracts';
 
 const MIN = `
 public_url: https://halugraph.com
@@ -64,6 +83,8 @@ describe('parseCloudConfig (spec §13.9)', () => {
       sessions: { idleHours: 72, absoluteDays: 14, perUser: 20 },
       projectTemplates: [],
       publish: null,
+      // (spec §13.17) no ai: → halugraph AI off
+      ai: null,
       version: '0.1.0',
     });
   });
@@ -913,5 +934,318 @@ describe('limits.max_zip_upload_mb and limits.download_gb_per_day (spec §13.9, 
     expect(MAX_ZIP_UPLOAD_MB).toBe(95);
     expect(DEFAULT_DOWNLOAD_GB_PER_DAY).toBe(10);
     expect(MAX_DOWNLOAD_GB_PER_DAY).toBe(1000);
+  });
+});
+
+describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
+  const MIB = 1024 * 1024;
+  const FLASH = 'gemini-3.8-flash';
+  const P2026 = { model: FLASH, from: '2026-09-02', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 };
+  const P2027 = { model: FLASH, from: '2027-01-01', inputPico: 1_500_000, outputPico: 7_500_000, cachedInputPico: 150_000, audioInputPico: 1_500_000 };
+  /** cloud.yaml with this `ai:` value (flow style on one line, or a block that starts on the next line). */
+  const AI = (value: string) => `${MIN}ai: ${value}\n`;
+  const DEFAULTS: AiConfig = {
+    access: 'everyone',
+    dailyBudgetMicroUsd: 5_000_000,
+    totalBudgetMicroUsd: 15_000_000,
+    model: FLASH,
+    thinking: 'medium',
+    upstreamIp: 'ipv6',
+    prices: [],
+    maxOutputTokens: 32_000,
+    contextTokens: 1_048_576,
+    maxRequestBytes: 50 * MIB,
+    concurrencyPerUser: 4,
+    concurrencyTotal: 12,
+  };
+  // a full example, comments included: two price periods of one model (tests keep the two-period fixture)
+  const EXAMPLE_AI = `${MIN}ai:                                     # halugraph AI (§13.17): Gemini for OpenCode in workspaces; absent = off
+  access: everyone                      # or acl: only ACL entries with ai_daily_usd (above 0, or default)
+  daily_usd_per_user: 5                 # USD per user and UTC day (an ACL entry's ai_daily_usd overrides the amount); 0 = off for everyone
+  daily_usd_total: 15                   # USD per UTC day, all users together
+  model: gemini-3.8-flash
+  thinking: medium                      # low, medium or high: set on every request
+  upstream_ip: ipv6                     # how the broker reaches Google: ipv6 (the key restricted to ornio's IPv6 address) or ipv4
+  prices:                               # USD per 1M tokens, Google's paid Standard tier, per model; none for the model today = off
+    - { model: gemini-3.8-flash, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075 }   # through 2026-12-31
+    - { model: gemini-3.8-flash, from: 2027-01-01, input: 1.50, output: 7.50, cached_input: 0.15 }
+`;
+  const MODEL = (where: string) => `"${where}" must be a Gemini model name such as ${FLASH} (gemini- and lower-case letters, digits, dots and hyphens; at most 64 characters)`;
+  const PRICE = (keys: string) => `{ prices: [ { ${keys} } ] }`;
+  const OK_PRICE = `model: ${FLASH}, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075`;
+  /** n price entries of one model, each a day after the one before. */
+  const manyPrices = (n: number) =>
+    `{ prices: [ ${Array.from({ length: n }, (_, i) => `{ model: ${FLASH}, from: 2026-${String(1 + Math.floor(i / 28)).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}, input: 0.75, output: 3.75, cached_input: 0.075 }`).join(', ')} ] }`;
+
+  it('absent → null (off); a bare ai: with nothing under it (all commented out) is off too', () => {
+    expect(parse(MIN).ai).toBeNull();
+    expect(parse(`${MIN}ai:\n`).ai).toBeNull();
+    expect(parse(`${MIN}ai:\n#  access: everyone\n#  daily_usd_per_user: 5\n`).ai).toBeNull();
+  });
+
+  it('reads the full example exactly: budgets in micro-USD, prices in pico-USD per token, the defaults of the table', () => {
+    const c = parse(EXAMPLE_AI);
+    expect(c.ai).toEqual({ ...DEFAULTS, prices: [P2026, P2027] });
+    // a day's price: the last entry of the model whose from is on or before it
+    expect(priceFor(c.ai!.prices, FLASH, '2026-12-31')).toEqual(P2026);
+    expect(priceFor(c.ai!.prices, FLASH, '2027-01-01')).toEqual(P2027);
+    expect(priceFor(c.ai!.prices, FLASH, '2026-09-01')).toBeNull();
+    expect(cloudConfigProblem(c)).toBeNull();
+  });
+
+  it("reads the owner's shipped block (spec §13.9: one price, daily_usd_total 8)", () => {
+    const c = parse(`${MIN}ai:
+  access: everyone
+  daily_usd_per_user: 5
+  daily_usd_total: 8                    # Tier 1: 8 × 31 = $248 a month
+  model: gemini-3.8-flash
+  thinking: medium
+  upstream_ip: ipv6
+  prices:
+    - { model: gemini-3.8-flash, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075 }   # Google lists $1.50 / $7.50 / $0.15 from 2027-01-01
+`);
+    expect(c.ai).toEqual({ ...DEFAULTS, totalBudgetMicroUsd: 8_000_000, prices: [P2026] });
+  });
+
+  it('reads every key at its bounds (block style), and the other ends of the ranges', () => {
+    const c = parse(`${MIN}ai:
+  access: acl
+  daily_usd_per_user: 1000
+  daily_usd_total: 100000
+  model: gemini-3-pro-preview
+  thinking: high
+  upstream_ip: ipv4
+  prices:
+    - model: gemini-3-pro-preview
+      from: 2026-01-31
+      input: 1000
+      output: 0.000001
+      cached_input: 999.999999
+      input_audio: 0.5
+  max_output_tokens: 65536
+  context_tokens: 32768
+  max_request_mb: 1
+  concurrency_per_user: 16
+  concurrency_total: 64
+`);
+    expect(c.ai).toEqual({
+      access: 'acl',
+      dailyBudgetMicroUsd: 1_000_000_000,
+      totalBudgetMicroUsd: 100_000_000_000,
+      model: 'gemini-3-pro-preview',
+      thinking: 'high',
+      upstreamIp: 'ipv4',
+      prices: [{ model: 'gemini-3-pro-preview', from: '2026-01-31', inputPico: 1_000_000_000, outputPico: 1, cachedInputPico: 999_999_999, audioInputPico: 500_000 }],
+      maxOutputTokens: 65_536,
+      contextTokens: 32_768,
+      maxRequestBytes: MIB,
+      concurrencyPerUser: 16,
+      concurrencyTotal: 64,
+    });
+    expect(parse(AI('{ thinking: low, daily_usd_per_user: 0, daily_usd_total: 0.01, max_output_tokens: 1024, context_tokens: 2097152, max_request_mb: 100, concurrency_per_user: 1, concurrency_total: 1 }')).ai).toEqual({
+      ...DEFAULTS,
+      thinking: 'low',
+      // 0 = off for everyone, whatever the ACL says (aiBudgetFor): it parses
+      dailyBudgetMicroUsd: 0,
+      totalBudgetMicroUsd: 10_000,
+      maxOutputTokens: 1024,
+      contextTokens: 2_097_152,
+      maxRequestBytes: 100 * MIB,
+      concurrencyPerUser: 1,
+      concurrencyTotal: 1,
+    });
+    expect(parse(AI(manyPrices(40))).ai?.prices).toHaveLength(40);
+  });
+
+  it('ai: {} is off-shaped — the defaults and no price (off with its reason, not an error); the code default of daily_usd_total stays 15 (the owner\'s decision, spec §13.17)', () => {
+    expect(parse(AI('{}')).ai).toEqual(DEFAULTS);
+    expect(parse(AI('{ prices: [] }')).ai).toEqual(DEFAULTS);
+    expect(parse(AI('{ prices: }')).ai).toEqual(DEFAULTS);
+    expect(aiConfig()).toEqual(DEFAULTS);
+    expect(AI_LIMITS.dailyUsdTotal.def).toBe(15);
+    expect(AI_LIMITS.dailyUsdPerUser.def).toBe(5);
+    expect(AI_DEFAULT_MODEL).toBe(FLASH);
+    // a price only for another model: it parses; the configured model has no price (off that day)
+    const other = parse(AI(PRICE('model: gemini-3-pro-preview, from: 2026-09-02, input: 2, output: 12, cached_input: 0.2'))).ai!;
+    expect(priceFor(other.prices, other.model, '2026-10-11')).toBeNull();
+  });
+
+  it('from: unquoted, quoted (both kinds) and a YAML 1.1 timestamp read the same', () => {
+    for (const from of ['2026-09-02', '"2026-09-02"', "'2026-09-02'"]) {
+      expect(parse(AI(PRICE(`model: ${FLASH}, from: ${from}, input: 0.75, output: 3.75, cached_input: 0.075`))).ai?.prices, from).toEqual([P2026]);
+    }
+    // YAML 1.1 reads an unquoted date as a timestamp: still the day it names
+    expect(parseCloudConfig(`%YAML 1.1\n---\n${AI(PRICE(OK_PRICE))}`, { version: '0.1.0' }).ai?.prices).toEqual([P2026]);
+    // a YAML 1.1 timestamp with a time of day is not a day (only midnight UTC is); in YAML 1.2 it is a string, refused too
+    for (const yaml of ['%YAML 1.1\n---\n', '']) {
+      for (const at of ['2026-09-02T12:00:00Z', '2026-09-02T00:00:00.001Z', '2026-09-02 23:59:59']) {
+        const text = `${yaml}${AI(PRICE(`model: ${FLASH}, from: ${at}, input: 0.75, output: 3.75, cached_input: 0.075`))}`;
+        expect(() => parseCloudConfig(text, { version: '0.1.0' }), text).toThrow(new CloudConfigError('"ai.prices[0].from" must be a date YYYY-MM-DD (the first UTC day of the price)'));
+      }
+    }
+  });
+
+  it('the prices of several models: each model in date order, the list sorted by (model, from); the same from for two models is fine', () => {
+    const c = parse(`${MIN}ai:
+  prices:
+    - { model: gemini-3.8-flash, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075 }
+    - { model: gemini-3-pro-preview, from: 2026-09-02, input: 2, output: 12, cached_input: 0.2 }
+    - { model: gemini-3.8-flash, from: 2027-01-01, input: 1.50, output: 7.50, cached_input: 0.15 }
+    - { model: gemini-3-pro-preview, from: 2026-10-01, input: 2.5, output: 15, cached_input: 0.25, input_audio: 3 }
+`);
+    const pro = (from: string, input: number, output: number, cached: number, audio = input) => ({ model: 'gemini-3-pro-preview', from, inputPico: input, outputPico: output, cachedInputPico: cached, audioInputPico: audio });
+    // "-" (0x2d) sorts before "." (0x2e): gemini-3-pro-preview before gemini-3.8-flash
+    expect(c.ai?.prices).toEqual([pro('2026-09-02', 2_000_000, 12_000_000, 200_000), pro('2026-10-01', 2_500_000, 15_000_000, 250_000, 3_000_000), P2026, P2027]);
+    expect(cloudConfigProblem(c)).toBeNull();
+  });
+
+  it('money is exact: cents for budgets, six decimals for prices (seeded)', () => {
+    const SEED = 20261011;
+    const rng = makeRng(SEED);
+    for (let i = 0; i < 200; i++) {
+      const cents = rng.int(100_001);
+      const totalCents = 1 + rng.int(10_000_000);
+      const micro = 1 + rng.int(1_000_000_000);
+      const text = AI(`{ daily_usd_per_user: ${(cents / 100).toFixed(2)}, daily_usd_total: ${(totalCents / 100).toFixed(2)}, prices: [ { model: ${FLASH}, from: 2026-09-02, input: ${(micro / 1e6).toFixed(6)}, output: 1, cached_input: 1 } ] }`);
+      const ai = parse(text).ai!;
+      expect([ai.dailyBudgetMicroUsd, ai.totalBudgetMicroUsd, ai.prices[0].inputPico], `seed ${SEED} round ${i}: ${text}`).toEqual([cents * 10_000, totalCents * 10_000, micro]);
+    }
+  });
+
+  it.each([
+    ['ai: 5', '"ai" must be a mapping (key: value)'],
+    ['ai: [everyone]', '"ai" must be a mapping (key: value)'],
+    ['ai: { thinkng: medium }', 'unknown key "ai.thinkng"'],
+    // never a key and never an upstream in cloud.yaml (spec §13.17 Secrets and environment)
+    ['ai: { upstream_url: "https://example.com" }', 'unknown key "ai.upstream_url"'],
+    ['ai: { key: secret }', 'unknown key "ai.key"'],
+    ['ai: { access: public }', '"ai.access" must be one of everyone, acl'],
+    ['ai: { access: ACL }', '"ai.access" must be one of everyone, acl'],
+    ['ai: { thinking: minimal }', '"ai.thinking" must be one of low, medium, high'],
+    ['ai: { upstream_ip: v6 }', '"ai.upstream_ip" must be one of ipv6, ipv4'],
+    ['ai: { model: models/gemini-3.8-flash }', MODEL('ai.model')],
+    ['ai: { model: claude-x }', MODEL('ai.model')],
+    ['ai: { model: Gemini-3 }', MODEL('ai.model')],
+    ['ai: { model: "gemini-" }', MODEL('ai.model')],
+    ['ai: { model: "gemini-3\'x" }', MODEL('ai.model')],
+    [`ai: { model: gemini-${'a'.repeat(58)} }`, MODEL('ai.model')],
+    ['ai: { model: 3 }', '"ai.model" must be a non-empty text'],
+    ['ai: { daily_usd_per_user: -1 }', '"ai.daily_usd_per_user" must be at least 0'],
+    ['ai: { daily_usd_per_user: 1001 }', '"ai.daily_usd_per_user" must be at most 1000'],
+    ['ai: { daily_usd_per_user: 1.234 }', '"ai.daily_usd_per_user" must have at most 2 decimals (cents)'],
+    ['ai: { daily_usd_per_user: "5" }', '"ai.daily_usd_per_user" must be a number'],
+    ['ai: { daily_usd_per_user: .inf }', '"ai.daily_usd_per_user" must be a number'],
+    ['ai: { daily_usd_total: 0 }', '"ai.daily_usd_total" must be at least 0.01'],
+    ['ai: { daily_usd_total: 100000.01 }', '"ai.daily_usd_total" must be at most 100000'],
+    ['ai: { daily_usd_total: 15.005 }', '"ai.daily_usd_total" must have at most 2 decimals (cents)'],
+    ['ai: { prices: {} }', '"ai.prices" must be a list of prices (model, from, input, output, cached_input, input_audio)'],
+    ['ai: { prices: gemini }', '"ai.prices" must be a list of prices (model, from, input, output, cached_input, input_audio)'],
+    ['ai: { prices: [x] }', '"ai.prices[0]" must be a mapping (model, from, input, output, cached_input, input_audio)'],
+    [`ai: ${PRICE(`${OK_PRICE}, cache: 0.075`)}`, 'unknown key "ai.prices[0].cache"'],
+    [`ai: ${PRICE('from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075')}`, '"ai.prices[0].model" is required'],
+    [`ai: ${PRICE('model: claude-x, from: 2026-09-02, input: 0.75, output: 3.75, cached_input: 0.075')}`, MODEL('ai.prices[0].model')],
+    [`ai: ${PRICE(`model: ${FLASH}, input: 0.75, output: 3.75, cached_input: 0.075`)}`, '"ai.prices[0].from" is required'],
+    [`ai: ${PRICE(`model: ${FLASH}, from: 2026-13-01, input: 0.75, output: 3.75, cached_input: 0.075`)}`, '"ai.prices[0].from" must be a date YYYY-MM-DD (the first UTC day of the price)'],
+    [`ai: ${PRICE(`model: ${FLASH}, from: "2026-02-30", input: 0.75, output: 3.75, cached_input: 0.075`)}`, '"ai.prices[0].from" must be a date YYYY-MM-DD (the first UTC day of the price)'],
+    [`ai: ${PRICE(`model: ${FLASH}, from: Sept 2, input: 0.75, output: 3.75, cached_input: 0.075`)}`, '"ai.prices[0].from" must be a date YYYY-MM-DD (the first UTC day of the price)'],
+    [`ai: ${PRICE(`model: ${FLASH}, from: 20260902, input: 0.75, output: 3.75, cached_input: 0.075`)}`, '"ai.prices[0].from" must be a date YYYY-MM-DD (the first UTC day of the price)'],
+    [
+      `ai: { prices: [ { ${OK_PRICE} }, { ${OK_PRICE} } ] }`,
+      `"ai.prices[1].from" 2026-09-02 must be after 2026-09-02, the ${FLASH} price before it (each model's prices in date order)`,
+    ],
+    [
+      `ai: { prices: [ { ${OK_PRICE.replace('2026-09-02', '2027-01-01')} }, { model: gemini-3-pro-preview, from: 2026-01-01, input: 1, output: 1, cached_input: 1 }, { ${OK_PRICE} } ] }`,
+      `"ai.prices[2].from" 2026-09-02 must be after 2027-01-01, the ${FLASH} price before it (each model's prices in date order)`,
+    ],
+    [`ai: ${PRICE(OK_PRICE.replace('input: 0.75', 'input: 0'))}`, '"ai.prices[0].input" must be more than 0'],
+    [`ai: ${PRICE(OK_PRICE.replace('input: 0.75', 'input: -1'))}`, '"ai.prices[0].input" must be more than 0'],
+    [`ai: ${PRICE(OK_PRICE.replace('input: 0.75', 'input: 1000.5'))}`, '"ai.prices[0].input" must be at most 1000'],
+    [`ai: ${PRICE(OK_PRICE.replace('input: 0.75', 'input: 1.0000001'))}`, '"ai.prices[0].input" must have at most 6 decimals'],
+    [`ai: ${PRICE(OK_PRICE.replace('input: 0.75', 'input: "0.75"'))}`, '"ai.prices[0].input" must be a number'],
+    [`ai: ${PRICE(OK_PRICE.replace('output: 3.75, ', ''))}`, '"ai.prices[0].output" is required'],
+    [`ai: ${PRICE(OK_PRICE.replace(', cached_input: 0.075', ''))}`, '"ai.prices[0].cached_input" is required'],
+    [`ai: ${PRICE(OK_PRICE.replace('cached_input: 0.075', 'cached_input: 0.0000001'))}`, '"ai.prices[0].cached_input" must have at most 6 decimals'],
+    [`ai: ${PRICE(`${OK_PRICE}, input_audio: 0`)}`, '"ai.prices[0].input_audio" must be more than 0'],
+    [`ai: ${manyPrices(41)}`, '"ai.prices" may list at most 40 prices'],
+    ['ai: { max_output_tokens: 1023 }', '"ai.max_output_tokens" must be at least 1024'],
+    ['ai: { max_output_tokens: 65537 }', '"ai.max_output_tokens" must be at most 65536'],
+    ['ai: { max_output_tokens: 32000.5 }', '"ai.max_output_tokens" must be a whole number'],
+    ['ai: { context_tokens: 32767 }', '"ai.context_tokens" must be at least 32768'],
+    ['ai: { context_tokens: 2097153 }', '"ai.context_tokens" must be at most 2097152'],
+    ['ai: { max_request_mb: 101 }', '"ai.max_request_mb" must be at most 100'],
+    ['ai: { max_request_mb: 0 }', '"ai.max_request_mb" must be at least 1'],
+    ['ai: { max_request_mb: 1.5 }', '"ai.max_request_mb" must be a whole number'],
+    ['ai: { concurrency_per_user: 0 }', '"ai.concurrency_per_user" must be at least 1'],
+    ['ai: { concurrency_per_user: 17 }', '"ai.concurrency_per_user" must be at most 16'],
+    ['ai: { concurrency_total: 0 }', '"ai.concurrency_total" must be at least 1'],
+    ['ai: { concurrency_total: 65 }', '"ai.concurrency_total" must be at most 64'],
+  ])('refuses %j, naming the key', (line, message) => {
+    expect(refusal(`${MIN}${line}\n`)).toBe(message);
+  });
+
+  describe('cloudConfigProblem holds an ai configuration built in code (the harness, halugraph-cloud dev) to the same rules', () => {
+    const base = () => parse(EXAMPLE_AI);
+    const withAi = (over: Record<string, unknown>) => ({ ...base(), ai: { ...base().ai!, ...over } as AiConfig });
+    const PRO = { ...P2026, model: 'gemini-3-pro-preview' };
+
+    it('off (null or absent), the parsed one and aiConfig() pass; tests may use smaller limits and budgets, never larger ones', () => {
+      expect(cloudConfigProblem({ ...base(), ai: null })).toBeNull();
+      expect(cloudConfigProblem({ ...base(), ai: undefined })).toBeNull();
+      expect(cloudConfigProblem(base())).toBeNull();
+      expect(cloudConfigProblem({ ...parse(DEV), ai: aiConfig() })).toBeNull();
+      expect(cloudConfigProblem(withAi({ maxRequestBytes: 1024, dailyBudgetMicroUsd: 1, totalBudgetMicroUsd: 1, concurrencyPerUser: 1, concurrencyTotal: 1, prices: [] }))).toBeNull();
+      expect(cloudConfigProblem(withAi({ prices: [PRO, P2026, P2027] }))).toBeNull();
+    });
+
+    it.each([
+      ['not an object', 'on', '"ai" must be a halugraph AI configuration (access, dailyBudgetMicroUsd, totalBudgetMicroUsd, model, thinking, upstreamIp, prices, maxOutputTokens, contextTokens, maxRequestBytes, concurrencyPerUser, concurrencyTotal)'],
+      ['another access', { access: 'all' }, '"ai.access" must be one of everyone, acl'],
+      ['a float budget', { dailyBudgetMicroUsd: 5.5 }, '"ai.daily_usd_per_user" must be whole micro-USD from 0 to 1000000000 (dailyBudgetMicroUsd)'],
+      ['a negative budget', { dailyBudgetMicroUsd: -1 }, '"ai.daily_usd_per_user" must be whole micro-USD from 0 to 1000000000 (dailyBudgetMicroUsd)'],
+      ['more than $1000 a user', { dailyBudgetMicroUsd: 1_000_000_001 }, '"ai.daily_usd_per_user" must be whole micro-USD from 0 to 1000000000 (dailyBudgetMicroUsd)'],
+      ['a budget as text', { dailyBudgetMicroUsd: '5000000' }, '"ai.daily_usd_per_user" must be whole micro-USD from 0 to 1000000000 (dailyBudgetMicroUsd)'],
+      ['no total', { totalBudgetMicroUsd: 0 }, '"ai.daily_usd_total" must be whole micro-USD from 1 to 100000000000 (totalBudgetMicroUsd)'],
+      ['a float total', { totalBudgetMicroUsd: 1.5 }, '"ai.daily_usd_total" must be whole micro-USD from 1 to 100000000000 (totalBudgetMicroUsd)'],
+      ['a NaN total', { totalBudgetMicroUsd: Number.NaN }, '"ai.daily_usd_total" must be whole micro-USD from 1 to 100000000000 (totalBudgetMicroUsd)'],
+      ['an unknown thinking', { thinking: 'minimal' }, '"ai.thinking" must be one of low, medium, high'],
+      ['another upstream', { upstreamIp: 'v6' }, '"ai.upstream_ip" must be one of ipv6, ipv4'],
+      ['a model path', { model: 'models/gemini-3.8-flash' }, MODEL('ai.model')],
+      ['prices that are no list', { prices: {} }, '"ai.prices" must be a list of prices (model, from, inputPico, outputPico, cachedInputPico, audioInputPico)'],
+      ['41 prices', { prices: Array.from({ length: 41 }, (_, i) => ({ ...P2026, from: `2026-01-${String(1 + (i % 28)).padStart(2, '0')}`, model: `gemini-${i < 28 ? 'a' : 'b'}` })) }, '"ai.prices" may list at most 40 prices'],
+      ['a price that is no object', { prices: [null] }, '"ai.prices[0]" must be a price (model, from, inputPico, outputPico, cachedInputPico, audioInputPico)'],
+      ['a price of a bad model', { prices: [{ ...P2026, model: 'claude-x' }] }, MODEL('ai.prices[0].model')],
+      ['a from that is no day', { prices: [{ ...P2026, from: '2026-02-30' }] }, '"ai.prices[0].from" must be a date YYYY-MM-DD (the first UTC day of the price)'],
+      ['a float price', { prices: [{ ...P2026, inputPico: 7.5 }] }, '"ai.prices[0].input" must be whole pico-USD per token from 1 to 1000000000 (inputPico)'],
+      ['a zero price', { prices: [{ ...P2026, cachedInputPico: 0 }] }, '"ai.prices[0].cached_input" must be whole pico-USD per token from 1 to 1000000000 (cachedInputPico)'],
+      ['no audio price', { prices: [{ ...P2026, audioInputPico: undefined }] }, '"ai.prices[0].input_audio" must be whole pico-USD per token from 1 to 1000000000 (audioInputPico)'],
+      ['a price above $1000', { prices: [{ ...P2026, outputPico: 1_000_000_001 }] }, '"ai.prices[0].output" must be whole pico-USD per token from 1 to 1000000000 (outputPico)'],
+      ['unsorted prices', { prices: [P2027, P2026] }, '"ai.prices[1]" must come after "ai.prices[0]": prices sorted by model, then from, each (model, from) once'],
+      ['a price twice', { prices: [P2026, P2026] }, '"ai.prices[1]" must come after "ai.prices[0]": prices sorted by model, then from, each (model, from) once'],
+      ['models unsorted', { prices: [P2026, PRO] }, '"ai.prices[1]" must come after "ai.prices[0]": prices sorted by model, then from, each (model, from) once'],
+      ['too few output tokens', { maxOutputTokens: 1000 }, '"ai.max_output_tokens" must be a whole number from 1024 to 65536'],
+      ['a fraction of a token', { maxOutputTokens: 32000.5 }, '"ai.max_output_tokens" must be a whole number from 1024 to 65536'],
+      ['a context of 1', { contextTokens: 1 }, '"ai.context_tokens" must be a whole number from 32768 to 2097152'],
+      ['too large a request', { maxRequestBytes: 100 * MIB + 1 }, '"ai.max_request_mb" must be whole bytes from 1 to 104857600 (maxRequestBytes)'],
+      ['no request at all', { maxRequestBytes: 0 }, '"ai.max_request_mb" must be whole bytes from 1 to 104857600 (maxRequestBytes)'],
+      ['no concurrency', { concurrencyPerUser: 0 }, '"ai.concurrency_per_user" must be a whole number from 1 to 16'],
+      ['too much concurrency', { concurrencyTotal: 65 }, '"ai.concurrency_total" must be a whole number from 1 to 64'],
+    ])('%s', (_name, over, message) => {
+      const c = typeof over === 'string' ? ({ ...base(), ai: over as never } as CloudConfig) : withAi(over);
+      expect(cloudConfigProblem(c)).toBe(message);
+    });
+  });
+
+  it('aiPrice: a price in cloud.yaml units (USD per 1M tokens) as AiPrice, held to the same rules (the harness, halugraph-cloud dev)', () => {
+    expect(aiPrice({ model: FLASH, from: '2026-09-02', input: 0.75, output: 3.75, cachedInput: 0.075 })).toEqual(P2026);
+    expect(aiPrice({ model: FLASH, from: '2026-09-02', input: 0.75, output: 3.75, cachedInput: 0.075, inputAudio: 1 })).toEqual({ ...P2026, audioInputPico: 1_000_000 });
+    expect(cloudConfigProblem({ ...parse(DEV), ai: aiConfig({ prices: [aiPrice({ model: FLASH, from: '2026-09-02', input: 0.75, output: 3.75, cachedInput: 0.075 })] }) })).toBeNull();
+    for (const [bad, message] of [
+      [{ input: 0 }, '"ai.prices[0].input" must be more than 0'],
+      [{ output: 1.0000001 }, '"ai.prices[0].output" must have at most 6 decimals'],
+      [{ from: '2026-13-01' }, '"ai.prices[0].from" must be a date YYYY-MM-DD (the first UTC day of the price)'],
+      [{ model: 'claude-x' }, MODEL('ai.prices[0].model')],
+    ] as const) {
+      expect(() => aiPrice({ model: FLASH, from: '2026-09-02', input: 0.75, output: 3.75, cachedInput: 0.075, ...bad }), message).toThrow(new CloudConfigError(message));
+    }
   });
 });

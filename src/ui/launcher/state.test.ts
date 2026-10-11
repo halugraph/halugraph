@@ -5,8 +5,9 @@ import { onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
 import { resetWorkbenchForTests, workbench } from '../state/workbench';
-import { flushPromises, makeProject, makeServerState } from '../test/fixtures';
-import { LAUNCHER_KEY, launchPhase, loadChoice, saveChoice } from './model';
+import { flushPromises, makeCloudMe, makeHosted, makeProject, makeServerState } from '../test/fixtures';
+import { HALUGRAPH_AI_CHOOSE_FIRST, HALUGRAPH_AI_NOT_OFFERED, LAUNCHER_KEY, launchPhase, loadAiChoice, loadChoice, saveAiChoice, saveChoice } from './model';
+import { resetCloudMeForTests, useCloudMe } from '../cloud/usage';
 import { resetTerminalsForTests, setTerminalDepsForTests, useTerminalUi } from '../terminal/terminals';
 import { ApiRequestError } from '../api/client';
 import type { AgentLaunchRequest, AgentLaunchResponse } from '../../shared/api';
@@ -562,5 +563,121 @@ describe('imported agent files (hosted servers)', () => {
     } finally {
       session.resetCloudSessionForTests();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI, spec §13.17 The launcher)*
+// ---------------------------------------------------------------------------
+
+describe('(halugraph AI) starting OpenCode with halugraph AI, and the one-click starts', () => {
+  const ROOT = '/home/ada/synth';
+  const AI_INFO = { model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+  const CAPABLE = [cli('claude'), cli('codex'), cli('opencode', { firstPrompt: false, halugraphAi: { model: 'gemini-3.8-flash' } })];
+
+  /** A hosted page (the project says so) with `me.ai` from the gateway, and the server's list. */
+  async function hostedWith(o: { agents?: AgentCliInfo[]; ai?: Partial<typeof AI_INFO> & { problem?: { code: 'budget-user' | 'budget-total' | 'off'; text: string } } | null } = {}) {
+    useStore.setState({ server: makeServerState({ project: makeProject({ root: ROOT, terminal: { available: true }, hosted: makeHosted() }) }) });
+    useCloudMe.setState({ me: makeCloudMe(o.ai === null ? {} : { ai: { ...AI_INFO, ...o.ai } }) });
+    setLauncherFetchForTests(() => ok({ agents: o.agents ?? CAPABLE }));
+    await refreshAgents({ force: true });
+  }
+  afterEach(() => resetCloudMeForTests());
+
+  it("startAgent('opencode', 'halugraph'): the launch carries ai, the pending launch too (never firstPrompt false), and the sub-choice is remembered", async () => {
+    await hostedWith();
+    const launch = fakeLaunch((req) => Promise.resolve({ terminal: term('t-new', { agent: req.agent, ai: 'halugraph' }), ai: 'halugraph' as const }));
+    const done = startAgent('opencode', 'halugraph');
+    // before the answer too: OpenCode has no model of its own here, but the launcher brings one
+    expect(useLauncher.getState().pending).toMatchObject({ agent: 'opencode', ai: 'halugraph' });
+    expect(useLauncher.getState().pending).not.toHaveProperty('firstPrompt');
+    await done;
+    expect(launch).toHaveBeenCalledWith({ agent: 'opencode', ai: 'halugraph', cols: expect.any(Number), rows: expect.any(Number) });
+    expect(useLauncher.getState().pending).toMatchObject({ agent: 'opencode', ai: 'halugraph', terminalId: 't-new' });
+    expect(useLauncher.getState().pending).not.toHaveProperty('firstPrompt');
+    expect(loadAiChoice(ROOT)).toBe('halugraph');
+    expect(loadChoice(ROOT)).toBe('opencode');
+  });
+
+  it("startAgent('opencode') (own AI) while halugraph AI is offered remembers 'own'; without the offer nothing is remembered for it", async () => {
+    await hostedWith();
+    const launch = fakeLaunch();
+    await startAgent('opencode');
+    expect(launch).toHaveBeenCalledWith({ agent: 'opencode', cols: expect.any(Number), rows: expect.any(Number) });
+    expect(loadAiChoice(ROOT)).toBe('own');
+    // local mode: never a halugraph AI key in storage
+    localStorage.clear();
+    resetCloudMeForTests();
+    withTerminals();
+    setLauncherFetchForTests(() => ok({ agents: [cli('opencode')] }));
+    await refreshAgents({ force: true });
+    await startAgent('opencode');
+    expect(Object.keys(localStorage).some((k) => k.includes('launcher.ai'))).toBe(false);
+  });
+
+  it('useLauncherChoice: hosted, halugraph AI offered and nothing remembered → OpenCode; a remembered agent stays', async () => {
+    await hostedWith();
+    const { result, rerender } = renderHook(() => useLauncherChoice());
+    expect(result.current.choice).toBe('opencode');
+    act(() => result.current.setChoice('claude'));
+    rerender();
+    expect(result.current.choice).toBe('claude');
+  });
+
+  it('quickStartAgent: nothing remembered → blocked: the Agent panel, OpenCode chosen in it, the "choose first" toast; nothing launched', async () => {
+    await hostedWith();
+    const launch = fakeLaunch();
+    const show = vi.spyOn(workbench, 'showPanel');
+    await expect(quickStartAgent({ explain: true })).resolves.toBe('panel');
+    expect(launch).not.toHaveBeenCalled();
+    expect(show).toHaveBeenCalledWith('agent');
+    expect(loadChoice(ROOT)).toBe('opencode');
+    expect(useUi.getState().toasts.map((t) => t.message)).toContain(HALUGRAPH_AI_CHOOSE_FIRST);
+  });
+
+  it('quickStartAgent: remembered halugraph AI and offered → starts it; remembered own → own AI', async () => {
+    await hostedWith();
+    saveChoice(ROOT, 'opencode');
+    saveAiChoice(ROOT, 'halugraph');
+    let launch = fakeLaunch();
+    await expect(quickStartAgent()).resolves.toBe('started');
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'opencode', ai: 'halugraph' }));
+    dismissLaunch();
+    saveAiChoice(ROOT, 'own');
+    launch = fakeLaunch();
+    await expect(quickStartAgent()).resolves.toBe('started');
+    expect(launch.mock.calls[0][0]).not.toHaveProperty('ai');
+  });
+
+  it('quickStartAgent: remembered halugraph AI with a problem → blocked with its text; not offered now → "not available right now"', async () => {
+    const used = 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.';
+    await hostedWith({ ai: { problem: { code: 'budget-user', text: used } } });
+    saveChoice(ROOT, 'opencode');
+    saveAiChoice(ROOT, 'halugraph');
+    const launch = fakeLaunch();
+    await expect(quickStartAgent({ explain: true })).resolves.toBe('panel');
+    expect(useUi.getState().toasts.map((t) => t.message)).toContain(used);
+    // the capability is gone (a project started before ai:) → not offered
+    await hostedWith({ agents: [cli('claude'), cli('opencode')] });
+    await expect(quickStartAgent({ explain: true })).resolves.toBe('panel');
+    expect(useUi.getState().toasts.map((t) => t.message)).toContain(HALUGRAPH_AI_NOT_OFFERED);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('quickStartAgent: a remembered Claude Code is not affected; locally OpenCode starts with its own AI as before', async () => {
+    await hostedWith();
+    saveChoice(ROOT, 'claude');
+    let launch = fakeLaunch();
+    await expect(quickStartAgent()).resolves.toBe('started');
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ agent: 'claude' }));
+    resetLauncherForTests();
+    localStorage.clear();
+    resetCloudMeForTests();
+    withTerminals();
+    setLauncherFetchForTests(() => ok({ agents: [cli('claude', { found: false }), cli('codex', { found: false }), cli('opencode', { firstPrompt: false })] }));
+    await refreshAgents({ force: true });
+    launch = fakeLaunch();
+    await expect(quickStartAgent()).resolves.toBe('started');
+    expect(launch.mock.calls[0][0]).toEqual({ agent: 'opencode', cols: expect.any(Number), rows: expect.any(Number) });
   });
 });

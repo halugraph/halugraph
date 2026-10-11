@@ -4,7 +4,7 @@
  * the project's real python client (`hello` + a `wait` loop), so the Agent panel shows them connected.
  * Everything runs for real: the server process, its PTY terminal, the login shell, the wrapper, the client.
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -15,6 +15,7 @@ import { TERMINAL_TOKEN_HEADER } from '../../src/shared/api';
 import type { AgentCliInfo, ServerState, TerminalInfo } from '../../src/shared/types';
 import { removeTree } from '../../src/server/testSpawn';
 import { FAKE_AGENTS_DIR, installFakeAgents, startProject, withPath } from '../../e2e/project';
+import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '../../src/cloud/testing/fakeGemini';
 
 const WIN = process.platform === 'win32';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -348,4 +349,128 @@ describe('startProject({ fakeAgents }) with a real server', () => {
       await hlg.dispose();
     }
   }, 150_000);
+});
+
+/**
+ * *(halugraph AI, spec §13.17)* The fake `opencode` started with `OPENCODE_CONFIG` naming a config with the `halugraph`
+ * provider (what the workspace's launcher exports) talks to it like OpenCode's `@ai-sdk/google`: the first prompt goes to
+ * `<baseURL>/models/<model>:streamGenerateContent?alt=sse` with the key behind `{file:}`. Only ever the fake Gemini. The
+ * fake runs through node directly (every OS), asynchronously: the fake Gemini answers from this process.
+ */
+describe('(halugraph AI) the fake opencode with the halugraph provider', () => {
+  const MODEL = 'gemini-3.8-flash';
+  let fake: FakeGemini;
+  let dir: string;
+  let aiDir: string;
+  let project: string;
+  let logFile: string;
+  beforeAll(async () => {
+    fake = await startFakeGemini();
+    const root = await tmp('hlg-fakeoc-ai-');
+    dir = path.join(root, 'fake agents ✨');
+    await fsp.mkdir(dir);
+    await fsp.copyFile(path.join(FAKE_AGENTS_DIR, 'fake-agent.mjs'), path.join(dir, 'fake-agent.mjs'));
+    aiDir = path.join(root, 'ai dir');
+    await fsp.mkdir(aiDir);
+    await fsp.writeFile(path.join(aiDir, 'ai.key'), `${FAKE_GEMINI_KEY}\n`);
+    const config = (key: string) => ({
+      model: `halugraph/${MODEL}`,
+      enabled_providers: ['halugraph'],
+      provider: { halugraph: { name: 'halugraph AI', npm: '@ai-sdk/google', options: { baseURL: `${fake.url}/v1beta`, apiKey: `{file:${key}}` }, models: { [MODEL]: {} } } },
+    });
+    await fsp.writeFile(path.join(aiDir, 'opencode.json'), JSON.stringify(config(path.join(aiDir, 'ai.key'))));
+    await fsp.writeFile(path.join(aiDir, 'bad.json'), JSON.stringify(config(path.join(aiDir, 'missing.key'))));
+    project = path.join(root, 'project ✨');
+    await fsp.mkdir(project);
+    await fsp.writeFile(path.join(project, 'AGENTS.md'), '# the manual\n');
+    logFile = path.join(root, 'launches.jsonl');
+  });
+  afterAll(async () => {
+    await fake?.close();
+  });
+
+  const lines = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l) as Record<string, unknown>) : []);
+  function run(args: string[], env: NodeJS.ProcessEnv, input = ''): Promise<{ code: number | null; out: string }> {
+    return new Promise((done, fail) => {
+      const base: NodeJS.ProcessEnv = { ...process.env, HLG_FAKE_NODE: process.execPath, HLG_FAKE_AGENT_LOG: logFile };
+      delete base.OPENCODE_CONFIG;
+      const c = spawn(process.execPath, [path.join(dir, 'fake-agent.mjs'), 'opencode', ...args], { cwd: project, env: { ...base, ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      let out = '';
+      const timer = setTimeout(() => c.kill(), 30_000);
+      c.stdout.on('data', (d) => (out += d));
+      c.stderr.on('data', (d) => (out += d));
+      c.on('error', fail);
+      c.on('close', (code) => {
+        clearTimeout(timer);
+        done({ code, out });
+      });
+      c.stdin.end(input);
+    });
+  }
+  const withConfig = (file = 'opencode.json') => ({ OPENCODE_CONFIG: path.join(aiDir, file) });
+
+  it('answered: the request OpenCode sends (path, the key, no Origin, its generationConfig, AGENTS.md first), "halugraph AI said: …", the launch record names the config', async () => {
+    const before = lines().length;
+    const args = ['--model', `halugraph/${MODEL}`, '--prompt', PROMPT];
+    const r = await run(args, withConfig());
+    expect(r.out).toContain(`fake opencode: halugraph AI said: ${fake.defaultText}`);
+    expect(r.out).toContain('fake opencode: hello failed'); // no project server here
+    const req = fake.requests.at(-1)!;
+    expect(req.path).toBe(`/v1beta/models/${MODEL}:streamGenerateContent`);
+    expect(req.query).toEqual({ alt: 'sse' });
+    expect(req.headers['x-goog-api-key']).toBe(FAKE_GEMINI_KEY);
+    expect(req.headers['content-type']).toBe('application/json');
+    expect(req.headers.origin).toBeUndefined();
+    const body = req.body as { contents: { role: string; parts: { text: string }[] }[]; generationConfig: unknown };
+    expect(body.generationConfig).toEqual({ maxOutputTokens: 32000, thinkingConfig: { thinkingLevel: 'high' } });
+    expect(body.contents[0].role).toBe('user');
+    expect(body.contents[0].parts[0].text).toMatch(/^<file path="AGENTS.md">\n# the manual/);
+    expect(body.contents[0].parts[1].text).toBe(PROMPT);
+    expect(lines().slice(before)).toEqual([
+      { agent: 'opencode', args, cwd: fs.realpathSync(project), opencodeConfig: path.join(aiDir, 'opencode.json') },
+      { agent: 'opencode', ai: { step: 'start', status: 200, text: fake.defaultText } },
+    ]);
+  });
+
+  it('refused (403, budget used up): says so, sends no hello, waits for a typed line; the input ends → exit 0; the ErrorInfo reason is logged', async () => {
+    const text = 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.';
+    fake.script({ status: 403, error: { status: 'PERMISSION_DENIED', message: text, reason: 'cloud-ai-budget-user' } });
+    const r = await run(['--prompt', 'go'], withConfig());
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`fake opencode: halugraph AI refused: ${text}`);
+    expect(r.out).not.toContain('hello failed');
+    expect(lines().at(-1)).toEqual({ agent: 'opencode', ai: { step: 'start', status: 403, text, reason: 'cloud-ai-budget-user' } });
+  });
+
+  it('refused, then a typed line is sent again and answered', async () => {
+    fake.script({ status: 403, error: { status: 'PERMISSION_DENIED', message: 'no', reason: 'cloud-ai-off' } });
+    const r = await run(['--prompt', 'go'], withConfig(), 'again\n');
+    expect(r.out).toMatch(/halugraph AI refused: no[\s\S]*type a line to send it again[\s\S]*halugraph AI said: /);
+    expect((fake.requests.at(-1)!.body as { contents: { parts: { text: string }[] }[] }).contents[0].parts[1].text).toBe('again');
+  });
+
+  it('a status OpenCode retries (503) is sent again, then answered', async () => {
+    fake.script({ status: 503, error: { status: 'UNAVAILABLE', message: 'busy' } });
+    const n = fake.requests.length;
+    const r = await run(['--prompt', 'go'], withConfig());
+    expect(r.out).toMatch(/answered 503, retrying[\s\S]*halugraph AI said: /);
+    expect(fake.requests.length).toBe(n + 2);
+  });
+
+  it('the key file is missing: OpenCode\'s "bad file reference", no request', async () => {
+    const n = fake.requests.length;
+    const r = await run(['--prompt', 'go'], withConfig('bad.json'));
+    expect(r.out).toMatch(/halugraph AI failed: bad file reference: .*missing\.key \(ENOENT\)/);
+    expect(fake.requests.length).toBe(n);
+  });
+
+  it('your own AI — no OPENCODE_CONFIG, or one without the halugraph provider: no request, the launch record as before', async () => {
+    const n = fake.requests.length;
+    const own = await run(['--prompt', 'go'], {});
+    expect(own.out).not.toContain('halugraph AI');
+    expect(lines().at(-1)).toEqual({ agent: 'opencode', args: ['--prompt', 'go'], cwd: fs.realpathSync(project) });
+    const none = await run(['--prompt', 'go'], withConfig('nope.json'));
+    expect(none.out).not.toContain('halugraph AI');
+    expect(fake.requests.length).toBe(n);
+  });
 });

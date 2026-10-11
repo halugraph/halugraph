@@ -80,6 +80,13 @@
  * site sweep (`featuredSweepIntervalMs`, `featuredGraceMs`); a version the site sweep deletes is forgotten by the card
  * cache, and its events invalidate the view. The route modules invalidate the view after their writes.
  *
+ * *(halugraph AI, spec §13.17)* While cloud.yaml has `ai:` the gateway builds the broker's control client
+ * (aiClient.ts, `GatewayDeps.ai`; an injected one wins): docker → the control socket `/run/halugraph-ai/control.sock`;
+ * the process backend → the in-process broker `halugraph-cloud dev` / the harness give (`aiTransport`), else none (off).
+ * It syncs the running workspaces on every workspace status change (`onStatus`), on ACL changes, every 30 s and once
+ * the gateway re-attached to the running workspaces at its start; `/me` and the admin overview read it. Nothing of it
+ * ever rejects into the pipeline, and the gateway never handles model traffic. `close()` stops it without I/O.
+ *
  * `close()` takes ≤ 3 s and never stops a workspace; in what is left of it the audit limiters (`request-refused`, and the
  * login lines of `loginStartAudit.ts`) first wait for their lines in flight (≤ 2 s), then write their last summaries;
  * the revocation work in flight (the ACL's line at start, a sweep) ends, and then the audit log writes what it still
@@ -133,6 +140,8 @@ import { RouteTable } from './router';
 import { downloadsDataBlock, NOINDEX, ogImagePath, shareTags } from './site';
 import { createStaticFiles, injectAfterCharset, installUiBuilds, replaceTitle, rewriteRelativeUrls, type StaticFiles, type UiBuilds } from './uiStatic';
 import { usageGate } from './usage';
+import { createAiClient, socketTransport, type AiTransport } from './aiClient';
+import { AI_CONTROL_SOCKET } from '../ai/protocol';
 import { proxyWebSocket, rejectUpgrade, type ProxiedSocket, type WsLimits } from './ws';
 import type { WorkspaceManagerExt } from './workspaces';
 
@@ -201,6 +210,12 @@ export interface StartGatewayOptions {
   featuredGraceMs?: number;
   /** Card extractions at once (default 4). */
   siteCardConcurrency?: number;
+  /**
+   * *(halugraph AI, spec §13.17)* The broker's control transport while cloud.yaml has `ai:` (aiClient.ts). Absent:
+   * docker → the control socket (`AI_CONTROL_SOCKET`), the process backend → none (halugraph AI off). `halugraph-cloud
+   * dev` and the harness give their in-process broker's `(line) => broker.control(line)`; null: none.
+   */
+  aiTransport?: AiTransport | null;
 }
 
 export interface GatewayHandle {
@@ -513,6 +528,18 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   undo.push(...built.closers);
   const deps = built.deps;
   const wx = deps.workspaces as Partial<WorkspaceManagerExt>;
+  // (halugraph AI, spec §13.17) the broker's client while cloud.yaml has ai: (an injected one wins; the gateway closes
+  // only its own)
+  let ownAi: ReturnType<typeof createAiClient> | null = null;
+  if (!deps.ai && config.ai) {
+    const transport = o.aiTransport !== undefined ? o.aiTransport : config.backend === 'docker' ? socketTransport(AI_CONTROL_SOCKET) : null;
+    // paused until the start re-attached every running workspace (below): a partial state would make the broker cut
+    // the requests of the workspaces not yet re-attached
+    ownAi = createAiClient({ config, transport, users: deps.users, acl: deps.acl, workspaces: deps.workspaces, audit: deps.audit, clock, log, paused: true });
+    deps.ai = ownAi;
+    const made = ownAi;
+    undo.push(() => made.close());
+  }
 
   // the UI and dashboard builds
   const uiDir = o.uiDir === undefined ? path.join(appRoot(), 'dist', 'ui') : o.uiDir;
@@ -644,6 +671,9 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   if (typeof wx.onStatus === 'function') {
     unsubscribers.push(
       wx.onStatus((userId, w) => {
+        // (halugraph AI) the broker listens for running workspaces only: every change is a sync (debounced, never throws;
+        // the gateway's own client is paused until the start re-attached every running workspace)
+        deps.ai?.requestSync();
         if (w.status === 'stopping' || w.status === 'stopped' || w.status === 'failed') {
           closeWhere((e) => e.userId === userId, WS_CLOSE_WORKSPACE_STOPPING);
           pool.drop(userId);
@@ -660,6 +690,14 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     await deps.workspaces.reconcile();
   } catch (e) {
     log(`gateway: re-attaching to running workspaces failed: ${(e as Error).message}`);
+  }
+  // (halugraph AI) the broker learns the state of now — every running workspace re-attached: a restarted gateway, or a
+  // broker that restarted meanwhile
+  deps.ai?.resume?.();
+  deps.ai?.requestSync();
+  if (ownAi) {
+    const made = ownAi;
+    unsubscribers.push(() => made.close());
   }
 
   // ------------------------------------------------------------------ helpers

@@ -21,6 +21,7 @@ the app — no separate terminal window, no commands to copy.
 | `model.ts` | **pure**: options and labels (`AGENT_CLIS` = claude, codex, opencode; `isAgentCli` / `isChoice` derived from the lists), `terminalsOf(project)`, `cliStatus`, `installCommand` (npm; the outdated-Codex command of spec §11; *(OpenCode)* `npm i -g opencode-ai@latest` for both), `outdatedSentence` (per agent), `parseAgentsAvailable` (defensive; keeps `firstPrompt`), *(OpenCode)* `offeredChoices` (the options listed), `autoChoice`, `quickStartBlocker` (why one click cannot start it, in plain words), the remembered choice (`loadChoice` / `saveChoice`, localStorage `halugraph.launcher.v1`: `[root, choice]` pairs, least recent first, at most 50), `agentTerminals`, `launchPhase`, and OpenCode's texts `OPENCODE_MODEL_NOTE` / `OPENCODE_TYPE_PROMPT` (exact, for the docs tests); *(M7, zip)* `parseAgentFiles` (the answer's `agentFiles`, `asAgentFilesInfo`), `agentFilesNote` / `agentFilesNoteText` (the hosted note per CLI, in parts: paths escaped, at most 5, ", and N more"; the `unknown` variant), `AGENT_FILES_HIDE`, `AGENT_FILES_TUTORIAL` |
 | `state.ts` | zustand `useLauncher`: the CLIs found (`refreshAgents`, `useAgentsAvailable`), the per-project pick (`useLauncherChoice`, `chooseLauncherOption`), the launch in progress (`startAgent`, `dismissLaunch`, `quickStartAgent`), `openAgentTerminal`, `useAgentTerminals`; *(M7, zip)* `agentFiles` (from the same answer, `fetchAgentsAnswer`; kept on a failed check) and `dismissAgentFiles()` (**Hide this note**: `api.agentFilesDismiss()` with the terminal token, then a check with `?refresh=1`; a failure is a notification) |
 | `AgentLauncher.tsx` | `<AgentLauncher dense? />` (the card) and `<AgentTerminalButton />` |
+| `AiStoppedNotice.tsx` | *(halugraph AI, spec §13.17)* the toast and the Agent panel's notice when halugraph AI stopped a running OpenCode (`me.ai.problem`, or a `lastError` newer than the terminal's start and the last dismissal): "OpenCode stopped: <text>" with **Open terminal**, **Cancel compile** (while a compile is queued or running) and **Use your own AI** (closes that terminal, then starts OpenCode with the artist's own model) |
 
 ## Behaviour
 
@@ -104,6 +105,44 @@ the app — no separate terminal window, no commands to copy.
   terminal** before starting another; the one-click paths (status bar, **Do it for me**) show that tab
   instead of starting a second agent. `<AgentTerminalButton/>` only links a *running* agent terminal.
 * The radio group is one tab stop; ↑ ↓ ← → Home End move the choice.
+* *(halugraph AI, spec §13.17)* **Offered** on a hosted page when the OpenCode entry has `halugraphAi` and `/me` has
+  `ai` (`halugraphAiOffered`). While OpenCode is selected, a separate radiogroup **Model for OpenCode**
+  (`AI_SUBCHOICE_LABEL`) below the agents — never inside the OpenCode row — offers **halugraph AI**
+  (`HALUGRAPH_AI_SECONDARY`: "Gemini 3.8 Flash from halugraph.com · today $0.42 of $5.00") and **Your own AI** (its
+  secondary line is OpenCode's `modelHint`); arrows move within each group, Tab between them. With halugraph AI
+  selected the card shows `hint` but not `modelHint`, and the note `HALUGRAPH_AI_NOTE(site, model, budget)` in the
+  trust-note slot; `me.ai.problem` replaces the note and disables Start for halugraph AI only. Hosted, `me.ai` but no
+  `halugraphAi` → `HALUGRAPH_AI_RESTART_HINT` with **Restart workspace** (its dialog says what the restart gives:
+  `restartWorkspace({ reason: 'halugraph-ai' })`). The sub-choice is remembered per project whenever OpenCode starts
+  while halugraph AI is offered — the card's Start, Try again, the one-click paths, **Use your own AI** — (picking in the
+  card alone stores nothing; `halugraph.launcher.ai.v1`, user scope in the cloud, ≤ 50 pairs, every access in
+  try/catch; `LAUNCHER_KEY` unchanged); `useAiChoice()` holds the page's pick per project; preselection:
+  the remembered one if offered, else halugraph AI when OpenCode has no model of its own, else Your own AI; a
+  remembered halugraph AI that is not offered says why (`halugraphAiUnavailable`). `autoChoice`: hosted, offered,
+  nothing remembered → OpenCode. The launch carries `ai` (`LaunchPending.ai`, `startAgent(agent, ai?)`; Try again and
+  `restartTerminal` keep it; the progress shows the note, never `OPENCODE_TYPE_PROMPT` / `OPENCODE_MODEL_NOTE`). The
+  card refreshes `/me` on mount, at most once a minute.
+* *(halugraph AI)* **One-click starts** (Welcome, the tutorial's **Do it for me**, the status bar) go through
+  `opencodeQuickChoice({offered, remembered, problem})`: not offered → a remembered halugraph AI is blocked
+  (`HALUGRAPH_AI_NOT_OFFERED`), else the artist's own AI; offered → nothing remembered is blocked
+  (`HALUGRAPH_AI_CHOOSE_FIRST`), a remembered halugraph AI with a problem is blocked with its text, else the remembered
+  choice starts. Blocked from the status bar: the Agent panel shows OpenCode and a toast (title "Start the agent")
+  says why (`startOpenCodeOneClick()`); the Start agent menu's OpenCode entry reads "OpenCode (halugraph AI)"
+  (`HALUGRAPH_AI_STATUS_LABEL`) when one click would start it — the menu's other entries are bare names too.
+  halugraph AI is never started without the card once.
+* *(halugraph AI)* **When it stops OpenCode** (`AiStoppedNotice.tsx`): while a terminal with `ai: 'halugraph'` runs,
+  the UI asks `/me` every 60 s (`AI_ME_POLL_MS`, `../cloud/usage.ts`). `useAiStoppedWatch()` is mounted once by
+  `layout/StatusBar.tsx` (the toast, once per notice: id `ai-stopped:<key>`, `persist`); `<AiStoppedNotice />` (test id
+  `ai-stopped`) sits in the Agent panel's info column below the presence card, always — the agent usually stays
+  connected through OpenCode's MCP pipe after a refusal. Both show only while a halugraph AI terminal runs, for a
+  `me.ai.problem` or a `lastError` newer than that terminal's start and the last **Hide**. **Use your own AI** closes
+  that terminal without asking, then starts OpenCode with its own AI; the notice then says "Compile again once your
+  own AI is connected." until hidden. **Cancel compile** shows while a compile is queued or running
+  (`run.cancelCompile`). **Hide** or **Use your own AI** in the panel also takes the toast away (its bell entry keeps
+  no actions).
+* *(halugraph AI)* Test ids: `launcher-ai-choice` (the radiogroup "Model for OpenCode", radios with `data-ai` =
+  `halugraph` | `own`), `launcher-ai-problem`, `launcher-ai-restart`, `launcher-ai-unavailable`, `ai-stopped`. The site
+  named by the texts is the page's own host (`halugraphAiSite()`), never the workspace's word.
 
 ## Tests
 

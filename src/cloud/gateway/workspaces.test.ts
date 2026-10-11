@@ -128,6 +128,86 @@ describe('ids and URLs (spec §13.7)', () => {
   });
 });
 
+describe('(halugraph AI, spec §13.17 Start options) the start options carry ai: the capability, the same for every user', () => {
+  const AI = {
+    access: 'everyone' as const,
+    dailyBudgetMicroUsd: 5_000_000,
+    totalBudgetMicroUsd: 15_000_000,
+    model: 'gemini-3.8-flash',
+    thinking: 'medium' as const,
+    upstreamIp: 'ipv6' as const,
+    prices: [{ model: 'gemini-3.8-flash', from: '2026-09-02', inputPico: 750_000, outputPico: 3_750_000, cachedInputPico: 75_000, audioInputPico: 750_000 }],
+    maxOutputTokens: 32_000,
+    contextTokens: 1_048_576,
+    maxRequestBytes: 50 * 1024 * 1024,
+    concurrencyPerUser: 4,
+    concurrencyTotal: 12,
+  };
+  const user = { id: 7, login: 'skmp' };
+  const project = { id: 'abcdef012345', slug: 'my-synth', previewId: 'abcdefghijklmnop' };
+
+  it('startOptionsFor copies the ai it is given, and has none without it', () => {
+    const config = testConfig({ ai: AI });
+    const limits = fakeAcl(config).decide({ id: 7, login: 'skmp' }) as never;
+    const ai = { model: 'gemini-3.8-flash', thinking: 'medium' as const, contextTokens: 1_048_576, maxOutputTokens: 32_000, price: { input: 0.75, output: 3.75, cachedInput: 0.075 } };
+    expect(startOptionsFor(config, user, project, '0.7.1', { ...(limits as object), maxAttachmentBytes: 50 * 1024 * 1024 } as never, false, ai).ai).toEqual(ai);
+    expect(startOptionsFor(config, user, project, '0.7.1', { ...(limits as object), maxAttachmentBytes: 50 * 1024 * 1024 } as never)).not.toHaveProperty('ai');
+  });
+
+  it.skipIf(skipWin)("the manager's project starts carry ai whenever cloud.yaml has ai: — with today's price on its clock — for every user alike", async () => {
+    const t = setup({ config: testConfig({ ai: AI }), profiles: [profile(1, 'alice'), profile(2, 'bob')], supervisors: { 1: fakeSupervisor({ synth: {} }), 2: fakeSupervisor({ synth: {} }) } });
+    for (const id of [1, 2]) {
+      const u = (await t.users.get(id))!;
+      t.m.start(u);
+      await untilRunning(t.m, id);
+      await t.m.ensureProject(u, await record(t.users, id, 'synth'));
+    }
+    const want = { model: 'gemini-3.8-flash', thinking: 'medium', contextTokens: 1_048_576, maxOutputTokens: 32_000, price: { input: 0.75, output: 3.75, cachedInput: 0.075 } };
+    expect(t.supervisors[1].starts[0].o.ai).toEqual(want);
+    expect(t.supervisors[2].starts[0].o.ai).toEqual(want);
+  });
+
+  it.skipIf(skipWin)('without ai: in cloud.yaml the project starts carry none', async () => {
+    const t = setup();
+    const u = (await t.users.get(1))!;
+    t.m.start(u);
+    await untilRunning(t.m, 1);
+    await t.m.ensureProject(u, await record(t.users, 1, 'synth'));
+    expect(t.supervisors[1].starts[0].o).not.toHaveProperty('ai');
+  });
+});
+
+describe.skipIf(skipWin)("(halugraph AI, spec §13.17 The gateway's side) runningEndpoints: the broker's sync — cloud mode is Linux-only (spec §13)", () => {
+  it('lists the running workspaces with their number and per-start key; never in a CloudWorkspace', async () => {
+    const t = setup({ profiles: [profile(1, 'alice', 7), profile(2, 'bob', 9)] });
+    expect(t.m.runningEndpoints!()).toEqual([]);
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    expect(t.m.runningEndpoints!()).toEqual([]); // starting: not yet
+    await untilRunning(t.m, 1);
+    expect(t.m.runningEndpoints!()).toEqual([{ userId: 1, seq: 7, key: 'key-1-1' }]);
+    const snapshot = JSON.stringify(t.m.status(1));
+    expect(snapshot).not.toContain('key-1-1');
+    expect(snapshot).not.toMatch(/"seq"/);
+    // a copy: changing it changes nothing
+    t.m.runningEndpoints!()[0].key = 'changed';
+    expect(t.m.runningEndpoints!()[0].key).toBe('key-1-1');
+    // stopping and stopped are not listed (the broker closes the listener)
+    await t.m.stop(1, 'user');
+    expect(t.m.runningEndpoints!()).toEqual([]);
+  });
+
+  it("after a gateway restart: the re-attached workspace with wsd's number; one that went away is gone", async () => {
+    const t = setup({ profiles: [profile(1, 'alice', 7)] });
+    t.wsd.running.set(1, { user: 1, seq: 7, endpoint: { host: '10.213.0.2', port: 7070, key: 'key-1-9', startedAt: '2026-10-01T09:00:00.000Z', version: '0.7.0' } });
+    await t.m.reconcile();
+    expect(t.m.runningEndpoints!()).toEqual([{ userId: 1, seq: 7, key: 'key-1-9' }]);
+    t.wsd.running.clear();
+    await t.m.reconcile();
+    expect(t.m.runningEndpoints!()).toEqual([]);
+  });
+});
+
 describe('HostedInfo.publishUrl (spec §13.13): set when the user may publish', () => {
   const user = { id: 7, login: 'skmp' };
   const project = { id: 'abcdef012345', slug: 'my-synth', previewId: 'abcdefghijklmnop' };

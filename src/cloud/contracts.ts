@@ -12,6 +12,9 @@
  *                     src/cloud/workspace/siteArchive.ts; the pure rules in src/shared/{sitePaths,compileIds}.ts and cloudNames.ts
  *   project archives  (spec §13.15, M7 zip) the codec src/cloud/zip/*, src/cloud/workspace/{projectZip,zipImport,agentFiles}.ts,
  *                     src/cloud/gateway/zipRoutes.ts; the pure rules in src/shared/{zipRules,zipText}.ts
+ *   halugraph AI      (spec §13.17) the broker src/cloud/ai/*, src/cloud/{aiKey,aiAccess}.ts, src/cloud/gateway/aiClient.ts,
+ *                     src/cloud/workspace/{aiForward,aiOpencode}.ts, src/cloud/testing/fakeGemini.ts; the pure rules in
+ *                     src/shared/halugraphAi.ts
  *
  * Library code takes a `Clock` (never `Date.now`) and never uses `localeCompare` (AGENTS.md).
  */
@@ -19,10 +22,13 @@ import type { FileHandle } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Readable } from 'node:stream';
 import type { ActivityResponse, GitErrorCode, GitOperation, GitPullResult, GitRemoteInfo } from '../shared/api';
-import type { AdminAuditResponse, AuditEntry, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, CloudZipCheckResponse, FeaturedState, FeaturedUnpinReason, GithubReposResponse } from '../shared/cloudApi';
+import type { AdminAuditResponse, AdminOverviewResponse, AdminUserRow, AuditEntry, CloudAiInfo, CloudLimits, CloudOperation, CloudRole, CloudWorkspace, CloudZipCheckResponse, FeaturedState, FeaturedUnpinReason, GithubReposResponse } from '../shared/cloudApi';
+import type { AiPrice } from '../shared/halugraphAi';
 import type { SiteRefusal } from '../shared/sitePaths';
 import type { ZipRefusalInfo, ZipWarning } from '../shared/zipRules';
 import type { CloudUsage, HostedInfo } from '../shared/types';
+
+export type { AiPrice } from '../shared/halugraphAi';
 
 /** Milliseconds since the epoch; injected everywhere. */
 export interface Clock {
@@ -114,8 +120,45 @@ export interface CloudConfig {
    * (no Publish button, no site in the dashboard, every publishing route a plain 404, `HostedInfo.publishUrl` absent).
    */
   publish?: PublishConfig | null;
+  /**
+   * *(halugraph AI, spec §13.17)* cloud.yaml `ai:`. null or absent = off (no broker client, no `/me` `ai`, no start
+   * option). A release older than halugraph AI refuses a cloud.yaml with `ai:` (an unknown top-level key).
+   */
+  ai?: AiConfig | null;
   /** The halugraph version of this gateway (from the bundle). */
   version: string;
+}
+
+/**
+ * *(halugraph AI, spec §13.17 Configuration)* cloud.yaml `ai:`, parsed by src/cloud/config.ts: money in integers —
+ * budgets micro-USD, prices pico-USD per token. Read by the gateway (access, budgets, start options) and by the broker
+ * from its own copy of cloud.yaml (the total, the prices, the model and the limits: a gateway cannot raise them).
+ */
+export interface AiConfig {
+  /** `everyone` (the default: every allowed user, except ACL entries with `ai_daily_usd: 0`) or `acl` (only entries with `ai_daily_usd` above 0 or `default`). */
+  access: 'everyone' | 'acl';
+  /** `daily_usd_per_user` × 1e6 (default 5 USD); 0 = off for everyone, whatever the ACL says. */
+  dailyBudgetMicroUsd: number;
+  /** `daily_usd_total` × 1e6 (default 15 USD): all users together, per UTC day. */
+  totalBudgetMicroUsd: number;
+  /** `AI_MODEL_RE`; default `gemini-3.8-flash`. */
+  model: string;
+  /** Set on every request (default `medium`). */
+  thinking: 'low' | 'medium' | 'high';
+  /** How the broker reaches Google (default `ipv6`: the key restricted to ornio's IPv6 address). */
+  upstreamIp: 'ipv6' | 'ipv4';
+  /** Sorted by (model, from); none for the model on a day = off that day (`priceFor`). */
+  prices: AiPrice[];
+  /** The clamp of every request's `maxOutputTokens`, 1024…65536 (default 32 000). */
+  maxOutputTokens: number;
+  /** The model's context in OpenCode's config, 32768…2097152 (default 1 048 576); caps the input bound. */
+  contextTokens: number;
+  /** `max_request_mb` × 2^20 (default 50 MiB): one request's body, and a user's body bytes in flight. */
+  maxRequestBytes: number;
+  /** Requests in flight per user, 1…16 (default 4). */
+  concurrencyPerUser: number;
+  /** Requests in flight in all, 1…64 (default 12). */
+  concurrencyTotal: number;
 }
 
 /** cloud.yaml `publish_domain` + `publishing:` (spec §13.13 Configuration). */
@@ -190,6 +233,12 @@ export interface AclEntry {
   overrides: LimitsOverride;
   /** `publish: true | false` as written (both entry kinds; spec §13.13 Who may publish); absent when not written. */
   publish?: boolean;
+  /**
+   * *(halugraph AI, spec §13.17)* `ai_daily_usd` as written (both entry kinds): USD per UTC day (0…1000, cents at most;
+   * 0 = off for this user) or `default` (cloud.yaml's `ai.daily_usd_per_user`); absent when not written. Never part of
+   * the entry's fingerprint: changing it never lifts a `users revoke`.
+   */
+  aiDailyUsd?: number | 'default';
 }
 
 export interface Acl {
@@ -203,8 +252,14 @@ export type AclLoad =
 
 export type AclRefusal = 'cloud-acl-invalid' | 'cloud-acl-denied' | 'cloud-acl-id-mismatch';
 
-/** `publish`: the matched entry's `publish` key as written (absent when the entry has none; spec §13.13). */
-export type AclDecision = { allowed: true; role: CloudRole; limits: CloudLimits; publish?: boolean } | { allowed: false; code: AclRefusal; reason: string };
+/**
+ * `publish`: the matched entry's `publish` key as written (absent when the entry has none; spec §13.13).
+ * *(halugraph AI)* `aiDailyMicroUsd`: the entry's `ai_daily_usd` in micro-USD, or `default`; absent when not written
+ * (`aiBudgetFor`, src/cloud/aiAccess.ts).
+ */
+export type AclDecision =
+  | { allowed: true; role: CloudRole; limits: CloudLimits; publish?: boolean; aiDailyMicroUsd?: number | 'default' }
+  | { allowed: false; code: AclRefusal; reason: string };
 
 /** The ACL file: re-read at every login attempt and when its stat changes (spec §13.3). */
 export interface AclSource {
@@ -363,6 +418,9 @@ export interface AuditLog {
  * `preview-handoff`: preview hand-offs and completions per session, 30 a minute, burst 30 (spec §13.3, §13.7).
  * Published sites (spec §13.13): `site` (requests per client IP, 1200 a minute), `site-bytes` (MiB of answer bodies per
  * client IP: 512, refilled at 2 a second — taken with `cost`), `publish` (publishes per user: 3, then one per 6 min).
+ * *(halugraph AI, spec §13.17)* the broker's own limiter, per user: `ai` (requests: 120, 2 a second — taken first,
+ * before any other check), `ai-bytes` (MiB of request bodies: 512, refilled 512 a minute — taken with `cost`),
+ * `ai-count` (the broker's own countTokens calls: 10, one per 6 s).
  */
 export type RateBucket =
   | 'login'
@@ -379,7 +437,10 @@ export type RateBucket =
   /** *(M7, zip; spec §13.15)* downloads per user (20 an hour), downloaded MB per user and day, `.zip` uploads per user (10 an hour). */
   | 'download'
   | 'download-bytes'
-  | 'upload';
+  | 'upload'
+  | 'ai'
+  | 'ai-bytes'
+  | 'ai-count';
 
 export interface RateLimiter {
   /**
@@ -566,6 +627,24 @@ export interface SupervisorStartOptions {
   maxRunningProjects?: number;
   /** Where Push runs: `gateway` (GitHub App jobs, `auth: github`) or `workspace` (the user's own credentials, `auth: password`). */
   push?: 'gateway' | 'workspace';
+  /**
+   * *(halugraph AI, spec §13.17)* Set whenever cloud.yaml has `ai:` — the same for every user (the capability; who may
+   * use it is the gateway's `/me` and the broker's business). The supervisor then writes the workspace's OpenCode
+   * files at each project start (when its forwarder runs); absent → no files, no halugraph AI in that project.
+   */
+  ai?: AiStartOptions;
+}
+
+/** *(halugraph AI)* `SupervisorStartOptions.ai` (spec §13.17 Start options): checked by `asStartOptions` (a bad field → 400). */
+export interface AiStartOptions {
+  /** `AI_MODEL_RE`. */
+  model: string;
+  thinking: 'low' | 'medium' | 'high';
+  /** OpenCode's `limit.context` and `limit.output` for the model. */
+  contextTokens: number;
+  maxOutputTokens: number;
+  /** Today's price in USD per 1M tokens, for OpenCode's own cost display only (the broker meters); absent when none. */
+  price?: { input: number; output: number; cachedInput: number };
 }
 
 /** A template's repository as the supervisor gets it (spec §13.8 New project from a template). */
@@ -1154,6 +1233,11 @@ export interface WorkspaceManager {
   reconcile(): Promise<void>;
   /** Status changes (the core closes the user's sockets with 4503 on stopping / stopped / failed). */
   onStatus?(cb: (userId: number, ws: CloudWorkspace) => void): () => void;
+  /**
+   * *(halugraph AI, spec §13.17)* The running workspaces with their number and per-start key, for the broker's `sync`
+   * (the gateway sends only `aiKeyOf(key)`). Internal: never part of an API answer.
+   */
+  runningEndpoints?(): { userId: number; seq: number; key: string }[];
   close(): Promise<void>;
 }
 
@@ -1216,6 +1300,35 @@ export interface GatewayDeps {
   /** *(featured, spec §13.16)* The featured view and the card cache, present while publishing is on. */
   featured?: FeaturedViewSource;
   cards?: SiteCardSource;
+  /**
+   * *(halugraph AI, spec §13.17)* The broker's control client, present while cloud.yaml has `ai:` — docker: through
+   * `AI_CONTROL_SOCKET`; the process backend: the in-process broker of `halugraph-cloud dev` / the harness, else absent.
+   */
+  ai?: AiClient;
+}
+
+/**
+ * *(halugraph AI, spec §13.17)* The gateway's side of the broker (src/cloud/gateway/aiClient.ts): it pushes the
+ * desired state (`sync`) and reads usage and events over the control protocol (src/cloud/ai/protocol.ts). Nothing here
+ * rejects into a status callback: failures become logs, `problem: off` or `service: 'unreachable'`.
+ */
+export interface AiClient {
+  /** Debounced (200 ms); never rejects. Called on every workspace status change, ACL change, and every 30 s. */
+  requestSync(): void;
+  /** `/me`'s `ai`: undefined without `ai:` or with a budget of 0; `problem: off` when the broker does not answer. */
+  infoFor(user: UserProfile, decision: AclDecision): Promise<CloudAiInfo | undefined>;
+  adminOverview(): Promise<AdminOverviewResponse['ai']>;
+  adminRow(userId: number, decision: AclDecision): Promise<AdminUserRow['ai']>;
+  /** The project start options' `ai` whenever cloud.yaml has `ai:` (today's price; none → no `price`). */
+  startOptions(): SupervisorStartOptions['ai'];
+  /** Stops timers; no I/O. */
+  close(): void;
+  /**
+   * *(halugraph AI)* A client made `paused` (the gateway's own, until its start re-attached every running workspace)
+   * only remembers sync requests — a partial state would make the broker cut the requests of the workspaces not yet
+   * re-attached; `resume()` starts it and sends one sync.
+   */
+  resume?(): void;
 }
 
 /** A route module: identity (login / callback / logout), services (dashboard API, git, admin). */

@@ -40,6 +40,12 @@
  *   `#hlg-downloads` data block into the dashboard and admin pages, never into `/_/signin`, as the gateway does
  *   (`dashboard-downloads`: the Workspace card's "Run halugraph on your computer"; `signin`: the password sign-in page
  *   of a release with downloads — the form alone).
+ *   *(halugraph AI, spec §13.17)* The variants `ai`, `ai-used-up`, `ai-off` and `ai-unreachable` send `me.ai` (today's
+ *   use, the reset; in `ai-used-up` the approved "used up" problem) and the admin overview's `ai` (the card: running and
+ *   on; in `ai-off` off for the day with its reason, Google's last refusal and an input above the bound; in
+ *   `ai-unreachable` the service not answering — the numbers 0, `me.ai` off) with each user's "AI today" (alice
+ *   listening, carol-sound's running workspace not listening, dave without a budget): scenes `dashboard-ai`,
+ *   `dashboard-ai-used-up`, `admin-ai`, `admin-ai-off`, `admin-ai-unreachable`, `dashboard-ai-unreachable`.
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -327,6 +333,42 @@ function fixture(variant) {
   syncSites(me);
   if (variant === 'acl-invalid') {
     overview.acl = { ok: false, error: 'line 7:5: unknown key "quota" (did you mean quota_gb?)', path: '/etc/halugraph/acl.yaml', loadedAt: iso(30_000), sha256: 'c0ffee'.padEnd(64, '0'), users: 0 };
+  }
+  // (halugraph AI, spec §13.17) today's use on the dashboard; the admin's card and the Users table's "AI today"
+  if (variant === 'ai' || variant.startsWith('ai-')) {
+    const DAY = 86_400_000;
+    const day = new Date(NOW).toISOString().slice(0, 10);
+    const resetsAt = new Date((Math.floor(NOW / DAY) + 1) * DAY).toISOString();
+    me.ai = { model: 'gemini-3.8-flash', usedMicroUsd: 420_000, budgetMicroUsd: 5_000_000, resetsAt };
+    if (variant === 'ai-used-up') {
+      me.ai.usedMicroUsd = 4_950_000;
+      me.ai.problem = { code: 'budget-user', text: 'Your halugraph AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.' };
+    }
+    overview.ai = {
+      service: 'running',
+      on: true,
+      model: 'gemini-3.8-flash',
+      day,
+      usedMicroUsd: 3_100_000,
+      budgetMicroUsd: 15_000_000,
+      requests: 212,
+      users: 4,
+      chargedAsReserved: { requests: 3, microUsd: 390_000 },
+      estimateBelowActual: 0,
+    };
+    const rowAi = { alice: { usedMicroUsd: me.ai.usedMicroUsd, budgetMicroUsd: 5_000_000, requests: 31, listening: true }, bob: { usedMicroUsd: 2_180_000, budgetMicroUsd: 5_000_000, requests: 117 }, 'carol-sound': { usedMicroUsd: 500_000, budgetMicroUsd: 7_500_000, requests: 64, listening: false } };
+    for (const u of overview.users) if (rowAi[u.login]) u.ai = rowAi[u.login];
+    if (variant === 'ai-off') {
+      // running, but off for the day: no price for the model; Google refused the key earlier; an input above the bound
+      Object.assign(overview.ai, { on: false, reason: `no price for gemini-3.8-flash on ${day}`, estimateBelowActual: 1 });
+      overview.ai.upstreamProblem = { at: iso(23 * 60_000), text: "Google refused the site's key (403 PERMISSION_DENIED)" };
+    }
+    if (variant === 'ai-unreachable') {
+      // the gateway cannot ask the service: off, the numbers 0
+      Object.assign(overview.ai, { service: 'unreachable', on: false, reason: 'the halugraph AI service does not answer', usedMicroUsd: 0, requests: 0, users: 0, chargedAsReserved: { requests: 0, microUsd: 0 } });
+      me.ai = { ...me.ai, usedMicroUsd: 0, budgetMicroUsd: 0, problem: { code: 'off', text: 'halugraph AI is off on this site right now. You can still use your own AI.' } };
+      for (const u of overview.users) delete u.ai;
+    }
   }
   // a create from a template: `hold` stays at "Downloading the template …", `fail` ends as an unreachable repository
   const templateMode = variant === 'template-hold' ? 'hold' : variant === 'template-fail' ? 'fail' : null;
@@ -1241,6 +1283,68 @@ const SCENES = [
     },
   ],
   ['dashboard-password-empty', 'password-empty', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  // (halugraph AI, spec §13.17) the dashboard's card (today's use, the reset; used up) and the admin's card and column
+  [
+    'dashboard-ai',
+    'ai',
+    '/alice/',
+    async (p, shot) => {
+      const card = p.getByTestId('halugraph-ai');
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+      await shot({ element: card, suffix: 'card' });
+    },
+  ],
+  [
+    'dashboard-ai-used-up',
+    'ai-used-up',
+    '/alice/',
+    async (p, shot) => {
+      const card = p.getByTestId('halugraph-ai');
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+      await shot({ element: card, suffix: 'card' });
+    },
+  ],
+  [
+    'admin-ai',
+    'ai',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByTestId('admin-user').first().waitFor();
+      const card = p.getByTestId('admin-ai');
+      await card.scrollIntoViewIfNeeded();
+      await shot();
+      await shot({ element: card, suffix: 'card' });
+      await shot({ element: p.getByTestId('users'), suffix: 'users' });
+    },
+  ],
+  [
+    'admin-ai-off',
+    'ai-off',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByTestId('admin-user').first().waitFor();
+      await shot({ element: p.getByTestId('admin-ai') });
+    },
+  ],
+  [
+    'admin-ai-unreachable',
+    'ai-unreachable',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByTestId('admin-user').first().waitFor();
+      await shot({ element: p.getByTestId('admin-ai') });
+    },
+  ],
+  [
+    'dashboard-ai-unreachable',
+    'ai-unreachable',
+    '/alice/',
+    async (p, shot) => {
+      await shot({ element: p.getByTestId('halugraph-ai') });
+    },
+  ],
   [
     'admin',
     'default',

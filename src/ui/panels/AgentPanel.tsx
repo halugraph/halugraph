@@ -8,6 +8,8 @@
  * after its agent said hello. The presence card links to the agent's terminal tab when there is one.
  * *(M6)* It also says, subtly, how the agent is connected — "via MCP" or "via the command-line client"
  * (`AgentPresence.transport`, `agent/transport.tsx`), with a plain-words tooltip.
+ * *(halugraph AI, spec §13.17)* Always below the presence card: "OpenCode stopped" (`launcher/AiStoppedNotice.tsx`) when
+ * halugraph AI refused a request OpenCode does not retry — also while the agent stays connected through its MCP pipe.
  *
  * *(compile updates, spec §7.5)* A compile's log lines (the agent's updates and the server's lines about it)
  * are one compile card in the timeline; while a card is live the status list leaves out the server's
@@ -22,6 +24,7 @@ import { Box } from '@mui/material';
 import type { AgentMessageRequest } from '../../shared/api';
 import type { CompileRecord, Diagnostic, DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
 import { AgentLauncher } from '../launcher/AgentLauncher';
+import { AiStoppedNotice } from '../launcher/AiStoppedNotice';
 import { useLauncher } from '../launcher/state';
 import { sendToAgent } from '../commands/builtin';
 import { useStore } from '../state/store';
@@ -157,6 +160,7 @@ export function AgentPanel() {
       <Box className="agent-layout">
         <Box className="agent-info" sx={{ overflowY: 'auto', p: 1.25, display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0 }}>
           <PresenceCard agent={agent} pendingEvents={pendingEvents} now={now} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
+          <AiStoppedNotice />
           {showCard && <AgentLauncher dense />}
           <OpenQuestions dialogs={hidden} now={now} />
           <StatusList statuses={shownStatuses} now={now} />

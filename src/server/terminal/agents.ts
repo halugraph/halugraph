@@ -61,6 +61,16 @@
  *    agent-files record (read with the detection's ~10 s cache, again on `?refresh=1`; a failure or a malformed answer
  *    → `{changed: [], count: 0, unknown: true}`), and `POST /api/agents/agent-files/dismiss {}` (Hide this note)
  *    removes it. A local server has neither function: no field, and the dismiss route does not exist (404).
+ *  - *(halugraph AI, spec §11.6, §13.17 The launcher)* Hosted only (`halugraphAi`, from `HostedStartOptions.ai`:
+ *    the workspace's `opencode.json` and launcher script, written by its supervisor): a found, current OpenCode gets
+ *    `AgentCliInfo.halugraphAi: {model}` while both files are regular files (`lstat`: a symlink never counts), with the
+ *    detection (same cache). OpenCode's model / sign-in hint is `modelHint`, apart from `hint` (no-config, version), so
+ *    the card can hide it while halugraph AI is chosen; the card shows both otherwise (local mode reads as before).
+ *    `POST /launch {agent: 'opencode', ai: 'halugraph'}` types `<launcher> --prompt "…"` (`halugraphAiLaunchCommand`;
+ *    POSIX shells only — another default shell → 409 `HALUGRAPH_AI_SHELL_REFUSAL`), always with the first prompt: the
+ *    launcher brings the model, so `modelSetUp` is not asked and nothing of the server's environment changes. Without
+ *    the capability → 409 (`HALUGRAPH_AI_RESTART_REFUSAL` hosted, `HALUGRAPH_AI_LOCAL_REFUSAL` locally). The terminal
+ *    is titled `HALUGRAPH_AI_TERMINAL_TITLE` and carries `ai: 'halugraph'`, as does the answer.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -68,6 +78,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { Request, Router } from 'express';
 import type { AgentFilesDismissResponse, AgentFilesInfo, AgentLaunchRequest, AgentLaunchResponse, AgentsAvailableResponse } from '../../shared/api';
+import { isAiModel } from '../../shared/halugraphAi';
 import { asAgentFilesInfo } from '../../shared/zipRules';
 import { quoteCmd, quotePosix, quotePowerShell } from '../../shared/shellCommands';
 import type { AgentCli, AgentCliInfo, TerminalInfo, TerminalShellKind } from '../../shared/types';
@@ -201,6 +212,63 @@ export function codexAuthFile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform 
 }
 
 const INSTALL_HINTS: Record<AgentCli, string> = { claude: CLAUDE_INSTALL_HINT, codex: CODEX_INSTALL_HINT, opencode: OPENCODE_INSTALL_HINT };
+
+// ---------------------------------------------------------------------------
+// *(halugraph AI, spec §11.6, §13.17 The launcher)* OpenCode with the workspace's halugraph AI
+// ---------------------------------------------------------------------------
+
+/**
+ * *(halugraph AI)* What a hosted project server knows of the workspace's halugraph AI (`HostedStartOptions.ai`, from the
+ * supervisor's spec — spec §13.17 The workspace's side): the model and the two files the supervisor wrote.
+ */
+export interface HalugraphAiDeps {
+  /** The model (`AI_MODEL_RE`), e.g. "gemini-3.8-flash". */
+  model: string;
+  /** The workspace's OpenCode config for halugraph AI (absolute; `/tmp/halugraph-ai/opencode.json`). */
+  opencodeConfig: string;
+  /** The launcher script (absolute; `/tmp/halugraph-ai/opencode`): exports the config, then execs `opencode`. */
+  launcher: string;
+}
+
+/** *(halugraph AI)* The tab title of OpenCode started with halugraph AI. */
+export const HALUGRAPH_AI_TERMINAL_TITLE = 'OpenCode · halugraph AI';
+/** *(halugraph AI)* 409 on a hosted server without the capability (started before `ai:`, or the files are gone). */
+export const HALUGRAPH_AI_RESTART_REFUSAL = {
+  error: 'halugraph AI is not available in this workspace yet',
+  hint: 'Restart the workspace (File → Restart workspace…) to get it.',
+} as const;
+/** *(halugraph AI)* 409 on a local server. */
+export const HALUGRAPH_AI_LOCAL_REFUSAL = { error: 'halugraph AI exists on halugraph.com only' } as const;
+/** *(halugraph AI)* 409 when the session's default shell is not POSIX (hosted terminals are bash). */
+export const HALUGRAPH_AI_SHELL_REFUSAL = { error: 'halugraph AI starts from a bash terminal' } as const;
+
+/** Is `file` a regular file — `lstat`: a symlink (to anything) is not one. Never throws. */
+function isRegularFileNoFollow(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * *(halugraph AI)* Both of the workspace's files exist as regular files (`lstat`, never followed) and the model is
+ * well-formed. `isRegularFile` is injected in tests.
+ */
+export function halugraphAiFilesReady(deps: HalugraphAiDeps, isRegularFile: (file: string) => boolean = isRegularFileNoFollow): boolean {
+  return isAiModel(deps.model) && isRegularFile(deps.opencodeConfig) && isRegularFile(deps.launcher);
+}
+
+/**
+ * *(halugraph AI, spec §13.17 The launcher)* The line typed to start OpenCode with halugraph AI: `<launcher> --prompt "<prompt>"`
+ * (the launcher quoted like any argument), e.g. `/tmp/halugraph-ai/opencode --prompt "Read AGENTS.md and strictly
+ * follow it."` — §11.6's "exactly two arguments" holds; only the program word differs. POSIX shells only (hosted
+ * terminals are bash): null for PowerShell, cmd and Git Bash.
+ */
+export function halugraphAiLaunchCommand(shell: TerminalShellKind, launcher: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (shellFamily(shell, platform) !== 'posix') return null;
+  return [launcher, ...PROMPT_ARGS.opencode, AGENT_PROMPT].map((w) => quoteArgFor(shell, w, platform)).join(' ');
+}
 
 // ---------------------------------------------------------------------------
 // *(OpenCode)* a model set up? (spec §11.6) — pure: the environment and the file reader are injected
@@ -674,12 +742,21 @@ export interface DetectOptions {
   projectRoot?: string;
   /** *(OpenCode)* Reads a text file for the model check (default `readTextFile`; tests). */
   readText?: (file: string) => string | null;
+  /**
+   * *(halugraph AI)* Hosted only: the workspace's halugraph AI files — a found, current OpenCode gets
+   * `halugraphAi: {model}` while both are regular files (`halugraphAiFilesReady`).
+   */
+  halugraphAi?: HalugraphAiDeps;
+  /** *(halugraph AI)* The regular-file check of those files (default `lstat`; tests). */
+  isRegularFile?: (file: string) => boolean;
 }
 
 /**
  * Find one agent CLI and read its version. A found, current CLI's hints are joined in this order: *(OpenCode)*
- * no opencode.json → the version (older than checked, or unreadable) → no model (local) / sign in (hosted);
- * Codex: the version → its device-auth hint (hosted). Missing and outdated CLIs get only their own hint.
+ * no opencode.json → the version (older than checked, or unreadable); *(halugraph AI)* the no-model (local) /
+ * sign-in (hosted) hint is `modelHint`, apart from them; Codex: the version → its device-auth hint (hosted). Missing
+ * and outdated CLIs get only their own hint. *(halugraph AI)* A found, current OpenCode gets `halugraphAi` while the
+ * workspace's files are there (`DetectOptions.halugraphAi`).
  */
 export async function detectAgent(agent: AgentCli, opts: DetectOptions = {}): Promise<AgentCliInfo> {
   const env = opts.env ?? process.env;
@@ -717,8 +794,10 @@ export async function detectAgent(agent: AgentCli, opts: DetectOptions = {}): Pr
     if (versionHint) hints.push(versionHint);
     if (!opencodeModelSetUp(env, opts.readText ?? readTextFile, platform, opts.projectRoot)) {
       info.firstPrompt = false;
-      hints.push(opts.loginHints ? OPENCODE_SIGN_IN_HINT : OPENCODE_NO_MODEL_HINT);
+      // *(halugraph AI)* apart from `hint`: the card hides it while halugraph AI is chosen
+      info.modelHint = opts.loginHints ? OPENCODE_SIGN_IN_HINT : OPENCODE_NO_MODEL_HINT;
     }
+    if (opts.halugraphAi && halugraphAiFilesReady(opts.halugraphAi, opts.isRegularFile)) info.halugraphAi = { model: opts.halugraphAi.model };
   } else {
     if (versionHint) hints.push(versionHint);
     if (agent === 'codex' && opts.loginHints) {
@@ -770,6 +849,12 @@ export class AgentDetector {
   /** *(OpenCode)* `opencodeModelSetUp` now, with this detector's environment and project root (the launch re-checks). */
   modelSetUp(): boolean {
     return opencodeModelSetUp(this.opts.env ?? process.env, this.opts.readText ?? readTextFile, this.opts.platform ?? process.platform, this.opts.projectRoot);
+  }
+
+  /** *(halugraph AI)* The workspace's halugraph AI files when both exist now (the launch checks again), else null. */
+  halugraphAi(): HalugraphAiDeps | null {
+    const deps = this.opts.halugraphAi;
+    return deps && halugraphAiFilesReady(deps, this.opts.isRegularFile) ? deps : null;
   }
 }
 
@@ -869,6 +954,17 @@ export interface AgentRoutesDeps {
   dismissAgentFiles?: () => Promise<void>;
   /** The clock of the record's cache (default `performance.now`; tests). */
   now?: () => number;
+  /**
+   * *(halugraph AI)* A hosted project server: a halugraph AI launch without the capability says to restart the
+   * workspace (`HALUGRAPH_AI_RESTART_REFUSAL`); else that it exists on halugraph.com only. The capability itself is
+   * the detector's (`AgentDetector.halugraphAi()`).
+   */
+  hosted?: boolean;
+  /**
+   * *(halugraph AI)* The kind of shell a session without one runs (`TerminalManager.defaultShellKind`; null: none): a
+   * halugraph AI launch is refused before a session starts when it is not POSIX. Absent: checked in the session only.
+   */
+  defaultShell?: () => TerminalShellKind | null;
 }
 
 /** *(M7, zip)* The record exists but cannot be read (spec §11.6: a neutral note, never silence). */
@@ -893,14 +989,23 @@ function sizeField(body: Record<string, unknown>, field: 'cols' | 'rows', max: n
 /** The hint of a bad launch body: `Send {"agent": "claude" | "codex" | "opencode", …}`. */
 const LAUNCH_BODY_HINT = `Send {"agent": ${AGENT_CLIS.map((a) => JSON.stringify(a)).join(' | ')}, "cols": 80, "rows": 24}.`;
 
-/** Validate a POST /api/agents/launch body. */
+/** *(halugraph AI)* The hint of a bad `ai`. */
+const AI_BODY_HINT = 'Send {"agent": "opencode", "ai": "halugraph", "cols": 80, "rows": 24} for OpenCode with halugraph AI, or leave "ai" out.';
+
+/** Validate a POST /api/agents/launch body. *(halugraph AI)* `ai: 'halugraph'` only with `agent: 'opencode'`. */
 export function parseLaunchRequest(body: unknown): AgentLaunchRequest {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw new StoreError(400, 'the request body must be a JSON object', LAUNCH_BODY_HINT);
   }
   const b = body as Record<string, unknown>;
   if (!isAgentCli(b.agent)) throw new StoreError(400, `"agent" must be one of ${AGENT_CLIS.join(', ')}`, LAUNCH_BODY_HINT);
-  return { agent: b.agent, cols: sizeField(b, 'cols', MAX_TERMINAL_COLS), rows: sizeField(b, 'rows', MAX_TERMINAL_ROWS) };
+  const request: AgentLaunchRequest = { agent: b.agent, cols: sizeField(b, 'cols', MAX_TERMINAL_COLS), rows: sizeField(b, 'rows', MAX_TERMINAL_ROWS) };
+  if (b.ai !== undefined) {
+    if (b.ai !== 'halugraph') throw new StoreError(400, '"ai" must be "halugraph" (or left out)', AI_BODY_HINT);
+    if (b.agent !== 'opencode') throw new StoreError(400, '"ai" is for OpenCode only', AI_BODY_HINT);
+    request.ai = 'halugraph';
+  }
+  return request;
 }
 
 function wantsRefresh(req: Request): boolean {
@@ -956,6 +1061,12 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
   router.post('/launch', async (req, res, next) => {
     try {
       const request = parseLaunchRequest(req.body);
+      // *(halugraph AI)* the capability is checked now (the files may have gone since the cached detection)
+      const ai = request.ai === 'halugraph' ? deps.detector.halugraphAi() : null;
+      if (request.ai === 'halugraph' && !ai) {
+        const refusal: { error: string; hint?: string } = deps.hosted ? HALUGRAPH_AI_RESTART_REFUSAL : HALUGRAPH_AI_LOCAL_REFUSAL;
+        throw new StoreError(409, refusal.error, refusal.hint);
+      }
       let info = await deps.detector.get(request.agent);
       if (!info.found || info.outdated) info = await deps.detector.get(request.agent, true);
       const name = AGENT_NAMES[request.agent];
@@ -965,6 +1076,26 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
         throw new StoreError(409, info.version ? `${name} ${info.version} at ${info.path} is outdated` : `${name} at ${info.path} cannot be used`, info.hint);
       }
       const platform = deps.platform ?? process.platform;
+      if (ai) {
+        // *(halugraph AI)* the launcher brings the model: always the first prompt, the model check is not
+        // asked and nothing of this server's environment changes; POSIX shells only
+        // (no shell at all: the session's own 400 says so)
+        const shell = deps.defaultShell?.() ?? null;
+        if (shell !== null && shellFamily(shell, platform) !== 'posix') throw new StoreError(409, HALUGRAPH_AI_SHELL_REFUSAL.error);
+        const terminal = await deps.createSession({
+          kind: 'agent',
+          agent: 'opencode',
+          title: HALUGRAPH_AI_TERMINAL_TITLE,
+          cols: request.cols,
+          rows: request.rows,
+          ai: 'halugraph',
+          // a shell that turns out not to be POSIX gets nothing typed (fail closed)
+          initialCommand: (s: ResolvedShell) => halugraphAiLaunchCommand(s.kind, ai.launcher, platform) ?? '',
+        });
+        const body: AgentLaunchResponse = { terminal, ai: 'halugraph' };
+        res.json(body);
+        return;
+      }
       // *(OpenCode)* the model is checked again now (set up or removed since the cached detection); a changed
       // answer drops the cached list, so the launcher's next look shows the new card
       let firstPrompt = true;
@@ -994,7 +1125,8 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
  * The agent launcher as a terminal route plugin (routes.ts `TerminalRoutePlugin`): pass
  * `terminalPlugins: [agentLauncher()]` to the server. One detector (and its cache) per plugin. `loginHints`:
  * hosted mode's sign-in hints (`DetectOptions.loginHints`); `projectRoot`: *(OpenCode)* the project's
- * opencode.json check and its model setting (server.ts passes both modes' root).
+ * opencode.json check and its model setting (server.ts passes both modes' root); *(halugraph AI)* `hosted`: the
+ * refusal texts of a halugraph AI launch, `halugraphAi`: the workspace's files (`HostedStartOptions.ai`).
  */
 export function agentLauncher(
   opts: {
@@ -1006,17 +1138,24 @@ export function agentLauncher(
     /** *(M7, zip)* Hosted only: the agent-files record and Hide this note (`AgentRoutesDeps`). */
     agentFiles?: () => Promise<AgentFilesInfo | null>;
     dismissAgentFiles?: () => Promise<void>;
+    /** *(halugraph AI)* A hosted project server (`AgentRoutesDeps.hosted`). */
+    hosted?: boolean;
+    /** *(halugraph AI)* Hosted only: the workspace's halugraph AI files (`DetectOptions.halugraphAi`). */
+    halugraphAi?: HalugraphAiDeps;
   } = {},
 ): TerminalRoutePlugin {
-  const detector = opts.detector ?? new AgentDetector({ loginHints: opts.loginHints, projectRoot: opts.projectRoot });
+  const detector = opts.detector ?? new AgentDetector({ loginHints: opts.loginHints, projectRoot: opts.projectRoot, ...(opts.halugraphAi ? { halugraphAi: opts.halugraphAi } : {}) });
   return (agents, access) => {
+    const manager = access.manager as Partial<Pick<typeof access.manager, 'defaultShellKind'>> & Pick<typeof access.manager, 'createSession'>;
     registerAgentRoutes(agents, {
       detector,
       platform: opts.platform,
       codexArgs: opts.codexArgs,
-      createSession: (o) => access.manager.createSession(o),
+      createSession: (o) => manager.createSession(o),
       ...(opts.agentFiles ? { agentFiles: opts.agentFiles } : {}),
       ...(opts.dismissAgentFiles ? { dismissAgentFiles: opts.dismissAgentFiles } : {}),
+      ...(opts.hosted ? { hosted: true } : {}),
+      ...(typeof manager.defaultShellKind === 'function' ? { defaultShell: () => manager.defaultShellKind!() } : {}),
     });
   };
 }

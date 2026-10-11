@@ -30,6 +30,11 @@
  * * *(M7, zip; spec §13.15)* `zipLimits(config)`: the two site-wide limits of project archives (`max_zip_upload_mb`,
  *   `download_gb_per_day`) in bytes for `GET /_/api/me` — never in a decision's limits (they go to wsd, whose
  *   `ensure_workspace` takes exactly its own keys) and never ACL keys (an entry naming one is invalid).
+ * * *(halugraph AI, spec §13.3, §13.17)* Both kinds also take `ai_daily_usd`: a YAML number 0 … 1000 with at
+ *   most 2 decimals (US dollars per UTC day; 0 = off for this user) or the word `default` (cloud.yaml's
+ *   `ai.daily_usd_per_user`); `"5"`, `true` and `Default` are refused. Kept as written in `AclEntry.aiDailyUsd`;
+ *   `aiBudgetFor` (src/cloud/aiAccess.ts) says what it means with `ai.access`. A budget, not a limit: never sent to
+ *   wsd, never part of the fingerprint (a revoke stands when it is added or changed).
  * * Standing denials (spec §13.3): `setRevocations` (fed by the revocation sweep, `revoke.ts`) names the ids a
  *   `users revoke` marker denies — pending, or applied while the user's own entry is what it was then
  *   (`aclEntryFingerprint`: what the entry says, not its comments; an ACL that cannot be read or is invalid changes
@@ -42,7 +47,8 @@
  *   `cloud-acl-denied`. A password entry matches a password user (an id of the password range, 2^50 + n) by login
  *   ignoring case, and a GitHub entry only a GitHub user — so after a switch of `auth:` no old session of the other
  *   kind keeps access under the same login. Limits are `config.limits` with the entry's overrides, in bytes
- *   (`CloudLimits`); an allowed decision carries the entry's `publish` key as written (absent when it has none).
+ *   (`CloudLimits`); an allowed decision carries the entry's `publish` key as written and *(halugraph AI)*
+ *   `aiDailyMicroUsd` — its `ai_daily_usd` in micro-USD, or `default` — each absent when the entry has none.
  * * `createAclSource`: the file must be a regular file (not a symbolic link) of at most 1 MiB, owned by root (with
  *   `insecure_dev` also the current user), not writable by group or others — with `auth: password` (a password file)
  *   not readable by others either — and UTF-8. It is re-read on every
@@ -111,9 +117,12 @@ export type AclKind = CloudConfig['auth'];
 
 const LIMIT_KEYS = LIMITS.map((l) => l.yaml);
 const USER_KEYS: Record<AclKind, string[]> = {
-  github: ['github', 'id', 'role', 'publish', ...LIMIT_KEYS],
-  password: ['login', 'password', 'role', 'publish', ...LIMIT_KEYS],
+  github: ['github', 'id', 'role', 'publish', 'ai_daily_usd', ...LIMIT_KEYS],
+  password: ['login', 'password', 'role', 'publish', 'ai_daily_usd', ...LIMIT_KEYS],
 };
+/** *(halugraph AI, spec §13.17)* The largest `ai_daily_usd` (US dollars a day; cents at most). */
+export const ACL_AI_DAILY_USD_MAX = 1000;
+const AI_DAILY_USD_PROBLEM = `ai_daily_usd must be a number of US dollars a day (0 to ${ACL_AI_DAILY_USD_MAX}, at most 2 decimals) or default`;
 /** The keys of the other kind, and what to say about them. */
 const OTHER_KIND: Record<AclKind, Record<string, string>> = {
   github: {
@@ -356,6 +365,7 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
   let id: number | undefined;
   let role: AclEntry['role'] = 'user';
   let publish: boolean | undefined;
+  let aiDailyUsd: number | 'default' | undefined;
   const overrides: LimitsOverride = {};
   for (const pair of map.items) {
     const key = pair.key as YamlNode | null;
@@ -390,6 +400,8 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
       // YAML 1.2: only true / false (yes, on, 1, "true" are not)
       if (typeof value !== 'boolean') throw new SchemaError('publish must be true or false', at);
       publish = value;
+    } else if (k === 'ai_daily_usd') {
+      aiDailyUsd = readAiDailyUsd(value, at);
     } else {
       const spec = LIMITS.find((l) => l.yaml === k)!;
       const max = limitsMax[spec.key] ?? NET_MBIT_BOUND;
@@ -401,20 +413,50 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
       overrides[spec.key] = value;
     }
   }
-  const withPublish = (e: AclEntry): AclEntry => (publish === undefined ? e : { ...e, publish });
+  // the optional keys as written: absent when the entry has none
+  const withOptional = (e: AclEntry): AclEntry => ({ ...e, ...(publish === undefined ? {} : { publish }), ...(aiDailyUsd === undefined ? {} : { aiDailyUsd }) });
   if (kind === 'password') {
     if (login === undefined) throw new SchemaError('a user needs login: <name> (and password: <hash>, made by halugraph-cloud acl passwd)', offsetOf(item));
-    return withPublish(password === undefined ? { login, role, overrides } : { login, password, role, overrides });
+    return withOptional(password === undefined ? { login, role, overrides } : { login, password, role, overrides });
   }
   if (github === undefined) throw new SchemaError('a user needs github: <login>', offsetOf(item));
   if (role === 'admin' && id === undefined) throw new SchemaError(`the admin ${JSON.stringify(github)} needs an id (admins are pinned by their numeric GitHub id)`, offsetOf(item));
-  return withPublish(id === undefined ? { github, role, overrides } : { github, id, role, overrides });
+  return withOptional(id === undefined ? { github, role, overrides } : { github, id, role, overrides });
 }
 
-/** An allowed decision for `entry`: its role, its limits in bytes and (spec §13.13) its `publish` key as written. */
+/**
+ * *(halugraph AI, spec §13.3, §13.17)* An entry's `ai_daily_usd`: a YAML number from 0 to 1000 with at most 2
+ * decimals (US dollars per UTC day; 0 = off for this user), or the word `default` (cloud.yaml's
+ * `ai.daily_usd_per_user`). A text that looks like a number (`"5"`), a boolean, another case of `default` are refused;
+ * the message never quotes a text (it may stand on a password line).
+ */
+function readAiDailyUsd(value: unknown, at: number | undefined): number | 'default' {
+  if (value === 'default') return 'default';
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new SchemaError(AI_DAILY_USD_PROBLEM, at);
+  if (value < 0 || value > ACL_AI_DAILY_USD_MAX) throw new SchemaError(`ai_daily_usd must be between 0 and ${ACL_AI_DAILY_USD_MAX} (US dollars a day); it is ${value}`, at);
+  if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) throw new SchemaError(`ai_daily_usd must have at most 2 decimals (cents); it is ${value}`, at);
+  // as written (−0 is 0)
+  return value + 0;
+}
+
+/** *(halugraph AI)* `ai_daily_usd` in micro-USD (whole cents × 10 000, exact), or `default`. */
+function aiDailyMicroUsdOf(usd: number | 'default'): number | 'default' {
+  return usd === 'default' ? 'default' : Math.round(usd * 100) * 10_000 + 0;
+}
+
+/**
+ * An allowed decision for `entry`: its role, its limits in bytes and, as written (absent when the entry has none),
+ * (spec §13.13) its `publish` key and *(halugraph AI, spec §13.17)* its `ai_daily_usd` in micro-USD — a budget, never
+ * one of the limits that go to wsd.
+ */
 function allowedBy(entry: AclEntry, config: Pick<CloudConfig, 'limits'>): AclDecision {
-  const d: AclDecision = { allowed: true, role: entry.role, limits: effectiveLimits(config, entry.overrides) };
-  return entry.publish === undefined ? d : { ...d, publish: entry.publish };
+  return {
+    allowed: true,
+    role: entry.role,
+    limits: effectiveLimits(config, entry.overrides),
+    ...(entry.publish === undefined ? {} : { publish: entry.publish }),
+    ...(entry.aiDailyUsd === undefined ? {} : { aiDailyMicroUsd: aiDailyMicroUsdOf(entry.aiDailyUsd) }),
+  };
 }
 
 /** `config.limits` with the ACL's overrides, in bytes. */
@@ -544,7 +586,8 @@ export interface StandingRevocation {
  * The entry that decides `identity` (as `decideAcl` finds it: a password user's entry by login; a GitHub user's entry
  * by id, else by login), as a SHA-256 of what it says — login (lower case), id, password hash, role, limits and
  * *(spec §13.13)* `publish` when written (an entry without it hashes as before the key existed); never its comments,
- * spacing or key order — or `'none'` when there is none. A `users revoke` stands until this changes, so
+ * spacing or key order, and *(halugraph AI, spec §13.3)* never `ai_daily_usd` (a budget, not access: adding or
+ * changing it never lifts a revoke) — or `'none'` when there is none. A `users revoke` stands until this changes, so
  * an edit of anyone else's entry (another user's `acl passwd`) never lifts it (spec §13.3).
  */
 export function aclEntryFingerprint(acl: Acl, identity: GithubIdentity): string {
@@ -563,6 +606,7 @@ export function aclEntryFingerprint(acl: Acl, identity: GithubIdentity): string 
   // (spec §13.13) appended only when written: an entry without it keeps the fingerprint of the releases before it, so
   // an upgrade never lifts a standing revoke
   if (entry.publish !== undefined) canonical.push(['publish', entry.publish]);
+  // (halugraph AI, spec §13.3) entry.aiDailyUsd is never part of it: a budget, not access
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
