@@ -1,8 +1,10 @@
 /**
  * Opt-in: wsd's containers on the real Docker Engine (spec §13.11, HALUGRAPH_TEST_DOCKER=1; ornio only, run by the
- * operator with the owner's approval, as a member of the docker group — the network checks of the probe also need
- * wsd's firewall, i.e. root). Needs the image halugraph-workspace:<version> (HALUGRAPH_TEST_IMAGE_VERSION).
- * Everything is labelled org.halugraph.test=<run id>, uses uids from uid_base + 900000, and is removed afterwards.
+ * operator with the owner's approval, as a member of the docker group — the probe needs root: its network checks need
+ * wsd's firewall, and its network limits `tc` on its bridge and `nsenter --net=<SandboxKey>` into its target container).
+ * Needs the image halugraph-workspace:<version> (HALUGRAPH_TEST_IMAGE_VERSION). Docker's SandboxKey meets the shape the
+ * shaper accepts here (spec §13.4 Network speed). Everything is labelled org.halugraph.test=<run id>, uses uids from
+ * uid_base + 900000, and is removed afterwards.
  */
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -11,6 +13,8 @@ import type { CloudConfig } from '../contracts';
 import { probeWorkspace, runcVersionOk, versionAtLeast } from '../doctor';
 import { allocateSubnet, jobContainerSpec, jobsNetworkSpec, LABEL_TEST, workspaceContainerSpec, workspaceNetworkSpec, type ContainerSpec, type DockerClient } from './docker';
 import { groupFile, passwdFile } from './passwd';
+import { execRunner } from './runner';
+import { SANDBOX_KEY_RE } from './shaping';
 import { newRunId, realDocker, realSkipReason, removeLabelled, runToEnd, testImageVersion, testSeq } from './testReal';
 
 const reason = realSkipReason('HALUGRAPH_TEST_DOCKER');
@@ -128,14 +132,44 @@ describe.skipIf(reason !== null)(`wsd on the real Docker Engine${reason ? ` — 
     expect(JSON.stringify(r.inspect)).not.toContain(marker);
   });
 
-  it.skipIf(process.getuid?.() !== 0)('the probe workspace: isolated from the host, the LAN and other workspaces; no capabilities (root: needs the firewall)', async () => {
+  it('a running workspace container has a network namespace of its own: Docker\'s SandboxKey has the shape the shaper accepts; once stopped, the key is "" (spec §13.4 Network speed)', async () => {
+    const { seq, spec } = await workspace(6, ['sleep', '120']);
+    const id = await docker.createContainer(`hlg-ws-${seq}`, spec);
+    try {
+      await docker.startContainer(id);
+      const running = await docker.inspectContainer(id);
+      const key = running?.NetworkSettings?.SandboxKey;
+      console.log(`docker.real: SandboxKey of a running workspace container: ${JSON.stringify(key)}`);
+      expect(running?.State.Running).toBe(true);
+      // the only place the shaper's first guard (D2) meets the real Engine without root
+      expect(typeof key === 'string' && SANDBOX_KEY_RE.test(key), `SandboxKey ${JSON.stringify(key)}`).toBe(true);
+      await docker.stopContainer(id, 2);
+      const stopped = await docker.inspectContainer(id);
+      const after = stopped?.NetworkSettings?.SandboxKey;
+      console.log(`docker.real: SandboxKey of the same container, stopped: ${JSON.stringify(after)}`);
+      expect(stopped?.State.Running).toBe(false);
+      // records what was only believed (an empty key once stopped): the product never reads a key of a container that
+      // is not running, so another answer here is a fact to write down, not a hole
+      expect(after, `SandboxKey once stopped: ${JSON.stringify(after)} (while running: ${JSON.stringify(key)})`).toBe('');
+    } finally {
+      await docker.removeContainer(id).catch(() => undefined);
+    }
+  });
+
+  it.skipIf(process.getuid?.() !== 0)('the probe workspace: isolated from the host, the LAN and other workspaces; no capabilities; both network limits installed and read back (root: needs the firewall, tc and nsenter)', async () => {
+    // no `limits` on purpose (a cloud.yaml without them): the probe reads config.limits?. and tests both trees at
+    // 100 / 20 Mbit/s — a probe that read config.limits. would throw here
     const config = {
       version,
       docker: { runtime: 'runc', subnetPool: '10.213.0.0/16', dns: ['1.1.1.1', '9.9.9.9'], slice: 'halugraph-ws.slice', uidBase: UID_BASE, wsdSocket: path.join(dir, 'wsd.sock') },
     } as unknown as CloudConfig;
     const { defaultGatewayFromRoute } = await import('../doctor');
-    const findings = await probeWorkspace(docker, config, { lanGateway: async () => defaultGatewayFromRoute(await fsp.readFile('/proc/net/route', 'utf8')) }, { runDir: path.join(dir, 'probe') });
+    const lanGateway = async () => defaultGatewayFromRoute(await fsp.readFile('/proc/net/route', 'utf8'));
+    // with a runner the probe installs and reads back the downlink on its bridge and the uplink inside its target
+    // container (probe:net-limits): this host's real tc and nsenter against wsd's parser
+    const findings = await probeWorkspace(docker, config, { lanGateway, ...(process.getuid?.() === 0 ? { runner: execRunner() } : {}) }, { runDir: path.join(dir, 'probe') });
     expect(findings.filter((f) => f.status !== 'pass')).toEqual([]);
+    expect(findings.map((f) => f.id)).toContain('probe:net-limits');
     expect(findings.length).toBeGreaterThan(10);
   });
 

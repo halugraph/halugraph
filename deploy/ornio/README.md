@@ -29,7 +29,7 @@ and 8).
 | `systemd/halugraph-wsd.service` | `/etc/systemd/system/` | wsd: root, no network listener, credential `github-app-key` (step 4), no mount-namespace options; its sockets `/run/halugraph-wsd/wsd.sock` (the gateway's) and `/run/halugraph-wsd/admin.sock` (root 0600: `users retire`, `volume …`, `doctor`) |
 | `systemd/halugraph-workspaces.service` | `/etc/systemd/system/` | at shutdown stops every workspace before wsd and Docker |
 | `systemd/halugraph-ws.slice` | `/etc/systemd/system/` | the cgroup of every workspace and job: `MemoryMax=22G`, `MemoryHigh=20G`, `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` |
-| `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` (first asks the target release's own doctor whether it can read `cloud.yaml` and `acl.yaml`) |
+| `release.sh` | run from the copied build | installs a release: checks the pins, asks wsd whether volume maintenance runs (refuses while it does; `--force`), copy, image build (every pin of `deploy/workspace/versions.env` as a `--build-arg`), smoke container, switch, restart, health check; `--rollback` (first asks the target release's own doctor whether it can read `cloud.yaml` and `acl.yaml`; refuses a release that caps the uplink through an IFB while `net_up_mbit` is set) |
 
 `scripts/deploy-blocks.test.ts` (in the repository) checks that `cloud.yaml`, `acl.yaml`, `acl-password.yaml` and the
 Apache vhost equal the spec's blocks, the units carry the spec's values, the password-mode drop-ins leave no GitHub
@@ -38,7 +38,8 @@ marked, and `release.sh` works against stubs. For published sites (spec §13.13)
 vhosts equal the blocks of §13.13 and serve the shipped `publish_domain` (`halugraph.cc`, `*.halugraph.cc`), that every
 ranges vhost lists the same Cloudflare ranges, that the shipped `cloud.yaml` parses with publishing on (and with the
 access it names), what this runbook says about publishing, and that `release.sh --rollback` refuses a release whose
-doctor cannot read the configuration or the ACL.
+doctor cannot read the configuration or the ACL. For the network caps (spec §13.4) it checks the modules lines against
+wsd's own list, the uplink steps below and the rollback's refusal of a release that caps the uplink through an IFB.
 
 **A demo without GitHub?** Sign-in with passwords (`auth: password`) needs no GitHub App, no GitHub account and no
 GitHub credential: follow the steps below with the changes of "Demo setup without GitHub (`auth: password`)" at the
@@ -66,7 +67,9 @@ getent passwd halugraph || echo 'no user halugraph yet'
 command -v node && node --version                                      # /usr/bin/node must be Node >= 22
 git --version; e2fsck -V 2>&1 | head -1; losetup --version; iptables --version
 tc -V                                                                  # iproute2: wsd caps each workspace's network with tc
-for m in sch_htb sch_fq_codel sch_ingress cls_u32 act_mirred ifb; do modprobe -n -q $m && echo "$m ok" || echo "$m MISSING"; done
+for m in sch_htb sch_fq_codel cls_u32; do modprobe -n -q $m && echo "$m ok" || echo "$m MISSING"; done
+nsenter --version                                                      # util-linux: the uplink cap runs tc inside each workspace's network namespace
+sysctl net.ipv4.conf.all.accept_source_route                           # = 0: no source-routed packet past the uplink cap
 getent ahostsv4 fg.nilware.io tkd.nilware.io                           # the blocked names, through the host's resolver
 apache2 -v; apache2ctl -M 2>/dev/null | grep -E 'ssl|proxy|headers'
 ls /etc/apache2/sites-enabled/
@@ -109,10 +112,10 @@ Expected (spec §13.4): Engine ≥ 25 (API ≥ 1.44); runc ≥ 1.2.8, 1.3.3 or 1
 MemoryLimit / SwapLimit / PidsLimit / CPUCfsQuota all `true` (otherwise limits are silently ignored — stop here);
 AppArmor enabled; `runc` in the runtimes (on Jetson the default is often `nvidia` — halugraph always names `runc`);
 nothing in `/etc/passwd` or `/etc/subuid` between 2000000 and 2999999; Apache 2.4.58 with ssl, proxy, proxy_http,
-headers available; every module of the `for` line `ok` (the network caps of spec §13.4: HTB, fq_codel, the ingress
-qdisc, the u32 classifier, mirred and IFB — without them a workspace with a network limit does not start; a tegra
-kernel without `ifb` or `sch_ingress` needs a kernel or module package that has it) and the blocked names resolving
-(`getent` asks the host's resolver; wsd also asks `docker.dns`, 1.1.1.1 and 9.9.9.9, as the workspaces do). Write down the other containers
+headers available; every module of the `for` line `ok` (the network caps of spec §13.4: HTB, fq_codel and the u32
+classifier — without them a workspace with a network limit does not start; a kernel without one needs a kernel or
+module package that has it), `nsenter` printing its util-linux version, `accept_source_route = 0`, and the blocked
+names resolving (`getent` asks the host's resolver; wsd also asks `docker.dns`, 1.1.1.1 and 9.9.9.9, as the workspaces do). Write down the other containers
 (a `live-restore` change affects them) and whether the host is behind NAT (then its public address goes into
 `firewall.extra_blocked`).
 
@@ -283,8 +286,9 @@ The admin's numeric GitHub id for `acl.yaml` (no login needed): `curl -fsS https
 `cloud.yaml`. `firewall.extra_blocked_hosts` names hosts the workspaces must not reach by DNS name — ornio's
 `fg.nilware.io` (a dynamic address) and `tkd.nilware.io` (the home's own public address): wsd looks them up every 60 s
 and drops their current addresses (spec §13.4). `limits.net_down_mbit` / `net_up_mbit` cap each workspace's network
-(Mbit/s to / from it; ornio: 100 down, no uplink cap — its Tegra kernel has no IFB; a 1000 / 500 line; the editor and previews are not counted); delete the two
-keys for no cap. On an install that already runs, see "Network limits and blocked names on a running install" below.
+(Mbit/s to / from it; ornio: 100 down and 20 up on its 1000 / 500 line; the editor and previews are not counted) —
+`doctor`'s `probe:net-limits` (step 10) installs both on this host first; delete a key for no cap. On an install that
+already runs, see "Network limits and blocked names on a running install" below.
 
 **Docker `live-restore`** (recommended: a dockerd upgrade then does not stop every workspace; spec §13.4). It
 changes how dockerd treats **every** container on the host, so check the other containers from the preflight
@@ -495,8 +499,9 @@ the local address when they restart — the users' own **Restart workspace**, or
 cut short corrupts the user's only copy of their data. So a stop of wsd (a release, `systemctl restart`,
 `systemctl stop`) waits for it: systemd sends SIGTERM to wsd only (`KillMode=mixed`), wsd stops serving, says in the
 journal what it waits for, and exits when the work is done — at most `TimeoutStopSec=6h`, after which systemd kills
-what is left. While it waits, its admin socket still answers `ping` (the maintenance under way and `stopping: true`)
-and refuses everything else. `release.sh` asks wsd first (before it copies anything, and again right before the
+what is left. It also waits for workspace starts in flight (at most 5 min; new starts are answered busy meanwhile), so
+a start is never cut between its two network caps. While it waits, its admin socket still answers `ping` (the
+maintenance under way and `stopping: true`) and refuses everything else. `release.sh` asks wsd first (before it copies anything, and again right before the
 switch) and refuses while maintenance runs, naming it — also while wsd is stopping on its own (after a crash) and
 waits for it, and when wsd does not answer while systemd says it is anything but `inactive` or `failed` (stopping,
 starting, hung). Run it again when that is over, or pass `--force` to restart anyway (the restart then waits for the
@@ -524,12 +529,18 @@ checks both before anything changes: it runs the target release's own
 release's configuration check or its ACL check fails (or is missing), naming the key. `/var/lib/halugraph/sites/` is
 left as it is; setting `publish_domain` again later serves the same sites. *(featured)* `featured.json` and the
 profiles' artist fields are left as they are: an older gateway ignores them, and the apex is a 302 again. A
-`publishing.max_featured` line must be removed first, like `project_templates`.
+`publishing.max_featured` line must be removed first, like `project_templates`. A release from 0.1.0-3f75389 to the
+last one before the container-egress uplink caps the uplink through an IFB device, which ornio's kernel lacks
+(`grep -c hlgup /opt/halugraph/releases/<r>/dist/server/cloud.mjs` prints a non-zero count). `release.sh --rollback`
+refuses one while `net_up_mbit` is set — in `limits` of `/etc/halugraph/cloud.yaml` or in an entry of
+`/etc/halugraph/acl.yaml`; an ACL it cannot read refuses too: remove it first (that wsd would fail every start with an
+uplink cap, and its 60 s round stops each running workspace started with one — `cloud-net-limits-missing`; they start
+again without it).
 
 ```sh
 ls /opt/halugraph/releases
-sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, …
-sudoedit /etc/halugraph/acl.yaml              # only to a release from before publishing: remove every publish: line
+sudoedit /etc/halugraph/cloud.yaml            # only to a release from before a key: remove publish_domain, publishing, …; to an IFB-era release: net_up_mbit
+sudoedit /etc/halugraph/acl.yaml              # only to a release from before publishing: remove every publish: line; to an IFB-era release: every net_up_mbit:
 sudo sh /opt/halugraph/current/deploy/ornio/release.sh --rollback <version>-<sha7>
 ```
 
@@ -760,8 +771,11 @@ sudo iptables -S HLG-IN; sudo iptables -S HLG-FWD; sudo iptables -S HLG-HOSTS
 sudo docker ps --filter label=org.halugraph.workspace --format '{{.Names}} {{.Status}} {{.Image}}'
 sudo docker network ls --filter label=org.halugraph.workspace --format '{{.Name}} {{.Labels}}'   # hlg-net-<n>: its caps as labels
 sudo tc -s qdisc show dev hlg<n>; sudo tc -s class show dev hlg<n>       # a running workspace's downlink: htb 1:, 1:20 at the cap
-sudo tc -s qdisc show dev hlgup<n>; sudo tc -s class show dev hlgup<n>   # its uplink (the IFB)
+sudo nsenter --net="$(sudo docker inspect -f '{{.NetworkSettings.SandboxKey}}' hlg-ws-<n>)" tc -s qdisc show dev eth0   # its uplink: htb 1: on the container's eth0
+sudo nsenter --net="$(sudo docker inspect -f '{{.NetworkSettings.SandboxKey}}' hlg-ws-<n>)" tc -s class show dev eth0
 ```
+
+(`nsenter`, not `docker exec`: the image has no iproute2, and wsd never execs.)
 
 `doctor` exits 0 (all pass) or 2 (warnings only); every finding names its fix. It runs as root: its firewall
 check asks wsd on `/run/halugraph-wsd/admin.sock` (wsd checks the rules against the host addresses it installed
@@ -789,13 +803,18 @@ own uid and a read-only `/usr`. *(spec §13.4)* `blocked-hosts` lists each name 
 the addresses wsd drops and their age (fails when one is not in `HLG-HOSTS`, when `HLG-HOSTS` is out of order or holds
 a rule that is not wsd's, or when `HLG-FWD` does not jump to it first; warns when a lookup failed — the last addresses
 stay blocked —, a name blocks nothing, answers with more than 8 addresses, or doctor's own lookup gives an address
-`HLG-HOSTS` does not drop yet: run doctor again in a minute); `net-modules` checks `tc` and the kernel modules of the
-network caps; `net-limits` checks every running workspace's `hlg<n>` / `hlgup<n>` against its caps (a workspace that
-started before the caps warns: restart it); `probe:net-limits` installs and checks the caps on the probe workspace's
-own bridge — this host's real `tc`, read back by wsd's parser (it warns while no cap is configured). The `tc -s` lines above show the same by hand: `qdisc htb 1: root`,
-`fq_codel 10:` / `20:` and `ingress ffff:` on `hlg<n>`, the class `1:20` at the cap (`rate 100Mbit` / `50Mbit` on
-`hlgup<n>`) with its `Sent … bytes` and `dropped` / `overlimits` counters, `1:10` at `10Gbit` (the host ↔ workspace
-traffic).
+`HLG-HOSTS` does not drop yet: run doctor again in a minute); `net-modules` checks `tc`, the kernel modules and — for
+an uplink cap — `nsenter`, `docker.runtime: runc`, `accept_source_route = 0` and a `docker.dns` off the host's
+loopback, only what the configured caps need (cloud.yaml's `limits`, the ACL's overrides, the running workspaces'
+labels; nothing while no cap is set anywhere); `net-limits` checks every running workspace's `hlg<n>` and its
+container's `eth0` (inside the container's network namespace, after proving it is that workspace's) against its caps
+(a workspace that started before a cap, or at another rate, warns per direction: restart it; an uplink missing within
+30 s of the start warns: run doctor again); `probe:net-limits` installs and checks both trees on the probe workspace —
+its own bridge and its target container's `eth0` — this host's real `tc`, read back by wsd's parser (a direction warns
+while no cap of it is configured). The `tc -s` lines above show the same by hand: `qdisc htb 1: root`, `fq_codel 10:`
+/ `20:` on `hlg<n>` and on `eth0` (no `ingress` or `clsact` qdisc), the class `1:20` at the cap (`rate 100Mbit` on
+`hlg<n>`, `20Mbit` on `eth0`) with its `Sent … bytes` and `dropped` / `overlimits` counters, `1:10` at `10Gbit` (the
+host ↔ workspace traffic).
 
 **Other firewall tools.** wsd keeps its jumps first in `INPUT` and `DOCKER-USER`, Docker's own `-j DOCKER-USER`
 first in `FORWARD` (without it nothing reaches `HLG-FWD`), and the IPv6 drop first in ip6tables `FORWARD` and in
@@ -1033,38 +1052,44 @@ sudo halugraph-cloud sites featured
 ## Network limits and blocked names on a running install
 
 What it does (spec §13.4): every workspace gets at most `net_down_mbit` from the internet and `net_up_mbit` to it
-(ornio: 100 Mbit/s down and no uplink cap — `CONFIG_IFB` is not set in its Tegra kernel — on its 1000 / 500 line), shaped with `tc` on its bridge `hlg<n>` and, for the uplink, an IFB
-device `hlgup<n>`; the traffic between the host and a workspace — the editor, previews, downloads, publishing — is not
+(ornio: 100 Mbit/s down and 20 up on its 1000 / 500 line — the uplink once set, "The uplink cap" below), shaped with
+`tc` on its bridge `hlg<n>` and, for the uplink, on its container's own `eth0` inside the container's network
+namespace; the traffic between the host and a workspace — the editor, previews, downloads, publishing — is not
 counted. And no workspace reaches the current addresses of `firewall.extra_blocked_hosts` (`fg.nilware.io`,
 `tkd.nilware.io`): wsd looks them up every 60 s, follows a dynamic address that moves (one journal line
 `blocked-host-changed` each time), and keeps the last addresses blocked while the lookups fail. **Release first**: a
 release from before these keys refuses them.
 
-Read-only, your own user — every module must say `ok`:
+Read-only, your own user — every module must say `ok`, `nsenter` print its version and `accept_source_route` be 0:
 
 ```sh
 tc -V
-for m in sch_htb sch_fq_codel sch_ingress cls_u32 act_mirred ifb; do modprobe -n -q $m && echo "$m ok" || echo "$m MISSING"; done
+for m in sch_htb sch_fq_codel cls_u32; do modprobe -n -q $m && echo "$m ok" || echo "$m MISSING"; done
+nsenter --version
+sysctl net.ipv4.conf.all.accept_source_route
 getent ahostsv4 fg.nilware.io tkd.nilware.io
 ```
 
 Before any cap is set, a real install and check: `doctor`'s probe workspace installs wsd's `tc` tree on its own bridge
-and reads it back with wsd's parser (the parser's fixture was written from iproute2's code, not captured on ornio — if
-ornio's `tc` prints differently, every capped start would fail and the 60 s check would stop capped workspaces).
-`probe:net-limits` must pass (with no cap configured yet a failure is a warning). **Needs the host owner's approval.**
+and, for the uplink, inside its target container's network namespace, and reads both back with wsd's parser (the
+parser's fixtures were written from iproute2's code, not captured on ornio — if ornio's `tc` / `ip` print differently,
+every capped start would fail and the 60 s check would stop capped workspaces). `probe:net-limits` must pass (a
+direction with no cap configured yet only warns). **Needs the host owner's approval.**
 
 ```sh
 sudo halugraph-cloud doctor
 ```
 
-For spec §13.11's open items, the raw output can be captured into `shaping.test.ts`'s fixture with the net suite from a
-checkout of this release (`HALUGRAPH_TEST_NET=1 HALUGRAPH_TEST_TC_CAPTURE=<file>`, as root; it needs the workspace
-image) — the owner's call, not a step of this install.
+For spec §13.11's open items, the raw output — the bridge's and, through `nsenter`, the container's — can be captured
+into `shaping.test.ts`'s fixture with the net suite from a checkout of this release (`HALUGRAPH_TEST_NET=1
+HALUGRAPH_TEST_TC_CAPTURE=<file>`, as root; it needs the workspace image) — the owner's call, not a step of this
+install.
 
 Then the configuration, and wsd and the gateway restarted (workspaces keep running).
 **Needs the host owner's approval.** In `/etc/halugraph/cloud.yaml` add `extra_blocked_hosts: [fg.nilware.io, tkd.nilware.io]` to `firewall:`
-(keep `extra_blocked`), `net_down_mbit: 100` to `limits:` (not `net_up_mbit`: ornio has no IFB) and `net_down_mbit: 1000, net_up_mbit: 500`
-to `limits_max:` (as in `deploy/ornio/cloud.yaml`); `doctor --no-probe` checks the file before the restart:
+(keep `extra_blocked`), `net_down_mbit: 100, net_up_mbit: 20` to `limits:` and `net_down_mbit: 1000, net_up_mbit: 500`
+to `limits_max:` (as in `deploy/ornio/cloud.yaml`; an install that already runs `net_down_mbit`: "The uplink cap"
+below); `doctor --no-probe` checks the file before the restart:
 
 ```sh
 sudoedit /etc/halugraph/cloud.yaml
@@ -1081,18 +1106,57 @@ HLG-HOSTS` (above its ESTABLISHED return: a connection opened before an address 
 that moved stays blocked 10 min after it was last seen; `1.1.1.1` / `9.9.9.9` and private addresses are never blocked
 (`ignores …` in `blocked-hosts`). A running workspace gets its caps at its **next start** (`net-limits` warns until then): **Restart
 workspace** in the UI, its idle stop, or `sudo halugraph-cloud workspaces stop <login>`; then `sudo tc -s qdisc show dev
-hlg<n>` / `hlgup<n>` as in step 10. An ACL entry may give one user other caps (`net_down_mbit` / `net_up_mbit`, within
-`limits_max`), also at that user's next start.
+hlg<n>` and the `nsenter` lines of step 10. An ACL entry may give one user other caps (`net_down_mbit` / `net_up_mbit`,
+within `limits_max`), also at that user's next start.
+
+**The uplink cap** (from this release on). wsd caps the uplink on each workspace container's own `eth0`, inside the
+container's network namespace, so ornio can run `net_up_mbit: 20` (the owner's 100 down / 20 up) although its kernel
+has no IFB. **Release first.** Read-only, as your own user: the `for` line, `nsenter --version` and the `sysctl` line
+above. Then the probe (it must pass for both trees), the edit (add `net_up_mbit: 20` to `limits:`, as in
+`deploy/ornio/cloud.yaml`), the check of the file, both units restarted, a test start of your own workspace (stop it,
+then open it in the browser), the journal (it must print nothing: it looks for failures only, not for the restart's own
+`wsd: stopping: …` lines), `doctor` again (`net-limits` passes for your workspace; the others warn "without its uplink
+limit" until they restart) and the class by hand (`rate 20Mbit`).
+**Needs the host owner's approval.**
+
+```sh
+sudo halugraph-cloud doctor                      # net-modules passes; probe:net-limits passes for both trees
+sudoedit /etc/halugraph/cloud.yaml               # limits: add net_up_mbit: 20 (as in deploy/ornio/cloud.yaml)
+sudo halugraph-cloud doctor --no-probe           # the file parses; net-modules checks nsenter, source routing, docker.dns
+sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
+sudo halugraph-cloud workspaces stop <your login>                       # then open your workspace in the browser
+sudo journalctl -u halugraph-wsd --since -5min | grep -E 'cloud-net-limits-missing|network limits of workspace|without its network limits|could not be inspected|not listed yet|limits (check|round) failed|still under way'   # expect nothing
+sudo halugraph-cloud doctor --no-probe           # net-limits passes for your workspace; the others warn "without its uplink limit"
+sudo nsenter --net="$(sudo docker inspect -f '{{.NetworkSettings.SandboxKey}}' hlg-ws-<n>)" tc -s class show dev eth0   # class 1:20 rate 20Mbit
+```
+
+Restart both: the gateway sends the new cap, and wsd refuses a start without it only once it has read the file; wsd's
+restart lets starts in flight finish (≤ 5 min). A running workspace gets the cap at its next start (Restart
+workspace, its idle stop, or `sudo halugraph-cloud workspaces stop <login>`);
+`sudo halugraph-cloud workspaces stop --outdated --grace 10m` restarts those still on the previous release's image with
+both at once (the owner's call).
+
+**Undo** (if the test start fails or users report trouble): remove `net_up_mbit` from `limits:` (and every
+`net_up_mbit:` from `/etc/halugraph/acl.yaml`), check the file, restart both. Workspaces started with the cap keep it
+until their next start (lifting it by hand is pointless: wsd's round puts the tree back while the network is labelled
+with it). **Needs the host owner's approval.**
+
+```sh
+sudoedit /etc/halugraph/cloud.yaml               # remove net_up_mbit from limits (and every net_up_mbit: from /etc/halugraph/acl.yaml)
+sudo halugraph-cloud doctor --no-probe
+sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
+```
 
 **Rollback** to a release without these keys: remove `extra_blocked_hosts` and the four `net_*_mbit` keys from
 `cloud.yaml` and every `net_*_mbit` line from `acl.yaml` first (the older gateway and wsd refuse them;
 `release.sh --rollback` checks it). The older wsd rebuilds `HLG-FWD` without the jump; `sudo iptables -F HLG-HOSTS &&
-sudo iptables -X HLG-HOSTS` removes the chain. A capped workspace that keeps running keeps its caps and its IFB
-`hlgup<n>` until it stops (the older wsd does not know them): remove the IFB only **after that workspace stopped**
-(`sudo ip link del hlgup<n>`) — deleted under a running workspace, the bridge's ingress redirect points nowhere and the
-kernel drops everything the workspace sends, the gateway's replies included; to lift the caps of a running workspace
-instead, `sudo tc qdisc del dev hlg<n> ingress` (the redirect) and `sudo tc qdisc del dev hlg<n> root` first, then the
-IFB.
+sudo iptables -X HLG-HOSTS` removes the chain. A capped workspace that keeps running keeps its caps until it stops
+(the older wsd does not know them). To a release that caps the uplink through an IFB (step 7) remove `net_up_mbit`
+first — `release.sh --rollback` refuses until you do. To lift a running workspace's caps by hand:
+`sudo tc qdisc del dev hlg<n> root` (downlink) and
+`sudo nsenter --net="$(sudo docker inspect -f '{{.NetworkSettings.SandboxKey}}' hlg-ws-<n>)" tc qdisc del dev eth0 root`
+(uplink) — wsd's 60 s round puts them back while the workspace's network is labelled with them, so restart the
+workspace without the cap instead.
 
 ## Project archives on a running install
 

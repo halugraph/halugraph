@@ -29,10 +29,13 @@ import {
   tlsPeerProbe,
   treeBytesNoFollow,
   listDirNoFollow,
+  netCapsNeeded,
   uidRangeProblems,
   versionAtLeast,
   type DoctorDeps,
   type FileInfo,
+  type Finding,
+  type NetCapsNeeded,
 } from './doctor';
 import { jsonLd, NOINDEX, OG_WARN_BYTES, PREVIEW_ROBOTS_TXT, robotsTxt, shareTags, SITE_TITLE, sitemapXml } from './gateway/site';
 import { checkedFeaturedText, featuredTextProblem } from './gateway/featuredFile';
@@ -42,12 +45,12 @@ import { readDownloads, type DownloadsResult } from './gateway/downloads';
 import { REALISTIC_PACKAGE_SIZES, testReleaseKey, writeTestDownloads } from './gateway/downloadsTestKit';
 import { startFakeDocker, type FakeDocker } from './testing/fakeDocker';
 import type { WsdCore } from './wsd/core';
-import { createDockerClient, workspaceNetworkSpec } from './wsd/docker';
+import { createDockerClient, LABEL_SEQ, LABEL_WORKSPACE, workspaceNetworkSpec } from './wsd/docker';
 import { adminSocketPath } from './wsd/protocol';
-import { recordingRunner } from './wsd/runner';
-import { createShaper, type ShapingTarget } from './wsd/shaping';
+import { recordingRunner, type CommandResult } from './wsd/runner';
+import { createShaper, NET_MODULES, uplinkNetnsOf, type ShapingTarget } from './wsd/shaping';
 import { startWsd } from './wsd/server';
-import { fakeTc } from './wsd/testHost';
+import { dockerSandboxes, FAKE_NIC_QDISC, fakeTc } from './wsd/testHost';
 
 const LINUX = process.platform === 'linux';
 const d = LINUX ? describe : describe.skip;
@@ -216,6 +219,25 @@ describe('doctor rules (spec §13.4, §13.9)', () => {
     expect(exitCodeOf([{ id: 'a', status: 'warn', title: '' }])).toBe(2);
     expect(exitCodeOf([{ id: 'a', status: 'warn', title: '' }, { id: 'b', status: 'fail', title: '' }])).toBe(1);
   });
+
+  it("(spec §13.4) netCapsNeeded: a direction is capped by cloud.yaml's limits, any ACL override or a running workspace network's labels — never by limits_max", () => {
+    const net = (o: Partial<ShapingTarget>): ShapingTarget => ({ seq: 7, bridge: 'hlg7', hostAddress: '10.213.0.113', ...o });
+    expect(netCapsNeeded({ limits: { netDownMbit: 100 }, aclEntries: [], networks: [] })).toEqual({ down: true, up: false });
+    expect(netCapsNeeded({ limits: { netUpMbit: 20 }, aclEntries: [], networks: [] })).toEqual({ down: false, up: true });
+    expect(netCapsNeeded({ limits: { netDownMbit: 100, netUpMbit: 20 }, aclEntries: null, networks: null })).toEqual({ down: true, up: true });
+    // an ACL override alone (newly: before, ACL-only caps were missed)
+    expect(netCapsNeeded({ limits: {}, aclEntries: [{ login: 'alice', kind: 'github', id: 5, netUpMbit: 20 }, { login: 'bob', kind: 'github' }], networks: [] })).toEqual({ down: false, up: true });
+    expect(netCapsNeeded({ limits: {}, aclEntries: [{ login: 'carol', kind: 'password', netDownMbit: 30 }], networks: [] })).toEqual({ down: true, up: false });
+    // a running workspace network labelled with a cap (started while one was configured)
+    expect(netCapsNeeded({ limits: {}, aclEntries: [], networks: [net({}), net({ seq: 8, bridge: 'hlg8', upMbit: 20 })] })).toEqual({ down: false, up: true });
+    expect(netCapsNeeded({ limits: {}, aclEntries: [], networks: [net({ downMbit: 100 })] })).toEqual({ down: true, up: false });
+    // limits_max alone is never a cap (parseCloudConfig always fills it: 1000 / 500)
+    const onlyMax = { limits: {}, limitsMax: { netDownMbit: 1000, netUpMbit: 500 }, aclEntries: [{ login: 'alice', kind: 'github' as const }], networks: [net({})] };
+    expect(netCapsNeeded(onlyMax)).toEqual({ down: false, up: false });
+    // an ACL that failed its check (null) contributes nothing (the acl finding fails already); a config without limits
+    expect(netCapsNeeded({ limits: {}, aclEntries: null, networks: null })).toEqual({ down: false, up: false });
+    expect(netCapsNeeded({ aclEntries: null, networks: [net({})] })).toEqual({ down: false, up: false });
+  });
 });
 
 d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))', () => {
@@ -235,7 +257,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     store: { images: '/var/lib/halugraph-store/images', mounts: '/srv/halugraph/mnt', preallocate: true, budgetGb: 600, overcommit: 2, hostMinFreeGb: 100 },
     firewall: { extraBlocked: [] },
     capacity: { maxRunningWorkspaces: 6, maxCommittedMemoryGb: 36, minMemAvailableGb: 3, maxConcurrentJobs: 2 },
-    limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8 },
+    // as loadConfig gives it: limits_max always has the network defaults (1000 / 500), which are no cap (spec §13.9)
+    limitsMax: { quotaGb: 200, cpus: 8, memoryGb: 12, pids: 8192, maxProjects: 100, maxRunningProjects: 8, netDownMbit: 1000, netUpMbit: 500 },
   } as unknown as CloudConfig;
 
   const cert = async (names: string[], days: number) => {
@@ -269,7 +292,9 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
   function deps(
     over: Partial<DoctorDeps> & { files?: Record<string, FileInfo | null>; texts?: Record<string, string | null>; bytes?: Record<string, Uint8Array | null>; responses?: Record<string, () => Response> } = {},
   ): DoctorDeps {
-    const tcHost = fakeTc({ bridges: /^hlg[0-9]+$/ });
+    // tc / ip / nsenter: a host whose bridges Docker made (the probe's) and whose namespaces are the fake Engine's
+    // running containers (dockerSandboxes), so the probe's network limits install and check both trees
+    const tcHost = fakeTc({ bridges: /^hlg[0-9]+$/, sandboxes: dockerSandboxes(fake) });
     const okFile: FileInfo = { uid: 0, mode: 0o100400, size: 10, isFile: true };
     const rootDir: FileInfo = { uid: 0, mode: 0o40700, size: 4096, isFile: false, isDir: true };
     const shared = (size: number): FileInfo => ({ uid: 0, mode: 0o100644, size, isFile: true });
@@ -299,6 +324,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       '/etc/updatedb.conf': 'PRUNE_BIND_MOUNTS="yes"\nPRUNEPATHS="/tmp /var/spool /media /srv/halugraph/mnt"\n',
       [`${OG}/source`]: 'shot\n',
       [`${OG}/shot.json`]: '{"scale":1,"fonts":[{"family":"DejaVu Sans","glyphs":72}],"png":{"width":1200,"height":630}}\n',
+      // (spec §13.4) the kernel's default: the host forwards no source-routed packet
+      '/proc/sys/net/ipv4/conf/all/accept_source_route': '0\n',
       ...certs,
       ...over.texts,
     };
@@ -323,8 +350,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       readText: async (f) => (f in texts ? texts[f] : null),
       statfs: async () => ({ bavail: (500 * GIB) / 4096, bsize: 4096 }),
       docker: () => createDockerClient(fake.socketPath),
-      // tc / ip: a host whose bridges Docker made (the probe's), so the probe's network limits install and check
-      runner: recordingRunner((f, a) => (f === 'systemctl' ? { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' } : f === 'tc' || f === 'ip' ? tcHost.runner.run(f, a) : undefined)),
+      runner: recordingRunner((f, a) => (f === 'systemctl' ? { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' } : f === 'tc' || f === 'ip' || f === 'nsenter' ? tcHost.runner.run(f, a) : undefined)),
+      netnsIdentity: tcHost.identity,
       fetch: (async (url: string | URL) => {
         const u = String(url);
         const r =
@@ -373,7 +400,8 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     const bad = r.findings.filter((f) => f.status === 'fail' || f.status === 'warn');
     expect(bad, JSON.stringify(bad)).toEqual([]);
     expect(r.exitCode).toBe(0);
-    expect(r.findings.find((f) => f.id === 'probe:net-limits')?.status).toBe('pass');
+    // (spec §13.4) both trees on the probe workspace: its bridge, and its target container's eth0 inside its namespace
+    expect(r.findings.find((f) => f.id === 'probe:net-limits')).toMatchObject({ status: 'pass', detail: expect.stringMatching(/^downlink: installed and checked on hlg9\d{5} at 100 Mbit\/s; uplink: installed and checked on eth0 of hlg-ws-9\d{5} at 20 Mbit\/s/) });
     expect(r.findings.map((f) => f.id)).toEqual(
       expect.arrayContaining(['config', 'acl', 'cred:github-app-key', 'secrets', 'github-app', 'github-oauth', 'docker-version', 'runc', 'cgroups', 'apparmor', 'runtime', 'live-restore', 'uids', 'slice', 'firewall', 'maintenance', 'store', 'mounts', 'updatedb', 'memory', 'tls-public', 'tls-preview', 'aop', 'og-file', 'e2e-health', 'e2e-cache', 'e2e-preview', 'e2e-public', 'e2e-og', 'downloads', 'probe:CapEff is 0']),
     );
@@ -439,44 +467,89 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       { name: 'fg.nilware.io', addresses: ['194.154.32.138'], status: 'ok', resolvedAt: new Date(T0).toISOString(), checkedAt: new Date(T0).toISOString() },
       { name: 'tkd.nilware.io', addresses: ['2.86.135.216'], status: 'ok', resolvedAt: new Date(NOW - 30_000).toISOString(), checkedAt: new Date(NOW - 30_000).toISOString() },
     ];
-    const TARGET: ShapingTarget = { seq: 7, bridge: 'hlg7', ifb: 'hlgup7', hostAddress: '10.213.0.113', downMbit: 100, upMbit: 50 };
-    const withNet = (over: Partial<CloudConfig> = {}) =>
-      ({ ...config, firewall: { extraBlocked: [], extraBlockedHosts: ['fg.nilware.io', 'tkd.nilware.io'] }, limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50, netDownMbit: 100, netUpMbit: 50 }, ...over }) as CloudConfig;
+    /** cloud.yaml's `limits` without a network cap. */
+    const LIMITS = { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 };
+    const SOURCE_ROUTE = '/proc/sys/net/ipv4/conf/all/accept_source_route';
+    /** cloud.yaml with the blocked names, `caps` in `limits` (default: down 100, up 50) and `over`. */
+    const withNet = (over: Partial<CloudConfig> = {}, caps: { netDownMbit?: number; netUpMbit?: number } = { netDownMbit: 100, netUpMbit: 50 }) =>
+      ({ ...config, firewall: { extraBlocked: [], extraBlockedHosts: ['fg.nilware.io', 'tkd.nilware.io'] }, limits: { ...LIMITS, ...caps }, ...over }) as CloudConfig;
+    type HostRunner = ReturnType<typeof recordingRunner> & { tc: ReturnType<typeof fakeTc> };
     /**
-     * A host: systemctl, modprobe answered here; `iptables -S HLG-FWD` (the jump first unless `noJump` / `jumpLate`) and
-     * `-S HLG-HOSTS` (a drop for each of `listed` but `notDropped`, `hostsBefore` above them, then RETURN); tc / ip by a
-     * fake tc host with hlg7 installed.
+     * A host: systemctl and modprobe answered here (and `nsenter --version` when `nsenter` is given); `iptables -S
+     * HLG-FWD` (the jump first unless `noJump` / `jumpLate`) and `-S HLG-HOSTS` (a drop for each of `listed` but
+     * `notDropped`, `hostsBefore` above them, then RETURN); tc / ip / nsenter by a fake host (`.tc`) linked to the fake
+     * Engine (its running containers' network namespaces); any other program exits 255.
      */
-    const host = async (o: { missingModules?: string[]; notDropped?: string[]; noJump?: boolean; jumpLate?: boolean; listed?: string[]; hostsBefore?: string[]; drift?: (h: ReturnType<typeof fakeTc>) => void } = {}) => {
-      const h = fakeTc();
-      h.addBridge('hlg7');
-      expect(await createShaper({ runner: h.runner }).install(TARGET)).toEqual([]);
-      o.drift?.(h);
+    const host = async (o: { missingModules?: string[]; notDropped?: string[]; noJump?: boolean; jumpLate?: boolean; listed?: string[]; hostsBefore?: string[]; nsenter?: CommandResult } = {}): Promise<HostRunner> => {
+      const h = fakeTc({ bridges: /^hlg[0-9]+$/, sandboxes: dockerSandboxes(fake) });
       const listed = (o.listed ?? ['2.86.135.216', '194.154.32.138']).filter((x) => !(o.notDropped ?? []).includes(x));
       const text = (lines: string[]) => ({ code: 0, stdout: lines.join('\n') + '\n', stderr: '' });
-      return recordingRunner((f, a) => {
+      const runner = recordingRunner((f, a) => {
         if (f === 'systemctl') return { code: 0, stdout: 'LoadState=loaded\nMemoryMax=23622320128\nTasksMax=16384\n', stderr: '' };
         if (f === 'modprobe') return { code: (o.missingModules ?? []).includes(a[2]) ? 1 : 0, stdout: '', stderr: '' };
         const jump = '-A HLG-FWD -j HLG-HOSTS';
         if (f === 'iptables' && a.join(' ') === '-w 5 -S HLG-FWD') return text(['-N HLG-FWD', ...(o.noJump || o.jumpLate ? [] : [jump]), '-A HLG-FWD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN', ...(o.jumpLate ? [jump] : []), '-A HLG-FWD -j RETURN']);
         if (f === 'iptables' && a.join(' ') === '-w 5 -S HLG-HOSTS') return text(['-N HLG-HOSTS', ...(o.hostsBefore ?? []), ...listed.map((x) => `-A HLG-HOSTS -d ${x}/32 -j DROP`), '-A HLG-HOSTS -j RETURN']);
-        if (f === 'tc' && a[0] === '-V') return { code: 0, stdout: 'tc utility, iproute2-6.1.0, libbpf 1.3.0\n', stderr: '' };
-        if (f === 'tc' || f === 'ip') return h.runner.run(f, a);
-        return undefined;
+        if (f === 'nsenter' && a.join(' ') === '--version' && o.nsenter) return o.nsenter;
+        if (f === 'tc' || f === 'ip' || f === 'nsenter') return h.runner.run(f, a);
+        return { code: 255, stdout: '', stderr: `test host: no ${f} here` };
       });
+      return Object.assign(runner, { tc: h });
     };
-    const capped = () => createDockerClient(fake.socketPath).createNetwork(workspaceNetworkSpec({ seq: 7, user: 1001, subnet: '10.213.0.112/28', netDownMbit: 100, netUpMbit: 50 }));
-    const run = async (d: Partial<DoctorDeps>) => {
-      const r = await doctor(deps({ loadConfig: async () => withNet(), firewallCheck: async () => ({ ok: true, missing: [], blockedHosts: ROWS }), ...d }), { configPath: '/x', probe: false });
-      return Object.fromEntries(r.findings.map((f) => [f.id, f]));
+    const docker = () => createDockerClient(fake.socketPath);
+    /**
+     * Workspace `seq` (7…15; user 994 + seq: workspace 7 is user 1001's) as wsd leaves it: its network `hlg-net-<seq>` labelled with `caps` (default
+     * down 100, up 50), its container `hlg-ws-<seq>` running (unless `start: false`), and the trees wsd installs — the
+     * bridge's, and the uplink inside the container's namespace unless `up: false` — through the host's linked fake tc
+     * (its own runner: the host runner records doctor's commands only).
+     */
+    const workspace = async (r: HostRunner, o: { seq?: number; caps?: { netDownMbit?: number; netUpMbit?: number }; start?: boolean; up?: boolean } = {}) => {
+      const seq = o.seq ?? 7;
+      const user = 994 + seq;
+      const subnet = `10.213.0.${seq * 16}/28`;
+      const caps = o.caps ?? { netDownMbit: 100, netUpMbit: 50 };
+      await docker().createNetwork(workspaceNetworkSpec({ seq, user, subnet, ...caps }));
+      const t: ShapingTarget = { seq, bridge: `hlg${seq}`, hostAddress: `10.213.0.${seq * 16 + 1}`, ...(caps.netDownMbit !== undefined ? { downMbit: caps.netDownMbit } : {}), ...(caps.netUpMbit !== undefined ? { upMbit: caps.netUpMbit } : {}) };
+      const shaper = createShaper({ runner: r.tc.runner, netnsIdentity: r.tc.identity });
+      if (t.downMbit !== undefined || t.upMbit !== undefined) expect(await shaper.installDown(t)).toEqual([]);
+      if (o.start === false) return { id: '', ino: 0n, key: '', startedAt: NaN };
+      const id = await docker().createContainer(`hlg-ws-${seq}`, { Image: 'halugraph-workspace:0.7.0', Labels: { [LABEL_WORKSPACE]: String(user), [LABEL_SEQ]: String(seq) }, HostConfig: { NetworkMode: `hlg-net-${seq}` } } as never);
+      await docker().startContainer(id);
+      if (t.upMbit !== undefined && o.up !== false) {
+        const u = uplinkNetnsOf((await docker().inspectContainer(id))!, { seq, user, subnet });
+        if (!u.ok) throw new Error(u.problem);
+        expect(await shaper.installUp(t, u.ns)).toEqual([]);
+      }
+      const c = fake.containers.get(id)!;
+      return { id, ino: c.netnsIno!, key: fake.sandboxKeyOf(c), startedAt: Date.parse(c.startedAt) };
     };
+    /** The files doctor read (`readText`) in the last run. */
+    const reads: string[] = [];
+    const report = async (d: Partial<DoctorDeps> & { texts?: Record<string, string | null> } = {}) => {
+      reads.length = 0;
+      const tc = (d.runner as Partial<HostRunner> | undefined)?.tc;
+      const base = deps({ loadConfig: async () => withNet(), firewallCheck: async () => ({ ok: true, missing: [], blockedHosts: ROWS }), ...(tc ? { netnsIdentity: tc.identity } : {}), ...d });
+      return doctor({ ...base, readText: async (f) => (reads.push(f), base.readText(f)) }, { configPath: '/x', probe: false });
+    };
+    const run = async (d: Parameters<typeof report>[0] = {}) => Object.fromEntries((await report(d)).findings.map((f) => [f.id, f]));
+    /** doctor's own commands that enter a namespace (not `nsenter --version`). */
+    const entered = (r: HostRunner) => r.calls.filter((c) => c.file === 'nsenter' && c.args[0] !== '--version');
 
-    it('all in place: each name with its addresses and age; the modules; each running workspace bridge against its caps', async () => {
-      await capped();
-      const by = await run({ runner: await host() });
+    it("all in place: each name with its addresses and age; the modules; each running workspace's bridge, and its container's eth0 inside its namespace, against its caps", async () => {
+      const runner = await host();
+      const w = await workspace(runner);
+      const r = await report({ runner });
+      const by = Object.fromEntries(r.findings.map((f) => [f.id, f]));
       expect(by['blocked-hosts']).toMatchObject({ status: 'pass', detail: 'fg.nilware.io → 194.154.32.138 (resolved 2 min ago); tkd.nilware.io → 2.86.135.216 (resolved 30 s ago)' });
-      expect(by['net-modules']).toMatchObject({ status: 'pass', detail: 'sch_htb, sch_fq_codel, sch_ingress, cls_u32, act_mirred, ifb' });
+      expect(by['net-modules']).toMatchObject({ status: 'pass', detail: 'sch_htb, sch_fq_codel, cls_u32; nsenter from util-linux 2.39.3' });
       expect(by['net-limits']).toMatchObject({ status: 'pass', detail: 'hlg7: down 100 Mbit/s, up 50 Mbit/s' });
+      expect(r.facts.netLimits).toEqual([{ seq: 7, downMbit: 100, upMbit: 50, uplink: 'checked' }]);
+      // the uplink was read inside the container's namespace (Docker's SandboxKey of the container running now), after the proof
+      expect(runner.lines()).toEqual(expect.arrayContaining([`nsenter --net=${w.key} ip -j addr show`, 'ip -j link show master hlg7', `nsenter --net=${w.key} tc qdisc show dev eth0`]));
+      const lines = runner.lines();
+      expect(lines.indexOf(`nsenter --net=${w.key} ip -j addr show`)).toBeLessThan(lines.indexOf(`nsenter --net=${w.key} tc qdisc show dev eth0`));
+      // the host's own interface is never touched
+      expect(runner.tc.qdiscShow('eth0')).toBe(FAKE_NIC_QDISC);
     });
 
     it('fails when an address is not dropped in HLG-FWD, when HLG-FWD does not jump to HLG-HOSTS first, when HLG-HOSTS is out of order, or when wsd does not block a configured name', async () => {
@@ -535,24 +608,177 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
       expect(same['blocked-hosts'].status).toBe('pass');
     });
 
-    it('a module the caps need is missing: fail naming it; a bridge that drifted from its caps: fail naming the drift; one without caps although they are configured: warn', async () => {
-      await capped();
-      const mods = await run({ runner: await host({ missingModules: ['ifb', 'act_mirred'] }) });
-      expect(mods['net-modules']).toMatchObject({ status: 'fail', detail: 'missing: act_mirred, ifb (modprobe -n)', fix: expect.stringMatching(/linux-modules-extra.*CONFIG_NET_SCH_INGRESS/) });
-      const drift = await run({ runner: await host({ drift: (h) => h.devs.get('hlg7')!.classes.delete('1:20') }) });
-      expect(drift['net-limits']).toMatchObject({ status: 'fail', detail: 'hlg7 (downlink): class 1:20 (the limit) is missing', fix: expect.stringMatching(/tc -s qdisc show dev hlg<n>/) });
-      await createDockerClient(fake.socketPath).createNetwork(workspaceNetworkSpec({ seq: 8, user: 1002, subnet: '10.213.0.128/28' }));
-      const old = await run({ runner: await host() });
-      expect(old['net-limits']).toMatchObject({ status: 'warn', detail: expect.stringMatching(/workspace 8 runs without network limits/) });
+    it("(spec §13.4) the real checkAcl names each entry's network cap overrides (net-modules counts them); an entry without one has no such key", async () => {
+      const file = path.join(dir, 'acl caps ü.yaml');
+      await fsp.writeFile(file, 'version: 1\nusers:\n  - github: alice\n    id: 5\n    net_up_mbit: 20\n  - github: bob\n    net_down_mbit: 30\n    net_up_mbit: 10\n  - github: carol\n', { mode: 0o600 });
+      const real = { ...config, aclPath: file, insecureDev: true, limitsMax: { ...config.limitsMax, netDownMbit: 1000, netUpMbit: 500 } } as CloudConfig;
+      expect(await realDoctorDeps().checkAcl(real)).toEqual({
+        error: null,
+        users: 3,
+        entries: [
+          { login: 'alice', kind: 'github', id: 5, netUpMbit: 20 },
+          { login: 'bob', kind: 'github', netDownMbit: 30, netUpMbit: 10 },
+          { login: 'carol', kind: 'github' },
+        ],
+      });
     });
 
-    it('nothing configured: the blocked hosts and the network limits are skipped (no tc, no modprobe, no iptables run)', async () => {
+    it('(regression: ornio, no IFB) cloud.yaml caps the downlink only: net-modules asks for sch_htb, sch_fq_codel and cls_u32 only — never ifb, act_mirred or sch_ingress, no nsenter, no source-routing read', async () => {
+      const runner = await host({ missingModules: ['ifb', 'act_mirred', 'sch_ingress'] });
+      const by = await run({ runner, loadConfig: async () => withNet({}, { netDownMbit: 100 }) });
+      expect(by['net-modules']).toMatchObject({ status: 'pass', detail: 'sch_htb, sch_fq_codel, cls_u32' });
+      expect(runner.calls.filter((c) => c.file === 'modprobe').map((c) => c.args)).toEqual(NET_MODULES.map((m) => ['-n', '-q', m]));
+      expect(runner.calls.filter((c) => c.file === 'nsenter')).toEqual([]);
+      expect(reads).not.toContain(SOURCE_ROUTE);
+      expect(by['net-limits']).toMatchObject({ status: 'pass', detail: 'no workspace running' });
+    });
+
+    it('a missing module (cls_u32) fails naming the kernel option — never an IFB one', async () => {
+      const mods = await run({ runner: await host({ missingModules: ['cls_u32'] }) });
+      expect(mods['net-modules']).toMatchObject({ status: 'fail', detail: 'missing: cls_u32 (modprobe -n)', fix: expect.stringMatching(/linux-modules-extra.*CONFIG_NET_CLS_U32/) });
+      expect(mods['net-modules'].fix).not.toMatch(/INGRESS|MIRRED|CONFIG_IFB/);
+    });
+
+    it("an uplink cap — from cloud.yaml, an ACL override alone, or a running workspace's labels — also needs nsenter, runc, accept_source_route 0 and a docker.dns off the host's loopback; every problem in one finding", async () => {
+      // the downlink alone needs none of them: runsc, a loopback docker.dns and source routing do not matter
+      const downOnly = withNet({ docker: { ...config.docker, runtime: 'runsc', dns: ['127.0.0.53'] } }, { netDownMbit: 100 });
+      const quiet = await run({ runner: await host(), loadConfig: async () => downOnly, texts: { [SOURCE_ROUTE]: '1\n' } });
+      expect(quiet['net-modules']).toMatchObject({ status: 'pass', detail: 'sch_htb, sch_fq_codel, cls_u32' });
+      const sources: [string, Partial<DoctorDeps>, () => Promise<unknown>][] = [
+        ['cloud.yaml', { loadConfig: async () => withNet({}, { netDownMbit: 100, netUpMbit: 20 }) }, async () => undefined],
+        ['an ACL override', { loadConfig: async () => withNet({}, {}), checkAcl: async () => ({ error: null, users: 2, entries: [{ login: 'alice', kind: 'github', id: 5, netUpMbit: 20 }, { login: 'bob', kind: 'github' }] }) }, async () => undefined],
+        // a workspace started while an uplink cap was configured (its network outlives the change of cloud.yaml)
+        ["a running workspace's labels", { loadConfig: async () => withNet({}, {}) }, () => docker().createNetwork(workspaceNetworkSpec({ seq: 7, user: 1001, subnet: '10.213.0.112/28', netUpMbit: 20 }))],
+      ];
+      for (const [name, d, setup] of sources) {
+        await setup();
+        const cfg = await d.loadConfig!('/x');
+        const runner = await host();
+        const by = await run({ runner, ...d });
+        expect(by['net-modules'], name).toMatchObject({ status: 'pass', detail: 'sch_htb, sch_fq_codel, cls_u32; nsenter from util-linux 2.39.3' });
+        expect(runner.calls.filter((c) => c.file === 'nsenter').map((c) => c.args), name).toEqual([['--version']]);
+        expect(reads, name).toContain(SOURCE_ROUTE);
+        const noNsenter = await run({ runner: await host({ nsenter: { code: 127, stdout: '', stderr: 'spawn nsenter ENOENT' } }), ...d });
+        expect(noNsenter['net-modules'], name).toMatchObject({ status: 'fail', detail: 'nsenter does not run (spawn nsenter ENOENT)', fix: expect.stringMatching(/apt-get install util-linux/) });
+        const runsc = await run({ runner: await host(), ...d, loadConfig: async () => ({ ...cfg, docker: { ...cfg.docker, runtime: 'runsc' } }) });
+        expect(runsc['net-modules'], name).toMatchObject({ status: 'fail', detail: 'an uplink cap with docker.runtime: runsc', fix: expect.stringMatching(/the uplink cap needs docker\.runtime: runc/) });
+        const routed = await run({ runner: await host(), ...d, texts: { [SOURCE_ROUTE]: '1\n' } });
+        expect(routed['net-modules'], name).toMatchObject({ status: 'fail', detail: 'net.ipv4.conf.all.accept_source_route is 1, not 0', fix: expect.stringMatching(/sysctl -w net\.ipv4\.conf\.all\.accept_source_route=0/) });
+        const unreadable = await run({ runner: await host(), ...d, texts: { [SOURCE_ROUTE]: null } });
+        expect(unreadable['net-modules'], name).toMatchObject({ status: 'fail', detail: 'net.ipv4.conf.all.accept_source_route is unreadable, not 0' });
+        const dns = await run({ runner: await host(), ...d, loadConfig: async () => ({ ...cfg, docker: { ...cfg.docker, dns: ['127.0.0.53', '1.1.1.1'] } }) });
+        expect(dns['net-modules'], name).toMatchObject({ status: 'fail', detail: "docker.dns 127.0.0.53 is on this host's loopback", fix: expect.stringMatching(/off the host's loopback/) });
+      }
+      // every problem in one finding, every distinct fix once
+      const all = await run({ runner: await host({ missingModules: ['cls_u32'], nsenter: { code: 127, stdout: '', stderr: 'spawn nsenter ENOENT' } }), loadConfig: async () => withNet({}, { netUpMbit: 20 }), texts: { [SOURCE_ROUTE]: '2\n' } });
+      expect(all['net-modules']).toMatchObject({ status: 'fail', detail: 'missing: cls_u32 (modprobe -n); nsenter does not run (spawn nsenter ENOENT); net.ipv4.conf.all.accept_source_route is 2, not 0' });
+      expect(all['net-modules'].fix).toMatch(/CONFIG_NET_CLS_U32.*; apt-get install util-linux.*; sysctl -w net\.ipv4\.conf\.all\.accept_source_route=0/);
+    });
+
+    it('a workspace whose container Docker cannot inspect, has stopped or is gone: its bridge is checked, its uplink named as not checked — nothing enters a namespace', async () => {
       const runner = await host();
-      const by = await run({ runner, loadConfig: async () => ({ ...config, limits: { quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50 } }) as CloudConfig });
+      const w = await workspace(runner);
+      fake.failNext('GET', /^\/containers\/hlg-ws-7\/json$/, 500);
+      const failed = await report({ runner });
+      expect(Object.fromEntries(failed.findings.map((f) => [f.id, f]))['net-limits']).toMatchObject({ status: 'pass', detail: expect.stringMatching(/^hlg7: down 100 Mbit\/s, up 50 Mbit\/s \(uplink not checked: Docker: .*injected failure.*\)$/) });
+      expect(failed.facts.netLimits).toEqual([{ seq: 7, downMbit: 100, upMbit: 50, uplink: 'not inspected' }]);
+      await docker().stopContainer(w.id, 1);
+      const stopped = await report({ runner });
+      expect(Object.fromEntries(stopped.findings.map((f) => [f.id, f]))['net-limits']).toMatchObject({ status: 'pass', detail: 'hlg7: down 100 Mbit/s, up 50 Mbit/s (uplink not checked: hlg-ws-7 is not running)' });
+      expect(stopped.facts.netLimits).toEqual([{ seq: 7, downMbit: 100, upMbit: 50, uplink: 'not running' }]);
+      await docker().removeContainer(w.id);
+      expect((await run({ runner }))['net-limits']).toMatchObject({ status: 'pass', detail: 'hlg7: down 100 Mbit/s, up 50 Mbit/s (uplink not checked: hlg-ws-7 is not running)' });
+      expect(entered(runner)).toEqual([]);
+      // the bridge is still checked while the container is not running
+      runner.tc.dev('hlg7').classes.delete('1:20');
+      expect((await run({ runner }))['net-limits']).toMatchObject({ status: 'fail', detail: 'hlg7 (downlink): class 1:20 (the limit) is missing' });
+    });
+
+    it('drift: a class gone from eth0 inside the namespace, a qdisc on the bridge that is not wsd\'s, a class gone from the bridge — each fails naming it, with how to look by hand', async () => {
+      const runner = await host();
+      const w = await workspace(runner);
+      const old = () => w.startedAt + 60_000;
+      runner.tc.dev('eth0', w.ino).classes.delete('1:20');
+      const up = await run({ runner, now: old });
+      expect(up['net-limits']).toMatchObject({ status: 'fail', detail: 'eth0 of hlg-ws-7 (uplink): class 1:20 (the limit) is missing' });
+      expect(up['net-limits'].fix).toMatch(/tc -s qdisc show dev hlg<n>/);
+      expect(up['net-limits'].fix).toMatch(/nsenter --net=/);
+      expect(up['net-limits'].fix).toMatch(/run doctor as root/);
+      runner.tc.seedIngress('hlg7');
+      const both = await run({ runner, now: old });
+      expect(both['net-limits']).toMatchObject({ status: 'fail', detail: "hlg7: an ingress qdisc ffff: is attached (not wsd's: only its htb tree may shape this device); eth0 of hlg-ws-7 (uplink): class 1:20 (the limit) is missing" });
+      runner.tc.dev('hlg7').classes.delete('1:20');
+      expect((await run({ runner, now: old }))['net-limits'].detail).toMatch(/^hlg7 \(downlink\): class 1:20 \(the limit\) is missing; hlg7: an ingress qdisc/);
+      // doctor only reads: the host's own eth0 is untouched
+      expect(runner.tc.qdiscShow('eth0')).toBe(FAKE_NIC_QDISC);
+    });
+
+    it("(OPS-13) an uplink not in place within 30 s of its container's start warns (wsd installs it before the start answers: run doctor again); from 30 s on it fails; a bridge problem fails at once", async () => {
+      const runner = await host();
+      const w = await workspace(runner, { up: false });
+      const young = await run({ runner, now: () => w.startedAt + 5_000 });
+      expect(young['net-limits']).toMatchObject({
+        status: 'warn',
+        detail: 'workspace 7 started 5 s ago and its uplink is not in place yet (eth0 of hlg-ws-7 (uplink): no htb root 1: (default 20)) — wsd installs it before the start answers; run doctor again in a minute',
+        fix: expect.stringMatching(/run doctor again in a minute/),
+      });
+      expect((await run({ runner, now: () => w.startedAt + 30_000 }))['net-limits']).toMatchObject({ status: 'fail', detail: 'eth0 of hlg-ws-7 (uplink): no htb root 1: (default 20)' });
+      runner.tc.dev('hlg7').classes.delete('1:20');
+      const both = await run({ runner, now: () => w.startedAt + 5_000 });
+      expect(both['net-limits']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/^hlg7 \(downlink\): class 1:20 \(the limit\) is missing; workspace 7 started 5 s ago and its uplink is not in place yet/) });
+    });
+
+    it("the netns proof through doctor: a SandboxKey of another shape fails naming it; a key doctor cannot read (not root) fails with 'run doctor as root' — nothing enters the namespace", async () => {
+      const runner = await host();
+      const w = await workspace(runner);
+      const old = () => w.startedAt + 60_000;
+      fake.options.sandboxKey = () => 'default';
+      const odd = await run({ runner, now: old });
+      expect(odd['net-limits']).toMatchObject({ status: 'fail', detail: expect.stringMatching(/^hlg-ws-7 \(uplink\): Docker's SandboxKey "default" is not \/var\/run\/docker\/netns\/<12 hex>/) });
+      delete fake.options.sandboxKey;
+      runner.tc.setIdentity(w.key, { error: 'EACCES' });
+      const denied = await run({ runner, now: old });
+      expect(denied['net-limits']).toMatchObject({ status: 'fail', detail: `eth0 of hlg-ws-7 (uplink): ${w.key}: EACCES`, fix: expect.stringMatching(/run doctor as root/) });
+      expect(entered(runner)).toEqual([]);
+    });
+
+    it('(G7) per direction, a workspace started before a cap cloud.yaml sets — or, with no ACL override of it, at another rate — warns: restart it', async () => {
+      const capsNow = () => withNet({}, { netDownMbit: 100, netUpMbit: 20 });
+      const entries = (more: { netUpMbit?: number } = {}) => async () => ({ error: null, users: 2, entries: [{ login: 'alice', kind: 'github' as const, id: 5 }, { login: 'bob', kind: 'github' as const, ...more }] });
+      const runner = await host();
+      // workspace 9 started at up 50; cloud.yaml says 20 now, and no ACL entry overrides the uplink
+      await workspace(runner, { seq: 9 });
+      const differs = await run({ runner, loadConfig: async () => capsNow(), checkAcl: entries() });
+      expect(differs['net-limits']).toMatchObject({ status: 'warn', detail: 'workspace 9 runs at uplink 50 Mbit/s, cloud.yaml says 20 (started before the change); hlg9: down 100 Mbit/s, up 50 Mbit/s', fix: expect.stringMatching(/Restart workspace in the UI.*limits apply at the next start/) });
+      // an ACL entry overrides the uplink (50 may be that user's), or doctor has no entries of the ACL: no such warning
+      expect((await run({ runner, loadConfig: async () => capsNow(), checkAcl: entries({ netUpMbit: 50 }) }))['net-limits']).toMatchObject({ status: 'pass', detail: 'hlg9: down 100 Mbit/s, up 50 Mbit/s' });
+      expect((await run({ runner, loadConfig: async () => capsNow() }))['net-limits']).toMatchObject({ status: 'pass' });
+      // workspace 7 started before the uplink cap (down only), workspace 8 before both (no labels: uncapped)
+      await workspace(runner, { seq: 7, caps: { netDownMbit: 100 } });
+      await workspace(runner, { seq: 8, caps: {} });
+      const missing = await run({ runner, loadConfig: async () => capsNow(), checkAcl: entries({ netUpMbit: 50 }) });
+      expect(missing['net-limits'].status).toBe('warn');
+      const notes = missing['net-limits'].detail!.split('; ');
+      expect(notes).toEqual(expect.arrayContaining(['workspace 7 runs without its uplink limit (started before it was configured)', 'workspace 8 runs without its downlink and uplink limits (started before they were configured)', 'hlg7: down 100 Mbit/s, up no cap']));
+      expect(missing['net-limits'].detail).not.toMatch(/runs at/);
+      // a cap cloud.yaml does not set is never missing
+      expect((await run({ runner, loadConfig: async () => withNet({}, { netDownMbit: 100 }), checkAcl: entries() }))['net-limits'].detail).toMatch(/^workspace 8 runs without its downlink limit \(started before it was configured\)/);
+    });
+
+    it('nothing configured anywhere (cloud.yaml, the ACL, the running workspaces; limits_max is no cap): the blocked hosts and the network limits are skipped — no tc, ip, nsenter, modprobe or iptables run, no /proc/sys read', async () => {
+      const runner = await host();
+      await workspace(runner, { seq: 8, caps: {} });
+      const by = await run({
+        runner,
+        loadConfig: async () => ({ ...config, limits: LIMITS, limitsMax: { ...config.limitsMax, netDownMbit: 1000, netUpMbit: 500 } }) as CloudConfig,
+        checkAcl: async () => ({ error: null, users: 1, entries: [{ login: 'alice', kind: 'github', id: 5 }] }),
+      });
       expect(by['blocked-hosts'].status).toBe('skip');
-      expect(by['net-modules'].status).toBe('skip');
-      expect(by['net-limits'].status).toBe('skip');
-      expect(runner.calls.filter((c) => ['modprobe', 'iptables'].includes(c.file) || (c.file === 'tc' && c.args[0] === '-V'))).toEqual([]);
+      const NONE = 'no network limits configured (limits.net_down_mbit / net_up_mbit unset, no ACL override, no capped workspace running)';
+      expect(by['net-modules']).toMatchObject({ status: 'skip', detail: NONE });
+      expect(by['net-limits']).toMatchObject({ status: 'skip', detail: NONE });
+      expect(runner.calls.filter((c) => ['modprobe', 'iptables', 'tc', 'ip', 'nsenter'].includes(c.file))).toEqual([]);
+      expect(reads.filter((f) => f.startsWith('/proc/sys/'))).toEqual([]);
     });
   });
 
@@ -1708,26 +1934,76 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     });
   });
 
-  it("the probe workspace installs and checks the network limits on its real bridge (this host's tc against the parser), and removes the IFB", async () => {
+  it("(spec §13.4) the probe workspace installs and checks both trees — the downlink on its own bridge before its target exists, the uplink inside the target container's namespace after it started — this host's tc against the parser", async () => {
     const runDir = path.join(dir, 'probe-run-tc');
-    const h = fakeTc();
-    h.addBridge('hlg900005');
-    const findings = await probeWorkspace(createDockerClient(fake.socketPath), config, { lanGateway: async () => '192.168.1.1', runner: h.runner }, { runDir, hostAddrs: ['203.0.113.7'], random: () => Buffer.from([0, 0, 0, 5]) });
-    const tc = findings.find((f) => f.id === 'probe:net-limits');
-    expect(tc).toMatchObject({ status: 'pass', detail: expect.stringMatching(/^installed and checked on hlg900005: down 100 Mbit\/s, up 50 Mbit\/s/) });
-    // the probe's own caps when cloud.yaml sets none; the IFB is gone afterwards
-    expect(h.runner.calls.some((c) => c.args.join(' ').includes('classid 1:20 htb rate 100mbit'))).toBe(true);
-    expect(h.devs.has('hlgup900005')).toBe(false);
-    // tc refuses (no ifb module): a warning while no limit is configured, a failure once one is
-    const n = fakeTc({ noIfb: true });
-    n.addBridge('hlg900005');
-    const warned = await probeWorkspace(createDockerClient(fake.socketPath), config, { lanGateway: async () => '192.168.1.1', runner: n.runner }, { runDir, hostAddrs: ['203.0.113.7'], random: () => Buffer.from([0, 0, 0, 5]) });
-    expect(warned.find((f) => f.id === 'probe:net-limits')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/Cannot find device "hlgup900005"/), fix: expect.stringMatching(/before setting limits\.net_down_mbit/) });
-    const capped = { ...config, limits: { ...config.limits, netDownMbit: 30, netUpMbit: 20 } } as CloudConfig;
-    const failed = await probeWorkspace(createDockerClient(fake.socketPath), capped, { lanGateway: async () => '192.168.1.1', runner: n.runner }, { runDir, hostAddrs: ['203.0.113.7'], random: () => Buffer.from([0, 0, 0, 5]) });
-    expect(failed.find((f) => f.id === 'probe:net-limits')).toMatchObject({ status: 'fail' });
-    expect(n.runner.calls.some((c) => c.args.join(' ').includes('classid 1:20 htb rate 30mbit'))).toBe(true);
+    const h = fakeTc({ bridges: /^hlg[0-9]+$/, sandboxes: dockerSandboxes(fake) });
+    /** Every command with the number of Docker requests made before it: one timeline. */
+    const timeline: { line: string; requests: number }[] = [];
+    const via = (inner: ReturnType<typeof fakeTc>) => Object.assign(recordingRunner((f, a) => (timeline.push({ line: [f, ...a].join(' '), requests: fake.requests.length }), inner.runner.run(f, a))), { tc: inner });
+    const runner = via(h);
+    const probe = (cfg: CloudConfig, netNeeded?: NetCapsNeeded, r = runner) =>
+      probeWorkspace(createDockerClient(fake.socketPath), cfg, { lanGateway: async () => '192.168.1.1', runner: r, netnsIdentity: r.tc.identity }, { runDir, hostAddrs: ['203.0.113.7'], random: () => Buffer.from([0, 0, 0, 5]), ...(netNeeded ? { netNeeded } : {}) });
+    const netLimits = (f: Finding[]) => f.find((x) => x.id === 'probe:net-limits');
+    const limits = (caps: { netDownMbit?: number; netUpMbit?: number }) => ({ quotaGb: 50, cpus: 4, memoryGb: 6, pids: 2048, tmpGb: 2, maxProjects: 20, maxRunningProjects: 4, maxAttachmentMb: 50, ...caps });
+    // this config has no `limits` at all (like docker.real.test.ts's root probe): both directions at 100 / 20, none needed
+    expect('limits' in config).toBe(false);
+    expect(netLimits(await probe(config))).toEqual({
+      id: 'probe:net-limits',
+      status: 'pass',
+      title: 'probe workspace: network limits (tc on its bridge and inside its container)',
+      detail: "downlink: installed and checked on hlg900005 at 100 Mbit/s; uplink: installed and checked on eth0 of hlg-ws-900005 at 20 Mbit/s (inside its network namespace) — this host's tc, read by wsd's parser",
+    });
+    // the order: the bridge's tree after the target's network, before its container; the uplink after the target
+    // started and was inspected (its SandboxKey), before the prober exists
+    const req = (method: string, re: RegExp, name?: string) => fake.requests.findIndex((r) => r.method === method && re.test(r.path) && (name === undefined || r.query.name === name));
+    const netCreated = req('POST', /^\/networks\/create$/);
+    const created = req('POST', /^\/containers\/create$/, 'hlg-ws-900005');
+    const started = req('POST', /^\/containers\/[^/]+\/start$/);
+    const down = timeline.find((c) => c.line.startsWith('tc qdisc add dev hlg900005 root'))!;
+    const up = timeline.find((c) => / tc qdisc add dev eth0 root /.test(c.line))!;
+    expect(down.requests).toBeGreaterThan(netCreated);
+    expect(down.requests).toBeLessThanOrEqual(created);
+    expect(fake.requests[started + 1]).toMatchObject({ method: 'GET', path: expect.stringMatching(/^\/containers\/[^/]+\/json$/) });
+    expect(up.requests).toBeGreaterThan(started + 1);
+    expect(up.requests).toBeLessThanOrEqual(req('POST', /^\/containers\/create$/, 'hlg-ws-900006'));
+    expect(up.line).toMatch(/^nsenter --net=\/var\/run\/docker\/netns\/[0-9a-f]{12} tc qdisc add dev eth0 root handle 1: htb default 20$/);
+    expect(runner.lines()).toEqual(
+      expect.arrayContaining(['tc class add dev hlg900005 parent 1: classid 1:20 htb rate 100mbit ceil 100mbit burst 65536 cburst 65536 quantum 60000', expect.stringMatching(/^nsenter --net=\S+ tc class add dev eth0 parent 1: classid 1:20 htb rate 20mbit ceil 20mbit /)]),
+    );
+    expect(runner.lines().filter((l) => l.includes('ifb'))).toEqual([]);
+    expect(h.qdiscShow('eth0')).toBe(FAKE_NIC_QDISC);
+    // only net_down_mbit configured: the bridge at 30, the uplink still tested at 20
+    runner.calls.length = 0;
+    expect(netLimits(await probe({ ...config, limits: limits({ netDownMbit: 30 }) } as CloudConfig))).toMatchObject({ status: 'pass', detail: expect.stringMatching(/^downlink: installed and checked on hlg900005 at 30 Mbit\/s; uplink: installed and checked on eth0 of hlg-ws-900005 at 20 Mbit\/s/) });
+    expect(runner.lines()).toEqual(
+      expect.arrayContaining(['tc class add dev hlg900005 parent 1: classid 1:20 htb rate 30mbit ceil 30mbit burst 65536 cburst 65536 quantum 60000', expect.stringMatching(/^nsenter --net=\S+ tc class add dev eth0 parent 1: classid 1:20 htb rate 20mbit ceil 20mbit /)]),
+    );
+    // the uplink fails (Docker's key is not a namespace of the container's own): a warning while no uplink cap is
+    // needed, a failure once one is (cloud.yaml, or what doctor found: an ACL override)
+    fake.options.sandboxKey = () => 'default';
+    expect(netLimits(await probe(config))).toMatchObject({
+      status: 'warn',
+      detail: expect.stringMatching(/^downlink: installed and checked on hlg900005 at 100 Mbit\/s; uplink: hlg-ws-900005 \(uplink\): Docker's SandboxKey "default" is not/),
+      fix: expect.stringMatching(/before setting limits\.net_down_mbit \/ net_up_mbit/),
+    });
+    expect(netLimits(await probe({ ...config, limits: limits({ netUpMbit: 20 }) } as CloudConfig))).toMatchObject({ status: 'fail', fix: expect.stringMatching(/every workspace start with that limit fails the same way/) });
+    expect(netLimits(await probe(config, { down: false, up: true }))).toMatchObject({ status: 'fail' });
+    expect(netLimits(await probe(config, { down: true, up: false }))).toMatchObject({ status: 'warn' });
+    delete fake.options.sandboxKey;
+    // runsc: the uplink is not attempted (no nsenter at all)
+    runner.calls.length = 0;
+    const runsc = { ...config, docker: { ...config.docker, runtime: 'runsc' } } as CloudConfig;
+    expect(netLimits(await probe(runsc))).toMatchObject({ status: 'warn', detail: expect.stringMatching(/^downlink: installed and checked on hlg900005 at 100 Mbit\/s; uplink: the uplink cap needs docker\.runtime: runc, not runsc/) });
+    expect(runner.calls.filter((c) => c.file === 'nsenter')).toEqual([]);
+    expect(netLimits(await probe({ ...runsc, limits: limits({ netUpMbit: 20 }) } as CloudConfig))).toMatchObject({ status: 'fail' });
+    // the downlink fails (this host's tc refuses htb): per direction again
+    const noHtb = via(fakeTc({ bridges: /^hlg[0-9]+$/, sandboxes: dockerSandboxes(fake), fail: (f, a) => (f === 'tc' && a.join(' ').startsWith('qdisc add dev hlg900005 root') ? { code: 2, stdout: '', stderr: 'Error: Specified qdisc kind is unknown.' } : undefined) }));
+    const downFailed = netLimits(await probe(config, undefined, noHtb));
+    expect(downFailed).toMatchObject({ status: 'warn', detail: expect.stringMatching(/^downlink: tc qdisc add dev hlg900005 root handle 1: htb default 20: Error: Specified qdisc kind is unknown\.; uplink: installed and checked/) });
+    expect(netLimits(await probe({ ...config, limits: limits({ netDownMbit: 100 }) } as CloudConfig, undefined, noHtb))).toMatchObject({ status: 'fail' });
+    // everything the probe made is gone
     expect(fake.networks.size).toBe(0);
+    expect(fake.containers.size).toBe(0);
   });
 
   it('the probe workspace: two containers with the workspace options, test labels and uids, removed afterwards', async () => {

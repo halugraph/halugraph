@@ -53,7 +53,10 @@
 # --rollback first runs the target release's own `halugraph-cloud doctor --no-probe --json --config
 # /etc/halugraph/cloud.yaml` and refuses to switch when its configuration check fails, naming the reason: an older
 # gateway refuses keys it does not know (publish_domain, publishing, project_templates …) and would not start (spec
-# §13.13 "Upgrades and rollbacks"); remove them first (README.md "Rollback").
+# §13.13 "Upgrades and rollbacks"); remove them first (README.md "Rollback"). It also refuses a release that caps the
+# uplink through an IFB while net_up_mbit is set — in limits of cloud.yaml or in an ACL entry; an ACL it cannot read
+# refuses too (spec §13.4, §13.9: such a release's bundle names hlgup<n>; ornio's kernel has no IFB, so its wsd would
+# fail every start with an uplink cap).
 # Nothing is deleted: older releases stay for a rollback (each with its own og/). Every command has fixed arguments;
 # set -eu stops at the first failure, before `current` changes — except inside the screenshot step, which falls back.
 set -eu
@@ -62,6 +65,8 @@ RELEASES=/opt/halugraph/releases
 CURRENT=/opt/halugraph/current
 GATEWAY_SOCKET=/run/halugraph/gateway.sock
 CONFIG=/etc/halugraph/cloud.yaml
+# the ACL of a cloud.yaml without an acl: key (the gateway's default)
+ACL_DEFAULT=/etc/halugraph/acl.yaml
 IMAGE=halugraph-workspace
 WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock
 NODE=/usr/bin/node
@@ -238,6 +243,29 @@ release: (README.md \"Rollback\"), then run this again — nothing was switched"
     *) die "$_name's doctor did not check $CONFIG ($_verdict) — nothing was switched; see why with:
 release: sudo $NODE $_cli doctor --no-probe --config $CONFIG" ;;
   esac
+}
+
+# (spec §13.4, §13.9) A release from 0.1.0-3f75389 to the last one before the container-egress uplink caps the uplink
+# through an IFB device (its bundle names hlgup<n>): on a kernel without IFB (ornio's) its wsd fails every workspace
+# start with an uplink cap, and its round stops those running with one. Refused while limits.net_up_mbit (cloud.yaml)
+# or a net_up_mbit override (the ACL) is set — limits_max's is no cap. Comments are ignored. The ACL is the one
+# cloud.yaml's acl: names (quotes dropped), else ACL_DEFAULT; one that cannot be read refuses too (fail closed: the
+# target's doctor read an ACL, so a path this cannot follow is never taken for one without the override).
+check_target_uplink() {
+  grep -q 'hlgup' "$RELEASES/$1/dist/server/cloud.mjs" 2>/dev/null || return 0
+  _acl=$(sed -n 's|^acl:[[:space:]]*\([^[:space:]#]*\).*|\1|p' "$CONFIG" 2>/dev/null | head -n 1 | tr -d "\"'")
+  [ -n "$_acl" ] || _acl=$ACL_DEFAULT
+  [ -f "$_acl" ] && [ -r "$_acl" ] || die "$1 caps the uplink through an IFB device (its bundle names hlgup<n>), and this script
+release: cannot read the ACL $_acl to look for a net_up_mbit override — nothing was switched"
+  _where=""
+  if awk '/^[A-Za-z_][A-Za-z0-9_]*:/ { key = $0; sub(/:.*/, "", key) }
+          { line = $0; sub(/#.*/, "", line) }
+          key == "limits" && line ~ /net_up_mbit[[:space:]]*:/ { found = 1 }
+          END { exit found ? 0 : 1 }' "$CONFIG" 2>/dev/null; then _where="limits in $CONFIG"; fi
+  if grep -Eq '^[^#]*net_up_mbit[[:space:]]*:' "$_acl"; then _where="${_where:+$_where and }$_acl"; fi
+  [ -z "$_where" ] || die "$1 caps the uplink through an IFB device (its bundle names hlgup<n>), which this host's kernel may lack:
+release: its wsd would fail every workspace start with an uplink cap. Remove net_up_mbit from $_where first
+release: (README.md \"Rollback\"), then run this again — nothing was switched"
 }
 
 # (installers) The desktop packages of the build in $1 for the release $2 (spec §14.9): dist/downloads/latest.json, its
@@ -453,6 +481,7 @@ case "${1:-}" in
     # each release names its own image (halugraph-workspace:<name>): nothing to retag
     docker image inspect "$IMAGE:$name" >/dev/null 2>&1 || die "the image $IMAGE:$name is gone — run release.sh on $RELEASES/$name instead"
     check_target_config "$name"
+    check_target_uplink "$name"
     check_maintenance
     switch_current "$RELEASES/$name"
     restart_services

@@ -4,19 +4,27 @@
  * exactly this object and tests drive it directly against the fake Docker Engine and a recording command runner.
  *
  *   ensure_workspace  firewall (install + check, else stop everything and refuse) → per-user lock → reuse a
- *                     running container of the same version, else: clean leftovers, start the volume (create /
- *                     grow, e2fsck -p, losetup, mount), the network (own /28), the run folder (passwd, group, a
- *                     new key), the container; → the supervisor's address and key, and what happened to the
- *                     volume (`volume: {created?, grownToGb?}`, for the gateway's audit)
- *                     With bandwidth caps (`limits.netDownMbit` / `netUpMbit`, spec §13.4 Resources) the network is
- *                     labelled with them and the shaper installs them on `hlg<n>` before the container is created (a
- *                     start whose caps cannot be installed fails, cleaned up; one without caps removes a leftover IFB)
+ *                     running container of the same version (its caps checked first: drift reinstalled, else it is
+ *                     started again), else: clean leftovers, start the volume (create / grow, e2fsck -p, losetup,
+ *                     mount), the network (own /28), the run folder (passwd, group, a new key), the container (an
+ *                     absolute command); → the supervisor's address and key, and what happened to the volume
+ *                     (`volume: {created?, grownToGb?}`, for the gateway's audit)
+ *                     With bandwidth caps (`limits.netDownMbit` / `netUpMbit`, spec §13.4 Network speed) the network is
+ *                     labelled with them; the shaper installs the downlink on `hlg<n>` before the container is created
+ *                     and the uplink on the container's `eth0` (inside its network namespace, after the netns proof)
+ *                     before the answer; a start whose caps cannot be installed fails and is cleaned up, its key first.
+ *                     An uplink cap with `docker.runtime: runsc` is refused (`bad-request`) before anything is created.
+ *   status            the running workspaces it started — never a start under way, nor a capped workspace whose caps
+ *                     this wsd has not seen in place (the first caps round begins at wsd's start; `status` joins it for
+ *                     at most `firstRoundWaitMs`, 10 s)
  *   stop_workspace    stop (SIGTERM, 10 s, SIGKILL) and remove the container and its network, measure, unmount
  *   host-only (admin.sock): grow, retire, volume_check, volume_shrink — "maintenance": they hold the user's lock,
  *                     and while one runs ensure_workspace for that number answers `maintenance` ("under
  *                     maintenance"); ping lists them (`maintenance` rows: release.sh asks before a restart)
- *   shutdown          (SIGTERM) new maintenance is refused, one still queued behind the lock is called off, and
- *                     the promise ends only when the running ones have — resize2fs must never be cut short
+ *   shutdown          (SIGTERM) new maintenance and new starts are refused (`busy`), one still queued behind the lock
+ *                     is called off, and the promise ends only when the running maintenance has — resize2fs must never
+ *                     be cut short — and the starts in flight and the caps round have (at most `drainMs`, 300 s: a
+ *                     start cut short could leave a workspace without its uplink limit); then no caps round begins
  *
  * wsd remembers which user owns which workspace number (`<store>/wsd-state.json`, root 0600): a user keeps
  * one number and a number belongs to one user, whatever a caller sends. The file fails closed: a damaged one
@@ -26,8 +34,11 @@
  * (never started uncapped). wsd never connects to a workspace and never runs `docker exec`.
  *
  * The 60 s loop: `firewallTick` (the names of `firewall.extra_blocked_hosts` looked up first, so a moved address is
- * repaired as drift in `HLG-HOSTS`), then `shapingTick` (every capped workspace network: check, reinstall what drifted
- * under the user's lock, stop the workspace when that fails — `cloud-net-limits-missing`).
+ * repaired as drift in `HLG-HOSTS`), then `shapingTick` — the caps round, also begun once at wsd's start before its
+ * sockets open, never two at once: every capped workspace network whose start is not under way is checked (its bridge,
+ * and while its container runs the container's `eth0` — the container inspected every round: a SandboxKey is never
+ * cached), what drifted is reinstalled under the user's lock, and the workspace is stopped when that fails twice
+ * (`cloud-net-limits-missing`; a failed netns proof counts as a missing cap, a Docker error as nothing).
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -62,7 +73,7 @@ import { JobRequestError, type JobRunner } from './jobs';
 import { groupFile, newWorkspaceKey, passwdFile, WORKSPACE_KEY_RE } from './passwd';
 import { WsdError, type MaintenanceRow, type VolumeCheckOutcome, type WsdEndpoint } from './protocol';
 import { keyedMutex } from './runner';
-import { shapingTargetOf, workspaceIfbName, type Shaper, type ShapingTarget } from './shaping';
+import { shapingTargetOf, uplinkNetnsOf, type Shaper, type ShapingTarget } from './shaping';
 import { GIB, isValidSeq, VolumeError, workspaceUid, type MaintenanceOptions, type VolumeManager } from './volumes';
 
 export interface WsdCore extends WsdApi {
@@ -80,8 +91,9 @@ export interface WsdCore extends WsdApi {
   /** admin: the offline shrink of spec §13.5 (`stop`: stop the workspace first; `hours`: as for volumeCheck). */
   volumeShrink(user: number, gb: number, stop?: boolean, hours?: number): Promise<{ seq: number }>;
   /**
-   * wsd stops (SIGTERM): refuse new maintenance, call off what still waits for its lock, and resolve once no
-   * maintenance runs (logged: what it waits for). Everything else keeps working meanwhile.
+   * wsd stops (SIGTERM): refuse new maintenance and new starts (`busy`), call off what still waits for its lock, and
+   * resolve once no maintenance runs, and no start nor caps round is under way (those waited for at most `drainMs`;
+   * logged: what it waits for); from then on no caps round begins. Everything else keeps working meanwhile.
    */
   shutdown(): Promise<void>;
   /** At wsd's start: kill and remove job containers an earlier wsd left (they cannot be resumed) → how many. */
@@ -92,10 +104,12 @@ export interface WsdCore extends WsdApi {
    */
   firewallTick(): Promise<string[]>;
   /**
-   * One round of the bandwidth caps (spec §13.4 Resources): every running workspace network wsd labelled with caps is
-   * checked against them; drift is reinstalled (under the user's lock, nothing stops; a failed reinstall is tried once
-   * more at once); a workspace whose caps cannot be reinstalled is stopped (`cloud-net-limits-missing` in the journal; it
-   * never runs without them). → what the checks found.
+   * One round of the bandwidth caps (spec §13.4 Network speed): every workspace network wsd labelled with caps (not one
+   * whose start is under way) is checked against them — its bridge, and while its container runs the container's
+   * `eth0` after the netns proof (inspected afresh); drift is reinstalled (under the user's lock, nothing stops; a failed
+   * reinstall is tried once more at once); a workspace whose caps cannot be reinstalled is stopped
+   * (`cloud-net-limits-missing` in the journal; it never runs without them). Not re-entrant: a caller while a round
+   * runs gets that round's promise. → what the checks found.
    */
   shapingTick(): Promise<string[]>;
   /** Run `firewallTick`, then `shapingTick`, every `intervalMs` (spec: 60 s); returns the stop function. */
@@ -113,8 +127,15 @@ export interface WsdCoreOptions {
   firewall: Firewall;
   /** null when no GitHub App key is configured (jobs then answer not-configured). */
   jobs: Pick<JobRunner, 'run'> | null;
-  /** tc on the workspace bridges (shaping.ts). Without it a start that asks for caps is refused (never started uncapped). */
+  /**
+   * tc on the workspace bridges and inside the workspace containers' network namespaces (shaping.ts). Without it a
+   * start that asks for caps is refused (never started uncapped), and a capped workspace is never listed.
+   */
   shaper?: Shaper;
+  /** How long `status` waits for the first caps round before it leaves out a capped workspace not yet seen (default 10 s). */
+  firstRoundWaitMs?: number;
+  /** How long `shutdown` waits for the starts in flight and the caps round (default 300 s); running maintenance has no bound. */
+  drainMs?: number;
   /** `firewall.extra_blocked_hosts` (blockedHosts.ts): looked up at the start of every firewall round, reported by firewall_check. */
   blockedHosts?: Pick<BlockedHosts, 'refresh' | 'report'>;
   /** `/run/halugraph-wsd`: run folders are `<runDir>/ws/<n>`. */
@@ -157,13 +178,37 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
   let loading: Promise<WsdState> | null = null;
   /** Workspace numbers under maintenance (grow, retire, volume_check, volume_shrink): starts answer `maintenance`. */
   const maintenance = new Map<number, MaintenanceRow>();
-  /** SIGTERM came: no new maintenance; `shutdown()` waits for the running ones. */
+  /** SIGTERM came: no new maintenance and no new start; `shutdown()` waits for the running ones. */
   let stopping = false;
-  /** Called whenever a maintenance starts running or ends (the shutdown waits on it). */
-  const maintenanceChanged = new Set<() => void>();
-  const notifyMaintenance = () => {
-    for (const f of [...maintenanceChanged]) f();
+  /** Called whenever a maintenance starts running or ends, a start ends, a caps round ends (the shutdown waits on it). */
+  const changedWaiters = new Set<() => void>();
+  const changed = () => {
+    for (const f of [...changedWaiters]) f();
   };
+  /** ensure_workspace calls under way (G9: the shutdown waits for them). */
+  let startsInFlight = 0;
+  /**
+   * Workspace numbers whose start is under way, counted (two ensures of one number): set before the user's lock is
+   * queued, so it covers the wait for the lock and the reuse check too. `status` never lists them; the caps round skips them.
+   */
+  const starting = new Map<number, number>();
+  const markStarting = (seq: number) => void starting.set(seq, (starting.get(seq) ?? 0) + 1);
+  const unmarkStarting = (seq: number) => {
+    const n = (starting.get(seq) ?? 1) - 1;
+    if (n > 0) starting.set(seq, n);
+    else starting.delete(seq);
+  };
+  /**
+   * The capped workspaces whose caps this wsd process has seen in place since their container started (G4): `status`
+   * lists a capped workspace only when it is here.
+   */
+  const capsInPlace = new Set<number>();
+  /** The caps round under way (one at a time), the first one this wsd ran, and whether rounds are over (shutdown). */
+  let round: Promise<string[]> | null = null;
+  let firstRound: Promise<string[]> | null = null;
+  let roundsClosed = false;
+  /** The capped workspaces `status` left out and said so (once each, until listed again). */
+  const toldNotListed = new Set<number>();
 
   // ------------------------------------------------------------------ state
   function loadState(): Promise<WsdState> {
@@ -329,10 +374,6 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     const version = labelsOf(c)[LABEL_VERSION] ?? '';
     return { host: ip, port: SUPERVISOR_PORT, key, startedAt: c.State?.StartedAt ?? '', version };
   }
-  async function networkSubnet(seq: number): Promise<string | null> {
-    const n = await docker.inspectNetwork(workspaceNetworkName(seq));
-    return n?.IPAM?.Config?.[0]?.Subnet ?? null;
-  }
 
   function checkLimits(r: EnsureWorkspaceRequest): void {
     const m = config.limitsMax;
@@ -352,7 +393,9 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     // bounded by limits_max whatever the gateway sends; for the network, a missing cap would be no cap — an older or a
     // misbehaving gateway). The ACL's overrides are numbers, so no legitimate request lacks one.
     const missing = [...(config.limits.netDownMbit !== undefined && l.netDownMbit === undefined ? ['down'] : []), ...(config.limits.netUpMbit !== undefined && l.netUpMbit === undefined ? ['up'] : [])];
-    if (missing.length) throw new WsdError('bad-request', `a start without the network limits cloud.yaml sets: ${missing.join(', ')} (restart halugraph-gateway after changing limits.net_*_mbit)`);
+    if (missing.length) {
+      throw new WsdError('bad-request', `a start without the network limits cloud.yaml sets: ${missing.join(', ')} (restart halugraph-wsd and halugraph-gateway after changing limits.net_*_mbit: each reads cloud.yaml at its start)`);
+    }
   }
 
   /** install() as a list of what is still missing: a throw (the host's addresses unlisted …) is "could not reinstall". */
@@ -377,8 +420,8 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     await docker.stopContainer(name, 10);
     await docker.removeContainer(name);
     await docker.removeNetwork(workspaceNetworkName(seq)).catch((e) => log(`wsd: removing ${workspaceNetworkName(seq)}: ${(e as Error).message}`));
-    // the bridge's qdiscs went with the bridge; the uplink's IFB is a device of its own
-    await o.shaper?.remove(seq).catch((e: unknown) => log(`wsd: removing ${workspaceIfbName(seq)}: ${(e as Error).message}`));
+    // no shaper call: the downlink's tree went with the bridge, the uplink's with the container's namespace
+    capsInPlace.delete(seq);
     if (user !== null) {
       const usage = await volumes.usage(seq).catch(() => null);
       if (usage) await rememberUsage(user, usage);
@@ -412,33 +455,138 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     throw e;
   };
 
-  /** The caps of a start: the network's labels and the shaper's target (bridge address = the /28's gateway). */
+  /** The caps of a start, as the network's labels. */
   const capsOf = (l: EnsureWorkspaceRequest['limits']) => ({
     ...(l.netDownMbit !== undefined ? { netDownMbit: l.netDownMbit } : {}),
     ...(l.netUpMbit !== undefined ? { netUpMbit: l.netUpMbit } : {}),
   });
+  const capped = (t: ShapingTarget) => t.downMbit !== undefined || t.upMbit !== undefined;
   /**
-   * Install the caps on the new bridge, before the container starts (it never runs uncapped); a start without caps
-   * clears an IFB an earlier start may have left. Throws `failed` when they cannot be installed.
+   * The shaper's target of a start (bridge address = the /28's gateway), or null when the start has no cap. Throws
+   * `failed` when caps are asked for and this wsd has no shaper (never started uncapped).
    */
-  async function applyCaps(seq: number, subnet: string, l: EnsureWorkspaceRequest['limits']): Promise<void> {
-    if (l.netDownMbit === undefined && l.netUpMbit === undefined) {
-      await o.shaper?.remove(seq).catch(() => undefined);
-      return;
-    }
+  function capsTarget(seq: number, subnet: string, l: EnsureWorkspaceRequest['limits']): ShapingTarget | null {
+    if (l.netDownMbit === undefined && l.netUpMbit === undefined) return null;
     if (!o.shaper) throw new WsdError('failed', 'this wsd cannot apply network limits (no shaper); the workspace was not started');
     const net = parseCidr(subnet);
     if (!net) throw new WsdError('failed', `workspace ${seq} has no usable subnet for its network limits`);
-    const target: ShapingTarget = {
+    return {
       seq,
       bridge: workspaceBridgeName(seq),
-      ifb: workspaceIfbName(seq),
       hostAddress: formatIpv4(net.base + 1),
       ...(l.netDownMbit !== undefined ? { downMbit: l.netDownMbit } : {}),
       ...(l.netUpMbit !== undefined ? { upMbit: l.netUpMbit } : {}),
     };
-    const problems = await o.shaper.install(target).catch((e: unknown) => [(e as Error).message]);
+  }
+  /** A shaper call as a list of problems: a throw (a key or a target the shaper refuses) is one. */
+  const problemsOf = (call: () => Promise<string[]>, onThrow: (message: string) => string = (m) => m): Promise<string[]> =>
+    Promise.resolve()
+      .then(call)
+      .catch((e: unknown) => [onThrow((e as Error).message)]);
+  /** Install one direction of a start's caps; `failed` (the start fails, cleaned up) when anything is off. */
+  async function installOrFail(call: () => Promise<string[]>): Promise<void> {
+    const problems = await problemsOf(call);
     if (problems.length > 0) throw new WsdError('failed', `the workspace's network limits could not be installed: ${problems.join('; ')}`);
+  }
+
+  /** A capped workspace network wsd made (`shapingTargetOf`). */
+  type CapsTarget = NonNullable<ReturnType<typeof shapingTargetOf>>;
+  /**
+   * What became of the uplink in a check or a reinstall: `none` (no uplink cap), `container` (its container runs: checked
+   * or installed, or the netns proof failed — a problem), `not running` (nothing to cap), `not inspected` (Docker
+   * could not be asked: no evidence either way).
+   */
+  type Uplink = 'none' | 'container' | 'not running' | 'not inspected';
+  interface CapsOutcome {
+    problems: string[];
+    uplink: Uplink;
+    /** `not inspected`: Docker's error. */
+    why?: string;
+  }
+  /** Outcomes after which the caps count as seen in place (with no problems). */
+  const seenInPlace = (u: Uplink) => u === 'none' || u === 'container';
+  /**
+   * The container of a capped workspace, inspected now — a SandboxKey is never cached (Docker makes a new namespace at
+   * every start) —, or why Docker could not be asked (logged).
+   */
+  async function containerNow(seq: number): Promise<{ c: ContainerInspect | null } | { why: string }> {
+    try {
+      return { c: await docker.inspectContainer(workspaceContainerName(seq)) };
+    } catch (e) {
+      const why = (e as Error).message;
+      log(`wsd: ${workspaceContainerName(seq)} could not be inspected (${why}); its uplink is checked next round`);
+      return { why };
+    }
+  }
+  /**
+   * Check a capped workspace's caps (read-only): its bridge, and while its container runs the container's `eth0` after
+   * the netns proof. `c`: a running inspect the caller has (the reuse check), else inspected now. A failed proof is a
+   * problem, never a skip.
+   */
+  async function capsProblems(shaper: Shaper, tg: CapsTarget, c?: ContainerInspect): Promise<CapsOutcome> {
+    const t = tg.target;
+    const checkFailed = (m: string) => `${t.bridge}: the check failed: ${m}`;
+    const down = () => problemsOf(() => shaper.checkDown(t), checkFailed);
+    if (t.upMbit === undefined) return { problems: await down(), uplink: 'none' };
+    let info: ContainerInspect | null | undefined = c;
+    if (info === undefined) {
+      const now = await containerNow(t.seq);
+      if ('why' in now) return { problems: await down(), uplink: 'not inspected', why: now.why };
+      info = now.c;
+    }
+    if (info?.State?.Running !== true) return { problems: await down(), uplink: 'not running' };
+    const u = uplinkNetnsOf(info, { seq: t.seq, user: tg.user, subnet: tg.subnet });
+    if (!u.ok) return { problems: [...(await down()), u.problem], uplink: 'container' };
+    return { problems: await problemsOf(() => shaper.check(t, u.ns), checkFailed), uplink: 'container' };
+  }
+  /**
+   * Reinstall a capped workspace's caps: the bridge's tree, then — while its container runs (`c`, else inspected now,
+   * under the user's lock) and only after the netns proof — the uplink's. → what is still off.
+   */
+  async function reinstall(shaper: Shaper, tg: CapsTarget, c?: ContainerInspect): Promise<CapsOutcome> {
+    const t = tg.target;
+    const down = await problemsOf(() => shaper.installDown(t));
+    if (t.upMbit === undefined) return { problems: down, uplink: 'none' };
+    let info: ContainerInspect | null | undefined = c;
+    if (info === undefined) {
+      const now = await containerNow(t.seq);
+      if ('why' in now) return { problems: down, uplink: 'not inspected', why: now.why };
+      info = now.c;
+    }
+    if (info?.State?.Running !== true) return { problems: down, uplink: 'not running' };
+    const u = uplinkNetnsOf(info, { seq: t.seq, user: tg.user, subnet: tg.subnet });
+    if (!u.ok) return { problems: [...down, u.problem], uplink: 'container' };
+    const ns = u.ns;
+    return { problems: [...down, ...(await problemsOf(() => shaper.installUp(t, ns)))], uplink: 'container' };
+  }
+
+  /**
+   * G3: a running workspace of the same user and version is reused only with its caps in place (checked against its
+   * network's labels, the uplink in the namespace of the container running now); drift is reinstalled (twice at most).
+   * → its endpoint, or null: start it again (the leftover goes first; the fresh start installs or fails closed).
+   */
+  async function reuseChecked(seq: number, existing: ContainerInspect, key: string): Promise<WsdEndpoint | null> {
+    const n = await docker.inspectNetwork(workspaceNetworkName(seq));
+    const tg = n ? shapingTargetOf(n) : null;
+    let problems: string[] = [];
+    if (!tg) problems = [`${workspaceNetworkName(seq)}: not a workspace network wsd made`];
+    else if (capped(tg.target)) {
+      const shaper = o.shaper;
+      if (!shaper) problems = ['this wsd cannot check network limits (no shaper)'];
+      else {
+        problems = (await capsProblems(shaper, tg, existing)).problems;
+        if (problems.length > 0) {
+          problems = (await reinstall(shaper, tg, existing)).problems;
+          if (problems.length > 0) problems = (await reinstall(shaper, tg, existing)).problems;
+        }
+      }
+    }
+    if (problems.length === 0) {
+      capsInPlace.add(seq);
+      return { ...endpointOf(existing, seq, key, tg?.subnet ?? null), volume: {} };
+    }
+    log(`wsd: workspace ${seq} runs without its network limits in place (${problems.join('; ')}) — starting it again`);
+    return null;
   }
 
   async function startSeq(r: EnsureWorkspaceRequest): Promise<WsdEndpoint> {
@@ -450,10 +598,13 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       const labels = labelsOf(existing);
       const key = await readKey(seq);
       if (labels[LABEL_WORKSPACE] === String(r.user) && labels[LABEL_VERSION] === r.version && key) {
-        return { ...endpointOf(existing, seq, key, await networkSubnet(seq)), volume: {} };
+        const reused = await reuseChecked(seq, existing, key);
+        if (reused) return reused;
       }
     }
-    // anything left over (stopped, other version, crash) goes first
+    // a fresh start: whatever this wsd saw of the old container's caps no longer counts
+    capsInPlace.delete(seq);
+    // anything left over (stopped, other version, crash, caps not in place) goes first
     if (existing) {
       await docker.stopContainer(name, 10);
       await docker.removeContainer(name);
@@ -471,7 +622,10 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       const subnet = allocateSubnet(config.docker.subnetPool, used, seq);
       if (!subnet) throw new WsdError('busy', 'docker.subnet_pool has no free /28');
       await docker.createNetwork(workspaceNetworkSpec({ seq, user: r.user, subnet, extraLabels: o.extraLabels, ...capsOf(r.limits) }));
-      await applyCaps(seq, subnet, r.limits);
+      const target = capsTarget(seq, subnet, r.limits);
+      const shaper = o.shaper;
+      // the downlink on the new bridge, before the container exists (spec §13.4 Network speed)
+      if (target && shaper) await installOrFail(() => shaper.installDown(target));
       const key = newWorkspaceKey(o.random);
       await writeRunFolder(seq, uid, r.login, key);
       const spec = workspaceContainerSpec({
@@ -500,13 +654,25 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       const info = await docker.inspectContainer(id);
       if (!info?.State?.Running) throw new WsdError('failed', `workspace ${seq} stopped right after it started`);
       const ep = endpointOf(info, seq, key, subnet);
+      // the uplink inside the container's own namespace, from this very inspect (the namespace of the container that
+      // runs now), proved before anything runs in it — and before the answer: nobody can reach the workspace meanwhile
+      if (target?.upMbit !== undefined && shaper) {
+        const test = o.extraLabels?.[LABEL_TEST];
+        const u = uplinkNetnsOf(info, { seq, user: r.user, subnet, ...(test !== undefined ? { test } : {}) });
+        if (!u.ok) throw new WsdError('failed', `the workspace's network limits could not be installed: ${u.problem}`);
+        const ns = u.ns;
+        await installOrFail(() => shaper.installUp(target, ns));
+      }
+      capsInPlace.add(seq);
       log(JSON.stringify({ event: 'workspace-started', seq, user: r.user, version: r.version }));
       return { ...ep, volume };
     } catch (e) {
+      // G8: the key first — if Docker then fails to stop or remove the container, it is never listed (no key) and the
+      // caps round still checks its network (repaired or stopped)
+      await fsp.rm(path.join(runFolder(seq), 'workspace.key'), { force: true }).catch((err: unknown) => log(`wsd: removing the key of workspace ${seq}: ${(err as Error).message}`));
       await docker.stopContainer(name, 10).catch(() => undefined);
       await docker.removeContainer(name).catch(() => undefined);
       await docker.removeNetwork(net).catch(() => undefined);
-      await o.shaper?.remove(seq).catch(() => undefined);
       await volumes.stop(seq).catch((err) => log(`wsd: cleaning up workspace ${seq}: ${(err as Error).message}`));
       if (e instanceof DockerError) throw new WsdError('failed', e.message);
       throw e;
@@ -539,12 +705,12 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       return await volumes.locked(seq, () => {
         if (stopping) throw new WsdError('busy', STOPPING);
         row.running = true;
-        notifyMaintenance();
+        changed();
         return fn(seq);
       });
     } finally {
       maintenance.delete(seq);
-      notifyMaintenance();
+      changed();
     }
   }
 
@@ -572,6 +738,96 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     }
   }
 
+  const UPLINK_NEEDS_RUNC =
+    'the uplink cap (net_up_mbit) needs docker.runtime: runc — gVisor (runsc) takes the container\'s address into its own network stack; remove net_up_mbit (cloud.yaml and the ACL) or use runc';
+
+  /** Wait for the next `changed()` — or, when given, until `bound` resolves first. */
+  const nextChange = (bound?: Promise<void>) =>
+    new Promise<void>((resolve) => {
+      const done = () => {
+        changedWaiters.delete(done);
+        resolve();
+      };
+      changedWaiters.add(done);
+      void bound?.then(done);
+    });
+
+  /**
+   * `status` of a capped workspace this wsd has not seen in place: join the first caps round (start it if none ran),
+   * at most `firstRoundWaitMs` — whatever it has not verified by then stays out (fail closed).
+   */
+  async function firstRoundSettled(): Promise<void> {
+    const p = firstRound ?? core.shapingTick();
+    let timer: NodeJS.Timeout | undefined;
+    const bound = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, o.firstRoundWaitMs ?? 10_000);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([p.then(
+        () => undefined,
+        () => undefined,
+      ), bound]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** One caps round (`shapingTick`): never two at once. */
+  async function runRound(shaper: Shaper): Promise<string[]> {
+    const found: string[] = [];
+    for (const n of await docker.listNetworks(LABEL_WORKSPACE)) {
+      const first = shapingTargetOf(n);
+      if (!first || !capped(first.target)) continue;
+      const seq = first.target.seq;
+      // a start under way installs (or fails) by itself; its seq is hidden from status meanwhile
+      if (starting.has(seq)) continue;
+      const c = await capsProblems(shaper, first);
+      if (c.problems.length === 0) {
+        if (seenInPlace(c.uplink)) capsInPlace.add(seq);
+        continue;
+      }
+      found.push(...c.problems);
+      // a start that began during the check (it is marked before it queues on the lock): not reinstalled behind it —
+      // checked again here with no await before the lock is queued
+      if (starting.has(seq)) continue;
+      await volumes
+        .locked(seq, async () => {
+          // under the user's lock (a start or stop may have changed the network meanwhile): what is there now
+          const now = await docker.inspectNetwork(workspaceNetworkName(seq));
+          const cur = now ? shapingTargetOf(now) : null;
+          if (!cur || !capped(cur.target)) return;
+          const again = await capsProblems(shaper, cur);
+          if (again.problems.length === 0) {
+            if (seenInPlace(again.uplink)) capsInPlace.add(seq);
+            return;
+          }
+          let r = await reinstall(shaper, cur);
+          // one failure may pass (tc's timeout under load, EBUSY): tried once more at once before the workspace stops
+          if (r.problems.length > 0) {
+            log(`wsd: network limits of workspace ${seq}: the reinstall failed (${r.problems.join('; ')}); trying once more`);
+            r = await reinstall(shaper, cur);
+          }
+          if (r.problems.length === 0) {
+            if (seenInPlace(r.uplink)) {
+              capsInPlace.add(seq);
+              log(`wsd: network limits of workspace ${seq} repaired: ${again.problems.join('; ')}`);
+            } else if (r.uplink === 'not running') {
+              log(`wsd: network limits of workspace ${seq}: the downlink repaired (${again.problems.join('; ')}); its container stopped meanwhile`);
+            } else {
+              log(`wsd: network limits of workspace ${seq}: the downlink repaired (${again.problems.join('; ')}); the uplink not checked (Docker: ${r.why ?? 'unknown'}) — checked next round`);
+            }
+            return;
+          }
+          log(`wsd: cloud-net-limits-missing: workspace ${seq}: ${r.problems.join('; ')} — stopping it (a workspace never runs without its network limits)`);
+          capsInPlace.delete(seq);
+          await stopSeq(seq, cur.user, 'net-limits');
+        })
+        .catch((e: unknown) => log(`wsd: the network limits of workspace ${seq}: ${(e as Error).message}`));
+    }
+    return found;
+  }
+
   const core: WsdCore = {
     async ping() {
       return { version: config.version, maintenance: [...maintenance.values()].map((r) => ({ ...r })).sort((a, b) => a.seq - b.seq) };
@@ -579,41 +835,83 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
 
     async shutdown() {
       stopping = true;
-      let said = '';
-      for (;;) {
-        const running = [...maintenance.values()].filter((r) => r.running);
-        if (running.length === 0) {
-          if (said) log('wsd: stopping: the maintenance is done');
-          return;
+      // the starts in flight and the caps round are waited for at most drainMs; running maintenance without a bound
+      const drainMs = o.drainMs ?? 300_000;
+      let timer: NodeJS.Timeout | undefined;
+      let boundHit = false;
+      const bound = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          boundHit = true;
+          resolve();
+        }, drainMs);
+        timer.unref?.();
+      });
+      let boundPassed = false;
+      let saidMaintenance = '';
+      let saidDrain = '';
+      try {
+        for (;;) {
+          const running = [...maintenance.values()].filter((r) => r.running);
+          const draining = [...(startsInFlight > 0 ? [`${startsInFlight} workspace start(s)`] : []), ...(round ? ['the network limits round'] : [])].join(' and ');
+          if (boundHit && !boundPassed && draining) {
+            log(`wsd: stopping: ${draining} still under way after ${drainMs / 1000} s — going on; the next wsd's first network limits round checks those workspaces before it lists them`);
+            boundPassed = true;
+          }
+          const drain = !boundPassed && draining !== '';
+          if (running.length === 0 && !drain) {
+            // no round begins from now on (none runs between this and the loop's stop)
+            roundsClosed = true;
+            if (saidMaintenance) log('wsd: stopping: the maintenance is done');
+            if (saidDrain && !boundPassed) log('wsd: stopping: the workspace starts and the network limits round are done');
+            return;
+          }
+          const now = running.map(describeMaintenance).join(', ');
+          if (now && now !== saidMaintenance) {
+            // systemd's TimeoutStopSec (6 h) bounds a unit stop; a reboot / poweroff is forced after 30 min (the operator's call)
+            log(`wsd: stopping: waiting for ${now} to finish (a resize2fs cut short would corrupt the volume); new requests are refused`);
+            saidMaintenance = now;
+          }
+          if (drain && draining !== saidDrain) {
+            log(`wsd: stopping: waiting for ${draining} to finish (a start cut short could leave a workspace without its uplink limit); new starts are refused`);
+            saidDrain = draining;
+          }
+          await nextChange(drain ? bound : undefined);
         }
-        const now = running.map(describeMaintenance).join(', ');
-        if (now !== said) {
-          // systemd's TimeoutStopSec (6 h) bounds a unit stop; a reboot / poweroff is forced after 30 min (the operator's call)
-          log(`wsd: stopping: waiting for ${now} to finish (a resize2fs cut short would corrupt the volume); new requests are refused`);
-          said = now;
-        }
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            maintenanceChanged.delete(done);
-            resolve();
-          };
-          maintenanceChanged.add(done);
-        });
+      } finally {
+        clearTimeout(timer);
       }
     },
 
     async ensureWorkspace(r) {
-      if (!LOGIN_RE.test(r.login)) throw new WsdError('bad-request', 'invalid login');
-      if (!VERSION_RE.test(r.version)) throw new WsdError('bad-request', 'invalid version');
-      checkLimits(r);
-      await bind(r.user, r.seq);
-      await ensureFirewall();
-      // checked right before the lock is queued (no await in between): never wait behind maintenance
-      if (maintenance.has(r.seq)) throw new WsdError('maintenance', UNDER_MAINTENANCE);
-      return volumes.locked(r.seq, async () => {
+      // G9: no await between this check and the count — shutdown() sees every start that may still run
+      if (stopping) throw new WsdError('busy', STOPPING);
+      startsInFlight++;
+      try {
+        if (!LOGIN_RE.test(r.login)) throw new WsdError('bad-request', 'invalid login');
+        if (!VERSION_RE.test(r.version)) throw new WsdError('bad-request', 'invalid version');
+        checkLimits(r);
+        // G6: gVisor takes the container's address into its own network stack (the netns proof would fail, and an egress
+        // qdisc would not see its packets): refused before anything is created
+        if (r.limits.netUpMbit !== undefined && config.docker.runtime !== 'runc') throw new WsdError('bad-request', UPLINK_NEEDS_RUNC);
+        await bind(r.user, r.seq);
+        await ensureFirewall();
+        // checked right before the lock is queued (no await in between): never wait behind maintenance
         if (maintenance.has(r.seq)) throw new WsdError('maintenance', UNDER_MAINTENANCE);
-        return startSeq(r);
-      });
+        // G2: marked before the lock is queued (no await in between): status and the caps round leave it alone while
+        // it waits for the lock, reuses or starts
+        markStarting(r.seq);
+        try {
+          return await volumes.locked(r.seq, async () => {
+            if (maintenance.has(r.seq)) throw new WsdError('maintenance', UNDER_MAINTENANCE);
+            return startSeq(r);
+          });
+        } finally {
+          unmarkStarting(r.seq);
+        }
+      } finally {
+        startsInFlight--;
+        changed();
+      }
     },
 
     async stopWorkspace(user, reason) {
@@ -645,15 +943,33 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
             const taken = Object.values(s.users).some((b) => b.seq === seq);
             if (!stateDamage || bound !== undefined || taken || c.Labels?.[LABEL_TEST] !== undefined) return;
           }
+          // G2: a start under way is never listed (its uplink may not be in place yet)
+          if (starting.has(seq)) return;
           const info = await docker.inspectContainer(c.Id);
           const key = await readKey(seq);
           if (!info?.State?.Running || !key) return;
+          const n = await docker.inspectNetwork(workspaceNetworkName(seq));
+          const subnet = n?.IPAM?.Config?.[0]?.Subnet ?? null;
+          const tg = n ? shapingTargetOf(n) : null;
+          // G4: a capped workspace only once this wsd has seen its caps in place — joining the first round for a moment
+          // (a workspace a crashed wsd left mid-start is repaired or stopped by it), else left out (fail closed)
+          if (tg && capped(tg.target) && !capsInPlace.has(seq)) {
+            await firstRoundSettled();
+            if (!capsInPlace.has(seq) || starting.has(seq)) {
+              if (!toldNotListed.has(seq)) {
+                toldNotListed.add(seq);
+                log(`wsd: workspace ${seq} is not listed yet: this wsd has not seen its network limits in place (its first check is still running, or Docker could not be asked)`);
+              }
+              return;
+            }
+          }
           let endpoint: WorkspaceEndpoint;
           try {
-            endpoint = endpointOf(info, seq, key, await networkSubnet(seq));
+            endpoint = endpointOf(info, seq, key, subnet);
           } catch {
             return;
           }
+          toldNotListed.delete(seq);
           const stats = await docker.stats(c.Id).catch(() => null);
           out.push({ user, seq, endpoint, ...(stats ? { memoryBytes: stats.memoryBytes, cpuPercent: stats.cpuPercent } : {}) });
         }),
@@ -760,39 +1076,18 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       return missing;
     },
 
-    async shapingTick() {
+    shapingTick() {
       const shaper = o.shaper;
-      if (!shaper) return [];
-      const found: string[] = [];
-      const capped = (t: ShapingTarget) => t.downMbit !== undefined || t.upMbit !== undefined;
-      const problemsOf = (t: ShapingTarget) => shaper.check(t).catch((e: unknown) => [`${t.bridge}: the check failed: ${(e as Error).message}`]);
-      for (const n of await docker.listNetworks(LABEL_WORKSPACE)) {
-        const first = shapingTargetOf(n);
-        if (!first || !capped(first.target)) continue;
-        const problems = await problemsOf(first.target);
-        if (problems.length === 0) continue;
-        found.push(...problems);
-        const seq = first.target.seq;
-        await volumes
-          .locked(seq, async () => {
-            // under the user's lock (a start or stop may have changed the network meanwhile): what is there now
-            const now = await docker.inspectNetwork(workspaceNetworkName(seq));
-            const cur = now ? shapingTargetOf(now) : null;
-            if (!cur || !capped(cur.target) || (await problemsOf(cur.target)).length === 0) return;
-            const reinstall = () => shaper.install(cur.target).catch((e: unknown) => [(e as Error).message]);
-            let still = await reinstall();
-            // one failure may pass (tc's timeout under load, EBUSY): tried once more at once before the workspace stops
-            if (still.length > 0) {
-              log(`wsd: network limits of workspace ${seq}: the reinstall failed (${still.join('; ')}); trying once more`);
-              still = await reinstall();
-            }
-            if (still.length === 0) return log(`wsd: network limits of workspace ${seq} repaired: ${problems.join('; ')}`);
-            log(`wsd: cloud-net-limits-missing: workspace ${seq}: ${still.join('; ')} — stopping it (a workspace never runs without its network limits)`);
-            await stopSeq(seq, cur.user, 'net-limits');
-          })
-          .catch((e: unknown) => log(`wsd: the network limits of workspace ${seq}: ${(e as Error).message}`));
-      }
-      return found;
+      if (roundsClosed || !shaper) return Promise.resolve([]);
+      // not re-entrant: a second caller (the loop, status, the start's first round) joins the round under way
+      if (round) return round;
+      const r = runRound(shaper).finally(() => {
+        round = null;
+        changed();
+      });
+      round = r;
+      firstRound ??= r;
+      return r;
     },
 
     startFirewallLoop(intervalMs = 60_000) {

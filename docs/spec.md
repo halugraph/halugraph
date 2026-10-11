@@ -5782,10 +5782,10 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   | verb | does |
   |---|---|
   | `ping` | `{ok, version, protocol: 3, maintenance: [{seq, verb, since, running}], stopping?}` — the host volume verbs under way (`running: false` while queued behind the user's lock); `release.sh` asks it |
-  | `ensure_workspace {user, seq, login, name?, limits, version}` | creates the image if needed, checks and mounts it, (re)creates the network (with the bandwidth caps of `limits.netDownMbit` / `netUpMbit` when given, §13.4 Resources) and the container; → `{ip, port, key, startedAt, version, volume?: {created?, grownToGb?}}` (the gateway audits the volume events) |
+  | `ensure_workspace {user, seq, login, name?, limits, version}` | creates the image if needed, checks and mounts it, (re)creates the network (with the downlink cap of `limits.netDownMbit` on its bridge when given, §13.4 Network speed) and the container (with the uplink cap of `limits.netUpMbit` on its `eth0`, inside its network namespace, installed before the answer); → `{ip, port, key, startedAt, version, volume?: {created?, grownToGb?}}` (the gateway audits the volume events) |
   | `stop_workspace {user, reason}` | stops the container (SIGTERM, 10 s, SIGKILL), removes it and its network, unmounts the image |
   | `stop_all {reason}` | every workspace, in parallel (used at host shutdown) |
-  | `status` | running workspaces `{user, ip, port, startedAt, version, memoryBytes, cpuPercent}` |
+  | `status` | running workspaces `{user, ip, port, startedAt, version, memoryBytes, cpuPercent}` — never a workspace whose start is under way, nor one with network limits this wsd has not yet seen in place (it waits up to 10 s for its first check of them) |
   | `usage {user}` | `statfs` of the mount → `{bytesUsed, bytesTotal, inodesUsed, inodesTotal}` |
   | `grow {user, gb}` | *admin*: grows the image online (§13.5) |
   | `volume_check {user, repair, stop?, hours?}` / `volume_shrink {user, gb, stop?, hours?}` | *admin*: `e2fsck -f -n` / `-f -y`, or the shrink of §13.5, on a stopped workspace's image; while one runs, `ensure_workspace` for that user answers `maintenance` (its own code; `busy` means try again soon: no free /28, a mount still busy, the connection cap, wsd stopping) — wsd's per-user lock covers both; `hours` (1–168, default 24) bounds each long command |
@@ -5795,8 +5795,11 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
   `wsd` talks to Docker through the Engine API on `/var/run/docker.sock` (plain HTTP over the socket, no
   client library, never the `docker` CLI). It runs `fallocate`, `mkfs.ext4`, `e2fsck`, `losetup`, `mount`,
-  `umount`, `resize2fs` and `iptables` with fixed argv (no shell). It never connects to a workspace, and it
-  **never runs `docker exec`** (runc's exec-time CVE class, e.g. CVE-2019-5736, CVE-2024-21626). It checks
+  `umount`, `resize2fs`, `iptables`, `tc`, `ip` and `nsenter` with fixed argv (no shell). It never connects to a
+  workspace, and it **never runs `docker exec`** (runc's exec-time CVE class, e.g. CVE-2019-5736, CVE-2024-21626).
+  To cap a workspace's uplink it enters that container's **network** namespace only — `nsenter --net=<Docker's
+  SandboxKey>` running the host's own `tc` / `ip`, after proving the namespace is that workspace's (§13.4 Network
+  speed) — never its mount, pid or user namespace, and never a program of its image. It checks
   every argument again as if the gateway were compromised: limits within `limits_max`, `tmpBytes` within
   `tmp_gb` and the memory limit, logins against `LOGIN_RE`, branches with `isValidBranchName`. It keeps the
   user ↔ number binding (a user keeps one number, a number belongs to one user) and the last usage of stopped
@@ -5885,10 +5888,13 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   SIGINT or an uncaught exception, wsd stops listening on `wsd.sock`; `admin.sock` stays and answers only
   `ping` (the maintenance rows and `stopping: true`), and any other request line is refused (`busy`, "wsd is
   stopping"); maintenance not yet running is called off; running maintenance is waited for (the journal says
-  what it waits for; a `resize2fs` cut short corrupts the volume) while the 60 s firewall loop keeps running;
-  then running jobs end (tokens revoked), both sockets close and the commands of in-flight requests get
-  SIGTERM. Exit 0 (1 after an uncaught exception; systemd restarts it). A unit stop (release, restart, stop)
-  waits up to `TimeoutStopSec=6h`; a host reboot or poweroff does not — systemd's `reboot.target` /
+  what it waits for; a `resize2fs` cut short corrupts the volume) while the 60 s firewall loop keeps running.
+  It also lets the workspace starts in flight finish — both caps installed, or failed and cleaned up — for at most
+  5 minutes, answering new ones `busy`, so a release never leaves a workspace with half a tree (§13.4 Network
+  speed); the caps round under way finishes too, and no new one starts. Then running jobs end (tokens revoked),
+  both sockets close and the commands of in-flight requests get SIGTERM. Exit 0 (1 after an uncaught exception;
+  systemd restarts it). A unit stop (release, restart, stop) waits up to `TimeoutStopSec=6h` (a start in flight at
+  most its 5 minutes); a host reboot or poweroff does not — systemd's `reboot.target` /
   `poweroff.target` force the shutdown after 30 min (`JobTimeoutSec=30min`, `*-force`) and kill `resize2fs`
   with everything else. Do not reboot while `ping` lists maintenance (`doctor` warns); cutting a repair short
   is the operator's call, and an interrupted shrink needs `volume check <login> --repair`.
@@ -6268,13 +6274,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     --init --restart no --stop-timeout 10
     --log-driver local --log-opt max-size=5m --log-opt max-file=2
     --env HOME=/home/artist --env SHELL=/bin/bash --env NVIDIA_VISIBLE_DEVICES=void
-    halugraph-workspace:<version> halugraph-cloud workspace --listen 0.0.0.0:7070
+    halugraph-workspace:<version> /usr/local/bin/node /opt/halugraph/bin/halugraph-cloud.js workspace --listen 0.0.0.0:7070
       --key-file /run/halugraph/workspace.key --max-running-projects <n> --user-id <id> --login <login> [--name <name>]
       [--public-host <host>]                            # auth: password: the host of public_url (a password user's git e-mail)
   ```
 
   The run folder's `workspace.key` is `root:<uid> 0640`, `passwd` and `group` are `0644`; the group of 65534
-  is `nogroup`, as on Ubuntu.
+  is `nogroup`, as on Ubuntu. The command is absolute: the image's `PATH` starts with the user's `~/.local/bin` (their
+  `npm i -g`), and a `halugraph-cloud` there — or a `node` for the launcher's `#!/usr/bin/env node` — must never run
+  instead of the supervisor (it would run before the uplink cap is in place, Network speed below).
 
   * **Never used:** `--privileged`, `--device`, `--cap-add`, `--network host`, `--pid host`, `--ipc host`,
     `seccomp=unconfined`, `systempaths=unconfined`, the Docker socket or any other host socket, and **no
@@ -6723,12 +6731,13 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `CPUQuota=1000%`, `TasksMax=16384`, `IOWeight=50` on ornio), so the host's other services keep about 7 GB
   and 2 cores whatever the workspaces do. Per workspace (cloud.yaml `limits`; ACL overrides within
   `limits_max`): 4 CPUs, 6 GiB memory (tmpfs and `/dev/shm` included; no swap), 2048 processes, 2 GiB `/tmp`,
-  20 projects, 4 running project servers; on ornio 100 Mbit/s to the workspace and no cap from it (its line is
-  1000 / 500; its Tegra kernel has no IFB, which the uplink cap needs). `oom-score-adj 500` makes a workspace the kernel's first choice in a host-wide OOM.
+  20 projects, 4 running project servers; on ornio 100 Mbit/s to the workspace and 20 Mbit/s from it (its line is
+  1000 / 500). `oom-score-adj 500` makes a workspace the kernel's first choice in a host-wide OOM.
 * **Network speed** (cloud.yaml `limits.net_down_mbit` — to the workspace — and `limits.net_up_mbit` — from it —, whole
   Mbit/s 1–10000; unset = no cap; ACL overrides like `cpus`, within `limits_max`, whose defaults are 1000 / 500).
-  Enforced with `tc` on the workspace's own bridge `hlg<n>`, so everything its containers send or receive shares one
-  budget:
+  Enforced with `tc`: the downlink on the workspace's own bridge `hlg<n>`, the uplink on the workspace container's own
+  interface `eth0`, inside the container's network namespace. A workspace network carries exactly one container, so
+  each is the workspace's whole budget:
 
   ```
   tc qdisc add dev hlg<n> root handle 1: htb default 20                    # downlink: the bridge's egress
@@ -6736,38 +6745,75 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   tc class add dev hlg<n> parent 1: classid 1:20 htb rate <down>mbit ceil <down>mbit … # everything else: the cap
   tc qdisc add dev hlg<n> parent 1:10 handle 10: fq_codel; tc qdisc add dev hlg<n> parent 1:20 handle 20: fq_codel
   tc filter add dev hlg<n> parent 1: protocol ip prio 1 u32 match ip src <bridge address>/32 flowid 1:10
-  ip link add name hlgup<n> type ifb; ip link set dev hlgup<n> up          # uplink: the bridge's ingress, redirected
-  … the same tree on hlgup<n> at <up>mbit, its filter matching ip dst <bridge address>/32 …
-  tc qdisc add dev hlg<n> handle ffff: ingress
-  tc filter add dev hlg<n> parent ffff: protocol all prio 1 u32 match u32 0 0 action mirred egress redirect dev hlgup<n>
+  nsenter --net=<SandboxKey> tc qdisc add dev eth0 root handle 1: htb default 20   # uplink: the container's egress
+  … the same tree on eth0 at <up>mbit, its filter matching ip dst <bridge address>/32 …
   ```
 
-  (`…`: `burst` / `cburst` 1 ms of the rate, at least 64 KiB; `quantum 60000`.) The bridge's own address (the /28's
-  gateway) is the host's side: the gateway's and the supervisor's proxying — editor, previews, downloads, publish
-  archives — is not internet traffic and goes into the unlimited class; the internet and DNS are capped, and anything
-  unclassified falls into the capped default. **The uplink goes through an IFB, not a policer**: a policer drops what
-  exceeds the rate at once, so TCP uploads back off hard and stay well below the cap; an IFB gives the uplink a real
-  queue that HTB paces and fq_codel keeps short and fair. It needs the `sch_ingress`, `ifb` and `act_mirred` modules;
-  without them a capped start fails — there is no silent fallback. When cloud.yaml sets a cap, wsd refuses a start
-  that does not carry it (`bad-request`; an older or misbehaving gateway never starts a workspace uncapped — the ACL's
-  overrides are numbers too). The caps are labels of the workspace's network (`org.halugraph.net-down-mbit` /
-  `net-up-mbit`): installed when wsd creates the bridge, before the container starts (a start whose caps cannot be
-  installed fails and is cleaned up); checked every 60 s after the firewall round — the root, both classes' rates, the
-  leaf qdiscs, exactly one filter into the unlimited class (wsd's u32 by the bridge's address, no action), exactly one
-  ingress filter (the match-all redirect, its only action), no filter of any other kind (a matchall or flower filter
-  to `1:10` would exempt everything) —, drift reinstalled without a stop (a failed reinstall is tried once more at
-  once: a passing tc timeout or EBUSY), and a workspace whose caps still cannot be reinstalled stopped
-  (`cloud-net-limits-missing`; it never runs uncapped); removed with the bridge (the IFB at the stop). A changed limit
-  applies at the workspace's next start. What the caps do not cover: push / pull / import jobs run on the shared
-  `hlgjobs` bridge, which is not capped (with `auth: password` there are none); previews and published sites reach the
-  internet through the gateway, i.e. through the unlimited host class, so `net_up_mbit` does not bound what a workspace
-  serves publicly; and there is no cap across all workspaces (ornio's 6 running workspaces at 100 Mbit/s take
-  at most 600 of its 1000 down, which the gateway shares). `doctor`: `net-modules` (`tc -V`; `modprobe -n` of `sch_htb`, `sch_fq_codel`,
-  `sch_ingress`, `cls_u32`, `act_mirred`, `ifb`), `net-limits` (every running workspace's bridge against its caps; a
-  running workspace without caps while cloud.yaml sets them warns: restart it) and, in the probe workspace,
-  `probe:net-limits` (wsd's install and check on the probe's own bridge: this host's real `tc` read by wsd's parser,
-  with cloud.yaml's caps or 100 / 50 — a failure warns while no cap is configured: the runbook's step before setting
-  one). The process backend has no caps.
+  (`…`: `burst` / `cburst` 1 ms of the rate, at least 64 KiB; `quantum 60000`; `<SandboxKey>`: Docker's
+  `NetworkSettings.SandboxKey` of the running container, `/var/run/docker/netns/<12 hex>`.) The bridge's own address
+  (the /28's gateway) is the host's side: the gateway's and the supervisor's proxying — editor, previews, downloads,
+  publish archives — is not internet traffic and goes into the unlimited class; the internet is capped, and so is DNS
+  as long as `docker.dns` is not on the host's loopback (Docker's resolver reaches a loopback server from the host's
+  namespace; `doctor` fails it with an uplink cap); anything unclassified falls into the capped default. The host must
+  not forward source-routed packets (`net.ipv4.conf.all.accept_source_route = 0`, the kernel's default; `doctor`
+  checks it): a source route naming the bridge's address would land in the unlimited class. **The uplink is a real
+  queue on the container's own egress, not a policer**: a policer drops what exceeds the rate at once, so TCP uploads
+  back off hard and stay well below the cap; HTB paces the container's egress, fq_codel keeps the queue short and fair,
+  and the sender's own TCP stack sees the queue (no loss is needed to slow it down). It needs no IFB and no ingress
+  redirect: the kernel modules are `sch_htb`, `sch_fq_codel` and `cls_u32`, and `nsenter` (util-linux) runs the host's
+  `tc` in the namespace. **The workspace cannot change it**: `--cap-drop ALL` leaves it no `CAP_NET_ADMIN` (no tc, no
+  netlink change) and no `CAP_NET_RAW` (no packet socket, so no `PACKET_QDISC_BYPASS`); `no-new-privileges` and the
+  default seccomp profile keep it from gaining them (no new user namespace); an unprivileged `SO_PRIORITY` (0–6) never
+  names an HTB class (`1:x`); and its restart policy is `no` (a restarted container would get a new namespace without
+  the tree). The uplink cap needs `docker.runtime: runc`: gVisor (`runsc`) takes the interface's address into its own
+  network stack, so wsd refuses an uplink cap with `runsc` (`bad-request`, before anything starts; a runsc host that
+  ran an uplink cap through an earlier release's IFB removes `net_up_mbit` before upgrading).
+
+  **wsd enters only that namespace, and only once it is proved to be the workspace's**: the container (inspected for
+  every install and every check — a SandboxKey is never cached; Docker makes a new namespace at each start) is
+  running, named `hlg-ws-<n>`, labelled with the network's user, attached to `hlg-net-<n>` only, at a host address of
+  its /28 other than the bridge's, with a SandboxKey of Docker's shape (anything else is never passed to `nsenter`);
+  the file is a namespace file (`nsfs`: the same device as `/proc/self/ns/net`) other than wsd's own and init's
+  (another inode — the host's interfaces are never shaped); inside it, every link but `lo` and `eth0` is down (a
+  fallback tunnel such as `tunl0` exists in every namespace while its module is loaded), and `eth0` is a veth holding
+  exactly the inspected address (/28); and the bridge `hlg<n>` has exactly one port, `eth0`'s peer. Nothing runs in a
+  namespace that fails the proof, and a proof that fails counts as caps missing.
+
+  When cloud.yaml sets a cap, wsd refuses a start that does not carry it (`bad-request`; an older or misbehaving
+  gateway never starts a workspace uncapped — the ACL's overrides are numbers too; restart wsd and the gateway after
+  changing a cap: each reads cloud.yaml at its start). The caps are labels of the workspace's network
+  (`org.halugraph.net-down-mbit` / `net-up-mbit`). The downlink is installed when wsd creates the bridge, before the
+  container exists; the uplink after the container started and before `ensure_workspace` answers. In between — about
+  fifteen short commands — only the supervisor runs in the workspace (its command is absolute, and its start loads
+  nothing from outside the bundle but Node's own modules: `scripts/build.test.ts` pins it), it opens no outgoing
+  connection, and nobody can reach it: the gateway learns its address from the answer, and `status` lists neither a
+  start under way nor a capped workspace whose caps this wsd has not yet seen in place. A start whose caps cannot be
+  installed fails and is cleaned up — its key first, then container, network and mount. A stopping wsd lets the starts
+  in flight finish (at most 5 minutes) and refuses new ones; after a crash, the next wsd's first caps round — begun
+  before its sockets open — repairs or stops any workspace left mid-start, and its `status` waits for that round (at
+  most 10 s) before it lists a capped workspace. A running workspace that `ensure_workspace` would reuse is checked
+  first: drift is reinstalled, else it is started again. Checked every 60 s after the firewall round, and at wsd's
+  start — the bridge: the root, both classes' rates, the leaf qdiscs, exactly one filter into the unlimited class (wsd's
+  u32 by the bridge's address, no action), no filter of any other kind (a matchall or flower filter to `1:10` would
+  exempt everything), no ingress or clsact qdisc (the reinstall removes an earlier release's uplink redirect); the
+  uplink, while the container runs: the proof, then the same tree on `eth0`, its filter by destination —, drift
+  reinstalled without a stop (a failed reinstall is tried once more at once: a passing tc timeout or EBUSY), and a
+  workspace whose caps still cannot be reinstalled stopped (`cloud-net-limits-missing`; it never runs uncapped). The
+  bridge's tree goes with the bridge, the uplink's with the container's namespace. A changed limit applies at the
+  workspace's next start. What the caps do not cover: push / pull / import jobs run on the shared `hlgjobs` bridge,
+  which is not capped (with `auth: password` there are none); previews and published sites reach the internet through
+  the gateway, i.e. through the unlimited host class, so `net_up_mbit` does not bound what a workspace serves
+  publicly; and there is no cap across all workspaces (ornio's 6 running workspaces at 100 Mbit/s take at most 600 of
+  its 1000 down, which the gateway shares). `doctor`: `net-modules` (`tc -V`; `modprobe -n` of `sch_htb`,
+  `sch_fq_codel`, `cls_u32`; for an uplink cap `nsenter --version`, `docker.runtime: runc`, `accept_source_route` 0
+  and no loopback `docker.dns` — only what the configured caps need: cloud.yaml's `limits`, the ACL's overrides and
+  the running workspaces' labels, `limits_max` alone is no cap), `net-limits` (every running workspace's bridge, and
+  its container's `eth0` after the proof, against its caps; per direction, a workspace running without a cap
+  cloud.yaml sets — or, with no ACL override of it, at another rate — warns: restart it; an uplink missing within 30 s
+  of the container's start warns) and, in the probe workspace, `probe:net-limits` (wsd's install and check on the
+  probe's own bridge and, after its target container started, on that container's `eth0`: this host's real `tc` read
+  by wsd's parser, at cloud.yaml's caps or 100 / 20 — a direction warns while no cap of it is configured: the
+  runbook's step before setting one). The process backend has no caps.
 * **Admission** (gateway). A workspace start is refused with the "halugraph is busy" page (it retries every
   15 s) when `capacity.max_running_workspaces` (6) are running, when the running workspaces' memory limits
   plus the new one exceed `capacity.max_committed_memory_gb` (36), when the host's `MemAvailable` is below
@@ -8111,10 +8157,9 @@ firewall: { extra_blocked: [],          # e.g. the host's public address when it
                                         # extra_blocked_hosts: DNS names (≤ 50) whose current IPv4 addresses no workspace may
                                         # reach; wsd looks them up every 60 s and keeps the last ones when a lookup fails (§13.4)
 limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
-              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100 }
+              max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 20 }
                                         # max_attachment_mb ≤ 95; net_*_mbit: Mbit/s per workspace, to / from it (unset = no
-                                        # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500;
-                                        # no net_up_mbit on ornio: its Tegra kernel has no IFB (CONFIG_IFB is not set)
+                                        # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500
 limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8,
               net_down_mbit: 1000, net_up_mbit: 500 }
 capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
@@ -8261,7 +8306,8 @@ row `#<seq> <verb> since <time>` is a warning whose fix reads "do not reboot or 
 forces a shutdown after 30 min)"; wsd stopping, or not reporting its maintenance, is a warning too); the blocked names
 (`blocked-hosts`: each name of `firewall.extra_blocked_hosts` with its addresses and their age, dropped in `HLG-FWD`
 in order, against doctor's own lookup, §13.4) and the network limits (`net-modules`, `net-limits`, `probe:net-limits`:
-the kernel modules, every running workspace's bridge against its caps, the caps installed on the probe's bridge); the
+the kernel modules, `nsenter` and the host settings the configured caps need — cloud.yaml's and the ACL's —, every
+running workspace's bridge and container against its caps, both trees installed on the probe workspace); the
 store
 (allocated vs budget, the host's free space); memory (MemTotal, MemAvailable, committed limits); TLS (the
 certificates' names and expiry, a handshake without a client certificate fails); end to end through
@@ -8347,7 +8393,11 @@ in `deploy/ornio/`.
   and dots, two labels or more, lower-cased, a trailing dot dropped; an IP address belongs in `extra_blocked`), none
   twice. `limits.net_down_mbit` / `net_up_mbit` and their `limits_max` are whole Mbit/s from 1 to 10000; a cap above its
   `limits_max` is a startup error (unset: no cap; `limits_max` defaults to 1000 / 500). A release from before these keys
-  refuses them: remove them (and the ACL's `net_*_mbit` overrides) before a rollback to one.
+  refuses them: remove them (and the ACL's `net_*_mbit` overrides) before a rollback to one. A release from
+  0.1.0-3f75389 to the last one before the container-egress uplink caps the uplink through an IFB device (its
+  `dist/server/cloud.mjs` contains `hlgup`), which ornio's kernel lacks: `release.sh --rollback` refuses one while
+  `limits.net_up_mbit` or an ACL `net_up_mbit` is set (an ACL it cannot read refuses too) — remove them first (that
+  release's wsd would fail every start with an uplink cap and stop the running workspaces started with one).
   `insecure_dev: true` with `backend: docker` is a startup error. With
   `auth: password` the host of `public_url` must be usable as an e-mail domain (ASCII labels of letters, digits
   and hyphens, an IDN as punycode, or an IP literal), else a startup error. `doctor` reads the ACL with its kind,
@@ -8766,9 +8816,13 @@ exhaustion is contained; grow; a power-loss style unclean unmount is repaired by
 (`HALUGRAPH_TEST_BLOCKED_HOSTS`, default `fg.nilware.io,tkd.nilware.io`) as wsd asks them (the host's and docker.dns);
 as root, after the deploy: every current address of those names is in `HLG-HOSTS` (in order, nothing else),
 `HLG-FWD` jumps there first, and a workspace cannot connect to any of them; and wsd's parser reads this host's `tc`
-(install, then a clean check; `HALUGRAPH_TEST_TC_CAPTURE=<file>` writes the raw output for the fixture of
-`shaping.test.ts`), a test workspace capped at 20 / 10 Mbit/s measures within its caps through the bridge from another
-host address, while the bridge's own address (the host ↔ workspace traffic) is not capped. On a machine without Docker access
+and `ip` (install, then a clean check; `HALUGRAPH_TEST_TC_CAPTURE=<file>` writes the raw output — the bridge's and,
+through `nsenter`, the container's — for the fixture of `shaping.test.ts`): every command goes through a guard runner
+that refuses any change to the host's own interfaces; a test workspace capped at 60 / 20 Mbit/s measures within its
+caps from another host address while the bridge's own address is not capped, its real SandboxKey has Docker's shape
+and sits on nsfs, the netns proof refuses the host's own namespace, another address, an extra link up in the
+container and a second container on the bridge, and the workspace itself cannot delete its qdisc (`EPERM`). On a
+machine without Docker access
 these suites skip with the named reason ("not in the docker group").
 **Manual checklist** (`deploy/ornio/README.md`): the real GitHub App, a push to a real private repository,
 Claude Code, Codex and *(OpenCode)* OpenCode login inside a workspace (OpenCode: a device code through
@@ -8801,9 +8855,9 @@ Filled in on ornio as they are measured (none is recorded here yet); `doctor --j
 | idle workspace memory; peak memory of a compile | capacity defaults | — |
 | `e2fsck -p` and `-f` times on a 50 GiB image | start time, repairs | — |
 | `losetup --direct-io=on` effective on the tegra kernel | page-cache duplication | — |
-| the tc modules on the tegra kernel (`for m in sch_htb sch_fq_codel sch_ingress cls_u32 act_mirred ifb; do modprobe -n -q $m && echo "$m ok" \|\| echo "$m MISSING"; done` — `modprobe -n` without `-a` checks only its first name) | §13.4 Network speed; a capped start fails without them | — |
-| the real `tc` / `ip` output of a capped bridge (`HALUGRAPH_TEST_TC_CAPTURE` of the net suite) into `shaping.test.ts`'s fixture, which is written from iproute2's print code, not captured; `doctor`'s `probe:net-limits` checks the parser against it meanwhile | §13.4 Network speed | — |
-| a capped workspace's measured download / upload (100 / 50 Mbit/s) and the proxy's (unlimited) | §13.4 Network speed | — |
+| the tc modules on the tegra kernel (`for m in sch_htb sch_fq_codel cls_u32; do modprobe -n -q $m && echo "$m ok" \|\| echo "$m MISSING"; done; nsenter --version` — `modprobe -n` without `-a` checks only its first name) | §13.4 Network speed; a capped start fails without them | — |
+| the real `tc` / `ip` output of a capped bridge and of a capped container's `eth0` (`HALUGRAPH_TEST_TC_CAPTURE` of the net suite) into `shaping.test.ts`'s fixture, which is written from iproute2's print code, not captured; `doctor`'s `probe:net-limits` checks the parser against it meanwhile | §13.4 Network speed | — |
+| a capped workspace's measured download / upload (100 / 20 Mbit/s) and the proxy's (unlimited) | §13.4 Network speed | — |
 | Codex's `workspace-write` sandbox inside the container | `codex_sandbox` | — |
 | the idle WebSocket cut through Cloudflare + Apache, and that 30 s pings keep it open | §13.6 | — |
 | the screenshot step's time on ornio (container start → picture, each scale) and the PNG sizes | §13.14; the 300 s / 180 s limits, the 300 KB warning | — |

@@ -4,16 +4,18 @@
  * `admin.sock` (0600 root:root) for the CLI on the host — the host-only verbs (grow, retire, volume_check,
  * volume_shrink) are served there only. One request per connection with the verbs of `protocol.ts`. It checks the
  * firewall at its start and every 60 s (the names of `firewall.extra_blocked_hosts` read back and looked up first,
- * spec §13.4), and every workspace bridge's bandwidth caps every 60 s after it; removes the job containers an earlier
- * wsd left, and never stops workspaces when it stops (a restart keeps them).
+ * spec §13.4), and every workspace's bandwidth caps (its bridge, and its container's `eth0` inside the container's
+ * network namespace) once at its start — begun before the sockets open — and every 60 s after the firewall; removes the
+ * job containers an earlier wsd left, and never stops workspaces when it stops (a restart keeps them).
  *
  * Stopping (SIGTERM — systemd sends it to wsd only, `KillMode=mixed` — SIGINT, or an uncaught exception): the
  * gateway socket stops listening; admin.sock stays and answers `ping` only (its maintenance rows and `stopping:
  * true`: what release.sh, doctor and the operator ask while wsd waits); any other request line is refused (`busy`,
  * "wsd is stopping"). A running volume repair / shrink / grow / retire is waited for (logged: what it waits for;
- * resize2fs must never be cut short; its CLI still gets its answer), with the firewall loop still guarding; then
- * running jobs are killed (their tokens revoked), both sockets close, and the commands of requests still in flight
- * get SIGTERM.
+ * resize2fs must never be cut short; its CLI still gets its answer), and so are the workspace starts in flight and the
+ * caps round (at most 300 s: a start cut short could leave a workspace without its uplink limit), with the firewall
+ * loop still guarding; then running jobs are killed (their tokens revoked), both sockets close, and the commands of
+ * requests still in flight get SIGTERM.
  *
  * `startWsd` serves any `WsdCore` on one socket (tests drive it with fakes); `serveWsd` is the daemon's sequence
  * over its parts; `runWsd` builds the real parts from cloud.yaml and the `github-app-key` credential (`githubAppKey`:
@@ -276,7 +278,7 @@ export function stopSignals(log: (line: string) => void, proc: { on(event: strin
   let stopping = false;
   let code = 0;
   const begin = (why: string) => {
-    if (stopping) return log(`wsd: ${why}: already stopping (it waits for running volume maintenance; journalctl -u halugraph-wsd)`);
+    if (stopping) return log(`wsd: ${why}: already stopping (it waits for running volume maintenance and workspace starts; journalctl -u halugraph-wsd)`);
     stopping = true;
     log(`wsd: ${why}: stopping`);
     stop();
@@ -320,11 +322,13 @@ export interface ServeWsdOptions {
 
 /**
  * The daemon's sequence: the blocked names (read back; looked up, waited for at most `startupLookupMs`), the firewall
- * (missing, or an install that throws → one tick: stop every workspace, refuse starts), the image and mount folders (root 0700), the job containers an earlier wsd left (killed and removed), the
- * gateway socket and the admin socket, the 60 s firewall loop; then, once `until` resolves: the gateway socket stops
- * listening and admin.sock answers ping only (`stopping: true`; any other line is refused), running maintenance is
- * waited for (`core.shutdown`, logged) while the loop keeps guarding, then the loop stops, running jobs are killed
- * (their tokens revoked), both sockets close and the commands still running get SIGTERM. Workspaces keep running.
+ * (missing, or an install that throws → one tick: stop every workspace, refuse starts), the image and mount folders (root 0700), the job containers an earlier wsd left (killed and removed),
+ * the first network limits round (begun, not awaited: `status` joins it), the gateway socket and the admin socket, the
+ * 60 s firewall loop; then, once `until` resolves: the gateway socket stops listening and admin.sock answers ping only
+ * (`stopping: true`; any other line is refused), running maintenance, the starts in flight and the caps round are
+ * waited for (`core.shutdown`, logged; starts and the round at most 300 s) while the loop keeps guarding, then the loop
+ * stops, running jobs are killed (their tokens revoked), both sockets close and the commands still running get SIGTERM.
+ * Workspaces keep running.
  */
 export async function serveWsd(o: ServeWsdOptions): Promise<void> {
   const { core, log } = o;
@@ -366,6 +370,10 @@ export async function serveWsd(o: ServeWsdOptions): Promise<void> {
     return 0;
   });
   if (swept > 0) log(`wsd: removed ${swept} job container(s) of an earlier wsd (they cannot be resumed)`);
+  // (spec §13.4) the first network limits round begins before the sockets open: a workspace a crashed wsd left mid-start
+  // is repaired or stopped before it is listed; status() joins this round (≤ 10 s) for a capped workspace. Not awaited:
+  // systemd gives wsd.sock about 10 s (one hung tc alone takes 15 s)
+  void core.shapingTick().catch((e: unknown) => log(`wsd: the first network limits round failed: ${(e as Error).message}`));
   const gateway = await startWsd({ socketPath: o.socketPath, core, group: o.group, log, scope: 'gateway' });
   let admin: RunningWsd;
   try {
@@ -379,7 +387,8 @@ export async function serveWsd(o: ServeWsdOptions): Promise<void> {
   stopping = true;
   // admin.sock keeps answering ping (the maintenance rows, stopping: true): release.sh and doctor see what wsd waits for
   await Promise.all([gateway.stopListening(), admin.pingOnly()]);
-  // resize2fs must never be cut short: the CLI's connection stays open for its answer, the firewall loop keeps guarding
+  // resize2fs must never be cut short, nor a start before its uplink limit is in place (≤ 300 s): the connections in
+  // flight stay open for their answers, the firewall loop keeps guarding; nothing below runs before
   await core.shutdown();
   stopLoop();
   await o.jobs?.stopAll(10_000);
@@ -475,7 +484,8 @@ export async function runWsd(argv: string[], env: NodeJS.ProcessEnv = process.en
           })
         : undefined;
     const firewall = createFirewall({ runner, extraBlocked: config.firewall.extraBlocked, blockedHosts, log });
-    // the bandwidth caps (spec §13.4 Resources): tc on each workspace bridge
+    // the bandwidth caps (spec §13.4 Network speed): tc on each workspace bridge, and (nsenter) inside each workspace
+    // container's network namespace
     const shaper = createShaper({ runner, log });
     const core = createWsdCore({ config, clock, docker, volumes, firewall, jobs, shaper, blockedHosts, runDir: path.dirname(config.docker.wsdSocket), log });
     await serveWsd({ core, volumes, firewall, blockedHosts, jobs, commands: runner, socketPath: config.docker.wsdSocket, group: gid, log, until: signals.until });

@@ -100,9 +100,13 @@ works** are live too: administrators pin published works to `https://halugraph.c
 | `0.1.0-ff92939` | 2026-10-09 | agent compiles, the template's plugins and halugraph's skills, Claude Code's plugin seed in the workspace image (`release.sh` built the seed; the smoke passed), bash in workspace terminals, Featured works (spec §13.16; nothing pinned yet), the homepage and sign-in fixes |
 
 * **Host (ornio):** Ubuntu 24.04 aarch64, Docker (runtime `runc`), Apache 2.4 (`ssl proxy proxy_http headers`),
-  systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1), `iproute2` (`tc`, `ip`) and
-  the kernel modules of the network caps — `sch_htb sch_fq_codel sch_ingress cls_u32 act_mirred ifb` (ornio's kernel
-  is 6.8-tegra: the runbook's preflight checks each with `modprobe -n`, `doctor` as `net-modules`). halugraph's units:
+  systemd, Node 22 from NodeSource, `e2fsprogs util-linux iptables git` (runbook step 1; util-linux's `nsenter` runs
+  `tc` inside each workspace container's network namespace — the uplink cap), `iproute2` (`tc`, `ip`) and the kernel
+  modules of the network caps — `sch_htb sch_fq_codel cls_u32` (ornio's kernel is 6.8-tegra: all three present; it has
+  no IFB, which halugraph no longer needs; the runbook's preflight checks each with `modprobe -n`, `doctor` as
+  `net-modules`); with an uplink cap the host must not forward source-routed packets
+  (`net.ipv4.conf.all.accept_source_route = 0`, the default) and `docker.dns` must not be on its loopback (`doctor`
+  checks both). halugraph's units:
   `halugraph-gateway.socket` / `.service` (user `halugraph`), `halugraph-wsd.service` (root), `halugraph-workspaces.service`,
   `halugraph-ws.slice`; password mode adds the drop-ins in `deploy/ornio/auth-password/`.
 * **Cloudflare (the owner):** DNS `halugraph.com` and the preview names proxied to ornio; a Cloudflare Origin CA
@@ -134,16 +138,20 @@ works** are live too: administrators pin published works to `https://halugraph.c
   `sudo halugraph-cloud acl passwd <login>`), credentials per runbook step 4.
 * **Network limits and blocked names** (spec §13.4; runbook "Network limits and blocked names on a running install",
   root blocks need the owner's approval; **release first**, a release from before these keys refuses them):
-  * `limits.net_down_mbit` / `net_up_mbit` — each workspace's bandwidth to / from it in Mbit/s (ornio: **100** down and no uplink cap — its Tegra kernel has no IFB, the uplink cap's
-    device; its line is 1000 / 500; unset = no cap; `limits_max` 1000 / 500; ACL overrides `net_down_mbit` / `net_up_mbit` per
-    user). wsd shapes the workspace's bridge `hlg<n>` with `tc` (HTB + fq_codel; the uplink through an IFB device
-    `hlgup<n>`); the host ↔ workspace traffic (editor, previews, downloads, publishing — so also what previews and
-    published sites serve) is not counted, jobs on `hlgjobs` are not capped, and there is no cap across workspaces. A
-    changed limit applies at a workspace's next start; with a cap in cloud.yaml wsd refuses a start without it (restart
-    the gateway after changing the caps). **Before setting a cap**, `sudo halugraph-cloud doctor`'s `probe:net-limits`
-    must pass (wsd's tc tree on the probe's bridge, read back by wsd's parser — never captured on ornio yet). Check:
-    `sudo tc -s qdisc show dev hlg<n>` / `hlgup<n>`, `doctor`'s `net-limits`. Never `ip link del hlgup<n>` under a
-    running workspace (its uplink would be dropped entirely).
+  * `limits.net_down_mbit` / `net_up_mbit` — each workspace's bandwidth to / from it in Mbit/s (ornio: **100** down and
+    **20** up — the uplink once the owner sets it after this release, runbook "The uplink cap"; its line is 1000 / 500;
+    unset = no cap; `limits_max` 1000 / 500; ACL overrides `net_down_mbit` / `net_up_mbit` per user). wsd shapes the
+    downlink on the workspace's bridge `hlg<n>` and the uplink on its container's `eth0`, inside the container's network
+    namespace (`nsenter --net=<Docker's SandboxKey>`, after proving the namespace is that workspace's), both with `tc`
+    (HTB + fq_codel); the uplink cap needs `docker.runtime: runc`. The host ↔ workspace traffic (editor, previews,
+    downloads, publishing — so also what previews and published sites serve) is not counted, jobs on `hlgjobs` are not
+    capped, and there is no cap across workspaces. A changed limit applies at a workspace's next start; with a cap in
+    cloud.yaml wsd refuses a start without it (restart wsd and the gateway after changing the caps; a wsd restart lets
+    starts in flight finish, ≤ 5 min). **Before setting a cap**, `sudo halugraph-cloud doctor`'s `probe:net-limits`
+    must pass (both trees on the probe workspace, read back by wsd's parser — never captured on ornio yet). Check:
+    `sudo tc -s qdisc show dev hlg<n>`,
+    `sudo nsenter --net="$(sudo docker inspect -f '{{.NetworkSettings.SandboxKey}}' hlg-ws-<n>)" tc -s qdisc show dev eth0`,
+    `doctor`'s `net-limits`.
   * `firewall.extra_blocked_hosts` — DNS names no workspace may reach (ornio: `fg.nilware.io`, a dynamic address, and
     `tkd.nilware.io`, the home's public address, which also stays in `extra_blocked`). wsd looks them up every 60 s
     through the host's resolver and `docker.dns` and drops their current addresses (`iptables -S HLG-HOSTS`, jumped to
@@ -151,7 +159,11 @@ works** are live too: administrators pin published works to `https://halugraph.c
     `/var/lib/halugraph-store/wsd-blocked-hosts.json`), a moved address stays 10 min, `docker.dns` and private
     addresses are never blocked, at most 8 per name. A hanging resolver delays wsd's start by 2 s at most. Check:
     `doctor`'s `blocked-hosts`.
-  * Rollback to a release without them: remove the keys from `cloud.yaml` and `acl.yaml` first.
+  * Rollback to a release without them: remove the keys from `cloud.yaml` and `acl.yaml` first. A release from
+    0.1.0-3f75389 to the last one before the container-egress uplink caps the uplink through an IFB
+    (`grep -c hlgup <release>/dist/server/cloud.mjs` is non-zero): `release.sh --rollback` refuses one while
+    `net_up_mbit` is set (cloud.yaml's `limits`, the ACL; an ACL it cannot read refuses too) — remove it first; on
+    ornio, which has no IFB, that wsd would fail every start with an uplink cap.
 * **Project templates** (spec §13.8 New project from a template): cloud.yaml `project_templates` lists what the
   dashboard's **New project → Start from** offers besides the Empty project (≤ 20 `{id, title, description, repo,
   branch?}`, `repo` an `https://` git URL). The shipped example has **haluworld**,
@@ -273,7 +285,9 @@ sudo halugraph-cloud doctor
 the release with it; the CLIs answer, a project is created, *(plugins)* Claude
 Code loads the plugin seed, each Playwright browser opens a page, the `chromium` / `firefox` wrappers start), takes
 the **editor screenshot** and only then
-switches `/opt/halugraph/current`; `--rollback` goes back. Running workspaces
+switches `/opt/halugraph/current`; `--rollback` goes back (it refuses a release that cannot read the configuration or
+the ACL, and one that caps the uplink through an IFB while `net_up_mbit` is set: **Network limits and blocked names**
+above). Running workspaces
 keep the old image until they restart (**Restart workspace** in the UI, or `sudo halugraph-cloud workspaces stop
 <login>`). A pin changes only with a release: edit `deploy/workspace/versions.env`, commit, build, release.
 

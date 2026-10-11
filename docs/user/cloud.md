@@ -422,7 +422,7 @@ and revoke it when the demo is over.
 |---|---|
 | disk | 50 GB per user (your own disk: it fills up like a full drive) |
 | processor, memory | 4 cores, 6 GB of memory (no swap) |
-| network speed | 100 Mbit/s into your workspace, 50 Mbit/s out of it (where your site sets a limit) |
+| network speed | 100 Mbit/s into your workspace, 20 Mbit/s out of it (where your site sets a limit) |
 | projects | 20, of which 4 open at the same time |
 | one attachment | 50 MB |
 | published sites | 10, each up to 100 MB and 5000 files (where your site offers publishing) |

@@ -177,6 +177,15 @@ export interface WorkspaceContainerInput {
   extraLabels?: Record<string, string>;
 }
 
+/**
+ * The workspace container's program (spec §13.4), absolute: the image's PATH starts with the user's `~/.local/bin`
+ * (their `npm i -g`, on their volume); a `halugraph-cloud` or `node` of theirs there must never run instead of the
+ * supervisor — it would run before the uplink cap is in place (spec §13.4 Network speed). The image unpacks Node to
+ * `/usr/local` and copies the launcher to `/opt/halugraph/bin/` (deploy/workspace/Dockerfile); node is named here because
+ * the launcher's `#!/usr/bin/env node` would look it up on the PATH. docker-init runs `Cmd[0]` without a PATH search.
+ */
+export const WORKSPACE_ENTRY = ['/usr/local/bin/node', '/opt/halugraph/bin/halugraph-cloud.js'] as const;
+
 /** Exactly the `docker run` of spec §13.4 as an Engine API body. */
 export function workspaceContainerSpec(i: WorkspaceContainerInput): ContainerSpec {
   if (!VERSION_RE.test(i.version)) throw new Error(`not a version: ${i.version}`);
@@ -191,7 +200,7 @@ export function workspaceContainerSpec(i: WorkspaceContainerInput): ContainerSpe
   return {
     Image: workspaceImage(i.version),
     Cmd: [
-      'halugraph-cloud',
+      ...WORKSPACE_ENTRY,
       'workspace',
       '--listen',
       `0.0.0.0:${SUPERVISOR_PORT}`,
@@ -315,13 +324,16 @@ export function jobContainerSpec(i: JobContainerInput): ContainerSpec {
 /**
  * What spec §13.4 says is never used, checked on any container body: privileged, devices, added capabilities,
  * host namespaces, unconfined seccomp / system paths, a Docker or other host socket, a mount inside
- * /home/artist, an unnamed runtime. Returns the problems (empty = fine).
+ * /home/artist, an unnamed runtime, a restart policy other than `no` (a container Docker restarted would get a new
+ * network namespace without the uplink cap until wsd's next round, spec §13.4 Network speed). Returns the problems
+ * (empty = fine). It flags; the tests hold both specs to it (it is not called at run time).
  */
 export function neverUsedProblems(spec: unknown): string[] {
   const s = spec as { HostConfig?: Record<string, unknown>; Volumes?: unknown };
   const h = (s.HostConfig ?? {}) as Record<string, unknown>;
   const out: string[] = [];
   if (h.Privileged !== false) out.push('Privileged is not false');
+  if ((h.RestartPolicy as { Name?: string } | null | undefined)?.Name !== 'no') out.push('RestartPolicy is not "no"');
   for (const k of ['Devices', 'DeviceRequests', 'DeviceCgroupRules', 'CapAdd', 'Binds', 'VolumesFrom', 'Links', 'PortBindings', 'ExtraHosts', 'Sysctls', 'UsernsMode', 'CgroupnsMode', 'Isolation', 'VolumeDriver']) {
     const v = h[k];
     if (v !== undefined && v !== null && !(Array.isArray(v) && v.length === 0) && !(typeof v === 'object' && !Array.isArray(v) && Object.keys(v as object).length === 0) && v !== '') {
@@ -438,7 +450,8 @@ export interface ContainerInspect {
   State: { Status: string; Running: boolean; StartedAt?: string; ExitCode?: number; OOMKilled?: boolean };
   Config: { Labels?: Record<string, string> | null; Image?: string };
   HostConfig?: { Memory?: number };
-  NetworkSettings?: { Networks?: Record<string, { IPAddress?: string; NetworkID?: string }> };
+  /** `SandboxKey`: the container's network namespace file, `/var/run/docker/netns/<12 hex>` while it runs (spec §13.4 Network speed). */
+  NetworkSettings?: { Networks?: Record<string, { IPAddress?: string; NetworkID?: string }>; SandboxKey?: string };
 }
 
 export interface ContainerSummary {

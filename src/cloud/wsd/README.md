@@ -11,7 +11,7 @@ The gateway (user `halugraph`, not in the docker group) asks it for everything h
 gateway ──JSON line (+ frames)──▶ server.ts ──▶ core.ts ──┬─ docker.ts ──HTTP over /var/run/docker.sock──▶ dockerd
    client.ts ◀── JSON line (+ bytes) ──┘                  ├─ volumes.ts ── fallocate / mkfs.ext4 / e2fsck / losetup / mount (runner.ts)
                                                           ├─ firewall.ts ── iptables / ip6tables (runner.ts) ◀── blockedHosts.ts (DNS)
-                                                          ├─ shaping.ts ── tc / ip: the bandwidth caps on hlg<n> + its IFB hlgup<n>
+                                                          ├─ shaping.ts ── tc / ip / nsenter: the caps on hlg<n> and on the workspace container's eth0 (its netns)
                                                           ├─ passwd.ts ── /run/halugraph-wsd/ws/<n>/{passwd,group,workspace.key}
                                                           └─ jobs.ts ── githubApp.ts (JWT, installation token) + a job container (docker attach)
 ```
@@ -23,7 +23,9 @@ Rules that hold everywhere here (spec §13 invariants):
   only (`volumePaths`, `runFolder`).
 * **Nothing privileged touches what a workspace controls.** Host-side work on user data is block-level (the image)
   and `statfs` only; wsd never opens a path inside a mounted volume, never connects to a workspace and never runs
-  `docker exec`.
+  `docker exec`. For the uplink cap it enters a workspace container's **network** namespace only
+  (`nsenter --net=<Docker's SandboxKey>` running the host's own `tc` / `ip`), and only once the netns proof says it is
+  that workspace's — never its mount, pid or user namespace, never a program of its image.
 * **No shell.** Every command is `execFile` with a fixed argv and an environment of `PATH` + `LC_ALL=C` only.
 * **A user keeps one workspace number, a number belongs to one user** (`<store>/wsd-state.json`, root 0600), and
   limits are capped by `limits_max` — whatever the caller sends. The file fails closed: damaged → no new binding,
@@ -43,7 +45,9 @@ Rules that hold everywhere here (spec §13 invariants):
   `TimeoutStopSec=6h` bounds the wait of a unit stop — a host reboot / poweroff is forced after 30 min by systemd's
   shutdown targets (`JobTimeoutSec=30min`), so no reboot while ping lists maintenance. `release.sh` asks `ping`
   first and refuses while maintenance runs, while wsd stops and waits for some (`stopping: true` with rows), and when
-  wsd does not answer while systemd says it is anything but inactive / failed.
+  wsd does not answer while systemd says it is anything but inactive / failed. `shutdown` also lets workspace starts in
+  flight and the caps round finish (≤ 300 s, then it logs what is still under way and goes on) and answers new starts
+  `busy`: a release never cuts a start between its two caps.
 * **The root daemon does not die of one bad promise** (`installCrashGuards`: an unhandled rejection is logged), and never leaves a job behind: at its
   start it removes job containers an earlier wsd left (`sweepJobs`, logged `job-interrupted`); when it stops it
   kills its running jobs, whose tokens are revoked (`JobRunner.stopAll`).
@@ -54,30 +58,30 @@ Rules that hold everywhere here (spec §13 invariants):
 | file | what |
 |---|---|
 | `protocol.ts` | the socket protocol (version 3): one request per connection, one JSON line in (≤ 64 KiB), push input as frames `[u32 BE length][bytes]` ended by a zero frame (≤ 1 MiB each, ≤ 2 GiB in all; a truncated input never looks complete), one JSON line out (+ N bytes of bundle). `parseWsdRequest(line, scope)` (strict keys and ranges per verb; the `ADMIN_VERBS` only with scope `admin`; `hours` 1–168 on the volume verbs), `adminSocketPath`, `WsdEndpoint` / `VolumeEvents` / `VolumeCheckOutcome`, `MaintenanceRow` + `maintenanceRowsOf` (ping's rows, checked), `WsdError` / codes (`maintenance` ≠ `busy`), `framedInput`, `readExactly` |
-| `server.ts` | `startWsd({socketPath, core, scope?, group?})` (gateway: 0660 + the folder 0750 root:<group>; admin: 0600 root:root, the folder untouched; refuses a live socket or a non-socket at the path; replaces a stale one; answers then closes; `stopListening()`: no new connection, a late line refused; `pingOnly()`: the socket stays, ping answers with `stopping: true`, everything else `busy`), `serveWsd` (the daemon's sequence: firewall — missing, or an install that throws → one tick —, `sweepJobs`, both sockets, the 60 s loop; on stop: `wsd.sock` stops listening and `admin.sock` answers ping only, `core.shutdown` (running maintenance), loop, `jobs.stopAll`, connections, `commands.terminateAll`), `installCrashGuards`, `stopSignals` (SIGTERM / SIGINT → exit 0, an uncaught exception → the same stop, exit 1; a second signal is no kill), `githubAppKey(config, credDir, log)` (the `github-app-key` credential's PEM, or null: no jobs, `not-configured`; with `auth: password` a loaded key is ignored with one log line and never read — the inert `github:` block has no App, and `createGithubApp` would refuse app_id 0 and stop wsd), and `runWsd(argv)` (root, Linux, backend docker, the `halugraph` group, `githubAppKey`; SIGTERM never stops workspaces) |
+| `server.ts` | `startWsd({socketPath, core, scope?, group?})` (gateway: 0660 + the folder 0750 root:<group>; admin: 0600 root:root, the folder untouched; refuses a live socket or a non-socket at the path; replaces a stale one; answers then closes; `stopListening()`: no new connection, a late line refused; `pingOnly()`: the socket stays, ping answers with `stopping: true`, everything else `busy`), `serveWsd` (the daemon's sequence: firewall — missing, or an install that throws → one tick —, `sweepJobs`, the first caps round begun (not awaited) before the sockets open, both sockets, the 60 s loop; on stop: `wsd.sock` stops listening and `admin.sock` answers ping only, `core.shutdown` (running maintenance, starts in flight, the caps round), loop, `jobs.stopAll`, connections, `commands.terminateAll`), `installCrashGuards`, `stopSignals` (SIGTERM / SIGINT → exit 0, an uncaught exception → the same stop, exit 1; a second signal is no kill), `githubAppKey(config, credDir, log)` (the `github-app-key` credential's PEM, or null: no jobs, `not-configured`; with `auth: password` a loaded key is ignored with one log line and never read — the inert `github:` block has no App, and `createGithubApp` would refuse app_id 0 and stop wsd), and `runWsd(argv)` (root, Linux, backend docker, the `halugraph` group, `githubAppKey`; SIGTERM never stops workspaces) |
 | `client.ts` | `createWsdClient(socketPath, {connection?})` → `WsdApi` + `retire`, `volumeCheck`, `volumeShrink` (`{stop?, hours?}`; waits `volumeCallTimeoutMs`) on either socket; `ping` with the checked maintenance rows when wsd reports them (and `stopping: true` while wsd stops); `connectWsd` (a CLI connects as root, drops its privileges, then sends over that connection); validates answers (the volume events of `ensure_workspace`; a job's outcome like a job result line: `asJobResult` + `jobOutcomeOf` of `../job/protocol.ts`); a job request carries exactly the `JobRequest` fields (`sourceBranch` only when given); push bundles framed; pull / import bundles as a stream of exactly the announced size |
 | `core.ts` | `createWsdCore(o)` → `WsdApi` + `ping` (with `maintenance`), `retire`, `volumeCheck`, `volumeShrink`, `shutdown`, `sweepJobs`, `firewallTick`, `startFirewallLoop`, `refusing`: the verbs composed (see below) |
 | `docker.ts` | the Engine API client (API `/v1.44`; networks, containers, inspect, list by label, stats, attach with stdout / stderr demultiplexing, wait, logs size) and the pure builders `workspaceContainerSpec` / `jobContainerSpec` / `workspaceNetworkSpec` / `jobsNetworkSpec` (exactly the `docker run` of §13.4 / §13.8), `neverUsedProblems` (the never-used list as a check), `allocateSubnet` (a free /28 of `subnet_pool`, preferring block `n`) |
 | `volumes.ts` | pure plans (exact argv) for create / check / attach / mount / unmount / grow / shrink, the allocation budget (`allocationProblem`), `shrinkProblem`, parsers (`losetup`, `dumpe2fs -h`), and `createVolumeManager` (the image opened with `O_NOFOLLOW` and required to be a root-owned 0600 regular file; a per-user lock; mount checks by `st_dev`; `statfs` usage; `checkOffline` / `shrink` bounded by `DEFAULT_MAINTENANCE_HOURS` (24 h) or the call's `timeoutMs`) |
 | `firewall.ts` | `firewallPlan` (the rules of §13.4: the host addresses the blocked ranges do not cover — `hostAddresses()` skips Docker's names exactly: `docker0`, `br-<12 hex>`, `hlg<n>` / `hlgjobs`, `veth<hex>` (`SKIPPED_INTERFACE_RE`; `br-wan` keeps its rule) — plus `firewall.extra_blocked`; Docker's `FORWARD → DOCKER-USER` jump for every tool with rules in `DOCKER-USER`; the IPv6 forward drop first in `FORWARD` always and in ip6tables `DOCKER-USER` when it exists — at the top of ip6tables FORWARD the drop and Docker's jump may stand in either order, `mayFollow`; *(spec §13.4)* with blocked names `HLG-HOSTS`, one `-d <a>/32 -j DROP` per address, jumped to **first** in `HLG-FWD`, above the ESTABLISHED return), `createFirewall` → `install()` (takes the host-address snapshot — a listing that throws keeps the previous one, a first install throws —; idempotent; a chain is rebuilt behind a DROP-all guard verified with `-S` to be rule 1 before anything is deleted; every exit code checked, a failure keeps the guard and is reported; `HLG-HOSTS` is synced without a guard: new drops first, then what must go, from the end) and `check()` (read-only, against the snapshot: `-C` per rule, rule counts, the terminal rule last, the jump to `HLG-HOSTS` first, the jumps first); `hostsChainProblems` (`HLG-HOSTS`'s listing in order against its addresses: wsd's check and doctor's), `hostsJumpFirst`; `jumpPlace` (first, or right below a `mayFollow` partner: the one placement test of `check()` and of `install()` after its insert); `everyHostIpv4` (doctor's probe targets) |
 | `blockedHosts.ts` | *(spec §13.4)* `firewall.extra_blocked_hosts`: `normalizeBlockedHost` (the config's rule, ≤ `MAX_BLOCKED_HOSTS` 50), `sanitizeResolved` (dotted IPv4 only, never a range `HLG-FWD` already drops, the subnet pool or `docker.dns`), `classifyLookupError` (NXDOMAIN / NODATA = no record, anything else failed), `combineAnswers` (the host's resolver and each of `docker.dns`: any answer counts, the union; a resolver that failed meanwhile is named), `nextHostState` (fail closed: a failed lookup keeps the last addresses, past 24 h `stale`; an answer without a usable address is no record; no record blocks nothing once the last usable answer is 24 h old; at most `MAX_ADDRESSES_PER_HOST` 8, the rest `capped`; an address seen in the last 10 min stays), `lookupName` (each resolver bounded by `LOOKUP_TIMEOUT_MS`, then aborted), `createBlockedHosts` → `load` (the last-known set with when each address was last seen, `wsd-blocked-hosts.json` next to wsd-state.json, root 0600, re-sanitized), `refresh` (every name in parallel, single flight, never throws; a `blocked-host-changed` journal line per change), `addresses`, `report` (`BlockedHostRow`); `blockedHostRowsOf` (the client's check of `firewall_check`'s rows); `systemResolve4` (the host's resolver or the given servers, asked for `name.`, cancelled on abort) |
-| `shaping.ts` | *(spec §13.4 Resources)* the bandwidth caps: `shapingInstallCommands` (exact argv: the bridge's htb root `1:` default `1:20`, `1:10` unlimited `EXEMPT_MBIT` for the bridge's own address, `fq_codel` leaves; the uplink through the IFB `hlgup<n>` — `UPLINK_METHOD = 'ifb'`, never a policer), the parsers of `tc … show` / `ip -o link show` (`parseQdiscs`, `parseHtbClasses`, `parseU32Filters`, `parseLinkFlags`), `shapingProblems` (exact rates, exactly one filter into the unlimited class and no action on it, exactly one ingress filter — the match-all redirect —, no filter of another kind (`filterKinds`), the IFB up, no htb root / ingress where no cap is asked for), `shapingTargetOf` (a workspace network's labels `org.halugraph.net-down-mbit` / `-up-mbit` and its /28's gateway), `createShaper` → `install` / `check` / `remove`; `NET_MODULES` (doctor's preflight) |
+| `shaping.ts` | *(spec §13.4 Network speed)* the bandwidth caps: `downlinkInstallCommands` (exact argv on the bridge `hlg<n>`: a root and an ingress qdisc deleted first, its htb root `1:` default `1:20`, `1:10` unlimited `EXEMPT_MBIT` for the bridge's own address by source, `fq_codel` leaves) and `uplinkInstallCommands` (the same tree on the container's `eth0`, by destination, each command `nsenter --net=<Docker's SandboxKey> tc …` — only a key of Docker's shape — `UPLINK_METHOD = 'container-egress'`, no IFB, never a policer), the parsers of `tc … show` and `ip -j` (`parseQdiscs`, `parseHtbClasses`, `parseU32Filters`, `filterKinds`, `parseIpLinks`), `bridgeProblems` / `uplinkTreeProblems` (exact rates, exactly one filter into the unlimited class and no action on it, no filter of another kind, no ingress or clsact qdisc, no htb root on the bridge without a downlink cap), `uplinkNetnsOf` (a running container's namespace from Docker's inspect: its name, labels, only network, address, `SANDBOX_KEY_RE`) and `netnsProblems` (the proof: an nsfs file other than wsd's and init's own namespace, every link but `lo` / `eth0` down, `eth0` a veth holding exactly the container's address /28, peered with the bridge's only port), `shapingTargetOf` (a workspace network's labels `org.halugraph.net-down-mbit` / `-up-mbit`, its /28 and gateway), `createShaper({runner, netnsIdentity?})` → `installDown` / `installUp` (nothing runs in an unproved namespace) / `checkDown` / `checkUp` / `check`; `NET_MODULES` (doctor's preflight: `sch_htb`, `sch_fq_codel`, `cls_u32`) |
 | `passwd.ts` | the run folder's `passwd` / `group` (root, nobody, `artist:x:<uid>:<uid>:<login>:/home/artist:/bin/bash`; `HOME_IN_CONTAINER` and `SHELL_IN_CONTAINER` are also the container's `HOME` and `SHELL`), `newWorkspaceKey` (32 random bytes, base64url), `cleanDisplayName` |
 | `githubApp.ts` | `createGithubApp({appId, privateKeyPem, apiUrl, clock, fetch?})`: RS256 JWT (iat − 60 s, exp + 9 min), `appInfo` (`GET /app`), `verifyUserCanPush` (`GET /user` id = the user; the repository listed for the installation with `permissions.push`, all pages), `installationToken(installationId, repoId, access)` (one repository, `contents: write` for a push, `read` for a pull / import), `revoke` |
 | `jobs.ts` | `jobRequestProblem` (ids, kind, branch, `sourceBranch` — push only, a valid branch name —, the user token's shape), `createJobRunner` (validation, one job per user and `max_concurrent_jobs`, verify → mint (read / write by kind) → run → revoke as soon as the result is in, the outcome by `jobOutcomeOf`, 10 min timeout, `stopAll`, logs without the token), `dockerJobTransport` (create → attach → wait (handled at once: a failing wait never becomes an unhandled rejection) → start; killed and removed afterwards; creates `hlg-jobs` on demand) and `processJobTransport` (process backend: `halugraph-cloud job --work-dir <temp>` in its own process group, an environment of PATH only) |
 | `volumeCli.ts` | `halugraph-cloud volume check <login> [--repair] [--stop] [--timeout <n>h]` / `volume shrink <login> <gb> [--stop] [--timeout <n>h]`: root; connects to `admin.sock` and reads `acl.yaml`, then `dropToDataOwner` (setgroups / setgid / setuid to data_dir's owner) before it reads data_dir for the login's id — the ACL's `id:` wins, a profile that disagrees is refused; the ACL is read and parsed with `config.auth` (a password file readable by others is refused, as the gateway refuses it) and matched with `entryLogin` (with `auth: password` an entry names no id by design: the profile's 2^50 + n is used without a note — a GitHub profile, id below 2^50, kept from before a switch gets one: it is not the password user, `users rebind` to change); wsd does the work under the user's lock; `maintenance` / `busy` refusals with their hint |
 | `runner.ts` | `CommandRunner`, `execRunner` (spawn, no shell, `COMMAND_ENV`, no stdin; output kept as its first and last MiB — never a kill for volume; on timeout SIGTERM, SIGKILL after 30 s; `terminateAll` — wsd's last step when it stops), `recordingRunner` (tests), `keyedMutex` |
 | `local.ts` | **owned by the workspace area, described in [`../workspace/README.md`](../workspace/README.md#wsdlocalts--the-process-backends-wsd)**: `createLocalWsd` — the process backend's stand-in for wsd, in the gateway's process, with the same `WsdApi` verbs (supervisors and `halugraph-cloud job` as children; no isolation, `insecure_dev` only). Its jobs follow the same rules as `jobs.ts`: the same request checks (incl. `sourceBranch`), the same `JobWireRequest` line, the outcome by `jobOutcomeOf`. Tests: `local.test.ts` |
-| `testHost.ts`, `testGithubApi.ts`, `testReal.ts` | test-only: a simulated host (loop devices, mounts) and netfilter; the GitHub calls wsd makes; helpers of the opt-in real suites |
+| `testHost.ts`, `testGithubApi.ts`, `testReal.ts` | test-only: a simulated host (loop devices, mounts), netfilter and tc (`fakeTc`: the host's own `eth0` and a network namespace per running container, linked to the fake Engine's SandboxKeys by `dockerSandboxes`); the GitHub calls wsd makes; helpers of the opt-in real suites (`guardedNetRunner`: refuses anything that could change the host's own network) |
 
 ## The verbs (`core.ts`)
 
 | verb | does |
 |---|---|
-| `ensure_workspace {user, seq, login, name?, limits, version}` | bind user ↔ seq; check limits against `limits_max` (the optional caps `netDownMbit` / `netUpMbit` too); install + check the firewall (missing, or an install that throws → stop every workspace, refuse with `cloud-firewall-missing`); under maintenance → `maintenance`; under the user's lock: reuse a running container of the same version, else remove leftovers, start the volume (create with the budget check → `cloud-store-full`; grow to a higher quota; `e2fsck -p`, ≥ 4 → `cloud-volume-check-failed`; `losetup`; `mount`), the network `hlg-net-<n>` (labelled with the caps, which the shaper installs on `hlg<n>` next — a failure fails the start; without caps a leftover IFB goes), the run folder with a new key, the container `hlg-ws-<n>` → `{ip, port: 7070, key, startedAt, version, volume: {created?, grownToGb?}}` (what the gateway audits as `volume-created` / `volume-grown`); any failure cleans up container, network and mount |
+| `ensure_workspace {user, seq, login, name?, limits, version}` | bind user ↔ seq; check limits against `limits_max` (the optional caps `netDownMbit` / `netUpMbit` too); install + check the firewall (missing, or an install that throws → stop every workspace, refuse with `cloud-firewall-missing`); under maintenance → `maintenance`; under the user's lock: reuse a running container of the same version (its caps checked first: drift reinstalled, else it is started again), else remove leftovers, start the volume (create with the budget check → `cloud-store-full`; grow to a higher quota; `e2fsck -p`, ≥ 4 → `cloud-volume-check-failed`; `losetup`; `mount`), the network `hlg-net-<n>` (labelled with the caps; the downlink installed on `hlg<n>` next), the run folder with a new key, the container `hlg-ws-<n>` (an absolute command; with an uplink cap, the uplink installed on its `eth0` inside its network namespace before the answer — `status` does not list it meanwhile; refused with `docker.runtime: runsc`) → `{ip, port: 7070, key, startedAt, version, volume: {created?, grownToGb?}}` (what the gateway audits as `volume-created` / `volume-grown`); any failure cleans up key, container, network and mount (the key first); answered `busy` once wsd is stopping |
 | `stop_workspace {user, reason}` | stop (10 s) and remove the container and network, measure usage, unmount (3 tries 1 s apart), detach, drop the key; a user without a binding: the containers labelled with that user (never a test one); under maintenance (nothing runs): answers at once |
 | `stop_all {reason}` | every container labelled `org.halugraph.workspace` and every bound volume still mounted, in parallel |
-| `status` | running workspaces wsd bound (labels alone are not trusted), with memory and CPU |
+| `status` | running workspaces wsd bound (labels alone are not trusted), with memory and CPU — never a start under way, nor a capped workspace whose caps this wsd has not seen in place (it waits ≤ 10 s for the first round) |
 | `usage {user}` | `statfs` of the mount; the last measurement when stopped; null without a volume |
 | `ping` | `{version, protocol: 3, maintenance: [{seq, verb, since, running}], stopping?: true}` — `running: false` while it waits for the lock; `stopping: true` while wsd stops and waits for the maintenance listed (admin.sock then answers ping only) |
 | `grow {user, gb}` | admin, maintenance: the budget check, `fallocate` / `truncate`, online `losetup -c` + `resize2fs` when mounted |
@@ -98,11 +102,20 @@ fail2ban or ufw; Docker's FORWARD jump gone; a chain with a missing or extra rul
 the guard and nothing stops; only when that fails — or the check or the install throws — → stop every workspace and
 refuse starts until a round succeeds (fail closed).
 
-**The 60 s caps round** (`shapingTick`, right after it): every workspace network wsd labelled with caps (not a test
-one) is checked on its bridge; drift is reinstalled under the user's lock without a stop (a failed reinstall is tried
-once more at once); a workspace whose caps still cannot be reinstalled is stopped (`cloud-net-limits-missing`, reason
-`net-limits`) — it never runs uncapped. With caps in cloud.yaml, `ensure_workspace` refuses a request without them. The stop removes
-the IFB; the bridge's qdiscs go with the bridge. Jobs run on `hlgjobs`, which is not capped.
+**The caps round** (`shapingTick`, after the firewall round every 60 s, and once at wsd's start — begun before the
+sockets open; never two at once): every workspace network wsd labelled with caps (not a test one, not one whose start
+is under way) is checked — its bridge, and while its container runs, the container's `eth0` after the netns proof (the
+container is inspected every round: a SandboxKey is never cached; one that cannot be inspected is checked on its
+bridge only that round); drift is reinstalled under the user's lock without a stop (a failed reinstall is tried once
+more at once); a workspace whose caps still cannot be reinstalled — a failed proof included — is stopped
+(`cloud-net-limits-missing`, reason `net-limits`): it never runs uncapped. With caps in cloud.yaml, `ensure_workspace`
+refuses a request without them. The bridge's tree goes with the bridge, the uplink's with the container's namespace;
+an earlier release's ingress redirect on a bridge is removed by the reinstall. Jobs run on `hlgjobs`, which is not
+capped.
+
+wsd's unit must keep no `RestrictNamespaces`, `CapabilityBoundingSet`, `SystemCallFilter` or `PrivateUsers`: the uplink
+cap enters each workspace container's network namespace (`setns` needs CAP_SYS_ADMIN; `scripts/deploy-blocks.test.ts`
+pins it).
 
 ## Push, pull and import (spec §13.8 steps 3–8)
 
@@ -129,7 +142,7 @@ first start and the first project already commits as them. The workspace never g
 ## Testing
 
 ```bash
-npx vitest run src/cloud/wsd src/cloud/job src/cloud/doctor.test.ts src/cloud/testing/fakeGitHttp.test.ts scripts/deploy-blocks.test.ts
+npx vitest run src/cloud/wsd src/cloud/job src/cloud/doctor.test.ts src/cloud/testing/fakeGitHttp.test.ts src/cloud/testing/fakeDocker.test.ts scripts/deploy-blocks.test.ts
 ```
 
 Everything runs without Docker, root or the network: the Docker side against `../testing/fakeDocker.ts` (a fake
@@ -191,14 +204,20 @@ resolver down; single flight; a hanging lookup bounded and aborted) (`blockedHos
 first in `HLG-FWD`, a moved address synced in that chain alone and without a guard — the new drop before the stale one
 goes, a current address dropped at every step —, foreign rules / a RETURN above a drop / a drop twice found and
 removed, a resolved non-address left out and never a throw, a failed insert removing nothing) and the order of every
-chain (the terminal rule last) (`firewall.test.ts`); the exact tc / ip argv, iproute2's text parsed, each drift named —
-a foreign filter kind, an action on the steering filter, a narrowed redirect —, install / check / remove against a fake
-tc host (`testHost.ts` `fakeTc`) (`shaping.test.ts`); caps installed after the network and before the container,
-refused above `limits_max`, a start without the caps cloud.yaml sets refused, a failed install failing and cleaning up
-the start, the 60 s round reinstalling (once more on a failure) or stopping only that workspace, the round looking the
-names up first (`core.test.ts`); `firewall_check`'s rows through the client, the names read back and looked up before
-the first install, a hanging first lookup not holding the socket up (`server.test.ts`); the optional caps of
-`ensure_workspace` (`protocol.test.ts`).
+chain (the terminal rule last) (`firewall.test.ts`); the exact tc / nsenter argv, iproute2's text and JSON parsed,
+each drift named — a foreign filter kind, an action on the steering filter, an ingress or clsact qdisc —, each refusal
+of the netns proof (its kernel side also on this machine's own namespace), install / check against a fake tc host with
+network namespaces and its own `eth0` (`testHost.ts` `fakeTc`, linked to the fake Engine's SandboxKeys)
+(`shaping.test.ts`); the downlink installed after the network and before the container, the uplink after the
+container started and before the answer, into the namespace of the container running now, refused above
+`limits_max`, a start without the caps cloud.yaml sets refused, an uplink cap with runsc refused, a failed install
+failing and cleaning up the start (its key first), a reused workspace's caps checked, the 60 s round re-inspecting the
+container every time and reinstalling (once more on a failure) or stopping only that workspace, `status` hiding a
+start under way and listing a capped workspace only once its caps were seen, a stopping wsd draining its starts, the
+round looking the names up first (`core.test.ts`); `firewall_check`'s rows through the client, the names read back
+and looked up before the first install, a hanging first lookup not holding the socket up, the first caps round before
+the sockets open, the drain before `terminateAll` (`server.test.ts`); the optional caps of `ensure_workspace`
+(`protocol.test.ts`); the guard runner of the root real suite (`testReal.test.ts`).
 
 *(OpenCode)* The workspace image and the process backend (spec §13.4, §13.9, §13.11; each mutation-checked):
 `workspaceImage.test.ts` — `OPENCODE_VERSION` is one of `OPENCODE_CHECKED_VERSIONS` (`src/server/terminal/agents.ts`:
@@ -242,8 +261,8 @@ the reason in its title otherwise ("not in the docker group", "not root"):
 ```bash
 HALUGRAPH_TEST_DOCKER=1 [HALUGRAPH_TEST_IMAGE_VERSION=<v>] npx vitest run src/cloud/wsd/docker.real.test.ts
 sudo HALUGRAPH_TEST_LOOP=1 npx vitest run src/cloud/wsd/volumes.real.test.ts
-HALUGRAPH_TEST_NET=1 npx vitest run src/cloud/wsd/net.real.test.ts          # the caps and the blocked names: as root (sudo -E);
-                                                                            # HALUGRAPH_TEST_TC_CAPTURE=<file>: tc's raw output for shaping.test.ts
+HALUGRAPH_TEST_NET=1 npx vitest run src/cloud/wsd/net.real.test.ts          # the caps (the uplink inside a real container, every command through guardedNetRunner) and the blocked names: as root (sudo -E);
+                                                                            # HALUGRAPH_TEST_TC_CAPTURE=<file>: tc's and ip's raw output for shaping.test.ts
 ```
 
 They label everything `org.halugraph.test=<run id>`, use workspace numbers from 900000, and remove what they made.

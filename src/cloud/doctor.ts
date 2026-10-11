@@ -15,11 +15,16 @@
  * `hostsChainProblems`), `HLG-FWD` not jumping to it first, or a name wsd does not know fails; a failed, stale or
  * missing lookup, a name that blocks nothing, more than 8 addresses, a resolver that failed, or an address doctor's own
  * lookup — `lookupBlockedHost`, the host's resolver and `docker.dns` like wsd — gives that `HLG-HOSTS` does not drop
- * warns), `net-modules` (`tc -V`, `modprobe -n` of `NET_MODULES`) and `net-limits` (every running workspace network's
- * bridge against the caps it is labelled with, shaping.ts `check`; one without caps while cloud.yaml sets them warns) —
- * each skipped while nothing is configured; the probe workspace also installs and checks the caps on its own bridge
- * (`probe:net-limits`: this host's real `tc` against the parser — cloud.yaml's caps, else 100 / 50; a failure only warns
- * while no cap is configured); the store (allocated vs budget, free space); the mount folder (root 0700, also its parent: no host
+ * warns), `net-modules` (`tc -V`, `modprobe -n` of `NET_MODULES`, and for an uplink cap `nsenter --version`,
+ * `docker.runtime: runc`, `accept_source_route` 0 and no loopback `docker.dns` — only what the configured caps need:
+ * cloud.yaml's `limits`, the ACL's overrides and the running workspaces' labels, `netCapsNeeded`; `limits_max` is never a
+ * cap) and `net-limits` (every running workspace's bridge, and while its container runs the container's `eth0` inside
+ * its network namespace after the netns proof, against the caps it is labelled with; per direction, a workspace started
+ * before a cap cloud.yaml sets — or, with no ACL override of it, at another rate — warns; an uplink missing within 30 s
+ * of the container's start warns) — each skipped while nothing is configured; the probe workspace installs and checks
+ * both trees (`probe:net-limits`: its own bridge, and its target container's `eth0` after the container started — this
+ * host's real `tc` against the parser; cloud.yaml's caps, else 100 / 20; a direction fails when a cap of it is
+ * configured, else warns); the store (allocated vs budget, free space); the mount folder (root 0700, also its parent: no host
  * account traverses into a home) and updatedb's PRUNEPATHS (no root walker in a user's volume); memory; TLS (certificate names and
  * expiry, a handshake without the client certificate fails); *(spec §13.14)* the release's editor screenshot (`og-file`:
  * `<app>/og/` — `source` `shot`, else a warning naming the release the picture comes from with the `release.sh --og`
@@ -104,14 +109,14 @@ import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitem
 import { siteBlocksTextProblem, siteIndexTextProblem } from './gateway/sites';
 import { featuredTextProblem, parseFeatured } from './gateway/featuredFile';
 import { createWsdClient } from './wsd/client';
-import { createDockerClient, formatIpv4, LABEL_TEST, LABEL_WORKSPACE, parseCidr, type DockerClient, workspaceBridgeName, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
+import { createDockerClient, formatIpv4, LABEL_TEST, LABEL_WORKSPACE, parseCidr, type ContainerInspect, type DockerClient, workspaceBridgeName, workspaceContainerSpec, workspaceNetworkSpec, allocateSubnet, demuxDockerStream, discard, workspaceContainerName, workspaceNetworkName } from './wsd/docker';
 import { createGithubApp, type GithubApp } from './wsd/githubApp';
 import { groupFile, passwdFile } from './wsd/passwd';
 import { adminSocketPath, type MaintenanceRow } from './wsd/protocol';
-import { execRunner, type CommandRunner } from './wsd/runner';
+import { execRunner, type CommandResult, type CommandRunner } from './wsd/runner';
 import { lookupName, MAX_ADDRESSES_PER_HOST, sanitizeResolved, systemResolve4, type LookupAnswer } from './wsd/blockedHosts';
 import { everyHostIpv4, hostsChainProblems, hostsJumpFirst, listedRules } from './wsd/firewall';
-import { createShaper, NET_MODULES, shapingTargetOf, workspaceIfbName, type ShapingTarget } from './wsd/shaping';
+import { createShaper, NET_MODULES, shapingTargetOf, UPLINK_DEV, uplinkNetnsOf, type NetnsIdentity, type Shaper, type ShapingTarget } from './wsd/shaping';
 import { createVolumeManager, GIB, MAX_SEQ } from './wsd/volumes';
 
 export type Status = 'pass' | 'warn' | 'fail' | 'skip';
@@ -148,6 +153,9 @@ export interface AclEntrySummary {
   id?: number;
   /** The entry's `publish` key as written. */
   publish?: boolean;
+  /** *(spec §13.4)* The entry's network cap overrides (`net_down_mbit` / `net_up_mbit`), only when it sets them. */
+  netDownMbit?: number;
+  netUpMbit?: number;
 }
 
 /** *(spec §13.13 sites-dir)* What a safe read of a gateway-owned file found (its content only when it is a regular file). */
@@ -223,6 +231,11 @@ export interface DoctorDeps {
   treeBytes?(dir: string, maxEntries: number): Promise<number | null>;
   /** *(spec §13.13 aop-publish)* `tlsWithoutClientCert` that also returns the presented certificate's fingerprint. */
   tlsPeer?(servername: string): Promise<TlsPeerAnswer>;
+  /**
+   * *(spec §13.4)* What the shaper's netns proof reads of a namespace file (its device and inode): a test seam. Default
+   * (absent): the real `stat` (shaping.ts `realNetnsIdentity`).
+   */
+  netnsIdentity?: NetnsIdentity;
 }
 
 export const CREDENTIALS_DIR = '/etc/halugraph/credentials';
@@ -653,8 +666,34 @@ export function blockedHostsFinding(p: {
   return { status: 'pass', detail };
 }
 
+/** *(spec §13.4)* Which directions of the network caps something asks for (`netCapsNeeded`). */
+export interface NetCapsNeeded {
+  down: boolean;
+  up: boolean;
+}
+
+/**
+ * *(spec §13.4)* Which bandwidth caps are configured (pure): a direction counts when cloud.yaml's `limits` sets it, when
+ * any ACL entry overrides it, or when a running workspace network is labelled with it (it started while one was set).
+ * `limits_max` is never read: it is always set (1000 / 500 by default). `aclEntries: null` (an ACL that failed its
+ * check — the `acl` finding fails already) and `networks: null` (Docker does not answer) contribute nothing.
+ */
+export function netCapsNeeded(i: { limits?: { netDownMbit?: number; netUpMbit?: number }; aclEntries: readonly AclEntrySummary[] | null; networks: readonly ShapingTarget[] | null }): NetCapsNeeded {
+  const entries = i.aclEntries ?? [];
+  const networks = i.networks ?? [];
+  return {
+    down: i.limits?.netDownMbit !== undefined || entries.some((e) => e.netDownMbit !== undefined) || networks.some((n) => n.downMbit !== undefined),
+    up: i.limits?.netUpMbit !== undefined || entries.some((e) => e.netUpMbit !== undefined) || networks.some((n) => n.upMbit !== undefined),
+  };
+}
+
 const capsText = (t: ShapingTarget) => `${t.bridge}: down ${t.downMbit !== undefined ? `${t.downMbit} Mbit/s` : 'no cap'}, up ${t.upMbit !== undefined ? `${t.upMbit} Mbit/s` : 'no cap'}`;
 const isCapped = (t: ShapingTarget) => t.downMbit !== undefined || t.upMbit !== undefined;
+/** *(spec §13.4)* Why the uplink cap needs runc (net-modules' fix; the probe names it too). */
+const UPLINK_RUNC_FIX = "the uplink cap needs docker.runtime: runc (gVisor takes the container's address into its own network stack): remove net_up_mbit (cloud.yaml and the ACL) or use runc";
+/** *(spec §13.4)* An uplink missing this long after its container started is not a start still installing it. */
+const UPLINK_YOUNG_MS = 30_000;
+const SOURCE_ROUTE_FILE = '/proc/sys/net/ipv4/conf/all/accept_source_route';
 
 export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<DoctorReport> {
   const findings: Finding[] = [];
@@ -692,6 +731,8 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   const PUBLISH_OFF = 'publish_domain unset';
   const sitesDir = path.join(config.dataDir ?? '/var/lib/halugraph', 'sites');
   let aclEntries: AclEntrySummary[] | null = null;
+  /** The ACL's entries once its check passed (read through a function: the check's closure sets them). */
+  const aclEntriesNow = (): AclEntrySummary[] | null => aclEntries;
   let sitesInspection: Promise<SitesInspection> | null = null;
   const inspectSites = () => (sitesInspection ??= inspectSitesDir(deps, sitesDir));
 
@@ -916,64 +957,145 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     });
   }
 
-  // (spec §13.4 Resources) the bandwidth caps: the kernel modules, then every running workspace's bridge against its caps
-  const configCaps = config.limits?.netDownMbit !== undefined || config.limits?.netUpMbit !== undefined;
+  // (spec §13.4 Network speed) the bandwidth caps: what the configured caps need of this host, then every running
+  // workspace's bridge — and while its container runs, the container's eth0 inside its namespace — against its caps
   const docker0 = deps.docker();
-  let workspaceNets: { user: number; target: ShapingTarget }[] | null = null;
+  let workspaceNets: { user: number; subnet: string; target: ShapingTarget }[] | null = null;
   if (docker0) {
     try {
-      workspaceNets = (await docker0.listNetworks(LABEL_WORKSPACE)).map((n) => shapingTargetOf(n)).filter((x): x is { user: number; target: ShapingTarget } => x !== null);
+      workspaceNets = (await docker0.listNetworks(LABEL_WORKSPACE)).map((n) => shapingTargetOf(n)).filter((x): x is NonNullable<typeof x> => x !== null);
     } catch {
       workspaceNets = null;
     }
   }
+  // a cap counts from cloud.yaml's limits, any ACL override or a running workspace's labels (never limits_max)
+  const netNeeded = netCapsNeeded({ limits: config.limits, aclEntries: aclEntriesNow(), networks: workspaceNets?.map((n) => n.target) ?? null });
   const MODULES_TITLE = 'kernel modules for the network limits';
   const LIMITS_TITLE = 'network limits of the running workspaces';
-  if (!configCaps && !(workspaceNets ?? []).some((n) => isCapped(n.target))) {
-    skip('net-modules', MODULES_TITLE, 'no network limits configured (limits.net_down_mbit / net_up_mbit unset)');
-    skip('net-limits', LIMITS_TITLE, 'no network limits configured');
+  if (!netNeeded.down && !netNeeded.up) {
+    const none = 'no network limits configured (limits.net_down_mbit / net_up_mbit unset, no ACL override, no capped workspace running)';
+    skip('net-modules', MODULES_TITLE, none);
+    skip('net-limits', LIMITS_TITLE, none);
   } else {
     await guard('net-modules', MODULES_TITLE, async () => {
-      const tc = await deps.runner.run('tc', ['-V'], { timeoutMs: 10_000 });
+      const run = (file: string, args: string[]) => deps.runner.run(file, args, { timeoutMs: 10_000 });
+      const why = (r: CommandResult) => (r.stderr || r.stdout).trim() || `exit ${r.code}`;
+      // every problem is collected into this one finding
+      const problems: { detail: string; fix: string }[] = [];
+      const tc = await run('tc', ['-V']);
+      if (tc.code !== 0) problems.push({ detail: `tc does not run (${why(tc)})`, fix: 'apt-get install iproute2 — wsd shapes every workspace with tc' });
       const missing: string[] = [];
-      for (const m of NET_MODULES) if ((await deps.runner.run('modprobe', ['-n', '-q', m], { timeoutMs: 10_000 })).code !== 0) missing.push(m);
-      facts.netModules = { tc: tc.code === 0 ? tc.stdout.trim() || 'ok' : null, missing };
-      if (tc.code !== 0) fail('net-modules', MODULES_TITLE, `tc does not run (${(tc.stderr || tc.stdout).trim() || `exit ${tc.code}`})`, 'apt-get install iproute2 — wsd shapes every workspace bridge with tc');
-      else if (missing.length > 0) {
-        fail(
-          'net-modules',
-          MODULES_TITLE,
-          `missing: ${missing.join(', ')} (modprobe -n)`,
-          "install the kernel's modules (Ubuntu: linux-modules-extra-$(uname -r); a Jetson / tegra kernel needs CONFIG_NET_SCH_HTB, CONFIG_NET_SCH_FQ_CODEL, CONFIG_NET_SCH_INGRESS, CONFIG_NET_CLS_U32, CONFIG_NET_ACT_MIRRED and CONFIG_IFB) — without them every workspace start with a network limit fails",
-        );
-      } else pass('net-modules', MODULES_TITLE, NET_MODULES.join(', '));
+      for (const m of NET_MODULES) if ((await run('modprobe', ['-n', '-q', m])).code !== 0) missing.push(m);
+      if (missing.length > 0) {
+        problems.push({
+          detail: `missing: ${missing.join(', ')} (modprobe -n)`,
+          fix: "install the kernel's modules (Ubuntu: linux-modules-extra-$(uname -r); a Jetson / tegra kernel needs CONFIG_NET_SCH_HTB, CONFIG_NET_SCH_FQ_CODEL and CONFIG_NET_CLS_U32) — without them every workspace start with a network limit fails",
+        });
+      }
+      // the uplink cap: the host's tc inside each workspace container's namespace (nsenter), runc, and two host settings
+      // that would let a workspace's traffic past it without touching its tree (source routing, a loopback DNS server)
+      let nsenter: string | null = null;
+      let sourceRoute: string | null = null;
+      if (netNeeded.up) {
+        const ns = await run('nsenter', ['--version']);
+        if (ns.code === 0) nsenter = ns.stdout.trim() || 'nsenter';
+        else problems.push({ detail: `nsenter does not run (${why(ns)})`, fix: "apt-get install util-linux — wsd caps each workspace's uplink inside its container's network namespace (nsenter --net)" });
+        if (config.docker.runtime !== 'runc') problems.push({ detail: `an uplink cap with docker.runtime: ${config.docker.runtime}`, fix: UPLINK_RUNC_FIX });
+        sourceRoute = (await deps.readText(SOURCE_ROUTE_FILE))?.trim() || null;
+        if (sourceRoute !== '0') {
+          problems.push({
+            detail: `net.ipv4.conf.all.accept_source_route is ${sourceRoute ?? 'unreadable'}, not 0`,
+            fix: "sysctl -w net.ipv4.conf.all.accept_source_route=0 and remove what sets it (/etc/sysctl.d): with source routing a workspace could send through the bridge's address, past its uplink limit",
+          });
+        }
+        const loopback = (config.docker.dns ?? []).filter((a) => a.startsWith('127.'));
+        if (loopback.length > 0) {
+          problems.push({
+            detail: `docker.dns ${loopback.join(', ')} is on this host's loopback`,
+            fix: "use DNS servers off the host's loopback (ornio: 1.1.1.1, 9.9.9.9): Docker's resolver reaches a loopback server from the host's namespace, so DNS would leave past the uplink limit",
+          });
+        }
+      }
+      facts.netModules = { tc: tc.code === 0 ? tc.stdout.trim() || 'ok' : null, missing, nsenter, needed: netNeeded, sourceRoute };
+      if (problems.length > 0) fail('net-modules', MODULES_TITLE, problems.map((p) => p.detail).join('; '), [...new Set(problems.map((p) => p.fix))].join('; '));
+      else pass('net-modules', MODULES_TITLE, `${NET_MODULES.join(', ')}${netNeeded.up ? `; ${nsenter}` : ''}`);
     });
     await guard('net-limits', LIMITS_TITLE, async () => {
-      if (workspaceNets === null) return skip('net-limits', LIMITS_TITLE, 'Docker does not answer (see the Docker check)');
-      const shaper = createShaper({ runner: deps.runner });
+      if (!docker0 || workspaceNets === null) return skip('net-limits', LIMITS_TITLE, 'Docker does not answer (see the Docker check)');
+      const shaper = createShaper({ runner: deps.runner, ...(deps.netnsIdentity ? { netnsIdentity: deps.netnsIdentity } : {}) });
+      const entries = aclEntriesNow();
+      /** Off its caps: a failure. */
       const bad: string[] = [];
+      /** An uplink not in place yet within 30 s of its container's start: a warning. */
+      const young: string[] = [];
+      /** (G7) started before a cap cloud.yaml sets, or at another rate: a warning. */
+      const before: string[] = [];
       const good: string[] = [];
-      const uncapped: number[] = [];
+      const rows: { seq: number; downMbit: number | null; upMbit: number | null; uplink: 'checked' | 'not running' | 'not inspected' | null }[] = [];
       for (const n of workspaceNets) {
-        if (!isCapped(n.target)) {
-          if (configCaps) uncapped.push(n.target.seq);
+        const t = n.target;
+        // (G7) per direction cloud.yaml caps: a network without its label started before the cap (an ACL override can
+        // change a cap, never remove one); with no ACL override of it, a label at another rate is from before a change
+        const missing: string[] = [];
+        for (const d of [
+          { dir: 'downlink', cap: config.limits?.netDownMbit, label: t.downMbit, key: 'netDownMbit' },
+          { dir: 'uplink', cap: config.limits?.netUpMbit, label: t.upMbit, key: 'netUpMbit' },
+        ] as const) {
+          if (d.cap === undefined) continue;
+          if (d.label === undefined) missing.push(d.dir);
+          else if (d.label !== d.cap && entries !== null && !entries.some((e) => e[d.key] !== undefined)) before.push(`workspace ${t.seq} runs at ${d.dir} ${d.label} Mbit/s, cloud.yaml says ${d.cap} (started before the change)`);
+        }
+        if (missing.length > 0) before.push(`workspace ${t.seq} runs without its ${missing.join(' and ')} limit${missing.length > 1 ? 's' : ''} (started before ${missing.length > 1 ? 'they were' : 'it was'} configured)`);
+        if (!isCapped(t)) {
+          rows.push({ seq: t.seq, downMbit: null, upMbit: null, uplink: null });
           continue;
         }
-        const problems = await shaper.check(n.target);
-        if (problems.length > 0) bad.push(...problems);
-        else good.push(capsText(n.target));
+        const down = await shaper.checkDown(t).catch((e: unknown) => [`${t.bridge}: the check failed: ${(e as Error).message}`]);
+        bad.push(...down);
+        // the uplink only while the container runs: Docker's inspect, fresh (its SandboxKey), then the proof and the tree
+        let uplink: 'checked' | 'not running' | 'not inspected' | null = null;
+        let suffix = '';
+        let up: string[] = [];
+        if (t.upMbit !== undefined) {
+          const name = workspaceContainerName(t.seq);
+          let c: ContainerInspect | null = null;
+          try {
+            c = await docker0.inspectContainer(name);
+            uplink = c?.State?.Running === true ? 'checked' : 'not running';
+          } catch (e) {
+            uplink = 'not inspected';
+            suffix = ` (uplink not checked: Docker: ${(e as Error).message})`;
+          }
+          if (uplink === 'not running') suffix = ` (uplink not checked: ${name} is not running)`;
+          if (uplink === 'checked' && c) {
+            const u = uplinkNetnsOf(c, { seq: t.seq, user: n.user, subnet: n.subnet });
+            up = u.ok ? await shaper.checkUp(t, u.ns).catch((e: unknown) => [`${UPLINK_DEV} of ${name} (uplink): the check failed: ${(e as Error).message}`]) : [u.problem];
+            if (up.length > 0) {
+              // (OPS-13) a start installs its uplink after the container started, before it answers: not yet a failure
+              const age = deps.now() - Date.parse(c.State.StartedAt ?? '');
+              if (age < UPLINK_YOUNG_MS) young.push(`workspace ${t.seq} started ${ageText(age)} ago and its uplink is not in place yet (${up.join('; ')}) — wsd installs it before the start answers; run doctor again in a minute`);
+              else bad.push(...up);
+            }
+          }
+        }
+        rows.push({ seq: t.seq, downMbit: t.downMbit ?? null, upMbit: t.upMbit ?? null, uplink });
+        if (down.length === 0 && up.length === 0) good.push(capsText(t) + suffix);
       }
-      facts.netLimits = workspaceNets.map((n) => ({ seq: n.target.seq, downMbit: n.target.downMbit ?? null, upMbit: n.target.upMbit ?? null }));
+      facts.netLimits = rows;
       if (bad.length > 0) {
         fail(
           'net-limits',
           LIMITS_TITLE,
-          bad.join('; '),
-          'wsd reinstalls drifted limits within 60 s and stops a workspace whose limits it cannot install (journalctl -u halugraph-wsd: cloud-net-limits-missing); tc -s qdisc show dev hlg<n> and tc -s qdisc show dev hlgup<n> show what is there',
+          [...bad, ...young, ...before].join('; '),
+          `wsd reinstalls drifted limits within 60 s and stops a workspace whose limits it cannot install (journalctl -u halugraph-wsd: cloud-net-limits-missing); tc -s qdisc show dev hlg<n> shows a downlink, sudo nsenter --net="$(sudo docker inspect -f '{{.NetworkSettings.SandboxKey}}' hlg-ws-<n>)" tc -s qdisc show dev eth0 its uplink; run doctor as root (the uplink is read inside the container's network namespace)`,
         );
-      } else if (uncapped.length > 0) {
-        warn('net-limits', LIMITS_TITLE, `workspace ${uncapped.join(', ')} runs without network limits (started before they were configured)`, 'restart it (Restart workspace in the UI, or halugraph-cloud workspaces stop <login>): limits apply at the next start');
-      } else pass('net-limits', LIMITS_TITLE, good.length > 0 ? good.join('; ') : 'no workspace running');
+      } else if (young.length > 0 || before.length > 0) {
+        const fixes = [
+          ...(young.length > 0 ? ['run doctor again in a minute: wsd installs the uplink before a start answers, and stops a workspace whose limits it cannot install (journalctl -u halugraph-wsd: cloud-net-limits-missing)'] : []),
+          ...(before.length > 0 ? ['restart it (Restart workspace in the UI, or halugraph-cloud workspaces stop <login>): limits apply at the next start'] : []),
+        ];
+        warn('net-limits', LIMITS_TITLE, [...young, ...before, ...good].join('; '), fixes.join('; '));
+      } else pass('net-limits', LIMITS_TITLE, good.length > 0 ? good.join('; ') : workspaceNets.length > 0 ? 'no capped workspace running' : 'no workspace running');
     });
   }
 
@@ -1549,7 +1671,8 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   // the probe workspace
   if (o.probe === false) skip('probe', 'probe workspace', '--no-probe');
   else if (!docker || config.backend !== 'docker') skip('probe', 'probe workspace', 'needs Docker and backend: docker');
-  else await guard('probe', 'probe workspace', async () => findings.push(...(await probeWorkspace(docker, config, deps))));
+  // (spec §13.4) the probe's network limits fail for a direction the caps found above need (an ACL override too)
+  else await guard('probe', 'probe workspace', async () => findings.push(...(await probeWorkspace(docker, config, deps, { netNeeded }))));
 
   return { findings, facts, exitCode: exitCodeOf(findings) };
 }
@@ -1557,13 +1680,17 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
 /**
  * Two probe containers with the workspace options (uids and numbers from uid_base + 900000, labelled
  * org.halugraph.test): the target listens on 7070; the prober runs `PROBE_SCRIPT` against the host's
- * addresses, the LAN gateway and the target. Everything is removed afterwards.
+ * addresses, the LAN gateway and the target. Everything is removed afterwards. *(spec §13.4)* With a `runner` the
+ * probe also installs and checks both network limit trees (`probe:net-limits`, see `probeNetLimitsFinding`): the
+ * downlink on the target's bridge right after its network exists, the uplink inside the target container's namespace
+ * right after it started; `o.netNeeded` (default: cloud.yaml's `limits` alone) decides per direction whether a failure
+ * fails or warns.
  */
 export async function probeWorkspace(
   docker: DockerClient,
   config: CloudConfig,
-  deps: Pick<DoctorDeps, 'lanGateway'> & Partial<Pick<DoctorDeps, 'runner'>>,
-  o: { runDir?: string; hostAddrs?: string[]; random?: (n: number) => Uint8Array } = {},
+  deps: Pick<DoctorDeps, 'lanGateway'> & Partial<Pick<DoctorDeps, 'runner' | 'netnsIdentity'>>,
+  o: { runDir?: string; hostAddrs?: string[]; random?: (n: number) => Uint8Array; netNeeded?: NetCapsNeeded } = {},
 ): Promise<Finding[]> {
   const rnd = Buffer.from((o.random ?? randomBytes)(4));
   const k = rnd.readUInt32BE(0) % 90_000;
@@ -1572,7 +1699,10 @@ export async function probeWorkspace(
   const runDir = o.runDir ?? path.join(path.dirname(config.docker.wsdSocket), 'probe');
   const labels = { [LABEL_TEST]: runId };
   const cleanup: (() => Promise<unknown>)[] = [];
-  let netLimits: Finding | null = null;
+  // (spec §13.4) the network limits: wsd's shaper on this host's real tc (nothing to remove afterwards: the bridge's
+  // tree goes with the network, the uplink's with the container's namespace)
+  const shaper = deps.runner ? createShaper({ runner: deps.runner, ...(deps.netnsIdentity ? { netnsIdentity: deps.netnsIdentity } : {}) }) : null;
+  let caps: { target: ShapingTarget; subnet: string; down: string[]; up: string[] | null } | null = null;
   try {
     const used = (await docker.listNetworks()).flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet ?? '')).filter(Boolean);
     const ips: string[] = [];
@@ -1584,8 +1714,12 @@ export async function probeWorkspace(
       used.push(subnet);
       await docker.createNetwork(workspaceNetworkSpec({ seq, user: seq, subnet, extraLabels: labels }));
       cleanup.push(() => docker.removeNetwork(workspaceNetworkName(seq)));
-      // (spec §13.4) the caps on the target's real bridge: this host's tc, read back by wsd's own parser
-      if (i === 0 && deps.runner) netLimits = await probeNetLimits(deps.runner, config, seq, subnet, cleanup);
+      // (spec §13.4) the downlink on the target's real bridge before its container exists, as wsd does: this host's tc,
+      // read back by wsd's own parser
+      if (i === 0 && shaper) {
+        const target = probeCapsTarget(config, seq, subnet);
+        caps = { target, subnet, down: await shaper.installDown(target).catch((e: unknown) => [(e as Error).message]), up: null };
+      }
       const home = path.join(runDir, String(seq), 'home');
       const run = path.join(runDir, String(seq), 'run');
       await fsp.mkdir(home, { recursive: true, mode: 0o700 });
@@ -1631,6 +1765,8 @@ export async function probeWorkspace(
         await docker.startContainer(id);
         const info = await docker.inspectContainer(id);
         ips.push(info?.NetworkSettings?.Networks?.[workspaceNetworkName(seq)]?.IPAddress ?? '-');
+        // (spec §13.4) the uplink inside the target's own namespace now that it runs (this inspect: its SandboxKey)
+        if (shaper && caps) caps.up = await probeUplink(shaper, config, caps, info, runId);
       } else {
         const sock = await docker.attach(id);
         const done = docker.wait(id, 'next-exit');
@@ -1650,43 +1786,67 @@ export async function probeWorkspace(
         probeOut = Buffer.concat(chunks).toString('utf8');
       }
     }
-    return [...parseProbeOutput(probeOut), ...(netLimits ? [netLimits] : [])];
+    const needed = o.netNeeded ?? netCapsNeeded({ limits: config.limits, aclEntries: null, networks: null });
+    return [...parseProbeOutput(probeOut), ...(caps ? [probeNetLimitsFinding(caps.target, caps.down, caps.up ?? ['not tested: the probe target did not start'], needed)] : [])];
   } finally {
     for (const c of cleanup.reverse()) await c().catch(() => undefined);
   }
 }
 
 /**
- * *(spec §13.4)* The probe's network limits: wsd's install and check (shaping.ts) on the probe target's bridge, with
- * cloud.yaml's caps (else 100 / 50), the IFB removed with the probe. A failure fails once a cap is configured and warns
- * before (the step of the runbook before `limits.net_*_mbit` is set).
+ * *(spec §13.4)* What the probe caps its target with: both directions always, at cloud.yaml's caps, else 100 down /
+ * 20 up (the owner's caps). Every read of `config.limits` keeps `?.`: `docker.real.test.ts`'s root probe passes a config
+ * without `limits` (typed non-optional, so tsc would not flag a dropped `?.`).
  */
-async function probeNetLimits(runner: CommandRunner, config: CloudConfig, seq: number, subnet: string, cleanup: (() => Promise<unknown>)[]): Promise<Finding> {
-  const configured = config.limits?.netDownMbit !== undefined || config.limits?.netUpMbit !== undefined;
+function probeCapsTarget(config: CloudConfig, seq: number, subnet: string): ShapingTarget {
   const net = parseCidr(subnet);
-  const target: ShapingTarget = {
+  return {
     seq,
     bridge: workspaceBridgeName(seq),
-    ifb: workspaceIfbName(seq),
     hostAddress: net ? formatIpv4(net.base + 1) : '0.0.0.0',
-    downMbit: config.limits?.netDownMbit ?? (configured ? undefined : 100),
-    upMbit: config.limits?.netUpMbit ?? (configured ? undefined : 50),
+    downMbit: config.limits?.netDownMbit ?? 100,
+    upMbit: config.limits?.netUpMbit ?? 20,
   };
-  if (target.downMbit === undefined) delete target.downMbit;
-  if (target.upMbit === undefined) delete target.upMbit;
-  const shaper = createShaper({ runner });
-  cleanup.push(() => shaper.remove(seq));
-  const problems = await shaper.install(target).catch((e: unknown) => [(e as Error).message]);
-  const title = 'probe workspace: network limits (tc on its bridge)';
-  if (problems.length === 0) return { id: 'probe:net-limits', status: 'pass', title, detail: `installed and checked on ${capsText(target)} (this host's tc, read by wsd's parser)` };
+}
+
+/**
+ * *(spec §13.4)* The probe's uplink, as wsd installs it after a start: with runc only (no attempt otherwise), from the
+ * target's fresh inspect (`uplinkNetnsOf`: running, named, labelled with this run, on its network only, its SandboxKey),
+ * then `installUp` (the netns proof, the tree, the read-back) → what is off, `[]` when in place.
+ */
+async function probeUplink(shaper: Shaper, config: CloudConfig, caps: { target: ShapingTarget; subnet: string }, info: ContainerInspect | null, runId: string): Promise<string[]> {
+  const t = caps.target;
+  if (config.docker.runtime !== 'runc') return [`the uplink cap needs docker.runtime: runc, not ${config.docker.runtime} (gVisor takes the container's address into its own network stack)`];
+  if (!info) return [`${workspaceContainerName(t.seq)} (uplink): Docker does not know the container it just started`];
+  // the probe's container is workspace <seq> of "user" <seq>, labelled with this run (never a real workspace's)
+  const u = uplinkNetnsOf(info, { seq: t.seq, user: t.seq, subnet: caps.subnet, test: runId });
+  if (!u.ok) return [u.problem];
+  return shaper.installUp(t, u.ns).catch((e: unknown) => [(e as Error).message]);
+}
+
+/**
+ * *(spec §13.4)* `probe:net-limits` from both directions' problems (`[]` = installed and checked): the worst of the two,
+ * a direction failing when a cap of it is needed (`netCapsNeeded`) and warning otherwise (the runbook's step before
+ * `limits.net_down_mbit` / `net_up_mbit` is set).
+ */
+function probeNetLimitsFinding(t: ShapingTarget, down: string[], up: string[], needed: NetCapsNeeded): Finding {
+  const title = 'probe workspace: network limits (tc on its bridge and inside its container)';
+  const dirs = [
+    { d: 'down' as const, problems: down, ok: `downlink: installed and checked on ${t.bridge} at ${t.downMbit} Mbit/s`, name: 'downlink' },
+    { d: 'up' as const, problems: up, ok: `uplink: installed and checked on ${UPLINK_DEV} of ${workspaceContainerName(t.seq)} at ${t.upMbit} Mbit/s (inside its network namespace)`, name: 'uplink' },
+  ];
+  const failing = dirs.filter((x) => x.problems.length > 0);
+  const detail = dirs.map((x) => (x.problems.length > 0 ? `${x.name}: ${x.problems.join('; ')}` : x.ok)).join('; ');
+  if (failing.length === 0) return { id: 'probe:net-limits', status: 'pass', title, detail: `${detail} — this host's tc, read by wsd's parser` };
+  const fails = failing.some((x) => needed[x.d]);
   return {
     id: 'probe:net-limits',
-    status: configured ? 'fail' : 'warn',
+    status: fails ? 'fail' : 'warn',
     title,
-    detail: problems.join('; '),
-    fix: configured
-      ? 'every workspace start with a network limit fails the same way: fix tc / the kernel modules (net-modules), or remove limits.net_down_mbit / net_up_mbit'
-      : 'fix this before setting limits.net_down_mbit / net_up_mbit in cloud.yaml (net-modules names missing kernel modules); until then halugraph runs without network limits',
+    detail,
+    fix: fails
+      ? 'every workspace start with that limit fails the same way: fix tc, the kernel modules or nsenter (net-modules), or remove limits.net_down_mbit / net_up_mbit (and the ACL\'s overrides)'
+      : 'fix this before setting limits.net_down_mbit / net_up_mbit in cloud.yaml (net-modules names a missing module or nsenter); until then that direction runs without a limit',
   };
 }
 
@@ -1705,12 +1865,15 @@ export function realDoctorDeps(): DoctorDeps {
       if (!file.ok) return { error: file.error };
       const parsed = acl.parseAcl(file.bytes.toString('utf8'), config.limitsMax, config.auth);
       if (!parsed.ok) return { error: `${parsed.error}${parsed.line ? ` (line ${parsed.line}:${parsed.column ?? 0})` : ''}` };
-      // (spec §13.13) what publish-config needs of each entry — never a password hash
+      // (spec §13.13) what publish-config needs of each entry — never a password hash; (spec §13.4) its network cap
+      // overrides, which net-modules counts as caps
       const entries: AclEntrySummary[] = parsed.acl.users.map((u) => ({
         login: u.github ?? u.login ?? '',
         kind: u.github !== undefined ? 'github' : 'password',
         ...(u.id !== undefined ? { id: u.id } : {}),
         ...(u.publish !== undefined ? { publish: u.publish } : {}),
+        ...(u.overrides.netDownMbit !== undefined ? { netDownMbit: u.overrides.netDownMbit } : {}),
+        ...(u.overrides.netUpMbit !== undefined ? { netUpMbit: u.overrides.netUpMbit } : {}),
       }));
       if (config.auth !== 'password') return { error: null, users: parsed.acl.users.length, entries };
       // auth: password — every entry needs a usable hash (the parser already refuses a malformed one; checked again

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -594,6 +595,73 @@ d('serveWsd: what runWsd does once it has its parts (cloud mode is Linux-only (s
       expect(order).toEqual(['firewall', 'dirs', 'sweep', 'loop', 'maintenance-done', 'loop-stopped', 'jobs-stopped', 'commands-ended']);
       await expect(createWsdClient(socketPath).ping()).rejects.toMatchObject({ code: 'failed' });
       await expect(createWsdClient(adminSocketPath(socketPath)).ping()).rejects.toMatchObject({ code: 'failed' });
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the first network limits round begins after the sweep and before the sockets open (spec §13.4: a workspace a crashed wsd left mid-start is checked before it is listed); a stop drains the starts before terminateAll', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-wsd-serve-'));
+    try {
+      const stub = stubCore();
+      const order: string[] = [];
+      const socketPath = path.join(dir, 'run', 'wsd.sock');
+      const socketAtRound: boolean[] = [];
+      stub.core.sweepJobs = async () => (order.push('sweep'), 0);
+      stub.core.startFirewallLoop = () => (order.push('loop'), () => void order.push('loop-stopped'));
+      stub.core.shapingTick = async () => (order.push('caps-round'), socketAtRound.push(fs.existsSync(socketPath)), []);
+      // the drain (starts in flight, the caps round) holds the stop until it is done
+      let drained!: () => void;
+      const draining = new Promise<void>((r) => (drained = r));
+      stub.core.shutdown = async () => {
+        order.push('drain-begins');
+        await draining;
+        order.push('drained');
+      };
+      let stop!: () => void;
+      const until = new Promise<void>((r) => (stop = r));
+      const serving = serveWsd({
+        core: stub.core,
+        volumes: { prepare: async () => void order.push('dirs') },
+        firewall: { install: async () => (order.push('firewall'), []) },
+        jobs: { stopAll: async () => void order.push('jobs-stopped') },
+        commands: { terminateAll: async () => (order.push('commands-ended'), 0) },
+        socketPath,
+        log: () => undefined,
+        until,
+      });
+      for (let i = 0; i < 100 && !order.includes('loop'); i++) await new Promise((r) => setTimeout(r, 10));
+      expect(order).toEqual(['firewall', 'dirs', 'sweep', 'caps-round', 'loop']);
+      expect(socketAtRound).toEqual([false]);
+      expect(fs.existsSync(socketPath)).toBe(true);
+      stop();
+      for (let i = 0; i < 100 && !order.includes('drain-begins'); i++) await new Promise((r) => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(order.slice(5)).toEqual(['drain-begins']);
+      drained();
+      await serving;
+      expect(order).toEqual(['firewall', 'dirs', 'sweep', 'caps-round', 'loop', 'drain-begins', 'drained', 'loop-stopped', 'jobs-stopped', 'commands-ended']);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a first network limits round that fails is logged; wsd still serves', async () => {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg-wsd-serve-'));
+    try {
+      const stub = stubCore();
+      stub.core.shapingTick = async () => {
+        throw new Error('Docker does not answer');
+      };
+      let stop!: () => void;
+      const until = new Promise<void>((r) => (stop = r));
+      const logs: string[] = [];
+      const socketPath = path.join(dir, 'wsd.sock');
+      const serving = serveWsd({ core: stub.core, firewall: { install: async () => [] }, jobs: null, socketPath, log: (l) => logs.push(l), until });
+      await vi.waitFor(async () => expect(await createWsdClient(socketPath).ping()).toEqual({ version: '0.7.0' }), { timeout: 10_000, interval: 20 });
+      expect(logs).toContain('wsd: the first network limits round failed: Docker does not answer');
+      stop();
+      await serving;
     } finally {
       await fsp.rm(dir, { recursive: true, force: true });
     }

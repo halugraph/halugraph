@@ -20,6 +20,7 @@ import {
   muxFrame,
   neverUsedProblems,
   statsFromEngine,
+  WORKSPACE_ENTRY,
   workspaceContainerSpec,
   workspaceNetworkSpec,
   type WorkspaceContainerInput,
@@ -62,7 +63,8 @@ describe('workspace container (spec §13.4)', () => {
     expect(workspaceContainerSpec(WS)).toEqual({
       Image: 'halugraph-workspace:0.7.0',
       Cmd: [
-        'halugraph-cloud',
+        '/usr/local/bin/node',
+        '/opt/halugraph/bin/halugraph-cloud.js',
         'workspace',
         '--listen',
         '0.0.0.0:7070',
@@ -121,6 +123,46 @@ describe('workspace container (spec §13.4)', () => {
     });
   });
 
+  it('the command is absolute (G1): the image\'s node runs the launcher, never a halugraph-cloud or node found on the PATH', () => {
+    expect(WORKSPACE_ENTRY).toEqual(['/usr/local/bin/node', '/opt/halugraph/bin/halugraph-cloud.js']);
+    expect(workspaceContainerSpec(WS).Cmd.slice(0, 4)).toEqual([...WORKSPACE_ENTRY, 'workspace', '--listen']);
+    expect(workspaceContainerSpec({ ...WS, publicHost: 'halugraph.com', name: undefined }).Cmd.slice(0, 3)).toEqual([...WORKSPACE_ENTRY, 'workspace']);
+    for (const p of WORKSPACE_ENTRY) expect(path.posix.isAbsolute(p), p).toBe(true);
+    // the job container has no user volume (nothing of a user's is on its PATH): it stays as it is
+    expect(jobContainerSpec({ seq: 7, user: 1, version: '0.7.0', runtime: 'runc', slice: 's', dns: [] }).Cmd).toEqual(['halugraph-cloud', 'job']);
+  });
+
+  it('the image backs the absolute command: node unpacked to /usr/local, the launcher copied to /opt/halugraph/bin, no ENTRYPOINT (deploy/workspace/Dockerfile)', () => {
+    const dockerfile = fs.readFileSync(path.join(ROOT, 'deploy', 'workspace', 'Dockerfile'), 'utf8');
+    // one instruction per entry, its continuation lines joined
+    const instructions = dockerfile.replace(/\\\n/g, ' ').split('\n').filter((l) => /^[A-Z]+\s/.test(l));
+    // Node's tarball holds node-v<version>-linux-<arch>/bin/node: stripped of its first component under /usr/local
+    const nodeRun = instructions.filter((l) => l.startsWith('RUN ') && l.includes('node-v${NODE_VERSION}-linux-'));
+    expect(nodeRun).toHaveLength(1);
+    expect(nodeRun[0]).toMatch(/\btar -xJf "\/tmp\/\$file" -C \/usr\/local --strip-components=1\b/);
+    expect(WORKSPACE_ENTRY[0]).toBe('/usr/local/bin/node');
+    // COPY bin/ puts the repository's bin/halugraph-cloud.js at /opt/halugraph/bin/halugraph-cloud.js
+    expect(instructions).toContain('COPY bin/ /opt/halugraph/bin/');
+    expect(WORKSPACE_ENTRY[1]).toBe(`/opt/halugraph/bin/${path.basename(WORKSPACE_ENTRY[1])}`);
+    const launcher = fs.readFileSync(path.join(ROOT, 'bin', path.basename(WORKSPACE_ENTRY[1])), 'utf8');
+    // its shebang would look node up on the PATH: the entry names node itself
+    expect(launcher.split('\n')[0]).toBe('#!/usr/bin/env node');
+    // the reason the command must be absolute: the PATH starts with the user's ~/.local/bin (their `npm i -g`), on
+    // their volume, so a relative `halugraph-cloud` — or `node` for the shebang — would find a file of theirs first, and
+    // it would run before the uplink cap is in place (spec §13.4 Network speed)
+    const pathEnv = [...instructions.filter((l) => l.startsWith('ENV ')).join('\n').matchAll(/\bPATH=(\S+)/g)].map((m) => m[1]);
+    expect(pathEnv).toHaveLength(1);
+    expect(pathEnv[0].split(':')[0]).toBe('/home/artist/.local/bin');
+    // docker-init (tini) runs Cmd[0] itself: no ENTRYPOINT (nor CMD) of the image comes before it
+    expect(instructions.filter((l) => /^(ENTRYPOINT|CMD)\s/.test(l))).toEqual([]);
+  });
+
+  it('the spec\'s docker run names the same absolute command (spec §13.4)', () => {
+    const run = between(fs.readFileSync(path.join(ROOT, 'docs', 'spec.md'), 'utf8'), '  docker run --name hlg-ws-<n>', '\n  ```');
+    expect(run).toContain('halugraph-workspace:<version> /usr/local/bin/node /opt/halugraph/bin/halugraph-cloud.js workspace --listen 0.0.0.0:7070');
+    expect(run).toContain(`halugraph-workspace:<version> ${WORKSPACE_ENTRY.join(' ')} workspace`);
+  });
+
   it('sets HOME and SHELL as the artist\'s passwd entry has them, so a terminal tab starts bash -l (spec §11.2, §13.4); the spec\'s docker run lists the same --env', () => {
     const spec = workspaceContainerSpec(WS);
     const env = Object.fromEntries(spec.Env.map((e) => [e.slice(0, e.indexOf('=')), e.slice(e.indexOf('=') + 1)]));
@@ -167,6 +209,30 @@ describe('workspace container (spec §13.4)', () => {
       const s = structuredClone(base);
       mutate(s);
       expect(neverUsedProblems(s).join('; '), name).toMatch(re);
+    }
+  });
+
+  it('the never-used check flags a restart policy other than "no" (G5: a container Docker restarted gets a new network namespace without the uplink cap)', () => {
+    const job = jobContainerSpec({ seq: 7, user: 1, version: '0.7.0', runtime: 'runc', slice: 'halugraph-ws.slice', dns: ['1.1.1.1'] });
+    for (const base of [workspaceContainerSpec(WS), job]) {
+      expect(base.HostConfig.RestartPolicy).toEqual({ Name: 'no' });
+      expect(neverUsedProblems(base)).toEqual([]);
+      const policies: [string, unknown][] = [
+        ['always', { Name: 'always' }],
+        ['on-failure', { Name: 'on-failure', MaximumRetryCount: 3 }],
+        ['unless-stopped', { Name: 'unless-stopped' }],
+        ['empty name (the daemon default)', { Name: '' }],
+        ['no name', {}],
+        ['null', null],
+      ];
+      for (const [name, policy] of policies) {
+        const s = structuredClone(base) as unknown as { HostConfig: Record<string, unknown> };
+        s.HostConfig.RestartPolicy = policy;
+        expect(neverUsedProblems(s), name).toEqual(['RestartPolicy is not "no"']);
+      }
+      const absent = structuredClone(base) as unknown as { HostConfig: Record<string, unknown> };
+      delete absent.HostConfig.RestartPolicy;
+      expect(neverUsedProblems(absent), 'absent').toEqual(['RestartPolicy is not "no"']);
     }
   });
 

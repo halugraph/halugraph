@@ -24,6 +24,12 @@
  *   release that took it, through a chain), failures inside the step (chown, cp) and `--og <name>` are checked on the
  *   files it leaves; a static test finds any command in the step's functions that could stop a release. The runbook's
  *   step 7 quotes the step's output lines as release.sh prints them.
+ * - *(spec §13.4 Network speed)* the network caps in the docs: the shipped caps (100 down / 20 up), the modules lines
+ *   (exactly `NET_MODULES`), `nsenter` and the source-routing sysctl in the preflight, no name of the IFB method left
+ *   (`hlgup` only next to `cloud.mjs`, the rollback's check), the uplink read by hand through `nsenter`, the rollback
+ *   passages, the runbook's "The uplink cap" rollout and its undo in order, and the wsd unit that lets wsd enter a
+ *   container's network namespace. `release.sh --rollback` refuses a release that caps the uplink through an IFB (its
+ *   bundle names `hlgup`) while `net_up_mbit` is set in cloud.yaml's `limits` or the ACL (stubs, Linux only).
  */
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -39,6 +45,7 @@ import { verifyPasswordSync } from '../src/cloud/auth/passwords';
 import { parseCloudConfig } from '../src/cloud/config';
 import type { WsdCore } from '../src/cloud/wsd/core';
 import { startWsd, type RunningWsd } from '../src/cloud/wsd/server';
+import { NET_MODULES } from '../src/cloud/wsd/shaping';
 import { removeTree, spawnNodeWatched } from '../src/server/testSpawn';
 import { makeRng } from '../src/shared/testHelpers';
 
@@ -246,12 +253,13 @@ describe('the shipped cloud.yaml against the gateway parser (src/cloud/config.ts
     const text = read('cloud.yaml').replace('Iv23…', 'Iv23liAbCdEf0123456789');
     const cfg = parseCloudConfig(text, { version: '0.1.0' });
     expect(cfg.firewall.extraBlockedHosts).toEqual(['fg.nilware.io', 'tkd.nilware.io']);
-    expect(cfg.limits).toMatchObject({ netDownMbit: 100 });
-    expect(cfg.limits.netUpMbit).toBeUndefined(); // ornio's Tegra kernel has no IFB (CONFIG_IFB is not set)
+    // the owner's caps: 100 down / 20 up (the uplink on the container's own eth0 needs no IFB, which ornio's kernel lacks)
+    expect(cfg.limits).toMatchObject({ netDownMbit: 100, netUpMbit: 20 });
     expect(cfg.limitsMax).toMatchObject({ netDownMbit: 1000, netUpMbit: 500 });
-    // the comments say what the keys mean (Mbit/s, unset = no cap)
+    // the comments say what the keys mean (Mbit/s, unset = no cap), and nothing of the IFB method is left
     expect(text).toMatch(/extra_blocked_hosts[^\n]*\n[^\n]*#[^\n]*IPv4/);
     expect(text).toMatch(/net_\*_mbit: Mbit\/s per workspace/);
+    expect(text).not.toMatch(new RegExp(`IFB|${['hlg', 'up'].join('')}`));
   });
 
   it('publishes on halugraph.cc (spec §13.13) with the access the file says — ornio\'s is the host owner\'s decision, never pinned here', () => {
@@ -420,6 +428,11 @@ describe('systemd units (spec §13.4, §13.9)', () => {
       'StateDirectory',
     ];
     for (const k of mountNamespace) expect(u.Service[k], k).toBeUndefined();
+    // (spec §13.4 Network speed) the uplink cap: wsd runs `nsenter --net=<Docker's SandboxKey> tc …`, whose setns into a
+    // workspace container's network namespace needs CAP_SYS_ADMIN and no namespace restriction, and tc / ip talk
+    // netlink — so none of these may ever be added (the unit itself stays as it is: release.sh flags a changed unit)
+    for (const k of ['RestrictNamespaces', 'CapabilityBoundingSet', 'AmbientCapabilities', 'SystemCallFilter', 'PrivateUsers']) expect(u.Service[k], k).toBeUndefined();
+    expect(one(u, 'Service', 'RestrictAddressFamilies').split(/\s+/)).toContain('AF_NETLINK');
     expect(u.Socket).toBeUndefined(); // no network listener of any kind
     // the unit names both sockets wsd makes (the host-only verbs on admin.sock, root 0600)
     expect(read('systemd', 'halugraph-wsd.service')).toMatch(/admin\.sock \(root:root 0600/);
@@ -1258,6 +1271,196 @@ describe('the runbook on published sites (deploy/ornio/README.md, spec §13.13)'
 });
 
 // ---------------------------------------------------------------------------------------------------------------
+// The network caps (spec §13.4 Network speed): the uplink on the workspace container's own eth0, no IFB
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The bundle literal of a release that caps the uplink through an IFB (built here, so a grep of the product finds none). */
+const IFB_BUNDLE_MARK = ['hlg', 'up'].join('');
+
+describe('the network caps in the docs (spec §13.4)', () => {
+  const flat = (t: string) => t.replace(/\s+/g, ' ');
+  const deployMd = () => fs.readFileSync(path.join(REPO, 'DEPLOY.md'), 'utf8');
+  const wsdReadme = () => fs.readFileSync(path.join(REPO, 'src', 'cloud', 'wsd', 'README.md'), 'utf8');
+  /** `text` from `from` up to `to` (both must be there, in that order). */
+  const between = (text: string, from: string, to: string) => {
+    const a = text.indexOf(from);
+    expect(a, from).toBeGreaterThanOrEqual(0);
+    const b = text.indexOf(to, a + from.length);
+    expect(b, to).toBeGreaterThan(a);
+    return text.slice(a, b);
+  };
+  /** A block's commands, one per line, without their trailing comments. */
+  const commands = (body: string) =>
+    body
+      .split('\n')
+      .map((l) => l.replace(/\s+#.*$/, '').trim())
+      .filter(Boolean);
+
+  it('every modules line — the runbook\'s two and spec §13.12\'s — lists exactly NET_MODULES (no IFB, ingress or mirred)', () => {
+    expect([...NET_MODULES]).toEqual(['sch_htb', 'sch_fq_codel', 'cls_u32']);
+    const lines = (text: string) => [...text.matchAll(/for m in (.+?); do modprobe -n/g)].map((m) => m[1]);
+    expect(lines(read('README.md'))).toEqual([NET_MODULES.join(' '), NET_MODULES.join(' ')]);
+    expect(lines(SPEC)).toEqual([NET_MODULES.join(' ')]);
+    expect(lines(specSection('13.12'))).toEqual([NET_MODULES.join(' ')]);
+  });
+
+  it('the runbook\'s own-user module checks also run nsenter --version and read accept_source_route (step 0 and the running install)', () => {
+    const blocks = runbookBlocks().filter((b) => /for m in .+; do modprobe -n/.test(b.body));
+    expect(blocks.map((b) => b.section)).toEqual(['0. Preflight (read-only)', 'Network limits and blocked names on a running install']);
+    for (const b of blocks) {
+      expect(b.body, b.section).not.toMatch(/\bsudo\b/);
+      expect(b.body, b.section).toMatch(/^nsenter --version(\s|$)/m);
+      expect(b.body, b.section).toMatch(/^sysctl net\.ipv4\.conf\.all\.accept_source_route(\s|$)/m);
+    }
+    // the preflight's prose says what to expect from them
+    expect(flat(runbookSection('0. Preflight (read-only)'))).toMatch(/`nsenter` printing its util-linux version, `accept_source_route = 0`/);
+  });
+
+  it('no doc names the IFB method any more; hlgup only where the rollback names its check (next to cloud.mjs)', () => {
+    const forbidden = [['act', 'mirred'].join('_'), ['sch', 'ingress'].join('_'), ['type', 'ifb'].join(' ')];
+    const docs: [string, string][] = [
+      ['deploy/ornio/README.md', read('README.md')],
+      ['DEPLOY.md', deployMd()],
+      ['docs/spec.md', SPEC],
+      ['src/cloud/wsd/README.md', wsdReadme()],
+      ['deploy/ornio/cloud.yaml', read('cloud.yaml')],
+    ];
+    for (const [name, text] of docs) for (const f of forbidden) expect(text.includes(f), `${name} names ${f}`).toBe(false);
+    for (const [name, text] of docs) {
+      const at = [...text.matchAll(new RegExp(IFB_BUNDLE_MARK, 'g'))].map((m) => m.index!);
+      if (name === 'src/cloud/wsd/README.md' || name === 'deploy/ornio/cloud.yaml') {
+        expect(at, name).toEqual([]);
+        continue;
+      }
+      // the runbook's step 7, DEPLOY.md's rollback bullet and spec §13.9 name the check
+      expect(at.length, name).toBeGreaterThan(0);
+      for (const i of at) {
+        const near = text.slice(Math.max(0, i - 120), i + IFB_BUNDLE_MARK.length + 120);
+        expect(near, `${name} at ${i}`).toContain('cloud.mjs');
+      }
+    }
+  });
+
+  it('step 10 reads both trees by hand: the bridge with tc, the container\'s eth0 through nsenter and its SandboxKey', () => {
+    const block = runbookBlocks().find((b) => b.section === '10. Verify' && b.body.includes('sudo halugraph-cloud doctor\n'));
+    expect(block, 'step 10\'s root block').toBeDefined();
+    expect(block!.before).toMatch(APPROVAL);
+    expect(block!.body).toContain('tc -s qdisc show dev hlg<n>');
+    expect(block!.body).toContain('{{.NetworkSettings.SandboxKey}}');
+    expect(block!.body).toContain('tc -s qdisc show dev eth0');
+    expect(block!.body).toMatch(/^sudo nsenter --net="\$\(sudo docker inspect -f '\{\{\.NetworkSettings\.SandboxKey\}\}' hlg-ws-<n>\)" tc -s qdisc show dev eth0/m);
+  });
+
+  it('the rollback passages say that a release which caps the uplink through an IFB needs net_up_mbit removed first (no release pinned), and that an ACL release.sh cannot read refuses too', () => {
+    // release.sh's check_target_uplink fails closed on an ACL it cannot read (the release.sh cases below)
+    const ACL_UNREADABLE = 'an ACL it cannot read refuses too';
+    const runbook = read('README.md');
+    // the runbook's step 7: its prose (and the grep that recognises such a release), and its sudoedit comments
+    const step7 = runbookSection('7. The first release (and every later one)');
+    const prose = flat(between(step7, '**Rollback** (the previous release', '```sh'));
+    for (const s of ['net_up_mbit', 'through an IFB', `grep -c ${IFB_BUNDLE_MARK}`, ACL_UNREADABLE]) expect(prose, `step 7: ${s}`).toContain(s);
+    expect(prose).toMatch(/`release\.sh --rollback` refuses one while `net_up_mbit` is set/);
+    const edits = runbook.split('\n').filter((l) => /^sudoedit \/etc\/halugraph\/(cloud|acl)\.yaml +# only to/.test(l));
+    expect(edits).toHaveLength(2);
+    for (const l of edits) expect(l).toContain('net_up_mbit');
+    // the runbook's network section (its last paragraph)
+    const section = runbookSection('Network limits and blocked names on a running install');
+    const network = flat(section.slice(section.indexOf('**Rollback** to a release without these keys')));
+    expect(network).toMatch(/^\*\*Rollback\*\* to a release without these keys/);
+    for (const s of ['net_up_mbit', 'through an IFB']) expect(network, `network section: ${s}`).toContain(s);
+    // DEPLOY.md's rollback bullet of the network limits
+    const bullet = flat(between(deployMd(), '* Rollback to a release without them', '\n* '));
+    for (const s of ['net_up_mbit', 'through an IFB', `grep -c ${IFB_BUNDLE_MARK}`, ACL_UNREADABLE]) expect(bullet, `DEPLOY.md: ${s}`).toContain(s);
+    // spec §13.9 "More configuration rules"
+    const s139 = specSection('13.9');
+    const rules = flat(s139.slice(s139.indexOf('* **More configuration rules.**')).split('\n\n')[0]);
+    expect(rules).toMatch(/^\* \*\*More configuration rules\.\*\*/);
+    for (const s of ['net_up_mbit', 'through an IFB', 'release.sh --rollback', ACL_UNREADABLE]) expect(rules, `spec §13.9: ${s}`).toContain(s);
+  });
+
+  it('spec §13.4 Network speed: the uplink inside the container\'s namespace, runc only, the host settings it depends on; §13.1 lists nsenter', () => {
+    const speed = flat(between(specSection('13.4'), '* **Network speed**', '* **Admission**'));
+    expect(speed).toContain('nsenter --net=<SandboxKey> tc qdisc add dev eth0 root handle 1: htb default 20');
+    expect(speed).toContain('docker.runtime: runc');
+    expect(speed).toContain('accept_source_route');
+    expect(speed).toContain("on the host's loopback");
+    expect(speed).toContain('`sch_htb`, `sch_fq_codel`, `cls_u32`');
+    expect(flat(specSection('13.1'))).toMatch(/`resize2fs`, `iptables`, `tc`, `ip` and `nsenter` with fixed argv \(no shell\)/);
+    // the docker run block's command is absolute (spec §13.4: the image's PATH starts with the user's ~/.local/bin)
+    expect(specSection('13.4')).toContain('halugraph-workspace:<version> /usr/local/bin/node /opt/halugraph/bin/halugraph-cloud.js workspace --listen 0.0.0.0:7070');
+  });
+
+  it('the runbook\'s "The uplink cap": doctor, the edit, doctor, both units restarted, a test start, the journal, doctor, the class by hand — and its undo', () => {
+    const section = runbookSection('Network limits and blocked names on a running install');
+    const part = between(section, '**The uplink cap**', '**Rollback**');
+    const blocks = codeBlocks(part, 'sh');
+    expect(blocks).toHaveLength(2);
+    const [rollout, undo] = blocks.map(commands);
+    expect(rollout).toHaveLength(8);
+    expect(rollout[0]).toBe('sudo halugraph-cloud doctor');
+    expect(rollout[1]).toBe('sudoedit /etc/halugraph/cloud.yaml');
+    expect(rollout[2]).toBe('sudo halugraph-cloud doctor --no-probe');
+    expect(rollout[3]).toBe('sudo systemctl restart halugraph-wsd.service halugraph-gateway.service');
+    expect(rollout[4]).toMatch(/^sudo halugraph-cloud workspaces stop /);
+    expect(rollout[5]).toContain('journalctl -u halugraph-wsd');
+    expect(rollout[6]).toBe('sudo halugraph-cloud doctor --no-probe');
+    expect(rollout[7]).toContain('tc -s class show dev eth0');
+    expect(rollout[7]).toMatch(/^sudo nsenter --net=/);
+    expect(undo).toEqual(['sudoedit /etc/halugraph/cloud.yaml', 'sudo halugraph-cloud doctor --no-probe', 'sudo systemctl restart halugraph-wsd.service halugraph-gateway.service']);
+    // each block is the owner's call, the undo named as such
+    const undoAt = part.indexOf('**Undo**');
+    expect(undoAt).toBeGreaterThan(part.indexOf('```sh'));
+    expect(part.slice(0, part.indexOf('```sh'))).toMatch(APPROVAL);
+    expect(part.slice(undoAt, part.lastIndexOf('```sh'))).toMatch(APPROVAL);
+    // release first; the owner's call to move running workspaces at once
+    const text = flat(part);
+    expect(text).toContain('**Release first.**');
+    expect(text).toContain('workspaces stop --outdated --grace 10m');
+    expect(text).toMatch(/Restart both/);
+  });
+
+  it('the uplink cap\'s journal check greps only failures: never the restart\'s own stopping lines, every other line wsd logs about the caps', () => {
+    const section = runbookSection('Network limits and blocked names on a running install');
+    const [rollout] = codeBlocks(between(section, '**The uplink cap**', '**Rollback**'), 'sh').map(commands);
+    const journal = rollout.find((l) => l.includes('journalctl -u halugraph-wsd'));
+    expect(journal).toBeDefined();
+    const m = /\| grep -E '([^']+)'$/.exec(journal!);
+    expect(m, journal).not.toBeNull();
+    const failure = new RegExp(m![1]);
+    // wsd's log lines about the caps (the templates of core.ts and server.ts that name them)
+    const src = ['core.ts', 'server.ts'].map((f) => fs.readFileSync(path.join(REPO, 'src', 'cloud', 'wsd', f), 'utf8')).join('\n');
+    const fill = (t: string, v: string) => t.replace(/\$\{[^}]*\}/g, v);
+    const templates = [...src.matchAll(/\blog\(\s*(`(?:[^`\\]|\\.)*`|'(?:[^'\\]|\\.)*')/g)]
+      .map((x) => x[1].slice(1, -1))
+      .filter((t) => /network limits|uplink|net-limits/.test(fill(t, '')));
+    // a graceful stop's own lines (wsd lets a start or a round finish): the restart in the same block prints them —
+    // also with what a drain names in them (`draining`)
+    const stopping = templates.filter((t) => t.startsWith('wsd: stopping: ') && !t.includes('still under way'));
+    expect(stopping.map((t) => fill(t, '…').slice(0, 30))).toEqual(['wsd: stopping: the workspace s', 'wsd: stopping: waiting for … t']);
+    for (const t of stopping) {
+      for (const v of ['7', '1 workspace start(s)', 'the network limits round', '1 workspace start(s) and the network limits round']) expect(failure.test(fill(t, v)), fill(t, v)).toBe(false);
+    }
+    // everything else is a failure the owner must see: a reinstall, a stop, a hidden workspace, a drain cut short …
+    const failures = templates.filter((t) => !stopping.includes(t));
+    expect(failures.length).toBeGreaterThanOrEqual(12);
+    for (const t of failures) expect(failure.test(fill(t, '7')), fill(t, '7')).toBe(true);
+  });
+
+  it('DEPLOY.md, the wsd README, src/cloud/README.md and docs/user describe the uplink on the container\'s eth0', () => {
+    const d = flat(deployMd());
+    expect(d).toContain(`\`${NET_MODULES.join(' ')}\``);
+    expect(d).toMatch(/ornio: \*\*100\*\* down and \*\*20\*\* up/);
+    expect(d).toContain('nsenter --net=<Docker\'s SandboxKey>');
+    expect(d).toContain('accept_source_route');
+    const wsd = flat(wsdReadme());
+    expect(wsd).toContain("`UPLINK_METHOD = 'container-egress'`");
+    expect(wsd).toMatch(/RestrictNamespaces.*CapabilityBoundingSet.*SystemCallFilter.*PrivateUsers/);
+    expect(flat(fs.readFileSync(path.join(REPO, 'src', 'cloud', 'README.md'), 'utf8'))).toContain("bandwidth caps (tc on the bridge and inside the container's network namespace)");
+    expect(fs.readFileSync(path.join(REPO, 'docs', 'user', 'cloud.md'), 'utf8')).toContain('| network speed | 100 Mbit/s into your workspace, 20 Mbit/s out of it (where your site sets a limit) |');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
 // release.sh against stubs
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1269,6 +1472,24 @@ describe('release.sh (static)', () => {
     expect(rollback.indexOf('check_target_config "$name"')).toBeLessThan(rollback.indexOf('switch_current'));
     expect(text).toContain('doctor --no-probe --json --config "$CONFIG"');
     expect(text).toMatch(/"\$RELEASES\/\$_name\/bin\/halugraph-cloud\.js"/);
+  });
+
+  it('(spec §13.4, §13.9) --rollback checks the uplink of the target after its doctor and before anything changes; the header says so', () => {
+    const text = read('release.sh');
+    const rollback = text.slice(text.indexOf('  --rollback)'), text.indexOf('  --og)'));
+    const config = rollback.indexOf('check_target_config "$name"');
+    const uplink = rollback.indexOf('check_target_uplink "$name"');
+    expect(config).toBeGreaterThan(0);
+    expect(uplink).toBeGreaterThan(config);
+    expect(uplink).toBeLessThan(rollback.indexOf('check_maintenance'));
+    expect(uplink).toBeLessThan(rollback.indexOf('switch_current'));
+    // a release is recognised by its bundle, never by a list of names; the default ACL beside CONFIG (the stubs move both)
+    expect(text).toMatch(/^ACL_DEFAULT=\/etc\/halugraph\/acl\.yaml$/m);
+    const body = shellFunction(text, 'check_target_uplink').join('\n');
+    expect(body).toContain('dist/server/cloud.mjs');
+    expect(body).not.toMatch(/\d+\.\d+\.\d+-[0-9a-f]{7}/);
+    const header = text.slice(0, text.indexOf('\nset -eu\n')).replace(/\n#\s*/g, ' ').replace(/\s+/g, ' ');
+    expect(header).toMatch(/--rollback .*refuses a release that caps the uplink through an IFB while net_up_mbit is set/);
   });
 
   it('(OpenCode) step 4 of its header names the smoke\'s OpenCode lines; the checks after the smoke die with a named reason', () => {
@@ -1532,11 +1753,14 @@ async function stubbed(): Promise<Stubbed> {
   const host = path.join(root, 'host');
   await fsp.mkdir(path.join(host, 'etc'), { recursive: true });
   await fsp.writeFile(path.join(host, 'etc', 'cloud.yaml'), 'public_url: https://halugraph.example   # test\n');
+  // the ACL a cloud.yaml without `acl:` names (release.sh's ACL_DEFAULT, moved here like CONFIG): the shipped example
+  await fsp.writeFile(path.join(host, 'etc', 'acl.yaml'), read('acl.yaml'));
   const script = path.join(root, 'release.sh');
   const text = read('release.sh')
     .replace('RELEASES=/opt/halugraph/releases', `RELEASES='${host}/opt/releases'`)
     .replace('CURRENT=/opt/halugraph/current', `CURRENT='${host}/opt/current'`)
     .replace('CONFIG=/etc/halugraph/cloud.yaml', `CONFIG='${host}/etc/cloud.yaml'`)
+    .replace('ACL_DEFAULT=/etc/halugraph/acl.yaml', `ACL_DEFAULT='${host}/etc/acl.yaml'`)
     .replace('WSD_ADMIN_SOCKET=/run/halugraph-wsd/admin.sock', `WSD_ADMIN_SOCKET='${host}/run/admin.sock'`)
     .replace('NODE=/usr/bin/node', `NODE='${process.execPath}'`)
     // the screenshot step's host time limits (spec §13.14: 300 s / 180 s), 3 s here
@@ -1545,6 +1769,7 @@ async function stubbed(): Promise<Stubbed> {
     // the smoke container's host time limit (900 s on ornio), 3 s here
     .replace('SMOKE_LIMIT=900', 'SMOKE_LIMIT=3');
   expect(text).not.toContain('/opt/halugraph/releases\n');
+  expect(text).not.toMatch(/^(CONFIG|ACL_DEFAULT)=\/etc\//m); // never the host's own configuration
   expect(text).not.toContain('/run/halugraph-wsd/admin.sock\n');
   expect(text).not.toContain('NODE=/usr/bin/node\n');
   expect(text).not.toMatch(/^OG_LIMIT_[12]=(?!3$)/m);
@@ -2274,6 +2499,100 @@ describe.skipIf(LINUX_ONLY)('release.sh against stubs (cloud mode is Linux-only 
     expect(help.out).toMatch(/release\.sh --og <name> +take the editor screenshot of an installed release again/);
     expect((await s.run([])).code).toBe(2);
     expect((await s.run(['--bogus'])).code).toBe(2);
+  });
+});
+
+describe.skipIf(LINUX_ONLY)('release.sh --rollback to a release that caps the uplink through an IFB (spec §13.4, §13.9; stubs, Linux only: cloud mode is Linux-only (spec §13))', () => {
+  /** Two releases, abc1234 then def5678 (current); abc1234's bundle names the IFB (`hlgup<n>`) when `ifb`. */
+  async function twoReleases(ifb: boolean): Promise<Stubbed> {
+    const s = await stubbed();
+    expect((await s.run([s.build])).code).toBe(0);
+    await commit(s, 'def5678');
+    expect((await s.run([s.build])).code).toBe(0);
+    if (ifb) {
+      await fsp.writeFile(path.join(releasesOf(s), '0.1.0-abc1234', 'dist', 'server', 'cloud.mjs'), `// an IFB-era bundle\nfunction workspaceIfbName(seq) {\n  return \`${IFB_BUNDLE_MARK}\${seq}\`;\n}\n`);
+    }
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    return s;
+  }
+  const etc = (s: Stubbed, name: string) => path.join(s.root, 'host', 'etc', name);
+  /** The shipped cloud.yaml (its caps as `limits: { …, net_down_mbit: 100, net_up_mbit: 20 }` over two lines), its ACL moved. */
+  const shipped = (acl: string) => {
+    const text = read('cloud.yaml').replace('acl: /etc/halugraph/acl.yaml', `acl: ${acl}`);
+    expect(text).toContain(`acl: ${acl}\n`);
+    return text;
+  };
+  /** The rollback is refused for `why`: nothing is switched, wsd is not asked, nothing restarts. */
+  async function refused(s: Stubbed, why: string): Promise<void> {
+    const before = s.calls().length;
+    const r = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('release: 0.1.0-abc1234 caps the uplink through an IFB device');
+    expect(r.out).toContain(why);
+    expect(r.out).toMatch(/nothing was switched/);
+    expect(currentOf(s)).toBe('0.1.0-def5678');
+    const calls = s.calls().slice(before);
+    // after the target's own doctor accepted the configuration; before wsd is asked about maintenance or anything restarts
+    expect(calls.filter((c) => c.startsWith('doctor '))).toHaveLength(1);
+    expect(calls.filter((c) => c.startsWith('systemctl'))).toEqual([]);
+  }
+  /** The rollback goes on (then `current` is put back for the next case). */
+  async function goesOn(s: Stubbed): Promise<void> {
+    const r = await s.run(['--rollback', '0.1.0-abc1234']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain('caps the uplink through an IFB');
+    expect(currentOf(s)).toBe('0.1.0-abc1234');
+    const current = path.join(s.root, 'host', 'opt', 'current');
+    await fsp.rm(current);
+    await fsp.symlink(path.join(releasesOf(s), '0.1.0-def5678'), current);
+  }
+
+  it('refused while limits.net_up_mbit is set (the shipped cloud.yaml, flow style over two lines; block style); limits_max\'s alone or a comment goes on', async () => {
+    const s = await twoReleases(true);
+    const acl = etc(s, 'acl.yaml');
+    await fsp.writeFile(etc(s, 'cloud.yaml'), shipped(acl));
+    await refused(s, `Remove net_up_mbit from limits in ${etc(s, 'cloud.yaml')} first`);
+    await fsp.writeFile(etc(s, 'cloud.yaml'), 'public_url: https://halugraph.example\nlimits:\n  cpus: 4\n  net_up_mbit: 20     # the owner\'s cap\nlimits_max:\n  net_up_mbit: 500\n');
+    await refused(s, `Remove net_up_mbit from limits in ${etc(s, 'cloud.yaml')} first`);
+    // the shipped file without the cap in limits: limits_max's net_up_mbit (its continuation line) is no cap
+    const without = shipped(acl).replace(', net_up_mbit: 20 }', ' }');
+    expect(without).not.toBe(shipped(acl));
+    expect(without).toMatch(/^limits_max:[^\n]*\n[^\n]*net_up_mbit: 500 }$/m);
+    await fsp.writeFile(etc(s, 'cloud.yaml'), without);
+    await goesOn(s);
+    // only as comments
+    await fsp.writeFile(etc(s, 'cloud.yaml'), 'public_url: https://halugraph.example\nlimits:     { cpus: 4, net_down_mbit: 100 }   # net_up_mbit: 20 after the release\n# net_up_mbit: 20\nlimits_max: { net_up_mbit: 500 }\n');
+    await goesOn(s);
+  });
+
+  it('refused while an ACL entry sets net_up_mbit — the ACL cloud.yaml names (quoted too), else the default; an ACL it cannot read refuses as well', async () => {
+    const s = await twoReleases(true);
+    const users = etc(s, 'users.yaml');
+    const withOverride = `${read('acl.yaml')}  - github: uploader\n    net_up_mbit: 30      # one user's uplink\n`;
+    await fsp.writeFile(users, withOverride);
+    await fsp.writeFile(etc(s, 'cloud.yaml'), `public_url: https://halugraph.example\nacl: ${users}\nlimits: { net_down_mbit: 100 }\n`);
+    await refused(s, `Remove net_up_mbit from ${users} first`);
+    // both: named together
+    await fsp.writeFile(etc(s, 'cloud.yaml'), `public_url: https://halugraph.example\nacl: "${users}"   # quoted\nlimits: { net_down_mbit: 100, net_up_mbit: 20 }\n`);
+    await refused(s, `Remove net_up_mbit from limits in ${etc(s, 'cloud.yaml')} and ${users} first`);
+    // no acl: key — the default ACL
+    await fsp.writeFile(etc(s, 'acl.yaml'), withOverride);
+    await fsp.writeFile(etc(s, 'cloud.yaml'), 'public_url: https://halugraph.example\nlimits: { net_down_mbit: 100 }\n');
+    await refused(s, `Remove net_up_mbit from ${etc(s, 'acl.yaml')} first`);
+    // an ACL that cannot be read (here: none) is never taken as one without the override
+    await fsp.writeFile(etc(s, 'cloud.yaml'), `public_url: https://halugraph.example\nacl: ${etc(s, 'missing.yaml')}\n`);
+    await refused(s, `cannot read the ACL ${etc(s, 'missing.yaml')}`);
+    // the override commented out: goes on
+    await fsp.writeFile(etc(s, 'cloud.yaml'), `public_url: https://halugraph.example\nacl: ${users}\nlimits: { net_down_mbit: 100 }\n`);
+    await fsp.writeFile(users, `${read('acl.yaml')}  - github: uploader\n    # net_up_mbit: 30\n`);
+    await goesOn(s);
+  });
+
+  it('a target whose bundle does not name the IFB goes on with net_up_mbit set (cloud.yaml and the ACL)', async () => {
+    const s = await twoReleases(false);
+    await fsp.writeFile(etc(s, 'acl.yaml'), `${read('acl.yaml')}  - github: uploader\n    net_up_mbit: 30\n`);
+    await fsp.writeFile(etc(s, 'cloud.yaml'), shipped(etc(s, 'acl.yaml')));
+    await goesOn(s);
   });
 });
 

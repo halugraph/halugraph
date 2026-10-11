@@ -3,7 +3,10 @@
  * every request (method, path, query, JSON body) and keeps minimal state — networks (name conflicts, subnet
  * overlaps, active endpoints), containers (create → start → stop / kill / exit → remove, AutoRemove, label
  * filters, inspect, one-shot stats), `wait` and `attach` (a hijacked connection with Docker's stdout / stderr
- * multiplexing; the test scripts the "program" of an attached container with `onAttach`).
+ * multiplexing; the test scripts the "program" of an attached container with `onAttach`). Like Docker, every start gives
+ * a container a new network namespace: its inspect's `SandboxKey` (`/var/run/docker/netns/<12 hex>` while it runs, `''`
+ * otherwise) and an inode `netnsIno` from a counter per fake (`NETNS_INO_BASE` + n) — `dockerSandboxes`
+ * (`../wsd/testHost.ts`) hands them to `fakeTc`.
  *
  * Test-only: never imported by product code. POSIX only (unix sockets).
  */
@@ -48,6 +51,10 @@ export interface FakeContainer {
   /** What the test's program reads: the bytes the client wrote to the attached connection. */
   stdin: PassThrough;
   waiters: ((code: number) => void)[];
+  /** The 12 hex of its sandbox while it runs (a new one at every start, like libnetwork's); null otherwise. */
+  sandbox: string | null;
+  /** Its network namespace's inode while it runs (`NETNS_INO_BASE` + a counter per fake: new at every start); null otherwise. */
+  netnsIno: bigint | null;
 }
 
 export interface AttachContext {
@@ -66,6 +73,11 @@ export interface FakeDockerOptions {
   images?: string[];
   /** Called when an attached container starts. */
   onAttach?: (ctx: AttachContext) => void;
+  /**
+   * The SandboxKey a running container's inspect reports (called at each inspect), instead of
+   * `/var/run/docker/netns/<sandbox>`: odd keys for the netns proof's tests (`default`, `/proc/1/ns/net`, `''` …).
+   */
+  sandboxKey?: (c: FakeContainer) => string;
 }
 
 export interface FakeDocker {
@@ -78,8 +90,16 @@ export interface FakeDocker {
   failNext(method: string, pathRe: RegExp, status: number, body?: unknown): void;
   /** Requests of one method whose path matches. */
   find(method: string, pathRe: RegExp): FakeDockerRequest[];
+  /** The SandboxKey `inspect` reports for `c` now: `''` unless it runs (honours `options.sandboxKey`). */
+  sandboxKeyOf(c: FakeContainer): string;
   close(): Promise<void>;
 }
+
+/**
+ * The first network namespace inode a fake hands out (then + 1 per start, per fake): disjoint from `fakeTc`'s host
+ * namespace (`0xF0000000`), so no sandbox is ever taken for the host's own namespace by accident.
+ */
+export const NETNS_INO_BASE = 0xe0000001n;
 
 export const FAKE_DOCKER_VERSION = {
   Version: '27.3.1',
@@ -126,6 +146,9 @@ export async function startFakeDocker(options: FakeDockerOptions = {}): Promise<
   const networks = new Map<string, FakeNetwork>();
   const failures: { method: string; pathRe: RegExp; status: number; body: unknown }[] = [];
   const sockets = new Set<Duplex>();
+  /** Network namespaces made by this fake (one per start). */
+  let nsCount = 0;
+  const sandboxKeyOf = (c: FakeContainer): string => (c.state === 'running' && c.sandbox !== null ? (options.sandboxKey?.(c) ?? `/var/run/docker/netns/${c.sandbox}`) : '');
 
   const findContainer = (ref: string): FakeContainer | null => {
     const name = ref.replace(/^\//, '');
@@ -155,7 +178,7 @@ export async function startFakeDocker(options: FakeDockerOptions = {}): Promise<
       State: { Status: c.state, Running: c.state === 'running', StartedAt: c.startedAt, ExitCode: c.exitCode, OOMKilled: false },
       Config: { Labels: spec.Labels ?? {}, Image: spec.Image },
       HostConfig: { Memory: spec.HostConfig?.Memory ?? 0 },
-      NetworkSettings: { Networks: c.ip ? { [netName]: { IPAddress: c.ip, NetworkID: findNetwork(netName)?.Id ?? '' } } : {} },
+      NetworkSettings: { Networks: c.ip ? { [netName]: { IPAddress: c.ip, NetworkID: findNetwork(netName)?.Id ?? '' } } : {}, SandboxKey: sandboxKeyOf(c) },
     };
   };
   const exit = (c: FakeContainer, code: number) => {
@@ -163,6 +186,8 @@ export async function startFakeDocker(options: FakeDockerOptions = {}): Promise<
     c.state = 'exited';
     c.exitCode = code;
     c.ip = null;
+    c.sandbox = null;
+    c.netnsIno = null;
     if (c.socket) {
       c.socket.end();
       c.socket = null;
@@ -261,7 +286,7 @@ export async function startFakeDocker(options: FakeDockerOptions = {}): Promise<
       if (options.images && !options.images.includes(String(spec.Image))) return send(404, { message: `No such image: ${spec.Image}` });
       const net = spec.HostConfig?.NetworkMode;
       if (net && net !== 'bridge' && net !== 'none' && !findNetwork(net)) return send(404, { message: `network ${net} not found` });
-      const c: FakeContainer = { Id: hexId(), Name: name || hexId().slice(0, 12), spec: spec as Record<string, unknown>, state: 'created', exitCode: 0, startedAt: '0001-01-01T00:00:00Z', ip: null, socket: null, stdin: new PassThrough(), waiters: [] };
+      const c: FakeContainer = { Id: hexId(), Name: name || hexId().slice(0, 12), spec: spec as Record<string, unknown>, state: 'created', exitCode: 0, startedAt: '0001-01-01T00:00:00Z', ip: null, socket: null, stdin: new PassThrough(), waiters: [], sandbox: null, netnsIno: null };
       containers.set(c.Id, c);
       return send(201, { Id: c.Id, Warnings: [] });
     }
@@ -289,6 +314,9 @@ export async function startFakeDocker(options: FakeDockerOptions = {}): Promise<
           c.ip = null;
         }
         c.state = 'running';
+        // a new sandbox at every start (libnetwork: a new namespace, a new key), its inode from this fake's own counter
+        c.sandbox = hexId().slice(0, 12);
+        c.netnsIno = NETNS_INO_BASE + BigInt(nsCount++);
         c.startedAt = new Date(Date.UTC(2026, 9, 1, 12, 0, requests.length)).toISOString();
         const program = options.onAttach;
         if (c.socket && program) {
@@ -372,6 +400,7 @@ export async function startFakeDocker(options: FakeDockerOptions = {}): Promise<
       failures.push({ method, pathRe, status, body });
     },
     find: (method, pathRe) => requests.filter((r) => r.method === method && pathRe.test(r.path)),
+    sandboxKeyOf,
     async close() {
       for (const s of sockets) s.destroy();
       for (const c of containers.values()) for (const w of c.waiters.splice(0)) w(137);

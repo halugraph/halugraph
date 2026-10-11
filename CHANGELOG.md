@@ -4,6 +4,53 @@
 
 ### Follow-ups after the first deployment
 
+- **Workspaces: the uplink cap without IFB; doctor's module check without the false alarm** (asked for on 2026-10-02:
+  "limit each workspace to 100 mbps downlink and 50 mbps uplink (the line is 1000 mbps / 500 mbps)"; on 2026-10-03:
+  "for the connection limits, configure them to 100 mbps down/5 mbps up", then "hmm raise it again back to 20 mbps" —
+  ornio's Tegra kernel has no IFB, so the 2026-10-03 release shipped only the downlink cap; this change makes 20 up
+  possible). Spec §13.1, §13.4 (Network speed, the `docker run` block), §13.9, §13.11, §13.12; DEPLOY.md, the runbook
+  ("The uplink cap"), `src/cloud/wsd/README.md`, docs/user *cloud*; `deploy/ornio/cloud.yaml` ships `net_up_mbit: 20`
+  (the live file changes only through the owner's rollout steps). wsd now caps a workspace's uplink on the workspace
+  container's own `eth0`, inside its network namespace (`nsenter --net=<Docker's SandboxKey>` running the host's `tc`):
+  the same HTB + fq_codel tree as the downlink, its unlimited class for traffic to the bridge's address. The IFB
+  `hlgup<n>`, the bridge's ingress redirect and the `sch_ingress` / `act_mirred` / `ifb` modules are gone
+  (*Workspaces: blocked host names and bandwidth caps*, below, keeps the history), so a kernel without IFB — ornio's
+  6.8-tegra — can cap the uplink: the owner's 100 down / 20 up. Before wsd enters a namespace it proves it is that
+  workspace's (only a key of Docker's shape; a namespace other than wsd's and init's own; every other link down; `eth0`
+  holding the container's address and peered with the bridge's only port); every check inspects the container again.
+  The uplink is installed after the container started and before `ensure_workspace` answers (fail closed; a failed
+  start's cleanup removes its key first). In that window only the supervisor runs: the container's command is now
+  absolute (`/usr/local/bin/node /opt/halugraph/bin/halugraph-cloud.js workspace …` — the image's `PATH` starts with
+  the user's `~/.local/bin`, where a `halugraph-cloud` or `node` of theirs used to be found first;
+  `scripts/build.test.ts` pins that the supervisor's start loads nothing from the user's home), `status` hides a start
+  under way and lists a capped workspace only once this wsd has seen its caps in place (waiting ≤ 10 s for its first
+  round, which now begins before wsd's sockets open), and a stopping wsd lets starts in flight finish (≤ 5 min; new
+  ones are answered busy). A running workspace that `ensure_workspace` would reuse is checked (repaired, else started
+  again); the 60 s round checks both directions (the uplink while the container runs); `neverUsedProblems` flags a
+  restart policy other than `no`; an uplink cap with `docker.runtime: runsc` is refused (a runsc host that ran one
+  through the IFB removes `net_up_mbit` before upgrading). doctor: `net-modules` checks only what the configured caps
+  need — cloud.yaml's limits, the ACL's overrides (newly), the running workspaces' labels: `sch_htb`, `sch_fq_codel`,
+  `cls_u32`, and for an uplink cap `nsenter`, runc, `accept_source_route = 0` and a `docker.dns` off the host's
+  loopback — so ornio's ifb false alarm is gone; `net-limits` checks each running workspace's container too, warns per
+  direction when a workspace started before a cap, and warns (not fails) while a start is still installing its
+  uplink; `probe:net-limits` installs both trees on the probe workspace (the uplink inside its target container).
+  `release.sh --rollback` refuses a release that caps the uplink through an IFB (its bundle names `hlgup`) while
+  `net_up_mbit` is set (cloud.yaml's `limits` or an ACL entry; an ACL it cannot read refuses too). Rollout on ornio
+  (the owner's commands, runbook "The uplink cap"): doctor's probe must pass, then `net_up_mbit: 20`, restart wsd and
+  the gateway, a test start; running workspaces get the cap at their next start (no forced stop:
+  `workspaces stop --outdated --grace 10m` is the owner's call). A host that ran an IFB-era release with an uplink cap
+  on a kernel with IFB keeps an idle `hlgup<n>` per workspace started then (the new wsd removes the bridge's redirect
+  in its first round): `sudo ip link del hlgup<n>` afterwards; ornio never had one. `net.real.test.ts`: the uplink
+  inside a real container measured (60 / 20 Mbit/s), the proof's refusals read-only on a real kernel, every command
+  through a guard runner that refuses any change to the host's own interfaces, the workspace's own attempt to delete
+  its qdisc refused. A design with a critique round (25 findings settled), six builders in parallel, an integrator, a
+  verifier (the 59 planned mutations run as 92 variants, every one red after the fixes, plus 8 probes of its own, two
+  of them equivalent mutants), five fixes, test-first and mutation-checked: two test gaps — the fresh start's
+  `capsInPlace` barrier, the probe's default `netNeeded` —, the rollout's journal check that also matched wsd's own
+  stopping lines, test workspace numbers that could pass 999999 or collide within a run, the unreadable-ACL refusal
+  named in the rollback docs; a re-verifier. Not run here:
+  `net.real.test.ts`, `docker.real.test.ts` and doctor's probe on ornio (root, Docker; the owner's approval).
+
 - **The docs say what is live on halugraph.com; the plugin seed's one exemption is accepted.** The owner accepted the
   licence check's one exemption on 2026-10-09: `anthropics/skills`' `.claude-plugin/marketplace.json`, the one file in
   the seed without a licence, which Claude Code needs to register the marketplace (*halugraph.com: Claude Code's plugins

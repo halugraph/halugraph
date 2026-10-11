@@ -3,11 +3,14 @@
  * self-contained like cli.mjs, the PTY packages shared), the dashboard `dist/dashboard` (vite.dashboard.config.ts,
  * served by the gateway at /_/dash/ under a CSP that allows only its hashed theme script inline) and
  * `dist/build-info.json` (the release name `<version>-<sha7>` of deploy/ornio/release.sh). The server bundle and the
- * PTY packages are tested in src/server/scripts.test.ts.
+ * PTY packages are tested in src/server/scripts.test.ts. *(spec §13.4 Network speed)* The workspace supervisor's start
+ * loads nothing from outside the bundle but Node's own modules (the metafile's static import closure), and cloud.mjs
+ * never names an IFB (`hlgup`, what release.sh --rollback looks for).
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { builtinModules } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -211,6 +214,9 @@ describe.runIf(fs.existsSync(CLOUD_ENTRY))('scripts/build.mjs — the cloud bund
     expect(code.startsWith("import { createRequire as __hlgCreateRequire } from 'node:module';")).toBe(true);
     const specifiers = [...code.matchAll(/^\s*import\s[^'"]*?from\s*["']([^"']+)["']/gm)].map((m) => m[1]);
     for (const s of specifiers) expect(s, s).toMatch(NODE_BUILTIN);
+    // release.sh --rollback recognises a release that caps the uplink through an IFB by this literal in its bundle (the
+    // IFB's name hlgup<n>, spec §13.9): this release's own bundle never contains it, so a rollback to it is never refused
+    expect(code.split('\n').filter((l) => l.includes('hlgup'))).toEqual([]);
   });
 
   it('the bundle loads from a folder without node_modules and exports run(argv)', async () => {
@@ -254,6 +260,60 @@ describe('scripts/build.mjs — cli.mjs holds no cloud code (esbuild metafile)',
       expect(inputs.some((i) => i.split(path.sep).join('/').endsWith(f)), f).toBe(true);
     }
   }, 120_000);
+});
+
+// *(spec §13.4 Network speed, G12)* A workspace's uplink cap goes in after its container started, so until then only
+// the supervisor may run there (its command is absolute: src/cloud/wsd/docker.ts WORKSPACE_ENTRY). Node resolves a bare
+// `require` / `import` that esbuild left external through `$HOME/.node_modules` — in a workspace, the user's volume — so
+// the supervisor's start must reach no external module but Node's own: the static import closure (`import` statements
+// and `require` calls; an `import()` runs later, on a keyed /control request) of src/cloud/cli.ts and
+// src/cloud/workspace/supervisor.ts, read from esbuild's own record of the cloud bundle (the metafile). It reaches none of
+// ws, debug or supports-color either, whose optional `require`s (bufferutil, utf-8-validate, supports-color) are such
+// externals. The control: the same walk from src/server/ws.ts reaches ws and those externals.
+describe.runIf(fs.existsSync(CLOUD_ENTRY))("scripts/build.mjs — the workspace supervisor's start loads nothing from the user's home (esbuild metafile)", () => {
+  type MetaInputs = Record<string, { imports: { path: string; kind: string; external?: boolean }[] }>;
+  const slash = (p: string) => p.split(path.sep).join('/');
+  const isBuiltin = (p: string) => p.startsWith('node:') || builtinModules.includes(p);
+  const OUTSIDE = ['node_modules/ws/', 'node_modules/debug/', 'node_modules/supports-color/'];
+  let inputs: MetaInputs;
+  beforeAll(async () => {
+    const b = await loadBuild();
+    const { build } = await import('esbuild');
+    const r = await build({ ...b.cloudBuildOptions(await tmp('hlg-cloud-closure-')), metafile: true, write: false, logLevel: 'silent', absWorkingDir: REPO });
+    inputs = Object.fromEntries(Object.entries(r.metafile!.inputs).map(([k, v]) => [slash(k), { imports: v.imports.map((i) => ({ ...i, path: i.external ? i.path : slash(i.path) })) }]));
+  }, 120_000);
+
+  /** The inputs reached from `starts` through `import` statements and `require` calls, and the externals among them. */
+  function closure(starts: string[]): { inputs: string[]; externals: string[] } {
+    for (const s of starts) expect(inputs[s], `${s} is an input of the cloud bundle`).toBeDefined();
+    const seen = new Set<string>();
+    const externals = new Set<string>();
+    const queue = [...starts];
+    while (queue.length > 0) {
+      const at = queue.pop()!;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      for (const i of inputs[at]?.imports ?? []) {
+        if (i.kind !== 'import-statement' && i.kind !== 'require-call') continue;
+        if (i.external) externals.add(i.path);
+        else queue.push(i.path);
+      }
+    }
+    return { inputs: [...seen], externals: [...externals] };
+  }
+
+  it('src/cloud/cli.ts + src/cloud/workspace/supervisor.ts: every external is a Node built-in, and nothing of ws, debug or supports-color is inside', () => {
+    const c = closure(['src/cloud/cli.ts', 'src/cloud/workspace/supervisor.ts']);
+    expect(c.externals).toContain('node:http'); // the supervisor listens: the walk does see externals
+    expect(c.externals.filter((e) => !isBuiltin(e))).toEqual([]);
+    expect(c.inputs.filter((i) => OUTSIDE.some((o) => i.includes(o)))).toEqual([]);
+  });
+
+  it('the control: the same walk from src/server/ws.ts reaches ws and its optional externals', () => {
+    const c = closure(['src/server/ws.ts']);
+    expect(c.inputs.some((i) => i.includes('node_modules/ws/'))).toBe(true);
+    expect(c.externals.filter((e) => !isBuiltin(e))).toEqual(expect.arrayContaining(['bufferutil', 'utf-8-validate']));
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
