@@ -404,6 +404,8 @@ export interface CloudMeResponse {
    * `src/shared/halugraphAi.ts`) and keeps the rest.
    */
   ai?: CloudAiInfo;
+  /** *(spec §13.3 Sign-up with a CD-Key)* This user can change their password here (its hash is the account's, not acl.yaml's). */
+  passwordChange?: true;
 }
 
 /** *(halugraph AI, spec §13.17)* `GET /_/api/me` `ai`: this user's halugraph AI today (UTC). Money in micro-USD. */
@@ -462,6 +464,95 @@ export interface PasswordSignInRequest {
 /** 200: the session cookie is set; go to `redirect`. Failures: 401 "Wrong login or password", 429, 503. */
 export interface PasswordSignInResponse {
   redirect: string;
+}
+
+/**
+ * *(spec §13.3 Sign-up with a CD-Key)* `POST /_/auth/signup` (`auth: password` with `signup:` in cloud.yaml; JSON only) → 200
+ * `SignUpResponse` and the session cookie. A refusal is an `ApiError` with one of `SIGNUP_ERROR_CODES` (or `busy`) and, when
+ * it is about one input, its `field`.
+ */
+export interface SignUpRequest {
+  key: string;
+  login: string;
+  password: string;
+  /** A path on this site to return to (validated like the sign-in's `return`). */
+  return?: string;
+}
+
+export interface SignUpResponse {
+  redirect: string;
+}
+
+export type SignUpField = 'key' | 'login' | 'password';
+
+/**
+ * The `<meta>` that tells the signed-out pages about the sign-up (only with `signup:` in cloud.yaml): `content` is `open` or
+ * `closed`, `data-storage-gb` is `signup.quota_gb`. Written by `src/cloud/gateway/site.ts`, read by `src/dashboard/signupMeta.ts`.
+ */
+export const SIGNUP_META_NAME = 'halugraph-signup';
+/** The way to the sign-up page on the landing page and the sign-in page, while it is open: a question and its link. */
+export const SIGNUP_LINK = { question: 'Have a CD-Key?', link: 'Sign up', path: '/_/signup' } as const;
+
+/** The codes of a refused sign-up and password change (spec Appendix A.5). */
+export const SIGNUP_ERROR_CODES = [
+  'cloud-cdkey-format',
+  'cloud-cdkey-unknown',
+  'cloud-cdkey-used',
+  'cloud-cdkey-ended',
+  'cloud-login-form',
+  'cloud-login-taken',
+  'cloud-password-weak',
+  'cloud-password-wrong',
+  'cloud-signup-closed',
+  'cloud-signup-signin',
+  'cloud-accounts-unavailable',
+  'cloud-rate-limited',
+  'cloud-store-full',
+  'cloud-acl-invalid',
+  'cloud-profile-damaged',
+] as const;
+export type SignUpErrorCode = (typeof SIGNUP_ERROR_CODES)[number];
+
+/** The fewest characters of a password chosen by a person (sign-up, password change); `acl passwd` keeps its 8. */
+export const SIGNUP_PASSWORD_MIN = 10;
+
+/**
+ * `POST /_/api/account/password` (signed in; only for an account made with a CD-Key, `CloudMeResponse.passwordChange`) → 200
+ * `{ok: true}` and a new session cookie; every other session of the user ends.
+ */
+export interface PasswordChangeRequest {
+  current: string;
+  next: string;
+}
+
+/** The states of a CD-Key: used wins over revoked, revoked over expired. */
+export type CdKeyState = 'unused' | 'used' | 'revoked' | 'expired';
+
+/** *(spec §13.3)* One key, named by its number in the batch. */
+export interface AdminCdKeyRow {
+  n: number;
+  state: CdKeyState;
+  /** Who used it, and when; `userId` once they have signed in. */
+  login?: string;
+  userId?: number;
+  usedAt?: string;
+}
+
+export interface AdminCdKeyBatch {
+  id: string;
+  note: string;
+  createdAt: string;
+  expiresAt?: string;
+  keys: AdminCdKeyRow[];
+}
+
+/** *(spec §13.3)* `GET /_/api/admin/cdkeys`: the CD-Keys of a site, for its admins: never a key or a hash of one. */
+export interface AdminCdKeysResponse {
+  /** `signup.open`. */
+  open: boolean;
+  /** Why the accounts file cannot be used; `batches` is then empty. */
+  problem?: string;
+  batches: AdminCdKeyBatch[];
 }
 
 /** `POST /_/api/projects` → 202 `CloudOperationResponse` (kind `create`, or `import` with `fromRepoId`). */
@@ -573,6 +664,8 @@ export interface AdminUserRow {
   lastLoginAt?: string;
   /** *(halugraph AI, spec §13.17)* Today's use; present when cloud.yaml has `ai:` and the user has a budget (or used some). */
   ai?: AdminAiRow;
+  /** *(spec §13.3 Sign-up with a CD-Key)* The key this user's account was made with, by batch and number. */
+  cdKey?: { batch: string; n: number };
 }
 
 /** *(halugraph AI)* One user's halugraph AI today (UTC), micro-USD. */
@@ -610,7 +703,16 @@ export interface AdminAiOverview {
 /** `GET /_/api/admin/overview` (admins only; never project contents). */
 export interface AdminOverviewResponse {
   users: AdminUserRow[];
-  acl: { ok: boolean; error?: string; path: string; loadedAt: string; sha256?: string; users: number };
+  acl: {
+    ok: boolean;
+    error?: string;
+    path: string;
+    loadedAt: string;
+    sha256?: string;
+    users: number;
+    /** *(spec §13.3 Sign-up with a CD-Key)* Why the file with the signed-up accounts cannot be used; absent when it can. */
+    accountsProblem?: string;
+  };
   host: {
     /** null when unknown (statfs failed, no /proc/meminfo). */
     diskFreeBytes: number | null;
@@ -676,6 +778,9 @@ export interface CloudPreviewHandoffResponse {
 export const CLOUD_ROUTES = {
   me: 'GET /_/api/me',
   passwordSignIn: 'POST /_/auth/password',
+  /** *(spec §13.3 Sign-up with a CD-Key)* Only with `signup:` in cloud.yaml (`auth/signupRoutes.ts`, `auth/accountRoutes.ts`). */
+  signUp: 'POST /_/auth/signup',
+  changePassword: 'POST /_/api/account/password',
   logout: 'POST /_/api/logout',
   sessions: 'GET /_/api/sessions',
   endSession: 'DELETE /_/api/sessions/<id>',
@@ -695,6 +800,8 @@ export const CLOUD_ROUTES = {
   previewHandoff: 'POST /_/api/preview-handoff',
   adminOverview: 'GET /_/api/admin/overview',
   adminAudit: 'GET /_/api/admin/audit',
+  /** *(spec §13.3 Sign-up with a CD-Key)* Only with `signup:` in cloud.yaml, else 404. */
+  adminCdKeys: 'GET /_/api/admin/cdkeys',
   adminStopWorkspace: 'POST /_/api/admin/users/<id>/stop',
   adminEndSessions: 'POST /_/api/admin/users/<id>/end-sessions',
   /** Publishing (spec §13.13): only while the site has a publish domain (else a plain 404). */

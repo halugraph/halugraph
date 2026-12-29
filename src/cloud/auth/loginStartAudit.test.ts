@@ -2,7 +2,7 @@ import type { AuditEntry } from '../../shared/cloudApi';
 import { cpuMs } from '../../shared/testHelpers';
 import type { AuditLog } from '../contracts';
 import { AuditBusyError, auditBacklog, auditIdle } from './audit';
-import { aggregateLoginStarts, LOGIN_START_LINES_PER_MINUTE, LOGIN_STARTS_PER_MINUTE, PASSWORD_REFUSAL_KINDS } from './loginStartAudit';
+import { aggregateLoginStarts, LOGIN_START_LINES_PER_MINUTE, LOGIN_STARTS_PER_MINUTE, PASSWORD_REFUSAL_KINDS, SIGNUP_REFUSAL_KINDS } from './loginStartAudit';
 import { fakeClock } from './testTimers';
 
 type Written = Omit<AuditEntry, 'prev' | 'ts'>;
@@ -419,7 +419,7 @@ describe('strangers\' password sign-ins (auth: password, spec §13.3): bounded l
   const settle = () => new Promise((r) => setImmediate(r));
 
   it('cloud-password-wrong, cloud-rate-limited and cloud-acl-invalid lines without an actor: 5 per /24 a minute, then one summary that keeps the kind', async () => {
-    expect([...PASSWORD_REFUSAL_KINDS]).toEqual(['cloud-password-wrong: ', 'cloud-rate-limited: ', 'cloud-acl-invalid: ']);
+    expect([...PASSWORD_REFUSAL_KINDS]).toEqual(['cloud-password-wrong: ', 'cloud-rate-limited: ', 'cloud-acl-invalid: ', 'cloud-accounts-unavailable: ']);
     const m = memory();
     const a = aggregateLoginStarts(m.audit, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
     for (let i = 0; i < 9; i++) {
@@ -436,6 +436,27 @@ describe('strangers\' password sign-ins (auth: password, spec §13.3): bounded l
     expect(reasons).toContain('cloud-password-wrong: aggregated: 4 more sign-in attempt(s) from 192.0.2.0/24 in the minute from 2026-10-01T12:00:00.000Z');
     expect(reasons).toContain('cloud-rate-limited: aggregated: 4 more sign-in attempt(s) from 192.0.2.0/24 in the minute from 2026-10-01T12:00:00.000Z');
     expect(reasons).toContain('cloud-acl-invalid: the ACL is invalid');
+  });
+
+  it("(sign-up) strangers' signup-refused lines are bounded per kind, apart from the sign-in's; a refusal after a valid key is written as it is", async () => {
+    const m = memory();
+    const a = aggregateLoginStarts(m.audit, { clock: fakeClock(), log: () => undefined, schedule: scheduler().schedule });
+    for (const kind of SIGNUP_REFUSAL_KINDS)
+      for (let i = 0; i < 9; i++) {
+        await a.write({ event: 'signup-refused', actor: null, ip: `192.0.2.${i}`, result: 'refused', reason: `${kind}x` });
+        await settle();
+      }
+    for (let i = 0; i < 9; i++) await a.write({ event: 'signup-refused', actor: null, ip: '192.0.2.1', result: 'refused', reason: 'cloud-login-taken: CD-Key friends-1 #17' });
+    await a.write({ event: 'login-refused', actor: null, ip: '192.0.2.1', result: 'refused', reason: 'cloud-rate-limited: alice' });
+    await settle();
+    await a.close();
+    const of = (reason: string, event = 'signup-refused') => m.lines.filter((l) => l.event === event && l.reason === reason).length;
+    for (const kind of SIGNUP_REFUSAL_KINDS) {
+      expect(of(`${kind}x`), kind).toBe(5);
+      expect(of(`${kind}aggregated: 4 more sign-up attempt(s) from 192.0.2.0/24 in the minute from 2026-10-01T12:00:00.000Z`), kind).toBe(1);
+    }
+    expect(of('cloud-login-taken: CD-Key friends-1 #17')).toBe(9);
+    expect(of('cloud-rate-limited: alice', 'login-refused')).toBe(1);
   });
 
   it('a password refusal with an actor (a known user) is written as it is', async () => {

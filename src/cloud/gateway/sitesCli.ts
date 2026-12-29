@@ -12,7 +12,7 @@
  *   halugraph-cloud sites rebuild-index [--apply] [--force]
  *
  * Every command takes `--config <cloud.yaml>` (default /etc/halugraph/cloud.yaml). Run as root (D6): it reads the
- * ACL first (for `list`'s states), then drops to the data folder's owner for good (`dropToDataOwner`) before it
+ * ACL first (for `list`'s states; the accounts made with a CD-Key are merged in after the drop, `auth/access.ts`), then drops to the data folder's owner for good (`dropToDataOwner`) before it
  * touches data_dir. Every change goes through `sites/.lock` (the site store, `sites.ts`, opened without creating
  * anything), and the gateway sees it within 1 s. The CLI never deletes a snapshot itself: an unpublish quarantines it
  * for 30 days as evidence (`--purge`: deleted at the gateway's next sweep), and the gateway's sweep deletes.
@@ -57,7 +57,8 @@ import type { FeaturedState } from '../../shared/cloudApi';
 import { normalizeLogin, siteOriginOf } from '../../shared/cloudNames';
 import { isCompileIdText } from '../../shared/compileIds';
 import { FEATURED_BY_HOST, FEATURED_REFUSAL_TEXT, FEATURED_STATE_TEXT, FEATURED_WRITE_WARNING, featuredMax } from '../../shared/featured';
-import { decideAcl, parseAcl, readAclFile } from '../auth/acl';
+import { readAccess } from '../auth/access';
+import { readAclFile } from '../auth/acl';
 import { dropToDataOwner, processPrivileges, type Owner, type PrivilegeOps } from '../auth/files';
 import { beginHostAudit, type HostAuditEvent, type HostAuditTicket } from '../auth/hostAudit';
 import { createUserStore, ProfileError, type LocalUserStore } from '../auth/users';
@@ -214,13 +215,20 @@ async function defaultLoadConfig(file: string): Promise<CloudConfig> {
   return (await import('../config')).loadCloudConfig(file);
 }
 
-async function defaultAcl(config: CloudConfig): Promise<((identity: { id: number; login: string }) => AclDecision) | null> {
-  const kind = config.auth ?? 'github';
-  const file = await readAclFile(config.aclPath, config.insecureDev, kind);
-  if (!file.ok) return null;
-  const parsed = parseAcl(new TextDecoder('utf-8').decode(file.bytes), config.limitsMax, kind);
-  if (!parsed.ok) return null;
-  return (identity) => decideAcl(parsed.acl, identity, config);
+type Decide = (identity: { id: number; login: string }) => AclDecision;
+
+/**
+ * *(spec §13.3 Sign-up with a CD-Key)* The merged view of who may sign in, once root is dropped (`readAccess`); null, with a line
+ * that says why, when acl.yaml or the accounts file cannot be used: every state is then unknown.
+ */
+async function decideAfterDrop(config: CloudConfig, aclFile: Awaited<ReturnType<typeof readAclFile>>, err: (line: string) => void): Promise<Decide | null> {
+  const access = await readAccess(config, aclFile);
+  if (!access.load.ok) return null;
+  if (config.signup && access.problem !== undefined) {
+    err(`halugraph-cloud sites: the accounts made with a CD-Key cannot be used: ${access.problem}`);
+    return null;
+  }
+  return (identity) => access.decide(identity) ?? { allowed: false, code: 'cloud-acl-denied', reason: 'unknown' };
 }
 
 /** `logger -t halugraph-cloud <line>`; never throws (the journal is the last resort). */
@@ -266,8 +274,12 @@ export async function runSitesCli(argv: readonly string[], deps: SitesCliDeps = 
   let store: LocalSiteStore | null = null;
   try {
     // what needs root first (the ACL), then the data folder's owner, for good, before data_dir is touched (D6)
-    const decide = parsed.cmd === 'list' || parsed.cmd === 'featured' || parsed.cmd === 'pin' ? await (deps.acl ?? defaultAcl)(config).catch(() => null) : null;
+    const needsAcl = parsed.cmd === 'list' || parsed.cmd === 'featured' || parsed.cmd === 'pin';
+    const given = needsAcl && deps.acl ? await deps.acl(config).catch(() => null) : null;
+    const aclFile = needsAcl && !deps.acl ? await readAclFile(config.aclPath, config.insecureDev, config.auth ?? 'github').catch(() => null) : null;
     const owner: Owner | null = await dropToDataOwner(config.dataDir, deps.privileges === undefined ? processPrivileges : deps.privileges);
+    // the accounts file is the gateway's: only read once root is gone
+    const decide = aclFile ? await decideAfterDrop(config, aclFile, err) : given;
     const plainUsers = createUserStore({ dataDir: config.dataDir, clock, owner, log: () => undefined });
     const users = deps.wrapUsers ? deps.wrapUsers(plainUsers) : plainUsers;
 

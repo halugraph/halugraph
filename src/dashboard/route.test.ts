@@ -1,7 +1,9 @@
 import { safeReturnPath } from '../cloud/auth/loginRecords';
 import { PREVIEW_HANDOFF_PATH } from '../shared/cloudApi';
 import { targetPickerUrl } from '../cloud/gateway/gitRoutes';
-import { authorizeUrl, newRepoUrl, returnFromSearch, routeOf, safeRedirect, signInUrl, SIGN_IN_PAGE_PATH, targetFromSearch } from './route';
+import { authorizeUrl, newRepoUrl, returnFromSearch, routeOf, safeRedirect, signInUrl, SIGN_IN_PAGE_PATH,
+  SIGN_UP_PAGE_PATH,
+  withReturn, targetFromSearch } from './route';
 
 describe('routeOf (spec §13.2: the dashboard is /<login>/, the admin page /_/admin/)', () => {
   it('reads the dashboard login from /<login>/', () => {
@@ -110,6 +112,15 @@ describe('the password sign-in page', () => {
     expect(routeOf('/_/signin')).toEqual({ kind: 'signin' });
     expect(routeOf('/_/signin/')).toEqual({ kind: 'signin' });
     for (const p of ['/_/signin/x', '/_/signinx', '/_/sign-in', '/_/SIGNIN']) expect(routeOf(p), p).toEqual({ kind: 'unknown' });
+  });
+
+  it('(sign-up) routeOf knows /_/signup, no return leads there, and the two pages hand the return on', () => {
+    expect(routeOf('/_/signup')).toEqual({ kind: 'signup' });
+    expect(routeOf('/_/signup/')).toEqual({ kind: 'signup' });
+    for (const p of ['/_/signup/x', '/_/signups', '/_/sign-up']) expect(routeOf(p), p).toEqual({ kind: 'unknown' });
+    for (const bad of ['/_/signup', '/_/signup/', '/_/SIGNUP?return=/x']) expect(safeRedirect(bad), bad).toBe('/');
+    expect(withReturn(SIGN_UP_PAGE_PATH, null)).toBe('/_/signup');
+    expect(withReturn(SIGN_UP_PAGE_PATH, '/alice/?target=x')).toBe('/_/signup?return=%2Falice%2F%3Ftarget%3Dx');
   });
 
   it('returnFromSearch reads a same-site return path, else null', () => {

@@ -382,6 +382,8 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     await expect(core.grow(4242, 1)).rejects.toMatchObject({ code: 'not-found' });
     const retired = await core.retire(1001);
     expect(path.basename(retired)).toMatch(/^7-\d{8}T\d{6}Z\.img$/);
+    // a known workspace without an image: not-found, not failed
+    await expect(core.retire(1001)).rejects.toMatchObject({ code: 'not-found' });
     expect(fake.containers.size).toBe(0);
     await expect(core.job({ user: 1001, seq: 7, kind: 'pull', installationId: 1, repoId: 2, fullName: 'a/b', branch: 'main', userToken: 'ghu_x' }, null)).rejects.toMatchObject({ code: 'not-configured' });
   });

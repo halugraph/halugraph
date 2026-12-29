@@ -466,7 +466,8 @@ nodes:
   const cb = (await card.boundingBox())!;
   // node b lies under the lower part of the card: the card must be what is hit there
   const onTop = (x: number, y: number) => page.evaluate(([px, py]) => !!document.elementFromPoint(px, py)?.closest('.hlg-port-editor'), [x, y]);
-  expect(await onTop(cb.x + cb.width / 2, cb.y + cb.height - 8)).toBe(true);
+  // (polled: the closing port menu's invisible backdrop covers the page for a moment longer)
+  await expect.poll(() => onTop(cb.x + cb.width / 2, cb.y + cb.height - 8)).toBe(true);
   // the first click into the card works (it used to be swallowed after a port menu)
   await page.getByRole('textbox', { name: 'Port description' }).click();
   await expect(page.getByRole('textbox', { name: 'Port description' })).toBeFocused();

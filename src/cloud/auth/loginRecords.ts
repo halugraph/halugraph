@@ -18,7 +18,7 @@
  *
  * `safeReturnPath`: where the browser goes after the login — only a path on this site (`/…`, not `//` or `/\`, no
  * control characters or backslashes, dot segments resolved first, at most 2048 characters, never back into
- * `/_/auth/`); anything else is `/`. It limits its input, not its output (percent-encoding can grow a path past 2048
+ * `/_/auth/`, `/_/signin` or `/_/signup`); anything else is `/`. It limits its input, not its output (percent-encoding can grow a path past 2048
  * characters), so it runs once per return: a login record keeps its result, and the callback answers that as kept.
  * `signedInLocation`: that path for a signed-in user, `/` becoming `/<login>/` — where a password sign-in goes, and
  * where "Sign in" sends a browser that is already signed in (spec §13.3).
@@ -154,8 +154,8 @@ export function safeReturnPath(raw: string | null | undefined): string {
   if (u.origin !== 'https://return.invalid') return '/';
   const out = u.pathname + u.search;
   if (!out.startsWith('/') || out.startsWith('//') || out.includes('\\')) return '/';
-  // never back into the sign-in itself (no loops): the GitHub login and callback, the password sign-in page and route
-  if (/^\/_\/(?:auth|signin)(?:\/|$)/i.test(u.pathname)) return '/';
+  // never back into the sign-in itself (no loops): the GitHub login and callback, the password sign-in page and route, the sign-up page
+  if (/^\/_\/(?:auth|signin|signup)(?:\/|$)/i.test(u.pathname)) return '/';
   return out;
 }
 

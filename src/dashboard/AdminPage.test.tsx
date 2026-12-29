@@ -6,7 +6,7 @@ import { DashEnvProvider } from './env';
 import { ThemeModeProvider } from './themeMode';
 import { ToastProvider } from './toast';
 import { FEATURED_REFUSAL_TEXT, FEATURED_TEXT } from '../shared/featured';
-import { makeFakeCloud, makeMe, makeTestEnv, syncFeatured, type FakeCloud } from './test/fakeCloud';
+import { makeCdKeys, makeFakeCloud, makeMe, makeTestEnv, syncFeatured, type FakeCloud } from './test/fakeCloud';
 import type { AdminAiOverview } from '../shared/cloudApi';
 import { ADMIN_AI_TEXT } from './AdminPage';
 
@@ -66,6 +66,16 @@ describe('AdminPage (spec §13.3: users, usage, running workspaces, host, the AC
     await waitFor(() => expect(acl).toHaveTextContent('Invalid'));
     expect(acl).toHaveTextContent('unknown key "rol"');
     expect(acl).toHaveTextContent(/every new sign-in is refused/i);
+  });
+
+  it('(spec §13.3 Sign-up with a CD-Key) accounts that cannot be used are one line; none without a problem', async () => {
+    const fake = adminFake();
+    fake.state.overview.acl = { ...fake.state.overview.acl, accountsProblem: '/data/gateway/signup.json: damaged' };
+    renderAdmin(fake);
+    const acl = await screen.findByTestId('acl');
+    await waitFor(() => expect(acl).toHaveTextContent('/data/gateway/signup.json: damaged'));
+    expect(acl).toHaveTextContent('Valid');
+    expect(acl).toHaveTextContent(/accounts made with a CD-Key cannot be used/);
   });
 
   it('stops a user workspace after a confirmation', async () => {
@@ -571,5 +581,71 @@ describe('(halugraph AI) AdminPage — the halugraph AI card and the AI today co
     }
     expect(document.body.textContent).not.toMatch(/Halugraph AI|HALUGRAPH AI/);
     expect(card).toBeInTheDocument();
+  });
+});
+
+describe('the CD-Keys card (spec §13.3 Sign-up with a CD-Key)', () => {
+  const withKeys = (keys = makeCdKeys()) => {
+    const fake = adminFake();
+    fake.state.cdKeys = keys;
+    return fake;
+  };
+
+  it('one line per batch, opened to its keys; view only', async () => {
+    const user = userEvent.setup();
+    renderAdmin(withKeys());
+    const card = await screen.findByTestId('admin-cdkeys');
+    expect(card).toHaveTextContent('Sign-up open');
+    const friends = within(card).getByRole('button', { name: 'friends-1 · friends · 2 of 4 used · 1 revoked · made 2026-09-20' });
+    const test = within(card).getByRole('button', { name: 'test-1 · test · 0 of 1 used · made 2026-09-01 · expired 2026-09-30' });
+    expect(within(card).getAllByRole('button')).toEqual([friends, test]);
+    expect(within(card).queryByRole('table')).toBeNull();
+    expect(friends).toHaveAttribute('aria-expanded', 'false');
+    await user.click(friends);
+    expect(friends).toHaveAttribute('aria-expanded', 'true');
+    const table = within(card).getByRole('table', { name: 'Keys of friends-1' });
+    expect(friends.getAttribute('aria-controls')).toBe(table.closest('[id]')!.id);
+    expect(within(table).getAllByRole('columnheader').map((c) => c.textContent)).toEqual(['#', 'State', 'Used by', 'When']);
+    expect(within(table).getAllByTestId('admin-cdkey').map((r) => r.textContent)).toEqual(['1usedbob2 days ago', '2usednewcomer1 h ago', '3revoked——', '4unused——']);
+    expect(within(card).queryAllByRole('link')).toEqual([]);
+    await user.click(friends);
+    await waitFor(() => expect(within(card).queryByRole('table')).toBeNull());
+  });
+
+  it('closed, without keys, and with a file that cannot be used', async () => {
+    const fake = withKeys(makeCdKeys({ open: false, batches: [] }));
+    const { unmount } = renderAdmin(fake);
+    const card = await screen.findByTestId('admin-cdkeys');
+    expect(card).toHaveTextContent('Sign-up closed');
+    expect(card).toHaveTextContent('No CD-Keys yet.');
+    unmount();
+    renderAdmin(withKeys({ open: true, problem: '/data/gateway/signup.json: damaged', batches: [] }));
+    const bad = await screen.findByTestId('admin-cdkeys');
+    expect(within(bad).getByRole('alert')).toHaveTextContent('/data/gateway/signup.json: damaged');
+    expect(bad).not.toHaveTextContent('No CD-Keys yet.');
+  });
+
+  it('no card without signup: (404); another failure says so and can be tried again', async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderAdmin(adminFake());
+    await screen.findAllByTestId('admin-user');
+    expect(screen.queryByTestId('admin-cdkeys')).toBeNull();
+    expect(screen.queryByText(/CD-Keys/)).toBeNull();
+    unmount();
+    const fake = withKeys();
+    fake.failNext('adminCdKeys', new CloudApiError(500, 'internal error'));
+    renderAdmin(fake);
+    const alert = (await screen.findByText(/Could not load the CD-Keys: internal error/)).closest('[role="alert"]') as HTMLElement;
+    await user.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByTestId('admin-cdkeys')).toBeInTheDocument();
+  });
+
+  it('the users table names the key a login signed up with', async () => {
+    const fake = adminFake();
+    fake.state.overview.users[1].cdKey = { batch: 'friends-1', n: 17 };
+    renderAdmin(fake);
+    await screen.findAllByTestId('admin-user');
+    expect(userRow('bob')).toHaveTextContent('CD-Key friends-1 #17');
+    expect(userRow('alice')).not.toHaveTextContent('CD-Key');
   });
 });

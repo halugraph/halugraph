@@ -69,7 +69,7 @@ export interface ApiError {
   code?: string;
   /** Code `stale` (spec §5.5): what of a refused save changed on disk since its `base` (`hlg`: field names). */
   stale?: { graphs?: string[]; nodes?: string[]; hlg?: string[] };
-  /** Not sent yet: the form field the refusal is about. */
+  /** *(spec §13.3 Sign-up with a CD-Key)* The form field the problem is about (`key`, `login`, `password`), for the page's focus. */
   field?: string;
 }
 

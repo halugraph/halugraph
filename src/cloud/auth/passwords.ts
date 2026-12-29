@@ -248,6 +248,11 @@ export class PasswordCheckerBusy extends Error {
 export interface PasswordAdmission {
   /** The check (at most once; waits for a run slot, never busy); gives the place back when it ends. */
   check(stored: string | null, password: string, like?: PasswordParams): Promise<boolean>;
+  /**
+   * *(spec §13.3 Sign-up with a CD-Key)* The hash of a new password, made in this place instead of a check: sign-ups share the
+   * sign-ins' limit on concurrent scrypt. One place does one of the two, once.
+   */
+  hash(password: string): Promise<string>;
   /** Give the place back without a check (idempotent; after the check it changes nothing). */
   release(): void;
 }
@@ -309,22 +314,32 @@ export function createPasswordChecker(o: PasswordCheckerOptions = {}): PasswordC
       released = true;
       admitted--;
     };
-    return {
-      async check(stored, password, like) {
-        if (used || released) throw new Error('a password admission checks once');
-        used = true;
+    /** Use the place: `fn` in a run slot, then both are given back. */
+    const once = async <T>(fn: () => Promise<T>): Promise<T> => {
+      if (used || released) throw new Error('a password admission checks once');
+      used = true;
+      try {
+        await slot();
         try {
-          await slot();
-          try {
-            const a = attempt(stored, password, like);
-            return matches(a, await derive(a.bytes, a.salt, PASSWORD_HASH_BYTES, a.params));
-          } finally {
-            freeSlot();
-          }
+          return await fn();
         } finally {
-          release();
+          freeSlot();
         }
-      },
+      } finally {
+        release();
+      }
+    };
+    return {
+      check: (stored, password, like) =>
+        once(async () => {
+          const a = attempt(stored, password, like);
+          return matches(a, await derive(a.bytes, a.salt, PASSWORD_HASH_BYTES, a.params));
+        }),
+      hash: (password) =>
+        once(async () => {
+          const { params, salt, bytes } = hashInput(password, {});
+          return formatPasswordHash({ ...params, salt, hash: await derive(bytes, salt, PASSWORD_HASH_BYTES, params) });
+        }),
       release,
     };
   }

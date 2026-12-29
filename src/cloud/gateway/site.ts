@@ -24,6 +24,7 @@
  *   It never throws and is linear in the path for each rule (no regular expression is built from the file).
  */
 import { escapeHtml } from '../../server/html';
+import { SIGNUP_META_NAME } from '../../shared/cloudApi';
 import { DOWNLOADS_BLOCK_ID, type DownloadsBlock } from '../../shared/desktop';
 
 export const SITE_NAME = 'halugraph';
@@ -108,12 +109,14 @@ function base(publicUrl: string): string {
 }
 
 /** robots.txt of the public host (spec §13.14): the landing page and the picture are public, `/_/` is not. */
-export function robotsTxt(o: { publicUrl: string; auth?: 'github' | 'password' }): string {
+export function robotsTxt(o: { publicUrl: string; auth?: 'github' | 'password'; signup?: boolean }): string {
   return [
     '# halugraph: the landing page and its picture are public; everything else needs a sign-in.',
     'User-agent: *',
     'Allow: /_/og/',
     ...(o.auth === 'password' ? ['Allow: /_/signin'] : []),
+    // (spec §13.3 Sign-up with a CD-Key) for the same reason: a bot that obeys robots.txt builds a card for a shared link
+    ...(o.auth === 'password' && o.signup ? ['Allow: /_/signup'] : []),
     'Disallow: /_/',
     '',
     `Sitemap: ${base(o.publicUrl)}/sitemap.xml`,
@@ -369,6 +372,16 @@ export function downloadsDataBlock(block: DownloadsBlock): string {
 
 /** The sign-in page's title in link previews: the dashboard's `SIGN_IN_TEXT.title` (a test compares them). */
 const SIGN_IN_SHARE_TITLE = 'Sign in to halugraph';
+/** *(spec §13.3 Sign-up with a CD-Key)* The sign-up page's: `SIGN_UP_TEXT.title` (a test compares them). */
+const SIGN_UP_SHARE_TITLE = 'Create your halugraph account';
+
+/**
+ * *(spec §13.3 Sign-up with a CD-Key)* What the sign-in and sign-up pages know of the sign-up: whether it is open, and the storage a
+ * new account gets. Follows their share tags; without `signup:` in cloud.yaml there is none.
+ */
+export function signupMeta(o: { open: boolean; quotaGb: number }): string {
+  return `<meta name="${SIGNUP_META_NAME}" content="${o.open ? 'open' : 'closed'}" data-storage-gb="${o.quotaGb}">`;
+}
 
 /**
  * The head tags of a public page (spec §13.14 The share tags), one per line, in the spec's order; they follow the
@@ -376,13 +389,14 @@ const SIGN_IN_SHARE_TITLE = 'Sign in to halugraph';
  * 1200 × 630 picture, or null: then no `og:image*` / `twitter:image*` and `twitter:card` = `summary`.
  * - `landing`: indexable, canonical, colour scheme, theme colours, the three icon links, Open Graph, Twitter.
  * - `signin`: `noindex`, no canonical, no icons but the touch icon, its own title and `og:url` (`<P>/_/signin`).
+ * - `signup` *(sign-up)*: the same with its own title and `<P>/_/signup`.
  * Neither has the JSON-LD (`jsonLd`, which needs the release name) or anything scripted. Every attribute is escaped.
  */
-export function shareTags(o: { publicUrl: string; ogImageUrl: string | null; page: 'landing' | 'signin' }): string {
+export function shareTags(o: { publicUrl: string; ogImageUrl: string | null; page: 'landing' | 'signin' | 'signup' }): string {
   const p = base(o.publicUrl);
   const landing = o.page === 'landing';
-  const title = landing ? SITE_TITLE : SIGN_IN_SHARE_TITLE;
-  const url = landing ? `${p}/` : `${p}/_/signin`;
+  const title = landing ? SITE_TITLE : o.page === 'signup' ? SIGN_UP_SHARE_TITLE : SIGN_IN_SHARE_TITLE;
+  const url = landing ? `${p}/` : `${p}/_/${o.page}`;
   const meta = (attr: 'name' | 'property', key: string, content: string, extra = '') =>
     `<meta ${attr}="${key}" content="${escapeHtml(content)}"${extra}>`;
   const link = (rel: string, href: string, extra = '') => `<link rel="${rel}" href="${escapeHtml(href)}"${extra}>`;

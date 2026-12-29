@@ -4,7 +4,10 @@
  * two fake users: alice (admin) and bob. Never a real GitHub, no Docker, no root, no isolation.
  *
  *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]
- *                       [--downloads-dir <dir>]
+ *                       [--downloads-dir <dir>] [--signup]
+ *
+ * `--signup` *(spec §13.3 Sign-up with a CD-Key)*, only with `--auth password`: the sign-up is open (`/_/signup`), and the banner
+ * prints three CD-Keys, made at every start as a batch `friends-<n>`; a new account has the default 5 GB.
  *
  * `--preview-same-site` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>` — the public host's own
  * site, as halugraph.com's previews are (`preview_same_site: true`) — instead of a site of their own; so the Preview
@@ -51,10 +54,12 @@ import { existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { isPasswordUserId } from './auth/passwords';
-import { publishConfig } from './config';
+import { addBatch, hashCdKey, newCdKey, nextBatchId, updateSignup } from './auth/signupStore';
+import { publishConfig, signupConfig } from './config';
 import type { CloudConfig } from './contracts';
 import type { HarnessTemplate } from './testing/harness';
 import { appRoot as defaultAppRoot } from './entry';
+import { formatCdKey } from '../shared/cdKey';
 import { cloudPlatformProblem } from '../shared/cloudNames';
 
 /** *(halugraph AI, spec §13.17)* What the fake Gemini of `halugraph-cloud dev` answers to every request. */
@@ -150,6 +155,8 @@ export interface DevHarnessOptions {
 export interface DevHarness {
   /** e.g. "http://hlg.localhost:43123" (with or without the trailing slash). */
   url: string;
+  /** *(sign-up)* The gateway's data folder, where `--signup` puts its CD-Keys. */
+  dataDir: string;
   close(): Promise<void>;
 }
 
@@ -219,7 +226,7 @@ export interface DevDeps {
 }
 
 export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
-                           [--og-dir <dir>] [--downloads-dir <dir>]
+                           [--og-dir <dir>] [--downloads-dir <dir>] [--signup]
 
 Cloud mode on this machine for trying it out: a gateway with the process backend on
 http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
@@ -236,9 +243,10 @@ sign-in) — development only (no isolation).
   --downloads-dir <dir>  the desktop packages for the landing page and /_/download: a dist/downloads/
                     folder (npm run package; default: none); a test-key set needs its public key in
                     HALUGRAPH_UPDATE_KEYS
+  --signup          with --auth password: open the sign-up page and print three CD-Keys for it
   -h, --help        this text`;
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null };
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null; signup: boolean };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
@@ -247,6 +255,7 @@ function parseArgs(argv: readonly string[]): Parsed | string {
   let previewSameSite = false;
   let ogDir: string | null = null;
   let downloadsDir: string | null = null;
+  let signup = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -271,10 +280,12 @@ function parseArgs(argv: readonly string[]): Parsed | string {
       if (v === undefined || v === '') return '--downloads-dir wants a folder';
       downloadsDir = resolve(v);
     } else if (a === '--preview-same-site') previewSameSite = true;
+    else if (a === '--signup') signup = true;
     else if (a.startsWith('-')) return `unknown option ${a}`;
     else return `unexpected argument ${a}`;
   }
-  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir };
+  if (signup && auth !== 'password') return '--signup needs --auth password (with GitHub there is no sign-up)';
+  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir, signup };
 }
 
 function waitForSignal(): Promise<void> {
@@ -291,6 +302,16 @@ function waitForSignal(): Promise<void> {
     process.on('SIGINT', on);
     process.on('SIGTERM', on);
   });
+}
+
+/** How many CD-Keys `--signup` prints. */
+export const DEV_CD_KEYS = 3;
+
+/** *(sign-up)* `DEV_CD_KEYS` new CD-Keys in the data folder of a dev gateway, a batch of their own. → the keys. */
+async function devCdKeys(dataDir: string): Promise<string[]> {
+  const keys = Array.from({ length: DEV_CD_KEYS }, () => newCdKey());
+  await updateSignup({ dataDir }, (d) => addBatch(d, { id: nextBatchId(d, 'friends'), note: 'friends', createdAt: new Date().toISOString(), hashes: keys.map(hashCdKey) }));
+  return keys.map(formatCdKey);
 }
 
 async function importHarness(): Promise<(o: DevHarnessOptions) => Promise<DevHarness>> {
@@ -357,6 +378,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     config.previewPort = parsed.port;
   }
   if (parsed.dataDir !== null) config.dataDir = parsed.dataDir;
+  if (parsed.signup) config.signup = signupConfig();
   const passwordMode = parsed.auth === 'password';
   const options: DevHarnessOptions = {
     ...(passwordMode ? { auth: 'password' as const } : {}),
@@ -401,6 +423,14 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   if (parsed.dataDir !== null) {
     await dataDirAuth.record(parsed.dataDir, parsed.auth).catch((e: unknown) => err(`halugraph-cloud dev: warning: could not record --auth ${parsed.auth} in ${parsed.dataDir} (${e instanceof Error ? e.message : String(e)})`));
   }
+  let cdKeys: string[] = [];
+  if (parsed.signup) {
+    try {
+      cdKeys = await devCdKeys(harness.dataDir);
+    } catch (e) {
+      err(`halugraph-cloud dev: warning: could not make CD-Keys: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
   const base = harness.url.replace(/\/+$/, '');
   out('');
   if (passwordMode) {
@@ -409,6 +439,10 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     out('');
     out(`  Open:     ${base}/`);
     out(`  Sign in:  ${alice.login} / ${alice.password} (admin) or ${bob.login} / ${bob.password}`);
+    if (parsed.signup) {
+      out(`  Sign up:  ${base}/_/signup — with one of these CD-Keys (each makes one account):`);
+      for (const key of cdKeys) out(`            ${key}`);
+    }
     out('  Push:     to a git remote you name when Push asks — e.g. a bare repository on this machine:');
     out('            git init --bare ~/hlg-demo.git, then give Push its full path');
   } else {

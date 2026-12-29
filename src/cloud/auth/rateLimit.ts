@@ -6,6 +6,7 @@
  * | `login` | client IP | login starts + callbacks: 20 per 10 min per /64 or IPv4 address, and **also** per aggregate: 200 per IPv6 /56, 1000 per /48, 200 per IPv4 /24 (`LOGIN_PREFIX_RULES`) — a callback with a valid login record and `state` takes its own level only (round 5) |
  * | `login-global` | — | not used (the bucket name stays in the contract): no global bucket that strangers could drain |
  * | `login-refused` | GitHub id | refused logins: 5 per 10 min |
+ * | `signup-key` | SHA-256 of a CD-Key | *(spec §13.3 Sign-up with a CD-Key)* attempts with one unused key: 20, refilled 20 per hour |
  * | `api` | session public id | 50 per second, burst 200 |
  * | `ws` | session public id | WebSocket upgrades: burst 32, then 32 per minute (the cap of 32 *open* sockets per session is counted by the core) |
  * | `not-found` | client IP | unauthenticated 404s: 120 per minute |
@@ -89,6 +90,7 @@ export const RATE_RULES: Readonly<Record<RateBucket, RateRule>> = {
   login: { capacity: 20, refillPerSec: 20 / 600 },
   'login-global': { capacity: 200, refillPerSec: 200 / 600 },
   'login-refused': { capacity: 5, refillPerSec: 5 / 600 },
+  'signup-key': { capacity: 20, refillPerSec: 20 / 3600 },
   api: { capacity: 200, refillPerSec: 50 },
   ws: { capacity: 32, refillPerSec: 32 / 60 },
   'not-found': { capacity: 120, refillPerSec: 2 },

@@ -30,6 +30,8 @@ export interface SetPasswordOptions {
   hash: string;
   role?: CloudRole;
   limitsMax: CloudConfig['limitsMax'];
+  /** *(spec §13.3 Sign-up with a CD-Key)* `quota_gb` of a **new** entry; an existing one is never touched. */
+  quotaGb?: number;
 }
 
 export type SetPasswordResult = { ok: true; text: string; added: boolean } | { ok: false; error: string };
@@ -65,7 +67,7 @@ const rangeOf = (n: unknown): [number, number, number] | null => {
 };
 
 /** The text edit, or null when the layout calls for re-serializing the document. */
-function textEdit(src: string, users: YamlNode | null, idx: number, login: string, hash: string, role: CloudRole | undefined): Edit[] | null {
+function textEdit(src: string, users: YamlNode | null, idx: number, login: string, hash: string, role: CloudRole | undefined, quotaGb: number | undefined): Edit[] | null {
   /** The column of `offset` (spaces before it on its line). */
   const col = (offset: number) => offset - (src.lastIndexOf('\n', offset - 1) + 1);
   if (idx >= 0) {
@@ -99,7 +101,7 @@ function textEdit(src: string, users: YamlNode | null, idx: number, login: strin
     if (inserts.length > 0) edits.push({ at: after.at, del: 0, ins: after.prefix + inserts.join('') });
     return edits;
   }
-  const entry = (dash: string, key: string) => `${dash}- login: ${yamlLogin(login)}\n${key}password: ${hash}\n${role !== undefined ? `${key}role: ${role}\n` : ''}`;
+  const entry = (dash: string, key: string) => `${dash}- login: ${yamlLogin(login)}\n${key}password: ${hash}\n${role !== undefined ? `${key}role: ${role}\n` : ''}${quotaGb !== undefined ? `${key}quota_gb: ${quotaGb}\n` : ''}`;
   if (isSeq(users) && !(users as YAMLSeq).flow && users.items.length > 0) {
     const first = rangeOf(users.items[0]);
     const seqStart = rangeOf(users);
@@ -135,7 +137,7 @@ export function setAclPassword(text: string, o: SetPasswordOptions): SetPassword
   const prior = before.acl.users;
   const idx = prior.findIndex((u) => (u.login ?? '').toLowerCase() === login);
   const expectEntry: AclEntry =
-    idx >= 0 ? { ...prior[idx], password: o.hash, ...(o.role !== undefined ? { role: o.role } : {}) } : { login, password: o.hash, role: o.role ?? 'user', overrides: {} };
+    idx >= 0 ? { ...prior[idx], password: o.hash, ...(o.role !== undefined ? { role: o.role } : {}) } : { login, password: o.hash, role: o.role ?? 'user', overrides: o.quotaGb === undefined ? {} : { quotaGb: o.quotaGb } };
   const expected = idx >= 0 ? prior.map((u, i) => (i === idx ? expectEntry : u)) : [...prior, expectEntry];
   /** An entry in one spelling (key order aside). */
   const canon = (e: AclEntry) => JSON.stringify([e.login, e.password ?? null, e.role, Object.entries(e.overrides).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
@@ -146,7 +148,7 @@ export function setAclPassword(text: string, o: SetPasswordOptions): SetPassword
 
   const doc = parseDocument(src, { version: '1.2', uniqueKeys: true, strict: true });
   const users = (isMap(doc.contents) ? (doc.contents.get('users', true) as YamlNode | null | undefined) : null) ?? null;
-  const edits = textEdit(src, users, idx, login, o.hash, o.role);
+  const edits = textEdit(src, users, idx, login, o.hash, o.role, o.quotaGb);
   if (edits) {
     const out = applyEdits(src, edits);
     if (holds(out)) return { ok: true, text: bom + out, added: idx < 0 };
@@ -163,7 +165,7 @@ export function setAclPassword(text: string, o: SetPasswordOptions): SetPassword
     m.flow = false;
     m.set('password', o.hash);
     if (o.role !== undefined) m.set('role', o.role);
-  } else (seq as YAMLSeq).items.push(doc.createNode(o.role !== undefined ? { login, password: o.hash, role: o.role } : { login, password: o.hash }));
+  } else (seq as YAMLSeq).items.push(doc.createNode({ login, password: o.hash, ...(o.role !== undefined ? { role: o.role } : {}), ...(o.quotaGb !== undefined ? { quota_gb: o.quotaGb } : {}) }));
   const out = doc.toString({ lineWidth: 0 });
   if (holds(out)) return { ok: true, text: bom + out, added: idx < 0 };
   return { ok: false, error: 'the ACL could not be edited safely; edit it by hand (use halugraph-cloud acl hash for the hash)' };

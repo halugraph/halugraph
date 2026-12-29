@@ -29,6 +29,8 @@ describe('rate limits (spec §13.3)', () => {
     // no global login bucket (round 4): the name stays in the contract, nothing takes from it
     for (const f of ['routes.ts', 'loginRecords.ts', 'loginStartAudit.ts']) expect(fs.readFileSync(path.join(__dirname, f), 'utf8')).not.toContain(`'login-global'`);
     expect(RATE_RULES['login-refused'].capacity).toBe(5);
+    expect(RATE_RULES['signup-key'].capacity).toBe(20);
+    expect(perWindow('signup-key', 3600)).toBeCloseTo(20);
     expect(perWindow('login-refused', 600)).toBeCloseTo(5);
     expect(RATE_RULES.api).toMatchObject({ capacity: 200, refillPerSec: 50 });
     expect(RATE_RULES['not-found'].capacity).toBe(120);

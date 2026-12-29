@@ -1,6 +1,7 @@
 /**
  * The dashboard app: picks the page from the location (spec §13.2) inside the theme, environment and toasts — the
- * dashboard, the admin page, *(auth: password)* the sign-in page `/_/signin`, or "not found".
+ * dashboard, the admin page, *(auth: password)* the sign-in page `/_/signin` and the sign-up page
+ * `/_/signup`, or "not found".
  */
 import { Box, Link, Typography } from '@mui/material';
 import { AdminPage } from './AdminPage';
@@ -9,6 +10,7 @@ import { DashboardPage } from './DashboardPage';
 import { DashEnvProvider, type DashEnv } from './env';
 import { routeOf } from './route';
 import { SignInPage } from './SignInPage';
+import { SignUpPage } from './SignUpPage';
 import { ThemeModeProvider, type ThemeMode } from './themeMode';
 import { ToastProvider } from './toast';
 
@@ -34,7 +36,7 @@ export function DashboardApp({ env, theme }: { env: DashEnv; theme?: ThemeMode }
     <ThemeModeProvider initial={theme}>
       <DashEnvProvider env={env}>
         <ToastProvider>
-          {route.kind === 'dashboard' ? <DashboardPage login={route.login} /> : route.kind === 'admin' ? <AdminPage /> : route.kind === 'signin' ? <SignInPage /> : <NotFound />}
+          {route.kind === 'dashboard' ? <DashboardPage login={route.login} /> : route.kind === 'admin' ? <AdminPage /> : route.kind === 'signin' ? <SignInPage /> : route.kind === 'signup' ? <SignUpPage /> : <NotFound />}
         </ToastProvider>
       </DashEnvProvider>
     </ThemeModeProvider>

@@ -1146,3 +1146,34 @@ describe('(halugraph AI, spec §13.17) DashboardPage — the halugraph AI card',
     expect(card).toHaveTextContent('paid for by hlg.localhost.');
   });
 });
+
+describe('DashboardPage — the Password card (spec §13.3 Sign-up with a CD-Key)', () => {
+  it('only for a user whose password is their own to change', async () => {
+    const fake = makeFakeCloud();
+    renderPage(fake);
+    await loaded();
+    expect(screen.queryByTestId('password')).toBeNull();
+  });
+
+  it('a wrong current password does not sign the page out; the right one keeps this browser and ends the others', async () => {
+    const user = userEvent.setup();
+    const fake = makeFakeCloud();
+    fake.state.passwords.alice = 'a long password';
+    fake.state.me.passwordChange = true;
+    renderPage(fake);
+    await loaded();
+    const card = within(screen.getByTestId('password'));
+    const sessions = fake.state.sessions.length;
+    expect(sessions).toBeGreaterThan(1);
+    await user.type(card.getByLabelText('Current password'), 'wrong');
+    await user.type(card.getByLabelText('New password'), 'another long password{Enter}');
+    expect(await card.findByText('That is not your current password')).toBeInTheDocument();
+    expect(screen.getAllByTestId('project-row').length).toBeGreaterThan(0);
+    await user.clear(card.getByLabelText('Current password'));
+    await user.type(card.getByLabelText('Current password'), 'a long password{Enter}');
+    expect(await card.findByText('Changed. Your other browsers were signed out.')).toBeInTheDocument();
+    expect(fake.state.passwords.alice).toBe('another long password');
+    expect(fake.state.sessions).toHaveLength(1);
+    await waitFor(() => expect(within(screen.getByTestId('sessions')).getAllByTestId('session-row')).toHaveLength(1));
+  });
+});

@@ -21,6 +21,8 @@ import {
   releaseName,
   resolveListenPort,
   sameSite,
+  SIGNUP_AUTH_PROBLEM,
+  signupConfig,
   zipUploadMaxBytes,
 } from './config';
 import type { AiConfig, CloudConfig } from './contracts';
@@ -61,6 +63,7 @@ describe('parseCloudConfig (spec §13.9)', () => {
   it('fills every default of §13.9 around the required keys', () => {
     const c = parse(MIN);
     expect(c).toEqual({
+      signup: null,
       publicUrl: 'https://halugraph.com',
       previewDomain: 'halugraph-preview.com',
       previewSameSite: false,
@@ -1247,5 +1250,110 @@ describe('ai: halugraph AI (spec §13.17 Configuration)', () => {
     ] as const) {
       expect(() => aiPrice({ model: FLASH, from: '2026-09-02', input: 0.75, output: 3.75, cachedInput: 0.075, ...bad }), message).toThrow(new CloudConfigError(message));
     }
+  });
+});
+
+describe('the disk quota of a new deployment (spec §13.9)', () => {
+  const root = path.join(__dirname, '..', '..');
+  const shipped = () => fs.readFile(path.join(root, 'deploy', 'ornio', 'cloud.yaml'), 'utf8');
+
+  it('the shipped cloud.yaml gives 5 GB', async () => {
+    const c = parse((await shipped()).replace('Iv23…', 'Iv23liAbCdEf0123456789'));
+    expect(c.limits.quotaGb).toBe(5);
+    expect(c.limitsMax.quotaGb).toBe(200);
+  });
+
+  it('a file without limits.quota_gb still gives 50: a running deployment does not change', () => {
+    expect(parse(MIN).limits.quotaGb).toBe(50);
+    expect(parse(`${MIN}limits: { cpus: 2 }\n`).limits.quotaGb).toBe(50);
+  });
+
+  it('the example of spec §13.9 is the shipped file, word for word', async () => {
+    const spec = await fs.readFile(path.join(root, 'docs', 'spec.md'), 'utf8');
+    const at = spec.indexOf('**`/etc/halugraph/cloud.yaml`**');
+    expect(at).toBeGreaterThan(0);
+    const start = spec.indexOf('```yaml\n', at) + '```yaml\n'.length;
+    expect(spec.slice(start, spec.indexOf('```', start))).toBe(await shipped());
+  });
+});
+
+describe('signup: (spec §13.3 Sign-up with a CD-Key, §13.9)', () => {
+  const PW = `${MIN}auth: password\n`;
+  const signup = (body: string) => parse(`${PW}signup:${body}\n`).signup;
+
+  it('is off without the block, and on with the defaults', () => {
+    expect(parse(PW).signup).toBeNull();
+    expect(signup('')).toBeNull();
+    expect(signup(' {}')).toEqual({ open: true, limits: { quotaGb: 5 }, reservedLogins: [] });
+    expect(signup(' {}')).toEqual(signupConfig());
+  });
+
+  it('reads every key', () => {
+    expect(
+      signup(' { open: false, quota_gb: 7, cpus: 0.5, memory_gb: 4, pids: 512, max_projects: 3, max_running_projects: 2, net_down_mbit: 50, net_up_mbit: 10, publish: false, ai_daily_usd: 1.25, reserved_logins: [Press, jobs] }'),
+    ).toEqual({
+      open: false,
+      limits: { quotaGb: 7, cpus: 0.5, memoryGb: 4, pids: 512, maxProjects: 3, maxRunningProjects: 2, netDownMbit: 50, netUpMbit: 10 },
+      publish: false,
+      aiDailyUsd: 1.25,
+      reservedLogins: ['press', 'jobs'],
+    });
+    expect(signup(' { ai_daily_usd: default }')!.aiDailyUsd).toBe('default');
+    expect(signup(' { ai_daily_usd: 0 }')!.aiDailyUsd).toBe(0);
+  });
+
+  it('needs auth: password', () => {
+    expect(refusal(`${MIN}signup: {}\n`)).toBe(SIGNUP_AUTH_PROBLEM);
+    expect(cloudConfigProblem({ ...parse(MIN), signup: signupConfig() })).toBe(SIGNUP_AUTH_PROBLEM);
+    expect(SIGNUP_AUTH_PROBLEM).toBe('"signup" needs auth: password (with auth: github the ACL names who may sign in)');
+  });
+
+  it("refuses unknown keys, wrong values and limits outside the ACL's bounds, with the key's path", () => {
+    const bad: [string, RegExp][] = [
+      [' yes', /"signup"/],
+      [' { quota: 5 }', /signup\.quota/],
+      [' { role: admin }', /signup\.role/],
+      [' { open: 1 }', /signup\.open/],
+      [' { quota_gb: 0 }', /"signup\.quota_gb" must be a whole number between 1 and 200/],
+      [' { quota_gb: 201 }', /signup\.quota_gb/],
+      [' { quota_gb: 2.5 }', /signup\.quota_gb/],
+      [' { quota_gb: "5" }', /signup\.quota_gb/],
+      [' { memory_gb: 0.01 }', /signup\.memory_gb/],
+      [' { pids: 63 }', /signup\.pids/],
+      [' { net_up_mbit: 501 }', /signup\.net_up_mbit/],
+      [' { publish: 1 }', /signup\.publish/],
+      [' { ai_daily_usd: 1.234 }', /signup\.ai_daily_usd.*2 decimals/],
+      [' { ai_daily_usd: "1" }', /signup\.ai_daily_usd/],
+      [' { reserved_logins: press }', /signup\.reserved_logins/],
+      [' { reserved_logins: [123] }', /signup\.reserved_logins/],
+      [' { reserved_logins: ["a b"] }', /signup\.reserved_logins/],
+      [` { reserved_logins: [${Array.from({ length: 201 }, (_, i) => `a${i}`).join(', ')}] }`, /at most 200/],
+    ];
+    for (const [body, re] of bad) expect(refusal(`${PW}signup:${body}\n`), body).toMatch(re);
+    expect(refusal(`${PW}limits_max: { quota_gb: 50 }\nsignup: { quota_gb: 60 }\n`)).toMatch(/between 1 and 50/);
+  });
+
+  it('holds a configuration built in code to the same rules', () => {
+    const c = parse(PW);
+    const problem = (s: unknown) => cloudConfigProblem({ ...c, signup: s as CloudConfig['signup'] });
+    expect(problem(signupConfig())).toBeNull();
+    expect(problem({})).toMatch(/signup/);
+    expect(problem(signupConfig({ limits: {} as never }))).toMatch(/quota_gb/);
+    expect(problem(signupConfig({ limits: { quotaGb: 5, pids: 1 } }))).toMatch(/pids/);
+    expect(problem(signupConfig({ aiDailyUsd: 5000 }))).toMatch(/ai_daily_usd/);
+    expect(problem(signupConfig({ publish: 'no' as never }))).toMatch(/publish/);
+    expect(problem(signupConfig({ reservedLogins: ['Press'] }))).toMatch(/reserved_logins/);
+  });
+
+  it("the commented example in the shipped file is valid with auth: password", async () => {
+    const shipped = await fs.readFile(path.join(__dirname, '..', '..', 'deploy', 'ornio', 'cloud.yaml'), 'utf8');
+    const lines = shipped.split('\n');
+    const at = lines.findIndex((l) => l.startsWith('# signup:'));
+    const block = lines.slice(at).filter((l, i, all) => i < all.findIndex((x) => !x.startsWith('#')));
+    expect(block.length).toBe(6);
+    const text = shipped.replace('Iv23…', 'Iv23liAbCdEf0123456789').replace(/^auth: github/m, 'auth: password').replace(block.join('\n'), block.map((l) => l.replace(/^# /, '')).join('\n'));
+    expect(parse(text).signup).toEqual({ open: true, limits: { quotaGb: 5 }, aiDailyUsd: 1, reservedLogins: [] });
+    // its options stay comments: whoever uncomments the block as the runbook says does not turn publishing off
+    expect(block.map((l) => l.slice(2)).filter((l) => /^  # (publish|reserved_logins):/.test(l))).toHaveLength(2);
   });
 });

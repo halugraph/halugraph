@@ -5,6 +5,7 @@
  */
 import { makeRng, cpuMs } from '../../shared/testHelpers';
 import { FEATURED_UNPIN_GRACE_MS } from '../../shared/featured';
+import { PASSWORD_ID_BASE } from '../auth/passwords';
 import { ProfileError } from '../auth/users';
 import type { FeaturedPin, FeaturedView, PublishConfig, SiteRecord, UserProfile } from '../contracts';
 import { fakeAcl, manualClock, memoryUserStore, profile, testConfig } from '../testing/serviceFakes';
@@ -167,6 +168,21 @@ describe('the featured view (spec §13.16 Which pins are shown)', () => {
       [1, A1],
       [2, C1],
     ]);
+  });
+
+  it('accounts that cannot be read since the start: a signed-up owner is unknown, never denied; a password in acl.yaml still decides', async () => {
+    const w = world();
+    const ID = PASSWORD_ID_BASE;
+    for (const [n, login, projectId, slug] of [[1, 'pat', A2, 'drums'], [2, 'quinn', C1, 'lights']] as const) {
+      w.users.profiles.set(ID + n, { ...profile(ID + n, login, 10 + n, [proj(projectId, slug)]), source: 'password' });
+      await w.publish(ID + n, projectId);
+      await w.pin(ID + n, projectId);
+      w.acl.denied.add(ID + n);
+    }
+    const lastValid = w.acl.lastValid.bind(w.acl);
+    expect(w.states(await w.fresh()).map((s) => s[2])).toEqual(['access', 'access']);
+    w.acl.lastValid = () => ({ ...lastValid()!, acl: { version: 1, users: [{ login: 'quinn', password: 'scrypt$x', role: 'user', overrides: {} }] }, accountsUnknown: true });
+    expect(w.states(await w.fresh())).toEqual([[1, A2, 'unknown'], [2, C1, 'access']]);
   });
 
   it('a store that cannot answer for one owner: that pin is unknown, the others shown', async () => {

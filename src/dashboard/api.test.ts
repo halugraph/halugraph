@@ -41,8 +41,9 @@ describe('routeRequest (CLOUD_ROUTES → method + path)', () => {
     for (const key of Object.keys(CLOUD_ROUTES) as (keyof typeof CLOUD_ROUTES)[]) {
       const params = { slug: 's', id: '1', project: 'p', token: 't' };
       const r = routeRequest(key, params);
-      // (auth: password) the password sign-in is the one route outside /_/api/ (spec §13.2)
+      // (auth: password) the password sign-in and the sign-up are the routes outside /_/api/ (spec §13.2)
       if (key === 'passwordSignIn') expect(r).toEqual({ method: 'POST', path: '/_/auth/password' });
+      else if (key === 'signUp') expect(r).toEqual({ method: 'POST', path: '/_/auth/signup' });
       else expect(r.path.startsWith('/_/api/'), key).toBe(true);
       expect(r.path, key).not.toMatch(/[<>]/);
     }
@@ -214,6 +215,7 @@ describe('createCloudApi', () => {
         publish: { sites: [] },
         sites: [],
         blocks: [],
+        batches: [],
         // (M7, zip) the check's and the mint's fields
         file: 'x.zip',
         tree: { entries: 1, bytes: 1 },
@@ -258,6 +260,10 @@ describe('createCloudApi', () => {
     await api.setArtist({ noFeature: false });
     await api.adminPinSite(1, 'p', { at: 1 });
     await api.adminUnpinSite(1, 'p');
+    // (spec §13.3 Sign-up with a CD-Key) the password card, the admin's CD-Keys
+    await api.changePassword({ current: 'a', next: 'b' });
+    await api.adminCdKeys();
+    await api.signUp({ key: 'k', login: 'l', password: 'p' });
     // previewHandoff (spec §13.7 Preview access): the project UI's Preview panel completes a hand-off for its own
     // frame (src/ui/cloud/client.ts); the dashboard never does.
     // (M7, zip; spec §13.15) downloadFile is a navigation and uploadZip an XHR with progress (uploadZip.ts): never this
@@ -634,5 +640,57 @@ describe('(halugraph AI) me() and adminOverview() drop a malformed ai, keep the 
     const o = await overviewWith((x: any) => (delete x.ai, x.users.forEach((u: any) => delete u.ai), x));
     expect(o).not.toHaveProperty('ai');
     for (const u of o.users) expect(u).not.toHaveProperty('ai');
+  });
+});
+
+describe('the password change and the CD-Keys (spec §13.3 Sign-up with a CD-Key)', () => {
+  it('sends current and next only; a 403 is a wrong password, never "signed out"', async () => {
+    const onSignedOut = vi.fn();
+    let answer = json(200, { ok: true });
+    const f = fakeFetch(() => answer);
+    const api = createCloudApi({ fetch: f.fn, onSignedOut });
+    await api.changePassword({ current: 'old one', next: 'new one', extra: 1 } as never);
+    expect(f.calls[0]).toMatchObject({ method: 'POST', url: '/_/api/account/password', body: '{"current":"old one","next":"new one"}' });
+    answer = json(403, { error: 'That is not your current password', code: 'cloud-password-wrong', field: 'current' });
+    await expect(api.changePassword({ current: 'x', next: 'y' })).rejects.toMatchObject({ status: 403, code: 'cloud-password-wrong', message: 'That is not your current password', signedOut: false });
+    expect(onSignedOut).not.toHaveBeenCalled();
+    answer = json(429, { error: 'Too many attempts. Try again in 9 minute(s).', code: 'cloud-rate-limited' }, { 'retry-after': '540' });
+    await expect(api.changePassword({ current: 'x', next: 'y' })).rejects.toMatchObject({ status: 429, message: 'Too many attempts. Try again in 9 minute(s).', retryAfterSec: 540 });
+  });
+
+  it('refuses an answer without batches', async () => {
+    const good = { open: true, batches: [{ id: 'friends-1', note: 'friends', createdAt: 'x', keys: [] }] };
+    for (const [body, ok] of [[good, true], [{ open: true }, false], [{ open: true, batches: [{ id: 'friends-1' }] }, false], [null, false]] as const) {
+      const got = createCloudApi({ fetch: fakeFetch(() => json(200, body)).fn }).adminCdKeys();
+      if (ok) expect(await got).toEqual(good);
+      else await expect(got).rejects.toThrow('unexpected answer');
+    }
+  });
+});
+
+describe('signUp (spec §13.3 Sign-up with a CD-Key)', () => {
+  it('sends the key, the login, the password and the return, nothing else; resolves the redirect', async () => {
+    const f = fakeFetch(() => json(200, { redirect: '/bob/' }));
+    const api = createCloudApi({ fetch: f.fn });
+    expect(await api.signUp({ key: 'K', login: 'bob', password: 'p', return: '/x/', extra: 1 } as never)).toEqual({ redirect: '/bob/' });
+    expect(f.calls[0]).toMatchObject({ method: 'POST', url: '/_/auth/signup', body: '{"key":"K","login":"bob","password":"p","return":"/x/"}' });
+    await api.signUp({ key: 'K', login: 'bob', password: 'p' });
+    expect(f.calls[1].body).toBe('{"key":"K","login":"bob","password":"p"}');
+    await expect(createCloudApi({ fetch: fakeFetch(() => json(200, {})).fn }).signUp({ key: 'K', login: 'b', password: 'p' })).rejects.toThrow('no redirect');
+  });
+
+  it("a refusal keeps the gateway's words, code and field, also a 429 and a 503 with Retry-After", async () => {
+    for (const [status, body, headers] of [
+      [409, { error: 'This CD-Key has already been used. If it was you, sign in.', code: 'cloud-cdkey-used', field: 'key' }, {}],
+      [429, { error: 'Too many attempts. Try again in 9 minute(s).', code: 'cloud-rate-limited' }, { 'retry-after': '540' }],
+      [503, { error: 'Try again in a moment.', code: 'busy' }, { 'retry-after': '2' }],
+    ] as const)
+      await expect(createCloudApi({ fetch: fakeFetch(() => json(status, body, headers)).fn }).signUp({ key: 'K', login: 'b', password: 'p' })).rejects.toMatchObject({
+        status,
+        message: body.error,
+        code: body.code,
+        field: 'field' in body ? body.field : undefined,
+        signedOut: false,
+      });
   });
 });

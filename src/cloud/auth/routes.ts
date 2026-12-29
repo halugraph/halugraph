@@ -90,26 +90,36 @@
  * address and its networks go back (a successful sign-in is not a guess: a workshop behind one NAT is limited by its
  * failures only). Refusals of a known user are audited with the actor and rate limited per id like the callback's.
  * Passwords and hashes are never logged or audited.
+ *
+ * *(Sign-up with a CD-Key)* Accounts made with a CD-Key are entries of the merged ACL (`acl.ts` `mergeAccounts`), so they sign in here
+ * like any password user. While their file cannot be used (`accountsProblem`), none of them signs in and every refusal that
+ * would be the 401 is a 503 `cloud-accounts-unavailable`, whoever asks; acl.yaml's users sign in as always. What the routes
+ * share is in `authContext.ts`; `signupRoutes.ts` (the sign-up) and `accountRoutes.ts` (the password change) build on it
+ * and exist only with `signup:` in cloud.yaml.
  */
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
 import type { CloudSessionInfo, CloudSessionsResponse, PasswordSignInResponse } from '../../shared/cloudApi';
-import type { AclEntry, AclLoad, AclRefusal, GatewayDeps, GatewayModule, GatewayRoute, GithubIdentity, RateBucket, RouteContext, SessionRecord, UserProfile } from '../contracts';
+import type { AclEntry, AclLoad, AclRefusal, GatewayDeps, GatewayModule, GatewayRoute, GithubIdentity, RouteContext, SessionRecord, UserProfile } from '../contracts';
 import { plainPageHeaders } from '../gateway/csp';
 import { HttpError, sendError, sendJson } from '../gateway/respond';
-import { clearCookie, cookieAttrs, loginCookieName, readCookie, serializeCookie, sessionCookieName } from './cookies';
+import { clearCookie, cookieAttrs, loginCookieName, readCookie, serializeCookie } from './cookies';
+import { accountRoutes } from './accountRoutes';
 import { firstLoginFits } from './allocation';
 import type { IdentityAuditEntry } from './audit';
+import { createAuthContext, type AuthContextOptions } from './authContext';
 import { callbackUrl, GithubError } from './github';
 import { effectiveLimits, entryLogin } from './acl';
 import { createLoginRecordStore, LOGIN_TTL_MS, safeReturnPath, signedInLocation, stateMatches } from './loginRecords';
-import { createPasswordChecker, PASSWORD_MAX_BYTES, typicalParams, type PasswordChecker, type PasswordParams } from './passwords';
-import { createFailureLimiter, createSuccessLimiter, refundLevels, takeLevels, type FailureReservation, type RateLevels } from './rateLimit';
+import { PASSWORD_MAX_BYTES, typicalParams, type PasswordParams } from './passwords';
+import { refundLevels, type FailureReservation } from './rateLimit';
 import { revocationBlocksLogin } from './revoke';
+import { signupRoutes } from './signupRoutes';
 import { USER_TOKEN_MAX_MS } from './tokens';
 
 export type LoginRefusal =
   | AclRefusal
+  | 'cloud-accounts-unavailable'
   | 'cloud-login-rebound'
   | 'cloud-login-state'
   | 'cloud-password-wrong'
@@ -122,6 +132,7 @@ export const LOGIN_REFUSALS = [
   'cloud-acl-invalid',
   'cloud-acl-denied',
   'cloud-acl-id-mismatch',
+  'cloud-accounts-unavailable',
   'cloud-login-rebound',
   'cloud-login-state',
   'cloud-password-wrong',
@@ -187,6 +198,8 @@ function refusalHtml(code: LoginRefusal, login: string | null, retryAfterSec?: n
       };
     case 'cloud-acl-invalid':
       return { status: 503, title: 'Sign-in is paused', body: '<p>The administrator’s invitation list has an error, so nobody can sign in right now. Try again later.</p>' };
+    case 'cloud-accounts-unavailable':
+      return { status: 503, title: 'Sign-in is paused', body: '<p>The list of accounts on this halugraph needs a repair by the administrator. Try again later.</p>' };
     case 'cloud-login-rebound':
       return {
         status: 403,
@@ -227,6 +240,8 @@ function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec
     case 'cloud-acl-denied':
     case 'cloud-acl-id-mismatch':
       return { status: 403, error: 'Sign-in refused', hint: `${who} may not sign in here right now. Ask the administrator.` };
+    case 'cloud-accounts-unavailable':
+      return { status: 503, error: 'Sign-in is paused', hint: 'The list of accounts on this halugraph needs a repair by the administrator. Try again later.' };
     case 'cloud-login-rebound':
       return {
         status: 403,
@@ -242,22 +257,13 @@ function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec
   }
 }
 
-function header(req: IncomingMessage, name: string): string | undefined {
-  const v = req.headers[name];
-  return Array.isArray(v) ? v[0] : v;
-}
-
-export interface AuthRoutesOptions {
-  /** The password checks (auth: password; default `createPasswordChecker()`: 2 at a time, 32 waiting). */
-  passwordChecker?: PasswordChecker;
-}
-
 /** The identity routes, with what tests inject (`authRoutes` is the default). */
-export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (deps) => {
+export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (deps) => {
   const passwordMode = deps.config.auth === 'password';
   const logins = createLoginRecordStore({ dataDir: deps.config.dataDir, clock: deps.clock });
   const loginCookie = loginCookieName(deps.config);
-  const sessionCookie = sessionCookieName(deps.config);
+  const ctx = createAuthContext(deps, o);
+  const { sessionCookie, limited, loginLimit, audit, signedInUser, toAccount, everyProfile, startSession, checker, failures, successes, noStore } = ctx;
   const redirectUri = callbackUrl(deps.config);
 
   // A session's GitHub token never outlives the session. Ends no route sees (expiry, the per-user cap) are audited
@@ -266,16 +272,6 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
     deps.tokens.delete(r.publicId);
     if (why === 'expired' || why === 'cap') void auditUnattendedEnd(r, why);
   });
-
-  const limited = (bucket: RateBucket, key: string): number | null => {
-    const r = deps.rate.take(bucket, key);
-    return r.ok ? null : r.retryAfterSec;
-  };
-  /** The `login` bucket at `levels` of the client's networks (rateLimit.ts) → the wait, or null. */
-  const loginLimit = (ip: string, levels: RateLevels = 'all'): number | null => {
-    const r = takeLevels(deps.rate, 'login', ip, levels);
-    return r.ok ? null : r.retryAfterSec;
-  };
 
   function refuse(c: RouteContext, code: LoginRefusal, identity: GithubIdentity | null, retryAfterSec?: number, extra: Record<string, string | string[]> = {}): void {
     const r = refusalHtml(code, identity?.login ?? null, retryAfterSec, new URL(deps.config.publicUrl).hostname);
@@ -292,40 +288,7 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
     }
   }
 
-  async function audit(c: RouteContext, entry: Omit<IdentityAuditEntry, 'ip' | 'requestId'>): Promise<boolean> {
-    try {
-      await deps.audit.write({ ...entry, ip: c.clientIp, requestId: c.requestId });
-      return true;
-    } catch (e) {
-      deps.log(`auth: audit write failed: ${(e as Error).message}`);
-      return false;
-    }
-  }
-
   const clearLogin = clearCookie(deps.config, loginCookie);
-
-  /**
-   * The account of a browser that is already signed in (spec §13.3): its session's user when the ACL admits them (the
-   * decision the core's `resolveWho` makes on every request), else null — no session, or a user no longer allowed,
-   * signs in as a signed-out browser does.
-   */
-  const signedInUser = (c: RouteContext): UserProfile | null => {
-    if (!c.session || !c.user || c.session.userId !== c.user.id) return null;
-    return deps.acl.decide({ id: c.user.id, login: c.user.login }).allowed ? c.user : null;
-  };
-  /** "Sign in" at a signed-in browser: 302 to `location` (`signedInLocation`), the headers of the sign-in's redirects. */
-  const toAccount = (c: RouteContext, location: string): void => {
-    c.res.writeHead(302, { location, 'content-length': '0', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' });
-    c.res.end();
-  };
-
-  /** Every profile for the store budget — the ones this gateway cannot use too (their users keep an image). */
-  async function everyProfile(): Promise<{ id: number; login: string }[]> {
-    const scan = (deps.users as { scan?: () => Promise<{ profiles: UserProfile[]; problems: { id: number; login?: string }[] }> }).scan;
-    if (!scan) return deps.users.list();
-    const { profiles, problems } = await scan.call(deps.users);
-    return [...profiles, ...problems.map((p) => ({ id: p.id, login: p.login ?? '' }))];
-  }
 
   /** A refused login with a known GitHub identity: rate limited per id, audited. */
   async function refuseIdentity(c: RouteContext, identity: GithubIdentity, code: LoginRefusal, reason: string): Promise<void> {
@@ -336,63 +299,6 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
     }
     await audit(c, { event: 'login-refused', actor: { id: identity.id, login: identity.login }, result: 'refused', reason: `${code}: ${reason}` });
     refuse(c, code, identity, undefined, { 'set-cookie': clearLogin });
-  }
-
-  /**
-   * The new session of a sign-in (spec §13.3). A browser that held another user's session (a shared computer) leaves
-   * it behind; the same user's session is replaced by the new one (a re-authorization never leaves the old one
-   * alive). Audited `login-succeeded`; when that write fails the session is ended again → null (the caller answers
-   * 503). `stale` (the password sign-in) is asked once the session exists: true → the session is ended again, not
-   * audited as a success → 'stale'.
-   */
-  async function startSession(
-    c: RouteContext,
-    profile: UserProfile,
-    reason: string,
-    stale?: () => boolean,
-  ): Promise<{ cookieValue: string; record: SessionRecord } | null | 'stale'> {
-    if (c.session && c.session.userId !== profile.id) {
-      const previous = c.session;
-      await deps.sessions.end(previous.publicId, 'logout').catch(() => undefined);
-      await audit(c, {
-        event: 'logout',
-        actor: c.user && c.user.id === previous.userId ? { id: c.user.id, login: c.user.login } : null,
-        target: `session ${previous.publicId}`,
-        result: 'ok',
-        reason: `another account signed in at this browser (${profile.login})`,
-      });
-    } else if (c.session) {
-      const previous = c.session;
-      await deps.sessions.end(previous.publicId, 'logout').catch(() => undefined);
-      await audit(c, {
-        event: 'session-ended',
-        actor: { id: profile.id, login: profile.login },
-        target: `session ${previous.publicId}`,
-        result: 'ok',
-        reason: 'logout: replaced by a new sign-in at this browser',
-      });
-    }
-    const { cookieValue, record } = await deps.sessions.create(profile.id, {
-      ip: c.clientIp,
-      country: header(c.req, 'cf-ipcountry'),
-      userAgent: header(c.req, 'user-agent'),
-    });
-    if (stale?.()) {
-      await deps.sessions.end(record.publicId, 'revoked').catch(() => undefined);
-      return 'stale';
-    }
-    const ok = await audit(c, {
-      event: 'login-succeeded',
-      actor: { id: profile.id, login: profile.login },
-      target: `session ${record.publicId}`,
-      result: 'ok',
-      reason,
-    });
-    if (!ok) {
-      await deps.sessions.end(record.publicId, 'logout').catch(() => undefined);
-      return null;
-    }
-    return { cookieValue, record };
   }
 
   const login: GatewayRoute = {
@@ -491,7 +397,7 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
       }
       let bound: Awaited<ReturnType<typeof deps.users.upsertOnLogin>>;
       try {
-        if (!(await deps.users.get(identity.id)) && !firstLoginFits(deps.config, load.ok ? load.acl : null, await everyProfile(), decision.limits.quotaBytes)) {
+        if (!(await deps.users.get(identity.id)) && !firstLoginFits(deps.config, load.ok ? load.acl : null, await everyProfile(), decision.limits.quotaBytes, deps.acl.signupView?.() ?? null)) {
           deps.log(`auth: the store is full; the first login of ${identity.login} (${identity.id}) was refused`);
           return refuseIdentity(c, identity, 'cloud-store-full', `a new ${Math.round(decision.limits.quotaBytes / 1024 ** 3)} GiB volume would exceed store.budget_gb`);
         }
@@ -529,16 +435,14 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
   };
 
   // ------------------------------------------------------------------ auth: password (spec §13.3 Password sign-in)
-  const checker = o.passwordChecker ?? createPasswordChecker();
-  const failures = createFailureLimiter(deps.clock);
-  const successes = createSuccessLimiter(deps.clock);
   /** The dummy hash's parameters for one ACL load (the ones most of its hashes use). */
-  let typical: { sha: string | undefined; params: PasswordParams } | null = null;
+  let typical: { of: string; params: PasswordParams } | null = null;
   const dummyParams = (load: AclLoad & { ok: true }): PasswordParams => {
-    if (!typical || typical.sha !== load.sha256) typical = { sha: load.sha256, params: typicalParams(load.acl.users.map((u) => u.password)) };
+    // (spec §13.3 Sign-up with a CD-Key) an account's hash counts too: the pair of both files is the key
+    const of = `${load.sha256}:${load.accountsRevision ?? ''}`;
+    if (typical?.of !== of) typical = { of, params: typicalParams(load.acl.users.map((u) => u.password)) };
     return typical.params;
   };
-  const noStore = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
 
   function passwordAnswer(c: RouteContext, code: LoginRefusal | 'busy', login: string | null, retryAfterSec?: number): void {
     const retry: Record<string, string> = retryAfterSec !== undefined ? { 'retry-after': String(retryAfterSec) } : {};
@@ -655,8 +559,12 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
           await auditStranger(c, `cloud-rate-limited: too many sign-ins for ${named}`);
           return passwordAnswer(c, 'cloud-rate-limited', null, signIn.retryAfterSec);
         }
+        // (spec §13.3 Sign-up with a CD-Key) while the accounts file cannot be used, no account signs in, and every refusal says so:
+        // the same answer for every login, after the same work
+        const accountsDown = load.accountsProblem !== undefined;
+        const stored = accountsDown && entry?.source === 'signup' ? null : (entry?.password ?? null);
         try {
-          right = await admission.check(entry?.password ?? null, password, dummyParams(load));
+          right = await admission.check(stored, password, dummyParams(load));
         } catch (e) {
           slot.refund();
           signIn.refund();
@@ -664,8 +572,9 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
         }
         if (!right || !entry) {
           signIn.refund();
-          await auditStranger(c, `cloud-password-wrong: ${named}`);
-          return passwordAnswer(c, 'cloud-password-wrong', null);
+          const code = accountsDown ? 'cloud-accounts-unavailable' : 'cloud-password-wrong';
+          await auditStranger(c, `${code}: ${named}`);
+          return passwordAnswer(c, code, null);
         }
       } finally {
         admission.release();
@@ -697,7 +606,7 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
       }
       if (!prior) {
         const want = effectiveLimits(deps.config, entry.overrides).quotaBytes;
-        if (!firstLoginFits(deps.config, load.acl, profiles, want)) {
+        if (!firstLoginFits(deps.config, load.acl, profiles, want, deps.acl.signupView?.() ?? null, who)) {
           deps.log(`auth: the store is full; the first sign-in of ${who} was refused`);
           return refusePasswordUser(c, { login: who }, 'cloud-store-full', `a new ${Math.round(want / 1024 ** 3)} GiB volume would exceed store.budget_gb`);
         }
@@ -734,7 +643,7 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
       const answer: PasswordSignInResponse = { redirect: signedInLocation(ret, profile.login) };
       sendJson(c.res, 200, answer, {
         ...noStore,
-        'set-cookie': serializeCookie(sessionCookie, started.cookieValue, cookieAttrs(deps.config, deps.config.sessions.absoluteDays * 24 * 3600)),
+        'set-cookie': ctx.sessionSetCookie(started.cookieValue),
       });
     },
   };
@@ -823,7 +732,9 @@ export const createAuthRoutes = (o: AuthRoutesOptions = {}): GatewayModule => (d
   };
 
   // one way to sign in at a time (spec §13.3): the other kind's routes do not exist (the core's 404)
-  return passwordMode ? [signinPage, passwordSignIn, logout, listSessions, endSession, endAll] : [login, callback, logout, listSessions, endSession, endAll];
+  // *(spec §13.3 Sign-up with a CD-Key)* and its routes only with signup: in cloud.yaml
+  const signup = passwordMode && deps.config.signup ? [...signupRoutes(ctx), ...accountRoutes(ctx)] : [];
+  return passwordMode ? [signinPage, passwordSignIn, ...signup, logout, listSessions, endSession, endAll] : [login, callback, logout, listSessions, endSession, endAll];
 };
 
 export const authRoutes: GatewayModule = createAuthRoutes();
