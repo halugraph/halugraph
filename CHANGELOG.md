@@ -14,6 +14,11 @@
   working. The App node can allow it, and the agent does for apps that are mainly for reading. The app runtime is 2.2.0.
 - Checked in Chromium, not on real phones. **Existing projects keep their files**; docs/user says how to ask the agent for it.
 
+### Phones
+
+- **The page no longer scrolls behind the browser's address bar on a phone.** The editor, the dashboard and the sign-in pages took the
+  height of the screen without that bar (`100vh`); they now follow what is visible (`100dvh`).
+
 ### Firewall retry
 
 - **One unlucky moment no longer stops every workspace.** Spec §13.1, §13.4, Appendix A.5, `src/cloud/wsd/README.md`, the

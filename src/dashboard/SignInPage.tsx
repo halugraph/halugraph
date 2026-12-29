@@ -80,7 +80,7 @@ export function SignInPage() {
   };
 
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
+    <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>
       <Header />
       <Box component="main" sx={{ maxWidth: 400, mx: 'auto', px: 2, pt: { xs: 5, sm: 10 }, pb: 6 }}>
         <Paper variant="outlined" sx={{ bgcolor: (t) => t.palette.hlg.sidebar, borderColor: 'divider', px: { xs: 2.5, sm: 3.5 }, py: { xs: 3, sm: 3.5 } }}>
