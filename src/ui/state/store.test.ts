@@ -717,6 +717,12 @@ describe('agent & dialogs', () => {
     expect(api.agentMessage).toHaveBeenLastCalledWith({ text: 'make it pink and compile', context: { graph: 'main' } });
   });
 
+  it('(chat first) sendAgentMessage says when it was written where no graph is in view', async () => {
+    const { store, api } = await ready();
+    await store.getState().sendAgentMessage('a drum machine', undefined, undefined, undefined, 'chat');
+    expect(api.agentMessage).toHaveBeenLastCalledWith({ text: 'a drum machine', view: 'chat' });
+  });
+
   it('answerDialog posts the answer and removes the dialog locally', async () => {
     const { store, api, ws } = await ready();
     ws.emit({ type: 'state', state: makeServerState({ dialogs: [makeDialog('d1'), makeDialog('d2')] }) });
@@ -806,6 +812,61 @@ describe('websocket messages', () => {
     expect(store.getState().graphs.main.doc).toEqual(disk);
     expect(store.getState().graphs.main.dirty).toBe(false);
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('files: tells which nodes changed on disk, once all graphs of the message are in the store', async () => {
+    const disk: Record<string, GraphDoc> = { main: makeGraph([makeNode('new'), makeNode('moved', 'ui/button', { position: { x: 9, y: 9 } })]), other: makeGraph([makeNode('o')]), same: makeGraph([makeNode('s')]) };
+    const { store, ws } = await ready({ api: { getGraph: async (name: string) => ({ name, file: `graphs/${name}.yml`, text: '', graph: disk[name], diagnostics: [] }) } });
+    for (const [name, doc] of [['main', makeGraph([makeNode('moved'), makeNode('gone')])], ['same', disk.same]] as const) {
+      store.setState((s) => ({ graphs: { ...s.graphs, [name]: { ...s.graphs.main, name, doc, base: doc } } }));
+    }
+    const seen: unknown[] = [];
+    const off = onUiEvent('graphReloaded', (e) => seen.push([e, Object.hasOwn(store.getState().graphs, 'other')]));
+    ws.emit({ type: 'files', changes: Object.keys(disk).map((name) => ({ kind: 'graph', name, event: 'change' })) });
+    await flushPromises(20);
+    off();
+    expect(seen).toEqual([
+      [{ graph: 'main', added: ['new'], changed: ['moved'] }, true],
+      [{ graph: 'other', added: ['o'], changed: [] }, true],
+    ]);
+  });
+
+  it.each([
+    ['a network error', () => new ApiRequestError(0, { error: 'cannot reach the halugraph server' })],
+    ['a conflict (409)', () => new ApiRequestError(409, { error: 'stale', code: 'stale', stale: { graphs: ['main'] } } as never)],
+  ])('files: while a save that then ends with %s has a doc, it is changed on disk afterwards, not deleted', async (_what, error) => {
+    const main = makeGraph([makeNode('agentNode')], 'agent edit');
+    let failSave: (e: unknown) => void = () => {};
+    let readEcho: () => void = () => {};
+    const { store, ws, notify } = await ready({
+      api: {
+        save: () => new Promise((_, reject) => (failSave = reject)),
+        getProject: async () => ({ hlg: { ...makeHlg(), description: 'from disk' } }) as never,
+        getGraph: async (name: string) => {
+          if (name === 'echo') await new Promise<void>((resolve) => (readEcho = resolve));
+          return { name, file: `graphs/${name}.yml`, text: 'new', graph: main, diagnostics: [] };
+        },
+      },
+    });
+    store.getState().updateGraph('main', setDesc('mine'));
+    store.getState().setHlg({ name: 'Mine' });
+    const saved = store.getState().save().catch(() => undefined);
+    await flushPromises(5);
+    ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'change' }, { kind: 'graph', name: 'echo', event: 'add' }, { kind: 'project', name: '', event: 'change' }] });
+    await flushPromises(5);
+    failSave(error());
+    await saved;
+    for (let i = 0; i < 3; i++) {
+      readEcho();
+      await flushPromises(20);
+    }
+    const s = store.getState();
+    expect(s.graphs.main).toMatchObject({ onDisk: true, conflict: true, dirty: true });
+    expect(s.graphs.echo).toBeDefined();
+    expect(s.hlg).toMatchObject({ name: 'Mine', description: 'from disk' });
+    const said = notify.mock.calls.map((c) => (c as unknown[])[0] as string);
+    expect(said.filter((m) => m.includes('deleted'))).toEqual([]);
+    expect(said.filter((m) => m.includes('main') && m.includes('changed on disk'))).toHaveLength(1);
   });
 
   it('files: dirty docs get conflict + a warning toast with Reload / Keep mine', async () => {
@@ -1019,6 +1080,48 @@ describe('websocket messages', () => {
     ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'unlink' }] });
     await flushPromises(20);
     expect(store.getState().pendingDeletes.graphs).toEqual([]);
+  });
+
+  it('files: a message is applied as a whole: nothing shows before its last file is read, and a file that fails holds nothing back', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { store, ws, api } = await ready({
+      api: {
+        getAll: async () => all2(),
+        getGraph: async (name: string) => {
+          if (name === 'echo') await held;
+          if (name === 'lib/voice') throw new ApiRequestError(500, { error: 'x' });
+          return { name, file: `graphs/${name}.yml`, text: '', graph: makeGraph([], `new ${name}`), diagnostics: [] };
+        },
+      },
+    });
+    api.getProject.mockImplementation(async () => ({ ...(await makeFakeApi().getProject()), hlg: makeHlg({ name: 'renamed' }) }));
+    const before = store.getState();
+    const seen = vi.fn();
+    const off = store.subscribe(seen);
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    ws.emit({
+      type: 'files',
+      changes: [
+        { kind: 'graph', name: 'main', event: 'change' },
+        { kind: 'graph', name: 'lib/voice', event: 'change' },
+        { kind: 'graph', name: 'echo', event: 'add' },
+        { kind: 'project', name: '', event: 'change' },
+      ],
+    });
+    await flushPromises(20);
+    expect(api.getGraph.mock.calls.map(([name]) => name)).toEqual(['main', 'lib/voice', 'echo']); // read at the same time
+    expect(seen).not.toHaveBeenCalled();
+    expect(store.getState()).toBe(before);
+    release();
+    await flushPromises(20);
+    expect(store.getState().graphs.main.doc.description).toBe('new main');
+    expect(store.getState().graphs.echo.doc.description).toBe('new echo');
+    expect(store.getState().graphs['lib/voice']).toBe(before.graphs['lib/voice']);
+    expect(store.getState().hlg!.name).toBe('renamed');
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+    off();
   });
 
   it('files: project (.hlg) reloads when clean', async () => {

@@ -244,6 +244,23 @@ export function dismissTutorialInvitation(
   }
 }
 
+/** localStorage key of the view per project root (src/ui/state/view.ts: a new project without one opens in the chat). */
+export const VIEW_STORAGE_KEY = 'halugraph.view.v1';
+
+/**
+ * *(chat first)* Browser init script of the `hlg` fixture: the project `root` opens in the full editor, as if the user had
+ * chosen it before. Like {@link dismissTutorialInvitation} it keeps to the UI origin, never overwrites a stored value and
+ * must stay self-contained. Opt out with `test.use({ startView: null })`.
+ */
+export function rememberFullEditor(arg: { origin: string; key: string; root: string }, env: TutorialScriptEnv = globalThis as unknown as TutorialScriptEnv): void {
+  try {
+    if (env.location.origin !== arg.origin) return;
+    if (env.localStorage.getItem(arg.key) === null) env.localStorage.setItem(arg.key, JSON.stringify({ v: 1, projects: { [arg.root]: { view: 'full', shown: [], at: 1 } } }));
+  } catch {
+    // storage unavailable: the project decides
+  }
+}
+
 /** A request the browser gave up on (Playwright `requestfailed`: `request.url()`, `request.failure()?.errorText`). */
 export interface FailedRequest {
   url: string;

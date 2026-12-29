@@ -11,7 +11,7 @@ import { useBeforeSave } from '../../../state/useBeforeSave';
 import { renamePortOf } from '../actions';
 import { nodeTypeColor } from '../colors';
 import type { HlgFlowNode } from '../convert';
-import { useEditorUi, useGraphEditor } from '../editorContext';
+import { useEditorUi, useGraphEditor, useNodeMark } from '../editorContext';
 import { handleId } from '../handles';
 import { useConnectedHandles, useGraphNode, useNodeProblems, useNodeTypeDef } from './hooks';
 import { AttachmentBadge } from './Attachments';
@@ -65,7 +65,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
   const problems = useNodeProblems(graph, id);
   const connected = useConnectedHandles(graph, id);
   const editing = useEditorUi((s) => s.editingPort === id);
-  const pulse = useEditorUi((s) => s.pulse === id);
+  const mark = useNodeMark(id);
   const fileDrop = useEditorUi((s) => s.fileDrop === id);
   const { ui, focusCanvas } = useGraphEditor();
   if (!node) return null;
@@ -84,7 +84,7 @@ function IoBody({ graph, id, selected, side }: { graph: string; id: string; sele
   const wired = connected.has(handleId(portSide, 0));
   return (
     <div
-      className={`hlg-io hlg-io--${side}${selected ? ' hlg-io--selected' : ''}${pulse ? ' hlg-pulse' : ''}${fileDrop ? ' hlg-file-drop' : ''}`}
+      className={`hlg-io hlg-io--${side}${selected ? ' hlg-io--selected' : ''}${mark && ` ${mark}`}${fileDrop ? ' hlg-file-drop' : ''}`}
       style={colorVars(color)}
       data-node-id={id}
       title={side === 'input' ? 'Graph input — double-click to rename' : 'Graph output — double-click to rename'}

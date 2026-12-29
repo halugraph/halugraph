@@ -151,6 +151,14 @@ describe('MenuBar', () => {
     expect(within(btn).getByLabelText('unsaved changes')).toBeInTheDocument();
   });
 
+  it('save button: another dot while something on disk has no commit; unsaved changes come first', () => {
+    renderBar();
+    act(() => useStore.setState({ server: makeServerState({ uncommitted: true }) }));
+    expect(screen.getByTestId('save-dot')).toHaveAccessibleName('changes not committed yet');
+    act(() => void useStore.getState().createGraph('fresh', makeGraph()));
+    expect(screen.getByTestId('save-dot')).toHaveAccessibleName('unsaved changes');
+  });
+
   it('compile button shows a spinner while a compile is queued or running', () => {
     renderBar();
     const btn = document.querySelector('[data-tour="compile-button"]') as HTMLElement;

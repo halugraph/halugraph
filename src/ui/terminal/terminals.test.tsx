@@ -7,6 +7,7 @@ import { Workbench } from '../layout/Workbench';
 import { terminalPanelOptions } from '../layout/placement';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
+import { resetViewForTests, useView } from '../state/view';
 import { resetUiForTests, useUi } from '../state/ui';
 import { getDockApi, resetWorkbenchForTests, workbench } from '../state/workbench';
 import { makeProject, makeServerState } from '../test/fixtures';
@@ -428,6 +429,23 @@ describe('openTerminal event (the launcher)', () => {
     await act(async () => void (opened = await launchAgentTerminal('opencode', undefined, (r) => answers.push(r))));
     expect(opened).toMatchObject({ id: 'a7' });
     expect(answers).toEqual([{ terminal: expect.objectContaining({ id: 'a7' }), firstPrompt: false }]);
+  });
+
+  it('*(chat first)* outside the full editor OpenCode gets no tab, unless its first prompt has to be typed there', async () => {
+    useView.setState({ view: 'simple' });
+    try {
+      await renderWorkbench();
+      setState([]);
+      const oc = (id: string) => info(id, { kind: 'agent', agent: 'opencode', title: 'OpenCode' });
+      await act(async () => void (await launchAgentTerminal('opencode')));
+      setState([oc('a1')]);
+      expect(tabIds()).toEqual([]);
+      fakeApi.launchAgent.mockResolvedValueOnce({ terminal: oc('a7'), firstPrompt: false });
+      await act(async () => void (await launchAgentTerminal('opencode')));
+      expect(tabIds()).toEqual(['terminal:a7']);
+    } finally {
+      resetViewForTests();
+    }
   });
 
   it('a terminal of an agent this UI does not know (a newer server): its tab opens with a generic title; closing it asks without a name', async () => {

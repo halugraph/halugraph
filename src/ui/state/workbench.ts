@@ -20,6 +20,10 @@ export interface Workbench {
   showPanel(id: PanelId): void;
   /** Open the graph (the simple view turns its Graph part on), select the node and ask the editor to center it. */
   revealNode(graph: string, nodeId: string): void;
+  /** *(graphs by default)* Like `revealNode` for several nodes: select them and bring them into view. None: only open the graph. */
+  revealNodes(graph: string, nodeIds: readonly string[]): void;
+  /** *(graphs by default)* Open the graph because these nodes of it changed: they are marked, and the keyboard stays where it is. */
+  followGraph(graph: string, nodeIds: readonly string[]): void;
   resetLayout(): void;
   closeEditor(kind: EditorKind, name: string): void;
 }
@@ -36,6 +40,11 @@ let lastEditorGroupId: string | null = null;
 /** The heading a docs tab that is about to mount scrolls to. */
 let pendingDocsAnchor: { page: string; anchor: string } | null = null;
 let pendingReveal: { graph: string; nodeId: string; at: number } | null = null;
+let pendingNodes: { graph: string; nodeIds: readonly string[]; follow: boolean; at: number } | null = null;
+/** The graph `followGraph` just opened: its editor does not take the keyboard. */
+let quietGraph: { name: string; until: number } | null = null;
+/** How long an editor may take to mount after `followGraph`. */
+const QUIET_OPEN_MS = 1500;
 
 function run(fn: (api: DockviewApi) => void) {
   if (dock) fn(dock);
@@ -144,6 +153,32 @@ export function takePendingReveal(graph: string): string | null {
   return Date.now() - at <= REVEAL_TTL_MS ? nodeId : null;
 }
 
+/** Like {@link takePendingReveal}, for `revealNodes` and `followGraph`. */
+export function takePendingNodes(graph: string): { nodeIds: readonly string[]; follow: boolean } | null {
+  if (pendingNodes?.graph !== graph) return null;
+  const { nodeIds, follow, at } = pendingNodes;
+  pendingNodes = null;
+  return Date.now() - at <= REVEAL_TTL_MS ? { nodeIds, follow } : null;
+}
+
+/** Whether the graph's tab is opening by itself, while the keyboard is in use elsewhere. */
+export function opensQuietly(graph: string): boolean {
+  return quietGraph?.name === graph && Date.now() < quietGraph.until;
+}
+
+/** The id of the front tab of the editor area (null: there is none, or no workbench). */
+export function frontEditorPanel(): string | null {
+  const groups = dock?.groups ?? [];
+  const front = (groups.find((g) => g.id === lastEditorGroupId) ?? groups.find((g) => g.activePanel && isEditorAreaId(g.activePanel.id)))?.activePanel;
+  return front?.id ?? null;
+}
+
+/** Whether the keyboard is on something of its own: not on the page, nor in the canvas a new tab would cover. */
+function keyboardInUse(): boolean {
+  const active = document.activeElement;
+  return active !== null && active !== document.body && active.closest('[data-testid="graph-canvas"]') === null;
+}
+
 function reopenEditors(api: DockviewApi, editors: Array<{ kind: EditorKind; name: string }>, activeId: string | null) {
   for (const e of editors) openEditorIn(api, e.kind, e.name, lastEditorGroupId);
   if (activeId) api.getPanel(activeId)?.api.setActive();
@@ -151,14 +186,19 @@ function reopenEditors(api: DockviewApi, editors: Array<{ kind: EditorKind; name
 
 const isSimple = () => arrangementOf(useView.getState()) === 'simple';
 
+function openGraphTab(name: string): void {
+  run((api) => {
+    openEditorIn(api, 'graph', name, lastEditorGroupId);
+    if (isSimple() && !useView.getState().shown.includes('graph')) useView.getState().setPart('graph', true);
+    noteActivePanel(api.getPanel(editorId('graph', name)));
+    notifyOpened(editorId('graph', name));
+  });
+}
+
 export const workbench: Workbench = {
   openGraph(name) {
-    run((api) => {
-      openEditorIn(api, 'graph', name, lastEditorGroupId);
-      if (isSimple() && !useView.getState().shown.includes('graph')) useView.getState().setPart('graph', true);
-      noteActivePanel(api.getPanel(editorId('graph', name)));
-      notifyOpened(editorId('graph', name));
-    });
+    if (quietGraph?.name === name) quietGraph = null;
+    openGraphTab(name);
   },
   openNodeType(name) {
     run((api) => {
@@ -193,6 +233,18 @@ export const workbench: Workbench = {
     useStore.getState().setSelection({ graph, nodes: [nodeId], edges: [] });
     workbench.openGraph(graph);
     emitUiEvent('revealNode', { graph, nodeId });
+  },
+  revealNodes(graph, nodeIds) {
+    pendingNodes = nodeIds.length ? { graph, nodeIds, follow: false, at: Date.now() } : null;
+    if (nodeIds.length) useStore.getState().setSelection({ graph, nodes: [...nodeIds], edges: [] });
+    workbench.openGraph(graph);
+    emitUiEvent('showNodes', { graph });
+  },
+  followGraph(graph, nodeIds) {
+    pendingNodes = { graph, nodeIds, follow: true, at: Date.now() };
+    quietGraph = keyboardInUse() ? { name: graph, until: Date.now() + QUIET_OPEN_MS } : null;
+    openGraphTab(graph);
+    emitUiEvent('showNodes', { graph });
   },
   resetLayout() {
     run((api) => {
@@ -250,4 +302,6 @@ export function resetWorkbenchForTests(): void {
   queue = [];
   lastEditorGroupId = null;
   pendingReveal = null;
+  pendingNodes = null;
+  quietGraph = null;
 }

@@ -21,6 +21,7 @@
  *   });
  *
  * By default every browser context of the test (`context`, and `newContext()` for another person's browser) starts
+ * with projects in the full editor (`startView: null`: what the app decides) and
  * with the first-visit tutorial invitation dismissed for the user of each project page (`tutorialInvitation: true`
  * opts out), and the workspaces see only the fake `claude` / `codex` / `opencode` (e2e/fake-agents), never the machine's
  * real ones. *(OpenCode, spec §11.9)* The gateway runs with the OpenCode guards (`withOpencodeGuards` of
@@ -95,7 +96,7 @@ import { withClaudeGuards } from '../src/cloud/testing/claudeGuards';
 import { withOpencodeGuards } from '../src/cloud/testing/opencodeGuards';
 import { removeTreeSync } from '../src/server/testSpawn';
 import { STORAGE_SCOPE_META } from '../src/shared/api';
-import { TUTORIAL_STORAGE_KEY, installFakeAgents, launchServer, requestStop, waitForExit, type FakeAgents, type FakeAgentsOptions, type LaunchRecord } from './project';
+import { TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, installFakeAgents, launchServer, requestStop, waitForExit, type FakeAgents, type FakeAgentsOptions, type LaunchRecord } from './project';
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO = resolve(dirname(SELF), '..');
@@ -1142,6 +1143,45 @@ export function dismissCloudTutorialInvitation(arg: { origin: string; key: strin
   else document.addEventListener('readystatechange', apply, { once: true });
 }
 
+/**
+ * *(chat first)* Like {@link dismissCloudTutorialInvitation}, for the view: the project of the page
+ * (`/<login>/<slug>/`) opens in the full editor for its user, as if chosen before. `root`: a project's folder in the
+ * workspace, with `{user}` and `{slug}`. Self-contained.
+ */
+export function rememberCloudFullEditor(arg: { origin: string; key: string; meta: string; root: string }): void {
+  try {
+    if (location.origin !== arg.origin) return;
+  } catch {
+    return;
+  }
+  const apply = () => {
+    try {
+      const user = (document.querySelector(`meta[name="${arg.meta}"]`)?.getAttribute('content')?.trim() ?? '').split('.')[0];
+      const slug = location.pathname.split('/')[2];
+      if (!user || !slug) return;
+      const key = `${arg.key}@${user}`;
+      const root = arg.root.replace('{user}', user).replace('{slug}', slug);
+      const stored = JSON.parse(localStorage.getItem(key) ?? '{"v":1,"projects":{}}') as { projects: Record<string, unknown> };
+      if (stored.projects[root]) return;
+      stored.projects[root] = { view: 'full', shown: [], at: 1 };
+      localStorage.setItem(key, JSON.stringify(stored));
+    } catch {
+      // storage unavailable: the project decides
+    }
+  };
+  if (document.readyState !== 'loading') apply();
+  else document.addEventListener('readystatechange', apply, { once: true });
+}
+
+/** Adds the fixtures' init scripts to a context. */
+async function prepareContext(context: ContextLike, cloud: Cloud, options: { tutorialInvitation: boolean; startView: 'full' | null }): Promise<void> {
+  if (!options.tutorialInvitation) await context.addInitScript(...tutorialScriptFor(cloud));
+  if (options.startView !== 'full') return;
+  const anyUser = 987_654_321;
+  const root = cloud.projectDir(anyUser, '{slug}').replace(String(anyUser), '{user}');
+  await context.addInitScript(rememberCloudFullEditor, { origin: cloud.origin, key: VIEW_STORAGE_KEY, meta: STORAGE_SCOPE_META, root });
+}
+
 /** The init script and its argument for `cloud` (what the fixtures add to every context). */
 function tutorialScriptFor(cloud: Cloud): [typeof dismissCloudTutorialInvitation, { origin: string; key: string; meta: string }] {
   return [dismissCloudTutorialInvitation, { origin: cloud.origin, key: TUTORIAL_STORAGE_KEY, meta: STORAGE_SCOPE_META }];
@@ -1166,6 +1206,8 @@ export interface CloudFixtures<Context = unknown> {
    * in the cloud opts in with `test.use({ tutorialInvitation: true })`.
    */
   tutorialInvitation: boolean;
+  /** *(chat first)* `full` (default): projects open in the full editor; `null`: what the app decides (a new one: the chat). */
+  startView: 'full' | null;
   /** The test's own cloud, closed after the test (after its browser contexts). */
   cloud: Cloud;
   /**
@@ -1188,6 +1230,7 @@ interface TestInfoLike {
 export const cloudFixtures = {
   cloudOptions: [{} as StartCloudOptions, { option: true }] as [StartCloudOptions, { option: true }],
   tutorialInvitation: [false, { option: true }] as [boolean, { option: true }],
+  startView: ['full', { option: true }] as ['full' | null, { option: true }],
   cloud: async ({ cloudOptions }: { cloudOptions: StartCloudOptions }, use: (c: Cloud) => Promise<void>, testInfo: TestInfoLike) => {
     const label = `${testInfo.file.split(/[\\/]/).pop()}:${testInfo.line} › ${testInfo.title}`;
     const cloud = await startCloud({ label, ...cloudOptions });
@@ -1200,12 +1243,12 @@ export const cloudFixtures = {
   },
   // Depending on `cloud` closes the test's browser context (its pages and their sockets) before the gateway stops
   // (Playwright reads the dependency from the parameter names).
-  context: async <C>({ context, cloud, tutorialInvitation }: { context: C; cloud: Cloud; tutorialInvitation: boolean }, use: (c: C) => Promise<void>) => {
-    if (!tutorialInvitation) await (context as unknown as ContextLike).addInitScript(...tutorialScriptFor(cloud));
+  context: async <C>({ context, cloud, tutorialInvitation, startView }: { context: C; cloud: Cloud; tutorialInvitation: boolean; startView: 'full' | null }, use: (c: C) => Promise<void>) => {
+    await prepareContext(context as unknown as ContextLike, cloud, { tutorialInvitation, startView });
     await use(context);
   },
   newContext: async <C>(
-    { browser, cloud, tutorialInvitation }: { browser: { newContext(options?: Record<string, unknown>): Promise<C> }; cloud: Cloud; tutorialInvitation: boolean },
+    { browser, cloud, tutorialInvitation, startView }: { browser: { newContext(options?: Record<string, unknown>): Promise<C> }; cloud: Cloud; tutorialInvitation: boolean; startView: 'full' | null },
     use: (make: (options?: Record<string, unknown>) => Promise<C>) => Promise<void>,
   ) => {
     const made: C[] = [];
@@ -1213,7 +1256,7 @@ export const cloudFixtures = {
       await use(async (options) => {
         const context = await browser.newContext(options);
         made.push(context);
-        if (!tutorialInvitation) await (context as unknown as ContextLike).addInitScript(...tutorialScriptFor(cloud));
+        await prepareContext(context as unknown as ContextLike, cloud, { tutorialInvitation, startView });
         return context;
       });
     } finally {

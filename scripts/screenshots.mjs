@@ -45,6 +45,8 @@
  *   `compile request`s: the info toast, the Agent chip and its tooltip, the card queued and built;
  *   **`agent-compile-dirty`** (minimal, separate): unsaved edits in the window → the warning that stays, then the
  *   warning changed in place once the compile was built without them.
+ * - *(graphs by default, spec §7.3, §7.5)* **`graph-changes`**: the agent edits graphs with the python client: the cards, a refused
+ *   undo, the path of subgraphs and its places, and the cards in the simple view, also 390 px wide.
  * - *(installers, spec §14.2, §14.7, §7.7)* **`welcome-missing`** answers `GET /api/dependencies` with a report of this
  *   OS where Git is missing, Python too old and no agent found (the Missing on this computer card); **`welcome-installed`**
  *   sets `ProjectInfo.install` in the store (an installed copy whose `current` moved on: the footer and the update
@@ -238,8 +240,8 @@ nodes:
 // ------------------------------------------------------------------------------------------- scenes
 
 /**
- * Every scene: `{ name, fresh?: false, tutorial?: true, run(s) }`. `s` is the scene context (see
- * `makeScene`); `s.shot(label?)` writes `<nn>-<name>[-<label>].png`.
+ * Every scene: `{ name, fresh?: false, tutorial?: true, chat?: true, run(s) }` (`chat`: in the view the app decides). `s` is the
+ * scene context (see `makeScene`); `s.shot(label?)` writes `<nn>-<name>[-<label>].png`.
  */
 const SCENES = [
   // ---- empty / first-run states (nothing happened on the server yet)
@@ -941,6 +943,68 @@ const SCENES = [
     },
   },
   {
+    // the agent's changes of the graphs: the cards, a refused undo, the path of subgraphs, and the
+    // same conversation in the simple view, also in a narrow window
+    name: 'graph-changes',
+    async run(s) {
+      await s.open();
+      await s.openGraph('main');
+      await s.agentTurn('Add an echo after the synth, and a note about it', { graph: 'main' });
+      const edit = (summary, ops) => s.client(['edit', '--ops', JSON.stringify({ summary, ops })]);
+      const port = (name) => ({ name });
+      await edit('Added an echo', [
+        { op: 'create_graph', graph: 'fx/echo', description: 'Repeats the sound, softer each time' },
+        { op: 'add_node', graph: 'fx/echo', node: { id: 'in', type: 'graph-input', outputs: [port('sound')] } },
+        { op: 'add_node', graph: 'fx/echo', node: { id: 'delay', type: 'freeform', action: 'Repeat every 300 ms, three times, each softer', inputs: [port('sound')], outputs: [port('sound')] } },
+        { op: 'add_node', graph: 'fx/echo', node: { id: 'out', type: 'graph-output', inputs: [port('sound')] } },
+        { op: 'connect', graph: 'fx/echo', from: 'in.sound', to: 'delay.sound' },
+        { op: 'connect', graph: 'fx/echo', from: 'delay.sound', to: 'out.sound' },
+        { op: 'add_node', graph: 'main', node: { id: 'echo', type: 'subgraph', graph: 'fx/echo', action: 'Echo of the synth' } },
+        { op: 'add_node', graph: 'main', node: { id: 'echo-2', type: 'subgraph', graph: 'fx/echo', action: 'A second, longer echo' } },
+      ]);
+      await edit('Noted why there are two echoes', [{ op: 'add_node', graph: 'main', node: { id: 'why', type: 'comment', action: 'Two echoes: one short, one long' } }]);
+      await s.showPanel('agent');
+      const card = (name) => s.page.getByRole('group', { name, exact: true });
+      await card('Noted why there are two echoes').waitFor({ timeout: 8000 });
+      await card('Added an echo').getByRole('button', { name: 'Show' }).click();
+      await s.settle(600);
+      await s.shot('cards');
+      await s.hlg((hlg) => {
+        const st = hlg.store.getState();
+        st.updateGraph('main', (g) => ({ ...g, nodes: g.nodes.map((n) => (n.id === 'why' ? { ...n, action: 'My own words' } : n)) }));
+        return st.save();
+      });
+      await card('Noted why there are two echoes').getByRole('button', { name: 'Undo', exact: true }).click();
+      await s.settle(400);
+      await s.panelShot('agent', 'refused-saved');
+      await s.page.locator('[data-tour="graph:main"]').getByTestId('graph-canvas').focus();
+      await s.hlg((hlg) => hlg.store.getState().setSelection({ graph: 'main', nodes: ['echo'], edges: [] }));
+      await s.page.keyboard.press('Control+ArrowDown');
+      await s.settle(500);
+      await s.shot('path');
+      await s.page.getByRole('button', { name: 'used in 2 places' }).click();
+      await s.settle(300);
+      await s.shot('places');
+      await s.page.keyboard.press('Escape');
+      await edit('Made the echo longer', [{ op: 'set_node', graph: 'fx/echo', id: 'delay', set: { action: 'Repeat every 500 ms' } }]);
+      await card('Made the echo longer').getByRole('button', { name: 'Undo', exact: true }).click();
+      await card('Undid: Made the echo longer').waitFor({ timeout: 5000 });
+      await s.settle(400);
+      await s.panelShot('agent', 'undone');
+      await edit('Made the echo softer', [{ op: 'set_node', graph: 'fx/echo', id: 'delay', set: { action: 'Repeat every 400 ms' } }]);
+      await s.page.getByRole('button', { name: 'View', exact: true }).click();
+      await s.settle(300);
+      await s.shot('view-menu');
+      await s.page.getByRole('menuitemcheckbox', { name: /Simple view/ }).click();
+      await card('Made the echo softer').waitFor({ timeout: 5000 });
+      await s.settle(500);
+      await s.shot('simple');
+      await s.page.setViewportSize({ width: 390, height: 844 });
+      await s.settle(500);
+      await s.shot('simple-narrow');
+    },
+  },
+  {
     // a minimal separate scene: the window has unsaved edits when the agent requests its compile — the warning that
     // stays, then the same warning, changed in place, once the compile was built without those edits
     name: 'agent-compile-dirty',
@@ -1013,6 +1077,25 @@ const SCENES = [
       await s.client(['wait', '--timeout', '1']).catch(() => {});
     },
   },
+  // ---- (chat first) the guide in the chat: every step, on whatever this server has by now
+  {
+    name: 'chat-guide',
+    tutorial: true,
+    chat: true,
+    async run(s) {
+      await s.open();
+      await s.command('help.tutorial');
+      const card = s.page.getByTestId('guide-card');
+      await card.waitFor();
+      for (let guard = 0; guard < 9; guard++) {
+        await s.settle(700);
+        await s.shot(await card.getAttribute('data-step'));
+        const next = card.getByRole('button', { name: /^(Next|Show me how it works)$/ });
+        if (!(await next.count())) break;
+        await next.click();
+      }
+    },
+  },
   // ---- tutorial: every step
   {
     name: 'tutorial',
@@ -1023,7 +1106,7 @@ const SCENES = [
       await inv.waitFor();
       await s.settle(300);
       await s.shot('00-invitation');
-      await inv.getByRole('button', { name: 'Start the tour' }).click();
+      await s.command('help.tour');
       const card = s.page.getByTestId('tutorial-card');
       await card.waitFor();
       const titleOf = async () => ((await card.getByRole('heading').first().textContent().catch(() => '')) ?? '').trim();
@@ -1808,14 +1891,16 @@ async function runCombo({ browser, uiDir, theme, size, outDir, only }) {
       if (only && !only.test(scene.name)) continue;
       const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 });
       await context.addInitScript(
-        ({ theme, key, tutorial, origin }) => {
+        ({ theme, key, tutorial, origin, view, root }) => {
           if (location.origin !== origin) return;
           try {
             localStorage.setItem('halugraph.theme', theme);
             if (!tutorial && localStorage.getItem(key) === null) localStorage.setItem(key, 'dismissed');
+            // a new project opens in the chat; every other scene is of the full editor
+            if (view && localStorage.getItem('halugraph.view.v1') === null) localStorage.setItem('halugraph.view.v1', JSON.stringify({ v: 1, projects: { [root]: { view, shown: [], at: 1 } } }));
           } catch {}
         },
-        { theme, key: TUTORIAL_STORAGE_KEY, tutorial: !!scene.tutorial, origin: new URL(hlgp.url).origin },
+        { theme, key: TUTORIAL_STORAGE_KEY, tutorial: !!scene.tutorial, origin: new URL(hlgp.url).origin, view: scene.chat ? null : 'full', root: hlgp.root },
       );
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);

@@ -7,15 +7,18 @@
  *  - `clientCanRequest`: `tools/cmd/halugraph-client` declares `CLIENT_VERSION` ≥ 0.2.0 (the version that adds
  *    `compile request`) on a line of its own within its first 16 KiB (a BOM and CRLF are fine);
  *  - `clientHasTasks`: the same line says ≥ 0.3.0 (the version that adds `task`);
+ *  - `clientCanEdit`: ≥ 0.4.0 (the version that adds `edit`);
  *  - `manualKnowsRequests`: `AGENTS.md` contains `compile request` — absent when there is no AGENTS.md halugraph can
- *    read (the text then claims nothing about an old one).
+ *    read (the text then claims nothing about an old one);
+ *  - *(graphs by default)* `manualKnowsGraphs`: it names `process/graphs.md` — absent like the one above;
+ *    `hasGraphGuide`: it does, and that file is there, so message step 2 can leave the rules to them.
  *
  * Each file is read only when it is a regular file inside the project (a symlink is followed only when its target is
  * inside the project too; the project root is compared by its real path); missing, unreadable or anything else → the
- * client can do neither, the manual's fact is absent. The open never blocks (POSIX: `O_NONBLOCK`, so a file swapped
+ * client can do nothing of this, the manual's facts are absent. The open never blocks (POSIX: `O_NONBLOCK`, so a file swapped
  * for a FIFO after the `stat` cannot hang the server) and the open handle's own `fstat` must say a regular file before
  * anything is read. The answers are cached per file by its real path, size and mtime, so a message reads nothing when
- * neither file changed. Synchronous on purpose: two `stat`s per message (`POST /api/agent/message`).
+ * neither file changed. Synchronous on purpose: three `stat`s per message (`POST /api/agent/message`).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,12 +30,16 @@ export const CLIENT_FILE = 'tools/cmd/halugraph-client';
 export const MANUAL_FILE = 'AGENTS.md';
 /** `CLIENT_VERSION` is looked for in this many bytes from the client's start. */
 export const CLIENT_HEAD_BYTES = 16 * 1024;
-/** AGENTS.md is read up to this many bytes (its budget is ~15 KB). */
+/** AGENTS.md is read up to this many bytes (its budget is 17 KB). */
 export const MANUAL_MAX_BYTES = 1024 * 1024;
 /** The first client version with `compile request`. */
 export const REQUEST_CLIENT_VERSION: readonly [number, number, number] = [0, 2, 0];
 /** *(background tasks)* The first client version with `task`. */
 export const TASK_CLIENT_VERSION: readonly [number, number, number] = [0, 3, 0];
+/** *(graphs by default)* The first client version with `edit`. */
+export const EDIT_CLIENT_VERSION: readonly [number, number, number] = [0, 4, 0];
+/** *(graphs by default)* The rules for drawing (relative to the root); an AGENTS.md that knows them names this file. */
+export const GRAPH_GUIDE_FILE = 'process/graphs.md';
 /** What AGENTS.md contains when it knows compile requests. */
 export const MANUAL_NEEDLE = 'compile request';
 
@@ -43,6 +50,12 @@ export interface ProjectAgentFacts {
   clientHasTasks: boolean;
   /** The project's AGENTS.md names `compile request`; absent: no AGENTS.md halugraph can read (missing, not a file …). */
   manualKnowsRequests?: boolean;
+  /** *(graphs by default)* The project's client has `edit` (`CLIENT_VERSION` ≥ 0.4.0). */
+  clientCanEdit: boolean;
+  /** *(graphs by default)* The project's AGENTS.md names `process/graphs.md`; absent like `manualKnowsRequests`. */
+  manualKnowsGraphs?: boolean;
+  /** *(graphs by default)* AGENTS.md names `process/graphs.md` and the file is there. */
+  hasGraphGuide: boolean;
 }
 
 /** `CLIENT_VERSION = 'x.y.z'` (either quote) at the start of a line, or null. */
@@ -107,11 +120,12 @@ function fileFact<T>(root: string, rel: string, maxBytes: number, decide: (text:
 /** What the project's client and AGENTS.md support (see the module header). */
 export function projectAgentFacts(root: string): ProjectAgentFacts {
   const version = fileFact(root, CLIENT_FILE, CLIENT_HEAD_BYTES, clientVersionOf);
-  const facts: ProjectAgentFacts = {
+  const manual = fileFact(root, MANUAL_FILE, MANUAL_MAX_BYTES, (text) => ({ requests: text.includes(MANUAL_NEEDLE), graphs: text.includes(GRAPH_GUIDE_FILE) }));
+  return {
     clientCanRequest: version !== null && atLeast(version, REQUEST_CLIENT_VERSION),
     clientHasTasks: version !== null && atLeast(version, TASK_CLIENT_VERSION),
+    clientCanEdit: version !== null && atLeast(version, EDIT_CLIENT_VERSION),
+    hasGraphGuide: manual?.graphs === true && fileFact(root, GRAPH_GUIDE_FILE, 1, () => true) === true,
+    ...(manual ? { manualKnowsRequests: manual.requests, manualKnowsGraphs: manual.graphs } : {}),
   };
-  const manual = fileFact(root, MANUAL_FILE, MANUAL_MAX_BYTES, (text) => text.includes(MANUAL_NEEDLE));
-  if (manual !== null) facts.manualKnowsRequests = manual;
-  return facts;
 }

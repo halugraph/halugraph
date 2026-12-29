@@ -52,6 +52,18 @@ graph's interface when nothing is selected.
 Each subgraph node is a separate **instance**: two `voice` nodes are two synth voices, each with its
 own oscillator and envelope.
 
+## Going in and out
+
+`Ctrl+↓` opens the graph the selected subgraph node calls, and `Ctrl+↑` goes back up to the node you came from. The toolbar shows
+where you are, for example `main › poly-synth › voice`: click a name to go there. When several nodes use the graph, **used in 2
+places** beside it lists them all.
+
+## When the agent makes one
+
+The agent [draws what you say](agent.md#it-draws-while-you-talk), and it makes a subgraph for a part that has a name you would use and
+about four nodes or more, or that is used twice. It keeps a graph below about twelve nodes and goes at most three levels deep.
+Parts of a part go into its folder: `echo/filter`. It does not split what you made without asking.
+
 ## Extract to subgraph
 
 Select some nodes and press **Ctrl+G** ([all shortcuts](keyboard-and-mouse.md)) (or right-click → **Extract to subgraph**, or the button in the

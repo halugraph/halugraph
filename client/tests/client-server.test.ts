@@ -276,6 +276,21 @@ describe.skipIf(!enabled)('halugraph-client ↔ real server', () => {
     await ok(root, ['events']);
   });
 
+  it('edit changes graphs; a batch that does not fit writes nothing and exits 2', async () => {
+    const ops = [
+      { op: 'create_graph', graph: 'client/edit' },
+      { op: 'add_node', graph: 'client/edit', node: { id: 'knob', type: 'ui/knob', action: 'Lautstärke' } },
+    ];
+    writeFileSync(join(root, 'agents', 'tmp', 'edit.json'), JSON.stringify({ summary: 'A knob', ops }));
+    const res = await ok(root, ['edit', '--file', join(root, 'agents', 'tmp', 'edit.json')]);
+    expect(res).toEqual({ changes: [{ graph: 'client/edit', event: 'add', added: ['knob'], changed: [], removed: [] }], diagnostics: [] });
+    expect((await ok(root, ['graph', 'client/edit'])).text).toContain('Lautstärke');
+    const refused = await client(root, ['edit', '--ops', JSON.stringify([{ op: 'delete_graph', graph: 'client/edit' }, ops[1]])]);
+    expect(refused.code).toBe(2);
+    expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'op 2 (add_node): there is no graph "client/edit"', hint: expect.any(String), status: 400 });
+    await ok(root, ['edit', '--ops', '[{"op": "delete_graph", "graph": "client/edit"}]']);
+  });
+
   it('maps HTTP errors to exit code 2 with the server error', async () => {
     const res = await client(root, ['graph', 'does/not/exist']);
     expect(res.code).toBe(2);

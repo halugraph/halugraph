@@ -576,7 +576,14 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       '100%': { boxShadow: `0 0 0 18px ${alpha(primary, 0)}` },
     },
     '& .hlg-pulse': { animation: 'hlg-pulse 0.9s ease-out 3' },
+    // ---- just changed on disk (2 s, GLOW_MS) ---------------------------------------
+    '@keyframes hlg-glow': {
+      '0%, 60%': { boxShadow: `0 0 0 3px ${alpha(primary, 0.7)}, 0 0 18px 4px ${alpha(primary, 0.45)}` },
+      '100%': { boxShadow: `0 0 0 3px ${alpha(primary, 0)}, 0 0 18px 4px ${alpha(primary, 0)}` },
+    },
+    '& .hlg-glow': { animation: 'hlg-glow 2s ease-out' },
     '@media (prefers-reduced-motion: reduce)': {
+      '& .hlg-glow': { animation: 'none', boxShadow: `0 0 0 3px ${alpha(primary, 0.7)}` },
       '& .hlg-pulse': { animation: 'none', outline: `3px solid ${primary}` },
       '& .hlg-port--fresh .react-flow__handle.hlg-handle': { animation: 'none', boxShadow: `0 0 0 3px ${alpha(primary, 0.5)}` },
       '& .react-flow__handle.hlg-handle': { transition: 'none' },

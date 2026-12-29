@@ -50,6 +50,7 @@ import { messageAgentInDialog } from '../../commands/builtin';
 import { useStore } from '../../state/store';
 import { notify, showDialog } from '../../state/ui';
 import { workbench } from '../../state/workbench';
+import { noteEntered } from './graphPath';
 import { offsetTo } from './clipboard';
 import { edgesOf, nodeIndex, type Size } from './convert';
 import type { EditorUiState } from './editorContext';
@@ -471,14 +472,29 @@ export function syncSubgraph(graph: string, nodeId: string): boolean {
   return true;
 }
 
+/** The selected node when it is the only one and a subgraph node. */
+export function selectedSubgraph(graph: string): string | null {
+  const { nodes } = selectionOf(graph);
+  const doc = docOf(graph);
+  const node = nodes.length === 1 && doc ? nodeIndex(doc).get(nodes[0]) : undefined;
+  return node?.type === SUBGRAPH_TYPE ? node.id : null;
+}
+
+export function openSelectedSubgraph(graph: string): void {
+  const node = selectedSubgraph(graph);
+  if (node !== null) openNodeTarget(graph, node);
+}
+
 /** Open what a node refers to: the called graph of a subgraph node, else its type definition. */
 export function openNodeTarget(graph: string, nodeId: string): void {
   const doc = docOf(graph);
   const node = doc ? nodeIndex(doc).get(nodeId) : undefined;
   if (!node) return;
   if (node.type === SUBGRAPH_TYPE) {
-    if (node.graph && useStore.getState().graphs[node.graph]) workbench.openGraph(node.graph);
-    else notify(node.graph ? `Graph "${node.graph}" does not exist.` : 'This subgraph node has no target graph yet — pick one in the Inspector.', 'warning');
+    if (node.graph && useStore.getState().graphs[node.graph]) {
+      noteEntered(node.graph, { graph, node: nodeId });
+      workbench.openGraph(node.graph);
+    } else notify(node.graph ? `Graph "${node.graph}" does not exist.` : 'This subgraph node has no target graph yet — pick one in the Inspector.', 'warning');
     return;
   }
   if (isMapNode(doc, node)) return; // (halugraph's own type: there is no definition to open)

@@ -19,7 +19,8 @@
 
 ## Decisions
 
-<!-- One line each: YYYY-MM-DD — decision — why. Decisions hold for future compiles until the user changes them. -->
+<!-- One line each: YYYY-MM-DD — decision — why. Decisions hold for future compiles until the user changes them.
+     How the app should be is in the map `maps/main`, when there is one; here only what a later compile must know. -->
 
 ## Lessons
 

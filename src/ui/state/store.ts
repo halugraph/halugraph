@@ -27,7 +27,9 @@ import {
   unusedAssets,
   validateProject,
 } from '../../shared';
+import { graphChangeOf } from '../../shared/graphEdit';
 import type { MergeVersion } from '../../shared/graphMerge';
+import { getOwn } from '../../shared/util';
 import type {
   AssetInfo,
   CommitInfo,
@@ -36,6 +38,7 @@ import type {
   FileChange,
   GraphDoc,
   MessageOrigin,
+  MessageView,
   NodeTypeDef,
   ProjectContext,
   ServerState,
@@ -226,8 +229,9 @@ export interface Store {
   /**
    * Queue a message for the agent. *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated
    * (Problems › Ask agent to fix, the Inspector's review); none for a text the artist typed (spec §7.2).
+   * *(chat first)* `view`: `chat` when the user typed it where no graph is on screen (spec §6.2).
    */
-  sendAgentMessage(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin, keep?: false): Promise<void>;
+  sendAgentMessage(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin, keep?: false, view?: MessageView): Promise<void>;
   /** `keep: false` *(tracked prompts, spec §6.7)*, here and for a message: leave it out of the stored conversation. */
   answerDialog(id: string, action: string, text?: string, keep?: false): Promise<void>;
   dismissDiagnostic(id: string): Promise<void>;
@@ -1047,6 +1051,17 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       });
     };
 
+    /** Run `apply`, which brings docs up to date with the disk, then tell which nodes of `graphs` changed with it. */
+    const applyAndTell = (graphs: readonly string[], apply: () => void) => {
+      const docs = () => new Map(graphs.map((name) => [name, getOwn(get().graphs, name)?.doc]));
+      const before = docs();
+      apply();
+      for (const [name, doc] of docs()) {
+        const change = doc && graphChangeOf(name, before.get(name), doc);
+        if (change && change.added.length + change.changed.length > 0) emitUiEvent('graphReloaded', { graph: name, added: change.added, changed: change.changed });
+      }
+    };
+
     /** Pending checks of clean docs deleted on disk (UNLINK_GRACE_MS), by kind + name. */
     const unlinkChecks = new Map<string, ReturnType<typeof setTimeout>>();
     const cancelUnlinkCheck = (kind: DocKind, name: string) => {
@@ -1063,47 +1078,79 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         try {
           const disk = await readBesideSaves(docKey(kind, name), () => fetchDisk(kind, name));
           if (disk === 'held') holdChange({ kind, name, event: 'change' });
-          else applyDiskVersion(kind, name, disk);
+          else applyAndTell(kind === 'graph' ? [name] : [], () => applyDiskVersion(kind, name, disk));
         } catch (e) {
           console.warn(`halugraph: could not reload ${kindLabel(kind).toLowerCase()} "${name}"`, e);
         }
       });
     };
 
+    /**
+     * One `files` message (spec §7.2): every file of it is read first and all are applied together, so what belongs together
+     * (a node that calls a new graph, and that graph) never shows half done. A file that cannot be read does not hold back
+     * the others.
+     */
     const handleFileChanges = async (changes: FileChange[]) => {
-      // Last event per doc wins.
-      const latest = new Map<string, FileChange>();
-      for (const c of changes) latest.set(`${c.kind}\u0000${c.name}`, c);
-      for (const c of latest.values()) {
+      const latest = new Map<string, FileChange>(); // the last event of a doc wins
+      for (const c of changes) {
+        if (c.kind !== 'graph' && c.kind !== 'node' && c.kind !== 'project') continue; // unknown kind from a newer server
+        latest.set(`${c.kind}\u0000${c.name}`, c);
+      }
+      const all = [...latest.values()];
+      const read = async (c: FileChange): Promise<(() => void) | null> => {
         try {
           if (c.kind === 'project') {
-            if (!holdChange(c)) await reloadHlg(c);
-            continue;
+            const { hlg } = await api.getProject();
+            return () => applyHlg(hlg);
           }
-          if (c.kind !== 'graph' && c.kind !== 'node') continue; // unknown kind from a newer server
+          if (c.event === 'unlink') return null;
           const kind: DocKind = c.kind;
-          cancelUnlinkCheck(kind, c.name); // a newer event of the doc decides
-          if (holdChange(c)) continue;
-          const cur = collection(kind)[c.name];
-          if (c.event === 'unlink' && cur && !cur.dirty && !pendingList(kind).includes(c.name)) {
-            // clean: wait a moment — deleted and written again is a change (UNLINK_GRACE_MS)
-            const key = docKey(kind, c.name);
-            unlinkChecks.set(
-              key,
-              setTimeout(() => {
-                unlinkChecks.delete(key);
-                recheckDisk(kind, c.name);
-              }, deps.unlinkGraceMs ?? UNLINK_GRACE_MS),
-            );
-            continue;
-          }
-          const disk = c.event === 'unlink' ? null : await readBesideSaves(docKey(kind, c.name), () => fetchDisk(kind, c.name));
-          if (disk === 'held') holdChange(c);
-          else applyDiskVersion(kind, c.name, disk);
+          const disk = await fetchDisk(kind, c.name);
+          return () => applyDiskVersion(kind, c.name, disk);
         } catch (e) {
-          console.warn(`halugraph: could not reload ${c.kind} "${c.name}"`, e);
+          return () => {
+            throw e;
+          };
         }
+      };
+      for (const c of all) if (c.kind !== 'project') cancelUnlinkCheck(c.kind, c.name); // a newer event of the doc decides
+      const first = saveCount;
+      const saving = (c: FileChange) => inFlight.has(docKey(c.kind, c.kind === 'project' ? '' : c.name));
+      let applies: ((() => void) | null)[];
+      for (;;) {
+        const before = saveCount;
+        const unread = all.filter(saving); // `holdChange` keeps these for after the save
+        applies = await Promise.all(all.map((c) => (unread.includes(c) ? null : read(c))));
+        // a save ended meanwhile: these answers may be older than it, or, when it failed, some of the files were not read
+        if (before === saveCount && unread.every(saving)) break;
       }
+
+      const applyAll = () =>
+        all.forEach((c, i) => {
+          try {
+            if (holdChange(c)) return;
+            const apply = applies[i];
+            if (apply) return apply();
+            if (c.kind === 'project') return;
+            const kind: DocKind = c.kind; // from here: its file is gone
+            const cur = collection(kind)[c.name];
+            // written again by a save since, or clean: look again in a moment — deleted and written again is a change (UNLINK_GRACE_MS)
+            if (first !== saveCount || (cur && !cur.dirty && !pendingList(kind).includes(c.name))) {
+              unlinkChecks.set(
+                docKey(kind, c.name),
+                setTimeout(() => {
+                  unlinkChecks.delete(docKey(kind, c.name));
+                  recheckDisk(kind, c.name);
+                }, deps.unlinkGraceMs ?? UNLINK_GRACE_MS),
+              );
+              return;
+            }
+            applyDiskVersion(kind, c.name, null);
+          } catch (e) {
+            console.warn(`halugraph: could not reload ${c.kind} "${c.name}"`, e);
+          }
+        });
+      applyAndTell(all.flatMap((c) => (c.kind === 'graph' ? [c.name] : [])), applyAll);
     };
 
     /** After a WebSocket reconnect: reconcile everything with /api/all (we may have missed file events). */
@@ -1609,8 +1656,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return (await api.cancelTask(id)).cancelled;
       },
 
-      async sendAgentMessage(text, context, origin, keep) {
-        await api.agentMessage({ text, ...(context ? { context } : {}), ...(origin ? { origin } : {}), ...(keep === false ? { keep } : {}) });
+      async sendAgentMessage(text, context, origin, keep, view) {
+        await api.agentMessage({ text, ...(context ? { context } : {}), ...(origin ? { origin } : {}), ...(keep === false ? { keep } : {}), ...(view ? { view } : {}) });
       },
 
       async answerDialog(id, action, text, keep) {

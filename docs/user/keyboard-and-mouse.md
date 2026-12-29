@@ -87,6 +87,8 @@ at once (unless you are typing in a field). So does closing the sketch pad after
 | `Space` or `Tab` | Quick-add a node at the pointer |
 | `F2` | Rename the selected node's id — right after a drop on a **+**, rename and describe the new port instead |
 | `Ctrl+G` | Extract the selection into a new [subgraph](subgraphs.md#extract-to-subgraph) |
+| `Ctrl+↓` | Open the graph the selected [subgraph](subgraphs.md) node calls |
+| `Ctrl+↑` | Up: open the graph that calls this one, at the calling node |
 | `F` or `Ctrl+0` | Fit the whole graph into view |
 | `↑` `↓` `←` `→` | Nudge the selection by 10 px; with nothing selected, pan the view |
 | `Shift+↑` `Shift+↓` `Shift+←` `Shift+→` | Nudge by 50 px |
@@ -249,7 +251,7 @@ Text fields and the definition editors have their own undo (`Ctrl+Z` while typin
 | `Enter` | The primary (last) button, e.g. *Create* or the agent's suggested answer (`Ctrl+Enter` in a multi-line answer) |
 | `Esc` on an agent's question | **Later** — the question waits in the status bar |
 | `Esc` on your own prompt (rename, new graph…) | Cancel |
-| `Esc` in the tutorial | Leave the tutorial (restart it from Help → Tutorial) |
+| `Esc` in the tutorial or the tour | Leave it (start it again from Help → Tutorial or Help → Hands-on tour) |
 | `Tab` / `Shift+Tab` | Move between buttons and fields |
 
 ## Keyboard layouts and macOS

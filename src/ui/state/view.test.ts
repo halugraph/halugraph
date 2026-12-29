@@ -2,6 +2,7 @@
 import { parseGraphYaml } from '../../shared/yaml';
 import type { CompileRecord, Diagnostic, GraphDoc } from '../../shared/types';
 import { makeCompile, makeGraph, makeHlg, makeNode, makeProject, makeServerState } from '../test/fixtures';
+import { SEEDED_TEXTS } from './seeds';
 import { useStore, type GraphState } from './store';
 import {
   VIEW_KEY,
@@ -122,6 +123,26 @@ describe('availableParts and isNewProject', () => {
     const s = project({ ...graphs, main: { ...graphs.main, nodes: [...graphs.main.nodes, makeNode('b')] } });
     expect(availableParts(s)).toEqual(['graph']);
     expect(isNewProject(s)).toBe(false);
+  });
+
+  it('what the user wrote into the seeded main graph counts: the App text, a comment', () => {
+    const graphs = seededGraphs();
+    const main = (type: string, action: string) => project({ ...graphs, main: { ...graphs.main, nodes: graphs.main.nodes.map((n) => (n.type === type ? { ...n, action } : n)) } });
+    for (const s of [main('output', 'A clock that counts down'), main('comment', 'My plan'), project({ ...graphs, main: { ...graphs.main, nodes: [...graphs.main.nodes, makeNode('own', 'comment', { action: 'a thought' })] } })]) {
+      expect(availableParts(s)).toEqual(['graph']);
+      expect(isNewProject(s)).toBe(false);
+    }
+    expect(compileOffered(main('output', 'A clock that counts down'))).toBe(true);
+    expect(compileOffered(main('comment', 'My plan'))).toBe(false);
+  });
+
+  it('the main graph as earlier versions seeded it, or without its comment, is untouched', () => {
+    const graphs = seededGraphs();
+    const [comment, app] = graphs.main.nodes;
+    expect(SEEDED_TEXTS.comment).toContain(comment.action.trim());
+    expect(SEEDED_TEXTS.output).toContain(app.action.trim());
+    expect(SEEDED_TEXTS.comment).toHaveLength(2);
+    for (const nodes of [[{ ...comment, action: SEEDED_TEXTS.comment[1] }, app], [app], []]) expect(isNewProject(project({ main: { ...graphs.main, nodes } }))).toBe(true);
   });
 
   it('an app built from the App node alone: a compile makes the graph available, a succeeded one the preview', () => {
@@ -319,11 +340,53 @@ describe('the store', () => {
     vi.restoreAllMocks();
   });
 
-  it('a new project still opens in the full editor, and nothing is remembered before a choice', () => {
+  it('a new project opens in the chat and stays there: remembered at once', () => {
     load(seededGraphs());
+    startView();
+    expect(useView.getState()).toMatchObject({ view: 'simple', shown: [] });
+    resetViewForTests();
+    load({ main: button });
+    startView();
+    expect(useView.getState().view).toBe('simple');
+  });
+
+  it('any other project opens in the full editor, and nothing is remembered before a choice', () => {
+    load({ main: button });
     startView();
     expect(useView.getState()).toMatchObject({ view: 'full', shown: [] });
     expect(localStorage.getItem(VIEW_KEY)).toBeNull();
+  });
+
+  describe('an empty project this browser already had in the full editor keeps it', () => {
+    const LAYOUT = 'halugraph.layout.v1';
+    const asked = (choice: 'on' | 'unset') => {
+      load(seededGraphs());
+      useStore.setState((s) => ({ server: { ...s.server!, conversation: { choice, files: 0 } as never } }));
+      startView();
+      return useView.getState().view;
+    };
+    it('on this computer: a layout of the port, and a project from before', () => {
+      localStorage.setItem(LAYOUT, '{}');
+      expect(asked('unset')).toBe('full');
+      resetViewForTests();
+      expect(asked('on')).toBe('simple');
+      resetViewForTests();
+      localStorage.clear();
+      expect(asked('unset')).toBe('simple');
+    });
+    it('in the cloud: the layout of this project, not of another', () => {
+      const meta = document.head.appendChild(Object.assign(document.createElement('meta'), { name: 'halugraph-storage-scope', content: '7.p1' }));
+      try {
+        localStorage.setItem(`${LAYOUT}@7.p2`, '{}');
+        expect(asked('on')).toBe('simple');
+        resetViewForTests();
+        localStorage.clear();
+        localStorage.setItem(`${LAYOUT}@7.p1`, '{}');
+        expect(asked('on')).toBe('full');
+      } finally {
+        meta.remove();
+      }
+    });
   });
 
   it('starts with what was remembered: a graph that is not there does not open later by itself', () => {
@@ -361,6 +424,25 @@ describe('the store', () => {
     useView.getState().setView('simple');
     useView.getState().setPart('graph', true);
     expect(useView.getState()).toMatchObject({ view: 'simple', shown: ['graph'] });
+  });
+
+  it('a visit to the simple view is not remembered as the choice, and ends where it began', () => {
+    const remembered = () => loadViews().projects[ROOT]?.view;
+    load({ main: button }, [built]);
+    startView();
+    useView.getState().visitSimple();
+    expect(useView.getState().view).toBe('simple');
+    useView.getState().setPart('preview', true);
+    expect(remembered()).toBe('full');
+    useView.getState().endVisit();
+    expect(useView.getState().view).toBe('full');
+    useView.getState().visitSimple();
+    useView.getState().setView('simple'); // the user stays
+    useView.getState().endVisit();
+    expect([useView.getState().view, remembered()]).toEqual(['simple', 'simple']);
+    useView.getState().visitSimple();
+    useView.getState().endVisit();
+    expect(useView.getState().view).toBe('simple');
   });
 
   it('narrow: showing one part hides the other, hiding it shows none', () => {

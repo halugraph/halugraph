@@ -23,6 +23,8 @@ export interface EditorUiState {
   editingPort: string | null;
   /** Node showing the reveal highlight pulse. */
   pulse: string | null;
+  /** *(graphs by default)* Nodes that just changed on disk: they glow for a moment. */
+  glow: ReadonlySet<string>;
   /** Port whose wires a bulk rewire is carrying. */
   pickedUp: PortRef | null;
   /** Port whose name + description are being edited inline. */
@@ -33,9 +35,11 @@ export interface EditorUiState {
   fileDrop: string | null;
 }
 
+export const NO_NODES: ReadonlySet<string> = new Set();
+
 /** A fresh per-editor UI store. */
 export function createEditorUiStore(): StoreApi<EditorUiState> {
-  return createStore<EditorUiState>()(() => ({ editing: null, editingPort: null, pulse: null, pickedUp: null, portEditor: null, freshPort: null, fileDrop: null }));
+  return createStore<EditorUiState>()(() => ({ editing: null, editingPort: null, pulse: null, glow: NO_NODES, pickedUp: null, portEditor: null, freshPort: null, fileDrop: null }));
 }
 
 export interface GraphEditorContextValue {
@@ -59,4 +63,9 @@ export function useGraphEditor(): GraphEditorContextValue {
 export function useEditorUi<T>(selector: (s: EditorUiState) => T): T {
   const { ui } = useGraphEditor();
   return useZustand(ui, selector);
+}
+
+/** The class of a node that is marked for a moment: revealed, or just changed on disk. Empty for any other. */
+export function useNodeMark(id: string): '' | 'hlg-pulse' | 'hlg-glow' {
+  return useEditorUi((s) => (s.pulse === id ? 'hlg-pulse' : s.glow.has(id) ? 'hlg-glow' : ''));
 }

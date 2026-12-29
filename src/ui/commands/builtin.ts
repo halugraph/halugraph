@@ -5,7 +5,7 @@
  */
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import type { AgentMessageRequest } from '../../shared/api';
-import type { MessageOrigin } from '../../shared/types';
+import type { MessageOrigin, MessageView } from '../../shared/types';
 import { DESKTOP_TEXT } from '../../shared/desktop';
 import { HALUGRAPH_VERSION } from '../../shared/version';
 import { fallbackPreviewBase } from '../api/base';
@@ -23,14 +23,16 @@ import { toggleAutoCollapse, useBottomPanel } from '../layout/autoCollapse';
 import { PANEL_IDS, PANEL_META, type PanelId } from '../layout/panelIds';
 import { canShowPreview } from '../panels/preview/model';
 import { usePreviewUi } from '../panels/preview/previewState';
+import { toggleFollow, useFollow } from '../state/follow';
 import { newNameProblem } from '../state/newName';
 import { activeCompiles, currentCompile, latestPreviewUrl, liveActiveGraph } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, showDialog, useUi } from '../state/ui';
-import { useView } from '../state/view';
+import { offerConnect, showConnect } from '../launcher/connect';
+import { chatOnly, useView } from '../state/view';
 import { workbench } from '../state/workbench';
 import { newTerminal, setTerminalScreenReader, toggleTerminal, useTerminalUi } from '../terminal/terminals';
-import { startTutorial } from '../tutorial';
+import { startChatTutorial, startTutorial } from '../tutorial';
 import { confirmOverwrite } from './overwrite';
 import { registerCommand, reportError, type Command } from './registry';
 import { stopHalugraph, stopVisible, useStopped } from './stop';
@@ -146,10 +148,11 @@ async function compile(graph?: string): Promise<boolean> {
   const rec = await useStore.getState().compile(graph);
   const agent = useStore.getState().server?.agent;
   if (!agent?.connected) {
-    notify(`Compile ${rec.id} is queued, but no agent is connected. Start Claude Code in the project folder to run it.`, 'warning', {
-      title: 'Waiting for an agent',
-      actions: [{ label: 'How to connect', run: () => workbench.showPanel('agent') }],
-    });
+    const actions = [{ label: 'How to connect', run: showConnect }];
+    if (chatOnly(useView.getState())) {
+      offerConnect();
+      notify('The build starts once an AI is connected.', 'warning', { title: 'Waiting for an AI', actions });
+    } else notify(`Compile ${rec.id} is queued, but no agent is connected. Start Claude Code in the project folder to run it.`, 'warning', { title: 'Waiting for an agent', actions });
   }
   return true;
 }
@@ -228,12 +231,14 @@ async function about() {
  * *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (the agent may request a
  * compile only while it handles a message the artist typed, spec §5.6); a typed text passes none.
  * *(tracked prompts)* `keep: false`: leave it out of the stored conversation (spec §6.7).
+ * *(chat first)* `view: 'chat'`: typed where no graph is on screen (spec §6.2); never with an `origin` or a `context`.
  */
-export async function sendToAgent(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin, keep?: false): Promise<boolean> {
+export async function sendToAgent(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin, keep?: false, view?: MessageView): Promise<boolean> {
   useStore.getState().flushPendingEdits();
   if (!(await confirmOverwrite())) return false;
   if (useStore.getState().isDirty()) await useStore.getState().save();
-  if (keep === false) await useStore.getState().sendAgentMessage(text, context, origin, keep);
+  if (view) await useStore.getState().sendAgentMessage(text, context, origin, keep, view);
+  else if (keep === false) await useStore.getState().sendAgentMessage(text, context, origin, keep);
   else if (origin) await useStore.getState().sendAgentMessage(text, context, origin);
   else await useStore.getState().sendAgentMessage(text, context);
   return true;
@@ -474,6 +479,15 @@ export function builtinCommands(): Command[] {
       when: () => useView.getState().view !== null,
       run: () => useView.getState().setView(useView.getState().view === 'simple' ? 'full' : 'simple'),
     },
+    {
+      id: 'view.followAgent',
+      title: 'Follow the agent',
+      category: 'View',
+      get description() {
+        return `${useFollow.getState().on ? 'On' : 'Off'}: the canvas goes to what the agent changes while you do not work in it (remembered in this browser)`;
+      },
+      run: toggleFollow,
+    },
     { id: 'view.resetLayout', title: 'Reset layout', category: 'View', run: () => workbench.resetLayout() },
     {
       id: 'view.autoCollapseBottom',
@@ -560,7 +574,9 @@ export function builtinCommands(): Command[] {
       run: cleanupUnusedAttachments,
     },
     // Help
-    { id: 'help.tutorial', title: 'Tutorial', category: 'Help', run: () => startTutorial() },
+    { id: 'help.tutorial', title: 'Tutorial', category: 'Help', run: startChatTutorial },
+    // it points at the panels of the full editor, which a phone does not have
+    { id: 'help.tour', title: 'Hands-on tour', category: 'Help', visible: () => useView.getState().form !== 'phone', run: () => startTutorial() },
     { id: 'help.docs', title: 'Documentation', category: 'Help', run: () => workbench.openDocs() },
     { id: 'help.shortcuts', title: 'Keyboard shortcuts', category: 'Help', keys: 'Ctrl+/', run: openShortcuts },
     { id: 'help.about', title: 'About halugraph', category: 'Help', run: about },

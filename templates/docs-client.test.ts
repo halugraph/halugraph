@@ -108,12 +108,14 @@ describe.skipIf(!available)('documented client commands parse with the real clie
     const problems: string[] = [];
     const markdown = path.join(fakeRoot, 'reply.md');
     fs.writeFileSync(markdown, '# Reply\n');
+    const batch = path.join(fakeRoot, 'batch.json');
+    fs.writeFileSync(batch, '[]');
     for (const { file, line } of documentedCommands()) {
       const args = splitArgs(line);
-      // `dialog --file` reads the file before talking to the server: point it at a real one.
-      if (args[0] === 'dialog') {
+      // `dialog --file` and `edit --file` read the file before talking to the server: point them at a real one.
+      if (args[0] === 'dialog' || args[0] === 'edit') {
         const i = args.indexOf('--file');
-        if (i >= 0) args[i + 1] = markdown;
+        if (i >= 0) args[i + 1] = args[0] === 'edit' ? batch : markdown;
       }
       // `ping --wait S` really waits S seconds for halugraph: one attempt is enough to prove it parses.
       if (args[0] === 'ping') {
@@ -170,7 +172,7 @@ describe.skipIf(!available)('documented client commands run verbatim in the agen
         if (unknown) return problems.push(`${file}: unknown placeholder ${unknown.join(', ')}: ${line}`);
         for (const m of line.matchAll(/--file[ =](\S+)/g)) {
           fs.mkdirSync(path.dirname(path.join(root, m[1])), { recursive: true });
-          fs.writeFileSync(path.join(root, m[1]), '# Plan ✨\n');
+          fs.writeFileSync(path.join(root, m[1]), line.startsWith('edit ') ? '[]' : '# Plan ✨\n');
         }
         // each line runs exactly as written (a trailing `# comment` included), its exit code tagged with its index
         script.push(`{ tools/cmd/halugraph-client ${line}\n} </dev/null >/dev/null 2>&1; echo "@@${i} $?"`);

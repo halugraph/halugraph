@@ -475,7 +475,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     body:
       'You placed nodes, wired them, described them in plain words and let the agent compile them. Next:\n\n' +
       '- Open the graphs in **examples/** for ideas.\n' +
-      '- **Help → Tutorial** runs this tour again.',
+      '- **Help → Hands-on tour** runs this tour again.',
     actions: [
       { id: 'docs', label: 'Documentation', variant: 'link', run: (env) => env.workbench.openDocs() },
       { id: 'shortcuts', label: 'Keyboard shortcuts', variant: 'link', run: () => openShortcuts() },

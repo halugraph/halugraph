@@ -37,9 +37,12 @@ and the same task goes on, with the same agent or a new one.
    with storing on, every other one asks and stores nothing before the answer. The state is always visible above the
    message box, a message or an answer can be left out with what follows from it, stored messages can be deleted, and
    Push asks before it sends them.
-4. **Maps.** A graph kind for concepts and plans, nested through subgraphs, maintained by the lead and linked to the
-   graphs that implement each concept. Maps are never compiled.
-5. **attolang as the target.** halugraph → attolang → C++ → WebAssembly + WebGPU, beside the current Vite + TypeScript
+4. **Maps and drawing by default** (spec §3.5, §5.5, §6.2, done). The lead draws what the user says as graphs with subgraphs,
+   without being asked, through one call that is applied as a whole or not at all; each change is a card with Undo. A graph
+   kind for ideas, questions and decisions, the map, is linked to the graphs that implement them and never compiled.
+5. **The chat first** (spec §7.1, §7.5, §7.8, done). A new project opens as one conversation; a scripted guide, marked as such, leads from
+   it to the graph, the Preview and the full editor. Existing projects keep their view.
+6. **attolang as the target.** halugraph → attolang → C++ → WebAssembly + WebGPU, beside the current Vite + TypeScript
    target until it can replace it.
 
 ## What git tracks

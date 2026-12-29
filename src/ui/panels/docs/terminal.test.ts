@@ -95,7 +95,7 @@ describe('docs/user/terminal-and-agents.md (M5)', () => {
     expect(text).toContain('Start the compiler agent');
     expect(source('src/ui/launcher/AgentLauncher.tsx')).toContain('Start the compiler agent');
     expect(source('src/ui/layout/StatusBar.tsx')).toMatch(/\n\s*Start agent\n/);
-    for (const where of ['Agent', 'Welcome', 'Preview', 'status bar', 'tutorial']) expect(text, where).toContain(where);
+    for (const where of ['Agent', 'Welcome', 'Preview', 'status bar', 'simple view', 'hands-on tour']) expect(text, where).toContain(where);
   });
 
   it('quotes the launch line the server types into the terminal', () => {

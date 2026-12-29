@@ -12,6 +12,9 @@
  *   the compile has the version on disk; at most three, then `and <n> more`) — with **Save and compile again** and
  *   **Keep it**.
  *
+ * *(chat first)* While the conversation is on screen as the plain chat, the info toast goes only to the bell: the compile
+ * card shows the same, with **Cancel compile**.
+ *
  * One toast per graph per tab: a newer agent compile of the graph replaces the older toast (R4; newer toasts push out
  * the ones that are not lasting first, and a sixth shows above five lasting warnings: `trimToasts`). When the compile
  * ends the toast changes in place (`updateToast`, never with `progress`, so a closed toast stays closed): succeeded →
@@ -202,7 +205,7 @@ export function showAgentCompileToast({ record, resync }: UiEvents['agentCompile
     showWarning(entry);
   } else {
     const { title, message } = agentCompileInfo(record);
-    entry.toastId = notify(message, 'info', { title, actions: [{ label: AGENT_COMPILE_LABELS.cancel, run: () => void cancelAgentCompile(record.id) }] });
+    entry.toastId = notify(message, 'info', { title, inChat: true, actions: [{ label: AGENT_COMPILE_LABELS.cancel, run: () => void cancelAgentCompile(record.id) }] });
   }
   shown.set(record.graph, entry);
 }

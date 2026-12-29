@@ -148,7 +148,7 @@ async function enterStartPage(page: Page, d: Desktop): Promise<void> {
 /** The project's editor at `url` (the menu bar shows), and its root. */
 async function expectProject(page: Page, root: string): Promise<void> {
   await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
-  await expect(page.locator('[data-tour="menubar"]')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('simple-bar')).toBeVisible({ timeout: 30_000 }); // nothing in it yet: the chat (spec §7.1)
   const info = await page.evaluate(() => fetch('/api/project').then((r) => r.json()));
   expect(info.root).toBe(root);
   expect(existsSync(join(root, '.hlg'))).toBe(true);

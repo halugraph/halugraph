@@ -1,164 +1,16 @@
 /**
  * Canvas layout helpers:
- * - `tidyLayout`: a simple layered left → right auto-layout (columns by topological depth, longest
- *   path; feedback wires are ignored; order inside a column by current y), keeping the graph where it
- *   was on the canvas. `output` / `graph-output` nodes go to the last column, `graph-input` nodes to
- *   the first. Comments stay where they are.
+ * - `tidyLayout`, `layerDepths`: re-exported from `src/shared/graphLayout.ts`, which the agent's graph edits use too.
  * - `findFreePosition`: a spot near a desired position that does not overlap existing nodes.
  * - `findFreePositionInView`: the nearest such spot that is also fully inside the visible canvas.
  * - `shiftIntoView`: how far to pan so a rect is fully visible.
  * - `fitViewPadding`: fit-view padding that keeps the nodes clear of the minimap.
  */
-import { COMMENT_TYPE, GRAPH_INPUT_TYPE, GRAPH_OUTPUT_TYPE, OUTPUT_TYPE, type GraphDoc, type Position } from '../../../shared';
-import { edgesOf, type Size } from './convert';
+import type { GraphDoc, Position } from '../../../shared';
+import { DEFAULT_NODE_SIZE, posOf, sizeOf, type Rect } from '../../../shared/graphLayout';
+import type { Size } from './convert';
 
-/** Size assumed for nodes that were never measured. */
-export const DEFAULT_NODE_SIZE: Size = { width: 220, height: 120 };
-
-export interface TidyOptions {
-  /** Horizontal gap between columns. */
-  columnGap?: number;
-  /** Vertical gap between nodes of a column. */
-  rowGap?: number;
-}
-
-export interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-function sizeOf(sizes: ReadonlyMap<string, Size>, id: string): Size {
-  const s = sizes.get(id);
-  return s && s.width > 0 && s.height > 0 ? s : DEFAULT_NODE_SIZE;
-}
-
-function posOf(p: Position | undefined): Position {
-  return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : { x: 0, y: 0 };
-}
-
-/**
- * Depth (column) of every node: longest path from a source over the wires between `ids`, after
- * removing the wires that close a cycle (found by a DFS in reading order, so results are stable).
- */
-export function layerDepths(doc: GraphDoc, ids: readonly string[]): Map<string, number> {
-  const set = new Set(ids);
-  const pos = new Map(doc.nodes.map((n) => [n.id, posOf(n.position)] as const));
-  const order = [...set].sort((a, b) => {
-    const pa = pos.get(a)!;
-    const pb = pos.get(b)!;
-    return pa.x - pb.x || pa.y - pb.y || (a < b ? -1 : a > b ? 1 : 0);
-  });
-  const rank = new Map(order.map((id, i) => [id, i]));
-  const out = new Map<string, string[]>();
-  for (const id of order) out.set(id, []);
-  for (const e of edgesOf(doc)) {
-    const s = e.source.node;
-    const t = e.target.node;
-    if (s === t || !set.has(s) || !set.has(t)) continue;
-    const list = out.get(s)!;
-    if (!list.includes(t)) list.push(t);
-  }
-  for (const list of out.values()) list.sort((a, b) => rank.get(a)! - rank.get(b)!);
-
-  // DFS (iterative) to find back edges → acyclic adjacency.
-  const state = new Map<string, 0 | 1 | 2>(); // 0 new, 1 on stack, 2 done
-  const dag = new Map<string, string[]>(order.map((id) => [id, []]));
-  const topo: string[] = [];
-  for (const root of order) {
-    if (state.get(root)) continue;
-    const stack: Array<{ id: string; i: number }> = [{ id: root, i: 0 }];
-    state.set(root, 1);
-    while (stack.length) {
-      const top = stack[stack.length - 1];
-      const next = out.get(top.id)!;
-      if (top.i < next.length) {
-        const t = next[top.i++];
-        const st = state.get(t) ?? 0;
-        if (st === 1) continue; // back edge: feedback wire, ignored for layering
-        dag.get(top.id)!.push(t);
-        if (st === 0) {
-          state.set(t, 1);
-          stack.push({ id: t, i: 0 });
-        }
-      } else {
-        state.set(top.id, 2);
-        topo.push(top.id);
-        stack.pop();
-      }
-    }
-  }
-  topo.reverse();
-  const depth = new Map<string, number>(order.map((id) => [id, 0]));
-  for (const id of topo) {
-    const d = depth.get(id)!;
-    for (const t of dag.get(id)!) if (depth.get(t)! < d + 1) depth.set(t, d + 1);
-  }
-  return depth;
-}
-
-/**
- * New positions for a tidy layered layout of `ids` (default: every node except comments). The
- * top-left of the laid-out block stays where the nodes' bounding box was. Positions are integers.
- */
-export function tidyLayout(
-  doc: GraphDoc,
-  sizes: ReadonlyMap<string, Size>,
-  ids?: readonly string[],
-  opts: TidyOptions = {},
-): Record<string, Position> {
-  const columnGap = opts.columnGap ?? 90;
-  const rowGap = opts.rowGap ?? 36;
-  const byId = new Map<string, GraphDoc['nodes'][number]>();
-  for (const n of doc.nodes) if (!byId.has(n.id)) byId.set(n.id, n);
-  const wanted = (ids ?? [...byId.keys()]).filter((id, i, all) => {
-    const n = byId.get(id);
-    return !!n && n.type !== COMMENT_TYPE && all.indexOf(id) === i;
-  });
-  if (wanted.length === 0) return {};
-  const depth = layerDepths(doc, wanted);
-  // Dataflow reads left → right: the app / graph outputs are the last column, graph inputs the first.
-  const last = Math.max(0, ...depth.values());
-  for (const id of wanted) {
-    const type = byId.get(id)!.type;
-    if (type === OUTPUT_TYPE || type === GRAPH_OUTPUT_TYPE) depth.set(id, last);
-    else if (type === GRAPH_INPUT_TYPE) depth.set(id, 0);
-  }
-  const originX = Math.min(...wanted.map((id) => posOf(byId.get(id)!.position).x));
-  const originY = Math.min(...wanted.map((id) => posOf(byId.get(id)!.position).y));
-
-  const columns: string[][] = [];
-  for (const id of wanted) {
-    const d = depth.get(id) ?? 0;
-    (columns[d] ??= []).push(id);
-  }
-  const dense = columns.filter((c) => c && c.length > 0);
-  for (const col of dense) {
-    col.sort((a, b) => {
-      const pa = posOf(byId.get(a)!.position);
-      const pb = posOf(byId.get(b)!.position);
-      return pa.y - pb.y || pa.x - pb.x || (a < b ? -1 : a > b ? 1 : 0);
-    });
-  }
-  const heights = dense.map((col) => col.reduce((sum, id) => sum + sizeOf(sizes, id).height, 0) + rowGap * (col.length - 1));
-  const tallest = Math.max(...heights);
-
-  const result: Record<string, Position> = {};
-  let x = originX;
-  dense.forEach((col, ci) => {
-    let y = originY + (tallest - heights[ci]) / 2;
-    let width = 0;
-    for (const id of col) {
-      const s = sizeOf(sizes, id);
-      result[id] = { x: Math.round(x), y: Math.round(y) };
-      y += s.height + rowGap;
-      width = Math.max(width, s.width);
-    }
-    x += width + columnGap;
-  });
-  return result;
-}
+export { DEFAULT_NODE_SIZE, layerDepths, tidyLayout, type Rect, type TidyOptions } from '../../../shared/graphLayout';
 
 function overlaps(a: Rect, b: Rect, margin: number): boolean {
   return a.x < b.x + b.width + margin && b.x < a.x + a.width + margin && a.y < b.y + b.height + margin && b.y < a.y + a.height + margin;
@@ -320,4 +172,24 @@ export function firstViewport(bounds: Rect, view: { width: number; height: numbe
   const axis = (start: number, size: number, avail: number, padStart: number) =>
     size * zoom <= avail + 0.5 ? padStart + (avail - size * zoom) / 2 - start * zoom : padStart - start * zoom;
   return { x: axis(bounds.x, bw, availW, pad.left), y: axis(bounds.y, bh, availH, pad.top), zoom };
+}
+
+/**
+ * *(graphs by default)* The viewport that brings `rects` (flow coordinates) on screen at the same zoom: all of them, or the
+ * first one where they do not fit. null: they are where they can stay, that is one of them is visible, or with `whole` all
+ * of them are, completely.
+ */
+export function viewportShowing(rects: readonly Rect[], view: { width: number; height: number }, vp: { x: number; y: number; zoom: number }, { whole = false, pad = 40 }: { whole?: boolean; pad?: number } = {}): { x: number; y: number; zoom: number } | null {
+  // the part of [start, start + size] on screen, along one axis
+  const inside = (start: number, size: number, offset: number, length: number) => {
+    const from = start * vp.zoom + offset;
+    const to = from + size * vp.zoom;
+    return whole ? from >= 0 && to <= length : to > 0 && from < length;
+  };
+  const visible = (r: Rect) => inside(r.x, r.width, vp.x, view.width) && inside(r.y, r.height, vp.y, view.height);
+  const all = boundsOf(rects);
+  if (!all || (whole ? visible(all) : rects.some(visible))) return null;
+  const fits = all.width * vp.zoom <= view.width - 2 * pad && all.height * vp.zoom <= view.height - 2 * pad;
+  const { x, y, width, height } = fits ? all : rects[0];
+  return { x: view.width / 2 - (x + width / 2) * vp.zoom, y: view.height / 2 - (y + height / 2) * vp.zoom, zoom: vp.zoom };
 }

@@ -14,8 +14,8 @@ id (e.g. `a1b2c3d`), and so does the status bar.
 * **Save with message** (`Ctrl+Shift+S`) lets you write your own: *"Add a reverb to the synth"*. Good
   messages make the history easy to read later.
 * Saving when nothing changed makes no commit ("nothing new to commit").
-* Files the agent changed on your request are committed with your next save, too — so you always
-  decide what goes into the history.
+* Files the agent changed, such as the graphs it draws while you talk, are committed with your next save, too — so you always
+  decide what goes into the history. Until then the Save button has a small ring.
 * [Attached files](attachments.md) (`assets/`) are committed with the graph that uses them. A file
   you attached but never saved in a graph stays out of git; **File → Clean up unused attachments…**
   removes files no graph uses in a commit of its own. Big files make the history grow — see
@@ -35,6 +35,8 @@ every save. Commits made with git outside halugraph show up here as well.
   typing an action (one step per gesture). Each graph has its own undo history, up to 200 steps.
 * The node type editor has its own undo for the node type (the arrows in its header).
 * Undo history lives in the open browser tab: it survives saving, but not reloading the page.
+* What the **agent** changed has an **Undo** on its [card in the conversation](agent.md#how-it-changes-your-graphs).
+  It takes back only that change, not what you did since.
 * Undoing back to the saved version makes the document clean again (the dot disappears).
 
 To go back **further than undo** — yesterday's version, a version before a big change — use git.

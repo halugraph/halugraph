@@ -3,11 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import { connect, renameNode, type GraphDoc } from '../../../shared';
 import { getCommand, registerCommand } from '../../commands/registry';
-import { onUiEvent, requestAddNode } from '../../state/events';
+import { emitUiEvent, onUiEvent, requestAddNode } from '../../state/events';
 import { useStore } from '../../state/store';
 import { useUi } from '../../state/ui';
 import { workbench } from '../../state/workbench';
 import { createAppTheme } from '../../theme';
+import { useEntered } from './graphPath';
 import { getInternalClipboard, setInternalClipboard } from './clipboard';
 import { resetGraphEditorsForTests } from './commands';
 import { GraphEditor } from './GraphEditor';
@@ -712,6 +713,70 @@ describe('context menus', () => {
     renderEditor();
     const ev = fireEvent.contextMenu(document.querySelector('.react-flow__pane')!);
     expect(ev).toBe(false);
+  });
+});
+
+describe('graphs that call each other (graphs by default, spec §7.3)', () => {
+  const caller = (...ids: string[]): GraphDoc => ({ description: '', nodes: ids.map((id, i) => gnode(id, 'subgraph', { graph: 'fx/echo', position: { x: 0, y: i * 200 } })) });
+  const leaf: GraphDoc = { description: '', nodes: [gnode('n', 'ui/slider')] };
+
+  beforeEach(() => useEntered.setState({}, true));
+  afterEach(() => vi.restoreAllMocks());
+
+  it('the toolbar has the path; a crumb opens the calling graph at the calling node', async () => {
+    seedStore({ main: caller('call'), 'fx/echo': leaf });
+    const reveal = vi.spyOn(workbench, 'revealNode').mockImplementation(() => {});
+    const { user } = renderEditor('fx/echo');
+    const path = within(screen.getByRole('navigation', { name: 'Path of the graph' }));
+    expect(screen.getByTestId('graph-path')).toHaveTextContent('main›echo');
+    expect(path.queryByText(/used in/)).toBeNull();
+    await user.click(path.getByRole('button', { name: 'main' }));
+    expect(reveal).toHaveBeenCalledWith('main', 'call');
+  });
+
+  it('several callers: a menu of the places', async () => {
+    seedStore({ main: caller('left', 'right'), 'fx/echo': leaf });
+    const reveal = vi.spyOn(workbench, 'revealNode').mockImplementation(() => {});
+    const { user } = renderEditor('fx/echo');
+    await user.click(screen.getByRole('button', { name: 'used in 2 places' }));
+    await user.click(screen.getByRole('menuitem', { name: 'main › right' }));
+    expect(reveal).toHaveBeenCalledWith('main', 'right');
+  });
+
+  it('Ctrl+Down opens the subgraph of the selected node, Ctrl+Up goes back the same way', async () => {
+    seedStore({ main: caller('left', 'right'), 'fx/echo': leaf });
+    useStore.getState().setActiveGraph('main');
+    const open = vi.spyOn(workbench, 'openGraph').mockImplementation(() => {});
+    const reveal = vi.spyOn(workbench, 'revealNode').mockImplementation(() => {});
+    const { unmount } = renderEditor('main');
+    await ready();
+    expect(getCommand('graph.openSubgraph')!.when!()).toBe(false);
+    fireEvent.keyDown(canvas(), { key: 'ArrowDown', ctrlKey: true });
+    expect(open).not.toHaveBeenCalled();
+    act(() => useStore.getState().setSelection({ graph: 'main', nodes: ['right'], edges: [] }));
+    expect(getCommand('graph.openSubgraph')!.when!()).toBe(true);
+    fireEvent.keyDown(canvas(), { key: 'ArrowDown', ctrlKey: true });
+    expect(open).toHaveBeenCalledWith('fx/echo');
+    unmount();
+    renderEditor('fx/echo');
+    await ready();
+    fireEvent.keyDown(canvas(), { key: 'ArrowUp', ctrlKey: true });
+    expect(reveal).toHaveBeenCalledWith('main', 'right');
+  });
+
+  it('nodes that changed on disk glow for a moment', async () => {
+    renderEditor();
+    await ready();
+    act(() => emitUiEvent('graphReloaded', { graph: 'main', added: ['s1'], changed: ['app'] }));
+    expect([...document.querySelectorAll('.hlg-glow')].map((el) => el.getAttribute('data-node-id'))).toEqual(['s1', 'app']);
+    await waitFor(() => expect(document.querySelector('.hlg-glow')).toBeNull(), { timeout: 3000 });
+  });
+
+  it('revealNodes selects the nodes that still exist', async () => {
+    renderEditor();
+    await ready();
+    act(() => workbench.revealNodes('main', ['s2', 'gone', 'app']));
+    expect(sel()).toEqual({ graph: 'main', nodes: ['s2', 'app'], edges: [] });
   });
 });
 

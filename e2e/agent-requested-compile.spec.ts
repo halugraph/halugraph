@@ -626,13 +626,15 @@ test('a question asked during the message, answered later, reopens it (the reque
 test('an older project\'s client (CLIENT_VERSION 0.1.0, no compile request): the message text says press Compile (F5)', async ({ page, hlg }) => {
   const file = join(hlg.root, 'tools', 'cmd', 'halugraph-client');
   const client = readFileSync(file, 'utf8');
-  expect(client).toMatch(/^CLIENT_VERSION = '0\.3\.0'/m);
-  writeFileSync(file, client.replace(/^CLIENT_VERSION = '0\.3\.0'/m, "CLIENT_VERSION = '0.1.0'"));
+  expect(client).toMatch(/^CLIENT_VERSION = '\d+\.\d+\.\d+'/m);
+  writeFileSync(file, client.replace(/^CLIENT_VERSION = '\d+\.\d+\.\d+'/m, "CLIENT_VERSION = '0.1.0'"));
   await ready(page, hlg.url);
   await ok(hlg, ['hello', '--name', AGENT]);
   const message = await messageToAgent(page, hlg, ASK);
   expect(message.instructions).toContain("4. If the message asks for a compile or a build: this project's halugraph-client cannot request one (it predates compile requests) — when you have done the rest, tell the user to press Compile (F5).");
   // never told to use a command its client lacks
+  expect(message.instructions).not.toContain('halugraph-client edit');
+  expect(message.instructions).toContain('then edit graphs/<name>.yml directly');
   expect(message.instructions).not.toContain('halugraph-client compile request');
   expect(message.instructions).not.toContain('halugraph accepts compile requests');
   expect(message.instructions).not.toContain('If you requested a compile');

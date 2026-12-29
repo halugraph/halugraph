@@ -16,6 +16,7 @@ import { resetAiStoppedForTests } from './launcher/AiStoppedNotice';
 import { resetUpdateNoticeForTests } from './layout/StatusBar';
 import { VIEW_KEY, resetViewForTests, saveView, useView } from './state/view';
 import { useTutorial } from './tutorial';
+import { __resetTutorialForTests } from './tutorial/controller';
 import { resetDialogHistoryForTests, useDialogHistory } from './panels/agent/dialogHistory';
 
 const initial = useStore.getState();
@@ -27,11 +28,12 @@ beforeEach(() => {
   resetWorkbenchForTests();
   useStore.setState(initial, true);
   resetViewForTests();
+  __resetTutorialForTests();
 });
 
 describe('App shell', () => {
   it('renders menu bar, workbench and status bar with their tour targets', async () => {
-    useStore.setState({ ready: true, wsConnected: true, hlg: makeHlg({ name: 'Space Synth' }), server: makeServerState() });
+    useStore.setState({ ready: true, wsConnected: true, hlg: makeHlg({ name: 'Space Synth' }), server: makeServerState({ compiles: [makeCompile('1')] }) });
     render(<App />);
     for (const t of ['menubar', 'statusbar', 'save-button', 'compile-button']) {
       expect(document.querySelector(`[data-tour="${t}"]`), t).not.toBeNull();
@@ -117,7 +119,7 @@ describe('the project’s view (chat first)', () => {
   const load = () => useStore.setState({ ready: true, wsConnected: true, hlg: makeHlg({ name: 'Metronome' }), server: makeServerState({ project: makeProject({ root: ROOT }) }) });
   const simple = () => screen.queryByTestId('simple-bar') !== null;
 
-  it('shows no workbench before the view is decided, then the full editor for a project without a choice', async () => {
+  it('shows no workbench before the view is decided, then opens a new project in the chat', async () => {
     useStore.setState({ ready: true, hlg: makeHlg() });
     render(<App />);
     expect(screen.getByLabelText('Loading project')).toBeInTheDocument();
@@ -125,6 +127,15 @@ describe('the project’s view (chat first)', () => {
     act(load);
     expect(await screen.findByTestId('workbench')).toBeInTheDocument();
     expect(screen.queryByLabelText('Loading project')).toBeNull();
+    expect(simple()).toBe(true);
+    expect(await screen.findByTestId('guide-card')).toHaveAttribute('data-step', 'chat-say');
+  });
+
+  it('a project that has something opens in the full editor', async () => {
+    load();
+    useStore.setState((s) => ({ server: { ...s.server!, compiles: [makeCompile('1')] } }));
+    render(<App />);
+    await screen.findByTestId('workbench');
     expect(simple()).toBe(false);
   });
 
@@ -167,7 +178,7 @@ describe('the project’s view (chat first)', () => {
     await waitFor(() => expect(simple()).toBe(true));
     const before = useTutorial.getState();
     const stored = localStorage.getItem(VIEW_KEY);
-    act(() => useTutorial.setState({ status: 'running' }));
+    act(() => useTutorial.setState({ status: 'running', chapter: 'tour' }));
     expect(simple()).toBe(false);
     expect(localStorage.getItem(VIEW_KEY)).toBe(stored); // the user did not choose it
     act(() => useTutorial.setState(before, true));
@@ -176,11 +187,12 @@ describe('the project’s view (chat first)', () => {
   });
 
   it('choosing the simple view during the tour ends the tour', async () => {
+    saveView(ROOT, { view: 'full', shown: [] }, 1);
     load();
     render(<App />);
     await screen.findByTestId('workbench');
     const before = useTutorial.getState();
-    act(() => useTutorial.setState({ status: 'running' }));
+    act(() => useTutorial.setState({ status: 'running', chapter: 'tour' }));
     act(() => useView.getState().setView('simple'));
     expect(useTutorial.getState().status).toBe('idle');
     expect(simple()).toBe(true);

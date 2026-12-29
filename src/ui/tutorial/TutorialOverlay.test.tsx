@@ -6,6 +6,7 @@ import { installGlobalKeybindings } from '../commands/keybindings';
 import { useStore } from '../state/store';
 import { resetTerminalShellForTests } from '../state/terminalShell';
 import { resetUiForTests, useUi, type ThemeMode } from '../state/ui';
+import { resetViewForTests, useView } from '../state/view';
 import { resetWorkbenchForTests, workbench } from '../state/workbench';
 import { createAppTheme } from '../theme';
 import { TUTORIAL_GRAPH } from './checks';
@@ -29,6 +30,7 @@ beforeEach(() => {
   useStore.setState(initial, true);
   resetUiForTests();
   resetWorkbenchForTests();
+  resetViewForTests();
   __resetCommandsForTests();
   __resetTutorialForTests();
   resetTerminalShellForTests();
@@ -115,18 +117,28 @@ describe('first-visit invitation', () => {
     expect(screen.queryByTestId('tutorial-invitation')).toBeNull();
     act(() => loadProject());
     const inv = await screen.findByRole('region', { name: 'New to halugraph?' });
-    expect(inv).toHaveTextContent('Take the 3-minute tour');
+    expect(inv).toHaveTextContent('Start by telling the AI what to make');
     // non-modal: no dialog role, nothing focused
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(inv.contains(document.activeElement)).toBe(false);
   });
 
-  it('Start the tour starts the tutorial', async () => {
+  it('(chat first) Show me starts the guide in the chat: the simple view, no card of the tour, no graph', async () => {
     const user = userEvent.setup();
     loadProject();
     renderOverlay();
-    await user.click(screen.getByRole('button', { name: 'Start the tour' }));
+    await user.click(screen.getByRole('button', { name: 'Show me' }));
     expect(screen.queryByTestId('tutorial-invitation')).toBeNull();
+    expect(screen.queryByTestId('tutorial-card')).toBeNull();
+    expect(useTutorial.getState()).toMatchObject({ status: 'running', chapter: 'chat' });
+    expect(useView.getState().view).toBe('simple');
+    expect(useStore.getState().graphs[TUTORIAL_GRAPH]).toBeUndefined();
+  });
+
+  it('the tour begins at its first step', () => {
+    loadProject();
+    renderOverlay();
+    act(() => startTutorial());
     expect(within(card()).getByText('1 / 13')).toBeInTheDocument();
     expect(within(card()).getByRole('heading', { name: 'Welcome to halugraph' })).toBeInTheDocument();
     expect(useStore.getState().graphs[TUTORIAL_GRAPH]).toBeDefined();

@@ -89,7 +89,9 @@ agent replaces the compiler.
   and bob, sites on `http://alice.hlgpub.localhost:<port>/`, the Featured page on `http://hlgpub.localhost:<port>/` once
   alice pins a work on the admin page; add `-- --auth password` for passwords: alice /
   alice-demo, bob / bob-demo); the design and its security model are in [spec §13](docs/spec.md).
-* **Learn** with the interactive tutorial (Help → Tutorial), the built-in user guide (Help →
+* **Start in a chat.** A new project opens as one conversation with a short scripted guide that leads from the first message to the
+  graph, the Preview and the full editor.
+* **Learn** with that guide (Help → Tutorial), the Hands-on tour (Help → Hands-on tour), the built-in user guide (Help →
   Documentation) and the shortcuts overview (Ctrl+/). Dark and light themes.
 
 ## Quick start
@@ -168,8 +170,8 @@ it so. Ctrl+C (or closing the window) stops halugraph cleanly. Details: [getting
 [troubleshooting](docs/user/troubleshooting.md), and [spec §10](docs/spec.md#10-platform-support) for the
 exact behaviour.
 
-New here? The UI offers a 3-minute interactive tutorial on first launch (Help → Tutorial); it patches a
-scratch graph and leaves your own graphs alone. The user guide starts at
+New here? A new project opens as a chat whose guide takes you from there (Help → Tutorial starts it again). Help → Hands-on tour
+patches a scratch graph with you in 3 minutes and leaves your own graphs alone. The user guide starts at
 [`docs/user/index.md`](docs/user/index.md).
 
 Useful commands (`halugraph` = `node bin/halugraph.js` unless you `npm link` it):

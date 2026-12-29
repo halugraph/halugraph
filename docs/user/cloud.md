@@ -138,7 +138,7 @@ takes you there; **Sign out** is at its top right. It has these cards:
 * **New project** asks for a **Project name**: lower-case letters, digits and hyphens, up to 40
   characters (e.g. `night-synth`), and optionally a title and a description (what the app should
   become — the agent reads it). **Create** makes it; the project opens at
-  `https://halugraph.com/<login>/night-synth/`.
+  `https://halugraph.com/<login>/night-synth/`, an empty one as [one chat](editor.md#simple-view) with a short guide.
 * **New project** asks what to **Start from**: **Empty project** (the default — halugraph's starter files), the
   ready-made projects halugraph.com offers as templates, such as **haluworld**, or **Upload a .zip**
   ([New project from a .zip](#new-project-from-a-zip)). A project made from a

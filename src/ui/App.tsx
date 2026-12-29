@@ -26,6 +26,7 @@ import { SimpleBar } from './layout/SimpleBar';
 import { StatusBar, useUpdateNotice } from './layout/StatusBar';
 import { Workbench } from './layout/Workbench';
 import { Toasts } from './notifications/Toasts';
+import { installFollow } from './state/follow';
 import { useStore } from './state/store';
 import { isHostedPage } from './api/client';
 import { useUi } from './state/ui';
@@ -103,8 +104,9 @@ function useViewStart(): boolean {
   const known = useStore((s) => s.server !== null);
   const loadError = useStore((s) => s.loadError !== null);
   const decided = useView((s) => s.view !== null);
-  const touring = useTutorial((s) => s.status === 'running');
+  const touring = useTutorial((s) => s.status === 'running' && s.chapter === 'tour');
   useEffect(() => installView(), []);
+  useEffect(() => installFollow(), []);
   useEffect(() => {
     if (!ready || decided) return;
     if (known) {
@@ -147,7 +149,8 @@ function useViewSwitch(simple: boolean): string {
     last.current = simple;
     if (before === null || before === simple) return;
     setSaid(simple ? 'Simple view' : 'Full editor');
-    if (useTutorial.getState().status === 'running') return;
+    const tutorial = useTutorial.getState();
+    if (tutorial.status === 'running' && tutorial.chapter === 'tour') return;
     // a menu or a dialog that was used for it gives the keyboard back first
     const timer = setTimeout(() => {
       if (document.activeElement !== document.body && document.activeElement !== null) return;
@@ -195,7 +198,7 @@ export function App() {
           {said}
         </Box>
       </Box>
-      <DialogHost />
+      {open && <DialogHost />}
       <SessionDialog />
       <PublishDialog />
       <LazyZipDownload />

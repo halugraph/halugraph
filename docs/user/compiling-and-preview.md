@@ -217,7 +217,7 @@ The **Preview** panel shows your app in a frame, exactly as it would run in its 
   would show; **Turn on** loads that build fresh (the newest one, if new builds came in meanwhile — they
   do not reload anything while it is off). A running compile still shows its progress there. The choice
   is remembered in this browser for the project — every halugraph window of it starts that way when it
-  (re)loads — and **Preview** on a build in the Compiles panel, or the tutorial's *Watch it build* step,
+  (re)loads — and **Preview** on a build in the Compiles panel, or the hands-on tour's *Watch it build* step,
   turns it on again. Before the first build there is nothing to turn off: the button and the command
   wait for one.
 * Before the first successful compile it explains how to get one.

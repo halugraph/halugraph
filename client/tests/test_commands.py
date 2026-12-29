@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest import mock
 
-from hlgclient_support import Reply, TempProject, load_client, parse_json, requires_unix, run_inproc
+from hlgclient_support import Reply, TempProject, load_client, parse_json, requires_unix, run_inproc, run_script
 
 hlg = load_client()
 
@@ -630,6 +630,59 @@ class TaskCommandTest(CommandTestCase):
         for argv in (['task', 'start', 'x'], ['task', 'update', 't', 'x'], ['task', 'show'], ['task', 'show', 't']):
             args = hlg.build_parser(out=io.StringIO()).parse_args(argv)
             self.assertEqual(hlg.plan(args).timeout, hlg.DEFAULT_TIMEOUT, argv)
+
+
+class EditCommandTest(CommandTestCase):
+    """(graphs by default, spec §3.5) `edit --file F | --ops JSON` → POST /api/graphs/edit."""
+
+    OPS = [{'op': 'set_graph', 'graph': 'main', 'description': 'Döner 🎛'}]
+
+    def test_file_with_a_summary(self):
+        path = os.path.join(self.p.root, 'batch.json')
+        body = {'summary': 'Named it', 'ops': self.OPS}
+        for encoding in ('utf-8', 'utf-8-sig'):  # PowerShell writes a BOM
+            with open(path, 'w', encoding=encoding) as f:
+                json.dump(body, f, ensure_ascii=False)
+            code, out, err = run_inproc(['edit', '--file', 'batch.json'], cwd=self.p.root)
+            self.assertEqual(code, 0, err)
+            self.assertEqual((self.server.last.method, self.server.last.path), ('POST', '/api/graphs/edit'))
+            self.assertEqual(self.server.last.json, body)
+
+    def test_ops_as_a_list_or_an_object_as_it_is(self):
+        _, req = self.call('edit', '--ops', json.dumps(self.OPS))
+        self.assertRequest(req, 'POST', '/api/graphs/edit')
+        self.assertEqual(req.json, {'ops': self.OPS})
+        _, req = self.call('edit', '--ops', '{"ops": [], "sumary": "x"}')  # halugraph names the unknown field
+        self.assertEqual(req.json, {'ops': [], 'sumary': 'x'})
+
+    def test_stdin(self):
+        res = run_script(['--root', self.p.root, 'edit', '--file', '-'], stdin=json.dumps(self.OPS).encode('utf-8'))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.server.last.json, {'ops': self.OPS})
+
+    def test_usage_errors(self):
+        self.usage_error('edit')
+        self.usage_error('edit', '--ops', '[]', '--file', 'x.json')
+        self.assertIn('--ops is not JSON', self.usage_error('edit', '--ops', '[{op: 1}]')['error'])
+        for text in ('"x"', '7', 'null'):
+            self.assertIn('must hold a JSON object or a list', self.usage_error('edit', '--ops', text)['error'])
+        self.usage_error('edit', '--ops', '[' * 200000)
+        self.assertIn('nope.json', self.usage_error('edit', '--file', os.path.join(self.p.base, 'nope.json'))['error'])
+        path = os.path.join(self.p.base, 'bad.json')
+        with open(path, 'wb') as f:
+            f.write(b'\xff')
+        self.assertIn('JSON', self.usage_error('edit', '--file', path)['hint'])
+
+    def test_a_refusal_names_the_operation(self):
+        body = {'error': 'op 1 (set_graph): there is no graph "x"', 'hint': 'The graphs: main.'}
+        self.server.script('POST', '/api/graphs/edit', Reply(400, body=body))
+        code, out, err = run_inproc(['--root', self.p.root, 'edit', '--ops', '[]'])
+        self.assertEqual((code, out), (2, ''))
+        self.assertEqual(parse_json(err), dict(body, status=400))
+
+    def test_waits_for_a_running_save(self):
+        args = hlg.build_parser(out=io.StringIO()).parse_args(['edit', '--ops', '[]'])
+        self.assertEqual(hlg.plan(args).timeout, 100)
 
 
 class ReadCommandsTest(CommandTestCase):

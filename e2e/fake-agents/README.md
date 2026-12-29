@@ -17,7 +17,8 @@ installed.
 `hello --name "Fake Claude Code"` / `"Fake Codex"` / `"Fake OpenCode"`, `status agent Ready --state idle`, and a
 `wait --timeout 20` loop — a `message` event is answered with `notify "fake <agent> got: <text>"`, a
 `shutdown` event or exit code 3 ends it. So the Agent panel shows it connected, and a message round trip
-works. Outside a project (no client there) it prints `fake <agent>: hello failed …` and exits 1.
+works. Outside a project (no client there) it prints `fake <agent>: hello failed …` and exits 1. While the project has the file
+`agents/tmp/fake-asks-first` it first asks whether to trust the folder and waits for Enter, like the real ones.
 
 *(OpenCode)* **The fake `opencode` keeps the real argument contract** (OpenCode 1.18.34, measured; spec §11.9),
 parsed like OpenCode's yargs:

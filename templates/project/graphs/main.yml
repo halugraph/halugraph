@@ -3,7 +3,7 @@ nodes:
   - id: start
     type: comment
     action: |
-      Start here…
+      Start here: tell the AI in the chat what to make, or patch it yourself.
 
       1. Add nodes: drag them from the Library, or double-click the canvas. Try a ui/button and a ui/label.
       2. Wire them: drag from an output (right side) to an input (left side). Everything you want to SEE goes into the App node's `content`.
@@ -11,7 +11,7 @@ nodes:
       4. Save with Ctrl+S (every save is a git commit), then Compile with F5.
       5. The agent builds your app — try it in the Preview panel.
 
-      Need ideas? Open the graphs in examples/. Help → Tutorial walks you through it.
+      Need ideas? Open the graphs in examples/. Help → Hands-on tour walks you through it.
     position: { x: 40, y: 40 }
     size: { width: 420, height: 340 }
     inputs: []

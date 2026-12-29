@@ -12,6 +12,9 @@
  * *(background tasks, spec §6.6)* While an open task builds the compile, a chip says **Background** (expanded), or **Needs
  * an answer** while the task is blocked (`compile-task`): then the header has it and the question is not cut to one line.
  *
+ * *(chat first)* Collapsed and expanded, a card has **Cancel compile** while its compile is queued or running (at once, as
+ * in the toast), and **Open the app** once it succeeded.
+ *
  * Also home of `Time`, the timeline's HH:MM `<time>` (shared with `AgentTimeline`), and of `UpdateRow` (shared with `TaskCard`).
  */
 import { useId } from 'react';
@@ -25,15 +28,18 @@ import DnsOutlined from '@mui/icons-material/DnsOutlined';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import HelpOutlined from '@mui/icons-material/HelpOutlined';
 import MoveDownOutlined from '@mui/icons-material/MoveDownOutlined';
+import PlayCircleOutlined from '@mui/icons-material/PlayCircleOutlined';
 import ReadMoreOutlined from '@mui/icons-material/ReadMoreOutlined';
 import ReportProblemOutlined from '@mui/icons-material/ReportProblemOutlined';
 import type { AgentTask, LogLevel } from '../../../shared/types';
+import { cancelAgentCompile } from '../../commands/agentCompiles';
 import { workbench } from '../../state/workbench';
 import { monoFont } from '../../theme';
 import { AgentChip } from '../compiles/AgentChip';
 import { CompileStateChip, useNow } from '../compiles/CompileStateChip';
 import { showCompile } from '../compiles/focus';
 import { COMPILE_STATE_META, formatDuration } from '../compiles/model';
+import { showBuildInPreview } from '../preview/previewState';
 import { compileGroupView, problemsLabel, WAITING_TEXT, type CompileOutcome, type CompileRow } from './compileGroup';
 import { setCompileGroupExpanded, useCompileGroups } from './compileGroupState';
 import type { CompileItem } from './timeline';
@@ -230,6 +236,7 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
   const rowsId = `${useId()}-rows`;
   const problemsText = problemsLabel(v.problems);
   const blocked = item.task?.state === 'blocked';
+  const built = item.record?.state === 'succeeded';
   // collapsed: one line — the newest update; of a failed compile only when its summary does not say why
   const shown: CompileRow[] = open ? v.rows : v.live ? v.latest.slice(-1) : v.lastUpdate && !item.record?.summary ? [v.lastUpdate] : [];
   const progressText = open || shown.length === 0 ? v.progress?.text : undefined;
@@ -353,6 +360,19 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
         )}
       </Box>
 
+      {(v.live || built) && (
+        <Box sx={{ display: 'flex' }}>
+          {v.live ? (
+            <Button size="small" onClick={() => void cancelAgentCompile(item.compileId)} sx={{ minHeight: 24, py: 0, ml: -0.5, fontSize: 12, color: 'text.secondary' }}>
+              Cancel compile
+            </Button>
+          ) : (
+            <Button size="small" variant="outlined" startIcon={<PlayCircleOutlined sx={{ fontSize: '15px !important' }} />} onClick={() => showBuildInPreview(item.compileId)} sx={{ minHeight: 24, py: 0, fontSize: 12 }}>
+              Open the app
+            </Button>
+          )}
+        </Box>
+      )}
       {problemsText && (
         <Box sx={{ display: 'flex', ml: -0.75, '& .MuiButton-root': { minHeight: 22, py: 0, fontSize: 12 } }}>
           <Button size="small" color="error" startIcon={<ReportProblemOutlined sx={{ fontSize: '14px !important' }} />} onClick={() => workbench.showPanel('problems')}>

@@ -70,7 +70,7 @@ test('a compile with updates: a live card under the running compile, its outcome
   await expect(rows.last()).toHaveAttribute('data-latest', 'true');
   await expect(rows.last()).toHaveAttribute('aria-current', 'step');
   const toggle = card.getByRole('button', { name: /^Show (details|fewer)/ });
-  expect((await card.boundingBox())!.height).toBeLessThan(90);
+  expect((await card.boundingBox())!.height).toBeLessThan(120); // title, bar, the newest update, Cancel compile
   await toggle.click();
   await expect(card).toContainText('Type-checking');
   await expect(rows).toHaveText([/Read main: 3 nodes/, /Reviewed it: no problems/, /Wrote 2 of 3 modules/, /checking the types now/]);

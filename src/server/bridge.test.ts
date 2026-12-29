@@ -128,6 +128,19 @@ describe('event queue', () => {
     expect(b.pendingEvents).toBe(0);
   });
 
+  it('a graph change belongs to the last message the agent got; a message that did not arrive does not count', async () => {
+    const b = make();
+    expect(b.changeContext()).toEqual({ leftOut: false });
+    const [one, two] = ['one', 'two'].map((text) => b.enqueue({ type: 'message', text, instructions: text }));
+    expect(b.changeContext()).toEqual({ leftOut: false });
+    await b.wait(60_000).promise;
+    expect(b.changeContext()).toEqual({ messageId: one.id, leftOut: false });
+    const got = await b.wait(60_000).promise;
+    expect(b.changeContext().messageId).toBe(two.id);
+    b.requeue(got);
+    expect(b.changeContext().messageId).toBe(one.id);
+  });
+
   it('requeue puts an undelivered event back at the front and hands it to a waiter', async () => {
     const b = make();
     b.enqueue(message('second'));

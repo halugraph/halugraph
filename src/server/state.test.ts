@@ -1,6 +1,6 @@
 import type { CompileRecord, ProjectInfo } from '../shared/types';
 import { AgentBridge } from './bridge';
-import { HeadTracker, buildServerState } from './state';
+import { HeadTracker, UncommittedTracker, buildServerState } from './state';
 
 const SHA1 = 'a'.repeat(40);
 const SHA2 = 'b'.repeat(40);
@@ -48,6 +48,20 @@ describe('HeadTracker', () => {
     await Promise.all([a, b, c]);
     expect(calls).toBeLessThanOrEqual(2);
     expect(t.get()).toBe('bbbbbbb');
+  });
+});
+
+describe('UncommittedTracker', () => {
+  it('follows git; what git cannot say counts as nothing uncommitted', async () => {
+    let read = async (): Promise<Set<string>> => new Set(['graphs/main.yml']);
+    const t = new UncommittedTracker({ uncommitted: () => read() });
+    const onChange = vi.fn();
+    t.on('change', onChange);
+    expect(t.get()).toBe(false);
+    expect(await t.refresh()).toBe(true);
+    read = () => Promise.reject(new Error('git broke'));
+    expect(await t.refresh()).toBe(false);
+    expect(onChange.mock.calls).toEqual([[true], [false]]);
   });
 });
 

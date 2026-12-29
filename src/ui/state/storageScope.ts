@@ -43,6 +43,8 @@ export const STORAGE_KEY_SCOPES: Readonly<Record<string, StorageScopeKind>> = {
   'halugraph.graph.minimap': 'browser',
   'halugraph.graph.snap': 'browser',
   'halugraph.graph.thumbnails': 'browser',
+  // View → Follow the agent: a way of working too
+  'halugraph.graph.follow': 'browser',
   'halugraph.preview.device': 'browser',
   'halugraph.problems.filters.v1': 'browser',
   'halugraph.terminalShell.v1': 'browser',

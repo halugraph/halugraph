@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { GRAPH_EDIT_OPS } from '../../shared/graphEdit';
 import { compilePaths, type CompileManager } from '../compiles';
 import { AgentBridge, type NewAgentEvent } from '../bridge';
 import { createAgentOps } from '../http';
@@ -317,6 +318,7 @@ describe('the tool definitions', () => {
       compileInstructions({ compileId: ID, graph: 'g', paths: compilePaths(ID), diagnostics: [], previewUrl: '/p/', previous: ID }, { dialect: 'mcp', attachments: { reference: 1, embed: 1 } }),
       messageInstructions({ text: 't' }, { dialect: 'mcp' }),
       messageInstructions({ text: 't' }, { dialect: 'mcp', manualKnowsRequests: false }),
+      messageInstructions({ text: 't' }, { dialect: 'mcp', hasGraphGuide: false, manualKnowsGraphs: false, maps: true }),
       compileRequestedInstructions({ compileId: ID, graph: 'g', replaced: [ID] }, { dialect: 'mcp' }),
       answerInstructions({ dialogId: 'd', title: 't', action: 'a' }, { dialect: 'mcp' }),
       cancelInstructions(ID, { dialect: 'mcp' }),
@@ -337,7 +339,7 @@ describe('the tool definitions', () => {
     for (const [, name, json] of calls) {
       const tool = byName.get(name);
       expect(tool, `${name} named in a text`).toBeDefined();
-      const args = JSON.parse(json) as Record<string, unknown>;
+      const args = JSON.parse(json.replace('[…]', '[]')) as Record<string, unknown>;
       // placeholders like "<why>" are strings where the schema wants strings: the shape must fit
       expect(checkArguments(tool!.inputSchema, args), `${name} ${json}`).toBeNull();
     }
@@ -571,6 +573,22 @@ describe('(agent compiles) compile_request and the session’s consumer (spec §
     await t.find((x) => x.name === 'wait_for_event')!.call({ timeout_s: 1 }, ctxWith());
     expect(bridge.turn('mcp')?.messageId).toBe(ev.id);
     expect(bridge.turn('cli')).toBeNull();
+  });
+});
+
+describe('(graphs by default) edit_graphs (spec §3.5, §6.5)', () => {
+  it('its texts fit, name every operation and stay short; it hands its arguments on as they are', async () => {
+    const def = tools.find((t) => t.name === 'edit_graphs')!;
+    const schema = def.inputSchema.properties.ops;
+    expect(Buffer.byteLength(def.description!)).toBeLessThanOrEqual(1024);
+    expect(Buffer.byteLength(schema.description!)).toBeLessThanOrEqual(1024);
+    for (const op of GRAPH_EDIT_OPS) expect(schema.description, op).toMatch(new RegExp(`\\b${op}\\b`));
+    expect(def.annotations).toMatchObject({ readOnlyHint: false });
+    const editGraphs = vi.fn(async () => ({ changes: [], diagnostics: [] }));
+    const t = halugraphTools({ ops: { editGraphs }, bridge: { tasks: () => [] } } as unknown as McpServices, { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true, consumer: 'mcp:4' });
+    const args = { ops: [{ op: 'tidy', graph: 'main' }], summary: 'x' };
+    expect((await t.find((x) => x.name === 'edit_graphs')!.call(args, ctxWith())).structuredContent).toEqual({ changes: [], diagnostics: [] });
+    expect(editGraphs).toHaveBeenCalledWith(args);
   });
 });
 

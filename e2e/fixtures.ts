@@ -12,13 +12,14 @@
  *     const state = await hlg.api.get('/api/state');        // UI-side HTTP calls
  *   });
  *
- * Pages start with the first-visit tutorial invitation dismissed (see `tutorialInvitation`).
+ * Pages start with the first-visit tutorial invitation dismissed (see `tutorialInvitation`), and the new project in the
+ * full editor (see `startView`).
  */
 import { test as base, expect } from '@playwright/test';
-import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, startProject, uiLoadProblem, type FailedRequest, type FakeAgentsOptions, type HlgProject } from './project';
+import { TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, dismissTutorialInvitation, rememberFullEditor, startProject, uiLoadProblem, type FailedRequest, type FakeAgentsOptions, type HlgProject } from './project';
 
 export type { ClientResult, FakeAgentsOptions, LaunchRecord, HlgApi, HlgProject } from './project';
-export { TUTORIAL_STORAGE_KEY, opencodeAuthPath, startProject } from './project';
+export { TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, opencodeAuthPath, startProject } from './project';
 
 export interface HlgOptions {
   /**
@@ -27,6 +28,11 @@ export interface HlgOptions {
    * the tour opt in with `test.use({ tutorialInvitation: true })`.
    */
   tutorialInvitation: boolean;
+  /**
+   * *(chat first)* The view the project opens in: `full` (default: as if it had been chosen before), or `null`: what the app
+   * decides — the chat for the new project of the fixture. `test.use({ startView: null })` for specs about the chat.
+   */
+  startView: 'full' | null;
   /**
    * *(M5)* Fake `claude` / `codex` / *(OpenCode)* `opencode` CLIs on the server's PATH for the agent launcher
    * (default null: none — the machine's real PATH). `test.use({ fakeAgents: {} })` installs all three (default
@@ -44,6 +50,7 @@ export interface HlgOptions {
 
 export const test = base.extend<HlgOptions & { hlg: HlgProject }>({
   tutorialInvitation: [false, { option: true }],
+  startView: ['full', { option: true }],
   fakeAgents: [null, { option: true }],
   serverArgs: [[], { option: true }],
   hlg: async ({ fakeAgents, serverArgs }, use, testInfo) => {
@@ -63,10 +70,11 @@ export const test = base.extend<HlgOptions & { hlg: HlgProject }>({
   // It also records the browser's failed requests: when the test failed and the page ran without the
   // app's own files (a stylesheet that never arrived: no layout, a click times out far away), the reason
   // is added as a second error (uiLoadProblem in project.ts).
-  context: async ({ context, hlg, tutorialInvitation }, use, testInfo) => {
+  context: async ({ context, hlg, tutorialInvitation, startView }, use, testInfo) => {
     if (!tutorialInvitation) {
       await context.addInitScript(dismissTutorialInvitation, { origin: new URL(hlg.url).origin, key: TUTORIAL_STORAGE_KEY });
     }
+    if (startView === 'full') await context.addInitScript(rememberFullEditor, { origin: new URL(hlg.url).origin, key: VIEW_STORAGE_KEY, root: hlg.root });
     const failed: FailedRequest[] = [];
     context.on('requestfailed', (request) => failed.push({ url: request.url(), failure: request.failure()?.errorText ?? null }));
     await use(context);

@@ -36,9 +36,10 @@ import { isTextInputTarget } from '../../commands/keybindings';
 import { IS_MAC, runCommand } from '../../commands/registry';
 import { emitUiEvent, onUiEvent, takePendingAddNode, type UiEvents } from '../../state/events';
 import { typeDefIn } from '../../state/mapRules';
+import { mayFollow, noteCanvasTouched } from '../../state/follow';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
-import { takePendingReveal, workbench } from '../../state/workbench';
+import { takePendingNodes, takePendingReveal, workbench } from '../../state/workbench';
 import {
   addNodeOfType,
   applyPositions,
@@ -59,6 +60,7 @@ import {
   newGesture,
   nudgeSelection,
   openNodeTarget,
+  openSelectedSubgraph,
   pasteInto,
   promptRenameNode,
   promptRenamePort,
@@ -72,17 +74,18 @@ import {
   type EditGesture,
   tidyGraph,
 } from './actions';
+import { goUp } from './graphPath';
 import { DRAG_THRESHOLD_PX, startsBulkGesture, type Point } from './bulkRewire';
 import { CanvasContextMenu, type MenuActions, type MenuRequest, type MenuTarget } from './ContextMenu';
 import { UNKNOWN_TYPE_COLOR, nodeColor } from './colors';
 import { createEdgeConverter, createNodeConverter, nodeIndex, type Size, type HlgFlowEdge, type HlgFlowNode } from './convert';
 import { EDGE_TYPES } from './edges/HlgEdge';
-import { GraphEditorContext, type EditorUiState, type GraphEditorContextValue } from './editorContext';
+import { GraphEditorContext, NO_NODES, type EditorUiState, type GraphEditorContextValue } from './editorContext';
 import { GhostWires } from './GhostWires';
 import { graphCanvasStyles } from './graphStyles';
 import { handleUnder, parseHandleId, parsePlusHandleId, plusDrop, portRefFromHandle } from './handles';
 import { canvasActionForEvent, keepsBrowserDefault } from './keymap';
-import { DEFAULT_NODE_SIZE, MINIMAP_RESERVE_PX, boundsOf, findFreePositionInView, firstViewport, fitViewPadding, nearestInDirection, nodeRects, shiftIntoView, snapPosition, type Rect } from './layout';
+import { DEFAULT_NODE_SIZE, MINIMAP_RESERVE_PX, boundsOf, findFreePositionInView, firstViewport, fitViewPadding, nearestInDirection, nodeRects, shiftIntoView, snapPosition, viewportShowing, type Rect } from './layout';
 import { NODE_TYPES } from './nodes';
 import { GRID, useGraphPrefs } from './prefs';
 import { QuickAdd, type QuickAddPick, type QuickAddRequest } from './QuickAdd';
@@ -106,6 +109,11 @@ const viewports = new Map<string, Viewport>();
 
 /** A contextmenu event this soon after a right button release belongs to that click (Windows order). */
 const MENU_SUPPRESS_MS = 700;
+
+/** How long nodes that changed on disk glow (graphStyles.ts `hlg-glow`). */
+const GLOW_MS = 2000;
+
+const prefersReducedMotion = () => typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Offset between consecutive pastes at the same spot. */
 const PASTE_STEP = 40;
@@ -247,6 +255,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const rightGesture = useRef<{ target: Element; cleanup: () => void } | null>(null);
   const lastRightUp = useRef(0);
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const glowTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** The node drag / comment resizes in progress (one undo step each). */
   const dragGesture = useRef<EditGesture | null>(null);
   const resizeGestures = useRef(new Map<string, EditGesture>());
@@ -657,8 +666,67 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     };
   }, [ready, graph, reveal]);
 
+  // ---- changed on disk, and nodes to show (spec §7.3) ----------------------------------
+  const rectsOf = useCallback(
+    (ids: readonly string[]): Rect[] => {
+      const byId = nodeIndex(docOf(graph) ?? { description: '', nodes: [] });
+      return ids.flatMap((id) => {
+        const n = byId.get(id);
+        return n ? [{ x: n.position?.x ?? 0, y: n.position?.y ?? 0, ...(measured.current.get(id) ?? DEFAULT_NODE_SIZE) }] : [];
+      });
+    },
+    [graph],
+  );
+  const panTo = useCallback(
+    (ids: readonly string[], opts?: { whole: boolean }) => {
+      const view = rootRef.current?.getBoundingClientRect();
+      const next = view && view.width > 0 && view.height > 0 ? viewportShowing(rectsOf(ids), view, rf.getViewport(), opts) : null;
+      if (!next) return;
+      void rf.setViewport(next, { duration: prefersReducedMotion() ? 0 : 350 });
+      viewports.set(graph, next);
+    },
+    [graph, rf, rectsOf],
+  );
+  const markChanged = useCallback(
+    (ids: readonly string[]) => {
+      ui.setState({ glow: new Set(ids) });
+      if (glowTimer.current) clearTimeout(glowTimer.current);
+      glowTimer.current = setTimeout(() => ui.setState({ glow: NO_NODES }), GLOW_MS);
+      // a frame later new nodes are measured
+      if (mayFollow()) requestAnimationFrame(() => requestAnimationFrame(() => panTo(ids)));
+    },
+    [ui, panTo],
+  );
+
+  useEffect(() => {
+    if (!ready || framing) return;
+    let raf = 0;
+    const take = () => {
+      const pending = takePendingNodes(graph);
+      if (!pending) return;
+      if (pending.follow) return markChanged(pending.nodeIds);
+      const ids = pending.nodeIds.filter((id) => docOf(graph)?.nodes.some((n) => n.id === id));
+      select(graph, ids);
+      raf = requestAnimationFrame(() => panTo(ids, { whole: true }));
+    };
+    take();
+    const offs = [
+      onUiEvent('showNodes', (e) => {
+        if (e.graph === graph) take();
+      }),
+      onUiEvent('graphReloaded', (e) => {
+        if (e.graph === graph) markChanged([...e.added, ...e.changed]);
+      }),
+    ];
+    return () => {
+      offs.forEach((off) => off());
+      cancelAnimationFrame(raf);
+    };
+  }, [ready, framing, graph, markChanged, panTo]);
+
   useEffect(
     () => () => {
+      if (glowTimer.current) clearTimeout(glowTimer.current);
       if (pulseTimer.current) clearTimeout(pulseTimer.current);
       rightGesture.current?.cleanup();
     },
@@ -829,6 +897,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   };
 
   const onPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
+    noteCanvasTouched();
     const target = e.target;
     const root = rootRef.current;
     if (!root || !(target instanceof Element) || !root.contains(target)) return;
@@ -898,6 +967,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.buttons) noteCanvasTouched(); // a long drag
     const p = pointer.current;
     if (p.client.x !== e.clientX || p.client.y !== e.clientY || !p.inside) pointer.current = { client: { x: e.clientX, y: e.clientY }, inside: true, pastes: 0 };
   };
@@ -1031,6 +1101,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const root = rootRef.current;
+    noteCanvasTouched();
     // portaled popups (quick-add, menus) bubble through React but are not inside the root
     if (!root || !(e.target instanceof Node) || !root.contains(e.target) || isTextInputTarget(e.target) || e.nativeEvent.isComposing) return;
     if (e.key === 'Escape' && bulk.cancel()) {
@@ -1089,6 +1160,12 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         break;
       case 'extract':
         void extractSelectionToSubgraph(graph);
+        break;
+      case 'openSubgraph':
+        openSelectedSubgraph(graph);
+        break;
+      case 'up':
+        goUp(graph);
         break;
       case 'fitView':
         fitView();
@@ -1178,6 +1255,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         onPointerDownCapture={onPointerDownCapture}
         onMouseDownCapture={onMouseDownCapture}
         onPointerUpCapture={onPointerUpCapture}
+        onWheelCapture={noteCanvasTouched}
         onContextMenuCapture={onContextMenuCapture}
         onDoubleClick={onDoubleClick}
         onPointerMove={onPointerMove}

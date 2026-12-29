@@ -54,6 +54,8 @@ import {
   type GitPushRequest,
   type GitRemoteInfo,
   type GitRemoteSetRequest,
+  type GraphChangeUndoRequest,
+  type GraphChangeUndoResponse,
   type GraphListResponse,
   type GraphResponse,
   type HelloRequest,
@@ -392,6 +394,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     validate: (graph?: string) => get<ValidateResponse>('/api/validate', { graph }),
     resolved: (name: string, compile?: string) => get<ResolvedResponse>('/api/resolved', { name, compile }),
     // ---- compile
+    undoGraphChanges: (ids: string[]) => post<GraphChangeUndoResponse>('/api/graph-changes/undo', { ids } satisfies GraphChangeUndoRequest),
     compile: (body: CompileRequest = {}) => post<CompileResponse>('/api/compile', body),
     listCompiles: () => get<CompileListResponse>('/api/compiles'),
     cancelCompile: (id: string) => done(post('/api/compile/cancel', { id })),

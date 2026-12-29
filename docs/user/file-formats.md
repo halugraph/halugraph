@@ -19,8 +19,8 @@ my-project/
     ui/…  audio/…  media/…  graphics/…  data/…  math/…  logic/…  time/…  text/…  midi/…  input/…
   assets/                files attached to nodes: <fingerprint>-<name> (sketches, screenshots, sounds …)
   agents/                the agent's workspace: memory.md, notes/, tmp/, compiles/; conversation/ if you store it
-  process/               how the agent works: compile.md, review.md, node-authoring.md, templates/, client.md (the
-                         client's commands) and agent-<agent>.md (each agent's notes; AGENTS.md is their index)
+  process/               how the agent works: compile.md, review.md, graphs.md, node-authoring.md, templates/, client.md
+                         (the client's commands) and agent-<agent>.md (each agent's notes; AGENTS.md is their index)
   tools/                 the agent's way to halugraph: its MCP server and command-line client (cmd/; halugraph-client.cmd
                          for Windows) and their documentation (doc/)
   util/                  files of the running server (socket, instance.json) — not in git

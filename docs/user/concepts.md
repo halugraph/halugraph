@@ -50,7 +50,8 @@ nothing in it can break your app. The Explorer shows it with a map icon.
   your app never contain each other.
 
 The buttons for new graphs do not make maps. To make one by hand, create a graph, open its **Source** view and write
-`kind: map` as the first line. A new project starts without a map.
+`kind: map` as the first line. A new project starts without a map: the agent makes `maps/main` when you tell it a first idea,
+or when you ask for a map ([when it does](agent.md#it-draws-while-you-talk)).
 
 ## Nodes
 

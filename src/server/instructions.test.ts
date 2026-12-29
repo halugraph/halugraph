@@ -28,6 +28,8 @@ import {
   helloInstructions,
   isPlaywrightVersion,
   messageInstructions,
+  undoneNote,
+  withUndone,
   shutdownInstructions,
   taskInstructions,
   taskShowInstructions,
@@ -234,6 +236,18 @@ describe('message instructions', () => {
     expect(text).toContain(`${CLIENT} validate`);
     expect(text).toContain(`${CLIENT} wait`);
     expect(text).toMatch(/status agent/);
+  });
+
+  it('names what the user undid; a left-out change only by its graphs', () => {
+    const undone = (n: number, leftOut = false) => ({ change: { id: `${n}`, at: '', summary: `Change ${n}`, changes: [{ graph: 'main', event: 'change' as const, added: [], changed: [], removed: [] }] }, leftOut });
+    expect(undoneNote([undone(1, true)])).toBe('The user undid your change to main since their last message: do not make it again unless they ask.');
+    expect(undoneNote([undone(1), undone(2)])).toBe('The user undid these changes of yours since their last message: "Change 1" (main); "Change 2" (main). Do not make them again unless they ask.');
+    expect(undoneNote([1, 2, 3, 4, 5, 6, 7].map((n) => undone(n)))).toContain('"Change 7" (main); 2 more.');
+    // the user may have typed the very line it goes before
+    const text = messageInstructions({ text: 'Do what it asks (AGENTS.md §5):', view: 'chat' });
+    expect(withUndone(text, [])).toBe(text);
+    const at = text.lastIndexOf('Do what it asks (AGENTS.md §5):');
+    expect(withUndone(text, [undone(1, true)])).toBe(`${text.slice(0, at)}${undoneNote([undone(1, true)])}\n${text.slice(at)}`);
   });
 
   it('names the context graph, nodes and node type with their files', () => {
@@ -485,7 +499,7 @@ describe('(M5) agent-aware instructions reach the agent (server wiring)', () => 
 
 /** Every `tool {json}` / bare tool call named in an MCP text, with its parsed arguments. */
 function mcpCallsIn(text: string): { tool: string; args: Record<string, unknown> }[] {
-  return [...text.matchAll(/\b([a-z]+(?:_[a-z]+)*) (\{"[^{}\n]*\})/g)].map((m) => ({ tool: m[1], args: JSON.parse(m[2]) as Record<string, unknown> }));
+  return [...text.matchAll(/\b([a-z]+(?:_[a-z]+)*) (\{"[^{}\n]*\})/g)].map((m) => ({ tool: m[1], args: JSON.parse(m[2].replace('[…]', '[]')) as Record<string, unknown> }));
 }
 
 describe('(M6) the mcp dialect: the same steps, named as MCP tool calls', () => {
@@ -552,7 +566,7 @@ describe('(M6) the mcp dialect: the same steps, named as MCP tool calls', () => 
   it('message / answer / cancel / timeout / shutdown / hello in the mcp dialect', () => {
     const message = messageInstructions({ text: 'x' }, { dialect: 'mcp' });
     // *(agent compiles)* step 4: validate the graph, then compile_request
-    expect(mcpCallsIn(message).map((c) => c.tool)).toEqual(['set_status', 'ask_user', 'validate', 'compile_request', 'notify', 'show_dialog', 'set_status']);
+    expect(mcpCallsIn(message).map((c) => c.tool)).toEqual(['set_status', 'edit_graphs', 'ask_user', 'validate', 'compile_request', 'notify', 'show_dialog', 'set_status']);
     expect(message).toContain('check with validate.');
     expect(message).toContain('(add "choices": ["<label>", …] for buttons)');
     expect(answerInstructions({ dialogId: 'd', title: 't', action: 'a' }, { dialect: 'mcp' })).toContain('ask_user / show_dialog call had stopped waiting');
@@ -608,7 +622,7 @@ const UPDATE_LINE_PREFIXES = ['   Keep the artist posted (', '   Also post an up
  */
 const GUIDELINE_LINE_PREFIXES = ['   Big or heavy work (', '   Split by subgraph first (', '   Each subagent gets ', '   Test light: '];
 /** *(background tasks, spec §6.6)* The hand-over line of the compile and of the message text (only with `tasks: true`). */
-const HAND_OVER_LINE_PREFIXES = ['Can you start an agent that runs in the background (', '   Work of more than about two minutes, when you can start an agent '];
+const HAND_OVER_LINE_PREFIXES = ['Can you start an agent that runs in the background (', '   Work of more than about two minutes'];
 function withoutUpdateLines(text: string): string {
   return text
     .split('\n')
@@ -1289,6 +1303,7 @@ describe('(agent compiles) the message text gains step 4; the answer to a reques
     problems: '4. halugraph generated this message (Problems › Ask agent to fix); the user did not type it, so do not request a compile — when you are done, they can press Compile (F5).',
     review: '4. halugraph generated this message (Inspector › Ask the agent (a review)); the user did not type it, so do not request a compile — when you are done, they can press Compile (F5).',
   };
+  const SAY_DREW = ' If you changed graphs, say in a sentence or two what you drew.';
   const SAY_REQUESTED = ' If you requested a compile, say so with its id — halugraph has already shown the user the request.';
   const reply = (dialect: 'cli' | 'mcp') =>
     dialect === 'mcp'
@@ -1301,7 +1316,7 @@ describe('(agent compiles) the message text gains step 4; the answer to a reques
   it('a typed message, a client that can request (the default; MCP: always): the capability, the reply says the id, Ready + wait is step 6', () => {
     for (const dialect of ['cli', 'mcp'] as const) {
       for (const opts of [{ dialect }, { dialect, clientCanRequest: true, manualKnowsRequests: true }]) {
-        expect(tail(messageInstructions({ text: 'make the title pink and compile' }, opts)), dialect).toEqual([STEP4[dialect], reply(dialect) + SAY_REQUESTED, last(dialect)]);
+        expect(tail(messageInstructions({ text: 'make the title pink and compile' }, opts)), dialect).toEqual([STEP4[dialect], reply(dialect) + SAY_REQUESTED + SAY_DREW, last(dialect)]);
       }
     }
     // MCP agents get the tool from the server: an old client file changes nothing for them
@@ -1310,14 +1325,14 @@ describe('(agent compiles) the message text gains step 4; the answer to a reques
 
   it('a project whose AGENTS.md predates compile requests: the capability plus one factual sentence (both dialects)', () => {
     for (const dialect of ['cli', 'mcp'] as const) {
-      expect(tail(messageInstructions({ text: 'x' }, { dialect, manualKnowsRequests: false })), dialect).toEqual([STEP4[dialect] + OLD_MANUAL, reply(dialect) + SAY_REQUESTED, last(dialect)]);
+      expect(tail(messageInstructions({ text: 'x' }, { dialect, manualKnowsRequests: false })), dialect).toEqual([STEP4[dialect] + OLD_MANUAL, reply(dialect) + SAY_REQUESTED + SAY_DREW, last(dialect)]);
     }
   });
 
   it('a command-line project whose client predates compile requests: press F5, no doomed call (also with an old manual)', () => {
     for (const manualKnowsRequests of [true, false]) {
       const text = messageInstructions({ text: 'x' }, { clientCanRequest: false, manualKnowsRequests });
-      expect(tail(text)).toEqual([OLD_CLIENT, reply('cli'), last('cli')]);
+      expect(tail(text)).toEqual([OLD_CLIENT, reply('cli') + SAY_DREW, last('cli')]);
       expect(text).not.toContain(`${CLIENT} compile request`);
     }
   });
@@ -1361,7 +1376,7 @@ describe('(agent compiles) the message text gains step 4; the answer to a reques
   it('the answer, cancel, timeout and shutdown texts and the MCP server instructions are byte for byte what they were (pinned digests)', () => {
     const texts: Record<string, string> = {};
     for (const dialect of ['cli', 'mcp'] as const) {
-      texts[`${dialect} answer ask`] = answerInstructions({ dialogId: 'dlg-1', title: 'Which pink? ✨', action: 'Hot', text: 'like a flamingo' }, { dialect });
+      texts[`${dialect} answer ask`] = answerInstructions({ dialogId: 'dlg-1', title: 'Which pink? ✨', action: 'Hot', text: 'like a flamingo', keep: false }, { dialect });
       texts[`${dialect} answer say`] = answerInstructions({ dialogId: 'dlg-2', title: 'What I changed', action: 'OK', kind: 'say' }, { dialect });
       texts[`${dialect} cancel`] = cancelInstructions('20261003-142501', { dialect });
       for (const name of ['Claude Code', 'Codex', 'OpenCode', undefined]) texts[`${dialect} timeout ${name}`] = timeoutInstructions(name, { dialect });
@@ -1448,7 +1463,7 @@ describe('(background tasks) the texts of spec §6.6, in both dialects', () => {
       const message = messageInstructions({ text: 'x' }, { dialect, tasks: true }).split('\n');
       const m = message.findIndex((l) => l.startsWith('2. ')) + 1;
       expect(message[m]).toBe(
-        `   Work of more than about two minutes, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): ${w.startWork}, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`,
+        `   Work of more than about two minutes other than drawing the graphs, which you do yourself, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): ${w.startWork}, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`,
       );
       expect(message.filter((_, i) => i !== m)).toEqual(plain);
     }
@@ -1480,7 +1495,7 @@ describe('(background tasks) the texts of spec §6.6, in both dialects', () => {
         `Report with ${w.update} — one plain line per step, before a command that may take a minute or more, and at least every 10 tool calls.`,
         `A decision only the user can make: ${w.blocked}, then end your turn. Someone goes on from your files.`,
         'A call refused because the task or the compile was cancelled: stop at once and end your turn.',
-        `Write only the files you were given. When you are finished: ${w.end(T, 'done')} (or "failed", with the reason), then end your turn.`,
+        `Write only the files you were given. Do not change graphs unless your prompt names them. When you are finished: ${w.end(T, 'done')} (or "failed", with the reason), then end your turn.`,
       ];
       expect(taskShowInstructions(task(), { dialect })).toBe([head, ...rest].join('\n'));
       expect(taskShowInstructions(task({ state: 'blocked', text: 'Hall or plate?' }), { dialect })).toBe([`${head} Its last report (blocked): Hall or plate?`, ...rest].join('\n'));
@@ -1617,17 +1632,18 @@ describe("(chat first) view: 'chat' in the message text (spec §6.2)", () => {
     'In the simple view a message that says what to make, or what to change in the app, asks for a build: request one when the graph is ready. Do not request one for a question, while you still plan with the user, or when they say not yet. For this message that replaces "only when asked" in AGENTS.md; if the user wrote there that you never request compiles, that holds.';
   const CONTEXTS = [{}, { tasks: true }, { manualKnowsRequests: false }, { clientCanRequest: false }, { clientCanRequest: false, manualKnowsRequests: false }];
 
-  it('adds the paragraph, ends steps 2 and 3 with a sentence, says when to build in step 4; every other word stays', () => {
+  it('adds the paragraph, ends step 3 (left out: step 2 too) with a sentence, says when to build in step 4, asks for no report of the drawing; every other word stays', () => {
     for (const dialect of DIALECTS) {
-      for (const facts of CONTEXTS) {
+      for (const [facts, left] of CONTEXTS.flatMap((c) => [[c, {}], [c, { keep: false as const }]] as const)) {
         const ctx = { dialect, ...facts };
-        const label = JSON.stringify(ctx);
-        const plain = messageInstructions({ text: 'a metronome ✨\nwith a big button' }, ctx).split('\n');
-        const chat = messageInstructions({ text: 'a metronome ✨\nwith a big button', view: 'chat' }, ctx).split('\n');
+        const label = JSON.stringify([ctx, left]);
+        const plain = messageInstructions({ text: 'a metronome ✨\nwith a big button', ...left }, ctx).split('\n');
+        const chat = messageInstructions({ text: 'a metronome ✨\nwith a big button', view: 'chat', ...left }, ctx).split('\n');
         const at = plain.indexOf('Do what it asks (AGENTS.md §5):');
         const oldClient = dialect === 'cli' && 'clientCanRequest' in facts;
         const expected = plain.map((l) => {
-          if (l.startsWith('2. ')) return l + GRAPH_CHANGES;
+          if (l.startsWith('2. ')) return 'keep' in left ? l + GRAPH_CHANGES : l;
+          if (l.startsWith('5. ')) return l.replace(' If you changed graphs, say in a sentence or two what you drew.', '');
           if (l.startsWith('3. ')) return l + FEW_QUESTIONS;
           if (l.startsWith('4. ')) {
             const [from, to] = oldClient ? ['press Compile (F5)', 'press Compile at the top of the window'] : [TODAY_WHEN, CHAT_WHEN];
@@ -1656,16 +1672,17 @@ describe("(chat first) view: 'chat' in the message text (spec §6.2)", () => {
     expect(messageInstructions({ text: 'x', view: 'chat' }, { dialect: 'mcp', tasks: true })).not.toContain(CLIENT);
   });
 
-  it('without a view every message text is byte for byte what it was (digests taken before)', () => {
+  it('a generated or left-out message without a view is byte for byte what it was before graphs by default (digests taken before)', () => {
+    const keep = false;
     const text = 'louder ✨\nplease, and compile';
     const context = { graph: 'main', nodes: ['a'], nodeType: 'audio/dac' };
     const files = { graph: 'graphs/main.yml', nodeType: 'nodes/audio/dac.yaml' };
     const texts: Record<string, string> = {};
     for (const dialect of DIALECTS) {
-      texts[`${dialect} typed`] = messageInstructions({ text }, { dialect });
-      texts[`${dialect} typed, tasks`] = messageInstructions({ text, context }, { dialect, files, tasks: true });
-      texts[`${dialect} old manual`] = messageInstructions({ text }, { dialect, manualKnowsRequests: false });
-      texts[`${dialect} old client`] = messageInstructions({ text }, { dialect, clientCanRequest: false });
+      texts[`${dialect} typed`] = messageInstructions({ text, keep }, { dialect, maps: true });
+      texts[`${dialect} typed, tasks`] = messageInstructions({ text, context, keep }, { dialect, files, tasks: true });
+      texts[`${dialect} old manual`] = messageInstructions({ text, keep }, { dialect, manualKnowsRequests: false });
+      texts[`${dialect} old client`] = messageInstructions({ text, keep }, { dialect, clientCanRequest: false });
       for (const origin of ['problems', 'review'] as const) texts[`${dialect} ${origin}`] = messageInstructions({ text, origin }, { dialect, tasks: true });
     }
     expect(Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]))).toEqual({
@@ -1682,6 +1699,103 @@ describe("(chat first) view: 'chat' in the message text (spec §6.2)", () => {
       'mcp problems': 'ebf7dea8a6fa7928203c689e2ebfb100056ac119faf0088ab534101946acfd38',
       'mcp review': 'e0268cd8c6e77b0683256e60c840a2a4c0591efd5ef81294d370189b60ab35ce',
     });
+  });
+});
+
+describe('(graphs by default) the texts that make the agent draw (spec §6.2)', () => {
+  const DIALECTS = ['cli', 'mcp'] as const;
+  const W = {
+    cli: { edit: `${CLIENT} edit --file agents/tmp/edit.json`, read: `${CLIENT} graph <name>`, validate: `${CLIENT} validate` },
+    mcp: { edit: 'edit_graphs {"summary":"<what changed>","ops":[…]}', read: 'get_graph {"name":"<name>"}', validate: 'validate' },
+  };
+  const MAPS = 'An idea, a decision or an open question → the map graph "maps/main" (create it with "kind":"map"; "idea" nodes; never compiled).';
+  const NO_MAPS = 'An idea or an open question → keep it in your reply; draw a map only when the user asks for one.';
+  const NOTHING = 'Only a question or small talk, or the user wants the graphs left alone → change nothing.';
+  const ASK_BEFORE = "Ask before you remove, rebuild, split or tidy anything you did not add in this conversation (not for a new project's seeded comment).";
+  const types = (d: 'cli' | 'mcp') => `Node types: edit nodes/<name>.yaml only when asked, then check with ${W[d].validate}.`;
+  const short = (d: 'cli' | 'mcp', map: string) =>
+    `2. Work in graphs by default (AGENTS.md §5, process/graphs.md): put what the user wants into the graphs with ${W[d].edit}, without being told to and without asking first. ${map} ${NOTHING} ${ASK_BEFORE} ${types(d)}`;
+  const long = (d: 'cli' | 'mcp', map: string, how: string) =>
+    `2. Work in graphs by default: put what the user wants into the graphs without being told to and without asking first. What the app should be or do → the program graphs: the main graph, and a subgraph for each part that has a name of its own and about 4 nodes or more. ${map} ${NOTHING} ${OWN_RULE} ${how} Draw only what the user said or clearly meant, and keep their ids, words and layout. ${ASK_BEFORE} ${types(d)}`;
+  const withEdit = (d: 'cli' | 'mcp') =>
+    `Read the graph first (${W[d].read}), then change it with ${W[d].edit}: halugraph writes both ends of every wire, places new nodes and checks the result; if one operation fails, nothing is written.`;
+  const BY_HAND = `Read the graph first, then edit graphs/<name>.yml directly: every wire is listed on both ends, and a new subgraph is its own file plus a "subgraph" node whose ports have the names of its graph-input and graph-output nodes. A map has "kind: map" as its first line; an "idea" node and a "subgraph" node in it have the input "from" and the output "to". Check with ${CLIENT} validate.`;
+  const OLD_MANUAL = " This project's AGENTS.md was written before this: this step replaces halugraph's own sentences in its §5 and §7 that graphs change only when a message asks.";
+  const OWN_RULE = 'If the user wrote in AGENTS.md or agents/memory.md that graphs change only when they ask, that holds; if they say so now, note it in agents/memory.md.';
+  const step2 = (ctx: Parameters<typeof messageInstructions>[1], e: object = {}) => messageInstructions({ text: 'an echo', ...e }, ctx).split('\n').filter((l) => l.startsWith('2. '));
+
+  it('step 2: short with the new rules in the project, long without them, YAML by hand for an old client; maps only where the conversation is stored', () => {
+    for (const dialect of DIALECTS) {
+      for (const [maps, map] of [[true, MAPS], [false, NO_MAPS]] as const) {
+        const at = (facts: object) => step2({ dialect, maps, ...facts });
+        expect(at({})).toEqual([short(dialect, map)]);
+        expect(at({ hasGraphGuide: true, manualKnowsGraphs: true, clientCanEdit: true })).toEqual([short(dialect, map)]);
+        // AGENTS.md names the guide, but the file is gone; or there is no AGENTS.md: no claim about an old one
+        expect(at({ hasGraphGuide: false })).toEqual([long(dialect, map, withEdit(dialect))]);
+        expect(at({ hasGraphGuide: false, manualKnowsGraphs: false })).toEqual([long(dialect, map, withEdit(dialect)) + OLD_MANUAL]);
+        // an old client: over MCP the tool is there all the same
+        for (const guide of [true, false]) {
+          const [line] = at({ clientCanEdit: false, hasGraphGuide: guide });
+          expect(line).toBe(dialect === 'cli' ? long('cli', map, BY_HAND) : guide ? short('mcp', map) : long('mcp', map, withEdit('mcp')));
+        }
+      }
+      expect(step2({ dialect })).toEqual([short(dialect, NO_MAPS)]);
+      expect(step2({ dialect, maps: true }, { view: 'chat' })).toEqual([short(dialect, MAPS)]);
+    }
+  });
+
+  it('a left-out message in a project with the new rules: only what it asks for, and not in its words; the chat sentence stays last', () => {
+    const left = (d: 'cli' | 'mcp', how: string) =>
+      `2. The user left this message out of the stored conversation. This replaces "work in graphs by default" (AGENTS.md §5): change graphs only if it asks for that, ${how}, and do not quote it in node texts, names or the summary. Node types: edit nodes/<name>.yaml only when asked. Then check with ${W[d].validate}.`;
+    const chat = ' Saying what to make, or what to change in the app, asks for the graph changes that needs.';
+    for (const dialect of DIALECTS) {
+      const facts = { dialect, manualKnowsGraphs: true };
+      expect(step2(facts, { keep: false })).toEqual([left(dialect, `with ${W[dialect].edit}`)]);
+      expect(step2(facts, { keep: false, view: 'chat' })).toEqual([left(dialect, `with ${W[dialect].edit}`) + chat]);
+      expect(step2({ ...facts, clientCanEdit: false }, { keep: false })).toEqual([left(dialect, dialect === 'mcp' ? `with ${W.mcp.edit}` : 'in graphs/<name>.yml, every wire on both ends')]);
+      expect(step2({ ...facts, manualKnowsGraphs: false }, { keep: false })).toEqual(step2({ dialect }, { keep: false }));
+    }
+    const spec = fs.readFileSync(path.join(__dirname, '../../docs/spec.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(spec).toContain(left('cli', 'with <edit>').replace(W.cli.validate, '<validate>'));
+  });
+
+  it('stays short: under 900 bytes with the rules in the project, under 2100 without', () => {
+    for (const dialect of DIALECTS) {
+      for (const maps of [true, false]) {
+        expect(Buffer.byteLength(step2({ dialect, maps })[0])).toBeLessThan(900);
+        for (const clientCanEdit of [true, false]) expect(Buffer.byteLength(step2({ dialect, maps, clientCanEdit, hasGraphGuide: false, manualKnowsGraphs: false })[0])).toBeLessThan(2100);
+      }
+    }
+  });
+
+  it('an answer to a question goes into the graphs too; not one that was left out, not a message that was read', () => {
+    const LINE = 'If the answer says what the app should be or do, put it into the graphs as for a message.';
+    for (const dialect of DIALECTS) {
+      const e = { dialogId: 'd', title: 'Which echo?', action: 'Tape' };
+      const without = answerInstructions({ ...e, keep: false }, { dialect });
+      expect(without).not.toContain('graphs');
+      expect(answerInstructions(e, { dialect }).split('\n')[1]).toBe(`${without.split('\n')[1]} ${LINE}`);
+      expect(answerInstructions(e, { dialect }).replace(` ${LINE}`, '')).toBe(without);
+      expect(answerInstructions({ ...e, kind: 'say' }, { dialect })).not.toContain(LINE);
+    }
+  });
+
+  it('hello says it only to a project whose AGENTS.md is older, after the line about the conversation', () => {
+    const project: ProjectInfo = { root: '/r', hlg: { halugraph: '0.1.0', name: 'P', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
+    const LINE = 'What the user wants goes into the graphs by default, also when they tell you in this terminal: draw it without being told to. This replaces halugraph\'s own sentences in AGENTS.md §5 and §7 that graphs change only when a message asks. If the user wrote there or in agents/memory.md that graphs change only when they ask, that holds.';
+    for (const dialect of DIALECTS) {
+      const p = { project, pendingEvents: 0, dialect, conversation: true };
+      const plain = helloInstructions(p);
+      expect(helloInstructions({ ...p, manualKnowsGraphs: true })).toBe(plain);
+      const lines = helloInstructions({ ...p, manualKnowsGraphs: false }).split('\n');
+      expect(lines.indexOf(LINE)).toBe(lines.indexOf(HELLO_CONVERSATION_LINE) + 1);
+      expect(lines.filter((l) => l !== LINE).join('\n')).toBe(plain);
+    }
+  });
+
+  it('the spec has the sentences word for word', () => {
+    const spec = fs.readFileSync(path.join(__dirname, '../../docs/spec.md'), 'utf8').replace(/\n> ?|\s+/g, ' ');
+    for (const text of [MAPS, NO_MAPS, NOTHING, ASK_BEFORE, OWN_RULE, OLD_MANUAL.trim(), BY_HAND.replace(`${CLIENT} validate`, '<validate>'), 'If you changed graphs, say in a sentence or two what you drew.', 'If the answer says what the app should be or do, put it into the graphs as for a message.', 'Do not change graphs unless your prompt names them.']) expect(spec).toContain(text);
   });
 });
 

@@ -35,6 +35,9 @@
  * with `list_events` and the dialog waits (who read a left-out message or answer); a left-out answer handed to a blocked
  * call has no event text, so its result says so in `hint`. No tool reads, chooses or deletes what is stored.
  *
+ * *(graphs by default, spec §3.5)* `edit_graphs {ops, summary?}` calls `AgentOps.editGraphs`. The schema only says that each
+ * operation is an object: `applyGraphEdit` checks the rest and names the operation that is wrong.
+ *
  * `get_attachment {file, compile_id?}`: `file` is an attachment's `file` (`assets/<hash16>-<name>`, or just
  * the name); anything that is not a content-address path (`isAssetPath`) is refused without touching the
  * disk. Only regular files listed by an AssetIndex (the project's `assets/`, or the compile snapshot's
@@ -850,6 +853,29 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         const graph = await store.readGraph(name);
         if (!graph) throw await store.unknownGraph(name, 404);
         return { ...graph };
+      },
+    }),
+    tool({
+      name: 'edit_graphs',
+      title: 'Change graphs',
+      description:
+        'Changes graphs: a batch of operations, applied in order, all or nothing. halugraph adds the ports of a node\'s type, writes both ends of every wire, keeps subgraph nodes in step with the graph they call, places new nodes and checks the result. When an operation fails nothing is written and the error names it. Read the graph first (get_graph). A part of its own goes into a subgraph: create_graph and its nodes, then in the caller a node of type "subgraph" with "graph". Example: {"summary":"Added a volume knob","ops":[{"op":"add_node","graph":"main","node":{"id":"volume","type":"ui/knob","action":"Volume, 0 to 100 %"}},{"op":"connect","graph":"main","from":"volume.value","to":"vca.gain"}]}',
+      inputSchema: input(
+        {
+          ops: {
+            type: 'array',
+            items: { type: 'object' },
+            description:
+              'Each is {op, graph, …}. create_graph: description?, kind? ("map"). set_graph: description. rename_graph: to. delete_graph. add_node: node {id?, type, action?, label?, graph? (what a subgraph calls), inputs? and outputs? (extra ports [{name, description?}]), function?, approach?, deliverables?, preconditions?, status?, became?, position?}. set_node: id, set (the same fields without id, type and ports; null removes one). set_type: id, type. rename_node: id, to. remove_node: id. set_port: id, side (input or output), port, name?, description?. remove_port: id, side, port. connect, disconnect: from "node.output", to "node.input". order: to (an input), from (its wires in the new order). extract: nodes (ids), to (the new graph). tidy.',
+          },
+          summary: str('One line the user reads: what this changes for them.'),
+        },
+        ['ops'],
+      ),
+      outputSchema: output({ changes: ARR, diagnostics: ARR, note: STR }, ['changes', 'diagnostics']),
+      annotations: WRITE,
+      async run(args) {
+        return { ...(await ops.editGraphs(args)) } as unknown as JsonObject;
       },
     }),
     tool({

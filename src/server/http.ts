@@ -55,6 +55,11 @@
  * the halugraph window), takes `origin` (`problems` / `review`) into the event, and writes the `message` text for the
  * project's own client and AGENTS.md (projectManual.ts). *(chat first)* `view: 'chat'` goes into the event and its text.
  *
+ * *(graphs by default, spec §3.5)* `AgentOps.editGraphs({ops, summary?})` is behind `POST /api/graphs/edit` and the MCP tool
+ * `edit_graphs`: `ProjectStore.editGraphs`, then one log line for the user (graphEditLog.ts). `POST /api/graph-changes/undo`
+ * takes changes back (`ProjectStore.undoGraphChanges`), for the user only (`isUserRequest`), and logs like an edit; the next
+ * message the agent gets tells it (bridge.ts), and so does the answer to its next edit, also a refusal.
+ *
  * *(background tasks, spec §6.6)* `AgentOps.taskStart` / `taskUpdate` / `taskShow` / `taskCancel` join the bridge's tasks
  * with the compiles: starting a compile task starts its compile and unties the lead from it; a running update sets the
  * compile's progress; `compileDone` and the user's cancel of the compile end the task as their last step, so a compile
@@ -96,6 +101,8 @@ import {
   type DiagnosticsClearResponse,
   type DialogListResponse,
   type DialogRequest,
+  type GraphChangeUndoResponse,
+  type GraphEditResponse,
   type HelloResponse,
   type LogResponse,
   type PutGraphResponse,
@@ -112,6 +119,7 @@ import {
 import { CONVERSATION_DIR, CONVERSATION_LIMITS, type ConversationEntry } from '../shared/conversation';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
+import { NO_AGENT_TITLE } from '../shared/types';
 import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, DialogEntry, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, MessageView, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
@@ -122,15 +130,16 @@ import { type CompileManager, type CompilePreparation, type CompileRequestResult
 import type { ConversationStore } from './conversation';
 import type { Git } from './git';
 import { GitRemoteService, gitRouter } from './gitRoutes';
+import { MAX_EDIT_SUMMARY, graphEditLogText } from './graphEditLog';
 import { htmlPage, injectMeta } from './html';
 import { dependencyReport } from './desktop/deps';
 import { installInfo } from './desktop/install';
-import { LEFT_OUT_NOTE, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
+import { LEFT_OUT_NOTE, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, undoneNote, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
 import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
 import { projectAgentFacts } from './projectManual';
 import { BODY_LIMIT_BYTES, isTcpRequest, isUnixSocketRequest, isUserRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
-import { HeadTracker, buildServerState } from './state';
+import { HeadTracker, UncommittedTracker, buildServerState } from './state';
 import { isCanonicalRequest } from './staticGuard';
 import { StaleSaveError, type ProjectStore } from './store';
 import { isOpenTask, taskCancelledError, taskEndedError } from './tasks';
@@ -162,6 +171,8 @@ export interface AppContext {
   onShutdown: () => void;
   /** Short HEAD cache (created from `git` when omitted). */
   head?: HeadTracker;
+  /** *(graphs by default, spec §5.5)* Shared like `head` (tests omit it → own instance). */
+  uncommitted?: UncommittedTracker;
   /** Host / Origin rules; defaults: host 127.0.0.1, port unknown (any port of an allowed host). */
   security?: Partial<SecurityOptions>;
   /** Per-file attachment upload limit in bytes (default 50 MB; `--max-attachment-mb`). */
@@ -287,6 +298,11 @@ export interface AgentOps {
   resolvedGraph(name: string, compile?: string): Promise<ResolvedGraph>;
   /** Agent diagnostics (port names resolved to indexes from the graphs on disk). */
   reportDiagnostics(inputs: unknown): Promise<Diagnostic[]>;
+  /**
+   * *(graphs by default, spec §3.5, §5.4)* Apply `{ops, summary?}` to the graphs, all or nothing, and tell the user in one
+   * log line. A batch that changes nothing is not logged.
+   */
+  editGraphs(input: unknown): Promise<GraphEditResponse>;
 }
 
 /** *(agent compiles)* Options of `AgentOps.requestCompile`. */
@@ -539,6 +555,7 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
         agentName: bridge.presence().name,
         dialect: transport === 'mcp' ? 'mcp' : 'cli',
         conversation: conversation.length > 0,
+        manualKnowsGraphs: projectAgentFacts(ctx.root).manualKnowsGraphs,
       });
       return { project, instructions, pendingEvents: bridge.pendingEvents, ...(conversation.length ? { conversation } : {}) };
     },
@@ -570,7 +587,7 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
           bridge.notify({
             source: 'server',
             level: 'warning',
-            title: 'No agent connected',
+            title: NO_AGENT_TITLE,
             message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: ${startAgentCommand(userShell(), ctx.root)} — then say "${AGENT_PROMPT}"`,
           });
         }
@@ -675,6 +692,25 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
     async reportDiagnostics(inputs) {
       await resolvePortIndexes(store, inputs);
       return bridge.addDiagnostics(inputs as DiagnosticInput[], 'agent');
+    },
+    async editGraphs(input) {
+      const hint = 'Send {"ops": [{"op": "…", "graph": "…", …}], "summary": "one line for the user"}.';
+      if (!isPlainObject(input)) throw new StoreError(400, 'expected an object with "ops"', hint);
+      const unknown = Object.keys(input).find((key) => key !== 'ops' && key !== 'summary');
+      if (unknown !== undefined) throw new StoreError(400, `unknown field ${JSON.stringify(unknown)}`, hint);
+      const { ops: batch, summary } = input;
+      if (summary !== undefined && summary !== null && typeof summary !== 'string') throw new StoreError(400, '"summary" must be a string', hint);
+      const undone = store.graphChanges.takeUndone('edit');
+      const note = undone.length ? undoneNote(undone) : undefined;
+      try {
+        const { change, ...result } = await store.editGraphs(batch, { summary: shortLine(summary ?? '', MAX_EDIT_SUMMARY), about: () => bridge.changeContext() });
+        if (change) bridge.log({ source: 'server', text: graphEditLogText(change.summary, change.changes), changeId: change.id });
+        return { ...result, ...(note ? { note } : {}) };
+      } catch (err) {
+        // the hint alone would send the agent to make again what the user took back
+        if (note && err instanceof StoreError) throw new StoreError(err.status, err.message, [note, err.hint].filter(Boolean).join(' '), err.code);
+        throw err;
+      }
     },
   };
 }
@@ -823,6 +859,7 @@ export function createApp(ctx: AppContext): Express {
 function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   const { store, git, compiles, bridge } = ctx;
   const ops = ctx.ops ?? createAgentOps(ctx);
+  const uncommitted = ctx.uncommitted ?? new UncommittedTracker(git);
   const api = express.Router();
 
   // ---- project & files ------------------------------------------------------
@@ -840,8 +877,8 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   });
 
   api.get('/state', async (_req, res) => {
-    const [info] = await Promise.all([freshInfo(), head.refresh(), store.assets.list()]);
-    const state = buildServerState({ info, bridge, compiles, head: head.get(), assets: store.assets.current(), conversation: ctx.conversation?.state() });
+    const [info] = await Promise.all([freshInfo(), head.refresh(), uncommitted.refresh(), store.assets.list()]);
+    const state = buildServerState({ info, bridge, compiles, head: head.get(), assets: store.assets.current(), conversation: ctx.conversation?.state(), graphChanges: store.graphChanges.list(), uncommitted: uncommitted.get() });
     if (ctx.terminals) state.terminals = ctx.terminals.access.manager.list();
     res.json(state);
   });
@@ -890,6 +927,19 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     res.json({ deleted } satisfies DeleteEntityResponse);
   });
 
+  // *(graphs by default, spec §3.5)* the agent's graph operations
+  api.post('/graphs/edit', async (req, res) => {
+    res.json(await ops.editGraphs(req.body));
+  });
+
+  // *(graphs by default, spec §5.5)* undo is the user's: an agent takes its change back with another edit
+  api.post('/graph-changes/undo', async (req, res) => {
+    if (!isUserRequest(req)) throw new StoreError(403, 'only the user undoes graph changes, in the halugraph window', 'To take a change of yours back, edit the graphs again.');
+    const change = await store.undoGraphChanges(bodyOf(req).ids);
+    bridge.log({ source: 'server', text: graphEditLogText(change.summary, change.changes), changeId: change.id });
+    res.json({ change } satisfies GraphChangeUndoResponse);
+  });
+
   api.get('/node', async (req, res) => {
     const name = requiredQuery(req, 'name', NAME_HINT.node);
     const node = await store.readNode(name);
@@ -923,7 +973,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     // *(tracked prompts, spec §6.7)* the messages sent so far go into this commit, the ones sent during it wait
     const { conversation } = ctx;
     const result = await store.save(body as SaveRequest, git, conversation ? { duringCommit: (commit) => conversation.duringCommit(commit) } : {});
-    await head.refresh();
+    await Promise.all([head.refresh(), uncommitted.refresh()]);
     res.json(result);
   });
 
@@ -1073,10 +1123,11 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const files: { graph?: string; nodeType?: string } = {};
     if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
     if (context?.nodeType && isValidEntityName(context.nodeType)) files.nodeType = entityFile(ctx.root, 'node', context.nodeType).rel;
-    // *(agent compiles)* step 4 of the text follows the project's own client and AGENTS.md (projectManual.ts)
+    // steps 2 and 4 of the text follow the project's own client and manual (projectManual.ts); *(graphs by default)* maps
+    // quote the conversation in a file that is committed, so the agent draws them by itself only where it is stored
     const facts = projectAgentFacts(ctx.root);
-    const textCtx = { files, root: ctx.root, url: ctx.info().url, clientCanRequest: facts.clientCanRequest, manualKnowsRequests: facts.manualKnowsRequests, tasks: facts.clientHasTasks };
-    const e = { text, context, origin, view };
+    const textCtx = { files, root: ctx.root, url: ctx.info().url, ...facts, maps: choice === 'on', tasks: facts.clientHasTasks };
+    const e = { text, context, origin, view, keep };
     const event = bridge.enqueue(
       {
         type: 'message',
@@ -1216,7 +1267,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     res.set('Cache-Control', 'no-store').json(body);
   });
 
-  api.use('/git', gitRouter(ctx.gitRemote ?? new GitRemoteService({ root: ctx.root, store, hosted: ctx.info().hosted, onChange: () => void head.refresh() })));
+  api.use('/git', gitRouter(ctx.gitRemote ?? new GitRemoteService({ root: ctx.root, store, hosted: ctx.info().hosted, onChange: () => void Promise.all([head.refresh(), uncommitted.refresh()]) })));
 
   // ---- dependencies (installers, §14.2) ----------------------------------------------
 

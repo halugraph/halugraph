@@ -1,6 +1,6 @@
 import { connect, type GraphDoc, type GraphNode } from '../../../shared';
 import { makeRng } from '../../../shared/testHelpers';
-import { DEFAULT_NODE_SIZE, MINIMAP_RESERVE_PX, READABLE_ZOOM, boundsOf, firstViewport, findFreePosition, findFreePositionInView, fitViewPadding, layerDepths, shiftIntoView, nearestInDirection, nodeRects, snapPosition, tidyLayout } from './layout';
+import { DEFAULT_NODE_SIZE, MINIMAP_RESERVE_PX, READABLE_ZOOM, boundsOf, firstViewport, findFreePosition, findFreePositionInView, fitViewPadding, layerDepths, shiftIntoView, viewportShowing, nearestInDirection, nodeRects, snapPosition, tidyLayout } from './layout';
 
 const port = (name: string) => ({ name, connection: [] as string[] });
 
@@ -361,5 +361,26 @@ describe('firstViewport: the view of a graph opened for the first time', () => {
   it('boundsOf is the union of rects', () => {
     expect(boundsOf([{ x: 0, y: 10, width: 100, height: 20 }, { x: -50, y: 100, width: 10, height: 10 }])).toEqual({ x: -50, y: 10, width: 150, height: 100 });
     expect(boundsOf([])).toBeNull();
+  });
+});
+
+describe('viewportShowing: changed nodes come into view', () => {
+  const view = { width: 1000, height: 600 };
+  const vp = { x: 0, y: 0, zoom: 1 };
+  const at = (x: number, y = 0) => ({ x, y, width: 200, height: 100 });
+
+  it('leaves the view alone while one of them is visible, or there is none', () => {
+    expect(viewportShowing([at(5000), at(900)], view, vp)).toBeNull();
+    expect(viewportShowing([], view, vp)).toBeNull();
+  });
+
+  it('whole: also when a part of them is cut off', () => {
+    expect(viewportShowing([at(0), at(800)], view, vp, { whole: true })).toBeNull();
+    expect(viewportShowing([at(400), at(900)], view, vp, { whole: true })).toEqual({ x: 500 - 750, y: 300 - 50, zoom: 1 });
+  });
+
+  it('centres them at the same zoom; where they do not fit, the first', () => {
+    expect(viewportShowing([at(2000), at(2300)], view, vp)).toEqual({ x: 500 - 2250, y: 300 - 50, zoom: 1 });
+    expect(viewportShowing([at(2000), at(9000)], view, { ...vp, zoom: 0.5 })).toEqual({ x: 500 - 1050, y: 300 - 25, zoom: 0.5 });
   });
 });

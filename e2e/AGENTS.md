@@ -47,7 +47,8 @@ Read [`README.md`](README.md) (running, the `hlg` fixture, how to write tests) a
     `--output <private dir>` or set `PW_OUTPUT_DIR=<private dir>` (see README "Running").
 11. **The tutorial invitation is off by default.** The fixture pre-dismisses it on the UI origin (never
     overwriting stored progress). Don't add your own `addInitScript` for it; a spec that tests the
-    invitation or the tour declares `test.use({ tutorialInvitation: true })`.
+    invitation or the tour declares `test.use({ tutorialInvitation: true })`. *(Chat first)* The same goes for the view: the project
+    opens in the full editor, unless the spec declares `test.use({ startView: null })`.
 12. **Real input for what you claim.** A test that claims a gesture works drives it with `page.mouse`
     / `page.keyboard` / `locator.dragTo` on the real canvas and panels; `window.__halugraph` is for
     setup that is not under test and for assertions (the journeys use it for assertions only).

@@ -16,11 +16,17 @@
  * ended it is anchored at `finishedAt`. A task with a compile has no card of its own: the compile's card carries it
  * while it is open. Lines of a task the server no longer lists are ordinary lines.
  *
+ * *(graphs by default, spec §7.5)* A line with a `changeId` is the **change card** of that graph change while the server lists
+ * it, else an ordinary line.
+ *
+ * *(chat first, spec §7.5)* {@link chatItems}: what of it the plain chat shows.
+ *
  * *(tracked prompts, spec §6.7)* Entries of the stored conversation become the ordinary items with `restored: true`, unless
  * their id is live; they never count as new.
  */
 import type { ConversationEntry } from '../../../shared/conversation';
-import type { AgentTask, CompileRecord, DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
+import type { AgentTask, CompileRecord, DialogEntry, GraphChange, LogEntry, NotificationEntry } from '../../../shared/types';
+import { isNoAgentWarning } from '../../state/ui';
 
 /** A dialog that is no longer open (answered or cancelled), as remembered by the panel. */
 export interface ClosedDialog {
@@ -64,6 +70,7 @@ export type TimelineItem =
   | { kind: 'log'; id: string; at: number; entry: LogEntry; restored?: true }
   | { kind: 'notification'; id: string; at: number; entry: NotificationEntry; restored?: true }
   | { kind: 'dialog'; id: string; at: number; dialog: DialogEntry; restored?: true }
+  | { kind: 'change'; id: string; at: number; change: GraphChange }
   | CompileItem
   | TaskItem;
 
@@ -104,9 +111,11 @@ function liveOrder(a: CompileItem, b: CompileItem): number {
 /**
  * Merge everything into one list, oldest first (stable for equal times). With `compiles` (the server's
  * records), compile cards of queued / running compiles are live and come last; without it nothing is live.
- * `tasks`: the server's background tasks (absent from an older server). `stored`: see {@link StoredEntries}.
+ * `tasks`: the server's background tasks (absent from an older server). `stored`: see {@link StoredEntries}. `changes`:
+ * the graph changes the server lists.
  */
-export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[], closed: ClosedDialog[], compiles?: readonly CompileRecord[], tasks: readonly AgentTask[] = [], stored?: StoredEntries): TimelineItem[] {
+export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[], closed: ClosedDialog[], compiles?: readonly CompileRecord[], tasks: readonly AgentTask[] = [], stored?: StoredEntries, changes: readonly GraphChange[] = []): TimelineItem[] {
+  const changeOf = new Map(changes.map((c) => [c.id, c]));
   const notes = notifications.map((n) => ({ id: n.id, text: n.message.trim(), at: time(n.createdAt) }));
   const nearNote = (text: string, at: number) => notes.find((n) => n.text === text && Math.abs(n.at - at) <= DUPLICATE_WINDOW_MS);
   const records = new Map((compiles ?? []).map((r) => [r.id, r]));
@@ -150,6 +159,11 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
       taskCard.entries.push(entry);
       continue;
     }
+    const change = entry.changeId === undefined ? undefined : changeOf.get(entry.changeId);
+    if (change) {
+      items.push({ item: { kind: 'change', id: `change:${change.id}`, at, change }, i: items.length, card: false });
+      continue;
+    }
     if (entry.source === 'server' && nearNote(entry.text.trim(), at)) continue;
     items.push({ item: { kind: 'log', id: `log:${entry.id}`, at, entry }, i: items.length, card: false });
   }
@@ -185,6 +199,15 @@ export function buildTimeline(log: LogEntry[], notifications: NotificationEntry[
   }
   rest.sort((a, b) => a.item.at - b.item.at || Number(a.card) - Number(b.card) || a.i - b.i);
   return [...rest.map((x) => x.item), ...openCards, ...live.sort(liveOrder)];
+}
+
+/**
+ * *(chat first)* The items of the plain chat: without the server's own `info` / `debug` lines ("halugraph 0.1.0 started
+ * at …"). Its warnings and errors stay, and so does a line with a `changeId`: that is a change of the user's graphs.
+ * Also without the server's warning that a compile has no agent: the chat offers the launcher instead.
+ */
+export function chatItems(items: TimelineItem[]): TimelineItem[] {
+  return items.filter((i) => (i.kind === 'notification' ? !isNoAgentWarning(i.entry) : i.kind !== 'log' || i.entry.source !== 'server' || i.entry.changeId !== undefined || i.entry.level === 'warning' || i.entry.level === 'error'));
 }
 
 /** Stored entries as ordinary items; a question and its answer are one dialog item. */
@@ -282,7 +305,7 @@ export function quickPrompts(ctx: { activeGraph: string | null; main: string | u
   return [
     {
       label: 'Plan it with me',
-      text: 'Help me plan this app. Ask me one question at a time, then suggest the graphs and subgraphs it needs. Don\'t change any files yet.',
+      text: 'Help me plan this app. Ask me one question at a time, and draw what we decide as graphs and subgraphs while we talk.',
     },
     // Never "compile …": the agent compiles only when the artist's message asks for a compile (spec §5.6), and a
     // chip's text never does, so a quick prompt never leads to an agent compile ("before I compile": the artist's F5).

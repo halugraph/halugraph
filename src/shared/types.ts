@@ -216,6 +216,8 @@ export const GRAPH_INPUT_TYPE = 'graph-input';
 export const GRAPH_OUTPUT_TYPE = 'graph-output';
 export const SUBGRAPH_TYPE = 'subgraph';
 export const COMMENT_TYPE = 'comment';
+/** Title of the server's warning about a compile that waits (its message has the shell command; the plain chat says it itself). */
+export const NO_AGENT_TITLE = 'No agent connected';
 
 export const SPECIAL_TYPES = [
   OUTPUT_TYPE,
@@ -265,7 +267,7 @@ export interface ProjectContext {
 }
 
 // ---------------------------------------------------------------------------
-// Graph edits (operations on graphs, applied all or nothing). Shared types only: no route takes them yet.
+// Graph edits: operations on graphs, applied all or nothing (graphEdit.ts, spec §3.5)
 // ---------------------------------------------------------------------------
 
 /** What an idea in a map is. */
@@ -323,7 +325,7 @@ export interface GraphEditChange {
   removed: string[];
 }
 
-/** One batch of the agent as the user sees it, can undo it and finds it in the log (`LogEntry.changeId`). */
+/** One batch of the agent, or the user's undo of some, as the user sees it and finds it in the log (`LogEntry.changeId`). */
 export interface GraphChange {
   id: string;
   /** ISO time. */
@@ -333,10 +335,14 @@ export interface GraphChange {
   changes: GraphEditChange[];
   /** The last message handed to an agent before it. */
   messageId?: string;
-  /** The commit that holds it, once saved. */
-  commit?: string;
+  /** The commit (short sha) that holds it, once saved; null: a save found nothing of it left to commit. */
+  commit?: string | null;
   /** The change that undid it. */
   undoneBy?: string;
+  /** Set on an undo: the changes it undid. Undoing it brings them back. */
+  undoes?: string[];
+  /** Its former files are no longer kept: it cannot be undone. */
+  final?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -678,7 +684,7 @@ export interface LogEntry {
   compileId?: string;
   /** *(background tasks, spec §6.6)* The task whose `task update` wrote this line. The server sets it. */
   taskId?: string;
-  /** The graph change (`GraphChange.id`) this line reports. Not sent yet. */
+  /** The graph change (`GraphChange.id`) this line reports. The server sets it. */
   changeId?: string;
   /**
    * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
@@ -826,9 +832,9 @@ export interface ServerState {
   tasks?: AgentTask[];
   /** *(tracked prompts, spec §6.7)* Absent from an older server: the UI then shows nothing about storing. */
   conversation?: ConversationState;
-  /** The agent's newest graph changes, oldest first. Not sent yet; absent from an older server. */
+  /** *(graphs by default, spec §5.5)* The newest graph changes, oldest first; absent from an older server. */
   graphChanges?: GraphChange[];
-  /** git sees changes in `graphs/`, `nodes/` or `.hlg` that no commit has. Not sent yet; absent from an older server. */
+  /** git sees changes in `graphs/`, `nodes/` or `.hlg` that no commit has; absent from an older server. */
   uncommitted?: boolean;
 }
 

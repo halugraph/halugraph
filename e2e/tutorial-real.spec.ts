@@ -130,7 +130,8 @@ for (const screen of SCREENS) test(`the whole tutorial with the real Library, ca
   await page.setViewportSize({ width: screen.width, height: screen.height });
   const mainBefore = (await hlg.api.get('/api/graph?name=main')).text;
   await page.goto(hlg.url);
-  await page.getByRole('region', { name: 'New to halugraph?' }).getByRole('button', { name: 'Start the tour' }).click();
+  await page.locator('[data-tour="menubar"]').getByRole('button', { name: 'Help' }).click();
+  await page.getByRole('menuitem', { name: 'Hands-on tour' }).click();
 
   // 1 welcome → 2 explorer
   await expectStep(page, 'welcome', 1);

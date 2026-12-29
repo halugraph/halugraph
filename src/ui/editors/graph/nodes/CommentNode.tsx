@@ -9,7 +9,7 @@ import { memo } from 'react';
 import { NodeResizer, type NodeProps } from '@xyflow/react';
 import { Markdown } from '../../../components/Markdown';
 import { COMMENT_MIN_SIZE, type HlgFlowNode } from '../convert';
-import { useEditorUi, useGraphEditor } from '../editorContext';
+import { useEditorUi, useGraphEditor, useNodeMark } from '../editorContext';
 import { useGraphNode, useNodeProblems } from './hooks';
 import { canvasAttachmentView } from '../attachmentsView';
 import { AttachmentBadge, AttachmentImage, AudioRow } from './Attachments';
@@ -24,7 +24,7 @@ export const CommentNode = memo(function CommentNode({ data, selected }: NodePro
   const node = useGraphNode(graph, id);
   const problems = useNodeProblems(graph, id);
   const editing = useEditorUi((s) => s.editing === id);
-  const pulse = useEditorUi((s) => s.pulse === id);
+  const mark = useNodeMark(id);
   const fileDrop = useEditorUi((s) => s.fileDrop === id);
   const { ui } = useGraphEditor();
   if (!node) return null;
@@ -32,7 +32,7 @@ export const CommentNode = memo(function CommentNode({ data, selected }: NodePro
   const stopEdit = () => ui.setState((s) => (s.editing === id ? { editing: null } : s));
   const view = canvasAttachmentView(node.attachments);
   const image = view.visual;
-  const classes = ['hlg-comment', selected ? 'hlg-comment--selected' : '', pulse ? 'hlg-pulse' : '', image ? 'hlg-comment--image' : '', fileDrop ? 'hlg-file-drop' : ''].filter(Boolean).join(' ');
+  const classes = ['hlg-comment', selected ? 'hlg-comment--selected' : '', mark, image ? 'hlg-comment--image' : '', fileDrop ? 'hlg-file-drop' : ''].filter(Boolean).join(' ');
   return (
     <>
       <NodeResizer isVisible={!!selected && !editing} minWidth={COMMENT_MIN_SIZE.width} minHeight={COMMENT_MIN_SIZE.height} lineClassName="hlg-resize-line" handleClassName="hlg-resize-handle" />

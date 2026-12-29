@@ -26,7 +26,7 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeF
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { FakeModel, toolResults, type FakeModelRequest, type FakeStep } from '../templates/opencodeFakeModel';
-import { TUTORIAL_STORAGE_KEY, dismissTutorialInvitation, startProject } from './project';
+import { TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY, dismissTutorialInvitation, rememberFullEditor, startProject } from './project';
 
 const OPENCODE = process.env.HALUGRAPH_TEST_OPENCODE;
 const SKIP_REASON = 'set HALUGRAPH_TEST_OPENCODE=<path to opencode> (a checked version) to run the real OpenCode in a terminal tab — against a scripted fake model, never a real one';
@@ -133,6 +133,7 @@ test('the real OpenCode, started by the launcher: its TUI in the tab, connected 
     });
     const serverPid = Number((await hlg.api.get('/api/project')).pid);
     await context.addInitScript(dismissTutorialInvitation, { origin: new URL(hlg.url).origin, key: TUTORIAL_STORAGE_KEY });
+    await context.addInitScript(rememberFullEditor, { origin: new URL(hlg.url).origin, key: VIEW_STORAGE_KEY, root: hlg.root });
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(hlg.url).origin });
     await ready(page, hlg.url);
     await showPanel(page, 'agent');

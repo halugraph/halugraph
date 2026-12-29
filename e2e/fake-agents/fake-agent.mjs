@@ -40,7 +40,7 @@
  * Plain JavaScript, no imports from the repo (it runs inside the terminal session's shell).
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -268,6 +268,12 @@ if (agent === 'opencode') {
 
 console.log(`fake ${agent}: started with: ${args.join(' ')}`);
 logLaunch();
+
+// like the real CLIs in a folder they have not seen: nothing else happens before the answer
+if (existsSync(join('agents', 'tmp', 'fake-asks-first'))) {
+  console.log(`fake ${agent}: do you trust this folder? Press Enter`);
+  if ((await readTypedLine()) === null) process.exit(1);
+}
 
 if (typedPrompt) {
   // *(OpenCode)* started without a first prompt (no model set up): the artist types it into the tab

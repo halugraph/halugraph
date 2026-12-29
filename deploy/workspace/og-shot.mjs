@@ -94,6 +94,8 @@ export async function shootEditor({ browser, url, graph = DEFAULTS.graph, select
   if (!spec) throw new Error(`no scale ${scale} (1 or 2)`);
   const origin = new URL(url).origin;
   const viewport = { ...DEFAULTS.viewport };
+  // a new project opens in the chat: the picture is of the full editor
+  const { root } = await (await fetch(new URL('/api/project', url))).json();
   const context = await browser.newContext({
     viewport,
     deviceScaleFactor: spec.deviceScaleFactor,
@@ -131,6 +133,7 @@ export async function shootEditor({ browser, url, graph = DEFAULTS.graph, select
         items: [
           ['halugraph.theme', 'dark'],
           ['halugraph.tutorial.v1', 'dismissed'],
+          ['halugraph.view.v1', JSON.stringify({ v: 1, projects: { [root]: { view: 'full', shown: [], at: 1 } } })],
           ['halugraph.graph.minimap', '0'],
           ['halugraph.graph.thumbnails', '1'],
         ],

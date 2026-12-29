@@ -18,6 +18,7 @@ import {
   LAUNCH_OPEN_TIMEOUT_MS,
   LAUNCH_SETTLE_MS,
   LAUNCH_SLOW_HELLO_MS,
+  agentPlace,
   agentTerminals,
   autoChoice,
   cliStatus,
@@ -356,6 +357,23 @@ describe('agentTerminals', () => {
   it('no terminals → empty', () => {
     expect(agentTerminals(undefined)).toEqual([]);
     expect(agentTerminals([])).toEqual([]);
+  });
+});
+
+describe('agentPlace', () => {
+  const t = (createdAt: string, running = true): TerminalInfo => ({ id: createdAt, title: '', kind: 'agent', agent: 'claude', shell: 'default', cols: 80, rows: 24, running, createdAt });
+  const heard = (lastSeen?: string): AgentPresence => ({ connected: false, waiting: false, ...(lastSeen ? { lastSeen } : {}) });
+  const [EARLY, LATE] = ['2026-12-29T12:00:00.000Z', '2026-12-29T12:05:00.000Z'];
+  it.each([
+    ['nobody', heard(), [], 'none'],
+    ['a terminal that has not said hello', heard(), [t(EARLY)], 'starting'],
+    ['another agent was heard before that terminal', heard(EARLY), [t(LATE)], 'starting'],
+    ['the agent in the terminal', heard(LATE), [t(EARLY)], 'terminal'],
+    ['its terminal ended', heard(LATE), [t(EARLY, false)], 'ended'],
+    ['started by hand', heard(LATE), [], 'own'],
+    ['started by hand before a terminal that ended without a hello', heard(EARLY), [t(LATE, false)], 'own'],
+  ] as const)('%s', (_n, agent, terminals, place) => {
+    expect(agentPlace(agent, terminals)).toBe(place);
   });
 });
 

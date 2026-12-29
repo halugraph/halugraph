@@ -16,6 +16,7 @@ import { useStore } from '../../state/store';
 import { notify, showDialog } from '../../state/ui';
 import { workbench } from '../../state/workbench';
 import { monoFont } from '../../theme';
+import { openNodeTarget } from '../../editors/graph/actions';
 import { FieldRow } from './fields';
 import { graphFolder, graphOptions, newSubgraphDoc, subgraphMismatch } from './model';
 import { Section } from './Section';
@@ -215,7 +216,7 @@ export function SubgraphFields({ graph, node }: { graph: string; node: GraphNode
         </Alert>
       )}
       <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
-        <Button variant="outlined" size="small" startIcon={<OpenInNewIcon />} disabled={!known} onClick={() => target && workbench.openGraph(target)}>
+        <Button variant="outlined" size="small" startIcon={<OpenInNewIcon />} disabled={!known} onClick={() => openNodeTarget(graph, node.id)}>
           Open graph
         </Button>
       </Box>

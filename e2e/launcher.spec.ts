@@ -14,7 +14,8 @@
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, opencodeAuthPath, startProject, test } from './fixtures';
+import { VIEW_STORAGE_KEY, expect, opencodeAuthPath, startProject, test } from './fixtures';
+import { rememberFullEditor } from './project';
 
 const PROMPT = 'Read AGENTS.md and strictly follow it.';
 
@@ -31,6 +32,7 @@ test('--no-terminal: only the manual instructions, with the reason; the status b
   const uiDir = process.env.HALUGRAPH_E2E_UI_DIR!;
   const hlg = await startProject({ uiDir, extraArgs: ['--no-terminal'] });
   try {
+    await page.addInitScript(rememberFullEditor, { origin: new URL(hlg.url).origin, key: VIEW_STORAGE_KEY, root: hlg.root }); // a server of its own
     await ready(page, hlg.url);
     const welcome = page.locator('[data-tour="welcome"]');
     const launcher = welcome.getByTestId('agent-launcher');

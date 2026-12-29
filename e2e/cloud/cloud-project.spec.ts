@@ -10,6 +10,7 @@
  *  - an attachment upload through the gateway (the thumbnail from `/<login>/<slug>/api/assets/…`);
  *  - a terminal opens in `~/projects/<slug>` of the workspace;
  *  - the launcher starts the fake Claude Code (e2e/fake-agents) in a terminal and it connects;
+ *  - a first visit on a phone-size window: the chat with its guide, as hosted;
  *  - a compile over MCP with the fake MCP agent (its relay in the project, as Claude Code starts it) → the build in
  *    the Preview on the project's own preview origin (`<id>.hlgpv.localhost`, another site; it opens only for its
  *    signed-in owner, through the hand-off of spec §13.7 Preview access — cloud-preview.spec.ts tests that in depth),
@@ -23,7 +24,7 @@ import { test as base, expect, type BrowserContext, type Page, type Response } f
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGraphYaml } from '../../src/shared';
-import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY } from '../project';
+import { BROWSER_ARGS, TUTORIAL_STORAGE_KEY, VIEW_STORAGE_KEY } from '../project';
 import { CLOUD_BROWSER_ARGS, cloudFixtures, recordCspViolations, type Cloud, type CloudApiSession, type CloudFixtures, type CspViolation } from '../cloud';
 import { startMcpAgent, type McpAgentStep } from '../fake-agents/mcp-agent-driver';
 import { recordTexts } from '../transient';
@@ -359,6 +360,31 @@ test.describe('the first-visit tutorial invitation', () => {
     await openUi(page, cloud, 'drums', 'bob');
     await expect(invitation).toBeVisible(SLOW);
     expect(Object.keys(await tutorialKeys())).toEqual([`${TUTORIAL_STORAGE_KEY}@${ALICE_ID}`]);
+  });
+});
+
+test.describe('the first visit of a new project (spec §7.8, the guide in the chat)', () => {
+  test.use({ tutorialInvitation: true, startView: null });
+  test('alice, on a phone-size window: the chat with its guide, the launcher in it, her message to the agent she starts; the view is hers', async ({ page, cloud }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await project(await cloud.api('alice'), 'synth');
+    await cloud.signIn(page, 'alice');
+    await openUi(page, cloud, 'synth');
+    const card = page.getByTestId('guide-card');
+    await expect(card).toHaveAttribute('data-step', 'chat-say', SLOW);
+    await expect(page.locator('[data-tour="menubar"]')).toHaveCount(0);
+    await page.getByRole('textbox', { name: 'Message to the agent' }).fill('A drum machine');
+    await page.keyboard.press('Enter');
+    await expect(card).toHaveAttribute('data-step', 'chat-connect');
+    await expect(card.getByRole('radio', { name: /Claude Code/ })).toHaveAttribute('data-status', 'ready', SLOW);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await card.getByRole('button', { name: 'Start Claude Code' }).click();
+    await expect(card).toHaveAttribute('data-step', 'chat-talk', SLOW);
+    const keys = await page.evaluate((k) => Object.keys(localStorage).filter((key) => key.startsWith(k)), VIEW_STORAGE_KEY);
+    expect(keys).toEqual([`${VIEW_STORAGE_KEY}@${ALICE_ID}`]);
+    await page.reload();
+    await expect(card).toHaveAttribute('data-step', 'chat-talk', SLOW);
   });
 });
 

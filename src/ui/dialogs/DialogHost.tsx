@@ -1,46 +1,55 @@
 /**
  * Shows dialogs one at a time: local `showDialog` prompts first (they answer a user action), then
  * open server/agent dialogs oldest first. "Later" postpones a server dialog into the status bar.
+ * *(Chat first, spec §7.6)* While the conversation is on screen as the plain chat, the agent's dialogs are cards there
+ * (`panels/agent/DialogCard.tsx`) and never shown here.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore } from '../state/store';
 import { dialogKind, splitDialogs } from '../state/selectors';
 import { DIALOG_DISMISSED, useUi } from '../state/ui';
+import { chatOnly, useView } from '../state/view';
 import type { DialogEntry } from '../../shared/types';
 import { MarkdownDialog } from './MarkdownDialog';
+import { useServerDialog } from './serverDialog';
+
+/** How long the chat may be away (the dock is being built) before a question is shown here instead (ms). */
+export const CHAT_WAIT_MS = 500;
+
+/** Whether the conversation shows the agent's dialogs now, or is about to. */
+function useChatAsks(): boolean {
+  const chat = useView(chatOnly);
+  const onScreen = useUi((s) => s.chatOnScreen);
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    if (!chat || onScreen) {
+      setAway(false);
+      return;
+    }
+    const timer = setTimeout(() => setAway(true), CHAT_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [chat, onScreen]);
+  return chat && (onScreen || !away);
+}
 
 function ServerDialog({ dialog, position }: { dialog: DialogEntry; position?: string }) {
-  const answerDialog = useStore((s) => s.answerDialog);
   const hideDialog = useUi((s) => s.hideDialog);
-  const storing = useStore((s) => s.server?.conversation?.choice === 'on');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const onAnswer = async (action: string, text?: string, keep?: false) => {
-    setBusy(true);
-    setError(null);
-    try {
-      if (keep === false) await answerDialog(dialog.id, action, text, keep);
-      else await answerDialog(dialog.id, action, text);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    }
-  };
-
+  const d = useServerDialog(dialog);
   return (
     <MarkdownDialog
       title={dialog.title}
       markdown={dialog.markdown}
-      actions={dialog.actions.length ? dialog.actions : ['OK']}
+      actions={d.actions}
       input={dialog.input ?? null}
       source={dialog.source}
       kind={dialogKind(dialog)}
       position={position}
-      leaveOut={storing && dialog.source === 'agent' && dialog.input && dialog.stored !== false ? (dialog.stored ? 'question-stored' : 'answer-only') : undefined}
-      busy={busy}
-      error={error}
-      onAnswer={onAnswer}
+      leaveOut={d.leaveOut}
+      busy={d.busy}
+      error={d.error}
+      text={d.text}
+      onText={d.setText}
+      onAnswer={(action, text, keep) => void d.answer(action, text, keep)}
       onLater={() => hideDialog(dialog.id)}
     />
   );
@@ -51,6 +60,7 @@ export function DialogHost() {
   const resolveLocalDialog = useUi((s) => s.resolveLocalDialog);
   const hidden = useUi((s) => s.hiddenDialogs);
   const server = useStore((s) => s.server);
+  const chatAsks = useChatAsks();
 
   if (local) {
     return (
@@ -66,7 +76,7 @@ export function DialogHost() {
     );
   }
 
-  const { visible } = splitDialogs(server, hidden);
+  const visible = splitDialogs(server, hidden).visible.filter((d) => !chatAsks || d.source !== 'agent');
   const current = visible[0];
   if (!current) return null;
   return <ServerDialog key={current.id} dialog={current} position={visible.length > 1 ? `1 of ${visible.length}` : undefined} />;

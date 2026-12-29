@@ -22,6 +22,7 @@ are JSON `{"error", "hint"}` on stderr — read the `hint`. `--help` works every
 | `tools/cmd/halugraph-client log TEXT [--level debug\|info\|warning\|error]` | a timeline line |
 | `tools/cmd/halugraph-client compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` · `compile request [--graph G] [--reason R]` | compile lifecycle; `request`: only while a message asks (AGENTS.md §5) |
 | `tools/cmd/halugraph-client task start TITLE [--compile ID] [--kind worker\|workflow]` · `task update ID TEXT [--progress P] [--state S]` · `task show [ID]` | background tasks (AGENTS.md §3) |
+| `tools/cmd/halugraph-client edit --file F` (`-` = stdin) or `edit --ops JSON` | change graphs: a batch of operations, all or nothing (`process/graphs.md` §4) |
 | `tools/cmd/halugraph-client graph NAME [--resolved] [--compile ID]` | a graph (resolved = definitions inlined, subgraphs included) |
 | `tools/cmd/halugraph-client node NAME` | a node type definition |
 | `tools/cmd/halugraph-client graphs` · `tools/cmd/halugraph-client nodes` | list graphs / node types |

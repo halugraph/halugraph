@@ -72,6 +72,8 @@ export interface StepAction {
   primary?: boolean;
   /** Finish the tutorial (as done) after running; the card then has no Next/Finish button of its own. */
   finish?: boolean;
+  /** *(chat first)* With `finish`: the user stays in the view the guide showed. */
+  keepView?: true;
   /** Show the action only when this holds (default: always). */
   visible?(state: StoreView, ctx: StepContext): boolean;
 }
@@ -115,6 +117,11 @@ export interface TutorialStep {
    * happens once they leave the field, or with Next.
    */
   holdWhileTyping?: boolean;
+  /**
+   * *(chat first)* The step only waits for its requirement: met, it goes on at once, and a step whose requirement is
+   * already met is never entered.
+   */
+  skipIfMet?: boolean;
   /** On resume after a reload, come back to this step when its requirement is no longer met. */
   rewindOnResume?: boolean;
   /** Shown while the requirement is unmet (default "Do it to continue"). */
@@ -276,7 +283,9 @@ function clampIndex(index: number, steps: readonly TutorialStep[]): number {
   return Math.max(0, Math.min(steps.length - 1, Math.trunc(index)));
 }
 
-function enter(state: EngineState, index: number, steps: readonly TutorialStep[], env: TransitionEnv): TransitionResult {
+function enter(state: EngineState, target: number, steps: readonly TutorialStep[], env: TransitionEnv): TransitionResult {
+  let index = target;
+  while (index < steps.length - 1 && steps[index].skipIfMet && isSatisfied(steps[index], env.view, NO_EVENTS, env.ctx)) index += 1;
   const step = steps[index];
   const already = state.completed.includes(step.id);
   const satisfied = already || isSatisfied(step, env.view, NO_EVENTS, env.ctx);
@@ -312,6 +321,7 @@ function recheck(state: EngineState, events: StepEvents, steps: readonly Tutoria
   if (!step || (state.satisfied && !state.pendingAdvance)) return { state: base, effects: [] };
   const sat = isSatisfied(step, env.view, events, env.ctx);
   if (sat && !state.satisfied) {
+    if (step.skipIfMet) return forward({ ...base, completed: [...state.completed, step.id] }, steps, env);
     const auto = step.autoAdvance !== false;
     return {
       state: { ...base, satisfied: true, pendingAdvance: auto, completed: [...state.completed, step.id] },
@@ -343,8 +353,10 @@ export function transition(state: EngineState, action: EngineAction, steps: read
       return canGoNext(step, state.satisfied) ? forward(state, steps, env) : same(state);
     case 'skip':
       return forward(state, steps, env);
-    case 'back':
-      return state.index === 0 ? same(state) : enter(state, state.index - 1, steps, env);
+    case 'back': {
+      const index = steps.slice(0, state.index).findLastIndex((s) => !s.skipIfMet);
+      return index < 0 ? same(state) : enter(state, index, steps, env);
+    }
     case 'stop':
       return finish(state, action.reason);
     case 'advanceTimer':

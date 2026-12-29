@@ -1,6 +1,6 @@
 import type { CompileRecord, DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
 import { makeCompile, makeDialog, makeTask } from '../../test/fixtures';
-import { buildTimeline, countNewEntries, quickPrompts, timelineEntryIds, type ClosedDialog, type TimelineItem } from './timeline';
+import { buildTimeline, chatItems, countNewEntries, quickPrompts, timelineEntryIds, type ClosedDialog, type TimelineItem } from './timeline';
 
 const at = (s: number) => new Date(Date.UTC(2026, 8, 28, 12, 0, s)).toISOString();
 const log = (id: string, s: number, patch: Partial<LogEntry> = {}): LogEntry => ({ id, level: 'info', text: `log ${id}`, source: 'agent', createdAt: at(s), ...patch });
@@ -227,6 +227,18 @@ describe('buildTimeline — compile cards (compile updates, spec §6.4 / §7.5)'
   });
 });
 
+describe('buildTimeline — change cards (graphs by default, spec §7.5)', () => {
+  const change = { id: 'gc1', at: at(1), summary: 'Added an echo', changes: [] };
+
+  it('a line with a changeId is a card while the server lists the change, and also in the plain chat', () => {
+    const lines = [log('a', 1, { source: 'server', changeId: 'gc1' }), log('b', 2, { source: 'server', changeId: 'forgotten' })];
+    const items = buildTimeline(lines, [], [], [], [], undefined, [change]);
+    expect(items).toMatchObject([{ kind: 'change', id: 'change:gc1', change }, { kind: 'log', id: 'log:b' }]);
+    expect(chatItems(items)).toEqual(items);
+    expect(timelineEntryIds(items)).toEqual(['change:gc1', 'log:b']);
+  });
+});
+
 describe('timelineEntryIds ("N new", stick-to-bottom)', () => {
   const C1 = '20260928-120000';
   const upd = (id: string, s: number) => log(id, s, { compileId: C1 });
@@ -291,6 +303,7 @@ describe('quickPrompts', () => {
   it('names the active graph, else the main graph', () => {
     const p = quickPrompts({ activeGraph: 'synth', main: 'main' });
     expect(p.map((x) => x.label)).toEqual(['Plan it with me', 'Check before I compile', 'Explain this graph', 'Suggest improvements']);
+    expect(p[0].text).toMatch(/draw what we decide as graphs and subgraphs/);
     expect(p[1].text).toContain('`main`');
     expect(p[2].text).toContain('`synth`');
     expect(p[3].text).toContain('`synth`');
