@@ -576,3 +576,10 @@ describe('loggedPath: a download link\'s token never reaches a log or audit line
     for (const p of ['/_/api/me', '/alice/synth/api/downloads/x', '/_/api/downloadsx/y', '/_/api/projects/a/download']) expect(loggedPath(p), p).toBe(p);
   });
 });
+
+describe('loggedPath: what an assistant was given is not in a log line (spec §13.10, §13.19)', () => {
+  it('drops the query of the assistants’ addresses', () => {
+    for (const p of ['/_/oauth/authorize?state=x', '/_/OAuth/authorize?code=x', '//_//oauth/token?code=x', '/_/%6fauth/authorize?state=x']) expect(loggedPath(p), p).not.toContain('=x');
+    expect(loggedPath('/_/oauthx?a=b')).toBe('/_/oauthx?a=b');
+  });
+});

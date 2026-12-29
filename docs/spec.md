@@ -7093,6 +7093,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 | `GET /_/signup?return=<path>` | *(`auth: password` with `signup:`)* the sign-up page (the dashboard build); signed in → 302 to the account; without `signup:` 404 (§13.3 Sign-up with a CD-Key) |
 | `POST /_/auth/signup` | *(the same)* JSON `{key, login, password, return?}` → 200 `{redirect}` and a new session (§13.3 Sign-up with a CD-Key) |
 | `POST /_/auth/password` | *(`auth: password`)* JSON `{login, password, return?}` → a new session (§13.3 Password sign-in) |
+| `/_/mcp`, `/_/oauth/…`, `/.well-known/oauth-…`, `/_/connect` | *(assistants; only with `assistants:`)* the user's own assistants: called by the assistants' servers with a token, never a cookie, except `/_/connect`, the user's page (§13.19) |
 | `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
 | `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only. *(M7, zip)* Two answers are not JSON: `GET /_/api/downloads/<token>` answers a `.zip`, and `PUT /_/api/operations/<id>/upload` takes one (§13.15) |
 | `GET /_/preview-handoff?id=&h=&r=` | the preview hand-off's main-site step (§13.7 Preview access) |
@@ -7365,11 +7366,12 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `SessionStore.peek(publicId)` reads a session without touching it, for that check.
 * **Logout** is `POST /_/api/logout` (JSON, the checks below). It ends the session, closes its WebSockets and
   answers with `Clear-Site-Data: "cache", "storage"`, so the next person at a shared browser sees no drafts
-  or layout. "Sign out everywhere" (`POST /_/api/sessions/end-all`) ends every session of the user. The
+  or layout. "Sign out everywhere" (`POST /_/api/sessions/end-all`) ends every session of the user, *(assistants)* and disconnects their assistants (§13.19). The
   dashboard lists sessions with IP, `CF-IPCountry` and user agent.
 * **Request checks** on the public host, before routing:
   * Mutating methods need `Origin` equal to the public origin; a missing Origin is refused (there are no
-    non-browser clients on the public side).
+    non-browser clients on the public side, except *(assistants)* at the addresses of §13.19, which have their own checks and never read
+    the session cookie).
   * Mutating methods need `Content-Type: application/json`. The exceptions: the raw asset upload
     `PUT …/api/assets` (§5.3's rule) and *(M7, zip)* the `.zip` upload `PUT /_/api/operations/<id>/upload`, whose
     type must be exactly `application/zip` (else 415: a form type can never upload; §13.15).
@@ -9498,6 +9500,9 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
 # brand: /opt/sample-brand/current     # a brand pack: the site's own name, texts and colours (§13.18); absent = halugraph
 #                                       # its agents: says which AIs the site offers
 #                                       # root's files; remove the key before a rollback to a release from before brands
+# assistants:                           # the user's own assistants, such as Claude or ChatGPT (§13.19); absent = off
+#   clients: [claude, chatgpt]          # also perplexity; extra: [{ name: My app, redirect: "https://example.com/callback" }]
+#                                       # before a rollback to a release without it: remove the key, delete gateway/assistants/
 # signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up
 #   open: true                          # false: no new accounts; existing ones keep working
 #   quota_gb: 5                         # default 5; also cpus, memory_gb, pids, max_projects, max_running_projects, net_*_mbit
@@ -9767,6 +9772,9 @@ in `deploy/ornio/`.
   ACL's bounds (absent = `limits`), `ai_daily_usd` and `publish` as in acl.yaml, `reserved_logins` (at most 200). The values
   apply to every signed-up account, now and later. A release from before sign-up refuses the block: remove it before a rollback
   to one; signed-up people then cannot sign in, their data and `signup.json` stay.
+* *(assistants)* **`assistants:`** (§13.19; absent = off): `clients`, a list of `claude`, `chatgpt`, `perplexity` (`local` needs `insecure_dev`), and
+  `extra`, at most 10 rows `{name, redirect}`: a name of 1–40 characters that no other row has, and one exact https address without a query, fragment or user
+  name, on another host than this site. At least one of the two must name something. A release from before assistants refuses the key; the rollback is in §13.19.
 * *(brands)* **`brand:`** (§13.18; absent = halugraph): the absolute path of a brand pack. The gateway reads the pack once at its start and
   does not start with one it cannot use. A release from before brands refuses the key: remove it before a rollback to one.
 * **More configuration rules.** `firewall.extra_blocked_hosts` holds at most 50 host names (letters, digits, hyphens
@@ -9829,6 +9837,9 @@ in `deploy/ornio/`.
   most a few per network, the rest counted, as for the sign-in; never for the address limit) / `account-password-changed` (the user; also refused with `cloud-password-wrong`), and from the host commands `cdkeys-created` / `cdkeys-revoked` (target `batch
   friends-1`, how many) / `account-password-set` / `account-blocked` / `account-deleted` (target `login <login>`; never a
   key, a password or a hash);
+  *(assistants, §13.19)* `assistant-connected` (the user, target `connection <id> <client> of user <id>`) / `assistant-refused` (the user said no, or a wrong
+  password while agreeing) / `assistant-ended` (`disconnected by the user`, `disconnected by the assistant`, `session-ended`, `end-all: …`, `admin`, `password-changed`, `too many refreshes`,
+  `access-removed`, `rebind`, `expired`, `theft: …`);
   `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
   Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
   or `fetch-site-other`; a signed-in preview hand-off or completion for an id the user does not own, reason
@@ -9849,7 +9860,7 @@ in `deploy/ornio/`.
 * Never logged: tokens, cookies, `code`, `state`, the workspace key, terminal input or output, request
   bodies, preview hand-off tokens and state hashes, the preview access and state cookies, *(M7, zip)* download
   tokens (a `request-refused` line writes `/_/api/downloads/…`), uploaded file names and paths inside a `.zip`,
-  *(halugraph AI)* model request and response bodies, the workspace's halugraph AI key, Google's key.
+  *(assistants)* an assistant's tokens, codes, `state` and messages, *(halugraph AI)* model request and response bodies, the workspace's halugraph AI key, Google's key.
 * Kept 12 months. Lines wait in a bounded queue (2000): past it a write fails at once, and the action it would
   record is refused like any failed write (best-effort lines — `request-refused`, aggregated starts and
   refused callbacks — back off long before that and are counted instead). A failure to write the audit log refuses the action it would have recorded (logins and
@@ -9884,6 +9895,9 @@ in `deploy/ornio/`.
   `/app` (JWT check), `/app/installations/<id>/access_tokens`, `DELETE /installation/token`, and smart HTTP
   `/<owner>/<repo>.git/*` through `git http-backend`, behind Basic auth `x-access-token:<installation token>`
   limited to the token's repository.
+* *(assistants, §13.19)* `src/cloud/assistants/*.test.ts`: off = the answers recorded before (`offBaseline.test.ts`); the sign-in, the tokens (theft and a lost answer in
+  both orders), every event that ends access, also during a call, the request checks and limits through the real gateway; the official MCP client in both generations; the
+  complete list of tools; `npm run assistant:try`. No test contacts an assistant.
 * **Gateway in process** with the `process` backend, `plain-dir` volumes and the fake GitHub: login; refused
   login; an ACL edit takes effect without a restart; an invalid ACL denies everything; revocation stops the
   workspace within 15 s; two users isolated (404 on each other's pages, API and WebSockets, without
@@ -14786,6 +14800,132 @@ say; `halugraph-cloud dev` takes no pack. **A rollback** to a release from befor
 `release.sh` does not switch, forward or back, to a release whose own doctor fails `brand`: its gateway would not start (forward it asks only while `cloud.yaml` has
 `brand:`).
 
+### 13.19 The user's own assistants *(M7, assistants — the server's side implemented; the page where the user agrees follows)*
+
+A user can let their own assistant, such as Claude or ChatGPT, into their account: they give it the address `<public_url>/_/mcp`, sign in
+here as always and agree. From then on the assistant can ask about their projects, by voice or in writing. Nobody types a key. The way
+is the remote transport and the sign-in of the Model Context Protocol (OAuth 2.1 with PKCE). It is not §6.5's `/mcp`, which belongs to the
+agent inside a project.
+
+Off without `assistants:` in `cloud.yaml` (§13.9): no address below exists and each of them gives the answer of an unknown address.
+`src/cloud/assistants/offBaseline.test.ts` compares those answers with digests taken from the code before the first line about assistants.
+
+**Not there yet:** the page at `/_/connect` where the user reads who asks and agrees (until then a plain page says that nothing was
+connected), the list in the account, `doctor`'s checks. No release may switch `assistants:` on before. Which apps of which assistant can use
+the address in a spoken conversation is decided by their makers and has not been measured.
+
+**Addresses.** Compared as exact strings with the path as it was sent; another spelling is unknown.
+
+| address | what |
+|---|---|
+| `GET /.well-known/oauth-protected-resource/_/mcp` | RFC 9728: `resource` (the address above), `authorization_servers` (the origin of `public_url`), `scopes_supported`. The same at `/.well-known/oauth-protected-resource` |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414: the addresses below, `S256` only, `none` as client authentication, `authorization_response_iss_parameter_supported` |
+| `POST /_/oauth/register` | RFC 7591, JSON; stores nothing |
+| `GET /_/oauth/authorize` | begins a connection → 302 `/_/connect?request=<id>` |
+| `POST /_/oauth/token` | a form: `authorization_code` or `refresh_token` |
+| `POST /_/oauth/revoke` | RFC 7009, a form: either token ends its connection; an unknown one is 200 too |
+| `POST /_/mcp` | MCP, with `Authorization: Bearer <access token>` |
+| `GET /_/connect?request=<id>` | the user's page; signed out → the sign-in and back |
+
+**Which assistants.** Only the ones of a table in the code (`clients.ts`), of which `assistants.clients` lists those in use, and the
+operator's own rows `assistants.extra`. A row is a name, one exact return address and a fixed public client id: `claude`, `chatgpt`,
+`perplexity`, `extra-<name>`; `local` (a program on the user's own computer: `http://localhost:<port>/callback` or the same at 127.0.0.1) only with
+`insecure_dev`. Register gives back the id of the row whose return address was sent, whatever name the caller gives itself; an address of no
+row is 400 `invalid_redirect_uri`. The user therefore always sees our name for an assistant, never the caller's.
+
+**The flow.**
+
+1. *Authorize* checks `client_id` and `redirect_uri` first; when either is wrong the answer is our own page, never a redirect. Every other mistake
+   goes back to the row's address with `error`, `state` and `iss`. `resource` is needed exactly once and must be the address above, here and with the
+   code (scheme and host in any letter case): a hostile MCP server that names this site as its sign-in could otherwise obtain a token for it. A parameter without a value counts as not sent. `code_challenge_method` is `S256`; `state` is optional, at most 4096
+   characters. The request lives 10 minutes in memory (at most 500, the network with the most loses one first) and is bound to the browser by the cookie
+   `__Host-halugraph-assistant` (`hlg_assistant` over http) and to the first account that looks at it.
+2. *The user agrees* through the API below. The code goes to the row's address with `state` and `iss`; it lives 60 seconds and works once.
+3. *Token* checks `code_verifier`, `client_id`, `redirect_uri` and `resource`. A code that comes a second time ends the connection made with it.
+
+A restart of the gateway forgets requests and codes; the user starts again. Connections stay.
+
+**Scopes and tokens.** `projects:read` (see the projects) is always part of a connection. `projects:work` (pass work to the agent, which spends the
+user's AI budget or plan) can be left out by the user; no tool uses it yet. `offline_access` is accepted and never granted. A connection keeps the version
+of the meaning the user agreed to; when a scope comes to mean more, older connections lose it.
+
+* The access token (`hga_…`) lasts 1 hour, the refresh token (`hgr_…`) 30 days unused, a connection 90 days. Each refresh gives a new pair.
+* A user has at most 5 connections: one file each, `data_dir/gateway/assistants/<id>.json` (0600), with SHA-256 of the tokens only.
+* **The answer of a refresh may be lost.** The refresh token before the current one works once more, within 60 seconds, while nobody used the newer pair; that pair is
+  void then. Any other use of a replaced refresh token, and any use of a void token, shows that two parties hold the tokens: the connection ends,
+  also when the token becomes void during its own call.
+* **A replaced refresh token is never forgotten** while its connection lives. A connection remembers 3000 of them (and 3000 void tokens); the refresh after that ends it (`too many
+  refreshes`), so nobody can refresh until a theft is no longer seen.
+* A token opens `/_/mcp` and nothing else: no API, page, project or WebSocket. A session cookie does not open `/_/mcp`.
+
+**When access ends.** Every call looks at the user, the ACL and the password the connection was made under, before the work and again before the
+answer goes out; codes and requests under way end with the connections. An approval counts only while the session that sends it exists: the gateway
+looks again after the request's body has come and the password was checked (else 401), so a body held back gets nobody past these events, a sign-out among them.
+
+| event | ends |
+|---|---|
+| Disconnect in the account; the assistant revokes a token | that connection |
+| "Sign out everywhere"; an administrator ends the user's sessions; the password changes; the user is removed, blocked, revoked or rebound | all of the user's |
+| a session is ended from the list | the connections approved in it |
+| a used token or code comes back | that connection |
+| signing out, a new sign-in in the same browser, a session that runs out | none (an approval still under way in that session is refused) |
+
+This also holds while `assistants:` is off, for connections made before. While the ACL, the accounts file or the user's profile cannot be read a call answers 503 and
+nothing ends, in the revocation sweep neither (only `users revoke` and `users rebind` end connections then).
+
+**What ended stays ended after a restart.** A connection's file that cannot be removed is overwritten with a mark that opens nothing. When that fails too, it is tried again every 5
+seconds and logged every 10 minutes, and Disconnect answers 500 `assistant-file-left`: a restart before then would bring the connection back. A file that cannot
+be read when the gateway starts (three tries) ends its connection, since nobody could end it until a later start; a folder that cannot be read stops the start. A damaged file is logged, left
+alone and opens nothing.
+
+**Request checks.** These addresses have their own in place of §13.3's: `Origin` absent, or the origin of a listed row, else 403 (`null` too);
+never a CORS header; `OPTIONS`, `GET` and `DELETE` on `/_/mcp` are 405; `application/json` or, for token and revoke, a form, else 415; 64 KiB for
+`/_/mcp`, 16 KiB for the rest, 10 seconds for a body; a repeated field is refused. Authorize accepts a cross-site navigation of the whole
+window, never a frame. Without a valid token `/_/mcp` answers 401 with `WWW-Authenticate: Bearer resource_metadata="…", scope="…"`.
+
+**Limits** (429 with `Retry-After`): 60 calls a minute per connection, 120 per user; at once 4 per connection, 8 per user, and 64 on the site, where a call counts
+only once its body is here; 30 refreshes per connection in 10 minutes (a used or void token ends the connection all the same); per network
+and 10 minutes 60 authorize requests, 60 registrations that match no row, 300 unknown tokens or codes (a token somebody was given never waits behind
+those). A registration that matches a row stores nothing and has no limit: they come from the assistants' servers, and a number for the whole site would let one
+stranger lock everybody out.
+
+**The protocol** (`protocol.ts`; no SDK at run time). Stateless, one JSON answer per request, no event stream, no session. Versions 2026-07-28 (every request names
+its version, `server/discover`, the headers `Mcp-Method` and `Mcp-Name` must repeat the body, unknown methods 404) and 2025-11-25 / 2025-06-18
+(`initialize`; unknown methods are a 200 with error −32601, since those clients read a 404 as a lost session). Notifications are 202. A tool the connection's
+scopes do not cover is not listed; calling it is 403 `insufficient_scope`. An unknown tool and malformed params are the error −32602; wrong arguments of a known
+tool are a result with `isError`, which the assistant's model reads and can correct. Every 2026-07-28 result names the server in `_meta`. An error to a message whose
+id cannot be read has no `id`.
+
+**Tools.** The complete list, which a test holds:
+
+| tool | scope | arguments | answer |
+|---|---|---|---|
+| `ws_projects` | `projects:read` | `search` (≤ 100 characters: case, spaces and hyphens do not matter), `cursor` | the user's projects, 20 a page, running ones first, then the newest; whether the workspace is asleep, starting, running or failed; the AIs the site offers |
+
+No tool deletes, renames or empties anything, and none ever will. Every project of the user can be reached. The first block of an answer is at most 500
+characters made to be spoken, without links or ids; the second is at most 6 KB of JSON. Asking starts no workspace and does not count as activity (§13.4).
+
+**API** (the user's session, §13.3's checks; `src/shared/cloudApi.ts`):
+
+| route | what |
+|---|---|
+| `GET /_/api/assistants` | `{address, assistants, max}` |
+| `DELETE /_/api/assistants/<id>` | disconnects → the list; 500 `assistant-file-left`: see When access ends |
+| `GET /_/api/assistants/requests/<id>` | what the page shows: our name for the assistant, the host the browser returns to, the login, the scopes, `fresh`, `freshBy`, `local?`, `full?` |
+| `POST …/approve` | `{scopes, current?}` → `{redirect}`. 409 `assistant-limit` with 5 connections. **A sign-in older than 10 minutes** is not enough: 403 `assistant-sign-in-again`, until `current` is the password (`auth: password`; the sign-in's own limits count) or the user signed in with GitHub once more |
+| `POST …/refuse` | `{redirect}` with `error=access_denied` |
+
+A request that is unknown, over, used, or of another browser or account is 404 `assistant-request-gone`. The admin's list of users has the number of assistants.
+
+**Audit** (§13.10): `assistant-connected`, `assistant-refused`, `assistant-ended`. Never logged: tokens, codes, `state`, verifiers, bodies; the log writes
+`/_/oauth/…` without its query.
+
+**A rollback** to a release from before assistants: remove `assistants:` first (it is an unknown key there) and delete `data_dir/gateway/assistants/`: the older
+release would not end those connections, and they would be alive again after the next update.
+
+**Trying it:** `npm run dev:cloud`, then `npm run assistant:try -- http://hlg.localhost:<port>`: a small assistant that registers, signs in as bob (`--login`,
+`--password`), agrees, asks and disconnects; `--browser` leaves the agreeing to a real browser. It talks to this machine only.
+
 ## 14. Desktop packages *(installers — implemented; live since 0.1.0-547ebb3, 2026-10-03)*
 
 halugraph can be installed on a computer without a checkout. halugraph.com serves three small packages for each
@@ -16234,7 +16374,11 @@ decisive but has no description — the agent goes by the action).
 | `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules, also after trying again for a moment; every workspace is stopped. Also the refusal of a start or job while it tries again; nothing is stopped then (§13.4) |
 | `cloud-net-limits-missing` | *(journal)* `wsd` could not reinstall a workspace's bandwidth caps (§13.4 Network speed); that workspace is stopped |
-| `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in); 403 "That is not your current password" when a password is changed (§13.3 Sign-up with a CD-Key) |
+| `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in); 403 "That is not your current password" when a password is changed (§13.3 Sign-up with a CD-Key) or *(assistants)* asked for while connecting an assistant (§13.19) |
+| `assistant-request-gone` | *(assistants)* 404: the request to connect an assistant is unknown, over, used, or belongs to another browser or account (§13.19) |
+| `assistant-sign-in-again` | *(assistants)* 403: connecting an assistant needs a sign-in of the last 10 minutes, or the password (§13.19) |
+| `assistant-limit` | *(assistants)* 409: the user has 5 connected assistants (§13.19) |
+| `assistant-file-left` | *(assistants)* 500: the assistant is disconnected, but its file could be neither removed nor changed; it would work again after a restart (§13.19) |
 | `cloud-accounts-unavailable` | *(sign-up)* `gateway/signup.json` cannot be used: sign-ins that would be refused, and sign-ups, answer 503 until it is repaired (§13.3 Sign-up with a CD-Key) |
 | `cloud-cdkey-format`, `cloud-cdkey-unknown`, `cloud-cdkey-used`, `cloud-cdkey-ended` | *(sign-up)* the CD-Key is not complete (400), does not exist here (403), made an account already (409), or was revoked or expired (403) |
 | `cloud-login-form`, `cloud-login-taken` | *(sign-up)* the login does not have the form (400), or is taken, reserved or too like one that is (409, one text for all) |

@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { CloudWorkspace, WorkspaceStatus } from '../../shared/cloudApi';
-import type { AclEntry, AclLoad, AclSource, AuditLog, CloudConfig, GithubIdentity, SessionEndReason, UserProfile, WorkspaceManager } from '../contracts';
+import type { AclEntry, AclLoad, AclSource, AssistantAccess, AuditLog, CloudConfig, GithubIdentity, SessionEndReason, UserProfile, WorkspaceManager } from '../contracts';
 import { createWorkspaceManager } from '../gateway/workspaces';
 import { fakeSupervisor, fakeWsd } from '../testing/serviceFakes';
 import { aclEntryFingerprint, createAclSource } from './acl';
@@ -287,6 +287,32 @@ describe.skipIf(LINUX_ONLY)('startRevocation — cloud mode is Linux-only (spec 
     const { entries } = await w.audit.read();
     expect(entries.find((e) => e.event === 'session-ended')).toMatchObject({ actor: null, target: 'alice (7)', result: 'ok', reason: expect.stringMatching(/^rebind: .*1 session\(s\) ended/) });
     expect(entries.some((e) => e.event === 'revoked')).toBe(false);
+    stop();
+  });
+
+  it('(assistants, spec §13.19) a rebind and a removal end the user’s assistants, also without a session', async () => {
+    const w = await world(ACL);
+    await w.users.upsertOnLogin({ id: 7, login: 'alice' });
+    const { ws } = fakeWorkspaces([]);
+    const calls: string[] = [];
+    const assistants: AssistantAccess = {
+      enabled: false, // the feature is off: connections made before still end
+      endAllFor: async (id, reason) => (calls.push(`${id} ${reason}`), 1),
+      endApprovedBy: async () => 0,
+      count: () => 0,
+      sweep: async () => void calls.push('sweep'),
+    };
+    const stop = startRevocation({ ...w, workspaces: ws, timers: w.timers, assistants });
+    await requestRevocation(dataDir, { id: 7, login: 'alice', kind: 'rebind' }, w.clock);
+    await w.timers.advance(5_000);
+    await stop.idle();
+    expect(calls).toContain('7 rebind');
+    expect(calls).toContain('sweep');
+    expect(calls).not.toContain('7 access-removed');
+    await requestRevocation(dataDir, { id: 7, login: 'alice', kind: 'revoke' }, w.clock);
+    await w.timers.advance(5_000);
+    await stop.idle();
+    expect(calls).toContain('7 access-removed');
     stop();
   });
 

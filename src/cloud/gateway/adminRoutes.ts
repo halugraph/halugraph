@@ -220,6 +220,7 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
         if (aiRow) row.ai = aiRow;
         const cdKey = p.source === 'password' ? cdKeyOf.get(p.login) : undefined;
         if (cdKey) row.cdKey = cdKey;
+        if (deps.assistants?.enabled) row.assistants = deps.assistants.count(p.id);
         return row;
       });
       users.sort((a, b) => (a.login < b.login ? -1 : a.login > b.login ? 1 : a.id - b.id));
@@ -285,6 +286,8 @@ export function adminRoutesWith(opts: AdminRouteOptions = {}): GatewayModule {
       if (!target) throw new HttpError(404, 'no such user');
       await auditEndingAccess(deps, c, { event: 'admin-end-sessions', target: `${target.login} (${target.id})` });
       const ended = await deps.sessions.endAllFor(id, 'admin');
+      // (assistants, spec §13.19)
+      await deps.assistants?.endAllFor(id, 'admin', { actor: c.user ? { id: c.user.id, login: c.user.login } : null, ip: c.clientIp, requestId: c.requestId });
       sendJson(c.res, 200, { ended });
     }
 

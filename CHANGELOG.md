@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Assistants (the server's side, off everywhere)
+
+- **The ground for connecting your own assistant, such as Claude or ChatGPT, to your account** (asked for on 2026-12-29: "we should also have an mcp
+  endpoint where users can login"). Spec §13.19 (new), §13.2, §13.3, §13.9–§13.11, Appendix A.5, DEPLOY.md, the runbook. With `assistants:` in `cloud.yaml` the
+  gateway has a sign-in for assistants and `/_/mcp`, where a connected one can list all projects of its user. No tool deletes anything. "Sign out everywhere", a new password, a removed
+  user and an administrator end a connection at once, also in the middle of a call. A stolen token that is used beside the real one ends the connection.
+  An approval whose session ended while it was being sent connects nothing. While an account cannot be read its assistants are refused, not disconnected.
+- **Nothing changes yet.** The page where a user agrees, and the list in the account, come next; until then `assistants:` stays off, and off means that every address
+  answers as before, which a test compares with answers recorded before the change.
+- `npm run assistant:try` plays an assistant against `npm run dev:cloud`.
+
 ### Brands
 
 - **A deployment can have its own name and look** (asked for on 2026-12-29: "add per deployment white label support, with

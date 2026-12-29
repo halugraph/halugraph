@@ -115,6 +115,7 @@ import { PASSWORD_MAX_BYTES, typicalParams, type PasswordParams } from './passwo
 import { refundLevels, type FailureReservation } from './rateLimit';
 import { revocationBlocksLogin } from './revoke';
 import { signupRoutes } from './signupRoutes';
+import { assistantRoutes } from '../assistants/routes';
 import { USER_TOKEN_MAX_MS } from './tokens';
 import { siteBrand } from '../siteBrand';
 import { tokensCss } from '../gateway/brandLook';
@@ -664,6 +665,9 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
     await audit(c, { event, actor: c.user ? { id: c.user.id, login: c.user.login } : null, target, result: 'ok', reason });
   }
 
+  /** *(assistants, spec §13.19)* The user of the request ended a connection. */
+  const endedBy = (c: RouteContext) => ({ actor: c.user ? { id: c.user.id, login: c.user.login } : null, ip: c.clientIp, requestId: c.requestId });
+
   const info = (r: SessionRecord, current: SessionRecord | null): CloudSessionInfo => {
     const s: CloudSessionInfo = {
       id: r.publicId,
@@ -722,6 +726,8 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
       if (!mine) throw new HttpError(404, 'no such session');
       await deps.sessions.end(id, 'logout');
       await auditEnd(c, 'session-ended', `session ${id}`, 'logout: ended from the session list');
+      // (assistants, spec §13.19) what this session approved goes with it; one that expires or signs out ends none
+      await deps.assistants?.endApprovedBy(user.id, id, 'session-ended', endedBy(c));
       const body: CloudSessionsResponse = { sessions: (await deps.sessions.list(user.id)).map((r) => info(r, session)) };
       sendJson(c.res, 200, body, id === session.publicId ? endedHeaders() : {});
     },
@@ -735,6 +741,7 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
     async handle(c) {
       const { user } = requireUser(c);
       const n = await deps.sessions.endAllFor(user.id, 'end-all');
+      await deps.assistants?.endAllFor(user.id, 'end-all: signed out everywhere', endedBy(c));
       await auditEnd(c, 'session-ended', `all sessions of ${user.login}`, `end-all: ${n} session(s)`);
       const body: CloudSessionsResponse = { sessions: [] };
       sendJson(c.res, 200, body, endedHeaders());
@@ -744,7 +751,9 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
   // one way to sign in at a time (spec §13.3): the other kind's routes do not exist (the core's 404)
   // *(spec §13.3 Sign-up with a CD-Key)* and its routes only with signup: in cloud.yaml
   const signup = passwordMode && deps.config.signup ? [...signupRoutes(ctx), ...accountRoutes(ctx)] : [];
-  return passwordMode ? [signinPage, passwordSignIn, ...signup, logout, listSessions, endSession, endAll] : [login, callback, logout, listSessions, endSession, endAll];
+  // (assistants, spec §13.19) here for the same reason: they share the password checks and their limits
+  const assistants = assistantRoutes(ctx);
+  return passwordMode ? [signinPage, passwordSignIn, ...signup, logout, listSessions, endSession, endAll, ...assistants] : [login, callback, logout, listSessions, endSession, endAll, ...assistants];
 };
 
 export const authRoutes: GatewayModule = createAuthRoutes();

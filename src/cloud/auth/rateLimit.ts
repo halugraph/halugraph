@@ -21,6 +21,12 @@
  * | `ai` | user id | *(halugraph AI, spec §13.17)* requests to the broker: 120, refilled 2 per second — taken first, before any other check (the broker's own limiter) |
  * | `ai-bytes` | user id | *(halugraph AI)* request body MiB, taken with a `cost`: 512, refilled 512 per minute |
  * | `ai-count` | user id | *(halugraph AI)* the broker's own countTokens refinements: 10, refilled one per 6 s |
+ * | `assistant-authorize` | client IP | *(assistants, spec §13.19)* authorize requests: 60 per 10 min |
+ * | `assistant-register` | client IP | *(assistants)* registrations that match no known assistant: 60 per 10 min |
+ * | `assistant-refresh` | connection id | *(assistants)* refreshes with a token that may be used: 30 per 10 min |
+ * | `assistant-unknown` | client IP | *(assistants)* tokens and codes nobody was given: 300 per 10 min; a known one never takes from it |
+ * | `assistant-call` | connection id | *(assistants)* calls: 60 per minute |
+ * | `assistant-user` | user id | *(assistants)* calls of all the user's connections: 120 per minute |
  *
  * **Costs** (`take(bucket, key, cost)`, default 1; a finite number ≥ 0, fractions too): a take succeeds when every
  * level holds at least `min(cost, capacity)` tokens and then takes the whole cost, so a bucket may go below zero — a
@@ -28,9 +34,9 @@
  * 512 MiB) passes once the bucket is full; the long-run rate stays the refill rate. With cost 1 this is the plain
  * token bucket every other caller uses.
  *
- * The buckets keyed by client IP (`login`, `not-found`, `preview`, `site`, `site-bytes`) key an IPv6 client by its /64 (`ipRateKey`): one
- * host usually holds a whole /64, so a new interface id per request must not buy a fresh bucket. `login`, `site` and
- * `site-bytes` are **hierarchical** (`ipHierarchy`; a free tunnel broker hands out a /48, which would otherwise be
+ * The buckets keyed by client IP (`login`, `not-found`, `preview`, `site`, `site-bytes`, the `assistant-` ones) key an IPv6 client by its /64 (`ipRateKey`): one
+ * host usually holds a whole /64, so a new interface id per request must not buy a fresh bucket. `login`, `site`,
+ * `site-bytes` and the assistants' are **hierarchical** (`ipHierarchy`; a free tunnel broker hands out a /48, which would otherwise be
  * 65 536 budgets of public, uncached site traffic): a request needs a token at every level — the /64 (or IPv4 address) and its /56
  * and /48 (or IPv4 /24) — and takes one from each only when all have one, so a refused request costs nothing and
  * one spent /64 hammering cannot drain its neighbours' aggregates. The aggregates are sized well above one household
@@ -107,6 +113,13 @@ export const RATE_RULES: Readonly<Record<RateBucket, RateRule>> = {
   ai: { capacity: 120, refillPerSec: 2 },
   'ai-bytes': { capacity: 512, refillPerSec: 512 / 60 },
   'ai-count': { capacity: 10, refillPerSec: 1 / 6 },
+  // (assistants, spec §13.19 Limits)
+  'assistant-authorize': { capacity: 60, refillPerSec: 60 / 600 },
+  'assistant-register': { capacity: 60, refillPerSec: 60 / 600 },
+  'assistant-refresh': { capacity: 30, refillPerSec: 30 / 600 },
+  'assistant-unknown': { capacity: 300, refillPerSec: 300 / 600 },
+  'assistant-call': { capacity: 60, refillPerSec: 1 },
+  'assistant-user': { capacity: 120, refillPerSec: 2 },
 };
 
 /** Login starts and callbacks per network (on top of `login`'s per-/64 or per-address rule). */
@@ -130,8 +143,14 @@ export const SITE_BYTES_PREFIX_RULES: Readonly<Partial<Record<IpLevel, RateRule>
   'v4/24': { capacity: 10 * 512, refillPerSec: 10 * 2 },
 };
 
+/** *(assistants)* A network bucket's aggregates: 4 clients' worth per IPv6 /56, 10 per /48 and IPv4 /24. */
+const networkRules = (bucket: RateBucket): Partial<Record<IpLevel, RateRule>> => {
+  const times = (n: number): RateRule => ({ capacity: n * RATE_RULES[bucket].capacity, refillPerSec: n * RATE_RULES[bucket].refillPerSec });
+  return { 'v6/56': times(4), 'v6/48': times(10), 'v4/24': times(10) };
+};
+
 const MAX_KEY_LENGTH = 128;
-const IP_BUCKETS: ReadonlySet<RateBucket> = new Set<RateBucket>(['login', 'not-found', 'preview', 'site', 'site-bytes']);
+const IP_BUCKETS: ReadonlySet<RateBucket> = new Set<RateBucket>(['login', 'not-found', 'preview', 'site', 'site-bytes', 'assistant-authorize', 'assistant-register', 'assistant-unknown']);
 
 /** The 8 hextets of an IPv6 address (zone id dropped), or null. */
 function ipv6Hextets(ip: string): number[] | null {
@@ -245,6 +264,9 @@ export function createRateLimiter(clock: Clock, o: RateLimiterOptions = {}): Lev
   const prefixRules: Partial<Record<RateBucket, Partial<Record<IpLevel, RateRule>>>> = {
     site: SITE_PREFIX_RULES,
     'site-bytes': SITE_BYTES_PREFIX_RULES,
+    'assistant-authorize': networkRules('assistant-authorize'),
+    'assistant-register': networkRules('assistant-register'),
+    'assistant-unknown': networkRules('assistant-unknown'),
     ...o.prefixRules,
     login: o.loginPrefixRules ?? o.prefixRules?.login ?? LOGIN_PREFIX_RULES,
   };

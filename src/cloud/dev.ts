@@ -378,6 +378,8 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     config.previewPort = parsed.port;
   }
   if (parsed.dataDir !== null) config.dataDir = parsed.dataDir;
+  // (assistants, spec §13.19) `local`: npm run assistant:try
+  config.assistants = { clients: ['claude', 'chatgpt', 'local'], extra: [] };
   if (parsed.signup) config.signup = signupConfig();
   const passwordMode = parsed.auth === 'password';
   const options: DevHarnessOptions = {
@@ -463,6 +465,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   out(`  Featured: http://${DEV_PUBLISH_DOMAIN}:${port}/ — the Featured page, once alice pins a published work on the admin page`);
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   out('  AI:       halugraph AI with the fake Gemini (it answers "this is the fake Gemini — no model was asked") — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI');
+  out(`  MCP:      ${base}/_/mcp — try it: npm run assistant:try -- ${base}${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);
   if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);
   if (parsed.downloadsDir !== null) {
     out(

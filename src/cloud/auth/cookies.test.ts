@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'node:http';
-import { clearCookie, cookieAttrs, loginCookieName, previewCookieAttrs, previewCookieName, previewStateCookieName, readCookie, readCookies, serializeCookie, sessionCookieName } from './cookies';
+import { assistantCookieName, clearCookie, cookieAttrs, loginCookieName, previewCookieAttrs, previewCookieName, previewStateCookieName, readCookie, readCookies, serializeCookie, sessionCookieName } from './cookies';
 
 const https = { publicUrl: 'https://halugraph.com' };
 const http = { publicUrl: 'http://hlg.localhost:4100' };
@@ -11,6 +11,8 @@ describe('cookie names (spec §13.3)', () => {
     expect(loginCookieName(https)).toBe('__Host-halugraph-login');
     expect(sessionCookieName(http)).toBe('hlg_session');
     expect(loginCookieName(http)).toBe('hlg_login');
+    // (assistants, spec §13.19)
+    expect([assistantCookieName(https), assistantCookieName(http)]).toEqual(['__Host-halugraph-assistant', 'hlg_assistant']);
     expect(sessionCookieName({ publicUrl: 'HTTPS://halugraph.com' })).toBe('__Host-halugraph');
   });
   it('preview access (spec §13.7): __Host-halugraph-preview / -preview-state over https, hlg_preview / hlg_preview_state over http', () => {
