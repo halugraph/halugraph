@@ -166,6 +166,8 @@ test('the editor has the keyboard: Ctrl+Z right after quick open and after switc
   await expect(editor).toBeHidden();
   await page.getByRole('tab', { name: /dac/ }).click();
   await expect(editor).toBeVisible();
+  // it moves the focus on the next frame (useFocusOnActivate): a key pressed before that still goes to the tab
+  await expect.poll(() => editor.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   await page.keyboard.press('Control+z');
   await expect(color).toHaveValue('#7e57c2');
   await page.keyboard.press('Control+Shift+z');
