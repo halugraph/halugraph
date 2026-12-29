@@ -64,12 +64,12 @@ export interface LoginRecord {
 }
 
 /** The network levels of a stored `client` (`2001:db8:1:2::/64` or an IPv4 address). */
-function levelsOfClient(client: unknown): IpPrefix[] {
+export function levelsOfClient(client: unknown): IpPrefix[] {
   if (typeof client !== 'string' || client === '' || client.length > 128) return NO_CLIENT;
   return ipHierarchy(client.endsWith('::/64') ? client.slice(0, -3) : client);
 }
 
-interface Group {
+export interface Group {
   level: IpLevel | null;
   n: number;
   kids: Map<string, Group>;
@@ -80,7 +80,7 @@ interface Group {
 const newGroup = (level: IpLevel | null): Group => ({ level, n: 0, kids: new Map(), files: new Set() });
 
 /** The pending records as a tree of networks (see the module header). */
-class PendingTree {
+export class PendingTree {
   readonly root = newGroup(null);
   private readonly paths = new Map<string, { groups: Group[]; keys: string[] }>();
 

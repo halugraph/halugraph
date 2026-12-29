@@ -1,4 +1,5 @@
 import type { IncomingHttpHeaders } from 'node:http';
+import { VIA_HEADER } from '../../shared/assistants';
 import { ASSET_CSP_PASSIVE, ASSET_CSP_SANDBOX } from './csp';
 import {
   checkPublicRequest,
@@ -75,6 +76,11 @@ describe('forwardRequestHeaders (spec §13.6 request allowlist)', () => {
     expect(h).toMatchObject({ connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'k', 'sec-websocket-version': '13', 'sec-websocket-protocol': 'p' });
     expect(h['sec-websocket-extensions']).toBeUndefined();
     expect(h.cookie).toBeUndefined();
+  });
+  it("(assistants, spec §13.19) a page cannot say that an assistant speaks: the header is the gateway's own", () => {
+    for (const o of [{ upgrade: false }, { upgrade: true }, { upgrade: false, preview: true }]) {
+      expect(Object.keys(forwardRequestHeaders({ ...all, [VIA_HEADER]: 'Claude' }, o))).not.toContain(VIA_HEADER);
+    }
   });
   it('previews get no terminal token', () => {
     expect(forwardRequestHeaders(all, { upgrade: false, preview: true })['x-halugraph-terminal-token']).toBeUndefined();
@@ -574,5 +580,12 @@ describe('loggedPath: a download link\'s token never reaches a log or audit line
       expect(loggedPath(p), p).toBe('/_/api/downloads/…');
     }
     for (const p of ['/_/api/me', '/alice/synth/api/downloads/x', '/_/api/downloadsx/y', '/_/api/projects/a/download']) expect(loggedPath(p), p).toBe(p);
+  });
+});
+
+describe('loggedPath: what an assistant was given is not in a log line (spec §13.10, §13.19)', () => {
+  it('drops the query of the assistants’ addresses', () => {
+    for (const p of ['/_/oauth/authorize?state=x', '/_/OAuth/authorize?code=x', '//_//oauth/token?code=x', '/_/%6fauth/authorize?state=x']) expect(loggedPath(p), p).not.toContain('=x');
+    expect(loggedPath('/_/oauthx?a=b')).toBe('/_/oauthx?a=b');
   });
 });

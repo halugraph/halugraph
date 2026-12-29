@@ -13,6 +13,7 @@
  * *(chat first, spec §7.5)* `chat`: the plain chat of the simple view. After everything else come the agent's open questions
  * (`DialogCard`) and `last` (the start of an agent, the guide's card); closed dialogs show the start of their text; what made no toast is
  * read out here.
+ * *(assistants, spec §13.19)* What came through the user's own assistant says so: "via Claude".
  * "N new" counts the items and the lines of live cards (`timelineEntryIds`).
  */
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -163,9 +164,9 @@ function LogItem({ entry, at, restored }: { entry: LogEntry; at: number; restore
         >
           {entry.text}
         </Box>
-        {mine && entry.stored === false && (
-          <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: 10.5 }}>
-            Not stored
+        {mine && (entry.via || entry.stored === false) && (
+          <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: 10.5, overflowWrap: 'anywhere' }}>
+            {[...(entry.via ? [`via ${entry.via.name}`] : []), ...(entry.stored === false ? ['Not stored'] : [])].join(' · ')}
           </Typography>
         )}
       </Box>
@@ -206,6 +207,7 @@ function DialogItem({ dialog, at, restored, chat }: { dialog: DialogEntry; at: n
   // *(Agent says)* a message acknowledged with its only button (and no text) was read, not answered
   const kind = dialogKind(dialog);
   const read = kind === 'say' && answered && dialog.actions.length <= 1 && !dialog.answer!.text;
+  const via = answered && dialog.answer!.via ? ` via ${dialog.answer!.via.name}` : null;
   const Icon = kind === 'say' ? ChatOutlined : HelpOutlined;
   return (
     <Row side="left" testId="timeline-dialog" kind={kind} at={at} restored={restored} storedId={storedIdOf(dialog, restored)} answered={answered ? (restored ? 'stored' : 'maybe') : undefined}>
@@ -216,13 +218,14 @@ function DialogItem({ dialog, at, restored, chat }: { dialog: DialogEntry; at: n
         </Box>
         {chat && dialog.markdown.trim() !== '' && <ClampedMarkdown>{dialog.markdown}</ClampedMarkdown>}
         {read ? (
-          <Box sx={{ mt: 0.5, color: 'text.secondary' }}>You read it</Box>
+          <Box sx={{ mt: 0.5, color: 'text.secondary' }}>You read it{via}</Box>
         ) : answered ? (
           <Box sx={{ mt: 0.5, color: 'text.secondary' }}>
             You answered{' '}
             <Box component="b" sx={{ color: 'text.primary' }}>
               {dialog.answer!.action}
             </Box>
+            {via}
             {dialog.answer!.text ? (
               <>
                 {' — '}

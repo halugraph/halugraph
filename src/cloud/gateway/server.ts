@@ -150,6 +150,7 @@ import { proxyWebSocket, rejectUpgrade, type ProxiedSocket, type WsLimits } from
 import type { WorkspaceManagerExt } from './workspaces';
 import { siteAi, siteOffer } from '../brandAgents';
 import { brandedConfig, type BrandPack } from '../brandPack';
+import { createAssistants, type AssistantService } from '../assistants/service';
 import { siteBrand } from '../siteBrand';
 import { brandAssets } from './brandAssets';
 import { brandedHtml, pageBrand, type PageKind } from './brandHtml';
@@ -389,8 +390,11 @@ async function buildDeps(
       closers.push(() => m.close());
       return m;
     })());
+  const deps: GatewayDeps = { config, secrets, clock, acl, users, sessions, tokens, github, audit, rate, wsd, workspaces, operations, log, ...(sites ? { sites } : {}), ...(cards ? { cards } : {}), ...(featured ? { featured } : {}) };
+  // (assistants, spec §13.19) always made: with the feature off, what ends a user's access still ends the connections made before
+  deps.assistants = given.assistants ?? (await createAssistants(deps));
   return {
-    deps: { config, secrets, clock, acl, users, sessions, tokens, github, audit, rate, wsd, workspaces, operations, log, ...(sites ? { sites } : {}), ...(cards ? { cards } : {}), ...(featured ? { featured } : {}) },
+    deps,
     closers,
     aclInjected: given.acl !== undefined,
   };
@@ -564,6 +568,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   undo.push(...built.closers);
   const deps = built.deps;
   const wx = deps.workspaces as Partial<WorkspaceManagerExt>;
+  const assistants = deps.assistants as AssistantService | undefined;
   // (halugraph AI, spec §13.17) the broker's client while cloud.yaml has ai: (an injected one wins; the gateway closes only its own).
   // (brands, spec §13.18) not listed by the brand: nobody gets it (no deps.ai), but a broker that still runs with an older list is told
   // that no workspace may use it, so it closes its listeners, and its last events reach the audit log
@@ -917,6 +922,12 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       if (ctx.who?.allowed) return toAccount(res, signedInLocation(new URL(req.url ?? '/', publicUrl).searchParams.get('return'), ctx.who.user.login));
       return sendDashboard(req, res, rest === '/signup' ? 'signup' : 'signin');
     }
+    // (assistants, spec §13.19) where the user agrees to a connection
+    if (rest === '/connect' && assistants?.enabled && (method === 'GET' || method === 'HEAD')) {
+      if (!ctx.who) return signedOut(req, res, false);
+      if (!ctx.who.allowed) return sendPage(res, accessRemovedPage(pageCtx), isHead(req));
+      return sendPage(res, errorPage(pageCtx, 503, 'Assistants cannot be connected yet', 'An assistant asked for access to your projects. The page where you agree to that is not part of this version. Nothing was connected.'), isHead(req));
+    }
     // (M7, zip; spec §13.15) the .zip upload: a Content-Length over max_zip_upload_mb is refused before a byte is read; a
     // body without one is counted by the route and cut at the size its operation announced (never above the limit)
     if (isZipUploadPath(method, rest)) {
@@ -1070,6 +1081,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const parsed = parseCloudPath(rawPath);
     const publicFile = publicFileFor(rawPath, publicFiles);
     const facts = factsFor(parsed, method, publicFile !== null);
+    // (assistants, spec §13.19 Request checks) the addresses an assistant's servers call: exactly these paths, their own checks, no cookie
+    if (assistants?.enabled && (await assistants.handle({ req, res, path: rawPath, query: query.slice(1), requestId, ip, pages: { error: (status, title, message, headers) => sendPage(res, errorPage(pageCtx, status, title, message, headers), isHead(req)) } }))) return;
     const refusal = checkPublicRequest({ method, headers: req.headers, publicOrigin: publicUrl, upgrade: false, ...facts });
     if (refusal) {
       if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, loggedPath(rawPath).slice(0, 200), refusal.audit);

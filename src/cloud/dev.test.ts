@@ -228,6 +228,9 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     // Push goes to a remote the user names, e.g. a bare repository on this machine
     expect(text).toMatch(/git init --bare/);
     expect(text).toContain('http://hlg.localhost:43123/_/admin/');
+    // (assistants, spec §13.19) on, with the one that lives on this machine
+    expect(o.config?.assistants).toEqual({ clients: ['claude', 'chatgpt', 'local'], extra: [] });
+    expect(text).toContain('npm run assistant:try -- http://hlg.localhost:43123 --password bob-demo');
     f.stop();
     expect(await run).toBe(0);
   });
@@ -446,6 +449,24 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     expect(f.started).toHaveLength(0);
     expect(f.err.join('\n')).toContain(name);
     expect([...f.out, ...f.err].join('\n')).not.toContain('AIza-the-value-never-shown');
+  });
+
+  it('(assistants, spec §13.19) --fake-agents: workspaces get the fakes first on PATH and as the only place to look; off by default, and only from the sources', async () => {
+    const f = fakeDeps({ env: { PATH: '/usr/bin' } });
+    const run = runDev(['--fake-agents'], f.deps);
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain('--talk'));
+    expect(f.started[0].workspaceEnv).toEqual({ HALUGRAPH_AGENT_PATH: '/opt/halugraph/e2e/fake-agents', PATH: '/opt/halugraph/e2e/fake-agents:/usr/bin', HLG_FAKE_NODE: process.execPath, HLG_FAKE_TALKS: '1' });
+    f.stop();
+    expect(await run).toBe(0);
+    const g = fakeDeps();
+    const plain = runDev([], g.deps);
+    await vi.waitFor(() => expect(g.started).toHaveLength(1));
+    expect(g.started[0]).not.toHaveProperty('workspaceEnv');
+    g.stop();
+    await plain;
+    const packaged = fakeDeps({ exists: (p) => !p.includes('e2e') });
+    expect(await runDev(['--fake-agents'], packaged.deps)).toBe(1);
+    expect(packaged.started).toEqual([]);
   });
 
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {

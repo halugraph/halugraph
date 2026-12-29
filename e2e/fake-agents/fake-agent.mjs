@@ -37,10 +37,14 @@
  *    refused first prompt sends no `hello` and waits for a typed line to send again. Statuses OpenCode retries (408,
  *    429, ≥ 500) are retried up to 4 times. Its launch record carries `opencodeConfig` (the path) — only then.
  *
+ *  - *(assistants, spec §13.19)* With `HLG_FAKE_TALKS=1` (`npm run dev:cloud -- --fake-agents`, `assistant:try --talk`) it answers a
+ *    message like an agent that works: "delete" → a question only the window answers; "build" → a question ("Double jump too?"), a real
+ *    `compile request`, the build (one page), a reply longer than an assistant gets at once; else a short reply.
+ *
  * Plain JavaScript, no imports from the repo (it runs inside the terminal session's shell).
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -392,6 +396,36 @@ if (hello.code !== 0) {
 console.log(`fake ${agent}: connected to ${hello.json?.project?.hlg?.name ?? 'halugraph'}`);
 client('status', 'agent', 'Ready', '--state', 'idle');
 
+const talks = process.env.HLG_FAKE_TALKS === '1';
+/** *(assistants)* What the finished build is reported with. */
+let report = '';
+function talk(text) {
+  if (/\bdelete\b/i.test(text)) {
+    const r = client('ask', '[in the window] Delete the old levels?', '--choice', 'Delete', '--choice', 'Keep', '--timeout', '300');
+    client('notify', r.json?.action === 'Delete' ? 'The old levels are gone.' : 'I kept the old levels.');
+    return;
+  }
+  if (!/\bbuild\b/i.test(text)) {
+    client('notify', /\bundo\b/i.test(text) ? 'I took the last change back.' : 'The jump is a third higher now.');
+    return;
+  }
+  const r = client('ask', 'Double jump too?', '--choice', 'Yes', '--choice', 'No', '--timeout', '300');
+  const what = r.json?.action === 'Yes' ? 'with a double jump' : 'without a double jump';
+  report = `The build worked, ${what}. ` + Array.from({ length: 12 }, (_, i) => `Level ${i + 1}: I checked every platform, and each can be reached with the new jump.`).join(' ');
+  const asked = client('compile', 'request', '--reason', 'the user asked for it');
+  if (asked.code !== 0) client('notify', `The build was refused: ${asked.stderr.trim().slice(0, 200)}`, '--level', 'error');
+}
+function build(event) {
+  const id = event.compileId;
+  client('compile', 'start', id);
+  client('compile', 'progress', id, 'Writing the page', '--progress', '0.5');
+  const dir = String(event.paths?.build ?? join('agents', 'compiles', 'build', id));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'index.html'), '<!doctype html><meta charset="utf-8"><title>built by the fake agent</title><h1>Jump</h1>');
+  client('compile', 'done', id, '--summary', 'one page');
+  client('notify', report || 'The build worked.');
+}
+
 for (let failures = 0; failures < 20; ) {
   const r = client('wait', '--timeout', '20');
   if (r.code === 3) {
@@ -412,8 +446,13 @@ for (let failures = 0; failures < 20; ) {
     console.log(`fake ${agent}: message: ${event.text}`);
     // (halugraph AI) one step per message; a refusal ends the turn (no notify)
     if (ai && !(await aiStep(ai, 'message', [event.text ?? '']))) continue;
+    if (talks) {
+      talk(String(event.text ?? ''));
+      continue;
+    }
     client('notify', `fake ${agent} got: ${event.text}`, '--level', 'success');
   }
+  if (talks && !ai && event.type === 'compile' && typeof event.compileId === 'string') build(event);
   if (ai && event.type === 'compile' && typeof event.compileId === 'string') {
     // (halugraph AI) a compile: started, then two steps (each with the manual it follows); both answered → failed (the
     // fake builds nothing); a refusal leaves it started, as OpenCode stopped by halugraph AI does

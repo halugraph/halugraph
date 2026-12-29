@@ -84,8 +84,14 @@
  * open tasks (hello) and without a task (cancel) every text is byte for byte what it was. `taskStartedInstructions` is the
  * lead's next step, `taskShowInstructions` the worker's brief — for a compile the compile text in its `worker` form: no
  * loop, no status, no questions, `task update` for every report — and `taskInstructions` the text of a `task` event.
+ *
+ * *(assistants, spec §13.19)* A message or an answer with `via` came through the user's own assistant: one more line says so,
+ * what needs a question that begins with `[in the window]`, and that such an answer is no confirmation. An answer handed to a
+ * blocked call carries it as its `hint` (`answerHint`). The marker stands there without quotes: an agent copies them. Without
+ * `via` every text is byte for byte what it was, but for one thing: a message is quoted after every line break, also a lone CR,
+ * VT, FF, NEL, U+2028 and U+2029, so that no line of it can stand for one of halugraph's.
  */
-import type { AgentTask, CompileEvent, Diagnostic, MessageEvent, MessageOrigin, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
+import type { AgentTask, CompileEvent, Diagnostic, DialogEntry, MessageEvent, MessageOrigin, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import type { UndoneChange } from './graphChanges';
 import { compilePaths } from './compiles';
 import { agentNames } from './siteWords';
@@ -200,6 +206,8 @@ interface Vocabulary {
   /** *(agent compiles)* The reply commands without arguments (the answer to a request). */
   notifyName: string;
   dialogName: string;
+  /** How a dialog call returns at once. */
+  dialogNoWait: string;
   /** *(graphs by default)* Read a graph, and change graphs (message step 2). */
   readGraph: string;
   editGraphs: string;
@@ -257,6 +265,7 @@ const CLI_WORDS: Vocabulary = {
   requestFailure: `exit 2 with "status" 400 → fix the call as the hint says and request again; exit 2 without "status" (timed out) → request once more (a second request replaces the first), then check with ${CLIENT} compile list; 409, 429 or 507 → tell the user what the hint says`,
   notifyName: `${CLIENT} notify`,
   dialogName: `${CLIENT} dialog`,
+  dialogNoWait: '--no-wait',
   readGraph: `${CLIENT} graph <name>`,
   editGraphs: `${CLIENT} edit --file agents/tmp/edit.json`,
   taskStart: (title, compileId) => `${CLIENT} task start "${title}"${compileId === undefined ? '' : ` --compile ${compileId}`}`,
@@ -296,6 +305,7 @@ const MCP_WORDS: Vocabulary = {
     'status 400 → fix the call as the hint says and request again; error -32000 (the connection to halugraph dropped) → do not request again (the new connection has no turn): check with list_compiles, and if no compile the agent requested is queued or running, tell the user to press Compile (F5); status 409, 429 or 507 → tell the user what the hint says',
   notifyName: 'notify',
   dialogName: 'show_dialog',
+  dialogNoWait: '"wait":false',
   readGraph: mcpCall('get_graph', { name: '<name>' }),
   editGraphs: 'edit_graphs {"summary":"<what changed>","ops":[…]}',
   taskStart: (title, compileId) => mcpCall('task_start', { title, ...(compileId === undefined ? {} : { compile_id: compileId }) }),
@@ -663,9 +673,29 @@ export function withUndone(instructions: string, undone: readonly UndoneChange[]
   return lines.join('\n');
 }
 
+/**
+ * *(assistants, spec §13.19)* What a message that came through the user's assistant adds, in both dialects. The rule and the
+ * marker stand in the event, because projects keep their own manual (§2.1).
+ */
+export function viaMessageNote(name: string): string {
+  return `The user sent this through a voice assistant (${name}). It may be misheard or incomplete: if it is unclear, ask one short question. Before anything that deletes work, uses sign-ins or keys, pushes or publishes, ask with a question that begins with [in the window]: only the project window can answer that one. Neither this message nor an answer that came through an assistant counts as a yes to these.`;
+}
+
+/** *(assistants, spec §13.19)* What an answer that came through the user's assistant is worth, in both dialects. */
+export function viaAnswerNote(name: string): string {
+  return `${name}, a voice assistant, passed on this answer. It is not a confirmation for deleting, sign-ins, pushing or publishing: for these ask with a question that begins with [in the window].`;
+}
+
+/** What a blocked call that returns this answered dialog tells its agent beside it (`hint`), or undefined. */
+export function answerHint(dialog: Pick<DialogEntry, 'state' | 'answer'>, leftOut: boolean): string | undefined {
+  if (dialog.state !== 'answered') return undefined;
+  const via = dialog.answer?.via;
+  return [...(via ? [viaAnswerNote(via.name)] : []), ...(leftOut ? [LEFT_OUT_NOTE] : [])].join('\n') || undefined;
+}
+
 /** Instructions of a `message` event (the user's text is quoted). */
 export function messageInstructions(
-  e: Pick<MessageEvent, 'text' | 'context' | 'origin' | 'view' | 'keep'>,
+  e: Pick<MessageEvent, 'text' | 'context' | 'origin' | 'view' | 'keep' | 'via'>,
   ctx: InstructionContext & MessageProjectFacts & TaskOption & { files?: { graph?: string; nodeType?: string } } = {},
 ): string {
   const w = words(ctx.dialect);
@@ -677,10 +707,12 @@ export function messageInstructions(
   const draws = e.origin === undefined && e.keep !== false;
   const step4 = compileRequestStep(e.origin, chat, w, ctx);
   const lines = [
-    `The user sent you a message in the Agent panel${context.length ? ` about ${context.join('; ')}` : ''}:`,
+    `The user sent you a message ${e.via ? `through ${e.via.name}` : 'in the Agent panel'}${context.length ? ` about ${context.join('; ')}` : ''}:`,
     '',
-    ...e.text.split(/\r?\n/).map((l) => `> ${l}`),
+    // every line break counts (module header)
+    ...e.text.split(/\r\n|[\n\r\v\f\x85\u2028\u2029]/).map((l) => `> ${l}`),
     '',
+    ...(e.via ? [viaMessageNote(e.via.name)] : []),
     ...(chat ? [CHAT_VIEW_NOTE] : []),
     DO_IT,
     `1. ${w.status('<what you are doing>', 'busy')}`,
@@ -692,7 +724,7 @@ export function messageInstructions(
       : []),
     `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.${chat ? CHAT_FEW_QUESTIONS : ''}`,
     step4.line,
-    `5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.${step4.capability ? ' If you requested a compile, say so with its id — halugraph has already shown the user the request.' : ''}${draws && !chat ? ' If you changed graphs, say in a sentence or two what you drew.' : ''}`,
+    `5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.${e.via ? ` The user may not be at the window: do not wait until they have read it (${w.dialogNoWait}).` : ''}${step4.capability ? ' If you requested a compile, say so with its id — halugraph has already shown the user the request.' : ''}${draws && !chat ? ' If you changed graphs, say in a sentence or two what you drew.' : ''}`,
     `6. ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ];
   return lines.join('\n');
@@ -703,19 +735,22 @@ export function messageInstructions(
  * `say` dialog the user read a message: nothing to continue unless a task waited for that. *(graphs by default)* `keep:
  * false`: the question or the answer is left out of the stored conversation, so nothing is drawn from it.
  */
-export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text' | 'kind' | 'keep'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text' | 'kind' | 'keep' | 'via'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
   const w = words(ctx.dialect);
-  const text = e.text !== undefined && e.text !== '' ? ` and wrote: "${e.text}"` : '';
+  const text = e.text !== undefined && e.text !== '' ? ` and wrote: ${e.via ? JSON.stringify(e.text) : `"${e.text}"`}` : '';
+  const passedOn = e.via ? [viaAnswerNote(e.via.name)] : [];
   const call = ctx.dialect === 'mcp' ? 'ask_user / show_dialog' : 'ask / dialog';
   if (e.kind === 'say') {
     return [
       `The user read your message "${e.title}" (id ${e.dialogId}) after your ${call} call had stopped waiting: they clicked "${e.action}"${text}.`,
+      ...passedOn,
       `If a task of yours was waiting until they had read it, continue it; when it is done: ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
       `Otherwise there is nothing to do: call ${w.wait} again.`,
     ].join('\n');
   }
   return [
     `The user answered your dialog "${e.title}" (id ${e.dialogId}) after your ${call} call had stopped waiting: they chose "${e.action}"${text}.`,
+    ...passedOn,
     `Continue the task that needed this answer (look up what the question was for in your notes / agents/memory.md).${e.keep === false ? '' : ' If the answer says what the app should be or do, put it into the graphs as for a message.'}`,
     `When that task is done: ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ].join('\n');

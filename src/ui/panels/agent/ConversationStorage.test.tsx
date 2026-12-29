@@ -185,6 +185,27 @@ describe('leaving out the next message', () => {
     expect(within(timeline()).getByTestId('timeline-user')).toHaveTextContent('Not stored');
     expect(within(timeline()).queryByRole('button', { name: STORAGE_TEXT.deleteItem })).toBeNull();
   });
+
+  it('(assistants, spec §13.19) what came through an assistant says so, beside "Not stored"', async () => {
+    const via = { name: 'Claude' };
+    const line = { id: 'l1', level: 'info' as const, source: 'user' as const, text: 'higher', createdAt: at(1), via };
+    useDialogHistory.setState({
+      closed: [
+        { dialog: makeDialog('a', { title: 'Double jump?', state: 'answered', answer: { action: 'Yes', answeredAt: at(3), via } }), closedAt: at(3) },
+        { dialog: makeDialog('b', { title: 'Report', kind: 'say', actions: ['OK'], state: 'answered', answer: { action: 'OK', answeredAt: at(4), via } }), closedAt: at(4) },
+        { dialog: makeDialog('c', { title: 'Typed?', state: 'answered', answer: { action: 'No', answeredAt: at(5) } }), closedAt: at(5) },
+      ],
+    });
+    await renderPanel({ conversation: on(), log: [line, { ...line, id: 'l2', stored: false, createdAt: at(2) }, { ...line, id: 'l3', via: undefined, createdAt: at(6) }] });
+    const [first, second, third] = within(timeline()).getAllByTestId('timeline-user');
+    expect(within(first).getByText('via Claude')).toBeInTheDocument();
+    expect(within(second).getByText('via Claude · Not stored')).toBeInTheDocument();
+    expect(third).not.toHaveTextContent('via');
+    const [asked, said, typed] = within(timeline()).getAllByTestId('timeline-dialog');
+    expect(asked).toHaveTextContent('You answered Yes via Claude');
+    expect(said).toHaveTextContent('You read it via Claude');
+    expect(typed).not.toHaveTextContent('via');
+  });
 });
 
 describe('the answer dialog', () => {

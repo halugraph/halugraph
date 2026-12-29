@@ -47,6 +47,10 @@
  * same for every user: who may use it is `/me`'s and the broker's business. `runningEndpoints()` lists the
  * running workspaces with their number (`seq`: the profile's at a start, wsd's at a re-attach) and per-start key for
  * the broker's sync (aiClient.ts, which sends only `aiKeyOf(key)`); it is never part of an API answer.
+ *
+ * *(assistants, spec §13.19)* `ensureProject` with `evict: false` makes no room for itself, and `before` has the last word right
+ * before each start. Whoever joins a start made with these options and sees it fail begins one of their own. `onBeforeStop`: the
+ * assistants write down how a project was doing while it still answers.
  */
 import { randomBytes } from 'node:crypto';
 import { isValidSlug, publishLoginProblem, siteOriginOf } from '../../shared/cloudNames';
@@ -58,6 +62,7 @@ import {
   type AuditLog,
   type Clock,
   type CloudConfig,
+  type EnsureProjectOptions,
   type OperationStore,
   type ProjectRecord,
   type ProjectTarget,
@@ -93,6 +98,8 @@ const MAX_LISTED_PROJECTS = 1000;
 const PROJECT_VERIFY_MS = 5_000;
 /** A failed volume check is not retried for this long (e2fsck is expensive). */
 const VOLUME_CHECK_RETRY_MS = 5 * 60_000;
+/** *(assistants)* How long a stop waits for the `onBeforeStop` listeners. */
+export const BEFORE_STOP_MS = 2_000;
 /** A refused start is audited at most once per user per minute. */
 const REFUSAL_AUDIT_MS = 60_000;
 
@@ -354,6 +361,8 @@ export interface WorkspaceManagerExt extends WorkspaceManager {
   restartProject(user: UserProfile, project: ProjectRecord): Promise<void>;
   /** Stop one project server. */
   stopProject(userId: number, slug: string): Promise<void>;
+  /** *(assistants)* Tell the `onBeforeStop` listeners; never throws. For a stop the supervisor does by itself (a rename). */
+  beforeStop(userId: number, slugs: string[]): Promise<void>;
   /**
    * Re-read the supervisor's project list and reconcile the records → the updated profile and the checked list
    * (the profile unchanged and `listed` null when the workspace is not running or does not answer).
@@ -431,7 +440,8 @@ interface WsState {
   lastUserActivityAt: number | null;
   lastWorkspaceActivityAt: number | null;
   running: Map<string, ProjectRun>;
-  projectStarts: Map<string, Promise<ProjectRun>>;
+  /** `own`: started with an assistant's options, so its failure is nobody else's. */
+  projectStarts: Map<string, { run: Promise<ProjectRun>; own: boolean }>;
   activity: Map<string, ProjectActivity>;
   startPromise: Promise<void> | null;
   startOpId: string | null;
@@ -552,6 +562,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
 
   const states = new Map<number, WsState>();
   const listeners = new Set<(userId: number, ws: CloudWorkspace) => void>();
+  const stopListeners = new Set<(userId: number, slugs: string[]) => Promise<void>>();
   /** Running long operations per user (create, import, push, pull), cancelled by a stop. */
   const scopes = new Map<number, Set<{ abort: AbortController; cancel: (reason: string) => void }>>();
   const locks = new Map<number, Promise<unknown>>();
@@ -930,7 +941,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
   }
 
   /** Throws the WorkspaceUnavailable a page / API call gets while the workspace is not running (starting it when allowed). */
-  async function demandRunning(user: UserProfile): Promise<never> {
+  async function demandRunning(user: UserProfile, before?: EnsureProjectOptions['before']): Promise<never> {
     const s = state(user.id);
     if (s.status === 'starting' || s.status === 'stopping') {
       throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
@@ -939,9 +950,10 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       throw refusalFor(s.failCode, s.failMessage ?? '');
     }
     await refreshProbes(5_000);
+    const running = ['running', 'starting', 'stopping'];
+    if (before && !running.includes(state(user.id).status)) await before('workspace');
     const st = state(user.id);
-    if (st.status === 'running') throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
-    if (st.status === 'starting') throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
+    if (running.includes(st.status)) throw new WorkspaceUnavailable('starting', 'your workspace is starting', 2);
     const b = beginStart(user, 'start');
     if (!b.ok) {
       if (st.status === 'failed' && b.refusal.reason === 'busy' && st.failCode) {
@@ -978,7 +990,15 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     return mayPublish(config, d, blocked);
   }
 
-  async function startProjectServer(s: WsState, client: SupervisorClient, user: UserProfile, project: ProjectRecord): Promise<ProjectRun> {
+  async function beforeStop(userId: number, slugs: string[]): Promise<void> {
+    if (stopListeners.size === 0 || slugs.length === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    const told = Promise.allSettled([...stopListeners].map(async (cb) => cb(userId, slugs)));
+    await Promise.race([told, new Promise<void>((resolve) => (timer = setTimeout(resolve, BEFORE_STOP_MS)))]);
+    clearTimeout(timer);
+  }
+
+  async function startProjectServer(s: WsState, client: SupervisorClient, user: UserProfile, project: ProjectRecord, o2: EnsureProjectOptions): Promise<ProjectRun> {
     const limits = limitsFor(user);
     if (s.running.size >= limits.maxRunningProjects && !s.running.has(project.slug)) {
       let activity: Map<string, ProjectActivity> = s.activity;
@@ -989,12 +1009,15 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         // keep the last poll's numbers
       }
       const t = now();
-      const victim = chooseProjectToStop(
-        [...s.running.values()]
-          .filter((r) => r.slug !== project.slug)
-          .map((r) => ({ slug: r.slug, lastUsedAt: r.lastUsedAt, ...(activity.get(r.slug) ?? { uiClients: 0, compileActive: false, lastIoAt: null }) })),
-        t,
-      );
+      const victim =
+        o2.evict === false
+          ? null
+          : chooseProjectToStop(
+              [...s.running.values()]
+                .filter((r) => r.slug !== project.slug)
+                .map((r) => ({ slug: r.slug, lastUsedAt: r.lastUsedAt, ...(activity.get(r.slug) ?? { uiClients: 0, compileActive: false, lastIoAt: null }) })),
+              t,
+            );
       if (victim === null) {
         throw new WorkspaceUnavailable(
           'too-many-projects',
@@ -1003,9 +1026,11 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
           [...s.running.keys()].sort(),
         );
       }
+      await beforeStop(s.userId, [victim]);
       await client.stop(victim);
       s.running.delete(victim);
     }
+    await o2.before?.('project');
     let answer: unknown;
     try {
       answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits, canPublish(user), aiStartOptionsFor(siteAi(config), now())));
@@ -1029,14 +1054,16 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     return run;
   }
 
-  async function ensureProject(user: UserProfile, project: ProjectRecord): Promise<ProjectTarget> {
+  async function ensureProject(user: UserProfile, project: ProjectRecord, o2: EnsureProjectOptions = {}): Promise<ProjectTarget> {
+    if (closed) throw new WorkspaceUnavailable('failed', 'the site is restarting', 5);
     const s = state(user.id);
-    if (s.status !== 'running' || !s.client || !s.endpoint) return demandRunning(user);
+    if (s.status !== 'running' || !s.client || !s.endpoint) return demandRunning(user, o2.before);
     const client = s.client;
     const t = now();
     const found = s.running.get(project.slug);
     // started for an older login (a GitHub rename): restarted, so its hosted info names the new one
-    const renamed = found !== undefined && found.login !== undefined && found.login !== user.login;
+    // (an assistant's call restarts nothing: an agent may be at work in it)
+    const renamed = o2.evict !== false && found !== undefined && found.login !== undefined && found.login !== user.login;
     const cached = renamed ? undefined : found;
     if (cached && t - cached.verifiedAt < PROJECT_VERIFY_MS) {
       cached.lastUsedAt = t;
@@ -1059,17 +1086,20 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       }
       s.running.delete(project.slug);
     }
-    let pending = s.projectStarts.get(project.slug);
-    if (!pending) {
-      pending = (async () => {
+    const begin = (): Promise<ProjectRun> => {
+      const run = (async () => {
         if (renamed) {
+          await beforeStop(user.id, [project.slug]);
           s.running.delete(project.slug);
           await client.stop(project.slug).catch((e: unknown) => log(`workspaces: stopping ${user.login}/${project.slug} after a rename failed: ${failureOf(e).message}`));
         }
-        return startProjectServer(s, client, user, project);
+        return startProjectServer(s, client, user, project, o2);
       })().finally(() => s.projectStarts.delete(project.slug));
-      s.projectStarts.set(project.slug, pending);
-    }
+      s.projectStarts.set(project.slug, { run, own: o2.evict === false || o2.before !== undefined });
+      return run;
+    };
+    const joined = s.projectStarts.get(project.slug);
+    const pending = !joined ? begin() : !joined.own ? joined.run : joined.run.catch(() => s.projectStarts.get(project.slug)?.run ?? begin());
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), projectWaitMs);
@@ -1135,6 +1165,8 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       try {
         if (s.abort) s.abort.abort();
         if (s.startPromise) await s.startPromise.catch(() => undefined);
+        // somebody whose access ended is stopped without delay, and nothing about them is written down
+        if (s.status === 'running' && reason !== 'acl') await beforeStop(userId, [...s.running.keys()]);
         setStatus(s, 'stopping', reason);
         try {
           await wsd.stopWorkspace(userId, reason);
@@ -1397,7 +1429,9 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
   async function stopProject(userId: number, slug: string) {
     const s = states.get(userId);
     if (!s || s.status !== 'running' || !s.client) return;
-    await s.client.stop(slug);
+    const { client } = s;
+    if (s.running.has(slug)) await beforeStop(userId, [slug]);
+    await client.stop(slug);
     s.running.delete(slug);
   }
 
@@ -1456,6 +1490,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       if (timer) clearInterval(timer);
       if (usageTimer) clearInterval(usageTimer);
       listeners.clear();
+      stopListeners.clear();
     },
     ready,
     restart,
@@ -1478,6 +1513,11 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     onStatus(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);
+    },
+    beforeStop,
+    onBeforeStop(cb) {
+      stopListeners.add(cb);
+      return () => stopListeners.delete(cb);
     },
     operationScope,
     tick,

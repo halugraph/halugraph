@@ -240,6 +240,9 @@ Gemini) and `../integration/ai.test.ts`.
    minute per session, or per IPv6 /64 or IPv4 address when signed out, a few a minute per network and 60 a minute in
    all for signed-out clients (a session's line stays out of that ceiling — round 6), with a bounded queue; the rest
    are counted into summary lines (`refusalAudit.ts`, round 5).
+   *(assistants, spec §13.19)* Before these checks the exact addresses `/_/mcp`, `/_/oauth/…` and `/.well-known/oauth-…` go to `../assistants/service.ts`
+   (only with `assistants:`): checks of their own, a token, never the cookie. For them the workspace manager has `ensureProject(…, {evict: false, before})`
+   (makes no room for itself; `before` has the last word right before a start) and `onBeforeStop` (the last note; at most `BEFORE_STOP_MS` per stop).
 3. **Who.** The session cookie (`__Host-halugraph`, or `hlg_session` over http — identity's `cookies.ts`), the
    session, its user and the ACL decision, on every request.
 4. **Access**, before any workspace is contacted: `/<login>/…` only for its owner — another user, admins included,

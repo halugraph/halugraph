@@ -21,12 +21,11 @@ import { signupPasswordProblem } from '../../shared/signupPassword';
 import type { GatewayRoute, RouteContext, UserProfile } from '../contracts';
 import { HttpError, sendJson } from '../gateway/respond';
 import type { AuthContext } from './authContext';
-import { PASSWORD_MAX_BYTES, type PasswordAdmission } from './passwords';
+import { checkCurrentPassword, checkerBusy, checkerPlace } from './currentPassword';
+import { PASSWORD_MAX_BYTES } from './passwords';
 import { revocationBlocksLogin } from './revoke';
 import { findAccount, setPassword, SignupStoreError, updateSignup } from './signupStore';
 import { siteBrand } from '../siteBrand';
-
-const BUSY_RETRY_SEC = 5;
 
 /** The body `{current, next}`: two strings and nothing else, `current` at most what the checker takes, or a 400. */
 function readBody(body: unknown): { current: string; next: string } {
@@ -45,49 +44,14 @@ export function accountRoutes(ctx: AuthContext): GatewayRoute[] {
 
   const refuse = (status: number, error: string, code: string, o: { field?: string; retryAfterSec?: number; hint?: string } = {}) =>
     new HttpError(status, error, o.hint, code, { ...ctx.noStore, ...(o.retryAfterSec === undefined ? {} : { 'retry-after': String(o.retryAfterSec) }) }, o.field);
-  const rateLimited = (sec: number) => refuse(429, `Too many attempts. Try again in ${Math.max(1, Math.ceil(sec / 60))} minute(s).`, 'cloud-rate-limited', { retryAfterSec: sec });
-  const busy = () => refuse(503, say('halugraph is busy'), 'busy', { hint: 'Try again in a moment.', retryAfterSec: BUSY_RETRY_SEC });
+  const busy = () => checkerBusy(ctx);
   const unavailable = () => refuse(503, 'Your password cannot be changed right now', 'cloud-accounts-unavailable', { hint: say('The list of accounts on this halugraph needs a repair by the administrator. Try again later.') });
   const accessRemoved = () => refuse(403, 'your access was removed', 'access-removed');
   const changedMeanwhile = () => refuse(409, 'Your password was changed meanwhile', 'password-changed', { hint: 'Sign in again with the newest one.' });
   const signInAgain = () => refuse(503, 'Your password was changed. Sign in with your new password.', 'cloud-signup-signin');
 
-  const place = (): PasswordAdmission => {
-    const admission = ctx.checker.admit();
-    if (!admission) throw busy();
-    return admission;
-  };
   const audit = (c: RouteContext, user: UserProfile, result: 'ok' | 'refused' | 'failed', reason?: string) =>
     ctx.audit(c, { event: 'account-password-changed', actor: { id: user.id, login: user.login }, target: `login ${user.login}`, result, ...(reason === undefined ? {} : { reason }) });
-
-  /** Check `current` against `stored`, within the sign-in's limits for the login. */
-  async function checkCurrent(c: RouteContext, user: UserProfile, stored: string, current: string): Promise<void> {
-    const key = user.login.toLowerCase();
-    const admission = place();
-    try {
-      const failure = ctx.failures.reserve(key, c.clientIp);
-      if (!failure.ok) throw rateLimited(failure.retryAfterSec);
-      const success = ctx.successes.reserve(key);
-      if (!success.ok) {
-        failure.refund();
-        throw rateLimited(success.retryAfterSec);
-      }
-      let right: boolean;
-      try {
-        right = await admission.check(stored, current);
-      } catch (e) {
-        failure.refund();
-        success.refund();
-        throw e;
-      }
-      if (right) return failure.refund();
-      success.refund();
-    } finally {
-      admission.release();
-    }
-    await audit(c, user, 'refused', 'cloud-password-wrong');
-    throw refuse(403, 'That is not your current password', 'cloud-password-wrong', { field: 'current' });
-  }
 
   /** Store `hash`, when the account still holds `checked`. */
   async function store(c: RouteContext, user: UserProfile, checked: string, hash: string): Promise<void> {
@@ -132,8 +96,8 @@ export function accountRoutes(ctx: AuthContext): GatewayRoute[] {
       const weak = signupPasswordProblem(next, user.login); // the sign-up's own rules
       if (weak !== null) throw refuse(400, weak, 'cloud-password-weak', { field: 'next' });
 
-      await checkCurrent(c, user, entry.password, current);
-      const hash = await place().hash(next);
+      await checkCurrentPassword(ctx, c, user, entry.password, current, () => audit(c, user, 'refused', 'cloud-password-wrong'));
+      const hash = await checkerPlace(ctx).hash(next);
       await store(c, user, entry.password, hash);
 
       // from here on the password is changed: every answer says so

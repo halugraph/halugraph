@@ -133,6 +133,11 @@ export interface CloudConfig {
    */
   signup?: SignupConfig | null;
   /**
+   * *(assistants, spec §13.19)* cloud.yaml `assistants:`: which assistants a user may connect. Absent = off: every address of the
+   * feature answers 404. A release older than this refuses the key.
+   */
+  assistants?: AssistantsConfig;
+  /**
    * *(brands, spec §13.18)* cloud.yaml `brand:`: the brand pack's folder (absolute). Absent = halugraph. A release older than
    * brands refuses the key.
    */
@@ -141,6 +146,17 @@ export interface CloudConfig {
   brand?: Brand;
   /** The halugraph version of this gateway (from the bundle). */
   version: string;
+}
+
+/** *(assistants, spec §13.19)* The assistants our table knows (`src/cloud/assistants/clients.ts`); `local` needs `insecure_dev`. */
+export const ASSISTANT_CLIENT_IDS = ['claude', 'chatgpt', 'perplexity', 'local'] as const;
+export type AssistantClientId = (typeof ASSISTANT_CLIENT_IDS)[number];
+
+/** *(assistants, spec §13.19)* cloud.yaml `assistants:`. */
+export interface AssistantsConfig {
+  clients: AssistantClientId[];
+  /** Assistants the operator adds, each with one exact https return address. */
+  extra: { name: string; redirect: string }[];
 }
 
 /** *(spec §13.3 Sign-up with a CD-Key)* cloud.yaml `signup:`: what every account made with a CD-Key gets, now and later. */
@@ -514,7 +530,20 @@ export type RateBucket =
   | 'upload'
   | 'ai'
   | 'ai-bytes'
-  | 'ai-count';
+  | 'ai-count'
+  /**
+   * *(assistants, spec §13.19 Limits)* per network: authorize requests, registrations that match no row, unknown tokens and codes;
+   * the whole site: matching registrations; calls per connection and per user.
+   */
+  | 'assistant-authorize'
+  | 'assistant-register'
+  | 'assistant-refresh'
+  | 'assistant-unknown'
+  | 'assistant-call'
+  | 'assistant-user'
+  | 'assistant-send'
+  | 'assistant-send-day'
+  | 'assistant-open';
 
 export interface RateLimiter {
   /**
@@ -1287,12 +1316,20 @@ export class WorkspaceUnavailable extends Error {
   }
 }
 
+/** *(assistants, spec §13.19)* How `ensureProject` starts something for an assistant. */
+export interface EnsureProjectOptions {
+  /** false: never stop another project to make room (nor restart this one); `too-many-projects` instead. */
+  evict?: boolean;
+  /** Awaited right before the workspace or the project server is started; a throw starts nothing. */
+  before?: (what: 'workspace' | 'project') => Promise<void>;
+}
+
 export interface WorkspaceManager {
   status(userId: number): CloudWorkspace;
   /** Start the workspace (admission, spec §13.4) without waiting; returns the start operation. */
   start(user: UserProfile): CloudOperation;
   /** Workspace and project server running → the target; else throws WorkspaceUnavailable (starting it when allowed). */
-  ensureProject(user: UserProfile, project: ProjectRecord): Promise<ProjectTarget>;
+  ensureProject(user: UserProfile, project: ProjectRecord, o?: EnsureProjectOptions): Promise<ProjectTarget>;
   /** Never starts anything (previews): the target when the project server runs, else null. */
   peekProject(userId: number, slug: string): ProjectTarget | null;
   supervisor(userId: number): SupervisorClient | null;
@@ -1309,6 +1346,11 @@ export interface WorkspaceManager {
   reconcile(): Promise<void>;
   /** Status changes (the core closes the user's sockets with 4503 on stopping / stopped / failed). */
   onStatus?(cb: (userId: number, ws: CloudWorkspace) => void): () => void;
+  /**
+   * *(assistants, spec §13.19 The last note)* Called while they still run, before the gateway stops project servers (alone or
+   * with their workspace); the stop waits for it, `BEFORE_STOP_MS` at most. Not for a revocation.
+   */
+  onBeforeStop?(cb: (userId: number, slugs: string[]) => Promise<void>): () => void;
   /**
    * *(halugraph AI, spec §13.17)* The running workspaces with their number and per-start key, for the broker's `sync`
    * (the gateway sends only `aiKeyOf(key)`). Internal: never part of an API answer.
@@ -1381,6 +1423,32 @@ export interface GatewayDeps {
    * `AI_CONTROL_SOCKET`; the process backend: the in-process broker of `halugraph-cloud dev` / the harness, else absent.
    */
   ai?: AiClient;
+  /**
+   * *(assistants, spec §13.19)* The connected assistants. The gateway always makes it: with the feature off its addresses do not
+   * exist, but whatever ends a user's access still ends their connections.
+   */
+  assistants?: AssistantAccess;
+}
+
+/** *(assistants, spec §13.19 When access ends)* Who ended a connection, for the audit line; absent: the gateway itself. */
+export interface AssistantEndedBy {
+  actor: { id: number; login: string } | null;
+  ip?: string;
+  requestId?: string;
+}
+
+/** *(assistants, spec §13.19)* What the rest of the gateway does with the connected assistants (`src/cloud/assistants/service.ts`). */
+export interface AssistantAccess {
+  /** cloud.yaml has `assistants:`. */
+  readonly enabled: boolean;
+  /** End every connection, code and request of a user → how many connections. */
+  endAllFor(userId: number, reason: string, by?: AssistantEndedBy): Promise<number>;
+  /** End the connections a session approved, with the user's codes and requests → how many connections. */
+  endApprovedBy(userId: number, sessionId: string, reason: string, by?: AssistantEndedBy): Promise<number>;
+  /** How many connections a user has. */
+  count(userId: number): number;
+  /** End what has run out, and what belongs to a user who may no longer sign in or whose password changed (the revocation sweep). */
+  sweep(): Promise<void>;
 }
 
 /**

@@ -123,6 +123,8 @@ export interface FakeAgentsOptions {
    * "opencode-ai's postinstall script was not run" a broken npm install (outdated, the reinstall hint).
    */
   opencode?: string | false;
+  /** *(assistants)* They answer like an agent that works (`HLG_FAKE_TALKS`, fake-agent.mjs): questions, a build, long replies. */
+  talks?: boolean;
 }
 
 /** The fake CLIs `installFakeAgents` knows, in the launcher's order. */
@@ -165,6 +167,7 @@ export function installFakeAgents(dir: string, opts: FakeAgentsOptions = {}, bas
     for (const f of [agent, `${agent}.cmd`]) copyFileSync(join(FAKE_AGENTS_DIR, f), join(dir, f)); // copyFile keeps the sh wrapper's mode
     if (version !== undefined) env[`HLG_FAKE_${agent.toUpperCase()}_VERSION`] = version;
   }
+  if (opts.talks) env.HLG_FAKE_TALKS = '1';
   Object.assign(env, withPath(baseEnv, [dir]));
   const log = env.HLG_FAKE_AGENT_LOG!;
   return {

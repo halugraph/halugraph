@@ -149,6 +149,12 @@ works** are live too: administrators pin published works to `https://halugraph.c
     passwords.
   * **Rollback** to a release without it: remove `signup:` first (an older gateway refuses the key). Signed-up people
     cannot sign in there; their data, the file and every block stay.
+* **The user's own assistants** (spec §13.19; runbook "Assistants"; needs the owner's approval): `assistants:` in `cloud.yaml`. Absent = off. **Do not
+  switch it on yet:** the page where a user agrees is not part of this release.
+  * State: `/var/lib/halugraph/gateway/assistants/`, one file per connection (hashes only), and `notes/`, one file per user with a connection: the last reply and open question of their
+    projects, deleted after 7 days or with the last connection. It is user text: no copy, and never into a ticket or a log. Users can connect again.
+  * **Rollback** to a release without it: remove `assistants:` first **and delete that folder**. The older gateway would not end the
+    connections of a user who loses access, and they would work again after the next update.
 * **Brand** (spec §13.18; runbook "A brand of your own"; needs the owner's approval; **release first**): `brand: <folder>` in `cloud.yaml`, then a
   restart of the gateway **and**, where it is enabled, `halugraph-ai` (it reads the pack too); the same for a new version of the pack and for taking it off. Absent = halugraph. Check the pack before installing it: `halugraph-cloud brand check <folder> --strict`.
   * The gateway does not start with a pack it cannot use, so check first; `doctor` has a `brand` row, and `release.sh` does not switch to a release

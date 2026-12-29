@@ -179,7 +179,7 @@ async function listMarkers(dataDir: string): Promise<{ revokes: MarkerAt[]; rebi
   return { revokes, rebinds };
 }
 
-export type RevocationDeps = Pick<GatewayDeps, 'config' | 'acl' | 'users' | 'sessions' | 'workspaces' | 'audit' | 'clock' | 'log'> & {
+export type RevocationDeps = Pick<GatewayDeps, 'config' | 'acl' | 'users' | 'sessions' | 'workspaces' | 'audit' | 'clock' | 'log' | 'assistants'> & {
   intervalMs?: number;
   /** How long a sweep waits for its stops (default `REVOCATION_STOP_WAIT_MS`; wall time). */
   stopWaitMs?: number;
@@ -425,6 +425,7 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
     for (const { marker: m, file } of rebinds) {
       try {
         const n = await sessions.endAllFor(m.id, 'revoked');
+        await deps.assistants?.endAllFor(m.id, 'rebind');
         await removeIfExists(file);
         await audit({ event: 'session-ended', actor: null, target: `${m.login} (${m.id})`, result: 'ok', reason: `rebind: halugraph-cloud users rebind: ${n} session(s) ended` });
       } catch (e) {
@@ -541,6 +542,8 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
           for (const r of await deps.sessions.list(profile.id))
             if (r.createdAt < due.before) {
               await deps.sessions.end(r.publicId, 'revoked');
+              // (assistants, spec §13.19) approved by an old session under the new password: the assistants' own sweep sees nothing wrong with it
+              await deps.assistants?.endApprovedBy(profile.id, r.publicId, 'password-changed');
               n++;
             }
         }
@@ -580,17 +583,26 @@ export function startRevocation(deps: RevocationDeps): RevocationHandle {
     });
     let skip = new Set<number>();
     const targets: Target[] = [];
+    let revoked: Target[] = [];
     await step('markers', async () => {
       const { revokes, rebinds } = await listMarkers(dataDir);
       const r = await revokeTargets(revokes);
       skip = r.ids;
-      targets.push(...r.targets);
+      revoked = r.targets;
+      targets.push(...revoked);
       await applyRebinds(rebinds);
     });
     await step('acl', async () => {
       targets.push(...(await aclTargets(skip)));
     });
     await step('passwords', endChangedPasswords);
+    // (assistants, spec §13.19) also of users who have no session any more; before the stops, which may take seconds
+    await step('assistants', async () => {
+      // only the revoked are certain here: the other targets may be people whose account or profile cannot be read right now, and an ended
+      // connection does not come back with the file. `sweep` tells those from the removed
+      for (const t of revoked) await deps.assistants?.endAllFor(t.id, 'access-removed');
+      await deps.assistants?.sweep();
+    });
     await step('cut off', () => cutOffAll(targets, active));
     const now = deps.clock.now();
     if (sessions.sweepExpired && now - lastExpirySweep >= SESSION_EXPIRY_SWEEP_MS) {

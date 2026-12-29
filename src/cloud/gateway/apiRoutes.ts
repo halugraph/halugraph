@@ -952,6 +952,8 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     refusePublishing(user, r);
     const sup = await readySupervisor(user);
     await auditOrRefuse(deps, c, { event: 'project-renamed', target: `${r.slug} → ${to}` });
+    // (assistants, spec §13.19) the supervisor stops the project server for it
+    if (deps.workspaces.peekProject(user.id, r.slug)) await ext().beforeStop(user.id, [r.slug]);
     const view = await ext()
       .withProjects(user.id, async (sync) => {
         const unmark = markZipStreamsChanged(deps, r.id); // the workspace cuts its downloads first (spec §13.15)

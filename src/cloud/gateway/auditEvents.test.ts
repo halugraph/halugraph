@@ -64,6 +64,13 @@ describe('audit event names (spec §13.10)', () => {
     expect(unknown).toEqual([]);
   });
 
+  it('every event of the assistants is one the spec lists, and there are six (spec §13.19)', () => {
+    const listed = specEvents();
+    const written = [...new Set([...eventsIn('assistants').keys()])].sort();
+    expect(written).toEqual(['assistant-answered', 'assistant-connected', 'assistant-ended', 'assistant-opened', 'assistant-refused', 'assistant-sent']);
+    expect(written.filter((e) => !listed.has(e))).toEqual([]);
+  });
+
   it('the gateway writes the events of its own area', () => {
     const written = gatewayEvents();
     for (const name of [

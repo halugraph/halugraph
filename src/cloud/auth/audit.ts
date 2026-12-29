@@ -76,7 +76,8 @@ export async function auditIdle(audit: AuditLog): Promise<void> {
  * `login-refused` (with the code), `logout`, `session-ended` (expired, end-all, cap, a session ended from the list,
  * `users rebind`), `acl-loaded` (SHA-256, entry count) / `acl-invalid`, `revoked` (an ACL removal or `users revoke`),
  * and `volume-retired` (`users retire`, reported by the host CLI through `hostAudit.ts`). *(spec §13.3 Sign-up with a CD-Key)*
- * `account-created`, `signup-refused` (with the code) and `account-password-changed`.
+ * `account-created`, `signup-refused` (with the code) and `account-password-changed`. *(assistants, spec §13.19)*
+ * `assistant-refused`.
  */
 export const IDENTITY_AUDIT_EVENTS = [
   'login-started',
@@ -92,6 +93,8 @@ export const IDENTITY_AUDIT_EVENTS = [
   'account-created',
   'signup-refused',
   'account-password-changed',
+  // (assistants, spec §13.19) `assistant-connected` and `assistant-ended` are written by src/cloud/assistants
+  'assistant-refused',
 ] as const;
 export type IdentityAuditEvent = (typeof IDENTITY_AUDIT_EVENTS)[number];
 

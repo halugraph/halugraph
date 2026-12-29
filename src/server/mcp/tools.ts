@@ -55,7 +55,7 @@ import type { AgentActivity } from '../activity';
 import type { AgentBridge, Waiter } from '../bridge';
 import { compilePaths, type CompileManager } from '../compiles';
 import { COMPILE_STATUS_KEY, type AgentOps } from '../http';
-import { CLIENT, LEFT_OUT_NOTE } from '../instructions';
+import { CLIENT } from '../instructions';
 import { StoreError, isStoreError } from '../paths';
 import type { ProjectStore } from '../store';
 import { isCompileId } from '../timestamp';
@@ -422,8 +422,11 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
     },
   });
 
-  /** *(tracked prompts)* The hint of an answer the user left out of the stored conversation. */
-  const leftOutHint = (dialog: DialogEntry): JsonObject => (dialog.state === 'answered' && bridge.dialogLeftOut(dialog.id) ? { hint: LEFT_OUT_NOTE } : {});
+  /** What an `answer` event would say beside the answer (left out of the stored conversation, passed on by an assistant). */
+  const hintOf = (dialog: DialogEntry): JsonObject => {
+    const hint = bridge.answerHint(dialog);
+    return hint ? { hint } : {};
+  };
 
   const DIALOG_OUT = output({ dialog: OBJ, hint: STR }, ['dialog']);
   const COMPILE_OUT = output({ compile: OBJ }, ['compile']);
@@ -516,7 +519,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         const dialog = bridge.createDialog({ title, markdown: String(args.question), actions, input: withInput ? {} : null, kind }, 'agent', { consumer });
         if (ms === 0) return askResult(dialog);
         const answered = await waitDialog(ctx, dialog.id, ms);
-        return answered && { ...askResult(answered), ...leftOutHint(answered) };
+        return answered && { ...askResult(answered), ...hintOf(answered) };
       },
     }),
     tool({
@@ -545,7 +548,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
         const ms = args.wait === false ? 0 : blockMs(args.timeout_s, session.waitCapSeconds());
         if (ms === 0) return { dialog };
         const result = await waitDialog(ctx, dialog.id, ms);
-        return result && { dialog: result, ...leftOutHint(result) };
+        return result && { dialog: result, ...hintOf(result) };
       },
     }),
     tool({
@@ -557,7 +560,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       annotations: READ,
       async run(args, ctx) {
         const dialog = await waitDialog(ctx, String(args.id), blockMs(args.timeout_s, session.waitCapSeconds()));
-        return dialog && { dialog, ...leftOutHint(dialog) };
+        return dialog && { dialog, ...hintOf(dialog) };
       },
     }),
     tool({
@@ -582,7 +585,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       outputSchema: output({ notification: OBJ }, ['notification']),
       annotations: WRITE,
       async run(args) {
-        return { notification: bridge.notify({ message: String(args.message), level: args.level as never, title: optString(args.title), source: 'agent' }) };
+        return { notification: bridge.notify({ message: String(args.message), level: args.level as never, title: optString(args.title), source: 'agent' }, { consumer }) };
       },
     }),
     tool({

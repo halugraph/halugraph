@@ -1521,6 +1521,22 @@ sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
 
 ---
 
+## Assistants
+
+*(spec §13.19.)* Lets users connect their own assistant, such as Claude or ChatGPT, at `https://halugraph.com/_/mcp`. **Not to be switched on
+yet:** this release has the server's side; the page where a user agrees, `doctor`'s checks and the notes for the proxies in front follow.
+
+**Rollback to a release without assistants**, whenever `assistants:` was ever on. **Needs the host owner's approval.**
+
+```bash
+sudoedit /etc/halugraph/cloud.yaml                       # remove the assistants: block
+sudo systemctl stop halugraph-gateway
+sudo rm -r /var/lib/halugraph/gateway/assistants         # every assistant is disconnected; users connect again later
+# then roll back as usual
+```
+
+Leaving the folder is not safe: the older gateway does not end a connection when a user is removed or changes their password.
+
 ## Sign-up with a CD-Key
 
 *(spec §13.3 Sign-up with a CD-Key.)* People who have a CD-Key make their own account. Only with `auth: password`. The sign-up page is `/_/signup`; the landing page and the sign-in page link it while the sign-up is open.

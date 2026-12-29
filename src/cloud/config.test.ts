@@ -1277,6 +1277,37 @@ describe('the disk quota of a new deployment (spec §13.9)', () => {
   });
 });
 
+describe('assistants: (spec §13.9, §13.19)', () => {
+  const assistants = (body: string, head = MIN) => parse(`${head}assistants:${body}\n`).assistants;
+
+  it('is off without the block', () => {
+    expect(parse(MIN).assistants).toBeUndefined();
+    expect(assistants('')).toBeUndefined();
+  });
+
+  it('names assistants of the table and rows of its own', () => {
+    expect(assistants(' { clients: [claude, chatgpt] }')).toEqual({ clients: ['claude', 'chatgpt'], extra: [] });
+    expect(assistants(' { extra: [{ name: My App, redirect: "https://example.com/cb" }] }')).toEqual({ clients: [], extra: [{ name: 'My App', redirect: 'https://example.com/cb' }] });
+  });
+
+  it.each([
+    [' {}', /names no assistant/],
+    [' { clients: [] }', /names no assistant/],
+    [' yes', /"assistants"/],
+    [' { clients: [gemini] }', /"gemini" is not known/],
+    [' { clients: [local] }', /development only/],
+    [' { client: [claude] }', /assistants\.client/],
+    [' { extra: [{ name: a, redirect: "http://example.com/cb" }] }', /https/],
+    [' { extra: [{ name: a, redirect: "https://example.com/cb", secret: x }] }', /secret/],
+  ])('refuses %j at the start', (body, message) => {
+    expect(refusal(`${MIN}assistants:${body}\n`)).toMatch(message);
+  });
+
+  it('is checked again when the gateway starts', () => {
+    expect(cloudConfigProblem({ ...parse(MIN), assistants: { clients: [], extra: [] } })).toMatch(/names no assistant/);
+  });
+});
+
 describe('signup: (spec §13.3 Sign-up with a CD-Key, §13.9)', () => {
   const PW = `${MIN}auth: password\n`;
   const signup = (body: string) => parse(`${PW}signup:${body}\n`).signup;
