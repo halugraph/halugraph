@@ -66,10 +66,15 @@ test('a compile with updates: a live card under the running compile, its outcome
   // while it runs: the updates in order, the newest marked, the card is the last item
   await expect(card).toHaveAttribute('data-state', 'running');
   const rows = card.getByTestId('compile-update');
-  await expect(rows).toHaveText([/Reviewed it: no problems/, /Wrote 2 of 3 modules/, /checking the types now/]);
+  await expect(rows).toHaveText([/checking the types now/]); // collapsed: the newest one
   await expect(rows.last()).toHaveAttribute('data-latest', 'true');
   await expect(rows.last()).toHaveAttribute('aria-current', 'step');
+  const toggle = card.getByRole('button', { name: /^Show (details|fewer)/ });
+  expect((await card.boundingBox())!.height).toBeLessThan(90);
+  await toggle.click();
   await expect(card).toContainText('Type-checking');
+  await expect(rows).toHaveText([/Read main: 3 nodes/, /Reviewed it: no problems/, /Wrote 2 of 3 modules/, /checking the types now/]);
+  await toggle.click();
   await expect(card).toHaveAttribute('aria-live', 'off');
   expect((await itemOrder(timeline)).at(-1)).toBe('timeline-compile');
   // the status bar shows only the progress label; the panel's status list leaves the compile status out
@@ -90,7 +95,7 @@ test('a compile with updates: a live card under the running compile, its outcome
   await page.reload();
   await showPanel(page, 'agent');
   const spoken = await recordTexts(page, '[data-testid="compile-announcer"]');
-  await expect(card.getByTestId('compile-update')).toHaveText([/Reviewed it: no problems/, /Wrote 2 of 3 modules/, /checking the types now/]);
+  await expect(card.getByTestId('compile-update')).toHaveText([/checking the types now/]);
   expect((await hlg.client(['compile', 'progress', id, 'Building', '--progress', '0.8'])).code).toBe(0);
   expect((await hlg.client(['log', 'The types check out; building the app now'])).code).toBe(0);
   await expect.poll(spoken).toEqual(['main compile: The types check out; building the app now']);
@@ -111,7 +116,7 @@ test('a compile with updates: a live card under the running compile, its outcome
   expect(await itemOrder(timeline)).toEqual(running);
 
   // Show details: every line of the compile, the server's too
-  const details = card.getByRole('button', { name: /^Show details \(\d+\)$/ });
+  const details = card.getByRole('button', { name: /^Show details \(\d+\)/ });
   await details.click();
   await expect(card.getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
   await expect(card.getByTestId('compile-update')).toHaveCount(5);
@@ -142,7 +147,7 @@ test('a compile with updates: a live card under the running compile, its outcome
   await expect(again.getByText('Back to waiting for work')).toHaveCount(0);
 });
 
-test('a failed compile: the error outcome and the last update stay visible, with its problems', async ({ page, hlg }) => {
+test('a failed compile: the error outcome stays visible with its problems, the last update one click away', async ({ page, hlg }) => {
   await page.goto(hlg.url);
   await showPanel(page, 'agent');
   const agent = page.locator('[data-tour="agent"]');
@@ -169,8 +174,9 @@ test('a failed compile: the error outcome and the last update stay visible, with
   const outcome = card.getByTestId('compile-outcome');
   await expect(outcome).toContainText(/Failed after .* — the page style does not build/);
   await expect(outcome).toHaveAttribute('data-kind', 'failed');
-  const last = card.getByTestId('compile-update');
-  await expect(last).toHaveCount(1);
+  await expect(card.getByTestId('compile-update')).toHaveCount(0); // the summary says why
+  await card.getByRole('button', { name: /^Show details/ }).click();
+  const last = card.getByTestId('compile-update').last();
   await expect(last).toContainText('fixing it (attempt 2 of 5)');
   await expect(last).toHaveAttribute('data-level', 'warning');
   // the failure toast still appears; the timeline has no separate notification for it

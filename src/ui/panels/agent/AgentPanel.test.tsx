@@ -451,6 +451,7 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
   const cardEl = () => within(timeline()).getByTestId('timeline-compile');
   /** The timeline's direct children that are items (cards, lines, notifications, pending messages). */
   const children = () => Array.from(timeline().children).filter((el) => (el as HTMLElement).dataset.testid?.startsWith('timeline-')) as HTMLElement[];
+  const expand = () => fireEvent.click(within(cardEl()).getByRole('button', { name: /^Show details/ }));
   const updates = [requested, upd('u1', 3, 'Read synth: 9 nodes; reviewing it next'), upd('u2', 4, 'Reviewed it: no problems; planning next'), upd('u3', 5, 'Planned 9 nodes: 7 reused, 2 new; writing the 2 new ones next'), upd('u4', 6, 'Wrote 1 of 2 modules; the filter next')];
 
   beforeEach(() => {
@@ -470,14 +471,18 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     expect(screen.getByRole('group', { name: `Compile of synth (${ID}), Running` })).toBe(card);
   });
 
-  it('header: the graph, the id, the state chip, the start time and a duration hidden from screen readers', () => {
+  it('header: the graph, the state chip and the duration; expanded, the id and the start time; the duration hidden from screen readers', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(2)) + 65_000);
     setServer({ log: updates, compiles: [running()] });
     renderPanel();
     const card = cardEl();
     expect(card).toHaveTextContent('Compile of synth');
-    expect(within(card).getByTestId('compile-id')).toHaveTextContent(ID);
     expect(within(card).getByText('Running')).toBeInTheDocument();
+    expect(within(card).queryByTestId('compile-id')).toBeNull();
+    expect(within(card).queryByTestId('compile-started')).toBeNull();
+    expect(within(card).getByTestId('compile-duration')).toHaveTextContent('1 min 5 s');
+    expand();
+    expect(within(card).getByTestId('compile-id')).toHaveTextContent(ID);
     const start = within(card).getByTestId('compile-started');
     expect(start.tagName).toBe('TIME');
     expect(start).toHaveAttribute('dateTime', at(2));
@@ -486,13 +491,16 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     expect(duration).toHaveTextContent('1 min 5 s');
   });
 
-  it('live: the progress text and bar and the latest 3 updates, the newest marked', () => {
+  it('live, collapsed: the bar and the newest update on one line, marked; expanded: the progress text and every update', () => {
     setServer({ log: updates, compiles: [running()] });
     renderPanel();
     const card = cardEl();
-    expect(card).toHaveTextContent('Planning');
+    expect(card).not.toHaveTextContent('Planning');
+    expect(within(card).getByTestId('compile-update')).toHaveTextContent('Wrote 1 of 2');
     expect(within(card).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
-    const rows = within(card).getAllByTestId('compile-update');
+    expand();
+    expect(card).toHaveTextContent('Planning');
+    const rows = within(card).getAllByTestId('compile-update').slice(1);
     expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining('Reviewed it'), expect.stringContaining('Planned 9 nodes'), expect.stringContaining('Wrote 1 of 2')]);
     expect(rows[2]).toHaveAttribute('data-latest', 'true');
     expect(rows[2]).toHaveAttribute('aria-current', 'step');
@@ -570,17 +578,17 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     setServer({ log: updates, compiles: [running()] });
     const user = userEvent.setup();
     renderPanel();
-    const toggle = within(cardEl()).getByRole('button', { name: 'Show details (5)' });
+    const toggle = within(cardEl()).getByRole('button', { name: 'Show details (5) — Compile of synth' });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(within(cardEl()).queryByTestId('compile-system')).toBeNull();
     await user.click(toggle);
-    const fewer = within(cardEl()).getByRole('button', { name: 'Show fewer' });
+    const fewer = within(cardEl()).getByRole('button', { name: 'Show fewer — Compile of synth' });
     expect(fewer).toHaveAttribute('aria-expanded', 'true');
     expect(document.getElementById(fewer.getAttribute('aria-controls')!)).toBeInTheDocument();
     expect(within(cardEl()).getByTestId('compile-system')).toHaveTextContent(`Compile ${ID} of synth requested`);
     expect(within(cardEl()).getAllByTestId('compile-update')).toHaveLength(4);
     await user.click(fewer);
-    expect(within(cardEl()).getAllByTestId('compile-update')).toHaveLength(3);
+    expect(within(cardEl()).getAllByTestId('compile-update')).toHaveLength(1);
   });
 
   it('succeeded: collapses to its outcome in the same place; the done line and its notification are folded into it', () => {
@@ -612,11 +620,11 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     renderPanel();
     await user.click(within(cardEl()).getByRole('button', { name: /Show details/ }));
     act(() => setServer({ log: updates, compiles: [ended('succeeded')] }));
-    expect(within(cardEl()).getByRole('button', { name: 'Show fewer' })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(cardEl()).getByRole('button', { name: 'Show fewer — Compile of synth' })).toHaveAttribute('aria-expanded', 'true');
     expect(within(cardEl()).getAllByTestId('compile-update')).toHaveLength(4);
   });
 
-  it('failed: the error outcome and the last update stay visible while collapsed; "2 problems in the Problems panel" opens Problems', async () => {
+  it('failed: the error outcome stays visible while collapsed, the last update too when no summary says why; "2 problems in the Problems panel" opens Problems', async () => {
     const showPanel = vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
     const failedLines = [...updates, upd('u5', 30, 'The build failed on a CSS error; fixing it (attempt 2 of 5)', { level: 'warning' }), srv('done', 50, `Build ${ID} failed: CSS error`, { compileId: ID, level: 'error' })];
     const diag = (id: string, compileId?: string): Diagnostic => ({ id, severity: 'error', code: 'x', message: id, source: 'agent', ...(compileId ? { compileId } : {}) });
@@ -627,6 +635,8 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     const outcome = within(card).getByTestId('compile-outcome');
     expect(outcome).toHaveTextContent('Failed after 48 s — CSS error');
     expect(outcome).toHaveAttribute('data-kind', 'failed');
+    expect(within(card).queryByTestId('compile-update')).toBeNull();
+    act(() => setServer({ log: failedLines, compiles: [ended('failed')], diagnostics: [diag('a', ID), diag('b', ID)] }));
     const last = within(card).getByTestId('compile-update');
     expect(last).toHaveTextContent('The build failed on a CSS error; fixing it (attempt 2 of 5)');
     expect(last).toHaveAttribute('data-level', 'warning');
@@ -657,6 +667,7 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     setServer({ log: updates, compiles: [running()] });
     const user = userEvent.setup();
     renderPanel();
+    expand();
     await user.click(within(cardEl()).getByRole('button', { name: 'Show in Compiles' }));
     expect(showPanel).toHaveBeenCalledWith('compiles');
     expect(useCompileFocus.getState()).toMatchObject({ id: ID, pending: true });
@@ -679,7 +690,7 @@ describe('AgentPanel — compile cards (compile updates, spec §7.5)', () => {
     expect(screen.getByRole('button', { name: /new/ })).toHaveTextContent('1 new');
   });
 
-  it('a long update is clamped to four lines until the card is expanded', async () => {
+  it('a long update is clamped to one line until the card is expanded', async () => {
     const long = 'word '.repeat(400).trim();
     setServer({ log: [requested, upd('u1', 3, long)], compiles: [running()] });
     const user = userEvent.setup();

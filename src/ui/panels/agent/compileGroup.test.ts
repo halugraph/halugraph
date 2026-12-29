@@ -168,33 +168,16 @@ describe('compileGroupView — details', () => {
     ]);
     expect(v.rows[1].at).toBe(ms(2));
     expect(v.detailsCount).toBe(4);
-    expect(v.showToggle).toBe(true);
   });
 
   it('a card without agent updates (requested + done) → "Show details (1)"', () => {
     const v = compileGroupView(item([requested, done], rec('succeeded', { finishedAt: at(90) })), { now: 0, problems: 0 });
     expect(v.detailsCount).toBe(1);
-    expect(v.showToggle).toBe(true);
   });
 
-  it('a card with only its done line → no toggle', () => {
+  it('a card with only its done line has no rows', () => {
     const v = compileGroupView(item([done], rec('succeeded', { finishedAt: at(90) })), { now: 0, problems: 0 });
     expect(v.rows).toEqual([]);
-    expect(v.showToggle).toBe(false);
-  });
-
-  it('a live card whose rows are all shown collapsed → no toggle; one more line (a server line) → a toggle', () => {
-    const quiet = compileGroupView(item([line('u1', 2), line('u2', 3)], rec('running')), { now: 0, problems: 0 });
-    expect(quiet.showToggle).toBe(false);
-    const more = compileGroupView(item([requested, line('u1', 2), line('u2', 3)], rec('running')), { now: 0, problems: 0 });
-    expect(more.showToggle).toBe(true);
-    expect(more.detailsCount).toBe(3);
-  });
-
-  it('a failed card whose only row is the shown last update → no toggle', () => {
-    const v = compileGroupView(item([line('u1', 2), server('done', 9, `Build ${ID} failed`, { level: 'error' })], rec('failed', { finishedAt: at(9) })), { now: 0, problems: 0 });
-    expect(v.lastUpdate?.id).toBe('u1');
-    expect(v.showToggle).toBe(false);
   });
 
   it('keeps the level of each line (warning / error updates stay coloured)', () => {

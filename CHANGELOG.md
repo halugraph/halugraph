@@ -24,6 +24,11 @@
   explain it (an existing project keeps its files). Tasks live in memory: a restart of halugraph forgets them, and a
   compile can still be finished.
 
+- **Compile cards start small** (asked for on 2026-12-29: "the compile main badge takes too much space and it is not
+  clearly visible. maybe have it collapse by default with an expand widget?"). Spec §7.5; docs/user *agent*. A bold
+  title, the state and the duration, a thicker bar and the newest update on one line, on a stronger background; the
+  title with its arrow expands the card to everything it had before and more.
+
 ### Follow-ups after the first deployment
 
 - **halugraph AI on halugraph.com: Gemini for OpenCode, paid for by the site, with daily budgets** (asked for on
