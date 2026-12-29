@@ -31,10 +31,11 @@ import type { Clock, CloudConfig, FeaturedView, FeaturedViewSource, PublishConfi
 import { featuredImageHeaders, publishApexHsts } from './csp';
 import { featuredApexOrigin, featuredPage, featuredRobotsTxt, featuredSitemapXml, type FeaturedPageContext } from './featuredPage';
 import { SITE_PAGE_TEXT, siteErrorPage, siteNotFoundPage, type Page, type PageContext } from './pages';
-import { FEATURED_ICON_ANSWERS } from './publicFiles';
+import { FEATURED_ICON_ANSWERS, type PublicAnswer } from './publicFiles';
 import { NOINDEX } from './site';
 import type { SiteSlots } from './siteHost';
 import { parseSiteTarget, siteConditional } from './siteRouting';
+import { siteBrand } from '../siteBrand';
 
 const MiB = 1024 * 1024;
 /** `/_/featured/<32 hex>.<ext>`: the picture's name (group 1) and its extension (group 2). */
@@ -53,6 +54,8 @@ export interface FeaturedHostOptions {
   log: (line: string) => void;
   /** A body without progress this long is cut off (`SITE_SEND_IDLE_MS`). */
   idleMs: number;
+  /** *(brands)* The icons (absent: the halugraph mark's). */
+  icons?: ReadonlyMap<string, PublicAnswer>;
 }
 
 export interface FeaturedHost {
@@ -73,9 +76,10 @@ export function createFeaturedHost(o: FeaturedHostOptions): FeaturedHost {
   const publicUrl = o.config.publicUrl;
   const P = publicUrl.replace(/\/+$/, '');
   const apex = featuredApexOrigin(publicUrl, o.config.publish.domain, o.config.previewPort);
-  const pageCtx: FeaturedPageContext = { publicUrl, domain: o.config.publish.domain.trim().toLowerCase().replace(/\.$/, ''), apex };
+  const brand = siteBrand(o.config);
+  const pageCtx: FeaturedPageContext = { publicUrl, domain: o.config.publish.domain.trim().toLowerCase().replace(/\.$/, ''), apex, brand };
   // the apex's own pages are never framed (no `apex` here) and carry the apex's HSTS
-  const ctx: PageContext = { publicUrl };
+  const ctx: PageContext = { publicUrl, brand };
   const hsts = publishApexHsts(publicUrl);
   let memo: { key: string; page: Page; sitemap: Buffer } | null = null;
 
@@ -219,7 +223,7 @@ export function createFeaturedHost(o: FeaturedHostOptions): FeaturedHost {
       if (t.path.startsWith('/_/')) return notFound(req, res);
       if (t.path === '/robots.txt') return serveText(req, res, ip, 'text/plain; charset=utf-8', Buffer.from(featuredRobotsTxt(apex), 'utf8'));
       if (t.path === '/sitemap.xml') return serveText(req, res, ip, 'application/xml; charset=utf-8', memoFor(view).sitemap);
-      const icon = FEATURED_ICON_ANSWERS.get(t.path);
+      const icon = (o.icons ?? FEATURED_ICON_ANSWERS).get(t.path);
       if (icon) {
         if (!bytesOk(req, res, ip, icon.body.length)) return;
         return sendBody(res, 200, { ...icon.headers, ...hsts, 'content-length': String(icon.body.length) }, head(req) ? undefined : icon.body);

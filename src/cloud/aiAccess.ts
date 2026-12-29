@@ -32,7 +32,8 @@ export function aiNoBudgetCode(ai: AiConfig, budget: number): 'off' | 'not-allow
 export type AiState = { on: true; price: AiPrice } | { on: false; reason: string };
 
 /** The broker's state for a day (`YYYY-MM-DD`, UTC); `store` is the usage store's `state()` ('ok' or its reason). */
-export function aiState(o: { config: AiConfig | null; key: 'ok' | 'missing' | 'malformed'; store: 'ok' | string; day: string }): AiState {
+export function aiState(o: { config: AiConfig | null; unlisted?: boolean; key: 'ok' | 'missing' | 'malformed'; store: 'ok' | string; day: string }): AiState {
+  if (o.unlisted) return { on: false, reason: 'the brand does not list site' };
   if (!o.config) return { on: false, reason: 'no ai: in cloud.yaml' };
   if (o.config.dailyBudgetMicroUsd === 0) return { on: false, reason: 'daily_usd_per_user is 0' };
   if (o.key === 'missing') return { on: false, reason: 'no gemini-api-key credential' };

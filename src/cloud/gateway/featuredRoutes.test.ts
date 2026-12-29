@@ -17,6 +17,7 @@ import { createFeaturedView } from './featuredView';
 import { createOperationStore } from './operations';
 import { fakeSiteCards, ogPng, pictureCard, type FakeSiteCards } from './serverTestKit';
 import type { PublishingConfig } from './siteViews';
+import { HALUGRAPH } from '../../shared/brands/halugraph';
 
 const MIB = 1024 * 1024;
 const skipWin = process.platform === 'win32';
@@ -80,6 +81,14 @@ describe('Featured works routes: structure (spec §13.16 API)', () => {
 });
 
 describe.skipIf(skipWin)('POST /_/api/artist (spec §13.16 Artist profile) — cloud mode is Linux-only (spec §13)', () => {
+  it("(brands) refuses a name of the site's brand", async () => {
+    const t = setup();
+    const branded = featuredRoutesWith()({ ...t.deps, config: { ...t.config, brand: { ...HALUGRAPH, reserved: ['sample'] } } });
+    expect(branded.map(key)).toEqual(t.routes.map(key));
+    const r = await invokeRoute(branded, { method: 'POST', path: '/api/artist', user: t.prof(ALICE), body: { artistName: 'Sample' } });
+    expect([r.status, (r.json as { hint?: string }).hint]).toEqual([400, ARTIST_NAME_PROBLEM_TEXT.brand]);
+  });
+
   it('refuses what the shared rules refuse: 400 bad-request with the rule\'s sentence as the hint; nothing written or audited', async () => {
     const t = setup();
     const cases: [unknown, string | undefined][] = [

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { inlineScriptHashes } from './csp';
+import type { AgentOffer } from '../../shared/offeredAgents';
 import { createStaticFiles, injectAfterCharset, installUiBuilds, injectMetas, isDevRelease, isValidVersion, replaceTitle, rewriteRelativeUrls, takesGzip, type UiBuilds } from './uiStatic';
 
 /** Serve one `/_/ui<rest>` request through `builds.serve` on a throwaway server → status and Cache-Control. */
@@ -143,6 +144,12 @@ describe('installUiBuilds (spec §13.6)', () => {
     expect(page.html).toContain('<meta name="halugraph-storage-scope" content="42.abcdef012345">');
     expect(page.html).toContain('src="/_/ui/0.1.0/assets/index-abc.js"');
     expect(page.scriptHashes).toEqual(inlineScriptHashes(INDEX));
+    // (brands) the AIs the site offers, only with a list; nothing offered is an empty one, not "no list"
+    const metas = { terminalToken: 'T'.repeat(43), storageScope: '42.abcdef012345' };
+    const offered = async (offer: AgentOffer) => /<meta name="halugraph-offered-ais" content="([^"]*)">/.exec((await builds.page('0.1.0', { ...metas, offer })).html)?.[1];
+    expect(await offered(['site', 'claude'])).toBe('site claude');
+    expect(await offered([])).toBe('');
+    expect((await builds.page('0.1.0', { ...metas, offer: null })).html).toBe(page.html);
   });
 
   it('a workspace of an unknown version gets the current build; keeps the newest 5 versions', async () => {

@@ -66,6 +66,7 @@ import { auditLater, auditOrRefuse, objectBody, requireUser, unavailableError } 
 import { servicesState } from './operations';
 import { HttpError, sendJson } from './respond';
 import { failureOf, recordBySlug, workspacesExt } from './workspaces';
+import { siteBrand } from '../siteBrand';
 
 export type ZipStreamLimits = { -readonly [K in keyof typeof ZIP_STREAM_LIMITS]: number };
 
@@ -93,8 +94,8 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
 const EXPIRED = (): HttpError => new HttpError(404, 'this download link has expired', 'Start the download again.');
 const STARTING = (retry = 2): HttpError => new HttpError(503, 'your workspace is starting — try again in a moment', undefined, 'starting', { 'retry-after': String(retry) });
-const OUTDATED = (): HttpError =>
-  new HttpError(503, 'your workspace runs an older halugraph that cannot make a .zip', 'Restart your workspace in the dashboard, then try again.', 'outdated');
+const outdatedError = (say: (text: string) => string): HttpError =>
+  new HttpError(503, say('your workspace runs an older halugraph that cannot make a .zip'), 'Restart your workspace in the dashboard, then try again.', 'outdated');
 const INVALID = (): HttpError => new HttpError(502, 'the workspace sent an invalid answer');
 
 /** An untrusted message for the journal: one line, no control characters, at most 300 characters. */
@@ -327,6 +328,8 @@ function stampOf(ms: number): string {
 
 export function zipRoutesWith(opts: ZipRouteOptions = {}): GatewayModule {
   return (deps) => {
+    const { say } = siteBrand(deps.config);
+    const OUTDATED = () => outdatedError(say);
     const limits: ZipStreamLimits = { ...ZIP_STREAM_LIMITS, ...opts.limits };
     const dl = { ...ZIP_DOWNLOAD_LIMITS, ...opts.downloadLimits };
     const tickMs = opts.tickMs ?? 1000;
@@ -366,7 +369,7 @@ export function zipRoutesWith(opts: ZipRouteOptions = {}): GatewayModule {
         deps.workspaces.noteUserActivity(user.id);
         return sup;
       } catch (e) {
-        if (e instanceof WorkspaceUnavailable) throw e.reason === 'starting' ? STARTING(e.retryAfterSec) : unavailableError(e);
+        if (e instanceof WorkspaceUnavailable) throw e.reason === 'starting' ? STARTING(e.retryAfterSec) : unavailableError(e, say);
         throw e;
       }
     }
@@ -374,7 +377,7 @@ export function zipRoutesWith(opts: ZipRouteOptions = {}): GatewayModule {
     /** A refusal of the workspace before any byte → the gateway's answer (its words, never the workspace's). */
     function workspaceRefusal(e: unknown, what: string, user: UserProfile): HttpError {
       if (e instanceof HttpError) return e;
-      if (e instanceof WorkspaceUnavailable) return e.reason === 'starting' ? STARTING(e.retryAfterSec) : unavailableError(e);
+      if (e instanceof WorkspaceUnavailable) return e.reason === 'starting' ? STARTING(e.retryAfterSec) : unavailableError(e, say);
       const f = failureOf(e);
       const code = e instanceof ZipWorkspaceError ? e.code : f.code;
       const journal = (e as { journal?: unknown } | null)?.journal;
@@ -438,7 +441,7 @@ export function zipRoutesWith(opts: ZipRouteOptions = {}): GatewayModule {
     const busy = (userId: number) =>
       (userStreams.get(userId) ?? 0) >= limits.userStreams
         ? new HttpError(409, 'another download is still running — try again when it is done', undefined, 'busy')
-        : new HttpError(409, 'halugraph is busy with other downloads — try again in a minute', undefined, 'busy');
+        : new HttpError(409, say('halugraph is busy with other downloads — try again in a minute'), undefined, 'busy');
 
     async function mint(c: RouteContext): Promise<void> {
       const { user, sessionId } = requireUser(c);

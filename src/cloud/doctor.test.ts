@@ -7,11 +7,15 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
+import type { AgentOffer } from '../shared/offeredAgents';
 import type { AiPrice } from '../shared/halugraphAi';
 import type { SignupFacts, SignupFactsResult } from './auth/access';
+import { readBrandPack, type BrandPack } from './brandPack';
 import { signupConfig } from './config';
+import { SAMPLE_PACK } from './testing/samplePack';
 import type { AiConfig, BlockedHostRow, CloudConfig } from './contracts';
 import {
+  brandAgentsFinding,
   ageText,
   classifyDirectAnswer,
   cspDirective,
@@ -1313,6 +1317,106 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(j.exitCode).toBe(1);
     expect(j.findings.find((f: { id: string }) => f.id === 'e2e-websocket').status).toBe('skip');
     expect(await runDoctor(['--bogus'], deps(), () => undefined)).toBe(1);
+  });
+
+  describe('the brand pack (spec §13.18)', () => {
+    const DIR = '/opt/sample-brand/current';
+    /** What `current` points to. */
+    const REAL = '/opt/sample-brand/1';
+    const run = async (o: { dir?: string; edit?: (p: BrandPack) => BrandPack; over?: Parameters<typeof deps>[0] } = {}) => {
+      const read = await readBrandPack(o.dir ?? SAMPLE_PACK);
+      const readBrand = vi.fn(async () => (read.ok ? { ok: true as const, pack: (o.edit ?? ((p: BrandPack) => p))({ ...read.pack, dir: REAL }) } : read));
+      const r = await doctor(deps({ loadConfig: async () => ({ ...config, brandDir: DIR }), readBrand, ...o.over }), { configPath: '/x', probe: false });
+      return { r, readBrand, find: (id: string) => r.findings.find((f) => f.id === id) };
+    };
+
+    it('is not mentioned without brand: in cloud.yaml', async () => {
+      const r = await doctor(deps(), { configPath: '/x', probe: false });
+      expect(r.findings.some((f) => f.id === 'brand')).toBe(false);
+    });
+
+    it("a good pack passes, read by the rule for root's files; the release's own picture no longer counts", async () => {
+      const t = await run();
+      expect(t.readBrand).toHaveBeenCalledWith(DIR, { rootOnly: true });
+      expect(t.find('brand')).toMatchObject({ status: 'pass', detail: 'Sample Studio' });
+      expect(t.find('og-file')).toMatchObject({ status: 'skip', detail: expect.stringContaining('its pack has none') });
+      expect(t.r.facts.brand).toMatchObject({ name: 'Sample Studio' });
+    });
+
+    it('one the gateway would not start with fails, and doctor goes on', async () => {
+      const t = await run({ dir: '/nonexistent/pack' });
+      expect(t.find('brand')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/there is no such folder; the gateway does not start with it/) });
+      expect(t.find('e2e-public')).toBeDefined();
+    });
+
+    describe('the AIs it offers (brand-agents)', () => {
+      const offers = (agents: AgentOffer) => ({ aiName: 'Sample AI', agents });
+      const on = { model: AI_ON.model, price: {}, broker: { state: { on: true } } } as Record<string, unknown>;
+      const dead = { ...on, broker: null };
+      const off = { ...on, broker: { state: { on: false, reason: 'no gemini-api-key credential' } } };
+      it.each<[string, AgentOffer, AiConfig | null, Record<string, unknown> | undefined, string | null, RegExp | null]>([
+        ['no list', null, AI_ON, on, null, null],
+        ['the site\'s AI, on', ['site', 'codex'], AI_ON, on, 'pass', /^offers: Sample AI, Codex$/],
+        ['no list entry for it, no ai:', ['claude'], null, undefined, 'pass', /^offers: Claude Code$/],
+        ['only the site\'s, no ai:', ['site'], null, undefined, 'fail', /^this brand offers only Sample AI, and it is off: nobody can build \(no ai: in cloud\.yaml\)$/],
+        ['only the site\'s, a budget of 0', ['site'], { ...AI_ON, dailyBudgetMicroUsd: 0 }, undefined, 'fail', /nobody can build \(ai\.daily_usd_per_user is 0\)/],
+        ['only the site\'s, no answer', ['site'], AI_ON, dead, 'fail', /its broker does not answer/],
+        ['only the site\'s, off', ['site'], AI_ON, off, 'fail', /no gemini-api-key credential/],
+        ['only the site\'s, no price', ['site'], AI_ON, { ...on, price: null }, 'fail', /no price for gemini-3\.8-flash today/],
+        ['beside others, off', ['claude', 'site'], AI_ON, off, 'warn', /^offers: Claude Code, Sample AI; Sample AI is off: no gemini-api-key/],
+        ['not listed, but ai: is there', ['claude'], AI_ON, undefined, 'warn', /ai: is not used: the brand does not list site \(budgets in the ACL and signup\.ai_daily_usd do nothing\)/],
+        ['not listed, and its broker is off', ['claude'], AI_ON, off, 'warn', /ai: is not used/],
+        ['not listed, but its broker still runs', ['claude'], AI_ON, on, 'fail', /^offers: Claude Code; the AI broker still runs with an older list, which has site$/],
+      ])('%s', (_name, agents, given, facts, status, detail) => {
+        const f = brandAgentsFinding(offers(agents), given, facts);
+        expect(f?.status ?? null).toBe(status);
+        if (detail) expect(f!.detail).toMatch(detail);
+      });
+
+      it('in the report: only with a list; an unlisted paid AI skips the ai-* checks with the reason, but its broker is asked whether it is off', async () => {
+        expect((await run()).find('brand-agents')).toBeUndefined();
+        const edit = (p: BrandPack): BrandPack => ({ ...p, brand: { ...p.brand, agents: ['claude'] } });
+        const hello = (state: object) => JSON.stringify({ ok: true, protocol: 1, state, model: AI_ON.model, day: '2026-10-11', version: '0.7.0' });
+        const aiControl = vi.fn(async (_socket: string, _line: string) => '');
+        const t = await run({ edit, over: { loadConfig: async () => ({ ...config, brandDir: DIR, ai: AI_ON }), aiControl } });
+        expect(t.find('brand-agents')).toMatchObject({ status: 'warn' });
+        expect(t.find('ai-config')).toMatchObject({ status: 'skip', detail: 'halugraph AI is off (the brand does not list site)' });
+        expect(aiControl.mock.calls.map(([, l]) => JSON.parse(l))).toEqual([{ verb: 'hello' }]);
+        expect(t.r.facts.brand).toMatchObject({ offers: ['claude'] });
+        const over = (state: object) => ({ loadConfig: async () => ({ ...config, brandDir: DIR, ai: AI_ON }), aiControl: async () => hello(state) });
+        expect((await run({ edit, over: over({ on: true }) })).find('brand-agents')).toMatchObject({ status: 'fail', fix: 'sudo systemctl restart halugraph-ai.service halugraph-gateway.service' });
+        expect((await run({ edit, over: over({ on: false, reason: 'the brand does not list site' }) })).find('brand-agents')).toMatchObject({ status: 'warn' });
+      });
+    });
+
+    it('what the gateway leaves out or makes up warns', async () => {
+      const t = await run({ edit: (p) => ({ ...p, problems: [{ kind: 'missing', key: 'texts.signIn.h1', message: 'is not given; the neutral text is used' }] }) });
+      expect(t.find('brand')).toMatchObject({ status: 'warn', detail: expect.stringContaining('texts.signIn.h1 is not given') });
+    });
+
+    it("a file only root can read fails: the gateway's user cannot", async () => {
+      const file = `${REAL}/logo.svg`;
+      const t = await run({ over: { files: { [file]: { uid: 0, mode: 0o100600, size: 1, isFile: true } } } });
+      expect(t.find('brand')).toMatchObject({ status: 'fail', detail: `the gateway cannot read ${file}` });
+    });
+
+    const dirInfo = (mode: number): FileInfo => ({ uid: 0, mode: 0o40000 | mode, size: 1, isFile: false, isDir: true });
+    it.each<[string, string, string, string]>([
+      ['above the link', '/opt/sample-brand/current', '/srv/packs/1', '/opt/sample-brand'],
+      ['above the folder it points to', '/opt/sample-brand/current', '/srv/packs/1', '/srv/packs'],
+      ['further up', '/opt/a/b/c', '/opt/a/b/c', '/opt/a'],
+    ])('a folder only root may enter fails: %s', async (_name, brandDir, real, closed) => {
+      const over = { loadConfig: async () => ({ ...config, brandDir }), files: { [closed]: dirInfo(0o700) } };
+      const f = (await run({ edit: (p) => ({ ...p, dir: real }), over })).find('brand');
+      expect(f).toMatchObject({ status: 'fail', detail: `the gateway cannot read ${closed}`, fix: `chmod o+x ${closed}` });
+    });
+
+    it.each(['/home/ada/brand', '/root/brand', '/run/user/1000/brand', '/tmp/brand', '/var/tmp/brand'])('%s, which the services do not see, fails; also behind a link', async (hidden) => {
+      const want = { status: 'fail', detail: expect.stringContaining(`do not see ${hidden}`), fix: expect.stringContaining('/opt') };
+      expect((await run({ over: { loadConfig: async () => ({ ...config, brandDir: hidden }) } })).find('brand')).toMatchObject(want);
+      expect((await run({ edit: (p) => ({ ...p, dir: hidden }) })).find('brand')).toMatchObject(want);
+      expect((await run({ edit: (p) => ({ ...p, dir: '/srv/tmp/home/brand' }) })).find('brand')).toMatchObject({ status: 'pass' });
+    });
   });
 
   describe('the public pages and the editor screenshot (spec §13.14)', () => {

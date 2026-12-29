@@ -198,7 +198,7 @@ export function App() {
       {phone && <GlobalStyles styles={phoneGlobalStyles(theme)} />}
       <Box
         data-theme={mode}
-        sx={{ height: '100vh', display: 'flex', flexDirection: 'column', bgcolor: phone ? 'hlg.sidebar' : 'hlg.editor', color: 'text.primary', overflow: 'hidden', ...(phone ? phoneRootSx : {}) }}
+        sx={{ height: '100vh', overscrollBehavior: 'none', display: 'flex', flexDirection: 'column', bgcolor: phone ? 'hlg.sidebar' : 'hlg.editor', color: 'text.primary', overflow: 'hidden', ...(phone ? phoneRootSx : { '@supports (height: 100dvh)': { height: '100dvh' } }) }}
       >
         {phone ? <PhoneBar /> : simple ? <SimpleBar /> : <MenuBar />}
         <ConnectionBanner />

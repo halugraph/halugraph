@@ -705,3 +705,18 @@ describe('docs/spec.md §13.16 quotes the texts word for word', () => {
     expect(table).toEqual(Object.entries(FEATURED_STATE_TEXT));
   });
 });
+
+describe("(brands, spec §13.18) artistNameProblem with a brand's reserved names", () => {
+  const T = ARTIST_NAME_PROBLEM_TEXT;
+  const reserved = ['sample', 'sample-studio'];
+  it.each(['Sample', 'SAMPLE Studio', 'The Sample Team', 'SampleStudio', 'S\u00e1mple'])('%s is the brand', (name) => {
+    expect(artistNameProblem(name, reserved)).toBe(T.brand);
+    expect(artistNameProblem(name)).toBeNull();
+  });
+  it.each(['Sampler', 'Studio Ghost', 'Exsample'])('%s is not', (name) => {
+    expect(artistNameProblem(name, reserved)).toBeNull();
+  });
+  it('halugraph stays reserved on every site', () => {
+    expect(artistNameProblem('halugraph', reserved)).toBe(T.reserved);
+  });
+});

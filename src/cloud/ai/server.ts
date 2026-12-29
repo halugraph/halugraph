@@ -6,7 +6,8 @@
  *
  * * **cloud.yaml**: the unit's credential copy `$CREDENTIALS_DIRECTORY/cloud.yaml` (`LoadCredential=cloud.yaml:…`),
  *   `--config` overrides; the broker reads the total budget, prices, model and limits from it — a gateway cannot raise
- *   them. A config change needs `systemctl restart halugraph-ai`.
+ *   them. A config change needs `systemctl restart halugraph-ai`, and so does a change of the brand pack (*(brands)*: `brand:`; one that
+ *   cannot be used → exit 1, as the gateway).
  * * **Google's key**: `$CREDENTIALS_DIRECTORY/gemini-api-key` (`LoadCredential=gemini-api-key:…`), opened without
  *   following a link, trimmed. Missing → the broker runs off (`no gemini-api-key credential`); empty, a control
  *   character, more than 512 bytes, or not a regular file → off (`the gemini-api-key credential is malformed`). Never a
@@ -29,6 +30,7 @@ import { constants as fsc } from 'node:fs';
 import fsp, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { GOOGLE_KEY_MAX_BYTES, googleKeyProblem } from '../aiKey';
+import { brandedConfig } from '../brandPack';
 import { CloudConfigError, loadCloudConfig } from '../config';
 import type { Clock, CloudConfig } from '../contracts';
 import { AI_DRAIN_MS, createAiBroker, type AiBroker, type AiBrokerOptions } from './broker';
@@ -74,6 +76,8 @@ export interface RunAiBrokerIo {
   /** Tests: the broker (default broker.ts's `createAiBroker`) and the usage store (default usage.ts's `openAiUsage`). */
   createBroker?: (o: AiBrokerFactoryOptions) => Promise<AiBrokerProcess>;
   openUsage?: typeof openAiUsage;
+  /** Tests: reads the brand pack (default brandPack.ts's `brandedConfig`, which takes only root's packs here). */
+  brandedConfig?: typeof brandedConfig;
 }
 
 export const AI_BROKER_USAGE = [
@@ -168,7 +172,8 @@ export async function runAiBroker(argv: readonly string[], io: RunAiBrokerIo = {
   }
   let config: CloudConfig;
   try {
-    config = await loadCloudConfig(configPath);
+    // (brands, spec §13.18) the pack as the gateway reads it: a brand that does not list `site` turns the broker off
+    config = (await (io.brandedConfig ?? brandedConfig)(await loadCloudConfig(configPath))).config;
   } catch (e) {
     err(`halugraph-cloud ai-broker: ${configPath}: ${e instanceof CloudConfigError ? e.message : (e as Error).message}`);
     return 1;

@@ -10,6 +10,7 @@ import { signupConfig } from '../config';
 import type { CloudConfig, SignupConfig } from '../contracts';
 import { createPasswordChecker, hashPasswordSync, type Derive } from './passwords';
 import { createAuthRoutes } from './routes';
+import { HALUGRAPH } from '../../shared/brands/halugraph';
 import { signupAnswer } from './signupRoutes';
 import { readSignup, revokeKeys, signupFile } from './signupStore';
 import { startAuthGateway, type AuthGateway } from './testAuthGateway';
@@ -181,6 +182,13 @@ describe.skipIf(process.platform === 'win32')('the sign-up with a CD-Key', () =>
     // the address has no tokens left, so its next request stops before the key
     expect(gw.deps.rate.take('login', '192.0.2.1').ok).toBe(false);
     expect((await signUp(other, 'bob')).status).toBe(200);
+  });
+
+  it("(brands) 5. the reserved names of the site's brand count beside cloud.yaml's", async () => {
+    await start({ signup: { reservedLogins: ['acme'] }, config: { brand: { ...HALUGRAPH, reserved: ['sample'] } } });
+    const [key] = await seedKeys(gw.dataDir, 1);
+    for (const login of ['sample', 'my-sample', 'my-acme']) expect(code(await signUp(key, login)), login).toEqual([409, 'cloud-login-taken', 'login']);
+    expect((await signUp(key, 'sampler')).status).toBe(200);
   });
 
   it('5. the login and the password: form, reserved, weak; the key stays unused', async () => {

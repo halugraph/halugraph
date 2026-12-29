@@ -34,6 +34,9 @@ capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_av
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }
 sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
+# brand: /opt/sample-brand/current     # a brand pack: the site's own name, texts and colours (§13.18); absent = halugraph
+#                                       # its agents: says which AIs the site offers
+#                                       # root's files; remove the key before a rollback to a release from before brands
 # signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up
 #   open: true                          # false: no new accounts; existing ones keep working
 #   quota_gb: 5                         # default 5; also cpus, memory_gb, pids, max_projects, max_running_projects, net_*_mbit

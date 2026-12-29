@@ -44,9 +44,10 @@ const PREV = '20260928-170000';
 
 // The exact command lines of process/compile.md (placeholders as written there).
 const CMD = {
-  cpMkdir: 'mkdir -p agents/compiles/<id>/app/src',
+  cpMkdir: 'mkdir -p agents/compiles/<id>/app/src agents/compiles/<id>/app/public',
   cpTop: 'cp process/templates/vite-app/index.html process/templates/vite-app/package.json process/templates/vite-app/tsconfig.json process/templates/vite-app/vite.config.ts agents/compiles/<id>/app/',
   cpSrc: 'cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/',
+  cpPublic: 'cp process/templates/vite-app/public/manifest.webmanifest process/templates/vite-app/public/icon.svg agents/compiles/<id>/app/public/',
   diffQuick: 'diff -rq agents/compiles/<prev>/input agents/compiles/<id>/input',
   diffGraphs: 'diff -r  agents/compiles/<prev>/input/graphs agents/compiles/<id>/input/graphs',
   reuseMkdir: 'mkdir -p agents/compiles/<id>/app/src/nodes/<graph>',
@@ -99,7 +100,7 @@ function exists(rel: string) {
 
 /** Copies the template with the documented commands, used by tests that are not about copying. */
 function copyTemplate() {
-  for (const c of [CMD.cpMkdir, CMD.cpTop, CMD.cpSrc]) expect(sh(project, documented(c)).status).toBe(0);
+  for (const c of [CMD.cpMkdir, CMD.cpTop, CMD.cpSrc, CMD.cpPublic]) expect(sh(project, documented(c)).status).toBe(0);
 }
 
 /** tsc errors as `file:line TScode` (file relative to the directory tsc ran in). */
@@ -276,7 +277,7 @@ describe('Step 5 — toolchain', () => {
 });
 
 describe('Step 7 — copying the template', () => {
-  const expected = ['index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'src/main.ts', 'src/style.css', 'src/hlg-runtime.ts', 'src/vite-env.d.ts'];
+  const expected = ['index.html', 'package.json', 'tsconfig.json', 'vite.config.ts', 'src/main.ts', 'src/style.css', 'src/hlg-runtime.ts', 'src/vite-env.d.ts', 'public/manifest.webmanifest', 'public/icon.svg'];
   const app = `agents/compiles/${ID}/app`;
 
   it('the documented cp commands copy every file the template has outside the reference compile, verbatim', () => {
@@ -557,7 +558,9 @@ describe('Steps 9–11 — building from the project root', () => {
     // the entry script AND the stylesheet link: both must be relative
     expect(refs.filter((r) => r.startsWith('src=')).length).toBeGreaterThan(0);
     expect(refs.filter((r) => r.startsWith('href=')).length).toBeGreaterThan(0);
-    for (const ref of refs) expect(ref).toMatch(/^(src|href)="\.\/assets\//);
+    for (const ref of refs) expect(ref).toMatch(/^(src|href)="\.\/(assets\/|icon\.svg"|manifest\.webmanifest")/);
+    // public/ ships as it is
+    for (const f of ['manifest.webmanifest', 'icon.svg']) expect(read(`${buildDir}/${f}`), f).toBe(read(`${app}/public/${f}`));
     const html = read(`${buildDir}/index.html`);
     for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) expect(m[1]).toMatch(/^\.\//);
     const js = fs.readdirSync(path.join(project, buildDir, 'assets')).filter((f) => f.endsWith('.js')).map((f) => read(`${buildDir}/assets/${f}`)).join('\n');
@@ -677,7 +680,7 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
 
   /** The previous compile's app: a complete compile of examples/poly plus files of things that are gone now. */
   async function previousApp() {
-    for (const c of [CMD.cpMkdir, CMD.cpTop, CMD.cpSrc]) expect(sh(project, documented(c, { '<id>': PREV })).status).toBe(0);
+    for (const c of [CMD.cpMkdir, CMD.cpTop, CMD.cpSrc, CMD.cpPublic]) expect(sh(project, documented(c, { '<id>': PREV })).status).toBe(0);
     writeGeneratedModules(prevApp);
     write(`${prevApp}/src/nodes/examples/poly/old-node.ts`, 'export default function node_old_node(): void {}\n');
     write(`${prevApp}/src/nodes/examples/poly/legacy.js`, 'export default function node_legacy() {}\n');
@@ -755,7 +758,7 @@ describe('Steps 6–7 — a seeded compile (seededFrom), end to end', () => {
       ].sort(),
     );
     // embedded files: exactly the current embeds stay; emptied node folders go; public/ outside assets/ is untouched
-    expect(files(`${app}/public`)).toEqual(['assets/switch/aaaaaaaaaaaaaaaa-logo.png', 'favicon.svg']);
+    expect(files(`${app}/public`)).toEqual(['assets/switch/aaaaaaaaaaaaaaaa-logo.png', 'favicon.svg', 'icon.svg', 'manifest.webmanifest']);
     expect(exists(`${app}/public/assets/old-node`)).toBe(false);
     expect(exists(`${app}/src/nodes/examples/gone`)).toBe(false); // emptied folder removed
     expect(files(`${app}/src`)).toEqual(
@@ -1093,7 +1096,7 @@ export default function graph_examples_sketch_to_app({ app }: GraphDeps): Graph 
       fs.writeFileSync(path.join(project, prevInput, a.file), a.bytes);
     }
     const prevApp = `agents/compiles/${PREV}/app`;
-    for (const c of [CMD.cpMkdir, CMD.cpTop, CMD.cpSrc]) expect(sh(project, documented(c, { '<id>': PREV })).status).toBe(0);
+    for (const c of [CMD.cpMkdir, CMD.cpTop, CMD.cpSrc, CMD.cpPublic]) expect(sh(project, documented(c, { '<id>': PREV })).status).toBe(0);
     expect(sh(project, documented(CMD.embedMkdir, { '<id>': PREV, '<nodeId>': 'chime' })).status).toBe(0);
     expect(sh(project, documented(CMD.embedCp, { '<id>': PREV, '<nodeId>': 'chime', '<file>': chime.file })).status).toBe(0);
     expect(exists(`${prevApp}/public/assets/chime/${oldName}`)).toBe(true);

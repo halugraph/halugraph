@@ -1,7 +1,8 @@
 # halugraph-picture — reference
 
 `tools/cmd/halugraph-picture.mjs` takes the pictures of an app's **link preview** (the App node,
-`nodes/output.yaml`): a screenshot of the built app and the touch icon from `icon.svg`. It ships with
+`nodes/output.yaml`) and its icons: a screenshot of the built app, and the touch icon and the icons of the
+installable app from `icon.svg`. It ships with
 halugraph; never modify it. Node ≥ 18, no dependencies — run it with `node` from the project root
 (`Bash(node *)` is pre-approved in `.claude/settings.json`).
 
@@ -21,7 +22,7 @@ node tools/cmd/halugraph-picture.mjs --help
 | command | reads | writes |
 |---|---|---|
 | `app <id>` | the build `agents/compiles/build/<id>/` | `agents/compiles/<id>/app/public/og-image.png`, 1200 × 630 |
-| `icon <id>` | `agents/compiles/<id>/app/public/icon.svg` | `agents/compiles/<id>/app/public/apple-touch-icon.png`, 180 × 180 |
+| `icon <id>` | `icon.svg` and `manifest.webmanifest` in `agents/compiles/<id>/app/public/` | there: `apple-touch-icon.png`, 180 × 180; with a manifest also `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, and the manifest's `icons` |
 | `remove <id>` | — | removes `agents/compiles/<id>/app/public/og-image.png` (a picture you rejected) |
 
 | flag | meaning |
@@ -29,17 +30,21 @@ node tools/cmd/halugraph-picture.mjs --help
 | `--wait <ms>` | how long the page runs before the screenshot: default `3000` for `app`, `300` for `icon` (at most `60000`) |
 | `--timeout <s>` | the whole run, browser included: default `120` (1 … 3600); then everything is stopped (exit 6) |
 
-`<id>` is the compile id (`20260928-181500`). Both pictures go into the app's `public/`, so they ship
+`<id>` is the compile id (`20260928-181500`). The pictures go into the app's `public/`, so they ship
 only with the **next** build (`process/compile.md` Step 11).
 
 ## What it does
 
 1. Serves the folder on **127.0.0.1, port 0** (a free port the system picks — never a fixed one, so
    two runs never meet and nothing else is photographed): static files with their MIME types, no folder
-   listing, nothing outside the folder. `icon` shows `icon.svg` on a 180 × 180 page of its own.
+   listing, nothing outside the folder. `icon` shows `icon.svg` at every size on one page of its own, on white and on
+   black, so rounded corners stay transparent.
 2. Has Playwright's `screenshot` command (viewport `<w>, <h>`, `--wait-for-timeout <ms>`) write the PNG into
    a temporary folder under `agents/tmp/` (on Windows `playwright.cmd`, through cmd.exe).
 3. Checks the PNG: the right size, more than one colour (a blank page is refused).
+   `icon`: cuts the icons out of it. The touch icon and the maskable one are opaque. An icon with its own background
+   (flat or a gradient) fills them; phones cut the maskable one to a shape, so keep the motif in the middle 60 %. An icon
+   without a background stands on the manifest's `background_color`, else white, in the maskable one at 80 %.
 4. Moves it into `public/` — only then: **a failure never changes the app** (a picture already there stays).
 5. Always stops its server and the screenshot's processes (the browser too): when done, on a failure, at
    `--timeout`, on Ctrl+C. The temporary folder is removed.
@@ -53,6 +58,9 @@ Done (exit 0) — one JSON line on stdout:
 ```json
 {"file":"agents/compiles/20260928-181500/app/public/og-image.png","width":1200,"height":630,"url":"http://127.0.0.1:41235/"}
 ```
+
+`icon` also lists every PNG it wrote in `"files"`. In the manifest it replaces only its own entries (`icon.svg` and
+the three PNGs); the rest stays.
 
 `remove`: `{"file":"agents/compiles/20260928-181500/app/public/og-image.png","removed":true}` (`false`
 when there was none).
@@ -71,10 +79,13 @@ Otherwise one JSON line on stderr, and nothing on stdout:
 | `2` | usage: an unknown command or flag, a malformed compile id | fix the command |
 | `3` | no `playwright` on the PATH, or no browser installed for it | no new picture: leave it out |
 | `4` | nothing to take a picture of: no `build/<id>/index.html` (`app`), no `public/icon.svg` (`icon`), no app folder | build first (Step 9) / write `icon.svg` |
-| `5` | the screenshot failed: the browser could not start or load the page, no PNG, a wrong size, a blank page | no new picture: leave it out |
+| `5` | the screenshot failed: the browser could not start or load the page, no PNG, a wrong size, a blank page or icon, or `manifest.webmanifest` is no JSON object | no new picture: leave it out |
 | `6` | timeout: `--timeout` passed (everything was stopped) | no new picture: leave it out |
 
 Anything else (`1` an unexpected error, `130` stopped by Ctrl+C or a signal) also means: no new picture.
+
+No new picture after `icon` when `icon.svg` changed: the PNGs of the old icon must not ship. The App node's approach
+(Installable) says which files to delete.
 
 ## Examples
 

@@ -27,11 +27,15 @@
  *   project (`useAiChoice`; remembered in localStorage only at Start), `startAgent('opencode', 'halugraph')` (the launch
  *   carries `ai`; `pending.ai`, never `firstPrompt: false`), and the one-click starts through `opencodeQuickChoice`
  *   (`opencodeOneClick`): halugraph AI only when it is the remembered choice and offered now.
+ * - *(brands, spec §13.18)* the AIs the site offers when its brand has a list (`offerNow`: the gateway's meta on the page and
+ *   the server's `offered`, what is in both): the options, the selected one and the one-click starts follow it.
  */
 import { useEffect, useMemo } from 'react';
 import { create } from 'zustand';
 import { ApiRequestError, api, createApiClient, isHostedPage, type ApiClient, type FetchLike } from '../api/client';
 import type { AgentFilesInfo, AgentLaunchResponse } from '../../shared/api';
+import type { CloudMeResponse } from '../../shared/cloudApi';
+import { mayLaunch, parseOffer, type AgentOffer } from '../../shared/offeredAgents';
 import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { hostedOf, useHostedPage } from '../cloud/hosted';
 import { refuseAfterSessionEnd, sessionEnded } from '../cloud/session';
@@ -43,20 +47,32 @@ import { workbench } from '../state/workbench';
 import { launchAgentTerminal, useTerminalUi } from '../terminal/terminals';
 import { readTerminalToken } from '../terminal/token';
 import {
+  AI_CHOICES,
   agentTerminals,
   aiPreselection,
   autoChoice,
   cliStatus,
   halugraphAiOffered,
+  halugraphAiSite,
+  joinOffers,
   launchPhase,
+  listedAiChoices,
+  listedAiPreselection,
+  listedChoice,
+  listedQuickChoice,
   loadAiChoice,
   loadChoice,
+  nothingOfferedText,
+  offeredChoices,
   opencodeQuickChoice,
+  pageOffer,
   parseAgentFiles,
   parseAgentsAvailable,
   quickStartBlocker,
+  restartOfferText,
   saveAiChoice,
   saveChoice,
+  shownOffer,
   terminalsOf,
   type AiChoice,
   type LaunchPending,
@@ -82,13 +98,15 @@ interface LauncherState {
   pending: LaunchPending | null;
   /** *(M7, zip)* The imported agent files of the last good check (hosted servers only; null: none). */
   agentFiles: AgentFilesInfo | null;
+  /** *(brands)* The project server's list of offered AIs (null: none, everything is offered). */
+  offered: AgentOffer;
   /** *(M7, zip)* **Hide this note** is being sent. */
   dismissing: boolean;
   /** *(halugraph AI)* Sub-choices picked in this page, by project root (remembered in localStorage only at Start). */
   aiPicks: Record<string, AiChoice>;
 }
 
-const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, dismissing: false, aiPicks: {} };
+const INITIAL: LauncherState = { agents: null, loading: false, error: null, fetchedAt: null, picks: {}, pending: null, agentFiles: null, offered: null, dismissing: false, aiPicks: {} };
 
 export const useLauncher = create<LauncherState>()(() => ({ ...INITIAL }));
 
@@ -128,14 +146,14 @@ export async function fetchAgentsAvailable(fetchImpl: FetchLike | null = fetchOv
   return (await fetchAgentsAnswer(fetchImpl, opts)).agents;
 }
 
-/** {@link fetchAgentsAvailable} with *(M7, zip)* the answer's `agentFiles` (null: none, or not well-formed). */
-export async function fetchAgentsAnswer(fetchImpl: FetchLike | null = fetchOverride, opts: { refresh?: boolean } = {}): Promise<{ agents: AgentCliInfo[]; agentFiles: AgentFilesInfo | null }> {
+/** {@link fetchAgentsAvailable} with *(M7, zip)* the answer's `agentFiles` and *(brands)* `offered` (null: none, or not well-formed). */
+export async function fetchAgentsAnswer(fetchImpl: FetchLike | null = fetchOverride, opts: { refresh?: boolean } = {}): Promise<{ agents: AgentCliInfo[]; agentFiles: AgentFilesInfo | null; offered: AgentOffer }> {
   // TODO(ui-terminal): `api.agentsAvailable({ refresh })` would make the fetch wrapper unnecessary.
   const base: FetchLike | null = opts.refresh ? withRefresh(fetchImpl ?? ((url, init) => fetch(url, init))) : fetchImpl;
   const client: Pick<ApiClient, 'agentsAvailable'> = base ? createApiClient({ fetch: base }) : api;
   try {
     const body = await client.agentsAvailable();
-    return { agents: parseAgentsAvailable(body), agentFiles: parseAgentFiles(body) };
+    return { agents: parseAgentsAvailable(body), agentFiles: parseAgentFiles(body), offered: parseOffer(body.offered) };
   } catch (e) {
     if (e instanceof ApiRequestError && e.hint) throw new Error(`${e.message} — ${e.hint}`);
     throw e;
@@ -188,7 +206,7 @@ export function refreshAgents(opts: { force?: boolean } = {}): Promise<void> {
   const run = (async () => {
     try {
       const answer = await Promise.race([fetchAgentsAnswer(fetchOverride, { refresh: !!opts.force }), timeout]);
-      useLauncher.setState({ agents: answer.agents, agentFiles: answer.agentFiles, error: null });
+      useLauncher.setState({ agents: answer.agents, agentFiles: answer.agentFiles, offered: answer.offered, error: null });
     } catch (e) {
       useLauncher.setState({ error: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -239,11 +257,69 @@ export function useLauncherChoice(): LauncherChoiceView {
   const remembered = pick ?? stored;
   const available = terminalsOf({ terminal }).available;
   const offered = useHalugraphAiOffered();
+  const { shown } = useOffer();
+  const problem = useCloudMe(siteAiStuck);
   return {
-    choice: autoChoice(remembered, agents, available, offered),
+    choice: choiceOf(root, { remembered, agents, available, aiOffered: offered, shown, problem }),
     remembered,
     setChoice: (choice) => rememberChoice(root, choice),
   };
+}
+
+/** *(brands)* The site's own AI cannot start now: it has a problem, or the gateway failed to say whether this account has it. */
+const siteAiStuck = (s: { me: CloudMeResponse | null; error: string | null }) => (s.me === null ? s.error !== null : !!s.me.ai?.problem);
+
+/** The option shown as selected: `autoChoice`, or *(brands)* `listedChoice` on a site with a list (Manual while it is empty: nothing is shown). */
+function choiceOf(root: string | undefined, o: { remembered: LauncherChoice | null; agents: AgentCliInfo[] | null; available: boolean; aiOffered: boolean; shown: AgentOffer; problem: boolean }): LauncherChoice {
+  if (!o.available || o.shown === null) return autoChoice(o.remembered, o.agents, o.available, o.aiOffered);
+  // while the gateway is still asked the site's own AI keeps its place, so the selection does not jump
+  const siteReady = !o.problem && (o.aiOffered || useCloudMe.getState().me === null);
+  return listedChoice({ shown: o.shown, remembered: o.remembered, rememberedAi: loadAiChoice(root), agents: o.agents, siteReady }) ?? 'manual';
+}
+
+// ---------------------------------------------------------------------------
+// *(brands, spec §13.18)* the AIs the site offers
+// ---------------------------------------------------------------------------
+
+export interface OfferView {
+  /** The brand's list as this page and this project server have it; null: no list, everything as before brands. */
+  offer: AgentOffer;
+  /** The part of it for this account (`shownOffer`). */
+  shown: AgentOffer;
+  /** What this page offers this account beyond the project server's older list, in one line (`restartOfferText`); null: nothing. */
+  restart: string | null;
+  /** Why there is nothing to start, for when there is not: `restart`, else `nothingOfferedText`. */
+  nothing: string;
+}
+
+function offerView(server: AgentOffer, me: CloudMeResponse | null): OfferView {
+  const page = pageOffer();
+  const offer = joinOffers(page, server);
+  const missing = page === null || server === null ? [] : shownOffer(page.filter((a) => !server.includes(a)), me);
+  const restart = missing.length === 0 ? null : restartOfferText(missing);
+  return { offer, shown: shownOffer(offer, me), restart, nothing: restart ?? nothingOfferedText(page ?? offer ?? [], halugraphAiSite()) };
+}
+
+export function offerNow(): OfferView {
+  return offerView(useLauncher.getState().offered, useCloudMe.getState().me);
+}
+
+export function useOffer(): OfferView {
+  const server = useLauncher((s) => s.offered);
+  const me = useCloudMe((s) => s.me);
+  return useMemo(() => offerView(server, me), [server, me]);
+}
+
+/** Whether the site still offers what an agent's terminal ran (its **Restart**). */
+export function useMayRestart(info: Pick<TerminalInfo, 'agent' | 'ai'> | undefined): boolean {
+  const { offer } = useOffer();
+  return !info?.agent || mayLaunch(offer, info.agent, info.ai);
+}
+
+/** The launcher's options, in order (`offeredChoices`). */
+export function useOfferedChoices(): LauncherChoice[] {
+  const agents = useLauncher((s) => s.agents);
+  return offeredChoices(agents, agents !== null, useOffer().shown);
 }
 
 // ---------------------------------------------------------------------------
@@ -257,7 +333,8 @@ function hostedPageNow(): boolean {
 
 /** Is halugraph AI offered now (outside React: one-click starts, the launch)? */
 export function halugraphAiOfferedNow(): boolean {
-  return halugraphAiOffered(useLauncher.getState().agents, useCloudMe.getState().me, hostedPageNow());
+  const { offer } = offerNow();
+  return (offer === null || offer.includes('site')) && halugraphAiOffered(useLauncher.getState().agents, useCloudMe.getState().me, hostedPageNow());
 }
 
 /** Is halugraph AI offered (the capability, `me.ai`, a hosted page)? */
@@ -265,12 +342,15 @@ export function useHalugraphAiOffered(): boolean {
   const agents = useLauncher((s) => s.agents);
   const me = useCloudMe((s) => s.me);
   const hosted = useHostedPage();
-  return halugraphAiOffered(agents, me, hosted);
+  const { offer } = useOffer();
+  return (offer === null || offer.includes('site')) && halugraphAiOffered(agents, me, hosted);
 }
 
 export interface AiChoiceView {
   /** The sub-choice shown (picked in this page, else remembered, else preselected); null while not offered. */
   choice: AiChoice | null;
+  /** The options, in order. */
+  choices: readonly AiChoice[];
   /** The sub-choice remembered at the last Start (null: never). */
   remembered: AiChoice | null;
   setChoice(choice: AiChoice): void;
@@ -285,8 +365,13 @@ export function useAiChoice(): AiChoiceView {
   const pending = useLauncher((s) => s.pending);
   const remembered = useMemo(() => loadAiChoice(root), [root, pending]);
   const opencode = useLauncher((s) => s.agents?.find((a) => a.id === 'opencode'));
+  const { shown } = useOffer();
+  const problem = useCloudMe((s) => !!s.me?.ai?.problem);
+  const choices = shown === null ? AI_CHOICES : listedAiChoices(shown);
+  const preselected = shown === null ? aiPreselection(remembered, true, opencode) : listedAiPreselection(remembered, choices, problem);
   return {
-    choice: offered ? (pick ?? aiPreselection(remembered, true, opencode)) : null,
+    choice: offered ? (pick && choices.includes(pick) ? pick : preselected) : null,
+    choices,
     remembered,
     setChoice: (choice) => {
       if (root !== undefined) useLauncher.setState((s) => ({ aiPicks: { ...s.aiPicks, [root]: choice } }));
@@ -300,11 +385,9 @@ export function useAiChoice(): AiChoiceView {
  */
 export function opencodeOneClick(): OpencodeQuickChoice {
   const root = useStore.getState().server?.project.root;
-  return opencodeQuickChoice({
-    offered: halugraphAiOfferedNow(),
-    remembered: loadAiChoice(root),
-    problem: useCloudMe.getState().me?.ai?.problem?.text,
-  });
+  const o = { offered: halugraphAiOfferedNow(), remembered: loadAiChoice(root), problem: useCloudMe.getState().me?.ai?.problem?.text };
+  const { shown } = offerNow();
+  return shown === null ? opencodeQuickChoice(o) : listedQuickChoice({ ...o, choices: listedAiChoices(shown) });
 }
 
 /** A one-click start that may not start halugraph AI: OpenCode chosen in the Agent panel, which is shown, and why. */
@@ -480,7 +563,13 @@ export async function quickStartAgent(opts: { explain?: boolean } = {}): Promise
   const { agents } = useLauncher.getState();
   const root = useStore.getState().server?.project.root;
   const remembered = root !== undefined ? (useLauncher.getState().picks[root] ?? loadChoice(root)) : null;
-  const choice = autoChoice(remembered, agents, terminalsAvailable(), halugraphAiOfferedNow());
+  const { offer, shown, nothing } = offerNow();
+  if (offer !== null && offeredChoices(agents, agents !== null, shown).length === 0) {
+    workbench.showPanel('agent');
+    if (opts.explain) notify(nothing, 'info', { title: 'Start the agent' });
+    return 'panel';
+  }
+  const choice = choiceOf(root, { remembered, agents, available: terminalsAvailable(), aiOffered: halugraphAiOfferedNow(), shown, problem: siteAiStuck(useCloudMe.getState()) });
   const status = choice === 'manual' ? null : cliStatus(agents?.find((a) => a.id === choice), false);
   // already running in a tab of its own (a reload, another browser tab), not connected yet: show it
   const running = choice === 'manual' ? undefined : agentTerminals(useStore.getState().server?.terminals, choice).find((t) => t.running);

@@ -241,6 +241,19 @@ describe('untrusted answers are shape-checked', () => {
       if (!r.ok) expect(r.error).toContain('hosted.publishUrl');
     }
   });
+  it('(brands, spec §13.18) the offered AIs: known ids once and in order; an id only a newer gateway knows never becomes "all"; no list is a bad request', () => {
+    const agents = (v: unknown) => {
+      const r = asStartOptions({ ...START, agents: v }, 'my-synth');
+      return r.ok ? r.value.agents : r.error;
+    };
+    expect(agents(['codex', 'site'])).toEqual(['codex', 'site']);
+    expect(agents(['later', 'claude', 'claude'])).toEqual(['claude']);
+    expect(agents(['later'])).toEqual([]);
+    expect(agents([])).toEqual([]);
+    for (const bad of [null, 'claude', { claude: true }, 1]) expect(agents(bad)).toContain('agents');
+    const plain = asStartOptions(START, 'my-synth');
+    expect(plain.ok && 'agents' in plain.value).toBe(false);
+  });
   describe('(halugraph AI, spec §13.17 Start options) asStartOptions keeps a valid `ai` (the capability, from cloud.yaml)', () => {
     const AI = { model: 'gemini-3.8-flash', thinking: 'medium', contextTokens: 1048576, maxOutputTokens: 32000, price: { input: 0.75, output: 3.75, cachedInput: 0.075 } };
     it('kept as given (a fresh object with only the known fields); without a price too; absent stays absent', () => {

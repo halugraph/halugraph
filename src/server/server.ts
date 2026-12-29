@@ -76,6 +76,7 @@ import type { AgentFilesInfo, SaveResponse } from '../shared/api';
 import type { AssetInfo, CompileRecord, FileChange, HostedInfo, LogEntry, NotificationEntry, ProjectInfo, HlgFile } from '../shared/types';
 import { DESKTOP_TEXT } from '../shared/desktop';
 import { isAiModel } from '../shared/halugraphAi';
+import { isOfferedAi, OFFERED_AIS, type OfferedAi } from '../shared/offeredAgents';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
 import { AgentActivity } from './activity';
@@ -165,6 +166,11 @@ export interface HostedStartOptions {
    * when the start options carry `ai` (src/cloud/workspace/projectServer.ts); a local server never has it.
    */
   ai?: HalugraphAiDeps;
+  /**
+   * *(brands, spec §13.18)* The AIs the site's brand offers, in its order: the launcher looks only for these and refuses to
+   * start another (`AgentRoutesDeps.offer`). Absent: all; a local server never has it.
+   */
+  agents?: readonly OfferedAi[];
 }
 
 /**
@@ -629,6 +635,9 @@ function checkHosted(h: HostedStartOptions): void {
   if (h.push !== undefined && h.info.push !== undefined && h.push !== h.info.push) {
     throw new StartupError(`hosted: push "${h.push}" contradicts info.push "${h.info.push}"`, 'The cloud supervisor passes one push mode (spec §13.8).');
   }
+  if (h.agents !== undefined && !(Array.isArray(h.agents) && h.agents.every(isOfferedAi))) {
+    throw new StartupError(`hosted: agents must be a list of ${OFFERED_AIS.join(', ')}`, 'The cloud supervisor passes the AIs the site offers (spec §13.18).');
+  }
   // *(halugraph AI, spec §13.17)* the model and two absolute file paths, or nothing
   if (h.ai !== undefined) {
     const ai: unknown = h.ai;
@@ -774,6 +783,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
         projectRoot: root,
         hosted: true,
         ...(hosted.ai ? { halugraphAi: hosted.ai } : {}),
+        ...(hosted.agents ? { offer: hosted.agents } : {}),
         ...(readAgentFiles ? { agentFiles: () => readAgentFiles(root) } : {}),
         ...(dismissAgentFiles ? { dismissAgentFiles: () => dismissAgentFiles(root) } : {}),
       })

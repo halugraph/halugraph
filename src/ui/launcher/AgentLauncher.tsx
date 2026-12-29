@@ -30,6 +30,11 @@
  *   again) launch with `ai`. Hosted with `me.ai` but no capability → "halugraph AI: restart your workspace to get it" +
  *   **Restart workspace** (`launcher-ai-restart`); a remembered halugraph AI that is not offered now says why
  *   (`launcher-ai-unavailable`). The card asks the gateway for `me` on mount, at most once a minute. Locally none of it.
+ * - *(brands, spec §13.18)* On a site whose brand lists its AIs only those are here, in its order (`useOffer`): the OpenCode row
+ *   stands for `opencode` and for the site's own AI, "Model for OpenCode" shows the listed ones, and with the site's own alone
+ *   OpenCode never starts with another model (`siteOnly`). Nothing left for this account → one line
+ *   (`launcher-nothing-offered`). An AI the page lists and the project server, started before, does not: `launcher-offer-restart` with
+ *   **Restart workspace**. The gateway does not answer: `launcher-ai-silent`. Without a list every line here is as before.
  */
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, CircularProgress, LinearProgress, Typography, type SxProps, type Theme } from '@mui/material';
@@ -53,7 +58,7 @@ import type { AgentCli, AgentCliInfo, TerminalInfo } from '../../shared/types';
 import { useHostedPage } from '../cloud/hosted';
 import { RESTART_TITLE, restartWorkspace } from '../cloud/restart';
 import { SESSION_END_TEXT, useCloudSession } from '../cloud/session';
-import { refreshMeIfStale, useCloudMe } from '../cloud/usage';
+import { refreshMe, refreshMeIfStale, useCloudMe } from '../cloud/usage';
 import { AGENT_INSTRUCTION, AgentConnectCard } from '../components/AgentConnectCard';
 import { CopyButton } from '../components/CopyButton';
 import { InlineCodeText } from '../components/InlineCodeText';
@@ -69,6 +74,7 @@ import {
   HALUGRAPH_AI_LABEL,
   HALUGRAPH_AI_NOTE,
   HALUGRAPH_AI_RESTART_HINT,
+  HALUGRAPH_AI_SILENT,
   HALUGRAPH_AI_SECONDARY,
   OPENCODE_MODEL_NOTE,
   OWN_AI_LABEL,
@@ -81,7 +87,6 @@ import {
   halugraphAiUnavailable,
   installCommand,
   launchPhase,
-  offeredChoices,
   outdatedSentence,
   terminalsOf,
   type AiChoice,
@@ -102,6 +107,8 @@ import {
   useHalugraphAiOffered,
   useLauncher,
   useLauncherChoice,
+  useOffer,
+  useOfferedChoices,
 } from './state';
 
 export const LAUNCHER_MAX_WIDTH = 620;
@@ -340,14 +347,13 @@ function OptionRow({ choice, dense, selected, status, info, onSelect, onKeyDown,
   );
 }
 
-/** *(halugraph AI)* The sub-choice's options, in this order. */
-const AI_CHOICES: readonly AiChoice[] = ['halugraph', 'own'];
-
 /** The second line of "Your own AI" when OpenCode has a model of its own (no `modelHint`). */
 const OWN_AI_READY = 'The model you set up in OpenCode';
 
 interface AiSubChoiceProps {
   choice: AiChoice;
+  /** The options, in order (`AI_CHOICES`; *(brands)* those of the site's list). */
+  choices: readonly AiChoice[];
   dense: boolean;
   ai: CloudAiInfo;
   opencode: AgentCliInfo | undefined;
@@ -356,23 +362,23 @@ interface AiSubChoiceProps {
 
 /**
  * *(halugraph AI)* "Model for OpenCode": its own radiogroup below the agents (a radio inside the OpenCode row's
- * radio would be invalid), one tab stop; ↑ ↓ ← → Home End move within it (a ring of two).
+ * radio would be invalid), one tab stop; ↑ ↓ ← → Home End move within it (a ring).
  */
-function AiSubChoice({ choice, dense, ai, opencode, onSelect }: AiSubChoiceProps) {
+function AiSubChoice({ choice, choices, dense, ai, opencode, onSelect }: AiSubChoiceProps) {
   const labelId = useId();
   const refs = useRef<Partial<Record<AiChoice, HTMLButtonElement | null>>>({});
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    const i = AI_CHOICES.indexOf(choice);
-    const n = AI_CHOICES.length;
+    const i = choices.indexOf(choice);
+    const n = choices.length;
     const next =
       e.key === 'ArrowDown' || e.key === 'ArrowRight'
-        ? AI_CHOICES[(i + 1) % n]
+        ? choices[(i + 1) % n]
         : e.key === 'ArrowUp' || e.key === 'ArrowLeft'
-          ? AI_CHOICES[(i - 1 + n) % n]
+          ? choices[(i - 1 + n) % n]
           : e.key === 'Home'
-            ? AI_CHOICES[0]
+            ? choices[0]
             : e.key === 'End'
-              ? AI_CHOICES[n - 1]
+              ? choices[n - 1]
               : null;
     if (!next) return;
     e.preventDefault();
@@ -389,7 +395,7 @@ function AiSubChoice({ choice, dense, ai, opencode, onSelect }: AiSubChoiceProps
         {AI_SUBCHOICE_LABEL}
       </Typography>
       <Box role="radiogroup" aria-labelledby={labelId} sx={{ display: 'flex', flexDirection: 'column', gap: dense ? 0.375 : 0.5 }}>
-        {AI_CHOICES.map((c) => {
+        {choices.map((c) => {
           const selected = c === choice;
           return (
             <ButtonBase
@@ -455,10 +461,10 @@ function AiSubChoice({ choice, dense, ai, opencode, onSelect }: AiSubChoiceProps
 }
 
 /** *(halugraph AI)* The Restart workspace action (the flow of File → Restart workspace…). */
-function RestartWorkspaceButton() {
+function RestartWorkspaceButton({ reason = 'halugraph-ai' }: { reason?: 'halugraph-ai' | 'offer' }) {
   return (
     <Box>
-      <Button size="small" variant="outlined" startIcon={<RefreshOutlined />} onClick={() => void restartWorkspace({ reason: 'halugraph-ai' })}>
+      <Button size="small" variant="outlined" startIcon={<RefreshOutlined />} onClick={() => void restartWorkspace({ reason })}>
         {RESTART_TITLE}
       </Button>
     </Box>
@@ -660,7 +666,8 @@ function FailureHelp({ agent, failure }: { agent: AgentCli; failure: LaunchFailu
   );
 }
 
-function LaunchProgress({ onManual }: { onManual(): void }) {
+/** `onManual`: absent where the launcher has no manual instructions. */
+function LaunchProgress({ onManual }: { onManual?: () => void }) {
   const pending = useLauncher((s) => s.pending);
   const terminals = useStore((s) => s.server?.terminals);
   const agent = useStore((s) => s.server?.agent);
@@ -746,7 +753,7 @@ function LaunchProgress({ onManual }: { onManual(): void }) {
             Try again
           </Button>
         )}
-        {p.phase === 'failed' && (
+        {p.phase === 'failed' && onManual && (
           <Button size="small" onClick={onManual}>
             Use manual instructions
           </Button>
@@ -782,9 +789,16 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   const agentName = presence?.name?.trim() || 'An agent';
 
   const infoOf = (id: AgentCli) => agents?.find((a) => a.id === id);
-  const statusOf = (id: AgentCli) => cliStatus(infoOf(id), loading || (!agents && !error));
+  const { offer, shown, restart, nothing } = useOffer();
+  /** *(brands)* OpenCode is here for the site's own AI only: it never starts with another model. */
+  const siteOnly = shown !== null && !shown.includes('opencode');
+  const me = useCloudMe((s) => s.me);
+  /** *(brands)* The gateway failed to say whether this account has the site's own AI. */
+  const silent = useCloudMe((s) => s.me === null && s.error !== null) && !!shown?.includes('site');
+  const statusOf = (id: AgentCli) => (id === 'opencode' && shown?.includes('site') && me === null && !silent ? 'checking' : cliStatus(infoOf(id), loading || (!agents && !error)));
   // *(OpenCode)* once the server's list loaded: only the CLIs it knows (an older server has no OpenCode)
-  const choices = offeredChoices(agents, agents !== null);
+  const choices = useOfferedChoices();
+  const manual = choices.includes('manual');
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     const i = choices.indexOf(choice);
@@ -811,10 +825,9 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
 
   // *(halugraph AI)* hosted pages only: the sub-choice while it is offered, else why not
   const hostedPage = useHostedPage();
-  const me = useCloudMe((s) => s.me);
-  const meAi = hostedPage ? me?.ai : undefined;
+  const meAi = hostedPage && (offer === null || offer.includes('site')) ? me?.ai : undefined;
   const aiOffered = useHalugraphAiOffered();
-  const { choice: aiChoice, remembered: aiRemembered, setChoice: setAiChoice } = useAiChoice();
+  const { choice: aiChoice, choices: aiChoices, remembered: aiRemembered, setChoice: setAiChoice } = useAiChoice();
   const opencodeInfo = infoOf('opencode');
   const opencodeShown = selectedCli === 'opencode';
   const withAi = opencodeShown && aiOffered && aiChoice === 'halugraph';
@@ -822,7 +835,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   // hosted, me.ai, a ready OpenCode without the capability: this project server started before `ai:`
   const needsRestart = opencodeShown && !aiOffered && !!meAi && statusOf('opencode') === 'ready' && halugraphAiOf(agents) === null;
   // a remembered halugraph AI that is not offered now: why, in one line (once the gateway answered)
-  const unavailable = opencodeShown && hostedPage && !aiOffered && me !== null && aiRemembered === 'halugraph' && agents !== null;
+  const unavailable = opencodeShown && hostedPage && (offer === null || offer.includes('site')) && !aiOffered && me !== null && aiRemembered === 'halugraph' && agents !== null;
   const unavailableReason = meAi?.problem?.text ?? (needsRestart ? 'restart your workspace to get it' : undefined);
   // fresh numbers and problems when the card shows halugraph AI (at most once a minute)
   const hasMeAi = !!meAi;
@@ -831,7 +844,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
   }, [hasMeAi]);
   // the model / sign-in hint only while OpenCode starts with its own AI; local mode reads exactly as before
   const selectedInfo = selectedCli ? infoOf(selectedCli) : undefined;
-  const shownHint = [selectedInfo?.hint?.trim(), withAi ? undefined : selectedInfo?.modelHint?.trim()].filter((h): h is string => !!h).join(' ');
+  const shownHint = [selectedInfo?.hint?.trim(), withAi || (opencodeShown && siteOnly) ? undefined : selectedInfo?.modelHint?.trim()].filter((h): h is string => !!h).join(' ');
 
   return (
     <Box
@@ -902,11 +915,21 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
 
       {pending ? (
         <LaunchProgress
-          onManual={() => {
-            dismissLaunch();
-            setChoice('manual');
-          }}
+          onManual={
+            manual
+              ? () => {
+                  dismissLaunch();
+                  setChoice('manual');
+                }
+              : undefined
+          }
         />
+      ) : offer !== null && choices.length === 0 ? (
+        !restart && (
+          <Note tone="info" icon={<InfoOutlined />} testId="launcher-nothing-offered">
+            <span>{nothing}</span>
+          </Note>
+        )
       ) : terminals.available ? (
         <>
           <Box role="radiogroup" aria-label="Agent" sx={{ display: 'flex', flexDirection: 'column', gap: dense ? 0.5 : 0.75 }}>
@@ -928,7 +951,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           </Box>
 
           {opencodeShown && aiOffered && meAi && aiChoice && (
-            <AiSubChoice choice={aiChoice} dense={dense} ai={meAi} opencode={opencodeInfo} onSelect={setAiChoice} />
+            <AiSubChoice choice={aiChoice} choices={aiChoices} dense={dense} ai={meAi} opencode={opencodeInfo} onSelect={setAiChoice} />
           )}
 
           {unavailable ? (
@@ -943,6 +966,17 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
                 <RestartWorkspaceButton />
               </Note>
             )
+          )}
+
+          {opencodeShown && silent && (
+            <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-ai-silent">
+              <span>{HALUGRAPH_AI_SILENT}</span>
+              <Box>
+                <Button size="small" startIcon={<RefreshOutlined />} onClick={() => void refreshMe()}>
+                  Try again
+                </Button>
+              </Box>
+            </Note>
           )}
 
           {error && (
@@ -1004,7 +1038,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
                 variant="contained"
                 size="large"
                 fullWidth
-                disabled={selectedStatus === 'checking' || ended !== null || !!aiProblem}
+                disabled={selectedStatus === 'checking' || ended !== null || !!aiProblem || (opencodeShown && siteOnly && !withAi)}
                 startIcon={selectedStatus === 'checking' ? <CircularProgress size={14} thickness={5} color="inherit" /> : <PlayArrowRounded />}
                 onClick={() => void startAgent(selectedCli, withAi ? 'halugraph' : undefined)}
                 sx={{ py: 0.75, fontWeight: 600 }}
@@ -1016,7 +1050,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
                 <Note tone="warning" icon={<WarningAmberOutlined />} testId="launcher-ai-problem">
                   <span>{aiProblem.text}</span>
                 </Note>
-              ) : (
+              ) : opencodeShown && siteOnly && !withAi ? null : (
                 <TrustNoteSlot agent={selectedCli} ai={withAi ? 'halugraph' : undefined} testId="launcher-trust" />
               )}
             </Box>
@@ -1025,7 +1059,14 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           {choice === 'manual' && <AgentConnectCard embedded />}
         </>
       ) : (
-        <AgentConnectCard embedded />
+        manual && <AgentConnectCard embedded />
+      )}
+
+      {!pending && restart && (
+        <Note tone="info" icon={<InfoOutlined />} testId="launcher-offer-restart">
+          <span>{restart}</span>
+          <RestartWorkspaceButton reason="offer" />
+        </Note>
       )}
     </Box>
   );

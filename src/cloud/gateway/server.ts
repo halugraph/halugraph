@@ -148,6 +148,10 @@ import { createAiClient, socketTransport, type AiTransport } from './aiClient';
 import { AI_CONTROL_SOCKET } from '../ai/protocol';
 import { proxyWebSocket, rejectUpgrade, type ProxiedSocket, type WsLimits } from './ws';
 import type { WorkspaceManagerExt } from './workspaces';
+import { siteAi, siteOffer } from '../brandAgents';
+import { brandedConfig, type BrandPack } from '../brandPack';
+import { siteBrand } from '../siteBrand';
+import { brandAssets } from './brandAssets';
 
 /** Request headers the gateway accepts (cookies tossed by a same-site preview cannot lock a user out, §13.3). */
 export const MAX_REQUEST_HEADER_BYTES = 64 * 1024;
@@ -162,10 +166,11 @@ const systemClock: Clock = { now: () => Date.now() };
 const PREVIEW_HANDOFF_REST = PREVIEW_HANDOFF_PATH.slice(2);
 /** `close()`: the part of the close budget kept for the last audit summaries after their limiters' wait. */
 const CLOSE_WRITE_MS = 400;
+const OWN = siteBrand({ publicUrl: 'https://halugraph.com' });
 /** *(spec §13.14)* The sign-in page's `<title>`: the one `SignInPage` sets (src/dashboard/SignInPage.tsx), so it never changes. */
-export const SIGN_IN_PAGE_TITLE = 'Sign in — halugraph';
+export const SIGN_IN_PAGE_TITLE = OWN.text('signIn.title');
 /** *(spec §13.3 Sign-up with a CD-Key)* The sign-up page's `<title>`, as `SignUpPage` sets it. */
-export const SIGN_UP_PAGE_TITLE = 'Sign up — halugraph';
+export const SIGN_UP_PAGE_TITLE = OWN.text('signUp.title');
 
 export interface GatewayLimits {
   proxy?: Partial<ProxyLimits>;
@@ -263,9 +268,9 @@ export async function routeModulesFor(auth: CloudConfig['auth']): Promise<Gatewa
 }
 
 /** `auth: password` has no GitHub App: every call of the GitHub user API answers 409 `not-available`. */
-export function unavailableGithubUserApi(): GithubUserApi {
+export function unavailableGithubUserApi(say?: (text: string) => string): GithubUserApi {
   const refuse = (): never => {
-    throw githubNotAvailable();
+    throw githubNotAvailable(say);
   };
   return {
     authorizeUrl: refuse,
@@ -306,7 +311,7 @@ async function buildDeps(
   const sessions = given.sessions ?? (await import('../auth/sessions')).createSessionStore({ dataDir: config.dataDir, clock, config, log });
   const tokens = given.tokens ?? (await import('../auth/tokens')).createTokenVault(clock);
   // auth: password: no GitHub App, no client secret — nothing is built that could call GitHub (spec §13.3)
-  const github = given.github ?? (config.auth === 'password' ? unavailableGithubUserApi() : (await import('../auth/github')).createGithubUserApi({ config, secrets }));
+  const github = given.github ?? (config.auth === 'password' ? unavailableGithubUserApi(siteBrand(config).say) : (await import('../auth/github')).createGithubUserApi({ config, secrets }));
   const audit =
     given.audit ??
     (await (async () => {
@@ -480,6 +485,14 @@ export async function profileProblems(users: UserStore): Promise<string[]> {
   }
 }
 
+/** *(brands, spec §13.18)* What is wrong with the pack the gateway starts with, in the log. */
+function logBrand(pack: BrandPack, config: CloudConfig, log: (line: string) => void): void {
+  const missing = pack.problems.filter((p) => p.kind === 'missing');
+  for (const p of pack.problems) if (p.kind !== 'missing') log(`gateway: brand: ${p.key} ${p.message}`);
+  if (missing.length > 0) log(`gateway: brand: ${missing.length} text(s), colour(s) or file(s) are not in the pack, so neutral ones stand in (halugraph-cloud brand check ${pack.dir})`);
+  if (config.ai && siteAi(config) === null) log('gateway: brand: ai: in cloud.yaml is not used: the brand\'s agents do not list site');
+}
+
 /** Start the gateway (see the module header). */
 export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandle> {
   const configProblem = cloudConfigProblem(o.config);
@@ -500,11 +513,18 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     );
   }
   const limits = o.limits ?? {};
+  // (brands, spec §13.18) a pack that cannot be used refuses the start; everything else wrong with it is logged and left out
+  const { config: branded, pack } = await brandedConfig(o.config);
+  o = { ...o, config: branded };
+  if (pack) logBrand(pack, branded, log);
+  const words = siteBrand(o.config);
+  const { say } = words;
+  const branding = pack ? brandAssets(pack) : null;
   const maxWsPerSession = limits.maxWebSocketsPerSession ?? MAX_WEBSOCKETS_PER_SESSION;
   let closing = false;
   const sockets = new Set<Duplex>();
-  let handler: (req: IncomingMessage, res: ServerResponse) => void = (_req, res) => sendError(res, 503, 'halugraph is starting', undefined, undefined, { 'retry-after': '2' });
-  let upgradeHandler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void = (_req, socket) => rejectUpgrade(socket, 503, { error: 'halugraph is starting' });
+  let handler: (req: IncomingMessage, res: ServerResponse) => void = (_req, res) => sendError(res, 503, say('halugraph is starting'), undefined, undefined, { 'retry-after': '2' });
+  let upgradeHandler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void = (_req, socket) => rejectUpgrade(socket, 503, { error: say('halugraph is starting') });
 
   const server = http.createServer({ maxHeaderSize: MAX_REQUEST_HEADER_BYTES, requestTimeout: 15 * 60_000, headersTimeout: 60_000, keepAliveTimeout: 65_000 }, (req, res) => handler(req, res));
   server.on('upgrade', (req, socket, head) => upgradeHandler(req, socket, head));
@@ -536,15 +556,17 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   undo.push(...built.closers);
   const deps = built.deps;
   const wx = deps.workspaces as Partial<WorkspaceManagerExt>;
-  // (halugraph AI, spec §13.17) the broker's client while cloud.yaml has ai: (an injected one wins; the gateway closes
-  // only its own)
+  // (halugraph AI, spec §13.17) the broker's client while cloud.yaml has ai: (an injected one wins; the gateway closes only its own).
+  // (brands, spec §13.18) not listed by the brand: nobody gets it (no deps.ai), but a broker that still runs with an older list is told
+  // that no workspace may use it, so it closes its listeners, and its last events reach the audit log
   let ownAi: ReturnType<typeof createAiClient> | null = null;
-  if (!deps.ai && config.ai) {
-    const transport = o.aiTransport !== undefined ? o.aiTransport : config.backend === 'docker' ? socketTransport(AI_CONTROL_SOCKET) : null;
+  const listedAi = siteAi(config) !== null;
+  const aiTransport = o.aiTransport !== undefined ? o.aiTransport : config.backend === 'docker' ? socketTransport(AI_CONTROL_SOCKET) : null;
+  if (!deps.ai && config.ai && (listedAi || aiTransport)) {
     // paused until the start re-attached every running workspace (below): a partial state would make the broker cut
     // the requests of the workspaces not yet re-attached
-    ownAi = createAiClient({ config, transport, users: deps.users, acl: deps.acl, workspaces: deps.workspaces, audit: deps.audit, clock, log, paused: true });
-    deps.ai = ownAi;
+    ownAi = createAiClient({ config, transport: aiTransport, users: deps.users, acl: deps.acl, workspaces: listedAi ? deps.workspaces : { runningEndpoints: () => [] }, audit: deps.audit, clock, log, paused: true });
+    if (listedAi) deps.ai = ownAi;
     const made = ownAi;
     undo.push(() => made.close());
   }
@@ -585,7 +607,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   // the link-preview pictures of this release (spec §13.14), read once; never a reason not to start
   const ogDir = o.ogDir === undefined ? defaultOgDir(appRoot(), runningFromSource()) : o.ogDir;
   let og: OgImages | null = null;
-  if (ogDir !== null) {
+  if (pack) og = pack.og; // (brands) the release's picture shows halugraph: a brand without its own has none
+  else if (ogDir !== null) {
     const read = await readOgImages(ogDir);
     if ('reason' in read) log(`gateway: no link-preview picture (${read.reason})`);
     else {
@@ -599,7 +622,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const fromSource = runningFromSource();
   const dlSource = downloadsSource({ given: o.downloadsDir, appRoot: appRoot(), fromSource, version: config.version });
   let downloads: Downloads | null = null;
-  if (dlSource.dir !== null) {
+  if (words.brand.downloads && dlSource.dir !== null) {
     let keys = o.downloadKeys;
     if (!keys) {
       const trusted = trustedDownloadKeys({ fromSource, insecureDev: config.insecureDev, env: o.env ?? process.env });
@@ -612,13 +635,14 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   }
   // (spec §13.3 Sign-up with a CD-Key) only with auth: password (config.ts refuses the block otherwise)
   const signup = config.auth === 'password' ? (config.signup ?? null) : null;
-  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls, publish: Boolean(config.publish), downloads: downloads ? downloadsView(downloads, publicUrl) : null, signupOpen: signup?.open === true };
+  const pageCtx = { publicUrl, auth: config.auth, version: config.version, og: ogUrls, publish: Boolean(config.publish), downloads: downloads ? downloadsView(downloads, publicUrl) : null, signupOpen: signup?.open === true, brand: words, ...(branding ? { brandAssets: branding.assets } : {}) };
   const publicFiles = buildPublicFiles({
     publicUrl,
     auth: config.auth,
     og,
     downloads: downloads && pageCtx.downloads ? { downloads, page: downloadsPage({ ...pageCtx, downloads: pageCtx.downloads }) } : null,
     signup: signup !== null,
+    brand: branding ? { words, answers: branding.answers } : null,
   });
   // (installers) the data block of the downloads (spec §13.14 The sign-in page), in the dashboard and admin pages (the
   // Workspace card's link) — never in the sign-in page, which shows only the sign-in
@@ -638,7 +662,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   // <meta charset> (nothing scripted, no downloads: it shows only the sign-in); its hashes are the final page's. The
   // sign-up page (spec §13.3) is made the same way; with signup: both say whether it is open
   const signedOutPage = (page: 'signin' | 'signup', title: string) => {
-    const tags = [shareTags({ publicUrl, ogImageUrl: ogUrls?.url ?? null, page }), ...(signup ? [signupMeta({ open: signup.open, quotaGb: signup.limits.quotaGb })] : [])].join('\n');
+    const tags = [shareTags({ publicUrl, ogImageUrl: ogUrls?.url ?? null, page, brand: words }), ...(signup ? [signupMeta({ open: signup.open, quotaGb: signup.limits.quotaGb })] : [])].join('\n');
     let made: { from: DashTemplate; page: DashTemplate } | null = null;
     return async (): Promise<DashTemplate | null> => {
       const t = await dashboardTemplate();
@@ -650,8 +674,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       return made.page;
     };
   };
-  const signInPage = signedOutPage('signin', SIGN_IN_PAGE_TITLE);
-  const signUpPage = signedOutPage('signup', SIGN_UP_PAGE_TITLE);
+  const signInPage = signedOutPage('signin', words.text('signIn.title'));
+  const signUpPage = signedOutPage('signup', words.text('signUp.title'));
 
   const modules = o.modules ?? (await routeModulesFor(config.auth).catch(failStart));
   let routes: RouteTable;
@@ -709,8 +733,9 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   }
   // (halugraph AI) the broker learns the state of now — every running workspace re-attached: a restarted gateway, or a
   // broker that restarted meanwhile
-  deps.ai?.resume?.();
-  deps.ai?.requestSync();
+  const aiNow = deps.ai ?? ownAi;
+  aiNow?.resume?.();
+  aiNow?.requestSync();
   if (ownAi) {
     const made = ownAi;
     unsubscribers.push(() => made.close());
@@ -787,7 +812,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   };
 
   /** The 507 gate of §13.5 (null when the request may go on); the same answers as the services' (usage.ts). */
-  const fullProblem = (userId: number): HttpError | null => usageGate(deps.workspaces.usage(userId), deps.workspaces.hostLowOnDisk());
+  const fullProblem = (userId: number): HttpError | null => usageGate(deps.workspaces.usage(userId), deps.workspaces.hostLowOnDisk(), say);
 
   // ------------------------------------------------------------------ route modules
   const invoke = async (
@@ -838,8 +863,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       return sendPage(res, errorPage(pageCtx, 502, 'Your workspace sent an invalid answer', 'Reload the page; if this stays, restart your workspace from the dashboard.'), isHead(req));
     }
     noteActivity(who.user.id);
-    if (!ui) return sendPage(res, errorPage(pageCtx, 503, 'The halugraph UI is not installed', 'The administrator has to build it (npm run build).'), isHead(req));
-    const page = await ui.page(target.version, { terminalToken: target.terminalToken, storageScope: `${who.user.id}.${project.id}` });
+    if (!ui) return sendPage(res, errorPage(pageCtx, 503, say('The halugraph UI is not installed'), 'The administrator has to build it (npm run build).'), isHead(req));
+    const page = await ui.page(target.version, { terminalToken: target.terminalToken, storageScope: `${who.user.id}.${project.id}`, offer: siteOffer(config) });
     const csp = pageCsp({ ...config, scriptPath: `/_/ui/`, scriptHashes: page.scriptHashes });
     res.writeHead(200, { ...uiPageHeaders(config, csp), 'content-type': 'text/html; charset=utf-8', 'content-length': String(Buffer.byteLength(page.html)) });
     res.end(isHead(req) ? undefined : page.html);
@@ -979,7 +1004,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const publishOn = config.publish ?? null;
   const siteHost: SiteHost | null =
     publishOn && deps.sites
-      ? createSiteHost({ config: { ...config, publish: publishOn }, sites: deps.sites, users: deps.users, acl: deps.acl, rate: deps.rate, clock, log, ...(deps.featured ? { featured: deps.featured } : {}) })
+      ? createSiteHost({ config: { ...config, publish: publishOn }, sites: deps.sites, users: deps.users, acl: deps.acl, rate: deps.rate, clock, log, ...(deps.featured ? { featured: deps.featured } : {}), ...(branding ? { icons: branding.icons } : {}) })
       : null;
 
   // ------------------------------------------------------------------ the request pipeline
@@ -1039,7 +1064,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const refusal = checkPublicRequest({ method, headers: req.headers, publicOrigin: publicUrl, upgrade: false, ...facts });
     if (refusal) {
       if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, loggedPath(rawPath).slice(0, 200), refusal.audit);
-      return answer(req, res, facts.isApi || isMutating(method), refusal.status, 'Not allowed', refusal.error, refusal.status === 405 ? { allow: 'GET, HEAD, POST, PUT, DELETE' } : {});
+      return answer(req, res, facts.isApi || isMutating(method), refusal.status, 'Not allowed', say(refusal.error), refusal.status === 405 ? { allow: 'GET, HEAD, POST, PUT, DELETE' } : {});
     }
     if (parsed.kind === 'bad-request') return answer(req, res, facts.isApi, 400, 'Bad request', parsed.reason);
     if (parsed.kind === 'redirect') return redirect(res, 301, parsed.location + query);
@@ -1083,7 +1108,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   handler = (req, res) => {
     if (closing) {
       res.setHeader('connection', 'close');
-      sendError(res, 503, 'halugraph is restarting', undefined, undefined, { 'retry-after': '2' });
+      sendError(res, 503, say('halugraph is restarting'), undefined, undefined, { 'retry-after': '2' });
       return;
     }
     const requestId = randomBytes(8).toString('hex');
@@ -1134,7 +1159,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     const refusal = checkPublicRequest({ method: 'GET', headers: req.headers, publicOrigin: publicUrl, upgrade: true, isApi: false, isPage: false, isAssetUpload: false });
     if (refusal) {
       if (refusal.audit) auditRefusal(await resolveWho(req).catch(() => null), ip, requestId, loggedPath(rawPath).slice(0, 200), refusal.audit);
-      return rejectUpgrade(socket, refusal.status, { error: refusal.error });
+      return rejectUpgrade(socket, refusal.status, { error: say(refusal.error) });
     }
     if (parsed.kind !== 'project') return rejectUpgrade(socket, 404, { error: 'not found' });
     const who = await resolveWho(req);
@@ -1204,7 +1229,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
         await deps.audit.write({ event: 'terminal-opened', actor, ip, requestId, target: terminalTarget, result: 'ok' });
       } catch (e) {
         log(`gateway: the audit log could not be written (terminal-opened): ${(e as Error).message}`);
-        return rejectUpgrade(socket, 503, { error: 'halugraph cannot record this right now — try again later' }, { 'Retry-After': '10' });
+        return rejectUpgrade(socket, 503, { error: say('halugraph cannot record this right now — try again later') }, { 'Retry-After': '10' });
       }
       if (socket.destroyed || closing) {
         terminalClosed('failed', 'the browser went away');
@@ -1272,7 +1297,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   };
 
   upgradeHandler = (req, socket, head) => {
-    if (closing) return rejectUpgrade(socket, 503, { error: 'halugraph is restarting' });
+    if (closing) return rejectUpgrade(socket, 503, { error: say('halugraph is restarting') });
     handleUpgradeRequest(req, socket, head).catch((e) => {
       log(`gateway: upgrade failed: ${(e as Error)?.message ?? String(e)}`);
       rejectUpgrade(socket, 500, { error: 'internal error' });

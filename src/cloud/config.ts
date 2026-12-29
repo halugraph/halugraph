@@ -61,7 +61,10 @@
  *   - *(spec §13.3 Sign-up with a CD-Key, §13.9)* `signup:` → `CloudConfig.signup` (absent or null: no sign-up, `null`):
  *     `open` (true), the ACL's limit keys with its bounds (`quota_gb` default 5), `publish`, `ai_daily_usd`,
  *     `reserved_logins` (at most 200 logins). Refused with `auth: github`. `cloudConfigProblem` holds a `SignupConfig` built in
- *     code to the same rules; `signupConfig(over)` builds one.
+ *     code to the same rules; `signupConfig(over)` builds one;
+ *   - *(brands, spec §13.18)* `brand:` → `CloudConfig.brandDir`, an absolute path, set only when given. The pack itself is
+ *     read by the gateway's start, `halugraph-cloud brand check` and doctor (`brandPack.ts`), never here: wsd and the AI
+ *     broker read cloud.yaml too.
  *
  * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`;
  * with `auth: password` only `session-key` — the client secret is neither needed nor loaded); the `HALUGRAPH_DEV_*`
@@ -353,6 +356,8 @@ const TOP_KEYS = [
   'ai',
   // (spec §13.3 Sign-up with a CD-Key) an older release refuses it as well
   'signup',
+  // (spec §13.18 Brands) an older release refuses it as well: remove the key before a rollback below brands
+  'brand',
 ] as const;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -912,6 +917,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
   const publish = parsePublishing(root);
   const ai = parseAi(root);
   const signup = parseSignup(root, limitsMax);
+  const brandDir = root.brand === undefined || root.brand === null ? null : absPath(root, 'brand', 'brand', '');
 
   const config: CloudConfig = {
     publicUrl,
@@ -937,6 +943,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     publish,
     ai,
     signup,
+    ...(brandDir === null ? {} : { brandDir }),
     version: o.version ?? devReleaseName(),
   };
   const problem = cloudConfigProblem(config);
@@ -1100,7 +1107,7 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
     if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
-  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname) ?? aiProblem(c.ai) ?? signupProblem(c);
+  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname) ?? aiProblem(c.ai) ?? signupProblem(c) ?? (c.brandDir === undefined || path.isAbsolute(c.brandDir) ? null : '"brand" must be an absolute path (starting with /)');
 }
 
 /** The release name when running from the sources: `<version>-dev`. */

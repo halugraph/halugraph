@@ -18,7 +18,7 @@ function io(over: Partial<RunOptions> = {}) {
 
 describe('halugraph-cloud (spec §13.1)', () => {
   it('lists every subcommand of the spec', () => {
-    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'ai', 'ai-broker', 'audit', 'cdkeys', 'dev', 'doctor', 'downloads', 'gateway', 'job', 'project-server', 'sites', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
+    expect([...CLOUD_SUBCOMMANDS].sort()).toEqual(['acl', 'ai', 'ai-broker', 'audit', 'brand', 'cdkeys', 'dev', 'doctor', 'downloads', 'gateway', 'job', 'project-server', 'sites', 'users', 'volume', 'workspace', 'workspaces', 'wsd'].sort());
   });
 
   it.each(CLOUD_SUBCOMMANDS.map((s) => [s]))('dispatches %s with the rest of the arguments and returns its exit code', async (sub) => {

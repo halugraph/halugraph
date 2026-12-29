@@ -431,6 +431,8 @@ describe('template file tree (spec §2)', () => {
     'process/templates/vite-app/src/hlg-runtime.ts',
     'process/templates/vite-app/src/vite-env.d.ts',
     'process/templates/vite-app/README.md',
+    'process/templates/vite-app/public/manifest.webmanifest',
+    'process/templates/vite-app/public/icon.svg',
     'util/README.md',
     'assets/README.md',
   ];

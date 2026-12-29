@@ -149,6 +149,14 @@ works** are live too: administrators pin published works to `https://halugraph.c
     passwords.
   * **Rollback** to a release without it: remove `signup:` first (an older gateway refuses the key). Signed-up people
     cannot sign in there; their data, the file and every block stay.
+* **Brand** (spec §13.18; runbook "A brand of your own"; needs the owner's approval; **release first**): `brand: <folder>` in `cloud.yaml`, then a
+  restart of the gateway **and**, where it is enabled, `halugraph-ai` (it reads the pack too); the same for a new version of the pack and for taking it off. Absent = halugraph. Check the pack before installing it: `halugraph-cloud brand check <folder> --strict`.
+  * The gateway does not start with a pack it cannot use, so check first; `doctor` has a `brand` row, and `release.sh` does not switch to a release
+    whose doctor fails it. Install the pack below `/opt`: the services do not see `/home`, `/root` or `/tmp`.
+  * So far the pages of the gateway follow it; the dashboard and the editor do not yet.
+  * `agents: [site, claude]` in the pack says which AIs the site offers, the first one preselected (`site`: the one the site pays for, which still needs
+    `ai:`). Running workspaces follow at their next start; the launcher offers the restart. `doctor`: `brand-agents`.
+  * **Rollback** to a release without it: remove `brand:` first (an older gateway, wsd and AI broker refuse the key).
 * **Network limits and blocked names** (spec §13.4; runbook "Network limits and blocked names on a running install",
   root blocks need the owner's approval; **release first**, a release from before these keys refuses them):
   * `limits.net_down_mbit` / `net_up_mbit` — each workspace's bandwidth to / from it in Mbit/s (ornio: **100** down and

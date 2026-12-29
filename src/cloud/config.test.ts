@@ -1357,3 +1357,18 @@ describe('signup: (spec §13.3 Sign-up with a CD-Key, §13.9)', () => {
     expect(block.map((l) => l.slice(2)).filter((l) => /^  # (publish|reserved_logins):/.test(l))).toHaveLength(2);
   });
 });
+
+describe('brand: (spec §13.18 Brands)', () => {
+  it('is an absolute folder, and nothing at all without the key', () => {
+    expect(parse(MIN)).not.toHaveProperty('brandDir');
+    expect(parse(`${MIN}brand:\n`)).not.toHaveProperty('brandDir');
+    expect(parse(`${MIN}brand: /opt/sample brand/current\n`).brandDir).toBe('/opt/sample brand/current');
+  });
+
+  it('refuses a relative path, a number and a mapping; the folder itself is not looked at here', () => {
+    expect(refusal(`${MIN}brand: sample\n`)).toMatch(/"brand" must be an absolute path/);
+    expect(refusal(`${MIN}brand: 7\n`)).toMatch(/"brand"/);
+    expect(refusal(`${MIN}brand: { name: x }\n`)).toMatch(/"brand"/);
+    expect(cloudConfigProblem({ ...parse(MIN), brandDir: 'sample' })).toMatch(/"brand" must be an absolute path/);
+  });
+});

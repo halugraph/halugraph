@@ -263,10 +263,10 @@ export const HOST_LOW_HINT = 'The administrator has been told. Saving still work
 /**
  * *(agent compiles, spec §13.5)* The 507 for uploads, compiles, new projects and pulls from a disk state, or null when
  * allowed: the host low on disk first (for everyone), then a `full` volume (`your workspace is full (N of M GB)`).
- * Byte-equal on both sides: the gateway's `usageGate` and the hosted project server's agent-compile gate use it.
+ * *(brands)* `say` puts the site's name in (`sayAs`). Byte-equal on both sides: the gateway's `usageGate` and the hosted project server's agent-compile gate use it.
  */
-export function diskRefusal(s: { level: ReturnType<typeof usageLevel>; usedBytes: number; quotaBytes: number; hostLow: boolean }): { status: 507; error: string; hint: string } | null {
-  if (s.hostLow) return { status: 507, error: HOST_LOW_ERROR, hint: HOST_LOW_HINT };
+export function diskRefusal(s: { level: ReturnType<typeof usageLevel>; usedBytes: number; quotaBytes: number; hostLow: boolean }, say: (text: string) => string = (t) => t): { status: 507; error: string; hint: string } | null {
+  if (s.hostLow) return { status: 507, error: say(HOST_LOW_ERROR), hint: HOST_LOW_HINT };
   if (s.level === 'full') return { status: 507, error: `your workspace is full (${formatGb(s.usedBytes)} of ${formatGb(s.quotaBytes)} GB)`, hint: WORKSPACE_FULL_HINT };
   return null;
 }

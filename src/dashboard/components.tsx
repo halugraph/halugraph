@@ -53,10 +53,9 @@ export function ThemeToggle() {
   );
 }
 
-/** A whole page: its background, at least as high as the window (in the phone form without a browser's bars). */
+/** A whole page: its background, at least as high as the window (without the bars a browser shows over it). */
 export function Page({ children }: { children: ReactNode }) {
-  const { phone } = usePhone();
-  return <Box sx={{ minHeight: phone ? '100dvh' : '100vh', bgcolor: (t) => t.palette.hlg.editor }}>{children}</Box>;
+  return <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>{children}</Box>;
 }
 
 /** The top bar: mark, title, the signed-in account, theme toggle, sign out. */

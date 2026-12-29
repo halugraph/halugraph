@@ -72,6 +72,7 @@ import {
   type WsdApi,
   type WsdStatusRow,
 } from '../contracts';
+import { siteAi, siteOffer } from '../brandAgents';
 import { mayPublish } from '../publishAccess';
 import { aiStartOptionsFor } from './aiClient';
 import { createSupervisorClient } from '../workspace/client';
@@ -79,6 +80,7 @@ import { BUSY_RETRY_SEC, decideAdmission } from './admission';
 import { chooseProjectToStop, idleDecision, projectActivityFromSupervisor, untrustedTime, workspaceActivityAt, type ProjectActivity } from './idle';
 import { createOperationStore } from './operations';
 import { createHostProbe, toCloudUsage, type HostProbe } from './usage';
+import { siteBrand } from '../siteBrand';
 
 const GIB = 1024 ** 3;
 const MIB = 1024 * 1024;
@@ -195,8 +197,8 @@ export function hostedInfoFor(config: CloudConfig, user: Pick<UserProfile, 'id' 
 }
 
 /**
- * The project server's start options. *(halugraph AI)* `ai`: the caller's `aiStartOptionsFor(config.ai, now)` — set
- * whenever cloud.yaml has `ai:`, the same for every user; absent → no `ai`.
+ * The project server's start options. *(halugraph AI)* `ai`: the caller's `aiStartOptionsFor(siteAi(config), now)` — set
+ * whenever cloud.yaml has `ai:` and the brand does not leave it out, the same for every user; absent → no `ai`.
  */
 export function startOptionsFor(
   config: CloudConfig,
@@ -207,6 +209,7 @@ export function startOptionsFor(
   canPublish = false,
   ai?: AiStartOptions,
 ): SupervisorStartOptions & { maxRunningProjects: number } {
+  const offer = siteOffer(config);
   return {
     hosted: hostedInfoFor(config, user, project, version, canPublish),
     previewBaseUrl: previewBaseUrlFor(config, project.previewId),
@@ -219,6 +222,8 @@ export function startOptionsFor(
     ...(config.auth === 'password' ? { push: 'workspace' as const } : {}),
     // (halugraph AI, spec §13.17) the capability: the supervisor writes the OpenCode files at this start
     ...(ai ? { ai: structuredClone(ai) } : {}),
+    // (brands, spec §13.18) only with a list: what the project server's launcher offers and starts
+    ...(offer ? { agents: [...offer] } : {}),
   };
 }
 
@@ -534,6 +539,7 @@ const NOTHING_STARTED = new Set(['bad-request', 'not-found', 'conflict', 'busy',
 const MAINTENANCE_RETRY_SEC = 60;
 
 export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceManagerExt {
+  const { say } = siteBrand(o.config);
   const { config, clock, wsd, users, audit } = o;
   const log = o.log;
   const operations = o.operations ?? createOperationStore(clock);
@@ -743,7 +749,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
 
   function refusalFor(code: string | undefined, message: string): WorkspaceUnavailable {
     const reason = (code && REFUSAL_OF_CODE[code]) || 'failed';
-    return new WorkspaceUnavailable(reason, (code && MESSAGE_OF_CODE[code]) || message, code === 'maintenance' ? MAINTENANCE_RETRY_SEC : reason === 'busy' ? BUSY_RETRY_SEC : undefined);
+    return new WorkspaceUnavailable(reason, (code && MESSAGE_OF_CODE[code] && say(MESSAGE_OF_CODE[code])) || message, code === 'maintenance' ? MAINTENANCE_RETRY_SEC : reason === 'busy' ? BUSY_RETRY_SEC : undefined);
   }
 
   type Begin = { ok: true; opId: string } | { ok: false; refusal: WorkspaceUnavailable; code: string };
@@ -785,8 +791,8 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
       }
       const refusal =
         d.code === 'cloud-store-full'
-          ? new WorkspaceUnavailable('store-full', d.message, d.retryAfterSec)
-          : new WorkspaceUnavailable('busy', d.message, d.retryAfterSec);
+          ? new WorkspaceUnavailable('store-full', say(d.message), d.retryAfterSec)
+          : new WorkspaceUnavailable('busy', say(d.message), d.retryAfterSec);
       return { ok: false, refusal, code: d.code };
     }
 
@@ -861,7 +867,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
         s.client = null;
         const code = f.code && (f.code.startsWith('cloud-') || f.code === 'busy' || f.code === 'maintenance') ? f.code : 'failed';
         s.failCode = code;
-        s.failMessage = MESSAGE_OF_CODE[code] ?? 'your workspace could not be started';
+        s.failMessage = say(MESSAGE_OF_CODE[code] ?? 'your workspace could not be started');
         if (aborted) {
           if (s.status === 'starting') setStatus(s, 'stopped', 'stopped while starting');
           operations.update(op.id, { state: 'failed', error: { code: 'stopped', message: 'the workspace was stopped while it was starting' } });
@@ -1002,7 +1008,7 @@ export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceMan
     }
     let answer: unknown;
     try {
-      answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits, canPublish(user), aiStartOptionsFor(config.ai, now())));
+      answer = await client.start(project.slug, startOptionsFor(config, user, project, s.endpoint?.version ?? config.version, limits, canPublish(user), aiStartOptionsFor(siteAi(config), now())));
     } catch (e) {
       const f = failureOf(e);
       if (f.status === 409) {

@@ -73,6 +73,8 @@ import {
   type VersionOutput,
 } from './agents';
 import { aiOpencodeLauncher } from '../../cloud/workspace/aiOpencode';
+import type { OfferedAi } from '../../shared/offeredAgents';
+import type { TerminalAccess } from './routes';
 import type { CreateSessionOptions } from './sessions';
 import { currentShellSystem, findGitBash, resolveShell, terminalEnv, type ResolvedShell } from './shells';
 
@@ -987,6 +989,17 @@ describe('AgentDetector', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('(brands) `agents`: only those are looked for, and no other program runs', async () => {
+    const dir = await tmp();
+    for (const name of ['claude', 'codex', 'opencode']) await bin(dir, name);
+    const { probe, calls } = probeFor({ claude: { output: '2.1.0 (Claude Code)' }, codex: { output: 'codex-cli 0.159.2' }, opencode: { output: '1.18.34' } });
+    const found = await new AgentDetector({ env: { PATH: dir }, probe, agents: ['codex'] }).available();
+    expect(found.map((a) => a.id)).toEqual(['codex']);
+    expect(calls).toHaveLength(1);
+    expect(await new AgentDetector({ env: { PATH: dir }, probe, agents: [] }).available()).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
   it('refresh bypasses the cache; concurrent callers share one probe', async () => {
     const { detector, calls } = await setup();
     const [a, b, c] = await Promise.all([detector.available(), detector.available(), detector.get('claude')]);
@@ -1332,6 +1345,8 @@ async function app(
     hosted?: boolean;
     files?: readonly string[];
     defaultShell?: TerminalShellKind | null;
+    /** *(brands)* The AIs the site offers. */
+    offer?: readonly OfferedAi[];
   } = {},
 ) {
   const dir = await tmp();
@@ -1361,6 +1376,7 @@ async function app(
       detector,
       platform: 'linux',
       ...(opts.hosted ? { hosted: true } : {}),
+      ...(opts.offer ? { offer: opts.offer } : {}),
       ...(opts.defaultShell !== undefined ? { defaultShell: () => opts.defaultShell ?? null } : {}),
       createSession:
         opts.createSession ??
@@ -1377,6 +1393,61 @@ async function app(
   }) as express.ErrorRequestHandler);
   return { app: a, sessions, calls, dir, detector };
 }
+
+describe('(brands, spec §13.18) agent routes on a site with a list of AIs', () => {
+  const launch = (a: express.Express, body: object) => request(a).post('/api/agents/launch').send({ cols: 80, rows: 24, ...body });
+  const NONE = 'This site has no AI agent at the moment.';
+
+  it.each<[readonly OfferedAi[], object, string, string]>([
+    [['claude'], { agent: 'codex' }, 'Codex is not offered on this site', 'Choose one of: Claude Code.'],
+    [['codex', 'opencode'], { agent: 'claude' }, 'Claude Code is not offered on this site', 'Choose one of: Codex, OpenCode.'],
+    [['claude'], { agent: 'opencode' }, 'OpenCode is not offered on this site', 'Choose one of: Claude Code.'],
+    [['site', 'claude'], { agent: 'opencode' }, 'OpenCode with your own AI is not offered on this site', 'Choose one of: halugraph AI, Claude Code.'],
+    [['opencode'], { agent: 'opencode', ai: 'halugraph' }, 'This AI is not offered on this site', 'Choose one of: OpenCode.'],
+    [[], { agent: 'codex' }, 'Codex is not offered on this site', NONE],
+    [[], { agent: 'opencode', ai: 'halugraph' }, 'This AI is not offered on this site', NONE],
+  ])('%j refuses %j: 409 (403 is an old terminal token), before any program runs; no session', async (offer, body, error, hint) => {
+    const { app: a, sessions, calls } = await app({ offer, hosted: true });
+    const r = await launch(a, body);
+    expect([r.status, r.body]).toEqual([409, { error, hint }]);
+    expect(sessions).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('an offered one starts as before; a bad body is still a 400', async () => {
+    const { app: a, sessions } = await app({ offer: ['claude'], hosted: true });
+    expect((await launch(a, { agent: 'claude' })).status).toBe(200);
+    expect(sessions).toHaveLength(1);
+    expect((await launch(a, { agent: 'gemini' })).status).toBe(400);
+  });
+
+  it('GET /available says the list; without one the field is absent', async () => {
+    for (const offer of [['site'], []] as const) expect((await request((await app({ offer })).app).get('/api/agents/available')).body.offered).toEqual(offer);
+    expect((await request((await app()).app).get('/api/agents/available')).body).not.toHaveProperty('offered');
+  });
+
+  it.each<[readonly OfferedAi[], AgentCli[]]>([
+    [['site'], ['opencode']],
+    [['claude'], ['claude']],
+    [['opencode', 'site', 'codex'], ['codex', 'opencode']],
+    [[], []],
+  ])('agentLauncher looks only for the programs of %j', async (offer, want) => {
+    const saved = process.env.HALUGRAPH_AGENT_PATH;
+    process.env.HALUGRAPH_AGENT_PATH = await tmp(); // no program is there: nothing real can run
+    try {
+      const a = express();
+      const router = express.Router();
+      agentLauncher({ offer, hosted: true })(router, { manager: { createSession: vi.fn() } } as unknown as TerminalAccess);
+      a.use('/api/agents', router);
+      const r = await request(a).get('/api/agents/available');
+      expect((r.body.agents as AgentCliInfo[]).map((x) => [x.id, x.found])).toEqual(want.map((id) => [id, false]));
+      expect(r.body.offered).toEqual(offer);
+    } finally {
+      if (saved === undefined) delete process.env.HALUGRAPH_AGENT_PATH;
+      else process.env.HALUGRAPH_AGENT_PATH = saved;
+    }
+  });
+});
 
 describe('agent routes (registerAgentRoutes)', () => {
   it('GET /api/agents/available lists the three CLIs, uncached by the browser; ?refresh=1 looks again', async () => {

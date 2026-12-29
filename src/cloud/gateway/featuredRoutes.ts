@@ -59,6 +59,7 @@ import type { StatFs } from './publishRoutes';
 import { HttpError, sendJson } from './respond';
 import { featuredPinState } from './siteRouting';
 import { currentFeatured, featuredTargetOf, publishInfoOf, publishingOn, userSitesOf, type PublishingConfig } from './siteViews';
+import { siteBrand } from '../siteBrand';
 
 const PROJECT_ID_RE = /^[0-9a-f]{12}$/;
 
@@ -79,13 +80,13 @@ function bodyOf(c: RouteContext, keys: readonly string[]): Record<string, unknow
 }
 
 /** An artist text: undefined (absent), null (clear: `null` or ""), or its stored form; 400 with the rule's sentence. */
-function artistText(b: Record<string, unknown>, key: 'artistName' | 'homepage'): string | null | undefined {
+function artistText(b: Record<string, unknown>, key: 'artistName' | 'homepage', reserved: readonly string[]): string | null | undefined {
   const v = b[key];
   if (v === undefined) return undefined;
   if (v === null || v === '') return null;
   if (typeof v !== 'string') throw bad(`${key} must be a text or null`);
   if (key === 'artistName') {
-    const problem = artistNameProblem(v);
+    const problem = artistNameProblem(v, reserved);
     if (problem !== null) throw bad('this artist name cannot be used', problem);
     return normalizeArtistName(v)!;
   }
@@ -133,6 +134,7 @@ function featuredUnavailable(): HttpError {
 
 export function featuredRoutesWith(opts: FeaturedRouteOptions = {}): GatewayModule {
   return (deps) => {
+    const { reserved } = siteBrand(deps.config).brand;
     if (!publishingOn(deps.config)) return [];
     const config: PublishingConfig = deps.config;
     const statfs: StatFs = opts.statfs ?? ((p) => fsp.statfs(p));
@@ -155,8 +157,8 @@ export function featuredRoutesWith(opts: FeaturedRouteOptions = {}): GatewayModu
     async function setArtist(c: RouteContext): Promise<void> {
       const { user } = requireUser(c);
       const b = bodyOf(c, ['artistName', 'homepage', 'noFeature']);
-      const name = artistText(b, 'artistName');
-      const homepage = artistText(b, 'homepage');
+      const name = artistText(b, 'artistName', reserved);
+      const homepage = artistText(b, 'homepage', reserved);
       if (b.noFeature !== undefined && typeof b.noFeature !== 'boolean') throw bad('noFeature must be true or false');
       const current = (await deps.users.get(user.id)) ?? user;
       const nameChanged = name !== undefined && (name ?? undefined) !== current.artistName;

@@ -84,6 +84,7 @@ import { hashPassword } from '../auth/passwords';
 import { startGateway, type StartGatewayOptions } from '../gateway/server';
 import { createGithubApp } from '../wsd/githubApp';
 import { createLocalWsd } from '../wsd/local';
+import { brandedConfig } from '../brandPack';
 import { devReleaseName, INERT_GITHUB, publishConfig } from '../config';
 import { siteOriginOf } from '../../shared/cloudNames';
 import type { ReleaseKey } from '../../shared/desktop';
@@ -727,7 +728,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     const usage = await openAiUsage({ dir: aiStateDir, clock, log, totalBudget: () => cfg.ai?.totalBudgetMicroUsd ?? 0 });
     try {
       // the fake's origin is loopback: no remoteUpstream (createAiBroker refuses anything else without it)
-      const broker = await createAiBroker({ config: cfg, key: FAKE_GEMINI_KEY, stateDir: aiStateDir, usage, upstream: { origin: gemini!.url, family: 4 }, clock, log, version: cfg.version });
+      const broker = await createAiBroker({ config: (await brandedConfig(cfg)).config, key: FAKE_GEMINI_KEY, stateDir: aiStateDir, usage, upstream: { origin: gemini!.url, family: 4 }, clock, log, version: cfg.version });
       return { broker, usage };
     } catch (e) {
       await usage.close().catch(() => undefined);

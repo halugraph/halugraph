@@ -14,6 +14,7 @@ import type { HostedInfo } from '../../shared/types';
 import type { CloudZipPartSize } from '../../shared/cloudApi';
 import { AGENT_FILES_LIMITS, MAX_ZIP_UPLOAD_MB, ZIP_HISTORY_PROBLEMS, ZIP_SKIP_REASONS, asAgentFilesInfo, type ZipHistoryProblem, type ZipSkipReason } from '../../shared/zipRules';
 import { isAiModel } from '../../shared/halugraphAi';
+import { parseOffer } from '../../shared/offeredAgents';
 import type { AiStartOptions, SupervisorActivity, SupervisorClient, SupervisorDiskState, SupervisorProject, SupervisorStartOptions, SupervisorZipCheck } from '../contracts';
 
 export { WORKSPACE_KEY_HEADER, ZIP_CONTENT_TYPE } from '../../shared/cloudApi';
@@ -428,6 +429,12 @@ export function asStartOptions(v: unknown, slug: string): { ok: true; value: Sta
     const ai = asAiStartOptions(v.ai);
     if (typeof ai === 'string') return bad(ai);
     value.ai = ai;
+  }
+  // (brands, spec §13.18) the AIs the site offers; one only a newer gateway knows is left out, never turned into "all"
+  if (v.agents !== undefined) {
+    const agents = parseOffer(v.agents);
+    if (agents === null) return bad('agents');
+    value.agents = agents;
   }
   return { ok: true, value };
 }

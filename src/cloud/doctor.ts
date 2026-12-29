@@ -49,6 +49,12 @@
  * host, the LAN, the other probe or port 25, must reach api.github.com and DNS, and must show no /dev/nv*, CapEff 0,
  * NoNewPrivs 1, Seccomp 2, its own uid, a read-only /usr, and a failing mount / unshare -U.
  *
+ * *(brands, spec §13.18)* `brand`, only while cloud.yaml names a pack: fails for one the gateway would not start with or could not
+ * read (owner, modes, also of every folder above it, and the places the units hide); warns for everything it leaves out or makes up. `og-file` is then skipped: the pack's picture counts.
+ * `brand-agents`, only for a pack with `agents`: which AIs it offers; fails when the only one is the site's own and that is off, warns
+ * when it is off beside others and when `ai:` is there for nothing (the `ai-*` checks are then skipped; the broker is still asked, and one
+ * that is on fails: it runs with an older list).
+ *
  * *(spec §13.3 Sign-up with a CD-Key)* Skipped without `signup:` in cloud.yaml, except the last. What the accounts file holds comes from
  * a child that dropped root (`auth/access.ts` `signupFacts`); doctor itself only lstats it (`signupFindings`, pure):
  * * `signup-config` — warns for a quota below 3 GB, no `ai_daily_usd` while `ai.access: everyone`, and a reserved login
@@ -150,6 +156,12 @@ import type { AiConfig, BlockedHostRow, CloudConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { readDownloads, trustedDownloadKeys, type DownloadsResult } from './gateway/downloads';
 import { formatSize } from '../shared/desktop';
+import type { Brand } from '../shared/brand';
+import { OFFERED_AI_NAMES } from '../shared/offeredAgents';
+import { siteAi } from './brandAgents';
+import { PACK_FILES, readBrandPack, type BrandPack } from './brandPack';
+import { OG_FILE, OG_FILE_2X } from './gateway/publicFiles';
+import { siteBrand } from './siteBrand';
 import { NOINDEX, OG_MAX_BYTES, OG_PATH_RE, OG_SIZES, OG_WARN_BYTES, robotsSitemaps, robotsTxt, robotsVerdict } from './gateway/site';
 import { siteBlocksTextProblem, siteIndexTextProblem } from './gateway/sites';
 import { featuredTextProblem, parseFeatured } from './gateway/featuredFile';
@@ -272,6 +284,8 @@ export interface DoctorDeps {
    * missing file, a link or anything but a regular file. Default: the real file system.
    */
   readBytes?(file: string, maxBytes: number): Promise<Uint8Array | null>;
+  /** *(brands, spec §13.18)* The brand pack `brand:` names, read as the gateway reads it. Default: `readBrandPack`. */
+  readBrand?: typeof readBrandPack;
   /** *(spec §13.14)* The release doctor runs from (its `og/` holds the editor screenshot). Default: this build's folder. */
   appRoot?: string;
   /**
@@ -1049,17 +1063,63 @@ const AI_TITLES = {
 type AiFindingId = keyof typeof AI_TITLES;
 
 /**
+ * *(brands, spec §13.18)* The AIs the brand lists (a pack with `agents` only): what they are, and whether the one the site pays for
+ * really runs. `given`: cloud.yaml's `ai:`; `facts`: what `halugraphAiFindings` found out about it (not listed: only the broker's answer).
+ */
+export function brandAgentsFinding(brand: Pick<Brand, 'agents' | 'aiName'>, given: AiConfig | null, facts: Record<string, unknown> | undefined): Finding | null {
+  const list = brand.agents;
+  if (list === null) return null;
+  const base = { id: 'brand-agents', title: 'the AIs the brand offers' };
+  const offers = `offers: ${list.map((a) => (a === 'site' ? brand.aiName : OFFERED_AI_NAMES[a])).join(', ')}`;
+  if (!list.includes('site')) {
+    if (!given) return { ...base, status: 'pass', detail: offers };
+    if ((facts?.broker as HelloAnswer | null | undefined)?.state.on) return { ...base, status: 'fail', detail: `${offers}; the AI broker still runs with an older list, which has site`, fix: 'sudo systemctl restart halugraph-ai.service halugraph-gateway.service' };
+    return { ...base, status: 'warn', detail: `${offers}; ai: is not used: the brand does not list site (budgets in the ACL and signup.ai_daily_usd do nothing)`, fix: 'remove ai: from cloud.yaml, or add site to the agents of the brand pack' };
+  }
+  const broker = facts?.broker as HelloAnswer | null | undefined;
+  const off = !given
+    ? 'no ai: in cloud.yaml'
+    : given.dailyBudgetMicroUsd === 0
+      ? 'ai.daily_usd_per_user is 0'
+      : facts?.price === null
+        ? `no price for ${given.model} today`
+        : !broker
+          ? 'its broker does not answer'
+          : broker.state.on
+            ? null
+            : cleanAiText(broker.state.reason).slice(0, 200);
+  if (off === null) return { ...base, status: 'pass', detail: offers };
+  const fix = 'turn it on (deploy/ornio/README.md, "halugraph AI"; the ai-* checks say what is missing), or take site off the agents of the brand pack';
+  if (list.length === 1) return { ...base, status: 'fail', detail: `this brand offers only ${brand.aiName}, and it is off: nobody can build (${off})`, fix };
+  return { ...base, status: 'warn', detail: `${offers}; ${brand.aiName} is off: ${off}`, fix };
+}
+
+/** The broker's `hello`, asked on its control socket; throws when nothing answers. */
+async function askHello(deps: DoctorDeps) {
+  return parseControlAnswer('hello', await (deps.aiControl ?? aiControlLine)(AI_CONTROL_SOCKET, encodeControlRequest({ verb: 'hello' })));
+}
+
+/** *(brands)* What the units of the gateway and the AI broker do not see of the host (`ProtectHome=`, `PrivateTmp=`). */
+const HIDDEN_FROM_UNITS = ['/home', '/root', '/run/user', '/tmp', '/var/tmp'];
+
+/** Every folder above `dir`, the root first. */
+function foldersAbove(dir: string): string[] {
+  const up = path.dirname(dir);
+  return up === dir ? [] : [...foldersAbove(up), up];
+}
+
+/**
  * *(halugraph AI, spec §13.17 doctor)* The halugraph AI findings and `facts.ai` (see the module header). Never a
  * connection to Google (a DNS lookup and the routing table only), never the key's content in a finding or a fact;
- * under a workspace's `ai/` folder only `lstat`, and only through a real folder.
+ * under a workspace's `ai/` folder only `lstat`, and only through a real folder. `why`: what the skipped checks say without an `ai`.
  */
-async function halugraphAiFindings(deps: DoctorDeps, config: CloudConfig, app: string): Promise<{ findings: Finding[]; facts?: Record<string, unknown> }> {
+async function halugraphAiFindings(deps: DoctorDeps, config: CloudConfig, app: string, why = 'no ai: in cloud.yaml'): Promise<{ findings: Finding[]; facts?: Record<string, unknown> }> {
   const findings: Finding[] = [];
   const add = (id: AiFindingId, status: Status, detail: string, fix?: string) => findings.push({ id, status, title: AI_TITLES[id], detail, ...(fix !== undefined && (status === 'warn' || status === 'fail') ? { fix } : {}) });
   const ai = config.ai ?? null;
   if (!ai) {
-    add('ai-config', 'skip', 'halugraph AI is off (no ai: in cloud.yaml)');
-    for (const id of Object.keys(AI_TITLES).slice(1) as AiFindingId[]) add(id, 'skip', 'no ai: in cloud.yaml');
+    add('ai-config', 'skip', `halugraph AI is off (${why})`);
+    for (const id of Object.keys(AI_TITLES).slice(1) as AiFindingId[]) add(id, 'skip', why);
     return { findings };
   }
   /** Each check in its own guard: a probe that throws fails that finding, never the others. */
@@ -1154,7 +1214,7 @@ async function halugraphAiFindings(deps: DoctorDeps, config: CloudConfig, app: s
     const shown = (text: string) => cleanAiText(text).slice(0, 200);
     let hello: HelloAnswer;
     try {
-      const a = parseControlAnswer('hello', await (deps.aiControl ?? aiControlLine)(AI_CONTROL_SOCKET, encodeControlRequest({ verb: 'hello' })));
+      const a = await askHello(deps);
       if (!a.ok) return add('ai-broker', 'warn', `the broker does not answer: ${a.code === 'malformed' ? shown(a.error) : `${a.code}: ${shown(a.error)}`}`, FIX_ANSWER);
       hello = a.answer;
     } catch (e) {
@@ -1392,6 +1452,9 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
 
   // configuration
   let config: CloudConfig;
+  let pack: BrandPack | null = null;
+  /** The brand pack once its check read it (through a function: the check's closure sets it). */
+  const packNow = (): BrandPack | null => pack;
   try {
     config = await deps.loadConfig(o.configPath);
     pass('config', `configuration ${o.configPath}`);
@@ -1399,6 +1462,44 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
     fail('config', `configuration ${o.configPath}`, (e as Error).message, 'fix cloud.yaml (spec §13.9) — every other check needs it');
     return { findings, facts, exitCode: exitCodeOf(findings) };
   }
+  // (brands, spec §13.18) only while cloud.yaml names a pack; what is wrong with it, as the gateway's start sees it
+  if (config.brandDir !== undefined) {
+    const dir = config.brandDir;
+    const fixPack = 'put a pack that passes halugraph-cloud brand check --strict in place (deploy/ornio/README.md, "A brand of your own"), then restart halugraph-gateway.service';
+    await guard('brand', `brand ${dir}`, async () => {
+      const r = await (deps.readBrand ?? readBrandPack)(dir, { rootOnly: config.backend === 'docker' });
+      if (!r.ok) return fail('brand', `brand ${dir}`, `${r.problem}; the gateway does not start with it`, fixPack);
+      pack = r.pack;
+      facts.brand = { name: r.pack.brand.name, dir: r.pack.dir, problems: r.pack.problems.length, ...(r.pack.brand.agents ? { offers: r.pack.brand.agents } : {}) };
+      // the gateway (user halugraph) reads root's files through the "others" bits; doctor is root and reads anything
+      const closed: string[] = [];
+      for (const name of ['', ...Object.keys(PACK_FILES), OG_FILE, OG_FILE_2X]) {
+        const file = path.join(r.pack.dir, name);
+        const info = await deps.fileInfo(file);
+        if (info && (info.mode & (name === '' ? 0o001 : 0o004)) === 0) closed.push(file);
+      }
+      if (closed.length > 0) return fail('brand', `brand ${dir}`, `the gateway cannot read ${closed.join(', ')}`, `chmod 0755 ${r.pack.dir} && chmod 0644 ${r.pack.dir}/*`);
+      const places = [...new Set([dir, r.pack.dir])];
+      const hidden = config.backend === 'docker' ? places.filter((p) => HIDDEN_FROM_UNITS.some((h) => p === h || p.startsWith(`${h}/`))) : [];
+      if (hidden.length > 0) return fail('brand', `brand ${dir}`, `halugraph-gateway.service and halugraph-ai.service do not see ${hidden.join(', ')}`, 'put the pack elsewhere, for example below /opt (deploy/ornio/README.md, "A brand of your own")');
+      const shut: string[] = [];
+      for (const folder of new Set(places.flatMap(foldersAbove))) {
+        const info = await deps.fileInfo(folder);
+        if (info && (info.mode & 0o001) === 0) shut.push(folder);
+      }
+      if (shut.length > 0) return fail('brand', `brand ${dir}`, `the gateway cannot read ${shut.join(', ')}`, `chmod o+x ${shut.join(' ')}`);
+      const problems = r.pack.problems.filter((p) => p.kind !== 'note');
+      if (problems.length === 0) return pass('brand', `brand ${dir}`, r.pack.brand.name);
+      const shown = problems.slice(0, 12).map((p) => `${p.key} ${p.message}`).join('; ');
+      warn('brand', `brand ${dir}`, `${r.pack.brand.name}: ${shown}${problems.length > 12 ? `; and ${problems.length - 12} more` : ''}`, fixPack);
+    });
+    const read = packNow();
+    if (read) config = { ...config, brand: read.brand };
+  }
+  // (brands) a paid AI the brand does not list is off for everybody: from here on this configuration has none
+  const givenAi = config.ai ?? null;
+  const unlisted = givenAi !== null && siteAi(config) === null;
+  if (unlisted) config = { ...config, ai: null };
   const cfgInfo = await deps.fileInfo(o.configPath);
   if (cfgInfo && (cfgInfo.uid !== 0 || (cfgInfo.mode & 0o027) !== 0)) warn('config-mode', 'cloud.yaml owner and mode', `uid ${cfgInfo.uid}, mode ${(cfgInfo.mode & 0o777).toString(8)}`, `chown root:halugraph ${o.configPath} && chmod 0640 ${o.configPath}`);
   if (config.backend !== 'docker') warn('backend', 'backend', `backend: ${config.backend}`, 'doctor checks a docker deployment; the process backend is for development only');
@@ -2011,6 +2112,12 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   let picture: { hash: string; bytes: number } | null = null;
   const og: Record<string, unknown> = {};
   await guard('og-file', 'the editor screenshot (og/)', async () => {
+    // (brands, spec §13.18) a branded site shows its pack's picture, never the release's
+    if (config.brandDir !== undefined) {
+      const own = packNow()?.og ?? null;
+      if (own) picture = { hash: own.x1.hash, bytes: own.x1.bytes.length };
+      return skip('og-file', 'the editor screenshot (og/)', own ? 'the brand pack has its own picture' : 'a site with a brand never shows the release\'s picture, and its pack has none');
+    }
     const dir = path.join(app, 'og');
     const fixOg = `take it again: sudo sh /opt/halugraph/current/deploy/ornio/release.sh --og ${config.version}`;
     const fails: string[] = [];
@@ -2173,7 +2280,7 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
       }
       if (!robotsSitemaps(text).includes(`${P}/sitemap.xml`)) problems.push(`robots.txt has no line Sitemap: ${P}/sitemap.xml`);
       if (problems.some((p) => p.startsWith('robots.txt'))) fixes.add(FIX_ROBOTS);
-      const ours = new Set(robotsTxt({ publicUrl: P, auth: config.auth, signup: Boolean(config.signup) }).split('\n').map((l) => l.trim()));
+      const ours = new Set(robotsTxt({ publicUrl: P, auth: config.auth, signup: Boolean(config.signup), brand: siteBrand(config) }).split('\n').map((l) => l.trim()));
       const extra = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '' && !ours.has(l));
       if (extra.length) notes.push(`robots.txt has ${extra.length} line${extra.length === 1 ? '' : 's'} the gateway did not write (Cloudflare's managed robots.txt?): ${extra.slice(0, 8).map((l) => JSON.stringify(l.slice(0, 80))).join(', ')}${extra.length > 8 ? ', …' : ''}`);
     }
@@ -2380,9 +2487,13 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   if (o.slow) skip('e2e-websocket', 'a WebSocket survives 150 s idle', 'needs a signed-in session: open a project page, leave a terminal idle for 3 minutes, type again');
 
   // (halugraph AI, spec §13.17) the broker's host side: never Google, never the key
-  const ai = await halugraphAiFindings(deps, config, app);
+  const ai = await halugraphAiFindings(deps, config, app, unlisted ? 'the brand does not list site' : undefined);
   findings.push(...ai.findings);
   if (ai.facts) facts.ai = ai.facts;
+  // (brands) not listed: is the broker off as well? No answer is as good (nothing runs)
+  const asked = unlisted ? await askHello(deps).catch(() => null) : null;
+  const offered = config.brand ? brandAgentsFinding(config.brand, givenAi, asked?.ok ? { broker: asked.answer } : ai.facts) : null;
+  if (offered) findings.push(offered);
 
   // the probe workspace
   if (o.probe === false) skip('probe', 'probe workspace', '--no-probe');

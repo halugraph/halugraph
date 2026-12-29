@@ -717,7 +717,7 @@ others are split on `-` / `_` and capitalized (`my-stuff` → `My Stuff`); a roo
 
 | type | behaviour |
 |---|---|
-| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`, `url` (the public address for link previews; else one the action names, else the project's publish URL `HostedInfo.publishUrl` where the user may publish, §13.13), `description` (for link previews and search). Its action describes the whole app; the compiled `index.html` carries the sharing metadata (description, canonical, Open Graph, Twitter card, `icon.svg`) with absolute URLs when an address is known; the pictures — an embedded picture of the App node as it is, else a 1200 × 630 `og-image.png` screenshot and a 180 × 180 `apple-touch-icon.png` — come from the shipped helper `tools/cmd/halugraph-picture.mjs` (Playwright on 127.0.0.1, port 0) after a good build, and are left out where it cannot run. Search-engine content cannot flicker: `lang`, JSON-LD (`WebApplication`), the page's one `<h1>` and description in a static `<header class="hlg-seo">` outside `#app`, visually hidden from the first paint by the `hlg-js` class that index.html's first script sets. The compiled app is named `<project>/<graph>` in `src/main.ts` (its storage namespace, §13.13 App storage). Compiling a graph requires one. |
+| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`, `url` (the public address for link previews; else one the action names, else the project's publish URL `HostedInfo.publishUrl` where the user may publish, §13.13), `description` (for link previews and search). Its action describes the whole app; the compiled `index.html` carries the sharing metadata (description, canonical, Open Graph, Twitter card, `icon.svg`) with absolute URLs when an address is known; the pictures — an embedded picture of the App node as it is, else a 1200 × 630 `og-image.png` screenshot and a 180 × 180 `apple-touch-icon.png` — come from the shipped helper `tools/cmd/halugraph-picture.mjs` (Playwright on 127.0.0.1, port 0) after a good build, and are left out where it cannot run. Search-engine content cannot flicker: `lang`, JSON-LD (`WebApplication`), the page's one `<h1>` and description in a static `<header class="hlg-seo">` outside `#app`, visually hidden from the first paint by the `hlg-js` class that index.html's first script sets. The app is installable: `public/manifest.webmanifest` with a relative `start_url` and `scope` and no `id`, icons made from `icon.svg` by the same helper, iOS tags, safe areas; no service worker. Its page does not zoom on phones while the viewport tag says `user-scalable=no` (§8 Installable apps). The compiled app is named `<project>/<graph>` in `src/main.ts` (its storage namespace, §13.13 App storage). Compiling a graph requires one. |
 | `freeform` | User writes `function/approach/deliverables/preconditions` inline on the node instance. No default ports (user adds). |
 | `graph-input` | One output port whose name becomes an input of the graph when used as a subgraph. Default port name `in`. |
 | `graph-output` | One input port whose name becomes an output of the graph. Default port name `out`. |
@@ -1376,8 +1376,8 @@ contract left open are given here.
 | `GET /api/terminals` | UI | *(M5, §11.3)* `{terminals}` (`TerminalListResponse`). Like every terminal route: TCP only (agent socket / pipe → 404), the terminal token (`x-halugraph-terminal-token`; missing / wrong → 403), 503 with the reason while terminals are unavailable |
 | `POST /api/terminals` | UI | *(M5)* `{shell?, cols, rows}` → `{terminal}` — a shell session in the project root. Size outside 1…1000, unknown / unavailable shell → 400; more than 8 running sessions → 409; unavailable or shutting down → 503. Broadcasts `state` |
 | `DELETE /api/terminals/<id>` | UI | *(M5)* kill the session's whole process tree, then `{deleted: id}`; its WebSockets close with 1000; unknown → 404. Broadcasts `state` |
-| `GET /api/agents/available[?refresh=1]` | UI | *(M5, §11.6)* `{agents: AgentCliInfo[]}` — `claude` / `codex` on the server's PATH with version, `outdated`, `hint` (*(halugraph AI)* OpenCode's `modelHint`, and `halugraphAi` on a hosted server that has it, §13.17); cached ~10 s (`refresh` = `1`, `true` or empty looks again); `Cache-Control: no-store`. TCP + token only: works while terminals are unavailable |
-| `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503. *(halugraph AI)* `ai: 'halugraph'` with `opencode` (§11.3, §13.17) |
+| `GET /api/agents/available[?refresh=1]` | UI | *(M5, §11.6)* `{agents: AgentCliInfo[]}` — `claude` / `codex` on the server's PATH with version, `outdated`, `hint` (*(halugraph AI)* OpenCode's `modelHint`, and `halugraphAi` on a hosted server that has it, §13.17); *(brands, §13.18)* `offered` on a site with a list of AIs; cached ~10 s (`refresh` = `1`, `true` or empty looks again); `Cache-Control: no-store`. TCP + token only: works while terminals are unavailable |
+| `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503. *(halugraph AI)* `ai: 'halugraph'` with `opencode` (§11.3, §13.17). *(brands)* An AI the site does not offer → 409 before anything else (§13.18) |
 | `GET /api/activity` | supervisor | *(M7, §13.4)* `ActivityResponse`: `lastIoAt` (terminal input / output, ≤ 10 s stale, §11.2), `lastAgentActivityAt` (an agent request other than `hello`, `ping`, `wait`, `list_events`, `wait_for_event`, over the client or MCP — client: any request with `x-halugraph-client: agent` except `POST /api/agent/hello`, `POST /api/agent/wait`, `GET /api/agent/events`, `GET` / `HEAD /api/project`; MCP: any `tools/call` except `hello`, `wait_for_event`, `list_events`; protocol requests never), `compileActive` (a queued or running compile), `uiClients` (open `/ws` connections); cheap, `Cache-Control: no-store`, no broadcast |
 | `GET /api/git/remote` | UI | *(M7, §13.8)* `GitRemoteInfo`: branch (null when detached), head, `repoRoot` / `nested` (§2.2), remote (the branch's upstream remote, else `origin`), url (credentials stripped), upstream (the configured upstream, else `<remote>/<branch>` when that ref exists), ahead / behind against it (no fetch), uncommitted files (tracked changes and untracked files, the whole repository), *(tracked prompts)* `conversation?` (the commits HEAD reaches hold the stored conversation, §13.8), the last push of this server; `no-store`. Not a repository → nulls and `uncommitted: 0`. Hosted mode without a remote but with `refs/remotes/github/<branch>`: remote `github`, upstream `github/<branch>`, url null |
 | `POST /api/git/remote` | UI | *(M7)* `{url, name?}` → `GitRemoteInfo`: adds the remote (default `origin`); accepted and refused URLs in §13.8 (refused, a bad name or a non-object body → 400); a remote of that name exists → 409; no repository → 409 `no-git`; hosted mode → 409 `no-target` (the hint names the dashboard) |
@@ -4970,6 +4970,9 @@ agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from pr
     src/nodes/<graph>/<nodeId>.ts  ONE MODULE PER GRAPH NODE — the "node source code"
     src/lib/…  src/assets/…        optional shared helpers (incl. *.d.ts for Web APIs TS lacks) / assets
     public/assets/<nodeId>/<file>  (M3) the nodes' EMBED attachments, shipped as they are (Vite public/)
+    public/manifest.webmanifest    the installable app: name, colours, icons (Installable apps, below)
+    public/icon.svg                the app's icon; icon-192.png, icon-512.png, icon-maskable-512.png and
+                                   apple-touch-icon.png are made from it where Playwright is there
 agents/compiles/<id>/build.log     build output
 agents/compiles/build/<id>/        vite build output (index.html + assets) — `--base ./`
 agents/compiles/build/latest/      copied by the server on `compile done`
@@ -5029,6 +5032,27 @@ JavaScript left):
   `MIDIInput` `'midimessage'` → `MIDIMessageEvent`). *(M3)* **2.1.0** (additive) adds `NodeAttachment`
   `{name, url, mime, role: 'embed'}`, `NodeMeta.attachments`, `ctx.attachments` and `ctx.attachment(name)`
   (a URL relative to the app base; throws for an unknown name; malformed meta is reported, never thrown).
+  **2.2.0** (additive) adds the page zoom lock (below).
+* **Installable apps.** The starter ships `public/manifest.webmanifest` and `public/icon.svg`; `index.html` links the
+  manifest with `crossorigin="use-credentials"` (a hosted preview answers only with its access cookie, §13.7).
+  * `start_url` and `scope` are `./`, so an app works under `/preview/<id>/` and `/<project>/`. There is no `id`: a
+    relative one resolves against the origin, so all projects a user publishes would be one app. Without it the
+    identity is the `start_url`.
+  * Two `theme-color` tags hold the page's background in the dark and the light look; the manifest holds the dark one.
+  * `display` is `standalone`; games and full-screen artworks use `fullscreen`. `orientation` only when needed.
+  * `halugraph-picture.mjs icon <id>` draws `icon.svg` once in Playwright, on white and on black, and cuts out
+    `apple-touch-icon.png` (180), `icon-192.png`, `icon-512.png` and `icon-maskable-512.png` (the whole picture; an
+    icon without a background of its own at 80 % on the manifest's `background_color`), then lists the last three in the manifest. Without a manifest it writes the touch icon only. Where it
+    cannot run, the manifest lists `icon.svg` (`sizes: any`), which Chromium accepts.
+  * No service worker: site hosts refuse them and preview hosts answer with a retiring one (§13.7, §13.13). Offline use
+    is not promised.
+  * **Page zoom.** `maximum-scale=1, user-scalable=no` in the viewport tag is the one switch. While it is there and the
+    primary pointer is coarse, the runtime sets `touch-action: pan-x pan-y` on `<html>` and cancels `gesturestart` /
+    `gesturechange` (Safari on iOS ignores the tag in a tab); events still reach the app's elements. Desktops are never
+    touched. On coarse pointers text fields have at least 16 px. The App node's text allows zoom when the user asks and for
+    apps mainly for reading.
+  * `--hlg-safe-top` / `-right` / `-bottom` / `-left` in `style.css` are the safe-area insets.
+  * Existing projects keep their files; a seeded app without a manifest stays as it is until the user asks.
 * *(M3)* **Attachments** (compile.md Steps 2, 6, 7, 11; details §12 “Agent”): the agent opens every
   reference picture, sketch and PDF with its Read tool at `agents/compiles/<id>/input/<file>` and records
   how it read each attachment in plan.md's *Attachments* table; sounds and videos go by description and
@@ -5982,6 +6006,8 @@ no `opencode.json` → the version (older than checked, a preview build, or unre
 is its `modelHint`. It
 cannot see a key set only in the user's shell profile: then the artist types the prompt once — nothing is
 lost. A configured model can still be OpenCode Zen's when the user picked it; the model note says so.
+
+*(brands, §13.18)* On a site whose brand lists its AIs only the listed ones are looked for, shown and started.
 
 **Launch** (`POST /api/agents/launch`): refused with 409 for a missing / outdated CLI; otherwise a session
 `{kind:'agent', agent, title:'Claude Code' | 'Codex' | 'OpenCode'}` in the **default shell** whose `initialCommand`
@@ -6941,11 +6967,12 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `halugraph cloud` already starts the project in `./cloud` (§5.1). Subcommands: `gateway`, `wsd`,
   `workspace` (the supervisor), `project-server` (internal), `doctor`, `acl check [file]`,
   `users {list,revoke,rebind,retire}`, `users {passwd,delete}` and `cdkeys {create,list,revoke}` (§13.3 Sign-up with a CD-Key), `workspaces {list,stop,stop-all}`, `volume {check,shrink}`,
-  `audit verify`, `dev` (§13.11), *(installers)* `downloads --check <dir> [--release <R>]` (§13.9), *(halugraph AI)*
+  `audit verify`, `dev` (§13.11), *(installers)* `downloads --check <dir> [--release <R>]` (§13.9), *(brands)*
+  `brand check <dir> [--strict] [--json]` (§13.18), *(halugraph AI)*
   `ai-broker` (the broker, §13.17) and `ai usage [--day <YYYY-MM-DD>] [--json]` (read-only, root). Every subcommand
   takes `--config <cloud.yaml>` (default `/etc/halugraph/cloud.yaml`; *(halugraph AI)* `ai-broker`'s default is its
-  credential copy, `$CREDENTIALS_DIRECTORY/cloud.yaml`) except `workspace`, `project-server` and *(installers)*
-  `downloads`.
+  credential copy, `$CREDENTIALS_DIRECTORY/cloud.yaml`) except `workspace`, `project-server`, *(installers)*
+  `downloads` and *(brands)* `brand`.
 * **The gateway** owns everything web-facing: login, the ACL, sessions, the dashboard, the UI's static files,
   the public pages (§13.14), routing, the response policy, preview hosts, operations (push, pull, import,
   workspace start), rate limits and the audit log. It runs as the system user `halugraph`, which is **not** in the `docker` group, and it
@@ -9591,6 +9618,9 @@ capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_av
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }
 sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
+# brand: /opt/sample-brand/current     # a brand pack: the site's own name, texts and colours (§13.18); absent = halugraph
+#                                       # its agents: says which AIs the site offers
+#                                       # root's files; remove the key before a rollback to a release from before brands
 # signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up
 #   open: true                          # false: no new accounts; existing ones keep working
 #   quota_gb: 5                         # default 5; also cpus, memory_gb, pids, max_projects, max_running_projects, net_*_mbit
@@ -9860,6 +9890,8 @@ in `deploy/ornio/`.
   ACL's bounds (absent = `limits`), `ai_daily_usd` and `publish` as in acl.yaml, `reserved_logins` (at most 200). The values
   apply to every signed-up account, now and later. A release from before sign-up refuses the block: remove it before a rollback
   to one; signed-up people then cannot sign in, their data and `signup.json` stay.
+* *(brands)* **`brand:`** (§13.18; absent = halugraph): the absolute path of a brand pack. The gateway reads the pack once at its start and
+  does not start with one it cannot use. A release from before brands refuses the key: remove it before a rollback to one.
 * **More configuration rules.** `firewall.extra_blocked_hosts` holds at most 50 host names (letters, digits, hyphens
   and dots, two labels or more, lower-cased, a trailing dot dropped; an IP address belongs in `extra_blocked`), none
   twice. `limits.net_down_mbit` / `net_up_mbit` and their `limits_max` are whole Mbit/s from 1 to 10000; a cap above its
@@ -14294,7 +14326,7 @@ or `GOOGLE_GENERATIVE_AI_API_KEY` is set. A plain `halugraph-cloud gateway` with
   writes. Exit 0 shown, 1 no file / unreadable / a newer schema / a link / not root, 2 a usage error.
 
 **The gateway's side** (`src/cloud/gateway/aiClient.ts`; `GatewayDeps.ai?: AiClient`), made when `config.ai` is
-present: docker → a socket transport to `/run/halugraph-ai/control.sock`; process backend → the in-process broker that
+present (*(brands, §13.18)* here and below: and the brand's list of AIs, if it has one, names `site`): docker → a socket transport to `/run/halugraph-ai/control.sock`; process backend → the in-process broker that
 `halugraph-cloud dev` or the harness passes in, else none (off).
 
 * `requestSync()`: debounced 200 ms, never rejects, one sync at a time (a request during one runs once more after it;
@@ -14700,7 +14732,7 @@ its 5 retries), kept 24 h — in the broker's memory: a broker restart forgets i
 
 | id | checks |
 |---|---|
-| `ai-config` | absent → skip "halugraph AI is off (no ai: in cloud.yaml)"; `daily_usd_per_user: 0` → skip; no price for the model today → **fail** "no price for <model> on <day>: add a prices entry (the owner confirms Google's prices)"; on → pass with the model, thinking, access, budgets, today's price and `upstream_ip`. Warns: a per-user budget above the total; the model's newest price period started over 365 days ago; `docker.runtime: runsc` ("halugraph AI needs runc, or runsc with --host-uds=open") |
+| `ai-config` | absent → skip "halugraph AI is off (no ai: in cloud.yaml)"; *(brands)* the brand does not list `site` → skip with that reason, as every row below; `daily_usd_per_user: 0` → skip; no price for the model today → **fail** "no price for <model> on <day>: add a prices entry (the owner confirms Google's prices)"; on → pass with the model, thinking, access, budgets, today's price and `upstream_ip`. Warns: a per-user budget above the total; the model's newest price period started over 365 days ago; `docker.runtime: runsc` ("halugraph AI needs runc, or runsc with --host-uds=open") |
 | `ai-service` | `/etc/systemd/system/halugraph-ai.service` missing → warn "install it (runbook)"; `systemctl is-active` not `active` → warn with `systemctl status halugraph-ai` and the journal; active but not `is-enabled` → warn (it does not start at boot); the installed unit differs from the release's → warn |
 | `cred:gemini-api-key` | the file missing → **fail** when the unit is enabled (it cannot start), else warn; not a regular file (a link, a folder) or not exactly root 0400 → fail (the content is then not read); empty, a control character, a character above U+00FF or over 512 bytes after trimming → fail (the broker's own rule, `googleKeyProblem` in `src/cloud/aiKey.ts`); while the unit runs, `/run/credentials/halugraph-ai.service/gemini-api-key` exists (else warn). Its content is never in any output |
 | `ai-broker` | `hello` on `/run/halugraph-ai/control.sock` (the broker's own socket, not under `ai/`): on → pass with its day; off → warn with the reason; no answer, another model than cloud.yaml's or another release than doctor's → warn (restart it) |
@@ -14748,6 +14780,144 @@ Maps, URL context, code execution, file search, MCP servers, computer use); per-
 through OpenCode's own tools (OpenCode 1.18.34 never sends them: Gemini sees text, pictures and PDFs only);
 admin buttons (such as resetting a budget); egress filtering of the broker's unit by address; a mention on the landing
 page.
+
+### 13.18 Brands *(M7, brands — the server's pages and `agents` implemented; the look of the dashboard and the editor follows)*
+
+A deployment may carry its own name and look: `brand: <absolute folder>` in `cloud.yaml` names a **brand pack**, a folder of data
+files. Without the key the site is halugraph, **byte for byte** as before brands existed: `brandBaseline.json` holds the
+SHA-256 of about 370 pages, icons, header sets and refusals taken from the code before the first line about brands, and
+`brandBaseline.test.ts` compares them. A pack is never code: nothing in it is run, and only the files below are ever opened.
+
+**Files** (`src/cloud/brandPack.ts`; another name is ignored):
+
+| file | rules |
+|---|---|
+| `brand.yaml` | required; at most 64 KiB; one mapping, unique keys, no alias, anchor or tag |
+| `landing.css` | at most 32 KiB; put after the landing page's own style |
+| `font.woff2` | at most 300 KiB, a WOFF2 file; used by the landing page only, and only with `font: {family}` |
+| `logo.svg` | at most 200 KiB; in place of the wordmark |
+| `icon.svg`, `favicon.ico`, `apple-touch-icon.png` | at most 100 KiB each, the PNG 180 × 180; all three or none. None: an icon of the name's first letter in the accent colour (`gateway/brandIcon.ts`) |
+| `editor.png`, `editor@2x.png` | the picture of the landing page and of link previews, by §13.14's rules. None: no picture — the release's own shows halugraph and is never used |
+
+Every file is opened without following a link, as a regular file, once, at the gateway's start. The folder itself may be a link (it is
+resolved once). With `backend: docker` the folder and its files must belong to root and be writable by nobody else.
+
+**`brand.yaml`:**
+
+| key | value |
+|---|---|
+| `format` | `1` |
+| `name` | the product's name: 1 to 40 of `A–Z a–z 0–9 space . & ' -`, a letter or digit first |
+| `site` | the site's name in a sentence, a host name; absent: the host of `public_url` |
+| `ai_name` | what the AI the site pays for is called (halugraph: "halugraph AI"), the characters of `name`; absent: the name and " AI" |
+| `wordmark` | up to 8 `{text, tone}`, 40 characters in all; tones `a`, `b`, `plain`; absent: the name |
+| `modes` | `[dark]`, `[light]` or both, the first one first; absent: those `colors` gives |
+| `colors` | `dark:` and `light:`, each a mapping of the colours below, `"#rrggbb"` |
+| `shape` | `button`, `input`, `card`: corner radii in whole px, 0 to 999 (999 = a pill); absent: 6, 4, 8 |
+| `font` | `{family}`: 1 to 40 letters, digits, spaces or hyphens |
+| `badge` | `{text, href, note}` beside the wordmark; `href` and `note` may be null |
+| `links` | `home: {label, href}`, `privacy`, `terms` |
+| `attribution` | "Runs on halugraph <version>" in the footer (default true) |
+| `downloads` | offer halugraph's desktop packages (default false) |
+| `reserved` | at most 200 names nobody may take, as the whole login or a part of it at sign-up (§13.3), or as words of an artist's name (§13.16); beside `signup.reserved_logins` |
+| `texts` | the texts below, flat keys |
+| `agents` | the AIs the site offers, in its order: a list of `site`, `claude`, `codex`, `opencode` (at most 8 entries, none twice); absent: all, as without a brand. See **The AIs a brand offers** |
+
+Links are `https:`, at most 300 characters, without a user name.
+
+**Colours.** Required for each mode: `page` (the landing page's background), `editor` (the canvas's), `sidebar`, `widget`, `text`, `textMuted`,
+`accent`, `onAccent`, `border`. Every other one is made from an older one when the pack does not give it (`shared/brandColors.ts`
+`DERIVED`; a test fails for a key without a source): `textSecondary`, `textDisabled`, `secondary`, `error`, `warning`, `info`, `success`, `statusBar`,
+`statusBarBusy`, `statusBarText`, `widgetBorder`, `input`, `inputBorder`, `hover`, `selection`, `tabInactiveText`, `nodeBg`, `nodeBorder`, `nodeDivider`, `minimapBg`,
+`canvasDots`; of the gateway's pages `fg`, `strong`, `muted`, `link`, `line`, `btn`, `btnfg`, `card`, `code`; the two tones `toneA`, `toneB`.
+Contrast (WCAG 2), per mode: texts, states, `link`, `accent` and `secondary` on `editor`, `sidebar` and `widget`; `text` and `textSecondary` on
+`input`, `hover`, `nodeBg` and `selection`; `onAccent` on `accent`; `fg`, `strong`, `muted` and `link` on `page`, `card` and `code`; `btnfg` on `btn`; white on
+`statusBarBusy` — each at least 4.5. `inputBorder` on `editor` and `widget` below 3 is only a warning.
+
+**Texts** (`shared/brand.ts` `BRAND_TEXTS`, with a neutral default for each): 1 to 400 characters, no control or bidi character, plain text —
+escaped where it is written. Placeholders: `{name}`, `{site}`, `{host}` (of `public_url`), `{version}`, `{agents}` (the AIs the site offers). A suffix is
+the same place in another case: `.closed` while nobody can sign up, `.ownAgent` while the site pays for no AI but offers one with the user's own account, `.publish` where it publishes.
+`landing.headline`, `landing.sub` and `landing.sub.closed` may be `{lead, accent, tail}`.
+
+| place | keys |
+|---|---|
+| landing page | `landing.title`, `landing.description`, `landing.imageAlt`, `landing.headline`, `landing.sub`, `landing.sub.closed`, `landing.lede`, `landing.lede.ownAgent`, `landing.signIn`, `landing.signUp`, `landing.howTitle`, `landing.step1.term`, `landing.step1`, `landing.step1.ownAgent`, `landing.step2.term`, `landing.step2`, `landing.step3.term`, `landing.step3`, `landing.step3.publish`, `landing.workspaceTitle`, `landing.workspace`, `landing.notice` |
+| sign-in, sign-up | `signIn.title`, `signIn.h1`, `signUp.title`, `signUp.h1` |
+
+Everything else the gateway says (refusals, busy, not found, the Featured page) is its own sentence with the brand's names put in
+(`sayAs`): "halugraph.com is full" → "<site> is full", "a halugraph page" → "a <name> page". It is only given sentences from the source,
+never one with a user's data in it. The names of commands, cookies, headers and paths stay, and so do logs and the audit log.
+
+**When something is wrong:**
+
+| case | the gateway | `brand check` | `--strict` |
+|---|---|---|---|
+| no folder, another owner, an unreadable `brand.yaml`, an unknown `format`, no `name`, a required colour missing or wrong, an `agents` that is empty, no list, longer than 8, holds something that is no text or an entry twice, or names no AI this release knows; a key that looks like a misspelled `agents` (`Agents`, `agent`, `AIs`, `offered_agents`), which ignored would offer every AI | does not start, and says why | error | error |
+| another value or file that is wrong; an entry of `agents` this release does not know | left out, the default used (an unknown AI: not offered, never "all"), a log line | error | error |
+| a colour that is hard to read | used, a log line | error | error |
+| a text or colour the pack does not give | the neutral text, a colour made from the others; one log line | warning | error |
+| a key this release does not use | ignored, a log line | warning | error |
+| no icons, no picture | a letter icon, no picture; a log line | warning | warning |
+
+No message quotes a value of the pack; a YAML error gives its kind, line and column. **`halugraph-cloud brand check <dir> [--strict] [--json]`** reads a pack as
+the gateway would (exit 0, 1 for errors, 2 for a usage error; no `--config`; it does not look at the owner). Its last line names the AIs the pack offers,
+also when that is all of them. `--strict` is for the tests of a pack: a release with a new text then fails there. `doctor`
+adds `brand` while the key is set: a failure for a pack the gateway would not start with or cannot read (a file or folder without the others' bit, any folder
+above the pack as `brand:` names it or as its links resolve, a place the units hide: `/home`, `/root`, `/run/user`, `/tmp`, `/var/tmp`), a warning for the rest;
+`og-file` is then skipped. With `agents` in the pack it also adds `brand-agents` (below).
+
+**The AIs a brand offers** (`agents`; `shared/offeredAgents.ts`, `cloud/brandAgents.ts`). The list decides what the site **offers and starts from its
+buttons**, and it only takes away. It is not a lock: a user can run any program in a terminal of theirs, with their own account. The site pays for
+`site` alone.
+
+| entry | what it is |
+|---|---|
+| `site` | the AI the site pays for (halugraph AI, §13.17): OpenCode through the broker. Listing it turns nothing on without `ai:` in `cloud.yaml` |
+| `claude`, `codex` | Claude Code, Codex, with the user's own account |
+| `opencode` | OpenCode with a model the user sets up |
+
+* **`site` not listed:** the paid AI is off for everybody, whatever `ai:` and the budgets say (`siteAi(config)`, which everything asks instead of
+  `config.ai`): no `me.ai`, no admin card, no `ai` in the start options (so no OpenCode files in the workspace), and the
+  broker, which reads the same pack at its start, answers 403 `cloud-ai-off`. One line in the gateway's log says that `ai:` is not used. A broker that was not restarted still has the older list, so
+  the gateway goes on syncing with it, with no workspace: it closes every listener, and its last events reach the audit log.
+* **The way of the list:** `siteOffer(config)` is the pack's list, without `site` where there is no `ai:`. The gateway writes it into the project page
+  (`<meta name="halugraph-offered-ais" content="site claude">`) and into `SupervisorStartOptions.agents`; the supervisor hands it on
+  (`ProjectServerSpec.agents`, `HostedStartOptions.agents`). Ids another release added are dropped on the way, and what is no list is a 400. Without a list
+  there is no field and no meta anywhere (`offerBaseline.test.ts`).
+* **The project server** looks only for the programs the list needs (OpenCode for `opencode` or `site`), answers `offered: OfferedAi[]` in
+  `GET /api/agents/available`, and refuses a launch of any other in `POST /api/agents/launch`, before it looks for a program: **409** (a 403 is an old
+  terminal token to the page) "Codex is not offered on this site", "OpenCode with your own AI is not offered on this site" (only `site` listed) or "This AI is not
+  offered on this site", with the hint "Choose one of: <names>." or "This site has no AI agent at the moment."
+* **The page** offers what is in both its own list and the project server's, in its own order: a project server from before a change of the pack can
+  neither bring an AI back nor offer one it would refuse. What the page lists beyond the project server's list gets a line, "Codex: restart your workspace to get
+  it", with **Restart workspace** (the status bar's menu says it too, and so does a one-click start with nothing left to start); `site` only while the account
+  may have it. The launcher has one row per program in that order (OpenCode's stands for both `site` and
+  `opencode`; "Model for OpenCode" shows the listed ones), then Manual instructions while a program with the user's own account is listed. Selected is
+  what this browser remembers while it is still offered, else the first entry that can start now, else the first. `site` is not shown to an
+  account the gateway said has no budget; while the gateway does not answer its row stays, cannot start, and says so with **Try again**. When nothing is left one line says "halugraph AI is not available to your account. Ask whoever runs <site>." With `site`
+  alone OpenCode never starts with another model. One click starts the site's AI only after a first start from the card, where its note
+  about the data stands. **Use your own AI** (§13.17) needs `opencode` in the list, **Restart** of an ended agent tab needs its AI.
+* **doctor `brand-agents`:** what is offered; **fail** when `site` is the only entry and it is off (no `ai:`, a budget of 0, no price, a broker that is off or
+  does not answer): nobody can build; a warning when it is off beside others, and when `ai:` is set but `site` is not listed (the `ai-*` checks are then
+  skipped); a **fail** there when the broker says it is on: it runs with an older list.
+* **A change of the list** (a brand put on or taken off, another version of the pack) takes a restart of the gateway and of the AI broker. A running workspace starts its AIs by the old list until it restarts; the
+  page already shows no more than the new one.
+
+**The landing page** (`gateway/brandLanding.ts`) keeps §13.14's rules: the same for everyone, indexable, no script but the JSON-LD block. Its order:
+wordmark or logo, badge, home link; headline, the line under it, the text; the downloads (only with `downloads: true`); Sign in and, while it is open, Sign up;
+the picture; how it works; the workspace; the notice, the links, the attribution. `landing.css` may rely on the classes `top brand badge wordmark a b sub lede cta button shot
+how workspace muted` and, while there is a style sheet, on one empty `<div class="backdrop" aria-hidden="true">`. It is refused when it holds `</`, a backslash, `@import`, `@font-face`,
+`url(`, `src(`, `image-set(` or a control character other than a tab or line break, and it never reaches another page.
+
+**Assets.** The font and the logo are served at `/_/brand/<first 16 hex of the SHA-256>/<file>`, from memory: `public, max-age=31536000, immutable`, `nosniff`,
+`Cross-Origin-Resource-Policy: same-origin`, `X-Robots-Tag` as private answers. SVGs are refused with a script, an `on…` attribute, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>` (each
+also with a namespace prefix), an entity or a reference outside the file, are shown only through `<img>`, and carry `Content-Security-Policy: default-src 'none'; sandbox`. The landing page's CSP gains `font-src 'self'`
+only when the pack has a font. The brand's icons take the usual addresses, on the publish domain's apex too.
+
+**Not yet branded:** the name of the site's AI and the fixed names of agents in the texts of the editor (the tutorial, the connect card), the dashboard and admin page, the headings inside the sign-in and sign-up pages, the editor, and what a workspace's own processes
+say; `halugraph-cloud dev` takes no pack. **A rollback** to a release from before brands: remove `brand:` first (it is an unknown key there).
+`release.sh` does not switch, forward or back, to a release whose own doctor fails `brand`: its gateway would not start (forward it asks only while `cloud.yaml` has
+`brand:`).
 
 ## 14. Desktop packages *(installers — implemented; live since 0.1.0-547ebb3, 2026-10-03)*
 

@@ -9,6 +9,7 @@ import { workbench } from '../state/workbench';
 import { makeGraph, makeProject, makeServerState } from '../test/fixtures';
 import { createAppTheme } from '../theme';
 import { FakeFitAddon, FakeSearchAddon, FakeTerminal, FakeWebLinksAddon, makeFakeConnect, resetFakeXterm } from './fakeXterm';
+import { useLauncher } from '../launcher/state';
 import { SCREEN_READER_KEY, closeTerminal, newTerminal, readScreenReaderSetting, restartTerminal, resetTerminalsForTests, setTerminalScreenReader, toggleTerminal, useTerminalUi } from './terminals';
 import { TerminalView, sessionLabel, statusText } from './TerminalView';
 import { ANSI_LIGHT } from './theme';
@@ -571,6 +572,22 @@ describe('TerminalView — status strip and menu', () => {
     expect(restartTerminal).toHaveBeenCalledWith('t1');
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(closeTerminal).toHaveBeenCalledWith('t1');
+  });
+
+  it('(brands, spec §13.18) an ended agent the site no longer offers has no Restart, only Close', async () => {
+    setServer([info({ kind: 'agent', agent: 'codex' })]);
+    useLauncher.setState({ offered: ['claude'] });
+    try {
+      const { fake } = renderView();
+      await ready();
+      act(() => fake.sockets[0].handlers.onExit!(0, null));
+      expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+      act(() => useLauncher.setState({ offered: ['codex'] }));
+      expect(screen.getByRole('button', { name: 'Restart' })).toBeInTheDocument();
+    } finally {
+      act(() => useLauncher.setState({ offered: null }));
+    }
   });
 
   it('an ended session (server restarted) stops the socket and says so', async () => {

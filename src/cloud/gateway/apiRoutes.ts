@@ -115,6 +115,7 @@ import {
   type ListedProject,
   type WorkspaceManagerExt,
 } from './workspaces';
+import { siteBrand } from '../siteBrand';
 
 /** How long a dashboard action waits for the workspace to start before answering 503 "starting". */
 const READY_WAIT_MS = 30_000;
@@ -131,13 +132,13 @@ export const NO_BACKUPS_NOTICE = 'halugraph.com keeps no backups — Push or Dow
 // ---------------------------------------------------------------------------
 
 /** WorkspaceUnavailable → the HTTP answer of an API call (spec §13.4 lifecycle, §13.6). */
-export function unavailableError(e: WorkspaceUnavailable): HttpError {
+export function unavailableError(e: WorkspaceUnavailable, say: (text: string) => string = (t) => t): HttpError {
   const retry = e.retryAfterSec !== undefined ? { 'retry-after': String(e.retryAfterSec) } : undefined;
   switch (e.reason) {
     case 'starting':
       return new HttpError(503, 'your workspace is starting', undefined, 'starting', { 'retry-after': String(e.retryAfterSec ?? 2) });
     case 'busy':
-      return new HttpError(503, e.message || 'halugraph is busy', 'It retries by itself; try again in a moment.', 'busy', { 'retry-after': String(e.retryAfterSec ?? 15) });
+      return new HttpError(503, e.message || say('halugraph is busy'), 'It retries by itself; try again in a moment.', 'busy', { 'retry-after': String(e.retryAfterSec ?? 15) });
     case 'store-full':
     case 'full':
       return new HttpError(507, e.message, undefined, 'full', retry);
@@ -158,11 +159,11 @@ export function unavailableError(e: WorkspaceUnavailable): HttpError {
 }
 
 /** Run `fn`, turning a WorkspaceUnavailable into its HTTP answer. */
-export async function orUnavailable<T>(fn: () => Promise<T>): Promise<T> {
+export async function orUnavailable<T>(fn: () => Promise<T>, say?: (text: string) => string): Promise<T> {
   try {
     return await fn();
   } catch (e) {
-    if (e instanceof WorkspaceUnavailable) throw unavailableError(e);
+    if (e instanceof WorkspaceUnavailable) throw unavailableError(e, say);
     throw e;
   }
 }
@@ -202,7 +203,7 @@ export function auditOrRefuse(deps: GatewayDeps, c: RouteContext, entry: { event
     })
     .catch((e: unknown) => {
       deps.log(`gateway: the audit log could not be written (${entry.event}): ${(e as Error).message}`);
-      throw new HttpError(503, 'halugraph cannot record this action right now — try again later', undefined, 'audit-failed');
+      throw new HttpError(503, siteBrand(deps.config).say('halugraph cannot record this action right now — try again later'), undefined, 'audit-failed');
     });
 }
 
@@ -320,7 +321,7 @@ export async function cloudProjectNow(deps: GatewayDeps, user: UserProfile, r: P
 export function userTokenOr409(deps: GatewayDeps, c: RouteContext, returnPath: string): string {
   const token = c.session ? deps.tokens.get(c.session.publicId) : null;
   if (!token) {
-    throw new HttpError(409, 'halugraph needs your GitHub authorization again', `Authorize: ${signInPath(returnPath)}`, 'auth-required');
+    throw new HttpError(409, siteBrand(deps.config).say('halugraph needs your GitHub authorization again'), `Authorize: ${signInPath(returnPath)}`, 'auth-required');
   }
   return token;
 }
@@ -334,7 +335,7 @@ export async function pushableRepos(deps: GatewayDeps, c: RouteContext, token: s
     const f = failureOf(e);
     if (f.status === 401 || f.code === 'auth-required') {
       if (c.session) deps.tokens.delete(c.session.publicId);
-      throw new HttpError(409, 'halugraph needs your GitHub authorization again', `Authorize: ${signInPath(returnPath)}`, 'auth-required');
+      throw new HttpError(409, siteBrand(deps.config).say('halugraph needs your GitHub authorization again'), `Authorize: ${signInPath(returnPath)}`, 'auth-required');
     }
     deps.log(`gateway: GitHub repositories could not be listed: ${f.message}`);
     throw new HttpError(502, 'GitHub did not answer — try again in a moment');
@@ -371,7 +372,7 @@ const TEMPLATE_HINT_FIX = 'Nothing was created. Tell the administrator.';
  * (spec §13.8): the supervisor's status and code decide, its message never shows. `journal`: worth a line for the
  * operator (everything but a taken name).
  */
-export function templateFailure(e: unknown, title: string, slug: string): { code: string; message: string; hint?: string; result: 'refused' | 'failed'; journal: boolean } {
+export function templateFailure(e: unknown, title: string, slug: string, say: (text: string) => string = (t) => t): { code: string; message: string; hint?: string; result: 'refused' | 'failed'; journal: boolean } {
   const t = `“${title}”`;
   if (e instanceof WorkspaceUnavailable) return { code: e.reason, message: e.message, result: 'failed', journal: true };
   if (e instanceof HttpError) return { code: e.code ?? 'failed', message: e.message, ...(e.hint !== undefined ? { hint: e.hint } : {}), result: 'failed', journal: true };
@@ -380,7 +381,7 @@ export function templateFailure(e: unknown, title: string, slug: string): { code
     case 'exists':
       return { code: 'exists', message: `a project named ${slug} already exists`, result: 'failed', journal: false };
     case 'not-a-project':
-      return { code: 'not-a-project', message: `the template ${t} is not a halugraph project (it has no usable .hlg file at its root)`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
+      return { code: 'not-a-project', message: `the template ${t} ${say('is not a halugraph project (it has no usable .hlg file at its root)')}`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
     case 'template-unavailable':
       return {
         code: 'template-unavailable',
@@ -390,16 +391,16 @@ export function templateFailure(e: unknown, title: string, slug: string): { code
         journal: true,
       };
     case 'template-too-large':
-      return { code: 'template-too-large', message: `the template ${t} is larger than halugraph accepts for a template`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
+      return { code: 'template-too-large', message: `the template ${t} ${say('is larger than halugraph accepts for a template')}`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
     case 'template-invalid':
-      return { code: 'template-invalid', message: `the template ${t} did not pass halugraph's checks`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
+      return { code: 'template-invalid', message: `the template ${t} ${say("did not pass halugraph's checks")}`, hint: TEMPLATE_HINT_FIX, result: 'refused', journal: true };
   }
   if (f.status === 409 && f.code === undefined) return { code: 'exists', message: `a project named ${slug} already exists`, result: 'failed', journal: false };
   if (f.code === 'timeout' || f.status === 504) return { code: 'timeout', message: `downloading the template ${t} took too long`, hint: 'Try again later.', result: 'failed', journal: true };
   if (f.status === 507 || f.code === 'full') return { code: 'full', message: 'your workspace is full', result: 'failed', journal: true };
   // a supervisor without the route: its GET /control/projects/<slug> matches the path (405), or nothing does (404)
   if ((f.status === 404 || f.status === 405) && f.code === undefined) {
-    return { code: 'outdated', message: 'your workspace runs an older halugraph that cannot use templates', hint: 'Restart your workspace in the dashboard, then try again.', result: 'refused', journal: true };
+    return { code: 'outdated', message: say('your workspace runs an older halugraph that cannot use templates'), hint: 'Restart your workspace in the dashboard, then try again.', result: 'refused', journal: true };
   }
   return { code: 'failed', message: 'the project could not be created', result: 'failed', journal: true };
 }
@@ -500,6 +501,7 @@ export function apiRoutesWith(opts: ApiRouteOptions = {}): GatewayModule {
 export const apiRoutes: GatewayModule = apiRoutesWith();
 
 function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
+  const { say } = siteBrand(deps.config);
   const { config } = deps;
   const ext = (): WorkspaceManagerExt => workspacesExt(deps.workspaces);
   const dashboardPath = (u: UserProfile) => `/${u.login}/`;
@@ -517,7 +519,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
   };
   /** auth: password — the GitHub-only routes answer 409 not-available before anything else. */
   const needGithub = (): void => {
-    if (passwordMode) throw githubNotAvailable();
+    if (passwordMode) throw githubNotAvailable(say);
   };
 
   function projectOr404(user: UserProfile, slug: string): ProjectRecord {
@@ -527,7 +529,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
   }
 
   async function readySupervisor(user: UserProfile): Promise<SupervisorClient> {
-    const sup = await orUnavailable(() => ext().ready(user, READY_WAIT_MS));
+    const sup = await orUnavailable(() => ext().ready(user, READY_WAIT_MS), say);
     // a dashboard action on the workspace is the user's own (spec §13.4 idle: user activity)
     deps.workspaces.noteUserActivity(user.id);
     return sup;
@@ -536,7 +538,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
   /** A supervisor failure → an HTTP error (its message is untrusted: only known codes pass). */
   function supervisorError(e: unknown, what: string): HttpError {
     if (e instanceof HttpError) return e;
-    if (e instanceof WorkspaceUnavailable) return unavailableError(e);
+    if (e instanceof WorkspaceUnavailable) return unavailableError(e, say);
     const f = failureOf(e);
     if (f.status === 404) return new HttpError(404, 'no such project');
     if (f.status === 409) return new HttpError(409, f.code === 'running-elsewhere' ? 'the project is running from a terminal — stop it there first' : `${what}: a project with that name already exists`, undefined, f.code);
@@ -578,9 +580,9 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     const cloudUser: CloudUser = { id: user.id, login: user.login, role: d.role, limits: { ...d.limits, ...zipLimits(config) } };
     if (user.name !== undefined) cloudUser.name = user.name;
     if (user.avatarUrl !== undefined) cloudUser.avatarUrl = user.avatarUrl;
-    const notices = [NO_BACKUPS_NOTICE];
-    if (deps.workspaces.hostLowOnDisk()) notices.push(hostLowError().message);
-    if (workspace.outdated) notices.push('halugraph was updated — restart your workspace to use the new version');
+    const notices = [say(NO_BACKUPS_NOTICE)];
+    if (deps.workspaces.hostLowOnDisk()) notices.push(hostLowError(say).message);
+    if (workspace.outdated) notices.push(say('halugraph was updated — restart your workspace to use the new version'));
     const body: CloudMeResponse = {
       user: cloudUser,
       workspace,
@@ -669,7 +671,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
       needGithub();
       fromRepoId = b.fromRepoId;
     }
-    const gate = usageGate(deps.workspaces.usage(user.id), deps.workspaces.hostLowOnDisk());
+    const gate = usageGate(deps.workspaces.usage(user.id), deps.workspaces.hostLowOnDisk(), say);
     if (gate) throw gate;
     const limits = ext().limitsFor(user);
     if (Object.keys(user.projects).length >= limits.maxProjects) {
@@ -700,13 +702,13 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
       const repos = await pushableRepos(deps, c, token, dashboardPath(user));
       repo = repos.find((r) => r.id === fromRepoId);
       if (!repo || !splitFullName(`${repo.owner}/${repo.repo}`)) {
-        throw new HttpError(404, 'that repository is not available', 'Install the halugraph app on it and make sure you can push to it.', 'repo-missing');
+        throw new HttpError(404, 'that repository is not available', say('Install the halugraph app on it and make sure you can push to it.'), 'repo-missing');
       }
       const def = (repo as { defaultBranch?: unknown }).defaultBranch;
       if (typeof def === 'string' && isValidBranchName(def)) listedBranch = def;
       const slot = servicesState(deps).jobs.acquire(user.id);
       if (!slot.ok) {
-        throw new HttpError(409, slot.reason === 'user' ? 'another push, pull or import of yours is running' : 'halugraph is busy with other transfers — try again in a minute', undefined, 'busy');
+        throw new HttpError(409, slot.reason === 'user' ? 'another push, pull or import of yours is running' : say('halugraph is busy with other transfers — try again in a minute'), undefined, 'busy');
       }
       release = slot.release;
     }
@@ -789,15 +791,15 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
           if (!outcome.ok || !bundle) {
             bundle?.destroy();
             const code = outcome.code ?? 'failed';
-            if (code === 'repo-missing') return fail(code, 'the repository is no longer available — reconnect it', 'Install the halugraph app on it again.');
-            if (code === 'auth-required' || code === 'auth-failed') return fail('auth-required', 'halugraph needs your GitHub authorization again');
+            if (code === 'repo-missing') return fail(code, 'the repository is no longer available — reconnect it', say('Install the halugraph app on it again.'));
+            if (code === 'auth-required' || code === 'auth-failed') return fail('auth-required', say('halugraph needs your GitHub authorization again'));
             return fail(code, 'the repository could not be fetched');
           }
           // the branch the job fetched (untrusted like everything a job reports); the listing's default only as a fallback
           const branch = outcome.branch === undefined ? listedBranch : isValidBranchName(outcome.branch) ? outcome.branch : null;
           if (branch === null) {
             bundle.destroy();
-            return fail('failed', 'the repository’s default branch has a name halugraph cannot use');
+            return fail('failed', say('the repository’s default branch has a name halugraph cannot use'));
           }
           resultTarget = `${fullName}#${branch}`;
           if (scope.signal.aborted) {
@@ -835,14 +837,14 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
           return ended(f.result, f.reason, true);
         }
         if (template) {
-          const f = templateFailure(e, template.title, slug);
+          const f = templateFailure(e, template.title, slug, say);
           if (f.journal && !cancelled) deps.log(`gateway: ${user.login}/${slug} from the template ${template.id} failed: ${journalText(failureOf(e).message)}`);
           return fail(f.code, f.message, f.hint, f.result);
         }
         if (e instanceof WorkspaceUnavailable) return fail(e.reason, e.message);
         if (e instanceof HttpError) return fail(e.code ?? 'failed', e.message, e.hint);
         const f = failureOf(e);
-        if (f.code === 'not-a-project') return fail('not-a-project', 'that repository is not a halugraph project (it has no .hlg file at its root)', undefined, 'refused');
+        if (f.code === 'not-a-project') return fail('not-a-project', say('that repository is not a halugraph project (it has no .hlg file at its root)'), undefined, 'refused');
         if (f.status === 409) return fail('exists', `a project named ${slug} already exists`);
         if (f.status === 507 || f.code === 'full') return fail('full', 'your workspace is full');
         if (!cancelled) deps.log(`gateway: creating ${user.login}/${slug} failed: ${f.message}`);
@@ -1050,7 +1052,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
       const repo = repos.find((x) => x.id === b.repoId);
       const fullName = repo ? `${repo.owner}/${repo.repo}` : '';
       if (!repo || !splitFullName(fullName) || !Number.isSafeInteger(repo.installationId) || repo.installationId <= 0) {
-        throw new HttpError(404, 'that repository is not available', 'Install the halugraph app on it and make sure you can push to it.', 'repo-missing');
+        throw new HttpError(404, 'that repository is not available', say('Install the halugraph app on it and make sure you can push to it.'), 'repo-missing');
       }
       target = { installationId: repo.installationId, repoId: repo.id, fullName };
       await auditOrRefuse(deps, c, { event: 'target-bound', target: `${r.slug} → ${fullName}` });
