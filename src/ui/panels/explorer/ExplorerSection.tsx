@@ -29,6 +29,7 @@ import StarRounded from '@mui/icons-material/StarRounded';
 import UnfoldLessOutlined from '@mui/icons-material/UnfoldLessOutlined';
 import UnfoldMoreOutlined from '@mui/icons-material/UnfoldMoreOutlined';
 import WebOutlined from '@mui/icons-material/WebOutlined';
+import { isMap } from '../../../shared/maps';
 import { lastSegment } from '../../../shared/names';
 import { OUTPUT_TYPE, type Diagnostic } from '../../../shared/types';
 import { IS_MAC } from '../../commands/registry';
@@ -158,6 +159,7 @@ export function ExplorerSection({ kind, expanded, onExpandedChange, collapsed, o
   const appNames = useStore(
     useShallow((s) => (kind === 'graph' ? Object.values(s.graphs).filter((g) => g.doc.nodes.some((n) => n.type === OUTPUT_TYPE)).map((g) => g.name) : [])),
   );
+  const mapNames = useStore(useShallow((s) => (kind === 'graph' ? Object.values(s.graphs).filter((g) => isMap(g.doc)).map((g) => g.name) : [])));
   const appSet = useMemo(() => new Set(appNames), [appNames]);
   const nodeTypes = useStore((s) => (kind === 'node' ? s.nodeTypes : null));
   const activeGraph = useStore((s) => (kind === 'graph' ? s.activeGraph : null));
@@ -492,7 +494,8 @@ export function ExplorerSection({ kind, expanded, onExpandedChange, collapsed, o
               id: 'main',
               label: main === row.path ? 'Main graph' : 'Set as main graph',
               icon: <StarRounded />,
-              disabled: main === row.path,
+              // (a map is never compiled)
+              disabled: main === row.path || mapNames.includes(row.path),
               dividerBefore: true,
               run: () => setMainGraph(row.path),
             },
@@ -697,6 +700,7 @@ export function ExplorerSection({ kind, expanded, onExpandedChange, collapsed, o
           warnings={counts?.warnings ?? 0}
           def={row.kind === 'leaf' ? nodeTypes?.[row.path]?.doc : undefined}
           isApp={row.kind === 'leaf' && appSet.has(row.path)}
+          isMap={row.kind === 'leaf' && mapNames.includes(row.path)}
           dropTarget={dropTarget !== null && dropTarget !== '' && row.kind === 'folder' && row.path === dropTarget}
           editor={
             renaming ? (

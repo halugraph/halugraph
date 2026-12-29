@@ -6,6 +6,7 @@
  */
 import type { StoreApi } from 'zustand/vanilla';
 import { addCustomPort, promotePortToType, promoteProblem } from '../../state/customPorts';
+import { fitProblem, typeDefIn } from '../../state/mapRules';
 import { newNameProblem } from '../../state/newName';
 import {
   COMMENT_TYPE,
@@ -14,6 +15,7 @@ import {
   OUTPUT_TYPE,
   SUBGRAPH_TYPE,
   addNode,
+  callFits,
   canConnect,
   connect,
   copyNodes,
@@ -21,6 +23,7 @@ import {
   disconnectPort,
   extractSubgraph,
   graphInterface,
+  isMapNode,
   isValidEntityName,
   isValidNodeId,
   moveConnections,
@@ -125,7 +128,7 @@ export function buildNode(graph: string, type: string, opts: AddNodeOptions = {}
   const s = useStore.getState();
   const doc = s.graphs[graph]?.doc;
   if (!doc) return null;
-  const def = s.nodeTypes[type]?.doc;
+  const def = typeDefIn(s, doc, type);
   const target = type === SUBGRAPH_TYPE ? opts.subgraph : undefined;
   const iface = target !== undefined && s.graphs[target] ? graphInterface(s.graphs[target].doc) : undefined;
   return createNode(type, def, {
@@ -136,8 +139,16 @@ export function buildNode(graph: string, type: string, opts: AddNodeOptions = {}
   });
 }
 
-/** Add a node of `type` to `graph` (one undo step, auto-wired when asked). Returns its id or null. */
+/**
+ * Add a node of `type` to `graph` (one undo step, auto-wired when asked). Returns its id or null. *(maps)* What does not
+ * belong in the graph (an app node in a map, a map in any other graph) is refused with a notice.
+ */
 export function addNodeOfType(graph: string, type: string, opts: AddNodeOptions = {}): string | null {
+  const problem = fitProblem(graph, type, opts.subgraph);
+  if (problem) {
+    notify(problem, 'warning', { title: 'Not added' });
+    return null;
+  }
   const node = buildNode(graph, type, opts);
   if (!node) return null;
   let added = false;
@@ -423,8 +434,8 @@ export function renameNodeId(graph: string, from: string, to: string): string | 
   return null;
 }
 
-/** Subgraph ports vs the target graph's interface. */
-export type SubgraphStatus = 'ok' | 'none' | 'missing' | 'self' | 'mismatch';
+/** Subgraph ports vs the target graph's interface; `kind` *(maps)*: one of the two is a map and the other is not. */
+export type SubgraphStatus = 'ok' | 'none' | 'missing' | 'self' | 'kind' | 'mismatch';
 
 /** Status of a subgraph node's target (for the node's warning strip). */
 export function subgraphStatus(graphs: Record<string, { doc: GraphDoc }>, graph: string, node: GraphNode): SubgraphStatus {
@@ -433,6 +444,7 @@ export function subgraphStatus(graphs: Record<string, { doc: GraphDoc }>, graph:
   if (target === graph) return 'self';
   const t = graphs[target];
   if (!t) return 'missing';
+  if (graphs[graph] && !callFits(graphs[graph].doc, t.doc)) return 'kind';
   const iface = interfaceOf(t.doc);
   const names = (ports: { name: string }[]) => ports.map((p) => p.name).join('\u0000');
   return names(iface.inputs) === names(node.inputs) && names(iface.outputs) === names(node.outputs) ? 'ok' : 'mismatch';
@@ -469,6 +481,7 @@ export function openNodeTarget(graph: string, nodeId: string): void {
     else notify(node.graph ? `Graph "${node.graph}" does not exist.` : 'This subgraph node has no target graph yet — pick one in the Inspector.', 'warning');
     return;
   }
+  if (isMapNode(doc, node)) return; // (halugraph's own type: there is no definition to open)
   if (useStore.getState().nodeTypes[node.type]) workbench.openNodeType(node.type);
   else notify(`Node type "${node.type}" does not exist.`, 'warning');
 }

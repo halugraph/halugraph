@@ -243,6 +243,14 @@ async function answerOpen(h: Harness, body: object): Promise<string> {
   return id;
 }
 
+it("(chat first) view: 'chat' is not in the stored conversation", async () => {
+  const h = await setup();
+  expect(await message(h, 'a metronome', { view: 'chat' })).toMatchObject({ view: 'chat' });
+  await message(h, 'a metronome');
+  const [chat, full] = h.fake.entries;
+  expect(Object.keys(chat).sort()).toEqual(Object.keys(full).sort());
+});
+
 describe.each([['cli', cliAgent] as const, ['mcp', mcpAgent] as const])('a left-out word is stored nowhere (%s)', (_name, agentOf) => {
   it('a message: notify, a blocked and an unblocked ask, a task, a compile and the notify after building it; the next message is stored', async () => {
     const h = await setup();

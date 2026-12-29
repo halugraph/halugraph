@@ -6,7 +6,7 @@ import { STORAGE_SCOPE_META } from '../../shared/api';
 import { DESKTOP_TEXT } from '../../shared/desktop';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
-import { makeHlg, makeHosted, makeProject, makeServerState } from '../test/fixtures';
+import { makeGraph, makeHlg, makeHosted, makeProject, makeServerState } from '../test/fixtures';
 import { STOP_TITLE, nextStopped, resetStoppedForTests, rootArg, stopHalugraph, stopVisible, stoppedText, useStopped } from './stop';
 
 const initial = useStore.getState();
@@ -100,6 +100,23 @@ describe('stopHalugraph', () => {
     expect(shutdown2).not.toHaveBeenCalled();
     expect(useStopped.getState().stopped).toBeNull();
     expect(useUi.getState().toasts[0]).toMatchObject({ level: 'error', title: STOP_TITLE, message: 'git commit failed' });
+  });
+
+  it('docs that changed on disk: Overwrite / Cancel first; Cancel stops nothing', async () => {
+    const g = makeGraph();
+    const conflicted = { main: { name: 'main', doc: g, base: g, dirty: true, diagnostics: [], conflict: true, onDisk: true, past: [], future: [], lastEdit: null } };
+    const save = vi.fn(async () => ({ commit: 'c', message: 'Save', written: [], deleted: [] }));
+    useStore.setState({ graphs: conflicted, save });
+    const shutdown = vi.fn(async () => undefined);
+    for (const answer of ['Cancel', 'Overwrite']) {
+      const run = stopHalugraph({ shutdown });
+      await answerNextDialog(DESKTOP_TEXT.stopConfirmButton);
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+      await answerNextDialog(answer);
+      await run;
+      expect(save).toHaveBeenCalledTimes(answer === 'Cancel' ? 0 : 1);
+      expect(shutdown).toHaveBeenCalledTimes(answer === 'Cancel' ? 0 : 1);
+    }
   });
 
   it('a clean project: no save, no sentence about it', async () => {

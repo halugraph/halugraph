@@ -132,7 +132,7 @@ the app — no separate terminal window, no commands to copy.
   halugraph AI is never started without the card once.
 * *(halugraph AI)* **When it stops OpenCode** (`AiStoppedNotice.tsx`): while a terminal with `ai: 'halugraph'` runs,
   the UI asks `/me` every 60 s (`AI_ME_POLL_MS`, `../cloud/usage.ts`). `useAiStoppedWatch()` is mounted once by
-  `layout/StatusBar.tsx` (the toast, once per notice: id `ai-stopped:<key>`, `persist`); `<AiStoppedNotice />` (test id
+  `App.tsx` (the toast, once per notice: id `ai-stopped:<key>`, `persist`); `<AiStoppedNotice />` (test id
   `ai-stopped`) sits in the Agent panel's info column below the presence card, always — the agent usually stays
   connected through OpenCode's MCP pipe after a refusal. Both show only while a halugraph AI terminal runs, for a
   `me.ai.problem` or a `lastError` newer than that terminal's start and the last **Hide**. **Use your own AI** closes

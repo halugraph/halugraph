@@ -1292,10 +1292,10 @@ describe('agent documentation', () => {
     const one = (text: string) => text.replace(/\s+/g, ' ');
     expect(between(agents, '## 3. Events', '## 4.')).toContain('| `compile` | the user pressed **Compile** (F5), or you requested it (§5) |');
     const s5 = one(between(agents, '## 5. Handling a `message`', '## 6.'));
-    expect(s5).toContain('- **"…and compile" / "build it"** → only when asked: after `validate`, `tools/cmd/halugraph-client compile request` (the event\'s steps say how). Refused or unsure → ask for **Compile (F5)**.');
+    expect(s5).toContain('- **"…and compile" / "build it"** → only when asked (the event\'s steps say what counts): after `validate`, `tools/cmd/halugraph-client compile request`. Refused or unsure → ask for **Compile (F5)**.');
     expect(s5).not.toContain('you cannot start');
     // the command stays on one line, so docs-client.test.ts runs it through the real parser (exit 3 = parsed)
-    expect(agents).toMatch(/^ {2}`tools\/cmd\/halugraph-client compile request` \(/m);
+    expect(agents).toMatch(/^ {2}`tools\/cmd\/halugraph-client compile request`\. /m);
     expect(between(agents, '## 8. Tools', '## 9.')).toContain('`compile start|progress|done|list|request`');
     const row = readOrEmpty('process/client.md').split('\n').find((l) => l.includes('halugraph-client compile start'));
     expect(row).toContain('· `compile request [--graph G] [--reason R]` | compile lifecycle; `request`: only while a message asks (AGENTS.md §5) |');

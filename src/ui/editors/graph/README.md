@@ -30,9 +30,9 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 | `keymap.ts` | canvas keys → actions (registry `parseKeybinding` / `matchKeybinding`, layout-safe) |
 | `nodes/PortEditor.tsx` | inline name + description card of a port (custom ports, spec §7.3) |
 | `layout.ts` | `firstViewport` (first open: fit, never below `READABLE_ZOOM`, else the graph's beginning), Tidy up (layered by depth, sinks last), free spot finders (`findFreePositionInView`: nearest free spot fully in view), `shiftIntoView`, `fitViewPadding` (fit view keeps clear of the minimap), neighbor finder (Alt+arrows) |
-| `quickAddModel.ts` | items, fuzzy ranking (name › category › description words), wire compatibility |
+| `quickAddModel.ts` | items (in a map: what a map holds, spec §3.2), fuzzy ranking (name › category › description words), wire compatibility |
 | `problems.ts` | per-node / per-graph diagnostics with stable arrays (badges re-render only on change) |
-| `colors.ts` | node color = the shared `nodeTypeColor` (components/NodeTypeIcon.tsx, same as Library / Inspector) + canvas fallbacks (special types without a file, grey for unknown types), text color on it, `withAlpha` |
+| `colors.ts` | node color = the shared `nodeTypeColor` (components/NodeTypeIcon.tsx, same as Library / Inspector) + canvas fallbacks (special types without a file, grey for unknown types), `nodeColor` (an idea of a map by its status, `IDEA_COLORS`), text color on it, `withAlpha` |
 | `selectionRemap.ts` | keeps `store.selection` on existing ids when the doc changes under it (undo / redo of a rename, agent edits, undoing an add) |
 | `commands.ts` | the "Graph" commands for the palette (canvas-scoped keys), registered while an editor is mounted |
 | `prefs.ts` | MiniMap / snap / attachment thumbnail preferences (`halugraph.graph.minimap`, `halugraph.graph.snap`, `halugraph.graph.thumbnails` — default on) |
@@ -163,7 +163,10 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
   button's release (`useBulkRewire.cancel` waits for it).
 * Unapplied Source view text is applied by the store's beforeSave flush (`useBeforeSave`), so Ctrl/Cmd+S or F5
   while typing there saves / compiles the edited YAML; text with parse errors is not applied (the problems bar
-  says so) and the save writes the last valid version.
+  says so) and the save writes the last valid version. The text lives in `sourceDrafts.ts`, not in the component, so it
+  outlives the view; applying it goes through `applyDraft`, which merges what changed in the graph since the typing began.
+  Its base is the text the editor showed before the first keystroke, not the graph's: CodeMirror takes a new text only
+  after a pause in typing.
 * Pasted ids are renumbered by `pasteNodes` (`knob` → `knob1`).
 
 ## Tests

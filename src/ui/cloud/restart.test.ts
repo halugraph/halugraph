@@ -88,6 +88,22 @@ describe('Restart workspace (spec §13.6 item 3)', () => {
     expect(save.mock.invocationCallOrder[0]).toBeLessThan(c.restartWorkspace.mock.invocationCallOrder[0]);
   });
 
+  it('docs that changed on disk: Overwrite / Cancel before it saves; Cancel restarts nothing', async () => {
+    const save = vi.fn(async () => ({ commit: 'abc', message: 'Save', written: [], deleted: [] }));
+    const g = makeGraph();
+    useStore.setState({ save, graphs: { main: { name: 'main', doc: g, base: g, dirty: true, diagnostics: [], conflict: true, onDisk: true, past: [], future: [], lastEdit: null } } });
+    for (const choice of ['Cancel', 'Overwrite']) {
+      const c = client([op({ state: 'done' })]);
+      const p = restartWorkspace({ client: c, reload: vi.fn(), sleep });
+      await answer('Save and restart');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
+      await answer(choice);
+      await p;
+      expect(save).toHaveBeenCalledTimes(choice === 'Cancel' ? 0 : 1);
+      expect(c.restartWorkspace).toHaveBeenCalledTimes(choice === 'Cancel' ? 0 : 1);
+    }
+  });
+
   it('a failed save stops before anything restarts', async () => {
     const save = vi.fn(async () => {
       throw new ApiRequestError(500, { error: 'disk full' });

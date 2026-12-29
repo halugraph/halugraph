@@ -69,6 +69,10 @@
  * Ready, wait; the compile event comes later). Both options default to true (today's template). The compile, hello,
  * answer, cancel, timeout and shutdown texts and the MCP server instructions are byte for byte what they were.
  *
+ * *(chat first, spec §6.2)* A typed message with `view: 'chat'` comes from a user who sees the conversation, not the graph.
+ * Its text says so before the steps; steps 2 and 3 end with one more sentence, and step 4 takes a message that says what
+ * to make as asking for a build. Without a view, and for a message halugraph generated, no text changes.
+ *
  * *(background tasks, spec §6.6)* The lead hands long work to an agent in the background. With `tasks: true` (an agent
  * that has the `task` commands) the compile and message texts gain one conditional line that says how; without it, without
  * open tasks (hello) and without a task (cancel) every text is byte for byte what it was. `taskStartedInstructions` is the
@@ -532,8 +536,20 @@ export interface MessageProjectFacts {
   manualKnowsRequests?: boolean;
 }
 
-/** *(agent compiles)* Message step 4 (see the module header) and whether it is the capability. */
-function compileRequestStep(origin: MessageOrigin | undefined, w: Vocabulary, ctx: InstructionContext & MessageProjectFacts): { line: string; capability: boolean } {
+/** *(chat first)* What a typed message's text gains with `view: 'chat'` (see the module header). */
+const CHAT_VIEW_NOTE =
+  "The user wrote this in halugraph's simple view: they see the conversation and, once there is one, the app. They do not see the graph. Say what you did in plain words, without node ids or file names, and do not send them to panels.";
+const CHAT_GRAPH_CHANGES = ' Saying what to make, or what to change in the app, asks for the graph changes that needs.';
+const CHAT_FEW_QUESTIONS = ' Before the first build ask at most three questions, one at a time, unless they want to plan with you; decide the rest yourself and say what you chose.';
+
+/** When step 4 lets the agent request a compile: for a message typed in the full editor, and with `view: 'chat'`. */
+const REQUEST_WHEN_ASKED =
+  'Request one only if the message asks for a compile or a build of the app — "…and compile", "build it", "F5", "run it so I can try it", in any language (not "build me a node", which means make one). Asking for a change is not asking for a compile; when in doubt, don\'t, and say they can press Compile (F5).';
+const REQUEST_IN_CHAT =
+  'In the simple view a message that says what to make, or what to change in the app, asks for a build: request one when the graph is ready. Do not request one for a question, while you still plan with the user, or when they say not yet. For this message that replaces "only when asked" in AGENTS.md; if the user wrote there that you never request compiles, that holds.';
+
+/** *(agent compiles)* Message step 4 (see the module header) and whether it is the capability. `chat`: typed with `view: 'chat'`. */
+function compileRequestStep(origin: MessageOrigin | undefined, chat: boolean, w: Vocabulary, ctx: InstructionContext & MessageProjectFacts): { line: string; capability: boolean } {
   if (origin === 'problems' || origin === 'review') {
     return {
       line: `4. halugraph generated this message (${ORIGIN_LABEL[origin]}); the user did not type it, so do not request a compile — when you are done, they can press Compile (F5).`,
@@ -542,13 +558,13 @@ function compileRequestStep(origin: MessageOrigin | undefined, w: Vocabulary, ct
   }
   if (ctx.dialect !== 'mcp' && ctx.clientCanRequest === false) {
     return {
-      line: "4. If the message asks for a compile or a build: this project's halugraph-client cannot request one (it predates compile requests) — when you have done the rest, tell the user to press Compile (F5).",
+      line: `4. If the message asks for a compile or a build: this project's halugraph-client cannot request one (it predates compile requests) — when you have done the rest, tell the user to press Compile ${chat ? 'at the top of the window' : '(F5)'}.`,
       capability: false,
     };
   }
   const oldManual = ctx.manualKnowsRequests === false ? " This project's AGENTS.md was written before halugraph accepted compile requests: its line about Compile (F5) predates this step." : '';
   return {
-    line: `4. halugraph accepts compile requests from you. Request one only if the message asks for a compile or a build of the app — "…and compile", "build it", "F5", "run it so I can try it", in any language (not "build me a node", which means make one). Asking for a change is not asking for a compile; when in doubt, don't, and say they can press Compile (F5). Once ${w.validateGraph} shows no error your change caused (leave warnings you were not asked about; the compile reports them): ${w.compileRequest} — that compiles the main graph, like F5; ${w.graphOption} only for another graph the user named that has an App node. It only queues the compile: its compile event comes from a later ${w.wait}. If it fails: ${w.requestFailure}.${oldManual}`,
+    line: `4. halugraph accepts compile requests from you. ${chat ? REQUEST_IN_CHAT : REQUEST_WHEN_ASKED} Once ${w.validateGraph} shows no error your change caused (leave warnings you were not asked about; the compile reports them): ${w.compileRequest} — that compiles the main graph, like F5; ${w.graphOption} only for another graph the user named that has an App node. It only queues the compile: its compile event comes from a later ${w.wait}. If it fails: ${w.requestFailure}.${oldManual}`,
     capability: true,
   };
 }
@@ -566,7 +582,7 @@ export function compileRequestedInstructions(p: { compileId: string; graph: stri
 
 /** Instructions of a `message` event (the user's text is quoted). */
 export function messageInstructions(
-  e: Pick<MessageEvent, 'text' | 'context' | 'origin'>,
+  e: Pick<MessageEvent, 'text' | 'context' | 'origin' | 'view'>,
   ctx: InstructionContext & MessageProjectFacts & TaskOption & { files?: { graph?: string; nodeType?: string } } = {},
 ): string {
   const w = words(ctx.dialect);
@@ -574,21 +590,23 @@ export function messageInstructions(
   if (e.context?.graph) context.push(`graph "${e.context.graph}"${ctx.files?.graph ? ` (${ctx.files.graph})` : ''}`);
   if (e.context?.nodes?.length) context.push(`nodes ${e.context.nodes.join(', ')}`);
   if (e.context?.nodeType) context.push(`node type "${e.context.nodeType}"${ctx.files?.nodeType ? ` (${ctx.files.nodeType})` : ''}`);
-  const step4 = compileRequestStep(e.origin, w, ctx);
+  const chat = e.view === 'chat' && e.origin === undefined;
+  const step4 = compileRequestStep(e.origin, chat, w, ctx);
   const lines = [
     `The user sent you a message in the Agent panel${context.length ? ` about ${context.join('; ')}` : ''}:`,
     '',
     ...e.text.split(/\r?\n/).map((l) => `> ${l}`),
     '',
+    ...(chat ? [CHAT_VIEW_NOTE] : []),
     `Do what it asks (AGENTS.md §5):`,
     `1. ${w.status('<what you are doing>', 'busy')}`,
-    `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.`,
+    `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.${chat ? CHAT_GRAPH_CHANGES : ''}`,
     ...(ctx.tasks
       ? [
           `   Work of more than about two minutes, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): ${w.taskStart('<what it does>')}, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`,
         ]
       : []),
-    `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.`,
+    `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.${chat ? CHAT_FEW_QUESTIONS : ''}`,
     step4.line,
     `5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.${step4.capability ? ' If you requested a compile, say so with its id — halugraph has already shown the user the request.' : ''}`,
     `6. ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,

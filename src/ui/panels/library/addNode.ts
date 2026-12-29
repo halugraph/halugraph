@@ -10,6 +10,7 @@
 import { addNode, createNode } from '../../../shared';
 import type { GraphDoc, Position } from '../../../shared/types';
 import { requestAddNode, scheduleAddFallback, takePendingAddNode } from '../../state/events';
+import { fitProblem, typeDefIn } from '../../state/mapRules';
 import { useStore, type Store } from '../../state/store';
 import { notify } from '../../state/ui';
 import { workbench } from '../../state/workbench';
@@ -49,7 +50,8 @@ export function applyUnclaimedAddRequests(graph: string): string[] {
     const s = useStore.getState();
     const g = s.graphs[graph];
     if (!g) break;
-    const node = createNode(req.type, s.nodeTypes[req.type]?.doc, {
+    if (fitProblem(graph, req.type)) continue;
+    const node = createNode(req.type, typeDefIn(s, g.doc, req.type), {
       existingIds: g.doc.nodes.map((n) => n.id),
       position: req.position ?? fallbackPosition(g.doc),
     });
@@ -62,13 +64,19 @@ export function applyUnclaimedAddRequests(graph: string): string[] {
 
 /**
  * Ask the graph editor to add a node of `type` (to `opts.graph` or targetGraph()). Opens the graph
- * first when it is not the active one. Returns the graph, or null when there is no graph at all.
+ * first when it is not the active one. Returns the graph, or null when there is no graph at all or the
+ * type does not belong in it (an app node in a map).
  */
 export function addNodeToGraph(type: string, opts: { graph?: string; position?: Position } = {}): string | null {
   const s = useStore.getState();
   const graph = opts.graph ?? targetGraph(s);
   if (!graph || !s.graphs[graph]) {
     notify('Create or open a graph first, then add nodes to it.', 'warning', { title: 'No graph to add to' });
+    return null;
+  }
+  const problem = fitProblem(graph, type);
+  if (problem) {
+    notify(problem, 'warning', { title: 'Not added' });
     return null;
   }
   if (s.activeGraph !== graph) workbench.openGraph(graph);

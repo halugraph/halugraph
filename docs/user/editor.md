@@ -50,6 +50,24 @@ folds away while you work elsewhere (the View menu's check mark follows, and the
 it again — also on the folded row of tabs — and the panel opens and stays open. A click on the pin never
 takes the keyboard from your terminal.
 
+## Simple view
+
+Do you want only the conversation? **View → Simple view** puts everything else away: you see the chat, and beside it only what
+you ask for. halugraph remembers this for each project in this browser.
+
+* **Graph** and **Preview** in the top bar show or hide the graph (with the Inspector) and your app. The buttons appear once
+  there is something to show. The first build shows the Preview by itself.
+* **Save** and **Compile** are there as soon as they are useful. The keys of the full editor work here too.
+* **Full editor** brings all panels and menus back, arranged as you left them.
+
+In a narrow window one of the two is shown at a time. If your first build is ready while you look at the graph there, the
+**Preview** button gets a dot. Your terminals keep running while the simple view hides them:
+`` Ctrl+` `` shows the last one, and the full editor has them all. Switching between the simple view and the full editor
+starts the app in the Preview again; so does a window that gets narrower than 640 pixels, or wider again.
+
+This view has no status bar and no bell. A question you postponed waits under **Open questions** in the conversation, and
+past notifications are in the full editor. The tutorial needs the full editor: it opens it, and brings you back at the end.
+
 ## Menu bar
 
 * **File** — new graph, new *app* graph (one that starts with an App node), new node type, go to a
@@ -57,7 +75,7 @@ takes the keyboard from your terminal.
   unused attachments…** (removes attached files no node uses any more — see
   [Attachments](attachments.md#cleaning-up-unused-files)).
 * **Edit** — undo, redo, the command palette.
-* **View** — show any panel, the terminal or a new terminal, reset the layout, auto-collapse the bottom
+* **View** — show any panel, the terminal or a new terminal, switch to the [simple view](#simple-view), reset the layout, auto-collapse the bottom
   panel (a check mark shows when it is on), switch between the dark and the light theme.
 * **Run** — compile, compile the active graph, cancel the compile, open the preview in a new tab,
   turn the preview off / on, message the agent, clear the agent's problems.
@@ -317,11 +335,11 @@ whenever something is working — it never blocks you.
 
 Notifications appear at the bottom right and disappear after a few seconds (errors stay until you
 close them; hovering one keeps it). They move to another corner when they would cover the tutorial's
-card or the buttons of the Compiles panel. The bell keeps them all.
+card or the buttons of the Compiles panel. The bell of the full editor keeps them all.
 
 When the agent asks you something, a dialog appears — answer it, or click **Later** (or press Esc):
-the question moves to the status bar ("1 question") and you answer it whenever you like. Dialogs
-never block your work.
+the question moves to the status bar ("1 question"), in the simple view to **Open questions** in the conversation, and
+you answer it whenever you like. Dialogs never block your work.
 
 ## The tutorial
 

@@ -29,14 +29,17 @@
  * *(halugraph AI, spec §13.17 The launcher)* The menu's OpenCode entry goes through the one-click rule
  * (`opencodeOneClick`): it reads "OpenCode (halugraph AI)" when it would start OpenCode with halugraph AI (remembered and
  * offered now); nothing remembered while halugraph AI is offered, or a remembered halugraph AI that is not offered now,
- * starts nothing — the Agent panel opens on OpenCode with a toast that says why. The bar also mounts the "OpenCode
- * stopped" watch (`useAiStoppedWatch`, launcher/AiStoppedNotice.tsx): its toast when halugraph AI stopped OpenCode.
+ * starts nothing — the Agent panel opens on OpenCode with a toast that says why.
  *
  * *(installers, spec §7.7, §14.5, §14.7)* After File → Stop halugraph… (`commands/stop.ts`) the item `status-stopped`
  * says `stoppedStatus` with the root quoted for the user's shell, in place of `Reconnecting…` (Start agent and `↑N` go:
  * both would only fail); when the connection comes
  * back after it dropped (the project was started again) the page is live again (`nextStopped`). An installed copy whose
- * `current` moved on (`ProjectInfo.install`) gets the `updateReady` info toast once per page load.
+ * `current` moved on (`ProjectInfo.install`) gets the `updateReady` info toast once per page load (`useUpdateNotice`;
+ * App mounts it, so it works without this bar too).
+ *
+ * *(chat first)* {@link ConnectionStatus} — signed out, unreachable, stopped, reconnecting — also stands in the simple
+ * view's top bar (`SimpleBar.tsx`), which has no status bar.
  */
 import { useEffect, useId, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import { Box, ButtonBase, CircularProgress, Divider, LinearProgress, ListItemIcon, ListItemText, ListSubheader, Menu, MenuItem, Tooltip } from '@mui/material';
@@ -61,7 +64,6 @@ import QuestionAnswerOutlined from '@mui/icons-material/QuestionAnswerOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import type { AgentCli, AgentPresence, StatusEntry } from '../../shared/types';
 import { AGENT_LABEL, HALUGRAPH_AI_STATUS_LABEL, agentTerminals, cliStatus, isAgentCli, launchPhase, offeredChoices, terminalsOf } from '../launcher/model';
-import { useAiStoppedWatch } from '../launcher/AiStoppedNotice';
 import { chooseLauncherOption, opencodeOneClick, openAgentTerminal, startAgent, startOpenCodeOneClick, useAgentsAvailable, useLauncher, useLauncherChoice } from '../launcher/state';
 import { useNow } from '../panels/compiles/CompileStateChip';
 import { useHosted } from '../cloud/hosted';
@@ -90,7 +92,7 @@ export function resetUpdateNoticeForTests(): void {
 }
 
 /** *(installers, spec §14.7)* `updateReady` once per page load when the installed copy's `current` moved on. */
-function useUpdateNotice(): void {
+export function useUpdateNotice(): void {
   const text = useStore((s) => updateReadyText(s.server?.project.install));
   useEffect(() => {
     if (!text || updateNoticeShown) return;
@@ -100,7 +102,7 @@ function useUpdateNotice(): void {
 }
 
 /** *(installers, spec §14.5)* The stopped line (after File → Stop halugraph…), or null; follows the connection. */
-function useStoppedLine(wsConnected: boolean): string | null {
+export function useStoppedLine(wsConnected: boolean): string | null {
   const stopped = useStopped((s) => s.stopped);
   const { shell } = useTerminalShell();
   useEffect(() => {
@@ -397,6 +399,55 @@ function GitItem({ busy }: { busy: boolean }) {
   );
 }
 
+/** Whether {@link ConnectionStatus} has something to say. */
+export function useConnectionTrouble(stoppedLine: string | null): boolean {
+  const lost = useStore((s) => s.loadError !== null || (s.ready && !s.wsConnected));
+  const ended = useCloudSession((s) => s.ended !== null);
+  return lost || ended || stoppedLine !== null;
+}
+
+/**
+ * What is wrong with the connection, or nothing: the session ended (a click shows its dialog again), the server cannot
+ * be reached, halugraph was stopped from this page, or live updates are paused.
+ */
+export function ConnectionStatus({ busy = false, stoppedLine }: { busy?: boolean; stoppedLine: string | null }) {
+  const ready = useStore((s) => s.ready);
+  const loadError = useStore((s) => s.loadError);
+  const wsConnected = useStore((s) => s.wsConnected);
+  const hosted = useHosted();
+  const ended = useCloudSession((s) => s.ended);
+  return (
+    <>
+      {ended && (
+        <Item testId="status-session" color={busy ? undefined : 'error.main'} tooltip={SESSION_END_TEXT[ended].title} onClick={() => setSessionDialogHidden(false)} data={{ 'data-ended': ended }}>
+          <LockOutlined />
+          {SESSION_END_TEXT[ended].short}
+        </Item>
+      )}
+      {loadError && !ended && (
+        <Item color={busy ? undefined : 'error.main'} tooltip={loadError}>
+          <CloudOff />
+          {hosted ? 'Cannot reach your workspace' : 'Cannot reach the halugraph server'}
+        </Item>
+      )}
+      {stoppedLine && !ended && (
+        <Item testId="status-stopped" tooltip={stoppedLine} color={busy ? undefined : 'text.secondary'}>
+          <PowerSettingsNew />
+          <Box component="span" sx={{ maxWidth: 'min(720px, 60vw)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {stoppedLine}
+          </Box>
+        </Item>
+      )}
+      {ready && !wsConnected && !loadError && !ended && !stoppedLine && (
+        <Item tooltip={hosted ? 'Lost the connection to your workspace — live updates are paused until it is back' : 'Live updates are paused until the connection is back'}>
+          <CloudOff />
+          Reconnecting…
+        </Item>
+      )}
+    </>
+  );
+}
+
 export function StatusBar() {
   const server = useStore((s) => s.server);
   const validation = useStore((s) => s.validation);
@@ -423,11 +474,8 @@ export function StatusBar() {
   // (Publishing) this project's site, from the gateway's me.publish (never HostedInfo)
   const site = usePublishView()?.site ?? null;
   const siteHref = site?.url ? safeHttpUrl(site.url) : null;
-  // *(installers)* stopped from this page; an update ready
+  // *(installers)* stopped from this page
   const stoppedLine = useStoppedLine(wsConnected);
-  useUpdateNotice();
-  // *(halugraph AI)* the toast when halugraph AI stopped OpenCode (the bar is always there; mounted once)
-  useAiStoppedWatch();
 
   return (
     <Box
@@ -484,32 +532,7 @@ export function StatusBar() {
       </Item>
       {server && !ended && !stoppedLine && (presence === 'none' || launching) && <StartAgentItem busy={busy} />}
 
-      {ended && (
-        <Item testId="status-session" color={busy ? undefined : 'error.main'} tooltip={SESSION_END_TEXT[ended].title} onClick={() => setSessionDialogHidden(false)} data={{ 'data-ended': ended }}>
-          <LockOutlined />
-          {SESSION_END_TEXT[ended].short}
-        </Item>
-      )}
-      {loadError && !ended && (
-        <Item color={busy ? undefined : 'error.main'} tooltip={loadError}>
-          <CloudOff />
-          {hosted ? 'Cannot reach your workspace' : 'Cannot reach the halugraph server'}
-        </Item>
-      )}
-      {stoppedLine && !ended && (
-        <Item testId="status-stopped" tooltip={stoppedLine} color={busy ? undefined : 'text.secondary'}>
-          <PowerSettingsNew />
-          <Box component="span" sx={{ maxWidth: 'min(720px, 60vw)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {stoppedLine}
-          </Box>
-        </Item>
-      )}
-      {ready && !wsConnected && !loadError && !ended && !stoppedLine && (
-        <Item tooltip={hosted ? 'Lost the connection to your workspace — live updates are paused until it is back' : 'Live updates are paused until the connection is back'}>
-          <CloudOff />
-          Reconnecting…
-        </Item>
-      )}
+      <ConnectionStatus busy={busy} stoppedLine={stoppedLine} />
 
       {statuses.map((s) => (
         <StatusItem key={s.key} status={s} />

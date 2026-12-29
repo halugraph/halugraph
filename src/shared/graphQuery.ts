@@ -2,6 +2,7 @@
  * Read-only graph queries (re-exported from graph.ts).
  */
 import { Draft, isPortIndex, sameEndpoint } from './graphDraft';
+import { IDEA_DEF, isMap } from './maps';
 import { GRAPH_INPUT_TYPE, GRAPH_OUTPUT_TYPE, OUTPUT_TYPE } from './types';
 import type { Edge, GraphDoc, GraphInterface, GraphNode, Port, PortSpec } from './types';
 
@@ -81,8 +82,20 @@ function interfacePort(node: GraphNode, port: Port | undefined): PortSpec {
  * Interface of a graph: inputs from `graph-input` nodes (name = the node's first output port name, or its
  * label, or its id when that is empty), outputs from `graph-output` nodes (name = first input port name …).
  * In node order. Each entry's description is the port's description, else the node's action (omitted when empty).
+ * *(maps)* A map has the ports of an idea first, `from` and `to`; a graph input or output of that name adds nothing.
  */
 export function graphInterface(graph: GraphDoc): GraphInterface {
+  const own = nodeInterface(graph);
+  if (!isMap(graph)) return own;
+  const withFixed = (fixed: PortSpec[], ports: PortSpec[]) => [
+    ...fixed.map((p) => ({ ...p })),
+    ...ports.filter((p) => !fixed.some((f) => f.name === p.name)),
+  ];
+  return { inputs: withFixed(IDEA_DEF.inputs!, own.inputs), outputs: withFixed(IDEA_DEF.outputs!, own.outputs) };
+}
+
+/** The ports that come from graph-input / graph-output nodes: one entry per such node, in node order. */
+export function nodeInterface(graph: GraphDoc): GraphInterface {
   const iface: GraphInterface = { inputs: [], outputs: [] };
   for (const node of graph.nodes) {
     if (node.type === GRAPH_INPUT_TYPE) iface.inputs.push(interfacePort(node, node.outputs[0]));

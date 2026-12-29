@@ -1,7 +1,7 @@
 /**
  * Graph editor toolbar (spec §7.3): graph name + dirty dot, Undo / Redo, Fit, Add node, Tidy up,
  * Snap / MiniMap / attachment thumbnails *(M3)* / Source toggles, problem counts and "Compile this graph" (enabled when the graph
- * has an `output` node; runs through the command so unsaved-conflict prompts apply).
+ * has an `output` node; not on a map, which is never compiled; runs through the command so unsaved-conflict prompts apply).
  */
 import type { MouseEvent, ReactNode } from 'react';
 import { Box, Button, Divider, IconButton, Tooltip, Typography } from '@mui/material';
@@ -21,6 +21,7 @@ import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
 import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import { OUTPUT_TYPE } from '../../../shared';
 import { formatKeybinding } from '../../commands/registry';
+import { graphIsMap } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { workbench } from '../../state/workbench';
 import { monoFont } from '../../theme';
@@ -95,6 +96,7 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
   const canUndo = useStore((s) => (s.graphs[graph]?.past.length ?? 0) > 0);
   const canRedo = useStore((s) => (s.graphs[graph]?.future.length ?? 0) > 0);
   const hasOutput = useStore((s) => s.graphs[graph]?.doc.nodes.some((n) => n.type === OUTPUT_TYPE) ?? false);
+  const map = useStore((s) => graphIsMap(s, graph));
   const isMain = useStore((s) => s.hlg?.main === graph);
   const problems = useStore((s) => graphProblems(s.validation, s.server, graph));
   const minimap = useGraphPrefs((s) => s.minimap);
@@ -127,7 +129,11 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
         '@container (max-width: 439.98px)': { '& > .MuiDivider-root, & > .MuiSvgIcon-root': { display: 'none' } },
       })}
     >
-      <AccountTreeOutlined sx={{ fontSize: 16, color: 'text.secondary', mr: 0.5, flex: 'none' }} />
+      {map ? (
+        <MapOutlined sx={{ fontSize: 16, color: 'text.secondary', mr: 0.5, flex: 'none' }} />
+      ) : (
+        <AccountTreeOutlined sx={{ fontSize: 16, color: 'text.secondary', mr: 0.5, flex: 'none' }} />
+      )}
       <Typography variant="body2" noWrap sx={{ fontFamily: monoFont, fontSize: 12.5, minWidth: 0 }} title={graph}>
         <Box component="span" sx={{ color: 'text.secondary' }}>
           {folder}
@@ -136,6 +142,13 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
           {base}
         </Box>
       </Typography>
+      {map && (
+        <Tooltip title="Ideas, questions and decisions. A map is never compiled.">
+          <Box component="span" className="graph-toolbar-extra" sx={{ ml: 0.5, fontSize: 10, fontWeight: 700, letterSpacing: '.06em', color: 'text.secondary', border: 1, borderColor: 'divider', px: 0.5, borderRadius: 0.5, flex: 'none' }}>
+            MAP
+          </Box>
+        </Tooltip>
+      )}
       {isMain && (
         <Tooltip title="Main graph (compiled by F5)">
           <Box component="span" className="graph-toolbar-extra" sx={{ ml: 0.5, fontSize: 10, fontWeight: 700, letterSpacing: '.06em', color: 'text.secondary', border: 1, borderColor: 'divider', px: 0.5, borderRadius: 0.5, flex: 'none' }}>
@@ -214,25 +227,27 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
           </Button>
         </Tooltip>
       )}
-      <Tooltip title={hasOutput ? 'Save and compile this graph' : 'Add an App (output) node to compile this graph'}>
-        <span>
-          <Button
-            variant="outlined"
-            size="small"
-            startIcon={<PlayArrowRounded />}
-            disabled={!hasOutput}
-            onClick={onCompile}
-            data-testid="compile-graph"
-            aria-label="Compile this graph"
-            sx={{ ml: 0.5, height: 24, flex: 'none', whiteSpace: 'nowrap' }}
-          >
-            Compile
-            <Box component="span" sx={{ whiteSpace: 'pre', '@container (max-width: 639.98px)': { display: 'none' } }}>
-              {' this graph'}
-            </Box>
-          </Button>
-        </span>
-      </Tooltip>
+      {!map && (
+        <Tooltip title={hasOutput ? 'Save and compile this graph' : 'Add an App (output) node to compile this graph'}>
+          <span>
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<PlayArrowRounded />}
+              disabled={!hasOutput}
+              onClick={onCompile}
+              data-testid="compile-graph"
+              aria-label="Compile this graph"
+              sx={{ ml: 0.5, height: 24, flex: 'none', whiteSpace: 'nowrap' }}
+            >
+              Compile
+              <Box component="span" sx={{ whiteSpace: 'pre', '@container (max-width: 639.98px)': { display: 'none' } }}>
+                {' this graph'}
+              </Box>
+            </Button>
+          </span>
+        </Tooltip>
+      )}
     </Box>
   );
 }

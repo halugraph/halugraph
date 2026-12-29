@@ -119,10 +119,8 @@ export type RecompileOutcome = 'compiled' | 'unchanged' | 'failed';
 export async function recompileAfterAgent(id: string, graph: string): Promise<RecompileOutcome> {
   try {
     useStore.getState().flushPendingEdits();
-    if (useStore.getState().isDirty()) {
-      if (!(await confirmOverwrite())) return 'unchanged';
-      await useStore.getState().save();
-    }
+    if (!(await confirmOverwrite())) return 'unchanged';
+    if (useStore.getState().isDirty()) await useStore.getState().save();
   } catch (e) {
     reportError(e, 'Save failed');
     return 'unchanged';

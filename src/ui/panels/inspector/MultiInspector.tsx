@@ -13,6 +13,7 @@ import { getCommand, isCommandEnabled, runCommand } from '../../commands/registr
 import { NodeTypeIcon } from '../../components/NodeTypeIcon';
 import { nodeTypeColor } from '../../editors/graph/colors';
 import { extractSelectionToSubgraph } from '../../editors/graph/actions';
+import { graphIsMap, typeDefIn } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
 import { monoFont } from '../../theme';
@@ -43,6 +44,7 @@ export function MultiInspector({ graph, nodeIds }: { graph: string; nodeIds: str
   // canvas edits positions on every pointer move and must not re-render this list.
   const key = useStore((s) => (Object.hasOwn(s.graphs, graph) ? selectionKey(s.graphs[graph].doc, nodeIds) : null));
   const nodeTypes = useStore((s) => s.nodeTypes);
+  const inMap = useStore((s) => graphIsMap(s, graph));
   const activeGraph = useStore((s) => s.activeGraph);
   const nodes = useMemo((): Shown[] => {
     if (key === null) return [];
@@ -55,7 +57,7 @@ export function MultiInspector({ graph, nodeIds }: { graph: string; nodeIds: str
   const listed = showAll ? nodes : nodes.slice(0, MAX_LISTED);
 
   const positioned = nodes.filter((n) => n.placed).length;
-  const defOf = (type: string) => (Object.hasOwn(nodeTypes, type) ? nodeTypes[type].doc : undefined);
+  const defOf = (type: string) => typeDefIn({ nodeTypes }, inMap ? { kind: 'map', description: '', nodes: [] } : undefined, type);
   const align = (edge: 'left' | 'top') => useStore.getState().updateGraph(graph, (g) => moveNodes(g, alignPositions(g, nodeIds, edge)));
   const remove = () => {
     useStore.getState().updateGraph(graph, (g) => removeNodes(g, nodeIds));

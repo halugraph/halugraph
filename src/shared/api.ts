@@ -40,10 +40,13 @@ import type {
   DialogKind,
   FileChange,
   GraphDoc,
+  GraphEditChange,
+  GraphEditOp,
   LogEntry,
   LogLevel,
   MessageEvent,
   MessageOrigin,
+  MessageView,
   NodeTypeDef,
   NotificationEntry,
   NotificationLevel,
@@ -64,6 +67,8 @@ export interface ApiError {
   hint?: string;
   /** *(M7)* Machine-readable reason, e.g. a `GitErrorCode` from the git routes (spec §5.3, §13.8). */
   code?: string;
+  /** Code `stale` (spec §5.5): what of a refused save changed on disk since its `base` (`hlg`: field names). */
+  stale?: { graphs?: string[]; nodes?: string[]; hlg?: string[] };
   /** *(spec §13.3 Sign-up with a CD-Key)* The form field the problem is about (`key`, `login`, `password`), for the page's focus. */
   field?: string;
 }
@@ -173,6 +178,14 @@ export interface SaveRequest {
   deleted?: { graphs?: string[]; nodes?: string[] };
   /** Merged into the existing `.hlg`: only the fields given change (e.g. `{ main: 'synth' }`). */
   hlg?: Partial<HlgFile>;
+  /** Nothing is written when a file changed since: 409 `stale` (spec §5.5). Without it a save overwrites. */
+  base?: SaveBase;
+}
+/** What the sender last saw on disk (the files' text), for each name it writes or deletes. null = there was no such file. */
+export interface SaveBase {
+  graphs?: Record<string, string | null>;
+  nodes?: Record<string, string | null>;
+  hlg?: Partial<HlgFile>;
 }
 export interface SaveResponse {
   /** Full sha of the new commit, or null when there was nothing to commit. */
@@ -181,6 +194,19 @@ export interface SaveResponse {
   /** Project-relative files written / deleted. */
   written: string[];
   deleted: string[];
+}
+
+/** A batch of graph operations, applied in order, all or nothing. No route takes it yet. */
+export interface GraphEditRequest {
+  ops: GraphEditOp[];
+  /** One line for the user, cut at 200 characters. */
+  summary?: string;
+}
+export interface GraphEditResponse {
+  /** Empty when nothing changed on disk. */
+  changes: GraphEditChange[];
+  /** New warnings and infos in the touched graphs and in the graphs that call them. */
+  diagnostics: Diagnostic[];
 }
 
 /** GET /api/history?limit=50 */
@@ -332,6 +358,11 @@ export interface AgentMessageRequest {
    * empty box) when halugraph generated the text; absent = the artist typed it. Carried into `MessageEvent.origin`.
    */
   origin?: MessageOrigin;
+  /**
+   * *(chat first)* `chat`: the user sees the conversation, not the graph (spec §6.2). null counts as absent, anything else
+   * → 400. An older server ignores it.
+   */
+  view?: MessageView;
   /** *(tracked prompts, spec §6.7)* false: leave it out of the stored conversation. null counts as absent, anything else → 400. */
   keep?: false;
 }

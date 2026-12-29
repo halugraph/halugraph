@@ -85,6 +85,13 @@ function componentOf(api: DockviewApi): DockComponent | null {
   return c as DockComponent;
 }
 
+export interface MainAreaOptions {
+  /** Whether the emptied main area stays now (default: always). The simple view without a graph gives its room back. */
+  keepsEmpty?: () => boolean;
+  /** Groups whose tab strip the arrangement hides (`arrange.ts` `stripHidden`), besides the empty main area's. */
+  stripHidden?: (group: DockviewGroupPanel) => boolean;
+}
+
 let warned = false;
 
 /**
@@ -92,7 +99,7 @@ let warned = false;
  * puts dockview's methods back. Without the expected dockview internals it warns once and changes nothing (an empty
  * main area then closes, as before).
  */
-export function installMainArea(api: DockviewApi): () => void {
+export function installMainArea(api: DockviewApi, { keepsEmpty = () => true, stripHidden = () => false }: MainAreaOptions = {}): () => void {
   const component = componentOf(api);
   if (!component) {
     if (!warned) console.warn('halugraph: dockview internals changed; an empty main area will close');
@@ -124,7 +131,7 @@ export function installMainArea(api: DockviewApi): () => void {
 
   /** Whether `group` must stay when it empties: it is the main area and no other grid group of editors takes over. */
   const keeps = (group: DockviewGroupPanel | undefined): group is DockviewGroupPanel =>
-    !!group && inGrid(group) && mainGroup() === group && !api.groups.some((g) => g !== group && inGrid(g) && g.panels.length > 0 && isMainAreaGroup(g));
+    !!group && keepsEmpty() && inGrid(group) && mainGroup() === group && !api.groups.some((g) => g !== group && inGrid(g) && g.panels.length > 0 && isMainAreaGroup(g));
   /** Whether `panel` is the last panel of the kept main group. */
   const lastOfMain = (group: DockviewGroupPanel | undefined, panelId: string | undefined): group is DockviewGroupPanel =>
     !!group && panelId !== undefined && group.panels.length === 1 && group.panels[0].id === panelId && keeps(group);
@@ -226,11 +233,11 @@ export function installMainArea(api: DockviewApi): () => void {
 
   /**
    * VS Code shows no tab strip in an empty editor area: the empty main area (the one empty grid group) hides its
-   * strip, any group with tabs shows it; the group is laid out again at once, so its content gets the strip's height.
+   * strip, any group with tabs shows it unless the arrangement hides it (`stripHidden`); the group is laid out again at once, so its content gets the strip's height.
    */
   const syncStrips = () => {
     for (const g of api.groups) {
-      const hide = g.panels.length === 0 && inGrid(g);
+      const hide = (g.panels.length === 0 && inGrid(g)) || stripHidden(g);
       if (g.header.hidden === hide) continue;
       g.header.hidden = hide;
       g.relayout();

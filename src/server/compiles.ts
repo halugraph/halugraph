@@ -7,6 +7,9 @@
  * and `compile.json` (the CompileRecord). The agent builds into
  * `agents/compiles/build/<id>/`; on success the server replaces `build/latest/` with a copy.
  *
+ * *(maps, spec §3.2)* Maps (`kind: map`: ideas, questions, decisions) are left out of the snapshot's `graphs/`, so they
+ * never reach a compile; a request to compile one is a 400, whoever asks.
+ *
  * State machine (409 for anything not listed; unknown ids → 404):
  *   queued  --start / progress-->  running
  *   queued | running  --done-->  succeeded | failed      (succeeded requires build/<id>/index.html → else 400)
@@ -74,6 +77,8 @@ import path from 'node:path';
 import { isAssetPath } from '../shared/attachments';
 import { ASSETS_DIR, type CompilePaths, type CompileRecord, type CompileState, type Diagnostic, type DiagnosticInput, type ProjectContext } from '../shared/types';
 import { hasAppNode } from '../shared/graphQuery';
+import { isMap } from '../shared/maps';
+import { parseGraphYaml } from '../shared/yaml';
 import { getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
 import { Mutex, atomicWrite, copyDir, isTempFile, renameRetrying, rmrf } from './fsutil';
@@ -90,6 +95,8 @@ export const SEED_COPY_FAILED = 'seed-copy-failed';
 export const EXTERNAL_LOAD = 'external-load';
 const RECORD_FILE = 'compile.json';
 /** Prefix of a deleted compile's folders while they are being removed (cleaned up by load()). */
+/** *(maps)* The line that makes a file a map, also where the YAML around it is damaged. */
+const MAP_LINE = /^\uFEFF?(["']?)kind\1\s*:\s*["']?map\b/im;
 const TRASH_PREFIX = '.deleted-';
 /** Abort reasons of a seed copy. */
 const CANCELLED = 'cancelled';
@@ -1299,6 +1306,7 @@ export class CompileManager extends EventEmitter {
         name = typeof graph === 'string' && graph.trim() !== '' ? graph : await this.mainGraph();
         assertEntityName('graph', name);
         if (!entityFile(this.root, 'graph', name).exists) throw await this.store.unknownGraph(name, 400);
+        await this.assertNotMap(name);
         if (opts.requireApp) await this.assertAppGraph(name);
         previous = this.previousFor(name)?.id;
         seed = previous !== undefined && !this.closed && isRealDir(this.abs(compilePaths(previous).app)) ? previous : undefined;
@@ -1307,7 +1315,7 @@ export class CompileManager extends EventEmitter {
         id = await this.allocate(now);
         try {
           const input = this.abs(compilePaths(id).input);
-          await this.snapshotFiles(input);
+          await this.snapshotFiles(input, name);
           ({ files: held, counts: attachments } = await this.closureAssets(input, name));
           release = this.store.holdAssets(held, id);
         } catch (err) {
@@ -1751,10 +1759,10 @@ export class CompileManager extends EventEmitter {
   }
 
   /**
-   * Copy `.hlg`, `graphs/`, `nodes/` (without dotfiles / temp files) into `input`, then the attachment
-   * files referenced by `graph` and the graphs it calls (read from the copied graphs) into `input/assets/`.
+   * Copy `.hlg`, `graphs/` (without the maps), `nodes/` (both without dotfiles / temp files) into `input`. The
+   * attachments follow in copyAssets.
    */
-  private async snapshotFiles(input: string): Promise<void> {
+  private async snapshotFiles(input: string, graph: string): Promise<void> {
     await fsp.mkdir(input, { recursive: true });
     const skipNoise = (rel: string) => !rel.split('/').some((s) => s.startsWith('.') || isTempFile(s));
     const hlg = path.join(this.root, HLG_FILE);
@@ -1763,6 +1771,37 @@ export class CompileManager extends EventEmitter {
       const src = path.join(this.root, dir);
       if (fs.existsSync(src)) await copyDir(src, path.join(input, dir), { filter: skipNoise });
       else await fsp.mkdir(path.join(input, dir), { recursive: true });
+    }
+    await this.dropMaps(input, graph);
+  }
+
+  /**
+   * *(maps)* Remove the map files from the copied graphs in `input`, and the folders that held nothing else: a snapshot of
+   * a project with maps equals one without, so the agent's diff of two snapshots never shows a map. A file too damaged to
+   * tell counts as a map when a line of it says so, unless `graph` needs it.
+   */
+  private async dropMaps(input: string, graph: string): Promise<void> {
+    const top = path.join(input, GRAPHS_DIR);
+    const maps: string[] = [];
+    const unclear: string[] = [];
+    for (const entry of await fsp.readdir(top, { withFileTypes: true, recursive: true })) {
+      if (!entry.isFile() || !/\.ya?ml$/i.test(entry.name)) continue;
+      const file = path.join(entry.parentPath, entry.name);
+      const text = await fsp.readFile(file, 'utf8');
+      // (cheap first: nearly every graph is without the word)
+      if (!/kind/i.test(text)) continue;
+      const { value, diagnostics } = parseGraphYaml(text);
+      if (isMap(value)) maps.push(file);
+      else if (MAP_LINE.test(text) && diagnostics.some((d) => d.severity === 'error')) unclear.push(file);
+    }
+    if (unclear.length > 0) {
+      const { ctx } = await new ProjectStore(input).loadContext();
+      const needed = new Set([...graphClosure(ctx, graph)].filter((name) => Object.hasOwn(ctx.graphs, name)).map((name) => entityFile(input, 'graph', name).abs));
+      maps.push(...unclear.filter((file) => !needed.has(file)));
+    }
+    for (const file of maps) {
+      await fsp.rm(file);
+      for (let dir = path.dirname(file); dir !== top && (await fsp.readdir(dir)).length === 0; dir = path.dirname(dir)) await fsp.rmdir(dir);
     }
   }
 
@@ -1801,6 +1840,12 @@ export class CompileManager extends EventEmitter {
       await fsp.copyFile(src, dst, fs.constants.COPYFILE_FICLONE);
       await fsp.utimes(dst, st.atimeMs / 1000, st.mtimeMs / 1000);
     }
+  }
+
+  /** *(maps)* 400 when graph `name` is a map, whoever asks. */
+  private async assertNotMap(name: string): Promise<void> {
+    if (!isMap((await this.store.readGraph(name))?.graph)) return;
+    throw new StoreError(400, `"${name}" is a map; maps are never compiled`, 'Compile a graph with an App node: leave out the graph to compile the main graph.');
   }
 
   /**

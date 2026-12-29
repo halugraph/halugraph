@@ -11,6 +11,7 @@
 import { Draft, isPortIndex, portsOf, sameEndpoint, type Endpoint } from './graphDraft';
 import { connect, graphInterface, moveConnections, reconnectEdge } from './graph';
 import { getEdges } from './graphQuery';
+import { isMapNode, nodeTypeIn } from './maps';
 import {
   COMMENT_TYPE,
   GRAPH_INPUT_TYPE,
@@ -34,9 +35,12 @@ export type DeclaredPorts = Pick<NodeTypeDef, 'inputs' | 'outputs'>;
 /** Node types without a `+` handle; their ports are never custom. */
 export const CUSTOM_PORT_FREE_TYPES: readonly string[] = [COMMENT_TYPE, GRAPH_INPUT_TYPE, GRAPH_OUTPUT_TYPE];
 
-/** True when instances of `type` can get custom ports (every type except comment / graph-input / graph-output). */
-export function acceptsCustomPorts(type: string): boolean {
-  return !CUSTOM_PORT_FREE_TYPES.includes(type);
+/**
+ * True when instances of `type` can get custom ports (every type except comment / graph-input / graph-output, and
+ * *(maps)* the ideas of the map `graph`).
+ */
+export function acceptsCustomPorts(type: string, graph?: Pick<GraphDoc, 'kind'>): boolean {
+  return !CUSTOM_PORT_FREE_TYPES.includes(type) && !isMapNode(graph, { type });
 }
 
 function specsOf(def: DeclaredPorts | null | undefined, side: Side): PortSpec[] {
@@ -71,14 +75,14 @@ export function isCustomPort(node: GraphNode, side: Side, index: number, def: De
 /**
  * The ports `node`'s type declares in this project: a subgraph node declares its target graph's
  * interface (so mirrored ports are defined); other nodes their node type's defaults. Undefined for an
- * unknown type.
+ * unknown type. `graph`: the graph the node is in (an idea's ports are declared in a map only).
  */
-export function declaredPorts(node: GraphNode, ctx: Pick<ProjectContext, 'graphs' | 'nodeTypes'>): DeclaredPorts | undefined {
+export function declaredPorts(node: GraphNode, ctx: Pick<ProjectContext, 'graphs' | 'nodeTypes'>, graph?: Pick<GraphDoc, 'kind'>): DeclaredPorts | undefined {
   if (node.type === SUBGRAPH_TYPE && node.graph) {
     const target = getOwn(ctx.graphs, node.graph);
     if (target) return graphInterface(target);
   }
-  return getOwn(ctx.nodeTypes, node.type);
+  return nodeTypeIn(graph, node.type, ctx.nodeTypes);
 }
 
 const INDEX_LIKE = /^#(\d+)$/;

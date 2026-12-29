@@ -1,20 +1,21 @@
 /**
  * Source view of a graph (spec §7.3): the YAML file (serializeGraphYaml of the in-memory doc) in a
  * theme-matched CodeMirror editor. Edits are applied on Ctrl/Cmd+Enter, blur, or right before a
- * Save / Compile (store beforeSave flush) when they parse without errors (one undo step); parse problems are listed in a bar with their line numbers. While
- * the text has unapplied edits, changes to the graph from elsewhere do not overwrite it (a note offers
- * to reload).
+ * Save / Compile (store beforeSave flush) when they parse without errors (one undo step); parse problems are listed in a bar
+ * with their line numbers. Unapplied text is a draft (`sourceDrafts.ts`): changes to the graph from elsewhere do not
+ * overwrite it, applying it merges them, and it is still there when the view was hidden meanwhile.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Typography } from '@mui/material';
 import { alpha, useTheme, type Theme } from '@mui/material/styles';
 import ErrorOutlined from '@mui/icons-material/ErrorOutlined';
 import WarningAmberOutlined from '@mui/icons-material/WarningAmberOutlined';
-import CodeMirror, { EditorView, Prec, keymap, type Extension, type ReactCodeMirrorRef } from '@uiw/react-codemirror';
+import CodeMirror, { EditorView, Prec, keymap, type Extension, type ReactCodeMirrorRef, type ViewUpdate } from '@uiw/react-codemirror';
 import { yaml } from '@codemirror/lang-yaml';
 import { syntaxHighlighting } from '@codemirror/language';
 import { highlightStyle } from '../nodetype/codemirror';
 import { parseSource, serializeGraphYaml, type Diagnostic } from './sourceModel';
+import { applyDraft, setDraft, takeDraft, useSourceDrafts } from './sourceDrafts';
 import { useStore } from '../../state/store';
 import { useBeforeSave } from '../../state/useBeforeSave';
 import { monoFont } from '../../theme';
@@ -62,44 +63,38 @@ export function SourceView({ graph }: SourceViewProps) {
   const doc = useStore((s) => s.graphs[graph]?.doc);
   const docDirty = useStore((s) => s.graphs[graph]?.dirty ?? false);
   const serialized = useMemo(() => (doc ? serializeGraphYaml(doc) : ''), [doc]);
-  const [text, setText] = useState(serialized);
-  /** The serialization `text` was based on (to tell local edits from external changes). */
-  const baseRef = useRef(serialized);
-  const [problems, setProblems] = useState<Diagnostic[]>([]);
+  const draft = useSourceDrafts((s) => s.drafts.get(graph));
+  const text = draft?.text ?? serialized;
+  const [problems, setProblems] = useState<Diagnostic[]>(() => (draft ? parseSource(draft.text, graph).diagnostics : []));
   const [applied, setApplied] = useState(false);
   const cmRef = useRef<ReactCodeMirrorRef>(null);
-  const dirtyText = text !== baseRef.current;
-  const staleBase = serialized !== baseRef.current;
+  const staleBase = draft !== undefined && serialized !== draft.base;
 
-  // Follow the graph while the text has no local edits.
+  // problems belong to the text on screen: gone when that follows the graph again
+  const lastSerialized = useRef(serialized);
   useEffect(() => {
-    if (text === baseRef.current && serialized !== baseRef.current) {
-      baseRef.current = serialized;
-      setText(serialized);
-      setProblems([]);
-    }
-  }, [serialized, text]);
+    if (lastSerialized.current !== serialized && !draft && !applied) setProblems([]);
+    lastSerialized.current = serialized;
+  }, [serialized, draft, applied]);
 
-  const textRef = useRef(text);
-  textRef.current = text;
+  const onChange = useCallback(
+    (value: string, update: ViewUpdate) => {
+      // the text before this change, not the graph's: while somebody types, the editor takes a new text with a delay
+      const base = useSourceDrafts.getState().drafts.get(graph)?.base ?? update.startState.doc.toString();
+      setDraft(graph, value === base ? null : { text: value, base, clash: false });
+    },
+    [graph],
+  );
 
-  const apply = useCallback((): boolean => {
-    const current = textRef.current;
-    if (current === baseRef.current) return true;
-    const { doc: next, diagnostics } = parseSource(current, graph);
-    setProblems(diagnostics);
-    if (!next) return false;
-    useStore.getState().updateGraph(graph, () => next);
-    const now = useStore.getState().graphs[graph]?.doc;
-    const reserialized = now ? serializeGraphYaml(now) : current;
-    baseRef.current = reserialized;
-    setText(reserialized);
-    setApplied(true);
-    return true;
+  const apply = useCallback(() => {
+    if (!useSourceDrafts.getState().drafts.has(graph)) return;
+    const result = applyDraft(graph);
+    setProblems(result.diagnostics);
+    if (result.applied) setApplied(true);
   }, [graph]);
 
   // Save / Compile (Ctrl+S works while typing here) apply the edited text first.
-  useBeforeSave(() => void apply(), dirtyText);
+  useBeforeSave(apply, draft !== undefined);
 
   useEffect(() => {
     if (!applied) return;
@@ -107,9 +102,8 @@ export function SourceView({ graph }: SourceViewProps) {
     return () => clearTimeout(t);
   }, [applied]);
 
-  const reload = () => {
-    baseRef.current = serialized;
-    setText(serialized);
+  const discard = () => {
+    setDraft(graph, null);
     setProblems([]);
   };
 
@@ -151,23 +145,28 @@ export function SourceView({ graph }: SourceViewProps) {
           bgcolor: t.palette.hlg.sidebar,
         })}
       >
-        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
-          {applied ? 'Applied ✓' : dirtyText ? 'Edited — Ctrl+Enter or click outside to apply' : `graphs/${graph}.yml${docDirty ? ' · includes unsaved changes' : ''}`}
+        <Typography variant="caption" noWrap sx={{ color: 'text.secondary', minWidth: 0, ...(draft?.clash ? { display: 'none' } : {}) }}>
+          {applied ? 'Applied ✓' : draft ? 'Edited — Ctrl+Enter or click outside to apply' : `graphs/${graph}.yml${docDirty ? ' · includes unsaved changes' : ''}`}
         </Typography>
         <Box sx={{ flex: 1 }} />
-        {dirtyText && staleBase && (
+        {staleBase && !draft.clash && (
           <Typography variant="caption" sx={{ color: 'warning.main' }}>
             The graph changed meanwhile.
           </Typography>
         )}
-        {dirtyText && (
-          <Button size="small" onClick={reload} sx={{ height: 22 }}>
+        {draft?.clash && (
+          <Typography role="alert" variant="caption" noWrap sx={{ color: 'warning.main', minWidth: 0 }}>
+            Not applied: the graph changed in the same places.
+          </Typography>
+        )}
+        {draft && (
+          <Button size="small" onClick={discard} sx={{ height: 22, flexShrink: 0 }}>
             Discard edits
           </Button>
         )}
-        {dirtyText && (
-          <Button size="small" variant="contained" onClick={() => apply()} sx={{ height: 22 }}>
-            Apply
+        {draft && (
+          <Button size="small" variant="contained" onClick={() => (draft.clash ? takeDraft(graph) : apply())} sx={{ height: 22, flexShrink: 0 }}>
+            {draft.clash ? 'Use my text' : 'Apply'}
           </Button>
         )}
       </Box>
@@ -178,7 +177,7 @@ export function SourceView({ graph }: SourceViewProps) {
           height="100%"
           theme="none"
           extensions={extensions}
-          onChange={(v) => setText(v)}
+          onChange={onChange}
           basicSetup={{ highlightActiveLine: true, foldGutter: true, autocompletion: false }}
           aria-label={`YAML source of graph ${graph}`}
         />

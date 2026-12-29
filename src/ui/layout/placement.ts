@@ -5,6 +5,7 @@
 import type { AddPanelOptions, DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-react';
 import { bottomPanelKind, findBottomArea } from './bottomArea';
 import { findMainAreaGroup } from './mainArea';
+import { ONE_PART_BELOW, arrangementOf, useView } from '../state/view';
 import {
   PANEL_IDS,
   PANEL_META,
@@ -55,7 +56,27 @@ export function defaultBottomHeight(workbenchHeight: number): number {
   return Math.max(BOTTOM_HEIGHT.floor, Math.min(preferred, Math.floor(h * BOTTOM_HEIGHT.maxShare)));
 }
 
+/** Below this workbench width (px) the simple view puts its part above the conversation: beside it neither is usable. */
+export const STACKED_BELOW = 640;
+/** The share of the height a part gets above the conversation. */
+const STACKED_SHARE = 0.55;
+/** The share of the conversation's height a terminal below it gets in the simple view. */
+const SIMPLE_TERMINAL_SHARE = 0.4;
+
+const clamp = (min: number, value: number, max: number) => Math.min(max, Math.max(min, Math.round(value)));
+
+/** The workbench's width (px): it spans the window, and dockview hears of a resize later than the window. */
+export const dockWidth = (): number => window.innerWidth;
+/** Simple view: the conversation's width (px) beside one part. */
+export const simpleChatWidth = (width: number): number => clamp(320, width * 0.32, 480);
+/** Simple view: the width (px) of the Inspector and the Preview beside the graph. */
+export const simpleRightWidth = (width: number): number => clamp(320, width * 0.3, 520);
+
 type Position = NonNullable<AddPanelOptions['position']>;
+interface Placement {
+  position?: Position;
+  size?: { initialWidth?: number; initialHeight?: number };
+}
 
 /** Identity part of AddPanelOptions (position/size are added by the callers). */
 export interface PanelBaseOptions {
@@ -118,12 +139,15 @@ export function terminalPlaceholderOptions(): PanelBaseOptions {
 
 /**
  * *(M5)* Where a new terminal tab goes: next to the most recently added terminal tab (any group it was
- * dragged to), else into the bottom zone (with Problems, Compiles …; a new bottom row when none is open).
+ * dragged to), else into the bottom zone (with Problems, Compiles …; a new bottom row when none is open); in the
+ * simple view below the conversation.
  */
-export function terminalPosition(api: DockviewApi): { position?: Position; size?: { initialWidth?: number; initialHeight?: number } } {
+export function terminalPosition(api: DockviewApi): Placement {
   const terminals = api.panels.filter((p) => isTerminalPanelId(p.id));
   const ref = terminals[terminals.length - 1];
   if (ref) return { position: { referencePanel: ref.id, direction: 'within' } };
+  const chat = arrangementOf(useView.getState()) === 'simple' ? api.getPanel('agent') : undefined;
+  if (chat) return { position: { referencePanel: chat.id, direction: 'below' }, size: { initialHeight: Math.max(BOTTOM_HEIGHT.floor, Math.round(chat.group.height * SIMPLE_TERMINAL_SHARE)) } };
   return zonePosition(api, 'bottom');
 }
 
@@ -258,8 +282,41 @@ function editorFallbackPosition(api: DockviewApi): Position | undefined {
   return undefined;
 }
 
-/** Position for (re-)adding a panel of `zone`. */
-export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: string | null, id?: PanelId): { position?: Position; size?: { initialWidth?: number; initialHeight?: number } } {
+/**
+ * Where the simple view puts an editor (no editor group yet), the Inspector and the Preview: conversation | graph |
+ * Inspector over Preview, each a column at the window's right edge, so a terminal below the conversation stays there.
+ * With one part at a time the Inspector is under the graph; in a very narrow window the part is above the conversation.
+ * Null: as in the full editor.
+ */
+function simplePosition(api: DockviewApi, zone: Zone, editors: DockviewGroupPanel | undefined, id?: PanelId): Placement | null {
+  const width = dockWidth();
+  const above: Placement | null =
+    width < STACKED_BELOW && api.getPanel('agent') ? { position: { referencePanel: 'agent', direction: 'above' }, size: { initialHeight: Math.round(api.height * STACKED_SHARE) } } : null;
+  const edge: Placement = { position: { direction: 'right' }, size: { initialWidth: width - simpleChatWidth(width) } };
+  const preview = api.getPanel('preview');
+  if (zone === 'center' && !editors) return above ?? (preview ? { position: { referencePanel: preview.id, direction: 'left' } } : edge);
+  if (id === 'inspector') {
+    if (preview) return { position: { referencePanel: preview.id, direction: 'above' } };
+    if (!editors) return above ?? edge;
+    if (width < ONE_PART_BELOW) return { position: { referenceGroup: editors, direction: 'below' }, size: { initialHeight: Math.round(editors.height * SIMPLE_TERMINAL_SHARE) } };
+    return { position: { referenceGroup: editors, direction: 'right' }, size: { initialWidth: ZONE_SIZES.right } };
+  }
+  if (id === 'preview') {
+    if (above) return above;
+    const inspector = api.getPanel('inspector');
+    return inspector && editors ? { position: { referencePanel: inspector.id, direction: 'below' } } : edge;
+  }
+  return null;
+}
+
+/** Position for (re-)adding a panel of `zone`, in the arrangement of now (`state/view.ts`). */
+export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: string | null, id?: PanelId): Placement {
+  const arrangement = arrangementOf(useView.getState());
+  if (arrangement === 'phone') return api.groups[0] ? { position: { referenceGroup: api.groups[0], direction: 'within' } } : {};
+  if (arrangement === 'simple') {
+    const simple = simplePosition(api, zone, findEditorGroup(api, preferredGroupId), id);
+    if (simple) return simple;
+  }
   if (zone === 'center') {
     // the group editors open in (the last focused one, the empty main area its placeholder made preferred …) comes
     // before wherever the Welcome page sits

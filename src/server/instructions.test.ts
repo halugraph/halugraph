@@ -1605,6 +1605,86 @@ describe('(background tasks) the texts of spec §6.6, in both dialects', () => {
   });
 });
 
+describe("(chat first) view: 'chat' in the message text (spec §6.2)", () => {
+  const DIALECTS = ['cli', 'mcp'] as const;
+  const PARAGRAPH =
+    "The user wrote this in halugraph's simple view: they see the conversation and, once there is one, the app. They do not see the graph. Say what you did in plain words, without node ids or file names, and do not send them to panels.";
+  const GRAPH_CHANGES = ' Saying what to make, or what to change in the app, asks for the graph changes that needs.';
+  const FEW_QUESTIONS = ' Before the first build ask at most three questions, one at a time, unless they want to plan with you; decide the rest yourself and say what you chose.';
+  const TODAY_WHEN =
+    'Request one only if the message asks for a compile or a build of the app — "…and compile", "build it", "F5", "run it so I can try it", in any language (not "build me a node", which means make one). Asking for a change is not asking for a compile; when in doubt, don\'t, and say they can press Compile (F5).';
+  const CHAT_WHEN =
+    'In the simple view a message that says what to make, or what to change in the app, asks for a build: request one when the graph is ready. Do not request one for a question, while you still plan with the user, or when they say not yet. For this message that replaces "only when asked" in AGENTS.md; if the user wrote there that you never request compiles, that holds.';
+  const CONTEXTS = [{}, { tasks: true }, { manualKnowsRequests: false }, { clientCanRequest: false }, { clientCanRequest: false, manualKnowsRequests: false }];
+
+  it('adds the paragraph, ends steps 2 and 3 with a sentence, says when to build in step 4; every other word stays', () => {
+    for (const dialect of DIALECTS) {
+      for (const facts of CONTEXTS) {
+        const ctx = { dialect, ...facts };
+        const label = JSON.stringify(ctx);
+        const plain = messageInstructions({ text: 'a metronome ✨\nwith a big button' }, ctx).split('\n');
+        const chat = messageInstructions({ text: 'a metronome ✨\nwith a big button', view: 'chat' }, ctx).split('\n');
+        const at = plain.indexOf('Do what it asks (AGENTS.md §5):');
+        const oldClient = dialect === 'cli' && 'clientCanRequest' in facts;
+        const expected = plain.map((l) => {
+          if (l.startsWith('2. ')) return l + GRAPH_CHANGES;
+          if (l.startsWith('3. ')) return l + FEW_QUESTIONS;
+          if (l.startsWith('4. ')) {
+            const [from, to] = oldClient ? ['press Compile (F5)', 'press Compile at the top of the window'] : [TODAY_WHEN, CHAT_WHEN];
+            expect(l, label).toContain(from);
+            return l.replace(from, () => to);
+          }
+          return l;
+        });
+        expected.splice(at, 0, PARAGRAPH);
+        expect(chat, label).toEqual(expected);
+      }
+    }
+  });
+
+  it('a message halugraph generated keeps its text whatever its view says: the user wrote nothing', () => {
+    for (const dialect of DIALECTS) {
+      for (const origin of ['problems', 'review'] as const) {
+        expect(messageInstructions({ text: 'Fix these', origin, view: 'chat' }, { dialect })).toBe(messageInstructions({ text: 'Fix these', origin }, { dialect }));
+      }
+    }
+  });
+
+  it('the spec has the sentences word for word; the mcp text never names the client', () => {
+    const spec = fs.readFileSync(path.join(__dirname, '../../docs/spec.md'), 'utf8').replace(/\s+/g, ' ');
+    for (const text of [PARAGRAPH, GRAPH_CHANGES.trim(), FEW_QUESTIONS.trim(), CHAT_WHEN]) expect(spec).toContain(text);
+    expect(messageInstructions({ text: 'x', view: 'chat' }, { dialect: 'mcp', tasks: true })).not.toContain(CLIENT);
+  });
+
+  it('without a view every message text is byte for byte what it was (digests taken before)', () => {
+    const text = 'louder ✨\nplease, and compile';
+    const context = { graph: 'main', nodes: ['a'], nodeType: 'audio/dac' };
+    const files = { graph: 'graphs/main.yml', nodeType: 'nodes/audio/dac.yaml' };
+    const texts: Record<string, string> = {};
+    for (const dialect of DIALECTS) {
+      texts[`${dialect} typed`] = messageInstructions({ text }, { dialect });
+      texts[`${dialect} typed, tasks`] = messageInstructions({ text, context }, { dialect, files, tasks: true });
+      texts[`${dialect} old manual`] = messageInstructions({ text }, { dialect, manualKnowsRequests: false });
+      texts[`${dialect} old client`] = messageInstructions({ text }, { dialect, clientCanRequest: false });
+      for (const origin of ['problems', 'review'] as const) texts[`${dialect} ${origin}`] = messageInstructions({ text, origin }, { dialect, tasks: true });
+    }
+    expect(Object.fromEntries(Object.entries(texts).map(([k, t]) => [k, sha256(t)]))).toEqual({
+      'cli typed': 'cc35e1594c3b3ea18958e4e8d3b02d509fe1a0af45745ffa02c623689fda2b53',
+      'cli typed, tasks': '54f8e79e6473b8f6b77ea2753a60a39546b45ae60af30e90955fa993bfbed3dd',
+      'cli old manual': 'b22ae637a2b72cc30b1a09bc3615fbbc0ffac0ae860341ffc8a3a5e1972157cc',
+      'cli old client': '62c1a8cb6ecbab1d194196256bba2d63929f2a5674d5803f8870e2877e88bb52',
+      'cli problems': 'e2775e025915a1eda30ad3148c92b6bfa7255fcf2ff03703fbd0692c2940fd41',
+      'cli review': '31fad3e88f20351b8713464820e03942d2dffbab5ffe44ac3d84270bbc5c62c6',
+      'mcp typed': 'df109ee28e980c18586b342891fb33a899ceaf6050b817d559ee59ce5d39802f',
+      'mcp typed, tasks': 'b30071c7cac9c0db38ecb4c88328b67cfa9b1fb8ca8027e1e17395711c64a456',
+      'mcp old manual': '397fa4f2e65e5a9bff10fdedd94a65e4ed211f588ca010678dcaeea56096f418',
+      'mcp old client': 'df109ee28e980c18586b342891fb33a899ceaf6050b817d559ee59ce5d39802f',
+      'mcp problems': 'ebf7dea8a6fa7928203c689e2ebfb100056ac119faf0088ab534101946acfd38',
+      'mcp review': 'e0268cd8c6e77b0683256e60c840a2a4c0591efd5ef81294d370189b60ab35ce',
+    });
+  });
+});
+
 describe('(tracked prompts, spec §6.7) the texts about the stored conversation', () => {
   it('are the sentences of the spec, word for word', () => {
     const spec = fs.readFileSync(path.join(__dirname, '../../docs/spec.md'), 'utf8').replace(/\n> ?|\s+/g, ' ');

@@ -109,6 +109,12 @@
   "AGENTS.md": {
    "folded": [
     {
+     "id": "0194bdda558e0b2f5bf4690420fcfd3beaa689f5",
+     "lines": [
+      "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
+     ]
+    },
+    {
      "id": "16a99712b86c19b0e64dcc532d62ca2a72c0e50a",
      "lines": [
       "**Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}"
@@ -238,7 +244,8 @@
   },
   "process/review.md": {
    "ids": [
-    "8b9aa0746af0aefbc96083a6ee14e6e89efa0ed5"
+    "8b9aa0746af0aefbc96083a6ee14e6e89efa0ed5",
+    "99fa51b04b25be553761828613126b0576ede42c"
    ]
   },
   "process/templates/vite-app/README.md": {
@@ -353,6 +360,7 @@
     "86c9dc9fbc41d6ad6ff4fa923ffa6ebbbdddd6df",
     "8db38b86377336d72dfee1e0b40da967c21e84df",
     "9bb631c431d701932cd0bff9113cfef206d8a241",
+    "9be37acbdf622187c1615130795cd0731a29e1ce",
     "c112f79575bcc4546bb51b92f28831e38a22a70d",
     "f8b0e41a55f6fae214f88206cd8d9d8f7c617fa0"
    ]
@@ -365,6 +373,7 @@
     "6f42483ca64e79eb468895c7ff6833f5a6870876",
     "80527cbc24d16acc0c8abf325a6869c149f7a09f",
     "bda25acb726188d685e3c30921bf3ec5d00c916f",
+    "e7d3d6636f03e05b84b64daad46f0896b2f0553f",
     "f165b39682a9dfc2e1b8473255a6427cc1677bd3"
    ]
   },

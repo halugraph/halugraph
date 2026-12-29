@@ -113,6 +113,30 @@ Fields of a node:
 
 Unknown keys — yours, or an agent's note like `type: number` on a port — are kept as they are.
 
+A graph whose first line is `kind: map` is a [map](concepts.md#maps). Its `idea` nodes have two fields of their own:
+
+```yaml
+kind: map
+description: What we want and what we decided
+nodes:
+  - id: warm-echo
+    type: idea
+    action: The echo should sound like tape, because the synth is already clean.
+    position: { x: 40, y: 40 }
+    status: decision           # idea (or no status), question, decision
+    became:                    # what it turned into: graph#node, or a graph
+      - main#echo
+    inputs:
+      - name: from
+        connection: ""
+    outputs:
+      - name: to
+        connection: ""
+```
+
+In a graph without `kind: map`, `status` and `became` are unknown keys like any other, and `idea` is an ordinary node
+type name.
+
 A node may list ports its node type does not declare — **custom ports**, added with the **+** on the
 canvas. They are ordinary port entries; give them a `description`, it is what the AI implements them
 from:
@@ -249,9 +273,11 @@ outputs:
 * Clean documents reload silently when the file changes on disk — also when a program deletes the
   file and writes it again. An open tab of a file deleted on disk stays open and shows the document
   again when the file comes back.
-* If you have **unsaved** changes in the same document, halugraph asks: **Reload** (take the file's
-  version) or **Keep mine** (your version is written on the next save — Save then asks once more
-  before overwriting).
+* If you have **unsaved** changes in the same graph, halugraph merges the file's change into them when they do
+  not touch the same thing. Otherwise, and for node types, it asks: **Reload** (take the file's version) or
+  **Keep mine** (your version is written on the next save).
+* If you deleted or renamed a document whose file then changed, it asks: **Delete anyway** or **Keep it**.
+* A save never replaces a newer file without asking, also when the editor had not noticed the change yet.
 * A file that is not valid YAML is shown with its errors (line and column) in the Problems panel; the
   rest of the project keeps working. In the graph editor's **Source** view and the node type editor's
   **YAML** tab you get the same checks while you type.

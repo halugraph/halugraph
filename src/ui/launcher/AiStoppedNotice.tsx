@@ -3,7 +3,7 @@
  * not retry (a budget used up, Google's daily limit, …) and OpenCode stopped — while its MCP pipe keeps the agent
  * "connected", so nothing else in the editor would say so.
  *
- * - The watch (`useAiStoppedWatch`, mounted once — layout/StatusBar.tsx): while a terminal runs OpenCode with halugraph
+ * - The watch (`useAiStoppedWatch`, mounted once — App.tsx): while a terminal runs OpenCode with halugraph
  *   AI, `me` is asked every minute (cloud/usage.ts `startAiMePolling`); when `me.ai.problem` appears, or a
  *   `me.ai.lastError` newer than that terminal's start and than the last dismissal (model.ts `aiStoppedOf`), a warning
  *   toast says so once (its id is the notice's key) with **Open terminal**, **Cancel compile** (while a compile is queued

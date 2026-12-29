@@ -130,6 +130,7 @@ function Menus() {
               anchors.current[m.id] = el;
             }}
             color="inherit"
+            data-menu={m.id}
             aria-haspopup="menu"
             aria-expanded={open === m.id}
             onKeyDown={(e) => onButtonKey(e, idx)}
@@ -178,7 +179,7 @@ function Menus() {
   );
 }
 
-function SaveButton() {
+export function SaveButton() {
   const dirty = useStore((s) => s.isDirty());
   const saving = useStore((s) => s.saving);
   return (
@@ -203,7 +204,7 @@ function SaveButton() {
   );
 }
 
-function CompileButton() {
+export function CompileButton() {
   const state = useStore((s) => currentCompile(s.server)?.state ?? null);
   const label = state === 'queued' ? 'Queued…' : state === 'running' ? 'Compiling…' : 'Compile';
   return (

@@ -18,7 +18,7 @@ property testing, review checklist) next.
 
 | file | what |
 |---|---|
-| `types.ts` | the data model contract (GraphDoc, GraphNode, Port, NodeTypeDef, Diagnostic, …); *(installers, spec §14.7)* `InstallInfo` (`ProjectInfo.install`); *(M5, spec §11)* `TerminalAvailability` (`ProjectInfo.terminal`), `TerminalShellKind`, `AgentCli`, `TerminalInfo` (`ServerState.terminals`), `AgentCliInfo`; *(M6, spec §6.5)* `AgentPresence.transport` (`'cli'` / `'mcp'`: how the agent talks to halugraph — absent until its first hello / wait, and from an older server) |
+| `types.ts` | the data model contract (GraphDoc, GraphNode, Port, NodeTypeDef, Diagnostic, …); *(installers, spec §14.7)* `InstallInfo` (`ProjectInfo.install`); *(M5, spec §11)* `TerminalAvailability` (`ProjectInfo.terminal`), `TerminalShellKind`, `AgentCli`, `TerminalInfo` (`ServerState.terminals`), `AgentCliInfo`; *(M6, spec §6.5)* `AgentPresence.transport` (`'cli'` / `'mcp'`: how the agent talks to halugraph — absent until its first hello / wait, and from an older server); *(chat first)* `MessageView`; *(graphs by default)* the graph operations `GraphEditOp`, `NewNode`, `NodePatch` and the change record `GraphChange`, types only so far |
 | `api.ts` | HTTP / WebSocket contract (request/response types); *(installers, spec §14)* `DependencyRow` / `DependencyReport` (`GET /api/dependencies`, `halugraph check --json`) and the start page's `Start*` types; *(M5)* the terminal routes (`TerminalListResponse`, `TerminalCreateRequest` / `Response`, `TerminalDeleteResponse`, `AgentsAvailableResponse`, `AgentLaunchRequest` / `Response`), the `/ws/terminal/<id>` control frames (`TerminalControlMessage`) and the token's names (`TERMINAL_TOKEN_META`, `TERMINAL_TOKEN_HEADER`); *(M6, spec §6.5)* the MCP wire constants — `MCP_PATH` (`/mcp`), `MCP_UPGRADE_PROTOCOL` (`halugraph-mcp`, the relay's `Upgrade`), `MCP_RELAY_HEADER`, `MCP_ENV_HEADER` (the relay's view of `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` / `HALUGRAPH_MCP_TOOL_TIMEOUT_SEC`, JSON), `MCP_PROTOCOL_VERSIONS` (newest first). The seeded relay (`templates/project/tools/cmd/halugraph-mcp.mjs`) cannot import them and repeats the values; `templates/mcp-relay.test.ts` keeps both in step |
 | `names.ts` | name rules: graph / node-type names, node ids, id suggestions, categories; *(M4)* names Windows cannot store (`WINDOWS_RESERVED_NAMES`, `nonPortableNameProblem`) |
 | `links.ts` | link strings `node.port` / `node.#index`: parse, format, resolve |
@@ -27,7 +27,8 @@ property testing, review checklist) next.
 | `yamlRead.ts`, `yamlWrite.ts` | internal: tolerant AST reading, deterministic output styles |
 | `fields.ts` | internal: known field names per format, in serialization order |
 | `graph.ts` | immutable graph operations (public entry point; re-exports the three below) |
-| `graphQuery.ts` | read-only queries: `findNode`, `getEdges`, `canConnect`, `graphInterface` |
+| `maps.ts` | maps, spec §3.2: `isMap`, `isMapNode` (the one test for an idea), the built-in `IDEA_DEF`, `nodeTypeIn` (the definition of a type **in a graph**; use it instead of `nodeTypes[type]` wherever a node of a graph is meant), what fits (`typeFits`, `callFits`), `became` links and their renames. Internal: `settleMapKind` / `settleMapNode`, which lift the map fields out of `extra` for the reader and `coerce.ts` |
+| `graphQuery.ts` | read-only queries: `findNode`, `getEdges`, `canConnect`, `graphInterface`, `nodeInterface` (without a map's fixed ports) |
 | `graphClipboard.ts` | `copyNodes`, `pasteNodes`, `isClipboardData` |
 | `graphExtract.ts` | `extractSubgraph` |
 | `customPorts.ts` | custom (per-instance) ports, spec §7.3: `isCustomPort`, names / descriptions for new ports, the `+` handle ops |
@@ -37,6 +38,7 @@ property testing, review checklist) next.
 | `subgraphs.ts` | internal: project call graph (reachability, users, cycles, dependencies) |
 | `validate.ts` | validator → `Diagnostic[]` |
 | `resolve.ts` | resolved graphs for the agent |
+| `graphMerge.ts` | *(safe saves, spec §7.2)* `mergeGraph(base, mine, theirs, errorsOf?)`: two changes of one graph brought together, or null when they do not fit (or the result has an error that neither side has, by `errorsOf`) |
 | `conversation.ts` | *(tracked prompts, spec §6.7)* the stored conversation: `ConversationEntry`, the Markdown format of `agents/conversation/*.md` (see below), `CONVERSATION_DIR` / `CONVERSATION_FILE_RE` / `CONVERSATION_INTRO` / `CONVERSATION_LIMITS` |
 | `util.ts` | `deepEqual`, own-property lookup, deterministic string compare |
 | `shellCommands.ts` | *(M4)* terminal commands for the user's shell, spec §10: `osFamilyOf`, `shellsFor` / `WINDOWS_SHELLS` / `SHELL_INFO`, quoting per shell (`quotePosix`, `quoteCmd`, `quotePowerShell`, `toGitBashPath`), `cdCommand` / `andThen` / `startAgentCommand`, `joinNativePath` — one source for the UI's connect card and the server's "Start your agent" line (see below) |

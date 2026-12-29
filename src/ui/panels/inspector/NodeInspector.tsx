@@ -1,7 +1,7 @@
 /**
  * Inspector for one selected node: header, id / label, the action editor (the main thing artists
  * write), its attachments (sketches, screenshots, sounds — Ctrl+V anywhere in here attaches pasted
- * images / files), type-specific fields (freeform definition, subgraph target, graph port name), the ports
+ * images / files), type-specific fields (the status and links of an idea, freeform definition, subgraph target, graph port name), the ports
  * editors, the node type summary and "Ask the agent".
  *
  * Local state (drafts, the question for the agent, focus requests) belongs to one node: it is reset
@@ -17,6 +17,7 @@ import {
   GRAPH_OUTPUT_TYPE,
   OUTPUT_TYPE,
   SUBGRAPH_TYPE,
+  isMapNode,
   removeNodes,
   renameNode,
   updateNode,
@@ -24,7 +25,8 @@ import {
   type GraphNode,
   type NodeTypeDef,
 } from '../../../shared';
-import { nodeTypeColor } from '../../editors/graph/colors';
+import { nodeColor } from '../../editors/graph/colors';
+import { typeDefIn } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { ActionEditor } from './ActionEditor';
 import { AttachmentsSection, useAttachmentPaste } from './AttachmentsSection';
@@ -33,6 +35,7 @@ import { CommitField, LiveField } from './fields';
 import { focusAfterDelete, focusInput, useFieldFocus } from './focus';
 import { FreeformFields } from './FreeformFields';
 import { GraphPortField } from './GraphPortField';
+import { IdeaFields } from './IdeaFields';
 import { actionPlaceholder, checkNodeId, sameIgnoringLayout, structureKey } from './model';
 import { NodeHeader } from './NodeHeader';
 import { PortsEditor } from './PortsEditor';
@@ -47,6 +50,8 @@ const ACTION_HINTS: Record<string, string> = {
   [GRAPH_INPUT_TYPE]: 'What this input means for users of the graph (becomes the port’s description).',
   [GRAPH_OUTPUT_TYPE]: 'What this output delivers to users of the graph (becomes the port’s description).',
 };
+const IDEA_HINT = 'An idea, a question or a decision, and why. Nothing here is compiled.';
+const IDEA_PLACEHOLDER = 'e.g. “The echo should sound like tape, because the synth is already clean.”';
 const DEFAULT_HINT = 'What should this node do? Plain words — the agent turns them into code.';
 
 function graphDoc(graphs: Record<string, { doc: GraphDoc }>, name: string): GraphDoc | undefined {
@@ -97,7 +102,7 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
   // Re-read the doc when the structure or the node changes (`structure` / `node` are the triggers).
   const doc = useMemo(() => graphDoc(useStore.getState().graphs, graph), [graph, structure, node]);
   const type = node?.type ?? '';
-  const def = useStore((s): NodeTypeDef | undefined => (Object.hasOwn(s.nodeTypes, type) ? s.nodeTypes[type].doc : undefined));
+  const def = useStore((s): NodeTypeDef | undefined => typeDefIn(s, graphDoc(s.graphs, graph), type));
   const problems = useScopedProblems(graph, nodeId, HEADER_SKIPS);
   const idRef = useRef<HTMLInputElement | null>(null);
   const labelRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
@@ -138,7 +143,8 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
 
   const isComment = node.type === COMMENT_TYPE;
   const isGraphPort = node.type === GRAPH_INPUT_TYPE || node.type === GRAPH_OUTPUT_TYPE;
-  const color = nodeTypeColor(node.type, def);
+  const isIdea = isMapNode(doc, node);
+  const color = nodeColor(doc, node, def);
 
   return (
     <Box data-testid="node-inspector" data-node={node.id} onPaste={onPaste}>
@@ -165,14 +171,15 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
         />
       </Box>
       <ActionEditor
-        label={isComment ? 'Note' : 'Action'}
-        hint={isComment ? 'A sticky note on the canvas — the compiler ignores it.' : Object.hasOwn(ACTION_HINTS, node.type) ? ACTION_HINTS[node.type] : DEFAULT_HINT}
-        placeholder={actionPlaceholder(node.type)}
+        label={isComment ? 'Note' : isIdea ? 'Thought' : 'Action'}
+        hint={isComment ? 'A sticky note on the canvas — the compiler ignores it.' : isIdea ? IDEA_HINT : Object.hasOwn(ACTION_HINTS, node.type) ? ACTION_HINTS[node.type] : DEFAULT_HINT}
+        placeholder={isIdea ? IDEA_PLACEHOLDER : actionPlaceholder(node.type)}
         value={node.action}
         onChange={(text) => update({ action: text }, `action:${node.id}`)}
       />
       <Fragment key={session}>
         <AttachmentsSection graph={graph} node={node} def={def} />
+        {isIdea && <IdeaFields graph={graph} node={node} />}
         {node.type === FREEFORM_TYPE && <FreeformFields graph={graph} node={node} />}
         {node.type === SUBGRAPH_TYPE && <SubgraphFields graph={graph} node={node} />}
         {isGraphPort && <GraphPortField graph={graph} doc={doc} node={node} />}
@@ -185,7 +192,7 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
               side="input"
               specs={def?.inputs}
               color={color}
-              editable={node.type !== SUBGRAPH_TYPE}
+              editable={node.type !== SUBGRAPH_TYPE && !isIdea}
               note={node.type === SUBGRAPH_TYPE ? 'Mirrors the graph’s graph-input nodes — edit them there.' : undefined}
             />
             <PortsEditor
@@ -195,12 +202,12 @@ export function NodeInspector({ graph, nodeId }: { graph: string; nodeId: string
               side="output"
               specs={def?.outputs}
               color={color}
-              editable={node.type !== SUBGRAPH_TYPE}
+              editable={node.type !== SUBGRAPH_TYPE && !isIdea}
               note={node.type === SUBGRAPH_TYPE ? 'Mirrors the graph’s graph-output nodes — edit them there.' : undefined}
             />
           </>
         )}
-        {!isComment && <TypeSummary type={node.type} def={def} />}
+        {!isComment && !isIdea && <TypeSummary type={node.type} def={def} />}
         {!isComment && <AskAgent graph={graph} nodeId={node.id} />}
       </Fragment>
     </Box>

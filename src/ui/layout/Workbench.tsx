@@ -6,11 +6,16 @@
  * (`BottomPanelPin`, dockview's right header-actions slot; a module-level component, so the prop stays stable).
  * The main area never collapses (`mainArea.ts`): an empty one shows its placeholder (`MainAreaPlaceholder`, dockview's
  * watermark of an empty group) without a tab strip.
+ * *(chat first)* It follows `state/view.ts`: another arrangement rebuilds the dock (`arrange.ts`), a part of the simple
+ * view is added or removed. Only the full editor's layout is written; the phone form has neither the bottom panel's
+ * auto-collapse nor the build reveal.
  */
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Box } from '@mui/material';
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent, type GetTabContextMenuItemsParams } from 'dockview-react';
+import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
+import { arrangementOf, useView, type Part } from '../state/view';
 import { attachDockApi, installDocSync, noteActivePanel, noteRemovedPanel } from '../state/workbench';
 import { installTerminals, closeTerminal } from '../terminal/terminals';
 import { dockviewTheme } from '../theme';
@@ -18,9 +23,10 @@ import { dockComponents, tabComponents } from './panels';
 import { installMainArea } from './mainArea';
 import { MainAreaWatermark } from './MainAreaPlaceholder';
 import { restoreLayout, writeLayout } from './persistence';
-import { parseTerminalPanelId } from './panelIds';
-import { ensurePanelRenderer } from './placement';
-import { COLLAPSED_CLASS, installBottomPanel } from './bottomPanel';
+import { applyArrangement, isArranging, stripHidden, syncSimpleParts } from './arrange';
+import { editorId, parseEditorId, parseTerminalPanelId } from './panelIds';
+import { STACKED_BELOW, ensurePanelRenderer } from './placement';
+import { COLLAPSED_CLASS, installBottomPanel, type BottomPanelController } from './bottomPanel';
 import { installBuildReveal } from './revealBuild';
 import { BottomPanelPin } from './BottomPanelPin';
 
@@ -44,7 +50,18 @@ const ROOT_SX = {
   },
   [`& .${COLLAPSED_CLASS}.dv-groupview > .dv-tabs-and-actions-container`]: { borderBottomColor: 'transparent' },
   [`& .${COLLAPSED_CLASS}.dv-groupview > .dv-tabs-and-actions-container .dv-tab.dv-active-tab`]: { boxShadow: 'none' },
+  // the conversation alone (simple view): a readable column in the middle
+  '&[data-chat-alone] .hlg-panel[data-panel="agent"] > *': { width: '100%', maxWidth: 720, mx: 'auto' },
 } as const;
+
+/** After a rebuild: `activeGraph` follows the shown tab; in the full editor it never names a graph without a tab. */
+function settleActiveGraph(api: DockviewApi): void {
+  noteActivePanel(api.activePanel);
+  const { activeGraph, setActiveGraph } = useStore.getState();
+  if (activeGraph === null || api.getPanel(editorId('graph', activeGraph))) return;
+  const tab = api.panels.map((p) => parseEditorId(p.id)).find((e) => e?.kind === 'graph');
+  setActiveGraph(tab?.name ?? null);
+}
 
 type TabMenuItem = 'close' | 'closeOthers' | 'closeAll' | 'separator' | 'maximize' | 'float' | { label: string; action: () => void };
 /**
@@ -70,52 +87,120 @@ export const Workbench = memo(function Workbench() {
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
     const api: DockviewApi = event.api;
-    restoreLayout(api);
-    const offMainArea = installMainArea(api);
+    const root = rootRef.current ?? document.body;
+    let applied = arrangementOf(useView.getState());
+    if (applied === 'full') restoreLayout(api);
+    else applyArrangement(api, applied, useView.getState().shown);
+    const offMainArea = installMainArea(api, {
+      keepsEmpty: () => applied === 'full' || (applied === 'simple' && useView.getState().shown.includes('graph')),
+      stripHidden: (group) => stripHidden(applied, group),
+    });
     for (const p of api.panels) ensurePanelRenderer(p);
-    const bottom = installBottomPanel(api, rootRef.current ?? document.body);
+
+    let bottom: BottomPanelController | null = null;
+    let offBuildReveal = () => {};
+    const installAreas = () => {
+      if (applied === 'phone') return;
+      bottom = installBottomPanel(api, root);
+      offBuildReveal = installBuildReveal(api);
+    };
+    const removeAreas = () => {
+      bottom?.dispose();
+      bottom = null;
+      offBuildReveal();
+      offBuildReveal = () => {};
+    };
+    installAreas();
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const write = () => {
-      if (api.panels.length > 0) writeLayout(bottom.layoutForSave(api.toJSON()));
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (applied !== 'full' || api.panels.length === 0) return;
+      const layout = api.toJSON();
+      writeLayout(bottom ? bottom.layoutForSave(layout) : layout);
     };
     const save = () => {
+      if (applied !== 'full') return;
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        write();
-      }, LAYOUT_SAVE_DELAY_MS);
+      timer = setTimeout(write, LAYOUT_SAVE_DELAY_MS);
     };
     /** Write a pending (debounced) save now — the page is going away. */
     const flush = () => {
-      if (!timer) return;
-      clearTimeout(timer);
-      timer = null;
-      write();
+      if (timer) write();
     };
+
+    const markRoot = () => {
+      root.setAttribute('data-arrangement', applied);
+      root.toggleAttribute('data-chat-alone', applied === 'simple' && api.groups.length === 1);
+    };
+    const rebuild = () => {
+      write(); // the full editor's layout as it is now: a change may not have been reported yet
+      removeAreas();
+      const from = applied;
+      const { shown } = useView.getState();
+      applied = arrangementOf(useView.getState());
+      applyArrangement(api, applied, shown, from);
+      installAreas();
+      if (applied === 'full') settleActiveGraph(api);
+      markRoot();
+    };
+    const syncParts = (shown: readonly Part[], before: readonly Part[]) => {
+      // a resize can be the reason: dockview hears of it later than the window
+      if (root.clientWidth > 0 && root.clientHeight > 0) api.layout(root.clientWidth, root.clientHeight);
+      syncSimpleParts(api, shown, before);
+    };
+    const offView = useView.subscribe((s, prev) => {
+      if (arrangementOf(s) !== applied) rebuild();
+      else if (applied === 'simple' && s.shown !== prev.shown) syncParts(s.shown, prev.shown);
+    });
+    let stacked = window.innerWidth < STACKED_BELOW;
+    const onResize = () => {
+      const now = window.innerWidth < STACKED_BELOW;
+      if (now === stacked) return;
+      stacked = now;
+      if (applied !== 'simple' || api.groups.length === 1) return;
+      if (root.clientWidth > 0 && root.clientHeight > 0) api.layout(root.clientWidth, root.clientHeight);
+      rebuild();
+    };
+    window.addEventListener('resize', onResize);
+
     const subs = [
       api.onDidLayoutChange(save),
-      api.onDidActivePanelChange((e) => noteActivePanel(e.panel)),
-      api.onDidRemovePanel((p) => noteRemovedPanel(p)),
+      api.onDidActivePanelChange((e) => {
+        if (!isArranging()) noteActivePanel(e.panel);
+      }),
+      api.onDidRemovePanel((p) => {
+        if (isArranging()) return; // a graph hidden with its part stays the active one: showing it again opens it
+        noteRemovedPanel(p);
+        if (p.id !== 'preview') return;
+        queueMicrotask(() => {
+          // closed by its tab (not moved): the part is off
+          if (applied === 'simple' && !api.getPanel('preview') && useView.getState().shown.includes('preview')) useView.getState().setPart('preview', false);
+        });
+      }),
       api.onDidAddPanel((p) => ensurePanelRenderer(p)),
+      api.onDidAddGroup(markRoot),
+      api.onDidRemoveGroup(markRoot),
     ];
     const offDocSync = installDocSync();
     const offTerminals = installTerminals(api);
-    const offBuildReveal = installBuildReveal(api);
+    markRoot();
     window.addEventListener('pagehide', flush);
     cleanup.current.push(() => {
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener('resize', onResize);
+      offView();
       flush();
-      bottom.dispose();
+      removeAreas();
       offMainArea();
       for (const s of subs) s.dispose();
       offDocSync();
       offTerminals();
-      offBuildReveal();
       attachDockApi(null);
     });
     noteActivePanel(api.activePanel);
-    attachDockApi(api);
+    attachDockApi(api, rebuild);
   }, []);
 
   useEffect(

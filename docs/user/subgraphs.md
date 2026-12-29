@@ -79,8 +79,9 @@ follows the target graph's current interface when it compiles.
   could not build an infinite app).
 * A graph used as a subgraph should not contain an **App** (`output`) node; the app has one page. If it
   does, it is ignored inside the subgraph and you get a warning.
-* Renaming a graph (Explorer, `F2`) updates every subgraph node that calls it; deleting it leaves
+* Renaming a graph (Explorer, `F2`) updates every subgraph node that calls it and every *Became* link to it in a map; deleting it leaves
   those nodes with an *unknown graph* error.
+* A [map](concepts.md#maps) can only contain maps, and no other graph can contain a map.
 * The graph you compile may be any graph with an App node; its subgraphs are compiled with it (each
   one once, as a reusable factory in `app/src/graphs/`).
 

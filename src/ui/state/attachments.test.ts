@@ -265,6 +265,13 @@ describe('createNodesForFiles', () => {
     expect(nodeOf(id)).toMatchObject({ type: 'comment', attachments: [{ role: 'reference', name: 'screenshot.png', mime: 'image/png' }] });
   });
 
+  it('(maps) on a map every file is a sticky, never a node of the app', async () => {
+    mockUpload();
+    useStore.getState().updateGraph('main', (g) => ({ ...g, kind: 'map' }));
+    const [id] = await createNodesForFiles('main', [file('cat.png')], { x: 0, y: 0 });
+    expect(nodeOf(id)).toMatchObject({ type: 'comment', attachments: [{ role: 'reference' }] });
+  });
+
   it('failed uploads are skipped and reported; all failed → nothing created', async () => {
     mockUpload({ fail: ['b.png'] });
     const ids = await createNodesForFiles('main', [file('a.png'), file('b.png')], { x: 0, y: 0 });
