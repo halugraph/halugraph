@@ -1,7 +1,7 @@
 import { safeReturnPath } from '../cloud/auth/loginRecords';
 import { PREVIEW_HANDOFF_PATH } from '../shared/cloudApi';
 import { targetPickerUrl } from '../cloud/gateway/gitRoutes';
-import { authorizeUrl, newRepoUrl, returnFromSearch, routeOf, safeRedirect, signInUrl, SIGN_IN_PAGE_PATH,
+import { assistantRedirect, authorizeUrl, newRepoUrl, requestFromSearch, returnFromSearch, routeOf, safeRedirect, signInUrl, SIGN_IN_PAGE_PATH,
   SIGN_UP_PAGE_PATH,
   withReturn, targetFromSearch } from './route';
 
@@ -157,5 +157,28 @@ describe('the password sign-in page', () => {
       const gateway = safeReturnPath(raw);
       expect(safeRedirect(raw), raw).toBe(gateway);
     }
+  });
+});
+
+describe('the consent page (assistants, spec §13.19)', () => {
+  it('is exactly /_/connect', () => {
+    expect(routeOf('/_/connect')).toEqual({ kind: 'connect' });
+    for (const p of ['/_/connect/', '/_/connected', '/_/Connect', '/connect/x']) expect(routeOf(p), p).toEqual({ kind: 'unknown' });
+  });
+
+  it('requestFromSearch: an id, nothing else', () => {
+    expect(requestFromSearch('?request=aB3_-x')).toBe('aB3_-x');
+    for (const s of ['', '?request=', '?request=a/b', '?request=a%20b', `?request=${'a'.repeat(101)}`, '?Request=abc']) expect(requestFromSearch(s), s).toBeNull();
+  });
+
+  it('assistantRedirect: only an https address of the host the page named; http only for a program on this computer', () => {
+    const claude = { returnHost: 'claude.ai' };
+    const good = 'https://claude.ai/api/mcp/auth_callback?code=x&state=y';
+    expect(assistantRedirect(good, claude)).toBe(good);
+    for (const bad of ['http://claude.ai/', 'https://claude.ai.evil.example/', 'https://claude.ai@evil.example/', 'https://bob@claude.ai/', 'https://claude.ai:8443/', 'javascript:alert(1)', '//claude.ai/', '/x', '']) expect(assistantRedirect(bad, claude), bad).toBeNull();
+    const local = { returnHost: '127.0.0.1:4000', local: true as const };
+    expect(assistantRedirect('http://127.0.0.1:4000/callback?code=x', local)).not.toBeNull();
+    expect(assistantRedirect('http://127.0.0.1:4001/callback', local)).toBeNull();
+    expect(assistantRedirect('ftp://127.0.0.1:4000/callback', local)).toBeNull();
   });
 });

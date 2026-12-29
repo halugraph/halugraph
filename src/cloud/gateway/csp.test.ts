@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   assetCsp,
   CLEAR_SITE_DATA,
+  connectPageHeaders,
   FEATURED_IMAGE_CSP,
   FEATURED_PERMISSIONS_POLICY,
   featuredImageHeaders,
@@ -13,6 +14,7 @@ import {
   handoffPageHeaders,
   hstsHeaders,
   inlineScriptHashes,
+  leadsToConnect,
   pageCsp,
   PLAIN_PAGE_CSP,
   plainPageHeaders,
@@ -100,6 +102,22 @@ describe('page headers', () => {
     });
     expect(uiPageHeaders(DEV, 'CSP')['strict-transport-security']).toBeUndefined();
     expect(hstsHeaders('http://x')).toEqual({});
+  });
+  it("(assistants, spec §13.19 The page) the consent page: the dashboard's headers, but framed by nobody, framing nothing, its opener kept", () => {
+    const h = connectPageHeaders(PROD, ["'sha256-abc='"]);
+    const plain = uiPageHeaders(PROD, pageCsp({ ...PROD, scriptPath: '/_/dash/', scriptHashes: ["'sha256-abc='"] }));
+    const { 'content-security-policy': csp, 'x-frame-options': frame, 'cross-origin-opener-policy': opener, ...rest } = h;
+    const { 'content-security-policy': plainCsp, 'x-frame-options': _f, 'cross-origin-opener-policy': _o, ...plainRest } = plain;
+    expect(rest).toEqual(plainRest);
+    expect([frame, opener]).toEqual(['DENY', 'unsafe-none']);
+    const changed = plainCsp.split('; ').filter((d) => !csp.split('; ').includes(d));
+    expect(changed.map((d) => d.split(' ')[0])).toEqual(['frame-src', 'frame-ancestors']);
+    expect(csp).toContain("frame-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+  it('(assistants) leadsToConnect: exactly the return /_/oauth/authorize writes', () => {
+    expect(leadsToConnect('/_/connect?request=Ab-_9')).toBe(true);
+    for (const no of [null, '', '/', '/_/connect', '/_/connect?request=', '/_/connect?request=a&b=c', '/_/connect?request=a#x', '//evil/_/connect?request=a', '/_/connect/?request=a', '/_/connect?request=a\n', `/_/connect?request=${'a'.repeat(101)}`]) expect(leadsToConnect(no), String(no)).toBe(false);
   });
   it('server-rendered pages run no script at all', () => {
     const h = plainPageHeaders(PROD);

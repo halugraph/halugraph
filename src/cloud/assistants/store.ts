@@ -43,14 +43,14 @@ export const LAST_USED_WRITE_MS = 5 * 60_000;
 /** Used and void tokens a connection can have; more than 90 days of hourly refreshes need. */
 export const MAX_HASHES = 3000;
 /** What stands in the file of an ended connection that could not be removed. */
-const ENDED = '{"schema":1,"ended":true}\n';
+export const ENDED = '{"schema":1,"ended":true}\n';
 /** A file that stays is said again after this long. */
 const FILE_LEFT_LOG_MS = 10 * 60_000;
 const READ_TRIES = 3;
 const READ_RETRY_MS = 50;
 
 const ID_RE = /^[0-9a-f]{16}$/;
-const FILE_RE = /^[0-9a-f]{16}\.json$/;
+export const CONNECTION_FILE_RE = /^[0-9a-f]{16}\.json$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const TOKEN_RE = /^hg[ar]_[A-Za-z0-9_-]{43}$/;
 
@@ -250,7 +250,7 @@ export async function openAssistantStore(o: AssistantStoreOptions) {
     if (errCode(e) !== 'ENOENT') throw e;
   }
   for (const n of names) {
-    if (!FILE_RE.test(n)) continue;
+    if (!CONNECTION_FILE_RE.test(n)) continue;
     const id = n.slice(0, 16);
     let text: string | null;
     try {

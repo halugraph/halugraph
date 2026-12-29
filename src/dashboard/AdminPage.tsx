@@ -66,6 +66,7 @@ import type { AdminAiOverview, AdminAiRow, AdminCdKeyBatch, AdminCdKeysResponse,
 import { FEATURED_TEXT } from '../shared/featured';
 import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
 import { CloudApiError } from './api';
+import { ASSISTANTS_TEXT } from './assistantsText';
 import { ConfirmDialog, Header, Page, Section, UsageBar } from './components';
 import { useDashEnv } from './env';
 import { FEATURED_CARD_TEXT, FeaturedCard, REFUSED_SX, UndoSnackbar, featuredDomain, pinKey, pinRefusal, repeatedClick, type FocusRequest, type PinTarget, type UndoOffer } from './FeaturedCard';
@@ -217,6 +218,11 @@ function UsersCard({ users, now, ai, onStop, onEndSessions }: { users: AdminUser
                     {u.cdKey ? (
                       <Typography color="text.secondary" sx={{ fontSize: 11.5 }}>
                         CD-Key {u.cdKey.batch} #{u.cdKey.n}
+                      </Typography>
+                    ) : null}
+                    {u.assistants ? (
+                      <Typography color="text.secondary" data-testid="admin-user-assistants" sx={{ fontSize: 11.5 }}>
+                        {plural(u.assistants, 'connected assistant')}
                       </Typography>
                     ) : null}
                   </TableCell>
@@ -1156,6 +1162,7 @@ export function AdminPage() {
         }}
       >
         <Typography sx={{ fontSize: 13 }}>They are signed out in every browser and can sign in again while they are in the ACL.</Typography>
+        {pending?.kind === 'end' && pending.user.assistants !== undefined ? <Typography sx={{ fontSize: 13, mt: 1 }}>{ASSISTANTS_TEXT.adminEnd}</Typography> : null}
       </ConfirmDialog>
       <ConfirmDialog
         open={pending?.kind === 'unpublish'}

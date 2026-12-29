@@ -37,7 +37,7 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
 # brand: /opt/sample-brand/current     # a brand pack: the site's own name, texts and colours (§13.18); absent = halugraph
 #                                       # its agents: says which AIs the site offers
 #                                       # root's files; remove the key before a rollback to a release from before brands
-# assistants:                           # the user's own assistants, such as Claude or ChatGPT (§13.19); absent = off
+# assistants:                           # the user's own assistants, such as Claude or ChatGPT (§13.19); absent = off; how: README.md, "Assistants"
 #   clients: [claude, chatgpt]          # also perplexity; extra: [{ name: My app, redirect: "https://example.com/callback" }]
 #                                       # before a rollback to a release without it: remove the key, delete gateway/assistants/
 # signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up

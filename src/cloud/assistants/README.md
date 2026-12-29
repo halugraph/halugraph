@@ -21,8 +21,9 @@ inside a project.
 | `text.ts` | cleaning project text (links, Markdown, invisible characters), and sentences made to be spoken: which get their room first |
 | `openings.ts` | an opening goes on without the call that began it; it stops no other project |
 | `notes.ts`, `follow.ts` | the last note: the files, and when one is written |
+| `doctorChecks.ts` | `doctor`'s five `assistants-*` checks |
 | `http.ts` | bodies with a limit and a time, JSON answers |
-| `routes.ts` | the JSON API of the user's page and list; `auth/routes.ts` mounts it, because it shares the password check |
+| `routes.ts` | the JSON API of the user's page and list (`src/dashboard/ConnectPage.tsx`, `AssistantsCard.tsx`; the page's headers: `gateway/csp.ts` `connectPageHeaders`); `auth/routes.ts` mounts it, because it shares the password check |
 | `testAssistants.ts` | test-only: `startAssistantsKit`: a gateway, an assistant, a browser |
 | `testProject.ts` | test-only: a project server that says what a test needs; `callTool` |
 | `offBaseline.json` | digests of the answers from before this feature. **Never regenerate it:** a difference means that something changed for sites without `assistants:` |
@@ -52,4 +53,4 @@ Diagnostic codes: `assistant-request-gone`, `assistant-sign-in-again`, `assistan
 
 `npx vitest run src/cloud/assistants`. `access.test.ts` holds every event that ends access, also during a call; `client.test.ts` is the official MCP client;
 `working.test.ts` and `reading.test.ts` run the tools through the real gateway with a scripted project server; `talk.test.ts` plays a whole conversation with a real one and the fake
-agent, and an idle stop; `e2e/cloud/cloud-assistant.spec.ts` has the open page beside it. `try.test.ts` runs `scripts/assistant-try.mjs`. By hand: `npm run dev:cloud -- --fake-agents`, then the `--talk` line it prints. No test or tool contacts a real assistant.
+agent, and an idle stop; `e2e/cloud/cloud-assistant.spec.ts` has the open page beside it, and `cloud-assistant-connect.spec.ts` the page of agreement and the account in a browser. `try.test.ts` runs `scripts/assistant-try.mjs`. By hand: `npm run dev:cloud -- --fake-agents`, then the `--talk` line it prints. No test or tool contacts a real assistant.

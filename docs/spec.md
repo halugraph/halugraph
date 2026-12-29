@@ -8406,6 +8406,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   Cache-Control: no-store
   ```
 
+  *(assistants)* Only `/_/connect` and the sign-in on the way to it differ (§13.19 The page).
+
   `/_/ui/<version>/…` and `/_/dash/…` files: `Cache-Control: public, max-age=31536000, immutable` (a `-dev`
   release's `/_/ui/` files: `no-cache`; the only
   cacheable responses). Text files of 1 KB or more go out with `Content-Encoding: gzip` to a browser that takes it (`Vary: Accept-Encoding`;
@@ -9634,7 +9636,7 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
 # brand: /opt/sample-brand/current     # a brand pack: the site's own name, texts and colours (§13.18); absent = halugraph
 #                                       # its agents: says which AIs the site offers
 #                                       # root's files; remove the key before a rollback to a release from before brands
-# assistants:                           # the user's own assistants, such as Claude or ChatGPT (§13.19); absent = off
+# assistants:                           # the user's own assistants, such as Claude or ChatGPT (§13.19); absent = off; how: README.md, "Assistants"
 #   clients: [claude, chatgpt]          # also perplexity; extra: [{ name: My app, redirect: "https://example.com/callback" }]
 #                                       # before a rollback to a release without it: remove the key, delete gateway/assistants/
 # signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up
@@ -9909,6 +9911,9 @@ in `deploy/ornio/`.
 * *(assistants)* **`assistants:`** (§13.19; absent = off): `clients`, a list of `claude`, `chatgpt`, `perplexity` (`local` needs `insecure_dev`), and
   `extra`, at most 10 rows `{name, redirect}`: a name of 1–40 characters that no other row has, and one exact https address without a query, fragment or user
   name, on another host than this site. At least one of the two must name something. A release from before assistants refuses the key; the rollback is in §13.19.
+  *doctor* asks as an assistant's servers do, and skips all without the key: `assistants-metadata` (both metadata pages: 200, JSON, no redirect, not cached, exactly our `resource` and `issuer`), `assistants-mcp` (`/_/mcp` with an allowed `Origin`: 401 with our
+  `WWW-Authenticate`, `invalid_token` for a wrong token, 403 for a foreign `Origin`, each `no-store`), `assistants-sign-in` (`/_/oauth/`: registering each configured assistant's return address gives its fixed id, and a code that is none gives `invalid_grant`, each JSON and `no-store`; nothing is stored;
+  a row that is refused: the running gateway has another list, restart it), `assistants-network` (public IPv4 addresses, none loopback or private, and port 443; else a warning), `assistants-dir` (owner, 0700, the number of connections; a warning when there are some while the feature is off).
 * *(brands)* **`brand:`** (§13.18; absent = halugraph): the absolute path of a brand pack. The gateway reads the pack once at its start and
   does not start with one it cannot use. A release from before brands refuses the key: remove it before a rollback to one.
 * **More configuration rules.** `firewall.extra_blocked_hosts` holds at most 50 host names (letters, digits, hyphens
@@ -10031,7 +10036,8 @@ in `deploy/ornio/`.
   limited to the token's repository.
 * *(assistants, §13.19)* `src/cloud/assistants/*.test.ts`: off = the answers recorded before (`offBaseline.test.ts`); the sign-in, the tokens (theft and a lost answer in
   both orders), every event that ends access, also during a call, the request checks and limits through the real gateway; the official MCP client in both generations; the
-  complete list of tools; cleaning, notes, limits, access that ends right before an effect; the tools with a real project server (`talk.test.ts`); `npm run assistant:try`, the conversation in `cloud-assistant`. No test contacts an assistant.
+  complete list of tools; cleaning, notes, limits, access that ends right before an effect; the tools with a real project server (`talk.test.ts`); `npm run assistant:try`, the conversation in `cloud-assistant`;
+  `cloud-assistant-connect`: from the first request through sign-in, Connect and a call to Disconnect, on a phone and a computer, dark and light, in the same tab and in a window of the assistant. No test contacts an assistant.
 * **Gateway in process** with the `process` backend, `plain-dir` volumes and the fake GitHub: login; refused
   login; an ACL edit takes effect without a restart; an invalid ACL denies everything; revocation stops the
   workspace within 15 s; two users isolated (404 on each other's pages, API and WebSockets, without
@@ -14944,7 +14950,7 @@ say; `halugraph-cloud dev` takes no pack. **A rollback** to a release from befor
 `release.sh` does not switch, forward or back, to a release whose own doctor fails `brand`: its gateway would not start (forward it asks only while `cloud.yaml` has
 `brand:`).
 
-### 13.19 The user's own assistants *(M7, assistants — the server's side implemented; the page where the user agrees follows)*
+### 13.19 The user's own assistants *(M7, assistants — implemented; off until `cloud.yaml` switches it on)*
 
 A user can let their own assistant, such as Claude or ChatGPT, into their account: they give it the address `<public_url>/_/mcp`, sign in
 here as always and agree. From then on the assistant can ask about their projects, open them and pass wishes to the coding agent there, by voice or in writing. Nobody types a key. The way
@@ -14954,9 +14960,8 @@ agent inside a project.
 Off without `assistants:` in `cloud.yaml` (§13.9): no address below exists and each of them gives the answer of an unknown address.
 `src/cloud/assistants/offBaseline.test.ts` compares those answers with digests taken from the code before the first line about assistants.
 
-**Not there yet:** the page at `/_/connect` where the user reads who asks and agrees (until then a plain page says that nothing was
-connected), the list in the account, `doctor`'s checks. No release may switch `assistants:` on before. Which apps of which assistant can use
-the address in a spoken conversation is decided by their makers and has not been measured.
+It may be switched on (runbook "Assistants"). Not measured: which apps of which assistant can use the address in a spoken conversation, and in which kind of window each opens the
+sign-in; their makers decide both. The page works in the same tab and in a window the assistant opened.
 
 **Addresses.** Compared as exact strings with the path as it was sent; another spelling is unknown.
 
@@ -14988,6 +14993,29 @@ row is 400 `invalid_redirect_uri`. The user therefore always sees our name for a
 3. *Token* checks `code_verifier`, `client_id`, `redirect_uri` and `resource`. A code that comes a second time ends the connection made with it.
 
 A restart of the gateway forgets requests and codes; the user starts again. Connections stay.
+
+**The page** (`/_/connect?request=<id>`, `ConnectPage.tsx`; one column, the same on phone and computer). Signed out → the sign-in and back to it. It says, in this order: "Connect <name>
+to <site>?"; as whom it will act, with **Not you?**; the host the browser returns to; what it can do: to see is always part of it, to open projects and send work has a tick that the user can remove; what it cannot do, and
+that the agents can do more; that the agents' texts go to the assistant and its maker, and the note kept for 7 days; "Continue only if you just asked <name> to connect.", that it can be disconnected at any time and ends by itself after 90 days, or 30 without use; Cancel and Connect.
+
+* With a session older than 10 minutes it asks for the password there (`auth: password`), or leads through GitHub and back.
+* A request that is unknown, over, used, or of another browser or account: "This request has ended", never an error with more detail. With 5 connections it says so before anybody presses Connect, with a link to the account.
+* **Not you?** refuses the request, signs out, and offers the way back to the assistant's host. When the request had ended already it signs out and says that somebody may have agreed to it, never that nothing was connected.
+  Cancel refuses and goes back, with a button to the same address in case it does not open (a refusal's address has no code).
+* Approve answers 401 when the session ended meanwhile: the page goes through the sign-in and back to the same request, which still exists after an ordinary sign-out and has ended after everything that ends connections.
+* The page opens the `redirect` of an answer only when it is an https address of the host it named (`http` for `local`), without a user name. It never offers it as a link: a code works once, and a second use ends the connection.
+* Connect takes no press in the first 500 ms after the button appeared (however long the request took to load, and also where it replaces **Try again**) or the window got the focus: a double click begun elsewhere does not agree. It is
+  `aria-disabled` meanwhile, so the focus stays.
+
+Its headers (`connectPageHeaders`) are those of the dashboard, but `frame-ancestors 'none'` and `X-Frame-Options: DENY`, so not even this site frames it, and `Cross-Origin-Opener-Policy: unsafe-none`: an assistant that opened a
+window waits to hear from it, and `same-origin` anywhere on the way would cut the two apart for good. So the sign-in and sign-up pages send `unsafe-none` as well, but only when their `return` is exactly
+`/_/connect?request=<id>`; everywhere else it stays `same-origin`. The page leaves by script, not with a form, so `form-action 'self'` does not stand in the way.
+
+**In the account** (only where `/_/api/me` says `assistants: true`): the card **Connected assistants** (on a phone under Settings) with the address and **Copy address**, the steps for each assistant in use that has some, the list with
+what each may do, from which browser it was connected, its last use, when it ends ("if it is not used", or "at the latest" once the 90 days are the nearer end) and **Disconnect**, and the privacy sentences. A 404 of Disconnect counts as
+disconnected only when the list, read again for the same account, no longer has it; when another account is signed in by now the card says that nothing was disconnected. When Disconnect answers `assistant-file-left` the card says what that means. A connection of the last 7 days has a notice above all cards, with
+Disconnect, until the user closes it in this browser; several such connections share one notice with their number, their names, the newest one's time and browser, and a button to the card. **End** on a session asks first when assistants were approved in it, and names them; "Sign out everywhere", the Password card and the admin's "End sessions" say that assistants are
+disconnected. The admin's list shows the number of a user who has some.
 
 **Scopes and tokens.** `projects:read` (see the projects) is always part of a connection. `projects:work` (pass work to the agent, which spends the
 user's AI budget or plan: `ws_open`, `ws_send`, `ws_answer`) can be left out by the user. `offline_access` is accepted and never granted. A connection keeps the version
@@ -15098,7 +15126,7 @@ project and 20 projects, in `data_dir/gateway/assistants/notes/<user id>.json` (
 
 | route | what |
 |---|---|
-| `GET /_/api/assistants` | `{address, assistants, max}` |
+| `GET /_/api/assistants` | `{address, assistants, max, clients}`; `clients`: the ids of the rows in use. `GET /_/api/me` has `assistants: true` while the feature is on, else no such field |
 | `DELETE /_/api/assistants/<id>` | disconnects → the list; 500 `assistant-file-left`: see When access ends |
 | `GET /_/api/assistants/requests/<id>` | what the page shows: our name for the assistant, the host the browser returns to, the login, the scopes, `fresh`, `freshBy`, `local?`, `full?` |
 | `POST …/approve` | `{scopes, current?}` → `{redirect}`. 409 `assistant-limit` with 5 connections. **A sign-in older than 10 minutes** is not enough: 403 `assistant-sign-in-again`, until `current` is the password (`auth: password`; the sign-in's own limits count) or the user signed in with GitHub once more |

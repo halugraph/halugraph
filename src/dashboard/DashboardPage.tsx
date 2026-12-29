@@ -14,6 +14,8 @@
  * card under **Published sites** (while the gateway sends `me.publish.artist`); its answers update the page at once.
  * *(halugraph AI, spec §13.17)* The **halugraph AI** card right after Storage while `me.ai` is sent (cloud.yaml has `ai:`
  * and this user's budget is above 0): today's use, the reset, the problem, where to start it (`HalugraphAiCard`).
+ * *(assistants, spec §13.19)* While `me.assistants` is sent: the **Connected assistants** card, the notice of a new connection, and what
+ * ending a session, signing out everywhere or a new password means for them (`AssistantsCard.tsx`).
  * *(mobile first)* In the phone form (`phone/`) the cards are four screens behind a bottom bar — Projects first, Workspace,
  * Publishing (with a publish domain), Settings — with **New project** above it at the right, where a thumb is.
  */
@@ -29,6 +31,7 @@ import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplat
 import { CloudApiError } from './api';
 import { AboutCard, HalugraphAiCard, isNoBackupsNotice, PasswordCard, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
 import { ArtistCard } from './ArtistCard';
+import { AssistantNotices, AssistantsCard, useAssistants } from './AssistantsCard';
 import { Header, Page } from './components';
 import { useDashEnv } from './env';
 import { ImportDialog, TargetDialog } from './GithubDialogs';
@@ -59,11 +62,11 @@ const OP_VERB: Record<CloudOperation['kind'], string> = { create: 'Created', imp
 type PhoneScreen = 'projects' | 'workspace' | 'publishing' | 'settings';
 
 /** The cards beside **Projects**, by the screen they are on in the phone form. */
-const SCREEN_OF = { workspace: 'workspace', storage: 'workspace', ai: 'workspace', sites: 'publishing', artist: 'publishing', password: 'settings', sessions: 'settings', settings: 'settings', about: 'settings' } as const satisfies Record<string, PhoneScreen>;
+const SCREEN_OF = { workspace: 'workspace', storage: 'workspace', ai: 'workspace', sites: 'publishing', artist: 'publishing', assistants: 'settings', password: 'settings', sessions: 'settings', settings: 'settings', about: 'settings' } as const satisfies Record<string, PhoneScreen>;
 type SideCard = keyof typeof SCREEN_OF;
-const DESKTOP_ORDER: readonly SideCard[] = ['workspace', 'storage', 'ai', 'sites', 'artist', 'password', 'sessions', 'settings', 'about'];
+const DESKTOP_ORDER: readonly SideCard[] = ['workspace', 'storage', 'ai', 'sites', 'artist', 'assistants', 'password', 'sessions', 'settings', 'about'];
 /** Settings is the first card of its screen. */
-const PHONE_ORDER: readonly SideCard[] = ['workspace', 'storage', 'ai', 'sites', 'artist', 'settings', 'password', 'sessions', 'about'];
+const PHONE_ORDER: readonly SideCard[] = ['workspace', 'storage', 'ai', 'sites', 'artist', 'settings', 'assistants', 'password', 'sessions', 'about'];
 
 const NO_TEMPLATES: readonly CloudProjectTemplate[] = [];
 
@@ -109,6 +112,8 @@ export function DashboardPage({ login }: { login: string }) {
   const abort = useRef<AbortController>(new AbortController());
   const deepLinked = useRef(false);
   const loaded = me !== null;
+  const assistants = useAssistants(me?.assistants === true, login, () => setSignedOut(true));
+  const loadAssistants = assistants.load;
   /** GitHub is connected (`auth: github`, the default): import, push targets, authorization (spec §13.3). */
   const github = me?.auth !== 'password';
 
@@ -150,7 +155,11 @@ export function DashboardPage({ login }: { login: string }) {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once on mount; refreshes go through the interval
   }, []);
-  useVisibleInterval(() => void load(), env.refreshIntervalMs);
+  useVisibleInterval(() => {
+    void load();
+    void loadAssistants();
+  }, env.refreshIntervalMs);
+  useEffect(() => void loadAssistants(), [loadAssistants]);
 
   useEffect(() => {
     document.title = `${login} — halugraph`;
@@ -358,12 +367,15 @@ export function DashboardPage({ login }: { login: string }) {
         }}
       />
     ) : null,
+    assistants: me.assistants ? <AssistantsCard assistants={assistants} now={now} /> : null,
     password: me.passwordChange ? (
       <PasswordCard
         login={me.user.login}
+        assistants={me.assistants === true}
         onChange={async (r) => {
           await api.changePassword(r);
           void load();
+          void loadAssistants();
         }}
       />
     ) : null,
@@ -371,10 +383,12 @@ export function DashboardPage({ login }: { login: string }) {
       <SessionsCard
         sessions={sessions}
         now={now}
+        assistants={me.assistants ? (assistants.info?.assistants ?? []) : undefined}
         onEnd={async (s) => {
           try {
             await api.endSession(s.id);
             setSessions((list) => list?.filter((x) => x.id !== s.id) ?? null);
+            void loadAssistants();
           } catch (e) {
             fail(e, 'Could not end the session');
           }
@@ -444,6 +458,7 @@ export function DashboardPage({ login }: { login: string }) {
                 </Typography>
               </Box>
             )}
+            <AssistantNotices assistants={assistants} now={now} canChangePassword={me.passwordChange === true} onShow={() => setScreen('settings')} />
             <Stack spacing={1} sx={{ mb: notices.length || me.workspace.outdated ? 2 : 0, ...(phone && screen !== 'projects' && screen !== 'workspace' ? { display: 'none' } : {}) }}>
               {notices.map((n) => (
                 <Alert key={n} severity="warning" data-testid="notice">

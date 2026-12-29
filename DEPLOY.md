@@ -149,8 +149,10 @@ works** are live too: administrators pin published works to `https://halugraph.c
     passwords.
   * **Rollback** to a release without it: remove `signup:` first (an older gateway refuses the key). Signed-up people
     cannot sign in there; their data, the file and every block stay.
-* **The user's own assistants** (spec §13.19; runbook "Assistants"; needs the owner's approval): `assistants:` in `cloud.yaml`. Absent = off. **Do not
-  switch it on yet:** the page where a user agrees is not part of this release.
+* **The user's own assistants** (spec §13.19; runbook "Assistants"; needs the owner's approval): `assistants: { clients: [claude, chatgpt] }` in
+  `cloud.yaml`, then a gateway restart. Absent = off. **It may be switched on from this release on** (release first): the page where a user agrees, the list in the account and `doctor`'s `assistants-*` checks are there.
+  * In front of the gateway nothing may cache, challenge, rate-limit or block `/_/mcp`, `/_/oauth/*` and `/.well-known/oauth-*`: the assistants' servers call them, not browsers. The runbook has the
+    Cloudflare settings; the shipped Apache files need no change. The site needs an IPv4 address and port 443.
   * State: `/var/lib/halugraph/gateway/assistants/`, one file per connection (hashes only), and `notes/`, one file per user with a connection: the last reply and open question of their
     projects, deleted after 7 days or with the last connection. It is user text: no copy, and never into a ticket or a log. Users can connect again.
   * **Rollback** to a release without it: remove `assistants:` first **and delete that folder**. The older gateway would not end the

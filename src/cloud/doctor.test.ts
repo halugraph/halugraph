@@ -567,6 +567,17 @@ d('halugraph-cloud doctor against fakes (cloud mode is Linux-only (spec §13))',
     expect(fake.networks.size).toBe(0);
   });
 
+  it('(assistants, spec §13.19) skips their checks without assistants: in cloud.yaml, and asks for nothing', async () => {
+    const r = await doctor(deps(), { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+    const found = r.findings.filter((f) => f.id.startsWith('assistants'));
+    expect(found.map((f) => [f.id, f.status])).toEqual(['assistants-metadata', 'assistants-mcp', 'assistants-sign-in', 'assistants-network', 'assistants-dir'].map((id) => [id, 'skip']));
+    expect(r.facts.assistants).toBeUndefined();
+    // on, they are asked through the same fetch: this gateway answers none of their addresses
+    const on = await doctor(deps({ loadConfig: async () => ({ ...config, assistants: { clients: ['claude'], extra: [] } }) }), { configPath: '/etc/halugraph/cloud.yaml', probe: false });
+    expect(on.findings.find((f) => f.id === 'assistants-mcp')).toMatchObject({ status: 'fail', detail: expect.stringContaining('/_/mcp') });
+    expect(on.facts.assistants).toEqual({ clients: ['claude'], extra: 0, connections: 0 });
+  });
+
   it('every problem is a failure or a warning that names its fix', async () => {
     fake.options.info = { ...(await createDockerClient(fake.socketPath).info()), SwapLimit: false, LiveRestoreEnabled: false, SecurityOptions: ['name=seccomp,profile=builtin'], DefaultRuntime: 'nvidia' };
     fake.options.version = { Version: '24.0.7', ApiVersion: '1.43', Components: [{ Name: 'runc', Version: '1.1.12' }] };

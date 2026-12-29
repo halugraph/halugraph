@@ -31,6 +31,9 @@
  * *(spec §13.3 Sign-up with a CD-Key)* `changePassword` (its wrong current password is a 403, so it never reads as "signed
  * out"; its 429 keeps the gateway's words) and the admin's `adminCdKeys` (a 404 without `signup:` in cloud.yaml).
  *
+ * *(assistants, spec §13.19)* The user's own assistants (`ASSISTANT_ROUTES`): the list, Disconnect (→ the new list), and the consent
+ * page's request: `approveAssistant` keeps the gateway's words of a 429 (they say when to try the password again).
+ *
  * *(halugraph AI, spec §13.17)* `me()` drops a malformed `ai` (`isCloudAiInfo`) and `adminOverview()` a malformed `ai`
  * of the card or of a user's row (`isAdminAiOverview`, `isAdminAiRow`), keeping the rest of the answer: the cards never
  * show a half-read figure.
@@ -46,7 +49,11 @@ import type {
   AdminPublishingRequest,
   AdminSitesResponse,
   AdminUnpublishSiteRequest,
+  ApproveAssistantRequest,
+  AssistantRedirectResponse,
   CloudArtistRequest,
+  CloudAssistantRequest,
+  CloudAssistantsResponse,
   CloudDefaultSiteRequest,
   CloudDownloadRequest,
   CloudDownloadResponse,
@@ -65,11 +72,12 @@ import type {
   SignUpResponse,
   CloudZipCheckResponse,
 } from '../shared/cloudApi';
-import { CLOUD_ROUTES } from '../shared/cloudApi';
+import { ASSISTANT_ROUTES, CLOUD_ROUTES } from '../shared/cloudApi';
 import { isAiModel, isAiText, isCloudAiInfo, isIsoInstant, isUtcDay } from '../shared/halugraphAi';
 import { xhrUploadZip } from './uploadZip';
 
-export type CloudRouteKey = keyof typeof CLOUD_ROUTES;
+const ROUTES = { ...CLOUD_ROUTES, ...ASSISTANT_ROUTES };
+export type CloudRouteKey = keyof typeof ROUTES;
 
 export class CloudApiError extends Error {
   constructor(
@@ -92,7 +100,7 @@ export class CloudApiError extends Error {
 
 /** The method and path of a route, with `<slug>` / `<id>` filled in (URL-encoded). */
 export function routeRequest(key: CloudRouteKey, params: Record<string, string | number> = {}): { method: string; path: string } {
-  const [method, template] = CLOUD_ROUTES[key].split(' ');
+  const [method, template] = ROUTES[key].split(' ');
   const path = template.replace(/<([a-z]+)>/g, (_m, name: string) => {
     const v = params[name];
     if (v === undefined || v === '') throw new Error(`${key}: missing parameter ${name}`);
@@ -161,6 +169,15 @@ export interface CloudApi {
   changePassword(r: PasswordChangeRequest): Promise<void>;
   /** *(spec §13.3)* The CD-Keys by batch and number, never a key. */
   adminCdKeys(): Promise<AdminCdKeysResponse>;
+  /** *(assistants, spec §13.19)* The address to give an assistant, and the connected ones. */
+  assistants(): Promise<CloudAssistantsResponse>;
+  /** Ends a connection → the list afterwards. */
+  disconnectAssistant(id: string): Promise<CloudAssistantsResponse>;
+  /** What the consent page shows; 404 `assistant-request-gone` once it is used, over, or another browser's or account's. */
+  assistantRequest(id: string): Promise<CloudAssistantRequest>;
+  /** Agree → where the browser goes now. */
+  approveAssistant(id: string, r: ApproveAssistantRequest): Promise<AssistantRedirectResponse>;
+  refuseAssistant(id: string): Promise<AssistantRedirectResponse>;
 }
 
 export interface CloudApiOptions {
@@ -174,7 +191,7 @@ const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
  * *(M7, zip; spec §13.15)* Routes whose 429 keeps the gateway's own words: they say which limit ran out and when
  * ("too many downloads …", "your downloads for today are used up (10 GB a day) …"); the password change's and the sign-up's, in minutes.
  */
-const OWN_429 = new Set<CloudRouteKey>(['downloadCheck', 'download', 'changePassword', 'signUp']);
+const OWN_429 = new Set<CloudRouteKey>(['downloadCheck', 'download', 'changePassword', 'signUp', 'approveAssistant']);
 
 /** The sign-in's 401, whatever the body says (spec §13.3: every failure reads the same). */
 export const WRONG_PASSWORD_TEXT = 'Wrong login or password';
@@ -222,6 +239,25 @@ function adminCdKeysOf(body: unknown): AdminCdKeysResponse {
   const b = body as Partial<AdminCdKeysResponse> | null | undefined;
   if (!b || !Array.isArray(b.batches) || !b.batches.every((x) => Array.isArray(x?.keys))) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no CD-Keys)');
   return b as AdminCdKeysResponse;
+}
+
+/** *(assistants)* The list, or an "unexpected answer" error. */
+function assistantsOf(body: unknown): CloudAssistantsResponse {
+  const b = body as Partial<CloudAssistantsResponse> | null | undefined;
+  if (!b || typeof b.address !== 'string' || !Array.isArray(b.assistants)) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no assistants)');
+  return b as CloudAssistantsResponse;
+}
+
+function requestOf(body: unknown): CloudAssistantRequest {
+  const b = body as Partial<CloudAssistantRequest> | null | undefined;
+  if (!b || typeof b.name !== 'string' || typeof b.returnHost !== 'string' || typeof b.login !== 'string' || !Array.isArray(b.scopes)) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no request)');
+  return b as CloudAssistantRequest;
+}
+
+function redirectOf(body: unknown): AssistantRedirectResponse {
+  const redirect = (body as { redirect?: unknown } | null | undefined)?.redirect;
+  if (typeof redirect !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no redirect)');
+  return { redirect };
 }
 
 /** *(featured)* `POST /_/api/artist`'s body: only the keys given (a text or `null`; `noFeature` a boolean). */
@@ -411,6 +447,11 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
       return op;
     },
     githubRepos: async () => ((await call('githubRepos')) as GithubReposResponse).repos ?? [],
+    assistants: async () => assistantsOf(await call('assistants')),
+    disconnectAssistant: async (id) => assistantsOf(await call('disconnectAssistant', { id })),
+    assistantRequest: async (id) => requestOf(await call('assistantRequest', { id })),
+    approveAssistant: async (id, r) => redirectOf(await call('approveAssistant', { id }, { scopes: r.scopes, ...(r.current === undefined ? {} : { current: r.current }) })),
+    refuseAssistant: async (id) => redirectOf(await call('refuseAssistant', { id })),
     adminOverview: async () => withAiChecked((await call('adminOverview')) as AdminOverviewResponse),
     adminAudit: async (before) => (await call('adminAudit', {}, undefined, { before })) as AdminAuditResponse,
     adminStopWorkspace: (id) => done(call('adminStopWorkspace', { id })),

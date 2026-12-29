@@ -27,6 +27,8 @@
  *     `featuredPageHeaders` (no-cache, DENY, COOP / CORP same-origin, Origin-Agent-Cluster, `Clear-Site-Data`,
  *     `FEATURED_PERMISSIONS_POLICY`, the apex HSTS); its pictures `featuredImageHeaders` (type by extension, immutable
  *     but `CDN-Cache-Control: no-store`, `FEATURED_IMAGE_CSP`, CORP cross-origin).
+ *   - *(assistants, spec §13.19 The page)* `connectPageHeaders`: `/_/connect`, the dashboard build that nobody may frame, not even
+ *     this site, and `keepsOpener`: it and the sign-in on the way to it send `Cross-Origin-Opener-Policy: unsafe-none`.
  * HSTS only over https (development runs on plain http).
  */
 import { createHash } from 'node:crypto';
@@ -103,6 +105,25 @@ export function uiPageHeaders(o: Pick<CspOrigins, 'publicUrl'>, csp: string): Re
     'x-frame-options': 'SAMEORIGIN',
     'cache-control': 'no-store',
   };
+}
+
+/**
+ * *(assistants, spec §13.19 The page)* An assistant may open our sign-in in a small window and wait for it: `same-origin` anywhere on the
+ * way would cut that window off from the one that opened it, for good, and the assistant would never hear that it is done.
+ */
+export const keepsOpener = (headers: Record<string, string>): Record<string, string> => ({ ...headers, 'cross-origin-opener-policy': 'unsafe-none' });
+
+/** The `return` of a sign-in that leads to the consent page, exactly as `/_/oauth/authorize` writes it. */
+const TO_CONNECT = /^\/_\/connect\?request=[A-Za-z0-9_-]{1,100}$/;
+export const leadsToConnect = (ret: string | null): boolean => ret !== null && TO_CONNECT.test(ret);
+
+/** *(assistants, spec §13.19 The page)* The consent page: never framed, by our own pages neither, and with no frames of its own. */
+export function connectPageHeaders(o: CspOrigins, scriptHashes: readonly string[]): Record<string, string> {
+  const csp = pageCsp({ ...o, scriptPath: '/_/dash/', scriptHashes })
+    .split('; ')
+    .map((d) => (d.startsWith('frame-src ') ? "frame-src 'none'" : d.startsWith('frame-ancestors ') ? "frame-ancestors 'none'" : d))
+    .join('; ');
+  return keepsOpener({ ...uiPageHeaders(o, csp), 'x-frame-options': 'DENY' });
 }
 
 /** The gateway's own server-rendered pages: inline styles, no script, never framed. */

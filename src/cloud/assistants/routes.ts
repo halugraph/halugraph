@@ -77,7 +77,7 @@ export function assistantRoutes(ctx: AuthContext): GatewayRoute[] {
       .ofUser(user.id)
       .filter((x) => !store.ended(x))
       .map(shown);
-    const body: CloudAssistantsResponse = { address: service.address, assistants, max: MAX_CONNECTIONS };
+    const body: CloudAssistantsResponse = { address: service.address, assistants, max: MAX_CONNECTIONS, clients: clients.rows.map((r) => r.id) };
     sendJson(c.res, 200, body);
   };
 

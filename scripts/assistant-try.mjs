@@ -7,8 +7,8 @@
  * development only: it talks to nothing but a site on this machine, over plain http.
  *
  * It also plays the user's browser, as `--login` (default bob): the fake GitHub signs anybody in, a password site needs `--password` (the
- * banner of dev:cloud names it). With `--browser` it prints the link instead and waits until you have agreed in a real browser; that
- * needs the consent page. `--talk` plays a whole conversation with a project and its agent (`talk` below); it needs
+ * banner of dev:cloud names it). With `--browser` it prints the link instead and waits until you have agreed in a real browser, on the
+ * consent page. `--talk` plays a whole conversation with a project and its agent (`talk` below); it needs
  * `npm run dev:cloud -- --fake-agents` and stops when the site would start a real agent. `--keep` leaves the assistant connected.
  */
 import { createHash, randomBytes } from 'node:crypto';

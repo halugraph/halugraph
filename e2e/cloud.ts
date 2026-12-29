@@ -199,6 +199,8 @@ export interface StartCloudOptions {
    * within seconds instead of at the first round a minute after the start.
    */
   idleIntervalMs?: number;
+  /** *(assistants, spec §13.19)* The gateway's clock can be moved (`cloud.advance`): a sign-in or a request that grew old. */
+  movableClock?: true;
   /**
    * Project templates the cloud offers (spec §13.8 New project from a template): the harness serves their repositories
    * (anonymous smart HTTP on 127.0.0.1) and puts them into cloud.yaml `project_templates`, in this order.
@@ -354,6 +356,8 @@ export interface Cloud {
   fakeAgentAi(): FakeAgentAiStep[];
   /** *(halugraph AI, spec §13.17)* The harness's fake Gemini (`startCloud({ ai })`); null without `ai`. */
   ai: CloudAi | null;
+  /** Move the gateway's clock forward; only with `startCloud({ movableClock: true })`. */
+  advance(ms: number): void;
   /** Everything the gateway process printed (its log included). */
   output(): string;
   /** Stop the gateway (and with it every workspace) and remove the world. Idempotent. */
@@ -405,6 +409,8 @@ interface ServeSpec {
   uiDir: string;
   dashboardDir: string;
   idleIntervalMs?: number;
+  /** Holds the milliseconds the gateway's clock is ahead. */
+  clockFile?: string;
   templates?: HarnessTemplate[];
   previewSameSite?: boolean;
   downloadsDir?: string;
@@ -600,6 +606,8 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
   const dataDir = join(world, 'data');
   const aclPath = join(world, 'acl.yaml');
   const home = join(world, 'home');
+  const clockFile = join(world, 'clock-ahead-ms');
+  let ahead = 0;
   let launched: Awaited<ReturnType<typeof launchServer>>;
   // never the machine's real claude / codex / opencode (e2e/fake-agents, as for `hlg`): the fakes' folder is first on
   // the PATH every workspace inherits and the only folder its project servers look for agent CLIs in
@@ -610,6 +618,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
   try {
     mkdirSync(dataDir, { recursive: true });
     mkdirSync(home, { recursive: true });
+    writeFileSync(clockFile, '0');
     const gitconfig = join(world, 'gitconfig');
     writeFileSync(gitconfig, '');
     const env = gatewayEnv({ home, gitconfig });
@@ -633,6 +642,7 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
       uiDir,
       dashboardDir,
       ...(opts.idleIntervalMs !== undefined ? { idleIntervalMs: opts.idleIntervalMs } : {}),
+      ...(opts.movableClock ? { clockFile } : {}),
       ...(opts.templates !== undefined ? { templates: opts.templates } : {}),
       ...(opts.previewSameSite !== undefined ? { previewSameSite: opts.previewSameSite } : {}),
       ...(opts.downloadsDir !== undefined ? { downloadsDir: opts.downloadsDir } : {}),
@@ -925,6 +935,12 @@ export async function startCloud(opts: StartCloudOptions = {}): Promise<Cloud> {
         const github = new URL(info.githubUrl).origin;
         await page.waitForURL((u) => u.origin !== github && !(u.origin === origin && u.pathname.startsWith('/_/auth/')), { timeout, waitUntil: 'commit' });
       }
+    },
+    advance(ms) {
+      if (!opts.movableClock) throw new Error('this cloud has the real clock (startCloud({ movableClock: true }))');
+      ahead += ms;
+      writeFileSync(`${clockFile}.tmp`, String(ahead));
+      renameSync(`${clockFile}.tmp`, clockFile);
     },
     api,
     passwordSignIn: (login, password, o = {}) => passwordSignIn(login, password, o.return !== undefined ? { return: o.return } : {}),
@@ -1299,6 +1315,7 @@ async function serve(specFile: string): Promise<void> {
       uiDir: spec.uiDir,
       dashboardDir: spec.dashboardDir,
       ...(spec.idleIntervalMs !== undefined ? { idleIntervalMs: spec.idleIntervalMs } : {}),
+      ...(spec.clockFile !== undefined ? { clock: { now: () => Date.now() + Number(readFileSync(spec.clockFile!, 'utf8')) } } : {}),
       ...(spec.templates !== undefined ? { templates: spec.templates } : {}),
       ...(spec.previewSameSite !== undefined ? { previewSameSite: spec.previewSameSite } : {}),
       ...(spec.downloadsDir !== undefined ? { downloadsDir: spec.downloadsDir } : {}),

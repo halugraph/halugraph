@@ -192,12 +192,43 @@ describe.skipIf(process.platform !== 'linux')('assistants: the sign-in (auth: pa
     expect(new URL(approved.json().redirect).searchParams.get('state')).toBe(state);
   });
 
-  it('the page is honest until it exists, and nobody may frame it', async () => {
+  it('the page: the dashboard build under headers of its own, never framed, and it keeps the window that opened it', async () => {
     const b = await k.begin(bob);
-    const r = await k.h.request({ path: `/_/connect?request=${b.id}`, cookie: b.cookie });
-    expect([r.status, r.headers['x-frame-options'], r.headers['cache-control']]).toEqual([503, 'DENY', 'no-store']);
-    expect(r.headers['content-security-policy']).toContain("frame-ancestors 'none'");
-    expect(r.text).toContain('Nothing was connected');
+    for (const method of ['GET', 'HEAD']) {
+      const r = await k.h.request({ method, path: `/_/connect?request=${b.id}`, cookie: b.cookie });
+      expect([r.status, r.headers['x-frame-options'], r.headers['cache-control'], r.headers['cross-origin-opener-policy']], method).toEqual([200, 'DENY', 'no-store', 'unsafe-none']);
+      const csp = r.headers['content-security-policy'] as string;
+      for (const part of ["frame-ancestors 'none'", "frame-src 'none'", "form-action 'self'", "default-src 'none'", '/_/dash/']) expect(csp, method).toContain(part);
+      expect(csp).not.toContain("frame-ancestors 'self'");
+      if (method === 'GET') expect(r.text).toContain('/_/dash/');
+    }
+    // looking at the page takes nothing: the request is still there
+    expect((await b.view()).status).toBe(200);
+    // only this path
+    expect((await k.h.request({ path: `/_/connect/x?request=${b.id}`, cookie: b.cookie })).status).toBe(404);
+    expect((await k.h.request({ method: 'POST', path: '/_/connect', cookie: b.cookie, headers: { origin: k.h.url, 'content-type': 'application/json' }, body: '{}' })).status).toBe(404);
+  });
+
+  it('every page on the way from the assistant to the consent and back leaves the opener alone; the sign-in for anything else does not', async () => {
+    const { challenge } = k.pkce();
+    const first = await k.authorize(k.authorizeQuery(challenge));
+    const connect = first.headers.location!;
+    const login = await k.h.request({ path: connect });
+    const signin = await k.h.request({ path: login.headers.location! });
+    // a redirect with same-origin in it cuts the opener off as a page does
+    for (const r of [first, login, signin]) expect([r.status, r.headers['cross-origin-opener-policy']]).toEqual([302, undefined]);
+    const page = await k.h.request({ path: signin.headers.location! });
+    expect([page.status, page.headers['cross-origin-opener-policy']]).toEqual([200, 'unsafe-none']);
+    for (const ret of ['', '?return=%2Fbob%2F', '?return=%2F_%2Fconnect', '?return=%2F_%2Fconnect%3Frequest%3Da%26x%3D1', '?return=https%3A%2F%2Fevil.example%2F_%2Fconnect%3Frequest%3Dabc'])
+      expect((await k.h.request({ path: `/_/signin${ret}` })).headers['cross-origin-opener-policy'], ret).toBe('same-origin');
+    expect((await k.h.request({ path: '/bob/', cookie: bob.cookie })).headers['cross-origin-opener-policy']).toBe('same-origin');
+  });
+
+  it('the account learns from /me that assistants are on, and from the list which of them can connect', async () => {
+    const me = await k.h.request({ path: '/_/api/me', cookie: bob.cookie });
+    expect(me.json().assistants).toBe(true);
+    const list = await k.h.request({ path: '/_/api/assistants', cookie: bob.cookie });
+    expect(list.json().clients).toEqual(['claude', 'chatgpt']);
   });
 
   it('belongs to the browser that began it and to the first account that looks', async () => {

@@ -12,7 +12,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PASSWORD_FAILURE_LOGIN_RULE, PASSWORD_FAILURE_RULE, PASSWORD_SUCCESS_RULE } from '../../../cloud/auth/rateLimit';
+import { MAX_CONNECTIONS } from '../../../cloud/assistants/service';
+import { CONNECTION_MAX_MS, REFRESH_IDLE_MS } from '../../../cloud/assistants/store';
+import { RATE_RULES, PASSWORD_FAILURE_LOGIN_RULE, PASSWORD_FAILURE_RULE, PASSWORD_SUCCESS_RULE } from '../../../cloud/auth/rateLimit';
 import { PREVIEW_PAGE_TEXT } from '../../../cloud/gateway/pages';
 import { LANDING_TEXT } from '../../../cloud/gateway/site';
 import { WRONG_PASSWORD_TEXT } from '../../../dashboard/api';
@@ -26,6 +28,7 @@ import { AGENT_FILES_HIDE, AGENT_FILES_TUTORIAL, agentFilesNote, agentFilesNoteT
 import { AI_STOPPED_TITLE, AI_SUBCHOICE_LABEL, HALUGRAPH_AI_LABEL, HALUGRAPH_AI_NOTE, OWN_AI_LABEL } from '../../launcher/model';
 import { AI_BUDGET_TOTAL_TEXT, AI_BUDGET_USER_TEXT, AI_DIR_IN_CONTAINER, AI_REFUSALS, HALUGRAPH_AI } from '../../../shared/halugraphAi';
 import { ZIP_SKIP_TEXT, ZIP_TEXT, zipTooLargeText } from '../../cloud/zip/text';
+import { ADD_STEPS, ASSISTANTS_TEXT, CONNECT_TEXT, CONNECTION_DAYS, PRIVACY_TEXT } from '../../../dashboard/assistantsText';
 import { SIGN_IN_TEXT } from '../../../dashboard/SignInPage';
 import { SIGN_UP_TEXT } from '../../../dashboard/SignUpPage';
 import { SIGNUP_LINK } from '../../../shared/cloudApi';
@@ -120,6 +123,24 @@ describe('docs/user/cloud.md quotes halugraph.com as it is', () => {
   it('the dashboard: every button, menu item and card it shows, in bold (src/dashboard/labels.ts)', () => {
     const md = oneLine(read('cloud'));
     for (const [key, label] of Object.entries(DASH_LABELS)) expect(md, key).toContain(`**${label}**`);
+  });
+
+  // *(assistants, spec §13.19)* the card, the page of agreement, the steps, and what it cannot do
+  it('your own assistant: the steps, the texts of the page and the card, the limits', () => {
+    const sec = flat(section(read('cloud'), 'Your own assistant'));
+    for (const s of Object.values(ADD_STEPS)) {
+      expect(sec).toContain(ASSISTANTS_TEXT.add(s.name));
+      expect(sec).toContain(s.href);
+      for (const step of s.steps.slice(1)) expect(sec).toContain(step);
+      expect(sec).toContain(s.note);
+      expect(sec).toContain(ASSISTANTS_TEXT.phone(s.name, s.link));
+    }
+    for (const t of [CONNECT_TEXT.cannot, CONNECT_TEXT.work, CONNECT_TEXT.ended, ASSISTANTS_TEXT.address, PRIVACY_TEXT.passed, PRIVACY_TEXT.notes(), PRIVACY_TEXT.secrets]) expect(sec).toContain(t);
+    expect(sec).toContain(`${RATE_RULES['assistant-send'].capacity} messages a minute or ${RATE_RULES['assistant-send-day'].capacity} a day, or open more than ${RATE_RULES['assistant-open'].capacity} projects a day`);
+    expect(sec).toContain(`at most ${MAX_CONNECTIONS}`);
+    expect([CONNECTION_DAYS.most * 86_400_000, CONNECTION_DAYS.unused * 86_400_000]).toEqual([CONNECTION_MAX_MS, REFRESH_IDLE_MS]);
+    expect(sec).toContain(`after ${CONNECTION_DAYS.unused} days without use and after ${CONNECTION_DAYS.most} days at the latest`);
+    expect(read('agent')).toContain('cloud.md#your-own-assistant');
   });
 
   it("the push target picker's steps, in order and numbered as on the dashboard", () => {
