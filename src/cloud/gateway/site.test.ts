@@ -24,6 +24,7 @@ import {
   robotsVerdict,
   scriptSafeJson,
   shareTags,
+  signupMeta,
   SITE_DESCRIPTION,
   SITE_NAME,
   SITE_TITLE,
@@ -288,6 +289,12 @@ Sitemap: https://halugraph.com/sitemap.xml
     expect(robotsTxt({ publicUrl: P, auth: 'github' })).toBe(GITHUB);
     expect(robotsTxt({ publicUrl: P })).toBe(GITHUB);
     expect(robotsTxt({ publicUrl: P, auth: 'password' })).toBe(PASSWORD);
+  });
+
+  it('(sign-up) allows /_/signup too, only with passwords and signup:', () => {
+    expect(robotsTxt({ publicUrl: P, auth: 'password', signup: true })).toBe(PASSWORD.replace('Allow: /_/signin\n', 'Allow: /_/signin\nAllow: /_/signup\n'));
+    expect(robotsTxt({ publicUrl: P, auth: 'password', signup: false })).toBe(PASSWORD);
+    expect(robotsTxt({ publicUrl: P, auth: 'github', signup: true })).toBe(GITHUB);
   });
 
   it('Allow: /_/og/ comes before Disallow: /_/ (first-match bots), and the sign-in page only with passwords', () => {
@@ -883,6 +890,17 @@ describe('shareTags (spec §13.14 The share tags, The sign-in page)', () => {
     }
   });
 
+  it("(sign-up) the sign-up page: the sign-in page's tags with its own title and URL, the title SIGN_UP_TEXT.title", () => {
+    const want = signin.join('\n').replaceAll('Sign in to halugraph', 'Create your halugraph account').replace('/_/signin', '/_/signup');
+    expect(shareTags({ publicUrl: P, ogImageUrl: OG, page: 'signup' })).toBe(want);
+    expect(repoFile('src', 'dashboard', 'SignUpPage.tsx')).toContain("  title: 'Create your halugraph account',");
+  });
+
+  it('(sign-up) signupMeta: open or closed, and the storage', () => {
+    expect(signupMeta({ open: true, quotaGb: 5 })).toBe('<meta name="halugraph-signup" content="open" data-storage-gb="5">');
+    expect(signupMeta({ open: false, quotaGb: 20 })).toBe('<meta name="halugraph-signup" content="closed" data-storage-gb="20">');
+  });
+
   it('nothing scripted, no title / charset / viewport (the page or template writes those), never "GitHub"', () => {
     for (const page of ['landing', 'signin'] as const) {
       for (const ogImageUrl of [OG, null]) {
@@ -940,7 +958,7 @@ describe('site.ts stays pure (no I/O, no node:*; doctor and the gateway share it
   it('imports nothing but the escaping helper and (installers) the pure desktop rules', () => {
     const src = repoFile('src', 'cloud', 'gateway', 'site.ts');
     const imports = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
-    expect(imports).toEqual(['../../server/html', '../../shared/desktop']);
+    expect(imports).toEqual(['../../server/html', '../../shared/cloudApi', '../../shared/desktop']);
     expect(src).not.toMatch(/from ['"]node:|\brequire\(|\bprocess\.|Date\.now|Math\.random|localeCompare|new Date\(/);
     // there is no PNG code here: the gateway and doctor use sniffAsset
     expect(src).not.toMatch(/IHDR|inflate|zlib/);

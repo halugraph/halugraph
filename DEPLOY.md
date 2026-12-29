@@ -137,6 +137,18 @@ works** are live too: administrators pin published works to `https://halugraph.c
   manifest's SHA-256 values make the file host interchangeable. Re-check the terms when the plan changes.
 * **Configuration:** `/etc/halugraph/cloud.yaml` (spec §13.9), `/etc/halugraph/acl.yaml` (the password file:
   `sudo halugraph-cloud acl passwd <login>`), credentials per runbook step 4.
+* **Storage per user:** the shipped `cloud.yaml` says `limits.quota_gb: 5` (without the key: 50). For new deployments only: on
+  a running one, leave the value as it is (images never shrink, and the store budget would count too little) and give
+  people who sign up `signup.quota_gb`.
+* **Sign-up with a CD-Key** (spec §13.3; runbook "Sign-up with a CD-Key"; needs the owner's approval; **release first**):
+  * `signup:` in `cloud.yaml` (`auth: password` only), then a gateway restart. Off when absent.
+  * Keys: `sudo halugraph-cloud cdkeys create`. People use them at `https://<site>/_/signup`, which the landing page links while
+    `open` is true; `open: false` closes it.
+  * People who signed up change their own password on the dashboard; admins see who used which key on the admin page.
+  * **State to copy with `/etc/halugraph`:** `/var/lib/halugraph/gateway/signup.json`, the only copy of these accounts'
+    passwords.
+  * **Rollback** to a release without it: remove `signup:` first (an older gateway refuses the key). Signed-up people
+    cannot sign in there; their data, the file and every block stay.
 * **Network limits and blocked names** (spec §13.4; runbook "Network limits and blocked names on a running install",
   root blocks need the owner's approval; **release first**, a release from before these keys refuses them):
   * `limits.net_down_mbit` / `net_up_mbit` — each workspace's bandwidth to / from it in Mbit/s (ornio: **100** down and

@@ -32,9 +32,13 @@
  *   written as it is: it is rate limited per id (routes.ts).
  * * **Strangers' password sign-ins** (`auth: password`): the `login-refused` lines without an actor of
  *   `POST /_/auth/password` — a wrong login or password (`cloud-password-wrong: …`), a login locked by its failures
- *   (`cloud-rate-limited: …`), an invalid ACL (`cloud-acl-invalid: …`), `PASSWORD_REFUSAL_KINDS` — are bounded the
+ *   (`cloud-rate-limited: …`), an invalid ACL (`cloud-acl-invalid: …`), an accounts file that cannot be used
+ *   (`cloud-accounts-unavailable: …`), `PASSWORD_REFUSAL_KINDS` — are bounded the
  *   same way, each kind on its own, summaries counting `sign-in attempt(s)`. The route never waits for them, so every
  *   failure answers after the same work whether or not the login exists.
+ * * **Strangers' sign-ups** *(spec §13.3 Sign-up with a CD-Key)*: the `signup-refused` lines whose reason needs no unused CD-Key
+ *   (`SIGNUP_REFUSAL_KINDS`) are bounded the same way, summaries counting `sign-up attempt(s)`. A refusal after a valid key
+ *   is written as it is: a key allows 20 attempts an hour (rateLimit.ts).
  * * Summaries are written by the next start of anyone after the minute, by a timer (one at a time, not one per
  *   start), by `flush()` and at `close()` (the gateway's shutdown; the callbacks' limiters first wait for their lines
  *   in flight, ≤ 2 s). After `close()` every line is written as it comes.
@@ -109,11 +113,24 @@ const isBusy = (e: unknown) => (e as Error | undefined)?.name === 'AuditBusyErro
 /** The prefixes of the `login-refused` reasons of strangers' callbacks, each with its own limiter (and summaries). */
 export const CALLBACK_KINDS = ['cloud-login-state: ', 'github: '] as const;
 /** The same for the password sign-in's refusals without an actor (auth: password). */
-export const PASSWORD_REFUSAL_KINDS = ['cloud-password-wrong: ', 'cloud-rate-limited: ', 'cloud-acl-invalid: '] as const;
-const STRANGER_KINDS: readonly { prefix: string; noun: string }[] = [
-  ...CALLBACK_KINDS.map((prefix) => ({ prefix, noun: 'callback(s)' })),
-  ...PASSWORD_REFUSAL_KINDS.map((prefix) => ({ prefix, noun: 'sign-in attempt(s)' })),
+export const PASSWORD_REFUSAL_KINDS = ['cloud-password-wrong: ', 'cloud-rate-limited: ', 'cloud-acl-invalid: ', 'cloud-accounts-unavailable: '] as const;
+/** *(spec §13.3 Sign-up with a CD-Key)* The `signup-refused` reasons that need no unused CD-Key. */
+export const SIGNUP_REFUSAL_KINDS = [
+  'cloud-signup-closed: ',
+  'cloud-cdkey-format: ',
+  'cloud-cdkey-unknown: ',
+  'cloud-cdkey-used: ',
+  'cloud-cdkey-ended: ',
+  'cloud-rate-limited: ',
+  'cloud-accounts-unavailable: ',
+] as const;
+type StrangerEvent = 'login-refused' | 'signup-refused';
+const STRANGER_KINDS: readonly { event: StrangerEvent; prefix: string; noun: string }[] = [
+  ...CALLBACK_KINDS.map((prefix) => ({ event: 'login-refused' as const, prefix, noun: 'callback(s)' })),
+  ...PASSWORD_REFUSAL_KINDS.map((prefix) => ({ event: 'login-refused' as const, prefix, noun: 'sign-in attempt(s)' })),
+  ...SIGNUP_REFUSAL_KINDS.map((prefix) => ({ event: 'signup-refused' as const, prefix, noun: 'sign-up attempt(s)' })),
 ];
+const kindKey = (event: string, prefix: string) => `${event} ${prefix}`;
 
 export function aggregateLoginStarts(audit: AuditLog, o: LoginStartAuditOptions): AggregatingAuditLog {
   const perMinute = o.perMinute ?? LOGIN_STARTS_PER_MINUTE;
@@ -131,14 +148,14 @@ export function aggregateLoginStarts(audit: AuditLog, o: LoginStartAuditOptions)
   let closed = false;
   let cancelTimer: (() => void) | null = null;
   const callbacks = new Map<string, RefusalAudit>(
-    STRANGER_KINDS.map(({ prefix, noun }) => [
-      prefix,
+    STRANGER_KINDS.map(({ event, prefix, noun }) => [
+      kindKey(event, prefix),
       createRefusalAudit(audit, {
         clock: o.clock,
         log: o.log,
         ...(o.schedule ? { schedule: o.schedule } : {}),
         ...o.callbacks,
-        event: 'login-refused',
+        event,
         noun,
         reasonPrefix: prefix,
         perClient: false,
@@ -272,11 +289,11 @@ export function aggregateLoginStarts(audit: AuditLog, o: LoginStartAuditOptions)
 
   return {
     write(entry) {
-      if (entry.event === 'login-refused' && entry.actor === null && !closed) {
+      if ((entry.event === 'login-refused' || entry.event === 'signup-refused') && entry.actor === null && !closed) {
         const reason = entry.reason ?? '';
-        const kind = STRANGER_KINDS.find((k) => reason.startsWith(k.prefix))?.prefix;
+        const kind = STRANGER_KINDS.find((k) => k.event === entry.event && reason.startsWith(k.prefix));
         if (kind) {
-          callbacks.get(kind)!.refused({
+          callbacks.get(kindKey(kind.event, kind.prefix))!.refused({
             session: null,
             ip: typeof entry.ip === 'string' ? entry.ip : 'unknown',
             requestId: entry.requestId,

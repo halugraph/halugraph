@@ -22,16 +22,24 @@ firewall: { extra_blocked: [],          # e.g. the host's public address when it
             extra_blocked_hosts: [fg.nilware.io, tkd.nilware.io] }
                                         # extra_blocked_hosts: DNS names (≤ 50) whose current IPv4 addresses no workspace may
                                         # reach; wsd looks them up every 60 s and keeps the last ones when a lookup fails (§13.4)
-limits:     { quota_gb: 50, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
+limits:     { quota_gb: 5, cpus: 4, memory_gb: 6, pids: 2048, tmp_gb: 2, max_projects: 20,
               max_running_projects: 4, max_attachment_mb: 50, net_down_mbit: 100, net_up_mbit: 20 }
                                         # max_attachment_mb ≤ 95; net_*_mbit: Mbit/s per workspace, to / from it (unset = no
                                         # cap; the host ↔ workspace traffic is not counted); ornio's line is 1000 / 500
+                                        # quota_gb: 5 is for a new deployment (without the key: 50). Do not lower it on a running
+                                        # one: images never shrink, and the gateway would count too little for existing users
 limits_max: { quota_gb: 200, cpus: 8, memory_gb: 12, pids: 8192, max_projects: 100, max_running_projects: 8,
               net_down_mbit: 1000, net_up_mbit: 500 }
 capacity:   { max_running_workspaces: 6, max_committed_memory_gb: 36, min_mem_available_gb: 3,
               max_concurrent_jobs: 2 }
 idle:       { stop_after_min: 30, unattended_max_h: 8 }
 sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
+# signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up
+#   open: true                          # false: no new accounts; existing ones keep working
+#   quota_gb: 5                         # default 5; also cpus, memory_gb, pids, max_projects, max_running_projects, net_*_mbit
+#   ai_daily_usd: 1                     # as in acl.yaml; absent = as everyone else
+#   # publish: false                    # as in acl.yaml; absent = as publishing.access says
+#   # reserved_logins: [press, jobs]    # more names nobody may take, at most 200
 project_templates:                      # New project → Start from (§13.8); Empty project is always first
   - { id: haluworld, title: haluworld, description: "The halugraph showcase: four audiovisual worlds with an attract mode.",
       repo: "https://github.com/halugraph/haluworld.git" }   # halugraph's public showcase; delete or add your own

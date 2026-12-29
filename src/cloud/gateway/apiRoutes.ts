@@ -71,6 +71,9 @@
  * budget, the reset, the problem and the last refusal that stopped OpenCode — `problem: off` when the broker does not
  * answer (aiClient.ts; asked with a 1 s timeout, cached 5 s). Never anything else of halugraph AI, and a failure costs
  * `/me` nothing but its `ai`.
+ *
+ * *(spec §13.3 Sign-up with a CD-Key)* `passwordChange: true` for a user whose password is the one of their account, not
+ * acl.yaml's: the dashboard then shows the Password card.
  */
 import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, CloudProject, CloudProjectCreateRequest, CloudSite, CloudUser, CloudZipUpload, GithubReposResponse } from '../../shared/cloudApi';
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
@@ -592,6 +595,9 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     };
     if (sizes.trashBytes !== undefined) body.trashBytes = sizes.trashBytes;
     if (publish) body.publish = publish;
+    // (spec §13.3 Sign-up with a CD-Key) whether POST /_/api/account/password (auth/accountRoutes.ts) is for this user
+    const entry = passwordMode ? deps.acl.lastValid()?.acl.users.find((u) => u.login !== undefined && u.login.toLowerCase() === user.login.toLowerCase()) : undefined;
+    if (entry?.source === 'signup') body.passwordChange = true;
     // (halugraph AI, spec §13.17) this user's halugraph AI today; the client never rejects — a failure is no `ai`
     if (deps.ai) {
       const ai = await deps.ai.infoFor(user, d).catch((e: unknown) => {

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnNodeWatched } from '../../server/testSpawn';
 import { cleanText, dropToDataOwner, ensurePrivateDir, KeyedMutex, ownerToApply, readIfExists, removeIfExists, withFileLock, writeFileAtomic, type PrivilegeOps } from './files';
 import { fakePrivileges } from './testPrivileges';
 
@@ -118,6 +119,73 @@ describe.skipIf(WIN)('withFileLock — cloud mode is Linux-only (spec §13)', ()
     await expect(withFileLock(lock, async () => 'never', { isAlive: () => true, timeoutMs: 60 })).rejects.toThrow(/held by pid 4242424/);
     expect(fs.readFileSync(lock, 'utf8')).toBe('4242424');
   });
+
+  const boot = () => fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  const LINUX = process.platform === 'linux';
+
+  it.runIf(LINUX)('a lock names its process so that a reused pid is told apart: another boot, another start time, an empty file (a power cut)', async () => {
+    const lock = path.join(dir, '.lock');
+    const content = await withFileLock(lock, async () => fs.readFileSync(lock, 'utf8'));
+    expect(content).toMatch(new RegExp(`^${process.pid} ${boot()} \\d+\\n$`));
+    const start = content.trim().split(' ')[2];
+    // the test runner's parent runs, but it is not the process these locks name
+    for (const left of [`${process.ppid} 00000000-0000-4000-8000-000000000000 ${start}\n`, `${process.ppid} ${boot()} 1\n`, '']) {
+      fs.writeFileSync(lock, left);
+      expect(await withFileLock(lock, async () => 'ok', { timeoutMs: 200 }), left).toBe('ok');
+    }
+    // the process itself, or text no release writes: held
+    const stat = fs.readFileSync(`/proc/${process.ppid}/stat`, 'utf8');
+    const theirs = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    for (const held of [`${process.ppid} ${boot()} ${theirs}\n`, String(process.ppid), 'something else']) {
+      fs.writeFileSync(lock, held);
+      await expect(withFileLock(lock, async () => 'never', { timeoutMs: 60 }), held).rejects.toThrow(/timed out/);
+      expect(fs.readFileSync(lock, 'utf8')).toBe(held);
+    }
+  });
+
+  it('a stale lock that somebody else took over meanwhile is theirs: it is never removed', async () => {
+    const lock = path.join(dir, '.lock');
+    fs.writeFileSync(lock, '4242424');
+    let seen = 0;
+    const run = withFileLock(lock, async () => 'never', {
+      isAlive: (pid) => pid === 1,
+      timeoutMs: 60,
+      onStaleForTests: () => {
+        if (seen++ > 0) return;
+        fs.unlinkSync(lock);
+        fs.writeFileSync(lock, '1');
+      },
+    });
+    await expect(run).rejects.toThrow(/held by pid 1\)/);
+    expect([seen, fs.readFileSync(lock, 'utf8'), fs.readdirSync(dir)]).toEqual([1, '1', ['.lock']]);
+  });
+
+  it('a takeover that was cut short is taken over too', async () => {
+    const lock = path.join(dir, '.lock');
+    fs.writeFileSync(lock, '4242424');
+    const claims = () => fs.readdirSync(dir).filter((n) => n !== '.lock');
+    // die between the claim and the removal: the claim stays, held by a process that is gone
+    await expect(withFileLock(lock, async () => 'never', { isAlive: () => false, onClaimedForTests: () => Promise.reject(new Error('killed')) })).rejects.toThrow('killed');
+    const [claim] = claims();
+    expect(claim).toBeDefined();
+    fs.writeFileSync(path.join(dir, claim), '4242425');
+    expect(await withFileLock(lock, async () => 'ok', { isAlive: () => false })).toBe('ok');
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('processes that find the same stale lock never hold it together', async () => {
+    const script = path.join(import.meta.dirname, 'testLockHolder.ts');
+    const log = path.join(dir, 'log');
+    fs.writeFileSync(log, '');
+    const N = 4;
+    const ROUNDS = 25;
+    const children = Array.from({ length: N }, () => spawnNodeWatched(['--import', 'tsx', script, dir, String(ROUNDS), String(N)]));
+    const codes = await Promise.all(children.map((c) => new Promise((r) => c.on('close', r))));
+    expect(codes).toEqual(Array(N).fill(0));
+    const lines = fs.readFileSync(log, 'utf8').trimEnd().split('\n');
+    expect(lines).toHaveLength(2 * N * ROUNDS);
+    for (let i = 0; i < lines.length; i += 2) expect(lines[i + 1], `line ${i}`).toBe(lines[i].replace('in', 'out'));
+  }, 90_000);
 
   it('releases the lock when the work throws', async () => {
     const lock = path.join(dir, '.lock');

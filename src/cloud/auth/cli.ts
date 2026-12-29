@@ -24,6 +24,10 @@
  *                                                 retired, a `site-unpublished` host-audit record each; a failed
  *                                                 record or a damaged site store is a warning: their sites are
  *                                                 not served anyway, the ACL denies them)
+ *   halugraph-cloud users passwd <login>         *(spec §13.3 Sign-up with a CD-Key; the next one too)* a new password for an
+ *                                                 account made with a CD-Key, read like `acl passwd`'s; the only way to lift
+ *                                                 a block
+ *   halugraph-cloud users delete <login> [--yes] remove such an account; its login stays taken for good, its data stays
  *   halugraph-cloud audit verify [--key-file f]  check the audit chain
  *
  * Every command takes `--config <cloud.yaml>` (default /etc/halugraph/cloud.yaml). `acl check <file>` checks a draft
@@ -41,6 +45,12 @@
  * connection to wsd's root-only admin socket — then drop to the data folder's owner for good (`dropToDataOwner`:
  * setgroups, setgid, setuid) before they touch data_dir, so a link the gateway user planted there is followed only
  * with the gateway user's rights. Files it writes are then the owner's.
+ *
+ * **Accounts made with a CD-Key (spec §13.3).** `list` and `retire` decide with the merged view (`access.ts` `readAccess`, after the
+ * drop), so a signed-up person is never taken for a stranger. `revoke` of one also stores the block in the accounts file,
+ * before its marker: the block outlives an older release and a cloud.yaml without `signup:`. `retire` of one, once it may not
+ * sign in, notes that the image is gone, so the account counts no disk. `acl passwd` stays root to the end and never opens a
+ * file of the gateway: it asks a child (`signupFacts`), refuses a login that signed up and gives a new entry `signup.quota_gb`.
  */
 import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -52,14 +62,17 @@ import type { CloudRole } from '../../shared/cloudApi';
 import type { AclEntry, Clock, CloudConfig, FeaturedOut, GatewaySecrets, UserProfile, WsdApi } from '../contracts';
 import { readLine } from '../job/protocol';
 import { adminSocketPath, isWsdErrorCode, MAX_RESPONSE_LINE_BYTES, WsdError } from '../wsd/protocol';
-import { aclEntryFingerprint, decideAcl, entryLogin, parseAcl, readAclFile, revocationStands, type AclParse } from './acl';
+import { readAccess, signupFacts, type Access, type AclFileRead, type SignupFactsResult } from './access';
+import { entryFingerprintIn, entryLogin, parseAcl, readAclFile, revocationStands, type AclParse } from './acl';
 import { aclFileKey, setAclPassword, writeAclKeeping } from './aclPasswd';
+import { accountQuotaBytes } from './allocation';
 import { createAuditLog } from './audit';
 import { dropToDataOwner, errCode, ownerOf, processPrivileges, type Owner, type PrivilegeOps } from './files';
 import { processSecretInput, readNewPassword, type SecretInput } from './passwordInput';
 import { formatPasswordHash, hashPassword } from './passwords';
 import { beginHostAudit, type HostAuditEvent, type HostAuditTicket } from './hostAudit';
-import { requestRevocation, readRevocation, standingOf } from './revoke';
+import { removeRevocation, requestRevocation, readRevocation, standingOf } from './revoke';
+import { blockAccount, deleteAccount, findAccount, findDeleted, retireAccount, setPassword, updateSignup, type SignupStoreOptions } from './signupStore';
 import { createUserStore, ProfileError } from './users';
 
 export const DEFAULT_CONFIG = '/etc/halugraph/cloud.yaml';
@@ -77,6 +90,10 @@ export interface CliIo {
   privileges?: PrivilegeOps | null;
   /** Where `acl passwd` / `acl hash` read the password (default: the process's stdin, prompts on stderr). */
   secrets?: SecretInput;
+  /** *(spec §13.3 Sign-up with a CD-Key)* What `acl passwd` asks about the signed-up accounts (default: a child, `signupFacts`). */
+  signupFacts?: (configFile: string) => Promise<SignupFactsResult>;
+  /** Tests: a failure at a step of the accounts file's write. */
+  signupFaults?: SignupStoreOptions['faults'];
 }
 
 const systemClock: Clock = { now: () => Date.now() };
@@ -95,7 +112,7 @@ interface Parsed {
   /** acl passwd */
   role?: string;
   file?: string;
-  /** users rebind: go on although the login's host has published sites (spec §13.13) */
+  /** users rebind: go on although the login's host has published sites (spec §13.13); users delete: go on */
   yes?: boolean;
   bad?: string;
 }
@@ -175,7 +192,9 @@ const ACL_HELP =
   'usage: halugraph-cloud acl check [file] [--json] [--config <cloud.yaml>]\n' +
   '       halugraph-cloud acl passwd <login> [--role admin|user] [--file <acl.yaml>] [--config <cloud.yaml>]\n' +
   '       halugraph-cloud acl hash\n';
-const USERS_HELP = 'usage: halugraph-cloud users {list [--json] | revoke <login> | revoke --id <github id> | rebind <login> [--yes] | retire <login>} [--config <cloud.yaml>]\n';
+const USERS_HELP =
+  'usage: halugraph-cloud users {list [--json] | revoke <login> | revoke --id <github id> | rebind <login> [--yes] | retire <login>} [--config <cloud.yaml>]\n' +
+  '       halugraph-cloud users {passwd <login> | delete <login> [--yes]} [--config <cloud.yaml>]    (accounts made with a CD-Key)\n';
 const AUDIT_HELP = 'usage: halugraph-cloud audit verify [--key-file <file>] [--config <cloud.yaml>]\n';
 
 export async function runAclCli(argv: readonly string[], io: CliIo = defaultIo()): Promise<number> {
@@ -275,16 +294,32 @@ async function aclPasswd(io: CliIo, p: Parsed, config: CloudConfig, rawLogin: st
         return fail(errCode(e) ? `${file}: cannot be read (${errCode(e)})` : `${file}: is not UTF-8 text`);
       }
     }
+    // (spec §13.3 Sign-up with a CD-Key) a login that signed up has its password in the accounts file, and a new entry gets their quota
+    const signup = (config.auth ?? 'github') === 'password' ? config.signup : null;
+    const quotaGb = signup && signup.limits.quotaGb !== config.limits.quotaGb ? signup.limits.quotaGb : undefined;
+    let deletedBefore = false;
+    if (signup && p.file === undefined) {
+      const facts = await (io.signupFacts ?? signupFacts)(p.config);
+      const problem = !facts.ok ? facts.error : facts.facts.problem;
+      if (!facts.ok || problem !== undefined) return fail(`cannot tell whether ${login} signed up with a CD-Key, so nothing was changed: ${problem}`);
+      const now = parseAcl(text, config.limitsMax, 'password');
+      const hasHash = now.ok && now.acl.users.some((u) => u.login?.toLowerCase() === login && u.password !== undefined);
+      if (!hasHash && facts.facts.accounts.some((a) => a.login === login)) return fail(`${login} signed up with a CD-Key; set a new password with: halugraph-cloud users passwd ${login}`);
+      deletedBefore = facts.facts.deleted.includes(login);
+    }
     // the edit must work before anyone types a password
-    const probe = setAclPassword(text, { login, hash: PROBE_HASH, role, limitsMax: config.limitsMax });
+    const probe = setAclPassword(text, { login, hash: PROBE_HASH, role, limitsMax: config.limitsMax, quotaGb });
     if (!probe.ok) return fail(/^\d+:\d+: /.test(probe.error) ? `${file}:${probe.error}` : `${file}: ${probe.error}`);
     const password = await readNewPassword(io.secrets ?? processSecretInput(), login, stdinNotice(io));
     const hash = await hashPassword(password);
-    const edit = setAclPassword(text, { login, hash, role, limitsMax: config.limitsMax });
+    const edit = setAclPassword(text, { login, hash, role, limitsMax: config.limitsMax, quotaGb });
     if (!edit.ok) return fail(`${file}: ${edit.error}`);
     const { created, modeFixed } = await writeAclKeeping(file, edit.text, { expectKey: key, createOwner: await ownerOf(p.config).catch(() => null) });
     const roleNote = role !== undefined ? ` (role ${role})` : '';
     io.stdout(edit.added ? `added ${login} to ${file}${roleNote}.\n` : `set the password of ${login} in ${file}${roleNote}.\n`);
+    if (edit.added && quotaGb !== undefined) io.stdout(`the new entry has quota_gb: ${quotaGb} (signup.quota_gb of ${p.config}; limits.quota_gb is ${config.limits.quotaGb}).\n`);
+    if (deletedBefore) io.stdout(`note: an account ${login} was deleted earlier; whoever signs in as ${login} now gets its projects, unless it was retired.\n`);
+    if (signup && p.file !== undefined) io.stdout('note: not checked against the accounts made with a CD-Key.\n');
     if (created) io.stdout(`created ${file} (0640, the owner of ${p.config} when it exists): the gateway reads it through its group (root:halugraph).\n`);
     if (modeFixed) {
       const octal = (m: number) => `0${m.toString(8).padStart(3, '0')}`;
@@ -309,8 +344,8 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
     io.stderr(`halugraph-cloud: ${p.bad ?? 'missing users command'}\n${USERS_HELP}`);
     return 2;
   }
-  if (p.yes && cmd !== 'rebind') {
-    io.stderr(`halugraph-cloud: only users rebind takes --yes\n${USERS_HELP}`);
+  if (p.yes && cmd !== 'rebind' && cmd !== 'delete') {
+    io.stderr(`halugraph-cloud: only users rebind and users delete take --yes\n${USERS_HELP}`);
     return 2;
   }
   let byId: number | null = null;
@@ -320,7 +355,7 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
       return 2;
     }
     byId = Number(p.id);
-  } else if (!['list', 'revoke', 'rebind', 'retire'].includes(cmd) || (cmd !== 'list' && login === undefined) || (cmd === 'list' && login !== undefined)) {
+  } else if (!['list', 'revoke', 'rebind', 'retire', 'passwd', 'delete'].includes(cmd) || (cmd !== 'list' && login === undefined) || (cmd === 'list' && login !== undefined)) {
     io.stderr(`halugraph-cloud: ${cmd === 'list' ? 'users list takes no login' : `users ${cmd} needs a login`}\n${USERS_HELP}`);
     return 2;
   }
@@ -329,52 +364,68 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
     let wsd: WsdApi | null = null;
     try {
       // what needs root: the ACL (root-owned) and wsd's admin socket (root:root 0600) …
-      const aclFile = cmd === 'list' || cmd === 'retire' ? await readAclFile(config.aclPath, config.insecureDev, config.auth ?? 'github') : null;
+      const aclFile = cmd === 'list' || cmd === 'retire' || cmd === 'passwd' || cmd === 'delete' || cmd === 'revoke' ? await readAclFile(config.aclPath, config.insecureDev, config.auth ?? 'github') : null;
       if (cmd === 'retire' && config.backend === 'docker') wsd = await (io.wsd ?? defaultWsd)(config);
       // … then the data folder's owner, for good, before anything in data_dir is touched
       await dropToDataOwner(config.dataDir, io.privileges === undefined ? processPrivileges : io.privileges);
       const owner = await ownerOf(config.dataDir);
       const users = createUserStore({ dataDir: config.dataDir, clock, owner, log: () => undefined });
       if (cmd === 'list') {
-        const parsed = aclFile?.ok ? parseAcl(new TextDecoder('utf-8').decode(aclFile.bytes), config.limitsMax, config.auth ?? 'github') : null;
+        const access = await readAccess(config, aclFile!);
         const { profiles, problems } = await users.scan();
         const rows = [];
         for (const u of profiles) {
-          const d = parsed?.ok ? decideAcl(parsed.acl, { id: u.id, login: u.login }, config) : null;
-          const marker = await standingMarker(config, u, parsed);
+          const d = access.decide({ id: u.id, login: u.login });
+          const marker = await standingMarker(config, u, access);
+          const signup = u.source === 'password' ? signupState(access, u.login) : null;
           rows.push({
             id: u.id,
             login: u.login,
             seq: u.seq,
             acl: d === null ? 'unknown' : d.allowed ? d.role : 'denied',
             revoked: marker !== null,
+            // (spec §13.3 Sign-up with a CD-Key) absent: not an account made with a CD-Key
+            ...(signup === null ? {} : { signup }),
             projects: Object.keys(u.projects).length,
             createdAt: u.createdAt,
             lastLoginAt: u.lastLoginAt,
           });
         }
+        const named = new Set([...profiles.map((u) => u.login.toLowerCase()), ...problems.map((pr) => pr.login ?? '')]);
+        const neverSignedIn = (access.data?.accounts ?? []).filter((a) => !named.has(a.login)).map((a) => a.login);
+        const accountsProblem = access.problem;
         if (p.json) {
-          io.stdout(JSON.stringify({ users: rows, problems, acl: parsed?.ok ? 'valid' : 'invalid' }, null, 2) + '\n');
+          io.stdout(JSON.stringify({ users: rows, problems, acl: access.load.ok ? 'valid' : 'invalid', neverSignedIn, ...(accountsProblem === undefined ? {} : { accountsProblem }) }, null, 2) + '\n');
           return 0;
         }
-        if (!parsed?.ok) io.stdout(`(the ACL ${config.aclPath} is invalid: ${aclFile?.ok ? (parsed as { error: string }).error : aclFile?.error})\n`);
+        if (!access.load.ok) io.stdout(`(the ACL ${config.aclPath} is invalid: ${access.load.error})\n`);
+        if (accountsProblem !== undefined) io.stdout(`(the accounts made with a CD-Key cannot be used: ${accountsProblem})\n`);
         io.stdout(`${pad('id', 12)}${pad('login', 28)}${pad('n', 6)}${pad('acl', 16)}${pad('projects', 10)}last login\n`);
         for (const r of rows) {
-          const standing = r.revoked ? 'revoked' : r.acl === 'denied' ? 'not in the ACL' : r.acl;
+          const standing = r.signup === 'blocked' && r.acl === 'denied' ? 'blocked' : r.signup === 'deleted' && r.acl === 'denied' ? 'deleted' : r.revoked ? 'revoked' : r.acl === 'denied' ? 'not in the ACL' : r.acl;
           io.stdout(`${pad(String(r.id), 12)}${pad(r.login, 28)}${pad(String(r.seq), 6)}${pad(standing, 16)}${pad(String(r.projects), 10)}${r.lastLoginAt}\n`);
         }
+        for (const l of neverSignedIn) io.stdout(`${pad('-', 12)}${pad(l, 28)}${pad('-', 6)}${pad(signupState(access, l) === 'blocked' ? 'blocked' : 'user', 16)}signed up, never signed in\n`);
         for (const pr of problems) io.stdout(`${pad(String(pr.id), 12)}(the profile cannot be used: ${pr.kind}: ${pr.message})\n`);
         return 0;
       }
+      const store: SignupStoreOptions = { dataDir: config.dataDir, owner, ...(io.signupFaults ? { faults: io.signupFaults } : {}) };
+      if (cmd === 'passwd') return await usersPasswd(io, p, config, login!, store, clock, users, aclFile!);
+      if (cmd === 'delete') return await usersDelete(io, p, config, login!, store, clock, aclFile!);
       if (byId !== null) {
         const known = await users.get(byId).catch(() => null);
         const who = known?.login ?? 'unknown';
+        const block = known?.source === 'password' ? await blockSignedUp(io, config, known.login, store, clock) : 'none';
         await requestRevocation(config.dataDir, { id: byId, login: who, kind: 'revoke' }, clock, owner);
+        if (block === 'blocked') {
+          io.stdout(blockedText(config, known!.login, await readAccess(config, aclFile!)));
+          return 0;
+        }
         io.stdout(
           `revoked the GitHub id ${byId}${known ? ` (${known.login})` : ''}: the gateway ends its sessions and stops its workspace within 15 s.\n` +
             `New logins of that id stay refused until ${config.aclPath} changes. Its data stays.\n`,
         );
-        return 0;
+        return block === 'failed' ? 1 : 0;
       }
       let profile: UserProfile | null;
       try {
@@ -383,6 +434,24 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
         if (e instanceof ProfileError && e.id !== undefined)
           throw new Error(`${e.message}\n  (to act on that user anyway: halugraph-cloud users revoke --id ${e.id})`);
         throw e;
+      }
+      if (!profile && cmd === 'revoke') {
+        // (spec §13.3 Sign-up with a CD-Key) signed up, never signed in: there is no id to leave a marker for, the block is enough
+        const block = await blockSignedUp(io, config, login!, store, clock);
+        if (block === 'blocked') {
+          const access = await readAccess(config, aclFile!);
+          if (aclEntryOf(access, login!.toLowerCase())?.password !== undefined) {
+            io.stderr(`halugraph-cloud: blocked the account ${login!.toLowerCase()}, but ${config.aclPath} has a password for it, and that one counts: ${login!.toLowerCase()} can still sign in. Remove that entry.\n`);
+            return 1;
+          }
+          io.stdout(blockedText(config, login!.toLowerCase(), access));
+          return 0;
+        }
+        if (block === 'failed') return 1;
+      }
+      if (!profile && cmd === 'retire') {
+        const access = await readAccess(config, aclFile!);
+        if (access.problem === undefined && signupState(access, login!) !== null) return await retireUnstarted(io, access, login!, store, clock);
       }
       if (!profile) {
         // a profile whose login cannot be read may be this user's: name it, with the way to act on it anyway
@@ -394,14 +463,20 @@ export async function runUsersCli(argv: readonly string[], io: CliIo = defaultIo
         );
         return 1;
       }
-      if (cmd === 'retire') return await retire(io, config, profile, clock, owner, aclFile, wsd);
+      if (cmd === 'retire') return await retire(io, config, profile, clock, owner, aclFile!, wsd, store);
       if (cmd === 'revoke') {
+        // (spec §13.3 Sign-up with a CD-Key) the block of a signed-up account first: a marker alone does not outlive a gateway without signup:
+        const block = profile.source === 'password' ? await blockSignedUp(io, config, profile.login, store, clock) : 'none';
         await requestRevocation(config.dataDir, { id: profile.id, login: profile.login, kind: 'revoke' }, clock, owner);
+        if (block === 'blocked') {
+          io.stdout(blockedText(config, profile.login, await readAccess(config, aclFile!)));
+          return 0;
+        }
         io.stdout(
           `revoked ${profile.login} (GitHub id ${profile.id}): the gateway ends their sessions and stops their workspace within 15 s.\n` +
             `New logins stay refused until ${config.aclPath} changes — remove ${profile.login} from it. Their data stays.\n`,
         );
-        return 0;
+        return block === 'failed' ? 1 : 0;
       }
       // the host <login>.<publish_domain> goes with the login (spec §13.13): the old holder's sites are never served
       // under a parked login, and the next holder gets that origin's visitor storage
@@ -490,32 +565,194 @@ function defaultWsd(config: CloudConfig): Promise<WsdApi> {
   return connectWsdAdmin(wsdAdminSocket(config));
 }
 
-type AclFileRead = Awaited<ReturnType<typeof readAclFile>>;
+/** *(spec §13.3 Sign-up with a CD-Key)* What `login` is in the accounts file; null: it never signed up (or the file cannot be used). */
+function signupState(access: Access, login: string): 'active' | 'blocked' | 'deleted' | null {
+  if (!access.data) return null;
+  const a = findAccount(access.data, login);
+  if (a) return a.blockedAt === undefined ? 'active' : 'blocked';
+  return findDeleted(access.data, login) ? 'deleted' : null;
+}
+
+/** What `users revoke` of an account did, and what lets the person in again: an acl.yaml entry with a password counts alone. */
+function blockedText(config: CloudConfig, login: string, access: Access): string {
+  const done = `blocked ${login}: the gateway ends their sessions and stops their workspace within 15 s. Their login and data stay.\n`;
+  const only = `Only halugraph-cloud users passwd ${login} lets them in again.\n`;
+  if (!access.load.ok) return `${done}${only}note: ${config.aclPath} is not valid now; if it has a password for ${login}, a change of that entry lets them in too.\n`;
+  if (aclEntryOf(access, login.toLowerCase())?.password === undefined) return done + only;
+  return (
+    `${done}${config.aclPath} has a password for ${login}, and it is the one that counts: new sign-ins stay refused only until that entry changes. Remove it from the file.\n` +
+    `The account made with a CD-Key is blocked too: once the entry is gone, only halugraph-cloud users passwd ${login} lets them in again.\n`
+  );
+}
+
+/** An audit record of a host action that goes on without one (ending access is never refused). */
+async function recordOrWarn(io: CliIo, config: CloudConfig, event: HostAuditEvent, target: string, store: SignupStoreOptions, clock: Clock): Promise<HostAuditTicket | null> {
+  return beginHostAudit(config.dataDir, { event, target }, clock, store.owner).catch((e: Error) => {
+    io.stderr(`halugraph-cloud: warning: not recorded in the audit log: ${event} ${target} (${e.message}); going on\n`);
+    return null;
+  });
+}
 
 /**
- * The user's `users revoke` marker while it stands against the installed ACL (`parsed`; one that is not valid cannot
+ * *(spec §13.3 Sign-up with a CD-Key)* `users revoke`: store the block of an account made with a CD-Key. → `none`: the login never
+ * signed up; `failed`: it could not be stored (said on stderr) — the caller still leaves its marker.
+ */
+async function blockSignedUp(io: CliIo, config: CloudConfig, login: string, store: SignupStoreOptions, clock: Clock): Promise<'none' | 'blocked' | 'failed'> {
+  let ticket: HostAuditTicket | null = null;
+  try {
+    const blocked = await updateSignup(store, async (draft) => {
+      if (!findAccount(draft, login)) return false;
+      ticket = await recordOrWarn(io, config, 'account-blocked', `login ${login.toLowerCase()}`, store, clock);
+      return blockAccount(draft, login, new Date(clock.now()).toISOString());
+    });
+    await finishTicket(ticket, 'ok', 'halugraph-cloud users revoke');
+    return blocked ? 'blocked' : 'none';
+  } catch (e) {
+    const why = (e as Error).message;
+    await finishTicket(ticket, 'failed', why);
+    io.stderr(
+      `halugraph-cloud: the block of ${login} could not be stored: ${why}\n` +
+        `halugraph-cloud: if ${login} signed up with a CD-Key, run halugraph-cloud users revoke ${login} again after the repair.\n`,
+    );
+    return 'failed';
+  }
+}
+
+async function finishTicket(ticket: HostAuditTicket | null, result: 'ok' | 'failed', reason: string): Promise<void> {
+  await ticket?.finish({ result, reason }).catch(() => undefined);
+}
+
+/** `users passwd <login>`: a new password for an account made with a CD-Key; it also lifts a block (spec §13.3). */
+async function usersPasswd(io: CliIo, p: Parsed, config: CloudConfig, raw: string, store: SignupStoreOptions, clock: Clock, users: ReturnType<typeof createUserStore>, aclFile: AclFileRead): Promise<number> {
+  const login = raw.toLowerCase();
+  const access = await readAccess(config, aclFile);
+  if (!access.data) throw new Error(access.problem);
+  const state = signupState(access, login);
+  if (state === 'deleted') throw new Error(`the account ${login} was deleted; its login is never used again for a sign-up (to let that person in: halugraph-cloud acl passwd ${login})`);
+  if (state === null) throw new Error(`${raw} did not sign up with a CD-Key; the users of ${config.aclPath} get a password with: halugraph-cloud acl passwd ${raw}`);
+  const entry = aclEntryOf(access, login);
+  if (entry?.password !== undefined) throw new Error(`${config.aclPath} has a password for ${login}, and it is the one that counts; change it with: halugraph-cloud acl passwd ${login}`);
+  const password = await readNewPassword(io.secrets ?? processSecretInput(), login, stdinNotice(io));
+  const hash = await hashPassword(password);
+  const profile = await users.byLogin(login).catch(() => null);
+  let ticket: HostAuditTicket;
+  try {
+    ticket = await beginHostAudit(config.dataDir, { event: 'account-password-set', target: `login ${login}` }, clock, store.owner);
+  } catch (e) {
+    throw new Error(`cannot record users passwd in the audit log (${(e as Error).message}), so nothing was changed`);
+  }
+  let done: { unblocked: boolean } | null;
+  let blocked = findAccount(access.data, login)?.blockedAt !== undefined;
+  try {
+    // the marker of an earlier revoke goes first, while the block still stands: one applied after the new password would
+    // stand against the new entry. A marker without a block (it could not be stored then) becomes one before it goes, so a
+    // failure from here on leaves the person locked out
+    if (profile?.source === 'password') {
+      if (!blocked && (await standingMarker(config, profile, access))) {
+        await updateSignup(store, (draft) => blockAccount(draft, login, new Date(clock.now()).toISOString()));
+        blocked = true;
+      }
+      await removeRevocation(config.dataDir, profile.id);
+    }
+    done = await updateSignup(store, (draft) => setPassword(draft, login, hash, new Date(clock.now()).toISOString(), { unblock: true }));
+    if (!done) throw new Error(`the account ${login} was deleted meanwhile`);
+  } catch (e) {
+    await finishTicket(ticket, 'failed', (e as Error).message);
+    if (blocked) io.stderr(`halugraph-cloud: ${login} stays blocked; run this command again.\n`);
+    throw e;
+  }
+  await finishTicket(ticket, 'ok', done.unblocked ? 'the block was lifted' : 'halugraph-cloud users passwd');
+  io.stdout(`set the password of ${login}. Their sessions end within 15 s.\n`);
+  if (done.unblocked) io.stdout(`${login} may sign in again.\n`);
+  if (entry?.role === 'admin') io.stdout(`note: ${config.aclPath} lists ${login} as an admin without a password, so nobody can sign in as ${login} until that line is removed or says role: user.\n`);
+  if (!config.signup) io.stdout(`note: ${p.config} has no signup: block, so accounts made with a CD-Key cannot sign in.\n`);
+  return 0;
+}
+
+/** acl.yaml's own entry for `login`. */
+const aclEntryOf = (access: Access, login: string): AclEntry | undefined => (access.load.ok ? (access.load.file ?? access.load.acl).users.find((e) => e.login?.toLowerCase() === login) : undefined);
+
+/** `users delete <login> [--yes]`: remove an account made with a CD-Key; its login stays taken for good (spec §13.3). */
+async function usersDelete(io: CliIo, p: Parsed, config: CloudConfig, raw: string, store: SignupStoreOptions, clock: Clock, aclFile: AclFileRead): Promise<number> {
+  const login = raw.toLowerCase();
+  const access = await readAccess(config, aclFile);
+  if (!access.data) throw new Error(access.problem);
+  const state = signupState(access, login);
+  if (state === 'deleted') throw new Error(`the account ${login} is deleted already`);
+  if (state === null) throw new Error(`${raw} did not sign up with a CD-Key; remove the users of ${config.aclPath} from that file`);
+  if (!p.yes) {
+    io.stderr(
+      `halugraph-cloud: deleting ${login} ends their access for good, and nobody can ever sign up as ${login} again. Their data stays until halugraph-cloud users retire ${login}. ` +
+        `(To keep the account and only lock it: halugraph-cloud users revoke ${login}.) Run again with --yes to go on.\n`,
+    );
+    return 1;
+  }
+  let ticket: HostAuditTicket;
+  try {
+    ticket = await beginHostAudit(config.dataDir, { event: 'account-deleted', target: `login ${login}` }, clock, store.owner);
+  } catch (e) {
+    throw new Error(`cannot record users delete in the audit log (${(e as Error).message}), so nothing was changed`);
+  }
+  try {
+    // what the person has now, also through an entry of acl.yaml (one with a password counts alone, and a missing quota_gb
+    // there means limits): the image keeps counting that much, and never less than the account had
+    const view = access.view!;
+    const own = accountQuotaBytes(config, view, view.accounts.find((a) => a.login === login)!) / 1024 ** 3;
+    const listed = aclEntryOf(access, login);
+    const quotaGb = Math.ceil(listed?.password === undefined ? own : Math.max(own, listed.overrides.quotaGb ?? config.limits.quotaGb));
+    if (!(await updateSignup(store, (draft) => deleteAccount(draft, login, new Date(clock.now()).toISOString(), quotaGb)))) throw new Error(`the account ${login} was deleted meanwhile`);
+  } catch (e) {
+    await finishTicket(ticket, 'failed', (e as Error).message);
+    throw e;
+  }
+  await finishTicket(ticket, 'ok', 'halugraph-cloud users delete');
+  io.stdout(
+    `deleted the account ${login}: the gateway ends their sessions and stops their workspace within 15 s. The login stays taken.\n` +
+      `Their data stays and keeps its disk space; remove it with: halugraph-cloud users retire ${login}\n`,
+  );
+  const entry = aclEntryOf(access, login);
+  if (entry) io.stdout(`note: ${config.aclPath} still has an entry for ${login}${entry.password !== undefined ? ' with a password, so they can still sign in' : ''}: remove it.\n`);
+  return 0;
+}
+
+/** `users retire` of an account that never signed in: there is no workspace, so only the accounts file changes. */
+async function retireUnstarted(io: CliIo, access: Access, raw: string, store: SignupStoreOptions, clock: Clock): Promise<number> {
+  const login = raw.toLowerCase();
+  if (signupState(access, login) === 'active') {
+    io.stderr(`halugraph-cloud: ${login} may still sign in (an account made with a CD-Key); run halugraph-cloud users delete ${login} or users revoke ${login} first\n`);
+    return 1;
+  }
+  await updateSignup(store, (draft) => retireAccount(draft, login, new Date(clock.now()).toISOString()));
+  io.stdout(`${login} never signed in, so there is no workspace to retire; the account counts no disk space now.\n`);
+  return 0;
+}
+
+/**
+ * The user's `users revoke` marker while it stands against the installed ACL (one that is not valid cannot
  * tell, so a marker stands), else null — one whose user's entry changed since is lifted (the gateway removes it).
  */
-async function standingMarker(config: CloudConfig, profile: { id: number; login: string }, parsed: AclParse | null) {
+async function standingMarker(config: CloudConfig, profile: { id: number; login: string }, access: Access) {
   const marker = await readRevocation(config.dataDir, profile.id);
   if (!marker) return null;
-  const entryNow = parsed?.ok ? aclEntryFingerprint(parsed.acl, { id: profile.id, login: profile.login }) : undefined;
-  return revocationStands(standingOf(marker), entryNow) ? marker : null;
+  return revocationStands(standingOf(marker), entryFingerprintIn(access.load, { id: profile.id, login: profile.login })) ? marker : null;
 }
 
 /** Whether `profile` may still sign in: `null` when they may not, else why retiring them is refused. */
-async function stillSignsIn(config: CloudConfig, profile: UserProfile, file: AclFileRead | null): Promise<string | null> {
-  const parsed = file?.ok ? parseAcl(new TextDecoder('utf-8').decode(file.bytes), config.limitsMax, config.auth ?? 'github') : null;
-  if (await standingMarker(config, profile, parsed)) return null;
+async function stillSignsIn(config: CloudConfig, profile: UserProfile, access: Access): Promise<string | null> {
+  // (spec §13.3 Sign-up with a CD-Key) retiring is written into the accounts file as well, and it may be what lets them in
+  if (access.problem !== undefined && profile.source === 'password') return `${access.problem}; repair it first (halugraph cannot tell whether ${profile.login} signed up with a CD-Key)`;
+  if (await standingMarker(config, profile, access)) return null;
   const who = `${profile.login} (GitHub id ${profile.id})`;
   const how = `remove them from ${config.aclPath} or run halugraph-cloud users revoke ${profile.login} first`;
-  if (!parsed?.ok) return `the ACL ${config.aclPath} is invalid, so halugraph cannot tell whether ${profile.login} may still sign in; run halugraph-cloud users revoke ${profile.login} first`;
-  if (!decideAcl(parsed.acl, { id: profile.id, login: profile.login }, config).allowed) return null;
+  if (!access.load.ok) return `the ACL ${config.aclPath} is invalid, so halugraph cannot tell whether ${profile.login} may still sign in; run halugraph-cloud users revoke ${profile.login} first`;
+  if (!access.decide({ id: profile.id, login: profile.login })?.allowed) return null;
+  if (profile.source === 'password' && signupState(access, profile.login) === 'active' && aclEntryOf(access, profile.login)?.password === undefined)
+    return `${profile.login} may still sign in (an account made with a CD-Key), and a signed-in user would get an empty workspace; run halugraph-cloud users delete ${profile.login} or users revoke ${profile.login} first`;
   return `${who} may still sign in (the ACL lists them), and a signed-in user would get an empty workspace; ${how}`;
 }
 
 /** `users retire <login>` (spec §13.1): wsd stops the workspace and moves the image to retired/. */
-async function retire(io: CliIo, config: CloudConfig, profile: UserProfile, clock: Clock, owner: Owner | null, aclFile: AclFileRead | null, wsd: WsdApi | null): Promise<number> {
+async function retire(io: CliIo, config: CloudConfig, profile: UserProfile, clock: Clock, owner: Owner | null, aclFile: AclFileRead, wsd: WsdApi | null, store: SignupStoreOptions): Promise<number> {
   if (config.backend !== 'docker') {
     io.stderr(
       `halugraph-cloud: users retire needs wsd (the docker backend), and the process backend has none — ` +
@@ -523,7 +760,9 @@ async function retire(io: CliIo, config: CloudConfig, profile: UserProfile, cloc
     );
     return 1;
   }
-  const refusal = await stillSignsIn(config, profile, aclFile);
+  const access = await readAccess(config, aclFile);
+  const signedUp = profile.source === 'password' && signupState(access, profile.login) !== null;
+  const refusal = await stillSignsIn(config, profile, access);
   if (refusal) {
     io.stderr(`halugraph-cloud: ${refusal}\n`);
     return 1;
@@ -544,19 +783,40 @@ async function retire(io: CliIo, config: CloudConfig, profile: UserProfile, cloc
   };
   try {
     if (!wsd || typeof wsd.retire !== 'function') throw new Error('this wsd cannot retire (it has no retire verb)');
-    const retiredAs = await wsd.retire(profile.id);
-    await finish('ok', `workspace stopped, image moved to ${retiredAs}`);
+    const retiredAs = await wsd.retire(profile.id).catch((e: unknown) => {
+      // (spec §13.3 Sign-up with a CD-Key) no image: the workspace never started, or an earlier retire could not write its last step
+      if (signedUp && e instanceof WsdError && e.code === 'not-found') return null;
+      throw e;
+    });
+    await finish('ok', retiredAs === null ? 'the workspace has no image' : `workspace stopped, image moved to ${retiredAs}`);
+    const noted = !signedUp || (await noteRetired(io, profile.login, store, clock));
+    if (retiredAs === null) {
+      io.stdout(`${profile.login} (number ${profile.seq}) has no image to retire${noted ? '; the account counts no disk space now' : ''}.\n`);
+      await unpublishRetired(io, config, profile, clock, owner);
+      return noted ? 0 : 1;
+    }
     io.stdout(
       `retired ${profile.login} (GitHub id ${profile.id}, number ${profile.seq}): the workspace is stopped and the image moved to ${retiredAs}.\n` +
         `The profile stays; if ${profile.login} is invited and signs in again, they start with a new, empty image.\n`,
     );
     await unpublishRetired(io, config, profile, clock, owner);
-    return 0;
+    return noted ? 0 : 1;
   } catch (e) {
     const msg = (e as Error).message;
     await finish('failed', msg);
     io.stderr(`halugraph-cloud: users retire ${profile.login} failed: ${msg}\n`);
     return 1;
+  }
+}
+
+/** Write that the image of a signed-up login is gone, so it counts no disk. → false when it could not be written (said on stderr). */
+async function noteRetired(io: CliIo, login: string, store: SignupStoreOptions, clock: Clock): Promise<boolean> {
+  try {
+    await updateSignup(store, (draft) => retireAccount(draft, login, new Date(clock.now()).toISOString()));
+    return true;
+  } catch (e) {
+    io.stderr(`halugraph-cloud: the workspace of ${login} is retired, but its disk space still counts: ${(e as Error).message}\nhalugraph-cloud: run halugraph-cloud users retire ${login} again to finish it.\n`);
+    return false;
   }
 }
 

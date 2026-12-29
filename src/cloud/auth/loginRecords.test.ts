@@ -73,6 +73,9 @@ describe('safeReturnPath (spec §13.3: only a path; never //, /\\, control chara
     // the password sign-in page (auth: password) and its route
     expect(safeReturnPath('/_/signin')).toBe('/');
     expect(safeReturnPath('/_/signin?return=/x')).toBe('/');
+    expect(safeReturnPath('/_/signup')).toBe('/');
+    expect(safeReturnPath('/_/SignUp?return=/x')).toBe('/');
+    expect(safeReturnPath('/_/signups')).toBe('/_/signups');
     expect(safeReturnPath('/_/SignIn/')).toBe('/');
     expect(safeReturnPath('/_/auth/password')).toBe('/');
     expect(safeReturnPath('/_/signing-off/')).toBe('/_/signing-off/');

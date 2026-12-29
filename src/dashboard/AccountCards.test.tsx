@@ -3,12 +3,14 @@
  * can see names OpenCode's sign-ins (`~/.local/share/opencode`) next to Claude Code's and Codex's, in both sign-in
  * kinds; the stop dialog says how each agent continues (`claude --continue`, `opencode --continue`).
  * *(halugraph AI, spec §13.17)* The **halugraph AI** card: today's use of the budget, when it resets, the problem that
- * stops it, and where to start it.
+ * stops it, and where to start it. *(spec §13.3 Sign-up with a CD-Key)* The **Password** card.
  */
 import { render as rtlRender, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
-import { AboutCard, AI_CARD_TEXT, HalugraphAiCard, WorkspaceCard } from './AccountCards';
+import { SIGNUP_PASSWORD_TEXT } from '../shared/signupPassword';
+import { CloudApiError } from './api';
+import { AboutCard, AI_CARD_TEXT, HalugraphAiCard, PasswordCard, WorkspaceCard } from './AccountCards';
 import { DOWNLOAD_LINK_TEXT } from './Downloads';
 import { DOWNLOADS_BLOCK_ID } from '../shared/desktop';
 import type { CloudAiInfo } from '../shared/cloudApi';
@@ -153,5 +155,86 @@ describe('(halugraph AI, spec §13.17) HalugraphAiCard: today\'s use, the reset,
       if (!el.textContent?.includes('halugraph AI')) continue;
       expect(getComputedStyle(el).textTransform, el.outerHTML.slice(0, 120)).not.toMatch(/uppercase|capitalize/);
     }
+  });
+});
+
+describe('PasswordCard (spec §13.3 Sign-up with a CD-Key)', () => {
+  const setup = (onChange: (r: { current: string; next: string }) => Promise<void> = async () => {}) => {
+    const change = vi.fn(onChange);
+    render(<PasswordCard login="bob" onChange={change} />);
+    const field = (name: string) => screen.getByLabelText(name, { exact: true });
+    return { change, user: userEvent.setup(), current: field('Current password'), next: field('New password'), button: screen.getByRole('button', { name: 'Change password' }) };
+  };
+
+  it('has the fields a password manager knows, both hidden until asked', async () => {
+    const t = setup();
+    expect(screen.getByRole('region', { name: 'Password' })).toBeInTheDocument();
+    expect(t.current).toHaveAttribute('type', 'password');
+    expect(t.current).toHaveAttribute('autocomplete', 'current-password');
+    expect(t.next).toHaveAttribute('autocomplete', 'new-password');
+    expect(document.querySelector('input[autocomplete="username"]')).toHaveValue('bob');
+    expect(t.next).toHaveAccessibleDescription('At least 10 characters.');
+    expect(t.button).toBeDisabled();
+    await t.user.click(screen.getByRole('button', { name: 'Show the new password' }));
+    expect(t.next).toHaveAttribute('type', 'text');
+    expect(t.current).toHaveAttribute('type', 'password');
+    await t.user.click(screen.getByRole('button', { name: 'Hide the new password' }));
+    expect(t.next).toHaveAttribute('type', 'password');
+  });
+
+  it('sends both with Enter, then says what happened, empty and hidden again', async () => {
+    const t = setup();
+    await t.user.type(t.current, 'a long password');
+    await t.user.click(screen.getByRole('button', { name: 'Show the new password' }));
+    await t.user.type(t.next, 'another long password{Enter}');
+    expect(t.change).toHaveBeenCalledExactlyOnceWith({ current: 'a long password', next: 'another long password' });
+    const done = await screen.findByRole('status');
+    expect(done).toHaveTextContent('Changed. Your other browsers were signed out.');
+    expect(done).toHaveFocus();
+    expect(t.current).toHaveValue('');
+    expect(t.next).toHaveValue('');
+    expect(t.next).toHaveAttribute('type', 'password');
+    await t.user.type(t.current, 'x');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('a short new password costs no request: the field says so and has the focus', async () => {
+    const t = setup();
+    await t.user.type(t.current, 'a long password');
+    await t.user.type(t.next, '123456789{Enter}');
+    expect(t.change).not.toHaveBeenCalled();
+    expect(t.next).toHaveFocus();
+    expect(t.next).toBeInvalid();
+    expect(t.next).toHaveAccessibleDescription(SIGNUP_PASSWORD_TEXT);
+  });
+
+  it('a refusal shows at its field, keeps both texts and moves the focus there; any other one shows below', async () => {
+    let error = new CloudApiError(403, 'That is not your current password', undefined, 'cloud-password-wrong');
+    const t = setup(async () => {
+      throw error;
+    });
+    await t.user.type(t.current, 'wrong');
+    await t.user.type(t.next, 'another long password');
+    await t.user.click(t.button);
+    expect(t.current).toHaveAccessibleDescription('That is not your current password');
+    expect(t.current).toHaveFocus();
+    expect(t.next).toHaveValue('another long password');
+    expect(t.next).not.toBeInvalid();
+    error = new CloudApiError(503, 'halugraph is busy', 'Try again in a moment.', 'busy');
+    await t.user.click(t.button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('halugraph is busyTry again in a moment.');
+    expect(t.current).not.toBeInvalid();
+  });
+
+  it('one request at a time', async () => {
+    let finish: () => void = () => {};
+    const t = setup(() => new Promise((r) => (finish = r)));
+    await t.user.type(t.current, 'a long password');
+    await t.user.type(t.next, 'another long password{Enter}{Enter}');
+    await t.user.click(t.button);
+    expect(t.change).toHaveBeenCalledTimes(1);
+    expect(t.next).toHaveAttribute('readonly');
+    finish();
+    await screen.findByRole('status');
   });
 });

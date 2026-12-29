@@ -209,13 +209,13 @@ function downloadAnswers(i: DownloadsInput): [string, PublicAnswer][] {
   return out;
 }
 
-/** Every public answer of this gateway, built once at start (`publicUrl` and `auth` from the configuration). */
-export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'password'; og: OgImages | null; downloads?: DownloadsInput | null }): PublicFiles {
+/** Every public answer of this gateway, built once at start (`publicUrl`, `auth` and whether there is a `signup:` from the configuration). */
+export function buildPublicFiles(o: { publicUrl: string; auth: 'github' | 'password'; og: OgImages | null; downloads?: DownloadsInput | null; signup?: boolean }): PublicFiles {
   const base = o.publicUrl.replace(/\/+$/, '');
   const ogPath = o.og ? ogImagePath(o.og.x1.hash) : null;
   const text = (type: string, body: string): PublicAnswer => ({ status: 200, headers: { 'content-type': type, ...PRIVATE_TEXT }, body: Buffer.from(body, 'utf8') });
   const byPath = new Map<string, PublicAnswer>([
-    ['/robots.txt', text('text/plain; charset=utf-8', robotsTxt({ publicUrl: base, auth: o.auth }))],
+    ['/robots.txt', text('text/plain; charset=utf-8', robotsTxt({ publicUrl: base, auth: o.auth, signup: o.signup }))],
     ['/sitemap.xml', text('application/xml; charset=utf-8', sitemapXml({ publicUrl: base, ogImageUrl: ogPath === null ? null : `${base}${ogPath}` }))],
     ...FEATURED_ICON_ANSWERS,
     ...(o.downloads ? downloadAnswers(o.downloads) : []),

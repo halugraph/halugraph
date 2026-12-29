@@ -50,6 +50,7 @@ function countingChecker(o: { hold?: boolean; fail?: boolean; concurrency?: numb
       calls.push({ stored, ...(like ? { like } : {}) });
       return a.check(stored, password, like);
     },
+    hash: (password) => a.hash(password),
     release: () => a.release(),
   });
   const checker: PasswordChecker = {

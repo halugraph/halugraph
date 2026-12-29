@@ -125,8 +125,27 @@ export interface CloudConfig {
    * option). A release older than halugraph AI refuses a cloud.yaml with `ai:` (an unknown top-level key).
    */
   ai?: AiConfig | null;
+  /**
+   * *(sign-up with a CD-Key, spec §13.3, §13.9)* cloud.yaml `signup:`; `auth: password` only. null or absent = no sign-up, and
+   * the accounts made earlier are not merged into the ACL. A release older than this refuses the key.
+   */
+  signup?: SignupConfig | null;
   /** The halugraph version of this gateway (from the bundle). */
   version: string;
+}
+
+/** *(spec §13.3 Sign-up with a CD-Key)* cloud.yaml `signup:`: what every account made with a CD-Key gets, now and later. */
+export interface SignupConfig {
+  /** false: no new accounts; existing ones keep working. */
+  open: boolean;
+  /** `quotaGb` is always set (`quota_gb`, default 5); every other limit is the site's `limits` when absent. */
+  limits: LimitsOverride & { quotaGb: number };
+  /** As an ACL entry's `publish`; absent = as `publishing.access` says. */
+  publish?: boolean;
+  /** As an ACL entry's `ai_daily_usd`; absent = as everyone else. */
+  aiDailyUsd?: number | 'default';
+  /** More login names nobody may choose (lower case, at most 200). */
+  reservedLogins: string[];
 }
 
 /**
@@ -239,6 +258,11 @@ export interface AclEntry {
    * the entry's fingerprint: changing it never lifts a `users revoke`.
    */
   aiDailyUsd?: number | 'default';
+  /**
+   * *(spec §13.3 Sign-up with a CD-Key)* The password is the one of an account made with a CD-Key (`auth/signupStore.ts`),
+   * not acl.yaml's: an account without an entry, or an entry without a hash whose login signed up. Always `role: user`.
+   */
+  source?: 'signup';
 }
 
 export interface Acl {
@@ -247,8 +271,42 @@ export interface Acl {
 }
 
 export type AclLoad =
-  | { ok: true; acl: Acl; sha256: string; loadedAt: number }
+  | {
+      ok: true;
+      acl: Acl;
+      sha256: string;
+      loadedAt: number;
+      /** *(spec §13.3 Sign-up with a CD-Key; the four fields only with `signup:` in cloud.yaml)* acl.yaml as written, before the accounts were merged into `acl` (without `signup:` only when an entry was left out: `withAccounts`). */
+      file?: Acl;
+      /** The revision of the accounts merged in (0: no file yet). */
+      accountsRevision?: number;
+      /** Why the accounts file cannot be used now; the last good accounts stay in force. */
+      accountsProblem?: string;
+      /** A problem, and no good accounts file since the start: `acl` holds acl.yaml alone. */
+      accountsUnknown?: true;
+    }
   | { ok: false; error: string; sha256?: string; loadedAt: number };
+
+/** *(spec §13.3, §13.5)* An account made with a CD-Key, as far as access and disk need it. */
+export interface SignupAccountView {
+  login: string;
+  password: string;
+  /** `signup.quota_gb` when it was made. */
+  quotaGb: number;
+  /** Blocked by `users revoke`. */
+  blocked: boolean;
+  /** `users retire` moved its image away: it counts no disk. */
+  retired: boolean;
+  /** When that was: a later sign-in made a new image. */
+  retiredAt?: string;
+}
+
+export interface SignupView {
+  /** acl.yaml as written (null: not valid). */
+  file: Acl | null;
+  accounts: readonly SignupAccountView[];
+  deleted: readonly Omit<SignupAccountView, 'password' | 'blocked'>[];
+}
 
 export type AclRefusal = 'cloud-acl-invalid' | 'cloud-acl-denied' | 'cloud-acl-id-mismatch';
 
@@ -275,6 +333,11 @@ export interface AclSource {
   onChange(cb: (load: AclLoad) => void): () => void;
   /** Standing denials from `users revoke` markers (spec §13.3), applied by every decide. */
   setRevocations?(markers: ReadonlyMap<number, { handled: boolean; aclSha256: string | null }>): void;
+  /**
+   * *(spec §13.3 Sign-up with a CD-Key, §13.5)* The accounts made with a CD-Key as the store budget counts them (also without
+   * `signup:` in cloud.yaml), with acl.yaml as written; null when there is no usable file.
+   */
+  signupView?(): SignupView | null;
   close(): void;
 }
 
@@ -426,6 +489,8 @@ export type RateBucket =
   | 'login'
   | 'login-global'
   | 'login-refused'
+  /** *(spec §13.3 Sign-up with a CD-Key)* attempts per unused key (its SHA-256), 20 an hour. */
+  | 'signup-key'
   | 'api'
   | 'ws'
   | 'not-found'

@@ -55,6 +55,15 @@ describe('setAclPassword: one user’s hash in a password ACL, keeping the rest 
     ]);
   });
 
+  it('(spec §13.3 Sign-up with a CD-Key) quotaGb is written into a new entry only, also into a file without users or in flow style', () => {
+    for (const file of [FILE, 'version: 1\nusers: []\n', `version: 1\nusers: [{ login: alice, password: ${H1} }]\n`]) {
+      const r = ok(setAclPassword(file, { login: 'carol', hash: H2, quotaGb: 5, limitsMax: MAX }));
+      const parsed = parseAcl(r.text, MAX, 'password');
+      expect(parsed.ok && parsed.acl.users.at(-1), file).toEqual({ login: 'carol', password: H2, role: 'user', overrides: { quotaGb: 5 } });
+    }
+    expect(ok(setAclPassword(FILE, { login: 'alice', hash: H2, quotaGb: 5, limitsMax: MAX })).text).toBe(FILE.replace(H1, H2));
+  });
+
   it('--role sets the role of an existing user too (admin or user)', () => {
     const r = ok(setAclPassword(FILE, { login: 'bob', hash: H2, role: 'admin', limitsMax: MAX }));
     expect(parseAcl(r.text, MAX, 'password')).toMatchObject({ ok: true, acl: { users: [{}, { login: 'Bob', role: 'admin' }] } });

@@ -35,8 +35,12 @@
  * hold the PUT), then "Unpacking and checking <file>…" → done after `opPolls` polls with `state.uploadWarnings`, or
  * failed with `state.uploadOutcome`; a second slow create while one runs → 409 `busy`; `bytes` over
  * `maxZipUploadBytes` → 413.
+ *
+ * *(spec §13.3 Sign-up with a CD-Key)* `changePassword` checks and sets `state.passwords` of `state.me.user.login` (a wrong
+ * one: 403) and leaves only this browser's session; `state.cdKeys` (`makeCdKeys()`; null = 404, the default) backs `adminCdKeys`.
  */
 import type {
+  AdminCdKeysResponse,
   AdminFeatured,
   AdminFeaturedPin,
   AdminOverviewResponse,
@@ -393,6 +397,31 @@ export function makeFeaturedScene(): AdminSitesResponse {
   return all;
 }
 
+/**
+ * *(spec §13.3 Sign-up with a CD-Key)* Two batches: friends-1 (4 keys: used by bob and by newcomer, who has not signed in; one
+ * revoked) and an expired test-1.
+ */
+export function makeCdKeys(extra: Partial<AdminCdKeysResponse> = {}): AdminCdKeysResponse {
+  return {
+    open: true,
+    batches: [
+      {
+        id: 'friends-1',
+        note: 'friends',
+        createdAt: '2026-09-20T10:00:00.000Z',
+        keys: [
+          { n: 1, state: 'used', login: 'bob', userId: 1002, usedAt: '2026-09-29T09:00:00.000Z' },
+          { n: 2, state: 'used', login: 'newcomer', usedAt: '2026-10-01T11:00:00.000Z' },
+          { n: 3, state: 'revoked' },
+          { n: 4, state: 'unused' },
+        ],
+      },
+      { id: 'test-1', note: 'test', createdAt: '2026-09-01T10:00:00.000Z', expiresAt: '2026-09-30T23:59:59.999Z', keys: [{ n: 1, state: 'expired' }] },
+    ],
+    ...extra,
+  };
+}
+
 /** *(M7, zip)* What a download of `slug` would hold: files and history, nothing left out. */
 export function makeZipCheck(slug: string, extra: Partial<CloudZipCheckResponse> = {}): CloudZipCheckResponse {
   return { file: `${slug}-20261002-1200.zip`, tree: { entries: 143, bytes: 12_300_000 }, history: { entries: 2274, bytes: 35_700_000 }, limits: { ...ZIP_DOWNLOAD_LIMITS }, ...extra };
@@ -419,6 +448,8 @@ export interface FakeCloud {
     latestBuild: string;
     /** The admin page's Published sites; null: publishing is off (the routes 404). */
     adminSites: AdminSitesResponse | null;
+    /** *(spec §13.3)* The admin page's CD-Keys; null: no `signup:` (the route 404s). */
+    cdKeys: AdminCdKeysResponse | null;
     /** *(M7, zip)* The download check of a project. */
     zipCheck: (slug: string) => CloudZipCheckResponse;
     /** *(M7, zip)* Set: the mint refuses with this error. */
@@ -450,6 +481,7 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     publishOutcome: null,
     latestBuild: '20261002-093000',
     adminSites: makeAdminSites(),
+    cdKeys: null,
     zipCheck: (slug) => makeZipCheck(slug),
     downloadOutcome: null,
     uploadOutcome: null,
@@ -540,6 +572,11 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
       const login = r.login.toLowerCase();
       if (Object.hasOwn(state.passwords, login) && state.passwords[login] === r.password) return { redirect: r.return ?? `/${login}/` };
       throw new CloudApiError(401, 'Wrong login or password', undefined, 'cloud-password-wrong');
+    },
+    signUp: async (r) => {
+      if (Object.hasOwn(state.passwords, r.login)) throw new CloudApiError(409, 'That login name is not available. Try another one.', undefined, 'cloud-login-taken', undefined, false, 'login');
+      state.passwords[r.login] = r.password;
+      return { redirect: r.return ?? `/${r.login}/` };
     },
     me: async () => clone(state.me),
     logout: async () => {},
@@ -649,6 +686,17 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     githubRepos: async () => {
       if (!state.me.githubAuthorized) throw new CloudApiError(409, 'GitHub needs your permission again', undefined, 'auth-required');
       return clone(state.repos);
+    },
+    changePassword: async (r) => {
+      const login = state.me.user.login;
+      if (!state.me.passwordChange) throw new CloudApiError(409, 'Your password is set by the person who runs halugraph.com.', undefined, 'not-available');
+      if (state.passwords[login] !== r.current) throw new CloudApiError(403, 'That is not your current password', undefined, 'cloud-password-wrong');
+      state.passwords[login] = r.next;
+      state.sessions = state.sessions.filter((s) => s.current);
+    },
+    adminCdKeys: async () => {
+      if (!state.cdKeys) throw new CloudApiError(404, 'not found');
+      return clone(state.cdKeys);
     },
     adminOverview: async () => clone(state.overview),
     adminAudit: async (before) => {

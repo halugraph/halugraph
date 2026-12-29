@@ -57,10 +57,29 @@ Everything in the other pages of this guide works here too. This page is about w
   removed**, and **Sign in again** and **File → Dashboard** always go to halugraph.com's own sign-in
   page and your dashboard — whatever runs in your workspace cannot change where they lead.
 
+## Create an account
+
+Some halugraph sites let you make your own account with a **CD-Key**: 25 characters in five groups, like *BCDFG-HJKMN-…*. The
+person who runs the site gives you one. Each key makes one account.
+
+* On the site's front page choose **Sign up**, next to *Have a CD-Key?* (the sign-in page has the link too). When there is no
+  such link, the site has no sign-up, or it is closed (*Sign-up is closed right now.*).
+* **CD-Key**: type or paste it. Capital or small letters, with or without the dashes: the page puts them in.
+* **Login name**: 3 to 30 lower-case letters, digits and hyphens. It is part of your web address, so you cannot change it
+  later. *That login name is not available* also comes when a name looks too much like someone else's.
+* **Password**: at least 10 characters. **Show** lets you read what you typed.
+* **Create account** signs you in and opens your dashboard. The page says how much space you get.
+* **Keep your password safe.** The site does not ask for an e-mail address, so only the person who runs it can give you a
+  new one. To change it yourself, use the **Password** card on your dashboard.
+* *This CD-Key has already been used*: if it was you, choose **Sign in**. If it was not, ask the person who gave it to you.
+* Any other problem leaves your key unused: the page says what to change, or when to try again.
+
+From then on you sign in as described next.
+
 ## Password sign-in (demos)
 
 Some halugraph sites — a demo, a workshop, a trial on a small server — are not connected to GitHub. The
-person who runs one gives you a login and a password instead.
+person who runs one gives you a login and a password instead, or a [CD-Key](#create-an-account).
 
 * Open the site — its front page says what halugraph is — and choose **Sign in**. The page *Sign in to
   halugraph* asks for your **Login** and **Password** — nothing else (halugraph for your own computer is on the front
@@ -108,6 +127,8 @@ takes you there; **Sign out** is at its top right. It has these cards:
 * **Published sites** — where your site offers publishing: your public address, how many sites you have
   published and how much they hold, your default, and sites whose project is gone
   ([Publishing](#publishing)).
+* **Password** — only when you made your account with a CD-Key: type your **Current password** and a **New password** (at
+  least 10 characters), then **Change password**. You stay signed in here; your other browsers are signed out.
 * **Sessions** — where you are signed in, with **End** and **Sign out everywhere**.
 * **About your data** — what the person who runs halugraph.com can see, and that there are no backups:
   Push or Download .zip is your backup.
@@ -456,7 +477,7 @@ and revoke it when the demo is over.
 
 | what | how much |
 |---|---|
-| disk | 50 GB per user (your own disk: it fills up like a full drive) |
+| disk | 5 GB for new accounts; your dashboard shows yours (a little is used by the file system itself) |
 | processor, memory | 4 cores, 6 GB of memory (no swap) |
 | network speed | 100 Mbit/s into your workspace, 20 Mbit/s out of it (where your site sets a limit) |
 | projects | 20, of which 4 open at the same time |
@@ -469,17 +490,24 @@ The network speed counts what your workspace downloads and uploads on the intern
 your agent — not the editor, previews or downloads from the dashboard, which stay fast. A new limit applies
 the next time your workspace starts (**Restart workspace**).
 
-The person who runs halugraph.com can give you more. Your disk use is on the dashboard, and the project
-page warns you:
+The disk is your own: it fills up like a full drive. The person who runs halugraph.com can give you more.
+A 5 GB disk shows as 4.8 GB, because the file system's own tables are part of it. Your disk use is on the
+dashboard, and the project page warns you:
 
 * from **80 %** a banner shows how full the disk is;
 * from **95 %** a warning also pops up every time you open a project;
 * at **98 %** the disk counts as full: uploads, compiles, new projects and pulls are refused until you
   make room. Saving still works until the disk is completely full.
 
-To make room: **Delete old compiles…** in the [Compiles panel](compiling-and-preview.md) (every
-compile keeps a copy of the app and its `node_modules`), delete projects you no longer need, and
-**Empty trash** on the dashboard.
+### Free some space
+
+* **Old compiles:** **Delete old compiles…** in the [Compiles panel](compiling-and-preview.md) (every compile keeps a
+  copy of the app, and of its `node_modules` when it has its own).
+* **Projects and trash:** delete projects you no longer need, then **Empty trash** on the dashboard: a deleted project
+  uses space until then.
+* **npm's cache:** `npm cache clean --force` in a terminal. npm downloads again what it needs.
+* **Old attachments:** **File → Clean up unused attachments…** removes the pictures, sound and video that no node uses
+  ([Attachments](attachments.md#cleaning-up-unused-files)).
 
 ## Previews are private
 

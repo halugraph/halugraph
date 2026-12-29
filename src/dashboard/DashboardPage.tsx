@@ -20,7 +20,7 @@ import { Alert, Box, Button, CircularProgress, Stack, Typography } from '@mui/ma
 import AdminPanel from '@mui/icons-material/AdminPanelSettingsOutlined';
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudPublishInfo, CloudSessionInfo } from '../shared/cloudApi';
 import { CloudApiError } from './api';
-import { AboutCard, HalugraphAiCard, isNoBackupsNotice, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
+import { AboutCard, HalugraphAiCard, isNoBackupsNotice, PasswordCard, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
 import { ArtistCard } from './ArtistCard';
 import { Header } from './components';
 import { useDashEnv } from './env';
@@ -380,6 +380,15 @@ export function DashboardPage({ login }: { login: string }) {
                     githubName={me.user.name}
                     onSaved={(info) => {
                       setMe((m) => (m ? withPublish(m, info) : m));
+                      void load();
+                    }}
+                  />
+                ) : null}
+                {me.passwordChange ? (
+                  <PasswordCard
+                    login={me.user.login}
+                    onChange={async (r) => {
+                      await api.changePassword(r);
                       void load();
                     }}
                   />

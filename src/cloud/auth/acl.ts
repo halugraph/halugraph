@@ -56,6 +56,8 @@
  *   10 s). Reloads are single flight: one read at a time, and the callers that come during a read share the next one
  *   (made after their call), so a burst of attempts never queues reads. An invalid file never allows anything: a login decides against the fresh load (→ `cloud-acl-invalid`),
  *   existing sessions against the last valid load. `onChange` hears every load whose result differs.
+ *   *(spec §13.3 Sign-up with a CD-Key)* A change of the accounts reaches the last valid load also while acl.yaml is invalid
+ *   (`onChange` then hears the invalid load again): a deletion, a new password or a block never waits for its repair.
  *
  * Diagnostic codes (spec Appendix A.5): `cloud-acl-invalid`, `cloud-acl-denied`, `cloud-acl-id-mismatch`.
  */
@@ -65,11 +67,15 @@ import fsp from 'node:fs/promises';
 import { isMap, isScalar, isSeq, LineCounter, parseDocument, visit, type Node as YamlNode, type Pair, type Scalar, type YAMLMap } from 'yaml';
 import type { CloudLimits } from '../../shared/cloudApi';
 import { normalizeLogin } from '../../shared/cloudNames';
-import type { Acl, AclDecision, AclEntry, AclLoad, AclSource, Clock, CloudConfig, GithubIdentity, LimitsOverride } from '../contracts';
+import type { Acl, AclDecision, AclEntry, AclLoad, AclSource, Clock, CloudConfig, GithubIdentity, LimitsOverride, SignupAccountView, SignupConfig, SignupView } from '../contracts';
+import { ACL_AI_DAILY_USD_MAX, ACL_LIMIT_MIN, ACL_LIMITS, aiDailyUsdProblem, NET_MBIT_BOUND } from '../aclLimits';
 import { downloadBytesPerDay, zipUploadMaxBytes } from '../config';
 import { errCode } from './files';
 import { isPasswordUserId, parsePasswordHash, PASSWORD_ID_BASE } from './passwords';
+import { viewOf, type AccountsReader } from './signupStore';
 import { realTimers, type Timers } from './timers';
+
+export { ACL_AI_DAILY_USD_MAX, ACL_LIMIT_MIN };
 
 export const ACL_MAX_BYTES = 1024 * 1024;
 export const ACL_CHECK_INTERVAL_MS = 10_000;
@@ -79,50 +85,14 @@ const MIB = 1024 ** 2;
 
 type LimitsMax = CloudConfig['limitsMax'];
 
-interface LimitSpec {
-  yaml: string;
-  key: keyof LimitsOverride;
-  integer: boolean;
-}
-
-const LIMITS: LimitSpec[] = [
-  { yaml: 'quota_gb', key: 'quotaGb', integer: true },
-  { yaml: 'cpus', key: 'cpus', integer: false },
-  { yaml: 'memory_gb', key: 'memoryGb', integer: false },
-  { yaml: 'pids', key: 'pids', integer: true },
-  { yaml: 'max_projects', key: 'maxProjects', integer: true },
-  { yaml: 'max_running_projects', key: 'maxRunningProjects', integer: true },
-  { yaml: 'net_down_mbit', key: 'netDownMbit', integer: true },
-  { yaml: 'net_up_mbit', key: 'netUpMbit', integer: true },
-];
-/** The bound of a network cap when `limits_max` names none (wsd's own, `MAX_NET_MBIT` of wsd/shaping.ts). */
-const NET_MBIT_BOUND = 10_000;
-/**
- * The smallest overrides the ACL accepts: what wsd's `ensure_workspace` check accepts (wsd/protocol.ts — cpus ≥ 0.1,
- * memory ≥ 64 MiB, pids ≥ 64, projects ≥ 1; quota a whole GiB), so a valid ACL never names a workspace that cannot
- * start (`acl.test.ts` checks the minimums against wsd's parser).
- */
-export const ACL_LIMIT_MIN: Readonly<Record<keyof LimitsOverride, number>> = {
-  quotaGb: 1,
-  cpus: 0.1,
-  memoryGb: 64 / 1024,
-  pids: 64,
-  maxProjects: 1,
-  maxRunningProjects: 1,
-  netDownMbit: 1,
-  netUpMbit: 1,
-};
 /** Which entries an ACL holds (cloud.yaml `auth:`, spec §13.3). */
 export type AclKind = CloudConfig['auth'];
 
-const LIMIT_KEYS = LIMITS.map((l) => l.yaml);
+const LIMIT_KEYS = ACL_LIMITS.map((l) => l.yaml);
 const USER_KEYS: Record<AclKind, string[]> = {
   github: ['github', 'id', 'role', 'publish', 'ai_daily_usd', ...LIMIT_KEYS],
   password: ['login', 'password', 'role', 'publish', 'ai_daily_usd', ...LIMIT_KEYS],
 };
-/** *(halugraph AI, spec §13.17)* The largest `ai_daily_usd` (US dollars a day; cents at most). */
-export const ACL_AI_DAILY_USD_MAX = 1000;
-const AI_DAILY_USD_PROBLEM = `ai_daily_usd must be a number of US dollars a day (0 to ${ACL_AI_DAILY_USD_MAX}, at most 2 decimals) or default`;
 /** The keys of the other kind, and what to say about them. */
 const OTHER_KIND: Record<AclKind, Record<string, string>> = {
   github: {
@@ -403,7 +373,7 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
     } else if (k === 'ai_daily_usd') {
       aiDailyUsd = readAiDailyUsd(value, at);
     } else {
-      const spec = LIMITS.find((l) => l.yaml === k)!;
+      const spec = ACL_LIMITS.find((l) => l.yaml === k)!;
       const max = limitsMax[spec.key] ?? NET_MBIT_BOUND;
       const min = ACL_LIMIT_MIN[spec.key];
       if (typeof value !== 'number' || !Number.isFinite(value)) throw new SchemaError(`${k} must be a number between ${min} and ${max}`, at);
@@ -431,12 +401,11 @@ function readUser(item: YamlNode | null, limitsMax: LimitsMax, fallback: number 
  * the message never quotes a text (it may stand on a password line).
  */
 function readAiDailyUsd(value: unknown, at: number | undefined): number | 'default' {
+  const problem = aiDailyUsdProblem(value);
+  if (problem) throw new SchemaError(problem, at);
   if (value === 'default') return 'default';
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new SchemaError(AI_DAILY_USD_PROBLEM, at);
-  if (value < 0 || value > ACL_AI_DAILY_USD_MAX) throw new SchemaError(`ai_daily_usd must be between 0 and ${ACL_AI_DAILY_USD_MAX} (US dollars a day); it is ${value}`, at);
-  if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) throw new SchemaError(`ai_daily_usd must have at most 2 decimals (cents); it is ${value}`, at);
   // as written (−0 is 0)
-  return value + 0;
+  return (value as number) + 0;
 }
 
 /** *(halugraph AI)* `ai_daily_usd` in micro-USD (whole cents × 10 000, exact), or `default`. */
@@ -512,6 +481,75 @@ export function decideAcl(acl: Acl, identity: GithubIdentity, config: Pick<Cloud
 
 // ---------------------------------------------------------------------------------------------------------------
 
+/**
+ * *(spec §13.3 Sign-up with a CD-Key)* The ACL with the accounts made with a CD-Key. acl.yaml always wins, and an account is never
+ * more than `role: user`:
+ *
+ * | acl.yaml | account | result |
+ * |---|---|---|
+ * | no entry | yes | the account, limits from `signup:` |
+ * | an entry with a hash | any | the entry alone |
+ * | `role: user` without a hash | yes | the account's password; each limit, `publish` and `ai_daily_usd`: the entry's, else `signup:`'s |
+ * | `role: admin` without a hash | yes | no entry: nobody signs in, and a session of the account never becomes an admin's |
+ * | no entry, or one without a hash | blocked, or deleted | no entry: denied everywhere |
+ */
+export function mergeAccounts(
+  acl: Acl,
+  view: { accounts: readonly Pick<SignupAccountView, 'login' | 'password' | 'blocked'>[]; deleted: readonly { login: string }[] },
+  signup: Pick<SignupConfig, 'limits' | 'publish' | 'aiDailyUsd'>,
+): Acl {
+  const byLogin = new Map(view.accounts.map((a) => [a.login.toLowerCase(), a]));
+  const deleted = new Set(view.deleted.map((d) => d.login.toLowerCase()));
+  const own = (login: string, password: string, entry?: AclEntry): AclEntry => {
+    const publish = entry?.publish ?? signup.publish;
+    const aiDailyUsd = entry?.aiDailyUsd ?? signup.aiDailyUsd;
+    return {
+      login,
+      password,
+      role: 'user',
+      overrides: { ...signup.limits, ...entry?.overrides },
+      ...(publish === undefined ? {} : { publish }),
+      ...(aiDailyUsd === undefined ? {} : { aiDailyUsd }),
+      source: 'signup',
+    };
+  };
+  const users: AclEntry[] = [];
+  for (const e of acl.users) {
+    const key = e.github === undefined ? e.login?.toLowerCase() : undefined;
+    const a = key === undefined ? undefined : byLogin.get(key);
+    if (key !== undefined) byLogin.delete(key);
+    if (e.password !== undefined || (!a && !(key !== undefined && deleted.has(key)))) users.push(e);
+    else if (a && !a.blocked && e.role === 'user') users.push(own(e.login!, a.password, e));
+  }
+  for (const a of byLogin.values()) if (!a.blocked) users.push(own(a.login, a.password));
+  return { version: 1, users };
+}
+
+/**
+ * *(spec §13.3 Sign-up with a CD-Key)* A valid load of acl.yaml with the accounts of `data` (null: none could be read yet), as the
+ * gateway and the host commands use it. Without `signup:` in cloud.yaml no account is merged.
+ *
+ * Nobody signs in through an entry without a password, but a session made with an account's password matches it by login. So
+ * while the accounts are not known such an entry counts for nobody, and without `signup:` an admin's does not when the login
+ * signed up (or that is not known); `file` keeps the entries as written. A load where nothing is left out is returned as it is.
+ */
+export function withAccounts(load: AclLoad, signup: SignupConfig | null | undefined, data: { revision: number; view: Omit<SignupView, 'file'> } | null, problem?: string): AclLoad {
+  if (!load.ok) return load;
+  const bare = (e: AclEntry) => e.login !== undefined && e.github === undefined && e.password === undefined;
+  if (!signup) {
+    const signedUp = data ? new Set([...data.view.accounts, ...data.view.deleted].map((a) => a.login)) : null;
+    const users = load.acl.users.filter((e) => !(bare(e) && e.role === 'admin' && (signedUp === null || signedUp.has(e.login!.toLowerCase()))));
+    return users.length === load.acl.users.length ? load : { ...load, file: load.acl, acl: { version: 1, users } };
+  }
+  return {
+    ...load,
+    file: load.acl,
+    acl: data ? mergeAccounts(load.acl, data.view, signup) : { version: 1, users: load.acl.users.filter((e) => !bare(e)) },
+    ...(data ? { accountsRevision: data.revision } : { accountsUnknown: true as const }),
+    ...(problem === undefined ? {} : { accountsProblem: problem }),
+  };
+}
+
 export interface AclSourceOptions {
   path: string;
   config: CloudConfig;
@@ -521,6 +559,11 @@ export interface AclSourceOptions {
   timers?: Timers;
   /** Tests: how the file is read (default `readAclFile`). */
   readFile?: typeof readAclFile;
+  /**
+   * *(spec §13.3 Sign-up with a CD-Key)* The accounts made with a CD-Key: merged into every load while cloud.yaml has `signup:`
+   * (`mergeAccounts`), else read only for `signupView`.
+   */
+  accounts?: AccountsReader;
 }
 
 type FileRead = { ok: true; bytes: Buffer; key: string } | { ok: false; error: string; key: string; bytes?: Buffer };
@@ -599,6 +642,9 @@ export function aclEntryFingerprint(acl: Acl, identity: GithubIdentity): string 
     entry = github.find((e) => e.id !== undefined && e.id === identity.id) ?? github.find((e) => e.github!.toLowerCase() === lower);
   }
   if (!entry) return 'none';
+  // (spec §13.3 Sign-up with a CD-Key) an account's entry: its login and password only, so a change of signup: in cloud.yaml, or of
+  // the limits the operator gives the person, never lifts a revoke
+  if (entry.source === 'signup') return createHash('sha256').update(JSON.stringify(['signup', entry.login!.toLowerCase(), entry.password])).digest('hex');
   const limits = Object.keys(entry.overrides)
     .sort()
     .map((k) => [k, entry.overrides[k as keyof LimitsOverride]]);
@@ -610,9 +656,17 @@ export function aclEntryFingerprint(acl: Acl, identity: GithubIdentity): string 
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
-/** `aclEntryFingerprint` in a load; undefined when the load is not a valid ACL (it cannot tell). */
+/**
+ * `aclEntryFingerprint` in a load; undefined when it cannot tell: not a valid ACL, or *(spec §13.3 Sign-up with a CD-Key)* the
+ * accounts are not known (`accountsUnknown`) and acl.yaml has no password for this login, so an account may be what decides it.
+ */
 export function entryFingerprintIn(load: AclLoad | null | undefined, identity: GithubIdentity): string | undefined {
-  return load && load.ok ? aclEntryFingerprint(load.acl, identity) : undefined;
+  if (!load || !load.ok) return undefined;
+  if (load.accountsUnknown && isPasswordUserId(identity.id)) {
+    const lower = identity.login.toLowerCase();
+    if (!load.acl.users.some((e) => e.login?.toLowerCase() === lower && e.password !== undefined)) return undefined;
+  }
+  return aclEntryFingerprint(load.acl, identity);
 }
 
 export interface LocalAclSource extends AclSource {
@@ -629,18 +683,66 @@ export function revocationStands(r: StandingRevocation, entryNow: string | undef
   return !r.handled || r.entry === undefined || entryNow === undefined || r.entry === entryNow;
 }
 
+type ValidLoad = AclLoad & { ok: true };
+
 export function createAclSource(o: AclSourceOptions): LocalAclSource {
   const timers = o.timers ?? realTimers;
   let current: AclLoad = { ok: false, error: `${o.path}: not loaded yet`, loadedAt: o.clock.now() };
-  let lastValid: (AclLoad & { ok: true }) | null = null;
+  let lastValid: ValidLoad | null = null;
+  /** `accountsState()` of the accounts merged into `lastValid`. */
+  let validAccounts = '';
   let lastKey: string | null = null;
   let signature: string | null = null;
   const listeners = new Set<(load: AclLoad) => void>();
   const readFile = o.readFile ?? readAclFile;
   let closed = false;
   let revoked: ReadonlyMap<number, StandingRevocation> = new Map();
+  /** The last good read of the accounts (kept through damage), its problem now, and the key of the last read. */
+  let accounts: { revision: number; sha256: string; view: Omit<SignupView, 'file'> } | null = null;
+  let accountsProblem: string | null = null;
+  let accountsKey: string | null = null;
+
+  async function readAccounts(): Promise<void> {
+    if (!o.accounts) return;
+    const r = await o.accounts.read();
+    accountsKey = r.key;
+    if (r.ok) {
+      if (accountsProblem !== null) o.log('acl: the accounts made with a CD-Key can be read again');
+      accountsProblem = null;
+      if (!accounts || accounts.sha256 !== r.sha256) accounts = { revision: r.data.revision, sha256: r.sha256, view: viewOf(r.data) };
+      return;
+    }
+    if (accountsProblem !== r.error) o.log(`acl: the accounts made with a CD-Key cannot be used: ${r.error}${accounts ? ' (the last good ones stay in force)' : ''}`);
+    accountsProblem = r.error;
+  }
 
   async function load(): Promise<AclLoad> {
+    const fromFile = await loadFile();
+    await readAccounts();
+    if (!o.accounts || !fromFile.ok) return fromFile;
+    return merge(o.config.signup ? { ...fromFile, loadedAt: o.clock.now() } : fromFile);
+  }
+
+  /** `l` (acl.yaml alone) with the accounts read last: with `loadedAt` now, a session made from now on was made knowing them. */
+  const merge = (l: ValidLoad) => withAccounts(l, o.config.signup, accounts, accountsProblem ?? undefined) as ValidLoad;
+  /** What `merge` adds, to tell whether a load is still current. */
+  const accountsState = () => (o.config.signup ? `${accounts ? accounts.revision : 'unknown'}:${accounts?.sha256 ?? ''}` : '');
+
+  /**
+   * acl.yaml is invalid, so its last valid version stays in force for the sessions that exist; a change of the accounts must
+   * reach them all the same (a deletion, a new password, a block). → whether one did.
+   */
+  function refreshLastValid(): boolean {
+    if (!lastValid?.file || validAccounts === accountsState()) return false;
+    const { ok, file, sha256 } = lastValid;
+    const next = merge({ ok, acl: file, sha256, loadedAt: o.clock.now() });
+    lastValid = next;
+    validAccounts = accountsState();
+    o.log(`acl: accounts revision ${next.accountsRevision ?? 'unknown'} merged into the last valid ${o.path}`);
+    return true;
+  }
+
+  async function loadFile(): Promise<AclLoad> {
     const file = await readFile(o.path, o.config.insecureDev, o.config.auth ?? 'github');
     // `loadedAt` is when the read finished: a session made at or after it was made knowing this load (revoke.ts ends
     // a changed password's sessions made before the load that brought the change)
@@ -694,11 +796,18 @@ export function createAclSource(o: AclSourceOptions): LocalAclSource {
     return (async () => {
       const next = await load();
       current = next;
-      if (next.ok) lastValid = next;
-      const sig = next.ok ? `ok:${next.sha256}` : `invalid:${next.sha256 ?? ''}:${next.error}`;
-      if (sig !== signature) {
+      if (next.ok) {
+        lastValid = next;
+        validAccounts = accountsState();
+      }
+      const refreshed = !next.ok && refreshLastValid();
+      // (spec §13.3 Sign-up with a CD-Key) with signup: also the accounts, by revision and content (a restored copy may repeat a revision)
+      const withSignup = next.ok && Boolean(o.accounts && o.config.signup);
+      const sig = !next.ok ? `invalid:${next.sha256 ?? ''}:${next.error}` : `ok:${next.sha256}${withSignup ? `:${accountsState()}` : ''}`;
+      if (sig !== signature || refreshed) {
+        const changed = sig !== signature;
         signature = sig;
-        o.log(next.ok ? `acl: loaded ${o.path} (${next.acl.users.length} users, sha256 ${next.sha256})` : `acl: invalid (sha256 ${next.sha256 ?? 'none'}): ${next.error}`);
+        if (changed) o.log(next.ok ? `acl: loaded ${o.path} (${(next.file ?? next.acl).users.length} users, sha256 ${next.sha256})${withSignup ? `, accounts revision ${next.accountsRevision ?? 'unknown'}` : ''}` : `acl: invalid (sha256 ${next.sha256 ?? 'none'}): ${next.error}`);
         for (const cb of [...listeners]) {
           try {
             cb(next);
@@ -719,7 +828,7 @@ export function createAclSource(o: AclSourceOptions): LocalAclSource {
     } catch (e) {
       key = errCode(e) === 'ENOENT' ? 'missing' : `error:${errCode(e)}`;
     }
-    if (key !== lastKey) await reload();
+    if (key !== lastKey || (o.accounts && (await o.accounts.statKey()) !== accountsKey)) await reload();
   }
 
   const handle = timers.setInterval(() => checkNow().catch((e) => o.log(`acl: check failed: ${(e as Error).message}`)), o.checkIntervalMs ?? ACL_CHECK_INTERVAL_MS);
@@ -729,6 +838,7 @@ export function createAclSource(o: AclSourceOptions): LocalAclSource {
     checkNow,
     current: () => current,
     lastValid: () => lastValid,
+    signupView: () => (accounts ? { file: lastValid ? (lastValid.file ?? lastValid.acl) : null, ...accounts.view } : null),
     setRevocations(m) {
       revoked = new Map(m);
     },

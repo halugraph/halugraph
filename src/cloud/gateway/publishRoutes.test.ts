@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { signupConfig } from '../config';
 import { CLOUD_ROUTES, FEATURED_ROUTE_KEYS, PUBLISH_PROBLEM_TEXT, PUBLISH_ROUTE_KEYS, type CloudOperation } from '../../shared/cloudApi';
 import { SiteArchiveError, type AclDecision, type GatewayDeps, type GatewayRoute, type ProjectRecord, type PublishConfig, type SiteArchiveRequest, type UserProfile } from '../contracts';
 import { fakeDeps, fakeSupervisor, invokeRoute, profile, testConfig } from '../testing/serviceFakes';
@@ -141,7 +142,8 @@ describe('publishing routes: structure (spec §13.13 API)', () => {
 
   it('the structural rule over all modules: every admin* key with auth admin, every PUBLISH_ROUTE_KEYS and FEATURED_ROUTE_KEYS route with auth user and scope gateway', () => {
     const t = setup();
-    const modules: GatewayRoute[] = [...t.routes, ...apiRoutes(t.deps), ...gitRoutes(t.deps), ...adminRoutes(t.deps), ...featuredRoutes(t.deps)];
+    const withSignup = { ...t.deps, config: { ...t.deps.config, signup: signupConfig() } }; // adminCdKeys exists only with it
+    const modules: GatewayRoute[] = [...t.routes, ...apiRoutes(t.deps), ...gitRoutes(t.deps), ...adminRoutes(withSignup), ...featuredRoutes(t.deps)];
     const key = (r: GatewayRoute) => `${r.method} /_${r.path.replace(/:(\w+)/g, '<$1>')}`;
     for (const [k, v] of Object.entries(CLOUD_ROUTES)) {
       const served = modules.filter((r) => r.scope === 'gateway' && key(r) === v);

@@ -62,6 +62,8 @@ export interface ApiError {
   hint?: string;
   /** *(M7)* Machine-readable reason, e.g. a `GitErrorCode` from the git routes (spec §5.3, §13.8). */
   code?: string;
+  /** *(spec §13.3 Sign-up with a CD-Key)* The form field the problem is about (`key`, `login`, `password`), for the page's focus. */
+  field?: string;
 }
 
 /** Header the python agent client sends on every request; marks the request as agent activity. */

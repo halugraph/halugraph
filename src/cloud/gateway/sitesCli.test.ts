@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fakePrivileges } from '../auth/testPrivileges';
 import { drainHostAudit, hostAuditDir } from '../auth/hostAudit';
+import { signupConfig } from '../config';
+import { signupFile } from '../auth/signupStore';
+import { seedAccount } from '../auth/testSignup';
 import { createUserStore } from '../auth/users';
 import type { CloudLimits } from '../../shared/cloudApi';
 import { FEATURED_BY_HOST, FEATURED_REFUSAL_TEXT, FEATURED_STATE_TEXT } from '../../shared/featured';
@@ -171,6 +174,34 @@ describe.skipIf(WIN)('halugraph-cloud sites (spec §13.13 Access and takedown) �
       ]),
     );
     expect(data.sites.find((s: { state: string }) => s.state !== 'served').url).toBeUndefined();
+  });
+
+  it('(spec §13.3 Sign-up with a CD-Key) an account decides like the gateway; accounts that cannot be read: unknown, and stderr says why', async () => {
+    const users = createUserStore({ dataDir, clock: manualClock(), log: () => undefined });
+    const bob = await users.upsertPasswordLogin('bob');
+    if (!bob.ok) throw new Error('setup');
+    const st = await store.stage(bob.profile.id, 'dddddddddddd');
+    await st.add('index.html', 2, (async function* () {
+      yield Buffer.from('hi');
+    })());
+    await st.seal({ slug: 'mine', compile: '20261001-120000', skipped: 0 });
+    await st.commit({ epoch: store.ofUser(bob.profile.id).epoch, makeDefault: false, stillValid: async () => true });
+    await users.update(bob.profile.id, (p) => ({ ...p, projects: { dddddddddddd: { id: 'dddddddddddd', slug: 'mine', previewId: 'abcdefghijklmnop', createdAt: '2026-10-01T00:00:00.000Z' } } }));
+    const aclPath = path.join(dataDir, 'acl.yaml');
+    await fsp.writeFile(aclPath, 'version: 1\nusers: []\n', { mode: 0o640 });
+    await seedAccount(dataDir, 'bob');
+    const o = (publish: boolean) => ({ config: { auth: 'password' as const, aclPath, signup: signupConfig({ publish }) }, extra: { acl: undefined } });
+    const yes = run(['list'], o(true));
+    expect(await yes.code).toBe(0);
+    expect(yes.out.join('\n')).toMatch(/bob\s+mine.*served/);
+    const no = run(['list'], o(false));
+    await no.code;
+    expect(no.out.join('\n')).toMatch(/bob\s+mine.*not-allowed/);
+    await fsp.writeFile(signupFile(dataDir), '{broken');
+    const bad = run(['list'], o(true));
+    expect(await bad.code).toBe(0);
+    expect(bad.out.join('\n')).toMatch(/bob\s+mine.*unknown/);
+    expect(bad.err.join('\n')).toContain('signup.json');
   });
 
   it('list without a sites folder: nothing published; with an unreadable ACL the states are unknown', async () => {

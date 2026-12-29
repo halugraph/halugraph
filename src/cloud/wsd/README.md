@@ -124,7 +124,7 @@ its own and no `--ai-*` flag in the container's command; `docker.test.ts` pins t
 | `grow {user, gb}` | admin, maintenance: the budget check, `fallocate` / `truncate`, online `losetup -c` + `resize2fs` when mounted |
 | `job {user, seq, kind, installationId, repoId, fullName, branch, sourceBranch?, userToken}` + frames | the firewall as for a start (incomplete → `cloud-firewall-missing`); see `jobs.ts` and "Push, pull and import" below |
 | `firewall_check` | `{complete, missing[], blockedHosts?}` against the snapshot of the last install; `blockedHosts`: each name of `firewall.extra_blocked_hosts` (`BlockedHostRow`) |
-| `retire {user}` | admin, maintenance: stop, then the image to `retired/<n>-<yyyymmddThhmmssZ>.img` |
+| `retire {user}` | admin, maintenance: stop, then the image to `retired/<n>-<yyyymmddThhmmssZ>.img`; `not-found` when the workspace has no image |
 | `volume_check {user, repair, stop?, hours?}` | admin, maintenance: refuse a running workspace (`busy`), or stop it first (`stop`); `e2fsck -f -n` / `-f -y`, bounded by `hours` (default 24) → `{seq, outcome, output}` |
 | `volume_shrink {user, gb, stop?, hours?}` | admin, maintenance: the same; `e2fsck -f -p`, `dumpe2fs -h` (10 % to spare), `resize2fs` (each long one bounded by `hours`), `truncate` → `{seq}` |
 | a second maintenance of the same number | `maintenance` ("under maintenance already"); after SIGTERM any new one → `busy` ("wsd is stopping") |

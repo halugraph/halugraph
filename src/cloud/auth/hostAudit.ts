@@ -31,9 +31,11 @@ export const HOST_AUDIT_PENDING_MAX_MS = 30 * 60_000;
  * (`workspaces stop` / `stop --outdated` / `stop-all`, `gateway/workspacesCli.ts`), *(spec §13.13)* the site
  * takedowns `site-unpublished` (`sites unpublish`, `users retire`), `site-blocked` and `site-unblocked` (`sites block`
  * / `unblock`, `gateway/sitesCli.ts`) and *(featured, spec §13.16)* the pins `featured-pin` / `featured-move` (`sites
- * pin`) and `featured-unpin` (`sites unpin`, and every pin `sites unpublish`, `sites block` and `users retire` remove).
+ * pin`) and `featured-unpin` (`sites unpin`, and every pin `sites unpublish`, `sites block` and `users retire` remove), and
+ * *(spec §13.3 Sign-up with a CD-Key)* `cdkeys-created` / `cdkeys-revoked` (`cdkeys create` / `revoke`), `account-password-set`
+ * (`users passwd`), `account-deleted` (`users delete`) and `account-blocked` (`users revoke` of a signed-up login).
  */
-export const HOST_AUDIT_EVENTS = ['volume-retired', 'workspace-stopped', 'site-unpublished', 'site-blocked', 'site-unblocked', 'featured-pin', 'featured-move', 'featured-unpin'] as const satisfies readonly (
+export const HOST_AUDIT_EVENTS = ['volume-retired', 'workspace-stopped', 'site-unpublished', 'site-blocked', 'site-unblocked', 'featured-pin', 'featured-move', 'featured-unpin', 'cdkeys-created', 'cdkeys-revoked', 'account-password-set', 'account-deleted', 'account-blocked'] as const satisfies readonly (
   | IdentityAuditEvent
   | 'workspace-stopped'
   | 'site-unpublished'
@@ -42,6 +44,11 @@ export const HOST_AUDIT_EVENTS = ['volume-retired', 'workspace-stopped', 'site-u
   | 'featured-pin'
   | 'featured-move'
   | 'featured-unpin'
+  | 'cdkeys-created'
+  | 'cdkeys-revoked'
+  | 'account-password-set'
+  | 'account-deleted'
+  | 'account-blocked'
 )[];
 export type HostAuditEvent = (typeof HOST_AUDIT_EVENTS)[number];
 

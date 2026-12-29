@@ -289,6 +289,24 @@ d('volume manager (cloud mode is Linux-only (spec §13); the owner and O_NOFOLLO
     ]);
   });
 
+  it('a lower quota neither grows nor shrinks an image: a 50 GB volume starts under a 5 GB quota, and usage shows its real size', async () => {
+    const sparse = { ...store, preallocate: false };
+    const h = fakeHost();
+    const mounted = { bsize: 4096, blocks: (50 * GIB) / 4096, bfree: (40 * GIB) / 4096, bavail: (40 * GIB) / 4096, files: 100, ffree: 60 };
+    const big = { ...h.probe, statfs: async (p: string) => (p.startsWith(store.mounts) ? mounted : h.probe.statfs(p)) };
+    const vm = createVolumeManager({ store: sparse, uidBase: 2000000, runner: h.runner, probe: big, expectedOwner: uid, clock, sleep });
+    await vm.start(7, 50 * GIB);
+    await vm.stop(7);
+    h.runner.calls.length = 0;
+    const image = path.join(store.images, '7.img');
+    expect((await fsp.stat(image)).size).toBe(50 * GIB);
+    expect(await vm.start(7, 5 * GIB)).toMatchObject({ created: false, grown: false, check: 'clean' });
+    expect(h.runner.lines().filter((l) => /^(fallocate|truncate|resize2fs|mkfs)/.test(l))).toEqual([]);
+    expect((await fsp.stat(image)).size).toBe(50 * GIB);
+    expect(await vm.imageSize(7)).toBe(50 * GIB);
+    expect(await vm.usage(7)).toMatchObject({ bytesTotal: 50 * GIB, bytesUsed: 10 * GIB });
+  });
+
   it('a mount left behind is unmounted before the check (never fsck a mounted filesystem)', async () => {
     const h = fakeHost();
     const vm = createVolumeManager({ store, uidBase: 2000000, runner: h.runner, probe: h.probe, expectedOwner: uid, clock, sleep });
@@ -441,6 +459,18 @@ d('volume manager (cloud mode is Linux-only (spec §13); the owner and O_NOFOLLO
     expect(path.basename(await vm.retire(7))).toBe('7-20261001T123000Z-2.img');
     expect(fs.existsSync(first)).toBe(true);
     expect(await vm.allocatedBytes()).toBe(0);
+  });
+
+  it('retire without an image is volume-missing (a retire can be run again); a store that is not there is a failure', async () => {
+    const h = fakeHost();
+    const vm = createVolumeManager({ store, uidBase: 2000000, runner: h.runner, probe: h.probe, expectedOwner: uid, clock, sleep });
+    await vm.start(7, 64 * MIB);
+    await vm.stop(7);
+    await vm.retire(7);
+    await expect(vm.retire(7)).rejects.toMatchObject({ code: 'volume-missing' });
+    await expect(vm.retire(8)).rejects.toMatchObject({ code: 'volume-missing' });
+    await fsp.rm(store.images, { recursive: true });
+    await expect(vm.retire(8)).rejects.toMatchObject({ code: 'volume-failed' });
   });
 
   it('serializes work per user and runs different users in parallel', async () => {

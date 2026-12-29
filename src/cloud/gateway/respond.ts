@@ -16,6 +16,8 @@ export class HttpError extends Error {
     readonly hint?: string,
     readonly code?: string,
     readonly headers: Record<string, string> = {},
+    /** The form field the problem is about (`ApiError.field`). */
+    readonly field?: string,
   ) {
     super(message);
     this.name = 'HttpError';
@@ -46,15 +48,16 @@ export function sendJson(res: ServerResponse, status: number, body: unknown, hea
   res.end(text);
 }
 
-export function sendError(res: ServerResponse, status: number, error: string, hint?: string, code?: string, headers: Record<string, string> = {}): void {
+export function sendError(res: ServerResponse, status: number, error: string, hint?: string, code?: string, headers: Record<string, string> = {}, field?: string): void {
   const body: ApiError = { error };
   if (hint !== undefined) body.hint = hint;
   if (code !== undefined) body.code = code;
+  if (field !== undefined) body.field = field;
   sendJson(res, status, body, headers);
 }
 
 export function sendHttpError(res: ServerResponse, e: HttpError): void {
-  sendError(res, e.status, e.message, e.hint, e.code, e.headers);
+  sendError(res, e.status, e.message, e.hint, e.code, e.headers, e.field);
 }
 
 /** Read and parse a JSON body; 413 over `limit`, 400 when it is not JSON. Does not check the content type. */

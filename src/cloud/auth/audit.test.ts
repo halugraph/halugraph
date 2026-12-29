@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRng } from '../../shared/testHelpers';
+import { formatCdKey } from '../../shared/cdKey';
+import { HOST_AUDIT_EVENTS } from './hostAudit';
+import { newCdKey } from './signupStore';
 import { auditBacklog, auditFileName, auditIdle, createAuditLog, IDENTITY_AUDIT_EVENTS, redactSecrets } from './audit';
 import { fakeClock } from './testTimers';
 
@@ -194,6 +197,12 @@ describe.skipIf(WIN)('audit log (spec §13.10) — cloud mode is Linux-only (spe
     expect(redactSecrets(`old ${sha} → new ${sha256}`)).toBe(`old ${sha} → new ${sha256}`);
   });
 
+  it('a CD-Key never reaches a line, however it was typed; a batch and its number do', () => {
+    const key = newCdKey();
+    for (const typed of [key, formatCdKey(key), formatCdKey(key).toLowerCase()]) expect(redactSecrets(`tried ${typed} here`), typed).not.toContain(typed);
+    expect(redactSecrets('CD-Key friends-1 #17')).toBe('CD-Key friends-1 #17');
+  });
+
   it('strips control characters and caps field lengths (a line break cannot forge a line)', async () => {
     const log = createAuditLog({ dataDir, key: KEY, clock: fakeClock() });
     await log.write({ event: 'x\n{"forged":1}', actor: null, result: 'ok', target: 't'.repeat(5000), reason: 'r\u0000\r\n' });
@@ -372,9 +381,9 @@ describe('audit event names (spec §13.10)', () => {
     }
   });
 
-  it('the identity area writes events only through IDENTITY_AUDIT_EVENTS (no string literal elsewhere)', () => {
+  it('the identity area writes events only through IDENTITY_AUDIT_EVENTS and the HOST_AUDIT_EVENTS of the host CLI (no string literal elsewhere)', () => {
     const dir = HERE;
-    const known = new Set<string>(IDENTITY_AUDIT_EVENTS);
+    const known = new Set<string>([...IDENTITY_AUDIT_EVENTS, ...HOST_AUDIT_EVENTS]);
     for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts'))) {
       const src = fs.readFileSync(path.join(dir, f), 'utf8');
       for (const m of src.matchAll(/\bevent:\s*(?:'([^']*)'|"([^"]*)"|`([^`]*)`)/g)) {

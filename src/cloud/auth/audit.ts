@@ -9,7 +9,7 @@
  * * **Never secrets.** Fields are cut to fixed lengths and stripped of control characters (a line break cannot
  *   forge a line), and every string is scrubbed: GitHub tokens (`gh?_…`, `github_pat_…`) and long mixed-case
  *   base64url runs (cookie values, `state`, PKCE verifiers, workspace keys) become `[redacted]`; lower-case hex
- *   (git shas, SHA-256 digests) stays readable.
+ *   (git shas, SHA-256 digests) stays readable. Anything shaped like a CD-Key becomes `[CD-Key]`.
  * * **Kept 12 months**: the first write of a month removes files older than 12 months and records the chain's new
  *   start in `audit-anchor.json` (itself HMAC'd), so `verify` still checks the oldest remaining line and notices a
  *   file removed by hand.
@@ -31,6 +31,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import type { AdminAuditResponse, AuditEntry } from '../../shared/cloudApi';
+import { redactCdKeys } from '../../shared/cdKey';
 import type { AuditLog, Clock } from '../contracts';
 import { cleanText, ensurePrivateDir, errCode, readIfExists, removeIfExists, writeFileAtomic, type Owner } from './files';
 
@@ -74,7 +75,8 @@ export async function auditIdle(audit: AuditLog): Promise<void> {
  * The events the identity area writes, kebab-case as spec §13.10 lists them: `login-started`, `login-succeeded`,
  * `login-refused` (with the code), `logout`, `session-ended` (expired, end-all, cap, a session ended from the list,
  * `users rebind`), `acl-loaded` (SHA-256, entry count) / `acl-invalid`, `revoked` (an ACL removal or `users revoke`),
- * and `volume-retired` (`users retire`, reported by the host CLI through `hostAudit.ts`).
+ * and `volume-retired` (`users retire`, reported by the host CLI through `hostAudit.ts`). *(spec §13.3 Sign-up with a CD-Key)*
+ * `account-created`, `signup-refused` (with the code) and `account-password-changed`.
  */
 export const IDENTITY_AUDIT_EVENTS = [
   'login-started',
@@ -86,6 +88,10 @@ export const IDENTITY_AUDIT_EVENTS = [
   'acl-invalid',
   'revoked',
   'volume-retired',
+  // (spec §13.3 Sign-up with a CD-Key)
+  'account-created',
+  'signup-refused',
+  'account-password-changed',
 ] as const;
 export type IdentityAuditEvent = (typeof IDENTITY_AUDIT_EVENTS)[number];
 
@@ -107,9 +113,9 @@ function monthIndex(file: string): number {
   return m ? Number(m[1]) * 12 + Number(m[2]) - 1 : -1;
 }
 
-/** Replace token-like strings by `[redacted]` (see the module header). */
+/** Replace token-like strings by `[redacted]`, and anything shaped like a CD-Key by `[CD-Key]` (see the module header). */
 export function redactSecrets(s: string): string {
-  return s
+  return redactCdKeys(s)
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})/g, '[redacted]')
     .replace(/[A-Za-z0-9_-]{32,}/g, (run) => (/[A-Z]/.test(run) && /[a-z]/.test(run) ? '[redacted]' : run));
 }

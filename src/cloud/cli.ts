@@ -18,7 +18,7 @@ import { cloudPlatformProblem } from '../shared/cloudNames';
 type Runner = (argv: string[]) => Promise<number>;
 type Loader = () => Promise<Runner>;
 
-export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'audit', 'workspaces', 'sites', 'volume', 'downloads', 'ai-broker', 'ai', 'dev'] as const;
+export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'cdkeys', 'audit', 'workspaces', 'sites', 'volume', 'downloads', 'ai-broker', 'ai', 'dev'] as const;
 export type CloudSubcommand = (typeof CLOUD_SUBCOMMANDS)[number];
 
 /** Literal dynamic imports (the bundler follows them). */
@@ -31,6 +31,7 @@ export const DEFAULT_LOADERS: Record<CloudSubcommand, Loader> = {
   doctor: async () => (await import('./doctor')).runDoctor,
   acl: async () => (await import('./auth/cli')).runAclCli,
   users: async () => (await import('./auth/cli')).runUsersCli,
+  cdkeys: async () => (await import('./auth/cdkeysCli')).runCdkeysCli,
   audit: async () => (await import('./auth/cli')).runAuditCli,
   workspaces: async () => (await import('./gateway/workspacesCli')).runWorkspacesCli,
   sites: async () => (await import('./gateway/sitesCli')).runSitesCli,
@@ -49,7 +50,8 @@ const DESCRIPTIONS: Record<CloudSubcommand, string> = {
   job: 'one push / pull / import job (internal)',
   doctor: 'check the host, the configuration and the deployment [--json] [--slow]',
   acl: 'acl check [file]: validate the ACL; acl passwd <login> [--role admin]: add a user or set a password, acl hash: a password hash (auth: password)',
-  users: 'users {list,revoke,rebind,retire}',
+  users: 'users {list,revoke,rebind,retire}; users {passwd,delete}: accounts made with a CD-Key',
+  cdkeys: 'cdkeys {create,list,revoke}: the CD-Keys people sign up with (auth: password, signup: in cloud.yaml)',
   audit: 'audit verify: check the audit chain',
   workspaces: 'workspaces {list,stop,stop-all}',
   sites: "sites {list,unpublish,block,unblock,featured,pin,unpin,rebuild-index}: published sites, their takedowns and the Featured page's pins (spec §13.13, §13.16)",

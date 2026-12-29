@@ -573,6 +573,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     if (e instanceof VolumeError) {
       if (e.code === 'cloud-store-full' || e.code === 'cloud-volume-check-failed') throw new WsdError(e.code, e.message);
       if (e.code === 'volume-busy') throw new WsdError('busy', e.message);
+      if (e.code === 'volume-missing') throw new WsdError('not-found', e.message);
       throw new WsdError('failed', e.message);
     }
     throw e;

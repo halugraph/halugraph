@@ -46,6 +46,10 @@
  *   `ai-unreachable` the service not answering — the numbers 0, `me.ai` off) with each user's "AI today" (alice
  *   listening, carol-sound's running workspace not listening, dave without a budget): scenes `dashboard-ai`,
  *   `dashboard-ai-used-up`, `admin-ai`, `admin-ai-off`, `admin-ai-unreachable`, `dashboard-ai-unreachable`.
+ *   *(spec §13.3 Sign-up with a CD-Key)* The variant `cdkeys` is a password deployment with `signup:`: `me.passwordChange` and
+ *   `POST /_/api/account/password` (alice-demo is right) for `dashboard-password-card`, `GET /_/api/admin/cdkeys` and the
+ *   Users table's key for `admin-cdkeys`; `cdkeys-problem` an accounts file that cannot be read. Without them the route is a
+ *   404, as on a deployment without `signup:`: the one console error every admin scene may have.
  *   Pages are opened as http://hlg.localhost:<port>/… (Chromium resolves *.localhost to loopback).
  * - Every scene gets a fresh browser context (theme preset in localStorage) and a fresh fixture variant. A CSP
  *   violation, a console error or a page error fails the run (exit 1) — the dashboard must work under the
@@ -211,7 +215,8 @@ function fixture(variant) {
     me.workspace = { status: 'stopped', since: iso(60_000) };
   }
   if (variant === 'unauthorized') me.githubAuthorized = false;
-  if (variant === 'password' || variant === 'password-empty' || variant === 'password-downloads') {
+  const signup = variant === 'cdkeys' || variant === 'cdkeys-problem';
+  if (signup || variant === 'password' || variant === 'password-empty' || variant === 'password-downloads') {
     // auth: password (spec §13.3): no GitHub App, no push targets; projects push to remotes of their own
     me.auth = 'password';
     me.githubAuthorized = false;
@@ -373,8 +378,28 @@ function fixture(variant) {
   // a create from a template: `hold` stays at "Downloading the template …", `fail` ends as an unreachable repository
   const templateMode = variant === 'template-hold' ? 'hold' : variant === 'template-fail' ? 'fail' : null;
   if (variant === 'zip-slow') me.workspace = { status: 'stopped', since: iso(3_600_000), reason: 'idle' };
+  // (spec §13.3 Sign-up with a CD-Key) the Password card, and the admin's CD-Keys: a batch in use and an expired one
+  let cdKeys = null;
+  if (signup) {
+    me.passwordChange = true;
+    overview.users[1].cdKey = { batch: 'friends-1', n: 1 };
+    overview.users[2].cdKey = { batch: 'friends-1', n: 2 };
+    const used = { 1: { login: 'bob', userId: 1002, usedAt: iso(86_400_000 * 2) }, 2: { login: 'carol-sound', userId: 1003, usedAt: iso(3_600_000 * 5) }, 5: { login: 'a-login-of-thirty-nine-characters-in-all', usedAt: iso(60_000 * 12) } };
+    cdKeys = {
+      open: variant === 'cdkeys',
+      ...(variant === 'cdkeys-problem' ? { problem: '/var/lib/halugraph/gateway/signup.json: not valid JSON' } : {}),
+      batches:
+        variant === 'cdkeys-problem'
+          ? []
+          : [
+              { id: 'friends-1', note: 'friends', createdAt: iso(86_400_000 * 4), keys: Array.from({ length: 100 }, (_, i) => ({ n: i + 1, state: used[i + 1] ? 'used' : i === 3 ? 'revoked' : 'unused', ...used[i + 1] })) },
+              { id: 'test-1', note: 'test', createdAt: iso(86_400_000 * 40), expiresAt: iso(86_400_000 * 10), keys: Array.from({ length: 5 }, (_, i) => ({ n: i + 1, state: 'expired' })) },
+            ],
+    };
+    if (variant === 'cdkeys-problem') overview.acl.accountsProblem = cdKeys.problem;
+  }
   const downloads = variant === 'downloads' || variant === 'password-downloads';
-  return { me, sessions, repos, overview, audit, adminSites, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail', variant, downloads };
+  return { me, sessions, repos, overview, audit, adminSites, cdKeys, ops: new Map(), opCounter: 0, templateMode, publishFail: variant === 'publish-fail', variant, downloads };
 }
 
 /** (featured) Positions, places, the waiting count, `live` and each row's `featured`, as the gateway computes them. */
@@ -578,6 +603,12 @@ function startMock(dashDir) {
     if (method === 'GET' && path === '/_/api/sessions') return json(res, 200, { sessions: s.sessions });
     if (method === 'GET' && path === '/_/api/github/repos') return s.me.githubAuthorized ? json(res, 200, { repos: s.repos }) : json(res, 409, { error: 'halugraph needs your GitHub authorization again', code: 'auth-required' });
     if (method === 'GET' && path === '/_/api/admin/overview') return json(res, 200, s.overview);
+    if (method === 'GET' && path === '/_/api/admin/cdkeys') return s.cdKeys ? json(res, 200, s.cdKeys) : json(res, 404, { error: 'not found' });
+    if (method === 'POST' && path === '/_/api/account/password') {
+      if (body.current !== 'alice-demo') return json(res, 403, { error: 'That is not your current password', code: 'cloud-password-wrong', field: 'current' });
+      s.sessions = s.sessions.filter((x) => x.current);
+      return json(res, 200, { ok: true });
+    }
     if (method === 'GET' && path === '/_/api/admin/audit') {
       const before = Number(new URL(req.url, 'http://x').searchParams.get('before') ?? 0);
       const next = before + 10;
@@ -1283,6 +1314,52 @@ const SCENES = [
     },
   ],
   ['dashboard-password-empty', 'password-empty', '/alice/', async (p, shot) => shot({ fullPage: true })],
+  // (spec §13.3 Sign-up with a CD-Key) the Password card (empty, a wrong password, done) and the admin's CD-Keys
+  [
+    'dashboard-password-card',
+    'cdkeys',
+    '/alice/',
+    async (p, shot) => {
+      const card = p.getByTestId('password');
+      await shot({ fullPage: true });
+      await card.getByLabel('Current password').fill('not this one');
+      await card.getByLabel('New password', { exact: true }).fill('nine char');
+      await card.getByRole('button', { name: 'Show the new password' }).click();
+      await card.getByRole('button', { name: 'Change password' }).click();
+      await shot({ element: card, suffix: 'weak' });
+      await card.getByRole('textbox', { name: 'New password' }).fill('another long password');
+      await card.getByRole('button', { name: 'Change password' }).click();
+      await card.getByText('That is not your current password').waitFor();
+      await shot({ element: card, suffix: 'wrong' });
+      await card.getByLabel('Current password').fill('alice-demo');
+      await card.getByRole('button', { name: 'Change password' }).click();
+      await card.getByRole('status').waitFor();
+      await shot({ element: card, suffix: 'done' });
+    },
+    { statuses: [403] },
+  ],
+  [
+    'admin-cdkeys',
+    'cdkeys',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByTestId('admin-user').first().waitFor();
+      const card = p.getByTestId('admin-cdkeys');
+      await shot({ fullPage: true });
+      await card.getByRole('button', { name: /^friends-1/ }).click();
+      await shot({ element: card, suffix: 'open' });
+    },
+  ],
+  [
+    'admin-cdkeys-problem',
+    'cdkeys-problem',
+    '/_/admin/',
+    async (p, shot) => {
+      await p.getByTestId('admin-user').first().waitFor();
+      await shot({ element: p.getByTestId('admin-cdkeys') });
+      await shot({ fullPage: true, suffix: 'page' });
+    },
+  ],
   // (halugraph AI, spec §13.17) the dashboard's card (today's use, the reset; used up) and the admin's card and column
   [
     'dashboard-ai',
@@ -1581,7 +1658,8 @@ async function main() {
           const page = await context.newPage();
           const expected = new RegExp(`^Failed to load resource: the server responded with a status of (${(sceneOpts.statuses ?? []).join('|') || 'none'}) `);
           page.on('console', (m) => {
-            if (m.type() === 'error' && !expected.test(m.text())) problems.push(`${theme}-${size} ${name}: console: ${m.text()}`);
+            const noSignup = m.location().url.endsWith('/_/api/admin/cdkeys') && / 404 /.test(m.text()); // no `signup:`: no card
+            if (m.type() === 'error' && !noSignup && !expected.test(m.text())) problems.push(`${theme}-${size} ${name}: console: ${m.text()}`);
           });
           page.on('pageerror', (e) => problems.push(`${theme}-${size} ${name}: page error: ${e.message}`));
           /** `opts.element`: a locator to picture alone (a tall card), else the viewport or `fullPage`. */

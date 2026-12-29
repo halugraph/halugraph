@@ -27,6 +27,10 @@
  * buttons in this version — and the Users table's **AI today** column (`$0.42 / $5.00`, the requests, "not listening"
  * when the broker does not listen for a running workspace; "—" without a budget). "halugraph AI" is the Section's title,
  * never a `Figure` label: `Figure` upper-cases.
+ *
+ * *(spec §13.3 Sign-up with a CD-Key)* **CD-Keys** (`CdKeysCard`, `admin-cdkeys`; the route 404s without `signup:` in cloud.yaml
+ * and the card stays away): each batch in one line, opened to its keys by number with state, login and time. View only: no key
+ * is known here, and keys are made and revoked on the host. The Users table names the key a login signed up with.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
@@ -35,6 +39,7 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Collapse,
   IconButton,
   LinearProgress,
   Link,
@@ -49,10 +54,11 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
+import ExpandMore from '@mui/icons-material/ExpandMore';
 import Refresh from '@mui/icons-material/Refresh';
 import PushPinFilled from '@mui/icons-material/PushPin';
 import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
-import type { AdminAiOverview, AdminAiRow, AdminFeatured, AdminFeaturedPin, AdminOverviewResponse, AdminPinRequest, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
+import type { AdminAiOverview, AdminAiRow, AdminCdKeyBatch, AdminCdKeysResponse, AdminFeatured, AdminFeaturedPin, AdminOverviewResponse, AdminPinRequest, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
 import { FEATURED_TEXT } from '../shared/featured';
 import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
 import { CloudApiError } from './api';
@@ -113,6 +119,11 @@ function AclCard({ acl, now }: { acl: AdminOverviewResponse['acl']; now: number 
               {acl.error}
             </Box>
           ) : null}
+        </Alert>
+      ) : null}
+      {acl.accountsProblem ? (
+        <Alert severity="error" sx={{ mb: 1.5, overflowWrap: 'anywhere' }}>
+          The accounts made with a CD-Key cannot be used, so sign-up and their sign-ins are paused: {acl.accountsProblem}
         </Alert>
       ) : null}
       <Stack spacing={0.5} sx={{ fontSize: 12.5 }}>
@@ -196,6 +207,11 @@ function UsersCard({ users, now, ai, onStop, onEndSessions }: { users: AdminUser
                     <Typography color="text.secondary" sx={{ fontSize: 11.5 }}>
                       id {u.id}
                     </Typography>
+                    {u.cdKey ? (
+                      <Typography color="text.secondary" sx={{ fontSize: 11.5 }}>
+                        CD-Key {u.cdKey.batch} #{u.cdKey.n}
+                      </Typography>
+                    ) : null}
                   </TableCell>
                   <TableCell sx={cell}>
                     <Typography sx={{ fontSize: 12.5 }}>{workspaceStatusLabel(u.workspace)}</Typography>
@@ -327,6 +343,115 @@ function AiCard({ ai, now }: { ai: AdminAiOverview; now: number }) {
           Per-user budgets: cloud.yaml <code>ai.daily_usd_per_user</code>, or the ACL's <code>ai_daily_usd</code> (0 = off for that user, <code>default</code> = the default).
         </Typography>
       </Stack>
+    </Section>
+  );
+}
+
+/** *(spec §13.3 Sign-up with a CD-Key)* The CD-Keys card's words. */
+export const ADMIN_CDKEYS_TEXT = {
+  title: 'CD-Keys',
+  open: 'Sign-up open',
+  closed: 'Sign-up closed',
+  nothing: 'No CD-Keys yet.',
+  problem: (text: string) => `The CD-Keys cannot be read, so sign-up is paused: ${text}`,
+  /** "friends-1 · friends · 23 of 100 used · made 2026-12-29" (UTC days, as `cdkeys create --expires` takes them). */
+  batch: (b: AdminCdKeyBatch, now: number) => {
+    const count = (state: string) => b.keys.filter((k) => k.state === state).length;
+    const revoked = count('revoked');
+    return [
+      b.id,
+      b.note,
+      `${count('used')} of ${b.keys.length} used`,
+      ...(revoked > 0 ? [`${revoked} revoked`] : []),
+      `made ${b.createdAt.slice(0, 10)}`,
+      ...(b.expiresAt ? [`${now > Date.parse(b.expiresAt) ? 'expired' : 'expires'} ${b.expiresAt.slice(0, 10)}`] : []),
+    ].join(' · ');
+  },
+  keysOf: (id: string) => `Keys of ${id}`,
+} as const;
+
+const KEY_COLOR = { unused: 'default', used: 'success', revoked: 'error', expired: 'warning' } as const;
+
+/** One batch: its line, opened to the table of its keys. */
+function CdKeyBatch({ batch: b, now }: { batch: AdminCdKeyBatch; now: number }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <Box data-testid="admin-cdkey-batch" data-batch={b.id}>
+      <Button
+        color="inherit"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen((v) => !v)}
+        startIcon={<ExpandMore fontSize="small" sx={{ transform: open ? 'none' : 'rotate(-90deg)', transition: 'transform 120ms' }} />}
+        sx={{ justifyContent: 'flex-start', textAlign: 'left', textTransform: 'none', fontWeight: 400, fontSize: 12.5, width: '100%', overflowWrap: 'anywhere' }}
+      >
+        {ADMIN_CDKEYS_TEXT.batch(b, now)}
+      </Button>
+      <Collapse in={open} timeout={120} unmountOnExit>
+        <TableContainer id={id} tabIndex={0} sx={{ maxHeight: 360, overflow: 'auto', mb: 1 }}>
+          <Table size="small" stickyHeader aria-label={ADMIN_CDKEYS_TEXT.keysOf(b.id)}>
+            <TableHead>
+              <TableRow>
+                <TableCell sx={head}>#</TableCell>
+                <TableCell sx={head}>State</TableCell>
+                <TableCell sx={head}>Used by</TableCell>
+                <TableCell sx={head}>When</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {b.keys.map((k) => (
+                <TableRow key={k.n} data-testid="admin-cdkey">
+                  <TableCell sx={cell}>{k.n}</TableCell>
+                  <TableCell sx={cell}>
+                    <Chip label={k.state} color={KEY_COLOR[k.state] ?? 'default'} variant="outlined" sx={{ height: 18, fontSize: 11 }} />
+                  </TableCell>
+                  <TableCell sx={{ ...cell, overflowWrap: 'anywhere' }}>{k.login ?? '—'}</TableCell>
+                  <TableCell sx={{ ...cell, whiteSpace: 'nowrap' }}>
+                    {k.usedAt ? (
+                      <Tooltip title={formatDateTime(k.usedAt)}>
+                        <span>{formatRelative(k.usedAt, now)}</span>
+                      </Tooltip>
+                    ) : (
+                      '—'
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      </Collapse>
+    </Box>
+  );
+}
+
+/** *(spec §13.3 Sign-up with a CD-Key)* The site's CD-Keys by batch and number. No buttons but the ones that open a batch. */
+function CdKeysCard({ data, now }: { data: AdminCdKeysResponse; now: number }) {
+  return (
+    <Section
+      title={ADMIN_CDKEYS_TEXT.title}
+      testId="admin-cdkeys"
+      actions={<Chip label={data.open ? ADMIN_CDKEYS_TEXT.open : ADMIN_CDKEYS_TEXT.closed} color={data.open ? 'success' : 'default'} variant="outlined" />}
+    >
+      {data.problem ? (
+        <Alert severity="error" sx={{ mb: 1.5, overflowWrap: 'anywhere' }}>
+          {ADMIN_CDKEYS_TEXT.problem(data.problem)}
+        </Alert>
+      ) : data.batches.length === 0 ? (
+        <Typography color="text.secondary" sx={{ fontSize: 13, py: 1 }}>
+          {ADMIN_CDKEYS_TEXT.nothing}
+        </Typography>
+      ) : (
+        <Stack spacing={0.25}>
+          {data.batches.map((b) => (
+            <CdKeyBatch key={b.id} batch={b} now={now} />
+          ))}
+        </Stack>
+      )}
+      <Typography color="text.secondary" sx={{ fontSize: 12, mt: 1 }}>
+        Keys are made and revoked on the host with <code>halugraph-cloud cdkeys</code>. halugraph keeps no copy of them, so none can be shown.
+      </Typography>
     </Section>
   );
 }
@@ -682,6 +807,10 @@ export function AdminPage() {
   const [sites, setSites] = useState<AdminSitesResponse | null>(null);
   const [sitesOff, setSitesOff] = useState(false);
   const [sitesError, setSitesError] = useState<string | null>(null);
+  /** *(spec §13.3)* null until loaded, or without `signup:` (`cdKeysOff`). */
+  const [cdKeys, setCdKeys] = useState<AdminCdKeysResponse | null>(null);
+  const [cdKeysOff, setCdKeysOff] = useState(false);
+  const [cdKeysError, setCdKeysError] = useState<string | null>(null);
   /** *(featured)* The toast with Undo after an Unpin. */
   const [undo, setUndo] = useState<UndoOffer | null>(null);
   const undoKey = useRef(0);
@@ -740,6 +869,20 @@ export function AdminPage() {
     }
   }, [api]);
 
+  const loadCdKeys = useCallback(async () => {
+    try {
+      const k = await api.adminCdKeys();
+      if (!alive.current) return;
+      setCdKeys(k);
+      setCdKeysError(null);
+    } catch (e) {
+      if (!alive.current) return;
+      if (e instanceof CloudApiError && e.signedOut) setSignedOut(true);
+      else if (e instanceof CloudApiError && e.status === 404) setCdKeysOff(true); // no signup: no card
+      else setCdKeysError(errorText(e)?.message ?? null);
+    }
+  }, [api]);
+
   const loadAudit = useCallback(
     async (before?: string) => {
       setAuditLoading(true);
@@ -760,12 +903,13 @@ export function AdminPage() {
   useEffect(() => {
     void loadOverview();
     void loadSites();
+    void loadCdKeys();
     void loadAudit();
     api.me().then(
       (m) => alive.current && setSelfLogin(m.user.login),
       () => {},
     );
-  }, [api, loadOverview, loadSites, loadAudit]);
+  }, [api, loadOverview, loadSites, loadCdKeys, loadAudit]);
 
   useEffect(() => {
     if (env.refreshIntervalMs <= 0) return;
@@ -773,10 +917,11 @@ export function AdminPage() {
       if (document.visibilityState !== 'hidden') {
         void loadOverview();
         if (!sitesOff) void loadSites();
+        if (!cdKeysOff) void loadCdKeys();
       }
     }, env.refreshIntervalMs);
     return () => clearInterval(t);
-  }, [env.refreshIntervalMs, loadOverview, loadSites, sitesOff]);
+  }, [env.refreshIntervalMs, loadOverview, loadSites, sitesOff, loadCdKeys, cdKeysOff]);
 
   /** A site action's answer is the new list (spec §13.13 API). */
   const siteAction = async (run: () => Promise<AdminSitesResponse>, done: string, what: string) => {
@@ -889,6 +1034,20 @@ export function AdminPage() {
             </Box>
             {overview.ai ? <AiCard ai={overview.ai} now={now} /> : null}
             <UsersCard users={overview.users} now={now} ai={overview.ai !== undefined} onStop={(u) => setPending({ kind: 'stop', user: u })} onEndSessions={(u) => setPending({ kind: 'end', user: u })} />
+            {cdKeysOff ? null : cdKeys ? (
+              <CdKeysCard data={cdKeys} now={now} />
+            ) : cdKeysError ? (
+              <Alert
+                severity="error"
+                action={
+                  <Button color="inherit" size="small" onClick={() => void loadCdKeys()}>
+                    Try again
+                  </Button>
+                }
+              >
+                Could not load the CD-Keys: {cdKeysError}
+              </Alert>
+            ) : null}
             {sites && !sitesOff ? (
               <SitesCard
                 data={sites}

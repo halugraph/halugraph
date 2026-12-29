@@ -57,7 +57,11 @@
  *     bytes), `concurrency_per_user`, `concurrency_total` (`AI_LIMITS`). Unknown keys are refused with their path —
  *     there is no key or upstream URL among them; a release older than halugraph AI refuses `ai:` itself.
  *     `cloudConfigProblem` holds an `AiConfig` built in code to the same rules (`aiProblem`), `aiConfig(over)` and
- *     `aiPrice(usd)` build one for the harness and `halugraph-cloud dev`.
+ *     `aiPrice(usd)` build one for the harness and `halugraph-cloud dev`;
+ *   - *(spec §13.3 Sign-up with a CD-Key, §13.9)* `signup:` → `CloudConfig.signup` (absent or null: no sign-up, `null`):
+ *     `open` (true), the ACL's limit keys with its bounds (`quota_gb` default 5), `publish`, `ai_daily_usd`,
+ *     `reserved_logins` (at most 200 logins). Refused with `auth: github`. `cloudConfigProblem` holds a `SignupConfig` built in
+ *     code to the same rules; `signupConfig(over)` builds one.
  *
  * `loadGatewaySecrets` reads the systemd credentials (`$CREDENTIALS_DIRECTORY/github-client-secret`, `session-key`;
  * with `auth: password` only `session-key` — the client secret is neither needed nor loaded); the `HALUGRAPH_DEV_*`
@@ -73,12 +77,13 @@ import net from 'node:net';
 import path from 'node:path';
 import { parseDocument } from 'yaml';
 import { RESERVED_TEMPLATE_ID } from '../shared/cloudApi';
-import { isValidBranchName, isValidSlug, previewHostId } from '../shared/cloudNames';
+import { isValidBranchName, isValidSlug, normalizeLogin, previewHostId } from '../shared/cloudNames';
 import { FEATURED_MAX_DEFAULT, FEATURED_MAX_LIMIT } from '../shared/featured';
 import { AI_DEFAULT_MODEL, isAiModel, isUtcDay, type AiPrice } from '../shared/halugraphAi';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
-import type { AiConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig } from './contracts';
+import { ACL_LIMIT_MIN, ACL_LIMITS, aiDailyUsdProblem, NET_MBIT_BOUND, type LimitSpec } from './aclLimits';
+import type { AiConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig, SignupConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
 import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
@@ -346,6 +351,8 @@ const TOP_KEYS = [
   'publishing',
   // (spec §13.17) a release older than halugraph AI refuses a cloud.yaml with ai: (an unknown key): the rollback order
   'ai',
+  // (spec §13.3 Sign-up with a CD-Key) an older release refuses it as well
+  'signup',
 ] as const;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -904,6 +911,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
   const projectTemplates = parseProjectTemplates(root, insecureDev);
   const publish = parsePublishing(root);
   const ai = parseAi(root);
+  const signup = parseSignup(root, limitsMax);
 
   const config: CloudConfig = {
     publicUrl,
@@ -928,6 +936,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     projectTemplates,
     publish,
     ai,
+    signup,
     version: o.version ?? devReleaseName(),
   };
   const problem = cloudConfigProblem(config);
@@ -981,6 +990,82 @@ function blockedHostsProblem(list: unknown): string | null {
  * The cross-field rules of §13.1 / §13.9 on a `CloudConfig` however it was made (a parsed file passes them;
  * `startGateway` re-checks a configuration built in code before it listens). null when fine.
  */
+// ---------------------------------------------------------------------------------------------------------------
+// Sign-up with a CD-Key (spec §13.3, §13.9)
+
+/** `signup.quota_gb` when the key is absent. */
+export const SIGNUP_QUOTA_GB = 5;
+export const SIGNUP_RESERVED_MAX = 200;
+export const SIGNUP_AUTH_PROBLEM = '"signup" needs auth: password (with auth: github the ACL names who may sign in)';
+const SIGNUP_KEYS = ['open', 'publish', 'ai_daily_usd', 'reserved_logins', ...ACL_LIMITS.map((l) => l.yaml)];
+
+/** Why `value` is not the limit `spec` of a signed-up account (the ACL's bounds: `ACL_LIMIT_MIN` … `limits_max`), or null. */
+function signupLimitProblem(spec: LimitSpec, value: unknown, limitsMax: CloudConfig['limitsMax']): string | null {
+  const min = ACL_LIMIT_MIN[spec.key];
+  const max = limitsMax[spec.key] ?? NET_MBIT_BOUND;
+  if (typeof value === 'number' && Number.isFinite(value) && (!spec.integer || Number.isInteger(value)) && value >= min && value <= max) return null;
+  return `"signup.${spec.yaml}" must be a ${spec.integer ? 'whole ' : ''}number between ${min} and ${max} (limits_max)`;
+}
+
+/**
+ * `signup:` of cloud.yaml → `CloudConfig.signup`. Absent or null (a bare `signup:` whose lines are commented out) → null: no
+ * sign-up. `{}` turns it on with the defaults. The limits take the ACL's keys and bounds; unknown keys are refused.
+ */
+function parseSignup(root: Obj, limitsMax: CloudConfig['limitsMax']): SignupConfig | null {
+  if (root.signup === undefined || root.signup === null) return null;
+  const s = section(root, 'signup', 'signup', SIGNUP_KEYS);
+  const limits: SignupConfig['limits'] = { quotaGb: SIGNUP_QUOTA_GB };
+  for (const spec of ACL_LIMITS) {
+    const v = s[spec.yaml];
+    if (v === undefined || v === null) continue;
+    const problem = signupLimitProblem(spec, v, limitsMax);
+    if (problem) fail(problem);
+    limits[spec.key] = v as number;
+  }
+  const usd = s.ai_daily_usd;
+  const usdProblem = usd === undefined || usd === null ? null : aiDailyUsdProblem(usd);
+  if (usdProblem) fail(`"signup.ai_daily_usd": ${usdProblem}`);
+  const names = s.reserved_logins ?? [];
+  if (!Array.isArray(names) || names.length > SIGNUP_RESERVED_MAX) fail(`"signup.reserved_logins" must be a list of at most ${SIGNUP_RESERVED_MAX} login names`);
+  const reservedLogins = names.map((n: unknown) => {
+    const login = typeof n === 'string' ? normalizeLogin(n) : null;
+    if (login === null) fail(`"signup.reserved_logins": ${JSON.stringify(n)} is not a login name (letters, digits and hyphens; quote one that looks like a number)`);
+    return login;
+  });
+  return {
+    open: bool(s, 'open', 'signup.open', true),
+    limits,
+    ...(s.publish === undefined || s.publish === null ? {} : { publish: bool(s, 'publish', 'signup.publish', true) }),
+    ...(usd === undefined || usd === null ? {} : { aiDailyUsd: usd === 'default' ? ('default' as const) : (usd as number) + 0 }),
+    reservedLogins,
+  };
+}
+
+/** `cloudConfigProblem`'s part for `signup`: cloud.yaml's rules, also for a configuration built in code. */
+function signupProblem(c: CloudConfig): string | null {
+  const s: unknown = c.signup;
+  if (s === undefined || s === null) return null;
+  if ((c.auth ?? 'github') !== 'password') return SIGNUP_AUTH_PROBLEM;
+  if (!isObj(s) || typeof s.open !== 'boolean' || !isObj(s.limits) || !Array.isArray(s.reservedLogins)) return '"signup" must be a sign-up configuration (open, limits, reservedLogins)';
+  for (const spec of ACL_LIMITS) {
+    const v = s.limits[spec.key];
+    if (v === undefined && spec.key !== 'quotaGb') continue;
+    const problem = signupLimitProblem(spec, v, c.limitsMax);
+    if (problem) return problem;
+  }
+  if (s.publish !== undefined && typeof s.publish !== 'boolean') return '"signup.publish" must be true or false';
+  const usd = s.aiDailyUsd === undefined ? null : aiDailyUsdProblem(s.aiDailyUsd);
+  if (usd) return `"signup.ai_daily_usd": ${usd}`;
+  if (s.reservedLogins.length > SIGNUP_RESERVED_MAX || !s.reservedLogins.every((l) => typeof l === 'string' && normalizeLogin(l) === l))
+    return `"signup.reserved_logins" must be a list of at most ${SIGNUP_RESERVED_MAX} login names`;
+  return null;
+}
+
+/** A `SignupConfig` with `signup:`'s defaults (`over` replaces them): the harness, `halugraph-cloud dev`, tests. */
+export function signupConfig(over: Partial<SignupConfig> = {}): SignupConfig {
+  return { open: true, limits: { quotaGb: SIGNUP_QUOTA_GB }, reservedLogins: [], ...over };
+}
+
 /**
  * With `auth: password` a password user's `user.email` is `<login>@<public host>` (spec §13.4, `emailHostOf`): a
  * public_url whose host cannot be an e-mail domain (the URL parser accepts an underscore, an e-mail domain does not)
@@ -1015,7 +1100,7 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
     if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
-  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname) ?? aiProblem(c.ai);
+  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname) ?? aiProblem(c.ai) ?? signupProblem(c);
 }
 
 /** The release name when running from the sources: `<version>-dev`. */

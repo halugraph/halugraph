@@ -24,6 +24,9 @@ import { usageSummary } from './format';
 import { DASH_LABELS } from './labels';
 import { useThemeMode } from './themeMode';
 
+/** *(sign-up)* The `sx` of a link in a line of text: at least 44 px high for a thumb, without moving the lines around it. */
+export const thumbLink = { display: 'inline-block', py: 1.75, px: 0.5, my: -1.75, fontWeight: 600 } as const;
+
 /** The halugraph mark (the same picture as the project UI's favicon). */
 export function Logo({ size = 22 }: { size?: number }) {
   return (

@@ -13,20 +13,26 @@
  * *(spec §13.14 The sign-in page)* It shows only the sign-in — no downloads (the landing page and `/_/download` have
  * them; the gateway puts no `#hlg-downloads` block here) — and the Login field is focused at the start. A browser that is
  * already signed in never sees it: the gateway sends it to the account (spec §13.3).
+ *
+ * *(spec §13.3 Sign-up with a CD-Key)* While the sign-up is open (`signupMeta.ts`) the last line links it, with this page's `return`.
  */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Alert, Box, Button, CircularProgress, Paper, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Link, Paper, Stack, TextField, Typography } from '@mui/material';
+import { SIGNUP_LINK } from '../shared/cloudApi';
 import { CloudApiError } from './api';
-import { Header, Logo } from './components';
+import { Header, Logo, thumbLink } from './components';
 import { useDashEnv } from './env';
 import { DASH_LABELS } from './labels';
-import { returnFromSearch, safeRedirect } from './route';
+import { returnFromSearch, safeRedirect, SIGN_UP_PAGE_PATH, withReturn } from './route';
+import { readSignupInfo } from './signupMeta';
 import { errorText } from './toast';
 
 /** The page's words (`docs/user/cloud.md` quotes the title and the 401). */
 export const SIGN_IN_TEXT = {
   title: 'Sign in to halugraph',
   intro: 'Use the login and password you were given.',
+  /** *(spec §13.3 Sign-up with a CD-Key)* Instead of `intro` while the sign-up is open. */
+  introSignUp: 'Use your login and password.',
   busy: 'Signing in…',
   footer: 'No account? Ask the person who runs this site.',
   /**
@@ -45,6 +51,7 @@ export function SignInPage() {
   const passwordRef = useRef<HTMLInputElement>(null);
   const inFlight = useRef(false);
   const ret = useMemo(() => returnFromSearch(env.location.search), [env.location.search]);
+  const signUpOpen = useMemo(() => readSignupInfo()?.open === true, []);
   const ready = login.trim() !== '' && password !== '';
 
   useEffect(() => {
@@ -83,7 +90,7 @@ export function SignInPage() {
               {SIGN_IN_TEXT.title}
             </Typography>
             <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-              {SIGN_IN_TEXT.intro}
+              {signUpOpen ? SIGN_IN_TEXT.introSignUp : SIGN_IN_TEXT.intro}
             </Typography>
           </Stack>
           <Box component="form" noValidate onSubmit={(e) => void submit(e)} aria-label={SIGN_IN_TEXT.title}>
@@ -129,7 +136,16 @@ export function SignInPage() {
             </Stack>
           </Box>
           <Typography color="text.secondary" sx={{ fontSize: 12, mt: 2.5, textAlign: 'center' }}>
-            {SIGN_IN_TEXT.footer}
+            {signUpOpen ? (
+              <>
+                {SIGNUP_LINK.question}{' '}
+                <Link href={withReturn(SIGN_UP_PAGE_PATH, ret)} sx={thumbLink}>
+                  {SIGNUP_LINK.link}
+                </Link>
+              </>
+            ) : (
+              SIGN_IN_TEXT.footer
+            )}
           </Typography>
           <Typography color="text.secondary" sx={{ fontSize: 12, mt: 1, textAlign: 'center' }}>
             {SIGN_IN_TEXT.onlyHere(env.location.host.toLowerCase())}

@@ -15,6 +15,7 @@ import type { CloudConfig, GatewayDeps, GatewayModule, GatewayRoute, GithubUserA
 import { HttpError, readJsonBody, sendError, sendHttpError } from '../gateway/respond';
 import { startFakeGithub, type FakeGithub } from '../testing/fakeGithub';
 import { createAclSource } from './acl';
+import { createAccountsReader } from './signupStore';
 import { createAuditLog } from './audit';
 import { readCookie, sessionCookieName } from './cookies';
 import { createGithubUserApi } from './github';
@@ -115,7 +116,7 @@ export async function startAuthGateway(o: AuthGatewayOptions) {
     config,
     secrets: passwordMode ? { sessionKey: TEST_AUDIT_KEY } : { githubClientSecret: 'secret', sessionKey: TEST_AUDIT_KEY },
     clock,
-    acl: createAclSource({ path: aclPath, config, clock, log: (l) => logs.push(l), timers }),
+    acl: createAclSource({ path: aclPath, config, clock, log: (l) => logs.push(l), timers, accounts: createAccountsReader(dataDir) }),
     users: createUserStore({ dataDir, clock }),
     sessions: createSessionStore({ dataDir, clock, config }),
     tokens: createTokenVault(clock),
