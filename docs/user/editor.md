@@ -331,7 +331,7 @@ a soft spotlight shows where — everything stays clickable, and **Do it for me*
 It works in its own scratch graph called `tutorial` (`tutorial-2` if you already have a graph with that
 name), so your graphs are never touched. At the end choose **Keep the tutorial graph** or **Delete
 it**. `Esc` or ✕ leaves the tour at any time; reloading the page resumes it. First-time visitors get a
-small invitation at the bottom left (*Start the tour* / *Not now*).
+small invitation at the bottom centre (*Start the tour* / *Not now*).
 
 ## Themes
 

@@ -3667,7 +3667,7 @@ dialogs and menus and below the tutorial card, but above the tutorial's dimming.
 also listed in the Agent panel (“Open questions” → Answer shows the dialog again, `useUi.unhideDialog`). An
 answer field without an agent-given placeholder shows “Type your answer…” and is named “Your answer”.
 
-*(M3)* Upload progress is not a toast (toasts cannot update in place): a card at the bottom left
+*(M3)* Upload progress is not a toast (toasts cannot update in place): a card at the bottom centre
 (`role="status"`, shown after 400 ms, with Cancel) plus per-node rows in the Inspector. The attachment
 viewer, the capture dialogs and the sketch pad are app dialogs mounted once (`AttachmentsHost`).
 
@@ -3827,7 +3827,7 @@ shortcuts).
   spot is still good. A missing target opens the right panel and offers “Show me”. The add steps ring the
   type's Library row (scrolled into view once); the canvas steps fit the view when a scratch node is cut
   off. Starting moves focus into the card. `prefers-reduced-motion` turns off transitions.
-* **Invitation**: a first visit shows a small non-modal card bottom-left (“New to halugraph? Take the
+* **Invitation**: a first visit shows a small non-modal card at the bottom centre (“New to halugraph? Take the
   3-minute tour” — **Start the tour** / **Not now**).
 * **Progress** in `halugraph.tutorial.v1` (`done`, `dismissed` or the current step id): a reload resumes,
   rewinding to the first graph step whose result is gone (the unsaved scratch graph is lost with the page).
