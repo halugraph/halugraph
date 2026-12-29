@@ -7031,7 +7031,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   what it waits for; a `resize2fs` cut short corrupts the volume) while the 60 s firewall loop keeps running.
   It also lets the workspace starts in flight finish — both caps installed, or failed and cleaned up — for at most
   5 minutes, answering new ones `busy`, so a release never leaves a workspace with half a tree (§13.4 Network
-  speed); the caps round under way finishes too, and no new one starts. Then running jobs end (tokens revoked),
+  speed); the caps round and the firewall round or repair under way (with the stop it may end in) finish too, and no
+  new one starts. Then running jobs end (tokens revoked),
   both sockets close and the commands of in-flight requests get SIGTERM. Exit 0 (1 after an uncaught exception;
   systemd restarts it). A unit stop (release, restart, stop) waits up to `TimeoutStopSec=6h` (a start in flight at
   most its 5 minutes); a host reboot or poweroff does not — systemd's `reboot.target` /
@@ -7952,9 +7953,15 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   `-S` to be rule 1 before anything is deleted, so it is closed at every step), a jump is re-inserted at
   position 1 (wsd then accepts the placement `check()` accepts — first, or directly below a partner that may
   stand above it, since Docker re-inserts its FORWARD jump at any time — and removes older copies only below
-  the copy it keeps). Only a rule that cannot be (re)installed — or a check or install that throws (fail closed) —
-  → `wsd` stops every workspace and refuses starts
-  (`cloud-firewall-missing`). Workspaces reach the internet (GitHub, npm, PyPI, model providers) but not the
+  the copy it keeps). A jump that failed there but that the install's own final check finds in place is no failure (a
+  rule stood above it only while Docker made a network; logged); a chain's failure always is. Only a rule that cannot be
+  (re)installed — or a check or install that throws (fail closed) — → `wsd` refuses starts and jobs and tries the whole
+  install again: up to 3 times, the first at once, then 1 s apart, and at most 5 s in all, a try that hangs included. One
+  repair runs at a time: a start, a job or a round that found the firewall incomplete at the same time joins it, a start
+  or job that arrives meanwhile is refused at once (`cloud-firewall-missing`), and a start already past its own check
+  waits right before its container would run. Still incomplete → `wsd` stops every workspace and keeps refusing starts
+  (`cloud-firewall-missing`) until an install is complete; a start under way then never runs its container.
+  Workspaces reach the internet (GitHub, npm, PyPI, model providers) but not the
   host, the LAN, link-local or CGNAT addresses, other Docker networks or each other. The explicit `--dns`
   servers keep DNS working although private resolvers are blocked. The gateway reaches a workspace from the
   host; replies come back as ESTABLISHED.
@@ -16055,7 +16062,7 @@ decisive but has no description — the agent goes by the action).
 | `cloud-capacity` | a workspace start was refused by admission (§13.4) |
 | `cloud-store-full` | a new image would exceed `store.budget_gb`, or the host is below `host_min_free_gb` (§13.5) |
 | `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
-| `cloud-firewall-missing` | `wsd` could not install or find its firewall rules; every workspace is stopped (§13.4) |
+| `cloud-firewall-missing` | `wsd` could not install or find its firewall rules, also after trying again for a moment; every workspace is stopped. Also the refusal of a start or job while it tries again; nothing is stopped then (§13.4) |
 | `cloud-net-limits-missing` | *(journal)* `wsd` could not reinstall a workspace's bandwidth caps (§13.4 Network speed); that workspace is stopped |
 | `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in); 403 "That is not your current password" when a password is changed (§13.3 Sign-up with a CD-Key) |
 | `cloud-accounts-unavailable` | *(sign-up)* `gateway/signup.json` cannot be used: sign-ins that would be refused, and sign-ups, answer 503 until it is repaired (§13.3 Sign-up with a CD-Key) |

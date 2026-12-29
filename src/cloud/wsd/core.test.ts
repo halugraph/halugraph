@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CloudConfig, EnsureWorkspaceRequest } from '../contracts';
 import { startFakeDocker, type FakeDocker } from '../testing/fakeDocker';
-import { createWsdCore, type WsdCore } from './core';
+import { createWsdCore, FIREWALL_REPAIR_MS, FIREWALL_TRIES, FIREWALL_TRY_GAP_MS, type WsdCore } from './core';
 import { createDockerClient, jobContainerSpec, jobsNetworkSpec, neverUsedProblems, workspaceNetworkSpec, type DockerClient } from './docker';
-import { createFirewall } from './firewall';
-import { dockerSandboxes, FAKE_NIC_QDISC, fakeHost, fakeNetfilter, fakeTc } from './testHost';
+import { createFirewall, type Firewall } from './firewall';
+import { dockerSandboxes, FAKE_NIC_QDISC, fakeHost, fakeNetfilter, fakeTc, racingDocker } from './testHost';
 import { createShaper, SANDBOX_KEY_RE, type ShapingTarget, type UplinkNetns } from './shaping';
 import { createVolumeManager, MIB, type StoreConfig } from './volumes';
 
@@ -66,7 +66,7 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     const runner = nf.runner;
     const gated = { run: (f: string, a: readonly string[], o?: { timeoutMs?: number }) => (denied.value ? Promise.resolve({ code: 4, stdout: '', stderr: 'Permission denied' }) : runner.run(f, a, o)) };
     const firewall = createFirewall({ runner: gated, extraBlocked: [], hostAddresses: () => ['203.0.113.7'] });
-    return createWsdCore({ config, clock: { now: () => 0 }, docker: createDockerClient(fake.socketPath), volumes, firewall, jobs: null, runDir: path.join(dir, 'run'), log: (l) => logs.push(l), chownKey: false, passwdDatabase: path.join(dir, 'etc-passwd'), ...over });
+    return createWsdCore({ config, clock: { now: () => 0 }, docker: createDockerClient(fake.socketPath), volumes, firewall, jobs: null, runDir: path.join(dir, 'run'), log: (l) => logs.push(l), chownKey: false, passwdDatabase: path.join(dir, 'etc-passwd'), firewallTryGapMs: 5, ...over });
   };
 
   beforeEach(async () => {
@@ -226,6 +226,214 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     expect(logs.some((l) => l.includes('workspace-stopped') || l.includes('cloud-firewall-missing'))).toBe(false);
     expect((await core.firewallCheck()).ok).toBe(true);
   });
+
+  // ---------------------------------------------------------------------------- one unlucky moment (spec §13.4)
+  const OTHER = { ...REQ, user: 1002, seq: 8, login: 'other' };
+  const drift = () => nf.tables.iptables.get('FORWARD')!.unshift('-A FORWARD -j OTHER');
+  const stopped = () => logs.some((l) => l.includes('workspace-stopped') || l.includes('cloud-firewall-missing'));
+
+  for (const settles of [true, false]) {
+    it(`a rule that lands above the FORWARD jump between wsd's insert and its listing stops nothing (${settles ? 'gone at the final check' : 'it stays: the next try repairs it'}): the 60 s check and a start`, async () => {
+      await core.ensureWorkspace(REQ);
+      drift();
+      const tick = racingDocker(nf, { times: 1, settles });
+      expect(await core.firewallTick()).toEqual(['iptables -I FORWARD 1 -j DOCKER-USER (not the first rule of FORWARD)']);
+      expect(tick.hits).toBe(1);
+      expect(fake.containers.size).toBe(1);
+      expect(core.refusing()).toBe(false);
+      drift();
+      const start = racingDocker(nf, { times: 1, settles });
+      await core.ensureWorkspace(OTHER);
+      expect(start.hits).toBe(1);
+      expect(fake.containers.size).toBe(2);
+      expect(core.refusing()).toBe(false);
+      expect(stopped()).toBe(false);
+      expect((await core.firewallCheck()).ok).toBe(true);
+    });
+  }
+
+  /** The firewall with its installs scripted: `script(n)` may answer the n-th install from now (undefined: the real one). */
+  const scripted = (over: Partial<Parameters<typeof createWsdCore>[0]> = {}) => {
+    const real = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => ['203.0.113.7'] });
+    const s = { installs: 0, script: (_n: number): Promise<string[]> | string[] | undefined => undefined };
+    const firewall: Firewall = { plan: () => real.plan(), check: () => real.check(), install: async () => (await s.script(++s.installs)) ?? real.install() };
+    core = make({ firewall, ...over });
+    return Object.assign(s, { from: (script: typeof s.script) => ((s.installs = 0), (s.script = script)) });
+  };
+  const gate = () => {
+    let open!: () => void;
+    const wait = new Promise<void>((r) => (open = r));
+    return { wait, open };
+  };
+  const GONE = ['iptables -A HLG-FWD -o hlg+ -j DROP: gone'];
+
+  it('the tries: three after the failure, a second apart, five seconds in all', () => {
+    expect([FIREWALL_TRIES, FIREWALL_TRY_GAP_MS, FIREWALL_REPAIR_MS]).toEqual([3, 1000, 5000]);
+  });
+
+  it('a jump disturbed at every try (it stays below another rule): starts refused, then everything stops', async () => {
+    await core.ensureWorkspace(REQ);
+    drift();
+    const race = racingDocker(nf, { times: Infinity, settles: false });
+    expect((await core.firewallTick()).length).toBe(1);
+    expect(race.hits).toBe(1 + FIREWALL_TRIES);
+    expect(fake.containers.size).toBe(0);
+    expect(host.mounted.size).toBe(0);
+    expect(core.refusing()).toBe(true);
+  });
+
+  it('the last try decides: complete at the third, nothing stops; meanwhile new starts and jobs are refused at once', async () => {
+    const runs: unknown[] = [];
+    const s = scripted({ jobs: { run: async (r: unknown) => (runs.push(r), { outcome: { ok: true } }) } as never });
+    await core.ensureWorkspace(REQ);
+    const third = gate();
+    const reached = gate();
+    s.from((n) => (n <= 3 ? GONE : n === 4 ? (reached.open(), third.wait.then(() => [])) : undefined));
+    drift();
+    const tick = core.firewallTick();
+    await reached.wait;
+    expect(core.refusing()).toBe(true);
+    await expect(core.ensureWorkspace(OTHER)).rejects.toMatchObject({ code: 'cloud-firewall-missing', message: expect.stringMatching(/being repaired/) });
+    await expect(core.job({ user: 1001, seq: 7, kind: 'pull', installationId: 1, repoId: 2, fullName: 'a/b', branch: 'main', userToken: 'ghu_x' }, null)).rejects.toMatchObject({ code: 'cloud-firewall-missing' });
+    expect(s.installs).toBe(4); // the refused ones ran no install of their own
+    third.open();
+    expect((await tick).length).toBe(1);
+    expect(runs).toEqual([]);
+    expect(core.refusing()).toBe(false);
+    expect(fake.containers.size).toBe(1);
+    expect(stopped()).toBe(false);
+    await core.ensureWorkspace(OTHER);
+  });
+
+  it('starts and rounds that find it incomplete together share one repair and one stop', async () => {
+    const s = scripted();
+    await core.ensureWorkspace(REQ);
+    drift();
+    s.from(() => GONE);
+    const all = await Promise.allSettled([core.ensureWorkspace(OTHER), core.ensureWorkspace({ ...REQ, user: 1003, seq: 9, login: 'third' }), core.firewallTick(), core.firewallTick()]);
+    expect(all.map((r) => r.status)).toEqual(['rejected', 'rejected', 'fulfilled', 'fulfilled']);
+    expect(logs.filter((l) => l.includes('cloud-firewall-missing'))).toHaveLength(1);
+    expect(logs.filter((l) => l.includes('workspace-stopped'))).toHaveLength(1);
+    expect(fake.containers.size).toBe(0);
+    expect(core.refusing()).toBe(true);
+  });
+
+  it('a try that hangs (the xtables lock) does not keep workspaces running: everything stops at the bound', async () => {
+    const s = scripted({ firewallRepairMs: 60 });
+    await core.ensureWorkspace(REQ);
+    drift();
+    const hang = gate();
+    s.from((n) => (n === 1 ? GONE : hang.wait.then(() => [])));
+    expect((await core.firewallTick()).length).toBe(1);
+    expect(fake.containers.size).toBe(0);
+    expect(core.refusing()).toBe(true);
+    expect(logs.some((l) => /cloud-firewall-missing: .*not repaired within 0\.06 s/.test(l))).toBe(true);
+    hang.open();
+    await core.ensureWorkspace(REQ); // the next complete install lifts the refusal
+    expect(core.refusing()).toBe(false);
+  });
+
+  /** A Docker client whose container creation of workspace 8 waits, so a start stands past its own firewall check. */
+  const slowCreate = () => {
+    const docker = createDockerClient(fake.socketPath);
+    const created = gate();
+    const go = gate();
+    const slow: DockerClient = Object.assign(Object.create(docker) as DockerClient, {
+      createContainer: async (...a: Parameters<DockerClient['createContainer']>) => {
+        if (a[0] === 'hlg-ws-8') {
+          created.open();
+          await go.wait;
+        }
+        return docker.createContainer(...a);
+      },
+    });
+    return { docker: slow, created, go };
+  };
+  const startedCount = () => fake.find('POST', /^\/containers\/[^/]+\/start$/).length;
+
+  it('a start already past its check when everything stops, its volume not mounted yet (so the stop cannot see it), never runs its container', async () => {
+    const mounting = gate();
+    const go = gate();
+    host = fakeHost({ gate: (f, a) => (f === 'mount' && a.at(-1)!.endsWith('/8') ? (mounting.open(), go.wait) : undefined) });
+    const s = scripted();
+    await core.ensureWorkspace(REQ);
+    const before = startedCount();
+    const start = core.ensureWorkspace(OTHER).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await mounting.wait;
+    drift();
+    s.from(() => GONE);
+    await core.firewallTick();
+    expect(fake.containers.size).toBe(0);
+    go.open();
+    expect(await start).toMatchObject({ code: 'cloud-firewall-missing' });
+    expect(startedCount()).toBe(before);
+    expect(fake.containers.size).toBe(0);
+    expect(host.mounted.size).toBe(0);
+  });
+
+  it('a start already past its check when a repair begins waits for it, then runs', async () => {
+    const slow = slowCreate();
+    const s = scripted({ docker: slow.docker });
+    await core.ensureWorkspace(REQ);
+    const before = startedCount();
+    const start = core.ensureWorkspace(OTHER);
+    await slow.created.wait;
+    drift();
+    const second = gate();
+    const reached = gate();
+    s.from((n) => (n === 1 ? GONE : n === 2 ? (reached.open(), second.wait.then(() => undefined as never)) : undefined));
+    const tick = core.firewallTick();
+    await reached.wait;
+    slow.go.open();
+    await vi.waitFor(() => expect(fake.containers.size).toBe(2));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(startedCount()).toBe(before);
+    second.open();
+    await tick;
+    expect((await start).port).toBe(7070);
+    expect(startedCount()).toBe(before + 1);
+    expect(stopped()).toBe(false);
+  });
+
+  it('SIGTERM during the tries: the shutdown waits for them and for the stop they end in; then no round begins', async () => {
+    const s = scripted();
+    await core.ensureWorkspace(REQ);
+    drift();
+    const second = gate();
+    const reached = gate();
+    s.from((n) => (n === 1 ? GONE : n === 2 ? (reached.open(), second.wait.then(() => GONE)) : GONE));
+    const tick = core.firewallTick();
+    await reached.wait;
+    let down = false;
+    const shutdown = core.shutdown().then(() => (down = true));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(down).toBe(false);
+    await expect(core.ensureWorkspace(OTHER)).rejects.toMatchObject({ code: 'busy' });
+    second.open();
+    await shutdown;
+    expect(fake.containers.size).toBe(0);
+    expect(logs.some((l) => /stopping: waiting for the firewall check/.test(l))).toBe(true);
+    await tick;
+    const n = s.installs;
+    expect(await core.firewallTick()).toEqual([]);
+    expect(s.installs).toBe(n);
+  });
+
+  it('with the real pauses a rule that is really gone stops every workspace within a few seconds', async () => {
+    core = make({ firewallTryGapMs: undefined });
+    await core.ensureWorkspace(REQ);
+    nf.tables.iptables.get('HLG-FWD')!.splice(1, 1);
+    denied.value = true;
+    const t0 = performance.now();
+    await core.firewallTick();
+    const ms = performance.now() - t0;
+    expect(fake.containers.size).toBe(0);
+    expect(ms).toBeGreaterThan(2 * FIREWALL_TRY_GAP_MS - 50);
+    expect(ms).toBeLessThan(FIREWALL_REPAIR_MS + 5_000); // the bound of the tries, and a busy test machine
+  }, 20_000);
 
   it('the 60 s check: a rule that cannot be reinstalled stops every workspace and refuses starts', async () => {
     await core.ensureWorkspace(REQ);
