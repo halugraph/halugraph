@@ -346,7 +346,15 @@ class HeadersTest(unittest.TestCase):
     def test_get_has_agent_header_but_no_content_type(self):
         req = self.run_ok('events')
         self.assertEqual(req.headers.get('x-halugraph-client'), 'agent')
+        self.assertNotIn('x-halugraph-terminal', req.headers)
         self.assertNotIn('content-type', req.headers)
+
+    def test_names_the_halugraph_terminal_it_runs_in(self):
+        # (tracked prompts, spec 6.7) only a session id: nothing else reaches the header
+        for value, sent in (('t12-0a1b2c', 't12-0a1b2c'), ('', None), ('t1-0a\r\nx: y', None), ('t1-0a\n', None), ('x', None)):
+            code, _, err = run_inproc(['--root', self.p.root, 'events'], env={'HALUGRAPH_TERMINAL': value})
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.p.tcp.last.headers.get('x-halugraph-terminal'), sent, repr(value))
 
     def test_post_has_agent_header_and_json_content_type(self):
         req = self.run_ok('log', 'hi')

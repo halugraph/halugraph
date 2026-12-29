@@ -28,7 +28,7 @@ export interface UiEvents {
   compileRequested: { id: string; graph: string };
   addNode: { graph: string; type: string; position?: Position };
   focusInspector: { field: 'action' | 'id' | 'label' };
-  openDocs: { panelId: string; page: string };
+  openDocs: { panelId: string; page: string; anchor?: string };
   /** *(M3)* Open the attachment viewer (lightbox / player / preview) for one attachment of a node. */
   openAttachment: { graph: string; nodeId: string; name: string };
   /** *(M3)* Open the sketch pad: a new sketch for the node, or `name` to edit an existing sketch attachment. */

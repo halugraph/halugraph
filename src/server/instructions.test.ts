@@ -11,6 +11,8 @@ import { startServer } from './server';
 import { removeTree } from './testSpawn';
 import { CLAUDE_BACKGROUND_CAP_S } from './mcp/waitCaps';
 import {
+  HELLO_CONVERSATION_LINE,
+  LEFT_OUT_NOTE,
   CLIENT,
   MCP_PROCESS_NOTE,
   OPENCODE_WAIT,
@@ -1599,6 +1601,26 @@ describe('(background tasks) the texts of spec §6.6, in both dialects', () => {
         `Still open in the background: ${T} "Add a reverb" (running); task-11111111 "Compile main" (blocked, compile ${ID}). If the agent of one no longer runs, start another one with this prompt (its id in place of <id>): ${w.prompt('<id>')} — or close the task: ${w.end('<id>', 'failed')}, for a compile ${w.compileFailed}. For a task without a compile add to the prompt again what to do, which files it may write, what the result must be and what is already done; close it if you no longer know that. Later compile events wait while a compile task is open.`,
       );
       expect(lines.filter((_, i) => i !== at).join('\n')).toBe(plain);
+    }
+  });
+});
+
+describe('(tracked prompts, spec §6.7) the texts about the stored conversation', () => {
+  it('are the sentences of the spec, word for word', () => {
+    const spec = fs.readFileSync(path.join(__dirname, '../../docs/spec.md'), 'utf8').replace(/\n> ?|\s+/g, ' ');
+    expect(spec).toContain(LEFT_OUT_NOTE);
+    expect(spec).toContain(HELLO_CONVERSATION_LINE);
+  });
+
+  it('hello has the line only with entries, before the MCP note', () => {
+    const project: ProjectInfo = { root: '/r', hlg: { halugraph: '0.1.0', name: 'P', description: '', main: 'main' }, version: '0.1.0', url: 'http://127.0.0.1:4747/', previewBaseUrl: 'http://127.0.0.1:4748/preview/', socket: null, pid: 1 };
+    for (const dialect of ['cli', 'mcp'] as const) {
+      const p = { project, pendingEvents: 1, openDialogs: 1, dialect };
+      const plain = helloInstructions(p);
+      expect(helloInstructions({ ...p, conversation: false })).toBe(plain);
+      const lines = helloInstructions({ ...p, conversation: true }).split('\n');
+      expect(lines.filter((l) => l !== HELLO_CONVERSATION_LINE).join('\n')).toBe(plain);
+      expect(lines.at(dialect === 'mcp' ? -2 : -1)).toBe(HELLO_CONVERSATION_LINE);
     }
   });
 });

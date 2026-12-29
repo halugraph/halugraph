@@ -656,6 +656,29 @@ describe('builtin commands', () => {
     expect(sendAgentMessage).toHaveBeenCalledWith('rename it back', undefined);
   });
 
+  it('(tracked prompts) sendToAgent passes keep: false on', async () => {
+    const sendAgentMessage = vi.fn(async () => {});
+    useStore.setState({ sendAgentMessage });
+    await sendToAgent('secret', undefined, undefined, false);
+    expect(sendAgentMessage).toHaveBeenCalledWith('secret', undefined, undefined, false);
+  });
+
+  it.each([
+    [{ choice: 'on', files: 0 }, true],
+    [{ choice: 'on', files: 0, problem: 'disk-full' }, true],
+    [{ choice: 'on', files: 0, problem: 'full' }, false],
+    [{ choice: 'off', files: 1 }, false],
+    [{ choice: 'unset', files: 0 }, false],
+    [undefined, false],
+  ] as const)('(tracked prompts) the message dialog says it is stored: %j → %s', async (conversation, said) => {
+    useStore.setState({ server: makeServerState(conversation ? { conversation: { ...conversation } } : {}) });
+    const p = runCommand('agent.message');
+    await vi.waitFor(() => expect(useUi.getState().localDialogs).toHaveLength(1));
+    expect(useUi.getState().localDialogs[0].markdown.includes('This message is stored with the project.')).toBe(said);
+    await answerNextDialog('Cancel');
+    await p;
+  });
+
   describe('message the agent: the typed text is never lost (agent.message)', () => {
     const conflictedMain = (patch: Partial<ReturnType<typeof useStore.getState>> = {}) => {
       useStore.setState({ graphs: {}, nodeTypes: {} });

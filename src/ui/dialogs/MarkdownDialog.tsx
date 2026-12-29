@@ -2,10 +2,10 @@
  * The one dialog look for agent questions and local prompts: title, markdown body, optional text
  * input, action buttons (last = primary). Server dialogs get a "Later" button that postpones them.
  * *(Agent says, spec §7.6)* An agent dialog's chip follows its kind: "Agent asks" (a question) or "Agent says"
- * (a message to read).
+ * (a message to read). *(Tracked prompts)* An answer with a text can be left out of the stored conversation (`leaveOut`).
  */
 import { useId, useState, type KeyboardEvent } from 'react';
-import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, TextField, Tooltip } from '@mui/material';
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, FormHelperText, IconButton, TextField, Tooltip } from '@mui/material';
 import ChatOutlined from '@mui/icons-material/ChatOutlined';
 import ScheduleIcon from '@mui/icons-material/Schedule';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
@@ -26,7 +26,12 @@ export interface MarkdownDialogProps {
   /** Disable the buttons while an answer is being sent. */
   busy?: boolean;
   error?: string | null;
-  onAnswer(action: string, text?: string): void;
+  /**
+   * *(tracked prompts, spec §7.6)* Show **Don't store my answer**; ticked, the answer comes with `keep: false`.
+   * `answer-only`: the question was asked before storing was turned on, its answer would still be stored.
+   */
+  leaveOut?: 'question-stored' | 'answer-only';
+  onAnswer(action: string, text?: string, keep?: false): void;
   /** Postpone (server dialogs). Also used for Escape when present. */
   onLater?(): void;
   /** Close without answering (local dialogs). */
@@ -34,11 +39,16 @@ export interface MarkdownDialogProps {
 }
 
 export function MarkdownDialog(props: MarkdownDialogProps) {
-  const { title, markdown, actions, input, source = 'local', kind = 'ask', position, busy = false, error, onAnswer, onLater, onDismiss } = props;
+  const { title, markdown, actions, input, source = 'local', kind = 'ask', position, busy = false, error, leaveOut, onAnswer, onLater, onDismiss } = props;
   const says = source === 'agent' && kind === 'say';
   const [text, setText] = useState(input?.default ?? '');
   const primary = actions[actions.length - 1] ?? 'OK';
-  const answer = (action: string) => onAnswer(action, input ? text : undefined);
+  const [leftOut, setLeftOut] = useState(false);
+  const answer = (action: string) => {
+    // also when storing stopped meanwhile: the tick is a promise
+    if (leftOut) onAnswer(action, input ? text : undefined, false);
+    else onAnswer(action, input ? text : undefined);
+  };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Enter' || busy) return;
@@ -53,6 +63,7 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const bodyId = `${baseId}-body`;
+  const leaveOutId = `${baseId}-leave-out`;
   const hasBody = markdown.trim() !== '';
 
   return (
@@ -113,6 +124,20 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
             sx={{ mt: markdown.trim() ? 1.5 : 0.5 }}
             helperText={input.multiline ? 'Ctrl+Enter to submit' : undefined}
           />
+        )}
+        {leaveOut && (
+          <Box sx={{ mt: 1 }}>
+            <FormControlLabel
+              control={
+                <Checkbox size="small" checked={leftOut} disabled={busy} onChange={(e) => setLeftOut(e.target.checked)} slotProps={{ input: { 'aria-describedby': leaveOutId } }} />
+              }
+              label="Don't store my answer"
+              slotProps={{ typography: { sx: { fontSize: 13 } } }}
+            />
+            <FormHelperText id={leaveOutId} sx={{ mt: 0, ml: 3.5 }}>
+              The agent still reads it.{leaveOut === 'question-stored' && ' Its question stays stored.'}
+            </FormHelperText>
+          </Box>
         )}
         {error && (
           <Alert severity="error" sx={{ mt: 1.5 }}>

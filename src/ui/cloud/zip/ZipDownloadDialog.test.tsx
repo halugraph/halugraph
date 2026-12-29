@@ -58,7 +58,7 @@ describe('ZipDownloadDialog — counting, then what the .zip holds', () => {
     expect(within(dialog()).queryByTestId('zip-download-button')).toBeNull();
     await act(async () => answer(check()));
     await ready();
-    expect(within(dialog()).getByText(ZIP_TEXT.intro)).toBeInTheDocument();
+    expect(within(dialog()).getByText(`${ZIP_TEXT.intro} ${ZIP_TEXT.conversation}`)).toBeInTheDocument();
     expect(historyBox()).toBeChecked();
     expect(historyBox()).toBeEnabled();
     expect(within(dialog()).getByText(ZIP_TEXT.historyHelp)).toBeInTheDocument();

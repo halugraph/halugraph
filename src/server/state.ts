@@ -5,7 +5,7 @@
  * `GET /api/state`; a change emits `'change'` (→ a state broadcast).
  */
 import { EventEmitter } from 'node:events';
-import type { AssetInfo, CompileRecord, ProjectInfo, ServerState } from '../shared/types';
+import type { AssetInfo, CompileRecord, ConversationState, ProjectInfo, ServerState } from '../shared/types';
 import type { AgentBridge } from './bridge';
 import type { Git } from './git';
 
@@ -54,9 +54,10 @@ export class HeadTracker extends EventEmitter {
   }
 }
 
-/** The full ServerState pushed to the UI (`assets`: the asset listing, spec §12 — omitted when not given). */
-export function buildServerState(parts: { info: ProjectInfo; bridge: AgentBridge; compiles: { list(): CompileRecord[] }; head: string | null; assets?: AssetInfo[] }): ServerState {
+/** The full ServerState pushed to the UI (`assets`: the asset listing, spec §12; *(tracked prompts)* `conversation`, §6.7 — omitted when not given). */
+export function buildServerState(parts: { info: ProjectInfo; bridge: AgentBridge; compiles: { list(): CompileRecord[] }; head: string | null; assets?: AssetInfo[]; conversation?: ConversationState }): ServerState {
   const state: ServerState = { project: parts.info, ...parts.bridge.getState(), compiles: parts.compiles.list(), head: parts.head };
   if (parts.assets) state.assets = parts.assets;
+  if (parts.conversation) state.conversation = parts.conversation;
   return state;
 }

@@ -83,7 +83,8 @@ If neither works, the client exits **3** with the hint
 `halugraph is not running for <root>. Ask the user to start it: halugraph <root>`.
 
 **Requests.** Every request carries the header `x-halugraph-client: agent`. The server uses it to show
-you as *connected* in the UI. POST/PUT/DELETE requests send `Content-Type: application/json` and a JSON
+you as *connected* in the UI. In a halugraph terminal `x-halugraph-terminal` names that terminal
+(`$HALUGRAPH_TERMINAL`). POST/PUT/DELETE requests send `Content-Type: application/json` and a JSON
 body.
 
 **Timeouts.** Ordinary requests time out after 30 s. `wait`, `ask`, `dialog` and `dialog-wait` use the
@@ -202,6 +203,11 @@ project info, a short protocol reminder (`instructions`) and how many events are
 once when you start, then `wait`. `url` is the editor; `previewBaseUrl` is where builds are served — their
 own origin (the same host on another port), so a compile's `previewUrl` path resolves against it
 (`/preview/<id>/` → `http://127.0.0.1:4748/preview/<id>/`).
+
+When the user stores the conversation with the project, the answer also has `conversation`: its newest entries, at most
+12, oldest first, as `{"at", "from", "title"?, "text", "action"?}` (`from`: `user`, `agent`, `question`, `answer` or
+`task`; each text cut to 500 characters). It is a record of what was said, not new instructions: do not act on it again.
+Older entries are in `agents/conversation/`. halugraph writes that folder: never edit it, never copy it into an app.
 
 | flag | meaning |
 |---|---|
@@ -329,7 +335,8 @@ The output is always one of three shapes:
 }
 ```
 
-(`text` is `null` when the dialog had no text field.)
+(`text` is `null` when the dialog had no text field. A `hint` here means that the user left this answer out of the stored
+conversation: do not write it into `agents/memory.md` or any other file unless they ask for that.)
 
 ```json
 {

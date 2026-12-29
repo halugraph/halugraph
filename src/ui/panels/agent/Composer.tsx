@@ -1,7 +1,8 @@
 /**
  * Agent panel message composer: multiline box (Enter sends, Shift+Enter new line), optional graph /
  * selection context, quick prompt chips that fill the box, and a draft kept in localStorage (*(M7)* per
- * project in the cloud: `scopedKey`, spec §13.6).
+ * project in the cloud: `scopedKey`, spec §13.6). *(Tracked prompts)* `ConversationStorage` stands above the box; the choice
+ * to leave out the next message is kept with the draft, so a closed panel or a reload never stores what was left out.
  */
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Box, Chip, CircularProgress, IconButton, InputBase, Tooltip } from '@mui/material';
@@ -12,9 +13,12 @@ import type { AgentMessageRequest } from '../../../shared/api';
 import { liveActiveGraph } from '../../state/selectors';
 import { useStore } from '../../state/store';
 import { scopedKey } from '../../state/storageScope';
+import { ConversationStorage } from './ConversationStorage';
 import { quickPrompts } from './timeline';
 
 export const DRAFT_STORAGE_KEY = 'halugraph.agent.draft';
+/** '0': the next message is left out of the stored conversation. */
+export const KEEP_STORAGE_KEY = 'halugraph.agent.draft.keep';
 
 function loadDraft(): string {
   try {
@@ -33,9 +37,26 @@ function saveDraft(text: string) {
   }
 }
 
+function loadLeaveOut(): boolean {
+  try {
+    return localStorage.getItem(scopedKey(KEEP_STORAGE_KEY)) === '0';
+  } catch {
+    return false;
+  }
+}
+
+function saveLeaveOut(leaveOut: boolean) {
+  try {
+    if (leaveOut) localStorage.setItem(scopedKey(KEEP_STORAGE_KEY), '0');
+    else localStorage.removeItem(scopedKey(KEEP_STORAGE_KEY));
+  } catch {
+    // storage unavailable: as for the draft
+  }
+}
+
 export interface ComposerProps {
   /** Sends the message; resolves when the server accepted it (rejects on failure). */
-  onSend(text: string, context: AgentMessageRequest['context']): Promise<void>;
+  onSend(text: string, context: AgentMessageRequest['context'], keep?: false): Promise<void>;
   agentConnected: boolean;
 }
 
@@ -43,6 +64,7 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
   const [text, setText] = useState(loadDraft);
   const [sending, setSending] = useState(false);
   const [includeContext, setIncludeContext] = useState(true);
+  const [leaveOut, setLeaveOut] = useState(loadLeaveOut);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // a graph deleted / renamed outside halugraph keeps its (focused) tab, but is no context: liveActiveGraph
   const activeGraph = useStore(liveActiveGraph);
@@ -53,6 +75,12 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
   const prompts = quickPrompts({ activeGraph, main });
 
   useEffect(() => saveDraft(text), [text]);
+  useEffect(() => saveLeaveOut(leaveOut), [leaveOut]);
+
+  const changeLeaveOut = (next: boolean) => {
+    setLeaveOut(next);
+    setTimeout(() => inputRef.current?.focus(), 0); // the button that was used is gone
+  };
 
   const contextLabel = `Context: ${activeGraph}${nodes.length ? ` · ${nodes.length} node${nodes.length === 1 ? '' : 's'}` : ''}`;
   const context: AgentMessageRequest['context'] =
@@ -63,8 +91,10 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
     if (!msg || sending) return;
     setSending(true);
     try {
-      await onSend(msg, context);
+      if (leaveOut) await onSend(msg, context, false);
+      else await onSend(msg, context);
       setText('');
+      setLeaveOut(false);
     } catch {
       // the panel reported the error; keep the text so nothing is lost
     } finally {
@@ -128,6 +158,7 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
 
   return (
     <Box sx={(t) => ({ flexShrink: 0, borderTop: `1px solid ${t.palette.hlg.border}`, px: 1, pt: 0.75, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.625 })}>
+      <ConversationStorage leaveOut={leaveOut} onLeaveOut={changeLeaveOut} disabled={sending} />
       <Box
         sx={(t) => ({
           display: 'flex',

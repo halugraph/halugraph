@@ -251,14 +251,16 @@ async function about() {
  * (nothing saved or sent); throws when the save or the send failed (a failed save sends nothing).
  * *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (the agent may request a
  * compile only while it handles a message the artist typed, spec §5.6); a typed text passes none.
+ * *(tracked prompts)* `keep: false`: leave it out of the stored conversation (spec §6.7).
  */
-export async function sendToAgent(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin): Promise<boolean> {
+export async function sendToAgent(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin, keep?: false): Promise<boolean> {
   useStore.getState().flushPendingEdits();
   if (useStore.getState().isDirty()) {
     if (!(await confirmOverwrite())) return false;
     await useStore.getState().save();
   }
-  if (origin) await useStore.getState().sendAgentMessage(text, context, origin);
+  if (keep === false) await useStore.getState().sendAgentMessage(text, context, origin, keep);
+  else if (origin) await useStore.getState().sendAgentMessage(text, context, origin);
   else await useStore.getState().sendAgentMessage(text, context);
   return true;
 }
@@ -268,6 +270,12 @@ export interface AgentMessageDialog {
   title: string;
   markdown: string;
   placeholder: string;
+}
+
+/** *(tracked prompts, spec §7.5)* These dialogs cannot leave a message out: they say when it is stored. */
+function storedNote(): string | null {
+  const c = useStore.getState().server?.conversation;
+  return c?.choice === 'on' && c.problem !== 'full' && c.problem !== 'link' ? 'This message is stored with the project.' : null;
 }
 
 /**
@@ -282,7 +290,7 @@ export async function messageAgentInDialog(dialog: AgentMessageDialog, context: 
   for (;;) {
     const res = await showDialog({
       title: dialog.title,
-      markdown: [dialog.markdown, notSent && `**Not sent** — ${notSent}`].filter(Boolean).join('\n\n'),
+      markdown: [dialog.markdown, storedNote(), notSent && `**Not sent** — ${notSent}`].filter(Boolean).join('\n\n'),
       actions: ['Cancel', 'Send'],
       input: { multiline: true, placeholder: dialog.placeholder, ...(draft !== undefined ? { default: draft } : {}) },
     });

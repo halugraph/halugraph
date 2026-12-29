@@ -14,8 +14,8 @@ import { useStore } from './store';
 export interface Workbench {
   openGraph(name: string): void;
   openNodeType(name: string): void;
-  /** Open a documentation page (default: the index page). */
-  openDocs(page?: string): void;
+  /** Open a documentation page (default: the index page), at the heading `anchor` of it when given. */
+  openDocs(page?: string, anchor?: string): void;
   showPanel(id: PanelId): void;
   /** Open the graph, select the node and ask the editor to center it. */
   revealNode(graph: string, nodeId: string): void;
@@ -32,11 +32,20 @@ export const REVEAL_TTL_MS = 10_000;
 let dock: DockviewApi | null = null;
 let queue: Array<(api: DockviewApi) => void> = [];
 let lastEditorGroupId: string | null = null;
+/** The heading a docs tab that is about to mount scrolls to. */
+let pendingDocsAnchor: { page: string; anchor: string } | null = null;
 let pendingReveal: { graph: string; nodeId: string; at: number } | null = null;
 
 function run(fn: (api: DockviewApi) => void) {
   if (dock) fn(dock);
   else queue.push(fn);
+}
+
+/** The heading `openDocs(page, anchor)` asked for; consumed by the docs tab when it mounts or gets the `openDocs` event. */
+export function takePendingDocsAnchor(page: string): string | null {
+  const pending = pendingDocsAnchor?.page === page ? pendingDocsAnchor : null;
+  if (pending) pendingDocsAnchor = null;
+  return pending?.anchor ?? null;
 }
 
 /** Listeners for "this editor tab was opened / re-opened from code" (see onEditorOpened). */
@@ -149,13 +158,14 @@ export const workbench: Workbench = {
       notifyOpened(editorId('node', name));
     });
   },
-  openDocs(page = 'index') {
+  openDocs(page = 'index', anchor) {
     run((api) => {
       const id = editorId('docs', page);
       const open = api.getPanel(id) !== undefined;
+      pendingDocsAnchor = anchor ? { page, anchor } : null;
       openEditorIn(api, 'docs', page, lastEditorGroupId);
       // An open tab may show another page by now (links inside it): bring it back to `page`.
-      if (open) emitUiEvent('openDocs', { panelId: id, page });
+      if (open) emitUiEvent('openDocs', { panelId: id, page, ...(anchor ? { anchor } : {}) });
       notifyOpened(id);
     });
   },

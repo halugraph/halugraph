@@ -10,3 +10,4 @@ export * from './validate';
 export * from './resolve';
 export * from './customPorts';
 export * from './attachments';
+export * from './conversation';

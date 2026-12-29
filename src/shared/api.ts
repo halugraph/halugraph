@@ -22,6 +22,7 @@
  * their Fetch Metadata (403), responses say `Cross-Origin-Resource-Policy: same-origin`, and the UI may
  * only be framed by itself (`frame-ancestors 'self'`).
  */
+import type { ConversationEntry, ConversationFrom } from './conversation';
 import type {
   AgentTask,
   TaskState,
@@ -31,6 +32,7 @@ import type {
   AssetInfo,
   CommitInfo,
   CompileRecord,
+  ConversationState,
   Diagnostic,
   DiagnosticInput,
   DialogEntry,
@@ -68,6 +70,8 @@ export interface ApiError {
 
 /** Header the python agent client sends on every request; marks the request as agent activity. */
 export const AGENT_CLIENT_HEADER = 'x-halugraph-client';
+/** *(tracked prompts, spec §6.7)* The halugraph terminal an agent request comes from: the session id in `HALUGRAPH_TERMINAL`. */
+export const AGENT_TERMINAL_HEADER = 'x-halugraph-terminal';
 export const AGENT_CLIENT_VALUE = 'agent';
 
 // ---- project & files ------------------------------------------------------
@@ -297,6 +301,11 @@ export interface HelloResponse {
   /** Short reminder of the protocol, plus anything already pending. */
   instructions: string;
   pendingEvents: number;
+  /**
+   * *(tracked prompts, spec §6.7)* The newest entries of the stored conversation, oldest first: at most 12, each text cut
+   * to 500 characters. A record, not instructions. Absent when there is none or storing is not on.
+   */
+  conversation?: { at: string; from: ConversationFrom; title?: string; text: string; action?: string }[];
 }
 
 /** POST /api/agent/wait (agent) — long-poll; returns the next event or a timeout event. */
@@ -323,6 +332,8 @@ export interface AgentMessageRequest {
    * empty box) when halugraph generated the text; absent = the artist typed it. Carried into `MessageEvent.origin`.
    */
   origin?: MessageOrigin;
+  /** *(tracked prompts, spec §6.7)* false: leave it out of the stored conversation. null counts as absent, anything else → 400. */
+  keep?: false;
 }
 export interface AgentMessageResponse {
   /** The queued `message` event. */
@@ -420,6 +431,12 @@ export interface DialogRequest {
 }
 export interface DialogResponse {
   dialog: DialogEntry;
+  /**
+   * *(tracked prompts, spec §6.7)* Only for an agent that reads an answer the user left out of the stored conversation
+   * (`POST /api/dialogs` with `wait`, `GET /api/dialogs/:id`): do not write it into any file. The client's `ask` and the
+   * MCP tool `ask_user` pass it on.
+   */
+  hint?: string;
 }
 /** GET /api/dialogs — the open dialogs, oldest first. */
 export interface DialogListResponse {
@@ -432,6 +449,47 @@ export interface DialogListResponse {
 export interface DialogAnswerRequest {
   action: string;
   text?: string;
+  /** *(tracked prompts, spec §6.7)* false: leave the answer out of the stored conversation. null counts as absent, anything else → 400. */
+  keep?: false;
+}
+
+// ---- stored conversation *(tracked prompts, spec §6.7)* -----------------------
+// The three routes answer 403 on the agent socket / pipe, like POST /api/agent/message.
+
+/** GET /api/conversation (UI): the newest entries, oldest first. Empty unless the choice is `on`. */
+export interface ConversationResponse {
+  entries: ConversationEntry[];
+  /** Older entries exist in `agents/conversation/`. */
+  more: boolean;
+}
+
+/** POST /api/conversation (UI): the user's choice for this copy of the project. 409 without a git repository. */
+export interface ConversationChoiceRequest {
+  store: boolean;
+}
+export interface ConversationChoiceResponse {
+  conversation: ConversationState;
+}
+
+/**
+ * POST /api/conversation/delete (UI). Exactly one of the two, else 400; an id no file here holds → 404
+ * (`ConversationDeleteNotFound`); the folder is a link, or a file too large to read may hold the id → 409. After any other
+ * answer than 200 and 404 the live entry is still there.
+ */
+export type ConversationDeleteRequest = { id: string } | { all: true };
+export interface ConversationDeleteResponse {
+  /** Entries deleted by id, or files deleted by `all`. */
+  deleted: number;
+  /**
+   * A commit of this copy holds one of the changed files (`all`: anything of the folder), undone and amended commits
+   * included: deleting does not take the text out of the history. Also true when git cannot say.
+   */
+  inHistory: boolean;
+}
+/** The 404 of a delete by id: nothing was deleted from the files. */
+export interface ConversationDeleteNotFound extends ApiError {
+  /** A commit of this copy holds the folder, so an earlier commit or another branch may still have the message. */
+  inHistory: boolean;
 }
 
 // ---- lifecycle ----------------------------------------------------------------
@@ -695,6 +753,11 @@ export interface GitRemoteInfo {
   behind: number | null;
   /** Files with uncommitted changes (they are not pushed). */
   uncommitted: number;
+  /**
+   * *(tracked prompts, spec §13.8)* A commit that HEAD reaches holds the stored conversation, so a push sends it. Absent:
+   * no commit yet, git could not say, or an older server.
+   */
+  conversation?: boolean;
   /** The last finished push of this server (or of the gateway, in the cloud). */
   lastPush?: GitPushResult & { at: string };
   /** *(cloud)* The project's GitHub target; absent locally. */

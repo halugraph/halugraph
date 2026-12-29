@@ -539,6 +539,21 @@ describe('DocsPanel — workbench.openDocs on an open tab', () => {
     expect(h1()).toHaveTextContent('Concepts');
   });
 
+  it('(tracked prompts) goes to the heading the request names', () => {
+    const scrolled: string[] = [];
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this.id);
+    };
+    try {
+      renderDocs('concepts');
+      act(() => emitUiEvent('openDocs', { panelId: 'docs:concepts', page: 'concepts', anchor: 'fan-in' }));
+      expect(scrolled).toEqual(['fan-in']);
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
+  });
+
   it('ignores requests for other docs tabs', async () => {
     const user = setupUser();
     renderDocs('index');

@@ -66,14 +66,33 @@
  *  - a task without a compile started during a turn belongs to it; its `task` event reopens that turn, like an answer.
  *  - a worker's updates become log lines with the ids of its task (`log`'s second argument, which no route passes).
  *  - `releaseCompile(id)`: the lead handed that compile over, so nobody "works on" it any more.
+ *
+ * *(tracked prompts, spec §6.7)* **The stored conversation.** The bridge has no file access: `BridgeOptions.record` gets an
+ * entry for each user line, agent notification, agent dialog (when it opens), answer and result of a task without a
+ * compile, and says whether it took it; `stored` is set from that before anything is emitted.
+ *  - **Left out**: `keep: false` on a message or an answer, and what follows from it. A consumer is `leftOut` from the
+ *    delivery of such an event (`eventLeftOut`), from an answer handed to its blocked call, or from reading one (`peek`,
+ *    `waitDialog` with a consumer), until its next wait or hello, or the requeue of that event. One agent can use both
+ *    transports, so while **any** consumer is left out (`anyLeftOut`), a new dialog, a new task, a notification and the end
+ *    of a task are; a dialog and a notification also while a left-out task is open. A session that closed in such a turn
+ *    counts until the next wait or hello of anyone: its agent may go on over a new connection.
+ *  - **A command-line agent that is gone** never waits again, so `cli` also stops counting (`counts`) when its terminal
+ *    ended (`terminalEnded`), or when another agent that said hello took a later message that is not left out, `cli` made
+ *    no request for the presence limit and nothing says that it still works (a blocked call, an open task, the compile it
+ *    works on). It counts again with its next request (`touch`). An MCP session is gone when its connection is.
+ *  - `unquote(id)` and `forget(id)`: the user deleted that entry. A message's first line is no longer given to compiles;
+ *    then the entry leaves the state, and a later answer to it is not stored. `enqueue`'s `quote: false`: a message
+ *    compiles never quote; `quote: 'unless-stored'` is only passed on, as the turn's `unlessStored`.
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import type { DialogRequest, LogRequest, NotifyRequest, StatusRequest } from '../shared/api';
+import type { ConversationEntry } from '../shared/conversation';
 import type {
   AgentEvent,
   AgentPresence,
   AgentTask,
+  MessageEvent,
   MessageOrigin,
   AnswerEvent,
   Diagnostic,
@@ -92,9 +111,9 @@ import type {
   StatusState,
   TaskEvent,
 } from '../shared/types';
-import { answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, type Dialect } from './instructions';
+import { LEFT_OUT_NOTE, answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, type Dialect } from './instructions';
 import { StoreError } from './paths';
-import { TaskBoard, type EndState, type TaskChange } from './tasks';
+import { TaskBoard, isOpenTask, type EndState, type TaskChange } from './tasks';
 
 export const PRESENCE_WINDOW_MS = 90_000;
 export const PRESENCE_INTERVAL_MS = 10_000;
@@ -103,6 +122,8 @@ export const MAX_LOG = 500;
 export const MAX_DIAGNOSTICS = 1000;
 /** Closed (answered / cancelled) dialogs remembered for GET /api/dialogs/:id. */
 export const MAX_CLOSED_DIALOGS = 200;
+/** Ended terminals the bridge remembers. */
+const MAX_ENDED_TERMINALS = 200;
 /** A touch() that changes nothing else is broadcast at most this often (lastSeen freshness). */
 const LAST_SEEN_BROADCAST_MS = 10_000;
 /** *(M6)* MCP texts of events kept at most (the oldest are forgotten first; such an event falls back to its CLI text). */
@@ -118,6 +139,8 @@ export const MAX_TURNS = 200;
 export const MAX_DELIVERED_COMPILES = 1000;
 /** *(agent compiles)* The first line of a turn's message is cut to this many characters (spec §5.6 `requestMessage`). */
 export const MAX_FIRST_LINE = 120;
+/** *(tracked prompts)* The seeded manual sends this notification at each start: not part of the conversation. */
+const READY_MESSAGE = 'Agent ready';
 
 /** *(agent compiles)* A consumer's turn as `turn()` returns it (a copy). */
 export interface AgentTurn {
@@ -131,6 +154,10 @@ export interface AgentTurn {
   requested: string[];
   /** The artist's compiles requested while this turn was open, oldest first. */
   userCompiles: string[];
+  /** *(tracked prompts)* Left out of the stored conversation: a compile requested now must not quote it. */
+  leftOut?: true;
+  /** *(tracked prompts)* Sent before the user chose whether to store: a compile may quote it only until they store. */
+  unlessStored?: true;
 }
 
 interface TurnRecord {
@@ -141,13 +168,33 @@ interface TurnRecord {
   userCompiles: string[];
   /** Requests in flight (reserved, not finished). */
   inFlight: number;
+  leftOut?: boolean;
+  unlessStored?: boolean;
+}
+
+/** *(tracked prompts)* A consumer read something the user left out. */
+interface LeftOut {
+  /** The event that brought it (absent: a dialog's answer, a peek). */
+  fromEvent?: string;
+  /** The halugraph terminal its agent runs in; absent: not known, or agents in more than one read it. */
+  terminal?: string;
+  /** The last sign of its agent (ms). */
+  seenMs: number;
+  /** Its terminal ended, and it made no request since. */
+  ended?: boolean;
+  /** The later message, not left out, that another agent took. */
+  successor?: string;
 }
 
 interface ConsumerState {
   /** The open turn and the event whose delivery opened it (a message, or an answer that reopened it). */
   turn: { id: string; fromEvent: string } | null;
   /** The compile it works on and the event whose delivery set it (absent: compile start / progress). */
-  working: { id: string; fromEvent?: string } | null;
+  working: { id: string; fromEvent?: string; ended?: boolean } | null;
+  /** *(tracked prompts)* See `counts`. */
+  leftOut: LeftOut | null;
+  /** *(tracked prompts)* It said hello. */
+  greeted?: boolean;
 }
 
 /**
@@ -194,6 +241,8 @@ export interface BridgeOptions {
   presenceWindowMs?: number;
   /** Presence re-evaluation interval (default 10 000). */
   presenceIntervalMs?: number;
+  /** *(tracked prompts, spec §6.7)* Takes an entry of the conversation; true: it is stored. Synchronous, never throws. */
+  record?: (e: ConversationEntry) => boolean;
 }
 
 /**
@@ -215,9 +264,12 @@ export interface WaitOptions {
   name?: string;
   /**
    * *(agent compiles)* Who waits: an MCP session's `mcp:<n>`; default `cli` (`mcp` for an MCP wait without a key). Its
-   * turn ends when the wait begins; the event the wait hands over sets the next one.
+   * turn ends when the wait begins; the event the wait hands over sets the next one. *(tracked prompts)* `waitDialog`: the
+   * agent that reads the answer; absent for the UI.
    */
   consumer?: string;
+  /** *(tracked prompts)* The running halugraph terminal the agent is in, when known. */
+  terminal?: string;
 }
 
 /** *(M6)* Options of `enqueue`. */
@@ -226,6 +278,11 @@ export interface EnqueueOptions {
   mcpInstructions?: string;
   /** *(background tasks)* Place it before the first queued `compile` event (else at the end). */
   beforeCompiles?: boolean;
+  /**
+   * *(tracked prompts)* false: a message whose first line no compile may quote (storing was off when it was sent);
+   * `unless-stored`: none once the user stores (they had not chosen yet).
+   */
+  quote?: false | 'unless-stored';
 }
 
 interface PendingWaiter<T> {
@@ -233,14 +290,22 @@ interface PendingWaiter<T> {
   timer: NodeJS.Timeout | null;
   alive: () => boolean;
   done: boolean;
-  /** *(agent compiles)* The consumer of an event wait. */
+  /** *(agent compiles)* The consumer of an event wait; *(tracked prompts)* the agent of a dialog wait. */
   consumer?: string;
+  terminal?: string;
 }
 
 interface DialogRecord {
   entry: DialogEntry;
   /** *(agent compiles)* The turn (message id) its consumer was in when it opened the dialog. */
   turnId?: string;
+  /** *(tracked prompts)* Who opened it (absent once that session closed). */
+  consumer?: string;
+  terminal?: string;
+  /** *(tracked prompts)* The question, or its answer, is left out of the stored conversation. */
+  leftOut?: boolean;
+  /** *(tracked prompts)* The user deleted the stored question: its answer is not stored. */
+  forgotten?: boolean;
   waiters: PendingWaiter<DialogEntry>[];
   /**
    * *(M6)* Live waiters the answer was handed to that have not reported a failed delivery
@@ -329,6 +394,19 @@ export class AgentBridge extends EventEmitter {
   private readonly deliveredCompiles = new Set<string>();
   /** *(background tasks)* see the module header. */
   private readonly board = new TaskBoard();
+  private readonly record?: (e: ConversationEntry) => boolean;
+  /** *(tracked prompts)* Compiles requested in a left-out turn (insertion order = age). */
+  private readonly leftOutCompiles = new Set<string>();
+  /** *(tracked prompts)* A session closed while it was left out. */
+  private leftOutGone = false;
+  /** Halugraph terminals that ended with an agent in them, and have made no request since (the newest). */
+  private readonly endedTerminals = new Set<string>();
+  /** *(tracked prompts)* Stored user line → its `message` event and first line, as long as that event waits or has a turn. */
+  private readonly storedMessages = new Map<string, { eventId: string; firstLine: string }>();
+  /** *(tracked prompts)* Messages not delivered yet that no compile may quote: deleted, or sent while storing was off. */
+  private readonly unquoted = new Set<string>();
+  /** *(tracked prompts)* Messages not delivered yet that no compile may quote once the user stores. */
+  private readonly unlessStored = new Set<string>();
   private lastBroadcastPresence = '';
   private lastSeenBroadcastMs = 0;
   private readonly presenceTimer: NodeJS.Timeout;
@@ -337,6 +415,7 @@ export class AgentBridge extends EventEmitter {
   constructor(opts: BridgeOptions = {}) {
     super();
     this.root = opts.root;
+    this.record = opts.record;
     this.presenceWindowMs = opts.presenceWindowMs ?? PRESENCE_WINDOW_MS;
     this.lastBroadcastPresence = this.presenceKey();
     this.presenceTimer = setInterval(() => this.reevaluatePresence(), opts.presenceIntervalMs ?? PRESENCE_INTERVAL_MS);
@@ -356,6 +435,9 @@ export class AgentBridge extends EventEmitter {
   enqueue(event: NewAgentEvent, opts: EnqueueOptions = {}): AgentEvent {
     const full = { ...copy(event), id: newId('ev'), createdAt: nowIso() } as AgentEvent;
     if (typeof opts.mcpInstructions === 'string') this.rememberMcpText(full.id, opts.mcpInstructions);
+    if (this.eventLeftOut(full)) this.noteLeftOut(full);
+    if (opts.quote === false) this.unquoted.add(full.id);
+    if (opts.quote === 'unless-stored') this.unlessStored.add(full.id);
     const compile = opts.beforeCompiles ? this.queue.findIndex((e) => e.type === 'compile') : -1;
     if (compile >= 0) this.queue.splice(compile, 0, full);
     else this.queue.push(full);
@@ -376,6 +458,8 @@ export class AgentBridge extends EventEmitter {
     for (const c of this.consumers.values()) {
       if (c.turn?.fromEvent === event.id) c.turn = null;
       if (c.working?.fromEvent !== undefined && c.working.fromEvent === event.id) c.working = null;
+      if (c.leftOut?.fromEvent !== undefined && c.leftOut.fromEvent === event.id) c.leftOut = null;
+      if (c.leftOut?.successor === event.id) delete c.leftOut.successor;
     }
     if (event.type === 'compile') this.deliveredCompiles.delete(event.compileId);
     if (opts.drop) {
@@ -424,8 +508,12 @@ export class AgentBridge extends EventEmitter {
     return this.systemEvent(this.isClosed ? 'shutdown' : 'timeout');
   }
 
-  /** Queued events, oldest first (copies; nothing is consumed). */
-  peek(): AgentEvent[] {
+  /**
+   * Queued events, oldest first (copies; nothing is consumed). *(tracked prompts)* `consumer`: the agent that reads them
+   * (absent: the UI) — it now knows a left-out one.
+   */
+  peek(opts: { consumer?: string; terminal?: string } = {}): AgentEvent[] {
+    if (opts.consumer !== undefined && this.queue.some((e) => this.eventLeftOut(e))) this.markLeftOut(opts.consumer, opts.terminal);
     return this.queue.map(copy);
   }
 
@@ -457,7 +545,7 @@ export class AgentBridge extends EventEmitter {
     this.gone = false;
     const next = this.takeNext();
     if (next) {
-      this.delivered(next, consumer);
+      this.delivered(next, consumer, opts.terminal);
       this.presenceMaybeChanged(true);
       return settled(next);
     }
@@ -468,7 +556,7 @@ export class AgentBridge extends EventEmitter {
     }
     let resolve!: (e: AgentEvent) => void;
     const promise = new Promise<AgentEvent>((r) => (resolve = r));
-    const waiter: PendingWaiter<AgentEvent> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false, consumer };
+    const waiter: PendingWaiter<AgentEvent> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false, consumer, terminal: opts.terminal };
     waiter.timer = setTimeout(() => this.finishWaiter(waiter, this.systemEvent('timeout')), ms);
     this.waiters.push(waiter);
     this.presenceMaybeChanged(true);
@@ -492,7 +580,9 @@ export class AgentBridge extends EventEmitter {
   hello(name?: string, transport: AgentTransport = 'cli', consumer?: string): void {
     if (typeof name === 'string' && name.trim()) this.agentName = name.trim();
     this.agentCompile = null; // *(compile updates)* a (re)starting agent works on no compile yet
-    this.endTurn(consumer ?? (transport === 'mcp' ? 'mcp' : CLI_CONSUMER)); // *(agent compiles)* … and is in no turn
+    const who = consumer ?? (transport === 'mcp' ? 'mcp' : CLI_CONSUMER);
+    this.endTurn(who); // *(agent compiles)* … and is in no turn
+    this.consumerState(who).greeted = true;
     this.transport = transport;
     this.greeted = true;
     this.lastSeenMs = Date.now();
@@ -500,9 +590,13 @@ export class AgentBridge extends EventEmitter {
     this.presenceMaybeChanged(true);
   }
 
-  /** Any agent request: refresh lastSeen — once the agent said hello or waited (§6.4); ignored before. */
-  touch(): void {
+  /**
+   * Any agent request: refresh lastSeen — once the agent said hello or waited (§6.4); ignored before. *(tracked prompts)*
+   * `from`: who made it, and the running halugraph terminal it came from.
+   */
+  touch(from: { consumer?: string; terminal?: string } = {}): void {
     if (!this.greeted) return;
+    if (from.consumer !== undefined) this.seen(from.consumer, from.terminal);
     this.lastSeenMs = Date.now();
     this.gone = false;
     this.presenceMaybeChanged(false);
@@ -586,6 +680,16 @@ export class AgentBridge extends EventEmitter {
     };
     const title = optionalString(input.title, 'title');
     if (title !== undefined) entry.title = title;
+    if (entry.source === 'agent' && message !== READY_MESSAGE) {
+      this.keep(entry, this.anyLeftOut() || this.openLeftOutTask(), {
+        id: entry.id,
+        from: 'agent',
+        at: entry.createdAt,
+        text: message,
+        ...(title !== undefined ? { title } : {}),
+        ...(entry.level !== 'info' ? { level: entry.level } : {}),
+      });
+    }
     this.notifications.push(entry);
     if (this.notifications.length > MAX_NOTIFICATIONS) this.notifications.splice(0, this.notifications.length - MAX_NOTIFICATIONS);
     this.emit('notification', copy(entry));
@@ -597,8 +701,9 @@ export class AgentBridge extends EventEmitter {
    * Append to the agent log; keeps the newest 500. *(compile updates, spec §6.4)* An agent line carries the
    * compile the agent is working on (`compileId`; an id in the input is ignored), a server line the `compileId`
    * its caller passes, a user line none. *(background tasks)* `task`: the ids of a worker's update, from its task.
+   * *(tracked prompts)* A user line's `context`, `origin` and `keep` go into the stored entry only; `eventId` is its event.
    */
-  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string }, task?: Pick<AgentTask, 'id' | 'compileId'>): LogEntry {
+  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string; context?: MessageEvent['context']; origin?: MessageOrigin; keep?: false; eventId?: string }, task?: Pick<AgentTask, 'id' | 'compileId'>): LogEntry {
     if (!isPlainObject(input)) throw bad('log entry must be an object { text, level? }', 'Send {"text": "…"}.');
     const text = nonEmptyString(input.text, 'text', 'Send the log line as "text".');
     const source: LogEntry['source'] = input.source === 'server' || input.source === 'user' ? input.source : 'agent';
@@ -606,6 +711,11 @@ export class AgentBridge extends EventEmitter {
     const compileId = task ? task.compileId : source === 'agent' ? this.agentCompile?.id : source === 'server' && typeof input.compileId === 'string' && input.compileId ? input.compileId : undefined;
     if (compileId !== undefined) entry.compileId = compileId;
     if (task) entry.taskId = task.id;
+    if (source === 'user') {
+      const { context, origin } = input;
+      this.keep(entry, input.keep === false, { id: entry.id, from: 'user', at: entry.createdAt, text, ...(context ? { context } : {}), ...(origin ? { origin } : {}) });
+      if (entry.stored && input.eventId !== undefined) this.storedMessages.set(entry.id, { eventId: input.eventId, firstLine: firstLineOf(text) });
+    }
     this.logEntries.push(entry);
     if (this.logEntries.length > MAX_LOG) this.logEntries.splice(0, this.logEntries.length - MAX_LOG);
     this.emit('log', copy(entry));
@@ -638,6 +748,8 @@ export class AgentBridge extends EventEmitter {
     if (!record) return null;
     const t: AgentTurn = { messageId: record.messageId, firstLine: record.firstLine, requested: [...record.requested], userCompiles: [...record.userCompiles] };
     if (record.origin !== undefined) t.origin = record.origin;
+    if (record.leftOut) t.leftOut = true;
+    if (record.unlessStored) t.unlessStored = true;
     return t;
   }
 
@@ -678,7 +790,172 @@ export class AgentBridge extends EventEmitter {
 
   /** A consumer that is gone (a closed MCP session): its state is dropped (turn records stay for dialogs' answers). */
   forgetConsumer(consumer: string): void {
+    if (this.consumers.get(consumer)?.leftOut) this.leftOutGone = true;
+    for (const d of this.dialogs.values()) if (d.consumer === consumer) delete d.consumer;
     this.consumers.delete(consumer);
+  }
+
+  // -------------------------------------------------------------------------
+  // *(tracked prompts, spec §6.7)* the stored conversation (see the module header)
+  // -------------------------------------------------------------------------
+
+  /** Does any consumer know something the user left out? (One agent can use the client and MCP side by side.) */
+  anyLeftOut(): boolean {
+    return this.leftOutGone || [...this.consumers].some(([id, c]) => this.counts(id, c));
+  }
+
+  /** The halugraph terminal session `id` ended, and what ran in it. */
+  terminalEnded(id: string): void {
+    this.endedTerminals.add(id);
+    while (this.endedTerminals.size > MAX_ENDED_TERMINALS) this.endedTerminals.delete(this.endedTerminals.values().next().value as string);
+    for (const c of this.consumers.values()) if (c.leftOut?.terminal === id) c.leftOut.ended = true;
+  }
+
+  /** Is this consumer left out, and its agent not known to be gone (module header)? */
+  private counts(id: string, c: ConsumerState): boolean {
+    const l = c.leftOut;
+    if (!l) return false;
+    if (id !== CLI_CONSUMER) return true;
+    if (l.ended) return false;
+    if (l.successor === undefined || Date.now() - l.seenMs <= this.presenceWindowMs) return true;
+    const blocked = (w: PendingWaiter<never>): boolean => w.consumer === id;
+    return (
+      this.waiters.some(blocked) ||
+      [...this.dialogs.values()].some((d) => d.waiters.some(blocked)) ||
+      (c.working !== null && !c.working.ended) ||
+      this.board.list().some(isOpenTask)
+    );
+  }
+
+  /** The consumer read something left out. */
+  private markLeftOut(consumer: string, terminal: string | undefined, fromEvent?: string): void {
+    const c = this.consumerState(consumer);
+    const known = c.leftOut === null || c.leftOut.terminal === terminal ? terminal : undefined;
+    c.leftOut = { seenMs: Date.now(), ...(known !== undefined ? { terminal: known } : {}), ...(fromEvent !== undefined ? { fromEvent } : {}) };
+  }
+
+  /** A sign of an agent of `consumer`: of the left-out one, unless it is known to come from another terminal. */
+  private seen(consumer: string, terminal: string | undefined): void {
+    if (terminal !== undefined) this.endedTerminals.delete(terminal); // it outlived its terminal (tmux)
+    const l = this.consumers.get(consumer)?.leftOut;
+    if (!l || (terminal !== undefined && l.terminal !== undefined && terminal !== l.terminal)) return;
+    l.seenMs = Date.now();
+    delete l.ended;
+  }
+
+  /** A blocked call of `consumer` is over: a sign of life until now, but no new request, so an ended terminal stays ended. */
+  private waitOver(consumer: string, terminal: string | undefined): void {
+    const l = this.consumers.get(consumer)?.leftOut;
+    if (l && !l.ended && (terminal === undefined || l.terminal === undefined || terminal === l.terminal)) l.seenMs = Date.now();
+  }
+
+  /** Is a left-out task open whose agent is not known to be gone with its terminal? */
+  private openLeftOutTask(): boolean {
+    return this.board.hasOpenLeftOut((terminal) => this.endedTerminals.has(terminal));
+  }
+
+  /** Compile `id` was requested in a left-out turn: its event and its task are left out. */
+  leaveOutCompile(id: string): void {
+    this.leftOutCompiles.add(id);
+    while (this.leftOutCompiles.size > MAX_DELIVERED_COMPILES) this.leftOutCompiles.delete(this.leftOutCompiles.values().next().value as string);
+  }
+
+  /** Is this dialog, or its answer, left out? */
+  dialogLeftOut(id: string): boolean {
+    return this.dialogs.get(id)?.leftOut === true;
+  }
+
+  /** Is this task left out? */
+  taskLeftOut(id: string): boolean {
+    return this.board.record(id)?.leftOut === true;
+  }
+
+  /** The stored entries of this run that the state still holds. */
+  storedIds(): string[] {
+    const dialogs = [...this.dialogs.values()].map((r) => r.entry);
+    return [...this.logEntries, ...this.notifications, ...dialogs, ...this.board.list()].filter((e) => e.stored === true).map((e) => e.id);
+  }
+
+  /**
+   * The user deletes stored entry `id`: when it is a message, no compile requested from now on quotes it. Returns its first
+   * line, as earlier compiles quote it. Can be repeated until `forget`.
+   */
+  unquote(id: string): string | undefined {
+    const message = this.storedMessages.get(id);
+    if (!message) return undefined;
+    const turn = this.turns.get(message.eventId);
+    if (turn) turn.firstLine = '';
+    else this.unquoted.add(message.eventId);
+    return message.firstLine;
+  }
+
+  /**
+   * The user deleted stored entry `id`: a line, a notification and an ended task leave the state, a question stays without
+   * its record. `firstLine`: of a deleted message, as compiles quote it. Not found: unknown, or not stored.
+   */
+  forget(id: string): { found: boolean; firstLine?: string } {
+    const isIt = (e: { id: string; stored?: boolean }): boolean => e.id === id && e.stored === true;
+    const line = this.logEntries.findIndex(isIt);
+    const notification = this.notifications.findIndex(isIt);
+    const dialog = this.dialogs.get(id);
+    const task = this.board.record(id);
+    const firstLine = this.unquote(id);
+    const out: { found: boolean; firstLine?: string } = { found: true, ...(firstLine === undefined ? {} : { firstLine }) };
+    if (line >= 0 || this.storedMessages.has(id)) {
+      if (line >= 0) this.logEntries.splice(line, 1);
+      this.storedMessages.delete(id);
+    } else if (notification >= 0) {
+      this.notifications.splice(notification, 1);
+    } else if (dialog?.entry.stored === true) {
+      dialog.entry.stored = false;
+      dialog.forgotten = true;
+    } else if (task?.task.stored === true && !task.forgotten) {
+      task.forgotten = true;
+    } else {
+      return { found: false };
+    }
+    this.changed();
+    return out;
+  }
+
+  /** Give an entry to the store and mark its source, or mark it left out. */
+  private keep(target: { stored?: boolean }, leftOut: boolean, entry: ConversationEntry): void {
+    if (leftOut) target.stored = false;
+    else if (this.record?.(entry)) target.stored = true;
+  }
+
+  private turnLeftOut(turnId: string | undefined): boolean {
+    return turnId !== undefined && this.turns.get(turnId)?.leftOut === true;
+  }
+
+  private leaveOutTurn(turnId: string | undefined): void {
+    const turn = turnId === undefined ? undefined : this.turns.get(turnId);
+    if (!turn) return;
+    turn.leftOut = true;
+    this.board.leaveOut({ turnId: turn.messageId });
+  }
+
+  /** Does `event` carry something left out, or follow from it? */
+  private eventLeftOut(event: AgentEvent): boolean {
+    if (event.type === 'message') return event.keep === false;
+    if (event.type === 'compile') return this.leftOutCompiles.has(event.compileId);
+    if (event.type === 'answer') {
+      const dialog = this.dialogs.get(event.dialogId);
+      return event.keep === false || dialog?.leftOut === true || this.turnLeftOut(dialog?.turnId);
+    }
+    if (event.type === 'task') {
+      const task = this.board.record(event.taskId);
+      return task?.leftOut === true || this.turnLeftOut(task?.turnId);
+    }
+    return false;
+  }
+
+  /** Both texts of a left-out event end with the note, once. */
+  private noteLeftOut(event: AgentEvent): void {
+    const noted = (text: string): string => (text.endsWith(LEFT_OUT_NOTE) ? text : `${text}\n${LEFT_OUT_NOTE}`);
+    event.instructions = noted(event.instructions);
+    const mcp = this.mcpTexts.get(event.id);
+    if (mcp !== undefined) this.mcpTexts.set(event.id, noted(mcp));
   }
 
   /**
@@ -687,6 +964,7 @@ export class AgentBridge extends EventEmitter {
    */
   compileEnded(id: string): void {
     if (this.agentCompile?.id === id) this.agentCompile = null;
+    for (const c of this.consumers.values()) if (c.working?.id === id) c.working.ended = true;
   }
 
   // -------------------------------------------------------------------------
@@ -711,9 +989,11 @@ export class AgentBridge extends EventEmitter {
 
   /** Open a task. Without a compile it belongs to the consumer's open turn. */
   startTask(input: { title?: unknown; kind?: unknown; compileId?: unknown }, opts: { consumer?: string } = {}): AgentTask {
-    const task = this.board.start(input, this.consumers.get(opts.consumer ?? CLI_CONSUMER)?.turn?.id);
+    const consumer = opts.consumer ?? CLI_CONSUMER;
+    const task = this.board.start(input, this.consumers.get(consumer)?.turn?.id);
+    if (this.anyLeftOut() || (task.compileId !== undefined && this.leftOutCompiles.has(task.compileId))) this.board.leaveOut({ id: task.id, terminal: this.consumers.get(consumer)?.leftOut?.terminal });
     this.changed();
-    return task;
+    return this.task(task.id);
   }
 
   /** The start of a task failed: forget it, without an event. */
@@ -730,16 +1010,24 @@ export class AgentBridge extends EventEmitter {
 
   /** An agent's update: the state, the log line of a running / blocked one, the event of a blocked / done / failed one. */
   updateTask(id: string, input: { text?: unknown; state?: unknown; progress?: unknown }): AgentTask {
+    const wasBlocked = this.board.record(id)?.task.state === 'blocked';
     const { task, changed } = this.board.update(id, input);
     if (!changed) return task;
     this.withdrawTaskEvent(id);
+    // *(tracked prompts)* it goes on with a decision that may be the left-out answer
+    if (wasBlocked && task.state === 'running' && this.anyLeftOut()) this.board.leaveOut({ id });
+    if ((task.state === 'done' || task.state === 'failed') && task.compileId === undefined) {
+      const record = this.board.require(id);
+      const entry: ConversationEntry = { id, from: 'task', at: task.finishedAt ?? task.updatedAt, text: task.text ?? '', title: task.title, state: task.state };
+      this.keep(record.task, record.leftOut === true || this.anyLeftOut(), entry);
+    }
     if (task.state === 'running' || task.state === 'blocked') {
       this.log({ text: task.text ?? '', level: task.state === 'blocked' ? 'warning' : 'info' }, task);
     }
     // the agent's own `cancelled` tells the lead nothing it does not know
     if (task.state !== 'running' && task.state !== 'cancelled') this.queueTaskEvent(task);
     this.changed();
-    return task;
+    return this.task(id);
   }
 
   /** End an open task (its compile ended, or the user cancelled it); a no-op when it has ended. */
@@ -837,7 +1125,7 @@ export class AgentBridge extends EventEmitter {
    * Create an open dialog (actions default to ["OK"], duplicates dropped). *(Agent says)* `kind` is `ask` or `say`;
    * without one, a dialog the artist can only acknowledge (one action, no text field) is a `say` (spec §6.3).
    */
-  createDialog(input: Omit<DialogRequest, 'wait'> & { wait?: unknown }, source: DialogEntry['source'] = 'agent', opts: { consumer?: string } = {}): DialogEntry {
+  createDialog(input: Omit<DialogRequest, 'wait'> & { wait?: unknown }, source: DialogEntry['source'] = 'agent', opts: { consumer?: string; terminal?: string } = {}): DialogEntry {
     if (!isPlainObject(input)) throw bad('dialog must be an object { title, markdown, actions?, input?, kind? }', 'Send {"title": "…", "markdown": "…"}.');
     const title = nonEmptyString(input.title, 'title', 'Give the dialog a short title.');
     if (input.markdown !== undefined && typeof input.markdown !== 'string') throw bad('"markdown" must be a string', 'Send the dialog body as markdown text.');
@@ -854,10 +1142,16 @@ export class AgentBridge extends EventEmitter {
       createdAt: nowIso(),
       state: 'open',
     };
-    const record: DialogRecord = { entry, waiters: [], deliveries: 0 };
+    const consumer = opts.consumer ?? CLI_CONSUMER;
+    const record: DialogRecord = { entry, consumer, terminal: opts.terminal, waiters: [], deliveries: 0 };
     // *(agent compiles)* a dialog opened during a turn belongs to it: its answer event reopens the turn
-    const turn = this.consumers.get(opts.consumer ?? CLI_CONSUMER)?.turn;
+    const turn = this.consumers.get(consumer)?.turn;
     if (turn) record.turnId = turn.id;
+    if (source === 'agent') {
+      // *(tracked prompts)* a worker of a left-out task may ask, too
+      if (this.anyLeftOut() || this.openLeftOutTask()) record.leftOut = true;
+      this.keep(entry, record.leftOut === true, { id: entry.id, from: 'question', at: entry.createdAt, text: entry.markdown, title, kind: entry.kind, choices: [...actions] });
+    }
     this.dialogs.set(entry.id, record);
     this.changed();
     return copy(entry);
@@ -881,15 +1175,19 @@ export class AgentBridge extends EventEmitter {
   waitDialog(id: string, timeoutMs: number, opts: WaitOptions = {}): Waiter<DialogEntry> {
     const record = this.requireDialog(id);
     const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
-    if (record.entry.state !== 'open' || ms === 0 || this.isClosed) return settled(copy(record.entry));
+    if (record.entry.state !== 'open' || ms === 0 || this.isClosed) {
+      if (record.entry.state === 'answered' && record.leftOut && opts.consumer !== undefined) this.markLeftOut(opts.consumer, opts.terminal);
+      return settled(copy(record.entry));
+    }
     let resolve!: (d: DialogEntry) => void;
     const promise = new Promise<DialogEntry>((r) => (resolve = r));
-    const waiter: PendingWaiter<DialogEntry> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false };
+    const waiter: PendingWaiter<DialogEntry> = { resolve, timer: null, alive: opts.alive ?? (() => true), done: false, consumer: opts.consumer, terminal: opts.terminal };
     const remove = () => {
       waiter.done = true;
       if (waiter.timer) clearTimeout(waiter.timer);
       const i = record.waiters.indexOf(waiter);
       if (i >= 0) record.waiters.splice(i, 1);
+      if (waiter.consumer !== undefined) this.waitOver(waiter.consumer, waiter.terminal);
     };
     waiter.timer = setTimeout(() => {
       remove();
@@ -901,9 +1199,10 @@ export class AgentBridge extends EventEmitter {
 
   /**
    * The user answers a dialog. `action` must be one of its actions (400); the dialog must be open (409).
-   * Blocked waiters receive the dialog; without a live waiter an `answer` event is queued.
+   * Blocked waiters receive the dialog; without a live waiter an `answer` event is queued. *(tracked prompts)* `keep:
+   * false`: the user leaves the answer out of the stored conversation.
    */
-  answerDialog(id: string, action: string, text?: string): DialogEntry {
+  answerDialog(id: string, action: string, text?: string, opts: { keep?: false } = {}): DialogEntry {
     const record = this.requireDialog(id);
     const entry = record.entry;
     if (entry.state !== 'open') {
@@ -916,9 +1215,14 @@ export class AgentBridge extends EventEmitter {
     entry.state = 'answered';
     entry.answer = { action, answeredAt: nowIso() };
     if (typeof text === 'string') entry.answer.text = text;
+    if (opts.keep === false) record.leftOut = true;
+    // *(tracked prompts)* without the title of a question that is not stored: it was asked before the user agreed
+    if (entry.source === 'agent' && !record.leftOut && !record.forgotten && (entry.kind !== 'say' || text?.trim())) {
+      this.record?.({ id, from: 'answer', at: entry.answer.answeredAt, text: text ?? '', ...(entry.stored ? { title: entry.title } : {}), action });
+    }
     const live = this.releaseDialogWaiters(record);
     record.deliveries = live;
-    if (live === 0) this.queueAnswer(entry, action, entry.answer.text);
+    if (live === 0) this.queueAnswer(entry, action, entry.answer.text, record.leftOut);
     this.pruneClosedDialogs();
     this.changed();
     return copy(entry);
@@ -938,7 +1242,7 @@ export class AgentBridge extends EventEmitter {
     record.deliveries--;
     if (record.deliveries > 0) return false;
     if (this.queue.some((e) => e.type === 'answer' && e.dialogId === id)) return false;
-    this.queueAnswer(record.entry, answer.action, answer.text);
+    this.queueAnswer(record.entry, answer.action, answer.text, record.leftOut);
     return true;
   }
 
@@ -1025,7 +1329,7 @@ export class AgentBridge extends EventEmitter {
 
   private finishWaiter(waiter: PendingWaiter<AgentEvent>, event: AgentEvent): void {
     this.removeWaiter(waiter);
-    this.delivered(event, waiter.consumer ?? CLI_CONSUMER);
+    this.delivered(event, waiter.consumer ?? CLI_CONSUMER, waiter.terminal);
     waiter.resolve(event);
   }
 
@@ -1035,7 +1339,7 @@ export class AgentBridge extends EventEmitter {
    * *(agent compiles)* For `consumer` it is the last event now: a `message` opens its turn, an `answer` to a dialog of a
    * turn (*(background tasks)* a `task` event of a task of a turn) reopens that turn, a `compile` event is the compile it works on; anything else leaves neither.
    */
-  private delivered(event: AgentEvent, consumer: string): void {
+  private delivered(event: AgentEvent, consumer: string, terminal?: string): void {
     if (event.type === 'compile') this.agentCompile = { id: event.compileId, fromEvent: event.id };
     const c = this.consumerState(consumer);
     c.turn = null;
@@ -1047,30 +1351,47 @@ export class AgentBridge extends EventEmitter {
       while (this.deliveredCompiles.size > MAX_DELIVERED_COMPILES) this.deliveredCompiles.delete(this.deliveredCompiles.values().next().value as string);
     } else if (event.type === 'message') {
       if (!this.turns.has(event.id)) {
-        const record: TurnRecord = { messageId: event.id, firstLine: firstLineOf(event.text), requested: [], userCompiles: [], inFlight: 0 };
+        const firstLine = this.unquoted.delete(event.id) ? '' : firstLineOf(event.text);
+        const record: TurnRecord = { messageId: event.id, firstLine, requested: [], userCompiles: [], inFlight: 0 };
+        if (this.unlessStored.delete(event.id)) record.unlessStored = true;
         if (event.origin === 'problems' || event.origin === 'review') record.origin = event.origin;
         this.turns.set(event.id, record);
-        while (this.turns.size > MAX_TURNS) this.turns.delete(this.turns.keys().next().value as string);
+        while (this.turns.size > MAX_TURNS) this.forgetTurn(this.turns.keys().next().value as string);
       }
       c.turn = { id: event.id, fromEvent: event.id };
     } else if (event.type === 'answer' || event.type === 'task') {
       const turnId = event.type === 'answer' ? this.dialogs.get(event.dialogId)?.turnId : this.board.record(event.taskId)?.turnId;
       if (turnId !== undefined && this.turns.has(turnId)) c.turn = { id: turnId, fromEvent: event.id };
     }
+    // *(tracked prompts)* never cleared here: an answer handed to a call beside this wait may have set it
+    if (this.eventLeftOut(event)) {
+      this.markLeftOut(consumer, terminal, event.id);
+      this.leaveOutTurn(c.turn?.id);
+      this.noteLeftOut(event);
+    } else if (event.type === 'message' && c.greeted) {
+      for (const [id, other] of this.consumers) if (id !== consumer && other.leftOut) other.leftOut.successor ??= event.id;
+    }
+  }
+
+  private forgetTurn(messageId: string): void {
+    this.turns.delete(messageId);
+    for (const [line, { eventId }] of this.storedMessages) if (eventId === messageId) this.storedMessages.delete(line);
   }
 
   /** *(agent compiles)* The consumer begins a wait or says hello: its turn and its compile work end. */
   private endTurn(consumer: string): void {
+    this.leftOutGone = false;
     const c = this.consumers.get(consumer);
     if (!c) return;
     c.turn = null;
     c.working = null;
+    c.leftOut = null;
   }
 
   private consumerState(consumer: string): ConsumerState {
     let c = this.consumers.get(consumer);
     if (!c) {
-      c = { turn: null, working: null };
+      c = { turn: null, working: null, leftOut: null };
       this.consumers.set(consumer, c);
     }
     return c;
@@ -1081,6 +1402,7 @@ export class AgentBridge extends EventEmitter {
     if (waiter.timer) clearTimeout(waiter.timer);
     const i = this.waiters.indexOf(waiter);
     if (i >= 0) this.waiters.splice(i, 1);
+    if (waiter.consumer !== undefined) this.waitOver(waiter.consumer, waiter.terminal);
     // the end of a wait is agent activity: no connected→disconnected flicker between two waits
     // (*(M6)* except a wait whose MCP pipe closed: that agent is gone)
     if (activity) {
@@ -1091,11 +1413,12 @@ export class AgentBridge extends EventEmitter {
   }
 
   /** Queue the `answer` event of an answered dialog (both dialects). */
-  private queueAnswer(entry: DialogEntry, action: string, text: string | undefined): void {
+  private queueAnswer(entry: DialogEntry, action: string, text: string | undefined, leftOut = false): void {
     const fields = { dialogId: entry.id, title: entry.title, action, text, kind: entry.kind };
     const event: Omit<AnswerEvent, 'id' | 'createdAt'> = { type: 'answer', dialogId: entry.id, title: entry.title, action, instructions: answerInstructions(fields) };
     if (text !== undefined) event.text = text;
     if (entry.kind) event.kind = entry.kind;
+    if (leftOut) event.keep = false;
     this.enqueue(event, { mcpInstructions: answerInstructions(fields, { dialect: 'mcp' }) });
   }
 
@@ -1109,9 +1432,15 @@ export class AgentBridge extends EventEmitter {
     for (const w of record.waiters.splice(0)) {
       w.done = true;
       if (w.timer) clearTimeout(w.timer);
+      if (w.consumer !== undefined) this.waitOver(w.consumer, w.terminal);
       if (!w.alive()) continue;
       live++;
+      if (record.leftOut && record.entry.state === 'answered' && w.consumer !== undefined) this.markLeftOut(w.consumer, w.terminal);
       w.resolve(copy(record.entry));
+    }
+    if (live > 0 && record.leftOut && record.entry.state === 'answered') {
+      if (record.consumer !== undefined) this.markLeftOut(record.consumer, record.terminal);
+      this.leaveOutTurn(record.turnId);
     }
     return live;
   }

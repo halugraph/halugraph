@@ -171,6 +171,10 @@ describe('api client — URLs, methods, bodies', () => {
       url: '/api/dialogs/d1/answer',
       body: { action: 'Yes', text: 'ok' },
     },
+    // *(tracked prompts, spec §6.7)* the stored conversation
+    { name: 'getConversation', call: (a) => a.getConversation(), method: 'GET', url: '/api/conversation' },
+    { name: 'setConversation', call: (a) => a.setConversation({ store: true }), method: 'POST', url: '/api/conversation', body: { store: true } },
+    { name: 'deleteConversation', call: (a) => a.deleteConversation({ id: 'log-1' }), method: 'POST', url: '/api/conversation/delete', body: { id: 'log-1' } },
     { name: 'shutdown', call: (a) => a.shutdown(), method: 'POST', url: '/api/shutdown', body: {} },
     // *(installers, spec §14.2)* the dependency report; `refresh` asks the server to check again
     { name: 'dependencies', call: (a) => a.dependencies(), method: 'GET', url: '/api/dependencies' },

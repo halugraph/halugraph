@@ -48,7 +48,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CommitInfo } from '../shared/types';
 import { Mutex } from './fsutil';
-import { sameFolder } from './paths';
+import { StoreError, sameFolder } from './paths';
 
 export const FALLBACK_NAME = 'halugraph';
 export const FALLBACK_EMAIL = 'halugraph@localhost';
@@ -553,6 +553,99 @@ export class Git {
         await Promise.all([index, `${index}.lock`].map((f) => fs.promises.rm(f, { force: true }).catch(() => undefined)));
       }
     });
+  }
+
+  /**
+   * *(tracked prompts, spec §6.7)* The git config key of this project's choice: `halugraph.conversation`, for a project
+   * nested in a bigger repository `halugraph.<prefix>.conversation`. null: no repository, or a prefix with a line break
+   * (git config cannot hold one). Rejects when git cannot run.
+   */
+  async conversationKey(): Promise<string | null> {
+    if (!this.rootExists()) return null;
+    const r = await this.run(['rev-parse', '--is-inside-work-tree', '--show-prefix'], { allow: [128], readOnly: true });
+    if (r.code !== 0 || !r.stdout.startsWith('true')) return null;
+    const prefix = r.stdout.replace(/^true\r?\n/, '').replace(/\r?\n$/, '');
+    if (/[\r\n]/.test(prefix)) return null;
+    return prefix ? `halugraph.${prefix}.conversation` : 'halugraph.conversation';
+  }
+
+  /** *(tracked prompts)* The user's choice for this clone, from its own git config only; null: none, or another value. */
+  async conversationChoice(): Promise<'on' | 'off' | null> {
+    const key = await this.conversationKey();
+    if (key === null) return null;
+    const value = (await this.run(['config', '--local', '--get', key], { allow: [1], readOnly: true })).stdout.replace(/\r?\n$/, '');
+    return value === 'on' || value === 'off' ? value : null;
+  }
+
+  /** *(tracked prompts)* Writes the choice into this clone's git config; no key (`conversationKey`) → StoreError 409. */
+  async setConversationChoice(choice: 'on' | 'off'): Promise<void> {
+    const key = await this.conversationKey();
+    if (key === null) {
+      throw new StoreError(409, 'the conversation cannot be stored: this project has no usable git repository', 'Run "git init" in the project folder (its path inside the repository must not contain a line break), then try again.');
+    }
+    await this.run(['config', '--local', '--replace-all', key, choice]);
+  }
+
+  /**
+   * *(tracked prompts)* `committedIn`, and true when git cannot say: "no commit holds it" is only said when it is known.
+   */
+  async everCommitted(paths: readonly string[]): Promise<boolean> {
+    return (await this.committedIn(paths)) ?? true;
+  }
+
+  /**
+   * *(tracked prompts)* Has a commit of this repository changed one of `paths` (files or folders, relative to root,
+   * literal)? Every commit a ref, HEAD or a reflog reaches counts: `--reflog` finds undone and amended commits, those of a
+   * deleted branch and older stashes; `--full-history` one on a side branch whose merge dropped the file. `from`:
+   * only what this commit reaches, which a push of it sends. null: git cannot say.
+   */
+  async committedIn(paths: readonly string[], from?: string): Promise<boolean | null> {
+    const wanted = uniquePaths(paths);
+    if (!wanted.length || !this.rootExists()) return false;
+    try {
+      if ((await this.conversationKey()) === null && !(await this.isRepo())) return false;
+      for (const chunk of chunks(wanted)) {
+        const r = await this.run(['--literal-pathspecs', '-c', 'log.showSignature=false', 'log', ...(from === undefined ? ['--all', '--reflog'] : [from]), '--full-history', '-1', '--format=%H', '--', ...chunk], { readOnly: true });
+        if (r.stdout.trim()) return true;
+      }
+      return false;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * *(tracked prompts)* A text that changes whenever a commit appears or goes: every ref and HEAD's reflog (its size and
+   * time). Cheap beside a walk through the history. null: no repository, or git cannot say.
+   */
+  async historyMark(): Promise<string | null> {
+    if (!this.rootExists()) return null;
+    try {
+      const r = await this.run(['rev-parse', '--git-path', 'logs/HEAD', '--all'], { allow: [128], readOnly: true });
+      if (r.code !== 0) return null;
+      const nl = r.stdout.indexOf('\n');
+      const log = gitPathFile(this.root, r.stdout.slice(0, nl));
+      const st = log === null ? null : await fs.promises.stat(log).catch(() => null);
+      return `${st ? `${st.size} ${st.mtimeMs}` : '-'}\n${r.stdout.slice(nl + 1)}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * *(tracked prompts)* Which of `paths` (relative to root) the ignore rules keep out of a save: ignored and not tracked.
+   * Not a repository → an empty set; null: git cannot say.
+   */
+  async ignored(paths: readonly string[]): Promise<Set<string> | null> {
+    const wanted = uniquePaths(paths);
+    if (!wanted.length || !this.rootExists()) return new Set();
+    try {
+      const r = await this.run(['check-ignore', '-z', '--stdin'], { allow: [1, 128], readOnly: true, input: `${wanted.join('\0')}\0` });
+      if (r.code === 128 && !/not a git repository/i.test(r.stderr)) return null; // e.g. a broken config, an owner git distrusts
+      return new Set(r.code === 0 ? r.stdout.split('\0').filter(Boolean) : []);
+    } catch {
+      return null;
+    }
   }
 
   /**
