@@ -161,7 +161,7 @@ export function MainAreaPlaceholder({ groupId }: { groupId?: string }) {
           lineHeight: 0,
           opacity: t.palette.mode === 'dark' ? 0.16 : 0.13,
           filter: 'grayscale(1)',
-          '& svg': { width: '100%', height: '100%' },
+          '& svg, & img': { width: '100%', height: '100%' },
         },
         ...COMPACT,
       })}

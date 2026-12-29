@@ -4,11 +4,14 @@
  */
 import { buildPages, type DocPage } from './pages';
 import { indexPage, type SearchDoc } from './search';
+import { sitePage } from './siteGuide';
+import { BRAND } from '../../brand';
 
 const RAW = import.meta.glob('../../../../docs/user/*.md', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 
-/** All documentation pages, index first. */
-export const DOC_PAGES: readonly DocPage[] = buildPages(RAW);
+/** All documentation pages, index first; *(brands, spec §13.18)* in the words of the site. */
+const { names, agents } = BRAND;
+export const DOC_PAGES: readonly DocPage[] = names === null ? buildPages(RAW) : buildPages(RAW).map((p) => sitePage(p, names, agents));
 
 /** Ids of the documentation pages. */
 export const DOC_PAGE_IDS: ReadonlySet<string> = new Set(DOC_PAGES.map((p) => p.id));

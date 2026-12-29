@@ -15,13 +15,14 @@ import { InlineCodeText } from '../../components/InlineCodeText';
 import { useStore } from '../../state/store';
 import { workbench } from '../../state/workbench';
 import { askToDeleteAll, askToStop, askToStore, chooseStore, STORAGE_TEXT } from './storedConversation';
+import { say } from '../../brand';
 
 /** Bold words, then plain ones. */
 const PROBLEM_TEXT: Record<NonNullable<ConversationState['problem']>, [string, string]> = {
-  'disk-full': ['Not stored: the disk is full.', 'halugraph tries again.'],
+  'disk-full': ['Not stored: the disk is full.', say('halugraph tries again.')],
   full: ['Not stored: the stored conversation has reached 32 MB.', 'To store again, delete all stored messages in the menu.'],
   link: ['Not stored:', '`agents/conversation` is not a normal folder.'],
-  failed: ['Not stored: the file could not be written.', 'halugraph tries again.'],
+  failed: ['Not stored: the file could not be written.', say('halugraph tries again.')],
 };
 
 function Words({ bold, text, children }: { bold: string; text: string; children?: ReactNode }) {

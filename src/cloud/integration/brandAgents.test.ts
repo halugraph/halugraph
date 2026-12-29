@@ -69,7 +69,7 @@ describe.skipIf(process.platform === 'win32')('the AIs a brand offers, end to en
     expect(s.available.offered).toEqual(['site', 'claude']);
     expect(s.available.agents.map((a) => [a.id, a.found, !!a.halugraphAi])).toEqual([['claude', true, false], ['opencode', true, true]]);
     const codex = await s.launch({ agent: 'codex' });
-    expect([codex.status, codex.json()]).toEqual([409, { error: 'Codex is not offered on this site', hint: 'Choose one of: halugraph AI, Claude Code.' }]);
+    expect([codex.status, codex.json()]).toEqual([409, { error: 'Codex is not offered on this site', hint: 'Choose one of: Sample AI, Claude Code.' }]);
     const own = await s.launch({ agent: 'opencode' });
     expect([own.status, own.json().error]).toEqual([409, 'OpenCode with your own AI is not offered on this site']);
     expect((await alice.get('/alice/synth/api/state')).json().terminals ?? []).toEqual([]);

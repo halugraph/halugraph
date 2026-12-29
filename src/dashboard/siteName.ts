@@ -1,2 +1,4 @@
-/** What the dashboard's sentences call this site. New text asks here, so that a site's own name (spec §13.18) has one place to come from. */
-export const siteName = (): string => 'halugraph';
+import { BRAND } from '../ui/brand';
+
+/** What the assistants' texts call this site: the brand's site name (spec §13.18), else halugraph. */
+export const siteName = (): string => BRAND.site ?? BRAND.name;

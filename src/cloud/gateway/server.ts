@@ -153,6 +153,7 @@ import { brandedConfig, type BrandPack } from '../brandPack';
 import { createAssistants, type AssistantService } from '../assistants/service';
 import { siteBrand } from '../siteBrand';
 import { brandAssets } from './brandAssets';
+import { brandedHtml, pageBrand, type PageKind } from './brandHtml';
 
 /** Request headers the gateway accepts (cookies tossed by a same-site preview cannot lock a user out, §13.3). */
 export const MAX_REQUEST_HEADER_BYTES = 64 * 1024;
@@ -524,6 +525,13 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   const words = siteBrand(o.config);
   const { say } = words;
   const branding = pack ? brandAssets(pack) : null;
+  /** The brand in the pages of the two static builds; undefined: they stay as they were built. */
+  const dress = (kind: PageKind) => {
+    const look = words.brand.look;
+    if (branding === null || look === null) return undefined;
+    const page = pageBrand(words, look, branding.assets);
+    return (html: string) => brandedHtml(html, kind, page, branding.assets);
+  };
   const maxWsPerSession = limits.maxWebSocketsPerSession ?? MAX_WEBSOCKETS_PER_SESSION;
   let closing = false;
   const sockets = new Set<Duplex>();
@@ -581,7 +589,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
   let ui: UiBuilds | null = null;
   if (uiDir !== null) {
     try {
-      ui = await installUiBuilds({ uiDir, dataDir: config.dataDir, version: config.version, clock, log });
+      ui = await installUiBuilds({ uiDir, dataDir: config.dataDir, version: config.version, clock, log, dress: dress('editor') });
     } catch (e) {
       if (o.uiDir !== undefined) await failStart(e);
       log(`gateway: no UI build (${(e as Error).message}); project pages answer 503`);
@@ -598,7 +606,8 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
       dashTemplate = fsp
         .readFile(path.join(dashDir, 'index.html'), 'utf8')
         .then((raw) => {
-          const html = rewriteRelativeUrls(raw, '/_/dash/');
+          const own = rewriteRelativeUrls(raw, '/_/dash/');
+          const html = dress('dashboard')?.(own) ?? own;
           return { html, hashes: inlineScriptHashes(html) };
         })
         .catch(() => {

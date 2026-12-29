@@ -79,7 +79,7 @@ import type { CloudMeResponse, CloudOperation, CloudPreviewHandoffResponse, Clou
 import { isValidBranchName, slugProblem } from '../../shared/cloudNames';
 import { escapeSitePath } from '../../shared/sitePaths';
 import { asZipWarnings, ZIP_RULES, ZIP_STREAM_LIMITS, ZIP_WARNING_RULES, type ZipRefusalCode } from '../../shared/zipRules';
-import { zipErrorText, zipRefusalText, zipWarningsText } from '../../shared/zipText';
+import { sayZip, zipErrorText, zipRefusalText, zipWarningsText } from '../../shared/zipText';
 import { zipLimits } from '../auth/acl';
 import { zipUploadMaxBytes } from '../config';
 import {
@@ -427,11 +427,12 @@ const SHARED_ZIP_CODES: ReadonlySet<string> = new Set(['exists', 'full', 'busy',
  * words, chosen by `code` + `rule` only (zipText.ts), and the audit reason (`<code> (upload, <rule>)`, a rule of the
  * fixed list — never a path or the file name). `journal`: worth a line for the operator.
  */
-export function zipFailure(e: unknown, file: string, slug: string): { code: string; message: string; hint?: string; result: 'refused' | 'failed'; reason: string; journal: boolean } {
+export function zipFailure(e: unknown, file: string, slug: string, say: (text: string) => string = (t) => t): { code: string; message: string; hint?: string; result: 'refused' | 'failed'; reason: string; journal: boolean } {
   const o = { file, slug };
   const out = (code: string, result: 'refused' | 'failed', rule?: string, journal = true) => {
     const t = zipErrorText(code, o);
-    return { code, message: t.message, ...(t.hint !== undefined ? { hint: t.hint } : {}), result, reason: `${code} (upload${rule ? `, ${rule}` : ''})`, journal };
+    // the slug in it is the user's
+    return { code, message: code === 'exists' ? t.message : sayZip(say, t.message), ...(t.hint !== undefined ? { hint: t.hint } : {}), result, reason: `${code} (upload${rule ? `, ${rule}` : ''})`, journal };
   };
   if (e instanceof UploadFailure) return out(e.code, e.code === 'outdated' ? 'refused' : 'failed', undefined, false);
   if (e instanceof WorkspaceUnavailable) return { code: e.reason, message: e.message, result: 'failed', reason: `${e.reason} (upload)`, journal: true };
@@ -440,12 +441,12 @@ export function zipFailure(e: unknown, file: string, slug: string): { code: stri
     const r = e.refusal;
     if (r) {
       const t = zipRefusalText(r, o);
-      return { code: r.code, message: t.message, ...(t.hint !== undefined ? { hint: t.hint } : {}), result: 'refused', reason: `${r.code} (upload, ${r.rule})`, journal: true };
+      return { code: r.code, message: sayZip(say, t.message), ...(t.hint !== undefined ? { hint: sayZip(say, t.hint) } : {}), result: 'refused', reason: `${r.code} (upload, ${r.rule})`, journal: true };
     }
     if (Object.prototype.hasOwnProperty.call(ZIP_RULES, e.code) && e.code !== 'history-unavailable') {
       // a structured code whose rule halugraph does not know: the generic sentence
       const t = zipRefusalText({ code: e.code as ZipRefusalCode, rule: '' as never }, o);
-      return { code: e.code, message: t.message, result: 'refused', reason: `${e.code} (upload)`, journal: true };
+      return { code: e.code, message: sayZip(say, t.message), result: 'refused', reason: `${e.code} (upload)`, journal: true };
     }
     if (e.code === 'outdated') return out('outdated', 'refused');
     if (e.code === 'exists' || e.status === 409) return out('exists', 'failed', undefined, false);
@@ -830,7 +831,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
         deps.operations.update(op.id, { state: 'done', progress: 'Done', project, ...(warnings.length > 0 ? { warnings } : {}) });
       } catch (e) {
         if (upload) {
-          const f = zipFailure(e, upload.file, slug);
+          const f = zipFailure(e, upload.file, slug, say);
           if (f.journal && !cancelled) {
             const journal = (e as { journal?: unknown } | null)?.journal;
             deps.log(`gateway: ${user.login}/${slug} from an uploaded .zip failed (${f.reason}): ${journalText(typeof journal === 'string' ? journal : failureOf(e).message)}`);
@@ -931,7 +932,7 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
       // the workspace sends at most 20 and, when it had more, how many (`warningsTotal`): "and N more warnings."
       const sent = (answer as { warningsTotal?: unknown } | null)?.warningsTotal;
       const total = typeof sent === 'number' && Number.isSafeInteger(sent) && sent > 0 ? sent : 0;
-      const warnings = zipWarningsText(asZipWarnings(raw), Math.max(validWarningCount(raw), total));
+      const warnings = zipWarningsText(asZipWarnings(raw), Math.max(validWarningCount(raw), total)).map((w) => sayZip(say, w));
       const view = await ext().withProjects(user.id, (sync) => sync());
       const rec = view ? recordBySlug(view.profile, slug) : null;
       if (!view || !rec) throw new Error('the new project did not appear in the workspace');

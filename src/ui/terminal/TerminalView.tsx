@@ -72,6 +72,7 @@ import {
 import { searchDecorations, terminalTheme, TERMINAL_MIN_CONTRAST } from './theme';
 import { installTouch, useSwipeHint } from './touchInput';
 import { keySequence, withCtrl, type RowKey } from './touchKeys';
+import { say } from '../brand';
 
 export interface TerminalViewProps {
   /** Session id. */
@@ -134,7 +135,7 @@ async function copyOut(text: string): Promise<boolean> {
 /** The status text of a session. */
 export function statusText(o: { exit: ExitInfo | null; running: boolean | undefined; link: TerminalLinkState; ended: string | undefined; loading: boolean; failed: string | null }): string {
   if (o.failed) return 'Could not load the terminal';
-  if (o.ended === 'server-restarted') return 'Ended — the halugraph server restarted';
+  if (o.ended === 'server-restarted') return say('Ended — the halugraph server restarted');
   if (o.ended) return 'Ended';
   if (o.exit || o.running === false) {
     const code = o.exit?.code ?? null;

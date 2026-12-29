@@ -3,6 +3,7 @@
  * under `/preview/<id>/` (+ `latest`) and a small index of builds at `/`. No API, no UI, no WebSocket.
  * Real temp project, real CompileManager, real HTTP server on port 0.
  */
+import { setSiteNames } from './siteWords';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -147,6 +148,17 @@ describe('serving builds', () => {
     const nothing = await empty.api.get('/preview/latest/');
     expect(nothing.status).toBe(404);
     expect(nothing.text).toContain('<title>Nothing built yet</title>');
+    // (brands, spec §13.18) a name is text on this page, whatever is in it
+    setSiteNames({ name: 'Sun&notes', site: 'sun.example.org', aiName: 'Sun AI', ownAi: true });
+    try {
+      for (const at of ['/', '/preview/20200101T000000/']) {
+        const { text } = await rawGet(h, at);
+        expect(text, at).toContain('Sun&amp;notes');
+        expect(text, at).not.toContain('Sun&notes');
+      }
+    } finally {
+      setSiteNames(null);
+    }
     expect(nothing.text).toContain('href="http://127.0.0.1:4747/"');
 
     const unknown = await h.api.get('/preview/20000101-000000/');

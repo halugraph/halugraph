@@ -34,6 +34,7 @@ import type { ConversationState } from '../shared/types';
 import { Mutex, atomicWrite, rmrf } from './fsutil';
 import type { Git } from './git';
 import { AGENTS_DIR, StoreError, isDiskFullError } from './paths';
+import { say } from './siteWords';
 
 const RETRY_MS = 30_000;
 const FLUSH_MS = 2000;
@@ -574,7 +575,7 @@ export class ConversationStore extends EventEmitter {
           else if (content) for (const e of parseConversation(content.toString('utf8'))) if (e.id === id) removed.set(keyOf(e), e);
         }
         if (!removed.size && tooBig.length) {
-          throw new StoreError(409, `the message was not found, and halugraph does not read ${tooBig.join(', ')}: over ${CONVERSATION_LIMITS.readFileBytes / 1024 / 1024} MB`, 'It may hold the message. Look into the file yourself, or delete all stored messages.');
+          throw new StoreError(409, say`the message was not found, and halugraph does not read ${tooBig.join(', ')}: over ${CONVERSATION_LIMITS.readFileBytes / 1024 / 1024} MB`, 'It may hold the message. Look into the file yourself, or delete all stored messages.');
         }
         await before?.([...removed.values()]);
         for (const name of names) {
@@ -694,7 +695,7 @@ export class ConversationStore extends EventEmitter {
 }
 
 function refuseLink(err: unknown): never {
-  if (err instanceof LinkError) throw new StoreError(409, `${CONVERSATION_DIR} is not a normal folder`, 'halugraph does not delete through a link. Look at the folder yourself.');
+  if (err instanceof LinkError) throw new StoreError(409, `${CONVERSATION_DIR} is not a normal folder`, say('halugraph does not delete through a link. Look at the folder yourself.'));
   throw err;
 }
 

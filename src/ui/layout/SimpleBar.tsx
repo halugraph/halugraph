@@ -8,8 +8,8 @@ import { Box, Button, Tooltip, Typography, useMediaQuery } from '@mui/material';
 import HubOutlined from '@mui/icons-material/HubOutlined';
 import OpenInFull from '@mui/icons-material/OpenInFull';
 import PlayCircleOutlined from '@mui/icons-material/PlayCircleOutlined';
+import { Lockup, LOCKUP_SHRINKS } from '../components/Logo';
 import { BRAND } from '../brand';
-import { Logo } from '../components/Logo';
 import { useStore } from '../state/store';
 import { availableParts, compileOffered, useView, type Part } from '../state/view';
 import { CompileButton, SaveButton } from './MenuBar';
@@ -22,7 +22,8 @@ const PART_BUTTON: Record<Part, { label: string; Icon: typeof HubOutlined }> = {
 };
 
 /** Only the icon in a narrow window; the button keeps its name. */
-const WORD_SX = { '@media (max-width: 639.98px)': { display: 'none' } } as const;
+const NARROW = '@media (max-width: 639.98px)';
+const WORD_SX = { [NARROW]: { display: 'none' } } as const;
 const ICON_SX = { fontSize: '16px !important' } as const;
 
 function PartButton({ part }: { part: Part }) {
@@ -95,9 +96,8 @@ export function SimpleBar() {
           userSelect: 'none',
         })}
       >
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 0.5, flexShrink: 0 }}>
-          <Logo size={18} />
-          <Typography sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em', ...WORD_SX }}>{BRAND.name}</Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 0.5, flexShrink: 0, ...(BRAND.names === null ? {} : { ...LOCKUP_SHRINKS, minWidth: 26 }) }}>
+          <Lockup sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em' }} markOnly={NARROW} />
         </Box>
         <Typography
           title={projectName}

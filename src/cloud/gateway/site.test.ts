@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { BRAND } from '../../ui/brand';
 import { cpuMs, makeRng } from '../../shared/testHelpers';
 import {
   downloadsDataBlock,
@@ -893,7 +894,8 @@ describe('shareTags (spec §13.14 The share tags, The sign-in page)', () => {
   it("(sign-up) the sign-up page: the sign-in page's tags with its own title and URL, the title SIGN_UP_TEXT.title", () => {
     const want = signin.join('\n').replaceAll('Sign in to halugraph', 'Create your halugraph account').replace('/_/signin', '/_/signup');
     expect(shareTags({ publicUrl: P, ogImageUrl: OG, page: 'signup' })).toBe(want);
-    expect(repoFile('src', 'dashboard', 'SignUpPage.tsx')).toContain("  title: 'Create your halugraph account',");
+    expect(repoFile('src', 'dashboard', 'SignUpPage.tsx')).toContain("  title: BRAND.text('signUp.h1'),");
+    expect(BRAND.text('signUp.h1')).toBe('Create your halugraph account');
   });
 
   it('(sign-up) signupMeta: open or closed, and the storage', () => {
@@ -937,14 +939,8 @@ describe('shareTags (spec §13.14 The share tags, The sign-in page)', () => {
   });
 
   it('the sign-in title is the dashboard\'s SIGN_IN_TEXT.title (src/dashboard/SignInPage.tsx, read as text)', () => {
-    const tsx = repoFile('src', 'dashboard', 'SignInPage.tsx');
-    const block = /export const SIGN_IN_TEXT = \{([\s\S]*?)\} as const;/.exec(tsx);
-    expect(block).not.toBeNull();
-    const title = /^\s*title: '([^']*)',$/m.exec(block![1])?.[1];
-    expect(title).toBe('Sign in to halugraph');
-    const t = shareTags({ publicUrl: P, ogImageUrl: OG, page: 'signin' });
-    expect(t).toContain(`<meta property="og:title" content="${title}">`);
-    expect(t).toContain(`<meta name="twitter:title" content="${title}">`);
+    expect(repoFile('src', 'dashboard', 'SignInPage.tsx')).toContain("  title: BRAND.text('signIn.h1'),");
+    expect(shareTags({ publicUrl: P, ogImageUrl: OG, page: 'signin' })).toContain(`property="og:title" content="${BRAND.text('signIn.h1')}"`);
   });
 
   it('the theme colours come from THEME_COLORS', () => {

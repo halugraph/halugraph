@@ -16,6 +16,7 @@
 import { useState } from 'react';
 import { Box, Button, Divider, FormControlLabel, FormHelperText, Stack, Switch, TextField, Typography } from '@mui/material';
 import type { CloudArtistRequest, CloudPublishInfo } from '../shared/cloudApi';
+import { BRAND } from '../ui/brand';
 import { FEATURED_TEXT, artistNameProblem, homepageProblem, normalizeArtistName, normalizeHomepage } from '../shared/featured';
 import { ConfirmDialog, DialogError, Section } from './components';
 import { useDashEnv } from './env';
@@ -66,7 +67,7 @@ export function ArtistCard({
 
   const name = edits.name ?? artist.artistName ?? '';
   const homepage = edits.homepage ?? artist.homepage ?? '';
-  const nameProblem = name.trim() === '' ? null : artistNameProblem(name);
+  const nameProblem = name.trim() === '' ? null : artistNameProblem(name, BRAND.names === null ? [] : [BRAND.name]);
   const homepageProblemText = homepage.trim() === '' ? null : homepageProblem(homepage);
   const fallback = artist.artistName === undefined ? artist.shownName : ((githubName !== undefined ? normalizeArtistName(githubName) : null) ?? login);
   const body: CloudArtistRequest = {};

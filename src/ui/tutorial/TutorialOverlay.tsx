@@ -83,7 +83,7 @@ export function dimColor(theme: Theme): string {
 }
 
 /** The brand gradient bar on top of the tutorial cards. */
-const brandBar = 'linear-gradient(90deg, #3794ff, #8a7cf0 55%, #c586c0)';
+const brandBar = ({ palette: { hlg: { art } } }: Theme) => `linear-gradient(90deg, ${art.a}, ${art.b} 55%, ${art.c})`;
 
 const dimZ = (t: Theme) => t.zIndex.modal - 50;
 const cardZ = (t: Theme) => t.zIndex.modal - 40;
@@ -332,7 +332,7 @@ function TutorialCard(props: CardProps) {
         outline: 'none',
         transition: motion ? 'left 260ms cubic-bezier(.2,.8,.2,1), top 260ms cubic-bezier(.2,.8,.2,1)' : 'none',
         '&:focus-visible': { boxShadow: `0 0 0 2px ${t.palette.primary.main}` },
-        '&::before': { content: '""', display: 'block', height: 3, background: brandBar },
+        '&::before': { content: '""', display: 'block', height: 3, background: brandBar(t) },
       })}
     >
       <Box key={step.id} sx={{ px: 2, pt: 1.5, pb: 1.5, animation: motion ? `${pop} 220ms ease-out` : 'none' }}>
@@ -687,7 +687,7 @@ export function Invitation({ inChat = false }: { /** An item of the conversation
           borderRadius: 2,
           boxShadow: inChat ? 'none' : t.palette.mode === 'dark' ? '0 12px 36px rgba(0,0,0,0.55)' : '0 12px 36px rgba(15,23,42,0.18)',
           animation: motion ? `${pop} 320ms cubic-bezier(.2,.8,.2,1)` : 'none',
-          '&::before': { content: '""', display: 'block', height: 3, background: brandBar },
+          '&::before': { content: '""', display: 'block', height: 3, background: brandBar(t) },
         })}
       >
         <Box sx={{ display: 'flex', gap: 1.5, px: 2, pt: 1.5 }}>

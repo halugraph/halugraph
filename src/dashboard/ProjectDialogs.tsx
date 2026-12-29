@@ -68,6 +68,7 @@ import { errorText, useToast } from './toast';
 import { followZipUpload, type ZipUploadPhase } from './uploadZip';
 import { usePhone } from './phone/context';
 import { Dialog } from './phone/Dialog';
+import { say } from '../ui/brand';
 
 /** Why `slug` cannot be a new project name, or null. */
 export function newSlugProblem(slug: string, taken: readonly string[]): string | null {
@@ -80,7 +81,7 @@ export function newSlugProblem(slug: string, taken: readonly string[]): string |
 const mono = { fontFamily: "'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace" } as const;
 
 /** What **Empty project** says under its title (the built-in choice: `halugraph init`). */
-export const EMPTY_PROJECT_TEXT = "A fresh project with halugraph's starter files.";
+export const EMPTY_PROJECT_TEXT = say("A fresh project with halugraph's starter files.");
 /** Under the Template choice while a template is chosen (spec §13.8: a clone without a remote). */
 export const TEMPLATE_COPY_TEXT = "Your copy keeps the template's history and has no remote: the first Push asks where to send it.";
 const DESCRIPTION_HELP = 'What the app should become — the agent reads it.';
@@ -91,7 +92,7 @@ export const UPLOAD_CHOICE = ':upload';
 /** *(M7, zip)* The trust sentence: the last of Upload a .zip's description, and shown under the list while it is chosen. */
 export const UPLOAD_TRUST_TEXT = 'Its scripts and agent settings run when you or your agent use it: upload only a .zip you trust.';
 /** *(M7, zip)* What **Upload a .zip** says under its title. */
-export const UPLOAD_ZIP_TEXT = `A halugraph project as a .zip — one you saved with Download .zip, or any .zip with a .hlg file at its top. Its history comes along when the .zip holds the .git folder. ${UPLOAD_TRUST_TEXT}`;
+export const UPLOAD_ZIP_TEXT = say`A halugraph project as a .zip — one you saved with Download .zip, or any .zip with a .hlg file at its top. Its history comes along when the .zip holds the .git folder. ${UPLOAD_TRUST_TEXT}`;
 /** *(M7, zip)* The Title's and the Description's help while Upload a .zip is chosen. */
 export const ZIP_KEEP_HELP = "Leave it empty to keep the .zip's.";
 /** *(M7, zip)* Under the progress while the bytes are not sent yet: Hide waits (leaving the page fails the upload). */
@@ -698,7 +699,7 @@ function TrashDialogOpen({ project, publish, onClose, onTrashed }: Omit<TrashPro
  * While the site has a publish domain (`me.publish`), `PUBLISH_INSTEAD_TEXT` follows it.
  */
 export const PREVIEW_LINK_TEXT =
-  "Only you can open this link — in a browser where you are signed in to halugraph (on a phone, sign in there first). It shows the project's builds while the project is running.";
+  say("Only you can open this link — in a browser where you are signed in to halugraph (on a phone, sign in there first). It shows the project's builds while the project is running.");
 /** *(spec §13.7 Dashboard and documentation)* Added to `PREVIEW_LINK_TEXT` only while the site has a publish domain. */
 export const PUBLISH_INSTEAD_TEXT = 'To show an app to other people, publish it.';
 /** What rotating does (spec §13.7): the old address stops at once, open tabs included; a running project restarts. */
@@ -789,7 +790,7 @@ export const SITE_TEXT = {
   tooMany: (n: number, max: number) => `You have published ${n} projects (the most is ${max}) — unpublish one first.`,
   offline: 'This site is not served right now.',
   running: 'A publish of this project is running — the Projects card shows its progress.',
-  restarted: 'halugraph restarted during the publish — publish again.',
+  restarted: say('halugraph restarted during the publish — publish again.'),
   published: (compile: string, url: string) => (compile ? `Published build ${compile} at ${url}.` : `Published at ${url}.`),
   unpublish: (url: string) => `${url} stops working at once. Your project and its builds are not changed.`,
   unpublishOffline: 'Its published copy is deleted. Your project and its builds are not changed.',

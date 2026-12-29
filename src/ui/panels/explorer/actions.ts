@@ -11,6 +11,7 @@ import { useStore, type DocState, type GraphState, type Store } from '../../stat
 import { notify, showDialog } from '../../state/ui';
 import { workbench } from '../../state/workbench';
 import { checkName, parentPath, uniqueChildName } from './tree';
+import { say } from '../../brand';
 
 export type EntityKind = 'graph' | 'node';
 
@@ -30,7 +31,7 @@ export function isBuiltinType(name: string): boolean {
 
 /** Why a doc cannot be renamed / moved / deleted, or null when it can. */
 export function lockedReason(kind: EntityKind, name: string): string | null {
-  return kind === 'node' && isBuiltinType(name) ? `“${name}” is built into halugraph — it can’t be renamed, moved or deleted.` : null;
+  return kind === 'node' && isBuiltinType(name) ? say`“${name}” is built into halugraph — it can’t be renamed, moved or deleted.` : null;
 }
 
 /** Names of the live docs of a kind (pending deletes are hidden). */

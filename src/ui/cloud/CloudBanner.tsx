@@ -9,9 +9,10 @@ import { dashboardHref, useHosted } from './hosted';
 import { restartWorkspace } from './restart';
 import { useCloudSession } from './session';
 import { usageNotice, useCloudMe } from './usage';
+import { say } from '../brand';
 
 /** The outdated-workspace offer (spec §13.6 item 3). */
-export const OUTDATED_TEXT = 'halugraph was updated — Restart workspace';
+export const OUTDATED_TEXT = say('halugraph was updated — Restart workspace');
 
 export function CloudBanner() {
   const hosted = useHosted();

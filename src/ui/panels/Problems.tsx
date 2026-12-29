@@ -56,6 +56,7 @@ import {
 } from './problems/model';
 import { showCompile } from './compiles/focus';
 import { GroupRow, ProblemRow } from './problems/rows';
+import { say } from '../brand';
 
 /** name → project-relative file (value may be undefined for docs not saved yet). */
 function fileMap(docs: Record<string, { file?: string }>): Record<string, string | undefined> {
@@ -490,7 +491,7 @@ export function Problems() {
               No problems — nice patching!
             </Typography>
             <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.25 }}>
-              halugraph checks your graphs as you patch; the agent's findings show up here too.
+              {say('halugraph checks your graphs as you patch; the agent\'s findings show up here too.')}
             </Typography>
           </Box>
         </Box>

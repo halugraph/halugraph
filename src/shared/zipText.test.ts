@@ -19,6 +19,7 @@ import {
   zipTextParts,
   zipWarningsText,
   zipWarningText,
+  sayZip,
 } from './zipText';
 
 const spec = readFileSync(join(__dirname, '..', '..', 'docs', 'spec.md'), 'utf8');
@@ -390,4 +391,11 @@ describe('zipText: the download (spec §13.15 Download .zip)', () => {
       hint: 'Without history it fits.',
     });
   });
+});
+
+it('(brands, spec §13.18) sayZip changes our words and never a path', () => {
+  const say = (t: string) => t.replace(/halugraph/g, 'Sample Studio');
+  const text = zipRefusalText({ code: 'zip-invalid', rule: 'name-dots', path: '../halugraph/x' } as never, {}).message;
+  expect(sayZip(say, text)).toBe(`the .zip holds a path Sample Studio does not unpack: ${zipSpan('../halugraph/x')} (it leaves its folder)`);
+  expect(sayZip((t) => t, text)).toBe(text);
 });

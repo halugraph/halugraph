@@ -203,7 +203,7 @@ export function createBrief(deps: BriefDeps): Brief {
       const notice = notifications.find((n) => n.id === id && n.source === 'agent');
       if (notice) return { api: BRIEF_API, item: { kind: 'reply', ...noticeReply(notice, BRIEF_LIMITS.itemText) } };
       const dialog = dialogs.find((d) => d.id === id && d.source === 'agent');
-      if (!dialog) throw new StoreError(404, `unknown reply or question ${JSON.stringify(id.slice(0, 80))}`, 'The ids come from GET /api/brief; halugraph forgets old ones.', 'unknown-item');
+      if (!dialog) throw new StoreError(404, `unknown reply or question ${JSON.stringify(id.slice(0, 80))}`, 'The ids come from GET /api/brief; old ones are forgotten.', 'unknown-item');
       if (isReply(dialog)) return { api: BRIEF_API, item: { kind: 'reply', ...dialogReply(dialog, BRIEF_LIMITS.itemText) } };
       return { api: BRIEF_API, item: { kind: 'question', state: dialog.state, ...question(dialog, BRIEF_LIMITS.itemText) } };
     },

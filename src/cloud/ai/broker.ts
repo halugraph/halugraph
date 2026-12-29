@@ -116,6 +116,8 @@ import {
 import { aiMaxOutputTokens, buildAiRequest, buildCountTokensRequest, inputBound, scanAiRequest, type AiRewriteOptions, type ScanResult } from './scan';
 import { callGemini, classifyGoogleError, GeminiCallError, upstreamOriginProblem, type GeminiMethod } from './upstream';
 import { openAiUsage, type AiReservation, type AiUsageStore } from './usage';
+import { siteBrand } from '../siteBrand';
+import { siteRefusalText } from '../../shared/siteNames';
 
 const MIB = 1024 * 1024;
 
@@ -510,6 +512,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   if (problem) throw new Error(`createAiBroker: ${problem}`);
   const { config, clock, log } = o;
   const ai: AiConfig | null = siteAi(config);
+  const { names } = siteBrand(config);
   const model = ai?.model ?? AI_DEFAULT_MODEL;
   const maxRequestBytes = ai?.maxRequestBytes ?? 50 * MIB;
   const t: AiBrokerTimeouts = { ...TIMEOUTS, ...(o.timeouts ?? {}) };
@@ -643,12 +646,15 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   // Answers
   // -----------------------------------------------------------------------------------------------------------
 
+  /** *(brands, spec §13.18)* The answer's text; what Google says about a request (`upstream-invalid`) is not ours to change. */
+  const inSiteWords = (a: Answer): string => siteRefusalText(a.code === 'upstream-invalid' && a.message !== undefined ? null : names, a.code, a.message);
+
   function sendError(res: http.ServerResponse, a: Answer): void {
     if (res.headersSent || res.destroyed) {
       res.destroy();
       return;
     }
-    const body = aiErrorBody(a.code, a.message, a.status !== AI_REFUSALS[a.code].http ? a.status : undefined);
+    const body = aiErrorBody(a.code, inSiteWords(a), a.status !== AI_REFUSALS[a.code].http ? a.status : undefined);
     const headers: http.OutgoingHttpHeaders = { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), ...BASE_HEADERS };
     if (a.retryAfter !== undefined) headers['retry-after'] = String(a.retryAfter);
     if (a.allow) headers.allow = a.allow;
@@ -658,7 +664,7 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
   }
   /** Answer a refusal; `recorded` is the user's `lastError` text when it is not the answer's (Google's own). */
   function refuse(ctx: Ctx, a: Answer, recorded?: string): void {
-    const text = (recorded !== undefined && cleanAiText(recorded)) || (a.message !== undefined && cleanAiText(a.message)) || AI_REFUSALS[a.code].text;
+    const text = (recorded !== undefined && cleanAiText(recorded)) || inSiteWords(a);
     recordRefusal(ctx, a, text);
     sendError(ctx.res, a);
   }
@@ -1301,11 +1307,11 @@ export async function createAiBroker(o: AiBrokerOptions): Promise<AiBroker> {
     const u = usage ? usage.userToday(userId) : { usedMicroUsd: 0, reservedMicroUsd: 0, requests: 0 };
     const a: UserAnswer = { usedMicroUsd: u.usedMicroUsd, reservedMicroUsd: u.reservedMicroUsd, requests: u.requests };
     const s = state();
-    if (!s.on || !ai || !usage) a.problem = { code: 'off', text: AI_OFF_TEXT };
+    if (!s.on || !ai || !usage) a.problem = { code: 'off', text: siteRefusalText(names, 'off', AI_OFF_TEXT) };
     else {
       const min = minReserveMicroUsd(s.price, ai.maxOutputTokens);
-      if (u.usedMicroUsd + min > budget) a.problem = { code: 'budget-user', text: AI_BUDGET_USER_TEXT };
-      else if (usage.totalToday().usedMicroUsd + min > ai.totalBudgetMicroUsd) a.problem = { code: 'budget-total', text: AI_BUDGET_TOTAL_TEXT };
+      if (u.usedMicroUsd + min > budget) a.problem = { code: 'budget-user', text: siteRefusalText(names, 'budget-user', AI_BUDGET_USER_TEXT) };
+      else if (usage.totalToday().usedMicroUsd + min > ai.totalBudgetMicroUsd) a.problem = { code: 'budget-total', text: siteRefusalText(names, 'budget-total', AI_BUDGET_TOTAL_TEXT) };
     }
     const e = lastErrors.get(userId);
     if (e && clock.now() - e.at <= LAST_ERROR_MS) a.lastError = { code: e.code, text: e.text, at: iso(e.at) };

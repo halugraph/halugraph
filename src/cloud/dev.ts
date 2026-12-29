@@ -4,7 +4,7 @@
  * two fake users: alice (admin) and bob. Never a real GitHub, no Docker, no root, no isolation.
  *
  *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]
- *                       [--downloads-dir <dir>] [--signup] [--fake-agents]
+ *                       [--downloads-dir <dir>] [--signup] [--brand <dir>] [--fake-agents]
  *
  * `--signup` *(spec §13.3 Sign-up with a CD-Key)*, only with `--auth password`: the sign-up is open (`/_/signup`), and the banner
  * prints three CD-Keys, made at every start as a batch `friends-<n>`; a new account has the default 5 GB.
@@ -40,6 +40,10 @@
  * the sources there is no default. A test-key set is trusted through `HALUGRAPH_UPDATE_KEYS` (dev runs with
  * `insecure_dev`), so `install.sh` can be tried against it (`HALUGRAPH_DOWNLOAD_URL=http://hlg.localhost:<port>`).
  *
+ * `--brand <dir>` *(brands, spec §13.18)*: the site wears a brand pack, to try one before it is deployed, e.g. the sample
+ * `src/cloud/testing/samplePack`. It is read once at the start; what is wrong with it stands in the terminal, and one that cannot be
+ * used stops the start. (`halugraph-cloud brand check <dir>` looks at a pack without starting anything.)
+ *
  * `--data-dir <dir>` keeps the state; the folder stays with the `--auth` of its first use (`<dir>/dev-auth`, written
  * once the gateway started; a folder from before it is told by its profiles' ids): GitHub's alice is not the
  * password alice, and a profile of one kind holding the login refuses the other (`cloud-login-rebound`, which dev has
@@ -59,6 +63,7 @@ import fsp from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 import { isPasswordUserId } from './auth/passwords';
 import { addBatch, hashCdKey, newCdKey, nextBatchId, updateSignup } from './auth/signupStore';
+import { readBrandPack } from './brandPack';
 import { publishConfig, signupConfig } from './config';
 import type { CloudConfig } from './contracts';
 import type { HarnessTemplate } from './testing/harness';
@@ -232,7 +237,7 @@ export interface DevDeps {
 }
 
 export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
-                           [--og-dir <dir>] [--downloads-dir <dir>] [--signup] [--fake-agents]
+                           [--og-dir <dir>] [--downloads-dir <dir>] [--signup] [--brand <dir>] [--fake-agents]
 
 Cloud mode on this machine for trying it out: a gateway with the process backend on
 http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
@@ -250,6 +255,8 @@ sign-in) — development only (no isolation).
                     folder (npm run package; default: none); a test-key set needs its public key in
                     HALUGRAPH_UPDATE_KEYS
   --signup          with --auth password: open the sign-up page and print three CD-Keys for it
+  --brand <dir>     the name and look of a brand pack (spec §13.18), e.g. src/cloud/testing/samplePack;
+                    after a change to the pack, start again
   --fake-agents     workspaces find only the fake claude / codex / opencode of e2e/fake-agents, for
                     npm run assistant:try -- <url> --talk (from a source checkout)
   -h, --help        this text`;
@@ -260,7 +267,7 @@ export function fakeAgentsEnv(root: string, path: string | undefined): Record<st
   return { HALUGRAPH_AGENT_PATH: dir, PATH: [dir, ...(path ? [path] : [])].join(delimiter), HLG_FAKE_NODE: process.execPath, HLG_FAKE_TALKS: '1' };
 }
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null; signup: boolean; fakeAgents: boolean };
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null; signup: boolean; brandDir: string | null; fakeAgents: boolean };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
@@ -270,6 +277,7 @@ function parseArgs(argv: readonly string[]): Parsed | string {
   let ogDir: string | null = null;
   let downloadsDir: string | null = null;
   let signup = false;
+  let brandDir: string | null = null;
   let fakeAgents = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -294,6 +302,10 @@ function parseArgs(argv: readonly string[]): Parsed | string {
       const v = argv[++i];
       if (v === undefined || v === '') return '--downloads-dir wants a folder';
       downloadsDir = resolve(v);
+    } else if (a === '--brand') {
+      const v = argv[++i];
+      if (v === undefined || v === '') return '--brand wants a folder with a brand.yaml';
+      brandDir = resolve(v);
     } else if (a === '--preview-same-site') previewSameSite = true;
     else if (a === '--signup') signup = true;
     else if (a === '--fake-agents') fakeAgents = true;
@@ -301,7 +313,7 @@ function parseArgs(argv: readonly string[]): Parsed | string {
     else return `unexpected argument ${a}`;
   }
   if (signup && auth !== 'password') return '--signup needs --auth password (with GitHub there is no sign-up)';
-  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir, signup, fakeAgents };
+  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir, signup, brandDir, fakeAgents };
 }
 
 function waitForSignal(): Promise<void> {
@@ -358,6 +370,16 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     err(`halugraph-cloud dev: ${keyProblem}`);
     return 1;
   }
+  let brandName: string | null = null;
+  if (parsed.brandDir !== null) {
+    const r = await readBrandPack(parsed.brandDir);
+    if (!r.ok) {
+      err(`halugraph-cloud dev: ${r.problem}`);
+      return 1;
+    }
+    brandName = r.pack.brand.name;
+    for (const p of r.pack.problems) err(`halugraph-cloud dev: brand: ${p.key} ${p.message}`);
+  }
   // a data folder stays with the --auth of its first use: the other kind's alice and bob could not sign in there
   const dataDirAuth = deps.dataDirAuth ?? fileDataDirAuth();
   if (parsed.dataDir !== null) {
@@ -398,6 +420,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     config.previewPort = parsed.port;
   }
   if (parsed.dataDir !== null) config.dataDir = parsed.dataDir;
+  if (parsed.brandDir !== null) config.brandDir = parsed.brandDir;
   // (assistants, spec §13.19) `local`: npm run assistant:try
   config.assistants = { clients: ['claude', 'chatgpt', 'local'], extra: [] };
   if (parsed.signup) config.signup = signupConfig();
@@ -486,6 +509,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   out(`  Featured: http://${DEV_PUBLISH_DOMAIN}:${port}/ — the Featured page, once alice pins a published work on the admin page`);
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   out('  AI:       halugraph AI with the fake Gemini (it answers "this is the fake Gemini — no model was asked") — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI');
+  if (parsed.brandDir !== null) out(`  Brand:    ${brandName}, from ${parsed.brandDir} (start again after a change)`);
   out(`  MCP:      ${base}/_/mcp — try it: npm run assistant:try -- ${base}${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);
   if (parsed.fakeAgents) out(`  Agents:   only the fake ones of e2e/fake-agents — a whole conversation: npm run assistant:try -- ${base} --talk${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);
   if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);

@@ -17,6 +17,7 @@ import { useStore } from '../state/store';
 import { notify, showDialog, updateToast } from '../state/ui';
 import { cloudApi, operationOf, type CloudClient } from './client';
 import { refuseAfterSessionEnd, sessionEnded, setWorkspaceRestarting } from './session';
+import { say } from '../brand';
 
 export const RESTART_TITLE = 'Restart workspace';
 /** Between two polls of the operation (ms). */
@@ -41,8 +42,8 @@ export interface RestartDeps {
 
 /** The dialog's first line per reason. */
 const RESTART_LEAD: Record<NonNullable<RestartDeps['reason']>, string> = {
-  update: 'halugraph was updated. Restarting your workspace starts it again with the new version.',
-  'halugraph-ai': 'Restarting your workspace gives this project halugraph AI.',
+  update: say('halugraph was updated. Restarting your workspace starts it again with the new version.'),
+  'halugraph-ai': say('Restarting your workspace gives this project halugraph AI.'),
   offer: 'Restarting your workspace gives this project the AI agents this site offers now.',
 };
 
@@ -92,7 +93,7 @@ export async function restartWorkspace(deps: RestartDeps = {}): Promise<void> {
   let id: string;
   try {
     const op = operationOf(await client.restartWorkspace());
-    if (!op) throw new Error('unexpected answer from halugraph');
+    if (!op) throw new Error(say('unexpected answer from halugraph'));
     id = op.id;
   } catch (e) {
     fail(e);
@@ -124,7 +125,7 @@ export async function restartWorkspace(deps: RestartDeps = {}): Promise<void> {
         return;
       }
       if (++errors >= MAX_POLL_ERRORS) {
-        fail(withHint('halugraph did not answer while the workspace restarted.', 'Reload the page.'));
+        fail(withHint(say('halugraph did not answer while the workspace restarted.'), 'Reload the page.'));
         return;
       }
       continue;

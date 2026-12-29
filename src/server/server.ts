@@ -108,6 +108,7 @@ import { attachTerminalWebSocket, type TerminalAccess, type TerminalRoutePlugin,
 import { TerminalManager } from './terminal/sessions';
 import { createTerminalToken } from './terminal/token';
 import { attachWebSocket, type WsHub } from './ws';
+import { siteNames } from './siteWords';
 
 export const DEFAULT_PORT = 4747;
 export const DEFAULT_HOST = '127.0.0.1';
@@ -935,7 +936,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     await removeInstance(root).catch(() => undefined);
     throw err;
   }
-  bridge.log({ source: 'server', text: `halugraph ${HALUGRAPH_VERSION} started at ${url} (previews on ${previewBaseUrl})` });
+  bridge.log({ source: 'server', text: `${siteNames()?.name ?? `halugraph ${HALUGRAPH_VERSION}`} started at ${url} (previews on ${previewBaseUrl})` });
 
   let resolveClosed!: () => void;
   const closed = new Promise<void>((r) => (resolveClosed = r));

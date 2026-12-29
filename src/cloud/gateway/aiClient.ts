@@ -56,6 +56,8 @@ import {
 } from '../ai/protocol';
 import { LOGIN_RE } from '../../shared/cloudNames';
 import type { AclDecision, AclSource, AiClient, AiConfig, AiStartOptions, AuditLog, Clock, CloudConfig, UserProfile, UserStore, WorkspaceManager } from '../contracts';
+import { siteBrand } from '../siteBrand';
+import { siteRefusalText } from '../../shared/siteNames';
 
 /** One control line → the broker's answer line (without its line end). */
 export type AiTransport = (line: string) => Promise<string>;
@@ -185,6 +187,7 @@ function short(s: string): string {
 export function createAiClient(o: AiClientOptions): AiClient {
   const { config, users, acl, workspaces, audit, clock, log } = o;
   const ai = siteAi(config);
+  const { names, say } = siteBrand(config);
   const t: AiClientTiming = { ...AI_CLIENT_TIMING, ...o.timing };
   let closed = false;
 
@@ -348,7 +351,7 @@ export function createAiClient(o: AiClientOptions): AiClient {
     const base = { model: ai.model, budgetMicroUsd: budget, resetsAt: new Date(nextUtcMidnight(now)).toISOString() };
     const info = call('user', { verb: 'user', userId: user.id, budgetMicroUsd: budget }, t.userTimeoutMs).then(
       (a): CloudAiInfo => ({ ...base, usedMicroUsd: a.usedMicroUsd, ...(a.problem ? { problem: a.problem } : {}), ...(a.lastError ? { lastError: a.lastError } : {}) }),
-      (): CloudAiInfo => ({ model: base.model, usedMicroUsd: 0, budgetMicroUsd: budget, resetsAt: base.resetsAt, problem: { code: 'off', text: AI_OFF_TEXT } }),
+      (): CloudAiInfo => ({ model: base.model, usedMicroUsd: 0, budgetMicroUsd: budget, resetsAt: base.resetsAt, problem: { code: 'off', text: siteRefusalText(names, 'off', AI_OFF_TEXT) } }),
     );
     userCache.set(key, { at: now, info });
     return info;
@@ -377,7 +380,7 @@ export function createAiClient(o: AiClientOptions): AiClient {
       return {
         service: 'unreachable',
         on: false,
-        reason: o.kind === 'none' ? AI_NO_BROKER_TEXT : AI_UNREACHABLE_REASON,
+        reason: say(o.kind === 'none' ? AI_NO_BROKER_TEXT : AI_UNREACHABLE_REASON),
         model: ai.model,
         day: utcDay(clock.now()),
         usedMicroUsd: 0,

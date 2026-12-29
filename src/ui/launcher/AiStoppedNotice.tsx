@@ -14,7 +14,8 @@
  *   remembers `own`); the notice then says "Compile again once your own AI is connected" until hidden. Either of them
  *   in the panel takes the toast away too (its bell entry keeps no actions: they would act on a closed terminal).
  *
- * *(brands, spec §13.18)* **Use your own AI** is only there when the site's list of AIs has `opencode`.
+ * *(brands, spec §13.18)* **Use your own AI** is only there when the site's list of AIs has `opencode`; with `claude` or `codex` but
+ * not `opencode` the button is **Choose another AI** (it opens the launcher), and with the site's own AI alone there is none.
  *
  * Hosted pages only: a local page has no `me`, and no terminal runs with halugraph AI there.
  */
@@ -25,7 +26,7 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import { alpha } from '@mui/material/styles';
 import { create } from 'zustand';
 import type { CloudAiInfo } from '../../shared/cloudApi';
-import type { AgentOffer } from '../../shared/offeredAgents';
+import { ownAiOffered, type AgentOffer } from '../../shared/offeredAgents';
 import { useCloudMe } from '../cloud/usage';
 import { runCommand } from '../commands/registry';
 import { activeCompiles } from '../state/selectors';
@@ -33,6 +34,7 @@ import { useStore } from '../state/store';
 import { notify, updateToast, useUi, type ToastAction } from '../state/ui';
 import { closeTerminal } from '../terminal/terminals';
 import { AI_STOPPED_TITLE, AI_SWITCHED_TEXT, aiStoppedOf, saveAiChoice, type AiStopped, type AiStoppedDismissed } from './model';
+import { showConnect } from './connect';
 import { offerNow, openAgentTerminal, startAgent, useOffer } from './state';
 
 interface AiStoppedState {
@@ -54,6 +56,8 @@ const CANCEL_COMPILE = 'Cancel compile';
 const USE_OWN_AI = 'Use your own AI';
 /** *(brands)* **Use your own AI** starts OpenCode with the user's own model: only where the site offers that. */
 const ownListed = (shown: AgentOffer) => shown === null || shown.includes('opencode');
+const CHOOSE_OTHER = 'Choose another AI';
+const otherListed = (shown: AgentOffer) => !ownListed(shown) && ownAiOffered(shown);
 
 /** The notice to show now (null: none), from the gateway's `me.ai`, the server's terminals and what was dismissed. */
 export function useAiStoppedNotice(): AiStopped | null {
@@ -108,6 +112,7 @@ function toastActions(stopped: AiStopped): ToastAction[] {
     { label: OPEN_TERMINAL, run: () => openAgentTerminal(stopped.terminalId) },
     ...(compiling ? [{ label: CANCEL_COMPILE, run: cancelCompile }] : []),
     ...(ownListed(offerNow().shown) ? [{ label: USE_OWN_AI, run: () => void switchToOwnAi(stopped) }] : []),
+    ...(otherListed(offerNow().shown) ? [{ label: CHOOSE_OTHER, run: showConnect }] : []),
   ];
 }
 
@@ -137,7 +142,8 @@ export function AiStoppedNotice() {
   const switched = useAiStopped((s) => s.switched);
   const ai = useCloudMe((s) => s.me?.ai);
   const compiling = useStore((s) => activeCompiles(s.server ?? null).length > 0);
-  const own = ownListed(useOffer().shown);
+  const offered = useOffer().shown;
+  const own = ownListed(offered);
   const shown = stopped ?? switched;
   if (!shown) return null;
   const after = !stopped && switched !== null;
@@ -183,6 +189,11 @@ export function AiStoppedNotice() {
           {!after && own && (
             <Button size="small" variant="contained" onClick={() => void switchToOwnAi(shown)}>
               {USE_OWN_AI}
+            </Button>
+          )}
+          {!after && otherListed(offered) && (
+            <Button size="small" variant="contained" onClick={showConnect}>
+              {CHOOSE_OTHER}
             </Button>
           )}
           {/* right-aligned, also when it wraps onto its own line in a narrow panel */}

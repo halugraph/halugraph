@@ -38,6 +38,9 @@ import { HOSTED_CODEX_LINE, hostedOf } from '../cloud/hosted';
 import { useCloudMe } from '../cloud/usage';
 import { formatUsd } from '../../shared/halugraphAi';
 import { byTour, canvasNodes, graphEditor, graphNodeElement, inspectorAction, libraryItem } from './targets';
+import { BRAND, BY_HAND, agentsText, mayName, say } from '../brand';
+import { OFFERED_AI_NAMES } from '../../shared/offeredAgents';
+import type { AgentCli } from '../../shared/types';
 
 export const AGENT_PROMPT = 'Read AGENTS.md and strictly follow it.';
 
@@ -77,13 +80,45 @@ function hostedOpenCodeSentence(): string {
   if (!ai) return 'OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.';
   const site = halugraphAiSite();
   return (
-    `OpenCode needs a model: choose **halugraph AI** in the Agent panel (no sign-in; Gemini paid for by ${site}, up to ${formatUsd(ai.budgetMicroUsd)} a day), ` +
-    'or sign in to your own with `opencode auth login` in a terminal tab. The first halugraph AI start is from the Agent panel.'
+    say`OpenCode needs a model: choose **halugraph AI** in the Agent panel (no sign-in; Gemini paid for by ${site}, up to ${formatUsd(ai.budgetMicroUsd)} a day), ` +
+    say('or sign in to your own with `opencode auth login` in a terminal tab. The first halugraph AI start is from the Agent panel.')
   );
 }
 
-function hostedRunLine(s: Pick<StoreView, 'server'>, lead: string): string {
-  return `${lead} (${formatKeybinding('Ctrl+Shift+`', IS_MAC)}):\n\n\`\`\`\n${startAgentCommand('posix', s.server?.project.root)}\n\`\`\``;
+function hostedRunLine(s: Pick<StoreView, 'server'>, lead: string, program?: string): string {
+  return `${lead} (${formatKeybinding('Ctrl+Shift+`', IS_MAC)}):\n\n\`\`\`\n${startAgentCommand('posix', s.server?.project.root, program)}\n\`\`\``;
+}
+
+/**
+ * *(brands, spec §13.18)* Step 10 on a site whose brand lists its AIs: it names only those, and what each of them asks for. A command to
+ * run by hand is there for the first one that runs with the user's own account.
+ */
+function listedAgentBody(s: Pick<StoreView, 'server'>): string {
+  const listed = agentsText()
+    .split(/(, | or )/)
+    .map((part, i) => (i % 2 === 0 ? `**${part}**` : part))
+    .join('');
+  const one = BRAND.agents?.length === 1;
+  const program: Record<AgentCli, string> = { claude: 'claude', codex: HOSTED_CODEX_LINE, opencode: 'opencode' };
+  const first = BY_HAND[0] as AgentCli | undefined;
+  const launcher = terminalsOf(s.server?.project).available;
+  const start = say`In the **Agent** panel, ${one ? 'press Start' : 'pick one and press Start'}: it opens in a terminal tab here, and halugraph tells it *${AGENT_PROMPT}*`;
+  const byHand = first && `${hostedRunLine(s, launcher ? 'Or run this in a terminal tab' : 'Run this in a terminal tab', program[first])}\n\nthen tell it${launcher ? ' the same.' : `: *${AGENT_PROMPT}*`}`;
+  const asking = BY_HAND.filter((a) => a !== 'opencode');
+  const names = asking.map((a) => OFFERED_AI_NAMES[a]).join(' and ');
+  const accounts = asking.map((a) => (a === 'claude' ? 'Claude' : 'ChatGPT')).join(' or ');
+  const trust = useLauncher.getState().agentFiles ? `${AGENT_FILES_TUTORIAL}.` : 'it is your project, so choose yes.';
+  const ai = useCloudMe.getState().me?.ai;
+  const paid = ai && `is Gemini, paid for by ${halugraphAiSite()}, up to ${formatUsd(ai.budgetMicroUsd)} a day for you.`;
+  return [
+    `The compiler is an AI coding agent — ${listed} — running in your workspace.`,
+    ...(launcher ? [start] : []),
+    ...(byHand ? [byHand] : []),
+    ...(names ? [`**The first time only**, ${names} ${asking.length === 1 ? 'asks' : 'ask'} you to log in to your ${accounts} account and whether you trust this folder — ${trust}`] : []),
+    ...(mayName('site') && paid ? [`${BRAND.aiName} needs no sign-in: it ${paid}`] : []),
+    ...(mayName('opencode') ? ['OpenCode asks nothing, but it needs a model: sign in with `opencode auth login` in a terminal tab first.'] : []),
+    'This step goes on by itself once the agent is connected — or press Next and connect it later.',
+  ].join('\n\n');
 }
 
 /** The shell the tutorial writes commands for: the server's OS family + the remembered Windows choice. */
@@ -196,11 +231,11 @@ const key = (binding: string) => `**${formatKeybinding(binding, IS_MAC)}**`;
 export const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'welcome',
-    title: 'Welcome to halugraph',
+    title: say('Welcome to halugraph'),
     placement: 'center',
     body:
-      'halugraph is a patcher for apps. You **wire nodes** together and **describe in plain words** what each one ' +
-      'should do — an AI agent (Claude Code) is the compiler that turns your patch into a real web app.\n\n' +
+      say('halugraph is a patcher for apps. You **wire nodes** together and **describe in plain words** what each one ') +
+      `should do — an AI agent (${BRAND.agents === null ? 'Claude Code' : agentsText()}) is the compiler that turns your patch into a real web app.\n\n` +
       "In about three minutes you'll patch a tiny click counter. It lives in a scratch graph called **tutorial**, " +
       'so your own graphs stay untouched.',
     onEnter: openTutorialGraph,
@@ -335,12 +370,13 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     target: 'agent',
     body: (s) => {
       // *(M7)* in the cloud: the launcher, or one POSIX line in a terminal tab (there is no terminal of your own)
+      if (isHosted(s) && BRAND.agents !== null) return listedAgentBody(s);
       if (isHosted(s)) {
         const launcher = terminalsOf(s.server?.project).available;
         return (
           `The compiler is an AI coding agent — ${AGENTS} — running in your workspace.\n\n` +
           (launcher
-            ? 'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ' +
+            ? say('In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ') +
               `*${AGENT_PROMPT}*\n\n${hostedRunLine(s, 'Or run this in a terminal tab')}\n\nthen tell it the same. ${HOSTED_CODEX_HINT}\n\n`
             : `${hostedRunLine(s, 'Run this in a terminal tab')}\n\nthen tell it: *${AGENT_PROMPT}* ${HOSTED_CODEX_HINT}\n\n`) +
           '**The first time only**, Claude Code and Codex ask you to log in to your Claude (or ChatGPT) account and whether you trust this folder — ' +
@@ -357,7 +393,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
       if (terminalsOf(s.server?.project).available) {
         return (
           `The compiler is an AI coding agent — ${AGENTS} — running in your project folder.\n\n` +
-          'In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ' +
+          say('In the **Agent** panel, pick one and press Start: it opens in a terminal tab here, and halugraph tells it ') +
           `*${AGENT_PROMPT}*\n\n` +
           '**The first time only**, Claude Code and Codex ask whether you trust this folder. It is your project, so choose yes in that tab ' +
           '(the Agent panel shows the exact words).\n\n' +

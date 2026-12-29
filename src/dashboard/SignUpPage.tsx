@@ -15,6 +15,7 @@ import { CD_KEY_INPUT_MAX, cdKeyProblem } from '../shared/cdKey';
 import { SIGNUP_ERROR_CODES, SIGNUP_PASSWORD_MIN, type SignUpField } from '../shared/cloudApi';
 import { signupLoginProblem } from '../shared/signupLogin';
 import { signupPasswordProblem } from '../shared/signupPassword';
+import { BRAND } from '../ui/brand';
 import { CloudApiError } from './api';
 import { formatKeyInput } from './cdKeyInput';
 import { Header, Logo, Page, thumbLink } from './components';
@@ -24,9 +25,10 @@ import { returnFromSearch, safeRedirect, SIGN_IN_PAGE_PATH, withReturn } from '.
 import { readSignupInfo } from './signupMeta';
 import { errorText } from './toast';
 
-/** The page's words (`docs/user/cloud.md` quotes them). `{host}` is the page's own, as the address bar shows it. */
+/** The page's words (`docs/user/cloud.md` quotes them). `host` is the page's own, as the address bar shows it; on a site with a
+ * brand the two sentences about who runs it have the brand's name for the site. */
 export const SIGN_UP_TEXT = {
-  title: 'Create your halugraph account',
+  title: BRAND.text('signUp.h1'),
   key: 'CD-Key',
   keyHelp: '25 characters, like BCDFG-HJKMN-…',
   login: 'Login name',
@@ -64,6 +66,8 @@ export function SignUpPage() {
   const info = useMemo(() => readSignupInfo(), []);
   const ret = useMemo(() => returnFromSearch(env.location.search), [env.location.search]);
   const host = env.location.host.toLowerCase();
+  /** In a sentence; the web address below the login is the page's own. */
+  const site = BRAND.site ?? host;
   const signInHref = withReturn(SIGN_IN_PAGE_PATH, ret);
 
   const [key, setKey] = useState('');
@@ -79,7 +83,7 @@ export function SignUpPage() {
   const caret = useRef<number | null>(null);
 
   useEffect(() => {
-    document.title = 'Sign up — halugraph';
+    document.title = BRAND.text('signUp.title');
   }, []);
   useLayoutEffect(() => {
     if (caret.current === null) return;
@@ -241,8 +245,8 @@ export function SignUpPage() {
         />
         <Stack spacing={1} sx={{ color: 'text.secondary', fontSize: 13, lineHeight: 1.5 }}>
           {info?.storageGb ? <Box>{SIGN_UP_TEXT.storage(info.storageGb)}</Box> : null}
-          <Box>{SIGN_UP_TEXT.noEmail(host)}</Box>
-          <Box>{SIGN_UP_TEXT.notice(host)}</Box>
+          <Box>{SIGN_UP_TEXT.noEmail(site)}</Box>
+          <Box>{SIGN_UP_TEXT.notice(site)}</Box>
         </Stack>
         <Button
           type="submit"

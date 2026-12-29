@@ -41,6 +41,7 @@ import { BlobBatchReader, LsTreeLinkReader, bytesToText, checkTreeLinks, type Tr
 import { PORTABLE_CONFIG, REDIRECTING_ENV } from './git';
 import { DISK_FULL_HINT } from './paths';
 import { listProcesses, pidAlive, signalAll, taskkillTree, treeMembers } from './terminal/killTree';
+import { say } from './siteWords';
 
 /** How long one push / pull may take (spec §13.8). */
 export const GIT_REMOTE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -120,7 +121,7 @@ export function checkRemoteUrl(input: string, platform: NodeJS.Platform = proces
   }
   if (/^[^@/\\\s]+@-/.test(url)) return refused('the host must not start with "-"');
   // (the URL itself is not repeated: it may carry a password)
-  return refused(`this is not a remote halugraph accepts. ${ACCEPTED}`);
+  return refused(say`this is not a remote halugraph accepts. ${ACCEPTED}`);
 }
 
 /** `%XX` escapes decoded the way git's url_decode does (an invalid escape stays as it is); never throws. */
@@ -392,7 +393,7 @@ function workspaceAuthHint(remote: string): string {
     `git could not sign in to ${remote}. Set up your git sign-in once in a terminal tab of this workspace (Ctrl+Shift+\`). ` +
     `HTTPS: run \`git config --global credential.helper store\`, then \`${pushLine}\` there and sign in with your user name and a personal access token (GitHub: Settings → Developer settings) as the password — git keeps it in ~/.git-credentials. ` +
     'SSH: run `ssh-keygen -t ed25519`, add `~/.ssh/id_ed25519.pub` to your account (GitHub: Settings → SSH and GPG keys), then `ssh -T git@github.com` once to accept its host key. ' +
-    'halugraph never asks for a password itself.'
+    say('halugraph never asks for a password itself.')
   );
 }
 
@@ -411,7 +412,7 @@ export function classifyGitFailure(stderr: string, remote = 'the remote', where:
     if (where === 'workspace') return { code: 'auth-failed', hint: workspaceAuthHint(remote) };
     return {
       code: 'auth-failed',
-      hint: `git could not sign in to ${remote}. HTTPS: set up a credential manager (Git Credential Manager, or \`gh auth setup-git\` for GitHub) or push once from a terminal, which stores your login. SSH: add your SSH key to the ssh-agent and to your account. halugraph never asks for a password itself.`,
+      hint: say`git could not sign in to ${remote}. HTTPS: set up a credential manager (Git Credential Manager, or \`gh auth setup-git\` for GitHub) or push once from a terminal, which stores your login. SSH: add your SSH key to the ssh-agent and to your account. halugraph never asks for a password itself.`,
     };
   }
   if (/repository not found|does not appear to be a git repository|not found/i.test(stderr)) {

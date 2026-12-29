@@ -43,7 +43,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { alpha } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import Check from '@mui/icons-material/Check';
 import DesktopWindowsOutlined from '@mui/icons-material/DesktopWindowsOutlined';
 import FitScreenOutlined from '@mui/icons-material/FitScreenOutlined';
@@ -72,6 +72,7 @@ import { latestBuildStamp, latestServedCompile, progressPercent, succeededCompil
 import { HOSTED_FRAME_TEXT, useHostedFrame, type HostedFrameState } from './preview/hostedFrame';
 import { canShowPreview, DEVICE_IDS, DEVICES, fitScale, previewTarget, type DeviceId, type Size } from './preview/model';
 import { usePreviewUi } from './preview/previewState';
+import { say } from '../brand';
 
 /** Permissions the generated apps may ask for (spec §7.5). No sandbox locally: the app is the user's own. */
 export const PREVIEW_ALLOW = 'autoplay; microphone; camera; midi; fullscreen; clipboard-read; clipboard-write';
@@ -96,7 +97,7 @@ const PREVIEW_TOGGLE_TIP = { on: 'Turn the preview off (the app stops running he
  * The Copy button's tooltip: locally a phone opens the URL as it is; *(M7)* hosted, only after signing in there
  * (docs/user/cloud.md quotes it: src/ui/panels/docs/cloud.test.ts).
  */
-export const COPY_TIP = { local: 'Copy the testing URL (open it on your phone too)', hosted: 'Copy the testing URL (on your phone, sign in to halugraph there first)' } as const;
+export const COPY_TIP = { local: 'Copy the testing URL (open it on your phone too)', hosted: say('Copy the testing URL (on your phone, sign in to halugraph there first)') } as const;
 /** The off placeholder's picture with its gap, and the room around the placeholder (padding 2 × 16, spacer ≥ 8). */
 const OFF_ART_HEIGHT = 76 + 12;
 const OFF_CHROME_HEIGHT = 16 * 2 + 8;
@@ -203,6 +204,7 @@ function BuildingBanner({ rec, overlay }: { rec: CompileRecord; overlay: boolean
 }
 
 function EmptyState({ building, agentConnected }: { building: CompileRecord | null; agentConnected: boolean }) {
+  const { art } = useTheme().palette.hlg;
   const phone = useView((s) => s.form === 'phone');
   const launching = useLauncher((s) => s.pending !== null);
   return (
@@ -215,9 +217,9 @@ function EmptyState({ building, agentConnected }: { building: CompileRecord | nu
           <circle cx="9" cy="8" r="2" fill="currentColor" />
           <circle cx="16" cy="8" r="2" fill="currentColor" />
           <circle cx="23" cy="8" r="2" fill="currentColor" />
-          <rect x="14" y="26" width="32" height="18" rx="3" stroke="#3794ff" strokeWidth="1.5" />
-          <rect x="66" y="44" width="32" height="18" rx="3" stroke="#c586c0" strokeWidth="1.5" />
-          <path d="M46 35 C 58 35, 54 53, 66 53" stroke="#8a7cf0" strokeWidth="1.5" strokeLinecap="round" />
+          <rect x="14" y="26" width="32" height="18" rx="3" stroke={art.a} strokeWidth="1.5" />
+          <rect x="66" y="44" width="32" height="18" rx="3" stroke={art.c} strokeWidth="1.5" />
+          <path d="M46 35 C 58 35, 54 53, 66 53" stroke={art.b} strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </Box>
       <Box sx={{ textAlign: 'center', maxWidth: 340 }}>
@@ -332,6 +334,7 @@ function PreviewOff({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const area = useElementSize(areaRef);
   const body = useElementSize(bodyRef);
+  const { art } = useTheme().palette.hlg;
   const compact = area.height > 0 && area.height < OFF_CHROME_HEIGHT + OFF_ART_HEIGHT + body.height;
   return (
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -348,7 +351,7 @@ function PreviewOff({
                 <circle cx="23" cy="8" r="2" fill="currentColor" />
                 <path d="M38 45 C 46 34, 66 34, 74 45 C 66 56, 46 56, 38 45 Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
                 <circle cx="56" cy="45" r="5" stroke="currentColor" strokeWidth="1.5" />
-                <path d="M42 31 L70 59" stroke="#8a7cf0" strokeWidth="1.5" strokeLinecap="round" />
+                <path d="M42 31 L70 59" stroke={art.b} strokeWidth="1.5" strokeLinecap="round" />
               </svg>
             </Box>
           )}
@@ -574,7 +577,7 @@ export function PreviewPanel({ reloadPage = () => window.location.reload() }: Pr
           flex: 1,
           minHeight: 0,
           overflow: 'hidden',
-          bgcolor: size && !off ? (t.palette.mode === 'dark' ? '#141414' : '#ececec') : t.palette.hlg.editor,
+          bgcolor: size && !off ? t.palette.hlg.well : t.palette.hlg.editor,
           backgroundImage: size && !off ? `radial-gradient(${alpha(t.palette.text.primary, 0.09)} 1px, transparent 1px)` : 'none',
           backgroundSize: '14px 14px',
         })}
@@ -686,7 +689,7 @@ export function PreviewPanel({ reloadPage = () => window.location.reload() }: Pr
                       py: 0.5,
                       borderRadius: 1,
                       fontSize: 12,
-                      color: '#fff',
+                      color: t.palette.hlg.onSuccess,
                       bgcolor: t.palette.success.main,
                       boxShadow: '0 4px 16px rgba(0,0,0,0.3)',
                     })}

@@ -10357,7 +10357,7 @@ graph; no request left the server's origin; the Agent panel shows the example co
 `--stdout` writes exactly one PNG; the CLI stops its own server and
 Chromium and removes its temp world.
 
-**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>] [--signup] [--fake-agents]`** starts the fake GitHub and a
+**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>] [--signup] [--brand <dir>] [--fake-agents]`** starts the fake GitHub and a
 `process` gateway on `hlg.localhost` (the port is also the preview port; a given data folder is kept; previews on
 `<id>.hlgpv.localhost`, or with `--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio) with two fake users, alice
 (1001, admin) and bob (1002), and the fake App installations alice/synth-sketches, alice/drum-machine and
@@ -10367,7 +10367,8 @@ page shows a picture (from the sources there is none by default, §13.14). With
 `--auth password` it signs in with passwords instead (alice / `alice-demo`, bob / `bob-demo`, printed at the
 start; no fake GitHub; the banner suggests `git init --bare ~/hlg-demo.git` for Push), and Push goes to a bare
 repository on the machine the user names (§13.8 password mode). `--signup` (only with `--auth password`) opens the sign-up
-and prints three new CD-Keys at each start (§13.3 Sign-up with a CD-Key; `e2e/cloud/cloud-signup.spec.ts`). In both modes New project → Start from offers
+and prints three new CD-Keys at each start (§13.3 Sign-up with a CD-Key; `e2e/cloud/cloud-signup.spec.ts`). `--brand <dir>` puts a brand
+pack on the site (§13.18), read once at the start: what is wrong with it goes to stderr, and one that cannot be used starts nothing (exit 1). In both modes New project → Start from offers
 **haluworld**, a sample project the harness serves over anonymous, read-only smart HTTP on loopback
 (`DEV_TEMPLATES`; the banner's `Template:` line; the harness's `startCloudHarness({templates})`, e2e's
 `startCloud({templates})`) — the real one on GitHub is configured on ornio. A data folder first used with the other
@@ -14812,7 +14813,7 @@ through OpenCode's own tools (OpenCode 1.18.34 never sends them: Gemini sees tex
 admin buttons (such as resetting a budget); egress filtering of the broker's unit by address; a mention on the landing
 page.
 
-### 13.18 Brands *(M7, brands — the server's pages and `agents` implemented; the look of the dashboard and the editor follows)*
+### 13.18 Brands *(M7, brands — implemented)*
 
 A deployment may carry its own name and look: `brand: <absolute folder>` in `cloud.yaml` names a **brand pack**, a folder of data
 files. Without the key the site is halugraph, **byte for byte** as before brands existed: `brandBaseline.json` holds the
@@ -14825,7 +14826,7 @@ SHA-256 of about 370 pages, icons, header sets and refusals taken from the code 
 |---|---|
 | `brand.yaml` | required; at most 64 KiB; one mapping, unique keys, no alias, anchor or tag |
 | `landing.css` | at most 32 KiB; put after the landing page's own style |
-| `font.woff2` | at most 300 KiB, a WOFF2 file; used by the landing page only, and only with `font: {family}` |
+| `font.woff2` | at most 300 KiB, a WOFF2 file; for the landing page, the dashboard and the editor, only with `font: {family}` |
 | `logo.svg` | at most 200 KiB; in place of the wordmark |
 | `icon.svg`, `favicon.ico`, `apple-touch-icon.png` | at most 100 KiB each, the PNG 180 × 180; all three or none. None: an icon of the name's first letter in the accent colour (`gateway/brandIcon.ts`) |
 | `editor.png`, `editor@2x.png` | the picture of the landing page and of link previews, by §13.14's rules. None: no picture — the release's own shows halugraph and is never used |
@@ -14848,9 +14849,9 @@ resolved once). With `backend: docker` the folder and its files must belong to r
 | `font` | `{family}`: 1 to 40 letters, digits, spaces or hyphens |
 | `badge` | `{text, href, note}` beside the wordmark; `href` and `note` may be null |
 | `links` | `home: {label, href}`, `privacy`, `terms` |
-| `attribution` | "Runs on halugraph <version>" in the footer (default true) |
+| `attribution` | "Runs on halugraph <version>" in the footer, and in the dashboard and the editor where they name their version (default true) |
 | `downloads` | offer halugraph's desktop packages (default false) |
-| `reserved` | at most 200 names nobody may take, as the whole login or a part of it at sign-up (§13.3), or as words of an artist's name (§13.16); beside `signup.reserved_logins` |
+| `reserved` | at most 200 names nobody may take (an artist's name may not hold the brand's `name` either way), as the whole login or a part of it at sign-up (§13.3), or as words of an artist's name (§13.16); beside `signup.reserved_logins` |
 | `texts` | the texts below, flat keys |
 | `agents` | the AIs the site offers, in its order: a list of `site`, `claude`, `codex`, `opencode` (at most 8 entries, none twice); absent: all, as without a brand. See **The AIs a brand offers** |
 
@@ -14923,7 +14924,7 @@ buttons**, and it only takes away. It is not a lock: a user can run any program 
   neither bring an AI back nor offer one it would refuse. What the page lists beyond the project server's list gets a line, "Codex: restart your workspace to get
   it", with **Restart workspace** (the status bar's menu says it too, and so does a one-click start with nothing left to start); `site` only while the account
   may have it. The launcher has one row per program in that order (OpenCode's stands for both `site` and
-  `opencode`; "Model for OpenCode" shows the listed ones), then Manual instructions while a program with the user's own account is listed. Selected is
+  `opencode`; "Model for OpenCode" is there when both are listed), then Manual instructions while a program with the user's own account is listed. Selected is
   what this browser remembers while it is still offered, else the first entry that can start now, else the first. `site` is not shown to an
   account the gateway said has no budget; while the gateway does not answer its row stays, cannot start, and says so with **Try again**. When nothing is left one line says "halugraph AI is not available to your account. Ask whoever runs <site>." With `site`
   alone OpenCode never starts with another model. One click starts the site's AI only after a first start from the card, where its note
@@ -14940,13 +14941,55 @@ the picture; how it works; the workspace; the notice, the links, the attribution
 how workspace muted` and, while there is a style sheet, on one empty `<div class="backdrop" aria-hidden="true">`. It is refused when it holds `</`, a backslash, `@import`, `@font-face`,
 `url(`, `src(`, `image-set(` or a control character other than a tab or line break, and it never reaches another page.
 
+**The dashboard, the admin page, sign-in, sign-up and the editor** are static files, the same for every site; the gateway puts the brand into their
+`index.html` (`gateway/brandHtml.ts`), once per build, and in none without a brand. Right after `<meta charset>`:
+
+* **the data block** `<script type="application/json" id="hlg-brand">` (`shared/pageBrand.ts` `PageBrand`): `name`, `site`, `aiName`, `wordmark`, `logo` (its address or
+  null), `look` (`modes`, `colors` with every colour of a mode, `shape`, `fontFamily`), `attribution`, `agents` (the offered AIs, null for all), and the four texts of sign-in and sign-up with their placeholders filled in. It only ever
+  gains fields: the build of an older release, kept for running workspaces, may read it. The page checks it again (`asPageBrand`); one it cannot read is as if there were none, with one line in the console;
+* **the start's style and one inline script** in place of the page's own theme script, the same text for every brand (its hash is in the CSP): the brand's background, and the look of
+  the editor's *Opening the project…*, from the first frame, before any other file has loaded; the brand's title and icons; the font preloaded. A build that
+  does not know the block starts in the brand's colours too.
+
+*Which mode:* what this browser chose (`halugraph.theme`), else on the dashboard's pages the system's, else the brand's first — of those the brand has. With one mode there is
+no switch and no command for it, and the stored choice stays as it is for another site on the same address.
+*What follows the brand* (`ui/brand.ts`, `ui/theme.ts`, `ui/brandTokens.ts`): names and sentences (a sentence of the page with halugraph's name in it goes through `say`; a user's own
+words never do), the page titles, icon and wordmark or logo in the top bars (a narrow bar shows the icon), every colour of the theme, the canvas, the minimap and the terminal's background and selection,
+the guide's links and listings, corners (a field of several lines at most 16 px, a card 24, a menu 12), and the font before the page's own. Text on `accent` is `onAccent`; on a state colour white or black, whichever reads better; under the pointer a button moves away from its text's colour, never towards it. A name that a bar has no room for ends in "…", and only the icon is left
+where there is hardly any.
+*What does not:* the colours of node types, sticky notes and the terminal's sixteen, code in the editor, and the marks of the AI programs.
+
 **Assets.** The font and the logo are served at `/_/brand/<first 16 hex of the SHA-256>/<file>`, from memory: `public, max-age=31536000, immutable`, `nosniff`,
 `Cross-Origin-Resource-Policy: same-origin`, `X-Robots-Tag` as private answers. SVGs are refused with a script, an `on…` attribute, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>` (each
 also with a namespace prefix), an entity or a reference outside the file, are shown only through `<img>`, and carry `Content-Security-Policy: default-src 'none'; sandbox`. The landing page's CSP gains `font-src 'self'`
 only when the pack has a font. The brand's icons take the usual addresses, on the publish domain's apex too.
 
-**Not yet branded:** the name of the site's AI and the fixed names of agents in the texts of the editor (the tutorial, the connect card), the dashboard and admin page, the headings inside the sign-in and sign-up pages, the editor, and what a workspace's own processes
-say; `halugraph-cloud dev` takes no pack. **A rollback** to a release from before brands: remove `brand:` first (it is an unknown key there).
+**The names in what is said.** Every sentence a user of the site can meet says the brand's `name`, `site` and `ai_name`. An address, and what a page says about where a password is asked for, has the real host. Only sentences from the source are
+changed; a path, a message, a file or another program's text never is. `shared/siteNames.ts` holds the rules (`SiteNames`: `name`, `site`, `aiName`, and `ownAi`, whether
+the site offers an AI with the user's own account; and `colors`, the brand's for the pages a project server draws), `say` in `ui/brand.ts`, `server/siteWords.ts` and `siteBrand(config)` applies them.
+
+* **The way to a workspace:** the gateway sends the names with each request to a supervisor, `x-halugraph-site-names` (JSON, ASCII; a supervisor of an older
+  release ignores it), and only with a brand. The supervisor checks them again (`parseSiteNames`; broken = none), uses them in what the AI's forwarder says and as the
+  provider's name in `opencode.json`, and puts them into `ProjectServerSpec.names`. `colors` (`page`, `fg`, `strong`, `muted`, `code`, `line`, `link` of each mode) are for the pages the project server draws itself:
+  the list of builds, no build yet, not found. The project server says its refusals, hints, notices and first line in the chat with them. A running
+  project server keeps the names it started with.
+* **The refusals of the site's AI** (§13.17 Errors) name `ai_name`, in the broker, the forwarder and the gateway. "You can still use your own AI" is left out
+  where `ownAi` is false. A name must not make OpenCode repeat a refusal ("Studio 500"): such a text says "This AI". What Google answered is passed on as it is.
+* **The agent** is told in `hello`, `halugraph-client hello` and the MCP instructions which names the user knows, and that commands, tools and files keep theirs.
+* **AIs in texts:** with `agents`, texts that name Claude Code, Codex and OpenCode name the site's (the tutorial, the connect card, the dashboard's cards; the page's block has the list as
+  `agents`, null for all). Where the site's AI is the only one, there is no connect card and no "your own AI". Where `site` is listed without `opencode`, the launcher's row and its
+  terminal carry `ai_name`, and the card says once "runs in OpenCode".
+* **The documentation** is one guide for all (`ui/panels/docs/siteGuide.ts`): its prose and drawings say the site's names and list its AIs, its anchors stay. What would then be untrue is replaced
+  (`siteGuideEdits.ts`): every site with a brand is hosted, so the guide does not say that it runs on the reader's computer, needs an installation or offers downloads; and what there is to
+  choose, press, sign in to and answer is that of the site's list. The domains of previews and published works are said in general (`<preview domain>`, `<publish domain>`). A line above each
+  page says that the site runs on halugraph, what keeps that name, which AIs are offered, and that sections about others do not apply.
+* **What keeps the name halugraph:** the attribution and the line above the guide; the program's name in commands, file names, folders, headers, environment variables, MCP tool names and
+  the client in a project; the guide's sections about halugraph on one's own computer (`OWN_COMPUTER`); the files of a new project (`AGENTS.md`, `process/`, `tools/`), which are the
+  same everywhere; the subjects of its own commits in git (`halugraph: save`; History shows them with the brand's name) and the branch *Push as a new branch* makes there (`halugraph/<yyyymmdd-hhmm>`, §13.8; shown as it is called); logs, the audit log and what `halugraph-cloud` prints for the operator; the licence.
+* **The leak tests** hold the reviewed lists of these exceptions, each with its reason: `server/siteWords.test.ts` (every string of the servers), `ui/brandWords.test.ts` (every
+  string of the pages, names of agents too), `ui/siteLeaks.test.tsx` (guide, tutorial, cards and notes for six lists of AIs), `e2e/cloud/cloud-brand-leaks.spec.ts` (a whole site, three lists, laptop and phone).
+
+**To try a pack:** `npm run dev:cloud -- --auth password --brand <folder>` (§13.11). **A rollback** to a release from before brands: remove `brand:` first (it is an unknown key there).
 `release.sh` does not switch, forward or back, to a release whose own doctor fails `brand`: its gateway would not start (forward it asks only while `cloud.yaml` has
 `brand:`).
 

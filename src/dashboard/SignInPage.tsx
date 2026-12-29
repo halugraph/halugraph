@@ -19,6 +19,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Alert, Box, Button, CircularProgress, Link, Paper, Stack, TextField, Typography } from '@mui/material';
 import { SIGNUP_LINK } from '../shared/cloudApi';
+import { BRAND, say } from '../ui/brand';
 import { CloudApiError } from './api';
 import { Header, Logo, Page, thumbLink } from './components';
 import { useDashEnv } from './env';
@@ -29,7 +30,7 @@ import { errorText } from './toast';
 
 /** The page's words (`docs/user/cloud.md` quotes the title and the 401). */
 export const SIGN_IN_TEXT = {
-  title: 'Sign in to halugraph',
+  title: BRAND.text('signIn.h1'),
   intro: 'Use the login and password you were given.',
   /** *(spec §13.3 Sign-up with a CD-Key)* Instead of `intro` while the sign-up is open. */
   introSignUp: 'Use your login and password.',
@@ -39,7 +40,7 @@ export const SIGN_IN_TEXT = {
    * *(spec §13.13 Logins, phishing)* Published sites live on another domain; this names the only host that asks for the
    * password — the page's own (lower case, as the address bar shows it).
    */
-  onlyHere: (host: string) => `halugraph asks for your password only on ${host}.`,
+  onlyHere: (host: string) => say`halugraph asks for your password only on ${host}.`,
 } as const;
 
 export function SignInPage() {
@@ -55,7 +56,7 @@ export function SignInPage() {
   const ready = login.trim() !== '' && password !== '';
 
   useEffect(() => {
-    document.title = 'Sign in — halugraph';
+    document.title = BRAND.text('signIn.title');
   }, []);
 
   const submit = async (e: FormEvent) => {

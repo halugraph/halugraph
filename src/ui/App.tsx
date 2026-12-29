@@ -11,6 +11,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CssBaseline, GlobalStyles, LinearProgress } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
+import { BRAND, say } from './brand';
 import { AttachmentsHost } from './attachments/AttachmentsHost';
 import { CloudBanner } from './cloud/CloudBanner';
 import { useHosted, useHostedPage } from './cloud/hosted';
@@ -60,7 +61,7 @@ function LazyZipDownload() {
 /** Browser tab title: "● project — halugraph" (dot = unsaved changes). */
 export function documentTitle(projectName: string, dirty: boolean): string {
   const name = projectName.trim();
-  return `${dirty ? '● ' : ''}${name ? `${name} — halugraph` : 'halugraph'}`;
+  return `${dirty ? '● ' : ''}${name ? `${name} — ${BRAND.name}` : BRAND.name}`;
 }
 
 function useDocumentTitle() {
@@ -73,7 +74,7 @@ function useDocumentTitle() {
 
 /** *(M7)* What to do when the project cannot be loaded: start halugraph again (local) or reload (cloud). */
 export function loadErrorAdvice(hosted: boolean): string {
-  return hosted ? 'Lost the connection to your workspace — reload the page.' : 'Is halugraph still running?';
+  return hosted ? 'Lost the connection to your workspace — reload the page.' : say('Is halugraph still running?');
 }
 
 /** Loading indicator / "server unreachable" banner above the workbench. */

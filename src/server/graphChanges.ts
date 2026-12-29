@@ -16,6 +16,7 @@ import type { GraphChange, GraphEditChange } from '../shared/types';
 import { hasYamlComments, parseGraphYaml, serializeGraphYaml } from '../shared/yaml';
 import { DEFAULT_EDIT_SUMMARY } from './graphEditLog';
 import { StoreError } from './paths';
+import { say } from './siteWords';
 
 /** Changes listed. */
 export const MAX_GRAPH_CHANGES = 100;
@@ -133,7 +134,7 @@ export class GraphChanges {
       throw new StoreError(400, `"ids" must be a list of 1 to ${MAX_GRAPH_CHANGES} change ids`, 'They are in "graphChanges" of GET /api/state.');
     }
     const wanted = new Set(ids as string[]);
-    for (const id of wanted) if (!this.byId(id)) throw new StoreError(404, 'this change is not known any more', 'halugraph remembers the newest changes until it restarts. Older versions are in the history.');
+    for (const id of wanted) if (!this.byId(id)) throw new StoreError(404, 'this change is not known any more', say('halugraph remembers the newest changes until it restarts. Older versions are in the history.'));
     const undone = this.undone();
     return [...this.records].reverse().flatMap((r) => {
       if (!wanted.has(r.change.id)) return [];

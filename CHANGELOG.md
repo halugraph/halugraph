@@ -83,8 +83,16 @@
 - **A deployment can have its own name and look** (asked for on 2026-12-29: "add per deployment white label support, with
   halugraph.com becoming one such whitelabel"). Spec §13.18 (new), §13.1, §13.9, DEPLOY.md, the runbook. `brand:` in `cloud.yaml` names a folder with the name, the
   site's name, the name of the site's AI, colours, texts, links, and optionally a style sheet, font, logo, icons and picture. The landing page,
-  the sign-in page's title, link previews, the Featured page, icons and every message of the gateway follow it. The dashboard and the editor
-  come next. Without `brand:` not a byte changes, which a test compares with digests taken before.
+  sign-in and sign-up, the dashboard, the admin page, the editor, link previews, the Featured page, icons and every message of the gateway follow it. Without `brand:` not a byte changes, which a test compares with digests taken before.
+- **The brand in the dashboard and the editor**, on a desktop and on a phone, dark and light, from the first frame: name, logo or wordmark, icon, the name of
+  the site's AI ("halugraph AI should be renamable via whielabel settings too"), colours, corners and font. A brand with one mode has no theme switch. A long name (up to 40
+  characters) ends in "…" or gives way to the icon, so no button leaves the window; text on a button or a message keeps its contrast under the pointer. New: `src/shared/pageBrand.ts`, `src/cloud/gateway/brandHtml.ts`, `src/ui/brandTokens.ts`.
+- **Every sentence says the brand's names**: what a project's server and the AI broker answer, the first line in the chat, the tutorial, the connect card, the
+  launcher, the documentation, the names of commits in History, and what the agent is told to call things. Texts that list Claude Code, Codex and OpenCode list the
+  site's AIs, and "your own AI" is not mentioned where there is none. Commands, file names and project files keep the name halugraph; the guide says so
+  above each page. The guide speaks of a hosted site: no installation, no downloads, nothing about "your computer" that is not so, and only the buttons and
+  questions of the site's AIs (`siteGuideEdits.ts`). The pages a project server draws itself (list of builds, no build yet) have the brand's colours too. Leak tests read a whole site with several lists of AIs. New: `src/shared/siteNames.ts`, `src/server/siteWords.ts`, `src/ui/panels/docs/siteGuide.ts`.
+- **`halugraph-cloud dev --brand <folder>`** shows a pack in the real pages on your own machine.
 - **`halugraph-cloud brand check <folder> [--strict] [--json]`** names what is wrong, missing or hard to read in a pack, and `doctor` has a
   `brand` row, which also sees a folder the gateway cannot enter. The gateway does not start with a pack it cannot use, and `release.sh` does not switch to a
   release that could not use it.

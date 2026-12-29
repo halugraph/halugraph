@@ -11,6 +11,8 @@ import { api, ApiRequestError } from '../../api/client';
 import { useStore, type AppStore } from '../../state/store';
 import { notify, showDialog, useUi } from '../../state/ui';
 import { useDialogHistory } from './dialogHistory';
+import { sayTail } from '../../../shared/siteNames';
+import { say } from '../../brand';
 
 export const STORAGE_TEXT = {
   question: 'Store this conversation with the project?',
@@ -36,7 +38,7 @@ export const STORAGE_TEXT = {
   notCommitted: 'Deleted. No commit in this copy holds it.',
   allNotCommitted: 'Deleted. No commit in this copy holds any of them.',
   inHistory:
-    "Deleted from the project's files; save to commit that. Earlier commits still contain it, and so does every copy that was pushed, shared or downloaded. halugraph does not rewrite history. If it was a password or key, change it.",
+    say("Deleted from the project's files; save to commit that. Earlier commits still contain it, and so does every copy that was pushed, shared or downloaded. halugraph does not rewrite history. If it was a password or key, change it."),
   notInFiles: "It is not in the project's files any more. No commit in this copy holds it.",
   notInFilesHistory: "It is not in the project's files now. Earlier commits or other branches may still contain it. If it was a password or key, change it.",
   noneInFiles: "There were no stored messages in the project's files. No commit in this copy holds any.",
@@ -59,7 +61,7 @@ async function load(fetchPage: () => Promise<ConversationResponse>): Promise<voi
     return;
   }
   if (mine !== generation || !Array.isArray(page?.entries)) return;
-  useStoredConversation.setState({ entries: page.entries, more: page.more === true });
+  useStoredConversation.setState({ entries: page.entries.map((e) => (e.cut ? { ...e, text: sayTail(say, e.text) } : e)), more: page.more === true });
 }
 
 /** Read the stored conversation whenever `store` calls for it. Returns an unsubscribe function. */

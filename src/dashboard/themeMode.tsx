@@ -1,11 +1,13 @@
 /**
  * Dark / light for the dashboard, with the project UI's theme (src/ui/theme.ts). The choice is stored under the
  * same key as the project UI's (`halugraph.theme`, one browser origin), so both look the same. Without a stored
- * choice the browser's preference decides. *(mobile first)* In the phone form (`phone/`) the same colours get the phone's sizes.
+ * choice the browser's preference decides. *(brands, spec §13.18)* A brand may have only one of the two. *(mobile first)* In the phone form (`phone/`) the same colours get the phone's sizes.
  */
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { CssBaseline, GlobalStyles } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
+import { startMode } from '../shared/pageBrand';
+import { BRAND } from '../ui/brand';
 import { createAppTheme } from '../ui/theme';
 import { PhoneProvider, usePhone } from './phone/context';
 import { HEADER_HEIGHT, NAV_HEIGHT, PHONE_PAGE, phoneTheme } from './phone/theme';
@@ -14,18 +16,19 @@ export type ThemeMode = 'dark' | 'light';
 export const THEME_STORAGE_KEY = 'halugraph.theme';
 
 export function readThemeMode(): ThemeMode {
+  let stored: string | null = null;
   try {
-    const v = localStorage.getItem(THEME_STORAGE_KEY);
-    if (v === 'light' || v === 'dark') return v;
+    stored = localStorage.getItem(THEME_STORAGE_KEY);
   } catch {
     // storage unavailable
   }
+  let system: ThemeMode = 'dark';
   try {
-    if (window.matchMedia?.('(prefers-color-scheme: light)').matches) return 'light';
+    if (window.matchMedia?.('(prefers-color-scheme: light)').matches) system = 'light';
   } catch {
     // no matchMedia
   }
-  return 'dark';
+  return startMode(BRAND.look?.modes ?? ['dark', 'light'], stored, system);
 }
 
 function storeThemeMode(mode: ThemeMode): void {

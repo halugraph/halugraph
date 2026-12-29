@@ -35,10 +35,11 @@ import DarkModeOutlined from '@mui/icons-material/DarkModeOutlined';
 import LightModeOutlined from '@mui/icons-material/LightModeOutlined';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import SaveOutlined from '@mui/icons-material/SaveOutlined';
+import { BRAND } from '../brand';
 import type { AgentPresence } from '../../shared/types';
 import { DIVIDER, MENUS, MENU_CHECKS, shownMenuItems, type MenuCheck } from '../commands/menus';
 import { commandKeys, formatKeybinding, isCommandEnabled, runCommand, useCommands, type Command } from '../commands/registry';
-import { Logo } from '../components/Logo';
+import { Lockup, LOCKUP_SHRINKS } from '../components/Logo';
 import { NotificationBell } from '../notifications/NotificationBell';
 import { PushButton } from '../git/PushButton';
 import { PublishButton } from '../cloud/PublishButton';
@@ -292,9 +293,8 @@ export function MenuBar() {
         userSelect: 'none',
       })}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, pl: 0.5, pr: 0.5 }}>
-        <Logo size={18} />
-        <Typography sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em' }}>halugraph</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, pl: 0.5, pr: 0.5, ...(BRAND.names === null ? {} : { ...LOCKUP_SHRINKS, minWidth: 26 }) }}>
+        <Lockup sx={{ fontWeight: 700, fontSize: 13.5, letterSpacing: '-0.01em' }} />
       </Box>
       <PhoneLayoutButton />
       {projectName && (
@@ -322,7 +322,7 @@ export function MenuBar() {
       <PublishButton />
       <CompileButton />
       <AgentChip />
-      <ThemeToggle />
+      {BRAND.twoModes && <ThemeToggle />}
       <NotificationBell />
     </Box>
   );

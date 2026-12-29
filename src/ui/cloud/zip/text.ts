@@ -11,6 +11,10 @@ import type { AgentFilesInfo } from '../../../shared/api';
 import type { CloudZipCheckResponse, CloudZipPartSize } from '../../../shared/cloudApi';
 import { escapeSitePath } from '../../../shared/sitePaths';
 import { AGENT_FILES_LIMITS, asAgentFilesInfo, ZIP_HISTORY_PROBLEMS, ZIP_SKIP_REASONS, type ZipHistoryProblem, type ZipSkipReason } from '../../../shared/zipRules';
+import { say } from '../../brand';
+
+/** What the API client says when an answer had no words of its own; the status follows. */
+const ANSWERED = say('halugraph answered ');
 
 export const ZIP_TEXT = {
   /** The File menu's command (`cloud.downloadZip`). */
@@ -38,15 +42,15 @@ export const ZIP_TEXT = {
   download: 'Download',
   tryAgain: 'Try again',
   /** The check answered something the dialog cannot read. */
-  badCheck: 'halugraph sent an unexpected answer about this project — try again.',
+  badCheck: say('halugraph sent an unexpected answer about this project — try again.'),
   /** The mint answered an address that is not a download link (never followed). */
-  badLink: 'halugraph sent an unexpected download address — try again.',
+  badLink: say('halugraph sent an unexpected download address — try again.'),
   /** A 504 from the gateway (the check takes at most 95 s). */
   timeout: 'Counting the files took too long — try again.',
   /** A 503 without the gateway's words. */
   starting503: 'Your workspace is starting — try again in a moment.',
   /** The command off a project page (should not happen: the command is hosted-only). */
-  noProject: 'This page is not a project of yours on halugraph.com.',
+  noProject: say('This page is not a project of yours on halugraph.com.'),
 } as const;
 
 /** The dashboard's title: "Download <slug> as .zip". */
@@ -66,7 +70,7 @@ export const ZIP_HISTORY_PROBLEM_TEXT: Readonly<Record<ZipHistoryProblem, string
   gitfile: "This project's history is stored outside its folder (a worktree or a submodule).",
   alternates: "This project's repository borrows objects from another repository.",
   outside: "This project's .git folder is a link.",
-  reftable: "This project's repository uses the reftable format, which halugraph cannot pack yet.",
+  reftable: say("This project's repository uses the reftable format, which halugraph cannot pack yet."),
   'git-metadata': "This project's git metadata (references, index and logs) is too large to download with its history.",
 };
 
@@ -156,7 +160,7 @@ export function zipAgentFilesParts(info: AgentFilesInfo): { lead: string; paths:
   const count = Math.max(info.count, info.changed.length);
   const { paths, more } = shownPaths(info.changed, count, AGENT_FILES_LIMITS.notePaths);
   return {
-    lead: `${groupDigits(count)} agent ${count === 1 ? 'file differs' : 'files differ'} from halugraph's own: `,
+    lead: say`${groupDigits(count)} agent ${count === 1 ? 'file differs' : 'files differ'} from halugraph's own: `,
     paths,
     more,
     tail: '. They decide what an agent may run without asking — on your computer too, once you trust the unpacked folder.',
@@ -198,14 +202,14 @@ export function zipFailure(e: unknown): ZipFailure {
   const withHint = (m: string): ZipFailure => (hint ? { message: m, hint } : { message: m });
   if (status === 504) return { message: ZIP_TEXT.timeout };
   if (status === 0 && message !== '') return withHint(asSentence(message));
-  if (message !== '' && !/^HTTP \d+$/.test(message) && !/^halugraph answered \d+$/.test(message)) return withHint(asSentence(message));
+  if (message !== '' && !/^HTTP \d+$/.test(message) && !(message.startsWith(ANSWERED) && /^\d+$/.test(message.slice(ANSWERED.length)))) return withHint(asSentence(message));
   if (status === 429) {
     const sec = typeof r.retryAfterSec === 'number' && r.retryAfterSec > 0 ? r.retryAfterSec : 60;
     const min = Math.max(1, Math.ceil(sec / 60));
     return { message: `Too many downloads — try again in ${min} ${min === 1 ? 'minute' : 'minutes'}.` };
   }
   if (status === 503) return withHint(ZIP_TEXT.starting503);
-  return withHint(status > 0 ? `The download could not be prepared (halugraph answered ${status}) — try again.` : 'The download could not be prepared — try again.');
+  return withHint(status > 0 ? say`The download could not be prepared (halugraph answered ${status}) — try again.` : 'The download could not be prepared — try again.');
 }
 
 /** A shape check of the check's answer (the gateway's, already checked there): known fields of the right types, or null. */

@@ -56,6 +56,9 @@ import { AI_BROKER_TEXTS, AI_INFLIGHT_BYTES, createAiBroker, type AiBroker, type
 import { aiSocketPath, parseControlAnswer, type AiSyncEntry, type ControlAnswers, type ControlVerb } from './protocol';
 import { openAiUsage, type AiUsageStore } from './usage';
 import { GOOGLE_GEMINI_ORIGIN } from './upstream';
+import type { Brand } from '../../shared/brand';
+import { readBrandPack } from '../brandPack';
+import { SAMPLE_PACK } from '../testing/samplePack';
 
 const LINUX = process.platform !== 'win32';
 const d = LINUX ? describe : describe.skip;
@@ -161,6 +164,8 @@ interface WorldOptions {
   ai: Partial<AiConfig> | null;
   /** *(brands)* The running brand's list of AIs. */
   agents?: AgentOffer;
+  /** The running brand (instead of `agents`). */
+  brand?: Brand;
   key: string | null | 'malformed';
   timeouts: Partial<AiBrokerTimeouts>;
   limits: Partial<AiBrokerLimits>;
@@ -185,7 +190,7 @@ async function world(o: Partial<WorldOptions> = {}): Promise<World> {
   let opts = o;
   const ai = (): AiConfig | null => (opts.ai === null ? null : { ...AI, ...(opts.ai ?? {}) });
   const make = async () => {
-    const base = testConfig({ backend: 'process', dataDir, ai: ai(), ...(opts.agents ? { brand: { ...HALUGRAPH, agents: opts.agents } } : {}) });
+    const base = testConfig({ backend: 'process', dataDir, ai: ai(), ...(opts.brand ? { brand: opts.brand } : opts.agents ? { brand: { ...HALUGRAPH, agents: opts.agents } } : {}) });
     const config = opts.docker ? { ...base, backend: 'docker' as const, docker: { ...base.docker, wsdSocket: path.join(dir, 'wsd', 'wsd.sock') } } : base;
     const usage = await openAiUsage({ dir: stateDir, clock, log, totalBudget: () => ai()?.totalBudgetMicroUsd ?? 0 });
     const broker = await createAiBroker({
@@ -1606,6 +1611,28 @@ d(`lastError: what stopped OpenCode ${OS_REASON}`, () => {
 // ---------------------------------------------------------------------------------------------------------------
 // 13. Control verbs (spec §13.1)
 // ---------------------------------------------------------------------------------------------------------------
+
+d(`(brands, spec §13.18) the refusals of a site with a brand ${OS_REASON}`, () => {
+  const sample = async (agents: Brand['agents']) => {
+    const r = await readBrandPack(SAMPLE_PACK);
+    if (!r.ok) throw new Error(r.problem);
+    return { ...r.pack.brand, agents };
+  };
+  it.each([
+    [['site', 'claude'], 'Sample AI is not available to your account. You can still use your own AI.', 'Your Sample AI budget for today is used up; it resets at 00:00 UTC. You can still use your own AI.'],
+    [['site'], 'Sample AI is not available to your account.', 'Your Sample AI budget for today is used up; it resets at 00:00 UTC.'],
+  ] as const)('%s: they name its AI, and an AI of one’s own only where there is one; so does /me', async (agents, refused, spent) => {
+    const w = await world({ brand: await sample([...agents]) });
+    await w.aiDir(ALICE);
+    await w.sync([entry(ALICE, 0)]);
+    expect((await promise(w.sock(ALICE), { headers: headersFor(ALICE), bytes: 10 })).json.error?.message).toBe(refused);
+    const model = await promise(w.sock(ALICE), { path: '/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse', headers: headersFor(ALICE), bytes: 10 });
+    expect(model.json.error?.message).toBe('Sample AI offers gemini-3.8-flash only.');
+    const origin = await promise(w.sock(ALICE), { headers: headersFor(ALICE, { origin: 'http://x.test' }), bytes: 10 });
+    expect(origin.json.error?.message).toBe('Sample AI does not answer browsers.');
+    expect((await w.ctl('user', { userId: ALICE.userId, budgetMicroUsd: 1 })).problem).toEqual({ code: 'budget-user', text: spent });
+  });
+});
 
 d(`control verbs (spec §13.1) ${OS_REASON}`, () => {
   it('hello: on, the model and the day; off with the reason', async () => {

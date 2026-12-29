@@ -30,6 +30,7 @@ import { StoreError } from '../paths';
 import { checkUpgrade, isTcpRequest, type SecurityOptions } from '../security';
 import type { TerminalClient, TerminalManager } from './sessions';
 import { tokenMatches } from './token';
+import { say } from '../siteWords';
 
 export const TERMINAL_WS_PREFIX = '/ws/terminal/';
 export const TERMINAL_WS_MAX_PAYLOAD = 1024 * 1024;
@@ -69,7 +70,7 @@ export function terminalGuard(access: TerminalAccess, opts: { requireAvailable: 
       return;
     }
     if (!tokenMatches(access.token, req.get(TERMINAL_TOKEN_HEADER))) {
-      res.status(403).json({ error: 'forbidden: missing or wrong terminal token', hint: `Terminals can only be used from the halugraph UI (it sends the ${TERMINAL_TOKEN_HEADER} header). The token changes with every server start — reload the page.` });
+      res.status(403).json({ error: 'forbidden: missing or wrong terminal token', hint: say`Terminals can only be used from the halugraph UI (it sends the ${TERMINAL_TOKEN_HEADER} header). The token changes with every server start — reload the page.` });
       return;
     }
     const availability = access.manager.availability;

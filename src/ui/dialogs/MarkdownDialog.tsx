@@ -9,6 +9,7 @@ import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogConten
 import ChatOutlined from '@mui/icons-material/ChatOutlined';
 import ScheduleIcon from '@mui/icons-material/Schedule';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
+import { BRAND } from '../brand';
 import type { DialogInputSpec, DialogKind } from '../../shared/types';
 import { Markdown } from '../components/Markdown';
 
@@ -109,7 +110,7 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
             data-testid="dialog-chip"
             data-kind={says ? 'say' : 'ask'}
             icon={says ? <ChatOutlined /> : <SmartToyOutlined />}
-            label={source === 'agent' ? (says ? 'Agent says' : 'Agent asks') : 'halugraph'}
+            label={source === 'agent' ? (says ? 'Agent says' : 'Agent asks') : BRAND.name}
             color="primary"
             variant="outlined"
           />

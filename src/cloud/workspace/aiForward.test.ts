@@ -14,6 +14,7 @@ import { aiErrorBody } from '../../shared/halugraphAi';
 import { makeRng } from '../../shared/testHelpers';
 import { removeTree } from '../../server/testSpawn';
 import { isLoopbackHost, startAiForwarder, type AiForwarder } from './aiForward';
+import type { SiteNames } from '../../shared/siteNames';
 
 const POSIX = process.platform !== 'win32';
 
@@ -141,6 +142,20 @@ describe.skipIf(!POSIX)('startAiForwarder (cloud mode is Linux-only, spec §13)'
     expect(sent.equals(up), 'seed 8: the bytes upstream').toBe(true);
     expect(got.length, 'seed 8').toBe(down.length);
     expect(got.equals(down), 'seed 8: the bytes downstream').toBe(true);
+  });
+
+  it('(brands, spec §13.18) its own refusal names the site’s AI as it is called now', async () => {
+    let names: SiteNames | null = null;
+    const f = await startAiForwarder({ host: '127.0.0.1', port: 0, socketPath: path.join(path.dirname(sockPath), 'none.sock'), names: () => names });
+    try {
+      expect((await post(f.port)).body).toBe(aiErrorBody('unreachable'));
+      names = { name: 'Sample Studio', site: 'studio.example.org', aiName: 'Sample AI', ownAi: false };
+      const { message } = JSON.parse((await post(f.port)).body).error;
+      expect(message).toMatch(/^Sample AI cannot be reached right now/);
+      expect(message).not.toMatch(/halugraph|your own AI/);
+    } finally {
+      await f.close();
+    }
   });
 
   it('never adds, removes or changes a byte of a request or of an answer (no header injected, no key)', async () => {
