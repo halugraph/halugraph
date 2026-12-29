@@ -885,7 +885,7 @@ describe('POST /api/agent/message: origin, the project facts, the 403 on the age
     ] as const) {
       await make();
       const ev = await say(h, 'make it pink and compile');
-      const ctx = { root: h.root, url: `http://127.0.0.1:${h.port}/`, files: {} };
+      const ctx = { root: h.root, url: `http://127.0.0.1:${h.port}/`, files: {}, tasks: true }; // *(background tasks)* the template's client has `task`
       expect(ev.instructions, label).toBe(messageInstructions({ text: 'make it pink and compile' }, ctx));
       expect(h.bridge.inDialect(ev, 'mcp').instructions, label).toBe(messageInstructions({ text: 'make it pink and compile' }, { ...ctx, dialect: 'mcp' }));
       for (const text of [ev.instructions, h.bridge.inDialect(ev, 'mcp').instructions]) {

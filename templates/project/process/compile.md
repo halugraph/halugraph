@@ -25,6 +25,15 @@ its tool — `compile start <id>` → `compile_start {"id": "<id>"}`, `error …
 `compile progress … && … log …` is two calls, in either order.
 Commands that pipe the client into `node` stay as written.
 
+**In the background.** The lead hands a compile to a background worker when it can (AGENTS.md §3). "You" is then the
+worker, and `task show <task id>` gives it the event's text and these changes: `task update <task id> "<update>"
+--progress P` replaces each `compile progress` + `log` pair; a question for the artist becomes `task update <task id>
+"<question>" --state blocked`, and you end; Step 4 asks nothing (split only if `agents/memory.md` already says *in
+parallel*); `compile start`, `status`, `events` and Step 13 are the lead's, so what the next compile should know goes
+into `plan.md`; Step 12's `notify` or `dialog` becomes a line of the `compile done` summary; `compile done` ends both the
+compile and the task. A call refused as cancelled: stop, your subagents too, leave the folders as they are and end your
+turn — no status, no `wait` (the rest of §5 is the lead's). Everything else, the review (Step 3) included, is the same.
+
 ---
 
 ## 1. Folder conventions

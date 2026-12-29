@@ -550,6 +550,77 @@ class CompileRequestTest(CommandTestCase):
         self.assertIn('request', out)
 
 
+class TaskCommandTest(CommandTestCase):
+    """(discussion first, spec §6.6) `task start | update | show` → /api/agent/tasks."""
+
+    TASK = {'id': 'task-3f9a1b2c', 'kind': 'worker', 'title': 'Compile main', 'state': 'running',
+            'compileId': '20261229-101500', 'startedAt': 'x', 'updatedAt': 'x'}
+
+    def test_start_sends_only_what_was_given(self):
+        _, req = self.call('task', 'start', 'Write', 'the', 'reverb')
+        self.assertRequest(req, 'POST', '/api/agent/tasks', {'title': 'Write the reverb'})
+        self.assertEqual(req.headers['x-halugraph-client'], 'agent')
+        _, req = self.call('task', 'start', 'Compile main', '--compile', '20261229-101500')
+        self.assertRequest(req, 'POST', '/api/agent/tasks', {'title': 'Compile main', 'compileId': '20261229-101500'})
+        for kind in ('worker', 'workflow'):
+            _, req = self.call('task', 'start', 'Rewrite ✨', '--kind', kind)
+            self.assertRequest(req, 'POST', '/api/agent/tasks', {'title': 'Rewrite ✨', 'kind': kind})
+
+    def test_start_usage_errors(self):
+        self.usage_error('task', 'start')
+        self.usage_error('task', 'start', ' ')
+        self.usage_error('task', 'start', 'x', '--kind', 'robot')
+        self.usage_error('task', 'start', 'x', '--compile', '')   # never silently a task without a compile
+        self.usage_error('task', 'start', 'x', '--compile', '  ')
+
+    def test_update(self):
+        _, req = self.call('task', 'update', 'task-3f9a1b2c', 'Wrote', 'the', 'voices')
+        self.assertRequest(req, 'POST', '/api/agent/tasks/task-3f9a1b2c', {'text': 'Wrote the voices'})
+        _, req = self.call('task', 'update', 'task-3f9a1b2c', 'Building', '--progress', '0.75')
+        self.assertEqual(req.json, {'text': 'Building', 'progress': 0.75})
+        for state in ('running', 'blocked', 'done', 'failed', 'cancelled'):
+            _, req = self.call('task', 'update', 'task-3f9a1b2c', 'x', '--state', state)
+            self.assertEqual(req.json, {'text': 'x', 'state': state})
+        _, req = self.call('task', 'update', 'a/b ü', 'x')  # an odd id stays one path segment
+        self.assertEqual(req.raw_path, '/api/agent/tasks/a%2Fb%20%C3%BC')
+
+    def test_update_usage_errors(self):
+        self.usage_error('task', 'update')
+        self.usage_error('task', 'update', 'task-1')
+        self.usage_error('task', 'update', 'task-1', ' ')
+        self.usage_error('task', 'update', ' ', 'text')
+        self.usage_error('task', 'update', 'task-1', 'x', '--progress', '2')
+        self.usage_error('task', 'update', 'task-1', 'x', '--state', 'paused')
+
+    def test_show_one_or_all(self):
+        answer = {'task': self.TASK, 'instructions': 'You are the background worker …'}
+        self.server.script('GET', '/api/agent/tasks/task-3f9a1b2c', Reply(body=answer))
+        out, req = self.call('task', 'show', 'task-3f9a1b2c')
+        self.assertRequest(req, 'GET', '/api/agent/tasks/task-3f9a1b2c')
+        self.assertEqual(out, answer)
+        self.server.script('GET', '/api/agent/tasks', Reply(body={'tasks': [self.TASK]}))
+        out, req = self.call('task', 'show')
+        self.assertRequest(req, 'GET', '/api/agent/tasks')
+        self.assertEqual(out, {'tasks': [self.TASK]})
+        self.usage_error('task', 'show', '')  # an empty id must not widen to the list
+
+    def test_needs_a_subcommand(self):
+        self.assertIn('task needs a subcommand: start | update | show', self.usage_error('task')['error'])
+        self.usage_error('task', 'cancel', 'task-1')  # cancelling is the user's, in the UI
+
+    def test_a_refusal_exits_2_with_the_servers_words(self):
+        body = {'error': 'task task-1 was cancelled', 'hint': 'Stop working on it now. A background worker ends its turn; the lead goes on with its loop.'}
+        self.server.script('POST', '/api/agent/tasks/task-1', Reply(409, body=body))
+        code, out, err = run_inproc(['--root', self.p.root, 'task', 'update', 'task-1', 'x'])
+        self.assertEqual((code, out), (2, ''))
+        self.assertEqual(parse_json(err), dict(body, status=409))
+
+    def test_no_task_command_blocks(self):
+        for argv in (['task', 'start', 'x'], ['task', 'update', 't', 'x'], ['task', 'show'], ['task', 'show', 't']):
+            args = hlg.build_parser(out=io.StringIO()).parse_args(argv)
+            self.assertEqual(hlg.plan(args).timeout, hlg.DEFAULT_TIMEOUT, argv)
+
+
 class ReadCommandsTest(CommandTestCase):
     def test_info_and_project_alias(self):
         for cmd in ('info', 'project'):

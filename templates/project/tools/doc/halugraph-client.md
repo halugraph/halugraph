@@ -159,7 +159,7 @@ Exit code 3:
 ## Commands
 
 Synopsis notation: `[x]` optional, `x…` repeatable, `A | B` alternatives. Free-text positionals
-(QUESTION, MESSAGE, TEXT) may be several words; they are joined with spaces. Quoting is still
+(QUESTION, MESSAGE, TEXT, TITLE) may be several words; they are joined with spaces. Quoting is still
 recommended. Every command also accepts `--root DIR`.
 
 The client prints the server's JSON response unchanged. `ask` and `ping` are the exceptions: they
@@ -183,6 +183,7 @@ exit code. An empty response body prints `{"ok": true}`.
 | [`errors list` / `errors clear`](#errors-list--errors-clear--list-or-clear-reported-problems) | GET/DELETE /api/diagnostics | list/clear your problems |
 | [`compile start/progress/done/list`](#compile-start--compile-progress--compile-done--compile-list--compile-lifecycle) | /api/compile/* | compile lifecycle |
 | [`compile request`](#compile-request--ask-halugraph-for-a-compile) | POST /api/compile/request | ask halugraph for a compile — only while the user's typed message asks for one |
+| [`task start` / `task update` / `task show`](#task-start--task-update--task-show--background-tasks) | /api/agent/tasks | background tasks: hand long work to a background agent, report on it, show it |
 | [`info` / `project`](#info--project--project-info) | GET /api/project | project info |
 | [`ping`](#ping--is-halugraph-reachable) | GET /api/project | reachability check; `--wait S` blocks until halugraph answers (exit 3 when `S` seconds pass) |
 | [`graphs` / `nodes`](#graphs--nodes--list-graphs-and-node-types) | GET /api/graphs, /api/nodes | lists |
@@ -752,6 +753,68 @@ handling a typed message, or working on a compile), `429` (a fifth request for o
 workspace whose disk is full) → tell the user what the `hint` says. Exit 3 (the connection dropped, or halugraph
 stopped) is handled as for every command: AGENTS.md §9.
 
+### `task start` / `task update` / `task show` — background tasks
+
+```
+tools/cmd/halugraph-client task start TITLE [--compile ID] [--kind worker|workflow]
+tools/cmd/halugraph-client task update ID TEXT [--progress P] [--state running|blocked|done|failed|cancelled]
+tools/cmd/halugraph-client task show [ID]
+```
+
+For an agent that can start another agent **in the background** (Claude Code can; Codex and OpenCode cannot: they do
+the work themselves). You, the agent in the wait loop, hand over a compile or any work over about two minutes and go
+back to `wait`, so the user can always reach you. A background worker does the work and reports on the task; its
+result or its question comes back to you as a [`task` event](#events-returned-by-wait). None of these commands blocks.
+
+* `task start TITLE`: `POST /api/agent/tasks {"title", "compileId"?, "kind"?}`. You run it. It prints the task and
+  `instructions`: the prompt for the background agent, and what you do next. With `--compile` it also starts that
+  compile (no `compile start` of your own); later `compile` events then wait until the task ends.
+* `task show ID`: `GET /api/agent/tasks/<ID>`. The worker runs it first: `instructions` are its whole brief.
+* `task update ID TEXT`: `POST /api/agent/tasks/<ID> {"text", "progress"?, "state"?}`. The worker's report, one plain
+  line per step. The user sees it on the task's card, or on the compile's.
+* `task show`: `GET /api/agent/tasks`. Every open task and the ones that ended last.
+
+| flag | meaning |
+|---|---|
+| `--compile ID` | (start) the compile this task builds; at most one open task has one |
+| `--kind K` | (start) `worker` (default) or `workflow` (several phases); a label for the user |
+| `--progress P` | (update) fraction `0..1`; kept when you leave it out |
+| `--state S` | (update) `running` (default); `blocked`: TEXT is a question for the lead, then the worker ends its turn; `done` or `failed`: TEXT is the result; `cancelled`: you close it without a result |
+
+A task **with a compile** ends with that compile: finish it with `compile done` (`--failed` when it cannot be built),
+never with `--state done`. Only the user cancels a task from outside, in the halugraph UI; the worker's next update is
+then refused.
+
+```bash
+tools/cmd/halugraph-client task start "Compile main" --compile 20260928-180000
+tools/cmd/halugraph-client task start "Write the reverb node"
+tools/cmd/halugraph-client task show task-3f9a1b2c
+tools/cmd/halugraph-client task update task-3f9a1b2c "Wrote the voices; the mixer next" --progress 0.4
+tools/cmd/halugraph-client task update task-3f9a1b2c "Should the reverb be mono or stereo?" --state blocked
+tools/cmd/halugraph-client task update task-3f9a1b2c "The reverb node is ready" --state done
+tools/cmd/halugraph-client task show
+```
+
+```json
+{
+  "task": {
+    "id": "task-3f9a1b2c",
+    "kind": "worker",
+    "title": "Compile main",
+    "state": "running",
+    "compileId": "20260928-180000",
+    "startedAt": "2026-09-28T18:00:03.000Z",
+    "updatedAt": "2026-09-28T18:00:03.000Z"
+  },
+  "instructions": "Task task-3f9a1b2c is open. Start one agent in the background now with this prompt: …"
+}
+```
+
+`task update` prints `{"task"}` without `instructions`; `task show` without an ID prints `{"tasks": […]}`.
+
+When it fails (exit 2, read the JSON on stderr): `404` → halugraph restarted and forgot its tasks (the `hint` says how
+to finish); `409` `task … was cancelled` → stop working (a background worker ends its turn, the lead goes on with its loop); any other `409` → do what the `hint` says.
+
 ### `info` / `project` — project info
 
 ```
@@ -1135,6 +1198,27 @@ cancelled. Then `wait` again.
 }
 ```
 
+#### `task`
+
+A background task you opened with
+[`task start`](#task-start--task-update--task-show--background-tasks) needs you. `state` is `blocked` (`text` is the
+question: decide, or `ask … --timeout 0`), `done` or `failed` (`text` is the result; for a compile, halugraph has
+already told the user), or `cancelled` (the user cancelled it: stop its agent). Then `wait` again. `compileId` is there
+when the task built a compile. When the user cancels a compile that a task builds, you get the `cancel` event instead.
+
+```json
+{
+  "id": "ev-10",
+  "type": "task",
+  "createdAt": "2026-09-28T18:15:20.000Z",
+  "instructions": "Task task-7be01d44 \"Write the reverb node\" needs a decision: Should the reverb be mono or stereo? …",
+  "taskId": "task-7be01d44",
+  "title": "Write the reverb node",
+  "state": "blocked",
+  "text": "Should the reverb be mono or stereo?"
+}
+```
+
 #### `timeout`
 
 Nothing happened within the wait time. Call `wait` again immediately.
@@ -1175,6 +1259,7 @@ loop:
         message  → do it → notify / dialog with the result
         answer   → continue the task that asked
         cancel   → stop that compile's work now
+        task     → a background task ended or asks something: follow the instructions
         timeout  → (nothing)
         shutdown → tell the user halugraph stopped; stop the loop
     (always follow event.instructions; they win over this sketch)
@@ -1187,7 +1272,7 @@ Good habits:
   really need a decision.
 * **Ask instead of guessing** when a graph is contradictory or an action is ambiguous. Report the
   specific spots with `error --graph --node --port` so the user can click to them.
-* **One event at a time.** Finish, or deliberately park, the current event before you call `wait`
+* **One event at a time.** Finish, deliberately park, or hand to a background task the current event before you call `wait`
   again, and always go back to `wait`: the user cannot reach you otherwise.
 * Clear your statuses (`status KEY --clear`) and withdraw obsolete questions (`dialog-cancel`).
 
@@ -1208,6 +1293,7 @@ Good habits:
 | exit 2, `request timed out` | The server did not answer within the wait time + 30 s. Retry; if it persists, ask the user whether halugraph hangs. |
 | exit 2, HTTP 400 on `compile done` | `agents/compiles/build/<ID>/index.html` is missing. Build with `--base ./` into that folder first, or report `--failed`. |
 | exit 2, HTTP 404 | Wrong graph/node/compile/dialog name or id. List them with `graphs`, `nodes`, `compile list`. |
+| exit 2, HTTP 404 on a task | halugraph forgets its tasks when it restarts. For a compile: go on and finish it with `compile done`. |
 | exit 2, HTTP 409 on a dialog | The dialog is no longer open: it was already answered or cancelled. |
 | output looks escaped (`é`) | stdout is not UTF-8 (e.g. `PYTHONIOENCODING=ascii`). It is still valid JSON; any JSON parser decodes it. |
 | exit 127, `no python 3.8 or newer found` | The launcher found no working python (a `python3` that is only the Microsoft Store stub does not count). Ask the user to install Python 3.8+ from python.org (Windows: tick *Add python.exe to PATH*) or to set `HALUGRAPH_PYTHON` to a python executable. |

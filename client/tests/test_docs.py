@@ -127,7 +127,7 @@ class DocTest(unittest.TestCase):
         self.assertIn('[Python, shells and Windows](#python-shells-and-windows)', DOC_TEXT)
 
     def test_event_types_documented(self):
-        for event in ('compile', 'message', 'answer', 'cancel', 'timeout', 'shutdown'):
+        for event in ('compile', 'message', 'answer', 'cancel', 'task', 'timeout', 'shutdown'):
             self.assertRegex(DOC_TEXT, r'#{2,4} `%s`' % event)
 
     def test_mentions_discovery_and_transport(self):
@@ -183,6 +183,25 @@ class DocTest(unittest.TestCase):
         event = command_sections()['compile']
         self.assertTrue(event.startswith('#### `compile`'), event[:40])
         self.assertIn('The user pressed Compile, or you requested the compile with `compile request`.', event)
+
+    def test_task_section_and_event(self):
+        # (discussion first, spec §6.6) who runs which command, the states, and an event example per the contract
+        import json
+        section = command_sections()['task start']
+        self.assertEqual(section, command_sections()['task update'])
+        self.assertEqual(section, command_sections()['task show'])
+        flat = ' '.join(section.split())
+        for needle in ('POST /api/agent/tasks', 'GET /api/agent/tasks', '`--compile ID`', '`--kind K`', '`--progress P`',
+                       '`--state S`', '`running`', '`blocked`', '`done`', '`failed`', '`cancelled`', '`compile done`',
+                       'was cancelled', 'Codex and OpenCode'):
+            self.assertIn(needle, flat)
+        self.assertIn('](#task-start--task-update--task-show--background-tasks) | ', DOC_TEXT)
+        event = command_sections()['task']
+        self.assertTrue(event.startswith('#### `task`'), event[:40])
+        example = json.loads(re.findall(r'```json\n(.*?)```', event, re.S)[0])
+        self.assertEqual(set(example), {'id', 'type', 'createdAt', 'instructions', 'taskId', 'title', 'state', 'text'})
+        self.assertEqual(example['type'], 'task')
+        self.assertIn(example['state'], ('blocked', 'done', 'failed', 'cancelled'))
 
     def test_timeouts_paragraph_names_every_socket_timeout(self):
         # (agent compiles, spec §6.1) compile request has its own socket timeout, and it ends before the 2-minute default

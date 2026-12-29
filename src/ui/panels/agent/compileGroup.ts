@@ -6,6 +6,8 @@
  * *Waiting for the agent…* —, once it ended its outcome (*Built in …*, *Failed after …* with
  * the last update and the problems still listed, *Cancelled after …*, *Deleted*), and the rows of
  * **Show details (N)**: every line of the compile except the server's done line, which the outcome shows.
+ * *(background tasks, spec §6.6)* While an open task builds the compile its updates are also the compile's progress
+ * text, so that text is left out when one of the shown updates says the same.
  */
 import type { CompileState, LogEntry, LogLevel } from '../../../shared/types';
 import { COMPILE_STATE_META, compileDurationMs, formatDuration, isPreparingCompile, preparingText, progressPercent } from '../compiles/model';
@@ -44,8 +46,11 @@ export interface CompileGroupView {
   startedAt: number;
   /** Running: so far; ended: in total; queued / deleted: null. */
   durationMs: number | null;
-  /** Running: the record's progress ("Compiling…" before the first `compile progress`); value in percent or null. */
-  progress?: { text: string; value: number | null };
+  /**
+   * Running: the record's progress ("Compiling…" before the first `compile progress`); value in percent or null. No
+   * text when a task builds the compile and a shown update already says it.
+   */
+  progress?: { text?: string; value: number | null };
   /** Queued and nothing from the agent yet: show WAITING_TEXT. */
   waiting: boolean;
   /** Queued while halugraph copies the previous app into it (`preparingFrom`): what the card says instead of WAITING_TEXT. */
@@ -123,7 +128,9 @@ export function compileGroupView(item: CompileItem, { now, problems }: { now: nu
     if (isPreparingCompile(rec)) view.preparing = preparingText(rec);
     view.waiting = rec.state === 'queued' && view.preparing === undefined && updates.length === 0;
     if (rec.state === 'running') {
-      view.progress = { text: rec.progress?.text || 'Compiling…', value: progressPercent(rec) };
+      const text = rec.progress?.text || 'Compiling…';
+      const said = item.task !== undefined && view.latest.some((r) => r.text.trim() === text.trim());
+      view.progress = { ...(said ? {} : { text }), value: progressPercent(rec) };
     }
     collapsed = view.latest;
   } else {

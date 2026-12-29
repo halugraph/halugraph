@@ -23,6 +23,8 @@
  * only be framed by itself (`frame-ancestors 'self'`).
  */
 import type {
+  AgentTask,
+  TaskState,
   AgentCli,
   AgentCliInfo,
   AgentEvent,
@@ -256,6 +258,14 @@ export interface CompileRequestResponse {
   /** The ids of the undelivered compiles of the same graph this request replaced (cancelled), when there were any. */
   replaced?: string[];
 }
+// Background tasks (spec §6.6)
+export interface TaskStartRequest { title: string; kind?: 'worker' | 'workflow'; compileId?: string }
+export interface TaskUpdateRequest { text: string; state?: TaskState; progress?: number }
+/** start: what the lead does now; show: the worker's brief. Absent from an update's answer. */
+export interface TaskResponse { task: AgentTask; instructions?: string }
+export interface TaskListResponse { tasks: AgentTask[] }
+export interface TaskCancelResponse { task: AgentTask; cancelled: boolean }
+
 /** POST /api/compile/start (agent). A cancelled compile → 409 "compile <id> was cancelled" (+ hint). */
 export interface CompileStartRequest {
   id: string;

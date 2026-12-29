@@ -745,7 +745,7 @@ describe('docs/spec.md tables (parsed from the spec itself)', () => {
 
   it('§6.2: AGENTS.md has a row for every event type of the spec, and nothing for "save"', () => {
     const events = tableRows(specSection('### 6.2 Events')).map(([type]) => type.replace(/`/g, ''));
-    expect(events.sort()).toEqual(['answer', 'cancel', 'compile', 'message', 'shutdown', 'timeout']);
+    expect(events.sort()).toEqual(['answer', 'cancel', 'compile', 'message', 'shutdown', 'task', 'timeout']);
     const agents = fs.readFileSync(path.join(TEMPLATE, 'AGENTS.md'), 'utf8');
     for (const e of events) expect(agents, e).toMatch(new RegExp(`^\\|\\s*\`${e}\`\\s*\\|`, 'm'));
     expect(agents).not.toMatch(/^\|\s*`save`/m);

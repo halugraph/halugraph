@@ -272,7 +272,7 @@ test('typed "…and compile": edit → validate → compile request → one info
   const seen = await recordTexts(page, TOASTS);
   const shown = await recordToastsWith(page, 'The agent requested a compile');
 
-  // the message: a typed one (no origin), whose text offers the request (this project's client can: 0.2.0)
+  // the message: a typed one (no origin), whose text offers the request (this project's client can: since 0.2.0)
   const message = await messageToAgent(page, hlg, ASK);
   expect(message.origin).toBeUndefined();
   expect(message.instructions).toContain('4. halugraph accepts compile requests from you.');
@@ -626,8 +626,8 @@ test('a question asked during the message, answered later, reopens it (the reque
 test('an older project\'s client (CLIENT_VERSION 0.1.0, no compile request): the message text says press Compile (F5)', async ({ page, hlg }) => {
   const file = join(hlg.root, 'tools', 'cmd', 'halugraph-client');
   const client = readFileSync(file, 'utf8');
-  expect(client).toMatch(/^CLIENT_VERSION = '0\.2\.0'/m);
-  writeFileSync(file, client.replace(/^CLIENT_VERSION = '0\.2\.0'/m, "CLIENT_VERSION = '0.1.0'"));
+  expect(client).toMatch(/^CLIENT_VERSION = '0\.3\.0'/m);
+  writeFileSync(file, client.replace(/^CLIENT_VERSION = '0\.3\.0'/m, "CLIENT_VERSION = '0.1.0'"));
   await ready(page, hlg.url);
   await ok(hlg, ['hello', '--name', AGENT]);
   const message = await messageToAgent(page, hlg, ASK);

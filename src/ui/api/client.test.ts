@@ -132,6 +132,11 @@ describe('api client — URLs, methods, bodies', () => {
       body: { key: 'k', text: 't' },
     },
     { name: 'clearAgentStatus', call: (a) => a.clearAgentStatus('my key/x'), method: 'DELETE', url: '/api/agent/status/my%20key%2Fx' },
+    { name: 'taskStart', call: (a) => a.taskStart({ title: 't', kind: 'workflow' }), method: 'POST', url: '/api/agent/tasks', body: { title: 't', kind: 'workflow' } },
+    { name: 'taskUpdate', call: (a) => a.taskUpdate('task-1 a/b', { text: 'x', progress: 0.5 }), method: 'POST', url: '/api/agent/tasks/task-1%20a%2Fb', body: { text: 'x', progress: 0.5 } },
+    { name: 'taskShow', call: (a) => a.taskShow('task-1'), method: 'GET', url: '/api/agent/tasks/task-1' },
+    { name: 'listTasks', call: (a) => a.listTasks(), method: 'GET', url: '/api/agent/tasks' },
+    { name: 'cancelTask', call: (a) => a.cancelTask('task-1 a/b'), method: 'POST', url: '/api/agent/tasks/task-1%20a%2Fb/cancel', body: {} },
     { name: 'agentLog', call: (a) => a.agentLog({ text: 'l' }), method: 'POST', url: '/api/agent/log', body: { text: 'l' } },
     { name: 'getDiagnostics', call: (a) => a.getDiagnostics(), method: 'GET', url: '/api/diagnostics' },
     {

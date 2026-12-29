@@ -485,7 +485,7 @@ describe('tools/doc/halugraph-mcp.md (the full reference)', () => {
 
   it('has one row per tool of spec §6.5, with the spec\'s arguments, and no other tool', () => {
     const tools = specTools();
-    expect(tools.size).toBe(26); // *(agent compiles)* + compile_request
+    expect(tools.size).toBe(29); // *(agent compiles)* + compile_request; *(discussion first)* + task_start, task_update, task_show
     const rows = section('## Tools')
       .split('\n')
       .filter((l) => /^\| `[a-z_]+` \|/.test(l))

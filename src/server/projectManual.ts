@@ -2,16 +2,17 @@
  * *(agent compiles, spec §6.2 “The `message` text”)* What a project's own copy of the agent manual and client
  * support. Both are frozen per project (spec §2.1), so a project created by an older halugraph keeps a client without
  * `compile request` and an AGENTS.md that says the agent cannot start a compile. The `message` text's step 4 depends on
- * these two facts (instructions.ts `messageInstructions`):
+ * these facts (instructions.ts `messageInstructions`), and so do the hand-over lines of *(background tasks, spec §6.6)*:
  *
  *  - `clientCanRequest`: `tools/cmd/halugraph-client` declares `CLIENT_VERSION` ≥ 0.2.0 (the version that adds
  *    `compile request`) on a line of its own within its first 16 KiB (a BOM and CRLF are fine);
+ *  - `clientHasTasks`: the same line says ≥ 0.3.0 (the version that adds `task`);
  *  - `manualKnowsRequests`: `AGENTS.md` contains `compile request` — absent when there is no AGENTS.md halugraph can
  *    read (the text then claims nothing about an old one).
  *
  * Each file is read only when it is a regular file inside the project (a symlink is followed only when its target is
  * inside the project too; the project root is compared by its real path); missing, unreadable or anything else → the
- * client cannot request, the manual's fact is absent. The open never blocks (POSIX: `O_NONBLOCK`, so a file swapped
+ * client can do neither, the manual's fact is absent. The open never blocks (POSIX: `O_NONBLOCK`, so a file swapped
  * for a FIFO after the `stat` cannot hang the server) and the open handle's own `fstat` must say a regular file before
  * anything is read. The answers are cached per file by its real path, size and mtime, so a message reads nothing when
  * neither file changed. Synchronous on purpose: two `stat`s per message (`POST /api/agent/message`).
@@ -30,12 +31,16 @@ export const CLIENT_HEAD_BYTES = 16 * 1024;
 export const MANUAL_MAX_BYTES = 1024 * 1024;
 /** The first client version with `compile request`. */
 export const REQUEST_CLIENT_VERSION: readonly [number, number, number] = [0, 2, 0];
+/** *(background tasks)* The first client version with `task`. */
+export const TASK_CLIENT_VERSION: readonly [number, number, number] = [0, 3, 0];
 /** What AGENTS.md contains when it knows compile requests. */
 export const MANUAL_NEEDLE = 'compile request';
 
 export interface ProjectAgentFacts {
   /** The project's client has `compile request` (`CLIENT_VERSION` ≥ 0.2.0). */
   clientCanRequest: boolean;
+  /** *(background tasks)* The project's client has `task` (`CLIENT_VERSION` ≥ 0.3.0). */
+  clientHasTasks: boolean;
   /** The project's AGENTS.md names `compile request`; absent: no AGENTS.md halugraph can read (missing, not a file …). */
   manualKnowsRequests?: boolean;
 }
@@ -53,16 +58,17 @@ function atLeast(v: readonly number[], min: readonly number[]): boolean {
   return true;
 }
 
-const cache = new Map<string, { size: number; mtimeMs: number; value: boolean }>();
+const cache = new Map<string, { size: number; mtimeMs: number; value: unknown }>();
 
 /** Read-only and never blocking where the platform has `O_NONBLOCK` (POSIX); Windows: plain `r` (no FIFOs in a folder). */
 const OPEN_FLAGS: number | string = fs.constants.O_NONBLOCK === undefined ? 'r' : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
 
 /**
- * `decide(text)` of the project file `rel` (its first `maxBytes`), cached by real path, size and mtime; null when
+ * `decide(text)` of the project file `rel` (its first `maxBytes`), cached by real path, size and mtime — so there is one
+ * `decide` per file (the client's gives its version, which several facts are read from); null when
  * unusable (missing, outside the project, not a regular file — checked before the open and again on the open handle).
  */
-function fileFact(root: string, rel: string, maxBytes: number, decide: (text: string) => boolean): boolean | null {
+function fileFact<T>(root: string, rel: string, maxBytes: number, decide: (text: string) => T): T | null {
   try {
     const realRoot = fs.realpathSync.native(root);
     const real = fs.realpathSync.native(path.join(root, ...rel.split('/')));
@@ -71,7 +77,7 @@ function fileFact(root: string, rel: string, maxBytes: number, decide: (text: st
     if (!st.isFile()) return null;
     const key = `${rel}\0${real}`;
     const hit = cache.get(key);
-    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.value;
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.value as T;
     const fd = fs.openSync(real, OPEN_FLAGS);
     let text: string;
     let opened: fs.Stats;
@@ -100,12 +106,10 @@ function fileFact(root: string, rel: string, maxBytes: number, decide: (text: st
 
 /** What the project's client and AGENTS.md support (see the module header). */
 export function projectAgentFacts(root: string): ProjectAgentFacts {
+  const version = fileFact(root, CLIENT_FILE, CLIENT_HEAD_BYTES, clientVersionOf);
   const facts: ProjectAgentFacts = {
-    clientCanRequest:
-      fileFact(root, CLIENT_FILE, CLIENT_HEAD_BYTES, (text) => {
-        const v = clientVersionOf(text);
-        return v !== null && atLeast(v, REQUEST_CLIENT_VERSION);
-      }) === true,
+    clientCanRequest: version !== null && atLeast(version, REQUEST_CLIENT_VERSION),
+    clientHasTasks: version !== null && atLeast(version, TASK_CLIENT_VERSION),
   };
   const manual = fileFact(root, MANUAL_FILE, MANUAL_MAX_BYTES, (text) => text.includes(MANUAL_NEEDLE));
   if (manual !== null) facts.manualKnowsRequests = manual;

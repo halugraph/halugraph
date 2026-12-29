@@ -25,7 +25,7 @@ import it from product code.
 | `schema.ts` | the JSON-Schema subset of the tools' `inputSchema`s and `checkArguments` (required, `additionalProperties:false`, string / number / integer / boolean / string-array, `enum`, `minLength` — blank counts as empty —, `minimum` / `maximum`, `minItems`; own properties only) → the -32602 message |
 | `protocol.ts` | `createMcpConnection(options)` — the transport-independent core (see below) |
 | `waitCaps.ts` | `waitCapSeconds(clientName, env)` — the per-client cap of blocking calls (its header holds the spec's table, a test compares them); `parseRelayEnv` — the `x-halugraph-mcp-env` header (untrusted: ≤ 1 KB, known keys, short scalars) |
-| `tools.ts` | `halugraphTools(services, session)` — the 26 tools (*(agent compiles)* + `compile_request`: `AgentOps.requestCompile` with the session's consumer, the MCP dialect, the route's refusals as `isError`; `ToolSession.consumer` goes with `wait_for_event`, `hello`, the dialogs of `ask_user` / `show_dialog`, `compile_start` / `compile_progress`); `awaitWaiter` (blocking with progress, cancel, supersede, requeue), the connection's one blocked call (`claimBlocking`), result helpers |
+| `tools.ts` | `halugraphTools(services, session)` — the 29 tools (*(background tasks)* + `task_start`, `task_update`, `task_show`: `AgentOps.taskStart` / `taskUpdate` / `taskShow`; *(agent compiles)* + `compile_request`: `AgentOps.requestCompile` with the session's consumer, the MCP dialect, the route's refusals as `isError`; `ToolSession.consumer` goes with `wait_for_event`, `hello`, the dialogs of `ask_user` / `show_dialog`, `compile_start` / `compile_progress`); `awaitWaiter` (blocking with progress, cancel, supersede, requeue), the connection's one blocked call (`claimBlocking`), result helpers |
 | `resources.ts` | `halugraphResources(services)`, `parseResourceUri` and the URI builders |
 | `prompts.ts` | `halugraphPrompts(services)` — `compile`, `review`; *(OpenCode)* `isPromptPlaceholder` — an argument `$1`, `$2`, … is filled in by the client later |
 | `session.ts` | `McpSession` — one upgraded socket ↔ framing ↔ core; presence hold; close = cancel all; shutdown; *(agent compiles)* `consumer` = `mcp:<n>` (unique in the process): its own turn in the bridge, forgotten when the connection ends |
@@ -234,6 +234,13 @@ Codex as its tool namespace's description; *(OpenCode)* OpenCode puts them into 
   not apply), answers `{compile, instructions, replaced?}`, and its compile event comes from a later
   `wait_for_event`. A dialog opened with `ask_user` / `show_dialog` during the turn belongs to it: a late `answer`
   event (after `pending`) reopens the turn with the same count. No tool call is replayed by the relay.
+
+## Background tasks *(spec §6.6)*
+
+`task_start {title, compile_id?, kind?}`, `task_update {id, text, progress?, state?}` and `task_show {id?}` are the client's
+`task …`. A worker may share the lead's connection, so none of them blocks: a report never supersedes the lead's
+`wait_for_event`, and `state: "blocked"` wakes it with a `task` event. The server does not tell lead and worker apart; who
+may wait, ask and write the memory is in the texts. `mcpHint` turns "finish it with compile done" into `compile_done`.
 
 ## The endpoint (`endpoint.ts`)
 

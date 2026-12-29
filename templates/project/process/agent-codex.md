@@ -12,4 +12,4 @@ the rules the loop needs, and this file explains them and adds the rest. `AGENTS
 - **halugraph's MCP tools** (trusted folder only) are `mcp__halugraph` (`tools/doc/halugraph-mcp.md`); their
   wait returns before Codex's tool limit by itself.
 - **Subagents:** Codex cannot start them — write the modules one by one, without asking (`process/compile.md`
-  Step 4).
+  Step 4); no halugraph background tasks.

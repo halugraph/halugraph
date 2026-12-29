@@ -7,7 +7,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import type { CompileRecord, LogEntry } from '../../../shared/types';
-import { makeCompile } from '../../test/fixtures';
+import { makeCompile, makeTask } from '../../test/fixtures';
 import { createAppTheme } from '../../theme';
 import { CompileCard } from './CompileCard';
 import type { CompileItem } from './timeline';
@@ -59,5 +59,34 @@ describe('CompileCard — (agent compiles) the Agent chip', () => {
     expect(outcome).toHaveAttribute('data-kind', 'cancelled');
     expect(outcome).toHaveTextContent('Cancelled after 30 s — replaced by compile a2');
     expect(screen.getByTestId('compile-by-agent')).toBeInTheDocument();
+  });
+});
+
+describe('CompileCard — (background tasks) the chip of a compile built in the background', () => {
+  const running = () => item(makeCompile('c1', { state: 'running', startedAt: T0, progress: { text: 'Wrote it', value: 0.4 } }), [
+    { id: 'l1', level: 'info', source: 'agent', text: 'Wrote it', createdAt: T1, compileId: 'c1', taskId: 't' },
+  ]);
+
+  it.each([
+    ['running', 'worker', 'Background'],
+    ['blocked', 'workflow', 'Needs an answer'],
+  ] as const)('%s: after the id, the title and the kind (%s) in its tooltip', async (state, kind, text) => {
+    const user = userEvent.setup();
+    renderCard({ ...running(), task: makeTask('t', { title: 'Compile main ✨', compileId: 'c1', state, kind }) });
+    const chip = screen.getByTestId('compile-task');
+    expect(chip).toHaveTextContent(text);
+    expect(chip).toHaveAttribute('data-state', state);
+    expect(screen.getByTestId('compile-id').compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.hover(chip);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(`Compile main ✨ · ${kind}`);
+    // the update says it: no second line with the same text, but the bar
+    expect(screen.getAllByText('Wrote it')).toHaveLength(1);
+    expect(screen.getByRole('progressbar', { name: 'Progress of c1' })).toHaveAttribute('aria-valuenow', '40');
+  });
+
+  it('no chip without a task', () => {
+    renderCard(running());
+    expect(screen.queryByTestId('compile-task')).toBeNull();
+    expect(screen.getAllByText('Wrote it')).toHaveLength(2);
   });
 });

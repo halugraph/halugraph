@@ -167,6 +167,8 @@ export interface Store {
   save(message?: string): Promise<SaveResponse>;
   compile(graph?: string): Promise<CompileRecord>;
   cancelCompile(id: string): Promise<void>;
+  /** *(background tasks, spec §6.6)* Cancel a task without a compile; false: it had already ended. */
+  cancelTask(id: string): Promise<boolean>;
   /**
    * Queue a message for the agent. *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated
    * (Problems › Ask agent to fix, the Inspector's review); none for a text the artist typed (spec §7.2).
@@ -1126,6 +1128,10 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
 
       async cancelCompile(id) {
         await api.cancelCompile(id);
+      },
+
+      async cancelTask(id) {
+        return (await api.cancelTask(id)).cancelled;
       },
 
       async sendAgentMessage(text, context, origin) {

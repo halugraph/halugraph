@@ -17,17 +17,18 @@ it peeks at its queue, so the user may write into silence for many minutes.
 |---|---|---|
 | discussion agent (lead) | the `wait` loop, in the foreground | talk to the user, edit maps and graphs, start and cancel work |
 | worker (side agent) | in the background, one bounded task: a compile, a node type, research | report progress and a result on its task |
-| workflow | in the background, several phases with workers: a large compile, a rewrite, a review | the same, with steps |
+| workflow | in the background, several phases with workers: a large compile, a rewrite, a review | the same; a phase is a line of progress |
 
-Workers never call `wait`, `ask_user` or `show_dialog`: one queue has one reader. A worker that needs a decision ends
-its task as *blocked* with the question, and the lead asks the user.
+Workers never call `wait`, `ask_user` or `show_dialog`: one queue has one reader. A worker that needs a decision
+reports its task as *blocked* with the question and ends its turn. That is a pause: the lead decides or asks the user,
+and the same task goes on, with the same agent or a new one.
 
 ## Steps (one pull request each)
 
 1. **The conversation in its own column.** The default layout, the message box, *Plan it with me*.
-2. **Work items.** The server keeps tasks: `{ id, kind: worker | workflow, title, state, progress?, steps?, compileId?,
-   summary? }`, with matching client commands and MCP tools. A finished or blocked task queues an event, which wakes the
-   lead. The Agent panel shows a card per task. A task tied to a compile carries its id, so a worker's updates land on
+2. **Work items** (spec §6.6). The server keeps tasks: `{ id, kind: worker | workflow, title, state, text?, progress?,
+   compileId? }`, with matching client commands and MCP tools. A finished or blocked task queues an event, which wakes the
+   lead. While a task builds a compile, later compiles wait and everything else passes them. The Agent panel shows a card per task. A task tied to a compile carries its id, so a worker's updates land on
    the right compile card although the lead is waiting again. The project manual changes to "discuss and delegate".
    An agent CLI without background agents keeps today's behaviour.
 3. **Tracked prompts.** The conversation is stored in the project and committed on save, and restored after a restart

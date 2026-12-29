@@ -10,7 +10,7 @@ import { compilePaths, type CompileManager } from '../compiles';
 import { AgentBridge, type NewAgentEvent } from '../bridge';
 import { createAgentOps } from '../http';
 import type { ProjectStore } from '../store';
-import { CLIENT, answerInstructions, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, mcpServerInstructions } from '../instructions';
+import { CLIENT, answerInstructions, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, mcpServerInstructions, taskInstructions, taskShowInstructions, taskStartedInstructions } from '../instructions';
 import { StoreError } from '../paths';
 import { checkArguments } from './schema';
 import { CONNECTION_CLOSED, type RequestContext } from './protocol';
@@ -59,6 +59,8 @@ describe('error hints in the MCP dialect (an MCP agent must never be sent to the
     ['Call wait for the next event.', 'Call wait_for_event for the next event.'],
     ['List compiles with "compile list".', 'List compiles with list_compiles.'],
     ['The dialog id comes from the ask / dialog response (dialogId).', 'The dialog id comes from the ask_user / show_dialog result (dialogId).'],
+    ['For a compile: go on and finish it with compile done. Otherwise end your turn.', 'For a compile: go on and finish it with compile_done. Otherwise end your turn.'],
+    ['Finish it with compile done for 20260101-000000 (failed when it cannot be built).', 'Finish it with compile_done for 20260101-000000 (failed when it cannot be built).'],
     ['Existing graphs: main, synth/voice', 'Existing graphs: main, synth/voice'],
   ])('%j → %j', (cli, mcp) => {
     expect(toolErrorResult(new StoreError(409, 'x', cli)).structuredContent!.hint).toBe(mcp);
@@ -310,6 +312,7 @@ describe('the tool definitions', () => {
   it('every tool an MCP instruction text names exists and accepts the arguments shown', () => {
     const ID = '20260928-181500';
     const project = { root: '/r', hlg: { name: 'P' }, version: '1', url: 'http://x/', previewBaseUrl: 'http://y/preview/', socket: null, pid: 1 } as never;
+    const task = { id: 'task-0a1b2c3d', title: 'Reverb', state: 'running' as const };
     const texts = [
       compileInstructions({ compileId: ID, graph: 'g', paths: compilePaths(ID), diagnostics: [], previewUrl: '/p/', previous: ID }, { dialect: 'mcp', attachments: { reference: 1, embed: 1 } }),
       messageInstructions({ text: 't' }, { dialect: 'mcp' }),
@@ -319,6 +322,14 @@ describe('the tool definitions', () => {
       cancelInstructions(ID, { dialect: 'mcp' }),
       helloInstructions({ project, pendingEvents: 1, openDialogs: 1, dialect: 'mcp' }),
       mcpServerInstructions({ projectName: 'P' }),
+      // *(background tasks)*
+      compileInstructions({ compileId: ID, graph: 'g', paths: compilePaths(ID), diagnostics: [], previewUrl: '/p/' }, { dialect: 'mcp', tasks: true }),
+      messageInstructions({ text: 't' }, { dialect: 'mcp', tasks: true }),
+      helloInstructions({ project, pendingEvents: 0, openTasks: [task], dialect: 'mcp' }),
+      taskStartedInstructions(task, { dialect: 'mcp' }),
+      ...(['blocked', 'done', 'failed', 'cancelled'] as const).map((state) => taskInstructions({ ...task, state }, { dialect: 'mcp' })),
+      taskShowInstructions(task, { dialect: 'mcp' }),
+      taskShowInstructions({ ...task, compileId: ID }, { dialect: 'mcp', compile: { graph: 'g', text: { fields: { compileId: ID, graph: 'g', paths: compilePaths(ID), diagnostics: [], previewUrl: '/p/' }, ctx: {} } } }),
     ].join('\n');
     const byName = new Map(tools.map((t) => [t.name, t]));
     const calls = [...texts.matchAll(/\b([a-z]+(?:_[a-z]+)*) (\{"[^{}\n]*\})/g)];
@@ -330,7 +341,7 @@ describe('the tool definitions', () => {
       // placeholders like "<why>" are strings where the schema wants strings: the shape must fit
       expect(checkArguments(tool!.inputSchema, args), `${name} ${json}`).toBeNull();
     }
-    for (const bare of ['wait_for_event', 'list_events', 'validate', 'hello', 'notify', 'ask_user', 'show_dialog', 'compile_done', 'list_compiles', 'compile_request']) expect(byName.has(bare), bare).toBe(true);
+    for (const bare of ['wait_for_event', 'list_events', 'validate', 'hello', 'notify', 'ask_user', 'show_dialog', 'compile_done', 'list_compiles', 'compile_request', 'task_start', 'task_update', 'task_show']) expect(byName.has(bare), bare).toBe(true);
   });
 });
 
@@ -560,5 +571,52 @@ describe('(agent compiles) compile_request and the session’s consumer (spec §
     await t.find((x) => x.name === 'wait_for_event')!.call({ timeout_s: 1 }, ctxWith());
     expect(bridge.turn('mcp')?.messageId).toBe(ev.id);
     expect(bridge.turn('cli')).toBeNull();
+  });
+});
+
+describe('(background tasks) task_start, task_update, task_show (spec §6.5, §6.6)', () => {
+  const session = { waitCapSeconds: () => 50, greeted: () => undefined, clientInfo: () => undefined, isOpen: () => true, consumer: 'mcp:4' };
+  const T = 'task-0a1b2c3d';
+
+  it('the definitions: arguments, descriptions, annotations', () => {
+    const def = (name: string) => tools.find((t) => t.name === name)!;
+    expect(def('task_start').description).toBe(
+      'Opens a background task before you hand long work (a compile, anything over about two minutes) to an agent or workflow that runs in the background, so you stay free to talk to the artist. With compile_id it also starts that compile. Returns what to do next. Not for agents that cannot start background agents.',
+    );
+    expect(def('task_update').description).toBe(
+      'The background worker\'s report: one plain-words line per step, with progress. state "blocked" asks the lead for a decision (then end your turn); "done" or "failed" ends a task without a compile; a compile\'s task ends with compile_done.',
+    );
+    expect(def('task_show').description).toBe('With id: a task and the instructions of its worker. Without id: every open task and the ones that ended last.');
+    expect(def('task_start').annotations).toMatchObject({ readOnlyHint: false });
+    expect(def('task_start').annotations?.idempotentHint).toBeUndefined();
+    expect(def('task_update').annotations).toMatchObject({ readOnlyHint: false, idempotentHint: true });
+    expect(def('task_show').annotations).toMatchObject({ readOnlyHint: true });
+    const accepts = (name: string, args: Record<string, unknown>) => checkArguments(def(name).inputSchema, args) === null;
+    expect(accepts('task_start', { title: 'x', compile_id: '20260101-000000', kind: 'workflow' })).toBe(true);
+    for (const bad of [{}, { title: '' }, { title: 'x', compile_id: '' }, { title: 'x', kind: 'robot' }, { title: 'x', compileId: 'y' }]) expect(accepts('task_start', bad), JSON.stringify(bad)).toBe(false);
+    for (const state of ['running', 'blocked', 'done', 'failed', 'cancelled']) expect(accepts('task_update', { id: T, text: 'x', progress: 1, state }), state).toBe(true);
+    for (const bad of [{ id: T }, { text: 'x' }, { id: T, text: 'x', progress: 2 }, { id: T, text: 'x', state: 'paused' }]) expect(accepts('task_update', bad), JSON.stringify(bad)).toBe(false);
+    expect(accepts('task_show', {})).toBe(true);
+    expect(accepts('task_show', { id: T })).toBe(true);
+  });
+
+  it('call the AgentOps the HTTP routes call, with the session’s consumer and the MCP dialect; a refusal is an isError result', async () => {
+    const task = { id: T, title: 'x' };
+    const ops = {
+      taskStart: vi.fn(async () => ({ task, instructions: 'start' })),
+      taskUpdate: vi.fn(async (): Promise<unknown> => ({ task })),
+      taskShow: vi.fn(() => ({ task, instructions: 'show' })),
+    };
+    const t = halugraphTools({ ops, bridge: { tasks: () => [task] } } as unknown as McpServices, session);
+    const run = (name: string, args: Record<string, unknown>) => t.find((x) => x.name === name)!.call(args, ctxWith());
+    expect((await run('task_start', { title: 'Compile main', compile_id: 'c', kind: 'workflow' })).structuredContent).toEqual({ task, instructions: 'start' });
+    expect(ops.taskStart).toHaveBeenCalledWith({ title: 'Compile main', compileId: 'c', kind: 'workflow' }, { consumer: 'mcp:4', dialect: 'mcp' });
+    expect((await run('task_update', { id: T, text: 'a', progress: 0.5, state: 'blocked' })).structuredContent).toEqual({ task });
+    expect(ops.taskUpdate).toHaveBeenCalledWith(T, { text: 'a', progress: 0.5, state: 'blocked' });
+    expect((await run('task_show', { id: T })).structuredContent).toEqual({ task, instructions: 'show' });
+    expect(ops.taskShow).toHaveBeenCalledWith(T, 'mcp');
+    expect((await run('task_show', {})).structuredContent).toEqual({ tasks: [task] });
+    ops.taskUpdate.mockRejectedValueOnce(new StoreError(409, `task ${T} was cancelled`, 'Stop working on it now. A background worker ends its turn; the lead goes on with its loop.'));
+    expect(await run('task_update', { id: T, text: 'a' })).toMatchObject({ isError: true, structuredContent: { error: `task ${T} was cancelled`, hint: 'Stop working on it now. A background worker ends its turn; the lead goes on with its loop.', status: 409 } });
   });
 });

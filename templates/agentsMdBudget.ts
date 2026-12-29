@@ -9,7 +9,8 @@
  * OpenCode (§1 tool names and hello name, §7 `opencode.json`, §13 tool names — 19569 bytes then; spec D10);
  * *(manual split, spec §2.3)* 15500: AGENTS.md is the loop plus an index, the client's command table moved to
  * `process/client.md` and each agent's own notes to `process/agent-<agent>.md` (15015 bytes then, leaving room for the
- * known additions: skills about 102, Antigravity about 100).
+ * known additions: skills about 102, Antigravity about 100); *(discussion first)* 15488 with background tasks (spec
+ * §6.6): the next addition needs a cut or a higher budget.
  */
 export const AGENTS_MD_BUDGET = 15500;
 

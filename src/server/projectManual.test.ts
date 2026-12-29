@@ -45,7 +45,7 @@ describe('clientVersionOf', () => {
 describe('projectAgentFacts', () => {
   it('the template project: its client can request, its AGENTS.md names compile request', async () => {
     const tpl = path.resolve(__dirname, '..', '..', 'templates', 'project');
-    expect(projectAgentFacts(tpl)).toEqual({ clientCanRequest: true, manualKnowsRequests: true });
+    expect(projectAgentFacts(tpl)).toEqual({ clientCanRequest: true, clientHasTasks: true, manualKnowsRequests: true });
   });
 
   it('client version: 0.2.0 / 0.10.0 / 1.0.0 → true; 0.1.0 / 0.1.9 → false', async () => {
@@ -55,17 +55,27 @@ describe('projectAgentFacts', () => {
     }
   });
 
+  it('(background tasks) 0.2.0 has requests but no tasks, 0.3.0 has both; the two facts never share a cached answer', async () => {
+    for (const [v, request, tasks] of [['0.1.9', false, false], ['0.2.0', true, false], ['0.2.9', true, false], ['0.3.0', true, true], ['0.10.0', true, true], ['1.0.0', true, true]] as const) {
+      const root = await project({ [CLIENT_FILE]: client(v) });
+      // twice each, in either order: the second reading comes from the cache
+      expect(projectAgentFacts(root).clientHasTasks, v).toBe(tasks);
+      expect(projectAgentFacts(root).clientCanRequest, v).toBe(request);
+      expect(projectAgentFacts(root).clientHasTasks, v).toBe(tasks);
+    }
+  });
+
   it('CRLF and a BOM are handled; the version is read from the first 16 KiB only', async () => {
     expect(projectAgentFacts(await project({ [CLIENT_FILE]: client('0.2.0', { crlf: true, bom: true }) })).clientCanRequest).toBe(true);
     expect(projectAgentFacts(await project({ [CLIENT_FILE]: client('0.2.0', { pad: CLIENT_HEAD_BYTES }) })).clientCanRequest).toBe(false);
   });
 
   it('missing, a folder, or a symlink to a file outside the project → the client cannot request; no AGENTS.md to speak of (the fact is absent: no claim about an old one)', async () => {
-    expect(projectAgentFacts(await project())).toStrictEqual({ clientCanRequest: false });
+    expect(projectAgentFacts(await project())).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
     const folder = await project();
     await fsp.mkdir(path.join(folder, CLIENT_FILE), { recursive: true });
     await fsp.mkdir(path.join(folder, MANUAL_FILE));
-    expect(projectAgentFacts(folder)).toStrictEqual({ clientCanRequest: false });
+    expect(projectAgentFacts(folder)).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
     const outside = await project({ 'client': client('0.2.0'), 'AGENTS.md': 'run compile request' });
     const linked = await project();
     await fsp.mkdir(path.join(linked, 'tools', 'cmd'), { recursive: true });
@@ -77,7 +87,7 @@ describe('projectAgentFacts', () => {
       if (WIN && (err as NodeJS.ErrnoException).code === 'EPERM') return;
       throw err;
     }
-    expect(projectAgentFacts(linked)).toStrictEqual({ clientCanRequest: false });
+    expect(projectAgentFacts(linked)).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
     // a link inside the project is followed
     const inside = await project({ 'real/client': client('0.2.0') });
     await fsp.mkdir(path.join(inside, 'tools', 'cmd'), { recursive: true });
@@ -90,7 +100,7 @@ describe('projectAgentFacts', () => {
    * `POST /api/agent/message`. The guard must decide on the `stat` alone: `openSync` is spied (and throws instead of
    * blocking) so a missing guard fails the test rather than hanging it; then the real call answers at once.
    */
-  const neverOpened = async (root: string, expected: { clientCanRequest: boolean; manualKnowsRequests?: boolean }, label: string) => {
+  const neverOpened = async (root: string, expected: { clientCanRequest: boolean; clientHasTasks: boolean; manualKnowsRequests?: boolean }, label: string) => {
     const opened: string[] = [];
     const spy = vi.spyOn(fs, 'openSync').mockImplementation((p: fs.PathLike) => {
       opened.push(String(p));
@@ -109,7 +119,7 @@ describe('projectAgentFacts', () => {
     const both = await project();
     await fsp.mkdir(path.join(both, 'tools', 'cmd'), { recursive: true });
     execFileSync('mkfifo', [path.join(both, MANUAL_FILE), path.join(both, CLIENT_FILE)]);
-    await neverOpened(both, { clientCanRequest: false }, 'FIFOs');
+    await neverOpened(both, { clientCanRequest: false, clientHasTasks: false }, 'FIFOs');
     // a link inside the project to a FIFO inside the project (followed, then refused by its type); the other file is fine
     const linked = await project({ [MANUAL_FILE]: 'compile request' });
     await fsp.mkdir(path.join(linked, 'tools', 'cmd'), { recursive: true });
@@ -123,19 +133,19 @@ describe('projectAgentFacts', () => {
       return (real as (...a: unknown[]) => number)(p, ...rest);
     });
     try {
-      expect(projectAgentFacts(linked)).toEqual({ clientCanRequest: false, manualKnowsRequests: true });
+      expect(projectAgentFacts(linked)).toEqual({ clientCanRequest: false, clientHasTasks: false, manualKnowsRequests: true });
     } finally {
       spy.mockRestore();
     }
     expect(opened).toEqual([path.join(linked, MANUAL_FILE)]);
-    expect(projectAgentFacts(linked)).toEqual({ clientCanRequest: false, manualKnowsRequests: true });
+    expect(projectAgentFacts(linked)).toEqual({ clientCanRequest: false, clientHasTasks: false, manualKnowsRequests: true });
   });
 
   it('a folder named AGENTS.md or tools/cmd/halugraph-client → false, decided by its type: never opened (every OS; the FIFO case’s counterpart on Windows)', async () => {
     const folder = await project();
     await fsp.mkdir(path.join(folder, CLIENT_FILE), { recursive: true });
     await fsp.mkdir(path.join(folder, MANUAL_FILE));
-    await neverOpened(folder, { clientCanRequest: false }, 'folders');
+    await neverOpened(folder, { clientCanRequest: false, clientHasTasks: false }, 'folders');
   });
 
   /**
@@ -174,7 +184,7 @@ describe('projectAgentFacts', () => {
       open.mockRestore();
     }
     expect(flags).toEqual([fs.constants.O_RDONLY | fs.constants.O_NONBLOCK]);
-    expect(facts).toStrictEqual({ clientCanRequest: true }); // not read as an empty AGENTS.md
+    expect(facts).toStrictEqual({ clientCanRequest: true, clientHasTasks: false }); // not read as an empty AGENTS.md
   });
 
   it('a file swapped for a folder after its stat (every OS; the FIFO case’s counterpart on Windows): refused by fstat — never read', async () => {
@@ -191,7 +201,7 @@ describe('projectAgentFacts', () => {
       stat.mockRestore();
       read.mockRestore();
     }
-    expect(facts).toStrictEqual({ clientCanRequest: true });
+    expect(facts).toStrictEqual({ clientCanRequest: true, clientHasTasks: false });
   });
 
   it.runIf(!WIN)('an unreadable AGENTS.md (POSIX permissions; Windows has no such mode — the missing file above is its counterpart) → absent, like a missing one', async () => {
@@ -199,7 +209,7 @@ describe('projectAgentFacts', () => {
     await fsp.chmod(path.join(root, MANUAL_FILE), 0o000);
     try {
       if (process.getuid?.() === 0) return; // root reads anything
-      expect(projectAgentFacts(root)).toStrictEqual({ clientCanRequest: false });
+      expect(projectAgentFacts(root)).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
     } finally {
       await fsp.chmod(path.join(root, MANUAL_FILE), 0o644);
     }
@@ -224,18 +234,18 @@ describe('projectAgentFacts', () => {
 
   it('the cache follows the files: a change of size or mtime is read again; an unchanged file is not', async () => {
     const root = await project({ [CLIENT_FILE]: client('0.1.0'), [MANUAL_FILE]: 'old manual' });
-    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: false, manualKnowsRequests: false });
+    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: false, clientHasTasks: false, manualKnowsRequests: false });
     // the same size, a new mtime
     await fsp.writeFile(path.join(root, CLIENT_FILE), client('0.2.0'));
     const later = new Date(Date.now() + 5000);
     await fsp.utimes(path.join(root, CLIENT_FILE), later, later);
     // another size
     await fsp.writeFile(path.join(root, MANUAL_FILE), 'new manual: compile request');
-    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: true, manualKnowsRequests: true });
+    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: true, clientHasTasks: false, manualKnowsRequests: true });
     // unchanged stat → the cached answer (the file is not read: replaced behind the cache's back with the same size and mtime)
     const st = fs.statSync(path.join(root, CLIENT_FILE));
     const readSpy = vi.spyOn(fs, 'readSync');
-    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: true, manualKnowsRequests: true });
+    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: true, clientHasTasks: false, manualKnowsRequests: true });
     expect(readSpy).not.toHaveBeenCalled();
     readSpy.mockRestore();
     await fsp.writeFile(path.join(root, CLIENT_FILE), client('0.1.0'));

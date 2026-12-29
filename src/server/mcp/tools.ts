@@ -27,6 +27,10 @@
  * every other delivery point of the turn bookkeeping (bridge.ts): `wait_for_event`, `hello`, the dialogs of `ask_user` /
  * `show_dialog`, `compile_start` / `compile_progress`.
  *
+ * *(background tasks, spec §6.6)* `task_start`, `task_update` and `task_show` call `AgentOps.taskStart` / `taskUpdate` /
+ * `taskShow` (without an id: `bridge.tasks()`). None blocks, so a worker on the lead's connection never supersedes the
+ * lead's `wait_for_event`.
+ *
  * `get_attachment {file, compile_id?}`: `file` is an attachment's `file` (`assets/<hash16>-<name>`, or just
  * the name); anything that is not a content-address path (`isAssetPath`) is refused without touching the
  * disk. Only regular files listed by an AssetIndex (the project's `assets/`, or the compile snapshot's
@@ -124,6 +128,7 @@ export function errorResult(error: string, hint?: string, status?: number): Tool
 const HINT_DIALECT: readonly [RegExp, (match: string, ...groups: string[]) => string][] = [
   [/\b([Rr])un tools\/cmd\/halugraph-client wait\b/g, (_m, r) => `${r === 'R' ? 'Call' : 'call'} wait_for_event`],
   [/\bCall wait for the next event\b/g, () => 'Call wait_for_event for the next event'],
+  [/\b([Ff])inish it with compile done\b/g, (_m, f) => `${f}inish it with compile_done`],
   [/List compiles with "compile list"/g, () => 'List compiles with list_compiles'],
   [/the ask \/ dialog response \(dialogId\)/g, () => 'the ask_user / show_dialog result (dialogId)'],
 ];
@@ -731,6 +736,61 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       async run(args) {
         const answer = await ops.requestCompile(args.graph, { by: 'agent', reason: args.reason, consumer, dialect: 'mcp' });
         return { ...answer } as unknown as JsonObject;
+      },
+    }),
+
+    // ---- background tasks (spec §6.6) -----------------------------------------------------
+    tool({
+      name: 'task_start',
+      title: 'Open a background task',
+      description:
+        'Opens a background task before you hand long work (a compile, anything over about two minutes) to an agent or workflow that runs in the background, so you stay free to talk to the artist. With compile_id it also starts that compile. Returns what to do next. Not for agents that cannot start background agents.',
+      inputSchema: input(
+        {
+          title: nonEmpty('What the task does, in a few words the artist reads, e.g. "Compile main".'),
+          compile_id: compileId(' the task builds'),
+          kind: str('worker (default): one agent; workflow: several.', { enum: ['worker', 'workflow'] }),
+        },
+        ['title'],
+      ),
+      outputSchema: output({ task: OBJ, instructions: STR }, ['task', 'instructions']),
+      annotations: WRITE,
+      async run(args) {
+        const started = await ops.taskStart({ title: args.title, compileId: args.compile_id, kind: args.kind }, { consumer, dialect: 'mcp' });
+        return { ...started } as unknown as JsonObject;
+      },
+    }),
+    tool({
+      name: 'task_update',
+      title: 'Report on a background task',
+      description:
+        'The background worker\'s report: one plain-words line per step, with progress. state "blocked" asks the lead for a decision (then end your turn); "done" or "failed" ends a task without a compile; a compile\'s task ends with compile_done.',
+      inputSchema: input(
+        {
+          id: nonEmpty('Task id, e.g. "task-1a2b3c4d".'),
+          text: nonEmpty('What you did and what comes next; for blocked: the question.'),
+          progress: progressFraction,
+          state: str('running (default), blocked, done, failed or cancelled.', { enum: ['running', 'blocked', 'done', 'failed', 'cancelled'] }),
+        },
+        ['id', 'text'],
+      ),
+      outputSchema: output({ task: OBJ }, ['task']),
+      annotations: IDEMPOTENT,
+      async run(args) {
+        const updated = await ops.taskUpdate(String(args.id), { text: args.text, progress: args.progress, state: args.state });
+        return { ...updated } as unknown as JsonObject;
+      },
+    }),
+    tool({
+      name: 'task_show',
+      title: 'Show background tasks',
+      description: 'With id: a task and the instructions of its worker. Without id: every open task and the ones that ended last.',
+      inputSchema: input({ id: nonEmpty('Task id (default: list the tasks).') }),
+      outputSchema: output({ task: OBJ, instructions: STR, tasks: ARR }),
+      annotations: READ,
+      async run(args) {
+        const id = optString(args.id);
+        return (id === undefined ? { tasks: bridge.tasks() } : { ...ops.taskShow(id, 'mcp') }) as unknown as JsonObject;
       },
     }),
 

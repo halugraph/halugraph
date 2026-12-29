@@ -17,16 +17,20 @@
  * (`CompileUpdatesAnnouncer`) speaks new updates, throttled — never the ones already there when the server state
  * first arrived.
  *
+ * *(background tasks, spec §6.6)* The server's tasks: a card in the timeline each (a compile's task is a chip on the
+ * compile card), and the presence line counts the open ones.
+ *
  * Wide: conversation on the left, info column on the right. Narrow: info on top, conversation below.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box } from '@mui/material';
 import type { AgentMessageRequest } from '../../shared/api';
-import type { CompileRecord, Diagnostic, DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
+import type { AgentTask, CompileRecord, Diagnostic, DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
 import { AgentLauncher } from '../launcher/AgentLauncher';
 import { AiStoppedNotice } from '../launcher/AiStoppedNotice';
 import { useLauncher } from '../launcher/state';
 import { sendToAgent } from '../commands/builtin';
+import { openTasks } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, useUi } from '../state/ui';
 import { OpenQuestions, PresenceCard, StatusList } from './agent/AgentInfo';
@@ -42,6 +46,7 @@ const NO_NOTES: NotificationEntry[] = [];
 const NO_STATUSES: StatusEntry[] = [];
 const NO_DIALOGS: DialogEntry[] = [];
 const NO_COMPILES: CompileRecord[] = [];
+const NO_TASKS: AgentTask[] = [];
 const NO_DIAGNOSTICS: Diagnostic[] = [];
 /** The server's status for the compile in progress (`COMPILE_STATUS_KEY` of src/server/http.ts). */
 const COMPILE_STATUS = 'compile';
@@ -67,6 +72,7 @@ export function AgentPanel() {
   const notifications = useStore((s) => s.server?.notifications ?? NO_NOTES);
   const dialogs = useStore((s) => s.server?.dialogs ?? NO_DIALOGS);
   const compiles = useStore((s) => s.server?.compiles ?? NO_COMPILES);
+  const tasks = useStore((s) => s.server?.tasks ?? NO_TASKS);
   const diagnostics = useStore((s) => s.server?.diagnostics ?? NO_DIAGNOSTICS);
   const hiddenIds = useUi((s) => s.hiddenDialogs);
   const closed = useDialogHistory((s) => s.closed);
@@ -78,7 +84,7 @@ export function AgentPanel() {
 
   useEffect(() => ensureDialogTracking(), []);
 
-  const items = useMemo(() => buildTimeline(log, notifications, closed, compiles), [log, notifications, closed, compiles]);
+  const items = useMemo(() => buildTimeline(log, notifications, closed, compiles, tasks), [log, notifications, closed, compiles, tasks]);
   // problems still listed per compile (a failed compile card says how many)
   const problems = useMemo(() => {
     const m = new Map<string, number>();
@@ -159,7 +165,7 @@ export function AgentPanel() {
     >
       <Box className="agent-layout">
         <Box className="agent-info" sx={{ overflowY: 'auto', p: 1.25, display: 'flex', flexDirection: 'column', gap: 1.5, flexShrink: 0 }}>
-          <PresenceCard agent={agent} pendingEvents={pendingEvents} now={now} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
+          <PresenceCard agent={agent} pendingEvents={pendingEvents} openTasks={openTasks({ tasks })} now={now} onToggleHelp={() => setHelpOpen((v) => !v)} helpOpen={helpOpen} />
           <AiStoppedNotice />
           {showCard && <AgentLauncher dense />}
           <OpenQuestions dialogs={hidden} now={now} />

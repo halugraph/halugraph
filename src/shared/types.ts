@@ -350,7 +350,7 @@ export interface ResolvedGraph {
 // Agent bridge: events, statuses, dialogs, notifications, log
 // ---------------------------------------------------------------------------
 
-export type AgentEventType = 'compile' | 'message' | 'answer' | 'cancel' | 'timeout' | 'shutdown';
+export type AgentEventType = 'compile' | 'message' | 'answer' | 'cancel' | 'task' | 'timeout' | 'shutdown';
 
 export interface AgentEventBase {
   id: string;
@@ -435,6 +435,37 @@ export interface CancelEvent extends AgentEventBase {
   compileId: string;
 }
 
+/** *(background tasks, spec §6.6)* */
+export type TaskState = 'running' | 'blocked' | 'done' | 'failed' | 'cancelled';
+/** Work the lead handed to a background agent. Lives in the server's memory only. */
+export interface AgentTask {
+  /** "task-" + 8 random hex digits: never reused, also not after a restart. */
+  id: string;
+  /** A label for the user; the server treats both alike. */
+  kind: 'worker' | 'workflow';
+  /** One line, at most 120 characters. */
+  title: string;
+  state: TaskState;
+  /** running: the newest update; blocked: the question; ended: the result. At most 2000 characters. */
+  text?: string;
+  /** 0..1; kept when an update leaves it out. */
+  progress?: number;
+  /** The compile this task builds. At most one open task has one. */
+  compileId?: string;
+  startedAt: string;
+  updatedAt: string;
+  /** done / failed / cancelled only. */
+  finishedAt?: string;
+}
+export interface TaskEvent extends AgentEventBase {
+  type: 'task';
+  taskId: string;
+  title: string;
+  state: Exclude<TaskState, 'running'>;
+  text?: string;
+  compileId?: string;
+}
+
 export interface TimeoutEvent extends AgentEventBase {
   type: 'timeout';
 }
@@ -443,7 +474,7 @@ export interface ShutdownEvent extends AgentEventBase {
   type: 'shutdown';
 }
 
-export type AgentEvent = CompileEvent | MessageEvent | AnswerEvent | CancelEvent | TimeoutEvent | ShutdownEvent;
+export type AgentEvent = CompileEvent | MessageEvent | AnswerEvent | CancelEvent | TaskEvent | TimeoutEvent | ShutdownEvent;
 
 export interface AgentPresence {
   /**
@@ -538,6 +569,8 @@ export interface LogEntry {
    * cannot set it (§5.4).
    */
   compileId?: string;
+  /** *(background tasks, spec §6.6)* The task whose `task update` wrote this line. The server sets it. */
+  taskId?: string;
 }
 
 export type CompileState = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -655,6 +688,8 @@ export interface ServerState {
   assets?: AssetInfo[];
   /** *(M5)* Open terminal sessions (oldest first), incl. exited ones until their tab is closed. */
   terminals?: TerminalInfo[];
+  /** *(background tasks, spec §6.6)* Every open task and the 20 that ended last, oldest first; absent from an older server. */
+  tasks?: AgentTask[];
 }
 
 export type FileKind = 'graph' | 'node' | 'project';

@@ -68,8 +68,14 @@
  * to name the requested compile's id. `compileRequestedInstructions` is the answer to a request (finish the message,
  * Ready, wait; the compile event comes later). Both options default to true (today's template). The compile, hello,
  * answer, cancel, timeout and shutdown texts and the MCP server instructions are byte for byte what they were.
+ *
+ * *(background tasks, spec §6.6)* The lead hands long work to an agent in the background. With `tasks: true` (an agent
+ * that has the `task` commands) the compile and message texts gain one conditional line that says how; without it, without
+ * open tasks (hello) and without a task (cancel) every text is byte for byte what it was. `taskStartedInstructions` is the
+ * lead's next step, `taskShowInstructions` the worker's brief — for a compile the compile text in its `worker` form: no
+ * loop, no status, no questions, `task update` for every report — and `taskInstructions` the text of a `task` event.
  */
-import type { CompileEvent, Diagnostic, MessageEvent, MessageOrigin, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
+import type { AgentTask, CompileEvent, Diagnostic, MessageEvent, MessageOrigin, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import { compilePaths } from './compiles';
 
 /** How the agent invokes the client (relative to the project root). */
@@ -104,6 +110,14 @@ export interface InstructionContext {
   /** *(M3)* Attachments of the compiled graph's closure by role (compile instructions mention them when there are any). */
   attachments?: { reference: number; embed: number };
 }
+
+/** *(background tasks)* Whether the agent the text is for has the `task` commands (default false: no hand-over line). */
+export interface TaskOption {
+  tasks?: boolean;
+}
+
+/** *(background tasks)* What a text needs of a task. */
+export type TaskFacts = Pick<AgentTask, 'id' | 'title' | 'state' | 'text' | 'compileId'>;
 
 /** Which agent the hello name names (see the module header); `unknown` for anything else, or more than one. */
 export type AgentFamily = 'claude' | 'codex' | 'opencode' | 'unknown';
@@ -174,7 +188,23 @@ interface Vocabulary {
   /** *(agent compiles)* The reply commands without arguments (the answer to a request). */
   notifyName: string;
   dialogName: string;
+  /** *(background tasks)* Open a task, for a compile with its id. */
+  taskStart(title: string, compileId?: string): string;
+  taskShow(id: string): string;
+  taskUpdate(id: string): string;
+  taskBlocked(id: string): string;
+  taskResume(id: string): string;
+  taskEnd(id: string, state: 'done' | 'failed'): string;
+  /** *(background tasks)* A question whose answer comes as an event. */
+  askLater: string;
+  /** *(background tasks)* How a worker's prompt says to make its first call. */
+  taskFirst(call: string): string;
 }
+
+const TASK_REPORT = '<what you did>; <what comes next>';
+const TASK_QUESTION = '<the question, with the choices>';
+const TASK_DECISION = 'Going on: <the decision>';
+const TASK_RESULT = '<the result in one line>';
 
 /** *(fan-out)* The split question: the agent fills in its split (the example is the user's own) and the count. */
 const SPLIT_QUESTION = "<your split, e.g. 4 worlds as separate subgraphs plus 3 shaders>: <n> subagents in parallel (faster, uses more of your plan's usage) or one by one?";
@@ -212,6 +242,14 @@ const CLI_WORDS: Vocabulary = {
   requestFailure: `exit 2 with "status" 400 → fix the call as the hint says and request again; exit 2 without "status" (timed out) → request once more (a second request replaces the first), then check with ${CLIENT} compile list; 409, 429 or 507 → tell the user what the hint says`,
   notifyName: `${CLIENT} notify`,
   dialogName: `${CLIENT} dialog`,
+  taskStart: (title, compileId) => `${CLIENT} task start "${title}"${compileId === undefined ? '' : ` --compile ${compileId}`}`,
+  taskShow: (id) => `${CLIENT} task show ${id}`,
+  taskUpdate: (id) => `${CLIENT} task update ${id} "${TASK_REPORT}" --progress <0..1>`,
+  taskBlocked: (id) => `${CLIENT} task update ${id} "${TASK_QUESTION}" --state blocked`,
+  taskResume: (id) => `${CLIENT} task update ${id} "${TASK_DECISION}"`,
+  taskEnd: (id, state) => `${CLIENT} task update ${id} "${TASK_RESULT}" --state ${state}`,
+  askLater: `${CLIENT} ask "<question>" --timeout 0`,
+  taskFirst: (call) => `First run ${call}`,
 };
 
 const MCP_WORDS: Vocabulary = {
@@ -241,6 +279,14 @@ const MCP_WORDS: Vocabulary = {
     'status 400 → fix the call as the hint says and request again; error -32000 (the connection to halugraph dropped) → do not request again (the new connection has no turn): check with list_compiles, and if no compile the agent requested is queued or running, tell the user to press Compile (F5); status 409, 429 or 507 → tell the user what the hint says',
   notifyName: 'notify',
   dialogName: 'show_dialog',
+  taskStart: (title, compileId) => mcpCall('task_start', { title, ...(compileId === undefined ? {} : { compile_id: compileId }) }),
+  taskShow: (id) => mcpCall('task_show', { id }),
+  taskUpdate: (id) => mcpCall('task_update', { id, text: TASK_REPORT, progress: 0.5 }),
+  taskBlocked: (id) => mcpCall('task_update', { id, text: TASK_QUESTION, state: 'blocked' }),
+  taskResume: (id) => mcpCall('task_update', { id, text: TASK_DECISION }),
+  taskEnd: (id, state) => mcpCall('task_update', { id, text: TASK_RESULT, state }),
+  askLater: mcpCall('ask_user', { question: '<question>', timeout_s: 0 }),
+  taskFirst: (call) => `First call the halugraph tool ${call}`,
 };
 
 function words(dialect: Dialect | undefined): Vocabulary {
@@ -248,8 +294,8 @@ function words(dialect: Dialect | undefined): Vocabulary {
 }
 
 /** *(compile updates)* Compile step 1: keep the artist posted — the example is built from the event (`graph`). */
-function updateRuleLine(w: Vocabulary, graph: string): string {
-  return `   Keep the artist posted (the Agent panel shows these updates under this compile): after each step below until ${w.compileDoneName}, post one update with ${w.update} — what you just did and what comes next, e.g. "Read ${graph}: <n> nodes; reviewing it next". One line under 200 characters, plain words: no code, paths or commands.`;
+function updateRuleLine(w: Vocabulary, graph: string, update: string): string {
+  return `   Keep the artist posted (the Agent panel shows these updates under this compile): after each step below until ${w.compileDoneName}, post one update with ${update} — what you just did and what comes next, e.g. "Read ${graph}: <n> nodes; reviewing it next". One line under 200 characters, plain words: no code, paths or commands.`;
 }
 
 /**
@@ -265,17 +311,22 @@ function helloUpdateLine(w: Vocabulary): string {
   return `During a compile, keep the artist posted: after each step, one short update with ${w.update} — they follow it in the Agent panel.`;
 }
 
+/** *(background tasks)* Compile step 4 for a background worker: it cannot ask, so it splits only when told before. */
+const WORKER_SPLIT_LINE =
+  '   Big or heavy work that splits cleanly (process/compile.md Step 4): use subagents only if agents/memory.md (User preferences) says in parallel and you can start them. Otherwise write the modules one by one, and if a split would have helped, say so in the summary.';
+
 /**
  * *(fan-out)* Compile step 4: big or heavy work (by the work, not the drawing: a small dense graph of heavy nodes counts;
  * only new or changed nodes count) may be split across subagents — offered once, the answer remembered; the lead keeps
  * the wiring, the shared files, npm and the build, and the updates. Self-contained: a project made before this has no
  * process/compile.md Step 4, so the no-answer fallback and what a subagent gets travel here too.
  */
-function fanOutLines(w: Vocabulary): string[] {
+function fanOutLines(w: Vocabulary, worker: boolean): string[] {
+  const watchForCancel = worker ? '(when an update is refused, stop them first)' : `and peek at ${w.events} (on a cancel, stop them first)`;
   return [
-    `   Big or heavy work (about 15 or more new or changed modules, or a small or dense graph with 3 or more new or changed heavy nodes: shaders, 3D scenes, audio engines, drum machines, state-machine directors; count from your reuse decisions, with a previous compile from the diff of step 5) that splits cleanly? Offer subagents (process/compile.md Step 4) unless agents/memory.md (User preferences) already holds the artist's answer: ask with ${w.askSplit} and write the answer there; no answer in time (pending): one by one this time, and write a later answer there for next time. Not when the pieces need constant coordination or the work is small; if you cannot start subagents (Codex), write the modules one by one without asking.`,
+    worker ? WORKER_SPLIT_LINE : `   Big or heavy work (about 15 or more new or changed modules, or a small or dense graph with 3 or more new or changed heavy nodes: shaders, 3D scenes, audio engines, drum machines, state-machine directors; count from your reuse decisions, with a previous compile from the diff of step 5) that splits cleanly? Offer subagents (process/compile.md Step 4) unless agents/memory.md (User preferences) already holds the artist's answer: ask with ${w.askSplit} and write the answer there; no answer in time (pending): one by one this time, and write a later answer there for next time. Not when the pieces need constant coordination or the work is small; if you cannot start subagents (Codex), write the modules one by one without asking.`,
     '   Split by subgraph first (one per subagent), then by groups of heavy nodes of a similar kind; nodes coupled through shared state or a hand-made protocol (a director and what it drives) stay together, with you or in one subagent. Dense wiring is no obstacle: modules meet only at their ports, and you write every wiring file, main.ts and app/package.json; before you start them, write in the plan what every port that crosses between pieces carries (its kind and Outputs type, process/compile.md §6).',
-    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (${w.noHalugraph}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work and peek at ${w.events} (on a cancel, stop them first) — OpenCode: its subagents run in the foreground only, so start them all in one message and post an update before you start them and when they are back; when all have reported back, type-check and build as usual.`,
+    `   Each subagent gets a disjoint list of module files, the plan, the node specs, process/compile.md §4.1, §4.3–§4.4, §6 and §7 and process/templates/vite-app/README.md; it writes only its listed files and never runs npm or the build — never the wiring files, main.ts, app/package.json, another subagent's files or halugraph (${w.noHalugraph}); tell each in its prompt that it is your subagent and skips AGENTS.md's startup and wait loop. Install every library and write the helpers several pieces share before you start them. Start them in the background, so you keep posting the updates while they work ${watchForCancel} — OpenCode: its subagents run in the foreground only, so start them all in one message and post an update before you start them and when they are back; when all have reported back, type-check and build as usual.`,
   ];
 }
 
@@ -383,12 +434,16 @@ function attachmentLines(counts: InstructionContext['attachments'], paths: Compi
   return lines;
 }
 
-/** Instructions of a `compile` event. */
-export function compileInstructions(
-  e: Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'>,
-  ctx: InstructionContext = {},
-): string {
+/** What the compile text is written from. */
+export type CompileTextFields = Pick<CompileEvent, 'compileId' | 'graph' | 'paths' | 'diagnostics' | 'previous' | 'seededFrom' | 'previewUrl'>;
+
+/**
+ * Instructions of a `compile` event. *(background tasks)* `worker` (a task id): the same steps for the background agent
+ * that builds the compile in that task (spec §6.6); `tasks` then changes nothing.
+ */
+export function compileInstructions(e: CompileTextFields, ctx: InstructionContext & TaskOption & { worker?: string } = {}): string {
   const { compileId: id, graph, paths } = e;
+  const { worker } = ctx;
   const w = words(ctx.dialect);
   const previewBase = ctx.previewBaseUrl || ctx.url;
   const preview = absoluteUrl(e.previewUrl, previewBase);
@@ -400,11 +455,19 @@ export function compileInstructions(
     ? `9. The build will be served inside this workspace at ${absoluteUrl(e.previewUrl, ctx.localPreviewBaseUrl)} (and as the latest build at ${absoluteUrl('/preview/latest/', ctx.localPreviewBaseUrl)}) — test it there with curl or Playwright${playwright}, where your sandbox allows local connections; halugraph copies it to ${paths.latest}/ itself. The artist sees it in the Preview panel at ${preview}; that address opens only in their signed-in browser, never from this workspace.`
     : `9. The build will be served at ${preview} (and as the latest build at ${latest}); halugraph copies it to ${paths.latest}/ itself.`;
   const lines: string[] = [
-    `The user asked you to compile graph "${graph}" (compile ${id}). Follow process/compile.md step by step; the essentials:`,
+    worker === undefined
+      ? `The user asked you to compile graph "${graph}" (compile ${id}). Follow process/compile.md step by step; the essentials:`
+      : `Build compile ${id} of graph "${graph}". Follow process/compile.md step by step; the essentials:`,
     ...(ctx.dialect === 'mcp' ? [MCP_PROCESS_NOTE] : []),
-    `1. Start now: ${w.compileStart(id)}`,
-    `   then: ${w.status(`Compiling ${graph}`, 'busy')}`,
-    updateRuleLine(w, graph),
+    ...(ctx.tasks && worker === undefined
+      ? [
+          `Can you start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot)? Then do not do the steps below yourself: ${w.taskStart(`Compile ${graph}`, id)}, do what it answers, and you are free for the artist again. Otherwise do them yourself:`,
+        ]
+      : []),
+    ...(worker === undefined
+      ? [`1. Start now: ${w.compileStart(id)}`, `   then: ${w.status(`Compiling ${graph}`, 'busy')}`]
+      : ["1. The compile is already started; the status lines are the lead's."]),
+    updateRuleLine(w, graph, worker === undefined ? w.update : w.taskUpdate(worker)),
     `2. Read the snapshot (read-only, do not edit it): ${w.resolvedGraph(graph, id)}`,
     `   The raw files are in ${paths.input}/ (.hlg, graphs/, nodes/). Do not edit graphs/ or nodes/ during a compile.`,
     ...attachmentLines(ctx.attachments, paths, id, ctx.dialect),
@@ -415,10 +478,10 @@ export function compileInstructions(
     lines.push(
       `3. The validator found ${countBySeverity(e.diagnostics)} in the snapshot (the full list is this event's "diagnostics" field):`,
       ...formatDiagnosticList(e.diagnostics),
-      `   Review the graph per process/review.md. Fatal problems: ask the user (${w.ask('…')}) or fail the compile.`,
+      `   Review the graph per process/review.md. Fatal problems: ${worker === undefined ? `ask the user (${w.ask('…')})` : `ask with ${w.taskBlocked(worker)} and end your turn`} or fail the compile.`,
     );
   }
-  lines.push(`   Report every problem you find with: ${w.reportError(id)}`, `4. Write your interpretation and plan to ${paths.plan}.`, ...fanOutLines(w));
+  lines.push(`   Report every problem you find with: ${w.reportError(id)}`, `4. Write your interpretation and plan to ${paths.plan}.`, ...fanOutLines(w, worker !== undefined));
   if (e.seededFrom) {
     const prev = compilePaths(e.seededFrom);
     lines.push(
@@ -436,7 +499,7 @@ export function compileInstructions(
     e.seededFrom
       ? `6. Update the Vite app in ${paths.app}/ (already seeded — no template copy): one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`
       : `6. Generate the Vite app in ${paths.app}/ from process/templates/vite-app: one module per node, src/nodes/<graph>/<nodeId> (file names, language and checks exactly as process/compile.md describes).`,
-    `   Report progress as you go: ${w.compileProgress(id)}`,
+    ...(worker === undefined ? [`   Report progress as you go: ${w.compileProgress(id)}`] : []),
     UPDATE_CADENCE_LINE,
     `7. Type-check it first (Vite does not): node agents/compiles/node_modules/typescript/bin/tsc --noEmit -p ${paths.app} — fix every error until it prints nothing.`,
     `   Then build it with the shared toolchain in agents/compiles/ into ${paths.build}/ (vite build --base ./), writing the output to ${paths.log}. Fix type and build errors.`,
@@ -445,8 +508,12 @@ export function compileInstructions(
     step9,
     // *(test speed)* hosted: tests run in this workspace, where WebGL renders in software
     ...(ctx.localPreviewBaseUrl ? [TEST_LIGHT_LINE] : []),
-    `10. Update agents/memory.md, run ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
-    `If ${w.events} shows a cancel event for ${id}, stop immediately and do not call ${w.compileDoneName}.`,
+    ...(worker === undefined
+      ? [`10. Update agents/memory.md, run ${w.status('Ready', 'idle')}, then call ${w.wait} again.`, `If ${w.events} shows a cancel event for ${id}, stop immediately and do not call ${w.compileDoneName}.`]
+      : [
+          `10. Do not write agents/memory.md: put what the next compile should know into ${paths.plan}. After ${w.compileDoneName} the task has ended too: end your turn.`,
+          `If a call is refused because the compile was cancelled, stop immediately and do not call ${w.compileDoneName}.`,
+        ]),
   );
   return lines.join('\n');
 }
@@ -500,7 +567,7 @@ export function compileRequestedInstructions(p: { compileId: string; graph: stri
 /** Instructions of a `message` event (the user's text is quoted). */
 export function messageInstructions(
   e: Pick<MessageEvent, 'text' | 'context' | 'origin'>,
-  ctx: InstructionContext & MessageProjectFacts & { files?: { graph?: string; nodeType?: string } } = {},
+  ctx: InstructionContext & MessageProjectFacts & TaskOption & { files?: { graph?: string; nodeType?: string } } = {},
 ): string {
   const w = words(ctx.dialect);
   const context: string[] = [];
@@ -516,6 +583,11 @@ export function messageInstructions(
     `Do what it asks (AGENTS.md §5):`,
     `1. ${w.status('<what you are doing>', 'busy')}`,
     `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.`,
+    ...(ctx.tasks
+      ? [
+          `   Work of more than about two minutes, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): ${w.taskStart('<what it does>')}, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`,
+        ]
+      : []),
     `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.`,
     step4.line,
     `5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.${step4.capability ? ' If you requested a compile, say so with its id — halugraph has already shown the user the request.' : ''}`,
@@ -547,13 +619,93 @@ export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | '
   ].join('\n');
 }
 
-/** Instructions of a `cancel` event. */
-export function cancelInstructions(compileId: string, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+/** Instructions of a `cancel` event. *(background tasks)* `task`: the id of the task that was building the compile. */
+export function cancelInstructions(compileId: string, ctx: Pick<InstructionContext, 'dialect'> & { task?: string } = {}): string {
   const w = words(ctx.dialect);
   return [
     `The user cancelled compile ${compileId}. Stop working on it now. Do not call ${w.compileDoneName} for it — it is already marked cancelled. Leave its folders as they are.`,
+    ...(ctx.task === undefined ? [] : [`It was being built in the background (task ${ctx.task}): stop that agent first.`]),
     `Then: ${w.status('Ready', 'idle')}, and call ${w.wait} again.`,
     `If you had already stopped (you saw this cancel via ${ctx.dialect === 'mcp' ? 'list_events' : 'events'}) or were not working on ${compileId}, just call ${w.wait} again.`,
+  ].join('\n');
+}
+
+/** *(background tasks)* The one-line prompt the lead gives the agent it starts for task `id`. */
+export function taskWorkerPrompt(id: string, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+  const w = words(ctx.dialect);
+  return `You are the background worker of halugraph task ${id}. Skip AGENTS.md's startup and wait loop. ${w.taskFirst(w.taskShow(id))} and do what its "instructions" say.`;
+}
+
+/** *(background tasks)* The answer of `task start`: what the lead does now. */
+export function taskStartedInstructions(t: Pick<TaskFacts, 'id' | 'compileId'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+  const w = words(ctx.dialect);
+  return [
+    `Task ${t.id} is open. Start one agent in the background now with this prompt:`,
+    taskWorkerPrompt(t.id, ctx),
+    ...(t.compileId === undefined
+      ? ['Add to the prompt: what to do, which files it may write (no file another task writes) and what the result must be. A workflow: give every phase this prompt; only the last one ends the task.']
+      : []),
+    `Then: ${t.compileId === undefined ? `${w.notify} (what you started), ` : ''}${w.status('Ready', 'idle')}, and call ${w.wait} at once — do not wait for the agent. Its result or its question comes as a task event.`,
+    `Could not start it? Do the work yourself as ${w.taskShow(t.id)} says, but you stay the lead: talk to the user yourself, and where it says to end your turn, update agents/memory.md and call ${w.wait} again.`,
+  ].join('\n');
+}
+
+/**
+ * *(background tasks)* The answer of `task show <id>`: the worker's brief. `compile` (a task with a compile): the graph,
+ * and what its compile event was written from — absent after a restart, the text then points at process/compile.md.
+ */
+export function taskShowInstructions(t: TaskFacts, ctx: Pick<InstructionContext, 'dialect'> & { compile?: { graph: string; text?: { fields: CompileTextFields; ctx: InstructionContext } } } = {}): string {
+  if (t.state !== 'running' && t.state !== 'blocked') return `Task ${t.id} has ended (${t.state}). Nothing more to do: a background worker ends its turn; the lead goes on with its loop.`;
+  const { dialect } = ctx;
+  const w = words(dialect);
+  const lines = [
+    `You are the background worker of task ${t.id} "${t.title}".${t.text ? ` Its last report (${t.state}): ${t.text}` : ''}`,
+    'Never call hello, wait, events, ask, dialog, notify, status, compile request or task start (or their MCP tools), and do not write agents/memory.md: the lead does that.',
+    `Report with ${w.taskUpdate(t.id)} — one plain line per step, before a command that may take a minute or more, and at least every 10 tool calls.`,
+    `A decision only the user can make: ${w.taskBlocked(t.id)}, then end your turn. Someone goes on from your files.`,
+    'A call refused because the task or the compile was cancelled: stop at once and end your turn.',
+  ];
+  if (t.compileId === undefined) {
+    lines.push(`Write only the files you were given. When you are finished: ${w.taskEnd(t.id, 'done')} (or "failed", with the reason), then end your turn.`);
+    return lines.join('\n');
+  }
+  const paths = compilePaths(t.compileId);
+  lines.push(`If ${paths.plan} or ${paths.app}/ already hold an earlier worker's work on this compile, go on from it.`);
+  const text = ctx.compile?.text;
+  lines.push(
+    text
+      ? compileInstructions(text.fields, { ...text.ctx, dialect, worker: t.id })
+      : `Build compile ${t.compileId} of graph "${ctx.compile?.graph ?? ''}": follow process/compile.md, its paragraph "In the background" included.`,
+  );
+  return lines.join('\n');
+}
+
+/** *(background tasks)* Instructions of a `task` event (blocked, done, failed, or cancelled by the user). */
+export function taskInstructions(t: TaskFacts, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+  const w = words(ctx.dialect);
+  const text = t.text ? `: ${t.text}` : '.';
+  const name = `Task ${t.id} "${t.title}"`;
+  if (t.state === 'cancelled') return `The user cancelled task ${t.id} "${t.title}". Stop the agent that works on it now, if it still runs. Leave its files as they are. Then call ${w.wait} again.`;
+  if (t.state === 'blocked') {
+    return [
+      `${name} needs a decision${text}`,
+      `1. If the graph, the conversation or agents/memory.md already answers it, decide. Otherwise ${w.askLater} (add choices), then call ${w.wait}: the answer comes as an answer event.`,
+      `2. With the decision: ${w.taskResume(t.id)}, then let its agent go on, or start another one in the background with this prompt: ${taskWorkerPrompt(t.id, ctx)}${t.compileId === undefined ? ' Add to the prompt again: what to do, which files it may write, what the result must be and what is already done.' : ''}`,
+      `3. Call ${w.wait} again.`,
+    ].join('\n');
+  }
+  if (t.compileId !== undefined) {
+    return [
+      `Compile ${t.compileId} is finished (task ${t.id}, ${t.state})${text}`,
+      `halugraph has already told the user: do not repeat it. Note in agents/memory.md what should hold next time (${compilePaths(t.compileId).plan} has the details), then call ${w.wait} again.`,
+    ].join('\n');
+  }
+  return [
+    t.state === 'failed' ? `${name} failed${text}` : `${name} is done${text}`,
+    t.state === 'failed'
+      ? 'Tell the user what failed and what they can do, or start a new task if you can fix the cause.'
+      : `Check the result, tell the user in one or two sentences (${w.notifyName} or ${w.dialogName}) and update agents/memory.md. If the user's message also asked for a compile, request it now.`,
+    `If you closed it yourself there is nothing to do. Then call ${w.wait} again.`,
   ].join('\n');
 }
 
@@ -604,9 +756,9 @@ function helloWaitLines(family: AgentFamily, dialect: Dialect | undefined): stri
 
 /**
  * The `instructions` of the hello response: the loop (waiting the way `agentName`'s agent waits — see the
- * module header), plus anything already pending.
+ * module header), plus anything already pending. *(background tasks)* `openTasks`: the tasks still open.
  */
-export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; agentName?: string; dialect?: Dialect }): string {
+export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; openTasks?: readonly TaskFacts[]; agentName?: string; dialect?: Dialect }): string {
   const { project } = p;
   const w = words(p.dialect);
   const mcp = p.dialect === 'mcp';
@@ -638,6 +790,12 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
   if (p.openDialogs && p.openDialogs > 0) {
     lines.push(
       `${p.openDialogs === 1 ? 'There is 1 open dialog' : `There are ${p.openDialogs} open dialogs`} from an earlier session; their answers will arrive via ${mcp ? 'wait_for_event' : 'wait'} as answer events (${w.dialogCancel} withdraws one you no longer need).`,
+    );
+  }
+  if (p.openTasks?.length) {
+    const open = p.openTasks.map((t) => `${t.id} "${t.title}" (${t.state}${t.compileId === undefined ? '' : `, compile ${t.compileId}`})`).join('; ');
+    lines.push(
+      `Still open in the background: ${open}. If the agent of one no longer runs, start another one with this prompt (its id in place of <id>): ${taskWorkerPrompt('<id>', p)} — or close the task: ${w.taskEnd('<id>', 'failed')}, for a compile ${w.compileFailed('<its id>')}.${p.openTasks.some((t) => t.compileId === undefined) ? ' For a task without a compile add to the prompt again what to do, which files it may write, what the result must be and what is already done; close it if you no longer know that.' : ''} Later compile events wait while a compile task is open.`,
     );
   }
   if (mcp) lines.push(MCP_PROCESS_NOTE);

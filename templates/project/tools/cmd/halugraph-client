@@ -79,7 +79,8 @@ import threading
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
-CLIENT_VERSION = '0.2.0'  # halugraph reads it from a project's copy: 0.2.0 adds `compile request` (spec §6.1)
+CLIENT_VERSION = '0.3.0'  # halugraph reads it from a project's copy (spec §6.1): 0.2.0 adds `compile request`,
+                          # 0.3.0 adds `task`
 PROG = 'tools/cmd/halugraph-client'
 DOC_PATH = 'tools/doc/halugraph-client.md'
 
@@ -115,6 +116,8 @@ STATES = ('idle', 'busy', 'done', 'error')
 SEVERITIES = ('error', 'warning', 'info')
 LOG_LEVELS = ('debug', 'info', 'warning', 'error')
 SIDES = ('input', 'output')
+TASK_KINDS = ('worker', 'workflow')
+TASK_STATES = ('running', 'blocked', 'done', 'failed', 'cancelled')
 
 
 # ---------------------------------------------------------------------------
@@ -970,6 +973,29 @@ def plan_compile_request(args):
     return Plan('POST', '/api/compile/request', body=body, timeout=COMPILE_REQUEST_TIMEOUT)
 
 
+def plan_task_start(args):
+    """POST /api/agent/tasks {title, kind?, compileId?}: with a compile it also starts that compile (spec §6.6)."""
+    body = {'title': _words(args.title, 'TITLE')}
+    _optional(body, 'kind', args.kind)
+    _optional(body, 'compileId', _compile_filter(args.compile))
+    return Plan('POST', '/api/agent/tasks', body=body)
+
+
+def _task_path(task_id):
+    return '/api/agent/tasks/' + _segment(_required(task_id, 'ID'))
+
+
+def plan_task_update(args):
+    body = {'text': _words(args.text, 'TEXT')}
+    _optional(body, 'progress', args.progress)
+    _optional(body, 'state', args.state)
+    return Plan('POST', _task_path(args.id), body=body)
+
+
+def plan_task_show(args):
+    return Plan('GET', '/api/agent/tasks' if args.id is None else _task_path(args.id))
+
+
 def plan_info(args):
     return Plan('GET', '/api/project')
 
@@ -1052,7 +1078,8 @@ def request_until_up(client, plan, clock=None, sleep=None):
         pause = min(pause * 2, POLL_MAX)
 
 
-SUBCOMMANDS = {'errors': ('list', 'clear'), 'compile': ('start', 'progress', 'done', 'list', 'request')}
+SUBCOMMANDS = {'errors': ('list', 'clear'), 'compile': ('start', 'progress', 'done', 'list', 'request'),
+               'task': ('start', 'update', 'show')}
 
 
 def plan(args):
@@ -1124,7 +1151,7 @@ TOP_DESCRIPTION = """\
 The agent's bridge to the halugraph server of this project. AGENTS.md §8 lists the everyday commands,
 process/client.md their flags; %s is the full reference — open it for details only.
 
-Typical loop:  hello → wait → handle the event (compile / message / answer / cancel) → wait → …
+Typical loop:  hello → wait → handle the event (compile / message / answer / cancel / task) → wait → …
 """ % DOC_PATH
 
 TOP_EPILOG = """\
@@ -1175,7 +1202,7 @@ def build_parser(out=None):
     p.add_argument('--name', help='agent name shown in the UI')
     p.set_defaults(plan=plan_hello)
 
-    p = add(sub, 'wait', 'block until the next event (compile, message, answer, cancel, timeout, shutdown)',
+    p = add(sub, 'wait', 'block until the next event (compile, message, answer, cancel, task, timeout, shutdown)',
             'POST /api/agent/wait. Long-polls for the next event and prints it as JSON. Each event carries '
             '"instructions" telling you exactly what to do next. On timeout you get {"type": "timeout"}: '
             'just call wait again.',
@@ -1356,6 +1383,39 @@ def build_parser(out=None):
                    'like F5)')
     q.add_argument('--reason', metavar='R', help='one short line the user sees: what you changed')
     q.set_defaults(plan=plan_compile_request)
+
+    # -- background tasks --
+    p = add(sub, 'task', 'background tasks: hand long work to a background agent, report on it, show it',
+            'For agents that can start another agent in the background. The agent in the wait loop runs '
+            'task start; the background worker runs task show ID and task update ID. None of them blocks.',
+            ['task start "Compile main" --compile 20260928-180000', 'task show task-3f9a1b2c',
+             'task update task-3f9a1b2c "Wrote the voices; the mixer next" --progress 0.4', 'task show'])
+    tasks = p.add_subparsers(dest='task_command', metavar='SUBCOMMAND', title='subcommands')
+    q = add(tasks, 'start', 'open a task before you hand work to a background agent',
+            'POST /api/agent/tasks {title, compileId?, kind?}. Prints {task, instructions}: the prompt for the background '
+            'agent and what you do next. With --compile it also starts that compile.',
+            ['task start "Write the reverb node"', 'task start "Compile main" --compile 20260928-180000',
+             'task start "Rewrite the synth" --kind workflow'])
+    q.add_argument('title', nargs='+', metavar='TITLE', help='what the task does, in a few words (the user sees it)')
+    q.add_argument('--compile', metavar='ID', help='the compile this task builds (from the compile event)')
+    q.add_argument('--kind', choices=TASK_KINDS, help='worker: one agent (default); workflow: several phases')
+    q.set_defaults(plan=plan_task_start)
+    q = add(tasks, 'update', 'the worker\'s report: one plain line per step, a question, or the result',
+            'POST /api/agent/tasks/ID {text, progress?, state?}. --state blocked asks for a decision (then end your '
+            'turn); done or failed ends a task without a compile; a compile\'s task ends with compile done.',
+            ['task update task-3f9a1b2c "Wrote the voices; the mixer next" --progress 0.4',
+             'task update task-3f9a1b2c "Mono or poly?" --state blocked',
+             'task update task-3f9a1b2c "The reverb node is ready" --state done'])
+    q.add_argument('id', metavar='ID', help='task id')
+    q.add_argument('text', nargs='+', metavar='TEXT', help='what you did and what comes next; the question; the result')
+    q.add_argument('--progress', type=fraction, metavar='P', help='fraction 0..1')
+    q.add_argument('--state', choices=TASK_STATES, help='default: running')
+    q.set_defaults(plan=plan_task_update)
+    q = add(tasks, 'show', 'with ID: a task and its worker\'s instructions; without: the tasks',
+            'GET /api/agent/tasks/ID: {task, instructions}, the worker\'s whole brief. GET /api/agent/tasks: {tasks}, '
+            'every open task and the ones that ended last.', ['task show task-3f9a1b2c', 'task show'])
+    q.add_argument('id', nargs='?', metavar='ID', help='task id (without it: the list)')
+    q.set_defaults(plan=plan_task_show)
 
     # -- reading the project --
     p = add(sub, 'info', 'project info (root, name, UI url, preview url, socket)', 'GET /api/project.',

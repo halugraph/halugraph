@@ -12,6 +12,7 @@ import {
   makeNode,
   makeNodeType,
   makeServerState,
+  makeTask,
   makeHlg,
 } from '../test/fixtures';
 import { onUiEvent } from './events';
@@ -675,6 +676,12 @@ describe('compile', () => {
 });
 
 describe('agent & dialogs', () => {
+  it('cancelTask calls the API and says whether the task was still open', async () => {
+    const { store, api } = await ready({ api: { cancelTask: async () => ({ task: makeTask('task-1', { state: 'done' }), cancelled: false }) } });
+    expect(await store.getState().cancelTask('task-1')).toBe(false);
+    expect(api.cancelTask).toHaveBeenCalledWith('task-1');
+  });
+
   it('cancelCompile / sendAgentMessage / dismissDiagnostic / clearAgentDiagnostics call the API', async () => {
     const { store, api, ws } = await ready();
     ws.emit({

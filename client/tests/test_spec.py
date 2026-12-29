@@ -115,10 +115,11 @@ class SpecTableTest(unittest.TestCase):
         self.assertIn('Its socket timeout is 100 s (the request waits for a running save or pull)', flat)
         self.assertIn('2-minute', flat)
         self.assertIn('`0.2.0` adds `compile request`', section)
-        self.assertEqual(hlg.CLIENT_VERSION, '0.2.0')
+        self.assertIn('`0.3.0` adds `task`', ' '.join(section.split()))
+        self.assertEqual(hlg.CLIENT_VERSION, '0.3.0')
         out = io.StringIO()
         self.assertEqual(hlg.run(['--version'], env={}, stdout=out, stderr=io.StringIO()), 0)
-        self.assertEqual(out.getvalue(), 'halugraph-client 0.2.0\n')
+        self.assertEqual(out.getvalue(), 'halugraph-client 0.3.0\n')
         self.assertIn('titles / reasons non-empty', section)
         self.assertIn('a dropped connection exits 3', section)
 
