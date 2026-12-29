@@ -16,7 +16,7 @@ import { ToastProvider } from './toast';
 
 function NotFound() {
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
+    <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>
       <Header />
       <Box component="main" sx={{ maxWidth: 640, mx: 'auto', px: 2, py: 8, textAlign: 'center' }}>
         <Typography component="h1" sx={{ fontSize: 20, fontWeight: 600 }}>

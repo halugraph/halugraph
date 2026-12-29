@@ -995,7 +995,7 @@ export function AdminPage() {
 
   const now = env.now();
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
+    <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>
       <Header subtitle="Admin" login={selfLogin ?? undefined} onSignOut={signedOut ? undefined : () => void signOut()}>
         {selfLogin ? (
           <Button size="small" color="inherit" href={`/${selfLogin}/`}>
