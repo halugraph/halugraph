@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Assistants (the server's side, off everywhere)
+
+- **The ground for connecting your own assistant, such as Claude or ChatGPT, to your account** (asked for on 2026-12-29: "we should also have an mcp
+  endpoint where users can login"). Spec §13.19 (new), §13.2, §13.3, §13.9–§13.11, Appendix A.5, DEPLOY.md, the runbook. With `assistants:` in `cloud.yaml` the
+  gateway has a sign-in for assistants and `/_/mcp`, where a connected one can list all projects of its user. No tool deletes anything. "Sign out everywhere", a new password, a removed
+  user and an administrator end a connection at once, also in the middle of a call. A stolen token that is used beside the real one ends the connection.
+  An approval whose session ended while it was being sent connects nothing. While an account cannot be read its assistants are refused, not disconnected.
+- **Nothing changes yet.** The page where a user agrees, and the list in the account, come next; until then `assistants:` stays off, and off means that every address
+  answers as before, which a test compares with answers recorded before the change.
+- `npm run assistant:try` plays an assistant against `npm run dev:cloud`.
+
 ### The terminal on a phone
 
 - **The terminal works with fingers** (asked for: "swipe up/down in the terminal needs to send up/down keys to the terminal, so mobile
@@ -42,6 +53,19 @@
   has the actions of the selection, and **Connect** wires two nodes with two taps. The Inspector and the Library open as sheets
   where they are not on screen. This is for tablets and touch screens; the phone layout builds on it. With a mouse
   nothing changes. New: `components/Sheet.tsx`, `components/backCloses.ts`.
+
+### Assistants, the project server's part
+
+- **Groundwork for using your projects from your own voice assistant** (asked for: "we should also have an mcp endpoint where users can login
+  with their voice gate and use their workspaces and such"). Spec §13.19 (new), §5.4, §6.2, §6.3, §6.7. The endpoint itself is not there yet: nothing
+  can be connected until the gateway has it.
+- **"via Claude" in the chat.** A message or an answer that came through an assistant says so in the chat and in the stored conversation. The agent is
+  told that it may be misheard, and that it is no confirmation for deleting, sign-ins, pushing or publishing.
+- **Questions only the project window can answer.** The agent begins the question with `[in the window]`; an answer through an assistant, or from the agent itself, is
+  refused. It works with the clients and agent files existing projects have. The marker counts anywhere in the question, also in quotes.
+- **`GET /api/brief`**: the state of a project in at most 32 KB: the agent, how far each message is, its replies, open questions, the build. Notifications, dialogs and
+  tasks have the `messageId` they belong to.
+- **A message is quoted to the agent after every kind of line break**, also a lone CR, a form feed or U+2028, and also one from the window: no line of it can pass for halugraph's own text.
 
 ### Brands
 

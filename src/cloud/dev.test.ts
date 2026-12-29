@@ -227,6 +227,9 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     // Push goes to a remote the user names, e.g. a bare repository on this machine
     expect(text).toMatch(/git init --bare/);
     expect(text).toContain('http://hlg.localhost:43123/_/admin/');
+    // (assistants, spec §13.19) on, with the one that lives on this machine
+    expect(o.config?.assistants).toEqual({ clients: ['claude', 'chatgpt', 'local'], extra: [] });
+    expect(text).toContain('npm run assistant:try -- http://hlg.localhost:43123 --password bob-demo');
     f.stop();
     expect(await run).toBe(0);
   });

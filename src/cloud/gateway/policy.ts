@@ -327,10 +327,12 @@ export function isZipUploadPath(method: string, rest: string): boolean {
 /**
  * *(M7, zip; spec §13.10, §13.15)* A raw request path as the gateway's own lines write it: a download link's token never
  * appears — any spelling of `/_/api/downloads/…` (letter case, repeated slashes, escaped unreserved characters) is
- * written `/_/api/downloads/…`.
+ * written `/_/api/downloads/…`. *(assistants, spec §13.19)* Nor does what an assistant sends to its sign-in addresses: `/_/oauth/…` is
+ * written without its query.
  */
 export function loggedPath(raw: string): string {
   const norm = decodeUnreserved(raw).toLowerCase().replace(/\/{2,}/g, '/');
+  if (norm.startsWith('/_/oauth/')) return raw.split('?', 1)[0];
   return /^\/_\/api\/downloads(?:\/|%2f|$)/.test(norm) ? '/_/api/downloads/…' : raw;
 }
 

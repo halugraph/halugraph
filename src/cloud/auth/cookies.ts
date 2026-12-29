@@ -13,6 +13,8 @@
  */
 import type { IncomingMessage } from 'node:http';
 import {
+  ASSISTANT_COOKIE_DEV,
+  ASSISTANT_COOKIE_SECURE,
   LOGIN_COOKIE_DEV,
   LOGIN_COOKIE_SECURE,
   PREVIEW_COOKIE_DEV,
@@ -36,6 +38,11 @@ export function sessionCookieName(config: UrlConfig): string {
 
 export function loginCookieName(config: UrlConfig): string {
   return isHttpsPublic(config) ? LOGIN_COOKIE_SECURE : LOGIN_COOKIE_DEV;
+}
+
+/** *(assistants, spec §13.19)* The cookie that binds an assistant's request to its browser. */
+export function assistantCookieName(config: UrlConfig): string {
+  return isHttpsPublic(config) ? ASSISTANT_COOKIE_SECURE : ASSISTANT_COOKIE_DEV;
 }
 
 /** The preview access cookie of a preview host (spec §13.7). */

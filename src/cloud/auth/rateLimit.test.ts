@@ -43,6 +43,23 @@ describe('rate limits (spec §13.3)', () => {
     expect(perWindow('preview-handoff', 60)).toBeCloseTo(30);
   });
 
+  it('assistants (spec §13.19): the numbers, and networks counted by their /64 with wider groups above', () => {
+    const rate = (b: RateBucket, windowSec: number) => [RATE_RULES[b].capacity, Math.round(RATE_RULES[b].refillPerSec * windowSec)];
+    expect(rate('assistant-authorize', 600)).toEqual([60, 60]);
+    expect(rate('assistant-register', 600)).toEqual([60, 60]);
+    expect(rate('assistant-unknown', 600)).toEqual([300, 300]);
+    expect(rate('assistant-refresh', 600)).toEqual([30, 30]);
+    expect(rate('assistant-call', 60)).toEqual([60, 60]);
+    expect(rate('assistant-user', 60)).toEqual([120, 120]);
+    const rl = createRateLimiter(fakeClock());
+    for (let i = 0; i < 300; i++) expect(rl.take('assistant-unknown', `2001:db8::${i.toString(16)}`).ok).toBe(true);
+    expect(rl.take('assistant-unknown', '2001:db8::ffff').ok).toBe(false);
+    expect(rl.take('assistant-unknown', '2001:db8:0:1::1').ok).toBe(true);
+    // a connection id is a key as it is
+    for (let i = 0; i < 60; i++) expect(rl.take('assistant-call', '2001:db8::1').ok).toBe(true);
+    expect(rl.take('assistant-call', '2001:db8::2').ok).toBe(true);
+  });
+
   it('preview-handoff is keyed by the session as given (not an IP bucket) and shared by everything that takes it', () => {
     const clock = fakeClock();
     const rl = createRateLimiter(clock);

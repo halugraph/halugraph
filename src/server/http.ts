@@ -72,6 +72,8 @@
  * neither choose nor delete. `keep: false` of a message or an answer goes to the bridge, which decides what follows from
  * it; `requestAgentCompile` gives a left-out turn's message and reason to no record, no message with the choice `off`, and
  * with `on` none that was sent before the choice.
+ * *(assistants, spec §13.19)* `GET /api/brief[/item]` (brief.ts) is for the user's side only. The header `x-halugraph-via` of a
+ * message or an answer names the assistant it came through; a page-only question refuses such an answer and an agent's own.
  * `POST /api/save` waits for queued entries first. Over the agent socket or with the agent's header, reading the queue
  * or a dialog counts as the agent reading it. `x-halugraph-terminal` names the terminal of a command-line agent, so the
  * bridge knows when that agent is gone. A delete cleans the compile records before it cuts the files.
@@ -99,8 +101,11 @@ import {
   type DeleteEntityResponse,
   type DiagnosticDismissResponse,
   type DiagnosticsClearResponse,
+  type BriefItemResponse,
+  type BriefResponse,
   type DialogListResponse,
   type DialogRequest,
+  type DialogResponse,
   type GraphChangeUndoResponse,
   type GraphEditResponse,
   type HelloResponse,
@@ -120,7 +125,8 @@ import { CONVERSATION_DIR, CONVERSATION_LIMITS, type ConversationEntry } from '.
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
 import { NO_AGENT_TITLE } from '../shared/types';
-import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, DialogEntry, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, MessageView, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
+import { MAX_VIA_NAME, VIA_HEADER, parseVia } from '../shared/assistants';
+import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, DialogEntry, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, MessageView, ProjectContext, ProjectInfo, ResolvedGraph, Via } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
@@ -128,13 +134,14 @@ import { CLI_CONSUMER, firstLineOf, shortLine, type AgentBridge, type AgentTrans
 import { assetRouter } from './assetRoutes';
 import { type CompileManager, type CompilePreparation, type CompileRequestResult, MAX_REQUEST_REASON, SEED_COPY_FAILED, externalLoadLogText, previewPath } from './compiles';
 import type { ConversationStore } from './conversation';
+import { createBrief } from './brief';
 import type { Git } from './git';
 import { GitRemoteService, gitRouter } from './gitRoutes';
 import { MAX_EDIT_SUMMARY, graphEditLogText } from './graphEditLog';
 import { htmlPage, injectMeta } from './html';
 import { dependencyReport } from './desktop/deps';
 import { installInfo } from './desktop/install';
-import { LEFT_OUT_NOTE, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, undoneNote, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
+import { LEFT_OUT_NOTE, viaAnswerNote, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, undoneNote, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
 import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
 import { projectAgentFacts } from './projectManual';
@@ -726,7 +733,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** *(tracked prompts)* An entry as the hello answer carries it: its text cut to 500 characters, never inside a pair. */
 function helloEntry(e: ConversationEntry): NonNullable<HelloResponse['conversation']>[number] {
   const text = e.text.slice(0, CONVERSATION_LIMITS.helloChars).replace(/[\ud800-\udbff]$/, '');
-  return { at: e.at, from: e.from, ...(e.title !== undefined ? { title: e.title } : {}), text, ...(e.action !== undefined ? { action: e.action } : {}) };
+  return { at: e.at, from: e.from, ...(e.via ? { via: e.via } : {}), ...(e.title !== undefined ? { title: e.title } : {}), text, ...(e.action !== undefined ? { action: e.action } : {}) };
 }
 
 /** *(tracked prompts)* `keep` of a message or an answer: absent / null → kept as the user chose; false → left out; else 400. */
@@ -734,6 +741,19 @@ function keepOf(body: Record<string, unknown>): false | undefined {
   if (body.keep === undefined || body.keep === null) return undefined;
   if (body.keep !== false) throw new StoreError(400, '"keep" must be false', 'Send "keep": false to leave it out of the stored conversation, or leave the field out.');
   return false;
+}
+
+/**
+ * *(assistants, spec §13.19)* The assistant a message or an answer came through. Only the header counts, because the gateway
+ * decides which headers of a page go on; a `via` in the body is refused, so nobody takes it for one that counts.
+ */
+function viaOf(req: Request, body: Record<string, unknown>): Via | undefined {
+  const hint = `The site sends it as the header ${VIA_HEADER}, percent-encoded.`;
+  if (body.via !== undefined && body.via !== null) throw new StoreError(400, '"via" is not a field', hint);
+  const via = parseVia(req.get(VIA_HEADER));
+  if (via === null) throw new StoreError(400, `the header ${VIA_HEADER} is not an assistant's name`, `Letters, digits, spaces and . _ + & ' ( ) -, at most ${MAX_VIA_NAME} characters. ${hint}`);
+  if (via && !isUserRequest(req)) throw new StoreError(403, 'an agent cannot speak for the user', 'To talk to the user, use notify, dialog or ask.');
+  return via;
 }
 
 /** *(tracked prompts)* The running halugraph terminal a command-line agent's request comes from, when known. */
@@ -1119,6 +1139,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const origin = messageOrigin(body.origin);
     const view = messageView(body.view);
     const keep = keepOf(body);
+    const via = viaOf(req, body);
     const choice = ctx.conversation?.state().choice;
     const files: { graph?: string; nodeType?: string } = {};
     if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
@@ -1127,7 +1148,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     // quote the conversation in a file that is committed, so the agent draws them by itself only where it is stored
     const facts = projectAgentFacts(ctx.root);
     const textCtx = { files, root: ctx.root, url: ctx.info().url, ...facts, maps: choice === 'on', tasks: facts.clientHasTasks };
-    const e = { text, context, origin, view, keep };
+    const e = { text, context, origin, view, keep, via };
     const event = bridge.enqueue(
       {
         type: 'message',
@@ -1136,6 +1157,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(origin ? { origin } : {}),
         ...(view ? { view } : {}),
         ...(keep === false ? { keep } : {}),
+        ...(via ? { via } : {}),
         instructions: messageInstructions(e, textCtx),
       },
       {
@@ -1144,7 +1166,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(choice === 'off' ? { quote: false } : choice === 'unset' ? { quote: 'unless-stored' } : {}),
       },
     ) as MessageEvent;
-    bridge.log({ source: 'user', text, context, origin, keep, eventId: event.id });
+    bridge.log({ source: 'user', text, context, origin, keep, via, eventId: event.id });
     res.json({ event } satisfies AgentMessageResponse);
   });
 
@@ -1210,8 +1232,16 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   // ---- dialogs (§6.3) ---------------------------------------------------------
 
-  /** *(tracked prompts)* An answer handed to a blocked call has no event text: the agent reads here that the user left it out. */
-  const leftOutHint = (dialog: DialogEntry): { hint?: string } => (dialog.state === 'answered' && bridge.dialogLeftOut(dialog.id) ? { hint: LEFT_OUT_NOTE } : {});
+  /**
+   * A dialog as its agent reads it. An answer handed to a call has no event text, so `hint` says what the event would say.
+   * *(assistants)* A client below 0.4.0 may drop the hint of `ask`; what an assistant's answer is worth then stands in the text.
+   */
+  const forAgent = (dialog: DialogEntry): DialogResponse => {
+    const hint = bridge.answerHint(dialog);
+    const { answer } = dialog;
+    const note = answer?.via && !projectAgentFacts(ctx.root).clientCanEdit ? `[halugraph: ${viaAnswerNote(answer.via.name)}]` : undefined;
+    return { dialog: answer && note ? { ...dialog, answer: { ...answer, text: answer.text ? `${answer.text}\n\n${note}` : note } } : dialog, ...(hint ? { hint } : {}) };
+  };
 
   api.get('/dialogs', (_req, res) => {
     res.json({ dialogs: bridge.openDialogs() } satisfies DialogListResponse);
@@ -1229,7 +1259,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const waiter = bridge.waitDialog(dialog.id, ms, { alive, consumer: CLI_CONSUMER, ...agentTerminal(ctx, req) });
     cancelOnClose(res, waiter.cancel);
     const result = await waiter.promise;
-    if (alive()) res.json({ dialog: result, ...leftOutHint(result) });
+    if (alive()) res.json(forAgent(result));
   });
 
   api.get('/dialogs/:id', async (req, res) => {
@@ -1238,7 +1268,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const waiter = bridge.waitDialog(String(req.params.id), ms, { alive, ...readingConsumer(ctx, req) });
     cancelOnClose(res, waiter.cancel);
     const dialog = await waiter.promise;
-    if (alive()) res.json({ dialog, ...(readingConsumer(ctx, req).consumer === undefined ? {} : leftOutHint(dialog)) });
+    if (alive()) res.json(readingConsumer(ctx, req).consumer === undefined ? { dialog } : forAgent(dialog));
   });
 
   api.delete('/dialogs/:id', (req, res) => {
@@ -1248,7 +1278,34 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.post('/dialogs/:id/answer', (req, res) => {
     const body = bodyOf(req);
     const action = requiredString(body, 'action', 'Send {"action": "<one of the dialog\'s actions>", "text": "…"}.');
-    res.json({ dialog: bridge.answerDialog(String(req.params.id), action, optionalString(body, 'text'), { keep: keepOf(body) }) });
+    res.json({ dialog: bridge.answerDialog(String(req.params.id), action, optionalString(body, 'text'), { keep: keepOf(body), via: viaOf(req, body), fromAgent: !isUserRequest(req) }) });
+  });
+
+  // ---- the brief for the user's assistant *(assistants, spec §13.19)* ----------------
+
+  const brief = createBrief({
+    bridge,
+    compiles,
+    async facts() {
+      const [diagnostics] = await Promise.all([store.validate(), uncommitted.refresh()]);
+      const problems = [...diagnostics, ...bridge.diagnostics()].filter((d) => d.severity === 'error').length;
+      return { project: ctx.info().hlg.name, problems, unsaved: uncommitted.get(), pageOpen: (ctx.activity?.uiClients() ?? 0) > 0 };
+    },
+  });
+
+  api.use('/brief', (req, _res, next) => {
+    if (!isUserRequest(req)) throw new StoreError(403, "the brief is for the user's side, not for the agent", 'Read the project with graphs, validate and compile list.');
+    next();
+  });
+
+  api.get('/brief', async (req, res) => {
+    const alive = connectionAlive(res);
+    const answer = await brief.read({ since: queryParam(req, 'since'), waitMs: waitMs(queryParam(req, 'wait'), 0, 'wait'), alive });
+    if (alive()) res.set('Cache-Control', 'no-store').json(answer satisfies BriefResponse);
+  });
+
+  api.get('/brief/item', (req, res) => {
+    res.set('Cache-Control', 'no-store').json(brief.item(requiredQuery(req, 'id', 'Pass ?id=<id of a reply or a question of GET /api/brief>.')) satisfies BriefItemResponse);
   });
 
   // ---- the stored conversation *(tracked prompts, spec §6.7)* ----------------------

@@ -29,6 +29,10 @@ export const PREVIEW_COOKIE_SECURE = '__Host-halugraph-preview';
 export const PREVIEW_COOKIE_DEV = 'hlg_preview';
 export const PREVIEW_STATE_COOKIE_SECURE = '__Host-halugraph-preview-state';
 export const PREVIEW_STATE_COOKIE_DEV = 'hlg_preview_state';
+
+/** *(assistants, spec §13.19)* Binds an assistant's request to the browser that began it (10 minutes). */
+export const ASSISTANT_COOKIE_SECURE = '__Host-halugraph-assistant';
+export const ASSISTANT_COOKIE_DEV = 'hlg_assistant';
 /** The hand-off's main-site step (public host, GET only): `?id=<preview-id>&h=<state hash>&r=<path>`. */
 export const PREVIEW_HANDOFF_PATH = '/_/preview-handoff';
 /** The callback on the preview host (GET only): `?t=<token>&r=<path>` → sets the access cookie, 302 to `r`. */
@@ -666,6 +670,8 @@ export interface AdminUserRow {
   ai?: AdminAiRow;
   /** *(spec §13.3 Sign-up with a CD-Key)* The key this user's account was made with, by batch and number. */
   cdKey?: { batch: string; n: number };
+  /** *(assistants, spec §13.19)* How many assistants the user has connected; present when cloud.yaml has `assistants:`. */
+  assistants?: number;
 }
 
 /** *(halugraph AI)* One user's halugraph AI today (UTC), micro-USD. */
@@ -832,6 +838,86 @@ export const PUBLISH_ROUTE_KEYS = ['publishSite', 'unpublishSite', 'setDefaultSi
 
 /** *(featured, spec §13.16)* The user route of Featured works (`featuredRoutes.ts`); the admin ones are `admin*`. */
 export const FEATURED_ROUTE_KEYS = ['setArtist'] as const satisfies readonly (keyof typeof CLOUD_ROUTES)[];
+
+// ---------------------------------------------------------------------------
+// *(assistants, spec §13.19)* The user's own assistants — `src/cloud/assistants/routes.ts`; only with `assistants:` in cloud.yaml
+// ---------------------------------------------------------------------------
+
+/** Apart from `CLOUD_ROUTES` until the dashboard has its page and list: that table is what the dashboard's client covers. */
+export const ASSISTANT_ROUTES = {
+  assistants: 'GET /_/api/assistants',
+  assistantRequest: 'GET /_/api/assistants/requests/<id>',
+  approveAssistant: 'POST /_/api/assistants/requests/<id>/approve',
+  refuseAssistant: 'POST /_/api/assistants/requests/<id>/refuse',
+  disconnectAssistant: 'DELETE /_/api/assistants/<id>',
+} as const;
+
+/** What an assistant may do: see projects; also pass work to the agent (which includes seeing them). */
+export type AssistantScope = 'projects:read' | 'projects:work';
+
+/** One connected assistant of the user. */
+export interface CloudAssistant {
+  id: string;
+  /** The row of our table: `claude`, `chatgpt`, …, `extra-<name>`. */
+  client: string;
+  /** Its name, from our table or cloud.yaml, never from the assistant. */
+  name: string;
+  scopes: AssistantScope[];
+  connectedAt: string;
+  lastUsedAt: string | null;
+  /** The user agent of the browser it was approved in. */
+  browser?: string;
+  /** When it ends if it is not used again. */
+  expiresAt: string;
+  /** `CloudSessionInfo.id` of the session that approved it: ending that session ends the connection. */
+  approvedBy: string;
+}
+
+/** `GET /_/api/assistants`, and the answer of `DELETE /_/api/assistants/<id>`. */
+export interface CloudAssistantsResponse {
+  /** What the user gives their assistant. */
+  address: string;
+  assistants: CloudAssistant[];
+  max: number;
+}
+
+/** `GET /_/api/assistants/requests/<id>`: what the consent page shows. */
+export interface CloudAssistantRequest {
+  id: string;
+  client: string;
+  name: string;
+  /** Where the browser goes afterwards, e.g. "claude.ai". */
+  returnHost: string;
+  /** The account the assistant would act for. */
+  login: string;
+  /** What was asked for; only `projects:work` may be left out of the approval. */
+  scopes: AssistantScope[];
+  expiresAt: string;
+  /** false: the sign-in is older than 10 minutes, so approving needs `freshBy`. */
+  fresh: boolean;
+  /** `password`: send `current`; `github`: sign in once more (`/_/auth/login?return=…`). */
+  freshBy: 'password' | 'github';
+  /** A program on the user's own computer: the page warns. */
+  local?: true;
+  /** The user has `max` connections: one must go first. */
+  full?: true;
+}
+
+/** `POST /_/api/assistants/requests/<id>/approve`. */
+export interface ApproveAssistantRequest {
+  scopes: AssistantScope[];
+  /** The current password, when the request says it is needed. */
+  current?: string;
+}
+
+/** The answer of approve and refuse: where the browser goes now. */
+export interface AssistantRedirectResponse {
+  redirect: string;
+}
+
+/** The API codes of the assistants' routes (spec Appendix A.5). */
+export const ASSISTANT_ERROR_CODES = ['assistant-request-gone', 'assistant-sign-in-again', 'assistant-limit'] as const;
+export type AssistantErrorCode = (typeof ASSISTANT_ERROR_CODES)[number];
 
 // ---------------------------------------------------------------------------
 // *(M7, zip)* Project archives (spec §13.15) — `src/cloud/gateway/zipRoutes.ts`; the rules in zipRules.ts

@@ -62,6 +62,9 @@
  *     `open` (true), the ACL's limit keys with its bounds (`quota_gb` default 5), `publish`, `ai_daily_usd`,
  *     `reserved_logins` (at most 200 logins). Refused with `auth: github`. `cloudConfigProblem` holds a `SignupConfig` built in
  *     code to the same rules; `signupConfig(over)` builds one;
+ *   - *(assistants, spec §13.19)* `assistants:` → `CloudConfig.assistants`, set only when given: `clients` (ids of
+ *     `ASSISTANT_CLIENT_IDS`) and `extra` (`{name, redirect}`). No name at all, an unknown id or an address that is not one
+ *     exact https address stops the start; the rules are `assistantsProblem`'s, also for a configuration built in code;
  *   - *(brands, spec §13.18)* `brand:` → `CloudConfig.brandDir`, an absolute path, set only when given. The pack itself is
  *     read by the gateway's start, `halugraph-cloud brand check` and doctor (`brandPack.ts`), never here: wsd and the AI
  *     broker read cloud.yaml too.
@@ -86,7 +89,8 @@ import { AI_DEFAULT_MODEL, isAiModel, isUtcDay, type AiPrice } from '../shared/h
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { DEFAULT_DOWNLOAD_GB_PER_DAY, MAX_DOWNLOAD_GB_PER_DAY, MAX_ZIP_UPLOAD_MB } from '../shared/zipRules';
 import { ACL_LIMIT_MIN, ACL_LIMITS, aiDailyUsdProblem, NET_MBIT_BOUND, type LimitSpec } from './aclLimits';
-import type { AiConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig, SignupConfig } from './contracts';
+import { assistantsProblem } from './assistants/clients';
+import type { AiConfig, AssistantsConfig, CloudConfig, GatewaySecrets, LimitsConfig, ListenConfig, ProjectTemplateConfig, PublishConfig, SignupConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { isLoopbackHost, LABEL_RE } from './loopback';
 import { isTemplatePlaceholder, templateRepoProblem } from './templateRepo';
@@ -356,6 +360,7 @@ const TOP_KEYS = [
   'ai',
   // (spec §13.3 Sign-up with a CD-Key) an older release refuses it as well
   'signup',
+  'assistants',
   // (spec §13.18 Brands) an older release refuses it as well: remove the key before a rollback below brands
   'brand',
 ] as const;
@@ -917,6 +922,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
   const publish = parsePublishing(root);
   const ai = parseAi(root);
   const signup = parseSignup(root, limitsMax);
+  const assistants = parseAssistants(root);
   const brandDir = root.brand === undefined || root.brand === null ? null : absPath(root, 'brand', 'brand', '');
 
   const config: CloudConfig = {
@@ -944,6 +950,7 @@ export function parseCloudConfig(text: string, o: ParseConfigOptions = {}): Clou
     ai,
     signup,
     ...(brandDir === null ? {} : { brandDir }),
+    ...(assistants === null ? {} : { assistants }),
     version: o.version ?? devReleaseName(),
   };
   const problem = cloudConfigProblem(config);
@@ -1068,6 +1075,20 @@ function signupProblem(c: CloudConfig): string | null {
   return null;
 }
 
+/** *(assistants, spec §13.19)* `assistants:` of cloud.yaml, its keys only (`assistantsProblem` has the rules); absent or null → null: off. */
+function parseAssistants(root: Obj): AssistantsConfig | null {
+  if (root.assistants === undefined || root.assistants === null) return null;
+  const a = section(root, 'assistants', 'assistants', ['clients', 'extra']);
+  const listOf = (key: 'clients' | 'extra'): unknown[] => {
+    const v = a[key] ?? [];
+    if (!Array.isArray(v)) fail(`"assistants.${key}" must be a list`);
+    return v as unknown[];
+  };
+  const extra = listOf('extra');
+  for (const [i, e] of extra.entries()) for (const k of isObj(e) ? Object.keys(e) : []) if (k !== 'name' && k !== 'redirect') fail(`unknown key "assistants.extra[${i}].${k}"`);
+  return { clients: listOf('clients'), extra } as AssistantsConfig;
+}
+
 /** A `SignupConfig` with `signup:`'s defaults (`over` replaces them): the harness, `halugraph-cloud dev`, tests. */
 export function signupConfig(over: Partial<SignupConfig> = {}): SignupConfig {
   return { open: true, limits: { quotaGb: SIGNUP_QUOTA_GB }, reservedLogins: [], ...over };
@@ -1107,7 +1128,7 @@ export function cloudConfigProblem(c: CloudConfig): string | null {
     if (gh) return gh;
   }
   if (pub.protocol !== 'https:' && !(pub.protocol === 'http:' && c.insecureDev)) return '"public_url" is plain http, which needs insecure_dev: true (development only)';
-  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname) ?? aiProblem(c.ai) ?? signupProblem(c) ?? (c.brandDir === undefined || path.isAbsolute(c.brandDir) ? null : '"brand" must be an absolute path (starting with /)');
+  return passwordEmailHostProblem(c.auth, c.publicUrl) ?? projectTemplatesProblem(c.projectTemplates, c.insecureDev) ?? publishProblem(c, pub.hostname) ?? aiProblem(c.ai) ?? signupProblem(c) ?? (c.assistants === undefined ? null : assistantsProblem(c.assistants, { publicUrl: c.publicUrl, insecureDev: c.insecureDev })) ?? (c.brandDir === undefined || path.isAbsolute(c.brandDir) ? null : '"brand" must be an absolute path (starting with /)');
 }
 
 /** The release name when running from the sources: `<version>-dev`. */

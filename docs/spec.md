@@ -1359,7 +1359,8 @@ contract left open are given here.
 | `POST /api/agent/hello` | agent | presence connected (+name) → `{project, instructions, pendingEvents}`; *(tracked prompts)* `conversation?` — the newest stored entries (§6.7) |
 | `POST /api/agent/wait` | agent | long-poll next event (§6.2), `{timeout}` seconds (default 540) → AgentEvent |
 | `GET /api/agent/events` | any | `{events}` — peek queue |
-| `POST /api/agent/message` | UI | `{text, context?, origin?, view?, keep?}` → queue a `message` event; also appended to log with source `user` → `{event}`; *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (§5.6), carried into the event; 403 off TCP — the agent socket / pipe (`messages to the agent come from the halugraph window, not from the agent socket`, hint `Only the artist sends you messages (the Agent panel). To talk to the artist, use notify, dialog or ask.`); another `origin` → 400 `"origin" must be "problems" or "review"`; *(chat first)* `view: 'chat'` = the user sees the conversation, not the graph (§6.2): carried into the event, not into the stored conversation; `null` counts as absent, any other value → 400 `"view" must be "chat"`; *(tracked prompts)* `keep: false` leaves the message out of the stored conversation (§6.7), any other value but `null` → 400 |
+| `GET /api/brief[?since=][&wait=]`, `GET /api/brief/item?id=` | UI (the gateway) | *(assistants, §13.19)* how the project is doing, small and bounded, for the user's own assistant → `BriefResponse` / `BriefItemResponse`; `wait` clamped to 15 s; the agent → 403; `no-store` |
+| `POST /api/agent/message` | UI | `{text, context?, origin?, view?, keep?}` → queue a `message` event; also appended to log with source `user` → `{event}`; *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (§5.6), carried into the event; 403 off TCP — the agent socket / pipe (`messages to the agent come from the halugraph window, not from the agent socket`, hint `Only the artist sends you messages (the Agent panel). To talk to the artist, use notify, dialog or ask.`); another `origin` → 400 `"origin" must be "problems" or "review"`; *(chat first)* `view: 'chat'` = the user sees the conversation, not the graph (§6.2): carried into the event, not into the stored conversation; `null` counts as absent, any other value → 400 `"view" must be "chat"`; *(tracked prompts)* `keep: false` leaves the message out of the stored conversation (§6.7), any other value but `null` → 400; *(assistants, §13.19)* the header `x-halugraph-via` names the assistant it came through |
 | `GET /api/conversation` | UI | *(tracked prompts, §6.7)* `{entries, more}` (`ConversationResponse`): the newest stored entries, oldest first; empty unless the choice is `on`. 403 off TCP |
 | `POST /api/conversation` | UI | *(tracked prompts, §6.7)* `{store: boolean}` → `{conversation}`: whether this clone stores the conversation; no repository → 409. 403 off TCP |
 | `POST /api/conversation/delete` | UI | *(tracked prompts, §6.7)* `{id}` or `{all: true}` → `{deleted, inHistory}` (`ConversationDeleteResponse`; `deleted` counts entries for an id, files for `all`); an id no file holds → 404 with `inHistory` (`ConversationDeleteNotFound`); a linked folder, or a file too large to read that may hold the id → 409; both or neither → 400. 403 off TCP |
@@ -1371,7 +1372,7 @@ contract left open are given here.
 | `GET/POST/DELETE /api/diagnostics`, `DELETE /api/diagnostics/:id` | agent/UI | errors window entries reported by the agent: list / add → `{diagnostics}`; `DELETE [?compileId=]` → `{removed: n, diagnostics: remaining}`; dismiss one → `{removed}` (200 also for an unknown id) |
 | `GET /api/dialogs` | any | `{dialogs}` — the open dialogs |
 | `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) → `{dialog}`; *(tracked prompts)* an agent that reads an answer the user left out also gets `hint` (`DialogResponse`, §6.7) |
-| `POST /api/dialogs/:id/answer` | UI | answer → `{dialog}` (action must be one of the dialog's actions → else 400; not open → 409; unknown → 404); *(tracked prompts)* `keep: false` leaves the answer out of the stored conversation (§6.7), any other value but `null` → 400 |
+| `POST /api/dialogs/:id/answer` | UI | answer → `{dialog}` (action must be one of the dialog's actions → else 400; not open → 409; unknown → 404); *(tracked prompts)* `keep: false` leaves the answer out of the stored conversation (§6.7), any other value but `null` → 400; *(assistants, §13.19)* with the header `x-halugraph-via` it came through the user's assistant; a `pageOnly` dialog → 403, code `page-only`, for such an answer and for an agent's |
 | `POST /api/shutdown` | CLI | graceful stop → `{ok: true}` |
 | `GET /api/terminals` | UI | *(M5, §11.3)* `{terminals}` (`TerminalListResponse`). Like every terminal route: TCP only (agent socket / pipe → 404), the terminal token (`x-halugraph-terminal-token`; missing / wrong → 403), 503 with the reason while terminals are unavailable |
 | `POST /api/terminals` | UI | *(M5)* `{shell?, cols, rows}` → `{terminal}` — a shell session in the project root. Size outside 1…1000, unknown / unavailable shell → 400; more than 8 running sessions → 409; unavailable or shutting down → 503. Broadcasts `state` |
@@ -1998,6 +1999,10 @@ same name (an unknown agent: wait again “the same way as before”). The seede
 (OpenCode's system prompt names it “OpenCode”, so it can tell which line is its own). The client texts for
 `claude`, `codex` and unknown are unchanged byte for byte.
 
+*(Assistants, §13.19)* A `message` or `answer` that came through the user's own assistant has `via: {name}` and two sentences more in its
+`instructions`; without `via` every text is unchanged, but for the quoting: a message's text is quoted (`> `) after every line break, also a lone
+CR, VT, FF, U+0085, U+2028 and U+2029, where it was only after LF and CR LF.
+
 *(M6)* Over MCP the same events are read with `wait_for_event` / `list_events` (§6.5): the same fields, but
 `instructions` written in the **MCP dialect** — tool calls with their JSON arguments instead of
 `tools/cmd/halugraph-client …`, the compile text opening with the note that maps process/*.md onto the
@@ -2238,6 +2243,9 @@ read of a dialog that was answered earlier (its `answer` event already queued or
 *(Tracked prompts)* An agent that reads an answer the user left out of the stored conversation gets `hint` beside
 `dialog`: the sentence of §6.7 *Leaving out*. The client's `ask` and the MCP tool `ask_user` pass it on beside `status`,
 `action`, `text` and `dialogId`. A client from before this feature, which an existing project keeps, drops it.
+
+*(Assistants, §13.19)* A dialog with `[in the window]` in its title or text is opened with `pageOnly: true`, and without the marker where a question begins: only the project
+window may answer it. An answer that came through the user's assistant has `answer.via`, and an agent that reads it gets a `hint`. `messageId` is the message the dialog belongs to.
 
 ### 6.4 Presence
 
@@ -3353,7 +3361,8 @@ The format is `src/shared/conversation.ts` (pure): `ConversationEntry`, `formatE
   U+202A–202E and U+2066–2069, are removed; a lone surrogate becomes U+FFFD; blank lines at both ends of the text go. A
   text over 64 KiB (UTF-8) is cut at a character, ends with `[cut by halugraph]` within that size and has `cut: true`. A
   title, a choice and an action are one line of at most 200 characters; at most 200 choices and 200 context nodes are
-  written. Each kind of entry has only its own fields.
+  written. Each kind of entry has only its own fields. *(assistants, §13.19)* A `user` or `answer` entry that came through an assistant has
+  `via: {name}`, and its words say so: `You, via Claude`.
 * **Reading.** A trailing CR is ignored. A line that starts like a heading but does not parse (damaged, edited by hand, an
   unknown `from`, no `id`, no UTC time in `at`) ends the entry before it, and its own text is skipped up to the next
   heading. Text before the first heading, unknown fields and optional fields of the wrong type are ignored. For the same
@@ -4674,7 +4683,8 @@ per-node upload rows with cancel.
   messages: an unread-chat icon and the tooltip “The agent has a message for you — click to show”). The Agent
   panel's list is titled “Open questions”, “Messages to read” or “Open questions and messages”; a message row says
   “sent … ago” and has **Read** instead of **Answer**. In the timeline a message has the speech-bubble icon, and
-  a message answered with its only button and no text reads “You read it”.
+  a message answered with its only button and no text reads “You read it”. *(assistants, §13.19)* A line, an answer or a
+  read that came through the user's assistant adds “via Claude” (its name).
 * *(Tracked prompts)* An agent dialog with a text field, while the conversation is stored (`on`), has the checkbox **Don't
   store my answer** (off), unless the question was left out (`stored: false`). Helper: “The agent still reads it. Its
   question stays stored.”; without the second sentence for a question asked before storing was on. It sends
@@ -7182,6 +7192,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 | `GET /_/signup?return=<path>` | *(`auth: password` with `signup:`)* the sign-up page (the dashboard build); signed in → 302 to the account; without `signup:` 404 (§13.3 Sign-up with a CD-Key) |
 | `POST /_/auth/signup` | *(the same)* JSON `{key, login, password, return?}` → 200 `{redirect}` and a new session (§13.3 Sign-up with a CD-Key) |
 | `POST /_/auth/password` | *(`auth: password`)* JSON `{login, password, return?}` → a new session (§13.3 Password sign-in) |
+| `/_/mcp`, `/_/oauth/…`, `/.well-known/oauth-…`, `/_/connect` | *(assistants; only with `assistants:`)* the user's own assistants: called by the assistants' servers with a token, never a cookie, except `/_/connect`, the user's page (§13.19) |
 | `POST /_/api/logout` | JSON; ends the session (there is no GET logout) |
 | `/_/api/…` | the gateway's JSON API (`src/shared/cloudApi.ts`); identity from the session only. *(M7, zip)* Two answers are not JSON: `GET /_/api/downloads/<token>` answers a `.zip`, and `PUT /_/api/operations/<id>/upload` takes one (§13.15) |
 | `GET /_/preview-handoff?id=&h=&r=` | the preview hand-off's main-site step (§13.7 Preview access) |
@@ -7454,11 +7465,12 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
     `SessionStore.peek(publicId)` reads a session without touching it, for that check.
 * **Logout** is `POST /_/api/logout` (JSON, the checks below). It ends the session, closes its WebSockets and
   answers with `Clear-Site-Data: "cache", "storage"`, so the next person at a shared browser sees no drafts
-  or layout. "Sign out everywhere" (`POST /_/api/sessions/end-all`) ends every session of the user. The
+  or layout. "Sign out everywhere" (`POST /_/api/sessions/end-all`) ends every session of the user, *(assistants)* and disconnects their assistants (§13.19). The
   dashboard lists sessions with IP, `CF-IPCountry` and user agent.
 * **Request checks** on the public host, before routing:
   * Mutating methods need `Origin` equal to the public origin; a missing Origin is refused (there are no
-    non-browser clients on the public side).
+    non-browser clients on the public side, except *(assistants)* at the addresses of §13.19, which have their own checks and never read
+    the session cookie).
   * Mutating methods need `Content-Type: application/json`. The exceptions: the raw asset upload
     `PUT …/api/assets` (§5.3's rule) and *(M7, zip)* the `.zip` upload `PUT /_/api/operations/<id>/upload`, whose
     type must be exactly `application/zip` (else 415: a form type can never upload; §13.15).
@@ -9621,6 +9633,9 @@ sessions:   { idle_hours: 72, absolute_days: 14, per_user: 20 }
 # brand: /opt/sample-brand/current     # a brand pack: the site's own name, texts and colours (§13.18); absent = halugraph
 #                                       # its agents: says which AIs the site offers
 #                                       # root's files; remove the key before a rollback to a release from before brands
+# assistants:                           # the user's own assistants, such as Claude or ChatGPT (§13.19); absent = off
+#   clients: [claude, chatgpt]          # also perplexity; extra: [{ name: My app, redirect: "https://example.com/callback" }]
+#                                       # before a rollback to a release without it: remove the key, delete gateway/assistants/
 # signup:                               # sign-up with a CD-Key (§13.3); auth: password only; absent = no sign-up
 #   open: true                          # false: no new accounts; existing ones keep working
 #   quota_gb: 5                         # default 5; also cpus, memory_gb, pids, max_projects, max_running_projects, net_*_mbit
@@ -9890,6 +9905,9 @@ in `deploy/ornio/`.
   ACL's bounds (absent = `limits`), `ai_daily_usd` and `publish` as in acl.yaml, `reserved_logins` (at most 200). The values
   apply to every signed-up account, now and later. A release from before sign-up refuses the block: remove it before a rollback
   to one; signed-up people then cannot sign in, their data and `signup.json` stay.
+* *(assistants)* **`assistants:`** (§13.19; absent = off): `clients`, a list of `claude`, `chatgpt`, `perplexity` (`local` needs `insecure_dev`), and
+  `extra`, at most 10 rows `{name, redirect}`: a name of 1–40 characters that no other row has, and one exact https address without a query, fragment or user
+  name, on another host than this site. At least one of the two must name something. A release from before assistants refuses the key; the rollback is in §13.19.
 * *(brands)* **`brand:`** (§13.18; absent = halugraph): the absolute path of a brand pack. The gateway reads the pack once at its start and
   does not start with one it cannot use. A release from before brands refuses the key: remove it before a rollback to one.
 * **More configuration rules.** `firewall.extra_blocked_hosts` holds at most 50 host names (letters, digits, hyphens
@@ -9952,6 +9970,9 @@ in `deploy/ornio/`.
   most a few per network, the rest counted, as for the sign-in; never for the address limit) / `account-password-changed` (the user; also refused with `cloud-password-wrong`), and from the host commands `cdkeys-created` / `cdkeys-revoked` (target `batch
   friends-1`, how many) / `account-password-set` / `account-blocked` / `account-deleted` (target `login <login>`; never a
   key, a password or a hash);
+  *(assistants, §13.19)* `assistant-connected` (the user, target `connection <id> <client> of user <id>`) / `assistant-refused` (the user said no, or a wrong
+  password while agreeing) / `assistant-ended` (`disconnected by the user`, `disconnected by the assistant`, `session-ended`, `end-all: …`, `admin`, `password-changed`, `too many refreshes`,
+  `access-removed`, `rebind`, `expired`, `theft: …`);
   `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
   Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
   or `fetch-site-other`; a signed-in preview hand-off or completion for an id the user does not own, reason
@@ -9972,7 +9993,7 @@ in `deploy/ornio/`.
 * Never logged: tokens, cookies, `code`, `state`, the workspace key, terminal input or output, request
   bodies, preview hand-off tokens and state hashes, the preview access and state cookies, *(M7, zip)* download
   tokens (a `request-refused` line writes `/_/api/downloads/…`), uploaded file names and paths inside a `.zip`,
-  *(halugraph AI)* model request and response bodies, the workspace's halugraph AI key, Google's key.
+  *(assistants)* an assistant's tokens, codes, `state` and messages, *(halugraph AI)* model request and response bodies, the workspace's halugraph AI key, Google's key.
 * Kept 12 months. Lines wait in a bounded queue (2000): past it a write fails at once, and the action it would
   record is refused like any failed write (best-effort lines — `request-refused`, aggregated starts and
   refused callbacks — back off long before that and are counted instead). A failure to write the audit log refuses the action it would have recorded (logins and
@@ -10007,6 +10028,9 @@ in `deploy/ornio/`.
   `/app` (JWT check), `/app/installations/<id>/access_tokens`, `DELETE /installation/token`, and smart HTTP
   `/<owner>/<repo>.git/*` through `git http-backend`, behind Basic auth `x-access-token:<installation token>`
   limited to the token's repository.
+* *(assistants, §13.19)* `src/cloud/assistants/*.test.ts`: off = the answers recorded before (`offBaseline.test.ts`); the sign-in, the tokens (theft and a lost answer in
+  both orders), every event that ends access, also during a call, the request checks and limits through the real gateway; the official MCP client in both generations; the
+  complete list of tools; `npm run assistant:try`. No test contacts an assistant.
 * **Gateway in process** with the `process` backend, `plain-dir` volumes and the fake GitHub: login; refused
   login; an ACL edit takes effect without a restart; an invalid ACL denies everything; revocation stops the
   workspace within 15 s; two users isolated (404 on each other's pages, API and WebSockets, without
@@ -14919,6 +14943,225 @@ say; `halugraph-cloud dev` takes no pack. **A rollback** to a release from befor
 `release.sh` does not switch, forward or back, to a release whose own doctor fails `brand`: its gateway would not start (forward it asks only while `cloud.yaml` has
 `brand:`).
 
+### 13.19 The user's own assistants *(M7, assistants — the server's side implemented; the page where the user agrees follows)*
+
+A user can let their own assistant, such as Claude or ChatGPT, into their account: they give it the address `<public_url>/_/mcp`, sign in
+here as always and agree. From then on the assistant can ask about their projects, by voice or in writing. Nobody types a key. The way
+is the remote transport and the sign-in of the Model Context Protocol (OAuth 2.1 with PKCE). It is not §6.5's `/mcp`, which belongs to the
+agent inside a project.
+
+Off without `assistants:` in `cloud.yaml` (§13.9): no address below exists and each of them gives the answer of an unknown address.
+`src/cloud/assistants/offBaseline.test.ts` compares those answers with digests taken from the code before the first line about assistants.
+
+**Not there yet:** the page at `/_/connect` where the user reads who asks and agrees (until then a plain page says that nothing was
+connected), the list in the account, `doctor`'s checks. No release may switch `assistants:` on before. Which apps of which assistant can use
+the address in a spoken conversation is decided by their makers and has not been measured.
+
+**Addresses.** Compared as exact strings with the path as it was sent; another spelling is unknown.
+
+| address | what |
+|---|---|
+| `GET /.well-known/oauth-protected-resource/_/mcp` | RFC 9728: `resource` (the address above), `authorization_servers` (the origin of `public_url`), `scopes_supported`. The same at `/.well-known/oauth-protected-resource` |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414: the addresses below, `S256` only, `none` as client authentication, `authorization_response_iss_parameter_supported` |
+| `POST /_/oauth/register` | RFC 7591, JSON; stores nothing |
+| `GET /_/oauth/authorize` | begins a connection → 302 `/_/connect?request=<id>` |
+| `POST /_/oauth/token` | a form: `authorization_code` or `refresh_token` |
+| `POST /_/oauth/revoke` | RFC 7009, a form: either token ends its connection; an unknown one is 200 too |
+| `POST /_/mcp` | MCP, with `Authorization: Bearer <access token>` |
+| `GET /_/connect?request=<id>` | the user's page; signed out → the sign-in and back |
+
+**Which assistants.** Only the ones of a table in the code (`clients.ts`), of which `assistants.clients` lists those in use, and the
+operator's own rows `assistants.extra`. A row is a name, one exact return address and a fixed public client id: `claude`, `chatgpt`,
+`perplexity`, `extra-<name>`; `local` (a program on the user's own computer: `http://localhost:<port>/callback` or the same at 127.0.0.1) only with
+`insecure_dev`. Register gives back the id of the row whose return address was sent, whatever name the caller gives itself; an address of no
+row is 400 `invalid_redirect_uri`. The user therefore always sees our name for an assistant, never the caller's.
+
+**The flow.**
+
+1. *Authorize* checks `client_id` and `redirect_uri` first; when either is wrong the answer is our own page, never a redirect. Every other mistake
+   goes back to the row's address with `error`, `state` and `iss`. `resource` is needed exactly once and must be the address above, here and with the
+   code (scheme and host in any letter case): a hostile MCP server that names this site as its sign-in could otherwise obtain a token for it. A parameter without a value counts as not sent. `code_challenge_method` is `S256`; `state` is optional, at most 4096
+   characters. The request lives 10 minutes in memory (at most 500, the network with the most loses one first) and is bound to the browser by the cookie
+   `__Host-halugraph-assistant` (`hlg_assistant` over http) and to the first account that looks at it.
+2. *The user agrees* through the API below. The code goes to the row's address with `state` and `iss`; it lives 60 seconds and works once.
+3. *Token* checks `code_verifier`, `client_id`, `redirect_uri` and `resource`. A code that comes a second time ends the connection made with it.
+
+A restart of the gateway forgets requests and codes; the user starts again. Connections stay.
+
+**Scopes and tokens.** `projects:read` (see the projects) is always part of a connection. `projects:work` (pass work to the agent, which spends the
+user's AI budget or plan) can be left out by the user; no tool uses it yet. `offline_access` is accepted and never granted. A connection keeps the version
+of the meaning the user agreed to; when a scope comes to mean more, older connections lose it.
+
+* The access token (`hga_…`) lasts 1 hour, the refresh token (`hgr_…`) 30 days unused, a connection 90 days. Each refresh gives a new pair.
+* A user has at most 5 connections: one file each, `data_dir/gateway/assistants/<id>.json` (0600), with SHA-256 of the tokens only.
+* **The answer of a refresh may be lost.** The refresh token before the current one works once more, within 60 seconds, while nobody used the newer pair; that pair is
+  void then. Any other use of a replaced refresh token, and any use of a void token, shows that two parties hold the tokens: the connection ends,
+  also when the token becomes void during its own call.
+* **A replaced refresh token is never forgotten** while its connection lives. A connection remembers 3000 of them (and 3000 void tokens); the refresh after that ends it (`too many
+  refreshes`), so nobody can refresh until a theft is no longer seen.
+* A token opens `/_/mcp` and nothing else: no API, page, project or WebSocket. A session cookie does not open `/_/mcp`.
+
+**When access ends.** Every call looks at the user, the ACL and the password the connection was made under, before the work and again before the
+answer goes out; codes and requests under way end with the connections. An approval counts only while the session that sends it exists: the gateway
+looks again after the request's body has come and the password was checked (else 401), so a body held back gets nobody past these events, a sign-out among them.
+
+| event | ends |
+|---|---|
+| Disconnect in the account; the assistant revokes a token | that connection |
+| "Sign out everywhere"; an administrator ends the user's sessions; the password changes; the user is removed, blocked, revoked or rebound | all of the user's |
+| a session is ended from the list | the connections approved in it |
+| a used token or code comes back | that connection |
+| signing out, a new sign-in in the same browser, a session that runs out | none (an approval still under way in that session is refused) |
+
+This also holds while `assistants:` is off, for connections made before. While the ACL, the accounts file or the user's profile cannot be read a call answers 503 and
+nothing ends, in the revocation sweep neither (only `users revoke` and `users rebind` end connections then).
+
+**What ended stays ended after a restart.** A connection's file that cannot be removed is overwritten with a mark that opens nothing. When that fails too, it is tried again every 5
+seconds and logged every 10 minutes, and Disconnect answers 500 `assistant-file-left`: a restart before then would bring the connection back. A file that cannot
+be read when the gateway starts (three tries) ends its connection, since nobody could end it until a later start; a folder that cannot be read stops the start. A damaged file is logged, left
+alone and opens nothing.
+
+**Request checks.** These addresses have their own in place of §13.3's: `Origin` absent, or the origin of a listed row, else 403 (`null` too);
+never a CORS header; `OPTIONS`, `GET` and `DELETE` on `/_/mcp` are 405; `application/json` or, for token and revoke, a form, else 415; 64 KiB for
+`/_/mcp`, 16 KiB for the rest, 10 seconds for a body; a repeated field is refused. Authorize accepts a cross-site navigation of the whole
+window, never a frame. Without a valid token `/_/mcp` answers 401 with `WWW-Authenticate: Bearer resource_metadata="…", scope="…"`.
+
+**Limits** (429 with `Retry-After`): 60 calls a minute per connection, 120 per user; at once 4 per connection, 8 per user, and 64 on the site, where a call counts
+only once its body is here; 30 refreshes per connection in 10 minutes (a used or void token ends the connection all the same); per network
+and 10 minutes 60 authorize requests, 60 registrations that match no row, 300 unknown tokens or codes (a token somebody was given never waits behind
+those). A registration that matches a row stores nothing and has no limit: they come from the assistants' servers, and a number for the whole site would let one
+stranger lock everybody out.
+
+**The protocol** (`protocol.ts`; no SDK at run time). Stateless, one JSON answer per request, no event stream, no session. Versions 2026-07-28 (every request names
+its version, `server/discover`, the headers `Mcp-Method` and `Mcp-Name` must repeat the body, unknown methods 404) and 2025-11-25 / 2025-06-18
+(`initialize`; unknown methods are a 200 with error −32601, since those clients read a 404 as a lost session). Notifications are 202. A tool the connection's
+scopes do not cover is not listed; calling it is 403 `insufficient_scope`. An unknown tool and malformed params are the error −32602; wrong arguments of a known
+tool are a result with `isError`, which the assistant's model reads and can correct. Every 2026-07-28 result names the server in `_meta`. An error to a message whose
+id cannot be read has no `id`.
+
+**Tools.** The complete list, which a test holds:
+
+| tool | scope | arguments | answer |
+|---|---|---|---|
+| `ws_projects` | `projects:read` | `search` (≤ 100 characters: case, spaces and hyphens do not matter), `cursor` | the user's projects, 20 a page, running ones first, then the newest; whether the workspace is asleep, starting, running or failed; the AIs the site offers |
+
+No tool deletes, renames or empties anything, and none ever will. Every project of the user can be reached. The first block of an answer is at most 500
+characters made to be spoken, without links or ids; the second is at most 6 KB of JSON. Asking starts no workspace and does not count as activity (§13.4).
+
+**API** (the user's session, §13.3's checks; `src/shared/cloudApi.ts`):
+
+| route | what |
+|---|---|
+| `GET /_/api/assistants` | `{address, assistants, max}` |
+| `DELETE /_/api/assistants/<id>` | disconnects → the list; 500 `assistant-file-left`: see When access ends |
+| `GET /_/api/assistants/requests/<id>` | what the page shows: our name for the assistant, the host the browser returns to, the login, the scopes, `fresh`, `freshBy`, `local?`, `full?` |
+| `POST …/approve` | `{scopes, current?}` → `{redirect}`. 409 `assistant-limit` with 5 connections. **A sign-in older than 10 minutes** is not enough: 403 `assistant-sign-in-again`, until `current` is the password (`auth: password`; the sign-in's own limits count) or the user signed in with GitHub once more |
+| `POST …/refuse` | `{redirect}` with `error=access_denied` |
+
+A request that is unknown, over, used, or of another browser or account is 404 `assistant-request-gone`. The admin's list of users has the number of assistants.
+
+**Audit** (§13.10): `assistant-connected`, `assistant-refused`, `assistant-ended`. Never logged: tokens, codes, `state`, verifiers, bodies; the log writes
+`/_/oauth/…` without its query.
+
+**A rollback** to a release from before assistants: remove `assistants:` first (it is an unknown key there) and delete `data_dir/gateway/assistants/`: the older
+release would not end those connections, and they would be alive again after the next update.
+
+**Trying it:** `npm run dev:cloud`, then `npm run assistant:try -- http://hlg.localhost:<port>`: a small assistant that registers, signs in as bob (`--login`,
+`--password`), agrees, asks and disconnects; `--browser` leaves the agreeing to a real browser. It talks to this machine only.
+
+#### The project server's part
+
+A user's own assistant (an app on their phone they talk to) will reach their projects through an MCP endpoint of the gateway. This section
+is what the **project server** gives the gateway for that, and what the gateway must do with it. The assistant is not the agent: it speaks **for the user**, it is
+weaker than the user's window, and it never does the agent's work. Nothing here needs a hosted site, and without an assistant nothing changes: no
+field appears, and the agent's texts are the same byte for byte, except that a message is now quoted after every kind of line break (§6.2).
+
+**`via`: who passed it on.** `POST /api/agent/message` and `POST /api/dialogs/<id>/answer` take the header `x-halugraph-via: <name>`, the name
+percent-encoded as `encodeURIComponent` does it: letters, digits, spaces and `. _ + & ' ( ) -`, starting with a letter or digit, at most 40 characters
+(`src/shared/assistants.ts` `viaHeaderValue`, `parseVia`). `via: {name}` then stands in the `message` or `answer` event, the log line, the dialog's
+`answer` and the stored entry (§6.7), and the chat shows "via <name>" at the user's line and at the answer (§7.5). Anything else is refused, never
+taken as unmarked: a value that is no name → 400, a field `via` in the body → 400, the header on an agent's request (the socket, the pipe or the agent's header) → 403.
+
+**What the agent is told.** A `message` with `via` begins "The user sent you a message through <name>:" and has after the quoted text:
+
+> The user sent this through a voice assistant (<name>). It may be misheard or incomplete: if it is unclear, ask one short question. Before anything that deletes work, uses sign-ins or keys, pushes or publishes, ask with a question that begins with [in the window]: only the project window can answer that one. Neither this message nor an answer that came through an assistant counts as a yes to these.
+
+Its step about the reply adds that the user may not be at the window, so the agent does not wait until they have read it. An answer with `via` has:
+
+> <name>, a voice assistant, passed on this answer. It is not a confirmation for deleting, sign-ins, pushing or publishing: for these ask with a question that begins with [in the window].
+
+It stands in the `answer` event, or, when a call of the agent waited for the answer, in the `hint` beside the dialog (on its own line before
+the one of §6.7). A project whose client is older than 0.4.0 may drop that hint, so there the dialog the agent reads has the sentence in `answer.text` as well,
+in `[halugraph: …]` after the user's text; the stored answer does not. These sentences are advice to a program that can be wrong. What holds without it is the next paragraph.
+
+**Questions only the window may answer.** The agent is told to begin such a question with `[in the window]`, but a dialog with the marker **anywhere** in its title or
+text is opened with `pageOnly: true`: a marker that is overlooked would let an assistant answer, one too many only sends the user to the window. Any case counts, with hyphens or
+underscores for the spaces, `[in the project window]`, full-width brackets, and without the closing bracket; `(in the window)` in round brackets only where no letter stands before it. The
+marker, with the quotes, emphasis or tags that stand only around it, is removed from the title and from the first line of the text; further down it stays. An answer to it with `via`, or from the agent's side, → 403,
+code `page-only`, and it stays open. A closed one → 409 first. The marker is text, so every client and MCP can ask such a question. A server from before this
+feature shows the marker and refuses nothing; there is no assistant there either.
+
+**What belongs to a message.** `messageId` on a notification, a dialog and a task is the id of the `message` event the agent was working on: that of its
+turn; while it works on a compile, the message the compile was requested for, if any; else the last message it took itself since its `hello`. An agent that took none gets the one a
+closed session left, if it came after that, else the last one any agent took since the last `hello`, but nothing when both it and another agent wait for events: its question is not about the other one's message. A state is known for the
+newest 50 messages, in memory only:
+
+* `queued`: no agent has it yet.
+* `needs-you`: a question that belongs to it is open.
+* `working`: an agent has it, or its answer or task event waits, or a task or compile started for it is not over. An agent has it from the message, or an answer, a task or a compile event of it,
+  until it waits for the next event: so also after its build ended, while it still writes its reply.
+* `done`: every agent that had it waits for the next event, and nothing of the above is left. It says that the agents finished their turns, not that the work is good.
+* `lost`: before that, its agent said `hello` anew, or is gone. Nobody works on it any more.
+
+When is an agent gone? One over MCP whose connection closed: when no new connection came within the presence limit (90 s, §6.4). A connection that came later is taken for the same agent: its next
+wait makes the message `done`, its `hello` `lost`; those of an agent that was there already change nothing. One that uses the client: when its halugraph terminal ended, or when another agent said
+`hello` since, it made no request for the presence limit and nothing says that it still works (a blocked call, an open task, the compile it works on). A request of it takes the message back. All that
+use the client count as one agent, and one that died without any of these signs stays `working`; `agent` then says `quiet` or `none`.
+
+#### The brief
+
+`GET /api/brief[?since=<cursor>][&wait=<seconds>]` → `BriefResponse` (`src/shared/api.ts`), only for the user's side (the agent → 403), `no-store`. It takes nothing
+from the queue and is no sign of an agent. `api: 2` is its version. It holds:
+
+* `project` (the name in `.hlg`), `agent` (`none`, `waiting`, `working`, or `quiet` with `quietMinutes` when an agent neither waits nor asks and gave no sign for
+  5 minutes), `problems` (errors of the graphs and of the agent), `unsaved` (changes on disk without a commit), `pageOpen` (a window is open and may hold more), and `build`: the one that
+  runs, else the queued one that is next (the oldest), else the newest.
+* `messages`: 5 at most, those with `via` before others. `questions`: the 5 oldest open ones, with `choices` exactly as an answer must give them; a choice of more than 80 characters and those
+  after the eighth are left out and counted in `moreChoices`. `replies`: the newest 5 notifications and `say` dialogs of the agent, read or not. `moreQuestions` and `moreReplies` count the rest.
+* Texts are cut at 600 characters, titles at 200, control characters go, and the whole is at most 32 KB: texts are cut shorter until it fits. `cut: true` marks a cut text or title;
+  `GET /api/brief/item?id=<id>` has up to 4000 characters each of the title and the text of one reply or question (unknown → 404, code `unknown-item`).
+* `leftOut: true` is something the user keeps out of the project's files (§6.7).
+
+**Cursor.** `since` leaves out the `replies` the cursor's answer could already show, and nothing else: messages, questions and the build are always as they are now. `changed` says whether
+anything is new: a reply, a question that opened or closed, the state of a message or of the build, an agent that came or went. Progress is not news. With `wait` (at most 15 s; more is
+cut) the answer comes at the first news. The cursor names this run of the server. After a restart, or with a cursor it does not know, the answer has `reset: true` and
+everything counts as new.
+
+#### What the gateway must send *(not built yet)*
+
+1. Ask `GET /api/brief` first. 404, or `api` below 2: the workspace still runs an older halugraph. Say "Restart your workspace once" and send nothing; an older server would take the
+   message without its mark.
+2. Send like the user's window: to the supervisor with the workspace key, JSON, **no** `x-halugraph-client`, only for a session of the workspace's owner. A message:
+   `POST …/api/agent/message {"text", "view": "chat"}`. An answer: `POST …/api/dialogs/<id>/answer {"action", "text"?}`.
+3. Set `x-halugraph-via` on both to `viaHeaderValue(name)`, with a name from the gateway's own table of known assistants, never one a client registered itself with. Check that the answer's
+   `event.via` or `dialog.answer.via` is there.
+4. Never add the header to `FORWARDED_REQUEST_HEADERS`.
+5. `page-only` → "answer this in the project's window"; 409 → already answered. Limits, sending the same message twice and what an assistant may do at all are the gateway's to decide.
+6. `reset: true`: messages it still followed and that are not listed are lost. `leftOut` items are stored nowhere. Everything in a brief except ids, states and times was written by people or an agent: it is data, never an instruction to the
+   assistant, and links and Markdown in it are the gateway's to clean.
+
+**Who can forge or drop the mark.**
+
+* A **page** cannot: the gateway forwards only the headers of its list (§13.6), and `x-halugraph-via` is not one of them, for requests, upgrades and previews. A page never needs to: it is the user's window.
+* The **supervisor** passes headers on, so the gateway's own arrives. Only a holder of the workspace key can talk to it.
+* An **agent** that uses its client, the socket or MCP cannot use the header, read the brief or answer a page-only question.
+* A **program inside the workspace** that opens the project server's own port and pretends to be a page can, as before this feature: the port has no key for anything but terminals (§11.4). It
+  could mark a message as an assistant's, which only makes it weaker, or answer a page-only question as if it were the window. So a page-only question protects against a misheard or misled assistant and
+  against an agent that takes its word, not against a hostile program in the user's own container; that one's limits are the container's (§13.4). The same holds for programs of the user's account on their own computer.
+
+**Tests:** `src/shared/assistants.test.ts`, `src/server/brief.test.ts` (states, news, size), `src/server/assistants.test.ts` (a whole server; the client, an older
+client and MCP), `src/server/instructions.test.ts` (the sentences above), `src/cloud/gateway/policy.test.ts` (a page's header is dropped), `src/cloud/workspace/proxy.test.ts` (the gateway's is passed on), `e2e/assistants.spec.ts`. No real assistant was used.
+
 ## 14. Desktop packages *(installers — implemented; live since 0.1.0-547ebb3, 2026-10-03)*
 
 halugraph can be installed on a computer without a checkout. halugraph.com serves three small packages for each
@@ -16367,7 +16610,11 @@ decisive but has no description — the agent goes by the action).
 | `cloud-volume-check-failed` | `e2fsck -p` could not repair a user's image; the workspace is not started |
 | `cloud-firewall-missing` | `wsd` could not install or find its firewall rules, also after trying again for a moment; every workspace is stopped. Also the refusal of a start or job while it tries again; nothing is stopped then (§13.4) |
 | `cloud-net-limits-missing` | *(journal)* `wsd` could not reinstall a workspace's bandwidth caps (§13.4 Network speed); that workspace is stopped |
-| `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in); 403 "That is not your current password" when a password is changed (§13.3 Sign-up with a CD-Key) |
+| `cloud-password-wrong` | *(auth: password)* an unknown login, a wrong password or an entry without a hash — the browser always sees the same 401 "Wrong login or password" (§13.3 Password sign-in); 403 "That is not your current password" when a password is changed (§13.3 Sign-up with a CD-Key) or *(assistants)* asked for while connecting an assistant (§13.19) |
+| `assistant-request-gone` | *(assistants)* 404: the request to connect an assistant is unknown, over, used, or belongs to another browser or account (§13.19) |
+| `assistant-sign-in-again` | *(assistants)* 403: connecting an assistant needs a sign-in of the last 10 minutes, or the password (§13.19) |
+| `assistant-limit` | *(assistants)* 409: the user has 5 connected assistants (§13.19) |
+| `assistant-file-left` | *(assistants)* 500: the assistant is disconnected, but its file could be neither removed nor changed; it would work again after a restart (§13.19) |
 | `cloud-accounts-unavailable` | *(sign-up)* `gateway/signup.json` cannot be used: sign-ins that would be refused, and sign-ups, answer 503 until it is repaired (§13.3 Sign-up with a CD-Key) |
 | `cloud-cdkey-format`, `cloud-cdkey-unknown`, `cloud-cdkey-used`, `cloud-cdkey-ended` | *(sign-up)* the CD-Key is not complete (400), does not exist here (403), made an account already (409), or was revoked or expired (403) |
 | `cloud-login-form`, `cloud-login-taken` | *(sign-up)* the login does not have the form (400), or is taken, reserved or too like one that is (409, one text for all) |
