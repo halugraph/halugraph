@@ -131,6 +131,7 @@ import type { UndoneChange } from './graphChanges';
 import { LEFT_OUT_NOTE, answerHint, answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, withUndone, type Dialect } from './instructions';
 import { StoreError } from './paths';
 import { TaskBoard, isOpenTask, type EndState, type TaskChange } from './tasks';
+import { say } from './siteWords';
 
 export const PRESENCE_WINDOW_MS = 90_000;
 export const PRESENCE_INTERVAL_MS = 10_000;
@@ -1476,7 +1477,7 @@ export class AgentBridge extends EventEmitter {
       throw new StoreError(409, `dialog ${id} is not open (it was ${entry.state})`, 'Only open dialogs can be answered.');
     }
     if (entry.pageOnly && (opts.via || opts.fromAgent)) {
-      throw new StoreError(403, 'only the project window can answer this question', 'The user answers it in the halugraph window.', 'page-only');
+      throw new StoreError(403, 'only the project window can answer this question', say('The user answers it in the halugraph window.'), 'page-only');
     }
     if (typeof action !== 'string' || !entry.actions.includes(action)) {
       throw bad(`"${String(action)}" is not an action of dialog ${id}`, `Choose one of: ${entry.actions.map((a) => JSON.stringify(a)).join(', ')}.`);

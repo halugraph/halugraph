@@ -1,6 +1,6 @@
 /**
- * *(M7, zip; spec §13.15, plan C18)* What the dashboard takes from the project UI (`src/ui/`): only the theme and the
- * Download .zip dialog with its words (`cloud/zip/ZipDownloadDialog`, `cloud/zip/text`) — and those two stay
+ * *(M7, zip; spec §13.15, plan C18)* What the dashboard takes from the project UI (`src/ui/`): only the theme, the brand
+ * (`brand`, `components/Logo`; spec §13.18) and the Download .zip dialog with its words (`cloud/zip/ZipDownloadDialog`, `cloud/zip/text`) — and they stay
  * presentational: nothing they import (transitively, value imports) comes from `src/ui/state/`, the project API client
  * (`src/ui/api/`) or the gateway client of the project page (`src/ui/cloud/client.ts`). A second bundle must not pull in
  * the project UI's stores.
@@ -51,7 +51,7 @@ function sourceFiles(dir: string): string[] {
 const rel = (p: string) => path.relative(REPO, p).split(path.sep).join('/');
 
 describe('the dashboard and src/ui (spec §13.15)', () => {
-  it('the dashboard imports from src/ui only the theme and the Download .zip dialog with its words', () => {
+  it('the dashboard imports from src/ui only the theme, the brand and the Download .zip dialog with its words', () => {
     const used = new Set<string>();
     for (const file of sourceFiles(DASH)) {
       for (const spec of importsOf(file, false)) {
@@ -59,12 +59,12 @@ describe('the dashboard and src/ui (spec §13.15)', () => {
         if (target.startsWith(UI + path.sep)) used.add(rel(target));
       }
     }
-    expect([...used].sort()).toEqual(['src/ui/cloud/zip/ZipDownloadDialog.tsx', 'src/ui/cloud/zip/text.ts', 'src/ui/theme.ts']);
+    expect([...used].sort()).toEqual(['src/ui/brand.ts', 'src/ui/cloud/zip/ZipDownloadDialog.tsx', 'src/ui/cloud/zip/text.ts', 'src/ui/components/Logo.tsx', 'src/ui/theme.ts']);
   });
 
   it('the dialog and its words import nothing from the UI state, the API client or the project page’s gateway client (transitively)', () => {
     const seen = new Set<string>();
-    const queue = [path.join(UI, 'cloud/zip/ZipDownloadDialog.tsx'), path.join(UI, 'cloud/zip/text.ts')];
+    const queue = [path.join(UI, 'cloud/zip/ZipDownloadDialog.tsx'), path.join(UI, 'cloud/zip/text.ts'), path.join(UI, 'components/Logo.tsx')];
     while (queue.length > 0) {
       const file = queue.pop()!;
       if (seen.has(file)) continue;
@@ -73,7 +73,7 @@ describe('the dashboard and src/ui (spec §13.15)', () => {
     }
     const reached = [...seen].map(rel).sort();
     for (const r of reached) {
-      expect(r, `${r} is reached from the dialog`).toMatch(/^src\/(shared\/|ui\/cloud\/zip\/(ZipDownloadDialog\.tsx|text\.ts)$)/);
+      expect(r, `${r} is reached from the dialog`).toMatch(/^src\/(shared\/|ui\/(brand\.ts|components\/Logo\.tsx|cloud\/zip\/(ZipDownloadDialog\.tsx|text\.ts))$)/);
     }
     expect(reached).toContain('src/ui/cloud/zip/text.ts');
   });

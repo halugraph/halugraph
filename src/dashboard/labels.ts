@@ -5,6 +5,8 @@
  * for word — rename one here and that test fails until the guide follows. Pure.
  */
 
+import { say } from '../ui/brand';
+
 export const DASH_LABELS = {
   // header
   signOut: 'Sign out',
@@ -94,7 +96,7 @@ export const DASH_LABELS = {
 } as const;
 
 /** The push target picker's steps (spec §13.8 "Target"), in order. */
-export const TARGET_STEPS = ['Create an empty repository on GitHub', 'Install the halugraph app on it', 'Pick it below and press Connect'] as const;
+export const TARGET_STEPS = ['Create an empty repository on GitHub', say('Install the halugraph app on it'), 'Pick it below and press Connect'] as const;
 
 /** What step 2 says to choose on GitHub's install page. */
 export const ONLY_SELECT = 'Only select repositories';

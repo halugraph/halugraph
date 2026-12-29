@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { cdKeyProblem } from '../shared/cdKey';
+import { SAMPLE_PACK } from './testing/samplePack';
 import { findKey, hashCdKey, readSignup } from './auth/signupStore';
 import { signupConfig } from './config';
 import { removeTree } from '../server/testSpawn';
@@ -270,6 +271,28 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
     await run;
   });
 
+  it('(brands, spec §13.18) --brand <dir>: the gateway gets the pack, the banner names it; what is wrong with it is told, and one that cannot be used starts nothing', async () => {
+    const f = fakeDeps();
+    const run = runDev(['--brand', SAMPLE_PACK], f.deps);
+    await vi.waitFor(() => expect(f.out.join('\n')).toContain('Ctrl+C'));
+    expect(f.started[0].config?.brandDir).toBe(SAMPLE_PACK);
+    expect(f.out).toContain(`  Brand:    Sample Studio, from ${SAMPLE_PACK} (start again after a change)`);
+    expect(f.err.join('\n')).toMatch(/brand: icon\.svg is not given/);
+    f.stop();
+    expect(await run).toBe(0);
+    const bad = fakeDeps();
+    expect(await runDev(['--brand', '/nonexistent/pack'], bad.deps)).toBe(1);
+    expect(bad.err.join('\n')).toContain('halugraph-cloud dev: the brand /nonexistent/pack cannot be used: there is no such folder');
+    expect(bad.started).toEqual([]);
+    const plain = fakeDeps();
+    const without = runDev([], plain.deps);
+    await vi.waitFor(() => expect(plain.out.join('\n')).toContain('Ctrl+C'));
+    expect(plain.started[0].config).not.toHaveProperty('brandDir');
+    expect(plain.out.join('\n')).not.toContain('Brand:');
+    plain.stop();
+    expect(await without).toBe(0);
+  });
+
   it('--auth github is the default spelled out; --auth password combines with --port and --data-dir', async () => {
     const g = fakeDeps();
     const run = runDev(['--auth', 'github'], g.deps);
@@ -447,7 +470,7 @@ describe('halugraph-cloud dev (spec §13.11)', () => {
   });
 
   it('refuses bad arguments with the usage (exit 2) and starts nothing', async () => {
-    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', ''], ['--downloads-dir'], ['--downloads-dir', ''], ['--signup'], ['--auth', 'github', '--signup'], ['--signup=yes', '--auth', 'password']]) {
+    for (const argv of [['--port'], ['--port', 'x'], ['--port', '70000'], ['--port', '-1'], ['--port', '1.5'], ['--bogus'], ['extra'], ['--data-dir'], ['--auth'], ['--auth', 'ldap'], ['--auth', 'Password'], ['--auth', ''], ['--preview-same-site=yes'], ['--preview-same-site', 'yes'], ['--og-dir'], ['--og-dir', ''], ['--downloads-dir'], ['--downloads-dir', ''], ['--brand'], ['--brand', ''], ['--signup'], ['--auth', 'github', '--signup'], ['--signup=yes', '--auth', 'password']]) {
       const f = fakeDeps();
       expect(await runDev(argv, f.deps), argv.join(' ')).toBe(2);
       expect(f.err.join('\n'), argv.join(' ')).toMatch(/usage: halugraph-cloud dev/);

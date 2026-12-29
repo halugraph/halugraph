@@ -57,7 +57,10 @@ two('alice: only the offered AIs, the site\'s first; the server refuses another;
   await expect(rowsOf(page).first()).toHaveAttribute('data-status', 'ready', SLOW);
   expect(await choices(page)).toEqual(['opencode', 'claude', 'manual']);
   await expect(launcherIn(page)).toHaveAttribute('data-choice', 'opencode');
-  await expect(launcherIn(page).getByRole('radiogroup', { name: 'Model for OpenCode' }).getByRole('radio')).toHaveCount(1);
+  // OpenCode is not on the list: its row is the site's AI, with nothing to choose below it
+  await expect(rowsOf(page).first()).toContainText('Sample AI');
+  await expect(launcherIn(page).getByRole('radiogroup', { name: 'Model for OpenCode' })).toHaveCount(0);
+  await expect(launcherIn(page).getByTestId('launcher-ai-today')).toContainText('runs in OpenCode');
   await expect(launcherIn(page)).not.toContainText(/Codex|Your own AI/);
   // pictures in both themes (the editor's own switch, not the system's)
   for (const theme of ['dark', 'light'] as const) {
@@ -66,7 +69,7 @@ two('alice: only the offered AIs, the site\'s first; the server refuses another;
   }
 
   await page.getByTestId('status-start-agent').click();
-  await expect(page.getByRole('menu', { name: 'Start agent' }).getByRole('menuitem')).toHaveText([/^OpenCode/, /^Claude Code/, 'Manual instructions…']);
+  await expect(page.getByRole('menu', { name: 'Start agent' }).getByRole('menuitem')).toHaveText([/^Sample AI/, /^Claude Code/, 'Manual instructions…']);
   await page.keyboard.press('Escape');
 
   // the server says no, whatever a page asks
@@ -76,7 +79,7 @@ two('alice: only the offered AIs, the site\'s first; the server refuses another;
   expect(cloud.fakeAgentLaunches()).toEqual([]);
 
   // the first of the list starts with the site's AI
-  await launcherIn(page).getByRole('button', { name: 'Start OpenCode' }).click();
+  await launcherIn(page).getByRole('button', { name: 'Start Sample AI' }).click();
   await expect.poll(() => cloud.fakeAgentAi().map((s) => s.status), SLOW).toContain(200);
 
   // her own terminal is hers
@@ -103,7 +106,7 @@ siteOnly('only the site\'s AI and no budget: one line says whom to ask', async (
   await cloud.signIn(page, 'bob');
   await openUi(page, cloud, 'tones', 'bob');
   await showPanel(page, 'agent');
-  await expect(launcherIn(page).getByTestId('launcher-nothing-offered')).toHaveText('halugraph AI is not available to your account. Ask whoever runs hlg.localhost.', SLOW);
+  await expect(launcherIn(page).getByTestId('launcher-nothing-offered')).toHaveText('Sample AI is not available to your account. Ask whoever runs studio.example.org.', SLOW);
   await expect(launcherIn(page).getByRole('radio')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('launcher-nothing.png') });
 });

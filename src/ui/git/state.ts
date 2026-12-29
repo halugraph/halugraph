@@ -15,6 +15,7 @@ import { sessionEnded } from '../cloud/session';
 import { onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { isGitRemoteInfo, parseGitOperation, type GitInfoError } from './model';
+import { say } from '../brand';
 
 /** Between two polls of a running operation (ms). */
 export const GIT_POLL_MS = 1000;
@@ -114,7 +115,7 @@ export async function waitForOperation(op: GitOperation, onProgress?: (line: str
       } catch (e) {
         if (e instanceof ApiRequestError && e.status === 404) return failedOp(cur, 'failed', 'The operation was lost (the server restarted?).', 'Check the History panel, then try again.');
         if (sessionEnded()) return null;
-        if (++errors >= MAX_POLL_ERRORS) return failedOp(cur, 'timeout', 'halugraph stopped answering while git worked.', 'Check the History panel, then try again.');
+        if (++errors >= MAX_POLL_ERRORS) return failedOp(cur, 'timeout', say('halugraph stopped answering while git worked.'), 'Check the History panel, then try again.');
         continue;
       }
       if (!next) continue;

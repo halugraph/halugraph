@@ -134,7 +134,9 @@ function featuredUnavailable(): HttpError {
 
 export function featuredRoutesWith(opts: FeaturedRouteOptions = {}): GatewayModule {
   return (deps) => {
-    const { reserved } = siteBrand(deps.config).brand;
+    const { brand, names } = siteBrand(deps.config);
+    // the brand's own name is taken too, as the dashboard's form says
+    const reserved = names === null ? brand.reserved : [brand.name, ...brand.reserved];
     if (!publishingOn(deps.config)) return [];
     const config: PublishingConfig = deps.config;
     const statfs: StatFs = opts.statfs ?? ((p) => fsp.statfs(p));

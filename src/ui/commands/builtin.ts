@@ -3,6 +3,7 @@
  * palette and the global keyboard shortcuts. `registerBuiltinCommands()` is called once at startup.
  * *(installers)* File → Stop halugraph… (`file.stopHalugraph`, local mode only): the flow is `stop.ts`.
  */
+import { BRAND, say } from '../brand';
 import { createNode, OUTPUT_TYPE, type GraphDoc } from '../../shared';
 import type { AgentMessageRequest } from '../../shared/api';
 import type { MessageOrigin, MessageView } from '../../shared/types';
@@ -153,7 +154,7 @@ async function compile(graph?: string): Promise<boolean> {
     if (chatOnly(useView.getState())) {
       offerConnect();
       notify('The build starts once an AI is connected.', 'warning', { title: 'Waiting for an AI', actions });
-    } else notify(`Compile ${rec.id} is queued, but no agent is connected. Start Claude Code in the project folder to run it.`, 'warning', { title: 'Waiting for an agent', actions });
+    } else notify(`Compile ${rec.id} is queued, but no agent is connected. ${BRAND.agents === null ? 'Start Claude Code in the project folder' : 'Start one in the Agent panel'} to run it.`, 'warning', { title: 'Waiting for an agent', actions });
   }
   return true;
 }
@@ -208,8 +209,10 @@ export function mdCodeCell(value: string): string {
 async function about() {
   const s = useStore.getState();
   const project = s.server?.project;
+  const version = project?.version ?? HALUGRAPH_VERSION;
+  const what = 'patch your app as a graph; an AI agent is the compiler.';
   const lines = [
-    `**halugraph** ${project?.version ?? HALUGRAPH_VERSION} — patch your app as a graph; an AI agent is the compiler.`,
+    BRAND.look === null ? `**halugraph** ${version} — ${what}` : `**${BRAND.name}** — ${what}`,
     '',
     `| | |`,
     `|---|---|`,
@@ -219,7 +222,9 @@ async function about() {
     currentHosted() ? `| Address | ${mdCell(currentHosted()!.publicUrl)} |` : `| Server | ${mdCell(project?.url ?? '—')} |`,
     `| Main graph | ${s.hlg?.main ? mdCodeCell(s.hlg.main) : '—'} |`,
   ];
-  await showDialog({ title: 'About halugraph', markdown: lines.join('\n'), actions: ['OK'] });
+  const runsOn = BRAND.look === null ? null : BRAND.version(version);
+  if (runsOn !== null) lines.push('', runsOn);
+  await showDialog({ title: `About ${BRAND.name}`, markdown: lines.join('\n'), actions: ['OK'] });
 }
 
 /**
@@ -400,7 +405,7 @@ export function builtinCommands(): Command[] {
       id: 'cloud.dashboard',
       title: 'Dashboard',
       category: 'File',
-      description: 'Your projects, usage and push targets on halugraph.com',
+      description: say('Your projects, usage and push targets on halugraph.com'),
       visible: isHosted,
       run: () => window.location.assign(dashboardHref()),
     },
@@ -408,7 +413,7 @@ export function builtinCommands(): Command[] {
       id: 'cloud.restartWorkspace',
       title: 'Restart workspace…',
       category: 'File',
-      description: 'Stop and start your workspace (after a halugraph update)',
+      description: say('Stop and start your workspace (after a halugraph update)'),
       visible: isHosted,
       when: workspaceReachable,
       run: () => restartWorkspace(),
@@ -418,7 +423,7 @@ export function builtinCommands(): Command[] {
       id: 'file.stopHalugraph',
       title: DESKTOP_TEXT.stopMenu,
       category: 'File',
-      description: 'Stop the halugraph server of this project',
+      description: say('Stop the halugraph server of this project'),
       visible: stopVisible,
       when: () => useStopped.getState().stopped === null,
       run: () => stopHalugraph(),
@@ -507,7 +512,7 @@ export function builtinCommands(): Command[] {
       },
       run: toggleAutoCollapse,
     },
-    { id: 'view.toggleTheme', title: 'Toggle light / dark theme', category: 'View', run: () => useUi.getState().toggleTheme() },
+    { id: 'view.toggleTheme', title: 'Toggle light / dark theme', category: 'View', visible: () => BRAND.twoModes, run: () => useUi.getState().toggleTheme() },
     // Run
     { id: 'run.compile', title: 'Compile', category: 'Run', keys: ['F5', 'Ctrl+Enter'], description: 'Save and compile the main graph', run: async () => void (await compile()) },
     {
@@ -587,7 +592,7 @@ export function builtinCommands(): Command[] {
     { id: 'help.tour', title: 'Hands-on tour', category: 'Help', visible: () => useView.getState().form !== 'phone', run: () => startTutorial() },
     { id: 'help.docs', title: 'Documentation', category: 'Help', run: () => workbench.openDocs() },
     { id: 'help.shortcuts', title: 'Keyboard shortcuts', category: 'Help', keys: 'Ctrl+/', run: openShortcuts },
-    { id: 'help.about', title: 'About halugraph', category: 'Help', run: about },
+    { id: 'help.about', title: `About ${BRAND.name}`, category: 'Help', run: about },
   ];
 }
 

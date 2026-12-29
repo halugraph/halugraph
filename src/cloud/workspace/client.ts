@@ -63,6 +63,7 @@ import {
   parseTrashEntryName,
   type SupervisorUsage,
 } from './protocol';
+import { SITE_NAMES_HEADER, type SiteNames } from '../../shared/siteNames';
 
 export class SupervisorError extends Error {
   constructor(
@@ -92,6 +93,8 @@ export interface SupervisorClientOptions {
   maxBundleBytes?: number;
   /** How long a site archive's answer may take to begin (default 60 s: the supervisor walks the build first). */
   siteArchiveHeadersMs?: number;
+  /** *(brands, spec §13.18)* The site's names, sent with every request (`SITE_NAMES_HEADER`); null or absent: halugraph. */
+  names?: SiteNames | null;
 }
 
 /** The answer of a site archive must begin within this long (spec §13.13 The gateway's receiver, Time). */
@@ -261,7 +264,7 @@ export function createSupervisorClient(o: SupervisorClientOptions): SupervisorCl
   /** Send a request; resolves with the response once its headers arrived (the body is not read yet). */
   const send = (method: string, path: string, r: RequestOptions): Promise<{ res: http.IncomingMessage; req: http.ClientRequest; clear: () => void }> =>
     new Promise((resolve, reject) => {
-      const headers: Record<string, string> = { [WORKSPACE_KEY_HEADER]: o.key, accept: 'application/json' };
+      const headers: Record<string, string> = { [WORKSPACE_KEY_HEADER]: o.key, accept: 'application/json', ...(o.names ? { [SITE_NAMES_HEADER]: JSON.stringify(o.names) } : {}) };
       let payload: Buffer | undefined;
       if (r.json !== undefined) {
         payload = Buffer.from(JSON.stringify(r.json));

@@ -29,6 +29,12 @@ describe('injectMeta', () => {
 });
 
 describe('htmlPage', () => {
+  it('(brands) without a brand its style is what it was', () => {
+    expect(htmlPage('t', '')).toContain(`<style>
+  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #ddd; --strong: #fff; --muted: #999; --code: #333; --line: #333; --link: #4daafc; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --code: #eee; --line: #ddd; --link: #0066b8; } }
+  body {`);
+  });
   it('escapes the title', () => {
     expect(htmlPage('<t>', '<p>b</p>')).toContain('<title>&lt;t&gt;</title>');
   });

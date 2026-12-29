@@ -1627,8 +1627,10 @@ Back on the newer release, remove the entry: until then it wins over the account
 ## A brand of your own
 
 A site shows halugraph's name and look unless `cloud.yaml` names a **brand pack** (spec §13.18): a folder with `brand.yaml` and, if you want, a style
-sheet, a font, a logo, icons and a picture. `src/cloud/testing/samplePack/` is a complete example. ornio's own site has none. So far the public pages, the
-sign-in page's title and the gateway's messages follow the brand; the dashboard and the editor still say halugraph.
+sheet, a font, a logo, icons and a picture. `src/cloud/testing/samplePack/` is a complete example. ornio's own site has none. The public pages, the
+dashboard, the editor, the guide, the gateway's messages and what a workspace's own processes say follow the brand. The list "What keeps the name
+halugraph" in spec §13.18 names the exceptions: the line about the program, commands, files, folders and branches, logs.
+To look at a pack in the real pages first, on a development machine: `npm run dev:cloud -- --auth password --brand ./sample-brand` (after `npm run build`).
 
 **1. Check the pack** (any machine with this release; no root):
 

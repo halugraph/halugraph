@@ -84,6 +84,7 @@ import { asAgentFilesInfo } from '../../shared/zipRules';
 import { quoteCmd, quotePosix, quotePowerShell } from '../../shared/shellCommands';
 import type { AgentCli, AgentCliInfo, TerminalInfo, TerminalShellKind } from '../../shared/types';
 import { StoreError } from '../paths';
+import { say } from '../siteWords';
 import { AGENT_PROMPT } from '../platform';
 import type { TerminalRoutePlugin } from './routes';
 import { MAX_TERMINAL_SIZE, type CreateSessionOptions } from './sessions';
@@ -979,7 +980,7 @@ export interface AgentRoutesDeps {
 export function offerRefusal(offer: AgentOffer, agent: AgentCli, ai?: 'halugraph'): { error: string; hint: string } | null {
   if (offer === null || mayLaunch(offer, agent, ai)) return null;
   const what = ai === 'halugraph' ? 'This AI' : agent === 'opencode' && offer.includes('site') ? 'OpenCode with your own AI' : AGENT_NAMES[agent];
-  const names = offer.map((a) => (a === 'site' ? HALUGRAPH_AI : OFFERED_AI_NAMES[a]));
+  const names = offer.map((a) => (a === 'site' ? say(HALUGRAPH_AI) : OFFERED_AI_NAMES[a]));
   return { error: `${what} is not offered on this site`, hint: names.length > 0 ? `Choose one of: ${names.join(', ')}.` : 'This site has no AI agent at the moment.' };
 }
 
@@ -1024,6 +1025,10 @@ export function parseLaunchRequest(body: unknown): AgentLaunchRequest {
   return request;
 }
 
+/** *(brands)* Every hint of the detection is a sentence of ours (a version at most stands in it). */
+const said = (hint: string | undefined) => hint && say(hint);
+const inSiteWords = (a: AgentCliInfo): AgentCliInfo => ({ ...a, ...(a.hint ? { hint: said(a.hint) } : {}), ...(a.modelHint ? { modelHint: said(a.modelHint) } : {}) });
+
 function wantsRefresh(req: Request): boolean {
   const v = req.query.refresh;
   return v === '1' || v === 'true' || v === '';
@@ -1054,7 +1059,7 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
     try {
       const refresh = wantsRefresh(req);
       const [agents, files] = await Promise.all([deps.detector.available(refresh), agentFiles(refresh)]);
-      const body: AgentsAvailableResponse = { agents, ...(files ? { agentFiles: files } : {}), ...(deps.offer ? { offered: [...deps.offer] } : {}) };
+      const body: AgentsAvailableResponse = { agents: agents.map(inSiteWords), ...(files ? { agentFiles: files } : {}), ...(deps.offer ? { offered: [...deps.offer] } : {}) };
       res.set('Cache-Control', 'no-store').json(body);
     } catch (err) {
       next(err);
@@ -1083,15 +1088,15 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
       const ai = request.ai === 'halugraph' ? deps.detector.halugraphAi() : null;
       if (request.ai === 'halugraph' && !ai) {
         const refusal: { error: string; hint?: string } = deps.hosted ? HALUGRAPH_AI_RESTART_REFUSAL : HALUGRAPH_AI_LOCAL_REFUSAL;
-        throw new StoreError(409, refusal.error, refusal.hint);
+        throw new StoreError(409, say(refusal.error), refusal.hint);
       }
       let info = await deps.detector.get(request.agent);
       if (!info.found || info.outdated) info = await deps.detector.get(request.agent, true);
       const name = AGENT_NAMES[request.agent];
-      if (!info.found) throw new StoreError(409, `${name} (\`${request.agent}\`) was not found on the PATH of the halugraph server`, info.hint);
+      if (!info.found) throw new StoreError(409, say`${name} (\`${request.agent}\`) was not found on the PATH of the halugraph server`, said(info.hint));
       if (info.outdated) {
         // (OpenCode) a broken install has no version: it is not old, it cannot start
-        throw new StoreError(409, info.version ? `${name} ${info.version} at ${info.path} is outdated` : `${name} at ${info.path} cannot be used`, info.hint);
+        throw new StoreError(409, info.version ? `${name} ${info.version} at ${info.path} is outdated` : `${name} at ${info.path} cannot be used`, said(info.hint));
       }
       const platform = deps.platform ?? process.platform;
       if (ai) {
@@ -1099,11 +1104,11 @@ export function registerAgentRoutes(router: Router, deps: AgentRoutesDeps): Rout
         // asked and nothing of this server's environment changes; POSIX shells only
         // (no shell at all: the session's own 400 says so)
         const shell = deps.defaultShell?.() ?? null;
-        if (shell !== null && shellFamily(shell, platform) !== 'posix') throw new StoreError(409, HALUGRAPH_AI_SHELL_REFUSAL.error);
+        if (shell !== null && shellFamily(shell, platform) !== 'posix') throw new StoreError(409, say(HALUGRAPH_AI_SHELL_REFUSAL.error));
         const terminal = await deps.createSession({
           kind: 'agent',
           agent: 'opencode',
-          title: HALUGRAPH_AI_TERMINAL_TITLE,
+          title: say(mayLaunch(deps.offer ?? null, 'opencode') ? HALUGRAPH_AI_TERMINAL_TITLE : HALUGRAPH_AI),
           cols: request.cols,
           rows: request.rows,
           ai: 'halugraph',

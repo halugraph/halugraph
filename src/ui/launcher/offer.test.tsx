@@ -74,6 +74,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it.each<[OfferedAi[], RegExp]>([
+  [['site'], /real app\. Press Start: .+ opens in a terminal tab\./],
+  [['site', 'claude'], /Pick one/],
+  [['claude'], /Pick one/],
+])('with %j the card says what is to do', async (page, want) => {
+  world({ page });
+  show();
+  await settled();
+  expect(launcher()).toHaveTextContent(want);
+  if (page.length === 1 && page[0] === 'site') expect(launcher()).not.toHaveTextContent(/pick one/i);
+});
+
 describe('the list (pure)', () => {
   it('pageOffer: the meta of the page; without it none; an empty one offers nothing', () => {
     expect(pageOffer()).toBeNull();

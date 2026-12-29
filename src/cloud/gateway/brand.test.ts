@@ -2,10 +2,12 @@
  * *(brands, spec §13.18)* A gateway with the sample pack: its pages wear and speak the brand, its files are served as they must
  * be, and halugraph's name stands only in "Runs on halugraph <version>". (Without a brand: brandBaseline.test.ts.)
  */
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { FIXTURE_WORKS, fixtureView } from '../../../e2e/featuredDemo';
 import type { Brand } from '../../shared/brand';
+import { asPageBrand } from '../../shared/pageBrand';
 import { startAuthGateway } from '../auth/testAuthGateway';
 import { readBrandPack } from '../brandPack';
 import { signupConfig } from '../config';
@@ -181,6 +183,21 @@ describe.skipIf(!linux)('a gateway with brand: in its configuration [cloud mode 
     expect(signIn.text).toContain('<title>Sign in | Sample Studio</title>');
     expect(signIn.text).toContain('property="og:title" content="Sign in to Sample Studio"');
     expect((await request(k, { path: '/_/signup' })).text).toContain('<title>Sign up | Sample Studio</title>');
+  });
+
+  it('the editor, the dashboard and the signed-out pages carry the brand before any script of theirs, and the CSP allows their one inline script', async () => {
+    for (const [p, cookie] of [['/_/signin', undefined], ['/_/signup', undefined], ['/skmp/', 'skmp-cookie'], ['/_/admin/', 'skmp-cookie'], ['/skmp/synth/', 'skmp-cookie']] as const) {
+      const a = await request(k, { path: p, cookie });
+      expect(a.status, p).toBe(200);
+      const block = asPageBrand(JSON.parse(/<script type="application\/json" id="hlg-brand">(.*?)<\/script>/s.exec(a.text)![1]));
+      expect(block, p).toMatchObject({ name: 'Sample Studio', site: 'studio.example.org', aiName: 'Sample AI', logo: expect.stringMatching(/^\/_\/brand\/[0-9a-f]{16}\/logo\.svg$/), look: { fontFamily: 'Sample Sans' } });
+      expect(a.text, p).toContain(`:root { background: ${brand.look!.colors.dark!.editor}; }`);
+      const inline = [...a.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
+      expect(inline.length, p).toBeGreaterThan(0);
+      for (const h of inline) expect(a.headers['content-security-policy'], p).toContain(h);
+      const font = /<link rel="preload" href="([^"]+)" as="font"/.exec(a.text)![1];
+      expect((await request(k, { path: font })).status).toBe(200);
+    }
   });
 
   it('refusals speak for the brand', async () => {

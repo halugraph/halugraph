@@ -8,10 +8,11 @@ import { alpha, useTheme } from '@mui/material/styles';
 import type { GraphDoc, NodeTypeDef } from '../../../shared/types';
 import { thumbnail } from './model';
 
-const BLUE = '#3794ff';
-const VIOLET = '#8a7cf0';
-const PINK = '#c586c0';
-const GOLD = '#e2b93d';
+/** The colours of the drawings: halugraph's, or the brand's. */
+const useArt = () => {
+  const { a, b, c, good, note } = useTheme().palette.hlg.art;
+  return { BLUE: a, VIOLET: b, PINK: c, GREEN: good, GOLD: note };
+};
 
 /** alpha() that tolerates colors MUI cannot parse (node types may use CSS names like "tomato"). */
 function safeAlpha(color: string, value: number, fallback: string): string {
@@ -23,6 +24,7 @@ function safeAlpha(color: string, value: number, fallback: string): string {
 }
 
 function PatchArt() {
+  const { BLUE, VIOLET, GOLD } = useArt();
   const t = useTheme();
   const stroke = alpha(t.palette.text.primary, 0.35);
   return (
@@ -51,7 +53,7 @@ function SaveArt() {
       {dots.map((x, i) => (
         <circle key={x} cx={x} cy="32" r={i === dots.length - 1 ? 7 : 5} fill={i === dots.length - 1 ? t.palette.success.main : t.palette.hlg.editor} stroke={i === dots.length - 1 ? t.palette.success.main : line} strokeWidth="2" />
       ))}
-      <path d="M88.5 32 l2.5 2.5 l5 -5" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M88.5 32 l2.5 2.5 l5 -5" fill="none" stroke={t.palette.hlg.onSuccess} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       <text x="92" y="54" textAnchor="middle" fontSize="8" fill={alpha(t.palette.text.primary, 0.55)} fontFamily="monospace">
         a1b2c3d
       </text>
@@ -60,6 +62,7 @@ function SaveArt() {
 }
 
 function CompileArt() {
+  const { BLUE, VIOLET, PINK, GOLD } = useArt();
   const t = useTheme();
   const frame = alpha(t.palette.text.primary, 0.35);
   return (
@@ -80,10 +83,10 @@ function CompileArt() {
 }
 
 const STEPS = [
-  { title: 'Patch', text: 'Wire nodes together and say what each one should do — in plain words.', Art: PatchArt, color: BLUE },
-  { title: 'Save', text: 'Ctrl+S. Every save is a git commit, so you can always go back.', Art: SaveArt, color: '#2ea043' },
-  { title: 'Compile', text: 'F5. Your AI agent turns the graph into a real web app, previewed live.', Art: CompileArt, color: PINK },
-];
+  { title: 'Patch', text: 'Wire nodes together and say what each one should do — in plain words.', Art: PatchArt, color: 'a' },
+  { title: 'Save', text: 'Ctrl+S. Every save is a git commit, so you can always go back.', Art: SaveArt, color: 'good' },
+  { title: 'Compile', text: 'F5. Your AI agent turns the graph into a real web app, previewed live.', Art: CompileArt, color: 'c' },
+] as const;
 
 /** The three-step explainer. */
 export function HowItWorks() {
@@ -102,10 +105,10 @@ export function HowItWorks() {
             overflow: 'hidden',
           })}
         >
-          <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2, bgcolor: color, opacity: 0.8 }} />
+          <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2, bgcolor: `hlg.art.${color}`, opacity: 0.8 }} />
           <Art />
           <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, mt: 0.75 }}>
-            <Box component="span" sx={{ fontSize: 11, fontWeight: 700, color, fontVariantNumeric: 'tabular-nums' }}>
+            <Box component="span" sx={{ fontSize: 11, fontWeight: 700, color: `hlg.art.${color}`, fontVariantNumeric: 'tabular-nums' }}>
               {i + 1}
             </Box>
             <Typography variant="subtitle1" component="h3">
@@ -124,6 +127,7 @@ export function HowItWorks() {
 /** Mini rendering of a graph (node boxes + wires) for an example card. */
 export function GraphThumbnail({ graph, nodeTypes, width = 240, height = 92 }: { graph: GraphDoc; nodeTypes: Record<string, NodeTypeDef>; width?: number; height?: number }) {
   const t = useTheme();
+  const { BLUE, VIOLET, GOLD } = useArt();
   const { nodes, wires } = useMemo(() => thumbnail(graph, nodeTypes, { width, height }), [graph, nodeTypes, width, height]);
   const wireColor = alpha(t.palette.text.primary, 0.35);
   return (

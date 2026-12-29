@@ -23,6 +23,7 @@ import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
 import { AI_DIR_IN_CONTAINER, AI_FORWARD_PORT, AI_SOCKET_IN_CONTAINER, aiErrorBody } from '../../shared/halugraphAi';
 import { aiKeyOf } from '../aiKey';
 import { aiOpencodeConfig, aiOpencodeLauncher } from './aiOpencode';
+import { SITE_NAMES_HEADER } from '../../shared/siteNames';
 
 const POSIX = process.platform !== 'win32';
 const KEY = 'k'.repeat(43);
@@ -1644,6 +1645,26 @@ describe.skipIf(!POSIX)('supervisor (cloud mode is Linux-only, spec §13)', () =
       const root3 = await fakeProject('p3');
       expect((await call('POST', '/control/projects/p3/start', { json: { ...START('p3'), agents: 'codex' } })).status).toBe(400);
       expect(root3).toBeTruthy();
+    });
+    it('(brands, spec §13.18) the names of the site come with each request: they reach the project server and opencode.json; broken or none: halugraph', async () => {
+      await hostFolders();
+      await start({ ai: aiOptions() });
+      const names = { name: 'Sample Studio', site: 'studio.example.org', aiName: 'Sample AI', ownAi: true };
+      const config = async (slug: string, header?: string) => {
+        const root = await fakeProject(slug);
+        const headers = header === undefined ? undefined : { [SITE_NAMES_HEADER]: header };
+        expect((await call('POST', `/control/projects/${slug}/start`, { json: { ...START(slug), ai: AI_START }, headers })).status).toBe(200);
+        return { spec: specOf(root), text: fs.readFileSync(path.join(aiDir(), 'opencode.json'), 'utf8') };
+      };
+      const branded = await config('p1', JSON.stringify(names));
+      expect(branded.spec.names).toEqual(names);
+      expect(branded.text).toContain('Gemini 3.8 Flash (Sample AI)');
+      expect(branded.text).not.toContain('halugraph AI');
+      for (const [slug, header] of [['p2', undefined], ['p3', '{"name":"<b>"}']] as const) {
+        const plain = await config(slug, header);
+        expect('names' in plain.spec).toBe(false);
+        expect(plain.text).toContain('Gemini 3.8 Flash (halugraph AI)');
+      }
     });
     it('a project start with ai writes opencode.json (0600) and the launcher (0700); the project server gets their paths; without ai they are removed', async () => {
       await hostFolders();

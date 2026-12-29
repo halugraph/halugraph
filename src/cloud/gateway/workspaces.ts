@@ -549,11 +549,11 @@ const NOTHING_STARTED = new Set(['bad-request', 'not-found', 'conflict', 'busy',
 const MAINTENANCE_RETRY_SEC = 60;
 
 export function createWorkspaceManager(o: WorkspaceManagerOptions): WorkspaceManagerExt {
-  const { say } = siteBrand(o.config);
+  const { say, names } = siteBrand(o.config);
   const { config, clock, wsd, users, audit } = o;
   const log = o.log;
   const operations = o.operations ?? createOperationStore(clock);
-  const makeClient = o.supervisorClient ?? ((e: WorkspaceEndpoint) => createSupervisorClient({ host: e.host, port: e.port, key: e.key }));
+  const makeClient = o.supervisorClient ?? ((e: WorkspaceEndpoint) => createSupervisorClient({ host: e.host, port: e.port, key: e.key, names }));
   const probe = o.hostProbe ?? createHostProbe({ diskPaths: [config.store.images, config.dataDir] });
   const pollMs = o.pollIntervalMs ?? 60_000;
   const projectWaitMs = o.projectStartWaitMs ?? 20_000;

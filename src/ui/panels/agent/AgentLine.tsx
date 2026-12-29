@@ -14,6 +14,7 @@ import { useStore } from '../../state/store';
 import { agentName } from '../../terminal/terminals';
 import { useCloudSession } from '../../cloud/session';
 import { agentLine, type AgentLineView } from './lineState';
+import { say } from '../../brand';
 
 const DOT: Record<AgentLineView['state'], string> = {
   lost: 'text.disabled',
@@ -67,7 +68,7 @@ export function AgentLine({ choosing, onChoose }: { /** The launcher is open: no
         </Box>
       )}
       {waiting > 0 && (
-        <Tooltip describeChild title="The agent gets them as soon as it is ready. They wait only while halugraph is running.">
+        <Tooltip describeChild title={say('The agent gets them as soon as it is ready. They wait only while halugraph is running.')}>
           <Box component="span" data-testid="agent-pending" tabIndex={0} sx={{ flexShrink: 0, color: 'warning.main' }}>
             {waiting} {waiting === 1 ? 'request' : 'requests'} waiting
           </Box>

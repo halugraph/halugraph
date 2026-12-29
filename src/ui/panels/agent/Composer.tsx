@@ -263,7 +263,7 @@ export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
                 width: 26,
                 height: 26,
                 bgcolor: text.trim() && !sending ? t.palette.primary.main : 'transparent',
-                color: text.trim() && !sending ? '#fff' : 'text.disabled',
+                color: text.trim() && !sending ? 'primary.contrastText' : 'text.disabled',
                 '&:hover': { bgcolor: t.palette.primary.dark },
                 '&.Mui-disabled': { color: 'text.disabled' },
                 ...(phone ? { width: 44, height: 44 } : {}),

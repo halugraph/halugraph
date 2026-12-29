@@ -80,6 +80,7 @@ import { hasAppNode } from '../shared/graphQuery';
 import { isMap } from '../shared/maps';
 import { parseGraphYaml } from '../shared/yaml';
 import { getOwn } from '../shared/util';
+import { sayTail } from '../shared/siteNames';
 import { validateProject } from '../shared/validate';
 import { Mutex, atomicWrite, copyDir, isTempFile, renameRetrying, rmrf } from './fsutil';
 import { copySeed, type SeedCopyOptions } from './seedCopy';
@@ -87,6 +88,7 @@ import type { Git } from './git';
 import { BUILDS_DIR, COMPILES_DIR, GRAPHS_DIR, LATEST_BUILD, NODES_DIR, StoreError, HLG_FILE, assertEntityName, entityFile, isDiskFullError } from './paths';
 import { ProjectStore, diagnosticsForGraph, graphClosure } from './store';
 import { compareCompileIds, compileId, isCompileId } from './timestamp';
+import { say } from './siteWords';
 
 export const INTERRUPTED_SUMMARY = 'interrupted (server restarted)';
 /** Diagnostic code of a failed seed copy (see the module header). */
@@ -1033,7 +1035,7 @@ export function externalLoadWarnings(compileId: string, scan: BuildScan): Diagno
     compileId,
     file: `${build}/${f.file}`,
     line: f.line,
-    message: `The app of compile ${compileId} loads ${LOAD_TEXT[f.kind]} from another site: ${f.address}. A halugraph app takes its scripts, styles and fonts from the project (installed with npm), never from a CDN, so it works without that site (process/compile.md §7 (Self-contained)).`,
+    message: say`The app of compile ${compileId} loads ${LOAD_TEXT[f.kind]} from another site: ${f.address}. A halugraph app takes its scripts, styles and fonts from the project (installed with npm), never from a CDN, so it works without that site (process/compile.md §7 (Self-contained)).`,
   }));
   if (found.length > MAX_EXTERNAL_LOAD_WARNINGS) {
     const more = found.length - MAX_EXTERNAL_LOAD_WARNINGS;
@@ -1054,7 +1056,7 @@ export function externalLoadLogText(compileId: string, diagnostics: readonly Dia
   const loads = diagnostics.filter((d) => d.severity === 'warning');
   if (!loads.length) return `Build ${compileId}: the scan for loads from another site stopped at its budget (see Problems).`;
   const n = loads.length > MAX_EXTERNAL_LOAD_WARNINGS ? `more than ${MAX_EXTERNAL_LOAD_WARNINGS} files` : loads.length === 1 ? 'a file' : `${loads.length} files`;
-  return `Build ${compileId} loads ${n} from another site: see Problems (a halugraph app takes everything from the project).`;
+  return say`Build ${compileId} loads ${n} from another site: see Problems (a halugraph app takes everything from the project).`;
 }
 
 function copy(record: CompileRecord): CompileRecord {
@@ -1369,7 +1371,7 @@ export class CompileManager extends EventEmitter {
     let all: Diagnostic[];
     try {
       const { ctx, diagnostics } = await new ProjectStore(this.abs(paths.input)).loadContext();
-      all = diagnosticsForGraph([...diagnostics, ...validateProject(ctx)], ctx, name);
+      all = diagnosticsForGraph([...diagnostics, ...validateProject(ctx)], ctx, name).map((d) => ({ ...d, message: sayTail(say, d.message) }));
     } catch (err) {
       // (never leave a copy running for a request that failed)
       if (seed !== undefined) await this.cancel(id).catch(() => undefined);

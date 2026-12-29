@@ -30,6 +30,8 @@ import { useStore } from '../state/store';
 import { notify } from '../state/ui';
 import { getDockApi, takePendingDocsAnchor, workbench } from '../state/workbench';
 import { DOC_PAGES } from './docs/content';
+import { guideNote } from './docs/siteGuide';
+import { BRAND } from '../brand';
 import { DocMarkdown } from './docs/DocMarkdown';
 import { NodeReference } from './docs/NodeReference';
 import { NODE_REFERENCE_TITLE, nodeReferenceIndex } from './docs/nodeReferenceModel';
@@ -46,6 +48,8 @@ interface Loc {
 }
 
 const FIND = parseKeybinding('Ctrl+F')!;
+/** *(brands, spec §13.18)* Above every page on a site with a brand. */
+const SITE_NOTE = guideNote(BRAND.names, BRAND.agents);
 const NAV_WIDTH = 236;
 const COMPACT_BELOW = 640;
 const OUTLINE_FROM = 1180;
@@ -388,6 +392,11 @@ export function DocsPanel({ page, pages = DOC_PAGES }: DocsPanelProps) {
               // A narrow panel gets smaller headings, so a title never breaks in the middle of a word.
               sx={{ flex: '1 1 auto', minWidth: 0, maxWidth: 800, ...(compact ? { '& .hlg-doc h1': { fontSize: 22 }, '& .hlg-doc h2': { fontSize: 17 } } : {}) }}
             >
+              {SITE_NOTE !== null && known && (
+                <Typography data-testid="docs-site-note" sx={{ fontSize: 12.5, lineHeight: 1.5, color: 'text.secondary', mb: 1.5 }}>
+                  {SITE_NOTE}
+                </Typography>
+              )}
               {loc.page === NODE_REFERENCE_PAGE ? (
                 <NodeReference nodeTypes={nodeTypes} onOpenType={(n) => workbench.openNodeType(n)} onAnchor={(a) => navigate({ page: NODE_REFERENCE_PAGE, anchor: a })} />
               ) : current ? (

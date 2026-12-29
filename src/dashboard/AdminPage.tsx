@@ -62,9 +62,10 @@ import History from '@mui/icons-material/History';
 import People from '@mui/icons-material/PeopleOutlined';
 import Public from '@mui/icons-material/Public';
 import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
+import { BRAND, say } from '../ui/brand';
 import type { AdminAiOverview, AdminAiRow, AdminCdKeyBatch, AdminCdKeysResponse, AdminFeatured, AdminFeaturedPin, AdminOverviewResponse, AdminPinRequest, AdminSiteBlock, AdminSiteRow, AdminSitesResponse, AdminUserRow, AuditEntry } from '../shared/cloudApi';
 import { FEATURED_TEXT } from '../shared/featured';
-import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
+import { formatUsd, geminiDisplayName } from '../shared/halugraphAi';
 import { CloudApiError } from './api';
 import { ConfirmDialog, Header, Page, Section, UsageBar } from './components';
 import { useDashEnv } from './env';
@@ -261,12 +262,12 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /** *(halugraph AI, spec §13.17 Dashboard and admin)* The admin page's halugraph AI words. */
 export const ADMIN_AI_TEXT = {
-  barLabel: 'halugraph AI used today, all users',
+  barLabel: say('halugraph AI used today, all users'),
   column: 'AI today',
   row: (usedMicroUsd: number, budgetMicroUsd: number) => `${formatUsd(usedMicroUsd)} / ${formatUsd(budgetMicroUsd)}`,
   requests: (n: number) => plural(n, 'request'),
   notListening: 'not listening',
-  notListeningHint: "halugraph AI does not listen on this workspace's socket: its next start brings it back (journalctl -u halugraph-ai says why).",
+  notListeningHint: say("halugraph AI does not listen on this workspace's socket: its next start brings it back (journalctl -u halugraph-ai says why)."),
   running: 'Service running',
   unreachable: 'Service does not answer',
   unreachableHow: 'systemctl status halugraph-ai',
@@ -277,7 +278,7 @@ export const ADMIN_AI_TEXT = {
   charged: (o: AdminAiOverview) => `Charged as reserved: ${plural(o.chargedAsReserved.requests, 'request')}, ${formatUsd(o.chargedAsReserved.microUsd)}`,
   chargedHint: "Requests that ended before Google's finish (Esc, a restart, a dropped connection) are charged their input and the whole output allowance.",
   aboveBound: (n: number) => `Input above the bound: ${n}`,
-  belowActual: "Google billed more input than halugraph AI's bound: report it.",
+  belowActual: say("Google billed more input than halugraph AI's bound: report it."),
   upstream: (when: string, text: string) => `Google, ${when}: ${text}`,
 } as const;
 
@@ -291,7 +292,7 @@ function AiCard({ ai, now }: { ai: AdminAiOverview; now: number }) {
   const line = { fontSize: 12.5 } as const;
   return (
     <Section
-      title={HALUGRAPH_AI}
+      title={BRAND.aiName}
       subtitle={ai.day}
       testId="admin-ai"
       data-service={ai.service}
@@ -457,7 +458,7 @@ function CdKeysCard({ data, now }: { data: AdminCdKeysResponse; now: number }) {
         </Stack>
       )}
       <Typography color="text.secondary" sx={{ fontSize: 12, mt: 1 }}>
-        Keys are made and revoked on the host with <code>halugraph-cloud cdkeys</code>. halugraph keeps no copy of them, so none can be shown.
+        Keys are made and revoked on the host with <code>halugraph-cloud cdkeys</code>{say('. halugraph keeps no copy of them, so none can be shown.')}
       </Typography>
     </Section>
   );
@@ -845,7 +846,7 @@ export function AdminPage() {
 
   useEffect(() => {
     alive.current = true;
-    document.title = 'Admin — halugraph';
+    document.title = `Admin — ${BRAND.name}`;
     return () => {
       alive.current = false;
     };

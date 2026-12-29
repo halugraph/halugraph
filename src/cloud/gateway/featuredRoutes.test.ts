@@ -84,6 +84,12 @@ describe.skipIf(skipWin)('POST /_/api/artist (spec §13.16 Artist profile) — c
   it("(brands) refuses a name of the site's brand", async () => {
     const t = setup();
     const branded = featuredRoutesWith()({ ...t.deps, config: { ...t.config, brand: { ...HALUGRAPH, reserved: ['sample'] } } });
+    // the brand's own name is taken without a list, and nobody reads another one
+    const plain = featuredRoutesWith()({ ...t.deps, config: { ...t.config, brand: { ...HALUGRAPH, name: 'Sample Studio', look: { modes: ['dark'], colors: {}, shape: { button: 6, input: 4, card: 8 }, fontFamily: null }, reserved: [] } } });
+    for (const artistName of ['Sample Studio', 'halugraph fan']) {
+      const a = await invokeRoute(plain, { method: 'POST', path: '/api/artist', user: t.prof(ALICE), body: { artistName } });
+      expect([a.status, (a.json as { hint?: string }).hint], artistName).toEqual([400, ARTIST_NAME_PROBLEM_TEXT.brand]);
+    }
     expect(branded.map(key)).toEqual(t.routes.map(key));
     const r = await invokeRoute(branded, { method: 'POST', path: '/api/artist', user: t.prof(ALICE), body: { artistName: 'Sample' } });
     expect([r.status, (r.json as { hint?: string }).hint]).toEqual([400, ARTIST_NAME_PROBLEM_TEXT.brand]);

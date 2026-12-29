@@ -6,6 +6,7 @@
 import type { AgentMessageRequest } from '../../../shared/api';
 import type { Diagnostic, DiagnosticSource, GraphDoc, Severity } from '../../../shared/types';
 import { problemCounts, type ProblemCounts } from '../../state/selectors';
+import { say } from '../../brand';
 
 export const SEVERITIES: readonly Severity[] = ['error', 'warning', 'info'];
 export const SOURCES: readonly DiagnosticSource[] = ['validator', 'yaml', 'agent', 'server'];
@@ -18,10 +19,10 @@ export const SOURCE_LABEL: Record<DiagnosticSource, string> = {
 };
 
 export const SOURCE_DESCRIPTION: Record<DiagnosticSource, string> = {
-  validator: 'Found by halugraph while you patch',
+  validator: say('Found by halugraph while you patch'),
   yaml: 'The file could not be read as YAML',
   agent: 'Reported by the agent',
-  server: 'Reported by the halugraph server',
+  server: say('Reported by the halugraph server'),
 };
 
 export interface ProblemFilters {
@@ -256,8 +257,8 @@ export function fixRequestMessage(list: Diagnostic[], max = 40): string {
   ].join(', ');
   const head =
     list.length === 1
-      ? `Please fix this problem from the halugraph Problems panel (${tally}):`
-      : `Please fix these ${list.length} problems from the halugraph Problems panel (${tally}):`;
+      ? say`Please fix this problem from the halugraph Problems panel (${tally}):`
+      : say`Please fix these ${list.length} problems from the halugraph Problems panel (${tally}):`;
   const lines = list.slice(0, max).map((d, i) => {
     const meta = [d.code, d.source, ...(d.compileId ? [`compile ${d.compileId}`] : [])].join(', ');
     return `${i + 1}. [${d.severity}] ${fullLocation(d)}: ${oneLine(d.message)} (${meta})`;
@@ -268,7 +269,7 @@ export function fixRequestMessage(list: Diagnostic[], max = 40): string {
     '',
     ...lines,
     '',
-    'Edit the graph / node type files where needed (halugraph reloads them). Tell me what you changed, and ask me when a fix needs a decision.',
+    say('Edit the graph / node type files where needed (halugraph reloads them). Tell me what you changed, and ask me when a fix needs a decision.'),
   ].join('\n');
 }
 

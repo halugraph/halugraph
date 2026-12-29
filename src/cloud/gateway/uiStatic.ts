@@ -203,6 +203,8 @@ export interface InstallUiOptions {
   clock: Clock;
   keep?: number;
   log?: (line: string) => void;
+  /** *(brands, spec §13.18)* Puts the site's brand into a build's index.html (`brandHtml.ts`), once per version. */
+  dress?: (html: string) => string;
 }
 
 /** Copy dist/ui into data_dir/ui/<version>/ and prune old versions (spec §13.6). */
@@ -282,7 +284,8 @@ export async function installUiBuilds(o: InstallUiOptions): Promise<UiBuilds> {
     let t = templates.get(v);
     if (!t) {
       t = fsp.readFile(path.join(root, v, 'index.html'), 'utf8').then((raw) => {
-        const html = rewriteRelativeUrls(raw, `/_/ui/${v}/`);
+        const own = rewriteRelativeUrls(raw, `/_/ui/${v}/`);
+        const html = o.dress ? o.dress(own) : own;
         return { html, scriptHashes: inlineScriptHashes(html) };
       });
       t.catch(() => templates.delete(v));

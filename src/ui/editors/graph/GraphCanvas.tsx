@@ -1391,7 +1391,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
           proOptions={{ hideAttribution: true }}
           {...(savedViewport ? { defaultViewport: savedViewport } : {})}
         >
-          <Background variant={BackgroundVariant.Dots} gap={GRID} size={1.2} color={theme.palette.mode === 'dark' ? '#3a3a3a' : '#cfcfcf'} />
+          <Background variant={BackgroundVariant.Dots} gap={GRID} size={1.2} color={theme.palette.hlg.canvasDots} />
           <Controls position="bottom-left" showInteractive={false} showFitView={!touch} fitViewOptions={{ padding: fitViewPadding(minimap && !empty, 0.15), duration: 250, maxZoom: 1.25 }} aria-label="Zoom controls" />
           {minimap && !empty && (
             <MiniMap<HlgFlowNode>

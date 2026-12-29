@@ -17,6 +17,7 @@ import { createSupervisorClient, SiteArchiveFailure, siteArchiveByteLimit, Super
 import { WORKSPACE_KEY_HEADER } from './protocol';
 import { startSupervisor, type RunningSupervisor } from './supervisor';
 import { FAKE_TOKEN, writeFakeProjectServer } from './testFakes';
+import type { SiteNames } from '../../shared/siteNames';
 
 const POSIX = process.platform !== 'win32';
 const KEY = 'c'.repeat(43);
@@ -52,7 +53,7 @@ async function real(maxRunningProjects = 4): Promise<SupervisorClient> {
 }
 
 /** A supervisor that answers `handler` (records the key it was sent). */
-async function fake(handler: http.RequestListener, o: { timeoutMs?: number; maxJsonBytes?: number; maxBundleBytes?: number; siteArchiveHeadersMs?: number } = {}): Promise<{ client: SupervisorClient; keys: unknown[] }> {
+async function fake(handler: http.RequestListener, o: { timeoutMs?: number; maxJsonBytes?: number; maxBundleBytes?: number; siteArchiveHeadersMs?: number; names?: SiteNames | null } = {}): Promise<{ client: SupervisorClient; keys: unknown[] }> {
   const keys: unknown[] = [];
   hostile = http.createServer((req, res) => {
     keys.push(req.headers[WORKSPACE_KEY_HEADER]);
@@ -135,6 +136,19 @@ describe.skipIf(!POSIX)('createSupervisorClient (cloud mode is Linux-only, spec 
     await expect(c.bundle('a1', 'no-such-branch')).rejects.toMatchObject({ status: 404 });
   });
 
+  it('(brands, spec §13.18) sends the names of the site with every request, and no header without them', async () => {
+    const names = { name: 'Sample Studio', site: 'studio.example.org', aiName: 'Sample AI', ownAi: true };
+    for (const n of [names, null, undefined]) {
+      const sent: unknown[] = [];
+      const { client } = await fake((req, res) => {
+        sent.push(req.headers['x-halugraph-site-names']);
+        sendJson(res, 200, { projects: [] });
+      }, n === undefined ? {} : { names: n });
+      await client.projects().catch(() => undefined);
+      expect(sent).toEqual([n ? JSON.stringify(names) : undefined]);
+      hostile!.close();
+    }
+  });
   it('checks names before sending anything', async () => {
     const { client, keys } = await fake((_req, res) => sendJson(res, 200, {}));
     await expect(client.project('../x')).rejects.toMatchObject({ status: 400 });

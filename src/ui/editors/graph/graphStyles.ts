@@ -16,8 +16,8 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
   const dark = theme.palette.mode === 'dark';
   const hlg = theme.palette.hlg;
   const primary = theme.palette.primary.main;
-  const nodeBg = dark ? '#262626' : '#ffffff';
-  const nodeBorder = dark ? '#3a3a3a' : '#d6d6d6';
+  const nodeBg = hlg.node;
+  const nodeBorder = hlg.nodeBorder;
   const text = theme.palette.text.primary;
   const muted = theme.palette.text.secondary;
   const noteBg = dark ? '#3b3822' : '#fff8c5';
@@ -29,15 +29,15 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
     '--hlg-node-border': nodeBorder,
     '--hlg-node-text': text,
     '--hlg-node-muted': muted,
-    '--hlg-node-divider': dark ? '#333' : '#ececec',
+    '--hlg-node-divider': hlg.nodeDivider,
     '--hlg-primary': primary,
     '--hlg-wire-default': muted,
     '--xy-background-color': hlg.editor,
     '--xy-edge-stroke-default': muted,
     '--xy-connectionline-stroke-default': primary,
-    '--xy-minimap-background-color-default': dark ? '#181818' : '#f3f3f3',
+    '--xy-minimap-background-color-default': hlg.minimap,
     '--xy-minimap-mask-background-color-default': dark ? 'rgba(10,10,10,.55)' : 'rgba(240,240,240,.65)',
-    '--xy-minimap-node-background-color-default': dark ? '#3a3a3a' : '#d0d0d0',
+    '--xy-minimap-node-background-color-default': hlg.minimapNode,
     '--xy-controls-button-background-color-default': hlg.widget,
     '--xy-controls-button-background-color-hover-default': hlg.hover,
     '--xy-controls-button-color-default': text,
@@ -75,7 +75,7 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       position: 'relative',
       transition: 'box-shadow .15s ease, border-color .15s ease',
     },
-    '& .react-flow__node:hover > .hlg-node:not(.hlg-node--selected):not(.hlg-node--output)': { borderColor: dark ? '#5a5a5a' : '#b8b8b8' },
+    '& .react-flow__node:hover > .hlg-node:not(.hlg-node--selected):not(.hlg-node--output)': { borderColor: hlg.nodeHoverBorder },
     '& .hlg-node--selected': { borderColor: primary, boxShadow: `0 0 0 1.5px ${primary}, ${shadow}` },
     '& .hlg-node--freeform': { borderStyle: 'dashed', borderWidth: '1.5px' },
     '& .hlg-node--freeform.hlg-node--selected': { borderStyle: 'dashed' },
@@ -86,7 +86,7 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       minWidth: 220,
     },
     '& .hlg-node--output.hlg-node--selected': { boxShadow: `0 0 0 2px ${primary}, 0 8px 28px ${mix('var(--c)', 22)}` },
-    '& .hlg-node--unknown .hlg-node__header': { background: dark ? '#303030' : '#f0f0f0' },
+    '& .hlg-node--unknown .hlg-node__header': { background: hlg.nodeUnknown },
     '& .hlg-node--unknown .hlg-node__type': { color: theme.palette.warning.main },
     '& .hlg-node__header': {
       display: 'flex',
@@ -283,9 +283,9 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
       cursor: 'default',
       '& svg': { fontSize: 14 },
     },
-    '& .hlg-badge--error': { color: '#fff', background: theme.palette.error.main },
-    '& .hlg-badge--warning': { color: dark ? '#1f1f1f' : '#fff', background: theme.palette.warning.main },
-    '& .hlg-badge--info': { color: '#fff', background: theme.palette.info.main },
+    '& .hlg-badge--error': { color: hlg.onError, background: theme.palette.error.main },
+    '& .hlg-badge--warning': { color: hlg.onWarning, background: theme.palette.warning.main },
+    '& .hlg-badge--info': { color: hlg.onInfo, background: theme.palette.info.main },
 
     // ---- attachments (M3, spec §12 Canvas) ----------------------------------------
     // calm on purpose: a muted paperclip, a framed thumbnail, slim audio pills in the node colour
@@ -329,7 +329,7 @@ export function graphCanvasStyles(theme: Theme): SystemStyleObject<Theme> {
         borderRadius: '4px',
         outline: '1px solid var(--hlg-node-divider)',
         outlineOffset: -1,
-        background: dark ? '#1c1c1c' : '#f5f5f5',
+        background: hlg.nodePicture,
       },
     },
     '& .hlg-thumb--broken, & .hlg-sticky-image--broken': { cursor: 'default', height: 30, minHeight: 30, borderRadius: '4px', boxShadow: 'inset 0 0 0 1px var(--hlg-node-divider)' },

@@ -16,6 +16,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { PtyBackend, PtyExit, PtyProcess, PtySpawnOptions } from './backend';
+import { say } from '../siteWords';
 
 export const PY_HELPER_SOURCE = String.raw`
 import os, sys, pty, select, struct, fcntl, termios, signal, json, errno
@@ -239,7 +240,7 @@ class PythonPty implements PtyProcess {
         // the helper itself died (traceback, killed): report its own status
         this.exitInfo = { exitCode: code, signal };
         if (this.stderr.trim()) {
-          const text = Buffer.from(`\r\nhalugraph: the python pty helper failed: ${this.stderr.trim().split('\n').slice(-1)[0]}\r\n`);
+          const text = Buffer.from(say`\r\nhalugraph: the python pty helper failed: ${this.stderr.trim().split('\n').slice(-1)[0]}\r\n`);
           for (const cb of this.dataCbs) cb(text);
         }
       }

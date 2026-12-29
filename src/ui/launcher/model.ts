@@ -22,9 +22,10 @@
  * stopped a running OpenCode. The texts (`HALUGRAPH_AI_NOTE`, …) are pinned here; budget and refusal texts come
  * from `src/shared/halugraphAi.ts`. "halugraph AI" is always written with a lower-case "halugraph".
  */
+import { AGENT_LABEL, BRAND, mayName, say } from '../brand';
 import { OFFERED_META, type AgentFilesInfo } from '../../shared/api';
 import type { CloudAiInfo, CloudMeResponse } from '../../shared/cloudApi';
-import { HALUGRAPH_AI, formatUsd, geminiDisplayName, isAiModel } from '../../shared/halugraphAi';
+import { formatUsd, geminiDisplayName, isAiModel } from '../../shared/halugraphAi';
 import { OFFERED_AI_NAMES, parseOffer, type AgentOffer, type OfferedAi } from '../../shared/offeredAgents';
 import { escapeSitePath } from '../../shared/sitePaths';
 import type { AgentCli, AgentCliInfo, AgentPresence, TerminalAvailability, TerminalInfo } from '../../shared/types';
@@ -38,7 +39,7 @@ export const AGENT_CLIS: readonly AgentCli[] = ['claude', 'codex', 'opencode'];
 export const LAUNCHER_CHOICES: readonly LauncherChoice[] = [...AGENT_CLIS, 'manual'];
 
 /** The names artists see. */
-export const AGENT_LABEL: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+export { AGENT_LABEL };
 export const CHOICE_LABEL: Record<LauncherChoice, string> = { ...AGENT_LABEL, manual: 'Manual instructions' };
 
 /** One of the CLIs this UI knows (an own key of the list: never `constructor` & co.). */
@@ -51,7 +52,7 @@ export const isChoice = (v: unknown): v is LauncherChoice => typeof v === 'strin
  * OpenCode asks no trust question, but it needs a model. `**…**` and `` `…` `` are rendered (bold lead, code).
  */
 export const OPENCODE_MODEL_NOTE =
-  '**Before the first start:** OpenCode asks no question, but it needs a model. Set one up once: type /connect in OpenCode, or run `opencode auth login` in a terminal tab. Until halugraph sees one, it starts OpenCode without the first prompt. Without a model of yours, OpenCode quietly uses a free trial model of OpenCode Zen, whose makers say they use this time to collect feedback and improve the model.';
+  say('**Before the first start:** OpenCode asks no question, but it needs a model. Set one up once: type /connect in OpenCode, or run `opencode auth login` in a terminal tab. Until halugraph sees one, it starts OpenCode without the first prompt. Without a model of yours, OpenCode quietly uses a free trial model of OpenCode Zen, whose makers say they use this time to collect feedback and improve the model.');
 
 // ---------------------------------------------------------------------------
 // Imported agent files (M7, zip; spec §11.6, §13.15 Agent files) — hosted pages only
@@ -60,7 +61,7 @@ export const OPENCODE_MODEL_NOTE =
 /** The button under the note: removes the project's agent-files record (`POST /api/agents/agent-files/dismiss`). */
 export const AGENT_FILES_HIDE = 'Hide this note';
 /** Tutorial step 10 (hosted) ends its trust sentence with this instead of "it is your project, so choose yes". */
-export const AGENT_FILES_TUTORIAL = "this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes";
+export const AGENT_FILES_TUTORIAL = say("this project was imported with agent files that differ from halugraph's own: read the Agent panel's note before you choose yes");
 
 const AGENT_FILES_FROM: Record<NonNullable<AgentFilesInfo['source']>, string> = { upload: 'from a .zip', github: 'from GitHub' };
 /** The option each trust question offers (the same words as the local notes). */
@@ -68,7 +69,7 @@ const TRUST_OPTION: Record<'claude' | 'codex', string> = { claude: 'Yes, I trust
 const DECIDE = 'They decide what your agent may run without asking. Choose ';
 const ONLY_IF = ' only if you trust them — for example, because you changed them yourself.';
 const OPENCODE_LOADS = 'OpenCode loads them as it starts, without asking, and they decide what it may run. Start it only if you trust them — for example, because you changed them yourself.';
-const UNKNOWN_FIRST = "halugraph could not read which of this project's agent files differ from its own.";
+const UNKNOWN_FIRST = say("halugraph could not read which of this project's agent files differ from its own.");
 
 /** `GET /api/agents/available`'s `agentFiles`, shape-checked (`asAgentFilesInfo`); null without one, or with nothing to say. */
 export function parseAgentFiles(body: unknown): AgentFilesInfo | null {
@@ -100,7 +101,7 @@ export function agentFilesNote(cli: AgentCli, info: AgentFilesInfo): AgentFilesN
   const count = Math.max(info.count, info.changed.length);
   const paths = info.changed.slice(0, AGENT_FILES_LIMITS.notePaths).map((p) => escapeSitePath(p));
   const from = info.source ? ` ${AGENT_FILES_FROM[info.source]}` : '';
-  return { lead: `This project was imported${from} with agent files that differ from halugraph's own: `, paths, more: Math.max(0, count - paths.length), afterPaths: '.', ...rest, text: ` ${rest.text}` };
+  return { lead: say`This project was imported${from} with agent files that differ from halugraph's own: `, paths, more: Math.max(0, count - paths.length), afterPaths: '.', ...rest, text: ` ${rest.text}` };
 }
 
 /** The note as one string — paths in backticks, the option in `**bold**` (tests and docs). */
@@ -122,7 +123,7 @@ export interface TerminalsView {
   reason?: string;
 }
 
-const GENERIC_UNAVAILABLE = 'This halugraph server cannot open terminals.';
+const GENERIC_UNAVAILABLE = say('This halugraph server cannot open terminals.');
 
 /** Whether the server can open terminals (`ProjectInfo.terminal`); absent = a server without terminals. */
 export function terminalsOf(project: { terminal?: TerminalAvailability } | null | undefined): TerminalsView {
@@ -168,9 +169,9 @@ export function outdatedSentence(id: AgentCli, version?: string): string {
     case 'codex':
       return `This is the old 2025 Codex${v}: it cannot follow AGENTS.md. Update it in a terminal:`;
     case 'opencode':
-      return `This \`opencode\`${v} is an old or different program, or its installation did not finish: halugraph cannot use it. Install OpenCode again in a terminal:`;
+      return say`This \`opencode\`${v} is an old or different program, or its installation did not finish: halugraph cannot use it. Install OpenCode again in a terminal:`;
     default:
-      return `This ${AGENT_LABEL[id] ?? 'agent'}${v} is too old for halugraph. Update it in a terminal:`;
+      return say`This ${AGENT_LABEL[id] ?? 'agent'}${v} is too old for halugraph. Update it in a terminal:`;
   }
 }
 
@@ -238,7 +239,7 @@ export function autoChoice(remembered: LauncherChoice | null, agents: readonly A
  * the Agent panel's launcher, which shows what to do. null = it can start (or is still being checked).
  */
 export function quickStartBlocker(choice: LauncherChoice, status: CliStatus | null, terminalsAvailable: boolean): string | null {
-  if (!terminalsAvailable) return 'halugraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.';
+  if (!terminalsAvailable) return say('halugraph cannot open a terminal here. The Agent panel shows how to start the agent yourself.');
   if (choice === 'manual') return 'You chose to start the agent yourself. The Agent panel shows how.';
   switch (status) {
     case 'missing':
@@ -246,7 +247,7 @@ export function quickStartBlocker(choice: LauncherChoice, status: CliStatus | nu
     case 'outdated':
       return `${AGENT_LABEL[choice]} needs an update first. The Agent panel shows how.`;
     case 'unknown':
-      return 'halugraph could not check which agents are installed. The Agent panel has more.';
+      return say('halugraph could not check which agents are installed. The Agent panel has more.');
     default:
       return null;
   }
@@ -317,14 +318,14 @@ export function listedQuickChoice(o: { choices: readonly AiChoice[]; offered: bo
 
 /** What the page offers and the project server, started before the brand changed, does not yet: a restart of the workspace brings it. */
 export function restartOfferText(missing: readonly OfferedAi[]): string {
-  const names = missing.map((a) => (a === 'site' ? HALUGRAPH_AI : OFFERED_AI_NAMES[a]));
+  const names = missing.map((a) => (a === 'site' ? BRAND.aiName : OFFERED_AI_NAMES[a]));
   const last = names.pop();
   return names.length === 0 ? `${last}: restart your workspace to get it` : `${names.join(', ')} and ${last}: restart your workspace to get them`;
 }
 
 /** The one line in place of the launcher when a list leaves this account nothing to start. */
 export function nothingOfferedText(offer: readonly OfferedAi[], site: string): string {
-  return offer.includes('site') ? `${HALUGRAPH_AI} is not available to your account. Ask whoever runs ${site}.` : 'This site has no AI agent at the moment.';
+  return offer.includes('site') ? `${BRAND.aiName} is not available to your account. Ask whoever runs ${site}.` : 'This site has no AI agent at the moment.';
 }
 
 // ---------------------------------------------------------------------------
@@ -390,30 +391,30 @@ export type AiChoice = 'halugraph' | 'own';
 /** The sub-choice's options, in this order. */
 export const AI_CHOICES: readonly AiChoice[] = ['halugraph', 'own'];
 
-export const HALUGRAPH_AI_LABEL = HALUGRAPH_AI;
+export const HALUGRAPH_AI_LABEL = BRAND.aiName;
 export const OWN_AI_LABEL = 'Your own AI';
 /** The sub-choice's own radiogroup, below the agents. */
 export const AI_SUBCHOICE_LABEL = 'Model for OpenCode';
 /** One-click start with nothing remembered while halugraph AI is offered (the first start is from the card). */
-export const HALUGRAPH_AI_CHOOSE_FIRST = 'Choose halugraph AI or your own AI for OpenCode in the Agent panel first.';
+export const HALUGRAPH_AI_CHOOSE_FIRST = say('Choose halugraph AI or your own AI for OpenCode in the Agent panel first.');
 /** One-click start of a remembered halugraph AI that is not offered now. */
-export const HALUGRAPH_AI_NOT_OFFERED = 'halugraph AI is not available right now — choose in the Agent panel.';
+export const HALUGRAPH_AI_NOT_OFFERED = say('halugraph AI is not available right now — choose in the Agent panel.');
 /** *(brands)* The same on a site with a list of AIs: the note about the data comes first (it may offer no other AI to choose). */
-export const HALUGRAPH_AI_READ_FIRST = `Read what ${HALUGRAPH_AI} does with your data, then press Start.`;
+export const HALUGRAPH_AI_READ_FIRST = `Read what ${BRAND.aiName} does with your data, then press Start.`;
 /** *(brands)* The site's own AI is listed, but the gateway did not say whether this account has it. */
-export const HALUGRAPH_AI_SILENT = `The site does not answer, so ${HALUGRAPH_AI} cannot start yet.`;
+export const HALUGRAPH_AI_SILENT = `The site does not answer, so ${BRAND.aiName} cannot start yet.`;
 /** Hosted, `me.ai` present, but this project server has no halugraph AI (started before `ai:`). */
-export const HALUGRAPH_AI_RESTART_HINT = 'halugraph AI: restart your workspace to get it';
+export const HALUGRAPH_AI_RESTART_HINT = say('halugraph AI: restart your workspace to get it');
 /** The toast's title and the notice's lead when halugraph AI stopped OpenCode. */
-export const AI_STOPPED_TITLE = 'OpenCode stopped';
+export const AI_STOPPED_TITLE = `${AGENT_LABEL.opencode} stopped`;
 /** The notice after **Use your own AI**. */
 export const AI_SWITCHED_TEXT = 'Compile again once your own AI is connected.';
 /** The status bar's OpenCode entry when one click would start halugraph AI. */
-export const HALUGRAPH_AI_STATUS_LABEL = `OpenCode (${HALUGRAPH_AI})`;
+export const HALUGRAPH_AI_STATUS_LABEL = mayName('opencode') ? `OpenCode (${BRAND.aiName})` : BRAND.aiName;
 
 /** The site the page runs on ("halugraph.com"), named by halugraph AI's texts: the page's own host, never the workspace's word. */
 export function halugraphAiSite(): string {
-  return typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'halugraph.com';
+  return BRAND.site ?? (typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'halugraph.com');
 }
 
 /**
@@ -422,8 +423,8 @@ export function halugraphAiSite(): string {
  */
 export function HALUGRAPH_AI_NOTE(site: string, model: string, budgetMicroUsd: number): string {
   return (
-    `**${HALUGRAPH_AI}** is ${geminiDisplayName(model)} on Google's Gemini API, paid for by ${site}: up to ${formatUsd(budgetMicroUsd)} a day for you, reset at 00:00 UTC. ` +
-    `Everything OpenCode works with — your messages, the files it reads, the output of its commands — goes through ${site} to Google, which keeps it for a limited time to detect abuse and does not use it to improve its products. ` +
+    `**${BRAND.aiName}** is ${geminiDisplayName(model)} on Google's Gemini API, paid for by ${site}: up to ${formatUsd(budgetMicroUsd)} a day for you, reset at 00:00 UTC. ` +
+    `Everything ${mayName('opencode') ? 'OpenCode' : 'it'} works with — your messages, the files it reads, the output of its commands — goes through ${site} to Google, which keeps it for a limited time to detect abuse and does not use it to improve its products. ` +
     `${site} records how much you used, not what you sent.`
   );
 }
@@ -435,7 +436,7 @@ export function HALUGRAPH_AI_SECONDARY(site: string, model: string, usedMicroUsd
 
 /** The card's one line when the remembered halugraph AI is not offered now: why, when known. */
 export function halugraphAiUnavailable(reason?: string): string {
-  return reason ? `${HALUGRAPH_AI} is not available right now: ${reason}` : `${HALUGRAPH_AI} is not available right now.`;
+  return reason ? `${BRAND.aiName} is not available right now: ${reason}` : `${BRAND.aiName} is not available right now.`;
 }
 
 /** The OpenCode entry's halugraph AI capability (`AgentCliInfo.halugraphAi`), or null. */

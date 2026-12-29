@@ -32,6 +32,7 @@ import { useStore } from '../state/store';
 import { notify, showDialog, updateToast, useUi, type ToastAction } from '../state/ui';
 import { nestedNote, parseGitOperation, pullResultText, pushBlocker, pushResultText, pushTarget, remoteUrlProblem, uncommittedNote } from './model';
 import { gitDeps, refreshGitInfo, useGit, waitForOperation } from './state';
+import { say } from '../brand';
 
 /** Whether the nested-project warning was confirmed on this page load. */
 let nestedConfirmed = false;
@@ -141,7 +142,7 @@ function codeOf(e: unknown): string | undefined {
 /** "Authorize on GitHub" (cloud, spec §13.8 auth-required). */
 function authorizeToast(toast: string | null, info: GitRemoteInfo | null, message?: string): void {
   const url = info?.github?.authorizeUrl ? safeHttpUrl(info.github.authorizeUrl) : null;
-  const text = lines(message, 'Allow halugraph to push to GitHub for you first — it opens GitHub; then press Push again.');
+  const text = lines(message, say('Allow halugraph to push to GitHub for you first — it opens GitHub; then press Push again.'));
   const actions: ToastAction[] = url ? [{ label: 'Authorize on GitHub', run: () => gitDeps().openUrl(url) }] : [];
   if (toast) updateToast(toast, { level: 'warning', title: 'Push', message: text, progress: false, actions });
   else notify(text, 'warning', { title: 'Push', actions });

@@ -60,8 +60,10 @@ property testing, review checklist) next.
 | `signupLogin.ts` | *(spec §13.3)* which logins may sign up: `signupLoginProblem` (form, reserved names), `signupLoginTaken` (look-alikes, `loginSkeleton`); codes `cloud-login-form`, `cloud-login-taken` |
 | `brand.ts` | *(brands, spec §13.18)* the `Brand` type, `BRAND_TEXTS` (every text a pack may replace, with its neutral default — a gap never shows halugraph), `brandText` / `brandRich` (placeholders in one pass), `sayAs` (one of our own fixed sentences in a brand's words; never give it user data) |
 | `brandColors.ts` | *(brands)* the colour keys, which are required, `DERIVED` (the source of every other one), `completeColors`, `contrastProblems` (WCAG 2) |
+| `pageBrand.ts` | *(brands)* `PageBrand`: the block with which the gateway tells the editor and the dashboard the brand; `asPageBrand` checks it, `startMode` says which mode a page starts in. It only gains fields |
 | `brands/halugraph.ts` | *(brands)* `HALUGRAPH`: what a site without a pack is |
 | `offeredAgents.ts` | *(brands)* which AIs a site offers (`null` = all): `parseOffer` (a list from another process), `mayLaunch`, `ownAiOffered`, `offerText` |
+| `siteNames.ts` | *(brands, spec §13.18)* `SiteNames` and how a sentence of ours says them: `sayNames`, `sayer`, `sayTail`, `siteRefusalText`, `commitSubject`; the header that takes them to a workspace, with the colours of the pages a project server draws |
 | `signupPassword.ts` | *(spec §13.3)* `signupPasswordProblem`: the password rules of the sign-up, one text for the page and the gateway |
 | `testHelpers.ts` | test-only: seeded PRNG, fixture builders, invariant checker, `cpuMs` for performance budgets (not exported) |
 

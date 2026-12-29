@@ -53,6 +53,8 @@ import { caseCollision } from './names';
 import { isAllResponse } from './guards';
 import { recordEdit, redoStep, undoStep, type EditOptions } from './history';
 import { notify as defaultNotify, useUi, type NotifyOptions } from './ui';
+import { sayTail } from '../../shared/siteNames';
+import { BRAND, say } from '../brand';
 
 // ---------------------------------------------------------------------------
 // Types (spec §7.2)
@@ -463,7 +465,7 @@ export function defaultStoreDeps(): StoreDeps {
     connectWs: (opts) => defaultConnectWs(opts),
     notify: defaultNotify,
     dismiss: (id) => useUi.getState().dismissToast(id),
-    validate: validateProject,
+    validate: BRAND.names === null ? validateProject : (ctx) => validateProject(ctx).map((d) => ({ ...d, message: sayTail(say, d.message) })),
     now: () => Date.now(),
     validationDelay: 100,
   };
@@ -1292,7 +1294,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       let all: AllResponse;
       try {
         const res: unknown = await api.getAll();
-        if (!isAllResponse(res)) throw new Error('unexpected response from /api/all (is this a halugraph server of the same version?)');
+        if (!isAllResponse(res)) throw new Error(say('unexpected response from /api/all (is this a halugraph server of the same version?)'));
         all = res;
       } catch (e) {
         set({ ready: false, loadError: errorMessage(e) });

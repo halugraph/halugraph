@@ -5,6 +5,8 @@
  * anywhere (store actions, commands, components).
  */
 import { create } from 'zustand';
+import { BRAND } from '../brand';
+import { startMode } from '../../shared/pageBrand';
 import { NO_AGENT_TITLE, type DialogInputSpec, type NotificationLevel } from '../../shared/types';
 
 export type ThemeMode = 'dark' | 'light';
@@ -118,13 +120,15 @@ export interface UiState {
   closeOverlay(): void;
 }
 
+/** The looks there are, the first one the start's: halugraph's, or the brand's (spec §13.18). */
+const MODES: readonly ThemeMode[] = BRAND.look?.modes ?? ['dark', 'light'];
+
 /** Read the persisted theme (dark when unset/invalid/unavailable). */
 export function readStoredTheme(): ThemeMode {
   try {
-    const v = localStorage.getItem(THEME_STORAGE_KEY);
-    return v === 'light' ? 'light' : 'dark';
+    return startMode(MODES, localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
-    return 'dark';
+    return MODES[0];
   }
 }
 
@@ -160,6 +164,7 @@ const initialState = () => ({
 export const useUi = create<UiState>()((set, get) => ({
   ...initialState(),
   setThemeMode(mode) {
+    if (!MODES.includes(mode)) return;
     storeTheme(mode);
     set({ themeMode: mode });
   },

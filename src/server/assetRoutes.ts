@@ -30,6 +30,7 @@ import { StoreError } from './paths';
 import { UPLOAD_CONTENT_TYPE_HINT, uploadContentTypeProblem } from './security';
 import type { HeadTracker } from './state';
 import type { ProjectStore } from './store';
+import { say } from './siteWords';
 
 /** How long a refused upload's remaining body is read (and discarded) before the connection is dropped. */
 const DRAIN_MS = 10_000;
@@ -104,7 +105,7 @@ export function assetRouter(ctx: AssetRoutesContext): express.Router {
           Math.round(declared / 104857.6) === Math.round(maxBytes / 104857.6) // the same in tenths of a MB
             ? `the file (${declared} bytes) is larger than the attachment limit of ${formatMb(maxBytes)} (${maxBytes} bytes)`
             : `the file (${formatMb(declared)}) is larger than the attachment limit of ${formatMb(maxBytes)}`,
-          'Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.',
+          say('Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.'),
         );
       }
       const abort = new AbortController();

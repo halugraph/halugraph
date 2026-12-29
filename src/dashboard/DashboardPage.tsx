@@ -25,6 +25,7 @@ import Dns from '@mui/icons-material/DnsOutlined';
 import Folder from '@mui/icons-material/FolderOutlined';
 import Public from '@mui/icons-material/Public';
 import Settings from '@mui/icons-material/SettingsOutlined';
+import { BRAND, say } from '../ui/brand';
 import type { CloudMeResponse, CloudOperation, CloudProject, CloudProjectTemplate, CloudPublishInfo, CloudSessionInfo } from '../shared/cloudApi';
 import { CloudApiError } from './api';
 import { AboutCard, HalugraphAiCard, isNoBackupsNotice, PasswordCard, PublishedSitesCard, SessionsCard, StorageCard, WorkspaceCard } from './AccountCards';
@@ -51,6 +52,9 @@ import { errorText, useToast } from './toast';
 function hostName(host: string): string {
   return host.replace(/:\d+$/, '');
 }
+
+/** The site in a sentence: what its brand calls it (spec §13.18), else the page's host. */
+const siteName = (host: string): string => BRAND.site ?? hostName(host);
 
 type DialogState = { kind: 'new' } | { kind: 'import' } | { kind: 'rename' | 'trash' | 'preview' | 'site' | 'download'; slug: string } | { kind: 'target'; slug: string; choose?: boolean } | null;
 
@@ -153,7 +157,7 @@ export function DashboardPage({ login }: { login: string }) {
   useVisibleInterval(() => void load(), env.refreshIntervalMs);
 
   useEffect(() => {
-    document.title = `${login} — halugraph`;
+    document.title = `${login} — ${BRAND.name}`;
   }, [login]);
 
   // /<login>/?target=<slug>: Push in a project without a target sends the user here (GitRemoteInfo.github.targetUrl),
@@ -334,7 +338,7 @@ export function DashboardPage({ login }: { login: string }) {
         }}
       />
     ),
-    ai: me.ai ? <HalugraphAiCard ai={me.ai} host={hostName(env.location.host)} now={now} /> : null,
+    ai: me.ai ? <HalugraphAiCard ai={me.ai} host={siteName(env.location.host)} now={now} /> : null,
     sites: publish ? (
       <PublishedSitesCard
         publish={publish}
@@ -391,7 +395,7 @@ export function DashboardPage({ login }: { login: string }) {
       />
     ),
     settings: <SettingsCard onChoose={() => setScreen('settings')} admin={me.user.role === 'admin'} onSignOut={() => void signOut()} />,
-    about: <AboutCard host={hostName(env.location.host)} github={github} />,
+    about: <AboutCard host={siteName(env.location.host)} github={github} />,
   };
   const screens: NavScreen<PhoneScreen>[] = [
     { key: 'projects', label: DASH_LABELS.projects, icon: <Folder /> },
@@ -440,7 +444,7 @@ export function DashboardPage({ login }: { login: string }) {
                   {me.user.name ? `Hello, ${me.user.name}` : `Hello, ${me.user.login}`}
                 </Typography>
                 <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-                  Your halugraph projects on {hostName(env.location.host)}.
+                  {say('Your halugraph projects on ')}{siteName(env.location.host)}.
                 </Typography>
               </Box>
             )}
@@ -460,7 +464,7 @@ export function DashboardPage({ login }: { login: string }) {
                     </Button>
                   }
                 >
-                  halugraph was updated — restart your workspace to use the new version. Open terminals and agents end.
+                  {say('halugraph was updated — restart your workspace to use the new version. Open terminals and agents end.')}
                 </Alert>
               ) : null}
             </Stack>

@@ -23,6 +23,7 @@ import type { CloudCommand } from '../entry';
 import { killTree, readJsonLine, treeOf, waitForExit } from './children';
 import { ProjectError } from './projects';
 import { TERMINAL_TOKEN_RE } from './protocol';
+import type { SiteNames } from '../../shared/siteNames';
 
 /** What `project-server <spec.json>` reads (written 0600 into a private temp folder, removed once it is ready). */
 export interface ProjectServerSpec {
@@ -48,6 +49,8 @@ export interface ProjectServerSpec {
   ai?: ProjectServerAi;
   /** *(brands, spec §13.18)* The AIs the launcher offers and starts (`HostedStartOptions.agents`); absent: all. */
   agents?: OfferedAi[];
+  /** *(brands, spec §13.18)* What the site and its AI are called (`setSiteNames`); absent: halugraph. */
+  names?: SiteNames;
 }
 
 /** *(halugraph AI)* `ProjectServerSpec.ai`: the model, `<ai-dir>/opencode.json` and the launcher `<ai-dir>/opencode`. */

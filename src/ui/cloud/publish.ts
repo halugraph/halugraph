@@ -37,6 +37,7 @@ import { currentHosted, pageProject, useHostedPage } from './hosted';
 import { restartWorkspace } from './restart';
 import { SESSION_END_TEXT, refuseAfterSessionEnd, sessionEnded, useCloudSession, type SessionEnd } from './session';
 import { isCloudPublishInfo, isCloudSite, refreshMe, useCloudMe } from './usage';
+import { say } from '../brand';
 
 /** The toasts' title. */
 export const PUBLISH_TITLE = 'Publish';
@@ -84,7 +85,7 @@ export const PUBLISH_TEXT = {
   copyLink: 'Copy link',
   copied: 'Link copied',
   copyFailed: 'Could not copy — select the text and press Ctrl+C instead.',
-  restarted: 'halugraph restarted during the publish — publish again.',
+  restarted: say('halugraph restarted during the publish — publish again.'),
   restartWorkspace: 'Restart workspace',
   rotatePreview: 'Rotate preview link',
   facts: (id: string, ago: string, files: number, size: string, skipped: number) =>
@@ -107,7 +108,7 @@ export const PUBLISH_TEXT = {
   rotateAction: 'Rotate',
   rotated: 'The preview link was rotated — publish again.',
   stopped: 'Stopped waiting for the publish.',
-  lost: 'halugraph did not answer during the publish.',
+  lost: say('halugraph did not answer during the publish.'),
   timedOut: 'The publish did not finish within 30 minutes.',
   reloadHint: 'Reload the page to see whether it was published.',
   failed: 'The publish failed.',
@@ -381,7 +382,7 @@ export async function publishProject(compile: string, makeDefault: boolean, deps
     let id: string;
     try {
       const op = operationOf(await client.publish(slug, { compile, makeDefault }));
-      if (!op) throw new Error('unexpected answer from halugraph');
+      if (!op) throw new Error(say('unexpected answer from halugraph'));
       id = op.id;
     } catch (e) {
       fail(failureOf(e));

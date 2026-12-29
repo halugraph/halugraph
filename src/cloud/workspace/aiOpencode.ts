@@ -35,6 +35,8 @@ export interface AiOpencodeConfigInput {
   maxOutputTokens: number;
   /** USD per 1M tokens, shown by OpenCode as the session's spend; absent → no `cost`. */
   price?: { input: number; output: number; cachedInput: number };
+  /** *(brands, spec §13.18)* What the site calls its AI; absent: `HALUGRAPH_AI`. */
+  aiName?: string;
 }
 
 /** The thinking levels OpenCode offers as variants of a Gemini model; all but the configured one are disabled. */
@@ -91,7 +93,7 @@ export function aiOpencodeConfig(i: AiOpencodeConfigInput): Record<string, unkno
   const variants: Record<string, { disabled: true }> = {};
   for (const v of VARIANTS) if (v !== i.thinking) variants[v] = { disabled: true };
   const entry: Record<string, unknown> = {
-    name: `${geminiDisplayName(model)} (${HALUGRAPH_AI})`,
+    name: `${geminiDisplayName(model)} (${i.aiName ?? HALUGRAPH_AI})`,
     family: geminiFamily(model),
     attachment: true,
     reasoning: true,
@@ -111,7 +113,7 @@ export function aiOpencodeConfig(i: AiOpencodeConfigInput): Record<string, unkno
     disabled_providers: ['opencode'],
     provider: {
       [AI_PROVIDER_ID]: {
-        name: HALUGRAPH_AI,
+        name: i.aiName ?? HALUGRAPH_AI,
         ...providerPins(baseUrl, keyFile),
         models: { [model]: entry },
       },

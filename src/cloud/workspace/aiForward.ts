@@ -16,6 +16,7 @@
  */
 import net from 'node:net';
 import { aiErrorBody, type AiRefusalCode } from '../../shared/halugraphAi';
+import { siteRefusalText, type SiteNames } from '../../shared/siteNames';
 
 /** A host the forwarder may listen on: an IPv4 address in 127.0.0.0/8, or `::1` (never a name). */
 export function isLoopbackHost(host: string): boolean {
@@ -34,6 +35,8 @@ export interface AiForwarderOptions {
   log?: (line: string) => void;
   /** An idle pipe is cut after this long (default 20 minutes). */
   timeoutMs?: number;
+  /** *(brands, spec §13.18)* The site's names now, for the refusals. */
+  names?: () => SiteNames | null;
 }
 
 export interface AiForwarder {
@@ -49,8 +52,8 @@ export interface AiForwarder {
 const REFUSED_LINGER_MS = 10_000;
 
 /** A complete HTTP/1.1 answer with Google's error JSON (the connection closes after it). */
-function refusal(code: AiRefusalCode): string {
-  const body = aiErrorBody(code);
+function refusal(code: AiRefusalCode, names: SiteNames | null): string {
+  const body = aiErrorBody(code, siteRefusalText(names, code));
   return `HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`;
 }
 
@@ -71,7 +74,7 @@ export async function startAiForwarder(o: AiForwarderOptions): Promise<AiForward
     client.on('data', () => undefined);
     client.once('end', () => client.destroy());
     client.setTimeout(REFUSED_LINGER_MS, () => client.destroy());
-    client.end(refusal(code));
+    client.end(refusal(code, o.names?.() ?? null));
   };
 
   const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true }, (client) => {

@@ -5,6 +5,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { BRAND } from '../../ui/brand';
 import { WorkspaceUnavailable, type GatewayDeps, type GatewayModule } from '../contracts';
 import { sendJson } from './respond';
 import { PARENT_WATCH_URL, forceKill } from '../../server/testSpawn';
@@ -1482,7 +1483,8 @@ describe.skipIf(process.platform === 'win32')('the password-mode sign-in page\'s
 
   it('the page title is the one SignInPage sets (src/dashboard/SignInPage.tsx, read as text): the tab title never changes', async () => {
     const tsx = await fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'SignInPage.tsx'), 'utf8');
-    expect(tsx).toContain("document.title = 'Sign in — halugraph';");
+    expect(tsx).toContain("document.title = BRAND.text('signIn.title');");
+    expect(BRAND.text('signIn.title')).toBe('Sign in — halugraph');
   });
 
   describe('(sign-up) with signup: in cloud.yaml', () => {
@@ -1556,7 +1558,8 @@ describe.skipIf(process.platform === 'win32')('the password-mode sign-in page\'s
     });
 
     it('the title is the one SignUpPage sets', async () => {
-      expect(await fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'SignUpPage.tsx'), 'utf8')).toContain(`document.title = '${SIGN_UP_PAGE_TITLE}';`);
+      expect(await fs.readFile(path.join(__dirname, '..', '..', 'dashboard', 'SignUpPage.tsx'), 'utf8')).toContain("document.title = BRAND.text('signUp.title');");
+      expect(BRAND.text('signUp.title')).toBe(SIGN_UP_PAGE_TITLE);
     });
   });
 

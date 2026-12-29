@@ -66,6 +66,7 @@ import { formatBytes, formatDateTime, formatRelative, safeSiteUrl } from './form
 import { DASH_LABELS } from './labels';
 import { usePhone } from './phone/context';
 import { Dialog } from './phone/Dialog';
+import { say } from '../ui/brand';
 
 /** A hero above this size gets the admin card's warning (spec §13.16: "every visitor loads <size>"). */
 export const HERO_WARN_BYTES = 20 * 2 ** 20;
@@ -78,7 +79,7 @@ export const FEATURED_CARD_TEXT = {
   open: (d: string) => `Open ${d}`,
   live: (d: string) => `Shown at ${d}`,
   redirects: (d: string, p: string) => `Not shown — ${d} redirects to ${p}`,
-  unknown: (d: string) => `halugraph can't tell now — ${d} answers 503`,
+  unknown: (d: string) => say`halugraph can't tell now — ${d} answers 503`,
   damaged:
     "featured.json is damaged (cloud-featured-damaged): the apex redirects, and pins can't change until it is repaired; sites are served as usual. Restore featured.json, or delete it (every pin is lost) — see the operator runbook.",
   hero: 'Hero',
@@ -395,7 +396,7 @@ function PinRow({
           <Typography sx={{ ...line, color: 'warning.main' }}>{FEATURED_CARD_TEXT.waiting(pin.compile ?? '?', pin.approvedCompile)}</Typography>
         ) : pin.state !== 'shown' ? (
           <Typography sx={{ ...line, color: 'warning.main' }}>
-            {FEATURED_STATE_TEXT[pin.state]}
+            {say(FEATURED_STATE_TEXT[pin.state])}
             {pin.unpinAt ? ` · ${FEATURED_CARD_TEXT.unpinAt(formatDateTime(pin.unpinAt))}` : ''}
           </Typography>
         ) : null}

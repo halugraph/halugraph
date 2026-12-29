@@ -138,7 +138,7 @@ import { createBrief } from './brief';
 import type { Git } from './git';
 import { GitRemoteService, gitRouter } from './gitRoutes';
 import { MAX_EDIT_SUMMARY, graphEditLogText } from './graphEditLog';
-import { htmlPage, injectMeta } from './html';
+import { htmlPage, injectMeta, sayHtml } from './html';
 import { dependencyReport } from './desktop/deps';
 import { installInfo } from './desktop/install';
 import { LEFT_OUT_NOTE, viaAnswerNote, cancelInstructions, compileInstructions, compileRequestedInstructions, helloInstructions, messageInstructions, taskShowInstructions, taskStartedInstructions, undoneNote, type CompileTextFields, type Dialect, type InstructionContext } from './instructions';
@@ -152,6 +152,7 @@ import { StaleSaveError, type ProjectStore } from './store';
 import { isOpenTask, taskCancelledError, taskEndedError } from './tasks';
 import { terminalApi, type TerminalAccess, type TerminalRoutePlugin } from './terminal/routes';
 import { compareCompileIds } from './timestamp';
+import { say, siteNames } from './siteWords';
 
 /** Default long-poll of `wait` in seconds (spec §6.1). */
 export const DEFAULT_WAIT_SECONDS = 540;
@@ -595,7 +596,7 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
             source: 'server',
             level: 'warning',
             title: NO_AGENT_TITLE,
-            message: `Compile ${record.id} is waiting for an agent. Start one in a terminal: ${startAgentCommand(userShell(), ctx.root)} — then say "${AGENT_PROMPT}"`,
+            message: `Compile ${record.id} is waiting for an agent. ${siteNames() === null ? `Start one in a terminal: ${startAgentCommand(userShell(), ctx.root)} — then say "${AGENT_PROMPT}"` : 'Start one in the Agent panel.'}`,
           });
         }
         return { compile: compiles.get(record.id) ?? record };
@@ -954,7 +955,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   // *(graphs by default, spec §5.5)* undo is the user's: an agent takes its change back with another edit
   api.post('/graph-changes/undo', async (req, res) => {
-    if (!isUserRequest(req)) throw new StoreError(403, 'only the user undoes graph changes, in the halugraph window', 'To take a change of yours back, edit the graphs again.');
+    if (!isUserRequest(req)) throw new StoreError(403, say('only the user undoes graph changes, in the halugraph window'), 'To take a change of yours back, edit the graphs again.');
     const change = await store.undoGraphChanges(bodyOf(req).ids);
     bridge.log({ source: 'server', text: graphEditLogText(change.summary, change.changes), changeId: change.id });
     res.json({ change } satisfies GraphChangeUndoResponse);
@@ -1569,7 +1570,7 @@ function previewRedirect(ctx: AppContext): RequestHandler {
     const origin = info.hosted ? hostedPreviewOrigin(info.hosted.localPreviewBaseUrl) : previewOriginFor(req, info.previewBaseUrl);
     res.setHeader('Cache-Control', 'no-cache');
     if (!origin) {
-      res.status(404).type('html').send(htmlPage('No preview server', '<p>This halugraph server has no separate preview origin configured.</p>'));
+      res.status(404).type('html').send(htmlPage('No preview server', sayHtml('<p>This halugraph server has no separate preview origin configured.</p>')));
       return;
     }
     res.redirect(302, `${origin}${req.originalUrl}`);
@@ -1695,5 +1696,5 @@ const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
     return;
   }
   console.error(`halugraph: internal error on ${req.method} ${req.originalUrl}:`, err);
-  res.status(500).json({ error: `internal error: ${e.message ?? String(err)}`, hint: 'This is a halugraph bug — the server log has details.' });
+  res.status(500).json({ error: `internal error: ${e.message ?? String(err)}`, hint: say('This is a halugraph bug — the server log has details.') });
 };

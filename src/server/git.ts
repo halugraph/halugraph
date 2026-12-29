@@ -49,6 +49,7 @@ import path from 'node:path';
 import type { CommitInfo } from '../shared/types';
 import { Mutex } from './fsutil';
 import { StoreError, sameFolder } from './paths';
+import { say } from './siteWords';
 
 export const FALLBACK_NAME = 'halugraph';
 export const FALLBACK_EMAIL = 'halugraph@localhost';
@@ -179,9 +180,9 @@ async function lockHolder(lock: string): Promise<string> {
   const m = new RegExp(`^${INDEX_LOCK_MARKER} pid=(\\d+) host=(\\S+) token=\\S+\\n$`).exec(text);
   if (!m) return usual;
   const pid = Number(m[1]);
-  if (m[2] !== os.hostname()) return `halugraph on ${m[2]} (pid ${pid}) holds it; if it no longer runs, delete the file when no git command and no halugraph runs in this repository.`;
-  if (processRuns(pid)) return `halugraph (pid ${pid}) is saving in this repository; try again when it is done.`;
-  return `It was left by a halugraph that stopped (pid ${pid}): delete it when no git command and no halugraph runs in this repository.`;
+  if (m[2] !== os.hostname()) return say`halugraph on ${m[2]} (pid ${pid}) holds it; if it no longer runs, delete the file when no git command and no halugraph runs in this repository.`;
+  if (processRuns(pid)) return say`halugraph (pid ${pid}) is saving in this repository; try again when it is done.`;
+  return say`It was left by a halugraph that stopped (pid ${pid}): delete it when no git command and no halugraph runs in this repository.`;
 }
 
 /**

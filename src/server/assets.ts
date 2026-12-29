@@ -30,6 +30,7 @@ import { compareStrings } from '../shared/util';
 import { SNIFF_HEAD_BYTES, SNIFF_TAIL_BYTES, sniffAsset } from './assetSniff';
 import { Mutex, isTempFile, renameRetrying, retryTransient } from './fsutil';
 import { StoreError } from './paths';
+import { say } from './siteWords';
 
 /** Default per-file size limit (spec §12: 50 MB, `--max-attachment-mb`). */
 export const DEFAULT_MAX_ATTACHMENT_MB = 50;
@@ -266,7 +267,7 @@ export class AssetIndex extends EventEmitter {
             throw new StoreError(
               413,
               `the file is larger than the attachment limit of ${formatMb(opts.maxBytes)} (${opts.maxBytes} bytes)`,
-              'Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.',
+              say('Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB). Files above 10 MB grow the git history; see the docs about Git LFS.'),
             );
           }
           probe.push(chunk);
@@ -278,7 +279,7 @@ export class AssetIndex extends EventEmitter {
       }
       const facts = probe.facts(originalName, opts.declared);
       let file = assetFileName(facts.sha256, originalName);
-      if (!isAssetPath(file)) throw new StoreError(500, `internal error: ${JSON.stringify(file)} is not an asset path`, 'This is a halugraph bug — the server log has details.');
+      if (!isAssetPath(file)) throw new StoreError(500, `internal error: ${JSON.stringify(file)} is not an asset path`, say('This is a halugraph bug — the server log has details.'));
       const existed = await this.placeLock.run(async () => {
         // the same bytes under a name that differs only in case: keep the existing spelling (on macOS /
         // Windows both are one file; on Linux two spellings would collide in a clone there)

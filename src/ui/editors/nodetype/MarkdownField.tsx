@@ -75,7 +75,7 @@ export function MarkdownField({ label, hint, value, placeholder, onChange, adorn
             borderRadius: 1,
             overflow: 'hidden',
             transition: 'border-color 0.12s',
-            '&:hover': { borderColor: t.palette.mode === 'dark' ? '#5a5a5a' : '#a6a6a6' },
+            '&:hover': { borderColor: t.palette.hlg.inputHoverBorder },
             '&:focus-within': { borderColor: t.palette.primary.main },
           })}
         >

@@ -38,7 +38,7 @@
  */
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, CircularProgress, LinearProgress, Typography, type SxProps, type Theme } from '@mui/material';
-import { alpha } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import AutoAwesomeOutlined from '@mui/icons-material/AutoAwesomeOutlined';
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded';
 import CodeOutlined from '@mui/icons-material/CodeOutlined';
@@ -110,16 +110,17 @@ import {
   useOffer,
   useOfferedChoices,
 } from './state';
+import { mayName, say } from '../brand';
 
 export const LAUNCHER_MAX_WIDTH = 620;
 
 /** The accent and icon of each option (generic icons: no product logos). */
-const CHOICE_LOOK: Record<LauncherChoice, { icon: SvgIconComponent; accent: string }> = {
+const CHOICE_LOOK: Record<LauncherChoice, { icon: SvgIconComponent; /** null: the page's own. */ accent: string | null }> = {
   claude: { icon: AutoAwesomeOutlined, accent: '#d97757' },
   codex: { icon: CodeOutlined, accent: '#10a37f' },
   // *(OpenCode)* any provider: a generic "connections" icon, no logo (spec §11.6)
   opencode: { icon: HubOutlined, accent: '#5b8def' },
-  manual: { icon: MenuBookOutlined, accent: '#8a7cf0' },
+  manual: { icon: MenuBookOutlined, accent: null },
 };
 
 /** A note written with a `**bold lead:**` and `` `code` `` (halugraph's own texts, e.g. `OPENCODE_MODEL_NOTE`). */
@@ -149,7 +150,7 @@ const TRUST_NOTE: Record<AgentCli, ReactNode> = {
   codex: (
     <>
       <b>The first time only:</b> Codex asks <i>Trust this folder?</i> It is your project, so in its terminal tab choose{' '}
-      <b>1. Trust and continue</b> — that also turns on halugraph&rsquo;s settings for Codex.
+      <b>1. Trust and continue</b>{say(' — that also turns on halugraph’s settings for Codex.')}
     </>
   ),
   opencode: <NoteText text={OPENCODE_MODEL_NOTE} />,
@@ -265,7 +266,9 @@ interface OptionRowProps {
 }
 
 function OptionRow({ choice, dense, selected, status, info, onSelect, onKeyDown, buttonRef }: OptionRowProps) {
-  const { icon: Icon, accent } = CHOICE_LOOK[choice];
+  const { art } = useTheme().palette.hlg;
+  const { icon: Icon, accent: own } = CHOICE_LOOK[choice];
+  const accent = own ?? art.b;
   const sub = status ? statusText(status, info) : 'Copy the commands into your own terminal';
   return (
     <ButtonBase
@@ -536,7 +539,7 @@ function InstallHelp({ agent, status, info }: { agent: AgentCli; status: 'missin
           {status === 'outdated' ? `Update ${name}` : `${name} is not installed yet`}
         </Typography>
         <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-          {status === 'outdated' ? <InlineCodeText text={outdatedSentence(agent, info?.version)} /> : `Install it in a terminal (it uses Node.js, which halugraph already needs):`}
+          {status === 'outdated' ? <InlineCodeText text={outdatedSentence(agent, info?.version)} /> : say`Install it in a terminal (it uses Node.js, which halugraph already needs):`}
         </Typography>
       </Box>
       <CommandLine command={command} />
@@ -547,8 +550,7 @@ function InstallHelp({ agent, status, info }: { agent: AgentCli; status: 'missin
       )}
       {status === 'missing' && (
         <Typography variant="caption" component="p" sx={{ color: 'text.secondary', m: 0 }}>
-          Then press <b>Check again</b>. Still not found? Quit halugraph and start it again from a new terminal window, so it can find
-          what you installed.
+          Then press <b>Check again</b>{say('. Still not found? Quit halugraph and start it again from a new terminal window, so it can find what you installed.')}
         </Typography>
       )}
       <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
@@ -680,7 +682,7 @@ function LaunchProgress({ onManual }: { onManual?: () => void }) {
   const steps: [StepState, string][] = [
     [s1, 'Open a terminal tab'],
     [s2, `Start ${name}`],
-    [s3, 'Connect to halugraph'],
+    [s3, say('Connect to halugraph')],
   ];
   const busy = p.phase === 'opening' || p.phase === 'starting' || p.phase === 'started';
   // *(OpenCode)* started without the first prompt: say what to type (the slow hint repeats it)
@@ -877,7 +879,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
             display: 'grid',
             placeItems: 'center',
             flexShrink: 0,
-            color: '#fff',
+            color: t.palette.hlg.onArt,
             background: `linear-gradient(135deg, ${t.palette.info.main}, ${t.palette.secondary.main})`,
           })}
         >
@@ -890,7 +892,9 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
           {(!dense || !terminals.available) && (
             <Typography variant="body2" sx={{ color: 'text.secondary' }}>
               {terminals.available
-                ? 'An AI coding agent turns your graph into a real app. Pick one — halugraph starts it for you in a terminal tab.'
+                ? offer !== null && choices.length === 1 && choices[0] !== 'manual'
+                  ? `An AI coding agent turns your graph into a real app. Press Start: ${AGENT_LABEL[choices[0]]} opens in a terminal tab.`
+                  : say('An AI coding agent turns your graph into a real app. Pick one — halugraph starts it for you in a terminal tab.')
                 : 'An AI coding agent turns your graph into a real app. Start it in your own terminal:'}
             </Typography>
           )}
@@ -900,7 +904,7 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
       {!terminals.available && (
         <Note tone="info" icon={<InfoOutlined />} testId="launcher-unavailable">
           <span>
-            halugraph cannot open a terminal here: {terminals.reason}
+            {say('halugraph cannot open a terminal here: ')}{terminals.reason}
           </span>
         </Note>
       )}
@@ -950,7 +954,11 @@ export function AgentLauncher({ dense = false, sx }: AgentLauncherProps) {
             ))}
           </Box>
 
-          {opencodeShown && aiOffered && meAi && aiChoice && (
+          {opencodeShown && aiOffered && meAi && !mayName('opencode') ? (
+            <Typography data-testid="launcher-ai-today" variant="caption" component="p" sx={{ color: 'text.secondary', m: 0, pl: 4.5, lineHeight: 1.45 }}>
+              {HALUGRAPH_AI_SECONDARY(halugraphAiSite(), meAi.model, meAi.usedMicroUsd, meAi.budgetMicroUsd)} · runs in OpenCode
+            </Typography>
+          ) : opencodeShown && aiOffered && meAi && aiChoice && (
             <AiSubChoice choice={aiChoice} choices={aiChoices} dense={dense} ai={meAi} opencode={opencodeInfo} onSelect={setAiChoice} />
           )}
 
