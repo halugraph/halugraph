@@ -6,6 +6,7 @@ import { coerceGraphNode } from './coerce';
 import { Draft, SIDES, portsOf, relinkNode } from './graphDraft';
 import { parseLink } from './links';
 import { suggestNodeId } from './names';
+import { isMap } from './maps';
 import type { GraphDoc, GraphNode, Position, Side } from './types';
 
 /** Serializable clipboard payload for copy/paste. */
@@ -35,7 +36,8 @@ function filterLinks(node: GraphNode, keep: (link: string, side: Side) => string
 /**
  * Copy nodes (graph order, first node per id). The copies keep only wires between selected nodes: links to
  * nodes outside the selection and dangling links (which would only multiply on paste) are dropped.
- * The payload is fresh JSON-like data (see coerce.ts), independent of the graph.
+ * The payload is fresh JSON-like data (see coerce.ts), independent of the graph. *(maps)* `status` and `became` go
+ * along from a map and arrive in a map only.
  */
 export function copyNodes(graph: GraphDoc, ids: string[]): ClipboardData {
   const wanted = new Set(ids);
@@ -47,7 +49,7 @@ export function copyNodes(graph: GraphDoc, ids: string[]): ClipboardData {
       const peer = d.resolve(l, side);
       return peer && wanted.has(peer.node) ? l : null;
     });
-    nodes.push(coerceGraphNode(inside)!);
+    nodes.push(coerceGraphNode(inside, isMap(graph))!);
   });
   return { halugraphClipboard: 1, nodes };
 }
@@ -83,7 +85,7 @@ export function pasteNodes(
   const incoming: { node: GraphNode; id: string }[] = [];
   for (const raw of clip.nodes) {
     if (!isRecord(raw) || typeof raw.id !== 'string') continue;
-    const node = coerceGraphNode(raw)!;
+    const node = coerceGraphNode(raw, isMap(graph))!;
     const id = suggestNodeId(node.id.replace(/\d+$/, ''), taken);
     taken.add(id);
     if (!idMap.has(node.id)) idMap.set(node.id, id);

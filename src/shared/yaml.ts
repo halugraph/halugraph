@@ -16,6 +16,9 @@
  *    is read as one trimmed line; a missing / empty name is derived from the file (its name without the
  *    content-address prefix, made unique on the node — against every explicit name — with " 2", " 3" …); a missing role is `reference`, the role is case-insensitive,
  *    an unknown role → `reference` (warning). An item without a file (or null / a list) is dropped (error).
+ *  - *(maps)* `kind: map` makes the graph a map; any other `kind` is an unknown key. Only in a map, `status` (`idea`,
+ *    `question`, `decision`) and `became` (a link or a list of links, always written as a list) of a node are fields; a
+ *    value that cannot be read stays in `extra`, and the validator reports it. Elsewhere both are unknown keys.
  * Node type files: `function|approach|deliverables|preconditions` matched case-insensitively
  *  (e.g. "Function:"), missing → "". `inputs` / `outputs` given as null / ~ / empty are omitted
  *  (no default ports); "" means an empty list. `attachments` (the hint) is a mapping `{accepts, role, hint}`;
@@ -37,8 +40,8 @@
  * is written the way the reader would normalize it, and they never throw.
  * An omitted optional field whose case-variant is kept in `extra` (e.g. `Label` next to a removed `label`)
  * is written as an explicit `label: null`, so the variant is not promoted to the field on the next read.
- * Graph key order: description, nodes; node key order: id, type, label, graph, action, function, approach,
- * deliverables, preconditions, position, size, inputs, outputs, attachments, ...extra. Ports: name, connection,
+ * Graph key order: kind (only when set), description, nodes; node key order: id, type, label, graph, action, function, approach,
+ * deliverables, preconditions, position, size, status, became, inputs, outputs, attachments, ...extra. Ports: name, connection,
  * description, ...extra. Attachments: file, name, role, mime, description, ...extra (file, name and role always
  * written; the list is omitted when empty).
  * `name` and `connection` are ALWAYS written for every port (connection: "" when empty, a plain string
@@ -65,6 +68,7 @@ import {
   PORT_SPEC_KEYS,
   HLG_KEYS,
 } from './fields';
+import { isMap as isMapGraph, settleMapKind, settleMapNode } from './maps';
 import type { Attachment, AttachmentHint, AttachmentRole, Diagnostic, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, HlgFile } from './types';
 import { defineKey } from './util';
 import { YamlReader, isEmptyScalar, isMap, isNullScalar, isScalar, isSeq, type Fields, type ReadTarget } from './yamlRead';
@@ -354,6 +358,8 @@ export function parseGraphYaml(text: string, name?: string, file?: string): Pars
     }
     const extra = collectExtra(r, f);
     if (extra) graph.extra = extra;
+    settleMapKind(graph);
+    if (isMapGraph(graph)) graph.nodes.forEach(settleMapNode);
   }
   return { value: graph, diagnostics: r.diagnostics };
 }
@@ -464,6 +470,14 @@ function attachmentHintNode(h: AttachmentHint): YNode {
   return map(entries([['accepts', h.accepts && seq(h.accepts.map(str))], ['role', optionalText(h.role)], ['hint', optionalText(h.hint)]], h.extra, ATTACHMENT_HINT_KEYS));
 }
 
+/** `status` and `became`, only when set: in a graph that is not a map both are unknown keys and written with `extra`. */
+function ideaEntries(n: GraphNode): [string, YNode][] {
+  const out: [string, YNode][] = [];
+  if (n.status !== undefined) out.push(['status', str(n.status)]);
+  if (n.became !== undefined) out.push(['became', seq(n.became.map(str))]);
+  return out;
+}
+
 function graphNodeNode(n: GraphNode): YNode {
   return map(
     entries(
@@ -476,6 +490,7 @@ function graphNodeNode(n: GraphNode): YNode {
         ...CORE_FIELDS.map((k): [string, YNode | undefined] => [k, optionalText(n[k])]),
         ['position', n.position && pairNode(n.position.x, n.position.y, ['x', 'y'])],
         ['size', n.size && pairNode(n.size.width, n.size.height, ['width', 'height'])],
+        ...ideaEntries(n),
         ['inputs', seq(n.inputs.map(portNode))],
         ['outputs', seq(n.outputs.map(portNode))],
         ['attachments', n.attachments?.length ? seq(n.attachments.map(attachmentNode)) : undefined],
@@ -489,7 +504,8 @@ function graphNodeNode(n: GraphNode): YNode {
 /** Serialize a graph (untrusted / mistyped input is coerced first, see coerce.ts; never throws). */
 export function serializeGraphYaml(graph: GraphDoc): string {
   const g = coerceGraphDoc(graph);
-  return render(map(entries([['description', str(g.description)], ['nodes', seq(g.nodes.map(graphNodeNode))]], g.extra, GRAPH_KEYS)));
+  const kind: [string, YNode][] = g.kind === undefined ? [] : [['kind', str(g.kind)]];
+  return render(map(entries([...kind, ['description', str(g.description)], ['nodes', seq(g.nodes.map(graphNodeNode))]], g.extra, GRAPH_KEYS)));
 }
 
 /** Serialize a node type (coerced first like serializeGraphYaml; the four core fields are always written). */

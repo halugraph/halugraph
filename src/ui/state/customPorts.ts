@@ -12,7 +12,6 @@
 import {
   GRAPH_INPUT_TYPE,
   GRAPH_OUTPUT_TYPE,
-  SPECIAL_TYPES,
   SUBGRAPH_TYPE,
   acceptsCustomPorts,
   addDescribedPort,
@@ -22,6 +21,7 @@ import {
   editPort,
   generatedPortSpec,
   graphInterface,
+  isBuiltInType,
   removePort,
   suggestPortName,
   type DeclaredPorts,
@@ -33,6 +33,7 @@ import {
   type PortRef,
   type Side,
 } from '../../shared';
+import { typeDefIn } from './mapRules';
 import { useStore, type Store } from './store';
 
 function nodeIn(doc: GraphDoc | undefined, id: string): GraphNode | undefined {
@@ -52,11 +53,11 @@ function interfaceOf(doc: GraphDoc): GraphInterface {
   return iface;
 }
 
-/** The ports `node`'s type declares in the current store (a subgraph node: its target's interface). */
-export function declaredOf(s: Pick<Store, 'graphs' | 'nodeTypes'>, node: GraphNode): DeclaredPorts | undefined {
+/** The ports `node`'s type declares in the current store (a subgraph node: its target's interface). `doc`: the graph it is in. */
+export function declaredOf(s: Pick<Store, 'graphs' | 'nodeTypes'>, node: GraphNode, doc: GraphDoc | undefined): DeclaredPorts | undefined {
   // same rule as the shared declaredPorts, without building a ProjectContext on every store change
   if (node.type === SUBGRAPH_TYPE && node.graph && Object.hasOwn(s.graphs, node.graph)) return interfaceOf(s.graphs[node.graph].doc);
-  return Object.hasOwn(s.nodeTypes, node.type) ? s.nodeTypes[node.type].doc : undefined;
+  return typeDefIn(s, doc, node.type);
 }
 
 /**
@@ -67,7 +68,7 @@ export function customFlagsKey(s: Pick<Store, 'graphs' | 'nodeTypes'>, graph: st
   const doc = Object.hasOwn(s.graphs, graph) ? s.graphs[graph].doc : undefined;
   const node = doc ? indexOf(doc).get(nodeId) : undefined;
   if (!node) return '';
-  const declared = declaredOf(s, node);
+  const declared = declaredOf(s, node, doc);
   // every node's selector runs on every store change (each drag frame): O(1) per node while neither
   // the node nor what its type declares changed
   const memo = flagKeys.get(node);
@@ -142,7 +143,7 @@ export function addCustomPort(graph: string, nodeId: string, side: Side, wire?: 
   const s = useStore.getState();
   const doc = s.graphs[graph]?.doc;
   const node = nodeIn(doc, nodeId);
-  if (!doc || !node || !acceptsCustomPorts(node.type)) return null;
+  if (!doc || !node || !acceptsCustomPorts(node.type, doc)) return null;
   const child = mirrorOf(graph, nodeId);
   // names must be free on the node AND in the child's interface (they differ when out of sync)
   const iface = child ? interfaceOf(s.graphs[child].doc) : null;
@@ -151,7 +152,7 @@ export function addCustomPort(graph: string, nodeId: string, side: Side, wire?: 
   if (wire) {
     // generate against the node with the child's interface names added, so the suffix counts both (value_3)
     const specDoc = taken === node ? doc : { ...doc, nodes: doc.nodes.map((n) => (n === node ? taken : n)) };
-    spec = generatedPortSpec(specDoc, nodeId, side, wire, (n) => declaredOf(s, n));
+    spec = generatedPortSpec(specDoc, nodeId, side, wire, (n) => declaredOf(s, n, doc));
   } else spec = { name: suggestPortName(taken, side) };
   if (!spec) return null;
   const finalSpec = spec;
@@ -232,7 +233,7 @@ export function promoteProblem(graph: string, ref: PortRef): string | null {
   const node = nodeIn(s.graphs[graph]?.doc, ref.node);
   const port = node ? portsOf(node, ref.side)[ref.index] : undefined;
   if (!node || !port) return 'The port does not exist any more.';
-  if ((SPECIAL_TYPES as readonly string[]).includes(node.type)) return `“${node.type}” is a built-in node type — its ports are not defaults you can change.`;
+  if (isBuiltInType(s.graphs[graph].doc, node.type)) return `“${node.type}” is a built-in node type — its ports are not defaults you can change.`;
   if (!Object.hasOwn(s.nodeTypes, node.type)) return `Node type “${node.type}” is unknown — create it first.`;
   if (port.name.trim() === '') return 'Give the port a name first.';
   const specs = (ref.side === 'input' ? s.nodeTypes[node.type].doc.inputs : s.nodeTypes[node.type].doc.outputs) ?? [];

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import { EditorView } from '@uiw/react-codemirror';
@@ -8,8 +8,13 @@ import { serializeGraphYaml, type GraphDoc } from '../../../shared';
 import { useStore } from '../../state/store';
 import { createAppTheme } from '../../theme';
 import { parseSource } from './sourceModel';
+import { ApiRequestError, api } from '../../api/client';
+import { resetSourceDraftsForTests, useSourceDrafts } from './sourceDrafts';
 import { SourceView } from './SourceView';
 import { docNow, gnode, seedStore } from './test-utils';
+
+beforeEach(resetSourceDraftsForTests);
+afterEach(() => vi.restoreAllMocks());
 
 const doc = (): GraphDoc => ({ description: 'demo ✨', nodes: [gnode('s1')] });
 
@@ -115,6 +120,100 @@ describe('SourceView', () => {
     act(() => useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'theirs' })));
     expect(text()).toBe('description: mine\nnodes: []\n');
     expect(screen.getByText('The graph changed meanwhile.')).toBeInTheDocument();
+  });
+
+  const addNode = (id: string) => (g: GraphDoc): GraphDoc => ({ ...g, nodes: [...g.nodes, gnode(id)] });
+  const typed = () => serializeGraphYaml(doc()).replace('demo ✨', 'typed');
+
+  it('brings the text together with what changed in the graph meanwhile: button, blur and save, one undo step', async () => {
+    const { setText, text, user, view } = setup();
+    const ways = [() => user.click(screen.getByRole('button', { name: 'Apply' })), async () => void fireEvent.blur(view().contentDOM), async () => act(() => useStore.getState().flushPendingEdits())];
+    for (const [i, apply] of ways.entries()) {
+      setText(serializeGraphYaml(docNow()).replace(/description: .*/, `description: typed ${i}`));
+      act(() => useStore.getState().updateGraph('main', addNode(`agent${i}`)));
+      const steps = useStore.getState().graphs.main.past.length;
+      await apply();
+      expect(docNow().description).toBe(`typed ${i}`);
+      expect(docNow().nodes.map((n) => n.id)).toContain(`agent${i}`);
+      await waitFor(() => expect(text()).toContain(`agent${i}`), { timeout: 5000 });
+      expect(useStore.getState().graphs.main.past).toHaveLength(steps + 1);
+    }
+  });
+
+  it('typing on right after a save, before the editor shows what was merged: nothing of the merge is taken back', () => {
+    const { setText, text } = setup();
+    setText(typed());
+    act(() => useStore.getState().updateGraph('main', addNode('agent')));
+    act(() => useStore.getState().flushPendingEdits());
+    expect(text()).not.toContain('agent'); // (the delay)
+    setText(typed().replace('typed', 'typed on'));
+    act(() => useStore.getState().flushPendingEdits());
+    expect(docNow().description).toBe('typed on');
+    expect(docNow().nodes.map((n) => n.id)).toEqual(['s1', 'agent']);
+  });
+
+  it('a merge while a save is under way: the text typed meanwhile does not take the agent’s node away', async () => {
+    const { setText } = setup();
+    const disk = addNode('agent')(doc());
+    const sent: string[] = [];
+    vi.spyOn(api, 'history').mockResolvedValue({ commits: [] });
+    vi.spyOn(api, 'getGraph').mockImplementation(async () => ({ name: 'main', file: 'graphs/main.yml', text: serializeGraphYaml(disk), graph: disk, diagnostics: [] }));
+    vi.spyOn(api, 'save').mockImplementation(async (req) => {
+      sent.push(serializeGraphYaml(req.graphs!.main));
+      if (sent.length === 1) {
+        setText(serializeGraphYaml(docNow()).replace('mine', 'typed'));
+        throw new ApiRequestError(409, { error: 'changed', code: 'stale', stale: { graphs: ['main'] } });
+      }
+      return { commit: null, message: '', written: [], deleted: [] };
+    });
+    act(() => useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'mine' })));
+    await act(async () => void (await useStore.getState().save()));
+    await act(async () => void (await useStore.getState().save()));
+    expect(sent.at(-1)).toContain('agent');
+    expect(sent.at(-1)).toContain('description: typed');
+  });
+
+  it('text that does not fit stays, and says so; the graph changes only when the user chooses the text', async () => {
+    const { setText, text, user } = setup();
+    setText(typed());
+    act(() => useStore.getState().updateGraph('main', (g) => ({ ...g, description: 'theirs' })));
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(docNow().description).toBe('theirs');
+    expect(text()).toBe(typed());
+    expect(screen.getByRole('alert')).toHaveTextContent('Not applied: the graph changed in the same places.');
+    act(() => useStore.getState().flushPendingEdits());
+    expect(docNow().description).toBe('theirs');
+    await user.click(screen.getByRole('button', { name: 'Use my text' }));
+    expect(docNow().description).toBe('typed');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('text that is not applied is there again when the view comes back, with its problems', () => {
+    const { setText, unmount } = setup();
+    setText('bad: [yaml');
+    unmount();
+    const again = render(
+      <ThemeProvider theme={createAppTheme('dark')}>
+        <SourceView graph="main" />
+      </ThemeProvider>,
+    );
+    expect(document.querySelector('.cm-content')).toHaveTextContent('bad: [yaml');
+    expect(screen.getByRole('alert', { name: 'YAML problems' })).toBeInTheDocument();
+    again.unmount();
+  });
+
+  it('text left behind in a hidden view is applied before a save, follows a rename and goes with the graph', () => {
+    const { setText, unmount } = setup();
+    setText(typed());
+    unmount();
+    useStore.getState().renameGraph('main', 'song');
+    useStore.getState().flushPendingEdits();
+    expect(docNow('song').description).toBe('typed');
+    const { setText: again, unmount: hide } = setup();
+    again(typed());
+    hide();
+    useStore.getState().deleteGraph('main');
+    expect(useSourceDrafts.getState().drafts.size).toBe(0);
   });
 
   it('shows warnings but still applies', async () => {

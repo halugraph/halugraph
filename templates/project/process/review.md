@@ -93,6 +93,7 @@ that adds information. Validator errors do not stop a compile by themselves:
 | `unconnected-output-node` | `content` has no wires | fine when the App's action describes the whole page (the seeded `main` graph starts like this); otherwise build what the action allows and note it in `plan.md` |
 | `duplicate-node-id`, `invalid-node-id`, `duplicate-port-name` | ambiguous wiring | the first node/port with the name wins (as in `edges`); ask or fail only when the ambiguity matters |
 | `graph-port-unnamed`, `graph-port-duplicate` | odd names in `interface` | use the names in `interface` |
+| `map-mix`, `map-link-missing`, `map-invalid-field` | about a map (`kind: map`: ideas and decisions), which is never compiled and not in the snapshot | nothing to do for the compile |
 | `freeform-empty`, `empty-action` (info) | no text to compile from | fall back on the type definition (freeform: on the action); note the choice in `plan.md` |
 | `node-type-no-function`, `node-type-duplicate-port` | a thin or odd `definition` | compile from the rest of the definition and the actions; ports are addressed by name, the first one wins |
 | `invalid-name`, `missing-main` | a file name or `.hlg` problem | does not change this compile (it names its graph explicitly); leave it to the user |

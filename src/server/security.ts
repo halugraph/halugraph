@@ -32,6 +32,7 @@
 import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
 import express, { type RequestHandler } from 'express';
+import { AGENT_CLIENT_HEADER, AGENT_CLIENT_VALUE } from '../shared/api';
 
 export const BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -76,6 +77,15 @@ export function isTcpRequest(req: Pick<IncomingMessage, 'socket'>): boolean {
   if (typeof server?.address !== 'function') return false;
   const address = server.address() as { port?: unknown } | string | null;
   return typeof address === 'object' && address !== null && typeof address.port === 'number';
+}
+
+/**
+ * The request comes from the user's window: over TCP and without the agent client's header. The client uses TCP on
+ * Windows, where {@link isTcpRequest} alone would take it for the window. It keeps an agent that follows its tools out
+ * of what is the user's; any local program can leave the header away.
+ */
+export function isUserRequest(req: Pick<IncomingMessage, 'socket' | 'headers'>): boolean {
+  return isTcpRequest(req) && req.headers[AGENT_CLIENT_HEADER] !== AGENT_CLIENT_VALUE;
 }
 
 /**

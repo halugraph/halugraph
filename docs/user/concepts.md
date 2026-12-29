@@ -36,6 +36,22 @@ A **graph** is one patch: nodes, their wires and a short description. Graphs are
 `synth/voice`). A graph that contains an `output` node (the **App**) can be compiled into an app. A
 graph can also be used *inside* another graph as a reusable block — a [subgraph](subgraphs.md).
 
+### Maps
+
+A **map** is a graph for thinking: what you want, what is still open, what you decided. It is never compiled, so
+nothing in it can break your app. The Explorer shows it with a map icon.
+
+* Its nodes are **ideas**. Write the thought into the node and set its status in the Inspector: *Idea*, *Question* or
+  *Decision*. The colour follows the status.
+* Wire ideas together with their ports `from` and `to`.
+* When an idea turns into something, write where into **Became**: `main#echo` is the node `echo` in the graph `main`,
+  `echo` is a whole graph. The link on the node opens it.
+* A map can contain other maps, like [subgraphs](subgraphs.md): select ideas and press `Ctrl+G`. A map and a graph of
+  your app never contain each other.
+
+The buttons for new graphs do not make maps. To make one by hand, create a graph, open its **Source** view and write
+`kind: map` as the first line. A new project starts without a map.
+
 ## Nodes
 
 A **node** is one box on the canvas. It has:

@@ -351,6 +351,23 @@ describe('names differing only in case (409, portable to macOS / Windows)', () =
   });
 });
 
+describe('a save with a base (spec §5.4)', () => {
+  it('a graph changed on disk since → 409, code "stale" and the names; with the new text as the base it saves', async () => {
+    const h = await setup();
+    const old = (await h.api.get('/api/all')).body.graphs.main.text as string;
+    fs.writeFileSync(path.join(h.root, 'graphs/main.yml'), 'description: the agent\nnodes: []\n');
+    const head = await h.git.head();
+    const graphs = { main: { description: 'mine', nodes: [] } };
+    const res = await post(h, '/api/save', { graphs, base: { graphs: { main: old } } });
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'changed on disk since you loaded it: graph main', hint: expect.any(String), code: 'stale', stale: { graphs: ['main'] } });
+    expect(await h.git.head()).toBe(head);
+    const now = (await h.api.get('/api/graph?name=main')).body.text as string;
+    expect(now).toContain('the agent');
+    expect((await post(h, '/api/save', { graphs, base: { graphs: { main: now } } })).status).toBe(200);
+  });
+});
+
 describe('save merges a partial .hlg', () => {
   it('only the given fields change', async () => {
     const h = await setup();

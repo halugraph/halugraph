@@ -53,7 +53,7 @@
  * and an event is queued only for a compile still `queued`. The artist's compiles are recorded in the open turns
  * (`bridge.noteUserCompile`). `POST /api/agent/message` answers 403 off TCP (the agent socket / pipe: messages come from
  * the halugraph window), takes `origin` (`problems` / `review`) into the event, and writes the `message` text for the
- * project's own client and AGENTS.md (projectManual.ts).
+ * project's own client and AGENTS.md (projectManual.ts). *(chat first)* `view: 'chat'` goes into the event and its text.
  *
  * *(background tasks, spec §6.6)* `AgentOps.taskStart` / `taskUpdate` / `taskShow` / `taskCancel` join the bridge's tasks
  * with the compiles: starting a compile task starts its compile and unties the lead from it; a running update sets the
@@ -75,6 +75,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express, type Request, type RequestHandler, type Response } from 'express';
 import {
+  type ApiError,
   AGENT_CLIENT_HEADER,
   AGENT_TERMINAL_HEADER,
   AGENT_CLIENT_VALUE,
@@ -111,7 +112,7 @@ import {
 import { CONVERSATION_DIR, CONVERSATION_LIMITS, type ConversationEntry } from '../shared/conversation';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
-import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, DialogEntry, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
+import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, DialogEntry, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, MessageView, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
 import { startAgentCommand } from '../shared/shellCommands';
 import { getOwn } from '../shared/util';
 import { AgentActivity, isAgentActivityRequest } from './activity';
@@ -128,10 +129,10 @@ import { LEFT_OUT_NOTE, cancelInstructions, compileInstructions, compileRequeste
 import { DISK_FULL_HINT, StoreError, assertEntityName, entityFile, isDiskFullError, isStoreError } from './paths';
 import { AGENT_PROMPT, userShell } from './platform';
 import { projectAgentFacts } from './projectManual';
-import { BODY_LIMIT_BYTES, isTcpRequest, isUnixSocketRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
+import { BODY_LIMIT_BYTES, isTcpRequest, isUnixSocketRequest, isUserRequest, jsonBody, parseHostHeader, securityGuard, type SecurityOptions } from './security';
 import { HeadTracker, buildServerState } from './state';
 import { isCanonicalRequest } from './staticGuard';
-import type { ProjectStore } from './store';
+import { StaleSaveError, type ProjectStore } from './store';
 import { isOpenTask, taskCancelledError, taskEndedError } from './tasks';
 import { terminalApi, type TerminalAccess, type TerminalRoutePlugin } from './terminal/routes';
 import { compareCompileIds } from './timestamp';
@@ -707,7 +708,7 @@ function agentTerminal(ctx: Pick<AppContext, 'terminals'>, req: Request): { term
 
 /** *(tracked prompts)* The agent reads over this request (its socket / pipe, or its client's header); absent: the UI. */
 function readingConsumer(ctx: Pick<AppContext, 'terminals'>, req: Request): { consumer?: string; terminal?: string } {
-  return !isTcpRequest(req) || req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE ? { consumer: CLI_CONSUMER, ...agentTerminal(ctx, req) } : {};
+  return isUserRequest(req) ? {} : { consumer: CLI_CONSUMER, ...agentTerminal(ctx, req) };
 }
 
 /** The JSON body as an object ({} when empty); a list / plain value → 400. */
@@ -1066,6 +1067,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const text = requiredString(body, 'text', 'Send {"text": "what the agent should do"}.');
     const context = messageContext(body.context);
     const origin = messageOrigin(body.origin);
+    const view = messageView(body.view);
     const keep = keepOf(body);
     const choice = ctx.conversation?.state().choice;
     const files: { graph?: string; nodeType?: string } = {};
@@ -1074,13 +1076,14 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     // *(agent compiles)* step 4 of the text follows the project's own client and AGENTS.md (projectManual.ts)
     const facts = projectAgentFacts(ctx.root);
     const textCtx = { files, root: ctx.root, url: ctx.info().url, clientCanRequest: facts.clientCanRequest, manualKnowsRequests: facts.manualKnowsRequests, tasks: facts.clientHasTasks };
-    const e = { text, context, origin };
+    const e = { text, context, origin, view };
     const event = bridge.enqueue(
       {
         type: 'message',
         text,
         ...(context ? { context } : {}),
         ...(origin ? { origin } : {}),
+        ...(view ? { view } : {}),
         ...(keep === false ? { keep } : {}),
         instructions: messageInstructions(e, textCtx),
       },
@@ -1352,6 +1355,13 @@ function messageOrigin(value: unknown): MessageOrigin | undefined {
   return value;
 }
 
+/** *(chat first)* `view` of `POST /api/agent/message`: absent / null → none; else only `chat` (400). */
+function messageView(value: unknown): MessageView | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value !== 'chat') throw new StoreError(400, '"view" must be "chat"', 'Send "view": "chat" when the user sees the conversation and not the graph, or leave the field out.');
+  return value;
+}
+
 function messageContext(value: unknown): MessageEvent['context'] | undefined {
   if (value === undefined || value === null) return undefined;
   const hint = 'Send "context": {"graph": "main", "nodes": ["osc1"], "nodeType": "audio/dac"} (all optional).';
@@ -1546,9 +1556,10 @@ function uiHandlers(uiDir: string | null, token?: string): RequestHandler[] {
 const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (isStoreError(err)) {
-    const body: { error: string; hint?: string; code?: string } = { error: err.message };
+    const body: ApiError = { error: err.message };
     if (err.hint) body.hint = err.hint;
     if (typeof err.code === 'string') body.code = err.code;
+    if (err instanceof StaleSaveError) body.stale = err.stale;
     res.status(err.status).json(body);
     return;
   }

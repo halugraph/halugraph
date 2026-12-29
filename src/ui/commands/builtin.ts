@@ -27,11 +27,15 @@ import { newNameProblem } from '../state/newName';
 import { activeCompiles, currentCompile, latestPreviewUrl, liveActiveGraph } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, showDialog, useUi } from '../state/ui';
+import { useView } from '../state/view';
 import { workbench } from '../state/workbench';
 import { newTerminal, setTerminalScreenReader, toggleTerminal, useTerminalUi } from '../terminal/terminals';
 import { startTutorial } from '../tutorial';
+import { confirmOverwrite } from './overwrite';
 import { registerCommand, reportError, type Command } from './registry';
 import { stopHalugraph, stopVisible, useStopped } from './stop';
+
+export { confirmOverwrite, conflictedDocs } from './overwrite';
 
 const NAME_HELP = 'Letters, digits, `_`, `-` and `.`; use `/` for folders (e.g. `synth/voice`).';
 
@@ -115,33 +119,6 @@ async function newNodeType() {
   workbench.openNodeType(name);
 }
 
-/** Names of docs whose file changed on disk while they had unsaved edits ("graph main", …). */
-export function conflictedDocs(): string[] {
-  const s = useStore.getState();
-  return [
-    ...Object.values(s.graphs).filter((g) => g.conflict).map((g) => `graph \`${g.name}\``),
-    ...Object.values(s.nodeTypes).filter((n) => n.conflict).map((n) => `node type \`${n.name}\``),
-  ];
-}
-
-/**
- * Saving writes every dirty doc, so a doc in conflict would silently replace what the agent (or
- * another editor) wrote. Ask first; true = go ahead. *(agent compiles)* Also asked by **Save and compile
- * again** (`commands/agentCompiles.ts`), F5's path.
- */
-export async function confirmOverwrite(): Promise<boolean> {
-  const docs = conflictedDocs();
-  if (docs.length === 0) return true;
-  const res = await showDialog({
-    title: 'Overwrite changes on disk?',
-    markdown:
-      `These changed on disk while you had unsaved edits:\n\n${docs.map((d) => `- ${d}`).join('\n')}\n\n` +
-      'Saving replaces the version on disk with yours. To keep theirs instead, cancel and use **Reload** on the notification.',
-    actions: ['Cancel', 'Overwrite'],
-  });
-  return res.action === 'Overwrite';
-}
-
 async function save(message?: string) {
   // Editors with unapplied text (Source view, Inspector fields …) apply it first: Ctrl+S saves what is on screen.
   useStore.getState().flushPendingEdits();
@@ -165,8 +142,7 @@ async function saveWithMessage() {
 /** Save + compile `graph` (main when omitted); throws on failure. False when the user cancelled. */
 async function compile(graph?: string): Promise<boolean> {
   useStore.getState().flushPendingEdits();
-  const s = useStore.getState();
-  if (s.isDirty() && !(await confirmOverwrite())) return false;
+  if (!(await confirmOverwrite())) return false;
   const rec = await useStore.getState().compile(graph);
   const agent = useStore.getState().server?.agent;
   if (!agent?.connected) {
@@ -255,10 +231,8 @@ async function about() {
  */
 export async function sendToAgent(text: string, context?: AgentMessageRequest['context'], origin?: MessageOrigin, keep?: false): Promise<boolean> {
   useStore.getState().flushPendingEdits();
-  if (useStore.getState().isDirty()) {
-    if (!(await confirmOverwrite())) return false;
-    await useStore.getState().save();
-  }
+  if (!(await confirmOverwrite())) return false;
+  if (useStore.getState().isDirty()) await useStore.getState().save();
   if (keep === false) await useStore.getState().sendAgentMessage(text, context, origin, keep);
   else if (origin) await useStore.getState().sendAgentMessage(text, context, origin);
   else await useStore.getState().sendAgentMessage(text, context);
@@ -489,6 +463,16 @@ export function builtinCommands(): Command[] {
       category: 'View',
       description: 'Terminals expose their output to screen readers and announce new output (remembered in this browser)',
       run: () => setTerminalScreenReader(!useTerminalUi.getState().screenReader),
+    },
+    {
+      id: 'view.simple',
+      title: 'Simple view',
+      category: 'View',
+      get description() {
+        return `${useView.getState().view === 'simple' ? 'On' : 'Off'}: only the conversation, with the graph and the preview beside it when you want them (remembered per project)`;
+      },
+      when: () => useView.getState().view !== null,
+      run: () => useView.getState().setView(useView.getState().view === 'simple' ? 'full' : 'simple'),
     },
     { id: 'view.resetLayout', title: 'Reset layout', category: 'View', run: () => workbench.resetLayout() },
     {

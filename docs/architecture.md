@@ -77,6 +77,7 @@ Pure TypeScript (no `node:*`, no DOM, only the `yaml` dependency), used by the s
 | `attachments.ts` + internal `attachmentRules.ts` | *(M3)* node attachments (spec §12): asset names and paths (`sanitizeAssetName`, `assetFileName`, strict `isAssetPath`), `attachmentKind`, `acceptsMime` / `defaultAttachmentRole`, `suggestAttachmentName`, the ops `addAttachments` / `updateAttachment` / `removeAttachment` / `moveAttachment`, `nodeTypeForMime` (drop target), `referencedAssets` / `unusedAssets` / `looseAssetKey` (conservative "used"); `attachmentRules.ts` holds the normalization shared by the ops, the YAML reader and `coerce.ts` (`nameKey` = trimmed + NFC + lower case) |
 | `validate.ts` | `validateProject` / `validateGraph` / `validateNodeType` → `Diagnostic[]` (codes: spec Appendix A.1; attachment codes when `ProjectContext.assets` is given) |
 | `resolve.ts` | `resolveProjectGraph`: a graph with inlined node definitions, edges, interface and resolved subgraphs — what the agent compiles from; ports carry `custom: true` when custom; attachments carry file facts (invalid paths left out) |
+| `graphMerge.ts` | *(safe saves)* `mergeGraph`: the user's and the agent's change of one graph brought together, or null (spec §7.2) |
 | `conversation.ts` | *(tracked prompts)* the stored conversation's Markdown format (spec §6.7): `formatEntry`, `parseConversation` (tolerant, linear), `removeEntries`, the limits |
 | `util.ts` | `deepEqual`, own-property lookup (`getOwn`, `defineKey`), deterministic `compareStrings` |
 | `testHelpers.ts` (tests only) | seeded PRNG `makeRng`, `cpuMs` (CPU-time performance budgets; *(M4)* repeats `fn` until the thread clock moved ≥ 10 steps — Windows' clock ticks 15.6 ms), fixture builders, the invariant checker |
@@ -631,8 +632,9 @@ checked and linked, never installed.
 * **External edits**: the agent edits YAML directly → watcher (own writes filtered; a re-check after 80 ms
   compares with the latest own write, waits for an in-flight one and re-reads when one landed during its
   read) → `{type:'files'}`; or through `PUT` / `DELETE /api/graph|node` → the store emits `files` itself →
-  the same broadcast, exactly once. The UI reloads clean docs silently and flags dirty ones as `conflict`
-  (Reload / Keep mine).
+  the same broadcast, exactly once. The UI reloads clean docs silently, merges the change into an unsaved graph when
+  both fit (`mergeGraph`) and flags the rest as `conflict` (Reload / Keep mine). A save carries the file texts it is
+  based on; one that is too old gets 409 `stale`, and the UI merges and sends it again, or asks (spec §7.2).
 * **Agent problems**: `error …` → `POST /api/diagnostics` (port names resolved to indexes from the graph on
   disk) → bridge → `ServerState.diagnostics` broadcast → Problems, Explorer counts and status-bar counts;
   `errors clear [--compile]` removes them; “Ask agent to fix” sends the visible list back as a message.

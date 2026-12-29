@@ -5,7 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { testSocketPath } from './testSocket';
-import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isAssetUpload, isLoopbackHost, isTcpRequest, isUnixSocketRequest, jsonBody, securityGuard, uploadContentTypeProblem, type SecurityOptions } from './security';
+import { BODY_LIMIT_BYTES, checkRequest, checkUpgrade, isAllowedHost, isAllowedOrigin, isAssetUpload, isLoopbackHost, isTcpRequest, isUnixSocketRequest, isUserRequest, jsonBody, securityGuard, uploadContentTypeProblem, type SecurityOptions } from './security';
 
 function opts(extra: Partial<SecurityOptions> = {}): SecurityOptions {
   return { host: '127.0.0.1', port: () => 4747, ...extra };
@@ -417,6 +417,39 @@ describe('(M5) isTcpRequest — terminal routes only over TCP (fail closed)', ()
     expect(isTcpRequest({ socket: { server: { address: () => null } } } as never)).toBe(false);
     expect(isTcpRequest({ socket: { server: { address: () => '\\\\.\\pipe\\x' } } } as never)).toBe(false);
     expect(isTcpRequest({ socket: { server: { address: () => ({ port: 1, address: '127.0.0.1' }) } } } as never)).toBe(true);
+  });
+});
+
+describe('isUserRequest — over TCP and without the agent client\'s header', () => {
+  it('false on the unix socket / named pipe, for the agent client over TCP (Windows) and for unknown sockets', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hlg-sec-user-'));
+    const sock = testSocketPath(dir, 'u.sock');
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse) => res.end(String(isUserRequest(req)));
+    const tcp = http.createServer(handler);
+    const unix = http.createServer(handler);
+    await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
+    await new Promise<void>((r) => unix.listen(sock, r));
+    const ask = (o: http.RequestOptions, headers: http.OutgoingHttpHeaders = {}) =>
+      new Promise<string>((resolve, reject) => {
+        const req = http.request({ ...o, path: '/', headers, agent: false }, (res) => {
+          let body = '';
+          res.setEncoding('utf8').on('data', (c: string) => (body += c)).on('end', () => resolve(body));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    try {
+      const overTcp = { host: '127.0.0.1', port: (tcp.address() as { port: number }).port };
+      expect(await ask(overTcp)).toBe('true');
+      expect(await ask(overTcp, { 'x-halugraph-client': 'something else' })).toBe('true');
+      expect(await ask(overTcp, { 'X-Halugraph-Client': 'agent' })).toBe('false');
+      expect(await ask({ socketPath: sock })).toBe('false');
+      expect(await ask({ socketPath: sock }, { 'x-halugraph-client': 'agent' })).toBe('false');
+    } finally {
+      await Promise.all([tcp, unix].map((s) => new Promise<void>((r) => s.close(() => r()))));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    expect(isUserRequest({ socket: {}, headers: {} } as never)).toBe(false);
   });
 });
 

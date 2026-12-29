@@ -10,6 +10,9 @@
  *   process runs, then `DELETE`s the session. A tab dockview closes by itself (Close all, Close others …)
  *   gets the same question afterwards (dockview has no veto): *Keep running* puts the tab back. A tab
  *   that comes back at once (Reset layout rebuilds the grid, a drag between groups) is not asked about.
+ * - *(chat first)* **Detached**: `detachTerminal(id)` takes the tab away and leaves the session running — nothing is
+ *   asked, the sync does not add it back. `showTerminal(id)`, Ctrl+` and the full editor (`attachTerminals`) bring it
+ *   back. Outside the full editor a session gets a tab only when somebody shows it.
  * - **Keys**: `toggleTerminal()` (Ctrl+`): in a terminal → back to the last other panel; else focus the
  *   last terminal, or open one. `newTerminal()` (Ctrl+Shift+`).
  * - The `openTerminal` UI event: `{id}` shows that session, `{agent}` launches the agent CLI
@@ -33,6 +36,7 @@ import { onDefaultLayoutBuilt, terminalPlaceholderOptions, terminalPanelOptions,
 import { onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { notify, showDialog } from '../state/ui';
+import { arrangementOf, useView } from '../state/view';
 import { getDockApi, workbench } from '../state/workbench';
 import { readTerminalToken } from './token';
 
@@ -125,6 +129,8 @@ export function setTerminalDepsForTests(d: Partial<TerminalDeps>): void {
 const closing = new Set<string>();
 /** Sessions whose tab dockview closed while we ask whether to keep them: not re-added meanwhile. */
 const asking = new Set<string>();
+/** Running sessions without a tab (see `detachTerminal`), the one detached last at the end. */
+const detached = new Set<string>();
 /** Last TerminalInfo seen per session (an ended tab keeps its shell / agent for Restart). */
 const known = new Map<string, TerminalInfo>();
 /** The server pid of the last synced state (null before the first state). */
@@ -243,8 +249,44 @@ function titleOf(info: TerminalInfo): string {
   return displayTitle(info);
 }
 
+/** Take the tab of a session away and leave the session running (module header, *Detached*). */
+export function detachTerminal(id: string): void {
+  detached.delete(id);
+  detached.add(id);
+  dock()?.getPanel(terminalPanelId(id))?.api.close();
+}
+
+/** Mark every terminal tab of `api` as detached: the dock is about to be rebuilt without them. */
+export function detachTerminals(api: DockviewApi): void {
+  for (const panel of terminalPanels(api)) detached.add(parseTerminalPanelId(panel.id)!);
+}
+
+/**
+ * The terminals on screen, for a dock that is rebuilt as it is: call the answer afterwards, and they have their tabs
+ * again, and the one that had the keyboard has it too.
+ */
+export function keepTerminals(api: DockviewApi): () => void {
+  const ids = terminalPanels(api).map((p) => parseTerminalPanelId(p.id)!);
+  const typing = focusedTerminal();
+  return () => {
+    for (const id of ids) {
+      const info = sessions()?.find((t) => t.id === id);
+      if (info) addTab(api, info);
+    }
+    // for the view that mounts next: the one of the old tab still listens
+    if (typing !== null) pendingFocus.set(typing, performance.now());
+  };
+}
+
+/** Every session has its tab again (the full editor). */
+export function attachTerminals(api: DockviewApi): void {
+  detached.clear();
+  syncTerminalTabs(api, useStore.getState().server);
+}
+
 /** Add the tab of a session (no focus change unless `activate`). */
 function addTab(api: DockviewApi, info: TerminalInfo, opts: { activate?: boolean; nextTo?: string } = {}): IDockviewPanel {
+  detached.delete(info.id);
   const existing = api.getPanel(terminalPanelId(info.id));
   if (existing) {
     if (opts.activate) existing.api.setActive();
@@ -309,11 +351,18 @@ export function syncTerminalTabs(api: DockviewApi, server: ServerState | null): 
   if (endedChanged) useTerminalUi.setState({ ended });
 
   // Sessions without a tab
+  const showAll = arrangementOf(useView.getState()) === 'full';
   for (const info of list) {
-    if (closing.has(info.id) || asking.has(info.id)) continue;
+    if (closing.has(info.id) || asking.has(info.id) || detached.has(info.id)) continue;
     const panel = api.getPanel(terminalPanelId(info.id));
-    if (!panel) addTab(api, info);
+    if (!panel && !showAll) detached.add(info.id);
+    else if (!panel) addTab(api, info);
     else if (panel.title !== titleOf(info)) panel.api.setTitle(titleOf(info));
+  }
+  for (const id of [...detached]) {
+    if (ids.has(id)) continue;
+    detached.delete(id);
+    known.delete(id);
   }
   // Forget closes the server has completed.
   for (const id of [...closing]) {
@@ -448,6 +497,12 @@ export async function toggleTerminal(): Promise<void> {
     showTerminal(parseTerminalPanelId(target.id)!);
     return;
   }
+  const hidden = [...detached].filter((id) => sessions()?.some((t) => t.id === id));
+  if (hidden.length > 0) {
+    const last = useTerminalUi.getState().lastFocused;
+    showTerminal(last !== null && hidden.includes(last) ? last : hidden[hidden.length - 1]);
+    return;
+  }
   if (!terminalAvailability().available) {
     showPlaceholder(api);
     return;
@@ -548,9 +603,9 @@ export async function restartTerminal(id: string): Promise<TerminalInfo | null> 
 /** dockview removed a terminal tab on its own (Close all …): ask afterwards (module header). */
 function onPanelRemoved(api: DockviewApi, panelId: string): void {
   const id = parseTerminalPanelId(panelId);
-  if (!id || closing.has(id)) return;
+  if (!id || closing.has(id) || detached.has(id)) return;
   queueMicrotask(() => {
-    if (api.getPanel(panelId) || closing.has(id)) return; // back already (layout rebuilt, moved)
+    if (api.getPanel(panelId) || closing.has(id) || detached.has(id)) return; // back already (layout rebuilt, moved)
     const info = sessions()?.find((t) => t.id === id);
     if (!info) {
       forgetEnded(id);
@@ -592,6 +647,7 @@ export function installTerminals(api: DockviewApi): () => void {
   ];
   const offLayout = onDefaultLayoutBuilt((a) => {
     if (a !== api) return;
+    detached.clear();
     for (const info of sessions() ?? []) if (!closing.has(info.id) && !asking.has(info.id)) addTab(a, info);
   });
   // Ctrl+W never reaches a page (the browser closes the tab), and shells use it to delete a word: while a
@@ -623,6 +679,7 @@ export function installTerminals(api: DockviewApi): () => void {
 export function resetTerminalsForTests(): void {
   closing.clear();
   asking.clear();
+  detached.clear();
   known.clear();
   viewSizes.clear();
   focusListeners.clear();

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { connect, type Diagnostic, type GraphDoc } from '../../../shared';
 import { registerCommand } from '../../commands/registry';
 import { useStore } from '../../state/store';
+import { useUi } from '../../state/ui';
 import { workbench } from '../../state/workbench';
 import { makeCompile, makeGraph, makeNode, makeServerState } from '../../test/fixtures';
 import { Inspector } from '../Inspector';
@@ -124,7 +125,7 @@ describe('compile this graph', () => {
     await waitFor(() => expect(openDialogs()).toHaveLength(1));
     answerDialog('Overwrite');
     await waitFor(() => expect(compile).toHaveBeenCalledWith('main'));
-    expect(toasts()).toHaveLength(0);
+    expect(useUi.getState().toasts).toHaveLength(0);
   });
 
   it('reports a failing compile with its hint', async () => {

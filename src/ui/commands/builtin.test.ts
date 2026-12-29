@@ -1,5 +1,6 @@
-import { useStore } from '../state/store';
+import { SaveConflictError, useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
+import { resetViewForTests, useView } from '../state/view';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
 import { compileGraph, confirmOverwrite, normalizeEntityInput, registerBuiltinCommands, sendToAgent, suggestName } from './builtin';
@@ -83,6 +84,26 @@ describe('builtin commands', () => {
     expect(useTerminalUi.getState().screenReader).toBe(false);
   });
 
+  it('View → Simple view: a checkable item before Reset layout, on while the project shows the simple view (no key)', async () => {
+    const view = MENUS.find((m) => m.id === 'view')!.items;
+    expect(view.indexOf('view.simple')).toBe(view.indexOf('view.resetLayout') - 1);
+    const cmd = getCommand('view.simple')!;
+    expect(cmd).toMatchObject({ title: 'Simple view', category: 'View' });
+    expect(cmd.keys).toBeUndefined();
+    resetViewForTests();
+    expect(isCommandEnabled(cmd)).toBe(false); // not before the project's view is decided
+    useView.setState({ view: 'full' });
+    expect(MENU_CHECKS['view.simple'].checked()).toBe(false);
+    expect(cmd.description).toMatch(/^Off/);
+    await runCommand('view.simple');
+    expect(useView.getState().view).toBe('simple');
+    expect(MENU_CHECKS['view.simple'].checked()).toBe(true);
+    expect(getCommand('view.simple')!.description).toMatch(/^On/);
+    await runCommand('view.simple');
+    expect(useView.getState().view).toBe('full');
+    resetViewForTests();
+  });
+
   it('View → Auto-collapse bottom panel: a checkable item after Reset layout that toggles the setting (no key)', async () => {
     const view = MENUS.find((m) => m.id === 'view')!.items;
     expect(view.indexOf('view.autoCollapseBottom')).toBe(view.indexOf('view.resetLayout') + 1);
@@ -142,7 +163,8 @@ describe('builtin commands', () => {
     await answerNextDialog('Overwrite');
     await p;
     expect(save).toHaveBeenCalledTimes(1);
-    useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, doc: s.graphs.main.base, dirty: false } } }));
+    // (Overwrite settled that conflict; the file changed once more)
+    useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, doc: s.graphs.main.base, dirty: false, conflict: true } } }));
     p = runCommand('run.compile');
     await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.title).toBe('Overwrite changes on disk?'));
     await answerNextDialog('Cancel');
@@ -190,6 +212,59 @@ describe('builtin commands', () => {
       await answerNextDialog('Overwrite');
       await p;
       expect(save).toHaveBeenCalledTimes(1);
+    });
+
+    it('Overwrite counts for the version it named: changed again while the question is open, it asks again', async () => {
+      const save = vi.fn(async () => ({ commit: 'c', message: 'Save', written: [], deleted: [] }));
+      withConflict();
+      useStore.setState((s) => ({ save, graphs: { ...s.graphs, main: { ...s.graphs.main, baseText: 'theirs 1' } } }));
+      const p = runCommand('file.save');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs).toHaveLength(1));
+      const first = useUi.getState().localDialogs[0].id;
+      useStore.setState((s) => ({ graphs: { ...s.graphs, main: { ...s.graphs.main, baseText: 'theirs 2' } } }));
+      await answerNextDialog('Overwrite');
+      await vi.waitFor(() => expect(useUi.getState().localDialogs[0]?.id).not.toBe(first));
+      expect(save).not.toHaveBeenCalled();
+      await answerNextDialog('Overwrite');
+      await p;
+      expect(save).toHaveBeenCalledTimes(1);
+    });
+
+    it('names deletes and project settings too; Cancel shows their notifications again', async () => {
+      useStore.setState({
+        graphs: {},
+        nodeTypes: {},
+        pendingDeletes: { graphs: ['voice'], nodes: [] },
+        deletedDocs: { graphs: { voice: { base: makeGraph(), baseText: 'theirs', diagnostics: [], conflict: true } }, nodes: {} },
+        hlg: makeHlg({ name: 'mine' }),
+        hlgBase: makeHlg(),
+        hlgDirty: true,
+        hlgConflict: true,
+      });
+      const p = confirmOverwrite();
+      await vi.waitFor(() => expect(useUi.getState().localDialogs).toHaveLength(1));
+      const { markdown } = useUi.getState().localDialogs[0];
+      expect(markdown).toContain('- graph `voice` (you deleted or renamed it)\n- project settings\n');
+      expect(markdown).toContain('**Reload** or **Keep it**');
+      await answerNextDialog('Cancel');
+      expect(await p).toBe(false);
+      expect(useUi.getState().toasts.map((t) => t.actions?.map((a) => a.label))).toEqual([
+        ['Delete anyway', 'Keep it'],
+        ['Reload', 'Keep mine'],
+      ]);
+    });
+
+    it('a conflict found while saving is an error toast; nothing is called saved', async () => {
+      useStore.setState({
+        graphs: {},
+        nodeTypes: {},
+        save: async () => {
+          throw new SaveConflictError([{ kind: 'graph', name: 'main', deletedHere: false, version: 'x' }]);
+        },
+      });
+      expect(await runCommand('file.save')).toBe(false);
+      expect(useUi.getState().toasts).toHaveLength(1);
+      expect(useUi.getState().toasts[0]).toMatchObject({ level: 'error', message: expect.stringMatching(/graph "main"\nNothing was saved/) });
     });
 
     it('compile asks too (it saves first)', async () => {

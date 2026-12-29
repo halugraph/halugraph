@@ -4,9 +4,10 @@
  * another node.
  */
 import { useMemo, useRef } from 'react';
-import { SPECIAL_TYPES, type Diagnostic, type GraphNode, type NodeTypeDef } from '../../../../shared';
+import { isBuiltInType, type Diagnostic, type GraphNode, type NodeTypeDef } from '../../../../shared';
 import { customFlagsKey } from '../../../state/customPorts';
 import { deepEqual } from '../../../state/equal';
+import { graphIsMap, mapLinkExists, typeDefIn } from '../../../state/mapRules';
 import { useStore } from '../../../state/store';
 import { subgraphStatus, type SubgraphStatus } from '../actions';
 import { connectedHandlesKey, nodeIndex } from '../convert';
@@ -37,14 +38,25 @@ export function useGraphNode(graph: string, id: string): GraphNode | undefined {
   });
 }
 
-/** The node type definition (undefined for unknown types). */
-export function useNodeTypeDef(type: string): NodeTypeDef | undefined {
-  return useStore((s) => (Object.prototype.hasOwnProperty.call(s.nodeTypes, type) ? s.nodeTypes[type].doc : undefined));
+/** The definition of a node type in `graph` (undefined for unknown types). */
+export function useNodeTypeDef(graph: string, type: string): NodeTypeDef | undefined {
+  return useStore((s) => typeDefIn(s, s.graphs[graph]?.doc, type));
 }
 
-/** True when the type exists in the project (special types always do). */
-export function useTypeKnown(type: string): boolean {
-  return useStore((s) => Object.prototype.hasOwnProperty.call(s.nodeTypes, type) || (SPECIAL_TYPES as readonly string[]).includes(type));
+/** *(maps)* True when the graph is a map. */
+export function useIsMap(graph: string): boolean {
+  return useStore((s) => graphIsMap(s, graph));
+}
+
+/** *(maps)* The links of `became` that lead nowhere. */
+export function useMissingLinks(links: readonly string[]): ReadonlySet<string> {
+  const key = useStore((s) => links.map((l) => (mapLinkExists(s, l) ? '1' : '0')).join(''));
+  return useMemo(() => new Set(links.filter((_, i) => key[i] === '0')), [links, key]);
+}
+
+/** True when the type exists in the project (built-in types always do, spec §3.2). */
+export function useTypeKnown(graph: string, type: string): boolean {
+  return useStore((s) => Object.prototype.hasOwnProperty.call(s.nodeTypes, type) || isBuiltInType(s.graphs[graph]?.doc, type));
 }
 
 /** Problems of the node (validation ∪ agent/server diagnostics). */

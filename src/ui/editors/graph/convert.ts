@@ -16,6 +16,7 @@ import {
   OUTPUT_TYPE,
   SUBGRAPH_TYPE,
   getEdges,
+  isMapNode,
   type Edge,
   type GraphDoc,
   type GraphNode,
@@ -24,7 +25,7 @@ import {
 import { handleId } from './handles';
 
 /** xyflow node type (component) per special kind. */
-export type HlgNodeKind = 'hlg' | 'hlgOutput' | 'hlgSubgraph' | 'hlgComment' | 'hlgGraphInput' | 'hlgGraphOutput' | 'hlgFreeform';
+export type HlgNodeKind = 'hlg' | 'hlgOutput' | 'hlgSubgraph' | 'hlgComment' | 'hlgGraphInput' | 'hlgGraphOutput' | 'hlgFreeform' | 'hlgIdea';
 
 /** Node data: just enough for the component to find its GraphNode in the store. */
 export type HlgNodeData = { graph: string; nodeId: string };
@@ -52,8 +53,9 @@ const KINDS: Record<string, HlgNodeKind> = {
   [FREEFORM_TYPE]: 'hlgFreeform',
 };
 
-/** The xyflow node type of a GraphNode type. */
-export function nodeKind(type: string): HlgNodeKind {
+/** The xyflow node type of a GraphNode type in `graph` (`idea` is special in a map only). */
+export function nodeKind(type: string, graph?: Pick<GraphDoc, 'kind'>): HlgNodeKind {
+  if (isMapNode(graph, { type })) return 'hlgIdea';
   return Object.prototype.hasOwnProperty.call(KINDS, type) ? KINDS[type] : 'hlg';
 }
 
@@ -67,6 +69,7 @@ export interface NodeConvertOptions {
 interface NodeCacheEntry {
   src: GraphNode;
   graph: string;
+  kind: HlgNodeKind;
   selected: boolean;
   measured: Size | undefined;
   out: HlgFlowNode;
@@ -81,8 +84,7 @@ function commentSize(node: GraphNode): Size {
   };
 }
 
-function buildNode(node: GraphNode, graph: string, selected: boolean, measured: Size | undefined, data: HlgNodeData): HlgFlowNode {
-  const kind = nodeKind(node.type);
+function buildNode(node: GraphNode, kind: HlgNodeKind, selected: boolean, measured: Size | undefined, data: HlgNodeData): HlgFlowNode {
   const p = node.position;
   const out: HlgFlowNode = {
     id: node.id,
@@ -117,15 +119,16 @@ export function createNodeConverter(): (doc: GraphDoc, opts: NodeConvertOptions)
       if (next.has(node.id)) continue;
       const selected = opts.selected.has(node.id);
       const measured = opts.measured.get(node.id);
+      const kind = nodeKind(node.type, doc);
       const prev = cache.get(node.id);
       let entry: NodeCacheEntry;
-      if (prev && prev.src === node && prev.graph === opts.graph && prev.selected === selected && sameSize(prev.measured, measured)) {
+      if (prev && prev.src === node && prev.graph === opts.graph && prev.kind === kind && prev.selected === selected && sameSize(prev.measured, measured)) {
         entry = prev;
       } else {
         // keep `data` while it means the same node: the node components are memoized on it, so a drag
         // frame or a selection change re-renders xyflow's wrapper only, not the node body
         const data = prev && prev.graph === opts.graph ? prev.out.data : { graph: opts.graph, nodeId: node.id };
-        entry = { src: node, graph: opts.graph, selected, measured, out: buildNode(node, opts.graph, selected, measured, data) };
+        entry = { src: node, graph: opts.graph, kind, selected, measured, out: buildNode(node, kind, selected, measured, data) };
       }
       next.set(node.id, entry);
       out.push(entry.out);

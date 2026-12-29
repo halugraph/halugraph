@@ -5,20 +5,29 @@
  * last known disk version (`base`), per-graph undo/redo with coalescing, pending deletes, the live
  * ServerState pushed over the WebSocket, validation of the in-memory docs and git history.
  *
+ * Every save says which version of each file it is based on (`baseText`). When the server refuses it because a file
+ * changed meanwhile, the store fetches the new version, merges it into the unsaved edits (`mergeGraph`) and saves again;
+ * what it cannot merge becomes a conflict, and nothing in conflict is ever sent (spec §7.2).
+ *
  * `createAppStore(deps)` builds an isolated store (tests); `useStore` is the app's instance.
  */
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
-import type { AgentMessageRequest, AllResponse, SaveRequest, SaveResponse, WsMessage } from '../../shared/api';
+import type { AgentMessageRequest, AllResponse, SaveBase, SaveRequest, SaveResponse, WsMessage } from '../../shared/api';
 import {
+  coerceHlgFile,
   emptyGraph,
   emptyNodeType,
   isValidEntityName,
+  mergeGraph,
   nonPortableNameProblem,
   renameGraphReferences,
   renameTypeReferences,
+  serializeGraphYaml,
+  serializeNodeTypeYaml,
   unusedAssets,
   validateProject,
 } from '../../shared';
+import type { MergeVersion } from '../../shared/graphMerge';
 import type {
   AssetInfo,
   CommitInfo,
@@ -40,7 +49,7 @@ import { emitUiEvent } from './events';
 import { caseCollision } from './names';
 import { isAllResponse } from './guards';
 import { recordEdit, redoStep, undoStep, type EditOptions } from './history';
-import { notify as defaultNotify, type NotifyOptions } from './ui';
+import { notify as defaultNotify, useUi, type NotifyOptions } from './ui';
 
 // ---------------------------------------------------------------------------
 // Types (spec §7.2)
@@ -51,6 +60,8 @@ export interface DocState<T> {
   doc: T;
   /** Last known disk version (what `dirty` compares against). */
   base: T;
+  /** The file's text of that version, sent as the base of a save (undefined: unknown, the save is not checked). */
+  baseText?: string;
   dirty: boolean;
   /** YAML parse diagnostics of the disk version (cleared once the doc is saved by the UI). */
   diagnostics: Diagnostic[];
@@ -82,10 +93,40 @@ export interface Selection {
 
 export type DocKind = 'graph' | 'node';
 
+/** The file behind a pending delete, as last seen on disk. */
+export interface DeletedDoc<T> {
+  base: T;
+  baseText?: string;
+  file?: string;
+  diagnostics: Diagnostic[];
+  /** The file changed on disk after it was deleted here. */
+  conflict: boolean;
+}
+
+/** Something a save would overwrite although it changed on disk. `version`: the disk version the user is asked about. */
+export type Conflict =
+  | { kind: DocKind; name: string; deletedHere: boolean; version: string | null | undefined }
+  | { kind: 'hlg'; name: ''; deletedHere: false; version: HlgFile | null };
+
+/** `store.save()` was called, or got, into a conflict: nothing was saved (spec §7.2). */
+export class SaveConflictError extends Error {
+  readonly hint = 'Nothing was saved. Choose which version to keep, then save again.';
+
+  constructor(readonly conflicts: readonly Conflict[]) {
+    super(`Changed on disk while you had unsaved edits: ${conflicts.map(conflictLabel).join(', ')}`);
+    this.name = 'SaveConflictError';
+  }
+}
+
+/** The toast after a merge (spec §7.2). */
+export const MERGED_TEXT = "Merged the agent's change into your edits";
+/** How often a save the server refused as stale is sent again before the user is asked. */
+export const STALE_RETRIES = 3;
+
 /** A document as read from disk, discriminated by kind. */
 type DiskDoc =
-  | { kind: 'graph'; doc: GraphDoc; diagnostics: Diagnostic[]; file?: string }
-  | { kind: 'node'; doc: NodeTypeDef; diagnostics: Diagnostic[]; file?: string };
+  | { kind: 'graph'; doc: GraphDoc; text?: string; diagnostics: Diagnostic[]; file?: string }
+  | { kind: 'node'; doc: NodeTypeDef; text?: string; diagnostics: Diagnostic[]; file?: string };
 
 export interface Store {
   ready: boolean;
@@ -96,9 +137,13 @@ export interface Store {
   hlgDirty: boolean;
   /** .hlg as last loaded/saved (what hlgDirty compares against). */
   hlgBase: HlgFile | null;
+  /** The same project setting changed here and on disk; a save waits for `resolveHlgConflict`. */
+  hlgConflict: boolean;
   graphs: Record<string, GraphState>;
   nodeTypes: Record<string, DocState<NodeTypeDef>>;
   pendingDeletes: { graphs: string[]; nodes: string[] };
+  /** What is known of the files behind `pendingDeletes`, by name. An entry without a pending delete means nothing. */
+  deletedDocs: { graphs: Record<string, DeletedDoc<GraphDoc>>; nodes: Record<string, DeletedDoc<NodeTypeDef>> };
   selection: Selection;
   /**
    * Graph of the focused graph editor. Its tab stays when the graph's file is deleted or renamed outside
@@ -130,6 +175,11 @@ export interface Store {
   createGraph(name: string, doc?: GraphDoc): boolean;
   deleteGraph(name: string): void;
   renameGraph(from: string, to: string): boolean;
+  /**
+   * Change a graph to `next`, which was written from an older version of it, `base` (text of the Source view): what
+   * changed meanwhile is merged in, one undo step. False, with nothing changed: the two do not fit.
+   */
+  mergeGraphEdit(name: string, base: GraphDoc, next: GraphDoc): boolean;
   // node types
   updateNodeType(name: string, fn: (d: NodeTypeDef) => NodeTypeDef): void;
   createNodeType(name: string, def?: NodeTypeDef): boolean;
@@ -164,6 +214,10 @@ export interface Store {
   flushPendingEdits(): void;
   // persistence & agent
   isDirty(): boolean;
+  /**
+   * Save everything unsaved in one commit. Throws SaveConflictError, with nothing saved, when a doc to be saved is in
+   * conflict, or gets there because its file changed meanwhile and cannot be merged.
+   */
   save(message?: string): Promise<SaveResponse>;
   compile(graph?: string): Promise<CompileRecord>;
   cancelCompile(id: string): Promise<void>;
@@ -181,6 +235,14 @@ export interface Store {
   reloadFromDisk(kind: DocKind, name: string): Promise<void>;
   /** Resolve a disk conflict: 'reload' takes the disk version, 'keep' keeps the local edits. */
   resolveConflict(kind: DocKind, name: string, choice: 'reload' | 'keep'): Promise<void>;
+  /** A file deleted here changed on disk: 'delete' it anyway, or 'keep' the disk version (the delete is dropped). */
+  resolveDeleteConflict(kind: DocKind, name: string, choice: 'delete' | 'keep'): Promise<void>;
+  /** The same project setting changed here and on disk. */
+  resolveHlgConflict(choice: 'reload' | 'keep'): void;
+  /** The user wants their version over these: clears each conflict that is still about the version they were shown. */
+  overwrite(shown: readonly Conflict[]): void;
+  /** Ask again about every conflict, except those `hasBanner` says the user sees in an open editor. These toasts stay until settled. */
+  remindConflicts(hasBanner?: (c: Conflict) => boolean): void;
   refreshHistory(): Promise<void>;
   // selection / navigation
   setSelection(sel: Partial<Selection>): void;
@@ -209,6 +271,8 @@ export interface StoreDeps {
    */
   connectWs: (opts: { onReconnect?: () => void; sessionCheck?: (code: number | null, opened: boolean) => boolean | Promise<boolean> }) => WsConnection | null;
   notify: (message: string, level?: 'info' | 'success' | 'warning' | 'error', opts?: NotifyOptions) => string;
+  /** Take a toast away. */
+  dismiss: (id: string) => void;
   validate: (ctx: ProjectContext) => Diagnostic[];
   now: () => number;
   /** Validation debounce in ms (≤150). */
@@ -310,14 +374,77 @@ function kindLabel(kind: DocKind): string {
   return kind === 'graph' ? 'Graph' : 'Node type';
 }
 
+function conflictLabel(c: Conflict): string {
+  if (c.kind === 'hlg') return 'project settings';
+  return `${kindLabel(c.kind).toLowerCase()} "${c.name}"${c.deletedHere ? ' (deleted here)' : ''}`;
+}
+
+/** Everything the next save would write or delete although it changed on disk (spec §7.2). */
+export function conflictsOf(s: Pick<Store, 'graphs' | 'nodeTypes' | 'pendingDeletes' | 'deletedDocs' | 'hlgBase' | 'hlgConflict'>): Conflict[] {
+  const edited = (kind: DocKind, docs: Record<string, DocState<unknown>>): Conflict[] =>
+    Object.values(docs)
+      .filter((d) => d.conflict && d.dirty)
+      .map((d) => ({ kind, name: d.name, deletedHere: false, version: d.onDisk ? d.baseText : null }));
+  const deleted = (kind: DocKind, names: readonly string[], docs: Record<string, DeletedDoc<unknown>>): Conflict[] =>
+    names.filter((n) => getDeleted(docs, n)?.conflict).map((name) => ({ kind, name, deletedHere: true, version: docs[name].baseText }));
+  return [
+    ...edited('graph', s.graphs),
+    ...edited('node', s.nodeTypes),
+    ...deleted('graph', s.pendingDeletes.graphs, s.deletedDocs.graphs),
+    ...deleted('node', s.pendingDeletes.nodes, s.deletedDocs.nodes),
+    ...(s.hlgConflict ? [{ kind: 'hlg', name: '', deletedHere: false, version: s.hlgBase } as const] : []),
+  ];
+}
+
+function getDeleted<T>(docs: Record<string, DeletedDoc<T>>, name: string): DeletedDoc<T> | undefined {
+  return Object.hasOwn(docs, name) ? docs[name] : undefined;
+}
+
+function hasErrors(diagnostics: readonly Diagnostic[]): boolean {
+  return diagnostics.some((d) => d.severity === 'error');
+}
+
+/** What the server writes for this doc (it gets it as JSON). */
+function savedText(kind: DocKind, doc: GraphDoc | NodeTypeDef): string {
+  const sent: unknown = JSON.parse(JSON.stringify(doc));
+  return kind === 'graph' ? serializeGraphYaml(sent as GraphDoc) : serializeNodeTypeYaml(sent as NodeTypeDef);
+}
+
+type HlgFields = Record<string, unknown>;
+
+/** The fields of `.hlg` that differ. */
+function changedHlgFields(a: HlgFile, b: HlgFile): string[] {
+  const [x, y] = [a, b] as unknown as [HlgFields, HlgFields];
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => !deepEqual(x[k], y[k]));
+}
+
+function staleFiles(e: unknown): { graphs: string[]; nodes: string[]; hlg: boolean } | null {
+  if (!(e instanceof ApiRequestError) || e.status !== 409 || e.code !== 'stale') return null;
+  const names = (v: unknown) => (Array.isArray(v) ? v.filter((n): n is string => typeof n === 'string') : []);
+  const { graphs, nodes, hlg } = e.body.stale ?? {};
+  return { graphs: names(graphs), nodes: names(nodes), hlg: names(hlg).length > 0 };
+}
+
+const docKey = (kind: FileChange['kind'], name: string): string => `${kind}\u0000${name}`;
+
+/** The in-memory project for the validator. */
+function contextOf(s: Pick<Store, 'graphs' | 'nodeTypes' | 'hlg' | 'assets'>): ProjectContext {
+  return {
+    graphs: Object.fromEntries(Object.entries(s.graphs).map(([n, g]) => [n, g.doc])),
+    nodeTypes: Object.fromEntries(Object.entries(s.nodeTypes).map(([n, d]) => [n, d.doc])),
+    ...(s.hlg ? { main: s.hlg.main } : {}),
+    ...(s.assets ? { assets: s.assets } : {}),
+  };
+}
+
 function docsFromAll(all: AllResponse) {
   const graphs: Record<string, GraphState> = {};
   for (const [name, g] of Object.entries(all.graphs)) {
-    graphs[name] = newGraphState(name, g.graph, true, { diagnostics: g.diagnostics ?? [], file: g.file });
+    graphs[name] = newGraphState(name, g.graph, true, { baseText: g.text, diagnostics: g.diagnostics ?? [], file: g.file });
   }
   const nodeTypes: Record<string, DocState<NodeTypeDef>> = {};
   for (const [name, n] of Object.entries(all.nodes)) {
-    nodeTypes[name] = newDocState(name, n.nodeType, true, { diagnostics: n.diagnostics ?? [], file: n.file });
+    nodeTypes[name] = newDocState(name, n.nodeType, true, { baseText: n.text, diagnostics: n.diagnostics ?? [], file: n.file });
   }
   return { graphs, nodeTypes };
 }
@@ -331,6 +458,7 @@ export function defaultStoreDeps(): StoreDeps {
     api: defaultApi,
     connectWs: (opts) => defaultConnectWs(opts),
     notify: defaultNotify,
+    dismiss: (id) => useUi.getState().dismissToast(id),
     validate: validateProject,
     now: () => Date.now(),
     validationDelay: 100,
@@ -378,6 +506,18 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
    * (`agentCompileRequested`) at most once, and never for what the page's first server state held.
    */
   const knownCompileIds = new Set<string>();
+  /** Docs (and `.hlg`) of the save in flight, by docKey: their file events wait in `heldChanges` until it ended. */
+  let inFlight: ReadonlySet<string> = new Set();
+  const heldChanges = new Map<string, FileChange>();
+  /**
+   * Graphs and node types renamed here and not saved yet: the name in the files → the name now. The agent, who knows
+   * only the files, still writes the old one (`followRenames`).
+   */
+  const renames: Record<DocKind, Map<string, string>> = { graph: new Map(), node: new Map() };
+  /** The toast on screen that asks about a conflict, by docKey. */
+  const askedIn = new Map<string, string>();
+  /** Saves that succeeded: what was read from disk before one may be older than it. */
+  let saveCount = 0;
   /** The next `state` message is the first of a reconnected socket (a resync). */
   let reconnectState = false;
 
@@ -386,6 +526,37 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
 
     const collection = (kind: DocKind) => (kind === 'graph' ? get().graphs : get().nodeTypes);
     const pendingList = (kind: DocKind) => (kind === 'graph' ? get().pendingDeletes.graphs : get().pendingDeletes.nodes);
+
+    const HLG_KEY = docKey('project', '');
+
+    /** The file behind a pending delete, as last seen (undefined when nothing is known). */
+    const deletedDoc = (kind: DocKind, name: string): DeletedDoc<GraphDoc | NodeTypeDef> | undefined =>
+      kind === 'graph' ? getDeleted(get().deletedDocs.graphs, name) : getDeleted(get().deletedDocs.nodes, name);
+
+    /** (The casts below: callers pass values of the same kind, as in patchDoc.) */
+    const withDeleted = (s: Store, kind: DocKind, name: string, doc: DeletedDoc<GraphDoc | NodeTypeDef>): Store['deletedDocs'] =>
+      kind === 'graph'
+        ? { ...s.deletedDocs, graphs: { ...s.deletedDocs.graphs, [name]: doc as DeletedDoc<GraphDoc> } }
+        : { ...s.deletedDocs, nodes: { ...s.deletedDocs.nodes, [name]: doc as DeletedDoc<NodeTypeDef> } };
+
+    const asDeleted = (d: DocState<GraphDoc | NodeTypeDef>): DeletedDoc<GraphDoc | NodeTypeDef> => ({
+      base: d.base,
+      diagnostics: d.diagnostics,
+      conflict: d.conflict,
+      ...(d.baseText !== undefined ? { baseText: d.baseText } : {}),
+      ...(d.file !== undefined ? { file: d.file } : {}),
+    });
+
+    /**
+     * A doc that takes `name` (created, renamed, brought back by redo). While the delete of that name is pending its
+     * file is still there: the doc replaces that version. Otherwise there is no file.
+     */
+    const takingName = <S extends DocState<GraphDoc> | DocState<NodeTypeDef>>(kind: DocKind, name: string, state: S): S => {
+      const file = pendingList(kind).includes(name) ? deletedDoc(kind, name) : undefined;
+      if (!file) return { ...state, name, onDisk: false, dirty: true, conflict: false, file: undefined, baseText: undefined, diagnostics: [] };
+      const rewrite = hasErrors(file.diagnostics);
+      return { ...state, name, onDisk: true, rewrite, file: undefined, baseText: undefined, ...file, dirty: isDocDirty<unknown>(state.doc, file.base, true, rewrite) };
+    };
 
     const setPending = (kind: DocKind, names: string[]) =>
       set((s) => ({ pendingDeletes: kind === 'graph' ? { ...s.pendingDeletes, graphs: names } : { ...s.pendingDeletes, nodes: names } }));
@@ -417,6 +588,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           kind === 'graph' ? { graphs: withoutKey(s.graphs, name) } : { nodeTypes: withoutKey(s.nodeTypes, name) };
         if (recordDelete && entry.onDisk) {
           const list = kind === 'graph' ? s.pendingDeletes.graphs : s.pendingDeletes.nodes;
+          next.deletedDocs = withDeleted(s, kind, name, asDeleted(entry));
           if (!list.includes(name)) {
             next.pendingDeletes =
               kind === 'graph' ? { ...s.pendingDeletes, graphs: [...list, name] } : { ...s.pendingDeletes, nodes: [...list, name] };
@@ -469,7 +641,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       if (!step) return;
       const link = extractLinks.get(step.doc);
       if (link?.stash && !get().graphs[link.child]) {
-        const restored = link.stash;
+        const restored = takingName('graph', link.child, link.stash);
         set((s) => ({
           graphs: { ...s.graphs, [restored.name]: restored },
           pendingDeletes: { ...s.pendingDeletes, graphs: s.pendingDeletes.graphs.filter((n) => n !== restored.name) },
@@ -479,54 +651,154 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       patchGraph(name, { ...step.state, doc: step.doc, dirty: isDocDirty(step.doc, g.base, g.onDisk, g.rewrite) });
     };
 
-    const conflictToast = (kind: DocKind, name: string, deleted: boolean) => {
-      // Toast buttons are fire-and-forget: report failures (e.g. server unreachable) as a toast.
-      const resolve = (choice: 'reload' | 'keep') => () => {
-        get()
-          .resolveConflict(kind, name, choice)
-          .catch((e: unknown) => deps.notify(`Could not reload ${kindLabel(kind).toLowerCase()} "${name}": ${errorMessage(e)}`, 'error', { title: 'Reload failed' }));
-      };
-      deps.notify(
+    // Toast buttons are fire-and-forget: report failures (e.g. server unreachable) as a toast.
+    const reportReload = (kind: DocKind, name: string, done: Promise<void>) => {
+      done.catch((e: unknown) => deps.notify(`Could not reload ${kindLabel(kind).toLowerCase()} "${name}": ${errorMessage(e)}`, 'error', { title: 'Reload failed' }));
+    };
+
+    /** Clears one conflict; the toast's "mine" button passes what it asked about (see `overwrite`). */
+    const overwriteAsShown = (match: (c: Conflict) => boolean) => {
+      const shown = conflictsOf(get()).filter(match);
+      return () => get().overwrite(shown);
+    };
+
+    /** Ask about a conflict: the only toast about it, gone once it is settled. `persist`: it stays until then. */
+    const ask = (key: string, message: string, actions: NotifyOptions['actions'], persist = false) => {
+      const former = askedIn.get(key);
+      if (former !== undefined) deps.dismiss(former);
+      askedIn.set(key, deps.notify(message, 'warning', { title: 'External change', actions, ...(persist ? { persist } : {}) }));
+    };
+
+    const conflictToast = (kind: DocKind, name: string, deleted: boolean, persist = false) => {
+      ask(
+        docKey(kind, name),
         `${kindLabel(kind)} "${name}" ${deleted ? 'was deleted' : 'changed'} on disk while you have unsaved edits.`,
-        'warning',
-        {
-          title: 'External change',
-          actions: [
-            { label: deleted ? 'Discard mine' : 'Reload', run: resolve('reload') },
-            { label: 'Keep mine', run: resolve('keep') },
-          ],
-        },
+        [
+          { label: deleted ? 'Discard mine' : 'Reload', run: () => reportReload(kind, name, get().resolveConflict(kind, name, 'reload')) },
+          { label: 'Keep mine', run: overwriteAsShown((c) => c.kind === kind && c.name === name) },
+        ],
+        persist,
       );
     };
 
+    const deleteConflictToast = (kind: DocKind, name: string, persist = false) => {
+      ask(
+        docKey(kind, name),
+        `${kindLabel(kind)} "${name}" changed on disk after you deleted or renamed it.`,
+        [
+          { label: 'Delete anyway', run: overwriteAsShown((c) => c.kind === kind && c.name === name) },
+          { label: 'Keep it', run: () => reportReload(kind, name, get().resolveDeleteConflict(kind, name, 'keep')) },
+        ],
+        persist,
+      );
+    };
+
+    const hlgConflictToast = (persist = false) => {
+      ask(
+        HLG_KEY,
+        'The project settings (.hlg) changed on disk while you have unsaved edits of the same ones.',
+        [
+          { label: 'Reload', run: () => get().resolveHlgConflict('reload') },
+          { label: 'Keep mine', run: overwriteAsShown((c) => c.kind === 'hlg') },
+        ],
+        persist,
+      );
+    };
+
+    const mergedToast = (title: string) => void deps.notify(MERGED_TEXT, 'info', { title });
+
+    /** `doc` with the names its graphs and node types have here now. */
+    const followRenames = (doc: GraphDoc): GraphDoc => {
+      const steps = [
+        ...[...renames.graph].map(([from, to]) => ({ from, to, rewrite: renameGraphReferences })),
+        ...[...renames.node].map(([from, to]) => ({ from, to, rewrite: renameTypeReferences })),
+      ];
+      // over a name of its own each: two docs may have changed names with each other
+      const between = (i: number) => `renaming.${i}.halugraph`;
+      const parted = steps.reduce((g, { from, rewrite }, i) => rewrite(g, from, between(i)), doc);
+      return steps.reduce((g, { to, rewrite }, i) => rewrite(g, between(i), to), parted);
+    };
+
+    /** The project as its files are, as far as known, under the names of here. */
+    const filesContext = (): ProjectContext => {
+      const s = get();
+      const files = <T>(kind: DocKind, docs: Record<string, DocState<T>>, deleted: Record<string, DeletedDoc<T>>): [string, T][] => [
+        ...Object.values(docs).flatMap((d): [string, T][] => (d.onDisk ? [[renames[kind].get(d.name) ?? d.name, d.base]] : [])),
+        ...pendingList(kind).flatMap((name): [string, T][] => {
+          const d = getDeleted(deleted, name);
+          return d ? [[renames[kind].get(name) ?? name, d.base]] : [];
+        }),
+      ];
+      const main = s.hlgBase && (renames.graph.get(s.hlgBase.main) ?? s.hlgBase.main);
+      return {
+        graphs: Object.fromEntries(files('graph', s.graphs, s.deletedDocs.graphs).map(([name, doc]) => [name, followRenames(doc)])),
+        nodeTypes: Object.fromEntries(files('node', s.nodeTypes, s.deletedDocs.nodes)),
+        ...(main ? { main } : {}),
+        ...(s.assets ? { assets: s.assets } : {}),
+      };
+    };
+
+    /** `mergeGraph` within this project; `theirs` is judged within `around`. Null when the validator fails too. */
+    const mergeInProject = (name: string, base: GraphDoc, mine: GraphDoc, theirs: GraphDoc, around: () => ProjectContext): GraphDoc | null => {
+      const errorsOf = (g: GraphDoc, version: MergeVersion): string[] => {
+        const ctx = version === 'theirs' ? around() : contextOf(get());
+        return deps
+          .validate({ ...ctx, graphs: { ...ctx.graphs, [name]: g } })
+          .filter((d) => d.severity === 'error')
+          .map((d) => JSON.stringify([d.code, d.graph, d.node, d.port, d.message]));
+      };
+      try {
+        return mergeGraph(base, mine, theirs, errorsOf);
+      } catch (e) {
+        console.warn(`halugraph: could not merge graph "${name}"`, e);
+        return null;
+      }
+    };
+
+    /** The content of a graph file here. One with YAML errors stays as it is: a changed graph would be written without its broken part. */
+    const contentHere = (disk: { doc: GraphDoc; diagnostics: Diagnostic[] }): GraphDoc => (hasErrors(disk.diagnostics) ? disk.doc : followRenames(disk.doc));
+
     /** Replace doc + base with the disk version (graphs keep an undo step back to the old doc). */
     const takeDiskVersion = (name: string, disk: DiskDoc) => {
-      const meta = { dirty: false, rewrite: false, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...(disk.file !== undefined ? { file: disk.file } : {}) };
+      const meta = { dirty: false, rewrite: false, conflict: false, onDisk: true, baseText: disk.text, diagnostics: disk.diagnostics, ...(disk.file !== undefined ? { file: disk.file } : {}) };
       if (disk.kind === 'graph') {
-        applyGraphEdit(name, disk.doc);
-        patchGraph(name, { base: disk.doc, ...meta });
+        applyGraphEdit(name, contentHere(disk));
+        patchGraph(name, { base: disk.doc, ...meta, dirty: isDocDirty(get().graphs[name].doc, disk.doc, true) });
       } else {
         patchNodeType(name, { doc: disk.doc, base: disk.doc, ...meta });
       }
     };
 
     /**
-     * Reconcile one doc with its disk version (null = gone on disk). Clean docs follow the disk,
-     * dirty docs get `conflict` (unless the disk already equals the local version).
+     * Reconcile one doc with its disk version (null = gone on disk). Clean docs follow the disk. A graph with unsaved
+     * edits gets the change merged in, as one undo step (`quiet`: without the toast); when that is not possible, and
+     * for node types, it gets `conflict` (unless the disk already equals the local version).
      */
-    const applyDiskVersion = (kind: DocKind, name: string, disk: DiskDoc | null) => {
+    const applyDiskVersion = (kind: DocKind, name: string, disk: DiskDoc | null, quiet = false) => {
       const pending = pendingList(kind);
       if (pending.includes(name)) {
         // The user deleted it locally; the save will delete it on disk. Forget it once it is gone.
-        if (!disk) setPending(kind, pending.filter((n) => n !== name));
+        if (!disk) {
+          setPending(kind, pending.filter((n) => n !== name));
+          return;
+        }
+        const known = deletedDoc(kind, name);
+        if (known && known.baseText === disk.text) return;
+        const sameContent = known !== undefined && deepEqual(known.base, disk.doc) && !hasErrors(disk.diagnostics);
+        const { doc, text, file, diagnostics } = disk;
+        set((s) => ({ deletedDocs: withDeleted(s, kind, name, { base: doc, baseText: text, file, diagnostics, conflict: known?.conflict || !sameContent }) }));
+        if (!sameContent) deleteConflictToast(kind, name);
         return;
       }
       const cur = collection(kind)[name];
       if (!cur) {
         if (!disk) return;
-        const extra = { diagnostics: disk.diagnostics, file: disk.file };
-        if (disk.kind === 'graph') set((s) => ({ graphs: { ...s.graphs, [name]: newGraphState(name, disk.doc, true, extra) } }));
-        else set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: newDocState(name, disk.doc, true, extra) } }));
+        const extra = { baseText: disk.text, diagnostics: disk.diagnostics, file: disk.file };
+        renames[kind].delete(name); // a doc of its own again
+        if (disk.kind === 'graph') {
+          const doc = contentHere(disk);
+          set((s) => ({ graphs: { ...s.graphs, [name]: newGraphState(name, doc, true, { ...extra, base: disk.doc, dirty: isDocDirty(doc, disk.doc, true) }) } }));
+        } else set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: newDocState(name, disk.doc, true, extra) } }));
         return;
       }
       if (!disk) {
@@ -537,7 +809,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         }
         return;
       }
-      const fileInfo = disk.file !== undefined ? { file: disk.file } : {};
+      const fileInfo = { baseText: disk.text, ...(disk.file !== undefined ? { file: disk.file } : {}) };
       if (!cur.dirty) {
         if (deepEqual(cur.doc, disk.doc)) patchDoc(kind, name, { base: cur.doc, diagnostics: disk.diagnostics, onDisk: true, ...fileInfo });
         else takeDiskVersion(name, disk);
@@ -549,7 +821,21 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         patchDoc(kind, name, { base: cur.doc, dirty: rewrite, rewrite, conflict: false, onDisk: true, diagnostics: disk.diagnostics, ...fileInfo });
         return;
       }
-      if (cur.onDisk && deepEqual(cur.base, disk.doc)) return; // disk unchanged relative to what we know
+      if (cur.onDisk && deepEqual(cur.base, disk.doc) && (disk.text === cur.baseText || !hasErrors(disk.diagnostics))) {
+        patchDoc(kind, name, { diagnostics: disk.diagnostics, ...fileInfo }); // the same content (perhaps written differently)
+        return;
+      }
+      if (kind === 'graph' && disk.kind === 'graph' && cur.onDisk && !cur.conflict && !hasErrors(cur.diagnostics) && !hasErrors(disk.diagnostics)) {
+        const mine = get().graphs[name];
+        const merged = mergeInProject(name, followRenames(mine.base), mine.doc, followRenames(disk.doc), filesContext);
+        if (merged) {
+          applyGraphEdit(name, merged);
+          const { doc, rewrite } = get().graphs[name];
+          patchGraph(name, { base: disk.doc, dirty: isDocDirty(doc, disk.doc, true, rewrite), onDisk: true, diagnostics: disk.diagnostics, ...fileInfo });
+          if (doc !== mine.doc && !quiet) mergedToast(`Graph "${name}"`);
+          return;
+        }
+      }
       patchDoc(kind, name, { base: disk.doc, onDisk: true, dirty: true, conflict: true, diagnostics: disk.diagnostics, ...fileInfo });
       conflictToast(kind, name, false);
     };
@@ -558,33 +844,211 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       try {
         if (kind === 'graph') {
           const r = await api.getGraph(name);
-          return { kind, doc: r.graph, diagnostics: r.diagnostics ?? [], file: r.file };
+          return { kind, doc: r.graph, text: r.text, diagnostics: r.diagnostics ?? [], file: r.file };
         }
         const r = await api.getNode(name);
-        return { kind, doc: r.nodeType, diagnostics: r.diagnostics ?? [], file: r.file };
+        return { kind, doc: r.nodeType, text: r.text, diagnostics: r.diagnostics ?? [], file: r.file };
       } catch (e) {
         if (e instanceof ApiRequestError && e.status === 404) return null;
         throw e;
       }
     };
 
-    const reloadHlg = async () => {
-      const project = await api.getProject();
-      if (get().hlgDirty) {
-        if (!deepEqual(project.hlg, get().hlgBase)) {
-          set({ hlgBase: project.hlg, hlgDirty: !deepEqual(get().hlg, project.hlg) });
-          deps.notify('The project file (.hlg) changed on disk while you have unsaved project settings. Saving will overwrite it.', 'warning', {
-            title: 'External change',
-          });
-        }
+    /**
+     * Reconcile the project settings with `.hlg` on disk: unsaved ones are kept, the others follow the disk. The same
+     * one changed on both sides → `hlgConflict`.
+     */
+    const applyHlg = (disk: HlgFile, quiet = false) => {
+      const { hlg, hlgBase, hlgDirty, hlgConflict } = get();
+      if (!hlg || !hlgBase || !hlgDirty) {
+        set({ hlg: disk, hlgBase: disk, hlgDirty: false, hlgConflict: false });
         return;
       }
-      set({ hlg: project.hlg, hlgBase: project.hlg, hlgDirty: false });
+      if (deepEqual(disk, hlgBase)) return;
+      const mine = changedHlgFields(hlgBase, hlg);
+      const theirs = changedHlgFields(hlgBase, disk);
+      const merged: HlgFields = { ...disk };
+      for (const k of mine) merged[k] = (hlg as unknown as HlgFields)[k];
+      const next = merged as unknown as HlgFile;
+      const clash = changedHlgFields(next, disk).some((k) => mine.includes(k) && theirs.includes(k));
+      const dirty = !deepEqual(next, disk);
+      const conflict = dirty && (hlgConflict || clash);
+      set({ hlg: next, hlgBase: disk, hlgDirty: dirty, hlgConflict: conflict });
+      if (conflict) hlgConflictToast();
+      else if (!quiet && !deepEqual(next, hlg)) mergedToast('Project settings');
+    };
+
+    /**
+     * Read from disk outside a save: again when a save ended meanwhile (the answer may be older than it); 'held' while
+     * the save in flight has the doc (`holdChange`).
+     */
+    const readBesideSaves = async <T>(key: string, read: () => Promise<T>): Promise<T | 'held'> => {
+      for (;;) {
+        const before = saveCount;
+        const value = await read();
+        if (inFlight.has(key)) return 'held';
+        if (before === saveCount) return value;
+      }
+    };
+
+    /** True when the save in flight has this doc: its answer decides what the disk version is compared with, so wait. */
+    const holdChange = (c: FileChange): boolean => {
+      const key = docKey(c.kind, c.kind === 'project' ? '' : c.name);
+      if (!inFlight.has(key)) return false;
+      heldChanges.set(key, c);
+      return true;
+    };
+
+    const reloadHlg = async (c: FileChange) => {
+      const project = await readBesideSaves(HLG_KEY, () => api.getProject());
+      if (project === 'held') holdChange(c);
+      else applyHlg(project.hlg);
+    };
+
+    /**
+     * The server refused a save because these files changed: fetch and reconcile them (all fetched first, so a failed
+     * fetch changes nothing). `ask`: stop trying, whatever is still unsaved of them becomes a conflict.
+     */
+    const takeStale = async (stale: { graphs: string[]; nodes: string[]; hlg: boolean }, ask: boolean) => {
+      const names = [...stale.graphs.map((n) => ['graph', n] as const), ...stale.nodes.map((n) => ['node', n] as const)];
+      const [project, ...disks] = await Promise.all([stale.hlg ? api.getProject() : null, ...names.map(([kind, name]) => fetchDisk(kind, name))]);
+      names.forEach(([kind, name], i) => {
+        applyDiskVersion(kind, name, disks[i], ask);
+        if (!ask) return;
+        const cur = collection(kind)[name];
+        const deleted = pendingList(kind).includes(name) ? deletedDoc(kind, name) : undefined;
+        if (cur?.dirty && !cur.conflict) {
+          patchDoc(kind, name, { conflict: true });
+          conflictToast(kind, name, !cur.onDisk);
+        } else if (deleted && !deleted.conflict) {
+          set((s) => ({ deletedDocs: withDeleted(s, kind, name, { ...deleted, conflict: true }) }));
+          deleteConflictToast(kind, name);
+        }
+      });
+      if (!project) return;
+      applyHlg(project.hlg, ask);
+      if (ask && get().hlgDirty && !get().hlgConflict) {
+        set({ hlgConflict: true });
+        hlgConflictToast();
+      }
+    };
+
+    /** One doc of a save request, and what was known of its file then. */
+    interface SentDoc<T> {
+      doc: T;
+      text: string;
+      baseText: string | undefined;
+      onDisk: boolean;
+    }
+
+    /** The request for everything unsaved, with its base. Throws SaveConflictError when some of it is in conflict. */
+    const buildSave = (message: string | undefined) => {
+      const s = get();
+      const conflicts = conflictsOf(s);
+      if (conflicts.length) throw new SaveConflictError(conflicts);
+      const collect = <T extends GraphDoc | NodeTypeDef>(kind: DocKind, docs: Record<string, DocState<T>>) =>
+        new Map(
+          Object.values(docs)
+            .filter((d) => d.dirty)
+            .map((d): [string, SentDoc<T>] => [d.name, { doc: d.doc, text: savedText(kind, d.doc), baseText: d.baseText, onDisk: d.onDisk }]),
+        );
+      const graphs = collect('graph', s.graphs);
+      const nodes = collect('node', s.nodeTypes);
+      const deletedGraphs = [...s.pendingDeletes.graphs];
+      const deletedNodes = [...s.pendingDeletes.nodes];
+      const baseOf = (sent: ReadonlyMap<string, SentDoc<unknown>>, deleted: readonly string[], known: Record<string, DeletedDoc<unknown>>) => {
+        const texts: [string, string | null | undefined][] = [
+          ...[...sent].map(([name, d]): [string, string | null | undefined] => [name, d.onDisk ? d.baseText : null]),
+          ...deleted.map((name): [string, string | undefined] => [name, getDeleted(known, name)?.baseText]),
+        ];
+        return Object.fromEntries(texts.filter((e): e is [string, string | null] => e[1] !== undefined));
+      };
+
+      const req: SaveRequest = {};
+      const base: SaveBase = {};
+      if (message && message.trim()) req.message = message.trim();
+      if (graphs.size) req.graphs = Object.fromEntries([...graphs].map(([n, d]) => [n, d.doc]));
+      if (nodes.size) req.nodes = Object.fromEntries([...nodes].map(([n, d]) => [n, d.doc]));
+      if (deletedGraphs.length || deletedNodes.length) {
+        req.deleted = {};
+        if (deletedGraphs.length) req.deleted.graphs = deletedGraphs;
+        if (deletedNodes.length) req.deleted.nodes = deletedNodes;
+      }
+      if (graphs.size || deletedGraphs.length) base.graphs = baseOf(graphs, deletedGraphs, s.deletedDocs.graphs);
+      if (nodes.size || deletedNodes.length) base.nodes = baseOf(nodes, deletedNodes, s.deletedDocs.nodes);
+      let hlg: HlgFields | null = null;
+      if (s.hlgDirty && s.hlg && s.hlgBase) {
+        // as the server reads the file (the base may be what this page sent in an earlier save)
+        const known = coerceHlgFile(s.hlgBase) as unknown as HlgFields;
+        const fields = changedHlgFields(s.hlgBase, s.hlg);
+        hlg = Object.fromEntries(fields.map((k) => [k, (s.hlg as unknown as HlgFields)[k] ?? null])); // null clears a field
+        req.hlg = hlg as Partial<HlgFile>;
+        base.hlg = Object.fromEntries(fields.filter((k) => known[k] !== undefined).map((k) => [k, known[k]])) as Partial<HlgFile>;
+      }
+      if (Object.keys(base).length) req.base = base;
+      const keys = new Set([
+        ...[...graphs.keys(), ...deletedGraphs].map((n) => docKey('graph', n)),
+        ...[...nodes.keys(), ...deletedNodes].map((n) => docKey('node', n)),
+        ...(hlg ? [HLG_KEY] : []),
+      ]);
+      const renamed = { graph: new Map(renames.graph), node: new Map(renames.node) };
+      return { req, graphs, nodes, deletedGraphs, deletedNodes, hlg, keys, renamed };
+    };
+
+    /**
+     * The disk now holds what was sent. A doc whose known file version changed during the save (Reload) keeps the newer
+     * one: the next save is checked against it.
+     */
+    const applySaved = (sent: ReturnType<typeof buildSave>) => {
+      for (const kind of ['graph', 'node'] as const) {
+        const now = [...renames[kind]];
+        renames[kind].clear();
+        for (const [file, name] of now) {
+          const saved = sent.renamed[kind].get(file) ?? file;
+          if (saved !== name) renames[kind].set(saved, name);
+        }
+      }
+      const saved = <T extends GraphDoc | NodeTypeDef, S extends DocState<T>>(docs: Record<string, S>, sentDocs: ReadonlyMap<string, SentDoc<T>>, gone: readonly string[], known: Record<string, DeletedDoc<T>>) => {
+        const next = { ...docs };
+        for (const [name, was] of sentDocs) {
+          const d = next[name];
+          if (!d || d.baseText !== was.baseText || d.onDisk !== was.onDisk) continue;
+          next[name] = { ...d, base: was.doc, baseText: was.text, onDisk: true, conflict: false, diagnostics: [], rewrite: false, dirty: isDocDirty(d.doc, was.doc, true) };
+        }
+        // created again while the save deleted its file
+        for (const name of gone) if (next[name]) next[name] = { ...next[name], onDisk: false, dirty: true, baseText: undefined, file: undefined };
+        const deleted = { ...known };
+        // deleted or renamed while the save wrote it: that version is the file now
+        for (const [name, was] of sentDocs) {
+          const d = getDeleted(deleted, name);
+          if (d && !next[name] && d.baseText === was.baseText) deleted[name] = { ...d, base: was.doc, baseText: was.text, diagnostics: [] };
+        }
+        return { next, deleted };
+      };
+      set((st) => {
+        const graphs = saved<GraphDoc, GraphState>(st.graphs, sent.graphs, sent.deletedGraphs, st.deletedDocs.graphs);
+        const nodes = saved<NodeTypeDef, DocState<NodeTypeDef>>(st.nodeTypes, sent.nodes, sent.deletedNodes, st.deletedDocs.nodes);
+        const patch: Partial<Store> = {
+          graphs: graphs.next,
+          nodeTypes: nodes.next,
+          pendingDeletes: {
+            graphs: st.pendingDeletes.graphs.filter((n) => !sent.deletedGraphs.includes(n)),
+            nodes: st.pendingDeletes.nodes.filter((n) => !sent.deletedNodes.includes(n)),
+          },
+          deletedDocs: { graphs: graphs.deleted, nodes: nodes.deleted },
+        };
+        if (sent.hlg) {
+          const base = { ...st.hlgBase, ...sent.hlg } as HlgFields;
+          for (const k of Object.keys(base)) if (base[k] === null) delete base[k];
+          patch.hlgBase = base as unknown as HlgFile;
+          patch.hlgDirty = !deepEqual(st.hlg, base);
+        }
+        return patch;
+      });
     };
 
     /** Pending checks of clean docs deleted on disk (UNLINK_GRACE_MS), by kind + name. */
     const unlinkChecks = new Map<string, ReturnType<typeof setTimeout>>();
-    const docKey = (kind: DocKind, name: string) => `${kind}\u0000${name}`;
     const cancelUnlinkCheck = (kind: DocKind, name: string) => {
       const key = docKey(kind, name);
       const t = unlinkChecks.get(key);
@@ -597,7 +1061,9 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     const recheckDisk = (kind: DocKind, name: string) => {
       fileQueue = fileQueue.then(async () => {
         try {
-          applyDiskVersion(kind, name, await fetchDisk(kind, name));
+          const disk = await readBesideSaves(docKey(kind, name), () => fetchDisk(kind, name));
+          if (disk === 'held') holdChange({ kind, name, event: 'change' });
+          else applyDiskVersion(kind, name, disk);
         } catch (e) {
           console.warn(`halugraph: could not reload ${kindLabel(kind).toLowerCase()} "${name}"`, e);
         }
@@ -611,13 +1077,13 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       for (const c of latest.values()) {
         try {
           if (c.kind === 'project') {
-            await reloadHlg();
+            if (!holdChange(c)) await reloadHlg(c);
             continue;
           }
           if (c.kind !== 'graph' && c.kind !== 'node') continue; // unknown kind from a newer server
           const kind: DocKind = c.kind;
           cancelUnlinkCheck(kind, c.name); // a newer event of the doc decides
-          if (pendingList(kind).includes(c.name) && c.event !== 'unlink') continue;
+          if (holdChange(c)) continue;
           const cur = collection(kind)[c.name];
           if (c.event === 'unlink' && cur && !cur.dirty && !pendingList(kind).includes(c.name)) {
             // clean: wait a moment — deleted and written again is a change (UNLINK_GRACE_MS)
@@ -631,8 +1097,9 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
             );
             continue;
           }
-          const disk = c.event === 'unlink' ? null : await fetchDisk(kind, c.name);
-          applyDiskVersion(kind, c.name, disk);
+          const disk = c.event === 'unlink' ? null : await readBesideSaves(docKey(kind, c.name), () => fetchDisk(kind, c.name));
+          if (disk === 'held') holdChange(c);
+          else applyDiskVersion(kind, c.name, disk);
         } catch (e) {
           console.warn(`halugraph: could not reload ${c.kind} "${c.name}"`, e);
         }
@@ -640,8 +1107,9 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     };
 
     /** After a WebSocket reconnect: reconcile everything with /api/all (we may have missed file events). */
-    const resync = async () => {
+    const resync = async (): Promise<void> => {
       let all: AllResponse;
+      const before = saveCount;
       try {
         const res: unknown = await api.getAll();
         if (!isAllResponse(res)) throw new Error('unexpected /api/all response');
@@ -650,15 +1118,19 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         console.warn('halugraph: resync failed', e);
         return;
       }
+      if (before !== saveCount) return resync(); // a save ended meanwhile: this answer may be older than it
+      const apply = (kind: DocKind, name: string, disk: DiskDoc | null) => {
+        if (!holdChange({ kind, name, event: disk ? 'change' : 'unlink' })) applyDiskVersion(kind, name, disk);
+      };
       for (const [name, g] of Object.entries(all.graphs)) {
-        applyDiskVersion('graph', name, { kind: 'graph', doc: g.graph, diagnostics: g.diagnostics ?? [], file: g.file });
+        apply('graph', name, { kind: 'graph', doc: g.graph, text: g.text, diagnostics: g.diagnostics ?? [], file: g.file });
       }
       for (const [name, n] of Object.entries(all.nodes)) {
-        applyDiskVersion('node', name, { kind: 'node', doc: n.nodeType, diagnostics: n.diagnostics ?? [], file: n.file });
+        apply('node', name, { kind: 'node', doc: n.nodeType, text: n.text, diagnostics: n.diagnostics ?? [], file: n.file });
       }
-      for (const [name, g] of Object.entries(get().graphs)) if (g.onDisk && !all.graphs[name]) applyDiskVersion('graph', name, null);
-      for (const [name, n] of Object.entries(get().nodeTypes)) if (n.onDisk && !all.nodes[name]) applyDiskVersion('node', name, null);
-      if (!get().hlgDirty) set({ hlg: all.hlg, hlgBase: all.hlg });
+      for (const [name, g] of Object.entries(get().graphs)) if (g.onDisk && !all.graphs[name]) apply('graph', name, null);
+      for (const [name, n] of Object.entries(get().nodeTypes)) if (n.onDisk && !all.nodes[name]) apply('node', name, null);
+      if (!holdChange({ kind: 'project', name: '', event: 'change' })) applyHlg(all.hlg);
       if (Array.isArray(all.assets)) set((s) => ({ assets: assetRecord(all.assets ?? [], s.assets) }));
       void get().refreshHistory();
     };
@@ -781,13 +1253,17 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         return;
       }
       const { graphs, nodeTypes } = docsFromAll(all);
+      renames.graph.clear();
+      renames.node.clear();
       set({
         graphs,
         nodeTypes,
         hlg: all.hlg,
         hlgBase: all.hlg,
         hlgDirty: false,
+        hlgConflict: false,
         pendingDeletes: { graphs: [], nodes: [] },
+        deletedDocs: { graphs: {}, nodes: {} },
         ready: true,
         ...(Array.isArray(all.assets) ? { assets: assetRecord(all.assets, get().assets) } : {}),
       });
@@ -802,6 +1278,14 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       }
     };
 
+    /** After `from` became `to` here. */
+    const noteRename = (kind: DocKind, from: string, to: string, onDisk: boolean) => {
+      const known = renames[kind];
+      for (const [file, name] of known) if (name === from) known.set(file, to);
+      if (onDisk && !known.has(from)) known.set(from, to);
+      if (known.get(to) === to) known.delete(to);
+    };
+
     // ---- the store ---------------------------------------------------------
 
     return {
@@ -812,9 +1296,11 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       hlg: null,
       hlgDirty: false,
       hlgBase: null,
+      hlgConflict: false,
       graphs: {},
       nodeTypes: {},
       pendingDeletes: { graphs: [], nodes: [] },
+      deletedDocs: { graphs: {}, nodes: {} },
       selection: EMPTY_SELECTION,
       activeGraph: null,
       validation: [],
@@ -850,6 +1336,14 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         const g = get().graphs[name];
         if (!g) return;
         applyGraphEdit(name, fn(g.doc), opts);
+      },
+
+      mergeGraphEdit(name, base, next) {
+        const g = get().graphs[name];
+        const merged = g ? mergeInProject(name, base, next, g.doc, () => contextOf(get())) : null;
+        if (!merged) return false;
+        applyGraphEdit(name, merged);
+        return true;
       },
 
       undo(name) {
@@ -921,7 +1415,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       createGraph(name, doc) {
         if (!safeNewName(name) || get().graphs[name] || caseClash(name, get().graphs, get().pendingDeletes.graphs)) return false;
         const wasPending = get().pendingDeletes.graphs.includes(name);
-        set((s) => ({ graphs: { ...s.graphs, [name]: newGraphState(name, doc ?? emptyGraph(), false) } }));
+        const state = takingName('graph', name, newGraphState(name, doc ?? emptyGraph(), false));
+        set((s) => ({ graphs: { ...s.graphs, [name]: state } }));
         if (wasPending) setPending('graph', get().pendingDeletes.graphs.filter((n) => n !== name));
         return true;
       },
@@ -939,7 +1434,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         // Compute every reference rewrite before touching state so a failure leaves the store unchanged.
         const rewrites = Object.entries(s.graphs).map(([name, cur]) => [name === from ? to : name, renameGraphReferences(cur.doc, from, to)] as const);
         // YAML diagnostics describe the old file (deleted on save), so they go with it.
-        const moved: GraphState = { ...g, name: to, onDisk: false, dirty: true, conflict: false, file: undefined, diagnostics: [] };
+        const moved = takingName('graph', to, g);
         set((st) => {
           const graphs = { ...withoutKey(st.graphs, from), [to]: moved };
           const pendingGraphs = st.pendingDeletes.graphs.filter((n) => n !== to);
@@ -947,10 +1442,12 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
           return {
             graphs,
             pendingDeletes: { ...st.pendingDeletes, graphs: pendingGraphs },
+            ...(g.onDisk ? { deletedDocs: withDeleted(st, 'graph', from, asDeleted(g)) } : {}),
             activeGraph: st.activeGraph === from ? to : st.activeGraph,
             selection: st.selection.graph === from ? { ...st.selection, graph: to } : st.selection,
           };
         });
+        noteRename('graph', from, to, g.onDisk);
         for (const [name, next] of rewrites) applyGraphEdit(name, next);
         for (const link of extractLinks.values()) if (link.child === from) link.child = to;
         for (const step of new Set(linkedSteps.values())) for (const m of step.members) if (m.name === from) m.name = to;
@@ -970,7 +1467,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       createNodeType(name, def) {
         if (!safeNewName(name) || get().nodeTypes[name] || caseClash(name, get().nodeTypes, get().pendingDeletes.nodes)) return false;
         const wasPending = get().pendingDeletes.nodes.includes(name);
-        set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: newDocState(name, def ?? emptyNodeType(), false) } }));
+        const state = takingName('node', name, newDocState(name, def ?? emptyNodeType(), false));
+        set((s) => ({ nodeTypes: { ...s.nodeTypes, [name]: state } }));
         if (wasPending) setPending('node', get().pendingDeletes.nodes.filter((n) => n !== name));
         return true;
       },
@@ -985,17 +1483,20 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         if (!d || from === to || !safeNewName(to) || s.nodeTypes[to]) return false;
         if (from.toLowerCase() === to.toLowerCase() || caseClash(to, s.nodeTypes, s.pendingDeletes.nodes, from)) return false;
         const rewrites = Object.entries(s.graphs).map(([name, g]) => [name, renameTypeReferences(g.doc, from, to)] as const);
+        const moved = takingName('node', to, d);
         set((st) => {
           const pendingNodes = st.pendingDeletes.nodes.filter((n) => n !== to);
           if (d.onDisk && !pendingNodes.includes(from)) pendingNodes.push(from);
           return {
             nodeTypes: {
               ...withoutKey(st.nodeTypes, from),
-              [to]: { ...d, name: to, onDisk: false, dirty: true, conflict: false, file: undefined, diagnostics: [] },
+              [to]: moved,
             },
             pendingDeletes: { ...st.pendingDeletes, nodes: pendingNodes },
+            ...(d.onDisk ? { deletedDocs: withDeleted(st, 'node', from, asDeleted(d)) } : {}),
           };
         });
+        noteRename('node', from, to, d.onDisk);
         for (const [name, next] of rewrites) applyGraphEdit(name, next);
         emitUiEvent('docRenamed', { kind: 'node', from, to });
         return true;
@@ -1005,7 +1506,8 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         const cur = get().hlg;
         if (!cur) return;
         const hlg = { ...cur, ...patch };
-        set({ hlg, hlgDirty: !deepEqual(hlg, get().hlgBase) });
+        const hlgDirty = !deepEqual(hlg, get().hlgBase);
+        set({ hlg, hlgDirty, ...(hlgDirty ? {} : { hlgConflict: false }) });
       },
 
       extractGraph(parent, next, child, childDoc) {
@@ -1055,60 +1557,32 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
       save(message) {
         get().flushPendingEdits();
         const run = async (): Promise<SaveResponse> => {
-          const s = get();
-          const graphs: Record<string, GraphDoc> = {};
-          const nodes: Record<string, NodeTypeDef> = {};
-          for (const [name, g] of Object.entries(s.graphs)) if (g.dirty) graphs[name] = g.doc;
-          for (const [name, n] of Object.entries(s.nodeTypes)) if (n.dirty) nodes[name] = n.doc;
-          const deletedGraphs = [...s.pendingDeletes.graphs];
-          const deletedNodes = [...s.pendingDeletes.nodes];
-          const hlg = s.hlgDirty && s.hlg ? s.hlg : null;
-          const req: SaveRequest = {};
-          if (message && message.trim()) req.message = message.trim();
-          if (Object.keys(graphs).length) req.graphs = graphs;
-          if (Object.keys(nodes).length) req.nodes = nodes;
-          if (deletedGraphs.length || deletedNodes.length) {
-            req.deleted = {};
-            if (deletedGraphs.length) req.deleted.graphs = deletedGraphs;
-            if (deletedNodes.length) req.deleted.nodes = deletedNodes;
-          }
-          if (hlg) req.hlg = hlg;
-
-          set({ saving: true });
           let res: SaveResponse;
+          set({ saving: true });
           try {
-            res = await api.save(req);
+            for (let refused = 0; ; ) {
+              const sent = buildSave(message);
+              inFlight = sent.keys;
+              try {
+                res = await api.save(sent.req);
+              } catch (e) {
+                const stale = staleFiles(e);
+                if (!stale || refused > STALE_RETRIES) throw e;
+                refused++;
+                await takeStale(stale, refused > STALE_RETRIES);
+                continue; // (what became a conflict throws there)
+              }
+              saveCount++;
+              applySaved(sent);
+              break;
+            }
           } finally {
+            inFlight = new Set();
             set({ saving: false });
+            const held = [...heldChanges.values()];
+            heldChanges.clear();
+            if (held.length) fileQueue = fileQueue.then(() => handleFileChanges(held));
           }
-
-          set((st) => {
-            const nextGraphs = { ...st.graphs };
-            for (const [name, sent] of Object.entries(graphs)) {
-              const g = nextGraphs[name];
-              if (!g) continue;
-              nextGraphs[name] = { ...g, base: sent, onDisk: true, conflict: false, diagnostics: [], rewrite: false, dirty: isDocDirty(g.doc, sent, true) };
-            }
-            const nextNodes = { ...st.nodeTypes };
-            for (const [name, sent] of Object.entries(nodes)) {
-              const n = nextNodes[name];
-              if (!n) continue;
-              nextNodes[name] = { ...n, base: sent, onDisk: true, conflict: false, diagnostics: [], rewrite: false, dirty: isDocDirty(n.doc, sent, true) };
-            }
-            const patch: Partial<Store> = {
-              graphs: nextGraphs,
-              nodeTypes: nextNodes,
-              pendingDeletes: {
-                graphs: st.pendingDeletes.graphs.filter((n) => !deletedGraphs.includes(n)),
-                nodes: st.pendingDeletes.nodes.filter((n) => !deletedNodes.includes(n)),
-              },
-            };
-            if (hlg) {
-              patch.hlgBase = hlg;
-              patch.hlgDirty = !deepEqual(st.hlg, hlg);
-            }
-            return patch;
-          });
           emitUiEvent('saved', { commit: res.commit, message: res.message });
           await get().refreshHistory();
           return res;
@@ -1182,6 +1656,44 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
         await get().reloadFromDisk(kind, name);
       },
 
+      async resolveDeleteConflict(kind, name, choice) {
+        if (!pendingList(kind).includes(name)) return;
+        if (choice === 'delete') {
+          const known = deletedDoc(kind, name);
+          if (known) set((s) => ({ deletedDocs: withDeleted(s, kind, name, { ...known, conflict: false }) }));
+          return;
+        }
+        const disk = await fetchDisk(kind, name);
+        if (!pendingList(kind).includes(name)) return;
+        setPending(kind, pendingList(kind).filter((n) => n !== name));
+        applyDiskVersion(kind, name, disk);
+      },
+
+      resolveHlgConflict(choice) {
+        const { hlgBase } = get();
+        if (!get().hlgConflict || !hlgBase) return;
+        set(choice === 'reload' ? { hlg: hlgBase, hlgDirty: false, hlgConflict: false } : { hlgConflict: false });
+      },
+
+      overwrite(shown) {
+        const now = conflictsOf(get());
+        for (const c of shown) {
+          if (!now.some((n) => deepEqual(n, c))) continue; // settled, or changed again since: another question
+          if (c.kind === 'hlg') get().resolveHlgConflict('keep');
+          else if (c.deletedHere) void get().resolveDeleteConflict(c.kind, c.name, 'delete');
+          else patchDoc(c.kind, c.name, { conflict: false });
+        }
+      },
+
+      remindConflicts(hasBanner = () => false) {
+        for (const c of conflictsOf(get())) {
+          if (hasBanner(c)) continue;
+          if (c.kind === 'hlg') hlgConflictToast(true);
+          else if (c.deletedHere) deleteConflictToast(c.kind, c.name, true);
+          else conflictToast(c.kind, c.name, !collection(c.kind)[c.name].onDisk, true);
+        }
+      },
+
       async refreshHistory() {
         const seq = ++historySeq;
         try {
@@ -1241,12 +1753,7 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
   const runValidation = () => {
     validationTimer = null;
     const s = store.getState();
-    const ctx: ProjectContext = {
-      graphs: Object.fromEntries(Object.entries(s.graphs).map(([n, g]) => [n, g.doc])),
-      nodeTypes: Object.fromEntries(Object.entries(s.nodeTypes).map(([n, d]) => [n, d.doc])),
-      ...(s.hlg ? { main: s.hlg.main } : {}),
-      ...(s.assets ? { assets: s.assets } : {}),
-    };
+    const ctx = contextOf(s);
     let computed: Diagnostic[];
     try {
       computed = deps.validate(ctx);
@@ -1280,6 +1787,17 @@ export function createAppStore(partial: Partial<StoreDeps> = {}): AppStore {
     if (validationTimer) clearTimeout(validationTimer);
     validationTimer = setTimeout(runValidation, deps.validationDelay);
   }
+
+  // a settled conflict takes its question off the screen: its Reload would drop later edits
+  store.subscribe((s) => {
+    if (askedIn.size === 0) return;
+    const open = new Set(conflictsOf(s).map((c) => docKey(c.kind === 'hlg' ? 'project' : c.kind, c.name)));
+    for (const [key, id] of [...askedIn]) {
+      if (open.has(key)) continue;
+      askedIn.delete(key);
+      deps.dismiss(id);
+    }
+  });
 
   store.subscribe((s, prev) => {
     if (s.graphs === prev.graphs && s.nodeTypes === prev.nodeTypes && s.hlg?.main === prev.hlg?.main && s.assets === prev.assets) return;

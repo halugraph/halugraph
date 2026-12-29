@@ -208,6 +208,7 @@ function toApiError(value: unknown, status: number, statusText: string): ApiErro
     const out: ApiError = { error: value.error };
     if (typeof value.hint === 'string') out.hint = value.hint;
     if (typeof value.code === 'string') out.code = value.code;
+    if (typeof value.stale === 'object' && value.stale !== null) out.stale = value.stale;
     return out;
   }
   return { error: `HTTP ${status}${statusText ? ` ${statusText}` : ''}` };

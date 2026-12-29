@@ -11,6 +11,7 @@ import StarOutlineRounded from '@mui/icons-material/StarOutlineRounded';
 import { graphInterface, type GraphDoc } from '../../../shared';
 import { compileGraph } from '../../commands/builtin';
 import { LevelIcon } from '../../notifications/LevelIcon';
+import { graphIsMap } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { workbench } from '../../state/workbench';
 import { monoFont } from '../../theme';
@@ -66,6 +67,7 @@ export function GraphInspector({ graph }: { graph: string }) {
     return d ? structureKey(d) : '';
   });
   const main = useStore((s) => s.hlg?.main ?? null);
+  const map = useStore((s) => graphIsMap(s, graph));
   const hasVg = useStore((s) => s.hlg !== null);
   const problems = useScopedProblems(graph);
   const stats = useMemo(() => {
@@ -91,7 +93,7 @@ export function GraphInspector({ graph }: { graph: string }) {
               {graph}
             </Typography>
             <Typography variant="caption" component="div" sx={{ color: 'text.secondary' }}>
-              Graph · select a node to edit it
+              {map ? 'Map' : 'Graph'} · select a node to edit it
             </Typography>
           </Box>
         </Box>
@@ -106,6 +108,10 @@ export function GraphInspector({ graph }: { graph: string }) {
                 Main graph — the app starts here
               </Box>
             </Tooltip>
+          ) : map ? (
+            <Typography variant="caption" component="div" sx={{ color: 'text.secondary', lineHeight: 1.4 }}>
+              Ideas, questions and decisions. A map is never compiled.
+            </Typography>
           ) : (
             <Button size="small" variant="outlined" startIcon={<StarOutlineRounded />} disabled={!hasVg} onClick={() => useStore.getState().setHlg({ main: graph })}>
               Set as main graph
@@ -130,25 +136,27 @@ export function GraphInspector({ graph }: { graph: string }) {
           <Stat value={stats.nodes} label={stats.nodes === 1 ? 'node' : 'nodes'} />
           <Stat value={wires} label={wires === 1 ? 'wire' : 'wires'} />
         </Box>
-        <Tooltip title={stats.app ? '' : 'Add an App (output) node to compile this graph'}>
-          <span>
-            <Button
-              variant="contained"
-              fullWidth
-              startIcon={<PlayArrowRounded />}
-              disabled={!stats.app}
-              onClick={() => void compileGraph(graph)}
-              sx={{ mt: 1.25 }}
-            >
-              Compile this graph
-            </Button>
-          </span>
-        </Tooltip>
+        {!map && (
+          <Tooltip title={stats.app ? '' : 'Add an App (output) node to compile this graph'}>
+            <span>
+              <Button
+                variant="contained"
+                fullWidth
+                startIcon={<PlayArrowRounded />}
+                disabled={!stats.app}
+                onClick={() => void compileGraph(graph)}
+                sx={{ mt: 1.25 }}
+              >
+                Compile this graph
+              </Button>
+            </span>
+          </Tooltip>
+        )}
       </Box>
 
       <Section id="graph-interface" title="Interface">
         <Typography variant="caption" component="div" sx={{ color: 'text.secondary', mb: 0.75, lineHeight: 1.4 }}>
-          Ports this graph has when used as a subgraph (from its graph-input / graph-output nodes).
+          Ports this graph has when used as a subgraph ({map ? 'from and to, then ' : ''}from its graph-input / graph-output nodes).
         </Typography>
         <PortChips label="Inputs" names={stats.iface.inputs.map((p) => p.name)} />
         <PortChips label="Outputs" names={stats.iface.outputs.map((p) => p.name)} />

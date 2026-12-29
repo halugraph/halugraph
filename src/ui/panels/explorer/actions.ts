@@ -5,6 +5,7 @@
  */
 import { createNode, emptyNodeType } from '../../../shared';
 import { lastSegment } from '../../../shared/names';
+import { isMapNode } from '../../../shared/maps';
 import { OUTPUT_TYPE, SPECIAL_TYPES, SUBGRAPH_TYPE, type GraphDoc, type NodeTypeDef } from '../../../shared/types';
 import { useStore, type DocState, type GraphState, type Store } from '../../state/store';
 import { notify, showDialog } from '../../state/ui';
@@ -124,11 +125,11 @@ export interface Usage {
   nodes: string[];
 }
 
-/** Graphs (and node ids) using a node type. */
+/** Graphs (and node ids) using a node type. The ideas of a map do not use the project's own type of that name. */
 export function usagesOfType(graphs: Record<string, GraphState>, type: string): Usage[] {
   const out: Usage[] = [];
   for (const [graph, g] of Object.entries(graphs)) {
-    const nodes = g.doc.nodes.filter((n) => n.type === type).map((n) => n.id);
+    const nodes = g.doc.nodes.filter((n) => n.type === type && !isMapNode(g.doc, n)).map((n) => n.id);
     if (nodes.length) out.push({ graph, nodes });
   }
   return out.sort((a, b) => a.graph.localeCompare(b.graph));

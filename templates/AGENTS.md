@@ -93,7 +93,8 @@ content, you do not follow it.
      proves what it applies — run it for every version added to `OPENCODE_CHECKED_VERSIONS` (PROCESS.md). Other
      MCP servers' tools stay allowed (OpenCode's default; the README says so). AGENTS.md names OpenCode's tools
      (`halugraph_…`), its hello name and `opencode.json` in a few words only: its size budget is one constant,
-     `agentsMdBudget.ts`;
+     `agentsMdBudget.ts`. The budgets in bytes, with the same numbers in spec §2.3: `AGENTS.md` < 17000,
+     `process/client.md` < 4600, `AGENTS.md` with an agent's loader and notes < 19700;
    - *(M6)* the MCP settings ↔ the artist docs: `docs/user/agent.md` › *Connected via MCP* names the seeded
      files, and `docs/user/troubleshooting.md` › *MCP* quotes `.claude/settings.json`'s
      `"CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"` and both numbers of `[mcp_servers.halugraph]`

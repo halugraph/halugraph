@@ -3,7 +3,7 @@
  * when it is used as a subgraph. Shows the name field, the effective interface name and the wires.
  */
 import { Typography } from '@mui/material';
-import { addPort, GRAPH_INPUT_TYPE, graphInterface, renamePort, type GraphDoc, type GraphNode } from '../../../shared';
+import { addPort, GRAPH_INPUT_TYPE, IDEA_DEF, isMap, nodeInterface, renamePort, type GraphDoc, type GraphNode } from '../../../shared';
 import { useStore } from '../../state/store';
 import { CommitField } from './fields';
 import { portWires } from './model';
@@ -15,11 +15,13 @@ export function GraphPortField({ graph, doc, node }: { graph: string; doc: Graph
   const isInput = node.type === GRAPH_INPUT_TYPE;
   const side = isInput ? 'output' : 'input';
   const port = (isInput ? node.outputs : node.inputs)[0];
-  const iface = graphInterface(doc);
+  const iface = nodeInterface(doc);
+  // (maps) every map has the ports of an idea besides its own
+  const fixed = isMap(doc) ? (isInput ? IDEA_DEF.inputs! : IDEA_DEF.outputs!) : [];
   const sameKind = doc.nodes.filter((n) => n.type === node.type);
   const k = sameKind.findIndex((n) => n.id === node.id);
   const effective = (isInput ? iface.inputs : iface.outputs)[k]?.name ?? '';
-  const others = (isInput ? iface.inputs : iface.outputs).filter((_, i) => i !== k).map((p) => p.name);
+  const others = [...fixed, ...(isInput ? iface.inputs : iface.outputs).filter((_, i) => i !== k)].map((p) => p.name);
   const word = isInput ? 'input' : 'output';
 
   const commit = (text: string) =>

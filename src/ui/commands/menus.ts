@@ -1,6 +1,7 @@
 /** Menu bar structure: command ids per menu ('-' = divider). Titles/keys come from the registry. */
 import { useBottomPanel } from '../layout/autoCollapse';
 import { PANEL_IDS } from '../layout/panelIds';
+import { useView } from '../state/view';
 import { isCommandVisible, type Command } from './registry';
 
 export const DIVIDER = '-';
@@ -43,7 +44,7 @@ export const MENUS: MenuDef[] = [
   {
     id: 'view',
     label: 'View',
-    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.resetLayout', 'view.autoCollapseBottom', 'view.toggleTheme'],
+    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.simple', 'view.resetLayout', 'view.autoCollapseBottom', 'view.toggleTheme'],
   },
   {
     id: 'run',
@@ -61,6 +62,10 @@ export interface MenuCheck {
 
 /** The checkable menu items, by command id (running the command toggles it). */
 export const MENU_CHECKS: Readonly<Record<string, MenuCheck>> = {
+  'view.simple': {
+    checked: () => useView.getState().view === 'simple',
+    subscribe: (listener) => useView.subscribe(listener),
+  },
   'view.autoCollapseBottom': {
     checked: () => useBottomPanel.getState().autoCollapse,
     subscribe: (listener) => useBottomPanel.subscribe(listener),

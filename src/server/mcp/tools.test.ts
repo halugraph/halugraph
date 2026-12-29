@@ -487,7 +487,7 @@ describe('(agent compiles) compile_request and the session’s consumer (spec §
     const t = tools.find((x) => x.name === 'compile_request')!;
     expect(t.title).toBe('Request a compile');
     expect(t.description).toBe(
-      'Queues a compile — only while you handle a message the user typed that asks for a compile or a build of the app ("…and compile", "build it", "F5"; not "build me a node", which means make one), after validate; when in doubt, do not. Leave out graph for the main graph (what F5 compiles). Returns at once: finish the message (reply, set_status Ready), then the compile event comes from a later wait_for_event. A newer request of the same graph replaces one whose event you have not received. Refused while you work on a compile.',
+      'Queues a compile — only while you handle a message the user typed that asks for a compile or a build of the app ("…and compile", "build it", "F5"; not "build me a node", which means make one), or whose steps say that it asks for a build, after validate; when in doubt, do not. Leave out graph for the main graph (what F5 compiles). Returns at once: finish the message (reply, set_status Ready), then the compile event comes from a later wait_for_event. A newer request of the same graph replaces one whose event you have not received. Refused while you work on a compile.',
     );
     expect(t.description).not.toContain(CLIENT);
     expect(t.inputSchema).toEqual({

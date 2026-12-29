@@ -254,9 +254,12 @@ from a **new** terminal.
 
 * **A git hook or signing failed** — the error toast shows git's message. Your files *are* written;
   fix the hook (or the signing setup) and save again.
-* **"changed on disk"** — the file was changed by the agent or another program while you had unsaved
-  edits. Save asks whether to **Overwrite**; or cancel and pick **Reload** on the notification to take
-  the other version.
+* **"changed on disk"** — the agent or another program changed the same thing as you while you had unsaved
+  edits, and nothing was saved. Choose on the notification: **Reload** takes the other version, **Keep mine**
+  yours (for a file you deleted: **Keep it** or **Delete anyway**). Then save again. Or save and choose
+  **Overwrite**. If the notification is gone, save and choose **Cancel**: it comes back and stays.
+* **"Use the text of the Source view?"** — a graph changed in the same places as YAML you typed and had not applied.
+  **Use my text** replaces the graph with your text; **Leave it out** goes on without it, and it stays in the Source view.
 * **The project folder is ignored by an enclosing repository** — e.g. a dotfiles repo in your home
   folder ignoring everything. Run `git init` in the project folder, then save again.
 * **"… another program is holding the file"** — an editor, a sync client or a virus scan kept the file
@@ -273,7 +276,7 @@ The status bar says *Waiting for agent…* or the progress does not move.
 * **Waiting for agent…** — no agent picked it up. Is one connected (see above)? Is it busy with an
   earlier event? The Agent panel shows its status and how many events are queued.
 * **A question is waiting** — the status bar shows "1 question"? The agent may be waiting for your
-  answer. Click it.
+  answer. Click it. In the [simple view](editor.md#simple-view) look for **Open questions** in the conversation.
 * **The first compile** installs the build tools with npm and takes longer (and needs the internet).
 * **Really stuck** — **Run → Cancel compile**, then compile again. If the agent's session died,
   restart it; the compile stays queued until an agent takes it.

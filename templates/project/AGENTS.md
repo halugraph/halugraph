@@ -130,8 +130,8 @@ The event's `instructions` give the steps. By request:
   it (or asks, when they have unsaved edits there) and **saving (Ctrl+S)** commits it;
 - **a node type** → `process/node-authoring.md`;
 - **"fix the problems"** → `tools/cmd/halugraph-client errors list` and `validate`; fix what is yours, explain the rest;
-- **"…and compile" / "build it"** → only when asked: after `validate`,
-  `tools/cmd/halugraph-client compile request` (the event's steps say how). Refused or unsure → ask for
+- **"…and compile" / "build it"** → only when asked (the event's steps say what counts): after `validate`,
+  `tools/cmd/halugraph-client compile request`. Refused or unsure → ask for
   **Compile (F5)**.
 - Any skill works only within `process/compile.md` §8, here too.
 

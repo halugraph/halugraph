@@ -61,7 +61,7 @@ function PortNameEditor({ initial, onCommit, onCancel }: { initial: string; onCo
 
 function IoBody({ graph, id, selected, side }: { graph: string; id: string; selected: boolean; side: 'input' | 'output' }) {
   const node = useGraphNode(graph, id);
-  const def = useNodeTypeDef(node?.type ?? '');
+  const def = useNodeTypeDef(graph, node?.type ?? '');
   const problems = useNodeProblems(graph, id);
   const connected = useConnectedHandles(graph, id);
   const editing = useEditorUi((s) => s.editingPort === id);

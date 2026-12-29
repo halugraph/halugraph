@@ -4,6 +4,7 @@
 import { Draft, SIDES, portsOf, sameEndpoint, type Endpoint } from './graphDraft';
 import { getEdges } from './graphQuery';
 import { formatLink, parseLink } from './links';
+import { IDEA_INPUT, IDEA_OUTPUT, MAP_KIND, isMap } from './maps';
 import { isValidEntityName, lastSegment, suggestNodeId, uniqueName } from './names';
 import { GRAPH_INPUT_TYPE, GRAPH_OUTPUT_TYPE, OUTPUT_TYPE, SUBGRAPH_TYPE, type GraphDoc, type GraphNode, type Port, type Side } from './types';
 
@@ -38,8 +39,8 @@ function portName(d: Draft, e: Endpoint, side: Side, fallback: string): string {
   return name.trim() !== '' ? name : fallback;
 }
 
-function name(boundaries: { source: Endpoint; targets: Endpoint[] }[], naming: (b: { source: Endpoint; targets: Endpoint[] }) => string): Boundary[] {
-  const used: string[] = [];
+function name(boundaries: { source: Endpoint; targets: Endpoint[] }[], naming: (b: { source: Endpoint; targets: Endpoint[] }) => string, reserved: string[]): Boundary[] {
+  const used = [...reserved];
   return boundaries.map((b) => {
     const n = uniqueName(naming(b), used);
     used.push(n);
@@ -66,6 +67,9 @@ function ioNode(id: string, type: string, portName: string, position: { x: numbe
  * original link had (fan-in order, e.g. into `ui/layout` children or `output.content`, is preserved). Graph-level nodes (`graph-input`, `graph-output`, `output`) are never
  * moved: they stay in the parent and their wires become boundary wires. No-op (parent === graph, empty
  * child, subgraphNodeId "") when no movable selected node exists or `childName` is not a valid graph name.
+ *
+ * *(maps)* Out of a map comes a map. Its own ports `from` and `to` stay free, and the boundary ports are named after the
+ * idea outside (incoming) or inside (outgoing), because every port of an idea is called `from` or `to`.
  */
 export function extractSubgraph(
   graph: GraphDoc,
@@ -77,14 +81,20 @@ export function extractSubgraph(
   const selected = new Set(ids.filter((id) => d.has(id) && !STAYS_IN_PARENT.includes(d.get(id)!.type)));
   if (selected.size === 0 || !isValidEntityName(childName)) return noop;
 
+  const map = isMap(graph);
+  /** Ports the subgraph node has besides the boundary's: they come first (graphInterface). */
+  const fixed = map ? { inputs: [IDEA_INPUT], outputs: [IDEA_OUTPUT] } : { inputs: [], outputs: [] };
+
   const edges = getEdges(graph);
   const incoming = name(
     group(edges.filter((e) => !selected.has(e.source.node) && selected.has(e.target.node))),
-    (b) => portName(d, b.targets[0], 'input', 'in'),
+    (b) => (map ? b.source.node : portName(d, b.targets[0], 'input', 'in')),
+    fixed.inputs,
   );
   const outgoing = name(
     group(edges.filter((e) => selected.has(e.source.node) && !selected.has(e.target.node))),
-    (b) => portName(d, b.source, 'output', 'out'),
+    (b) => (map ? b.source.node : portName(d, b.source, 'output', 'out')),
+    fixed.outputs,
   );
 
   // ---- child graph -------------------------------------------------------
@@ -130,7 +140,7 @@ export function extractSubgraph(
       return { ...p, connection: [...new Set(texts)] };
     });
 
-  const child = new Draft({ description: '', nodes: [] });
+  const child = new Draft({ ...(map ? { kind: MAP_KIND } : {}), description: '', nodes: [] });
   for (const n of inner) child.append({ ...n, inputs: childPorts(n, 'input'), outputs: childPorts(n, 'output') });
   // ensureLink below completes the other ends (and wires that were listed on one side only)
   incoming.forEach((b, k) => {
@@ -156,17 +166,17 @@ export function extractSubgraph(
     action: '',
     graph: childName,
     position: centroid,
-    inputs: incoming.map((b) => ({ name: b.name, connection: [] })),
-    outputs: outgoing.map((b) => ({ name: b.name, connection: [] })),
+    inputs: [...fixed.inputs, ...incoming.map((b) => b.name)].map((n) => ({ name: n, connection: [] })),
+    outputs: [...fixed.outputs, ...outgoing.map((b) => b.name)].map((n) => ({ name: n, connection: [] })),
   });
   incoming.forEach((b, k) => {
-    const subPort = { node: subId, index: k };
+    const subPort = { node: subId, index: fixed.inputs.length + k };
     for (const t of b.targets) d.retarget({ ...b.source, side: 'output' }, t, subPort);
     d.ensureLink({ ...b.source, side: 'output' }, subPort);
     d.ensureLink({ ...subPort, side: 'input' }, b.source);
   });
   outgoing.forEach((b, k) => {
-    const subPort = { node: subId, index: k };
+    const subPort = { node: subId, index: fixed.outputs.length + k };
     for (const t of b.targets) {
       d.retarget({ ...t, side: 'input' }, b.source, subPort);
       d.ensureLink({ ...t, side: 'input' }, subPort);

@@ -163,7 +163,7 @@ class DocTest(unittest.TestCase):
         flat = ' '.join(section.split())
         for needle in ('POST /api/compile/request', '`--graph`', '`--reason`', 'a `message` the user typed',
                        'never on your own', 'when in doubt, not', 'Run `validate` first',
-                       'not "build me a node", which means make one',
+                       'not "build me a node", which means make one', 'or whose steps say that it asks for a build',
                        'fix the errors your change caused (leave warnings you were not asked about; the compile reports them)',
                        'status agent "Ready" --state idle', 'process/compile.md', '(`replaced`)', 'Nothing is committed',
                        '`"status": 400`', 'no `"status"` (timed out)', '`compile list`', '`409`', '`429`', '`507`',
@@ -230,7 +230,8 @@ class DocTest(unittest.TestCase):
         flat = ' '.join(event.split())
         for needle in ('`origin`', '`"problems"`', '`"review"`', 'Problems › Ask agent to fix', "the Inspector's review",
                        'never `compile request`', 'a message the user typed', 'asks for a compile or a build of the app',
-                       '[`compile request`](#compile-request--ask-halugraph-for-a-compile)'):
+                       '[`compile request`](#compile-request--ask-halugraph-for-a-compile)',
+                       '`"view": "chat"`', 'when the message counts as asking for a build'):
             self.assertIn(needle, flat)
         blocks = [json.loads(b) for b in re.findall(r'```json\n(.*?)```', event, re.S)]
         self.assertEqual(len(blocks), 2)

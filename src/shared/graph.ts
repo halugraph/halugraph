@@ -18,6 +18,7 @@
 import { Draft, SIDES, isPortIndex, opposite, portsOf, relinkNode, sameEndpoint, sameStrings, type Endpoint } from './graphDraft';
 import { getEdges } from './graphQuery';
 import { parseLink } from './links';
+import { isMapNode, renameGraphInMapLinks } from './maps';
 import { isValidNodeId, lastSegment, suggestNodeId } from './names';
 import {
   COMMENT_TYPE,
@@ -37,7 +38,7 @@ import {
   type Side,
 } from './types';
 
-export { canConnect, edgeId, findNode, getEdges, graphInterface } from './graphQuery';
+export { canConnect, edgeId, findNode, getEdges, graphInterface, nodeInterface } from './graphQuery';
 export { copyNodes, isClipboardData, pasteNodes, type ClipboardData } from './graphClipboard';
 export { extractSubgraph } from './graphExtract';
 
@@ -396,14 +397,18 @@ export function syncSubgraphPorts(graph: GraphDoc, nodeId: string, iface: GraphI
   return d.finish();
 }
 
-/** Replace `type` references (for node-type renames): every node with type `from` gets type `to`. */
+/** Replace `type` references (for node-type renames): every node with type `from` gets type `to`, but not the ideas of a map (built in). */
 export function renameTypeReferences(graph: GraphDoc, from: string, to: string): GraphDoc {
-  if (from === to || !graph.nodes.some((n) => n.type === from)) return graph;
+  if (from === to || isMapNode(graph, { type: from }) || !graph.nodes.some((n) => n.type === from)) return graph;
   return { ...graph, nodes: graph.nodes.map((n) => (n.type === from ? { ...n, type: to } : n)) };
 }
 
-/** Replace subgraph references (for graph renames): every subgraph node with graph `from` gets `to`. */
+/** Replace graph references (for graph renames): every subgraph node with graph `from` gets `to`, and a map's `became` links follow. */
 export function renameGraphReferences(graph: GraphDoc, from: string, to: string): GraphDoc {
+  return renameGraphInMapLinks(renameCalls(graph, from, to), from, to);
+}
+
+function renameCalls(graph: GraphDoc, from: string, to: string): GraphDoc {
   const hit = (n: GraphNode) => n.type === SUBGRAPH_TYPE && n.graph === from;
   if (from === to || !graph.nodes.some(hit)) return graph;
   return { ...graph, nodes: graph.nodes.map((n) => (hit(n) ? { ...n, graph: to } : n)) };
