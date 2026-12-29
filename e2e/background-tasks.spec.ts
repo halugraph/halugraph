@@ -53,6 +53,7 @@ test('a compile built in the background: the lead answers a message meanwhile, a
   await client(hlg, 'task', 'update', task.id, 'Read main; planning next', '--progress', '0.2');
   const card = timeline.locator(`[data-testid="timeline-compile"][data-compile-id="${first}"]`);
   await expect(card).toHaveAttribute('data-state', 'running');
+  await card.getByRole('button', { name: /^Show details/ }).click();
   await expect(card.getByTestId('compile-task')).toHaveText('Background');
   await expect(card.getByTestId('compile-update')).toHaveText([/Read main; planning next/]);
   await expect(card.getByText('Read main; planning next')).toHaveCount(1); // not again as the progress text

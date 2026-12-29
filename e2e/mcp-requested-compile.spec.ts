@@ -139,6 +139,7 @@ test('a typed message over MCP: the YAML edit → validate → compile_request �
   await showPanel(page, 'agent');
   const card = page.locator('[data-tour="agent"]').locator(`[data-testid="timeline-compile"][data-compile-id="${id}"]`);
   await expect(card).toHaveAttribute('data-state', 'succeeded', SLOW);
+  await card.getByRole('button', { name: /^Show details/ }).click();
   await expect(card.getByTestId('compile-by-agent')).toBeVisible();
   await showPanel(page, 'preview');
   await expect(page.frameLocator('[data-tour="preview"] iframe[title="App preview"]').locator('#compile')).toHaveText(id, SLOW);

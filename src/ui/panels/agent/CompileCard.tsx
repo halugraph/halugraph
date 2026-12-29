@@ -1,24 +1,24 @@
 /**
  * A **compile card** of the Agent timeline (spec §7.5 "compile updates"): one compile's lines grouped under a
- * header (graph, id, *(agent compiles)* the **Agent** chip of a compile the agent requested, state chip, start time,
- * duration, **Show in Compiles**). Live (queued / running): the
- * progress text and bar and the latest three agent updates, the newest marked (`data-latest`,
- * `aria-current="step"`); queued: *Waiting for the agent…*, or *Preparing — copying the app of <prev>…* with a bar
- * while halugraph still prepares it. Ended: collapsed to its outcome (`compile-outcome`). **Show details (N)** lists every
+ * header. **Collapsed** (the default) it is compact: the graph, the state chip and the duration on one line; live, the
+ * bar and the newest agent update on one line (`data-latest`, `aria-current="step"`) — queued: *Waiting for the
+ * agent…*, or *Preparing — copying the app of <prev>…* with a bar while halugraph still prepares it —; ended, its
+ * outcome (`compile-outcome`), and the problems of a failed one. The title with its arrow is the button that expands it:
+ * the id, *(agent compiles)* the **Agent** chip, the start time, **Show in Compiles**, the progress text and every
  * line of the compile. The card root is a named `role="group"` with `aria-live="off"`, so nothing inside it is
  * read out by the polite timeline (`CompileUpdatesAnnouncer` speaks updates, throttled); the ticking duration is
  * hidden from screen readers. The view model is `compileGroup.ts`.
  *
- * *(background tasks, spec §6.6)* While an open task builds the compile, a chip after the id says **Background**, or
- * **Needs an answer** while the task is blocked (`compile-task`).
+ * *(background tasks, spec §6.6)* While an open task builds the compile, a chip says **Background** (expanded), or **Needs
+ * an answer** while the task is blocked (`compile-task`): then the header has it and the question is not cut to one line.
  *
  * Also home of `Time`, the timeline's HH:MM `<time>` (shared with `AgentTimeline`), and of `UpdateRow` (shared with `TaskCard`).
  */
 import { useId } from 'react';
-import { Box, Button, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material';
+import { Box, Button, ButtonBase, IconButton, LinearProgress, Tooltip, Typography } from '@mui/material';
 import { alpha, type Theme } from '@mui/material/styles';
 import BlockOutlined from '@mui/icons-material/BlockOutlined';
-import BuildOutlined from '@mui/icons-material/BuildOutlined';
+import ChevronRight from '@mui/icons-material/ChevronRight';
 import CheckCircleOutlined from '@mui/icons-material/CheckCircleOutlined';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
 import DnsOutlined from '@mui/icons-material/DnsOutlined';
@@ -116,8 +116,8 @@ function TaskChip({ task }: { task: AgentTask }) {
   );
 }
 
-/** One agent update: its time, then the text (clamped to four lines while the card is collapsed). */
-export function UpdateRow({ r, latest, clamp, testId = 'compile-update' }: { r: CompileRow; latest: boolean; clamp: boolean; testId?: string }) {
+/** One agent update: its time, then the text (clamped to `lines` lines while the card is collapsed). */
+export function UpdateRow({ r, latest, clamp, lines = 4, testId = 'compile-update' }: { r: CompileRow; latest: boolean; clamp: boolean; lines?: number; testId?: string }) {
   const warn = r.level === 'error' || r.level === 'warning';
   return (
     <Box
@@ -159,7 +159,7 @@ export function UpdateRow({ r, latest, clamp, testId = 'compile-update' }: { r: 
       <Time at={r.at} />
       <Box
         data-clamped={clamp ? 'true' : 'false'}
-        title={clamp && r.text.length > 240 ? r.text : undefined}
+        title={clamp && r.text.length > 60 * lines ? r.text : undefined}
         sx={{
           minWidth: 0,
           flex: 1,
@@ -169,7 +169,7 @@ export function UpdateRow({ r, latest, clamp, testId = 'compile-update' }: { r: 
           overflowWrap: 'anywhere',
           color: levelColor(r.level) ?? (latest ? 'text.primary' : 'text.secondary'),
           fontWeight: latest ? 500 : 400,
-          ...(clamp ? { display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}),
+          ...(clamp ? { display: '-webkit-box', WebkitLineClamp: lines, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}),
         }}
       >
         {r.text}
@@ -200,13 +200,13 @@ const OUTCOME_ICON = { succeeded: CheckCircleOutlined, failed: ErrorOutlined, ca
 const OUTCOME_COLOR = { succeeded: 'success.main', failed: 'error.main', cancelled: 'text.secondary', deleted: 'text.secondary' } as const;
 
 /** `cancelledSummary`: *(agent compiles)* a cancelled record's summary — a replaced compile says by which one (§5.6). */
-function Outcome({ outcome, cancelledSummary }: { outcome: CompileOutcome; cancelledSummary?: string }) {
+function Outcome({ outcome, cancelledSummary, clamp }: { outcome: CompileOutcome; cancelledSummary?: string; clamp: boolean }) {
   const Icon = OUTCOME_ICON[outcome.kind];
   const summary = 'summary' in outcome ? outcome.summary : outcome.kind === 'cancelled' ? cancelledSummary : undefined;
   return (
     <Box data-testid="compile-outcome" data-kind={outcome.kind} sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75, color: OUTCOME_COLOR[outcome.kind], fontSize: 12.5, lineHeight: 1.45 }}>
       <Icon sx={{ fontSize: 15, mt: '1px', flexShrink: 0 }} />
-      <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+      <Box sx={{ minWidth: 0, overflowWrap: 'anywhere', ...(clamp ? { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : {}) }}>
         <Box component="span" sx={{ fontWeight: 600 }}>
           {outcome.head}
         </Box>
@@ -219,11 +219,13 @@ function Outcome({ outcome, cancelledSummary }: { outcome: CompileOutcome; cance
 export function CompileCard({ item, problems }: { item: CompileItem; problems: number }) {
   const now = useNow(item.record?.state === 'running', 1000);
   const v = compileGroupView(item, { now, problems });
-  const expanded = useCompileGroups((s) => s.expanded[item.compileId] === true);
+  const open = useCompileGroups((s) => s.expanded[item.compileId] === true);
   const rowsId = `${useId()}-rows`;
-  const open = expanded && v.showToggle;
   const problemsText = problemsLabel(v.problems);
-  const shown: CompileRow[] = open ? v.rows : v.live ? v.latest : v.lastUpdate ? [v.lastUpdate] : [];
+  const blocked = item.task?.state === 'blocked';
+  // collapsed: one line — the newest update; of a failed compile only when its summary does not say why
+  const shown: CompileRow[] = open ? v.rows : v.live ? v.latest.slice(-1) : v.lastUpdate && !item.record?.summary ? [v.lastUpdate] : [];
+  const progressText = open || shown.length === 0 ? v.progress?.text : undefined;
 
   return (
     <Box
@@ -240,9 +242,9 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
         return {
           flexShrink: 0,
           borderRadius: 1.5,
-          border: `1px solid ${v.live ? alpha(accent, dark ? 0.45 : 0.4) : t.palette.hlg.border}`,
-          boxShadow: `inset 3px 0 0 ${v.live ? accent : alpha(accent, 0.7)}`,
-          bgcolor: v.live ? alpha(accent, dark ? 0.06 : 0.04) : dark ? alpha(t.palette.common.white, 0.025) : alpha(t.palette.common.black, 0.015),
+          border: `1px solid ${v.live ? alpha(accent, dark ? 0.7 : 0.6) : t.palette.hlg.border}`,
+          boxShadow: `inset 4px 0 0 ${v.live ? accent : alpha(accent, 0.7)}`,
+          bgcolor: v.live ? alpha(accent, dark ? 0.16 : 0.1) : dark ? alpha(t.palette.common.white, 0.025) : alpha(t.palette.common.black, 0.015),
           pl: 1.5,
           pr: 1,
           py: 0.75,
@@ -253,33 +255,46 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
         };
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 0.75, rowGap: 0.25, minWidth: 0 }}>
-        <BuildOutlined aria-hidden="true" sx={{ fontSize: 14, color: 'text.secondary' }} />
-        <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 600, overflowWrap: 'anywhere' }}>
-          {v.title}
-        </Typography>
-        <Tooltip title={`Compile id — its folder is agents/compiles/${v.compileId}`}>
-          <Box component="code" data-testid="compile-id" sx={{ fontFamily: monoFont, fontSize: 10.5, color: 'text.disabled' }}>
-            {v.compileId}
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+        <ButtonBase
+          aria-expanded={open}
+          aria-controls={rowsId}
+          aria-label={`${open ? 'Show fewer' : `Show details (${v.detailsCount})`} — ${v.title}`}
+          title={v.title}
+          onClick={() => setCompileGroupExpanded(item.compileId, !open)}
+          sx={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', gap: 0.5, ml: -0.75, py: 0.25, borderRadius: 1, textAlign: 'left', '&:hover': { bgcolor: 'action.hover' }, '&.Mui-focusVisible': { outline: (t) => `2px solid ${t.palette.primary.main}` } }}
+        >
+          <ChevronRight aria-hidden="true" sx={{ fontSize: 18, flexShrink: 0, transform: open ? 'rotate(90deg)' : 'none', transition: 'transform 120ms', '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }} />
+          <Typography component="span" noWrap sx={{ fontSize: 13, fontWeight: 700, color: 'text.primary', minWidth: 0 }}>
+            {v.title}
+          </Typography>
+        </ButtonBase>
+        {item.task && blocked ? (
+          <TaskChip task={item.task} />
+        ) : v.state === 'deleted' ? (
+          <Box component="span" sx={(t) => ({ height: 20, px: 1, display: 'inline-flex', alignItems: 'center', borderRadius: 10, fontSize: 11.5, fontWeight: 600, color: 'text.secondary', border: `1px solid ${t.palette.hlg.border}` })}>
+            Deleted
           </Box>
-        </Tooltip>
-        {item.record && <AgentChip rec={item.record} />}
-        {item.task && <TaskChip task={item.task} />}
-        <Box sx={{ flex: 1 }} />
-        <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75, flexWrap: 'nowrap' }}>
-          {v.state === 'deleted' ? (
-            <Box component="span" sx={(t) => ({ height: 20, px: 1, display: 'inline-flex', alignItems: 'center', borderRadius: 10, fontSize: 11.5, fontWeight: 600, color: 'text.secondary', border: `1px solid ${t.palette.hlg.border}` })}>
-              Deleted
+        ) : (
+          <CompileStateChip state={v.state} />
+        )}
+        {v.durationMs !== null && (
+          <Box component="span" data-testid="compile-duration" aria-hidden="true" sx={{ fontSize: 11, color: 'text.secondary', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+            {formatDuration(v.durationMs)}
+          </Box>
+        )}
+      </Box>
+
+      {open && (
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 0.75, rowGap: 0.25, minWidth: 0 }}>
+          <Tooltip title={`Compile id — its folder is agents/compiles/${v.compileId}`}>
+            <Box component="code" data-testid="compile-id" sx={{ fontFamily: monoFont, fontSize: 10.5, color: 'text.secondary' }}>
+              {v.compileId}
             </Box>
-          ) : (
-            <CompileStateChip state={v.state} />
-          )}
+          </Tooltip>
+          {item.record && <AgentChip rec={item.record} />}
+          {item.task && !blocked && <TaskChip task={item.task} />}
           <Time at={v.startedAt} testId="compile-started" />
-          {v.durationMs !== null && (
-            <Box component="span" data-testid="compile-duration" aria-hidden="true" sx={{ fontSize: 10.5, color: 'text.disabled', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-              {formatDuration(v.durationMs)}
-            </Box>
-          )}
           {v.state !== 'deleted' && (
             <Tooltip title="Show in Compiles">
               <IconButton size="small" aria-label="Show in Compiles" onClick={() => showCompile(v.compileId)} sx={{ p: 0.25, my: -0.25 }}>
@@ -288,7 +303,7 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
             </Tooltip>
           )}
         </Box>
-      </Box>
+      )}
 
       {v.waiting && (
         <Typography variant="body2" sx={{ fontSize: 12, color: 'text.secondary', fontStyle: 'italic' }}>
@@ -305,44 +320,37 @@ export function CompileCard({ item, problems }: { item: CompileItem; problems: n
       )}
       {v.progress && (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-          {v.progress.text !== undefined && (
-            <Typography variant="body2" noWrap title={v.progress.text} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 1 }}>
-              {v.progress.text}
+          {progressText !== undefined && (
+            <Typography variant="body2" noWrap title={progressText} sx={{ fontSize: 12, color: 'text.secondary', minWidth: 0, flexShrink: 1 }}>
+              {progressText}
             </Typography>
           )}
           <LinearProgress
             variant={v.progress.value === null ? 'indeterminate' : 'determinate'}
             {...(v.progress.value === null ? {} : { value: v.progress.value })}
             aria-label={`Progress of ${v.compileId}`}
-            sx={{ flex: 1, minWidth: 48, height: 3, borderRadius: 2 }}
+            sx={{ flex: 1, minWidth: 48, height: 5, borderRadius: 3 }}
           />
           {v.progress.value !== null && (
-            <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums', fontSize: 10.5 }}>
+            <Typography variant="caption" sx={{ color: 'text.secondary', fontVariantNumeric: 'tabular-nums', fontSize: 11, fontWeight: 600 }}>
               {v.progress.value}%
             </Typography>
           )}
         </Box>
       )}
-      {v.outcome && <Outcome outcome={v.outcome} {...(item.record?.summary ? { cancelledSummary: item.record.summary } : {})} />}
+      {v.outcome && <Outcome clamp={!open} outcome={v.outcome} {...(item.record?.summary ? { cancelledSummary: item.record.summary } : {})} />}
 
       <Box component="ul" id={rowsId} aria-label="Compile updates" sx={{ m: 0, p: 0, display: shown.length ? 'flex' : 'none', flexDirection: 'column', gap: 0.25 }}>
         {shown.map((r) =>
-          r.kind === 'update' ? <UpdateRow key={r.id} r={r} latest={v.live && r.id === v.latestId} clamp={!open} /> : <SystemRow key={r.id} r={r} />,
+          r.kind === 'update' ? <UpdateRow key={r.id} r={r} latest={v.live && r.id === v.latestId} clamp={!open} lines={blocked ? 12 : 1} /> : <SystemRow key={r.id} r={r} />,
         )}
       </Box>
 
-      {(problemsText || v.showToggle) && (
-        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.5, ml: -0.75, '& .MuiButton-root': { minHeight: 22, py: 0, fontSize: 12 } }}>
-          {problemsText && (
-            <Button size="small" color="error" startIcon={<ReportProblemOutlined sx={{ fontSize: '14px !important' }} />} onClick={() => workbench.showPanel('problems')}>
-              {problemsText}
-            </Button>
-          )}
-          {v.showToggle && (
-            <Button size="small" aria-expanded={open} aria-controls={rowsId} onClick={() => setCompileGroupExpanded(item.compileId, !open)} sx={{ color: 'text.secondary' }}>
-              {open ? 'Show fewer' : `Show details (${v.detailsCount})`}
-            </Button>
-          )}
+      {problemsText && (
+        <Box sx={{ display: 'flex', ml: -0.75, '& .MuiButton-root': { minHeight: 22, py: 0, fontSize: 12 } }}>
+          <Button size="small" color="error" startIcon={<ReportProblemOutlined sx={{ fontSize: '14px !important' }} />} onClick={() => workbench.showPanel('problems')}>
+            {problemsText}
+          </Button>
         </Box>
       )}
     </Box>
