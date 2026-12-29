@@ -49,8 +49,12 @@ export const STORAGE_KEY_SCOPES: Readonly<Record<string, StorageScopeKind>> = {
   'halugraph.problems.filters.v1': 'browser',
   'halugraph.terminalShell.v1': 'browser',
   'halugraph.terminal.screenReader.v1': 'browser',
+  'halugraph.terminal.swipeHint.v1': 'browser',
   // View → Auto-collapse bottom panel: a way of working, like the theme — the same in every project
   'halugraph.bottomPanel.autoCollapse.v1': 'browser',
+  // the dashboard has the same two switches
+  'halugraph.phone.v1': 'browser',
+  'halugraph.zoom.v1': 'browser',
   [SCOPES_INDEX_KEY]: 'browser',
 };
 

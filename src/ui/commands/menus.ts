@@ -45,7 +45,7 @@ export const MENUS: MenuDef[] = [
   {
     id: 'view',
     label: 'View',
-    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.simple', 'view.resetLayout', 'view.autoCollapseBottom', 'view.followAgent', 'view.toggleTheme'],
+    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.simple', 'view.phoneLayout', 'view.resetLayout', 'view.autoCollapseBottom', 'view.followAgent', 'view.toggleTheme'],
   },
   {
     id: 'run',

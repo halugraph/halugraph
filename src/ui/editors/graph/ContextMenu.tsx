@@ -35,7 +35,8 @@ import { useStore } from '../../state/store';
 import { attachmentCommand, type AttachmentCommandKind } from './attachmentActions';
 import { attachmentDisplayName } from './attachmentsView';
 import { edgesOf, nodeIndex } from './convert';
-import { useEditorUi } from './editorContext';
+import { useEditorUi, useGraphEditor } from './editorContext';
+import { useTouch } from './touch';
 import { AttachmentKindIcon } from './nodes/Attachments';
 
 export type MenuTarget =
@@ -245,14 +246,19 @@ function menuTitle(graph: string, request: MenuRequest | null): string {
   }
 }
 
+/** *(by touch)* MUI makes menu items lower from 600 px on. */
+const TOUCH_ITEMS = { '& .MuiMenuItem-root': { minHeight: 44 } };
+
 function ItemContent({ item, trailing }: { item: Item; trailing?: ReactNode }) {
+  const touch = useTouch(useGraphEditor().ui);
+  const keys = touch ? undefined : item.keys;
   return (
     <>
       {item.icon && <ListItemIcon sx={{ '& svg': { fontSize: 17 } }}>{item.icon}</ListItemIcon>}
       <ListItemText>{item.label}</ListItemText>
-      {(item.keys || item.caption) && (
+      {(keys || item.caption) && (
         <Typography variant="caption" sx={{ color: 'text.secondary', ml: 3 }}>
-          {item.keys ? formatKeybinding(item.keys) : item.caption}
+          {keys ? formatKeybinding(keys) : item.caption}
         </Typography>
       )}
       {trailing}
@@ -262,6 +268,7 @@ function ItemContent({ item, trailing }: { item: Item; trailing?: ReactNode }) {
 
 /** An item that opens a submenu to its right (click, Enter, ArrowRight); Esc / ArrowLeft go back. */
 function SubmenuItem({ item, onCloseAll }: { item: Item; onCloseAll(): void }) {
+  const touch = useTouch(useGraphEditor().ui);
   const ref = useRef<HTMLLIElement>(null);
   const [open, setOpen] = useState(false);
   const onKeyDown = (e: ReactKeyboardEvent) => {
@@ -288,7 +295,7 @@ function SubmenuItem({ item, onCloseAll }: { item: Item; onCloseAll(): void }) {
           anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
           transformOrigin={{ vertical: 'top', horizontal: 'left' }}
           transitionDuration={{ enter: 80, exit: 40 }}
-          slotProps={{ list: { 'aria-label': item.label, dense: true } }}
+          slotProps={{ list: { 'aria-label': item.label, dense: !touch, sx: touch ? TOUCH_ITEMS : undefined } }}
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft') {
               e.preventDefault();
@@ -335,6 +342,7 @@ export function CanvasContextMenu({
 }) {
   const items = useMenuItems(graph, request, actions);
   const title = menuTitle(graph, request);
+  const touch = useTouch(useGraphEditor().ui);
   return (
     <Menu
       open={request !== null && items.length > 0}
@@ -343,7 +351,7 @@ export function CanvasContextMenu({
       anchorPosition={request ? { left: request.anchor.x, top: request.anchor.y } : undefined}
       transitionDuration={{ enter: 80, exit: 40 }}
       slotProps={{
-        list: { 'aria-label': title, dense: true },
+        list: { 'aria-label': title, dense: !touch, sx: touch ? TOUCH_ITEMS : undefined },
         backdrop: {
           onPointerDown: (e: ReactPointerEvent) => {
             if (e.button !== 2) return;

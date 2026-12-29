@@ -10,7 +10,6 @@ import {
   Box,
   Button,
   CircularProgress,
-  Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
@@ -34,6 +33,7 @@ import { DASH_LABELS, ONLY_SELECT, TARGET_STEPS } from './labels';
 import { newSlugProblem } from './ProjectDialogs';
 import { authorizeUrl, newRepoUrl } from './route';
 import { errorText, useToast } from './toast';
+import { Dialog } from './phone/Dialog';
 
 type Repo = GithubReposResponse['repos'][number];
 

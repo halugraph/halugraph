@@ -49,13 +49,15 @@ export class FakeTerminal {
   resets = 0;
   disposed = false;
   selection = '';
+  /** Lines scrolled (negative: to older output). */
+  scrolled = 0;
   autoParse = false;
   lines: string[] = [];
   private data = new Emitter<string>();
   private binary = new Emitter<string>();
   onData = this.data.on;
   onBinary = this.binary.on;
-  modes = { mouseTrackingMode: 'none' as 'none' | 'x10' | 'vt200' | 'drag' | 'any' };
+  modes = { mouseTrackingMode: 'none' as 'none' | 'x10' | 'vt200' | 'drag' | 'any', applicationCursorKeysMode: false };
   /** Mouse moves reported to the program (any-event tracking). */
   mouseReports = 0;
   oscHandlers = new Map<number, Array<(data: string) => boolean | Promise<boolean>>>();
@@ -79,6 +81,9 @@ export class FakeTerminal {
   open(el: HTMLElement) {
     this.element = document.createElement('div');
     this.element.className = 'xterm';
+    const screen = document.createElement('div');
+    screen.className = 'xterm-screen';
+    this.element.appendChild(screen);
     this.textarea = document.createElement('textarea');
     this.textarea.setAttribute('aria-label', 'Terminal input');
     this.element.appendChild(this.textarea);
@@ -115,12 +120,15 @@ export class FakeTerminal {
     const lines = this.lines;
     return {
       active: {
+        type: 'normal',
+        viewportY: 0,
         getLine: (y: number) => {
           const text = lines[y];
           if (text === undefined) return undefined;
           const chars = [...text];
           return {
             length: chars.length,
+            isWrapped: false,
             translateToString: () => text,
             getCell: (x: number) => (x < chars.length ? { getChars: () => chars[x], getWidth: () => 1 } : undefined),
           };
@@ -172,6 +180,15 @@ export class FakeTerminal {
   }
   selectAll() {
     this.selection = this.screen;
+  }
+  select(column: number, row: number, length: number) {
+    this.selection = (this.lines[row] ?? '').slice(column, column + length);
+  }
+  scrollLines(amount: number) {
+    this.scrolled += amount;
+  }
+  input(text: string) {
+    this.data.fire(text);
   }
   paste(text: string) {
     this.data.fire(text);

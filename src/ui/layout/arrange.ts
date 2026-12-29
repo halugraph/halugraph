@@ -11,6 +11,7 @@ import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-r
 import { useStore } from '../state/store';
 import { ONE_PART_BELOW, graphToOpen, type Arrangement, type Part } from '../state/view';
 import { attachTerminals, detachTerminals, keepTerminals } from '../terminal/terminals';
+import { keepFocus } from './keepFocus';
 import { editorId, parseEditorId, type EditorKind } from './panelIds';
 import { restoreLayout } from './persistence';
 import { STACKED_BELOW, defaultDiscussWidth, dockWidth, openEditorIn, panelOptions, showPanelIn, simpleChatWidth, simpleRightWidth, ZONE_SIZES } from './placement';
@@ -97,9 +98,11 @@ export function buildPhoneLayout(api: DockviewApi): void {
 
 /**
  * Build the dock as `a`; `useView` already says so. Open editors come back where there is room for them: not in the
- * simple view without its graph, unless they were open there. The same arrangement built again keeps its terminals.
+ * simple view without its graph, unless they were open there. The same arrangement built again keeps its terminals. A
+ * resized window can change the form while somebody types: the same field of the new form goes on (`keepFocus.ts`).
  */
 export function applyArrangement(api: DockviewApi, a: Arrangement, shown: readonly Part[], from: Arrangement | null = null): void {
+  const refocus = from !== null && a !== from && (a === 'phone' || from === 'phone') ? keepFocus() : null;
   rearranging(() => {
     const former = api.activePanel?.id ?? null;
     const editors = editorsOf(api).filter((e) => a !== 'simple' || shown.includes('graph') || (from === 'simple' && e.kind !== 'graph'));
@@ -116,4 +119,5 @@ export function applyArrangement(api: DockviewApi, a: Arrangement, shown: readon
     showTerminals?.();
     if (former && (a !== 'full' || parseEditorId(former))) api.getPanel(former)?.api.setActive();
   });
+  refocus?.();
 }

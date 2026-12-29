@@ -11,9 +11,11 @@
  * *(M7, zip; spec §13.15 Warnings)* An operation the page followed (a New project hidden after its upload) that ended
  * with warnings stays at the top of the card — "Created <slug>" and the gateway's sentences, each path one monospace
  * span (`SpanText`) — until its **Close** (`onDismissOp`).
+ * *(mobile first)* In the phone form a tap anywhere on a row opens the project, its ⋮ menu is a sheet from the bottom edge
+ * (with the preview link, which has no button of its own there), and **New project** is the page's own button (`DashboardPage`).
  */
 import { useState } from 'react';
-import { Alert, Box, Button, Chip, IconButton, LinearProgress, Link, ListItemText, Menu, MenuItem, Stack, Tooltip, Typography } from '@mui/material';
+import { Alert, Box, Button, Chip, IconButton, LinearProgress, Link, ListItemText, MenuItem, Stack, Tooltip, Typography } from '@mui/material';
 import Add from '@mui/icons-material/Add';
 import CloudDownload from '@mui/icons-material/CloudDownloadOutlined';
 import GitHubIcon from '@mui/icons-material/GitHub';
@@ -26,6 +28,8 @@ import { featuredLabel, featuredWaitingLabel } from '../shared/featured';
 import { Section, SpanText } from './components';
 import { formatBytes, safeSiteUrl, siteAddressText } from './format';
 import { DASH_LABELS } from './labels';
+import { ActionMenu } from './phone/ActionMenu';
+import { usePhone } from './phone/context';
 
 export interface RunningOp {
   id: string;
@@ -68,18 +72,18 @@ export const EMPTY_PROJECTS_TEXT = {
  * A published project's site: its link and the default chip, or that it is offline (spec §13.13); *(featured)* the
  * Featured chip, a link to the Featured page when its address is http(s).
  */
-function SiteLine({ project: p, domain }: { project: CloudProject; domain?: string }) {
+function SiteLine({ project: p, domain, phone }: { project: CloudProject; domain?: string; phone: boolean }) {
   const site = p.site;
   if (!site) return null;
   const url = safeSiteUrl(site.url);
   const featured = site.featured && domain ? site.featured : null;
   const featuredUrl = featured ? safeSiteUrl(featured.url) : null;
   return (
-    <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 0.75, rowGap: 0.5, minWidth: 0, mt: 0.25 }}>
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 0.75, rowGap: 0.5, minWidth: 0, mt: 0.25, ...(phone ? { minHeight: 44, rowGap: 1.5, pb: featured ? 1.5 : 0, '& a': { zIndex: 1 } } : {}) }}>
       <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
         <Public sx={{ fontSize: 14, opacity: 0.75, flexShrink: 0 }} aria-hidden="true" />
         {url ? (
-          <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" data-testid="project-site-link" sx={{ fontSize: 12, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <Link href={url} target="_blank" rel="noopener noreferrer" underline="hover" data-testid="project-site-link" sx={{ fontSize: phone ? 13 : 12, fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...(phone ? { position: 'relative', lineHeight: '44px' } : {}) }}>
             {siteAddressText(url)}
           </Link>
         ) : (
@@ -109,6 +113,7 @@ function SiteLine({ project: p, domain }: { project: CloudProject; domain?: stri
 }
 
 function ProjectRow({ project: p, actions, github, publishing, publishDomain }: { project: CloudProject; actions: ProjectActions; github: boolean; publishing: boolean; publishDomain?: string }) {
+  const { phone } = usePhone();
   const [menu, setMenu] = useState<HTMLElement | null>(null);
   const size = sizeText(p);
   const run = (fn: (p: CloudProject) => void) => () => {
@@ -121,6 +126,7 @@ function ProjectRow({ project: p, actions, github, publishing, publishDomain }: 
       data-slug={p.slug}
       sx={{
         display: 'grid',
+        position: 'relative',
         gridTemplateColumns: github ? { xs: '1fr auto', md: 'minmax(0, 1.4fr) minmax(0, 1fr) auto' } : '1fr auto',
         alignItems: 'center',
         gap: 1.5,
@@ -132,7 +138,8 @@ function ProjectRow({ project: p, actions, github, publishing, publishDomain }: 
     >
       <Box sx={{ minWidth: 0 }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
-          <Link href={p.url} underline="hover" sx={{ fontSize: 14, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {/* on a phone the whole row is the link: its ::after covers the row, under the row's other controls */}
+          <Link href={p.url} underline="hover" sx={{ fontSize: phone ? 16 : 14, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...(phone ? { '&::after': { content: '""', position: 'absolute', inset: 0 } } : {}) }}>
             {p.name && p.name !== p.slug ? p.name : p.slug}
           </Link>
           <Chip
@@ -148,7 +155,7 @@ function ProjectRow({ project: p, actions, github, publishing, publishDomain }: 
           </Box>
           {size ? ` · ${size}` : ''}
         </Typography>
-        {publishing ? <SiteLine project={p} domain={publishDomain} /> : null}
+        {publishing ? <SiteLine project={p} domain={publishDomain} phone={phone} /> : null}
       </Box>
       {github ? (
         <Box sx={{ minWidth: 0, display: { xs: 'none', md: 'block' } }}>
@@ -167,18 +174,22 @@ function ProjectRow({ project: p, actions, github, publishing, publishDomain }: 
         </Box>
       ) : null}
       <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-        <Tooltip title="Preview link">
-          <IconButton aria-label={`Preview link of ${p.slug}`} onClick={() => actions.onPreview(p)}>
-            <Visibility fontSize="small" />
-          </IconButton>
-        </Tooltip>
-        <Button variant="outlined" size="small" href={p.url} aria-label={`${DASH_LABELS.open} ${p.slug}`} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
-          {DASH_LABELS.open}
-        </Button>
-        <IconButton aria-label={`More actions for ${p.slug}`} onClick={(e) => setMenu(e.currentTarget)}>
-          <MoreVert fontSize="small" />
+        {phone ? null : (
+          <>
+            <Tooltip title="Preview link">
+              <IconButton aria-label={`Preview link of ${p.slug}`} onClick={() => actions.onPreview(p)}>
+                <Visibility fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            <Button variant="outlined" size="small" href={p.url} aria-label={`${DASH_LABELS.open} ${p.slug}`} sx={{ display: { xs: 'none', sm: 'inline-flex' } }}>
+              {DASH_LABELS.open}
+            </Button>
+          </>
+        )}
+        <IconButton aria-label={`More actions for ${p.slug}`} sx={phone ? { zIndex: 1, mr: -1 } : undefined} onClick={(e) => setMenu(e.currentTarget)}>
+          <MoreVert fontSize={phone ? 'medium' : 'small'} />
         </IconButton>
-        <Menu anchorEl={menu} open={menu !== null} onClose={() => setMenu(null)} slotProps={{ list: { 'aria-label': `Actions for ${p.slug}` } }}>
+        <ActionMenu anchorEl={menu} label={`Actions for ${p.slug}`} title={p.name && p.name !== p.slug ? p.name : p.slug} onClose={() => setMenu(null)}>
           <MenuItem onClick={run(actions.onRename)}>{DASH_LABELS.rename}</MenuItem>
           {p.running ? <MenuItem onClick={run(actions.onStop)}>{DASH_LABELS.stopProject}</MenuItem> : null}
           <MenuItem onClick={run(actions.onPreview)}>{DASH_LABELS.previewLink}</MenuItem>
@@ -188,7 +199,7 @@ function ProjectRow({ project: p, actions, github, publishing, publishDomain }: 
           <MenuItem onClick={run(actions.onTrash)} sx={{ color: 'error.main' }}>
             <ListItemText>{DASH_LABELS.moveToTrash}</ListItemText>
           </MenuItem>
-        </Menu>
+        </ActionMenu>
       </Stack>
     </Box>
   );
@@ -217,6 +228,7 @@ export function ProjectsCard({
   /** *(featured, spec §13.16)* That domain ("halugraph.cc"), which the Featured chip names. */
   publishDomain?: string;
 }) {
+  const { phone } = usePhone();
   const atLimit = projects.length >= maxProjects;
   return (
     <Section
@@ -230,9 +242,11 @@ export function ProjectsCard({
               {DASH_LABELS.importProject}
             </Button>
           ) : null}
-          <Button size="small" variant="contained" startIcon={<Add fontSize="small" />} onClick={actions.onNew} disabled={atLimit}>
-            {DASH_LABELS.newProject}
-          </Button>
+          {phone ? null : (
+            <Button size="small" variant="contained" startIcon={<Add fontSize="small" />} onClick={actions.onNew} disabled={atLimit}>
+              {DASH_LABELS.newProject}
+            </Button>
+          )}
         </Stack>
       }
     >

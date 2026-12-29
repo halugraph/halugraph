@@ -25,6 +25,19 @@ describe('notify', () => {
     expect(s.unread).toBe(1);
   });
 
+  it('a known id is said once; with `again` its toast comes back, without a second entry', () => {
+    const say = (again?: boolean) => notify('Which colour?', 'info', { id: 'q', persist: true, again });
+    say();
+    say(true);
+    expect(useUi.getState().toasts).toHaveLength(1);
+    useUi.getState().dismissToast('q');
+    say();
+    expect(useUi.getState().toasts).toHaveLength(0);
+    say(true);
+    expect(useUi.getState().toasts).toMatchObject([{ id: 'q', persist: true }]);
+    expect(useUi.getState()).toMatchObject({ unread: 1, notifications: [{ id: 'q' }] });
+  });
+
   it('defaults to info level', () => {
     notify('hello');
     expect(useUi.getState().toasts[0].level).toBe('info');

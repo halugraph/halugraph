@@ -138,7 +138,7 @@ changing the UI: what to build on, the hooks others rely on, and the rules learn
   `data-bottom-panel="collapsed" | "expanded"`; the bottom area's tabs (`role="tab"`) carry `aria-expanded` while
   View → Auto-collapse bottom panel is on; the View menu item is a `menuitemcheckbox` (`aria-checked`).
 * `window.__halugraph = { store, ui, workbench, runCommand, notify }` (set by `bootstrap()`; *(M7)* also `git`,
-  `cloudSession`, `cloudMe`) — e2e tests and humans drive the UI from it; not a public API for projects.
+  `cloudSession`, `cloudMe`, `view`) — e2e tests and humans drive the UI from it; not a public API for projects.
 
 Panels render inside a frame that fills the dock area (flex column, `overflow: hidden`, sidebar or
 editor background) and an error boundary — make your root `height: 100%` and scroll inside.

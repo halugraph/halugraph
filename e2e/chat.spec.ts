@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { expect, test, type HlgProject } from './fixtures';
 
-test.use({ startView: null });
+test.use({ startView: null, phoneLayout: 'never' }); // narrow windows here are the simple view's own; the phone form: phone.spec.ts
 
 /** The project opens in the simple view, as if it had been chosen before. */
 const startSimple = (page: Page, hlg: HlgProject) =>

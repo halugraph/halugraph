@@ -16,9 +16,12 @@
  *   output, never read. Shift+drag (macOS: Option+drag) still selects in xterm; in any-event mouse mode
  *   xterm would report the next mouse move to the program as user input and so clear that selection before
  *   it can be copied — while a selection stands, moves without a button are not reported.
+ * - *(mobile first)* By touch (touchInput.ts): swipes are arrow keys, two fingers scroll, a hold opens the menu. In the phone
+ *   form, and wherever the main pointer is a finger, the key row (KeyRow.tsx) is below, and nothing but a tap on
+ *   the terminal opens the on-screen keyboard.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import { Box, Button, CircularProgress, Divider, IconButton, InputBase, ListItemText, Menu, MenuItem, Tooltip, Typography } from '@mui/material';
+import { Box, Button, CircularProgress, Divider, IconButton, InputBase, ListItemText, Menu, MenuItem, Tooltip, Typography, useMediaQuery } from '@mui/material';
 import { useTheme, type Theme } from '@mui/material/styles';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
@@ -28,22 +31,25 @@ import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
-import type { IDisposable, ILink, Terminal } from '@xterm/xterm';
+import type { IDisposable, ILink, ILinkProvider, Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { SearchAddon } from '@xterm/addon-search';
 import type { TerminalInfo } from '../../shared/types';
 import { findCommandForEvent, MODAL_KEYSCOPE_PROPS } from '../commands/keybindings';
 import { formatKeybinding, IS_MAC } from '../commands/registry';
 import { copyText } from '../components/CopyButton';
+import { LOW } from '../layout/phone/look';
 import { useMayRestart } from '../launcher/state';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
+import { useView } from '../state/view';
 import { workbench } from '../state/workbench';
 import { monoFont } from '../theme';
 import { connectTerminal, type TerminalLinkState, type TerminalSocket } from './connection';
 import { terminalKeyAction } from './keys';
 import { columnMapper, findProjectLinks, type CellLike } from './links';
-import { useLaunchTerminal } from './launchTerminal';
+import { KeyRow, PasteDialog } from './KeyRow';
+import { noteTyped, useLaunchTerminal } from './launchTerminal';
 import { loadXterm } from './loadXterm';
 import { parseOsc52 } from './osc52';
 import { ReplayGate } from './replayGate';
@@ -64,6 +70,8 @@ import {
   useTerminalUi,
 } from './terminals';
 import { searchDecorations, terminalTheme, TERMINAL_MIN_CONTRAST } from './theme';
+import { installTouch, useSwipeHint } from './touchInput';
+import { keySequence, withCtrl, type RowKey } from './touchKeys';
 
 export interface TerminalViewProps {
   /** Session id. */
@@ -113,6 +121,16 @@ function shellLabel(shell: string): string {
   return SHELL_LABELS[shell] ?? shell;
 }
 
+const NOTHING_HELD = { ctrl: false, scrolls: false };
+
+const openWeb = (url: string) => void window.open(url, '_blank', 'noopener,noreferrer');
+
+async function copyOut(text: string): Promise<boolean> {
+  const copied = await copyText(text);
+  if (!copied) notify(COPY_REFUSED, 'error', { title: 'Copy' });
+  return copied;
+}
+
 /** The status text of a session. */
 export function statusText(o: { exit: ExitInfo | null; running: boolean | undefined; link: TerminalLinkState; ended: string | undefined; loading: boolean; failed: string | null }): string {
   if (o.failed) return 'Could not load the terminal';
@@ -155,7 +173,39 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
   const [link, setLink] = useState<TerminalLinkState>('connecting');
   const [exit, setExit] = useState<ExitInfo | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; link?: string | null } | null>(null);
+
+  // ---- by touch: the key row
+  const phone = useView((s) => s.form === 'phone');
+  const coarse = useMediaQuery('(pointer: coarse)', { noSsr: true });
+  const fingers = phone || coarse;
+  const fingersRef = useRef(fingers);
+  fingersRef.current = fingers;
+  /** The main pointer is a finger, so the focus means the on-screen keyboard; a narrow window with a mouse has a real one. */
+  const coarseRef = useRef(coarse);
+  coarseRef.current = coarse;
+  const phoneRef = useRef(false);
+  phoneRef.current = phone && coarse;
+  const hint = useSwipeHint((s) => !s.seen);
+  const [pasting, setPasting] = useState(false);
+  /** What holds until the next key: `Ctrl`, and one finger scrolling. */
+  const [held, setHeld] = useState(NOTHING_HELD);
+  const heldRef = useRef(held);
+  const hold = useCallback((next: typeof NOTHING_HELD) => setHeld((heldRef.current = next)), []);
+  const release = useCallback(() => {
+    if (heldRef.current !== NOTHING_HELD) hold(NOTHING_HELD);
+  }, [hold]);
+  const pressKey = useCallback(
+    (key: RowKey) => {
+      const term = termRef.current;
+      if (!term) return;
+      const data = keySequence(key, { app: term.modes.applicationCursorKeysMode, ctrl: heldRef.current.ctrl });
+      release();
+      noteTyped(id);
+      term.input(data, true);
+    },
+    [id, release],
+  );
 
   const openSearch = useCallback(() => setSearchOpen(true), []);
 
@@ -165,6 +215,7 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
    * as the user put the focus somewhere else.
    */
   const focusWhenVisible = useCallback(() => {
+    if (phoneRef.current) return; // the on-screen keyboard would cover what the program asks
     let tries = 0;
     const start = document.activeElement;
     const attempt = () => {
@@ -188,21 +239,31 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
     const term = termRef.current;
     const text = term?.getSelection() ?? '';
     if (!text) return;
-    if (await copyText(text)) term?.clearSelection();
-    else notify(COPY_REFUSED, 'error', { title: 'Copy' });
+    if (await copyOut(text)) term?.clearSelection();
   }, []);
+
+  const paste = useCallback(
+    (text: string) => {
+      noteTyped(id);
+      release();
+      termRef.current?.paste(text);
+    },
+    [id, release],
+  );
 
   const pasteFromClipboard = useCallback(async () => {
     const term = termRef.current;
     if (!term) return;
     try {
       const text = await navigator.clipboard.readText();
-      if (text) term.paste(text);
-      term.focus();
+      if (!text && fingersRef.current) return setPasting(true);
+      if (text) paste(text);
+      if (!coarseRef.current) term.focus();
     } catch {
+      if (fingersRef.current) return setPasting(true);
       notify(`The browser did not allow reading the clipboard. Press ${formatKeybinding(IS_MAC ? 'Ctrl+V' : 'Ctrl+Shift+V')} in the terminal to paste.`, 'info', { title: 'Paste' });
     }
-  }, []);
+  }, [paste]);
 
   // ---- create xterm + socket once per session
   useEffect(() => {
@@ -242,7 +303,7 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
         term.loadAddon(
           new mod.WebLinksAddon((event, uri) => {
             event.preventDefault();
-            window.open(uri, '_blank', 'noopener,noreferrer');
+            openWeb(uri);
           }),
         );
         termRef.current = term;
@@ -251,31 +312,30 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
         term.open(hostRef.current);
 
         // Project files named in the output open their graph / node type.
-        disposables.push(
-          term.registerLinkProvider({
-            provideLinks(y, callback) {
-              const line = term.buffer.active.getLine(y - 1);
-              if (!line) return callback(undefined);
-              const text = line.translateToString(true);
-              const s = useStore.getState();
-              const found = findProjectLinks(text, { graphs: new Set(Object.keys(s.graphs)), nodeTypes: new Set(Object.keys(s.nodeTypes)), root: rootRef.current });
-              if (found.length === 0) return callback(undefined);
-              const cells: CellLike[] = [];
-              for (let x = 0; x < line.length; x++) {
-                const c = line.getCell(x);
-                cells.push({ chars: c?.getChars() ?? '', width: c?.getWidth() ?? 1 });
-              }
-              const col = columnMapper(cells);
-              const links: ILink[] = found.map((f) => ({
-                range: { start: { x: col(f.start), y }, end: { x: col(f.end - 1), y } },
-                text: f.text,
-                decorations: { underline: true, pointerCursor: true },
-                activate: () => (f.kind === 'graph' ? workbench.openGraph(f.name) : workbench.openNodeType(f.name)),
-              }));
-              callback(links);
-            },
-          }),
-        );
+        const projectLinks: ILinkProvider = {
+          provideLinks(y, callback) {
+            const line = term.buffer.active.getLine(y - 1);
+            if (!line) return callback(undefined);
+            const text = line.translateToString(true);
+            const s = useStore.getState();
+            const found = findProjectLinks(text, { graphs: new Set(Object.keys(s.graphs)), nodeTypes: new Set(Object.keys(s.nodeTypes)), root: rootRef.current });
+            if (found.length === 0) return callback(undefined);
+            const cells: CellLike[] = [];
+            for (let x = 0; x < line.length; x++) {
+              const c = line.getCell(x);
+              cells.push({ chars: c?.getChars() ?? '', width: c?.getWidth() ?? 1 });
+            }
+            const col = columnMapper(cells);
+            const links: ILink[] = found.map((f) => ({
+              range: { start: { x: col(f.start), y }, end: { x: col(f.end - 1), y } },
+              text: f.text,
+              decorations: { underline: true, pointerCursor: true },
+              activate: () => (f.kind === 'graph' ? workbench.openGraph(f.name) : workbench.openNodeType(f.name)),
+            }));
+            callback(links);
+          },
+        };
+        disposables.push(term.registerLinkProvider(projectLinks));
 
         term.attachCustomKeyEventHandler((ev) => {
           const action = terminalKeyAction(ev, { isMac: IS_MAC, windowsShell: windowsShellRef.current, hasSelection: term.hasSelection() });
@@ -333,6 +393,20 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
         host.addEventListener('mousemove', keepSelection, true);
         disposables.push({ dispose: () => host.removeEventListener('mousemove', keepSelection, true) });
 
+        disposables.push({
+          dispose: installTouch(host, term, {
+            press: pressKey,
+            scrolls: () => heldRef.current.scrolls,
+            openLink: openWeb,
+            otherLink: (col, line) => {
+              const found: ILink[] = [];
+              projectLinks.provideLinks(line, (links) => found.push(...(links ?? []).filter((l) => l.range.start.x <= col && col <= l.range.end.x)));
+              return found.length > 0 ? () => found[0].activate(new MouseEvent('click'), found[0].text) : null;
+            },
+            held: (at, link) => setMenu({ ...at, link }),
+          }),
+        });
+
         const sock = connect(
           { id, ...(info ? { size: { cols: info.cols, rows: info.rows } } : {}) },
           {
@@ -356,7 +430,11 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
         sockRef.current = sock;
         disposables.push(
           term.onData((d) => {
-            if (gate.allows()) sock.send(d);
+            if (!gate.allows()) return;
+            // not typed: the answer to a program's question, or a key of the row, which has let go already
+            const typed = !d.startsWith('\x1b');
+            sock.send(typed && heldRef.current.ctrl ? withCtrl(d) : d);
+            if (typed) release();
           }),
           term.onBinary((d) => {
             if (gate.allows()) sock.send(binaryStringToBytes(d));
@@ -489,7 +567,10 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
             pt: 0.5,
             overflow: 'hidden',
             opacity: ended ? 0.6 : 1,
+            touchAction: 'none',
             '& .xterm': { height: '100%' },
+            // iOS zooms into a smaller text field
+            '& .xterm-helper-textarea': { fontSize: 16 },
             '& .xterm-viewport': { bgcolor: 'transparent !important' },
           }}
         />
@@ -531,9 +612,21 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
             <CircularProgress size={10} /> Reconnecting…
           </Box>
         )}
-        {searchOpen && <SearchBox search={searchRef} term={termRef} theme={theme} onClose={() => setSearchOpen(false)} />}
+        {searchOpen && <SearchBox search={searchRef} term={termRef} theme={theme} fingers={fingers} coarse={coarse} onClose={() => setSearchOpen(false)} />}
       </Box>
+      {fingers && !exited && !ended && !failed && (
+        <KeyRow
+          {...held}
+          hint={hint}
+          onKey={pressKey}
+          onCtrl={() => hold({ ...held, ctrl: !held.ctrl })}
+          onScrolls={() => hold({ ...held, scrolls: !held.scrolls })}
+          onPaste={() => void pasteFromClipboard()}
+        />
+      )}
+      {pasting && <PasteDialog onPaste={paste} onClose={() => setPasting(false)} />}
       <StatusStrip
+        fingers={fingers}
         id={id}
         agent={agent}
         label={sessionLabel(info)}
@@ -547,27 +640,23 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
         onClose={() => closeMenu()}
         anchorReference="anchorPosition"
         anchorPosition={menu ? { top: menu.y, left: menu.x } : undefined}
-        slotProps={{ root: MODAL_KEYSCOPE_PROPS, list: { dense: true, 'aria-label': 'Terminal' } }}
+        slotProps={{ root: MODAL_KEYSCOPE_PROPS, list: { dense: !fingers, 'aria-label': 'Terminal', sx: fingers ? { '&& .MuiListItemText-primary': { fontSize: 'inherit' } } : undefined } }}
       >
+        {menu?.link && <MenuItem onClick={() => closeMenu(() => openWeb(menu.link!))}>Open link</MenuItem>}
+        {menu?.link && <MenuItem onClick={() => closeMenu(() => void copyOut(menu.link!))}>Copy link</MenuItem>}
         <MenuItem disabled={!termRef.current?.hasSelection()} onClick={() => closeMenu(() => void copySelection())}>
           <ListItemText>Copy</ListItemText>
-          <Typography variant="caption" sx={{ ml: 2, color: 'text.secondary' }}>
-            {formatKeybinding(IS_MAC ? 'Ctrl+C' : 'Ctrl+Shift+C')}
-          </Typography>
+          {!fingers && <Shortcut keys={IS_MAC ? 'Ctrl+C' : 'Ctrl+Shift+C'} />}
         </MenuItem>
         <MenuItem onClick={() => closeMenu(() => void pasteFromClipboard())}>
           <ListItemText>Paste</ListItemText>
-          <Typography variant="caption" sx={{ ml: 2, color: 'text.secondary' }}>
-            {formatKeybinding(IS_MAC ? 'Ctrl+V' : 'Ctrl+Shift+V')}
-          </Typography>
+          {!fingers && <Shortcut keys={IS_MAC ? 'Ctrl+V' : 'Ctrl+Shift+V'} />}
         </MenuItem>
         <MenuItem onClick={() => closeMenu(() => termRef.current?.selectAll())}>Select all</MenuItem>
         <MenuItem onClick={() => closeMenu(() => termRef.current?.clear())}>Clear</MenuItem>
         <MenuItem onClick={() => closeMenu(openSearch)}>
           <ListItemText>Find…</ListItemText>
-          <Typography variant="caption" sx={{ ml: 2, color: 'text.secondary' }}>
-            {formatKeybinding(IS_MAC ? 'Ctrl+F' : 'Ctrl+Shift+F')}
-          </Typography>
+          {!fingers && <Shortcut keys={IS_MAC ? 'Ctrl+F' : 'Ctrl+Shift+F'} />}
         </MenuItem>
         <MenuItem role="menuitemcheckbox" aria-checked={screenReader} onClick={() => closeMenu(() => setTerminalScreenReader(!screenReader))}>
           <ListItemText>Screen reader mode</ListItemText>
@@ -581,26 +670,38 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
   );
 }
 
+function Shortcut({ keys }: { keys: string }) {
+  return (
+    <Typography variant="caption" sx={{ ml: 2, color: 'text.secondary' }}>
+      {formatKeybinding(keys)}
+    </Typography>
+  );
+}
+
 /** *(chat first)* Above the terminal of an agent started from the conversation: what it is for, and that it goes by itself. */
 function LaunchNote({ id }: { id: string }) {
   const agent = useLaunchTerminal((s) => (s.id === id ? s.agent : null));
   if (!agent) return null;
   const name = AGENT_NAMES[agent];
   return (
-    <Box role="note" data-testid="terminal-launch-note" sx={(t) => ({ flexShrink: 0, px: 1.25, py: 0.5, fontSize: 12.5, lineHeight: 1.45, borderBottom: `1px solid ${t.palette.hlg.border}` })}>
+    <Box role="note" data-testid="terminal-launch-note" data-hide-typing="" sx={(t) => ({ flexShrink: 0, px: 1.25, py: 0.5, fontSize: 12.5, lineHeight: 1.45, borderBottom: `1px solid ${t.palette.hlg.border}` })}>
       Answer {name}&rsquo;s questions here. It closes by itself once {name} is connected.
     </Box>
   );
 }
 
-function StatusStrip(props: { id: string; agent: boolean; label: string; status: string; tone: 'ok' | 'muted' | 'error'; canRestart: boolean; onFind: () => void }) {
-  const { id, agent, label, status, tone, canRestart, onFind } = props;
+function StatusStrip(props: { id: string; agent: boolean; label: string; status: string; tone: 'ok' | 'muted' | 'error'; canRestart: boolean; fingers: boolean; onFind: () => void }) {
+  const { id, agent, label, status, tone, canRestart, fingers, onFind } = props;
   const Icon = agent ? SmartToyOutlined : TerminalIcon;
   return (
     <Box
       data-testid="terminal-status"
+      data-hide-typing=""
       sx={(t) => ({
-        height: STATUS_STRIP_HEIGHT,
+        height: fingers ? 44 : STATUS_STRIP_HEIGHT,
+        '& .MuiButtonBase-root': fingers ? { minHeight: 44, minWidth: 44 } : {},
+        // held sideways the rows are worth more; the menu has the same
+        [LOW]: { 'html[data-phone] &': canRestart ? {} : { display: 'none' } },
         flexShrink: 0,
         display: 'flex',
         alignItems: 'center',
@@ -654,9 +755,13 @@ function SearchBox(props: {
   search: React.RefObject<SearchAddon | null>;
   term: React.RefObject<Terminal | null>;
   theme: Theme;
+  /** Larger. */
+  fingers: boolean;
+  /** The terminal does not get the keyboard when the box goes. */
+  coarse: boolean;
   onClose: () => void;
 }) {
-  const { search, term, theme, onClose } = props;
+  const { search, term, theme, fingers, coarse, onClose } = props;
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<{ index: number; count: number } | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -695,7 +800,7 @@ function SearchBox(props: {
 
   const close = () => {
     onClose();
-    term.current?.focus();
+    if (!coarse) term.current?.focus();
   };
 
   const counter = query === '' ? '' : !results || results.count === 0 ? 'No results' : results.index < 0 ? `${results.count}` : `${results.index + 1} of ${results.count}`;
@@ -718,6 +823,10 @@ function SearchBox(props: {
         bgcolor: t.palette.hlg.widget,
         border: `1px solid ${t.palette.hlg.widgetBorder}`,
         boxShadow: t.shadows[4],
+        'html[data-phone] &': { left: 6, right: 6, '& .MuiInputBase-root': { flex: 1 } },
+        '&& .MuiButtonBase-root, && .MuiInputBase-root': fingers ? { minHeight: 44, minWidth: 44 } : {},
+        '&& input': fingers ? { fontSize: 16 } : {},
+        ...(fingers && { maxWidth: 'calc(100% - 20px)', '& .MuiInputBase-root': { flexShrink: 1 }, '& .MuiButtonBase-root': { flexShrink: 0 } }),
       })}
     >
       <span id={labelId} hidden>

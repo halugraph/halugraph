@@ -18,6 +18,8 @@ import {
   assertNoLeftovers,
   dismissTutorialInvitation,
   rememberFullEditor,
+  rememberPhoneLayout,
+  PHONE_LAYOUT_STORAGE_KEY,
   VIEW_STORAGE_KEY,
   findLeftovers,
   launchServer,
@@ -32,6 +34,7 @@ import {
   worldEnv,
   type LedgerEntry,
 } from '../../e2e/project';
+import { PHONE_LAYOUT_KEY } from '../shared/phoneLayout';
 import { OPENCODE_GUARD_ENV } from '../cloud/testing/opencodeGuards';
 import { opencodeAuthFile, opencodeModelSetUp, readTextFile } from './terminal/agents';
 import { startMcpAgent, type McpAgent } from '../../e2e/fake-agents/mcp-agent-driver';
@@ -780,6 +783,22 @@ describe('rememberFullEditor (the fixture\'s browser init script for the view)',
     const preview = env('http://127.0.0.1:41235');
     rememberFullEditor(arg, preview.env);
     expect(preview.value()).toBeNull();
+  });
+});
+
+describe('rememberPhoneLayout (the fixture\'s browser init script for the phone form)', () => {
+  it('stores the choice on the UI origin only, and never over another', () => {
+    const arg = { origin: 'http://127.0.0.1:41234', key: PHONE_LAYOUT_STORAGE_KEY, choice: 'never' as const };
+    const run = (origin: string, stored: string | null) => {
+      let value = stored;
+      // serialized, as Playwright does it: self-contained
+      (new Function(`return (${rememberPhoneLayout.toString()})`)() as typeof rememberPhoneLayout)(arg, { location: { origin }, localStorage: { getItem: () => value, setItem: (_k, v) => void (value = v) } });
+      return value;
+    };
+    expect(PHONE_LAYOUT_STORAGE_KEY).toBe(PHONE_LAYOUT_KEY);
+    expect(run(arg.origin, null)).toBe('never');
+    expect(run(arg.origin, 'always')).toBe('always');
+    expect(run('http://127.0.0.1:41235', null)).toBeNull();
   });
 });
 

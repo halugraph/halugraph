@@ -64,6 +64,8 @@ export interface NodeConvertOptions {
   selected: ReadonlySet<string>;
   /** Last measured size per node id (keeps xyflow from re-measuring rebuilt nodes). */
   measured: ReadonlyMap<string, Size>;
+  /** *(by touch)* Only selected nodes can be dragged: a finger that starts on any other node pans. */
+  touch?: boolean;
 }
 
 interface NodeCacheEntry {
@@ -72,6 +74,7 @@ interface NodeCacheEntry {
   kind: HlgNodeKind;
   selected: boolean;
   measured: Size | undefined;
+  touch: boolean;
   out: HlgFlowNode;
 }
 
@@ -84,7 +87,7 @@ function commentSize(node: GraphNode): Size {
   };
 }
 
-function buildNode(node: GraphNode, kind: HlgNodeKind, selected: boolean, measured: Size | undefined, data: HlgNodeData): HlgFlowNode {
+function buildNode(node: GraphNode, kind: HlgNodeKind, selected: boolean, measured: Size | undefined, data: HlgNodeData, touch: boolean): HlgFlowNode {
   const p = node.position;
   const out: HlgFlowNode = {
     id: node.id,
@@ -102,6 +105,7 @@ function buildNode(node: GraphNode, kind: HlgNodeKind, selected: boolean, measur
   } else {
     out.ariaLabel = `${node.label?.trim() || node.id} (${node.type})`;
   }
+  if (touch) out.draggable = selected;
   if (measured) out.measured = { width: measured.width, height: measured.height };
   return out;
 }
@@ -113,6 +117,7 @@ function buildNode(node: GraphNode, kind: HlgNodeKind, selected: boolean, measur
 export function createNodeConverter(): (doc: GraphDoc, opts: NodeConvertOptions) => HlgFlowNode[] {
   let cache = new Map<string, NodeCacheEntry>();
   return (doc, opts) => {
+    const touch = opts.touch ?? false;
     const next = new Map<string, NodeCacheEntry>();
     const out: HlgFlowNode[] = [];
     for (const node of doc.nodes) {
@@ -122,13 +127,13 @@ export function createNodeConverter(): (doc: GraphDoc, opts: NodeConvertOptions)
       const kind = nodeKind(node.type, doc);
       const prev = cache.get(node.id);
       let entry: NodeCacheEntry;
-      if (prev && prev.src === node && prev.graph === opts.graph && prev.kind === kind && prev.selected === selected && sameSize(prev.measured, measured)) {
+      if (prev && prev.src === node && prev.graph === opts.graph && prev.kind === kind && prev.selected === selected && prev.touch === touch && sameSize(prev.measured, measured)) {
         entry = prev;
       } else {
         // keep `data` while it means the same node: the node components are memoized on it, so a drag
         // frame or a selection change re-renders xyflow's wrapper only, not the node body
         const data = prev && prev.graph === opts.graph ? prev.out.data : { graph: opts.graph, nodeId: node.id };
-        entry = { src: node, graph: opts.graph, kind, selected, measured, out: buildNode(node, kind, selected, measured, data) };
+        entry = { src: node, graph: opts.graph, kind, selected, measured, touch, out: buildNode(node, kind, selected, measured, data, touch) };
       }
       next.set(node.id, entry);
       out.push(entry.out);
@@ -149,9 +154,12 @@ export interface EdgeConvertOptions {
   colorOf: (sourceNodeId: string) => string;
   /** Port whose wires are being carried by a bulk rewire (rendered faded). */
   pickedUp?: PortRef | null;
+  /** *(by touch)* A finger that starts on a wire, which is a wide target then, pans. */
+  touch?: boolean;
 }
 
 interface EdgeCacheEntry {
+  touch: boolean;
   selected: boolean;
   color: string;
   picked: boolean;
@@ -179,6 +187,7 @@ export function edgesOf(doc: GraphDoc): Edge[] {
 export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions) => HlgFlowEdge[] {
   let cache = new Map<string, EdgeCacheEntry>();
   return (doc, opts) => {
+    const touch = opts.touch ?? false;
     const next = new Map<string, EdgeCacheEntry>();
     const out: HlgFlowEdge[] = [];
     for (const e of edgesOf(doc)) {
@@ -187,7 +196,7 @@ export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions)
       const picked = touches(e, opts.pickedUp);
       const prev = cache.get(e.id);
       let entry: EdgeCacheEntry;
-      if (prev && prev.selected === selected && prev.color === color && prev.picked === picked) {
+      if (prev && prev.selected === selected && prev.color === color && prev.picked === picked && prev.touch === touch) {
         entry = prev;
       } else {
         const edge: HlgFlowEdge = {
@@ -201,8 +210,10 @@ export function createEdgeConverter(): (doc: GraphDoc, opts: EdgeConvertOptions)
           data: { color, sourceNode: e.source.node, targetNode: e.target.node },
           ariaLabel: `Wire from ${e.source.node} to ${e.target.node}`,
         };
+        // xyflow marks every edge `nopan`; the attributes it lets us add come after its class name
+        if (touch) edge.domAttributes = { className: `react-flow__edge react-flow__edge-hlg${selected ? ' selected' : ''}${picked ? ' hlg-picked' : ''}` } as HlgFlowEdge['domAttributes'];
         if (picked) edge.className = 'hlg-picked';
-        entry = { selected, color, picked, out: edge };
+        entry = { selected, color, picked, touch, out: edge };
       }
       next.set(e.id, entry);
       out.push(entry.out);

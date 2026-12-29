@@ -2,7 +2,8 @@
  * *(chat first, spec §7.8)* The card of the guide in the chat (`tutorial/chatSteps.ts`): the last item of the conversation
  * while the guide runs. It says on every card that its words are fixed text and not the AI's, and looks like neither: no
  * avatar, no bubble. It is no message: nothing of it reaches the server, the stored conversation or the agent. Its
- * suggestions fill the message box; the user sends them.
+ * suggestions fill the message box; the user sends them. *(mobile first)* In the phone form the card of a step about the graph, the
+ * Preview or More stands on that screen ({@link PhoneGuide}), and in the conversation while another one is shown.
  */
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { Box, Button, Chip, Link, Typography } from '@mui/material';
@@ -17,10 +18,14 @@ import { liveActiveGraph } from '../../state/selectors';
 import { useStore } from '../../state/store';
 import { chatOnly, graphInView, hasRealNode, useView } from '../../state/view';
 import { CHAT_STEPS, guideCard, stepNumber, type ChatStep, type GuideCardView } from '../../tutorial/chatSteps';
+import { screenOf } from '../../layout/phone/model';
+import { ScreenFoot } from '../../layout/phone/PhoneNav';
+import { usePhoneShell } from '../../layout/phone/shell';
 import { nextStep, previousStep, runStepAction, stopTutorial, useTutorial } from '../../tutorial/controller';
 import { holdFocus } from '../../tutorial/holdFocus';
 import type { ComposerHandle } from './Composer';
 import { useLostMessage } from './lostMessage';
+import { remoteMessageBox } from './messageBox';
 
 export interface Guide {
   step: ChatStep;
@@ -37,16 +42,40 @@ export function useGuide(): Guide | null {
   const launching = useLauncher((s) => s.pending !== null);
   const chat = useView(chatOnly);
   const inView = useView(graphInView);
+  const phone = useView((s) => s.form === 'phone');
   const lost = useLostMessage() !== null;
   const step = CHAT_STEPS[index];
   if (!step) return null;
-  const card = guideCard(step, { server, launching, chat, graphInView: inView, selectedNodes, hasNodes, lost });
+  const card = guideCard(step, { server, launching, chat, graphInView: inView, selectedNodes, hasNodes, lost, phone });
   // the full editor's panel has the launcher beside the conversation
   return { step, card: chat ? card : { ...card, launcher: false } };
 }
 
 /** The last start of the guide that has moved the keyboard: a new view mounts the card again, and must not. */
 let focusTaken = 0;
+/** The card that is about to go has the keyboard; the one on the next screen takes it. */
+let handingOver = false;
+
+/** Whether the conversation has the card now: in the phone form not while it stands on the screen it speaks of. */
+export function useGuideInChat(guide: Guide | null): boolean {
+  const phone = useView((s) => s.form === 'phone');
+  const here = usePhoneShell((s) => screenOf(s.panel));
+  return guide !== null && (!phone || here === 'chat');
+}
+
+/** *(mobile first)* The card on the screen its step speaks of, above the bottom bar. */
+export function PhoneGuide() {
+  const guide = useGuide();
+  const here = usePhoneShell((s) => screenOf(s.panel));
+  if (!guide || guide.step.screen !== here) return null;
+  return (
+    <ScreenFoot>
+      <GuideCard guide={guide} composer={REMOTE_BOX} onResend={null} />
+    </ScreenFoot>
+  );
+}
+
+const REMOTE_BOX = { current: remoteMessageBox };
 
 const VISUALLY_HIDDEN = { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' } as const;
 
@@ -70,9 +99,20 @@ export function GuideCard({ guide: { step, card }, composer, onResend }: { guide
     );
   }, [focusRequest]);
 
+  useEffect(() => {
+    if (!handingOver) return;
+    handingOver = false;
+    holdFocus(
+      () => root.current,
+      () => root.current,
+    );
+  }, []);
+
   /** Entering a step may open an editor that takes the keyboard: it stays with the card. */
   const go = (fn: () => void) => {
+    const screen = usePhoneShell.getState().panel;
     fn();
+    handingOver = usePhoneShell.getState().panel !== screen;
     holdFocus(
       () => root.current,
       () => next.current ?? root.current,

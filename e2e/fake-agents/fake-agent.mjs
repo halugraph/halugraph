@@ -269,6 +269,71 @@ if (agent === 'opencode') {
 console.log(`fake ${agent}: started with: ${args.join(' ')}`);
 logLaunch();
 
+// ---------------------------------------------------------------------------------------------------------
+// (mobile first, spec §11.1) the first start: a menu, a sign-in link and a code, the trust question
+// ---------------------------------------------------------------------------------------------------------
+
+/** What the sign-in page would show after signing in: the only code the fake takes. */
+const SIGN_IN_CODE = 'FAKE-1234#state-5678';
+const SIGN_IN_URL = 'https://sign-in.invalid/oauth/authorize?code=true&client_id=00000000-1111-2222-3333-444444444444&response_type=code&redirect_uri=https%3A%2F%2Fsign-in.invalid%2Fcallback&scope=user%3Aprofile+user%3Asessions&code_challenge_method=S256&state=state-5678';
+
+/** The next piece of raw input. */
+const readRaw = () => new Promise((done) => process.stdin.once('data', (d) => done(d.toString('utf8'))));
+
+/** A menu drawn like the real CLIs' (moved with the arrow keys, taken with Enter) → the chosen index. */
+async function choose(title, options) {
+  console.log(`\r\n ${title}\r\n`);
+  let at = 0;
+  const draw = () => process.stdout.write(options.map((o, i) => `\x1b[2K ${i === at ? '\x1b[36m❯' : ' '} ${i + 1}. ${o}\x1b[0m\r\n`).join(''));
+  draw();
+  for (;;) {
+    const data = await readRaw();
+    if (data === '\x03') process.exit(130);
+    // eslint-disable-next-line no-control-regex
+    for (const [key] of data.matchAll(/\x1b[[O][AB]|\r/g)) {
+      if (key === '\r') return at;
+      at = Math.max(0, Math.min(options.length - 1, at + (key.endsWith('A') ? -1 : 1)));
+    }
+    process.stdout.write(`\x1b[${options.length}A`);
+    draw();
+  }
+}
+
+async function firstStart() {
+  process.stdin.setRawMode?.(true);
+  // application cursor keys, as many programs ask for them: an arrow is then another sequence
+  process.stdout.write('\x1b[?1h\x1b[?2004h');
+  const method = await choose('Select login method:', ['Account with a subscription', 'API key', 'Another provider']);
+  if (method === 0) {
+    // the program breaks the address itself, one column in, so for the terminal each piece is a line of its own
+    const width = (process.stdout.columns || 80) - 2;
+    console.log(`\r\n Open this address to sign in:\r\n\r\n${SIGN_IN_URL.match(new RegExp(`.{1,${width}}`, 'g')).map((part) => ` ${part}`).join('\r\n')}\r\n\r\n Paste the code here and press Enter:\r`);
+    let typed = '';
+    while (typed !== SIGN_IN_CODE) {
+      typed = '';
+      while (!typed.includes('\r')) {
+        const data = await readRaw();
+        if (data === '\x03') process.exit(130);
+        // eslint-disable-next-line no-control-regex
+        const text = data.replace(/\x1b\[20[01]~/g, '');
+        process.stdout.write(text.replace('\r', '\r\n'));
+        typed += text;
+      }
+      typed = typed.slice(0, typed.indexOf('\r')).trim();
+      if (typed !== SIGN_IN_CODE) console.log(` Invalid code: ${typed}\r`);
+    }
+    console.log(` Signed in with a subscription.\r`);
+  } else console.log(` Signed in with method ${method + 1}.\r`);
+  // as newer versions of Claude Code: the answer that ends it comes first
+  const trust = await choose('Do you trust the files in this folder?', ['No, exit', 'Yes, I trust this folder']);
+  process.stdout.write('\x1b[?1l\x1b[?2004l');
+  process.stdin.setRawMode?.(false);
+  process.stdin.pause();
+  if (trust === 0) process.exit(0);
+}
+
+if (existsSync(join('agents', 'tmp', 'fake-first-start'))) await firstStart();
+
 // like the real CLIs in a folder they have not seen: nothing else happens before the answer
 if (existsSync(join('agents', 'tmp', 'fake-asks-first'))) {
   console.log(`fake ${agent}: do you trust this folder? Press Enter`);

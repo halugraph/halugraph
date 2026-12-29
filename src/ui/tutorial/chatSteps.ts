@@ -4,12 +4,16 @@
  * AI said them: they promise neither what it answers nor how long it takes. The first three steps only wait for something
  * that happens (`skipIfMet`), so the guide always stands where the project does. It makes no graph and sends nothing.
  *
+ * *(mobile first)* In the phone form a step that speaks of the graph, the Preview or More stands on that screen (`screen`), and its
+ * words name what is there. A finished build does not take the screen from the chat: the card has a button for it.
+ *
  * {@link guideCard} is what the card shows now: pure, from the step and {@link GuideFacts}.
  */
 import type { ServerState } from '../../shared/types';
 import { BRAND } from '../brand';
 import { runCommand } from '../commands/registry';
 import { STACKED_BELOW, dockWidth } from '../layout/placement';
+import { showScreen } from '../layout/phone/shell';
 import { AGENT_LABEL, agentPlace, agentTerminals } from '../launcher/model';
 import { usePreviewUi } from '../panels/preview/previewState';
 import { notify } from '../state/ui';
@@ -29,6 +33,8 @@ export interface GuideFacts {
   selectedNodes: number;
   /** The main graph has a node besides the App and comments. */
   hasNodes: boolean;
+  /** The phone form: one screen at a time, the actions of a node in a bar below the canvas. */
+  phone?: boolean;
   /** The last stored message of the user was sent before halugraph was restarted, and no AI was seen since. */
   lost: boolean;
 }
@@ -53,6 +59,8 @@ export interface ChatStep extends TutorialStep {
   numbered?: boolean;
   /** The button that goes on (default "Next"). */
   nextLabel?: string;
+  /** The phone's screen the step speaks of, where its card is; without one it stays in the conversation. */
+  screen?: 'graph' | 'preview' | 'more';
   /** What differs from `title` and `body` in this state. */
   now?(facts: GuideFacts): Partial<GuideCardView>;
 }
@@ -87,6 +95,7 @@ function actionEdited(s: StoreView, _events: StepEvents, ctx: StepContext): bool
   return graph.doc.nodes.some((n) => before.has(n.id) && before.get(n.id) !== n.action);
 }
 
+const onPhone = () => useView.getState().form === 'phone';
 const inSimple = () => arrangementOf(useView.getState()) === 'simple';
 
 function showPreview(env: StepEnv): void {
@@ -103,7 +112,8 @@ function openFullEditor(): void {
   });
 }
 
-const smallWindow = () => isPhone(window);
+/** A window of a phone's size without the phone form (**Phone layout: Never**). */
+const smallWindow = () => !onPhone() && isPhone(window);
 
 export const CHAT_STEPS: readonly ChatStep[] = [
   {
@@ -166,15 +176,21 @@ export const CHAT_STEPS: readonly ChatStep[] = [
     id: 'chat-result',
     title: 'Here is your app',
     body: 'It runs in the **Preview**. To change it, say what should be different. That is the whole loop: say it, look at it, say more. **Save** keeps this version in the project’s history.',
-    onEnter: showPreview,
+    onEnter: (env) => {
+      if (!onPhone()) showPreview(env);
+    },
     nextLabel: 'Show me how it works',
-    actions: [{ id: 'enough', label: 'That is enough for now', finish: true, run: () => {} }],
+    now: ({ phone }) => (phone ? { body: 'It runs in the **Preview**, one of the buttons at the bottom. To change it, say what should be different. That is the whole loop: say it, look at it, say more. **Save** keeps this version in the project’s history.' } : {}),
+    actions: [
+      { id: 'look', label: 'Open the app', visible: onPhone, run: showPreview },
+      { id: 'enough', label: 'That is enough for now', finish: true, run: () => {} }],
   },
   {
     id: 'chat-graph',
     title: 'Your app is a graph',
     body: 'Each box is a node: a button, a sound, a picture. The wires carry what one node gives to the next. The AI draws this graph from what you say, and you can change it too.',
     numbered: true,
+    screen: 'graph',
     onEnter: (env) => env.workbench.openGraph(env.graph),
     now: (facts) => ({
       ideas: ask(facts, 'Explain my graph to me'),
@@ -188,21 +204,29 @@ export const CHAT_STEPS: readonly ChatStep[] = [
     title: 'A node says what it does',
     body: 'Select a node and read its **action**. That sentence is what the AI builds from. Change a word if you like.',
     numbered: true,
+    screen: 'graph',
     advanceWhen: actionEdited,
     allowNext: true,
     holdWhileTyping: true,
     onEnter: (env) => {
       env.workbench.openGraph(env.graph);
       // below this width it would leave the conversation no room; the node shows its action itself
-      if (dockWidth() >= STACKED_BELOW) env.workbench.showPanel('inspector');
+      if (!onPhone() && dockWidth() >= STACKED_BELOW) env.workbench.showPanel('inspector');
     },
-    now: (facts) => ({ ideas: facts.graphInView && facts.selectedNodes === 1 ? ask(facts, 'What does this node do?') : [] }),
+    now: (facts) => ({
+      ideas: facts.graphInView && facts.selectedNodes === 1 ? ask(facts, 'What does this node do?') : [],
+      ...(facts.phone ? { body: 'Tap a node, then **Edit** below the graph, and read its **action**. That sentence is what the AI builds from. Change a word if you like.' } : {}),
+    }),
   },
   {
     id: 'chat-compile',
     title: 'Compile builds it again',
     body: `After changes in the graph press **Compile**. ${BRAND.name} saves them and the AI builds the app from the graph. In the chat you can also just ask for it.`,
     numbered: true,
+    screen: 'graph',
+    onEnter: (env) => {
+      if (onPhone()) env.workbench.openGraph(env.graph);
+    },
     advanceWhen: (s, events) => events.compileRequested > 0 && reachable(s.server),
     allowNext: true,
     now: (facts) =>
@@ -215,6 +239,7 @@ export const CHAT_STEPS: readonly ChatStep[] = [
     title: 'Every build is kept',
     body: 'The list at the top of the **Preview** goes back to an earlier build. The arrow opens the app in its own tab.',
     numbered: true,
+    screen: 'preview',
     onEnter: showPreview,
   },
   {
@@ -222,11 +247,15 @@ export const CHAT_STEPS: readonly ChatStep[] = [
     title: 'The rest of the editor',
     body: 'The **Library** has the nodes you can add, the **Explorer** your graphs, **Problems** what looks wrong, **History** every save. The full editor shows them all; **View → Simple view** brings you back here.',
     numbered: true,
-    now: () => (smallWindow() ? { body: 'The full editor has more: a **Library** of nodes, all your graphs, **Problems** and the **History** of every save. It needs a wider window than this one.' } : {}),
+    screen: 'more',
+    onEnter: () => {
+      if (onPhone()) showScreen('more');
+    },
+    now: ({ phone }) => phone ? { body: '**More** has the rest: the **Explorer** with your graphs, the **Library** of nodes you can add, **Problems** with what looks wrong, **History** with every save, and this guide under **Help**.' } : (smallWindow() ? { body: 'The full editor has more: a **Library** of nodes, all your graphs, **Problems** and the **History** of every save. It needs a wider window than this one.' } : {}),
     actions: [
       { id: 'stay', label: 'Stay in the simple view', finish: true, keepView: true, visible: () => inSimple() && !smallWindow(), run: () => {} },
       { id: 'full', label: 'Open the full editor', primary: true, finish: true, visible: () => inSimple() && !smallWindow(), run: openFullEditor },
-      { id: 'done', label: 'Done', primary: true, finish: true, visible: () => !inSimple() || smallWindow(), run: () => {} },
+      { id: 'done', label: 'Done', primary: true, finish: true, visible: () => !inSimple() || smallWindow(), run: () => { if (onPhone()) useView.getState().setView('full'); } },
     ],
   },
 ];

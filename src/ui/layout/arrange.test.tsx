@@ -1,5 +1,5 @@
 /** *(chat first)* The three arrangements of the dock in real dockview (jsdom). */
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { ThemeProvider } from '@mui/material/styles';
 import type { DockviewApi } from 'dockview-react';
 import type { CompileRecord, GraphDoc, TerminalInfo } from '../../shared/types';
@@ -13,6 +13,7 @@ import { makeCompile, makeGraph, makeHlg, makeNode, makeProject, makeServerState
 import { createAppTheme } from '../theme';
 import { PANEL_IDS } from './panelIds';
 import { LAYOUT_STORAGE_KEY } from './persistence';
+import { resetPhoneShellForTests, showScreen, usePhoneShell } from './phone/shell';
 import { setAutoCollapse } from './autoCollapse';
 import { LAYOUT_SAVE_DELAY_MS, Workbench } from './Workbench';
 
@@ -82,6 +83,7 @@ const setPart = (part: Part, on: boolean) => act(async () => useView.getState().
 beforeEach(() => {
   localStorage.clear();
   resetWorkbenchForTests();
+  resetPhoneShellForTests();
   resetTerminalsForTests();
   resetUiForTests();
   useStore.setState(initial, true);
@@ -406,8 +408,84 @@ describe('phone', () => {
     });
     expect(dock().groups).toHaveLength(1);
     expect(dock().groups[0].header.hidden).toBe(true);
-    // the Inspector and the Library are sheets there
-    expect(ids()).toEqual([...PANEL_IDS.filter((id) => id !== 'inspector' && id !== 'library'), 'docs:index', 'graph:synth', 'terminal:t1'].sort());
+    // the Inspector and the Library are sheets there, over a graph
+    expect(ids()).toEqual([...PANEL_IDS.filter((id) => id !== 'inspector' && id !== 'library'), 'docs:index', 'graph:main', 'graph:synth', 'terminal:t1'].sort());
     expect(useView.getState().sheet).toBe('inspector'); // the last of the two shown
+  });
+
+  it('says which panel is on screen, and forgets it with the form', async () => {
+    project({ compiles: [built()] });
+    await open('full');
+    await act(async () => useView.getState().choosePhoneLayout('always'));
+    const panel = () => usePhoneShell.getState().panel;
+    expect(panel()).toBe('agent');
+    await act(async () => workbench.openGraph('synth'));
+    expect(panel()).toBe('graph:synth');
+    await act(async () => showScreen('more'));
+    expect(panel()).toBe('more');
+    await act(async () => showScreen('graph')); // the one that was open
+    expect(panel()).toBe('graph:synth');
+    await act(async () => workbench.showPanel('library')); // no second graph for the sheet
+    expect(ids()).toEqual(['agent', 'graph:synth', 'more']);
+    await act(async () => useView.getState().choosePhoneLayout('auto'));
+    expect(panel()).toBe('agent');
+    expect(dock().getPanel('more')).toBeUndefined();
+  });
+
+  it('no build takes the screen: it marks the Preview until that is shown', async () => {
+    project();
+    await open('simple');
+    await act(async () => useView.getState().choosePhoneLayout('always'));
+    const build = async (id: string) => {
+      const { server } = useStore.getState();
+      await act(async () => useStore.setState({ server: { ...server!, compiles: [makeCompile(id, { state: 'running' })] } }));
+      await act(async () => useStore.setState({ server: { ...server!, compiles: [built(id)] } }));
+    };
+    await build('1');
+    expect(usePhoneShell.getState().panel).toBe('agent');
+    expect(useView.getState().newBuild).toBe(true);
+    await act(async () => showScreen('preview'));
+    expect(useView.getState().newBuild).toBe(false);
+    await build('2');
+    expect(useView.getState().newBuild).toBe(false);
+  });
+});
+
+describe('a resized window changes the form while somebody types', () => {
+  const box = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to the agent"]')!;
+
+  it('the message box keeps the text, the keyboard and the caret, both ways', async () => {
+    await open('full');
+    await waitFor(() => expect(box()).not.toBeNull());
+    for (const choice of ['always', 'never'] as const) {
+      const before = box();
+      await act(async () => {
+        before.focus();
+        if (choice === 'always') fireEvent.change(before, { target: { value: 'a synth' } });
+        before.setSelectionRange(3, 3);
+      });
+      await act(async () => useView.getState().choosePhoneLayout(choice));
+      await waitFor(() => expect(box()).toHaveFocus());
+      expect(box()).not.toBe(before);
+      expect(box()).toHaveValue('a synth');
+      expect(box().selectionStart).toBe(3);
+    }
+  });
+
+  it('takes nothing from what the user went to meanwhile', async () => {
+    await open('full');
+    await waitFor(() => expect(box()).not.toBeNull());
+    const other = document.body.appendChild(document.createElement('button'));
+    try {
+      await act(async () => box().focus());
+      await act(async () => {
+        useView.getState().choosePhoneLayout('always');
+        other.focus();
+      });
+      await act(async () => new Promise((r) => setTimeout(r, 80)));
+      expect(other).toHaveFocus();
+    } finally {
+      other.remove();
+    }
   });
 });

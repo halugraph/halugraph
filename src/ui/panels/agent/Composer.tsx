@@ -5,10 +5,11 @@
  * to leave out the next message is kept with the draft, so a closed panel or a reload never stores what was left out.
  *
  * *(chat first, spec §7.5)* The quick prompts and the graph context are there only while the user sees a graph
- * (`graphInView`); without one nothing refers to a graph. `chat`: the plain chat's box.
+ * (`graphInView`); without one nothing refers to a graph. `chat`: the plain chat's box. *(mobile first)* On a touch screen in
+ * the phone form Enter starts a new line, as every phone keyboard promises; the button sends.
  */
-import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react';
-import { Box, Chip, CircularProgress, IconButton, InputBase, Tooltip } from '@mui/material';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react';
+import { Box, Chip, CircularProgress, IconButton, InputBase, Tooltip, useMediaQuery } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import ArrowUpward from '@mui/icons-material/ArrowUpward';
@@ -17,8 +18,10 @@ import { liveActiveGraph } from '../../state/selectors';
 import { useStore } from '../../state/store';
 import { scopedKey } from '../../state/storageScope';
 import { graphInView, useView } from '../../state/view';
+import { LOW } from '../../layout/phone/look';
 import { toastAvoidProps } from '../../notifications/toastAvoidDom';
 import { ConversationStorage } from './ConversationStorage';
+import { setMessageBox } from './messageBox';
 import { quickPrompts } from './timeline';
 
 export const DRAFT_STORAGE_KEY = 'halugraph.agent.draft';
@@ -93,10 +96,15 @@ export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
   const typed = useRef(text);
   typed.current = text;
   const suggested = useRef('');
-  useImperativeHandle(
-    ref,
+  const phone = useView((s) => s.form === 'phone');
+  const fingers = useMediaQuery('(pointer: coarse)', { noSsr: true });
+  const enterSends = !(phone && fingers);
+  const typesWithKeys = useRef(enterSends);
+  typesWithKeys.current = enterSends;
+  const handle = useMemo<ComposerHandle>(
     () => ({
-      focus: () => inputRef.current?.focus(),
+      // by touch the keyboard would come up over what the user reads: only a tap in the box, or a suggestion, brings it
+      focus: () => typesWithKeys.current && inputRef.current?.focus(),
       offer(value) {
         if (typed.current.trim() !== '') return false;
         typed.current = value;
@@ -111,9 +119,24 @@ export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
     }),
     [],
   );
+  useImperativeHandle(ref, () => handle, [handle]);
+  useEffect(() => setMessageBox(handle), [handle]);
 
   useEffect(() => saveDraft(text), [text]);
   useEffect(() => saveLeaveOut(leaveOut), [leaveOut]);
+
+  // the keyboard or a turn makes a long message's box lower: who writes at its end keeps seeing that
+  useEffect(() => {
+    const area = phone ? window.visualViewport : null;
+    if (!area) return;
+    const follow = () =>
+      requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (el && document.activeElement === el && el.selectionEnd === el.value.length) el.scrollTop = el.scrollHeight;
+      });
+    area.addEventListener('resize', follow);
+    return () => area.removeEventListener('resize', follow);
+  }, [phone]);
 
   const changeLeaveOut = (next: boolean) => {
     setLeaveOut(next);
@@ -142,7 +165,7 @@ export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
-    if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return;
+    if (!enterSends || e.key !== 'Enter' || e.shiftKey || e.altKey || e.nativeEvent.isComposing) return;
     e.preventDefault();
     void send();
   };
@@ -196,7 +219,10 @@ export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
 
   return (
     <Box {...(chat ? toastAvoidProps : {})} sx={(t) => ({ flexShrink: 0, ...(chat ? {} : { borderTop: `1px solid ${t.palette.hlg.border}` }), px: 1, pt: 0.75, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.625 })}>
-      <ConversationStorage leaveOut={leaveOut} onLeaveOut={changeLeaveOut} disabled={sending} />
+      {/* on a phone held sideways the keyboard leaves room for the message only */}
+      <Box sx={{ display: 'contents', [LOW]: { 'html[data-keyboard] &': { display: 'none' } } }}>
+        <ConversationStorage leaveOut={leaveOut} onLeaveOut={changeLeaveOut} disabled={sending} />
+      </Box>
       <Box
         sx={(t) => ({
           display: 'flex',
@@ -225,9 +251,9 @@ export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           inputProps={{ 'aria-label': 'Message to the agent', spellCheck: true }}
-          sx={{ flex: 1, alignSelf: 'stretch', alignItems: 'flex-start', fontSize: chat ? 14 : 13, lineHeight: 1.45, py: 0.25 }}
+          sx={{ flex: 1, alignSelf: 'stretch', alignItems: 'flex-start', fontSize: chat ? 14 : 13, lineHeight: 1.45, py: phone ? 1.25 : 0.25, ...(phone ? { '& textarea:not([aria-hidden])': { maxHeight: 'calc(var(--hlg-vh, 100dvh) - 72px)', overflowY: 'auto !important' } } : {}) }}
         />
-        <Tooltip title="Send (Enter) · new line: Shift+Enter">
+        <Tooltip title={enterSends ? 'Send (Enter) · new line: Shift+Enter' : 'Send'}>
           <span>
             <IconButton
               aria-label="Send"
@@ -240,9 +266,10 @@ export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
                 color: text.trim() && !sending ? '#fff' : 'text.disabled',
                 '&:hover': { bgcolor: t.palette.primary.dark },
                 '&.Mui-disabled': { color: 'text.disabled' },
+                ...(phone ? { width: 44, height: 44 } : {}),
               })}
             >
-              {sending ? <CircularProgress size={13} color="inherit" /> : <ArrowUpward sx={{ fontSize: 16 }} />}
+              {sending ? <CircularProgress size={13} color="inherit" /> : <ArrowUpward sx={{ fontSize: phone ? 22 : 16 }} />}
             </IconButton>
           </span>
         </Tooltip>

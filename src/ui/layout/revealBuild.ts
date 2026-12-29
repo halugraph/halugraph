@@ -7,7 +7,7 @@
  *
  * *(chat first)* In the simple view the project's first build turns the Preview on; later ones never do, so a Preview
  * the user hid stays hidden. Where only one part fits and the graph is shown, the user may be working in it: the build
- * marks the Preview button instead (`newBuild`).
+ * marks the Preview button instead (`newBuild`). In the phone form no build takes the screen: each marks the button.
  */
 import type { DockviewApi } from 'dockview-react';
 import type { CompileRecord } from '../../shared/types';
@@ -36,7 +36,9 @@ export function installBuildReveal(api: DockviewApi): () => void {
     active = new Set(compiles.filter((c) => c.state === 'queued' || c.state === 'running').map((c) => c.id));
     if (!built) return;
     const view = useView.getState();
-    if (arrangementOf(view) !== 'simple') revealPreview(api);
+    if (view.form === 'phone') {
+      if (!api.getPanel('preview')?.api.isActive) useView.setState({ newBuild: true });
+    } else if (arrangementOf(view) !== 'simple') revealPreview(api);
     else if (compiles.filter((c) => c.state === 'succeeded').length !== 1) return;
     else if (view.narrow && view.shown.includes('graph')) useView.setState({ newBuild: true });
     else view.setPart('preview', true);

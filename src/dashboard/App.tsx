@@ -5,7 +5,7 @@
  */
 import { Box, Link, Typography } from '@mui/material';
 import { AdminPage } from './AdminPage';
-import { Header } from './components';
+import { Header, Page } from './components';
 import { DashboardPage } from './DashboardPage';
 import { DashEnvProvider, type DashEnv } from './env';
 import { routeOf } from './route';
@@ -16,7 +16,7 @@ import { ToastProvider } from './toast';
 
 function NotFound() {
   return (
-    <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>
+    <Page>
       <Header />
       <Box component="main" sx={{ maxWidth: 640, mx: 'auto', px: 2, py: 8, textAlign: 'center' }}>
         <Typography component="h1" sx={{ fontSize: 20, fontWeight: 600 }}>
@@ -26,7 +26,7 @@ function NotFound() {
           <Link href="/">Go to the start page</Link>
         </Typography>
       </Box>
-    </Box>
+    </Page>
   );
 }
 

@@ -261,6 +261,22 @@ export function rememberFullEditor(arg: { origin: string; key: string; root: str
   }
 }
 
+/** localStorage key of **Phone layout** (src/shared/phoneLayout.ts). */
+export const PHONE_LAYOUT_STORAGE_KEY = 'halugraph.phone.v1';
+
+/**
+ * *(mobile first)* Browser init script of the `hlg` fixture: **Phone layout** as if the user had chosen it before. Like
+ * {@link dismissTutorialInvitation} it keeps to the UI origin, never overwrites a stored value and must stay self-contained.
+ */
+export function rememberPhoneLayout(arg: { origin: string; key: string; choice: 'always' | 'never' }, env: TutorialScriptEnv = globalThis as unknown as TutorialScriptEnv): void {
+  try {
+    if (env.location.origin !== arg.origin) return;
+    if (env.localStorage.getItem(arg.key) === null) env.localStorage.setItem(arg.key, arg.choice);
+  } catch {
+    // storage unavailable: automatic
+  }
+}
+
 /** A request the browser gave up on (Playwright `requestfailed`: `request.url()`, `request.failure()?.errorText`). */
 export interface FailedRequest {
   url: string;

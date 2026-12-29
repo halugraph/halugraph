@@ -3652,7 +3652,8 @@ show while any status is `busy` or a compile is queued/running. They never block
   `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17), *(chat first)*
   `halugraph.view.v1` (the view per project root, §7.2) and
   `halugraph.terminal.screenReader.v1`; `halugraph.bottomPanel.autoCollapse.v1` (`'1'` = View → Auto-collapse
-  bottom panel is on; see below). localStorage is per origin
+  bottom panel is on; see below); *(mobile first)* `halugraph.phone.v1` and `halugraph.zoom.v1` (**Phone layout** and **Allow zoom**, §13.6: one
+  choice per browser, shared with the dashboard, never scoped) and `halugraph.terminal.swipeHint.v1` (the swipe hint was used, §11.1). localStorage is per origin
   (host:port), so a project opened on another port starts fresh. *(M7)* Behind the cloud gateway one origin
   holds many users and projects: the layout, Explorer, Library recent, Preview on / off, Agent draft (both) and Push confirmation keys are per project,
   the tutorial, launcher and view keys per user (`scopedKey`, `src/ui/state/storageScope.ts`; §13.6 item 2); every
@@ -3687,13 +3688,56 @@ show while any status is `busy` or a compile is queued/running. They never block
   * Crossing 640 px builds the dock again: terminals keep their tabs and the keyboard, the app in the Preview loads again.
   * The hands-on tour (§7.8) runs in the full editor: starting or resuming it goes there without remembering it, and its end goes back.
     Choosing the simple view during the tour ends the tour.
-* **`phone`**: one group without tab strips; the Inspector and the Library are asked for as sheets. Built and tested, but
-  the window never enters it: `form` stays `desk` until the phone has its bottom bar. A phone can use the simple view.
+* **`phone`**: one group without tab strips; the Inspector and the Library are asked for as sheets. See *The phone form*.
 * Changing the arrangement rebuilds the dock: a running app in the Preview loads again, terminals are detached (§11.1).
 * After a switch, when nothing else has the keyboard, it goes to the control that leads back (**Full editor**, the **View**
   menu), and a polite live region says *Simple view* or *Full editor*.
 * The workbench appears when the view is decided, which needs the server's state. Without it after 3 s, or when the project
   cannot be loaded, the full editor opens.
+
+**The phone form** *(mobile first; asked for: "also halugraph.com signed in user ui needs a mobile first option")*
+(`src/ui/layout/phone/`) — the editor where `form` is `phone`: on a phone and in a window narrower than 768 px, or as the user chose with
+**Phone layout** (§13.6). The full editor and the simple view both have it. On a desktop with the default setting nothing changes but the
+menu item.
+
+* **One screen at a time.** `PhoneBar` above, `PhoneNav` below (**Chat**, **Graph**, **Preview**, **More**); the chat is the first screen of a page.
+  The full editor has all four. The simple view has Chat and More, Graph and Preview once `availableParts` has them; before that there
+  is no bottom bar, and More is in the top bar. A dot marks an unread message or question on Chat and a new build on Preview: no build
+  takes the screen by itself.
+* **Top bar.** Chat: in the cloud an arrow, a link to the dashboard (one tap there, one tap back), the project's name, Save while there is
+  something to save, Compile when offered. Graph: up to the calling graph, the name (opens the Explorer), its problems, Save, Compile for
+  this graph. Anything under More: Back and its name. The Preview has only its own toolbar: no device menu, no address, no on/off
+  button. A lost connection is a line below the bar.
+* **More** (`MorePanel`): the panels, then the menu items that have no other place here (`moreGroups`, `NOT_IN_MORE`), **Simple view**, **Phone
+  layout**, **Allow zoom** and the notifications.
+* **Nobody is stuck.** Phone layout is in More, in **View → Phone layout…** (`view.phoneLayout`, also in the command palette) and, where the
+  window looks like a phone but the choice is Never, behind a button in the menu bar and the simple view's bar.
+* **Back** closes a menu, a dialog or a sheet, then leads up as the arrow does: a graph to its caller, a panel to More, everything else to
+  the chat. Every step has one history entry with the page's own URL (`src/shared/backStack.ts`). A dialog gets Escape, so one that
+  cannot close now stays. A frame shares the page's history, and `history.go` would take the app in the Preview back instead: while the
+  page has a frame, a layer that closes leaves its entry, the next one uses it again, and Back passes over it. Links followed inside
+  the app are steps of the browser's history too, so Back may first undo those.
+* **The arrow to the dashboard** goes back to the dashboard the user came from (Navigation API), else it replaces the project's page
+  (`openDashboard`), so Back on the dashboard does not open the project again.
+* **While the page loads** `src/ui/index.html` itself says *Opening the project…*, after 6 s that a slow connection takes a while, with a
+  link to the dashboard in the cloud. No script is needed for it. It appears after half a second, on a desktop too.
+* **The page never scrolls and does not zoom.** The root is as large as the visible part of the page (`src/shared/visibleArea.ts`: `--hlg-vh`,
+  `--hlg-top` from `visualViewport`), only parts inside it scroll, and `overscroll-behavior` keeps their end from pulling the page. Zoom:
+  §13.6. The canvas, the pictures of the viewer and the sketch pad keep their own.
+* **The on-screen keyboard** never covers the message box: while it is open (`html[data-keyboard]`) the bars, the agent's line and the
+  guide's card make room. By touch Enter starts a new line and the button sends; only a tap in the box or on a suggestion brings the
+  keyboard. A long message scrolls inside its box, so Send stays in sight, also held sideways. The command palette ends above the keyboard, and a
+  sheet scrolls to the field that has the focus. The keyboard is told by a visible area that got lower at the same width while a text field
+  has the focus; turning the phone does not end it. Only where the main pointer is a finger: a lower window on a computer is no keyboard.
+* **A change of form keeps what somebody types**: the same field has the focus and the caret afterwards (`layout/keepFocus.ts`), and an unsent
+  question in the Inspector is kept per node until the page goes.
+* **Notifications** are a line between the top bar and the screen, the newest one; the rest is in More. What comes or goes there waits while a
+  finger is down. A question of the agent never opens a dialog: away from the chat a notification stays (**Answer**).
+  It returns each time the user leaves the chat with the question open, unless they closed it. The dot on Chat compares the server's times
+  only, so a phone's wrong clock does not matter.
+* **Sizes** (`look.ts`): targets of 44 px, text fields of 16 px, dialogs above the keyboard with large buttons, what a mouse finds by hovering
+  is always there, safe-area insets are kept free. Held sideways the bars are 44 px high and the guide's card stands beside the
+  screen. In a wide window (Always) the conversation and More are 720 px wide.
 
 **The main area** (a follow-up after M7, VS Code's editor area: `src/ui/layout/mainArea.ts`,
 `MainAreaPlaceholder.tsx`, `placement.ts`) — where graphs, node types, docs and the Welcome page open:
@@ -3787,7 +3831,7 @@ show while any status is `busy` or a compile is queued/running. They never block
   *Your access was removed* / *Your workspace stopped — reload to start it* (`session-dialog`,
   `data-ended`).
 * toasts may be progress toasts (a spinner, no auto-hide) that `updateToast` turns into their result.
-* `window.__halugraph` also has `git` (`useGit`) and `cloudSession` (`useCloudSession`).
+* `window.__halugraph` also has `git` (`useGit`), `cloudSession` (`useCloudSession`) and `view` (`useView`).
 * Every URL the server sends that becomes a link, a frame or a new tab (preview URLs, the GitHub
   authorization, the dashboard, sign-in) must be http(s) — sign-in and dashboard links on the page's own
   origin — because in the cloud it passes through the user's workspace (`safeHttpUrl`, `sameOriginHref`).
@@ -4001,10 +4045,12 @@ A project that `isNewProject` calls new, but that this browser already had open 
 one of this project; locally, where layouts are kept per address, only for a project whose conversation choice is `unset`, §6.7),
 opens in the full editor as before.
 
-* `arrangementOf`: `phone` on a phone, else `simple` or `full`. `chatOnly`: any but `full`. `graphInView`: `full`, or
+* `form`: `phone` or `desk`, from `phoneForm(phoneLayout, window)`; `choosePhoneLayout` and `setAllowZoom` store the two settings of §13.6.
+* `arrangementOf`: `phone` when `form` is, else `simple` or `full`. `chatOnly`: any but `full`. `graphInView`: `full`, or
   `simple` with the part `graph` shown.
 * `isPhone(window)`: narrower than 768 px, or a coarse pointer and a screen whose shorter side is at most 480 px. Never
-  the window's height, which an on-screen keyboard changes. Without `matchMedia`: no.
+  the window's height, which an on-screen keyboard changes. Without `matchMedia`: no. The rule is `looksLikePhone` in
+  `src/shared/phoneLayout.ts`, which the dashboard uses too (§13.6 *The dashboard on a phone*).
 * `availableParts`: `graph` when a graph outside `examples/` has a node that is neither a `comment` nor an `output`, when
   the main graph has an App text or a comment that is not empty and not one halugraph seeds (`seeds.ts`), or when a compile exists; `preview` when a compile has succeeded. The main graph counts wherever it is.
 * `isNewProject`: no compile, no graph outside `examples/` except the main one, and `graph` not available. False while the
@@ -4213,6 +4259,26 @@ with a `coalesce` key per gesture.
   compiling the main graph (§7.7).
 * Screen readers hear the selection, bulk-rewire results and new ports (a polite live region); the canvas root is `role="application"` with
   `tabIndex=0` (the Inspector's Esc returns focus there).
+* **By touch** (`touch.ts`, `TouchBar.tsx`, `ConnectSheet.tsx`, `GraphSheets.tsx`): the phone form, or an editor whose last press
+  was a finger's (before the first press: a device whose main pointer is a finger). A mouse or pen press ends it, except in
+  the phone form. With a mouse nothing of this shows.
+  * One finger pans, also when it starts on a node or a wire; two zoom. A tap selects a node or a wire, a tap on the empty
+    canvas clears. Only a selected node can be dragged (one undo step). There is no box select.
+  * Wires take a tap within 20 px. The ports of the selected node have larger hit areas; those of other nodes take no tap.
+  * A long press opens the menu of what is under the finger. A double tap on a node edits its action in the Inspector, on a
+    subgraph node it opens the graph. **+** adds a port and shows the Inspector.
+  * **The bar** below the canvas (`role="toolbar"`, *Graph actions*) follows the selection: nothing → Add, Undo, Redo, Fit; a
+    node → Edit, Connect, Ask, Open (a subgraph), More (the node menu); a wire → Delete wire, Clear; several → Delete, Clear.
+    It comes and goes 300 ms after the finger is up, so nothing moves under a press.
+  * **Connect** (the bar, or a tap on a port of the selected node) is a sheet: a port of this node, then the ports of the other
+    nodes it can be wired to, with a search. A tap wires, a second one takes the wire away, one undo step each; the sheet
+    stays open. **New input** / **New output** adds the port and wires it. The node itself is last, for feedback.
+    Dragging a wire from a port of the selected node works too.
+  * Edit and Add use the Inspector and the Library where they are on screen, else a **sheet**; always a sheet in the phone form. A
+    tap on a type adds it and closes the sheet. A sheet closes with Done, Esc, a tap beside it or the browser's Back,
+    takes 60 % of the height (at least 360 px) or, while something is typed in it, all that the on-screen keyboard leaves.
+  * The minimap is hidden, whatever its setting. In the phone form the toolbar and the source view are hidden too.
+  * Buttons are at least 44 px and text fields 16 px, below which iOS zooms the page.
 * **Attachments** *(M3, details in §12 “UI → Canvas”)*: a paperclip badge with the count in the header;
   the first image or sketch as a lazy thumbnail under the action (hover preview, double-click → viewer, a
   calm placeholder for a missing file); inline audio play rows (one sound at a time across the app; a
@@ -4875,6 +4941,10 @@ shortcuts).
   then.
 * **Open the full editor** ends the guide and offers the hands-on tour in a notification (**Start the tour**). In a window of phone size
   the last card has only **Done**.
+* *(Mobile first)* **In the phone form** (§7.1) the numbered steps stand on the screen they speak of, their card between it and the bottom bar
+  (held sideways: beside it); on any other screen the card is in the conversation. `chat-result` has **Open the app** as well and does not
+  leave the chat. The last step is on More and has **Done**, after which the bottom bar has all four screens. The invitation of a first visit is
+  the last item of the chat, so it covers nothing on the other screens. The hands-on tour does not run on a phone: one that was begun waits without a card.
 * **Progress and keyboard.** A reload goes on at the step, as far as the project supports it: with nothing said and nothing built
   it is `chat-say`, and `chat-talk` returns when no build is there. The progress is the user's, not the project's, so the guide goes on by itself only
   in a project that is in the simple view or whose view this browser remembers. The card takes the keyboard only when the user started
@@ -5592,6 +5662,23 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   Restart, Close terminal. A status strip shows the shell or agent and *Running* · *Connecting…* ·
   *Reconnecting…* · *Exited with code N* · *Ended*. On a Windows server xterm runs with
   `windowsPty: { backend: 'conpty' }`.
+* **By touch** *(mobile first; asked for: "swipe up/down in the terminal needs to send up/down keys to the terminal, so mobile users can
+  navigate terminal menus")* (`touchInput.ts`, `gesture.ts`, `KeyRow.tsx`). In the phone form (§7.1) and wherever the main pointer is a finger
+  (`pointer: coarse`), in every layout. With a mouse nothing of this shows.
+  * **The key row** (toolbar *Terminal keys*) stands below the terminal while its session runs: Esc, Tab, Ctrl, Paste, Scroll, ←, ↑, ↓, →, Enter;
+    two rows of five, one row where the terminal is wide enough. The keys never take the focus, so they neither open nor close the on-screen
+    keyboard. Arrows follow the program's cursor-key mode (`ESC [ A` or `ESC O A`). **Ctrl** holds for one key, of the row or typed.
+  * **One finger up or down is the ↑ or ↓ key**, as the finger moves. A short swipe is exactly one key: all movement in the first 300 ms counts as
+    one. A finger that moves on gives one more key per 1.5 rows (at least 24 px). No momentum; sideways does nothing. The line *Swipe up or
+    down to move in menus.* shows until the first swipe (localStorage `halugraph.terminal.swipeHint.v1`, per browser).
+  * **Two fingers scroll** and send no key; in the alternate screen they are the mouse wheel for a program that takes the mouse, else nothing.
+    **Scroll** (*Swipe scrolls*) makes one finger scroll until a key is pressed or typed.
+  * **A tap** opens the keyboard, or the link under it, also one a program broke over several lines (sign-in links are long).
+    **A long press** opens the menu: on a word, which is selected, for Copy; on a link with *Open link* and *Copy link*.
+  * **Paste** reads the clipboard. Where the browser refuses or it is empty, a dialog (*Paste into the terminal*) has a field to paste into.
+  * In the phone form on a touch screen a terminal that opens does not take the focus: only a tap brings the keyboard. The row stays above it; the hint, the
+    status strip and the note of a start hide meanwhile. A window at most 480 px high hides the strip, unless the session ended.
+  * Keys and swipes count as typing for the terminal of a start (`noteTyped`), which goes away once the agent is connected and nobody typed for 5 s.
 * **Size.** A ResizeObserver fits the terminal to its tab (never a hidden 0×0 tab); resizes go out 100 ms
   after the last change and never equal to the size the server already has (Git Bash under ConPTY can
   lose the first key typed after a resize, measured). The client never sends sizes above 1000. A new
@@ -6175,6 +6262,8 @@ Linux; Codex was not installed on the Windows test machine in M5 (*(M6)*: 0.159.
   by a real paste —, the legacy copy without the async API, a program that takes the mouse like Claude Code's
   full-screen view: its OSC 52 copy, Shift+drag + mouse moves + Ctrl+Shift+C, OSC 52 without the keyboard focus or
   replayed after a reload, a Windows server's Ctrl+C / Ctrl+V), `launcher.spec.ts` with the **fake agent CLIs**.
+* By touch (§11.1): `gesture`, `touchKeys`, `screenText` and `touchInput` tests; `e2e/terminal-touch.spec.ts` (the first start and sign-in of the three
+  fake agents with a thumb, scrolling, Ctrl, hold, Copy, Paste without the clipboard; none of it with a mouse).
 * **Fake agents** (`e2e/fake-agents/`: one Node fake + sh and CRLF `.cmd` wrappers):
   `startProject({ fakeAgents: {claude?, codex?, opencode?: version | false} })` (all three installed by
   default, so no e2e ever detects a real one) / `test.use({ fakeAgents })` puts them first on the server's
@@ -8306,7 +8395,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
 
   `/_/ui/<version>/…` and `/_/dash/…` files: `Cache-Control: public, max-age=31536000, immutable` (a `-dev`
   release's `/_/ui/` files: `no-cache`; the only
-  cacheable responses). The e2e suite runs the UI under this policy and fails on any violation report.
+  cacheable responses). Text files of 1 KB or more go out with `Content-Encoding: gzip` to a browser that takes it (`Vary: Accept-Encoding`;
+  packed once, kept in memory), so the editor opens faster on a phone where no proxy compresses. The e2e suite runs the UI under this policy and fails on any violation report.
   The dashboard's `index.html` has one inline script too, one line that paints a stored theme choice before the app
   mounts (§13.14 The sign-in page, No theme flash); like the project UI's, it is allowed by its hash.
 * **Proxied to the supervisor's `/p/<slug>/…`:** `api/…`, `ws` and `ws/terminal/<id>`, except
@@ -8413,6 +8503,39 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   segments of `appBase`). A 401 from the project API, or a close 4401 / 4403 of a project socket, ends the
   session only when `GET /_/api/me` answers 401 (or 403: access removed); any other answer means the session
   goes on. A 4503 ends it at once.
+
+#### The dashboard on a phone
+
+*(Mobile first; asked for: "signed in user ui needs a mobile first option".)* The dashboard, the admin page, the sign-in and
+the sign-up page have a **phone form** (`src/dashboard/phone/`). On a desktop, with the default setting, the only change
+is the new **Settings** card.
+
+* **Phone layout** (`src/shared/phoneLayout.ts`; words in `PHONE_LAYOUT_TEXT`): **Automatic** (the default) shows the phone
+  form where `looksLikePhone` (§7.2) says so, **Always** and **Never** are the user's choice. One choice per browser and
+  origin for the dashboard and the editor: `halugraph.phone.v1` = `always` | `never`; no entry, or anything else, is
+  Automatic. The key is not scoped to a user or a project. The choice is on the dashboard's **Settings** card in both forms, so nobody
+  is stuck in one. A choice that changes the form scrolls back to the setting and focuses it; where the window looks like a phone but the
+  choice is Never, a button in the header leads to it. It works at once and in other open tabs (`storage` event). Where storage is blocked it lasts as
+  long as the page.
+* **Screens.** A bar at the bottom has Projects (first), Workspace (with Storage and halugraph AI), Publishing (while the site has a
+  publish domain; with Artist profile) and Settings (with Password, Sessions, About your data, Admin and Sign out). The
+  admin page has Host, Users, Sites and Audit log. A dot marks a screen that needs attention; its button's name says so too.
+  The bar goes while the on-screen keyboard is open. Both forms are one tree of the same cards, so a window that gets wider or
+  narrower keeps what somebody typed.
+* **Projects.** A tap anywhere on a row opens the project, except on its own links and ⋮. **New project** floats above the bar, at the right thumb. The
+  ⋮ menu is a sheet from the bottom edge, and has what the row leaves out (Preview link…). Dialogs fill the
+  screen, their buttons at the bottom and above the keyboard.
+* **Back** closes what is on top: a sheet, a dialog, then any screen but the first. Each has one history entry with
+  the page's own URL (`history.state.hlgDepth`). A dialog that cannot close now (a request runs) stays.
+* **The page does not zoom** in the phone form, here and in the editor (`src/shared/pageZoom.ts`): no pinch, no double tap, also on an iPhone,
+  which ignores the viewport tag. The phone's own text size counts. **Allow zoom** beside Phone layout gives it back:
+  `halugraph.zoom.v1` = `1`, per browser, off without an entry. The desktop's page never blocks the browser's zoom.
+* **The page's edges**: `viewport-fit=cover` and `interactive-widget=resizes-content` are in the viewport tag only while the phone form is on
+  (`reachEdges`, both pages).
+* **The page scrolls only when its content is longer than the screen**, and does not bounce (`overscroll-behavior`).
+* **Rules, checked by `scripts/phone-audit.mjs`:** at 360 px nothing is wider than the screen, targets are at least 44 px (links
+  inside a sentence are exempt), text fields have 16 px text (iOS zooms into smaller ones). Tables become one card per row,
+  each value with its column's name. Nothing needs hover: a tooltip opens on a tap. Safe-area insets are kept free.
 
 ### 13.7 Previews
 
@@ -9909,6 +10032,16 @@ in `deploy/ornio/`.
 * **UI** (jsdom): `appBase`; client, WebSocket and terminal URLs under `/u/p/`; storage scopes (every key has
   a decision; the 30-project cap); hosted wording; 401 / 4401 / 4403 / 4503 handling; the push flows and
   operation polling.
+* **The dashboard on a phone** (§13.6): `src/shared/phoneLayout.test.ts` (the rule, the stored values, a storage that throws);
+  `src/dashboard/phone/*.test.*` (screens, the setting in both forms and from another tab, Back); in a browser with touch
+  `e2e/cloud/cloud-dashboard-phone.spec.ts` (360×740 and 844×390: the audit on every screen, a project made with taps, Back,
+  Never and Always over a reload, the way back to the setting). `src/cloud/gateway/uiStatic.test.ts`: gzip.
+* **The editor on a phone** (§7.1): `src/shared/{backStack,visibleArea,pageZoom}.test.ts`; `src/ui/layout/phone/*.test.*` (which screens, where Back
+  leads, More has every menu item, notifications, questions, the guide) and `layout/arrange.test.tsx`; with touch `e2e/phone.spec.ts` (390×844,
+  360×640, 844×390: the audit, no page scroll, no zoom, Back, also with links inside the app, the keyboard, turned too, the invitation, the guide, the setting, a narrow window on a computer) and
+  `e2e/cloud/cloud-phone.spec.ts` (sign-in, the loading page,
+  sign-up, dashboard → project → dashboard, one setting for both; the whole way of a first visit with a thumb: new project, message, the agent's
+  first start and sign-in, questions in the terminal and the chat, Undo, a build, the Preview, the dashboard).
 * **Public pages and the editor screenshot** (§13.14):
   * **gateway in process:** the public files (robots.txt, sitemap.xml, the icons, and the og route with its
     content-addressed name, its 302 and its headers); the default `X-Robots-Tag` on every private answer of the

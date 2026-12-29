@@ -12,10 +12,11 @@ import { Handle, Position } from '@xyflow/react';
 import type { Diagnostic, GraphNode, NodeTypeDef, Port } from '../../../../shared';
 import { nodeTypeIcon } from '../../../components/NodeTypeIcon';
 import { useStore } from '../../../state/store';
-import { addPortInteractive, docOf, editPortInline, setNodeAction } from '../actions';
+import { docOf, editPortInline, setNodeAction } from '../actions';
 import { readableTextColor } from '../colors';
 import { useEditorUi, useGraphEditor } from '../editorContext';
 import { handleId, plusHandleId } from '../handles';
+import { addPort } from '../touch';
 import { sortProblems } from '../problems';
 import { portDescription, type CustomPorts } from './hooks';
 import { PortEditor } from './PortEditor';
@@ -174,7 +175,7 @@ export function PlusHandle({ side, nodeId }: { side: 'input' | 'output'; nodeId:
         aria-label={`Add ${word} to ${nodeId}`}
         onClick={(e: MouseEvent) => {
           e.stopPropagation();
-          addPortInteractive(graph, ui, nodeId, side);
+          addPort(graph, ui, nodeId, side);
         }}
       >
         <svg viewBox="0 0 10 10" aria-hidden focusable="false">

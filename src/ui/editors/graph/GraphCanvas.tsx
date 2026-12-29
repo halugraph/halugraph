@@ -10,6 +10,9 @@
  * middle/right-drag = pan (anywhere but on a port), wheel = zoom, right-click without travel = context menu,
  * port → port = new wire, wire end → port = re-assign (empty = delete), Shift+left / right-drag from
  * a port = carry ALL its wires (bulk rewire), double-click empty = quick-add.
+ *
+ * *(By touch, touch.ts)* one finger pans, also from a node; a tap selects; a selected node can be dragged; a tap on a port
+ * of the selected node = the Connect sheet; a long press = the context menu. TouchBar has the actions.
  */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Box } from '@mui/material';
@@ -38,12 +41,13 @@ import { emitUiEvent, onUiEvent, takePendingAddNode, type UiEvents } from '../..
 import { typeDefIn } from '../../state/mapRules';
 import { mayFollow, noteCanvasTouched } from '../../state/follow';
 import { useStore } from '../../state/store';
+import { useView } from '../../state/view';
+import { SHEET_SHARE } from '../../components/Sheet';
 import { notify } from '../../state/ui';
 import { takePendingNodes, takePendingReveal, workbench } from '../../state/workbench';
 import {
   addNodeOfType,
   applyPositions,
-  addPortInteractive,
   askAgentAboutNode,
   connectPorts,
   deleteEdges,
@@ -89,7 +93,10 @@ import { DEFAULT_NODE_SIZE, MINIMAP_RESERVE_PX, boundsOf, findFreePositionInView
 import { NODE_TYPES } from './nodes';
 import { GRID, useGraphPrefs } from './prefs';
 import { QuickAdd, type QuickAddPick, type QuickAddRequest } from './QuickAdd';
+import { GraphSheets } from './GraphSheets';
 import { remapSelection } from './selectionRemap';
+import { TouchBar } from './TouchBar';
+import { addPort, editByTouch, isTouch, openConnect, showByTouch, useSettled, useTouch } from './touch';
 import { attrValue, portCenter, useBulkRewire } from './useBulkRewire';
 import { useCanvasClipboard } from './useCanvasClipboard';
 
@@ -203,7 +210,15 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const selection = useStore((s) => s.selection);
   const nodeTypes = useStore((s) => s.nodeTypes);
   const snap = useGraphPrefs((s) => s.snap);
-  const minimap = useGraphPrefs((s) => s.minimap);
+  const phone = useView((s) => s.form === 'phone');
+  const touch = useTouch(ui);
+  // it would cover most of a small canvas, and fingers pan and zoom without it
+  const minimap = useGraphPrefs((s) => s.minimap) && !touch;
+  const minimapShown = useCallback(() => useGraphPrefs.getState().minimap && !isTouch(ui), [ui]);
+  const pressed = useRef(false);
+  const touchBar = useSettled(touch, pressed);
+  /** The last press here, for a context menu: a long press or the keyboard's menu key. */
+  const byFinger = useRef(false);
   const pickedUp = useZustand(ui, (s) => s.pickedUp);
   const styles = useMemo(() => graphCanvasStyles(theme), [theme]);
 
@@ -215,9 +230,9 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const [nodeConv] = useState(createNodeConverter);
   const [edgeConv] = useState(createEdgeConverter);
   const nodes = useMemo(
-    () => (doc ? nodeConv(doc, { graph, selected: selNodes, measured: measured.current }) : []),
+    () => (doc ? nodeConv(doc, { graph, selected: selNodes, measured: measured.current, touch }) : []),
     // measureTick: re-run when a measured size changed (the map itself is mutable)
-    [doc, graph, selNodes, measureTick, nodeConv],
+    [doc, graph, selNodes, measureTick, nodeConv, touch],
   );
   const colorOf = useMemo(() => {
     const idx = doc ? nodeIndex(doc) : new Map();
@@ -228,7 +243,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       return nodeColor(doc, n, def, def !== undefined || isBuiltInType(doc, n.type));
     };
   }, [doc, nodeTypes]);
-  const edges = useMemo(() => (doc ? edgeConv(doc, { selected: selEdges, colorOf, pickedUp }) : []), [doc, selEdges, colorOf, pickedUp, edgeConv]);
+  const edges = useMemo(() => (doc ? edgeConv(doc, { selected: selEdges, colorOf, pickedUp, touch }) : []), [doc, selEdges, colorOf, pickedUp, edgeConv, touch]);
 
   // ---- transient UI state ---------------------------------------------------
   const [ready, setReady] = useState(false);
@@ -523,9 +538,9 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     if (!root || !bounds) return;
     const { width, height } = root.getBoundingClientRect();
     const share = (1 - 1 / 1.2) / 2; // xyflow's padding 0.2, per side
-    const pad = { top: height * share, left: width * share, right: width * share, bottom: useGraphPrefs.getState().minimap ? MINIMAP_RESERVE_PX : height * share };
+    const pad = { top: height * share, left: width * share, right: width * share, bottom: minimapShown() ? MINIMAP_RESERVE_PX : height * share };
     void rf.setViewport(firstViewport(bounds, { width, height }, pad));
-  }, [graph, rf]);
+  }, [graph, rf, minimapShown]);
   useEffect(() => {
     if (!framing || !ready) return;
     if (nodesInitialized) {
@@ -581,9 +596,9 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     return snapIfNeeded(findFreePositionInView([...nodeRects(current, measured.current), ...overlays], desired, view, PLACEMENT_SIZE));
   }, [graph, toFlow, centerClient, snapIfNeeded]);
 
-  /** Pan the least needed so node `id` is fully visible on the canvas (no zoom change). */
+  /** Pan the least needed so node `id` is fully visible on the canvas, above `limit` (client y) when given (no zoom change). */
   const showNode = useCallback(
-    (id: string) => {
+    (id: string, limit = Infinity) => {
       const root = rootRef.current;
       const n = docOf(graph)?.nodes.find((x) => x.id === id);
       if (!root || !n) return;
@@ -595,7 +610,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       const r = root.getBoundingClientRect();
       const inset = 12;
       // the minimap and the zoom controls sit in the bottom corners: keep the node above them
-      const overlayTop = Math.min(r.bottom, ...[...root.querySelectorAll('.react-flow__minimap, .react-flow__controls')].map((o) => o.getBoundingClientRect().top));
+      const overlayTop = Math.min(r.bottom, limit, ...[...root.querySelectorAll('.react-flow__minimap, .react-flow__controls')].map((o) => o.getBoundingClientRect().top));
       const { dx, dy } = shiftIntoView(
         { x: box.left, y: box.top, width: box.width, height: box.height },
         { x: r.left + inset, y: r.top + inset, width: r.width - 2 * inset, height: overlayTop - r.top - 2 * inset },
@@ -632,6 +647,14 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       if (req.graph === graph) consume();
     });
   }, [ready, graph, handleAddRequest]);
+
+  // *(by touch)* a sheet covers the lower part: what it is about stays in view above it
+  const sheet = useView((s) => s.sheet);
+  useEffect(() => {
+    if (!touch || (sheet !== 'inspector' && sheet !== 'connect') || useStore.getState().activeGraph !== graph) return;
+    const { nodes: ids } = selectionOf(graph);
+    if (ids.length === 1) showNode(ids[0], window.innerHeight * (1 - SHEET_SHARE));
+  }, [touch, sheet, graph, showNode]);
 
   // ---- reveal ---------------------------------------------------------------------
   const reveal = useCallback(
@@ -732,6 +755,16 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     },
     [],
   );
+
+  useEffect(() => {
+    const released = () => (pressed.current = false);
+    window.addEventListener('pointerup', released, true);
+    window.addEventListener('pointercancel', released, true);
+    return () => {
+      window.removeEventListener('pointerup', released, true);
+      window.removeEventListener('pointercancel', released, true);
+    };
+  }, []);
 
   // ---- clipboard --------------------------------------------------------------------
   const doPaste = useCallback(
@@ -898,11 +931,20 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
 
   const onPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
     noteCanvasTouched();
+    const finger = e.pointerType === 'touch';
+    pressed.current = true;
+    byFinger.current = finger;
+    if (ui.getState().touch !== finger) ui.setState({ touch: finger });
     const target = e.target;
     const root = rootRef.current;
     if (!root || !(target instanceof Element) || !root.contains(target)) return;
     if (useStore.getState().activeGraph !== graph) useStore.getState().setActiveGraph(graph);
     if (isTextInputTarget(target)) return;
+    if (finger) {
+      // d3 and xyflow follow the touch events; the gestures below are a mouse's
+      if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
+      return;
+    }
     const handle = handleUnder(target, { x: e.clientX, y: e.clientY }, root);
     if (handle && startsBulkGesture(e.button, e.shiftKey) && bulk.begin(e, handle)) {
       // ours: keep xyflow from starting a connection (left) or a pan (right)
@@ -946,6 +988,10 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const onContextMenuCapture = (e: MouseEvent<HTMLDivElement>) => {
     if (isTextInputTarget(e.target)) return;
     e.preventDefault();
+    if (byFinger.current && e.target instanceof Element) {
+      openMenuAt(e.target, { x: e.clientX, y: e.clientY });
+      return;
+    }
     // Mouse right-clicks are handled on pointerup (to tell a click from a drag). A contextmenu without
     // a recent right button gesture comes from the keyboard (Menu key / Shift+F10).
     if (rightGesture.current || bulk.isActive() || Date.now() - lastRightUp.current < MENU_SUPPRESS_MS) return;
@@ -960,6 +1006,23 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       const pane = root.querySelector('.react-flow__pane');
       if (pane) openMenuAt(pane, centerClient());
     }
+  };
+
+  /** By touch a node's text is edited in the Inspector: on the canvas the keyboard would cover it. */
+  const onDoubleClickCapture = (e: MouseEvent<HTMLDivElement>) => {
+    if (!touch || !(e.target instanceof Element) || e.target.closest('.react-flow__handle, button, .hlg-thumb, .hlg-sticky-image')) return;
+    const id = e.target.closest<HTMLElement>('.react-flow__node')?.dataset.id;
+    if (!id || docOf(graph)?.nodes.find((n) => n.id === id)?.type === SUBGRAPH_TYPE) return;
+    e.stopPropagation();
+    editByTouch(graph, id);
+  };
+
+  // xyflow adds to the selection it knows; a tap means this one
+  const onNodeTap = (e: MouseEvent, node: HlgFlowNode) => {
+    const handle = e.target instanceof Element ? e.target.closest<HTMLElement>('.react-flow__handle') : null;
+    const port = handle ? portRefFromHandle(handle.dataset.nodeid, handle.dataset.handleid) : null;
+    if (port) openConnect(graph, ui, node.id, port);
+    else select(graph, [node.id]);
   };
 
   const onDoubleClick = (e: MouseEvent<HTMLDivElement>) => {
@@ -1061,7 +1124,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     requestAnimationFrame(() => emitUiEvent('focusInspector', { field }));
   };
 
-  const fitView = useCallback(() => void rf.fitView({ padding: fitViewPadding(useGraphPrefs.getState().minimap, 0.15), duration: 250, maxZoom: 1.25 }), [rf]);
+  const fitView = useCallback(() => void rf.fitView({ padding: fitViewPadding(minimapShown(), 0.15), duration: 250, maxZoom: 1.25 }), [rf, minimapShown]);
 
   const quickAddAtPointer = useCallback(() => {
     const p = pointer.current;
@@ -1069,8 +1132,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   }, [openQuickAdd, centerClient]);
 
   const tidy = useCallback(() => {
-    if (tidyGraph(graph, measured.current)) requestAnimationFrame(() => void rf.fitView({ padding: fitViewPadding(useGraphPrefs.getState().minimap, 0.15), duration: 300, maxZoom: 1.25 }));
-  }, [graph, rf]);
+    if (tidyGraph(graph, measured.current)) requestAnimationFrame(() => void rf.fitView({ padding: fitViewPadding(minimapShown(), 0.15), duration: 300, maxZoom: 1.25 }));
+  }, [graph, rf, minimapShown]);
 
   /** Alt+arrows: select the nearest node in that direction and keep it in view. */
   const selectNeighbor = (dx: number, dy: number) => {
@@ -1102,6 +1165,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const root = rootRef.current;
     noteCanvasTouched();
+    byFinger.current = false;
     // portaled popups (quick-add, menus) bubble through React but are not inside the root
     if (!root || !(e.target instanceof Node) || !root.contains(e.target) || isTextInputTarget(e.target) || e.nativeEvent.isComposing) return;
     if (e.key === 'Escape' && bulk.cancel()) {
@@ -1208,7 +1272,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       fitView,
       tidy,
       openTarget: (id) => openNodeTarget(graph, id),
-      editAction: (id) => ui.setState({ editing: id }),
+      editAction: (id) => (touch ? editByTouch(graph, id) : ui.setState({ editing: id })),
       renameNode: (id) => void promptRenameNode(graph, id),
       duplicate: () => duplicateSelection(graph),
       copy: clipboard.copyViaApi,
@@ -1221,8 +1285,12 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       renamePort: (port) => void promptRenamePort(graph, port),
       removePort: (port) => removePortOf(graph, port),
       // next tick: the closing menu gives the focus back to the canvas first, then the port editor takes it
-      addPort: (nodeId, side) => void setTimeout(() => addPortInteractive(graph, ui, nodeId, side), 0),
-      editPort: (port) => void setTimeout(() => editPortInline(ui, port), 0),
+      addPort: (nodeId, side) => void setTimeout(() => addPort(graph, ui, nodeId, side), 0),
+      editPort: (port) => {
+        if (!touch) return void setTimeout(() => editPortInline(ui, port), 0);
+        select(graph, [port.node]);
+        showByTouch('inspector');
+      },
       promotePort: (port) => void promotePort(graph, port),
       // the attachment commands act on the single selected node: make it this one
       runAttachmentCommand: (commandId, nodeId) => {
@@ -1232,7 +1300,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       openAttachment: (nodeId, name) => emitUiEvent('openAttachment', { graph, nodeId, name }),
       drawOver: (nodeId, name) => emitUiEvent('openSketch', { graph, nodeId, name }),
     }),
-    [graph, menu, openQuickAdd, centerClient, clipboard, fitView, tidy, ui],
+    [graph, menu, openQuickAdd, centerClient, clipboard, fitView, tidy, ui, touch],
   );
 
   const miniMapColor = useCallback((n: HlgFlowNode) => colorOf(n.id), [colorOf]);
@@ -1247,10 +1315,10 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         ref={rootRef}
         tabIndex={0}
         role="application"
-        aria-label={`Graph canvas ${graph}. Space: add node. Right-click: menu.`}
+        aria-label={touch ? `Graph canvas ${graph}` : `Graph canvas ${graph}. Space: add node. Right-click: menu.`}
         aria-roledescription="graph canvas"
         data-testid="graph-canvas"
-        sx={[{ position: 'relative', height: '100%', width: '100%', outline: 'none', '&:focus-visible': { boxShadow: (t) => `inset 0 0 0 1px ${t.palette.primary.main}` } }, styles]}
+        sx={[{ position: 'relative', flex: 1, minHeight: 0, width: '100%', outline: 'none', '&:focus-visible': { boxShadow: (t) => `inset 0 0 0 1px ${t.palette.primary.main}` } }, styles]}
         onKeyDown={onKeyDown}
         onPointerDownCapture={onPointerDownCapture}
         onMouseDownCapture={onMouseDownCapture}
@@ -1258,6 +1326,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         onWheelCapture={noteCanvasTouched}
         onContextMenuCapture={onContextMenuCapture}
         onDoubleClick={onDoubleClick}
+        onDoubleClickCapture={onDoubleClickCapture}
         onPointerMove={onPointerMove}
         onPointerLeave={onPointerLeave}
         onDragOver={onDragOver}
@@ -1265,6 +1334,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         onDrop={onDrop}
         data-drop-target={dropHint && (dropHint.kind === 'add' || dropHint.target.kind === 'canvas') ? 'true' : undefined}
         data-file-drop={dropHint?.kind === 'files' ? dropHint.target.kind : undefined}
+        data-touch={touch ? 'true' : undefined}
+        data-phone={phone ? 'true' : undefined}
         data-framing={framing ? 'true' : undefined}
       >
         <ReactFlow<HlgFlowNode, HlgFlowEdge>
@@ -1287,8 +1358,18 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
           onSelectionDragStop={onDragStop}
           connectionMode={ConnectionMode.Strict}
           connectOnClick={false}
-          panOnDrag={[1, 2]}
-          selectionOnDrag
+          panOnDrag={touch ? [0, 1, 2] : [1, 2]}
+          selectionOnDrag={!touch}
+          {...(touch
+            ? {
+                // a finger is never still: a tap must not move the node, nor start a wire
+                nodeDragThreshold: 8,
+                connectionDragThreshold: 8,
+                onNodeClick: onNodeTap,
+                onPaneClick: () => select(graph, []),
+              }
+            : {})}
+          edgesReconnectable={!touch}
           selectionKeyCode={null}
           multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
           panActivationKeyCode={null}
@@ -1302,15 +1383,16 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
           minZoom={0.1}
           maxZoom={2.5}
           reconnectRadius={16}
-          connectionRadius={24}
-          elevateEdgesOnSelect
+          connectionRadius={touch ? 44 : 24}
+          // raised, the wide wires of touch would lie over the nodes
+          elevateEdgesOnSelect={!touch}
           onlyRenderVisibleElements={nodes.length > 150}
           colorMode={theme.palette.mode}
           proOptions={{ hideAttribution: true }}
           {...(savedViewport ? { defaultViewport: savedViewport } : {})}
         >
           <Background variant={BackgroundVariant.Dots} gap={GRID} size={1.2} color={theme.palette.mode === 'dark' ? '#3a3a3a' : '#cfcfcf'} />
-          <Controls position="bottom-left" showInteractive={false} fitViewOptions={{ padding: fitViewPadding(minimap && !empty, 0.15), duration: 250, maxZoom: 1.25 }} aria-label="Zoom controls" />
+          <Controls position="bottom-left" showInteractive={false} showFitView={!touch} fitViewOptions={{ padding: fitViewPadding(minimap && !empty, 0.15), duration: 250, maxZoom: 1.25 }} aria-label="Zoom controls" />
           {minimap && !empty && (
             <MiniMap<HlgFlowNode>
               position="bottom-right"
@@ -1351,11 +1433,30 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
           >
             <div>
               <Box sx={{ fontSize: 15, fontWeight: 600, mb: 0.5 }}>An empty graph</Box>
-              Double-click or press <b>Space</b> to add a node · drag one from the Library
+              {touch ? (
+                <>
+                  Tap <b>Add</b> to choose a node
+                </>
+              ) : (
+                <>
+                  Double-click or press <b>Space</b> to add a node · drag one from the Library
+                </>
+              )}
             </div>
           </Box>
         )}
       </Box>
+      {touchBar && (
+        <TouchBar
+          graph={graph}
+          onAdd={() => showByTouch('library')}
+          onFit={fitView}
+          onEdit={() => showByTouch('inspector')}
+          onConnect={(id) => openConnect(graph, ui, id)}
+          onMore={(nodeId, anchor) => setMenu({ target: { kind: 'node', nodeId }, anchor })}
+        />
+      )}
+      <GraphSheets graph={graph} ui={ui} />
       <QuickAdd graph={graph} request={quickAdd?.request ?? null} onPick={onQuickAddPick} onClose={() => setQuickAdd(null)} />
       <CanvasContextMenu graph={graph} request={menu} actions={menuActions} onClose={() => setMenu(null)} onBackdropRightDown={onMenuBackdropRightDown} />
     </GraphEditorContext.Provider>

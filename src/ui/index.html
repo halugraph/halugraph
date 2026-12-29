@@ -14,13 +14,44 @@
       // Paint the right background before React mounts (no white flash in dark mode).
       try {
         document.documentElement.style.background = localStorage.getItem('halugraph.theme') === 'light' ? '#ffffff' : '#1f1f1f';
+        if (localStorage.getItem('halugraph.theme') === 'light') document.documentElement.classList.add('boot-light');
       } catch (e) {
         document.documentElement.style.background = '#1f1f1f';
       }
     </script>
+    <!-- What stands in #root until the app has loaded and replaces it: on a slow connection that takes a while (spec §7.1). It
+         appears after half a second, so a fast start shows nothing of it. No script: the gateway's CSP allows only the one above.
+         The link is there on a hosted page only, which has the gateway's storage-scope tag; the sign-in leads whoever is signed in to the dashboard. -->
+    <style>
+      .boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; box-sizing: border-box; text-align: center; font: 16px/1.5 system-ui, sans-serif; color: #cccccc; opacity: 0; animation: boot-in .2s .5s forwards; }
+      .boot-light .boot { color: #3b3b3b; }
+      .boot p { margin: 0; }
+      .boot-bar { width: 160px; height: 3px; border-radius: 2px; overflow: hidden; background: rgba(128, 128, 128, .3); }
+      .boot-bar::before { content: ''; display: block; width: 40%; height: 100%; border-radius: 2px; background: #3794ff; animation: boot-run 1.4s ease-in-out infinite; }
+      .boot-slow { font-size: 14px; opacity: 0; animation: boot-in .2s 6s forwards; }
+      .boot a { display: none; align-items: center; min-height: 44px; padding: 0 16px; color: #4daafc; }
+      .boot-light .boot a { color: #005fb8; }
+      html:has(meta[name="halugraph-storage-scope"]) .boot a { display: inline-flex; }
+      @keyframes boot-in { to { opacity: 1; } }
+      @keyframes boot-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+      @media (prefers-reduced-motion: reduce) { .boot-bar::before { animation: none; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot" data-testid="boot">
+        <svg width="40" height="40" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 7C12 7 10 17 18 17" fill="none" stroke="#8a7cf0" stroke-width="2" stroke-linecap="round" />
+          <rect x="2" y="4" width="7" height="6" rx="2" fill="#3794ff" />
+          <rect x="15" y="3" width="7" height="6" rx="2" fill="#8a7cf0" />
+          <rect x="15" y="14" width="7" height="6" rx="2" fill="#c586c0" />
+        </svg>
+        <p role="status">Opening the project…</p>
+        <div class="boot-bar"></div>
+        <p class="boot-slow">On a slow connection the first time takes a while.</p>
+        <a href="/_/auth/login?return=%2F">Dashboard</a>
+      </div>
+    </div>
     <script type="module" src="./main.tsx"></script>
   </body>
 </html>

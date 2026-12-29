@@ -6,9 +6,14 @@
  * `halugraph.view.v1` (per user, storageScope.ts) holds
  * `{"v":1,"projects":{"<root>":{"view":"simple","shown":["preview"],"at":<ms>}}}`, at most {@link VIEW_LIMIT} projects.
  * What cannot be read counts as empty; a storage that throws changes nothing.
+ *
+ * The form follows **Phone layout** (`shared/phoneLayout.ts`), and the page of the phone form does not zoom unless **Allow
+ * zoom** is on (`shared/pageZoom.ts`): two choices per browser that the dashboard shares.
  */
 import { create } from 'zustand';
 import { hasAppNode } from '../../shared/graphQuery';
+import { changesAllowZoom, readAllowZoom, storeAllowZoom } from '../../shared/pageZoom';
+import { changesPhoneLayout, looksLikePhone, phoneForm, readPhoneLayout, storePhoneLayout, type PhoneLayout } from '../../shared/phoneLayout';
 import { COMMENT_TYPE, OUTPUT_TYPE } from '../../shared/types';
 import type { GraphDoc, GraphNode } from '../../shared/types';
 import { SEEDED_TEXTS } from './seeds';
@@ -24,6 +29,14 @@ export type Sheet = 'inspector' | 'library' | 'connect';
 
 export interface ViewState {
   form: Form;
+  /** The user's choice behind `form`. */
+  phoneLayout: PhoneLayout;
+  /** Remembers it; the form follows at once. */
+  choosePhoneLayout(choice: PhoneLayout): void;
+  /** The page of the phone form may zoom. */
+  allowZoom: boolean;
+  /** Remembers it. */
+  setAllowZoom(on: boolean): void;
   /** null until the project is loaded and {@link decideView} ran. */
   view: View | null;
   /** On screen now (see {@link partsOnScreen}). Meaningful in 'simple' only. */
@@ -34,7 +47,7 @@ export interface ViewState {
   narrow: boolean;
   /** 'connect' also on a tablet. */
   sheet: Sheet | null;
-  /** A build finished that did not show itself: on a phone, or because the graph has the only place beside the conversation. */
+  /** A build finished that did not show itself: on a phone (it never does), or because the graph has the only place beside the conversation. */
   newBuild: boolean;
   /** Remembers it. */
   setView(view: View): void;
@@ -75,14 +88,8 @@ export const ONE_PART_BELOW = 1100;
 const PARTS: readonly Part[] = ['graph', 'preview'];
 const EXAMPLES = 'examples/';
 
-/**
- * Narrower than 768 px, or a coarse pointer and min(screen.width, screen.height) <= 480 (a phone held sideways). Never
- * the window's height: an on-screen keyboard changes it. Without `matchMedia`: no.
- */
-export function isPhone(win: Window): boolean {
-  if (typeof win.matchMedia !== 'function') return false;
-  return win.matchMedia('(max-width: 767.98px)').matches || (win.matchMedia('(pointer: coarse)').matches && Math.min(win.screen.width, win.screen.height) <= 480);
-}
+/** Whether the window looks like a phone's (`shared/phoneLayout.ts` has the rule). */
+export const isPhone = (win: Window): boolean => looksLikePhone(win);
 
 export const arrangementOf = (s: Pick<ViewState, 'form' | 'view'>): Arrangement => (s.form === 'phone' ? 'phone' : s.view === 'simple' ? 'simple' : 'full');
 
@@ -244,9 +251,16 @@ function remember({ view: now, back, chosen }: Pick<ViewState, 'view' | 'back' |
   if (root && view) saveView(root, { view, shown: chosen }, Date.now());
 }
 
-const initialView = (): Omit<ViewState, 'setView' | 'visitSimple' | 'endVisit' | 'setPart' | 'openSheet'> => ({
-  // *(until the phone shell exists)* always the desk: the phone form has no way out without its bottom bar
-  form: 'desk',
+const browserStorage = (): Storage => window.localStorage;
+const formOf = (choice: PhoneLayout): Form => (typeof window !== 'undefined' && phoneForm(choice, window) ? 'phone' : 'desk');
+const storedForm = (): Pick<ViewState, 'form' | 'phoneLayout'> => {
+  const phoneLayout = readPhoneLayout(browserStorage);
+  return { phoneLayout, form: formOf(phoneLayout) };
+};
+
+const initialView = (): Omit<ViewState, 'setView' | 'visitSimple' | 'endVisit' | 'setPart' | 'openSheet' | 'choosePhoneLayout' | 'setAllowZoom'> => ({
+  ...storedForm(),
+  allowZoom: readAllowZoom(browserStorage),
   view: null,
   back: null,
   shown: [],
@@ -281,6 +295,14 @@ export const useView = create<ViewState>()((set, get) => ({
   openSheet(sheet) {
     set({ sheet });
   },
+  choosePhoneLayout(phoneLayout) {
+    storePhoneLayout(phoneLayout, browserStorage);
+    set({ phoneLayout, form: formOf(phoneLayout) });
+  },
+  setAllowZoom(allowZoom) {
+    storeAllowZoom(allowZoom, browserStorage);
+    set({ allowZoom });
+  },
 }));
 
 /**
@@ -311,21 +333,28 @@ export function startView(): void {
   useView.setState((s) => ({ view, chosen, shown: shownFor(chosen, s.narrow, s.shown) }));
 }
 
-/** Follow the window's width and the project's builds (App installs it). Returns the uninstall function. */
+/** Follow the window's width, the project's builds and the choices made in another tab (App installs it). Returns the uninstall function. */
 export function installView(): () => void {
   const update = () => {
     const s = useView.getState();
     const narrow = isNarrow();
     const shown = shownFor(s.chosen, narrow, s.shown);
-    if (narrow !== s.narrow || shown !== s.shown) useView.setState({ narrow, shown });
+    const form = formOf(s.phoneLayout);
+    if (narrow !== s.narrow || shown !== s.shown || form !== s.form) useView.setState({ narrow, shown, form });
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (changesPhoneLayout(e)) useView.setState(storedForm());
+    if (changesAllowZoom(e)) useView.setState({ allowZoom: readAllowZoom(browserStorage) });
   };
   update();
+  window.addEventListener('storage', onStorage);
   window.addEventListener('resize', update);
   const off = useStore.subscribe((s, prev) => {
     if (s.server?.compiles !== prev.server?.compiles) update();
   });
   return () => {
     window.removeEventListener('resize', update);
+    window.removeEventListener('storage', onStorage);
     off();
   };
 }

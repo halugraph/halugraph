@@ -173,8 +173,8 @@ function runEffect(effect: Effect) {
     case 'finished':
       uninstallWatchers();
       if (effect.reason === 'dismissed' && inTour()) discardUntouchedTutorialGraph(useStore, useTutorial.getState().graph);
-      // a window of phone size has no room for the full editor: there only skipping goes back
-      if (!inTour() && (effect.reason === 'dismissed' || !isPhone(window))) useView.getState().endVisit();
+      // a window of phone size has no room for the full editor: there only skipping goes back (the phone form has room)
+      if (!inTour() && (effect.reason === 'dismissed' || useView.getState().form === 'phone' || !isPhone(window))) useView.getState().endVisit();
       break;
   }
 }
@@ -248,6 +248,7 @@ export function startChatTutorial(): void {
   whenReady(() => {
     startView();
     useView.getState().visitSimple();
+    if (useView.getState().form === 'phone') workbench.showPanel('agent');
     beginChat(0, true);
   });
 }
