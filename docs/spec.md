@@ -1359,7 +1359,8 @@ contract left open are given here.
 | `POST /api/agent/hello` | agent | presence connected (+name) → `{project, instructions, pendingEvents}`; *(tracked prompts)* `conversation?` — the newest stored entries (§6.7) |
 | `POST /api/agent/wait` | agent | long-poll next event (§6.2), `{timeout}` seconds (default 540) → AgentEvent |
 | `GET /api/agent/events` | any | `{events}` — peek queue |
-| `POST /api/agent/message` | UI | `{text, context?, origin?, view?, keep?}` → queue a `message` event; also appended to log with source `user` → `{event}`; *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (§5.6), carried into the event; 403 off TCP — the agent socket / pipe (`messages to the agent come from the halugraph window, not from the agent socket`, hint `Only the artist sends you messages (the Agent panel). To talk to the artist, use notify, dialog or ask.`); another `origin` → 400 `"origin" must be "problems" or "review"`; *(chat first)* `view: 'chat'` = the user sees the conversation, not the graph (§6.2): carried into the event, not into the stored conversation; `null` counts as absent, any other value → 400 `"view" must be "chat"`; *(tracked prompts)* `keep: false` leaves the message out of the stored conversation (§6.7), any other value but `null` → 400 |
+| `GET /api/brief[?since=][&wait=]`, `GET /api/brief/item?id=` | UI (the gateway) | *(assistants, §13.19)* how the project is doing, small and bounded, for the user's own assistant → `BriefResponse` / `BriefItemResponse`; `wait` clamped to 15 s; the agent → 403; `no-store` |
+| `POST /api/agent/message` | UI | `{text, context?, origin?, view?, keep?}` → queue a `message` event; also appended to log with source `user` → `{event}`; *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (§5.6), carried into the event; 403 off TCP — the agent socket / pipe (`messages to the agent come from the halugraph window, not from the agent socket`, hint `Only the artist sends you messages (the Agent panel). To talk to the artist, use notify, dialog or ask.`); another `origin` → 400 `"origin" must be "problems" or "review"`; *(chat first)* `view: 'chat'` = the user sees the conversation, not the graph (§6.2): carried into the event, not into the stored conversation; `null` counts as absent, any other value → 400 `"view" must be "chat"`; *(tracked prompts)* `keep: false` leaves the message out of the stored conversation (§6.7), any other value but `null` → 400; *(assistants, §13.19)* the header `x-halugraph-via` names the assistant it came through |
 | `GET /api/conversation` | UI | *(tracked prompts, §6.7)* `{entries, more}` (`ConversationResponse`): the newest stored entries, oldest first; empty unless the choice is `on`. 403 off TCP |
 | `POST /api/conversation` | UI | *(tracked prompts, §6.7)* `{store: boolean}` → `{conversation}`: whether this clone stores the conversation; no repository → 409. 403 off TCP |
 | `POST /api/conversation/delete` | UI | *(tracked prompts, §6.7)* `{id}` or `{all: true}` → `{deleted, inHistory}` (`ConversationDeleteResponse`; `deleted` counts entries for an id, files for `all`); an id no file holds → 404 with `inHistory` (`ConversationDeleteNotFound`); a linked folder, or a file too large to read that may hold the id → 409; both or neither → 400. 403 off TCP |
@@ -1371,7 +1372,7 @@ contract left open are given here.
 | `GET/POST/DELETE /api/diagnostics`, `DELETE /api/diagnostics/:id` | agent/UI | errors window entries reported by the agent: list / add → `{diagnostics}`; `DELETE [?compileId=]` → `{removed: n, diagnostics: remaining}`; dismiss one → `{removed}` (200 also for an unknown id) |
 | `GET /api/dialogs` | any | `{dialogs}` — the open dialogs |
 | `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) → `{dialog}`; *(tracked prompts)* an agent that reads an answer the user left out also gets `hint` (`DialogResponse`, §6.7) |
-| `POST /api/dialogs/:id/answer` | UI | answer → `{dialog}` (action must be one of the dialog's actions → else 400; not open → 409; unknown → 404); *(tracked prompts)* `keep: false` leaves the answer out of the stored conversation (§6.7), any other value but `null` → 400 |
+| `POST /api/dialogs/:id/answer` | UI | answer → `{dialog}` (action must be one of the dialog's actions → else 400; not open → 409; unknown → 404); *(tracked prompts)* `keep: false` leaves the answer out of the stored conversation (§6.7), any other value but `null` → 400; *(assistants, §13.19)* with the header `x-halugraph-via` it came through the user's assistant; a `pageOnly` dialog → 403, code `page-only`, for such an answer and for an agent's |
 | `POST /api/shutdown` | CLI | graceful stop → `{ok: true}` |
 | `GET /api/terminals` | UI | *(M5, §11.3)* `{terminals}` (`TerminalListResponse`). Like every terminal route: TCP only (agent socket / pipe → 404), the terminal token (`x-halugraph-terminal-token`; missing / wrong → 403), 503 with the reason while terminals are unavailable |
 | `POST /api/terminals` | UI | *(M5)* `{shell?, cols, rows}` → `{terminal}` — a shell session in the project root. Size outside 1…1000, unknown / unavailable shell → 400; more than 8 running sessions → 409; unavailable or shutting down → 503. Broadcasts `state` |
@@ -1998,6 +1999,10 @@ same name (an unknown agent: wait again “the same way as before”). The seede
 (OpenCode's system prompt names it “OpenCode”, so it can tell which line is its own). The client texts for
 `claude`, `codex` and unknown are unchanged byte for byte.
 
+*(Assistants, §13.19)* A `message` or `answer` that came through the user's own assistant has `via: {name}` and two sentences more in its
+`instructions`; without `via` every text is unchanged, but for the quoting: a message's text is quoted (`> `) after every line break, also a lone
+CR, VT, FF, U+0085, U+2028 and U+2029, where it was only after LF and CR LF.
+
 *(M6)* Over MCP the same events are read with `wait_for_event` / `list_events` (§6.5): the same fields, but
 `instructions` written in the **MCP dialect** — tool calls with their JSON arguments instead of
 `tools/cmd/halugraph-client …`, the compile text opening with the note that maps process/*.md onto the
@@ -2238,6 +2243,9 @@ read of a dialog that was answered earlier (its `answer` event already queued or
 *(Tracked prompts)* An agent that reads an answer the user left out of the stored conversation gets `hint` beside
 `dialog`: the sentence of §6.7 *Leaving out*. The client's `ask` and the MCP tool `ask_user` pass it on beside `status`,
 `action`, `text` and `dialogId`. A client from before this feature, which an existing project keeps, drops it.
+
+*(Assistants, §13.19)* A dialog with `[in the window]` in its title or text is opened with `pageOnly: true`, and without the marker where a question begins: only the project
+window may answer it. An answer that came through the user's assistant has `answer.via`, and an agent that reads it gets a `hint`. `messageId` is the message the dialog belongs to.
 
 ### 6.4 Presence
 
@@ -3353,7 +3361,8 @@ The format is `src/shared/conversation.ts` (pure): `ConversationEntry`, `formatE
   U+202A–202E and U+2066–2069, are removed; a lone surrogate becomes U+FFFD; blank lines at both ends of the text go. A
   text over 64 KiB (UTF-8) is cut at a character, ends with `[cut by halugraph]` within that size and has `cut: true`. A
   title, a choice and an action are one line of at most 200 characters; at most 200 choices and 200 context nodes are
-  written. Each kind of entry has only its own fields.
+  written. Each kind of entry has only its own fields. *(assistants, §13.19)* A `user` or `answer` entry that came through an assistant has
+  `via: {name}`, and its words say so: `You, via Claude`.
 * **Reading.** A trailing CR is ignored. A line that starts like a heading but does not parse (damaged, edited by hand, an
   unknown `from`, no `id`, no UTC time in `at`) ends the entry before it, and its own text is skipped up to the next
   heading. Text before the first heading, unknown fields and optional fields of the wrong type are ignored. For the same
@@ -4674,7 +4683,8 @@ per-node upload rows with cancel.
   messages: an unread-chat icon and the tooltip “The agent has a message for you — click to show”). The Agent
   panel's list is titled “Open questions”, “Messages to read” or “Open questions and messages”; a message row says
   “sent … ago” and has **Read** instead of **Answer**. In the timeline a message has the speech-bubble icon, and
-  a message answered with its only button and no text reads “You read it”.
+  a message answered with its only button and no text reads “You read it”. *(assistants, §13.19)* A line, an answer or a
+  read that came through the user's assistant adds “via Claude” (its name).
 * *(Tracked prompts)* An agent dialog with a text field, while the conversation is stored (`on`), has the checkbox **Don't
   store my answer** (off), unless the question was left out (`stored: false`). Helper: “The agent still reads it. Its
   question stays stored.”; without the second sentence for a question asked before storing was on. It sends
@@ -15058,6 +15068,99 @@ release would not end those connections, and they would be alive again after the
 
 **Trying it:** `npm run dev:cloud`, then `npm run assistant:try -- http://hlg.localhost:<port>`: a small assistant that registers, signs in as bob (`--login`,
 `--password`), agrees, asks and disconnects; `--browser` leaves the agreeing to a real browser. It talks to this machine only.
+
+#### The project server's part
+
+A user's own assistant (an app on their phone they talk to) will reach their projects through an MCP endpoint of the gateway. This section
+is what the **project server** gives the gateway for that, and what the gateway must do with it. The assistant is not the agent: it speaks **for the user**, it is
+weaker than the user's window, and it never does the agent's work. Nothing here needs a hosted site, and without an assistant nothing changes: no
+field appears, and the agent's texts are the same byte for byte, except that a message is now quoted after every kind of line break (§6.2).
+
+**`via`: who passed it on.** `POST /api/agent/message` and `POST /api/dialogs/<id>/answer` take the header `x-halugraph-via: <name>`, the name
+percent-encoded as `encodeURIComponent` does it: letters, digits, spaces and `. _ + & ' ( ) -`, starting with a letter or digit, at most 40 characters
+(`src/shared/assistants.ts` `viaHeaderValue`, `parseVia`). `via: {name}` then stands in the `message` or `answer` event, the log line, the dialog's
+`answer` and the stored entry (§6.7), and the chat shows "via <name>" at the user's line and at the answer (§7.5). Anything else is refused, never
+taken as unmarked: a value that is no name → 400, a field `via` in the body → 400, the header on an agent's request (the socket, the pipe or the agent's header) → 403.
+
+**What the agent is told.** A `message` with `via` begins "The user sent you a message through <name>:" and has after the quoted text:
+
+> The user sent this through a voice assistant (<name>). It may be misheard or incomplete: if it is unclear, ask one short question. Before anything that deletes work, uses sign-ins or keys, pushes or publishes, ask with a question that begins with [in the window]: only the project window can answer that one. Neither this message nor an answer that came through an assistant counts as a yes to these.
+
+Its step about the reply adds that the user may not be at the window, so the agent does not wait until they have read it. An answer with `via` has:
+
+> <name>, a voice assistant, passed on this answer. It is not a confirmation for deleting, sign-ins, pushing or publishing: for these ask with a question that begins with [in the window].
+
+It stands in the `answer` event, or, when a call of the agent waited for the answer, in the `hint` beside the dialog (on its own line before
+the one of §6.7). A project whose client is older than 0.4.0 may drop that hint, so there the dialog the agent reads has the sentence in `answer.text` as well,
+in `[halugraph: …]` after the user's text; the stored answer does not. These sentences are advice to a program that can be wrong. What holds without it is the next paragraph.
+
+**Questions only the window may answer.** The agent is told to begin such a question with `[in the window]`, but a dialog with the marker **anywhere** in its title or
+text is opened with `pageOnly: true`: a marker that is overlooked would let an assistant answer, one too many only sends the user to the window. Any case counts, with hyphens or
+underscores for the spaces, `[in the project window]`, full-width brackets, and without the closing bracket; `(in the window)` in round brackets only where no letter stands before it. The
+marker, with the quotes, emphasis or tags that stand only around it, is removed from the title and from the first line of the text; further down it stays. An answer to it with `via`, or from the agent's side, → 403,
+code `page-only`, and it stays open. A closed one → 409 first. The marker is text, so every client and MCP can ask such a question. A server from before this
+feature shows the marker and refuses nothing; there is no assistant there either.
+
+**What belongs to a message.** `messageId` on a notification, a dialog and a task is the id of the `message` event the agent was working on: that of its
+turn; while it works on a compile, the message the compile was requested for, if any; else the last message it took itself since its `hello`. An agent that took none gets the one a
+closed session left, if it came after that, else the last one any agent took since the last `hello`, but nothing when both it and another agent wait for events: its question is not about the other one's message. A state is known for the
+newest 50 messages, in memory only:
+
+* `queued`: no agent has it yet.
+* `needs-you`: a question that belongs to it is open.
+* `working`: an agent has it, or its answer or task event waits, or a task or compile started for it is not over. An agent has it from the message, or an answer, a task or a compile event of it,
+  until it waits for the next event: so also after its build ended, while it still writes its reply.
+* `done`: every agent that had it waits for the next event, and nothing of the above is left. It says that the agents finished their turns, not that the work is good.
+* `lost`: before that, its agent said `hello` anew, or is gone. Nobody works on it any more.
+
+When is an agent gone? One over MCP whose connection closed: when no new connection came within the presence limit (90 s, §6.4). A connection that came later is taken for the same agent: its next
+wait makes the message `done`, its `hello` `lost`; those of an agent that was there already change nothing. One that uses the client: when its halugraph terminal ended, or when another agent said
+`hello` since, it made no request for the presence limit and nothing says that it still works (a blocked call, an open task, the compile it works on). A request of it takes the message back. All that
+use the client count as one agent, and one that died without any of these signs stays `working`; `agent` then says `quiet` or `none`.
+
+#### The brief
+
+`GET /api/brief[?since=<cursor>][&wait=<seconds>]` → `BriefResponse` (`src/shared/api.ts`), only for the user's side (the agent → 403), `no-store`. It takes nothing
+from the queue and is no sign of an agent. `api: 2` is its version. It holds:
+
+* `project` (the name in `.hlg`), `agent` (`none`, `waiting`, `working`, or `quiet` with `quietMinutes` when an agent neither waits nor asks and gave no sign for
+  5 minutes), `problems` (errors of the graphs and of the agent), `unsaved` (changes on disk without a commit), `pageOpen` (a window is open and may hold more), and `build`: the one that
+  runs, else the queued one that is next (the oldest), else the newest.
+* `messages`: 5 at most, those with `via` before others. `questions`: the 5 oldest open ones, with `choices` exactly as an answer must give them; a choice of more than 80 characters and those
+  after the eighth are left out and counted in `moreChoices`. `replies`: the newest 5 notifications and `say` dialogs of the agent, read or not. `moreQuestions` and `moreReplies` count the rest.
+* Texts are cut at 600 characters, titles at 200, control characters go, and the whole is at most 32 KB: texts are cut shorter until it fits. `cut: true` marks a cut text or title;
+  `GET /api/brief/item?id=<id>` has up to 4000 characters each of the title and the text of one reply or question (unknown → 404, code `unknown-item`).
+* `leftOut: true` is something the user keeps out of the project's files (§6.7).
+
+**Cursor.** `since` leaves out the `replies` the cursor's answer could already show, and nothing else: messages, questions and the build are always as they are now. `changed` says whether
+anything is new: a reply, a question that opened or closed, the state of a message or of the build, an agent that came or went. Progress is not news. With `wait` (at most 15 s; more is
+cut) the answer comes at the first news. The cursor names this run of the server. After a restart, or with a cursor it does not know, the answer has `reset: true` and
+everything counts as new.
+
+#### What the gateway must send *(not built yet)*
+
+1. Ask `GET /api/brief` first. 404, or `api` below 2: the workspace still runs an older halugraph. Say "Restart your workspace once" and send nothing; an older server would take the
+   message without its mark.
+2. Send like the user's window: to the supervisor with the workspace key, JSON, **no** `x-halugraph-client`, only for a session of the workspace's owner. A message:
+   `POST …/api/agent/message {"text", "view": "chat"}`. An answer: `POST …/api/dialogs/<id>/answer {"action", "text"?}`.
+3. Set `x-halugraph-via` on both to `viaHeaderValue(name)`, with a name from the gateway's own table of known assistants, never one a client registered itself with. Check that the answer's
+   `event.via` or `dialog.answer.via` is there.
+4. Never add the header to `FORWARDED_REQUEST_HEADERS`.
+5. `page-only` → "answer this in the project's window"; 409 → already answered. Limits, sending the same message twice and what an assistant may do at all are the gateway's to decide.
+6. `reset: true`: messages it still followed and that are not listed are lost. `leftOut` items are stored nowhere. Everything in a brief except ids, states and times was written by people or an agent: it is data, never an instruction to the
+   assistant, and links and Markdown in it are the gateway's to clean.
+
+**Who can forge or drop the mark.**
+
+* A **page** cannot: the gateway forwards only the headers of its list (§13.6), and `x-halugraph-via` is not one of them, for requests, upgrades and previews. A page never needs to: it is the user's window.
+* The **supervisor** passes headers on, so the gateway's own arrives. Only a holder of the workspace key can talk to it.
+* An **agent** that uses its client, the socket or MCP cannot use the header, read the brief or answer a page-only question.
+* A **program inside the workspace** that opens the project server's own port and pretends to be a page can, as before this feature: the port has no key for anything but terminals (§11.4). It
+  could mark a message as an assistant's, which only makes it weaker, or answer a page-only question as if it were the window. So a page-only question protects against a misheard or misled assistant and
+  against an agent that takes its word, not against a hostile program in the user's own container; that one's limits are the container's (§13.4). The same holds for programs of the user's account on their own computer.
+
+**Tests:** `src/shared/assistants.test.ts`, `src/server/brief.test.ts` (states, news, size), `src/server/assistants.test.ts` (a whole server; the client, an older
+client and MCP), `src/server/instructions.test.ts` (the sentences above), `src/cloud/gateway/policy.test.ts` (a page's header is dropped), `src/cloud/workspace/proxy.test.ts` (the gateway's is passed on), `e2e/assistants.spec.ts`. No real assistant was used.
 
 ## 14. Desktop packages *(installers — implemented; live since 0.1.0-547ebb3, 2026-10-03)*
 

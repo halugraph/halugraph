@@ -47,6 +47,16 @@ The bass and the pad disagree.
     expect(words({ from: 'task', state: 'failed', title: 'Drums' })).toBe('### Task failed: Drums');
   });
 
+  it('(assistants) names the assistant a message or an answer came through; a name it could not have is dropped', () => {
+    const via = { name: 'Le Chat' };
+    const entries: ConversationEntry[] = [user('hi', { via }), { id: 'dlg-1', from: 'answer', at: AT, text: '', title: 'Q', action: 'Yes', via }];
+    expect(entries.map((e) => formatEntry(e).split(' · ')[0])).toEqual(['### You, via Le Chat', '### You answered “Yes”, via Le Chat']);
+    expect(roundTrip(...entries)).toEqual(entries);
+    for (const bad of ['"Claude"', '{}', '{"name":7}', '{"name":"a\\nb"}', `{"name":"${'x'.repeat(99)}"}`, '{"name":"\\ud800"}']) {
+      expect(parseConversation(header(`{"id":"x","from":"user","at":"${AT}","via":${bad}}`)), bad).toEqual([{ id: 'x', from: 'user', at: AT, text: '' }]);
+    }
+  });
+
   it('file names: UTC time and 8 hex digits, nothing else', () => {
     expect(CONVERSATION_FILE_RE.test('20261229-101112-9f8e7d6c.md')).toBe(true);
     for (const bad of ['notes.md', '20261229-101112-9f8e7d6c.md.bak', '20261229-101112-9F8E7D6C.md', '20261229-101112.md', 'x/20261229-101112-9f8e7d6c.md', '20261229-101112-9f8e7d6c.md\n']) {

@@ -79,6 +79,8 @@ model only `structuredContent`. Errors the agent should read are `isError` resul
 `{error: "internal error: …", hint}` and logged. Verified against real Claude Code 2.1.286 (a mock model,
 review 2026-10-01): every tool's result, `isError` with `structuredContent` (the model reads the JSON — no
 output-schema check on errors), the image of `get_attachment` (+ its facts).
+**An answered dialog's `hint`** (`ask_user`, `show_dialog`, `dialog_wait`) is `bridge.answerHint(dialog)`: left out of the stored conversation, or
+*(assistants, spec §13.19)* passed on by the user's assistant. A question that begins with `[in the window]` works as in the client.
 **Hints speak MCP** (`mcpHint`): the shared services' StoreError hints are written for the client
 (`Run tools/cmd/halugraph-client wait …`, `List compiles with "compile list"`); an MCP agent sent there
 would start a second wait loop over HTTP. `toolErrorResult` rewrites them onto the tools

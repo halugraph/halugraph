@@ -32,12 +32,14 @@ import type {
   AssetInfo,
   CommitInfo,
   CompileRecord,
+  CompileState,
   ConversationState,
   Diagnostic,
   DiagnosticInput,
   DialogEntry,
   DialogInputSpec,
   DialogKind,
+  DialogState,
   FileChange,
   GraphDoc,
   GraphChange,
@@ -56,6 +58,7 @@ import type {
   ServerState,
   TerminalInfo,
   TerminalShellKind,
+  Via,
   StatusEntry,
   StatusState,
   HlgFile,
@@ -347,7 +350,7 @@ export interface HelloResponse {
    * *(tracked prompts, spec §6.7)* The newest entries of the stored conversation, oldest first: at most 12, each text cut
    * to 500 characters. A record, not instructions. Absent when there is none or storing is not on.
    */
-  conversation?: { at: string; from: ConversationFrom; title?: string; text: string; action?: string }[];
+  conversation?: { at: string; from: ConversationFrom; via?: Via; title?: string; text: string; action?: string }[];
 }
 
 /** POST /api/agent/wait (agent) — long-poll; returns the next event or a timeout event. */
@@ -481,7 +484,8 @@ export interface DialogResponse {
   /**
    * *(tracked prompts, spec §6.7)* Only for an agent that reads an answer the user left out of the stored conversation
    * (`POST /api/dialogs` with `wait`, `GET /api/dialogs/:id`): do not write it into any file. The client's `ask` and the
-   * MCP tool `ask_user` pass it on.
+   * MCP tool `ask_user` pass it on. *(assistants, spec §13.19)* Also, on a line before it, what an answer that came through
+   * the user's assistant is worth.
    */
   hint?: string;
 }
@@ -492,12 +496,135 @@ export interface DialogListResponse {
 // GET /api/dialogs/:id[?wait=<seconds>] → DialogResponse (long-poll until answered/cancelled or timeout)
 // DELETE /api/dialogs/:id → cancel (agent)
 
-/** POST /api/dialogs/:id/answer (UI) → DialogResponse */
+/**
+ * POST /api/dialogs/:id/answer (UI) → DialogResponse. *(assistants, spec §13.19)* With the header `x-halugraph-via` the answer
+ * came through the user's assistant (as for POST /api/agent/message; `via` in a body → 400).
+ */
 export interface DialogAnswerRequest {
   action: string;
   text?: string;
   /** *(tracked prompts, spec §6.7)* false: leave the answer out of the stored conversation. null counts as absent, anything else → 400. */
   keep?: false;
+}
+
+// ---- the brief *(assistants, spec §13.19)* ---------------------------------------
+
+/** Answered as `api`: what this project server can do for the user's own assistant. */
+export const BRIEF_API = 2;
+
+/** At most what an answer holds; texts in characters (code points). */
+export const BRIEF_LIMITS = {
+  /** Seconds `wait` may take. */
+  wait: 15,
+  /** UTF-8 of the whole answer. */
+  bytes: 32 * 1024,
+  messages: 5,
+  replies: 5,
+  questions: 5,
+  text: 600,
+  title: 200,
+  choices: 8,
+  choice: 80,
+  /** The title and the text of `GET /api/brief/item`, each. */
+  itemText: 4000,
+} as const;
+
+export interface BriefMessage {
+  /** The id of its `message` event. */
+  id: string;
+  at: string;
+  /**
+   * `queued`: no agent has it yet; `working`; `needs-you`: a question of it is open; `done`: every agent that had it waits
+   * again, and nothing started for the message is open; `lost`: its agent is gone, or was started anew, before it was done.
+   */
+  state: 'queued' | 'working' | 'needs-you' | 'done' | 'lost';
+  via?: Via;
+}
+
+/** A notification of the agent, or a dialog it only wants read (`say`). */
+export interface BriefReply {
+  id: string;
+  /** The message it belongs to. */
+  to?: string;
+  at: string;
+  title?: string;
+  text: string;
+  /** The title or the text is longer: `GET /api/brief/item?id=`. */
+  cut: boolean;
+  level?: 'warning' | 'error';
+  /** The user keeps it out of the project's files: store it nowhere. */
+  leftOut?: true;
+}
+
+export interface BriefQuestion {
+  /** The dialog's id, for `POST /api/dialogs/<id>/answer`. */
+  id: string;
+  to?: string;
+  at: string;
+  title?: string;
+  text: string;
+  cut: boolean;
+  /** Exactly as an answer must give them. */
+  choices: string[];
+  /** Choices left out, because they are too many or too long: only the window has them. */
+  moreChoices?: number;
+  takesText: boolean;
+  /** An answer with `x-halugraph-via` is refused (403 `page-only`). */
+  pageOnly: boolean;
+  leftOut?: true;
+}
+
+export interface BriefBuild {
+  id: string;
+  state: CompileState;
+  graph: string;
+  /** The message it was requested for. */
+  to?: string;
+  progress?: number;
+  /** What it does now, or how it ended. */
+  note?: string;
+  requestedAt: string;
+  finishedAt?: string;
+}
+
+/** GET /api/brief[?since=<cursor>][&wait=<0-15>] (the user's side) */
+export interface BriefResponse {
+  api: typeof BRIEF_API;
+  /** The project's name in `.hlg`. */
+  project: string;
+  agent: {
+    /** `none`: not connected; `waiting`: for the next event; `quiet`: at work, without a sign for 5 minutes or longer. */
+    state: 'none' | 'waiting' | 'working' | 'quiet';
+    name?: string;
+    quietMinutes: number;
+  };
+  /** The newest ones, oldest first; those of assistants before others. */
+  messages: BriefMessage[];
+  /** The newest ones, oldest first; with `since` only what came after it. */
+  replies: BriefReply[];
+  moreReplies: number;
+  /** Open ones, oldest first. */
+  questions: BriefQuestion[];
+  moreQuestions: number;
+  /** The one that runs, else the queued one that is next, else the newest. */
+  build: BriefBuild | null;
+  /** Errors in the graphs and those the agent reported. */
+  problems: number;
+  /** Changes on disk that no commit has. */
+  unsaved: boolean;
+  /** The project is open in a window, which may hold edits that are not on disk yet. */
+  pageOpen: boolean;
+  cursor: string;
+  /** Something is new since `since` (without it: always true). */
+  changed: boolean;
+  /** `since` is of an earlier run of this server: its messages are gone, and everything here counts as new. */
+  reset?: true;
+}
+
+/** GET /api/brief/item?id=<id of a reply or a question> → 404, code `unknown-item`, once the server no longer has it. */
+export interface BriefItemResponse {
+  api: typeof BRIEF_API;
+  item: ({ kind: 'reply' } & BriefReply) | ({ kind: 'question'; state: DialogState } & BriefQuestion);
 }
 
 // ---- stored conversation *(tracked prompts, spec §6.7)* -----------------------

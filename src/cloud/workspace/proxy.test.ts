@@ -4,6 +4,7 @@
  */
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
+import { VIA_HEADER } from '../../shared/assistants';
 import { forwardHeaders, proxyHttp, proxyUpgrade } from './proxy';
 
 const POSIX = process.platform !== 'win32';
@@ -24,6 +25,9 @@ async function listen(handler: http.RequestListener, upgrade?: (req: http.Incomi
 }
 
 describe('forwardHeaders', () => {
+  it("(assistants, spec §13.19) passes the gateway's own mark on", () => {
+    expect(forwardHeaders({ [VIA_HEADER]: 'Claude', 'x-halugraph-workspace-key': 'k' }, 1)).toEqual({ [VIA_HEADER]: 'Claude', host: '127.0.0.1:1' });
+  });
   it('drops the key, hop-by-hop headers and those named in Connection; sets Host', () => {
     const out = forwardHeaders({ host: 'evil', 'x-halugraph-workspace-key': 'k', connection: 'keep-alive, x-secret', 'x-secret': 's', 'keep-alive': '5', te: 'trailers', 'transfer-encoding': 'chunked', upgrade: 'h2c', origin: 'https://o', cookie: 'c=1' }, 4321);
     expect(out).toEqual({ origin: 'https://o', cookie: 'c=1', host: '127.0.0.1:4321' });

@@ -32,4 +32,5 @@ export {
   type MapTarget,
 } from './maps';
 export * from './attachments';
+export * from './assistants';
 export * from './conversation';

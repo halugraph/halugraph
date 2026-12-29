@@ -33,6 +33,14 @@ describe('restored items (tracked prompts, spec §7.5)', () => {
     expect(items[5]).toMatchObject({ entry: { text: 'Delay: failed.', level: 'error' } });
   });
 
+  it('(assistants, spec §13.19) keep the assistant a line or an answer came through', () => {
+    const via = { name: 'Claude' };
+    const items = build({ entries: [entry('a', 1, { via }), entry('q', 2, { from: 'question', title: 'Q?' }), entry('q', 3, { from: 'answer', title: 'Q?', action: 'Yes', text: '', via }), entry('b', 4)] });
+    expect(items[0]).toMatchObject({ entry: { via } });
+    expect(items[1]).toMatchObject({ dialog: { answer: { action: 'Yes', via } } });
+    expect((items[2] as { entry: LogEntry }).entry).not.toHaveProperty('via');
+  });
+
   it('a question without an answer stays open; an answer without its question still shows', () => {
     const items = build({ entries: [entry('q', 1, { from: 'question', title: 'Q?' }), entry('r', 2, { from: 'answer', title: 'R?', action: 'Yes', text: '' })] });
     expect(items[0]).toMatchObject({ dialog: { state: 'open', title: 'Q?' } });

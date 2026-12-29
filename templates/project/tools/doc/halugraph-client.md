@@ -336,8 +336,15 @@ The output is always one of three shapes:
 }
 ```
 
-(`text` is `null` when the dialog had no text field. A `hint` here means that the user left this answer out of the stored
-conversation: do not write it into `agents/memory.md` or any other file unless they ask for that.)
+(`text` is `null` when the dialog had no text field. Follow a `hint` here. It says that the user left this answer out of the stored
+conversation: do not write it into `agents/memory.md` or any other file unless they ask for that; or that their voice assistant passed
+it on: then it is no confirmation for deleting, sign-ins, pushing or publishing.)
+
+A question that begins with `[in the window]` can be answered only in the project window, not through the user's assistant:
+
+```bash
+tools/cmd/halugraph-client ask "[in the window] Delete the old levels?" --choice Delete --choice Keep
+```
 
 ```json
 {
