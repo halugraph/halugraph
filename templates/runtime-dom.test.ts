@@ -385,6 +385,79 @@ describe('review fixes: src/main.ts bootstrap', () => {
   });
 });
 
+describe('no page zoom on phones (2.2.0): the viewport tag is the switch', () => {
+  const LOCKED = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+  const viewport = (content: string) => {
+    document.head.innerHTML = `<meta name="viewport" content="${content}">`;
+  };
+  /** A primary pointer that is a finger (or not); `flip` changes it, as a convertible does. */
+  const pointer = (coarse: boolean) => {
+    const query = Object.assign(new EventTarget(), { matches: coarse });
+    vi.stubGlobal('matchMedia', (q: string) => {
+      expect(q).toBe('(pointer: coarse)');
+      return query;
+    });
+    return (matches: boolean) => {
+      query.matches = matches;
+      query.dispatchEvent(new Event('change'));
+    };
+  };
+  /** Safari's gesture event (iOS and trackpads) → whether the page cancelled it. */
+  const gesture = (type: string, target: EventTarget = document.body) => !target.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+  const touchAction = () => document.documentElement.style.getPropertyValue('touch-action');
+  afterEach(() => document.documentElement.removeAttribute('style'));
+
+  it('locks it on a touch screen: panning only, Safari gestures cancelled; dispose undoes it', () => {
+    viewport(LOCKED);
+    pointer(true);
+    const app = createApp();
+    expect(touchAction()).toBe('pan-x pan-y');
+    expect([gesture('gesturestart'), gesture('gesturechange')]).toEqual([true, true]);
+    app.dispose();
+    expect(touchAction()).toBe('');
+    expect(gesture('gesturestart')).toBe(false);
+  });
+
+  it("an app's own gestures still arrive: gesture, touch and pointer events reach their element, and only gestures are cancelled", () => {
+    viewport(LOCKED);
+    pointer(true);
+    const app = createApp();
+    const map = document.body.appendChild(document.createElement('canvas'));
+    const seen: string[] = [];
+    for (const t of ['gesturestart', 'gesturechange', 'touchmove', 'pointermove']) map.addEventListener(t, () => seen.push(t));
+    expect(gesture('gesturestart', map)).toBe(true);
+    gesture('gesturechange', map);
+    expect(gesture('touchmove', map)).toBe(false);
+    expect(gesture('pointermove', map)).toBe(false);
+    expect(seen).toEqual(['gesturestart', 'gesturechange', 'touchmove', 'pointermove']);
+    app.dispose();
+  });
+
+  it('never on a desktop (a trackpad pinch in Safari sends gesture events too), also after a change of the pointer', () => {
+    viewport(LOCKED);
+    const flip = pointer(false);
+    const app = createApp();
+    expect(touchAction()).toBe('');
+    expect(gesture('gesturestart')).toBe(false);
+    flip(true);
+    expect(touchAction()).toBe('pan-x pan-y');
+    flip(false);
+    expect(touchAction()).toBe('');
+    app.dispose();
+  });
+
+  it('zoom allowed in the viewport tag, or an app from before it: nothing is locked', () => {
+    for (const content of ['width=device-width, initial-scale=1, viewport-fit=cover', 'width=device-width, user-scalable=yes']) {
+      viewport(content);
+      pointer(true);
+      const app = createApp();
+      expect(touchAction(), content).toBe('');
+      expect(gesture('gesturestart'), content).toBe(false);
+      app.dispose();
+    }
+  });
+});
+
 describe('attachments (2.1.0) in a page served from a sub-path', () => {
   it('ctx.attachment(name) resolves against the page: /preview/<id>/assets/<node>/<file>; the banner names the node for an unknown one', () => {
     // jsdom's page URL stands in for the preview origin + a compile's sub-path

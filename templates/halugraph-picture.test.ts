@@ -38,6 +38,9 @@ interface PictureLib {
   SIZES: { app: [number, number]; icon: [number, number] };
   DEFAULT_WAIT_MS: { app: number; icon: number };
   ICON_PAGE: string;
+  ICON_FILES: { touch: string; small: string; large: string; maskable: string };
+  iconPictures(sheet: Buffer, fallback?: [number, number, number]): Record<string, Buffer> | null;
+  hexColour(v: unknown): [number, number, number] | null;
   MIME: Record<string, string>;
   contentType(file: string): string;
   requestFile(root: string, rawUrl: string, platform?: NodeJS.Platform): { file: string; dir: boolean } | null;
@@ -303,7 +306,101 @@ describe('pure parts (both platforms on every OS)', () => {
     const root = path.join(os.tmpdir(), 'p');
     const c = (...p: string[]) => path.join(root, 'agents', 'compiles', ...p);
     expect(lib.planFor(root, 'app', ID)).toMatchObject({ serve: c('build', ID), need: c('build', ID, 'index.html'), page: '/', out: c(ID, 'app', 'public', 'og-image.png'), size: [1200, 630] });
-    expect(lib.planFor(root, 'icon', ID)).toMatchObject({ serve: c(ID, 'app', 'public'), need: c(ID, 'app', 'public', 'icon.svg'), page: lib.ICON_PAGE, out: c(ID, 'app', 'public', 'apple-touch-icon.png'), size: [180, 180] });
+    expect(lib.planFor(root, 'icon', ID)).toMatchObject({ serve: c(ID, 'app', 'public'), need: c(ID, 'app', 'public', 'icon.svg'), page: lib.ICON_PAGE, out: c(ID, 'app', 'public', 'apple-touch-icon.png'), size: lib.SIZES.icon });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The icons: one screenshot of icon.svg on white and on black → every PNG
+// ---------------------------------------------------------------------------
+
+type Rgba = [number, number, number, number];
+/** The sheet a browser would draw for an icon whose colour at (u, v) ∈ [0, 1)² is `at(u, v)` (RGBA). */
+function iconSheet(at: (u: number, v: number) => Rgba): Buffer {
+  const [width, height] = lib.SIZES.icon;
+  const px = Buffer.alloc(width * height * 3);
+  let left = 0;
+  for (const size of [512, 410, 192, 180]) {
+    for (const [top, ground] of [[0, 255], [512, 0]]) {
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const c = at((x + 0.5) / size, (y + 0.5) / size);
+          for (let k = 0; k < 3; k++) px[((top + y) * width + left + x) * 3 + k] = Math.round((c[k] * c[3] + ground * (255 - c[3])) / 255);
+        }
+      }
+    }
+    left += size;
+  }
+  return encodePng(width, height, 3, px);
+}
+/** The pixel (x, y) of a PNG as RGBA. */
+function pixel(png: Buffer, x: number, y: number): number[] {
+  const img = lib.decodePng(png)!;
+  const p = Array.from(img.data.subarray((y * img.width + x) * img.channels, (y * img.width + x + 1) * img.channels));
+  return img.channels === 4 ? p : [...p, 255];
+}
+const inDisc = (u: number, v: number, r: number) => (u - 0.5) ** 2 + (v - 0.5) ** 2 < r * r;
+
+describe('the icons of an installable app (pure)', () => {
+  const F = lib.ICON_FILES;
+
+  it('an icon with its own background: four PNGs of the right size, each the whole picture', () => {
+    const out = lib.iconPictures(iconSheet((u, v) => (inDisc(u, v, 0.3) ? [255, 0, 102, 255] : [17, 34, 51, 255])))!;
+    expect(Object.keys(out).sort()).toEqual([F.touch, F.small, F.large, F.maskable].sort());
+    expect(Object.fromEntries(Object.entries(out).map(([k, b]) => [k, lib.pngSize(b)!.width]))).toEqual({ [F.touch]: 180, [F.small]: 192, [F.large]: 512, [F.maskable]: 512 });
+    for (const [name, png] of Object.entries(out)) {
+      const mid = lib.pngSize(png)!.width / 2;
+      expect(pixel(png, mid, mid), name).toEqual([255, 0, 102, 255]);
+      expect(pixel(png, 1, 1), name).toEqual([17, 34, 51, 255]); // full bleed: the icon's own background
+    }
+    // not shrunk: the disc's edge (0.3 of the icon) stays inside the safe circle (0.4)
+    expect(pixel(out[F.maskable], 256 + Math.round(512 * 0.29), 256)).toEqual([255, 0, 102, 255]);
+    expect(pixel(out[F.maskable], 256 + Math.round(512 * 0.31), 256)).toEqual([17, 34, 51, 255]);
+  });
+
+  it('a gradient background runs to the edges of the maskable icon: no square in a frame', () => {
+    const out = lib.iconPictures(iconSheet((u, v) => (inDisc(u, v, 0.3) ? [255, 255, 255, 255] : [Math.round(255 * u), 40, Math.round(255 * v), 255])))!;
+    const img = lib.decodePng(out[F.maskable])!;
+    const at = (x: number, y: number) => Array.from(img.data.subarray((y * 512 + x) * img.channels, (y * 512 + x) * img.channels + 3));
+    for (let x = 1; x < 512; x++) {
+      for (const y of [4, 80]) for (let k = 0; k < 3; k++) expect(Math.abs(at(x, y)[k] - at(x - 1, y)[k]), `${x},${y}`).toBeLessThanOrEqual(2);
+    }
+    expect(at(2, 2)[0]).toBeLessThan(5);
+    expect(at(509, 2)[0]).toBeGreaterThan(250);
+  });
+
+  it('rounded corners stay transparent in the plain icons and get the icon’s background where a system cuts its own shape', () => {
+    const corner = (u: number, v: number) => Math.hypot(Math.max(0.2 - u, u - 0.8, 0), Math.max(0.2 - v, v - 0.8, 0)) > 0.2;
+    const out = lib.iconPictures(iconSheet((u, v) => (corner(u, v) ? [0, 0, 0, 0] : [200, 100, 0, 255])))!;
+    for (const n of [F.small, F.large]) expect(pixel(out[n], 0, 0)[3], n).toBe(0);
+    for (const n of [F.touch, F.maskable]) expect(pixel(out[n], 0, 0), n).toEqual([200, 100, 0, 255]);
+  });
+
+  it('half-transparent pixels keep their colour and opacity', () => {
+    const out = lib.iconPictures(iconSheet((u, v) => (inDisc(u, v, 0.4) ? [255, 0, 0, 128] : [0, 0, 0, 0])))!;
+    const [r, g, b, a] = pixel(out[F.large], 256, 256);
+    expect(Math.abs(r - 255)).toBeLessThanOrEqual(2);
+    expect([g, b]).toEqual([0, 0]);
+    expect(Math.abs(a - 128)).toBeLessThanOrEqual(1);
+  });
+
+  it('an icon without a background: the manifest’s background colour, else white', () => {
+    const sheet = iconSheet((u, v) => (inDisc(u, v, 0.3) ? [255, 0, 102, 255] : [0, 0, 0, 0]));
+    const maskable = lib.iconPictures(sheet, [1, 2, 3])![F.maskable];
+    expect(pixel(maskable, 2, 2)).toEqual([1, 2, 3, 255]);
+    // its picture at 80 %: the motif may reach the edges, a system's cut must not touch it
+    expect(pixel(maskable, 256 + Math.round(512 * 0.23), 256)).toEqual([255, 0, 102, 255]);
+    expect(pixel(maskable, 256 + Math.round(512 * 0.25), 256)).toEqual([1, 2, 3, 255]);
+    expect(pixel(lib.iconPictures(sheet)![F.touch], 2, 2)).toEqual([255, 255, 255, 255]);
+    expect(lib.hexColour('#0f1115')).toEqual([15, 17, 21]);
+    expect(lib.hexColour('#fff')).toEqual([255, 255, 255]);
+    for (const bad of ['red', '#12', undefined, 5]) expect(lib.hexColour(bad)).toBeNull();
+  });
+
+  it('a blank icon (nothing drawn, or one colour) and a picture that is no sheet give nothing', () => {
+    expect(lib.iconPictures(iconSheet(() => [0, 0, 0, 0]))).toBeNull();
+    expect(lib.iconPictures(iconSheet(() => [9, 9, 9, 255]))).toBeNull();
+    expect(lib.iconPictures(pictureWithBlock())).toBeNull();
   });
 });
 
@@ -658,17 +755,61 @@ describe('the helper with a fake playwright (every exit code, the exact command 
     await expect(rawGet(port, '/')).rejects.toThrow(/ECONNREFUSED/);
   });
 
-  it('the icon: icon.svg shown at 180 × 180 on the helper’s own page, written as apple-touch-icon.png', async () => {
-    fs.writeFileSync(path.join(project, 'agents', 'compiles', ID, 'app', 'public', 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#123"/><circle cx="5" cy="5" r="3" fill="#f06"/></svg>');
-    const icon = pictureWithBlock(180, 180);
-    fs.writeFileSync(path.join(world, 'icon.png'), icon);
-    const r = await runHelper(project, ['icon', ID], env('record', { FAKE_PLAYWRIGHT_PNG: path.join(world, 'icon.png') }));
-    expect(r.code, r.stderr).toBe(0);
-    const [call] = readLog(log) as Array<{ args: string[]; page: { status: number; body: string } }>;
-    expect(call.args.slice(0, 5)).toEqual(['screenshot', '--viewport-size', '180, 180', '--wait-for-timeout', '300']);
-    expect(new URL(call.args[5]).pathname).toBe(lib.ICON_PAGE);
-    expect(call.page.body).toContain('<img src="icon.svg"');
-    expect(fs.readFileSync(path.join(project, 'agents', 'compiles', ID, 'app', 'public', 'apple-touch-icon.png')).equals(icon)).toBe(true);
+  describe('icon', () => {
+    const pub = (f: string) => path.join(project, 'agents', 'compiles', ID, 'app', 'public', f);
+    const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#123"/><circle cx="5" cy="5" r="3" fill="#f06"/></svg>';
+    const run = (mode = 'record') => runHelper(project, ['icon', ID], env(mode, { FAKE_PLAYWRIGHT_PNG: path.join(world, 'sheet.png') }));
+    beforeAll(() => fs.writeFileSync(path.join(world, 'sheet.png'), iconSheet((u, v) => (inDisc(u, v, 0.3) ? [255, 0, 102, 255] : [17, 34, 51, 255]))));
+    beforeEach(() => fs.writeFileSync(pub('icon.svg'), SVG));
+
+    it('one screenshot of icon.svg on the helper’s own page → the touch icon and the manifest’s icons, listed in the manifest (the rest of it kept)', async () => {
+      const other = { src: 'mono.svg', sizes: 'any', purpose: 'monochrome' };
+      fs.writeFileSync(pub('manifest.webmanifest'), JSON.stringify({ name: 'Bells ✨', icons: [{ src: './icon.svg', sizes: 'any' }, other], display: 'fullscreen' }));
+      const r = await run();
+      expect(r.code, r.stderr).toBe(0);
+      const calls = readLog(log) as Array<{ args: string[]; page: { status: number; body: string } }>;
+      expect(calls).toHaveLength(1);
+      expect(calls[0].args.slice(0, 5)).toEqual(['screenshot', '--viewport-size', lib.SIZES.icon.join(', '), '--wait-for-timeout', '300']);
+      expect(new URL(calls[0].args[5]).pathname).toBe(lib.ICON_PAGE);
+      expect(calls[0].page.body).toContain('<img src="icon.svg"');
+      const dir = `agents/compiles/${ID}/app/public`;
+      expect(JSON.parse(r.stdout)).toMatchObject({ file: `${dir}/apple-touch-icon.png`, files: ['apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'].map((f) => `${dir}/${f}`), width: 180, height: 180 });
+      expect(lib.pngSize(fs.readFileSync(pub('apple-touch-icon.png')))).toEqual({ width: 180, height: 180 });
+      const manifest = JSON.parse(fs.readFileSync(pub('manifest.webmanifest'), 'utf8')) as Record<string, unknown>;
+      expect(manifest).toEqual({
+        name: 'Bells ✨',
+        icons: [
+          { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: 'icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: 'icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          other,
+        ],
+        display: 'fullscreen',
+      });
+      expect(tmpLeftovers(project)).toEqual([]);
+      // again: the same manifest, byte for byte
+      const before = fs.readFileSync(pub('manifest.webmanifest'), 'utf8');
+      expect((await run()).code).toBe(0);
+      expect(fs.readFileSync(pub('manifest.webmanifest'), 'utf8')).toBe(before);
+    });
+
+    it('no manifest (an older app, or not installable on purpose): only the touch icon', async () => {
+      const r = await run();
+      expect(r.code, r.stderr).toBe(0);
+      expect(fs.readdirSync(pub('')).sort()).toEqual(['apple-touch-icon.png', 'icon.svg']);
+    });
+
+    it('a manifest that is not JSON → exit 5 before any screenshot; a failed screenshot changes nothing', async () => {
+      fs.writeFileSync(pub('manifest.webmanifest'), '{ "name": ');
+      const bad = await run();
+      expect(bad.code).toBe(EXIT.failed);
+      expect(oneErrorLine(bad).error).toMatch(/manifest\.webmanifest is not a JSON object/);
+      expect(readLog(log)).toEqual([]);
+      fs.writeFileSync(pub('manifest.webmanifest'), '{"name":"x"}');
+      expect((await run('fail')).code).toBe(EXIT.failed);
+      expect(fs.readdirSync(pub('')).sort()).toEqual(['icon.svg', 'manifest.webmanifest']);
+      expect(fs.readFileSync(pub('manifest.webmanifest'), 'utf8')).toBe('{"name":"x"}');
+    });
   });
 
   it.each([
@@ -803,7 +944,7 @@ describe.skipIf(MISSING !== null)(`the real screenshot: the vite-app template bu
     expect(processesWith(marker)).toEqual([]);
   });
 
-  it('icon: icon.svg as a 180 × 180 apple-touch-icon.png, scaled to fill it', async () => {
+  it('icon: icon.svg as the touch icon and the manifest icons, scaled to fill them', async () => {
     const pub = path.join(project, 'agents', 'compiles', ID, 'app', 'public');
     fs.mkdirSync(pub, { recursive: true });
     fs.writeFileSync(path.join(pub, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#112233"/><circle cx="5" cy="5" r="3" fill="#ff0066"/></svg>');
@@ -815,6 +956,15 @@ describe.skipIf(MISSING !== null)(`the real screenshot: the vite-app template bu
     expect(at(2, 2)).toEqual([0x11, 0x22, 0x33]);
     expect(at(177, 177)).toEqual([0x11, 0x22, 0x33]);
     expect(at(90, 90)).toEqual([0xff, 0x00, 0x66]);
+    // the starter's manifest is there: a real browser's pixels give the four pictures, and the manifest lists them
+    for (const [f, size] of [['icon-192.png', 192], ['icon-512.png', 512], ['icon-maskable-512.png', 512]] as const) {
+      const png = fs.readFileSync(path.join(pub, f));
+      expect(lib.pngSize(png), f).toEqual({ width: size, height: size });
+      expect(pixel(png, 2, 2), f).toEqual([0x11, 0x22, 0x33, 255]);
+      expect(pixel(png, size / 2, size / 2), f).toEqual([0xff, 0x00, 0x66, 255]);
+    }
+    const manifest = JSON.parse(fs.readFileSync(path.join(pub, 'manifest.webmanifest'), 'utf8')) as { icons: Array<{ src: string }> };
+    expect(manifest.icons.map((i) => i.src)).toEqual(['icon-192.png', 'icon-512.png', 'icon-maskable-512.png']);
     expect(processesWith(marker)).toEqual([]);
   });
 });

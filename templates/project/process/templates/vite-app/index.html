@@ -4,9 +4,21 @@
     <meta charset="UTF-8" />
     <!-- before anything paints: CSS can tell JavaScript is on from the first frame (no flicker) -->
     <script>document.documentElement.classList.add('hlg-js')</script>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- the one switch of the page zoom on phones (hlg-runtime.ts holds it on iPhones too): an app mainly for reading
+         takes the maximum-scale and user-scalable parts out -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
+    <!-- the page's background (--hlg-bg) in each look -->
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1115" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7fb" />
     <title>halugraph app</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <!-- installable: use-credentials, because a preview on halugraph.com answers its owner only -->
+    <link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="halugraph app" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   </head>
   <body>
     <!-- what search engines and link previews read: static, outside #app (the app never touches it);

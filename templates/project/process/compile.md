@@ -317,9 +317,10 @@ the event's `diagnostics` hold a `seed-copy-failed` warning and `app/` does not 
 1. Copy the template **without** its reference example (`src/graphs/`, `src/nodes/`):
 
    ```bash
-   mkdir -p agents/compiles/<id>/app/src
+   mkdir -p agents/compiles/<id>/app/src agents/compiles/<id>/app/public
    cp process/templates/vite-app/index.html process/templates/vite-app/package.json process/templates/vite-app/tsconfig.json process/templates/vite-app/vite.config.ts agents/compiles/<id>/app/
    cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/style.css process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/
+   cp process/templates/vite-app/public/manifest.webmanifest process/templates/vite-app/public/icon.svg agents/compiles/<id>/app/public/
    ```
 
 2. Copy the reusable modules from Step 6 (create folders first), and helpers/assets they need:
@@ -368,7 +369,7 @@ over it** — that would throw away its title, styles and dependencies.
    cp process/templates/vite-app/src/main.ts process/templates/vite-app/src/hlg-runtime.ts process/templates/vite-app/src/vite-env.d.ts agents/compiles/<id>/app/src/
    ```
 
-   A seeded app from before apps were TypeScript (it has no `src/hlg-runtime.ts`) has nothing reusable: copy the whole template over it with the two `cp` lines of "Not seeded" item 1
+   A seeded app from before apps were TypeScript (it has no `src/hlg-runtime.ts`) has nothing reusable: copy the whole template over it with the three `cp` lines of "Not seeded" item 1
    (item 1 above already deleted its `.js` modules).
 
 **Then, seeded or not:**
@@ -396,7 +397,8 @@ over it** — that would throw away its title, styles and dependencies.
    project folder — `basename "$PWD"` at the project root, the project's address name on halugraph.com; the name
    keeps the app's saved data apart from other projects published side by side on one address) and
    `index.html`: `<title>`, the App node's sharing tags
-   and `public/icon.svg` (its approach in `nodes/output.yaml` says which, and which address), `lang`, the JSON-LD
+   and `public/icon.svg` (its approach in `nodes/output.yaml` says which, and which address), the installable app's
+   tags and `public/manifest.webmanifest` (the same approach), `lang`, the JSON-LD
    and the static `hlg-seo` header (the page's `<h1>` and description). Keep the template's first `hlg-js`
    script (no flicker); a seeded app without it gets it, and the `.hlg-js .hlg-seo` rule in `src/style.css`,
    from `process/templates/vite-app/README.md`.
@@ -526,7 +528,7 @@ and fail (Step 12).
 ### Step 11 — Verify
 
 **App picture** (after a good build): when the App node's approach (`nodes/output.yaml`) asks for new
-pictures, run `node tools/cmd/halugraph-picture.mjs app <id>` (and `icon <id>`), look at the PNG and set the
+pictures or icons, run `node tools/cmd/halugraph-picture.mjs app <id>` (and `icon <id>`), look at the PNG and set the
 picture tags in `index.html` as it says, then run the build of Step 9 again (the build command alone, no
 update) and judge `build.log` again. Then:
 
@@ -540,7 +542,8 @@ ls agents/compiles/build/<id>/assets/<nodeId>/
   log shows `✓ built in`.
 - Every `src`/`href` in it is relative (`./assets/…`) — except `<link rel="canonical">`: the app is served
   from `/preview/<id>/` and `/preview/latest/`, never from `/`. The canonical link and the `og:` / `twitter:`
-  URLs (`content=`) of the App node's link preview are absolute on purpose.
+  URLs (`content=`) of the App node's link preview are absolute on purpose. An installable app has its manifest
+  (`./manifest.webmanifest`) and every icon the manifest lists in the build.
 - Self-check against the plan: every node with behaviour has a module, every wire of the graph has a
   `g.connect(…)` line (`grep -c "g.connect(" agents/compiles/<id>/app/src/graphs/<graph>.ts`), every
   `output.content` wire is in the page.
@@ -936,7 +939,8 @@ report it (review) and implement the most sensible conversion the action allows.
 - **Feature support.** Web Speech recognition (Chromium/Safari), Web MIDI (Chromium/Firefox), WebGL2 —
   feature-detect and show a friendly message when missing.
 - **Responsive.** Works from 360 px wide phones to large screens; no horizontal scrolling; touch works
-  (pointer events, `touch-action: none` on custom controls); readable in dark and light mode.
+  (pointer events, `touch-action: none` on custom controls); readable in dark and light mode. The page does not
+  zoom on phones unless the App node allows it; controls at the edges use `--hlg-safe-*` (`nodes/output.yaml`).
 - **Self-contained — no external CDNs.** Bundle every library via `npm install --prefix agents/compiles
   <lib>`; use system fonts or bundle font files; no runtime network access unless the graph asks for it
   (data/fetch). Never embed secrets.
