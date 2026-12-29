@@ -260,7 +260,7 @@ export function DashboardPage({ login }: { login: string }) {
   const publish = me?.publish;
 
   return (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
+    <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>
       <Header login={me?.user.login ?? login} onSignOut={signedOut ? undefined : () => void signOut()}>
         {me?.user.role === 'admin' ? (
           <Button size="small" color="inherit" startIcon={<AdminPanel fontSize="small" />} href={ADMIN_PATH}>

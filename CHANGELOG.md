@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Phones
+
+- **The page no longer scrolls behind the browser's address bar on a phone.** The editor, the dashboard and the sign-in pages took the
+  height of the screen without that bar (`100vh`); they now follow what is visible (`100dvh`).
+
 ### Firewall retry
 
 - **One unlucky moment no longer stops every workspace.** Spec §13.1, §13.4, Appendix A.5, `src/cloud/wsd/README.md`, the
