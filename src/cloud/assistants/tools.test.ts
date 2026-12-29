@@ -4,7 +4,8 @@ import type { CloudConfig, ProjectRecord } from '../contracts';
 import { fakeWorkspaces } from '../gateway/serverTestKit';
 import { profile, testConfig } from '../testing/serviceFakes';
 import { contentOf } from './protocol';
-import { ASSISTANT_TOOLS, offeredAgents, PAGE_SIZE, projectsPage, type ToolResult } from './tools';
+import { offeredAgents, pickProject, type ToolContext, type ToolResult } from './tool';
+import { ASSISTANT_TOOLS, PAGE_SIZE, projectsPage } from './tools';
 
 const project = (i: number, slug = `project-${i}`): ProjectRecord => ({ id: `id${String(9999 - i).padStart(4, '0')}`, slug, previewId: 'a'.repeat(16), createdAt: new Date(Date.UTC(2026, 0, 1, 0, Math.floor(i / 2))).toISOString() });
 const many = (n: number) => Array.from({ length: n }, (_, i) => project(i));
@@ -26,7 +27,18 @@ function walk(projects: ProjectRecord[], running: () => Set<string>, search?: st
 
 describe('the list of tools', () => {
   it('is exactly this; nothing here deletes, renames or empties', () => {
-    expect(ASSISTANT_TOOLS.map((t) => t.name)).toEqual(['ws_projects']);
+    expect(ASSISTANT_TOOLS.map((t) => t.name)).toEqual(['ws_projects', 'ws_status', 'ws_read', 'ws_open', 'ws_send', 'ws_answer']);
+    expect(ASSISTANT_TOOLS.filter((t) => t.scope === 'projects:read').map((t) => t.name)).toEqual(['ws_projects', 'ws_status', 'ws_read']);
+    // reading is marked as reading; what sets an agent to work says that it may change things (spec §13.19)
+    const hints = (t: (typeof ASSISTANT_TOOLS)[number]) => [t.annotations.readOnlyHint, t.annotations.destructiveHint, t.annotations.idempotentHint, t.annotations.openWorldHint];
+    expect(Object.fromEntries(ASSISTANT_TOOLS.map((t) => [t.name, hints(t)]))).toEqual({
+      ws_projects: [true, false, true, false],
+      ws_status: [true, false, true, false],
+      ws_read: [true, false, true, false],
+      ws_open: [false, false, true, false],
+      ws_send: [false, true, false, true],
+      ws_answer: [false, true, false, true],
+    });
     for (const t of ASSISTANT_TOOLS) {
       expect(`${t.name} ${t.title}`).not.toMatch(/delet|remov|renam|trash|empt|reset|wipe/i);
       expect(t.inputSchema.additionalProperties).toBe(false);
@@ -87,6 +99,35 @@ describe('pages of projects', () => {
   });
 });
 
+describe('which project a name means', () => {
+  const user = { projects: Object.fromEntries(['space-jump', 'space-race', 'garden', 'jump'].map((slug, i) => [`i${i}`, project(i, slug)])) };
+  const pick = (name: string | undefined, whole = false, u = user) => {
+    const r = pickProject(u, name, whole);
+    return 'project' in r ? r.project.slug : r.refusal;
+  };
+  it('ignores case, spaces and punctuation; reading takes a beginning, writing does not', () => {
+    for (const n of ['Space Jump', 'spacejump', ' SPACE-JUMP. ']) for (const whole of [true, false]) expect(pick(n, whole)).toBe('space-jump');
+    expect(pick('gard')).toBe('garden');
+    expect(pick('gard', true)).toEqual({ speech: 'I need the whole name. Do you mean garden?', data: { choices: ['garden'], more: 0 }, isError: true });
+    expect(pick('jump', true)).toBe('jump');
+  });
+  it('names up to five when it is not clear', () => {
+    expect(pick('space')).toMatchObject({ isError: true, speech: 'More than one project begins like that. Do you mean space-race or space-jump?' });
+    expect(pick('race')).toMatchObject({ speech: 'There is no project with that name. Do you mean space-race?' });
+    expect(pick('?')).toMatchObject({ isError: true });
+    expect(pick(undefined, true)).toMatchObject({ isError: true, data: { more: 0 } });
+    const lots = { projects: Object.fromEntries(many(9).map((p) => [p.id, p])) };
+    expect(pick(undefined, true, lots)).toMatchObject({ data: { choices: expect.objectContaining({ length: 5 }), more: 4 }, speech: expect.stringContaining('4 more') });
+  });
+  it('needs no name with one project; the exact name wins over one that sounds the same', () => {
+    expect(pick(undefined, true, { projects: { a: project(1, 'garden') } })).toBe('garden');
+    expect(pick(undefined, true, { projects: {} })).toMatchObject({ speech: 'There are no projects yet.' });
+    const twins = { projects: { a: project(1, 'ab-c'), b: project(2, 'a-bc') } };
+    expect(pick('ab-c', true, twins)).toBe('ab-c');
+    expect(pick('abc', true, twins)).toMatchObject({ isError: true });
+  });
+});
+
 describe('ws_projects', () => {
   const config = testConfig() as CloudConfig;
   const run = (projects: ProjectRecord[], args: Record<string, unknown> = {}, o: { status?: 'running' | 'stopped' | 'starting' | 'stopping' | 'failed'; running?: string[] } = {}) => {
@@ -94,7 +135,7 @@ describe('ws_projects', () => {
     w.statusOf = o.status ?? 'stopped';
     const real = w.peekProject.bind(w);
     w.peekProject = (id, slug) => (real(id, slug), o.running?.includes(slug) ? ({ host: 'h' } as never) : null);
-    const r = ASSISTANT_TOOLS[0].run(args, { user: profile(5, 'ada', 1, projects), deps: { config, workspaces: w } }) as ToolResult;
+    const r = ASSISTANT_TOOLS[0].run(args, { user: profile(5, 'ada', 1, projects), deps: { config, workspaces: w } } as unknown as ToolContext) as ToolResult;
     return { r, w, data: r.data as { workspace: string; projects: unknown[]; more: number; cursor?: string; offered_agents: string[] } };
   };
 

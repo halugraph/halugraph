@@ -16,6 +16,7 @@ import {
 } from '../testing/serviceFakes';
 import { createOperationStore } from './operations';
 import {
+  BEFORE_STOP_MS,
   createWorkspaceManager,
   hostedInfoFor,
   newPreviewId,
@@ -460,6 +461,100 @@ describe.skipIf(skipWin)('workspace manager (spec §13.4) — cloud mode is Linu
     expect(sup.calls.filter((c) => c.method === 'stop').map((c) => c.args[0])).toEqual(['a']);
     expect(t.m.peekProject(1, 'a')).toBeNull();
     expect(t.m.peekProject(1, 'c')).not.toBeNull();
+  });
+
+  it("(assistants) evict: false pushes nothing out, however quiet the others are, and restarts nothing after a rename", async () => {
+    const sup = fakeSupervisor({ a: {}, b: {}, c: {} });
+    const t = setup({ supervisors: { 1: sup }, aclOptions: { overrides: { 1: { maxRunningProjects: 2 } } } });
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    for (const slug of ['a', 'b']) await t.m.ensureProject(alice, await record(t.users, 1, slug));
+    t.clock.advance(60 * MIN);
+    const c = await record(t.users, 1, 'c');
+    const e = await unavailable(t.m.ensureProject(alice, c, { evict: false }));
+    expect([e.reason, e.running]).toEqual(['too-many-projects', ['a', 'b']]);
+    await t.m.ensureProject({ ...alice, login: 'alicia' }, await record(t.users, 1, 'a'), { evict: false });
+    expect(sup.calls.filter((x) => x.method === 'stop')).toEqual([]);
+    // a page does make room
+    await t.m.ensureProject(alice, c);
+    expect(sup.calls.filter((x) => x.method === 'stop')).toHaveLength(1);
+  });
+
+  it('(assistants) `before` has the last word before the workspace and the project start; a page that joined such a start gets its own', async () => {
+    const sup = fakeSupervisor({ synth: {} });
+    const t = setup({ supervisors: { 1: sup } });
+    const alice = (await t.users.get(1))!;
+    const rec = Object.values(alice.projects)[0] ?? { id: 'x', slug: 'synth', previewId: 'a'.repeat(16), createdAt: '' };
+    const asked: string[] = [];
+    const refuse = async (what: string) => {
+      asked.push(what);
+      throw new Error('access ended');
+    };
+    await expect(t.m.ensureProject(alice, rec, { before: refuse })).rejects.toThrow('access ended');
+    expect([t.m.status(1).status, t.wsd.ensures.length]).toEqual(['stopped', 0]);
+    expect((await unavailable(t.m.ensureProject(alice, rec, { before: async (w) => void asked.push(w) }))).reason).toBe('starting');
+    await untilRunning(t.m, 1);
+    const synth = await vi.waitFor(() => record(t.users, 1, 'synth'));
+    let refuseNow!: () => void;
+    const held = new Promise<void>((r) => (refuseNow = r));
+    const own = t.m.ensureProject(alice, synth, { evict: false, before: async (w) => (await held, refuse(w)) });
+    const page = t.m.ensureProject(alice, synth);
+    void own.catch(() => {});
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sup.starts).toHaveLength(0);
+    refuseNow();
+    await expect(own).rejects.toThrow('access ended');
+    await expect(page).resolves.toMatchObject({ pathPrefix: '/p/synth' });
+    expect(sup.starts).toHaveLength(1);
+    expect(asked).toEqual(['workspace', 'workspace', 'project']);
+  });
+
+  it('(assistants) onBeforeStop hears of every stop while the project still runs, except a revocation', async () => {
+    const sup = fakeSupervisor({ a: {}, b: {} });
+    const t = setup({ supervisors: { 1: sup } });
+    const alice = (await t.users.get(1))!;
+    const heard: string[] = [];
+    t.m.onBeforeStop!(async (id, slugs) => {
+      expect(slugs.every((x) => t.m.peekProject(id, x) !== null)).toBe(true);
+      heard.push(slugs.join());
+      throw new Error('no matter');
+    });
+    const up = async () => {
+      t.clock.advance(MIN);
+      t.m.start(alice);
+      await untilRunning(t.m, 1);
+      for (const slug of ['a', 'b']) await t.m.ensureProject(alice, await record(t.users, 1, slug));
+    };
+    await up();
+    await t.m.stopProject(1, 'a');
+    expect(heard).toEqual(['a']);
+    await t.m.stop(1, 'user');
+    expect(heard).toEqual(['a', 'b']);
+    await up();
+    await t.m.stop(1, 'acl');
+    expect(heard).toHaveLength(2);
+    expect(t.m.status(1).status).toBe('stopped');
+  });
+
+  it('(assistants) a listener that hangs delays a stop by two seconds at most', async () => {
+    const t = setup();
+    const alice = (await t.users.get(1))!;
+    t.m.start(alice);
+    await untilRunning(t.m, 1);
+    await t.m.ensureProject(alice, await record(t.users, 1, 'synth'));
+    t.m.onBeforeStop!(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      const stop = t.m.stop(1, 'user');
+      await vi.advanceTimersByTimeAsync(BEFORE_STOP_MS - 1);
+      expect(t.m.status(1).status).toBe('running');
+      await vi.advanceTimersByTimeAsync(1);
+      await stop;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(t.m.status(1).status).toBe('stopped');
   });
 
   it('never starts anything on a peek (previews)', async () => {

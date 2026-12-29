@@ -1,6 +1,6 @@
 /**
- * The tools an assistant gets (spec §13.19 Tools). Now one: `ws_projects`, every project of the user, running or not. No tool deletes,
- * renames or empties anything, in any later step either; tools.test.ts holds the complete list of names.
+ * The tools an assistant gets (spec §13.19 Tools), and one of them: `ws_projects`, every project of the user, running or not. No tool
+ * deletes, renames or empties anything, in any later step either; tools.test.ts holds the complete list of names.
  *
  * A result is two text blocks and no `structuredContent` (not every assistant supports it): the first to be spoken — one or two
  * sentences, no ids, links or Markdown —, the second JSON for the assistant.
@@ -9,44 +9,17 @@
  * and the last project shown after them; the order of the rest never depends on what runs, so a project that starts or stops while the
  * assistant turns pages is neither skipped nor shown twice. Reading starts nothing and is no activity.
  */
-import type { ObjectSchema } from '../../server/mcp/schema';
-import { OFFERED_AI_NAMES, OFFERED_AIS } from '../../shared/offeredAgents';
-import type { AssistantScope } from '../../shared/cloudApi';
-import { siteAi, siteOffer } from '../brandAgents';
-import type { CloudConfig, GatewayDeps, ProjectRecord, UserProfile } from '../contracts';
-import { siteBrand } from '../siteBrand';
+import type { ProjectRecord } from '../contracts';
+import { count, list } from './text';
+import { offeredAgents, plain, workspaceWord, type AssistantTool } from './tool';
+import { wsRead, wsStatus } from './reading';
+import { wsAnswer, wsOpen, wsSend } from './working';
 
 export const PAGE_SIZE = 20;
-export const SPEECH_MAX_CHARS = 500;
-export const DATA_MAX_BYTES = 6 * 1024;
 export const SEARCH_MAX_CHARS = 100;
 const CURSOR_MAX_CHARS = 4096;
 /** Names a sentence lists before "and N more". */
 const SPOKEN_NAMES = 5;
-
-export interface ToolResult {
-  speech: string;
-  data?: unknown;
-  isError?: boolean;
-}
-
-export interface ToolContext {
-  user: UserProfile;
-  deps: Pick<GatewayDeps, 'config' | 'workspaces'>;
-}
-
-export interface AssistantTool {
-  name: string;
-  title: string;
-  description: string;
-  inputSchema: ObjectSchema;
-  scope: AssistantScope;
-  annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean };
-  run(args: Record<string, unknown>, c: ToolContext): ToolResult | Promise<ToolResult>;
-}
-
-/** What a name is compared by: letters and digits, lower case. "Space Jump" finds "space-jump". */
-const plain = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
 interface Cursor {
   /** The search it belongs to. */
@@ -111,19 +84,7 @@ export function projectsPage(projects: readonly ProjectRecord[], isRunning: (p: 
   };
 }
 
-/** The AIs a user may start here, in the site's order (spec §13.18); the site's own only while it pays for one. */
-export function offeredAgents(config: CloudConfig): string[] {
-  const { brand } = siteBrand(config);
-  const paid = (siteAi(config)?.dailyBudgetMicroUsd ?? 0) > 0;
-  return (siteOffer(config) ?? OFFERED_AIS).flatMap((a) => (a === 'site' ? (paid ? [brand.aiName] : []) : [OFFERED_AI_NAMES[a]]));
-}
-
 const WORKSPACE_WORDS = { running: 'running', starting: 'starting', asleep: 'asleep', failed: 'not working right now' } as const;
-
-function list(names: string[], left: number): string {
-  const parts = left > 0 ? [...names, `${left} more`] : names;
-  return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
-}
 
 const wsProjects: AssistantTool = {
   name: 'ws_projects',
@@ -140,24 +101,23 @@ const wsProjects: AssistantTool = {
   },
   scope: 'projects:read',
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  run(args, { user, deps }) {
+  run(args, c) {
+    const { user, deps } = c;
     const search = typeof args.search === 'string' ? args.search : undefined;
     const cursor = typeof args.cursor === 'string' ? args.cursor : undefined;
     if (search !== undefined && search.length > SEARCH_MAX_CHARS) return { speech: 'That search is too long. Use a part of the name.', isError: true };
-    const status = deps.workspaces.status(user.id).status;
-    const workspace = status === 'running' || status === 'starting' || status === 'failed' ? status : 'asleep';
+    const workspace = workspaceWord(c);
     const page = projectsPage(Object.values(user.projects), (p) => deps.workspaces.peekProject(user.id, p.slug) !== null, { ...(search === undefined ? {} : { search }), ...(cursor === undefined ? {} : { cursor }) });
     if (!page) return { speech: 'That place in the list is not known any more. Ask for the projects again without a cursor.', isError: true };
 
     const spoken = page.shown.slice(0, SPOKEN_NAMES).map((p) => p.name);
     const left = page.shown.length - spoken.length + page.more;
     const searched = search !== undefined && search.trim() !== '';
-    const count = (n: number) => `${n} project${n === 1 ? '' : 's'}`;
     const running = page.shown.filter((p) => p.running).map((p) => p.name);
     let speech: string;
     if (page.shown.length === 0) speech = cursor !== undefined ? 'There are no more projects.' : searched ? 'No project has that in its name.' : 'There are no projects yet.';
     else if (cursor !== undefined) speech = `The next projects are ${list(spoken, left)}.`;
-    else speech = `${searched ? `${count(page.total)} found` : `You have ${count(page.total)}`}: ${list(spoken, left)}.`;
+    else speech = `${searched ? `${count(page.total, 'project')} found` : `You have ${count(page.total, 'project')}`}: ${list(spoken, left)}.`;
     if (cursor === undefined) speech += running.length > 0 ? ` Running now: ${list(running.slice(0, SPOKEN_NAMES), running.length - Math.min(running.length, SPOKEN_NAMES))}.` : ` Your workspace is ${WORKSPACE_WORDS[workspace]}.`;
     return {
       speech,
@@ -166,4 +126,4 @@ const wsProjects: AssistantTool = {
   },
 };
 
-export const ASSISTANT_TOOLS: readonly AssistantTool[] = [wsProjects];
+export const ASSISTANT_TOOLS: readonly AssistantTool[] = [wsProjects, wsStatus, wsRead, wsOpen, wsSend, wsAnswer];

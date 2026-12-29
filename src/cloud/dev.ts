@@ -4,10 +4,14 @@
  * two fake users: alice (admin) and bob. Never a real GitHub, no Docker, no root, no isolation.
  *
  *   halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]
- *                       [--downloads-dir <dir>] [--signup]
+ *                       [--downloads-dir <dir>] [--signup] [--fake-agents]
  *
  * `--signup` *(spec §13.3 Sign-up with a CD-Key)*, only with `--auth password`: the sign-up is open (`/_/signup`), and the banner
  * prints three CD-Keys, made at every start as a batch `friends-<n>`; a new account has the default 5 GB.
+ *
+ * `--fake-agents` *(assistants, spec §13.19)*: the workspaces find only the fake `claude` / `codex` / `opencode` of e2e/fake-agents,
+ * which ask a question, build a page and give a long answer (`HLG_FAKE_TALKS`): what `npm run assistant:try -- <url> --talk` needs.
+ * From a source checkout only.
  *
  * `--preview-same-site` (spec §13.7, §13.11): previews on `http://<id>.hlg.localhost:<port>` — the public host's own
  * site, as halugraph.com's previews are (`preview_same_site: true`) — instead of a site of their own; so the Preview
@@ -52,7 +56,7 @@
  */
 import { existsSync } from 'node:fs';
 import fsp from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { isPasswordUserId } from './auth/passwords';
 import { addBatch, hashCdKey, newCdKey, nextBatchId, updateSignup } from './auth/signupStore';
 import { publishConfig, signupConfig } from './config';
@@ -146,6 +150,8 @@ export interface DevHarnessOptions {
   downloadsDir?: string;
   /** The gateway's and the workspaces' log lines; dev shows only the verdict on `--downloads-dir` (C-F3). */
   log?: (line: string) => void;
+  /** `--fake-agents`: `fakeAgentsEnv`. */
+  workspaceEnv?: Record<string, string>;
   /** *(halugraph AI)* On, with the harness's defaults (src/cloud/testing/harness.ts `ai`). */
   ai?: true;
   /** *(halugraph AI)* The fake Gemini's reply: `DEV_GEMINI_TEXT`. */
@@ -226,7 +232,7 @@ export interface DevDeps {
 }
 
 export const DEV_USAGE = `usage: halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site]
-                           [--og-dir <dir>] [--downloads-dir <dir>] [--signup]
+                           [--og-dir <dir>] [--downloads-dir <dir>] [--signup] [--fake-agents]
 
 Cloud mode on this machine for trying it out: a gateway with the process backend on
 http://hlg.localhost:<port>/ and a fake GitHub (or, with --auth password, password
@@ -244,9 +250,17 @@ sign-in) — development only (no isolation).
                     folder (npm run package; default: none); a test-key set needs its public key in
                     HALUGRAPH_UPDATE_KEYS
   --signup          with --auth password: open the sign-up page and print three CD-Keys for it
+  --fake-agents     workspaces find only the fake claude / codex / opencode of e2e/fake-agents, for
+                    npm run assistant:try -- <url> --talk (from a source checkout)
   -h, --help        this text`;
 
-type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null; signup: boolean };
+/** What makes a workspace use the fake agents of a source checkout, whatever is installed on this machine. */
+export function fakeAgentsEnv(root: string, path: string | undefined): Record<string, string> {
+  const dir = join(root, 'e2e', 'fake-agents');
+  return { HALUGRAPH_AGENT_PATH: dir, PATH: [dir, ...(path ? [path] : [])].join(delimiter), HLG_FAKE_NODE: process.execPath, HLG_FAKE_TALKS: '1' };
+}
+
+type Parsed = { help: true } | { help: false; port: number | null; dataDir: string | null; auth: AuthKind; previewSameSite: boolean; ogDir: string | null; downloadsDir: string | null; signup: boolean; fakeAgents: boolean };
 
 function parseArgs(argv: readonly string[]): Parsed | string {
   let port: number | null = null;
@@ -256,6 +270,7 @@ function parseArgs(argv: readonly string[]): Parsed | string {
   let ogDir: string | null = null;
   let downloadsDir: string | null = null;
   let signup = false;
+  let fakeAgents = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') return { help: true };
@@ -281,11 +296,12 @@ function parseArgs(argv: readonly string[]): Parsed | string {
       downloadsDir = resolve(v);
     } else if (a === '--preview-same-site') previewSameSite = true;
     else if (a === '--signup') signup = true;
+    else if (a === '--fake-agents') fakeAgents = true;
     else if (a.startsWith('-')) return `unknown option ${a}`;
     else return `unexpected argument ${a}`;
   }
   if (signup && auth !== 'password') return '--signup needs --auth password (with GitHub there is no sign-up)';
-  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir, signup };
+  return { help: false, port, dataDir, auth, previewSameSite, ogDir, downloadsDir, signup, fakeAgents };
 }
 
 function waitForSignal(): Promise<void> {
@@ -363,6 +379,10 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   }
   const root = deps.appRoot ?? defaultAppRoot();
   const exists = deps.exists ?? existsSync;
+  if (parsed.fakeAgents && !exists(join(root, 'e2e', 'fake-agents', 'fake-agent.mjs'))) {
+    err('halugraph-cloud dev: --fake-agents needs a source checkout (e2e/fake-agents is not here)');
+    return 1;
+  }
   const uiDir = join(root, 'dist', 'ui');
   const dashboardDir = join(root, 'dist', 'dashboard');
   for (const [dir, what] of [
@@ -395,6 +415,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
     ...(parsed.previewSameSite ? { previewSameSite: true } : {}),
     ...(parsed.ogDir !== null ? { ogDir: parsed.ogDir } : {}),
     ...(parsed.downloadsDir !== null ? { downloadsDir: parsed.downloadsDir } : {}),
+    ...(parsed.fakeAgents ? { workspaceEnv: fakeAgentsEnv(root, (deps.env ?? process.env).PATH) } : {}),
     // (halugraph AI, spec §13.17) on, with the fake Gemini saying what it is
     ai: true,
     geminiReply: { chunks: [DEV_GEMINI_TEXT] },
@@ -466,6 +487,7 @@ export async function runDev(argv: readonly string[], deps: DevDeps = {}): Promi
   out(`  Admin:    ${base}/_/admin/  (alice)`);
   out('  AI:       halugraph AI with the fake Gemini (it answers "this is the fake Gemini — no model was asked") — in a project: Agent panel → OpenCode → Model for OpenCode → halugraph AI');
   out(`  MCP:      ${base}/_/mcp — try it: npm run assistant:try -- ${base}${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);
+  if (parsed.fakeAgents) out(`  Agents:   only the fake ones of e2e/fake-agents — a whole conversation: npm run assistant:try -- ${base} --talk${passwordMode ? ` --password ${DEV_PASSWORD_USERS[1].password}` : ''}`);
   if (parsed.ogDir !== null) out(`  Picture:  ${parsed.ogDir} (the landing page's editor screenshot)`);
   if (parsed.downloadsDir !== null) {
     out(

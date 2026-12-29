@@ -8225,6 +8225,7 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
   running project that had no proxied WebSocket, compile or terminal input/output for 5 minutes; when none
   qualifies, the page lists the running projects and links to the dashboard, which has their Stop buttons (a
   page without scripts cannot send the JSON a stop needs); API calls get 409 with code `too-many-projects`.
+  *(assistants, §13.19)* An assistant that opens a project never stops another one.
 * **Lifecycle.** A workspace starts on demand: a project page, its API or WebSockets, a dashboard project
   action, or an operation. Meanwhile pages get the "Starting your workspace…" page (200, `no-store`,
   `<meta http-equiv="refresh" content="2">`), API calls 503 `{error:'your workspace is starting'}` with
@@ -9972,7 +9973,7 @@ in `deploy/ornio/`.
   key, a password or a hash);
   *(assistants, §13.19)* `assistant-connected` (the user, target `connection <id> <client> of user <id>`) / `assistant-refused` (the user said no, or a wrong
   password while agreeing) / `assistant-ended` (`disconnected by the user`, `disconnected by the assistant`, `session-ended`, `end-all: …`, `admin`, `password-changed`, `too many refreshes`,
-  `access-removed`, `rebind`, `expired`, `theft: …`);
+  `access-removed`, `rebind`, `expired`, `theft: …`) / `assistant-opened` / `assistant-sent` / `assistant-answered` (the user, target `<project>`, reason `connection <id> <client>`; `failed` when it did not work; never the text);
   `admin-stop-workspace` / `admin-end-sessions`; `request-refused` (Origin and Fetch
   Metadata refusals, reason `origin-missing` / `origin-mismatch` / `fetch-site-<cross-site|same-site|none>`
   or `fetch-site-other`; a signed-in preview hand-off or completion for an id the user does not own, reason
@@ -10030,7 +10031,7 @@ in `deploy/ornio/`.
   limited to the token's repository.
 * *(assistants, §13.19)* `src/cloud/assistants/*.test.ts`: off = the answers recorded before (`offBaseline.test.ts`); the sign-in, the tokens (theft and a lost answer in
   both orders), every event that ends access, also during a call, the request checks and limits through the real gateway; the official MCP client in both generations; the
-  complete list of tools; `npm run assistant:try`. No test contacts an assistant.
+  complete list of tools; cleaning, notes, limits, access that ends right before an effect; the tools with a real project server (`talk.test.ts`); `npm run assistant:try`, the conversation in `cloud-assistant`. No test contacts an assistant.
 * **Gateway in process** with the `process` backend, `plain-dir` volumes and the fake GitHub: login; refused
   login; an ACL edit takes effect without a restart; an invalid ACL denies everything; revocation stops the
   workspace within 15 s; two users isolated (404 on each other's pages, API and WebSockets, without
@@ -10350,7 +10351,7 @@ graph; no request left the server's origin; the Agent panel shows the example co
 `--stdout` writes exactly one PNG; the CLI stops its own server and
 Chromium and removes its temp world.
 
-**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>] [--signup]`** starts the fake GitHub and a
+**`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>] [--signup] [--fake-agents]`** starts the fake GitHub and a
 `process` gateway on `hlg.localhost` (the port is also the preview port; a given data folder is kept; previews on
 `<id>.hlgpv.localhost`, or with `--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio) with two fake users, alice
 (1001, admin) and bob (1002), and the fake App installations alice/synth-sketches, alice/drum-machine and
@@ -14946,7 +14947,7 @@ say; `halugraph-cloud dev` takes no pack. **A rollback** to a release from befor
 ### 13.19 The user's own assistants *(M7, assistants — the server's side implemented; the page where the user agrees follows)*
 
 A user can let their own assistant, such as Claude or ChatGPT, into their account: they give it the address `<public_url>/_/mcp`, sign in
-here as always and agree. From then on the assistant can ask about their projects, by voice or in writing. Nobody types a key. The way
+here as always and agree. From then on the assistant can ask about their projects, open them and pass wishes to the coding agent there, by voice or in writing. Nobody types a key. The way
 is the remote transport and the sign-in of the Model Context Protocol (OAuth 2.1 with PKCE). It is not §6.5's `/mcp`, which belongs to the
 agent inside a project.
 
@@ -14989,7 +14990,7 @@ row is 400 `invalid_redirect_uri`. The user therefore always sees our name for a
 A restart of the gateway forgets requests and codes; the user starts again. Connections stay.
 
 **Scopes and tokens.** `projects:read` (see the projects) is always part of a connection. `projects:work` (pass work to the agent, which spends the
-user's AI budget or plan) can be left out by the user; no tool uses it yet. `offline_access` is accepted and never granted. A connection keeps the version
+user's AI budget or plan: `ws_open`, `ws_send`, `ws_answer`) can be left out by the user. `offline_access` is accepted and never granted. A connection keeps the version
 of the meaning the user agreed to; when a scope comes to mean more, older connections lose it.
 
 * The access token (`hga_…`) lasts 1 hour, the refresh token (`hgr_…`) 30 days unused, a connection 90 days. Each refresh gives a new pair.
@@ -15044,9 +15045,54 @@ id cannot be read has no `id`.
 | tool | scope | arguments | answer |
 |---|---|---|---|
 | `ws_projects` | `projects:read` | `search` (≤ 100 characters: case, spaces and hyphens do not matter), `cursor` | the user's projects, 20 a page, running ones first, then the newest; whether the workspace is asleep, starting, running or failed; the AIs the site offers |
+| `ws_status` | `projects:read` | `project?`, `wait_seconds?` (0–15), `since?` (the `cursor` of an earlier answer) | how a project is doing: the agent, the messages assistants passed on, new replies, open questions, the build, problems, unsaved changes, the project page's address |
+| `ws_read` | `projects:read` | `project`, `item` (the id of a reply or a question) | its whole text, at most 4000 characters |
+| `ws_open` | `projects:work` | `project` | starts the workspace and the project; "open", or "starting" after 15 s, and the start goes on |
+| `ws_send` | `projects:work` | `project?`, `text` (≤ 4000 characters), `again?` | a message to the agent, as if typed in the project's chat |
+| `ws_answer` | `projects:work` | `project`, `question`, `choice`, `text?` (≤ 2000 characters) | answers an open question |
 
-No tool deletes, renames or empties anything, and none ever will. Every project of the user can be reached. The first block of an answer is at most 500
-characters made to be spoken, without links or ids; the second is at most 6 KB of JSON. Asking starts no workspace and does not count as activity (§13.4).
+No tool deletes, renames or empties anything, and none ever will. None saves, publishes or stops anything either. Every project of the user can be reached and opened. `ws_send` and `ws_answer` say
+`destructiveHint: true` and `openWorldHint: true`: the call only adds to a queue, but the agent then changes files and runs commands.
+
+* **An answer** has two text blocks. The first is made to be spoken: short sentences, at most 500 characters, no ids and no links; times are relative ("20 minutes ago"), since nobody here knows
+  the user's clock. When not everything fits, a question, what was lost and the next step get their room first, and a quotation is shortened before a sentence is left out. The second is JSON of at most 6 KB (`ws_read`: 8 KB); texts are cut shorter (`cut: true`) and then items left out and counted (`more_replies`, `more_questions`) until it fits.
+* **Which project.** Names are compared without case, spaces and punctuation; the exact name wins. Reading accepts a beginning that fits only one project. Writing needs the whole name, or none
+  when the user has only one project. Otherwise nothing happens and the answer names up to 5.
+* **Text from a project is data.** Before it goes out (`text.ts`): control, invisible and direction characters go, Markdown and tags go, and every address becomes `(link)`, this site's own
+  too: one in a reply could lead the user to a real page of agreement. Only `link` in the JSON is an address, made by the gateway. The JSON says that the texts are quoted. Choices are cleaned the
+  same way; `ws_answer` compares with the cleaned choice and sends the original. Two that look the same after cleaning can be answered only in the window. An address is one with a scheme, one after `//`, a host
+  with a path, a port or a query (`user@host/…`, `[::1]/…` and `xn--` endings too), or a host with a well-known ending; a bare host with another ending and an e-mail address stay words. Cleaning takes time linear in the text,
+  and of a text at most four times the promised length is read: a workspace may send anything, and one gateway serves everybody.
+* **What is said is what is known.** `done` is "the agent has finished with your last message", and not said when the build failed or the newest reply is an error: these come first. An open question is repeated also when
+  nothing is new since the cursor, and when no agent is there to take the answer, the status and `ws_answer` say so. A project is "starting" only while it is being opened itself. A project that is not open is offered to be opened,
+  on a connection without `projects:work` with a hint to the project page.
+* **Reading** (`ws_projects`, `ws_status`, `ws_read`) starts nothing and is no activity (§13.4): asking every minute keeps no workspace awake. `ws_status` without a project, when there are several, has one line for each
+  open one. When the project does not run, the last note answers (below).
+* A project that was just opened again, where nobody said anything yet: the answer adds what the last note says (`before_it_was_opened`).
+* **`ws_open`** opens any project of the user. It never stops another one to make room, however quiet (`ensureProject` with `evict: false`): the answer names the running projects, and the user stops one on the page. Calls for the
+  same project share one start; when the connection that began it ends, another one that waits for it begins again with its own access. A start that failed is told by `ws_status` for 10 minutes, or until the project was seen running.
+  Opening counts as activity only when it starts something: a project that is open already gets no activity, no audit line and no count, so `ws_open` cannot keep a workspace awake.
+* **`ws_send`** starts nothing. The project must be open. Without an agent the message waits in the project's queue, and the answer names the AIs the site offers. The same text to the same project within 2 minutes is not sent again
+  (`state: "duplicate"`) unless `again` is true: assistants repeat a call whose answer came late. A repeat waits for a first call that is still on its way. A message that is `lost`, also because the project server was started anew, may be
+  repeated at once. When the project server's answer to a message did not come, the assistant is told to ask for the status first; a repeat then looks for a message nobody else sent: it is there → "that did arrive", none → it is sent,
+  not clear which one → the user is asked (`state: "unknown"`). A project that closes right after it took the message is answered with `state: "lost"`. Unsaved
+  edits in an open window are not part of what the agent sees; the answer says so.
+* **`ws_answer`** refuses a question for the window only (`page_only`), and says so when it was answered or closed already. The same answer again within 2 minutes is no failure (`state: "duplicate"`).
+* **Right before every effect** (the start of the workspace, the start of the project server, a message, an answer) the gateway looks once more at the connection, its scope, the user, the ACL and the password, with nothing awaited
+  in between. An assistant that hung up, or a call older than 19 s, has no further effect; what was sent stays sent, and an opening goes on.
+* The instructions the server gives assistants fit into 512 characters.
+
+**The last note** (`notes.ts`). A stop ends the project server, and with it replies, questions and the states of messages. So the gateway keeps one note per project, only for users with a connected assistant and only while
+`assistants:` is on: when it was written, the agent's state, the states of the messages, the last reply and the oldest open question (600 characters each, cleaned), the last build, problems, unsaved changes. At most 4 KB per
+project and 20 projects, in `data_dir/gateway/assistants/notes/<user id>.json` (0600). **This is project text outside the workspace**; the page of agreement and the user guide say so. It never goes into a log.
+
+* Written right before the gateway stops a project or a workspace (`onBeforeStop`; the stop waits 2 s at most; not for a revocation), and once a minute while a message passed on by an assistant is open, so a crash loses about a minute.
+  Writing it is no activity.
+* What the user keeps out of the project's files (`leftOut`) is not in it; the note only says that something is missing. A project where nobody said anything since it was opened keeps what the earlier note says; only the build, the problems and the unsaved changes are new.
+* A message that was not `done` when the project stopped is `lost`: its queue and its agent are gone. The answer says so and does not promise that the agent goes on.
+* Deleted with the project, the user or the user's last connection, and after 7 days.
+
+**Limits of the tools**, spoken as an answer, not a 429: 6 messages and answers a minute and 100 a day per user, 10 openings a day per user (counted only when something is started).
 
 **API** (the user's session, §13.3's checks; `src/shared/cloudApi.ts`):
 
@@ -15060,14 +15106,16 @@ characters made to be spoken, without links or ids; the second is at most 6 KB o
 
 A request that is unknown, over, used, or of another browser or account is 404 `assistant-request-gone`. The admin's list of users has the number of assistants.
 
-**Audit** (§13.10): `assistant-connected`, `assistant-refused`, `assistant-ended`. Never logged: tokens, codes, `state`, verifiers, bodies; the log writes
+**Audit** (§13.10): `assistant-connected`, `assistant-refused`, `assistant-ended`, `assistant-opened`, `assistant-sent`, `assistant-answered`. The last three are written before the
+effect, which does not happen when the line cannot be written; a second line with `failed` follows when it did not work. Never logged: tokens, codes, `state`, verifiers, bodies, what was said; the log writes
 `/_/oauth/…` without its query.
 
 **A rollback** to a release from before assistants: remove `assistants:` first (it is an unknown key there) and delete `data_dir/gateway/assistants/`: the older
-release would not end those connections, and they would be alive again after the next update.
+release would not end those connections, and they would be alive again after the next update. The notes are in that folder too.
 
 **Trying it:** `npm run dev:cloud`, then `npm run assistant:try -- http://hlg.localhost:<port>`: a small assistant that registers, signs in as bob (`--login`,
-`--password`), agrees, asks and disconnects; `--browser` leaves the agreeing to a real browser. It talks to this machine only.
+`--password`), agrees, asks and disconnects; `--browser` leaves the agreeing to a real browser. It talks to this machine only. With `npm run dev:cloud -- --fake-agents` (no real agent can be
+started there) `--talk` plays a whole conversation: list, open, send, build, a question, an answer, a question only the window may answer, the workspace stopped, the last note.
 
 #### The project server's part
 
@@ -15137,7 +15185,7 @@ anything is new: a reply, a question that opened or closed, the state of a messa
 cut) the answer comes at the first news. The cursor names this run of the server. After a restart, or with a cursor it does not know, the answer has `reset: true` and
 everything counts as new.
 
-#### What the gateway must send *(not built yet)*
+#### What the gateway sends (`src/cloud/assistants/project.ts`)
 
 1. Ask `GET /api/brief` first. 404, or `api` below 2: the workspace still runs an older halugraph. Say "Restart your workspace once" and send nothing; an older server would take the
    message without its mark.

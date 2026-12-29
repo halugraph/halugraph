@@ -69,7 +69,7 @@ describe.skipIf(process.platform !== 'linux')('assistants: the official client',
     const c = client();
     await c.connect(transport());
     const { tools } = await c.listTools();
-    expect(tools.map((t) => t.name)).toEqual(['ws_projects']);
+    expect(tools.map((t) => t.name)).toEqual(['ws_projects', 'ws_status', 'ws_read']);
     const answer = await c.callTool({ name: 'ws_projects', arguments: {} });
     expect((answer.content as { text: string }[])[0].text).toBe('You have 1 project: garden. Your workspace is asleep.');
     // wrong arguments are an answer the model can read, not an exception
@@ -81,7 +81,7 @@ describe.skipIf(process.platform !== 'linux')('assistants: the official client',
     const before = kept.tokens.access_token;
     const later = client();
     await later.connect(transport());
-    expect((await later.listTools()).tools).toHaveLength(1);
+    expect((await later.listTools()).tools).toHaveLength(3);
     expect(kept.tokens.access_token).not.toBe(before);
     await later.close();
     expect(seen).toContain('POST /_/oauth/register 201');

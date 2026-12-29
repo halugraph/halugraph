@@ -12,7 +12,7 @@
 import { ERR } from '../../server/mcp/protocol';
 import { checkArguments } from '../../server/mcp/schema';
 import type { AssistantScope } from '../../shared/cloudApi';
-import { DATA_MAX_BYTES, SPEECH_MAX_CHARS, type AssistantTool, type ToolResult } from './tools';
+import { DATA_MAX_BYTES, SPEECH_MAX_CHARS, type AssistantTool, type ToolResult } from './tool';
 
 export const MODERN_VERSION = '2026-07-28';
 export const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18'] as const;
@@ -67,7 +67,7 @@ export function contentOf(r: ToolResult): Obj {
   const blocks = [{ type: 'text', text: cutText(r.speech, SPEECH_MAX_CHARS) }];
   if (r.data !== undefined) {
     const text = JSON.stringify(r.data);
-    if (Buffer.byteLength(text) > DATA_MAX_BYTES) return { content: [{ type: 'text', text: 'The answer is too long to pass on.' }], isError: true };
+    if (Buffer.byteLength(text) > (r.maxData ?? DATA_MAX_BYTES)) return { content: [{ type: 'text', text: 'The answer is too long to pass on.' }], isError: true };
     blocks.push({ type: 'text', text });
   }
   return { content: blocks, ...(r.isError ? { isError: true } : {}) };

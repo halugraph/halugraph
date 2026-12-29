@@ -309,9 +309,21 @@ d('wsd core (cloud mode is Linux-only (spec §13))', () => {
     const s = scripted();
     await core.ensureWorkspace(REQ);
     drift();
-    s.from(() => GONE);
-    const all = await Promise.allSettled([core.ensureWorkspace(OTHER), core.ensureWorkspace({ ...REQ, user: 1003, seq: 9, login: 'third' }), core.firewallTick(), core.firewallTick()]);
-    expect(all.map((r) => r.status)).toEqual(['rejected', 'rejected', 'fulfilled', 'fulfilled']);
+    // the repair's first try is held until everybody is there: one who came after its end would rightly begin another
+    const everybody = gate();
+    const trying = gate();
+    s.from((n) => (n === 2 ? (trying.open(), everybody.wait.then(() => GONE)) : GONE));
+    const first = core.ensureWorkspace(OTHER);
+    const settled = Promise.allSettled([first]);
+    await trying.wait;
+    await expect(core.ensureWorkspace({ ...REQ, user: 1003, seq: 9, login: 'third' })).rejects.toMatchObject({ code: 'cloud-firewall-missing' });
+    // their checks queue behind the held try and before the next one
+    const rounds = [core.firewallTick(), core.firewallTick()];
+    await new Promise((r) => setImmediate(r));
+    everybody.open();
+    expect((await settled)[0].status).toBe('rejected');
+    for (const r of rounds) expect((await r).length).toBe(1);
+    expect(s.installs).toBe(1 + FIREWALL_TRIES);
     expect(logs.filter((l) => l.includes('cloud-firewall-missing'))).toHaveLength(1);
     expect(logs.filter((l) => l.includes('workspace-stopped'))).toHaveLength(1);
     expect(fake.containers.size).toBe(0);

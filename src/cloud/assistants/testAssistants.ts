@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { removeTree } from '../../server/testSpawn';
 import type { AssistantsConfig, CloudConfig, ProjectRecord, RateBucket } from '../contracts';
-import { makeFakeBuilds, startCloudHarness, type CloudHarness, type HarnessResponse, type HarnessSession } from '../testing/harness';
+import { makeFakeBuilds, startCloudHarness, type CloudHarness, type CloudHarnessOptions, type HarnessResponse, type HarnessSession } from '../testing/harness';
 import type { AssistantService } from './service';
 
 export const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
@@ -26,7 +26,7 @@ export interface Tokens {
   token_type: string;
 }
 
-export async function startAssistantsKit(o: { auth?: 'github' | 'password'; assistants?: AssistantsConfig | null; config?: Partial<CloudConfig> } = {}) {
+export async function startAssistantsKit(o: { auth?: 'github' | 'password'; assistants?: AssistantsConfig | null; config?: Partial<CloudConfig>; harness?: Pick<CloudHarnessOptions, 'workspaceEnv' | 'idleIntervalMs'> } = {}) {
   const auth = o.auth ?? 'password';
   const builds = await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg assistants ü-'));
   let skew = 0;
@@ -44,6 +44,7 @@ export async function startAssistantsKit(o: { auth?: 'github' | 'password'; assi
     log: (l) => logs.push(l),
     ...(await makeFakeBuilds(builds)),
     config: { ...(assistants ? { assistants } : {}), ...o.config },
+    ...o.harness,
   })) as CloudHarness<never>;
   const address = `${h.url}/_/mcp`;
   let ipN = 0;

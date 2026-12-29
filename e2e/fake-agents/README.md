@@ -19,6 +19,9 @@ installed.
 `shutdown` event or exit code 3 ends it. So the Agent panel shows it connected, and a message round trip
 works. Outside a project (no client there) it prints `fake <agent>: hello failed …` and exits 1. While the project has the file
 `agents/tmp/fake-asks-first` it first asks whether to trust the folder and waits for Enter, like the real ones.
+*(assistants, spec §13.19)* With `HLG_FAKE_TALKS=1` (`npm run dev:cloud -- --fake-agents`) it answers messages like an agent that works, for
+`npm run assistant:try -- <url> --talk`: "delete" → a question only the window answers; "build" → a question, a real compile request and a
+build of one page, then a long reply; anything else → a short reply.
 *(mobile first)* With `agents/tmp/fake-first-start` it plays the very first start of a real CLI: a login menu for the arrow keys (it asks for
 application cursor keys), a sign-in address that it breaks into lines itself, a code to paste (only `FAKE-1234#state-5678` is taken),
 and a trust question whose first answer is *No, exit*. The address is on `sign-in.invalid`, which no resolver knows.
