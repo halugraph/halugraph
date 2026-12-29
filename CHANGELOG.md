@@ -9,9 +9,14 @@
   gateway has a sign-in for assistants and `/_/mcp`, where a connected one can list all projects of its user. No tool deletes anything. "Sign out everywhere", a new password, a removed
   user and an administrator end a connection at once, also in the middle of a call. A stolen token that is used beside the real one ends the connection.
   An approval whose session ended while it was being sent connects nothing. While an account cannot be read its assistants are refused, not disconnected.
+- **The assistant can work with your projects**: `ws_status`, `ws_read`, `ws_open`, `ws_send` and `ws_answer` beside `ws_projects` ("assistand should be able to list and open any
+  workspace (but not delete)"). It opens any project without stopping another, passes your wish to the coding agent, reads its questions to you and passes on your answer, except to a question that
+  only the project window may answer. Answers are short sentences made to be spoken; text from a project comes without links, Markdown and hidden characters. Asking keeps no workspace awake: when it sleeps, the **last
+  note** answers, which the gateway writes right before a stop and once a minute while a message is open, only for users with a connected assistant. At most 6 messages a minute and 100 a day, 10 openings a day.
+  Right before every effect the gateway looks once more whether the assistant is still allowed to. The same words twice are sent once, but a message that was lost, or never arrived, can be repeated at once.
 - **Nothing changes yet.** The page where a user agrees, and the list in the account, come next; until then `assistants:` stays off, and off means that every address
   answers as before, which a test compares with answers recorded before the change.
-- `npm run assistant:try` plays an assistant against `npm run dev:cloud`.
+- `npm run assistant:try` plays an assistant against `npm run dev:cloud`; with `npm run dev:cloud -- --fake-agents` and `--talk` a whole conversation.
 
 ### The terminal on a phone
 

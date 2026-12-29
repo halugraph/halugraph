@@ -98,7 +98,8 @@ npx playwright test e2e/terminal-touch.spec.ts --workers=4 --output <private dir
 node deploy/workspace/og-shot.mjs --out /tmp/og && npm run dev:cloud -- --og-dir /tmp/og
                                   # (spec §13.14) the release's editor screenshot, taken locally (after npm run build), on the landing page
 npx vitest run src/cloud          # gateway, identity, workspace, wsd, jobs, integration (process backend + fake GitHub)
-npx vitest run src/cloud/assistants   # (assistants, spec §13.19) the sign-in, tokens, the end of access, the protocol; no real assistant
+npx vitest run src/cloud/assistants   # (assistants, spec §13.19) the sign-in, tokens, the end of access, the protocol, the tools (with a real project and the fake agent), the last note; no real assistant
+npm run dev:cloud -- --fake-agents   # (assistants) workspaces find only e2e/fake-agents; then npm run assistant:try -- <url> --talk plays a whole conversation
 npm run assistant:try -- http://hlg.localhost:<port>   # (assistants) a small assistant against npm run dev:cloud (--password bob-demo with --auth password)
 npx vitest run src/cloud/zip src/cloud/integration/zip.test.ts   # (zip, spec §13.15) the codec, and Download / Upload .zip end to end (needs Info-ZIP unzip)
 npx vitest run src/shared/halugraphAi.test.ts src/cloud/aiKey.test.ts src/cloud/aiAccess.test.ts src/cloud/ai src/cloud/testing/fakeGemini.test.ts src/cloud/gateway/aiClient.test.ts src/cloud/gateway/serverAi.test.ts src/cloud/integration/ai.test.ts

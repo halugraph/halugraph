@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contentOf, handleMcp, headerValue, HEADER_MISMATCH, LEGACY_VERSIONS, MODERN_VERSION, UNSUPPORTED_VERSION, type McpContext, type McpHeaders } from './protocol';
-import { DATA_MAX_BYTES, SPEECH_MAX_CHARS, type AssistantTool } from './tools';
+import { DATA_MAX_BYTES, SPEECH_MAX_CHARS, type AssistantTool } from './tool';
 
 const tool = (name: string, scope: AssistantTool['scope']): AssistantTool => ({
   name,

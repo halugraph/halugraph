@@ -540,7 +540,10 @@ export type RateBucket =
   | 'assistant-refresh'
   | 'assistant-unknown'
   | 'assistant-call'
-  | 'assistant-user';
+  | 'assistant-user'
+  | 'assistant-send'
+  | 'assistant-send-day'
+  | 'assistant-open';
 
 export interface RateLimiter {
   /**
@@ -1313,12 +1316,20 @@ export class WorkspaceUnavailable extends Error {
   }
 }
 
+/** *(assistants, spec §13.19)* How `ensureProject` starts something for an assistant. */
+export interface EnsureProjectOptions {
+  /** false: never stop another project to make room (nor restart this one); `too-many-projects` instead. */
+  evict?: boolean;
+  /** Awaited right before the workspace or the project server is started; a throw starts nothing. */
+  before?: (what: 'workspace' | 'project') => Promise<void>;
+}
+
 export interface WorkspaceManager {
   status(userId: number): CloudWorkspace;
   /** Start the workspace (admission, spec §13.4) without waiting; returns the start operation. */
   start(user: UserProfile): CloudOperation;
   /** Workspace and project server running → the target; else throws WorkspaceUnavailable (starting it when allowed). */
-  ensureProject(user: UserProfile, project: ProjectRecord): Promise<ProjectTarget>;
+  ensureProject(user: UserProfile, project: ProjectRecord, o?: EnsureProjectOptions): Promise<ProjectTarget>;
   /** Never starts anything (previews): the target when the project server runs, else null. */
   peekProject(userId: number, slug: string): ProjectTarget | null;
   supervisor(userId: number): SupervisorClient | null;
@@ -1335,6 +1346,11 @@ export interface WorkspaceManager {
   reconcile(): Promise<void>;
   /** Status changes (the core closes the user's sockets with 4503 on stopping / stopped / failed). */
   onStatus?(cb: (userId: number, ws: CloudWorkspace) => void): () => void;
+  /**
+   * *(assistants, spec §13.19 The last note)* Called while they still run, before the gateway stops project servers (alone or
+   * with their workspace); the stop waits for it, `BEFORE_STOP_MS` at most. Not for a revocation.
+   */
+  onBeforeStop?(cb: (userId: number, slugs: string[]) => Promise<void>): () => void;
   /**
    * *(halugraph AI, spec §13.17)* The running workspaces with their number and per-start key, for the broker's `sync`
    * (the gateway sends only `aiKeyOf(key)`). Internal: never part of an API answer.

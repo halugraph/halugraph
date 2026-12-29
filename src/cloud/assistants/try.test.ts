@@ -10,8 +10,12 @@ describe('assistant:try', () => {
   });
 
   it('reads its arguments', () => {
-    expect(parseArgs(['http://hlg.localhost:1', '--login', 'alice', '--read-only', '--keep', '--search', 'x', '--browser', '--password', 'p'])).toEqual({ site: 'http://hlg.localhost:1', login: 'alice', readOnly: true, keep: true, search: 'x', browser: true, password: 'p' });
+    expect(parseArgs(['http://hlg.localhost:1', '--login', 'alice', '--read-only', '--keep', '--search', 'x', '--browser', '--talk', '--password', 'p'])).toEqual({ talk: true, site: 'http://hlg.localhost:1', login: 'alice', readOnly: true, keep: true, search: 'x', browser: true, password: 'p' });
     for (const argv of [[], ['a', 'b'], ['a', '--login'], ['a', '--other']]) expect(() => parseArgs(argv)).toThrow(/usage|needs/);
+  });
+
+  it('--talk plays the user too', async () => {
+    await expect(tryAssistant({ site: 'http://127.0.0.1:1', talk: true, browser: true })).rejects.toThrow('--talk');
   });
 
   // cloud mode is Linux-only (spec §13)
@@ -22,7 +26,7 @@ describe('assistant:try', () => {
       await k.projects('bob', ['garden']);
       const lines: string[] = [];
       const r = await tryAssistant({ site: k.h.url, readOnly: true, out: (l) => lines.push(l), ...(auth === 'password' ? { password: BOB_PASSWORD } : {}) });
-      expect(r).toMatchObject({ scope: 'projects:read', tools: ['ws_projects'] });
+      expect(r).toMatchObject({ scope: 'projects:read', tools: ['ws_projects', 'ws_status', 'ws_read'] });
       expect(r.content[0]).toBe('You have 1 project: garden. Your workspace is asleep.');
       expect(lines.at(-1)).toBe('disconnected');
       expect(k.service().store.all()).toEqual([]);

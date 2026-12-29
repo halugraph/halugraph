@@ -27,6 +27,9 @@
  * | `assistant-unknown` | client IP | *(assistants)* tokens and codes nobody was given: 300 per 10 min; a known one never takes from it |
  * | `assistant-call` | connection id | *(assistants)* calls: 60 per minute |
  * | `assistant-user` | user id | *(assistants)* calls of all the user's connections: 120 per minute |
+ * | `assistant-send` | user id | *(assistants)* messages and answers passed on: 6 per minute |
+ * | `assistant-send-day` | user id | *(assistants)* the same: 100, refilled 100 per day |
+ * | `assistant-open` | user id | *(assistants)* projects opened: 10, refilled 10 per day |
  *
  * **Costs** (`take(bucket, key, cost)`, default 1; a finite number ≥ 0, fractions too): a take succeeds when every
  * level holds at least `min(cost, capacity)` tokens and then takes the whole cost, so a bucket may go below zero — a
@@ -34,7 +37,7 @@
  * 512 MiB) passes once the bucket is full; the long-run rate stays the refill rate. With cost 1 this is the plain
  * token bucket every other caller uses.
  *
- * The buckets keyed by client IP (`login`, `not-found`, `preview`, `site`, `site-bytes`, the `assistant-` ones) key an IPv6 client by its /64 (`ipRateKey`): one
+ * The buckets keyed by client IP (`login`, `not-found`, `preview`, `site`, `site-bytes`, three `assistant-` ones) key an IPv6 client by its /64 (`ipRateKey`): one
  * host usually holds a whole /64, so a new interface id per request must not buy a fresh bucket. `login`, `site`,
  * `site-bytes` and the assistants' are **hierarchical** (`ipHierarchy`; a free tunnel broker hands out a /48, which would otherwise be
  * 65 536 budgets of public, uncached site traffic): a request needs a token at every level — the /64 (or IPv4 address) and its /56
@@ -120,6 +123,9 @@ export const RATE_RULES: Readonly<Record<RateBucket, RateRule>> = {
   'assistant-unknown': { capacity: 300, refillPerSec: 300 / 600 },
   'assistant-call': { capacity: 60, refillPerSec: 1 },
   'assistant-user': { capacity: 120, refillPerSec: 2 },
+  'assistant-send': { capacity: 6, refillPerSec: 6 / 60 },
+  'assistant-send-day': { capacity: 100, refillPerSec: 100 / 86_400 },
+  'assistant-open': { capacity: 10, refillPerSec: 10 / 86_400 },
 };
 
 /** Login starts and callbacks per network (on top of `login`'s per-/64 or per-address rule). */

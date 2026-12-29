@@ -235,6 +235,8 @@ export interface CloudHarnessOptions {
    * change of them. The fake Gemini and the broker run in process (module header); absent: off, no `ai:`.
    */
   ai?: true | Partial<AiConfig>;
+  /** Over what the workspaces inherit of this process's environment (only `WORKSPACE_ENV_PASSTHROUGH` and PATH arrive): the fake agents. */
+  workspaceEnv?: Record<string, string>;
   /** *(halugraph AI)* The fake Gemini's default reply (default: its own three chunks). */
   geminiReply?: FakeGeminiReply;
 }
@@ -762,7 +764,7 @@ export async function startCloudHarness(o: CloudHarnessOptions): Promise<CloudHa
     }
     const githubApp = gh ? createGithubApp({ appId, privateKeyPem: appPrivatePem, apiUrl: gh.url, clock }) : undefined;
     // the OpenCode guards (spec §11.9) and (plugins) the Claude Code ones: the workspaces inherit them, never a model sign-in of the developer's
-    const wsd = createLocalWsd({ config, clock, log, env: harnessWsdEnv(process.env), ...(githubApp ? { githubApp } : {}) });
+    const wsd = createLocalWsd({ config, clock, log, env: { ...harnessWsdEnv(process.env), ...o.workspaceEnv }, ...(githubApp ? { githubApp } : {}) });
     localWsd = wsd;
     try {
       // (halugraph AI) the broker in process, before the gateway (its first sync): once, on the data folder
