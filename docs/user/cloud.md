@@ -129,7 +129,9 @@ takes you there; **Sign out** is at its top right. It has these cards:
   ([Publishing](#publishing)).
 * **Password** — only when you made your account with a CD-Key: type your **Current password** and a **New password** (at
   least 10 characters), then **Change password**. You stay signed in here; your other browsers are signed out.
-* **Sessions** — where you are signed in, with **End** and **Sign out everywhere**.
+* **Connected assistants** — where your site offers it: the assistants, such as Claude, that may see your projects, the address to give to one, and
+  **Disconnect** ([Your own assistant](#your-own-assistant)).
+* **Sessions** — where you are signed in, with **End** and **Sign out everywhere**. Both also disconnect assistants; the page says which.
 * **Settings** — the **Phone layout** ([On a phone](#on-a-phone)).
 * **About your data** — what the person who runs halugraph.com can see, and that there are no backups:
   Push or Download .zip is your backup.
@@ -437,6 +439,83 @@ project.
   your projects. Thinking is set to medium and the model to Gemini 3.8 Flash; your own OpenCode config cannot change
   that, nor add Google Search or other Google tools.
 
+## Your own assistant
+
+You can let your own assistant, such as Claude or ChatGPT, into your halugraph account. Then you ask it how your projects are doing, open
+one, or pass a wish to the agent there, by typing or, where the assistant offers it, by voice. This works on sites that switched it on: there the
+dashboard has the card **Connected assistants** (on a phone under **Settings**). You need no key: the assistant sends you to halugraph, you sign in as
+always and agree.
+
+### Connect it
+
+The card shows the *Address for your assistant*, for example `https://halugraph.com/_/mcp`. Press **Copy address**, then:
+
+*Add it to Claude*
+
+1. Open <https://claude.ai/customize/connectors> in your browser and sign in to Claude. On a phone, if the link opens the Claude app, type
+   claude.ai/customize/connectors in your browser instead.
+2. Choose Add, then Add custom connector.
+3. Paste the address and choose Continue, then Add.
+4. Choose Connect. Sign in here and press Connect again.
+
+In a Team or Enterprise plan an owner of the organization adds it first. With Claude's free plan you can add one such connector.
+
+*Add it to ChatGPT*
+
+1. Open <https://chatgpt.com/plugins> in your browser and sign in to ChatGPT. On a phone, if the link opens the ChatGPT app, type
+   chatgpt.com/plugins in your browser instead.
+2. Choose the plus button, then Add custom MCP server.
+3. Enter a name, paste the address as Server URL and choose OAuth.
+4. Read the risk warning, choose I understand and want to continue, then Create as a plugin.
+5. Sign in here and press Connect.
+
+ChatGPT offers this on the web only, and not in every plan.
+
+halugraph's page says which assistant asks, which account it will act as (**Not you?** signs that account out) and where you return to. **Continue only
+if you just asked your assistant to connect.** Untick *Open your projects, send work to your agents and answer their questions* when it should only look.
+If you signed in more than 10 minutes ago, the page asks for your password (or GitHub) once more. *This request has ended* means that you waited more
+than 10 minutes or opened the page in another browser: start again in your assistant.
+
+### What you can say
+
+* "Which projects do I have?"
+* "What is my game doing?" or "Is it done?"
+* "Open space jump." It takes a few seconds, up to a minute the first time.
+* "Make the jump higher and build it." The assistant passes this to the agent in your project. It does not do the work itself.
+* "Yes" or "No", when the agent asks something.
+* "Read me the whole answer."
+* "Undo that." This is a wish to the agent, not a button.
+
+Good to know:
+
+* Say the whole name of the project when you want something done. For questions the beginning is enough.
+* The assistant cannot call you back. Ask it when you want to know.
+* An agent must be working in the project. If none is, your message waits there: open the project page and start one.
+* If the workspace fell asleep, you hear how things stood when halugraph last looked. An unfinished wish is gone then: open the project and say it again.
+* Asking does not keep your workspace awake.
+* What you have not saved in an open window is not part of what the agent sees.
+* The assistant opens a project only if there is room. It never closes another one; you do that on your dashboard.
+* After an update halugraph may say that you should restart your workspace once.
+
+### What it cannot do
+
+* It cannot delete, publish or push anything, open your files or a terminal, or see keys and passwords. It cannot rename or save anything either,
+  stop a project, or start an agent.
+* It cannot answer questions about deleting, sign-ins, pushing or publishing. The agent is told to mark those, and then only you can answer them, in the
+  project window. But your agents can do more than the assistant, and they follow the messages it sends.
+* It cannot send more than 6 messages a minute or 100 a day, or open more than 10 projects a day.
+
+### Your texts, and ending it
+
+* What your projects' agents write is passed to your assistant and its maker.
+* While an assistant is connected, halugraph keeps a short note per project outside your workspace: the last reply, the open question and how the build
+  went. It is deleted after 7 days, or when you disconnect your last assistant.
+* Never tell an assistant passwords or keys.
+
+**Connected assistants** lists yours, at most 5, with what each may do and when it was last used. **Disconnect** ends one at once. A connection also ends
+after 30 days without use and after 90 days at the latest; **Sign out everywhere**, a new password, and **End** on the browser you agreed in
+end it too. An ordinary **Sign out** does not. For a week the dashboard tells you about each new connection: if that was not you, disconnect it and change your password.
+
 ## Push targets and the GitHub App
 
 On halugraph.com, **Push** sends a project to **one GitHub repository** you choose for it — its push
@@ -691,6 +770,8 @@ is damaged.
 * halugraph AI requests pass through halugraph.com to Google (see [halugraph AI](#halugraph-ai)); halugraph.com
   keeps only how much each request used and how it ended (its size, cost, status and time, and for a day the last
   error you got) — not what you sent.
+* What a connected assistant reads goes to its maker, and halugraph keeps a short note per project for it
+  ([Your own assistant](#your-texts-and-ending-it)). Without one, neither happens.
 * **halugraph.com keeps no backups — Push or Download .zip is your backup.** Push your projects to GitHub
   regularly, or download them ([Download .zip](#download-zip)); a project that only lives in your workspace is
   lost if the disk is.

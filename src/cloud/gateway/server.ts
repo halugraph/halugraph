@@ -127,7 +127,7 @@ import {
 } from '../contracts';
 import { appRoot, runningFromSource } from '../entry';
 import { clientIp as clientIpFn } from './clientIp';
-import { inlineScriptHashes, pageCsp, uiPageHeaders } from './csp';
+import { connectPageHeaders, inlineScriptHashes, keepsOpener, leadsToConnect, pageCsp, uiPageHeaders } from './csp';
 import { accessRemovedPage, downloadsPage, errorPage, landingPage, notFoundPage, sendPage, workspaceUnavailablePage, type Page } from './pages';
 import { checkPublicRequest, classifyProjectPath, forwardRequestHeaders, isMutating, isZipUploadPath, loggedPath, proxiedResponse, proxyPathProblem, refusedFetchDest, routeSegments, type ProjectPathKind } from './policy';
 import { bindPreviewService, createPreviewService, handlePreviewHandoff, handlePreviewRequest } from './previewHost';
@@ -884,11 +884,14 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     res.end(isHead(req) ? undefined : page.html);
   };
 
-  const sendDashboard = async (req: IncomingMessage, res: ServerResponse, which: 'dashboard' | 'signin' | 'signup' = 'dashboard') => {
+  const sendDashboard = async (req: IncomingMessage, res: ServerResponse, which: 'dashboard' | 'signin' | 'signup' | 'connect' = 'dashboard') => {
     const t = await (which === 'signin' ? signInPage() : which === 'signup' ? signUpPage() : dashboardPage());
     if (!t) return sendPage(res, errorPage(pageCtx, 503, 'The dashboard is not installed', 'The administrator has to build it (npm run build).'), isHead(req));
-    const csp = pageCsp({ ...config, scriptPath: '/_/dash/', scriptHashes: t.hashes });
-    res.writeHead(200, { ...uiPageHeaders(config, csp), 'content-type': 'text/html; charset=utf-8', 'content-length': String(Buffer.byteLength(t.html)) });
+    const own = () => uiPageHeaders(config, pageCsp({ ...config, scriptPath: '/_/dash/', scriptHashes: t.hashes }));
+    // (assistants, spec §13.19 The page) the sign-in on the way to the consent page, too, leaves the window that opened it alone
+    const onTheWay = (which === 'signin' || which === 'signup') && assistants?.enabled === true && leadsToConnect(new URL(req.url ?? '/', publicUrl).searchParams.get('return'));
+    const headers = which === 'connect' ? connectPageHeaders(config, t.hashes) : onTheWay ? keepsOpener(own()) : own();
+    res.writeHead(200, { ...headers, 'content-type': 'text/html; charset=utf-8', 'content-length': String(Buffer.byteLength(t.html)) });
     res.end(isHead(req) ? undefined : t.html);
   };
 
@@ -926,7 +929,7 @@ export async function startGateway(o: StartGatewayOptions): Promise<GatewayHandl
     if (rest === '/connect' && assistants?.enabled && (method === 'GET' || method === 'HEAD')) {
       if (!ctx.who) return signedOut(req, res, false);
       if (!ctx.who.allowed) return sendPage(res, accessRemovedPage(pageCtx), isHead(req));
-      return sendPage(res, errorPage(pageCtx, 503, 'Assistants cannot be connected yet', 'An assistant asked for access to your projects. The page where you agree to that is not part of this version. Nothing was connected.'), isHead(req));
+      return sendDashboard(req, res, 'connect');
     }
     // (M7, zip; spec §13.15) the .zip upload: a Content-Length over max_zip_upload_mb is refused before a byte is read; a
     // body without one is counted by the route and cut at the size its operation announced (never above the limit)

@@ -93,6 +93,10 @@ export const DASH_LABELS = {
   moveDown: 'Move down',
   moveTo: 'Move to…',
   makeHero: 'Make hero',
+  // (assistants, spec §13.19) the Connected assistants card (with `connect` and `disconnect`) and the consent page
+  assistants: 'Connected assistants',
+  copyAddress: 'Copy address',
+  notYou: 'Not you?',
 } as const;
 
 /** The push target picker's steps (spec §13.8 "Target"), in order. */

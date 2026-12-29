@@ -10,7 +10,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { SIGNUP_PASSWORD_TEXT } from '../shared/signupPassword';
 import { CloudApiError } from './api';
-import { AboutCard, AI_CARD_TEXT, HalugraphAiCard, PasswordCard, WorkspaceCard } from './AccountCards';
+import { AboutCard, AI_CARD_TEXT, browserName, HalugraphAiCard, PasswordCard, WorkspaceCard } from './AccountCards';
 import { DOWNLOAD_LINK_TEXT } from './Downloads';
 import { DOWNLOADS_BLOCK_ID } from '../shared/desktop';
 import type { CloudAiInfo } from '../shared/cloudApi';
@@ -237,4 +237,14 @@ describe('PasswordCard (spec §13.3 Sign-up with a CD-Key)', () => {
     finish();
     await screen.findByRole('status');
   });
+});
+
+describe('browserName: the browsers of phones, too', () => {
+  it.each([
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/143.0.0.0 Mobile/15E148 Safari/604.1', 'Chrome on iOS'],
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1', 'Safari on iOS'],
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/146.0 Mobile/15E148 Safari/605.1.15', 'Firefox on iOS'],
+    ['Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36 EdgA/143.0.0.0', 'Edge on Android'],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', 'Chrome on Windows'],
+  ])('%s', (ua, name) => expect(browserName(ua)).toBe(name));
 });

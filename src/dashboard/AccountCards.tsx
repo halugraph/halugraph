@@ -10,15 +10,18 @@
  * gateway's own text), and where to start it — the restart hint included. "halugraph AI" is always lower-case.
  * *(spec §13.3 Sign-up with a CD-Key)* The **Password** card (`PasswordCard`, while `me.passwordChange` is sent): the current
  * and a new password; this browser stays signed in, the others end.
+ * *(assistants, spec §13.19)* Ending a session that approved assistants asks first and names them; **Sign out everywhere** and a new
+ * password say that they disconnect assistants.
  */
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Alert, Box, Button, Chip, CircularProgress, InputAdornment, LinearProgress, Link, Stack, TextField, Tooltip, Typography } from '@mui/material';
 import { BRAND, mayName, say } from '../ui/brand';
-import { SIGNUP_PASSWORD_MIN, type CloudAiInfo, type CloudPublishInfo, type CloudSessionInfo, type CloudSite, type CloudWorkspace, type PasswordChangeRequest } from '../shared/cloudApi';
+import { SIGNUP_PASSWORD_MIN, type CloudAiInfo, type CloudAssistant, type CloudPublishInfo, type CloudSessionInfo, type CloudSite, type CloudWorkspace, type PasswordChangeRequest } from '../shared/cloudApi';
 import { formatUsd, geminiDisplayName } from '../shared/halugraphAi';
 import type { CloudUsage } from '../shared/types';
 import { signupPasswordProblem } from '../shared/signupPassword';
 import { CloudApiError } from './api';
+import { ASSISTANTS_TEXT, namesOf } from './assistantsText';
 import { ConfirmDialog, DialogError, Section, UsageBar } from './components';
 import { DOWNLOAD_LINK_TEXT, readDownloadsBlock } from './Downloads';
 import { formatBytes, formatDateTime, formatRelative, safeSiteUrl, workspaceStatusLabel } from './format';
@@ -146,7 +149,7 @@ export function StorageCard({ usage, trashBytes, onEmptyTrash }: { usage: CloudU
 /** "Chrome on Linux" from a user agent; the raw string when nothing matches. */
 export function browserName(ua: string | undefined): string {
   if (!ua) return 'Unknown browser';
-  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : null;
+  const browser = /Edg(?:A|iOS)?\//.test(ua) ? 'Edge' : /(?:Firefox|FxiOS)\//.test(ua) ? 'Firefox' : /(?:Chrome|CriOS)\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : null;
   const os = /iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac OS X|Macintosh/.test(ua) ? 'macOS' : /Linux|X11/.test(ua) ? 'Linux' : null;
   if (browser && os) return `${browser} on ${os}`;
   return browser ?? os ?? ua.slice(0, 60);
@@ -155,15 +158,26 @@ export function browserName(ua: string | undefined): string {
 export function SessionsCard({
   sessions,
   now,
+  assistants,
   onEnd,
   onEndAll,
 }: {
   sessions: CloudSessionInfo[] | null;
   now: number;
+  /** The connected assistants; absent where the site has none. */
+  assistants?: readonly CloudAssistant[];
   onEnd: (s: CloudSessionInfo) => Promise<void>;
   onEndAll: () => Promise<void>;
 }) {
   const [confirm, setConfirm] = useState(false);
+  const [ending, setEnding] = useState<{ session: CloudSessionInfo; assistants: readonly CloudAssistant[] } | null>(null);
+  const [asking, setAsking] = useState(false);
+  const end = (session: CloudSessionInfo) => {
+    const approved = (assistants ?? []).filter((a) => a.approvedBy === session.id);
+    if (approved.length === 0) return void onEnd(session);
+    setEnding({ session, assistants: approved });
+    setAsking(true);
+  };
   return (
     <Section
       title={DASH_LABELS.sessions}
@@ -196,7 +210,7 @@ export function SessionsCard({
                   </Typography>
                 </Box>
                 {s.current ? null : (
-                  <Button size="small" aria-label={`End session on ${name}`} onClick={() => void onEnd(s)}>
+                  <Button size="small" aria-label={`End session on ${name}`} onClick={() => end(s)}>
                     {DASH_LABELS.endSession}
                   </Button>
                 )}
@@ -207,6 +221,14 @@ export function SessionsCard({
       )}
       <ConfirmDialog open={confirm} title="Sign out everywhere?" confirmLabel={DASH_LABELS.signOutEverywhere} danger onClose={() => setConfirm(false)} onConfirm={onEndAll}>
         <Typography sx={{ fontSize: 13 }}>Every browser signed in to your account is signed out, this one too. Your workspace keeps running.</Typography>
+        {assistants ? <Typography sx={{ fontSize: 13, mt: 1 }}>{ASSISTANTS_TEXT.endAll(namesOf(assistants))}</Typography> : null}
+      </ConfirmDialog>
+      <ConfirmDialog open={asking} title={ASSISTANTS_TEXT.endSessionTitle} confirmLabel={DASH_LABELS.endSession} danger onClose={() => setAsking(false)} onConfirm={() => (ending ? onEnd(ending.session) : undefined)}>
+        {ending ? (
+          <Typography sx={{ fontSize: 13 }}>
+            {browserName(ending.session.userAgent)} is signed out. {(ending.assistants.length === 1 ? ASSISTANTS_TEXT.endSession : ASSISTANTS_TEXT.endSessionMany)(namesOf(ending.assistants))}
+          </Typography>
+        ) : null}
       </ConfirmDialog>
     </Section>
   );
@@ -225,7 +247,7 @@ export const PASSWORD_CARD_TEXT = {
  * can reset a lost one, so the new password can be shown before it is sent. A refusal keeps both texts; the one at fault gets
  * the message and the focus. While a request runs the fields are read-only, never `disabled` (that would drop the focus).
  */
-export function PasswordCard({ login, onChange }: { login: string; onChange: (r: PasswordChangeRequest) => Promise<void> }) {
+export function PasswordCard({ login, assistants = false, onChange }: { login: string; assistants?: boolean; onChange: (r: PasswordChangeRequest) => Promise<void> }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [shown, setShown] = useState(false);
@@ -322,6 +344,11 @@ export function PasswordCard({ login, onChange }: { login: string; onChange: (r:
               },
             }}
           />
+          {assistants ? (
+            <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+              {ASSISTANTS_TEXT.password}
+            </Typography>
+          ) : null}
           <Box>
             <Button type="submit" variant="contained" size="small" disabled={current === '' || next === ''} startIcon={busy ? <CircularProgress size={14} color="inherit" aria-hidden="true" /> : null}>
               {DASH_LABELS.changePassword}

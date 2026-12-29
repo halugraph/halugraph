@@ -7,11 +7,12 @@
  *   /_/signin?return=<path>   *(auth: password)* the sign-in page (GET /_/auth/login sends the browser here;
  *                             it posts to POST /_/auth/password and then goes to `safeRedirect(answer.redirect)`)
  *   /_/signup?return=<path>   *(spec §13.3 Sign-up with a CD-Key)* the sign-up page (it posts to POST /_/auth/signup)
+ *   /_/connect?request=<id>   *(assistants, spec §13.19)* the consent page (GET /_/oauth/authorize sends the browser here)
  */
 import { SIGNUP_LINK } from '../shared/cloudApi';
 import { isValidSlug, normalizeLogin } from '../shared/cloudNames';
 
-export type DashRoute = { kind: 'dashboard'; login: string } | { kind: 'admin' } | { kind: 'signin' } | { kind: 'signup' } | { kind: 'unknown' };
+export type DashRoute = { kind: 'dashboard'; login: string } | { kind: 'admin' } | { kind: 'signin' } | { kind: 'signup' } | { kind: 'connect' } | { kind: 'unknown' };
 
 export const ADMIN_PATH = '/_/admin/';
 export const SIGN_IN_PATH = '/_/auth/login';
@@ -19,6 +20,8 @@ export const SIGN_IN_PATH = '/_/auth/login';
 export const SIGN_IN_PAGE_PATH = '/_/signin';
 /** *(spec §13.3 Sign-up with a CD-Key)* The sign-up page (the dashboard build too; only with `signup:` in cloud.yaml). */
 export const SIGN_UP_PAGE_PATH: string = SIGNUP_LINK.path;
+/** *(assistants, spec §13.19)* The consent page; `requestFromSearch` reads its one parameter. */
+export const CONNECT_PATH = '/_/connect';
 /** The query parameter that opens a project's push target picker. */
 export const TARGET_PARAM = 'target';
 
@@ -26,6 +29,7 @@ export function routeOf(pathname: string): DashRoute {
   if (pathname === '/_/admin' || pathname.startsWith(ADMIN_PATH)) return { kind: 'admin' };
   if (pathname === SIGN_IN_PAGE_PATH || pathname === `${SIGN_IN_PAGE_PATH}/`) return { kind: 'signin' };
   if (pathname === SIGN_UP_PAGE_PATH || pathname === `${SIGN_UP_PAGE_PATH}/`) return { kind: 'signup' };
+  if (pathname === CONNECT_PATH) return { kind: 'connect' };
   const m = /^\/([^/]+)\/?$/.exec(pathname);
   if (!m || m[1] === '_') return { kind: 'unknown' };
   const login = normalizeLogin(m[1]);
@@ -36,6 +40,27 @@ export function routeOf(pathname: string): DashRoute {
 export function targetFromSearch(search: string): string | null {
   const slug = new URLSearchParams(search).get(TARGET_PARAM);
   return slug !== null && isValidSlug(slug) ? slug : null;
+}
+
+/** *(assistants)* The id of `?request=<id>` when it looks like one. */
+export function requestFromSearch(search: string): string | null {
+  const id = new URLSearchParams(search).get('request');
+  return id !== null && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : null;
+}
+
+/**
+ * *(assistants)* Where the browser may go after the consent page: an https address of the host the page named (`http:` only for a
+ * program on this computer), without a user name; else null.
+ */
+export function assistantRedirect(raw: string, request: { returnHost: string; local?: true }): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  const scheme = u.protocol === 'https:' || (request.local === true && u.protocol === 'http:');
+  return scheme && u.host === request.returnHost && u.username === '' && u.password === '' ? raw : null;
 }
 
 /** A same-site path the sign-in may return to (the gateway checks it again, spec §13.3). */

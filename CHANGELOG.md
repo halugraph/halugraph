@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-### Assistants (the server's side, off everywhere)
+### Assistants
+
+- **Connect your own assistant** ("switch them on i want to test them"). Spec §13.19 *The page*, *In the account*, docs/user *cloud*: Your own assistant. The page at `/_/connect` says who asks, as whom,
+  where you return to, what it can and cannot do, and what happens to your texts; sending work can be unticked. The dashboard has the card **Connected assistants**, also on a phone: the address to copy, the steps for Claude and
+  ChatGPT, the list with Disconnect, and a notice for new connections. Ending a session, "Sign out everywhere" and a new password say which assistants they disconnect. The admin's list shows how many a user has.
+- **`assistants:` may be switched on now**; it stays off until `cloud.yaml` has it. The runbook "Assistants" has the steps, with the Cloudflare settings; `doctor` has five checks (`assistants-*`).
+- The sign-in on the way to that page keeps the connection to the window that opened it (`Cross-Origin-Opener-Policy: unsafe-none`, there only).
 
 - **The ground for connecting your own assistant, such as Claude or ChatGPT, to your account** (asked for on 2026-12-29: "we should also have an mcp
   endpoint where users can login"). Spec §13.19 (new), §13.2, §13.3, §13.9–§13.11, Appendix A.5, DEPLOY.md, the runbook. With `assistants:` in `cloud.yaml` the
@@ -14,7 +20,7 @@
   only the project window may answer. Answers are short sentences made to be spoken; text from a project comes without links, Markdown and hidden characters. Asking keeps no workspace awake: when it sleeps, the **last
   note** answers, which the gateway writes right before a stop and once a minute while a message is open, only for users with a connected assistant. At most 6 messages a minute and 100 a day, 10 openings a day.
   Right before every effect the gateway looks once more whether the assistant is still allowed to. The same words twice are sent once, but a message that was lost, or never arrived, can be repeated at once.
-- **Nothing changes yet.** The page where a user agrees, and the list in the account, come next; until then `assistants:` stays off, and off means that every address
+- **Without `assistants:` nothing changes**: every address
   answers as before, which a test compares with answers recorded before the change.
 - `npm run assistant:try` plays an assistant against `npm run dev:cloud`; with `npm run dev:cloud -- --fake-agents` and `--talk` a whole conversation.
 

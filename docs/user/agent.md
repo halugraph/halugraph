@@ -82,7 +82,7 @@ are handled one after the other. The Agent panel shows how many are waiting.
 A line or an answer marked **via Claude** (or another name) in the chat was passed on by an assistant app you connected, not typed in the project
 window. halugraph tells the agent that such a message may be misheard and that it does not count as a yes to anything that deletes work, uses your
 sign-ins, pushes or publishes. For these the agent is told to ask a question that **only the project window can answer**. halugraph refuses an answer to
-it that comes from anywhere else. Connecting an assistant is not possible yet; this page will say how once it is.
+it that comes from anywhere else. How to connect one: [Your own assistant](cloud.md#your-own-assistant).
 
 ### It draws while you talk
 

@@ -50,6 +50,7 @@ const STRINGS: [string, string[], string][] = [
   ['shared/pageZoom.ts', ['halugraph.zoom.v1'], 'storage key'],
   ['shared/phoneLayout.ts', ['halugraph.phone.v1'], 'storage key'],
   ['cloud/aiKey.ts', ['key v1'], 'derives a key'],
+  ['cloud/assistants/doctorChecks.ts', ['halugraph doctor'], 'the operator: doctor’s own name in its test registration'],
   ['cloud/gateway/previewAccess.ts', ['halugraph preview '], 'derives keys'],
   ['cloud/ai/broker.ts', ['halugraph AI answers', 'halugraph AI does not answer browsers', 'halugraph AI takes', 'halugraph AI is stopping'], '`siteRefusalText` where they are sent; the last is for the gateway'],
   ['cloud/gateway/admission.ts', ['halugraph is busy', 'halugraph.com is full'], '`say` in workspaces.ts'],

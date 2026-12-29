@@ -442,7 +442,7 @@ test('a Windows server: Ctrl+C with a selection copies (no ^C), without one it i
   if (granted) await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(hlg.url).origin });
   if (!WIN) await presentAsWindowsServer(page);
   await ready(page, hlg.url);
-  expect(await page.evaluate(() => window.__halugraph!.store.getState().server?.project.platform)).toBe('win32');
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.project.platform)).toBe('win32'); // it arrives after `ready`
   const id = await openTerminal(page);
   await setClipboard(page, 'sentinel-7');
   await inputOf(page, id).focus();

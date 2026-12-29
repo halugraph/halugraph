@@ -601,6 +601,8 @@ function apiRoutesOf(deps: GatewayDeps, opts: ApiRouteOptions): GatewayRoute[] {
     // (spec §13.3 Sign-up with a CD-Key) whether POST /_/api/account/password (auth/accountRoutes.ts) is for this user
     const entry = passwordMode ? deps.acl.lastValid()?.acl.users.find((u) => u.login !== undefined && u.login.toLowerCase() === user.login.toLowerCase()) : undefined;
     if (entry?.source === 'signup') body.passwordChange = true;
+    // (assistants, spec §13.19) the dashboard asks for the list only where there is one
+    if (deps.assistants?.enabled) body.assistants = true;
     // (halugraph AI, spec §13.17) this user's halugraph AI today; the client never rejects — a failure is no `ai`
     if (deps.ai) {
       const ai = await deps.ai.infoFor(user, d).catch((e: unknown) => {

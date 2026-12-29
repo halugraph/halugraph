@@ -64,6 +64,9 @@
  *   the store's budget or its free disk; * `signup-off` — accounts exist but cloud.yaml has no `signup:`.
  *   `facts.signup = {open, batches, keys, accounts, blocked, deleted}` (counts only).
  *
+ * *(assistants, spec §13.19)* `assistants-metadata`, `assistants-mcp`, `assistants-sign-in`, `assistants-network`, `assistants-dir`: the user's own assistants,
+ * each skipped without `assistants:` in cloud.yaml (`assistants/doctorChecks.ts`, which describes them); `facts.assistants = {clients, extra, connections}`.
+ *
  * *(spec §13.13)* Published sites, each skipped with "publish_domain unset" while publishing is off:
  * * `publish-config` — "publishing on <d>: access, N users may publish (ACL entries the access lets publish whose login
  *   can be a host), M sites, X MB"; warns with `access: everyone` (until <d> is on the Public Suffix List in stable
@@ -152,6 +155,7 @@ import { GOOGLE_KEY_MAX_BYTES, googleKeyProblem } from './aiKey';
 import { AI_USAGE_SCHEMA } from './ai/usage';
 import { AI_CONTROL_MAX_ANSWER_BYTES, AI_CONTROL_SOCKET, AI_SOCKET_DIR, AI_SOCKET_NAME, encodeControlRequest, parseControlAnswer, type HelloAnswer } from './ai/protocol';
 import type { SignupFacts, SignupFactsResult } from './auth/access';
+import { assistantFindings } from './assistants/doctorChecks';
 import type { AiConfig, BlockedHostRow, CloudConfig } from './contracts';
 import { appRoot, runningFromSource } from './entry';
 import { readDownloads, trustedDownloadKeys, type DownloadsResult } from './gateway/downloads';
@@ -2494,6 +2498,13 @@ export async function doctor(deps: DoctorDeps, o: DoctorOptions): Promise<Doctor
   const asked = unlisted ? await askHello(deps).catch(() => null) : null;
   const offered = config.brand ? brandAgentsFinding(config.brand, givenAi, asked?.ok ? { broker: asked.answer } : ai.facts) : null;
   if (offered) findings.push(offered);
+
+  // (assistants, spec §13.19) the user's own assistants, asked as their servers ask
+  await guard('assistants-dir', 'assistants: the connections', async () => {
+    const r = await assistantFindings({ ...deps, listDir: deps.listDir ?? listDirNoFollow }, { ...config, dataDir: config.dataDir ?? '/var/lib/halugraph' });
+    findings.push(...r.findings);
+    if (r.facts) facts.assistants = r.facts;
+  });
 
   // the probe workspace
   if (o.probe === false) skip('probe', 'probe workspace', '--no-probe');

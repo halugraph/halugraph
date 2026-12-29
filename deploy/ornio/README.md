@@ -1523,8 +1523,40 @@ sudo systemctl restart halugraph-wsd.service halugraph-gateway.service
 
 ## Assistants
 
-*(spec §13.19.)* Lets users connect their own assistant, such as Claude or ChatGPT, at `https://halugraph.com/_/mcp`. **Not to be switched on
-yet:** this release has the server's side; the page where a user agrees, `doctor`'s checks and the notes for the proxies in front follow.
+*(spec §13.19.)* Lets users connect their own assistant, such as Claude or ChatGPT, at `https://halugraph.com/_/mcp`. Off until
+`cloud.yaml` says otherwise; it may be switched on with this release.
+
+**Switch it on.** **Needs the host owner's approval.** Release first: an older gateway does not start with the key.
+
+1. In Cloudflare, zone `halugraph.com` (the owner). The assistants' servers call `/_/mcp`, `/_/oauth/*` and `/.well-known/oauth-*`; they are programs, so what
+   stops programs must not stand there:
+   * Security → Bots: **Bot Fight Mode** off (as in step 8; on the free plan no rule can skip it). **Block AI bots** off, or not for these paths.
+   * One **WAF custom rule**, first in the list, action **Skip** (all remaining custom rules, rate limiting rules, managed rules, Super Bot Fight Mode where the plan has it; under
+     *More components* Browser Integrity Check and Security Level), for
+     `http.host eq "halugraph.com" and (http.request.uri.path eq "/_/mcp" or starts_with(http.request.uri.path, "/_/oauth/") or starts_with(http.request.uri.path, "/.well-known/oauth-"))`.
+     The gateway has limits of its own there (spec §13.19).
+   * No cache: the bypass rule of step 8 already covers these paths. No redirect to another host, no Access policy, no "Under Attack" mode for them.
+2. On the host:
+
+   ```bash
+   sudoedit /etc/halugraph/cloud.yaml                    # assistants: { clients: [claude, chatgpt] }
+   sudo halugraph-cloud doctor --no-probe | grep -A1 ' configuration '   # must say PASS
+   sudo systemctl restart halugraph-gateway              # only after that PASS; open project pages reconnect by themselves
+   sudo halugraph-cloud doctor --no-probe | grep -A1 assistants:
+   ```
+
+   **Restart only when the configuration passes:** the gateway does not start with a mistake in this file, and the whole site stays down until it is corrected. The running gateway has not read the new line
+   yet, so before the restart the checks named `assistants:` still fail; that is expected. To go back, remove the line and restart.
+
+   After the restart the five checks (`assistants-metadata`, `assistants-mcp`, `assistants-sign-in`, `assistants-network`, `assistants-dir`) must pass. A failure of the first three names what answered instead of the gateway. `doctor` asks from this host:
+   a rule against foreign networks or AI bots may still stop the assistants' servers, so step 3 is the real test.
+3. Sign in, open **Connected assistants** on the dashboard (on a phone under **Settings**), copy the address and add it to an assistant as the card says; ask it "Which projects do I have?". When it
+   does not connect: Cloudflare → Security → Events shows whether a rule stopped it, and `journalctl -u halugraph-gateway | grep assistants` what the gateway saw.
+
+The shipped Apache files need no change: they pass `Authorization` on to the main site and wait 600 s. Another proxy in front must do both, and must not remove `WWW-Authenticate` or `Origin`.
+
+**Switch it off.** Remove the `assistants:` block and restart the gateway: the addresses answer like any unknown one, and the card is gone. The connections stay on disk and work again when it is switched
+on, which `doctor` says (`assistants-dir`). To end them for good, delete the folder as below. Users can disconnect theirs only while it is on; "Sign out everywhere" ends them always.
 
 **Rollback to a release without assistants**, whenever `assistants:` was ever on. **Needs the host owner's approval.**
 

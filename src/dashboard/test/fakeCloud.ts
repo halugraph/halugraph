@@ -38,6 +38,10 @@
  *
  * *(spec §13.3 Sign-up with a CD-Key)* `changePassword` checks and sets `state.passwords` of `state.me.user.login` (a wrong
  * one: 403) and leaves only this browser's session; `state.cdKeys` (`makeCdKeys()`; null = 404, the default) backs `adminCdKeys`.
+ *
+ * *(assistants, spec §13.19)* `state.assistants` (`makeAssistants()`; null = 404, the default; `me.assistants` says so) backs the list and
+ * Disconnect; ending a session takes the assistants it approved with it. `state.assistantRequest` (`makeAssistantRequest()`; null = gone)
+ * is the consent page's: used once; a request that is not `fresh` needs the password of `state.passwords`.
  */
 import type {
   AdminCdKeysResponse,
@@ -48,6 +52,9 @@ import type {
   AdminSitesResponse,
   AuditEntry,
   CloudArtist,
+  CloudAssistant,
+  CloudAssistantRequest,
+  CloudAssistantsResponse,
   CloudMeResponse,
   CloudOperation,
   CloudProject,
@@ -141,6 +148,19 @@ export function makeSessions(): CloudSessionInfo[] {
     { id: 's-this', createdAt: '2026-10-01T09:00:00Z', lastUsedAt: '2026-10-01T11:59:30Z', expiresAt: '2026-10-04T11:59:30Z', ip: '203.0.113.7', country: 'GR', userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0', current: true },
     { id: 's-phone', createdAt: '2026-09-28T09:00:00Z', lastUsedAt: '2026-09-30T20:00:00Z', expiresAt: '2026-10-03T20:00:00Z', ip: '198.51.100.4', country: 'DE', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari/604.1', current: false },
   ];
+}
+
+/** Claude, connected an hour ago from the phone's session; ChatGPT, three weeks ago from this browser, looking only. */
+export function makeAssistants(extra: Partial<CloudAssistantsResponse> = {}): CloudAssistantsResponse {
+  const assistants: CloudAssistant[] = [
+    { id: 'c-claude', client: 'claude', name: 'Claude', scopes: ['projects:read', 'projects:work'], connectedAt: '2026-10-01T11:00:00Z', lastUsedAt: '2026-10-01T11:58:00Z', browser: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) CriOS/140.0 Safari/604.1', expiresAt: '2026-10-31T11:58:00Z', approvedBy: 's-phone' },
+    { id: 'c-chatgpt', client: 'chatgpt', name: 'ChatGPT', scopes: ['projects:read'], connectedAt: '2026-09-10T11:00:00Z', lastUsedAt: null, expiresAt: '2026-10-10T11:00:00Z', approvedBy: 's-this' },
+  ];
+  return { address: 'https://halugraph.com/_/mcp', assistants, max: 5, clients: ['claude', 'chatgpt'], ...extra };
+}
+
+export function makeAssistantRequest(extra: Partial<CloudAssistantRequest> = {}): CloudAssistantRequest {
+  return { id: 'req-1', client: 'claude', name: 'Claude', returnHost: 'claude.ai', login: 'alice', scopes: ['projects:read', 'projects:work'], expiresAt: '2026-10-01T12:10:00Z', fresh: true, freshBy: 'password', ...extra };
 }
 
 export function makeRepos(): GithubReposResponse['repos'] {
@@ -450,6 +470,10 @@ export interface FakeCloud {
     adminSites: AdminSitesResponse | null;
     /** *(spec §13.3)* The admin page's CD-Keys; null: no `signup:` (the route 404s). */
     cdKeys: AdminCdKeysResponse | null;
+    /** *(assistants)* null: no `assistants:` (the routes 404). */
+    assistants: CloudAssistantsResponse | null;
+    /** *(assistants)* The consent page's request; null: gone. */
+    assistantRequest: CloudAssistantRequest | null;
     /** *(M7, zip)* The download check of a project. */
     zipCheck: (slug: string) => CloudZipCheckResponse;
     /** *(M7, zip)* Set: the mint refuses with this error. */
@@ -482,6 +506,8 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     latestBuild: '20261002-093000',
     adminSites: makeAdminSites(),
     cdKeys: null,
+    assistants: null,
+    assistantRequest: null,
     zipCheck: (slug) => makeZipCheck(slug),
     downloadOutcome: null,
     uploadOutcome: null,
@@ -497,6 +523,14 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
   let templateRunning: string | null = null;
   /** The project id of the running publish (one per user, spec §13.13 Concurrency). */
   let publishRunning: string | null = null;
+  const assistantsInfo = () => {
+    if (!state.assistants) throw new CloudApiError(404, 'not found');
+    return state.assistants;
+  };
+  const requestOf = (id: string) => {
+    if (state.assistantRequest?.id !== id) throw new CloudApiError(404, 'This request has ended', 'Start again in your assistant.', 'assistant-request-gone');
+    return state.assistantRequest;
+  };
   const publishInfo = () => {
     if (!state.me.publish) throw new CloudApiError(404, 'not found');
     return state.me.publish;
@@ -583,6 +617,7 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     sessions: async () => ({ sessions: clone(state.sessions) }),
     endSession: async (id) => {
       state.sessions = state.sessions.filter((s) => s.id !== id);
+      if (state.assistants) state.assistants.assistants = state.assistants.assistants.filter((a) => a.approvedBy !== id);
     },
     endAllSessions: async () => {
       state.sessions = [];
@@ -697,6 +732,27 @@ export function makeFakeCloud(init: { me?: CloudMeResponse; sessions?: CloudSess
     adminCdKeys: async () => {
       if (!state.cdKeys) throw new CloudApiError(404, 'not found');
       return clone(state.cdKeys);
+    },
+    assistants: async () => clone(assistantsInfo()),
+    disconnectAssistant: async (id) => {
+      const info = assistantsInfo();
+      if (!info.assistants.some((a) => a.id === id)) throw new CloudApiError(404, 'no such assistant');
+      info.assistants = info.assistants.filter((a) => a.id !== id);
+      return clone(info);
+    },
+    assistantRequest: async (id) => clone(requestOf(id)),
+    approveAssistant: async (id, r) => {
+      const q = requestOf(id);
+      if (q.full) throw new CloudApiError(409, 'At most 5 assistants can be connected', undefined, 'assistant-limit');
+      if (!q.fresh && (q.freshBy !== 'password' || r.current === undefined)) throw new CloudApiError(403, 'Your sign-in is older than 10 minutes', 'Enter your password.', 'assistant-sign-in-again');
+      if (!q.fresh && state.passwords[q.login] !== r.current) throw new CloudApiError(403, 'That is not your current password', undefined, 'cloud-password-wrong', undefined, false, 'current');
+      state.assistantRequest = null;
+      return { redirect: `https://${q.returnHost}/api/mcp/auth_callback?code=c0de&state=s` };
+    },
+    refuseAssistant: async (id) => {
+      const q = requestOf(id);
+      state.assistantRequest = null;
+      return { redirect: `https://${q.returnHost}/api/mcp/auth_callback?error=access_denied&state=s` };
     },
     adminOverview: async () => clone(state.overview),
     adminAudit: async (before) => {

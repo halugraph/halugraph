@@ -103,6 +103,23 @@ describe('AdminPage (spec §13.3: users, usage, running workspaces, host, the AC
     expect(await screen.findByTestId('toast')).toHaveTextContent('Ended the sessions of bob');
   });
 
+  it('(assistants, spec §13.19) counts the connected assistants of a user, and End sessions says that they go; without them neither', async () => {
+    const fake = adminFake();
+    const user = userEvent.setup();
+    fake.state.overview.users[0].assistants = 0;
+    fake.state.overview.users[1].assistants = 2;
+    renderAdmin(fake);
+    await screen.findAllByTestId('admin-user');
+    expect(userRow('bob')).toHaveTextContent('2 connected assistants');
+    for (const login of ['alice', 'carol']) expect(userRow(login)).not.toHaveTextContent(/assistant/);
+    await user.click(within(userRow('bob')).getByRole('button', { name: 'End sessions of bob' }));
+    expect(await screen.findByRole('dialog', { name: 'End every session of bob?' })).toHaveTextContent('Their assistants are disconnected too.');
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(within(userRow('carol')).getByRole('button', { name: 'End sessions of carol' }));
+    expect(await screen.findByRole('dialog', { name: 'End every session of carol?' })).not.toHaveTextContent(/assistant/);
+  });
+
   it('pages through the audit log (older entries appended, the cursor passed back)', async () => {
     const fake = adminFake();
     const user = userEvent.setup();

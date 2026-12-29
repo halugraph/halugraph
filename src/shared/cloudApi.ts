@@ -410,6 +410,8 @@ export interface CloudMeResponse {
   ai?: CloudAiInfo;
   /** *(spec §13.3 Sign-up with a CD-Key)* This user can change their password here (its hash is the account's, not acl.yaml's). */
   passwordChange?: true;
+  /** *(assistants, spec §13.19)* cloud.yaml has `assistants:`: the dashboard shows **Connected assistants** and asks for the list. */
+  assistants?: true;
 }
 
 /** *(halugraph AI, spec §13.17)* `GET /_/api/me` `ai`: this user's halugraph AI today (UTC). Money in micro-USD. */
@@ -843,7 +845,7 @@ export const FEATURED_ROUTE_KEYS = ['setArtist'] as const satisfies readonly (ke
 // *(assistants, spec §13.19)* The user's own assistants — `src/cloud/assistants/routes.ts`; only with `assistants:` in cloud.yaml
 // ---------------------------------------------------------------------------
 
-/** Apart from `CLOUD_ROUTES` until the dashboard has its page and list: that table is what the dashboard's client covers. */
+/** Apart from `CLOUD_ROUTES`: without `assistants:` none of them exists. The dashboard's client covers both tables. */
 export const ASSISTANT_ROUTES = {
   assistants: 'GET /_/api/assistants',
   assistantRequest: 'GET /_/api/assistants/requests/<id>',
@@ -879,6 +881,8 @@ export interface CloudAssistantsResponse {
   address: string;
   assistants: CloudAssistant[];
   max: number;
+  /** The rows of our table that may connect here (`claude`, `chatgpt`, …): which steps the card shows. */
+  clients?: string[];
 }
 
 /** `GET /_/api/assistants/requests/<id>`: what the consent page shows. */
@@ -916,7 +920,7 @@ export interface AssistantRedirectResponse {
 }
 
 /** The API codes of the assistants' routes (spec Appendix A.5). */
-export const ASSISTANT_ERROR_CODES = ['assistant-request-gone', 'assistant-sign-in-again', 'assistant-limit'] as const;
+export const ASSISTANT_ERROR_CODES = ['assistant-request-gone', 'assistant-sign-in-again', 'assistant-limit', 'assistant-file-left'] as const;
 export type AssistantErrorCode = (typeof ASSISTANT_ERROR_CODES)[number];
 
 // ---------------------------------------------------------------------------

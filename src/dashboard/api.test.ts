@@ -1,4 +1,4 @@
-import { CLOUD_ROUTES, type ZIP_ROUTE_KEYS } from '../shared/cloudApi';
+import { ASSISTANT_ROUTES, CLOUD_ROUTES, type ZIP_ROUTE_KEYS } from '../shared/cloudApi';
 import { CloudApiError, adminCardPictureUrl, createCloudApi, routeRequest } from './api';
 
 interface Recorded {
@@ -692,5 +692,41 @@ describe('signUp (spec §13.3 Sign-up with a CD-Key)', () => {
         field: 'field' in body ? body.field : undefined,
         signedOut: false,
       });
+  });
+});
+
+describe("(assistants, spec §13.19) the user's own assistants", () => {
+  const list = { address: 'https://halugraph.com/_/mcp', assistants: [], max: 5 };
+  const request = { id: 'r', name: 'Claude', returnHost: 'claude.ai', login: 'a', scopes: ['projects:read'] };
+
+  it('covers every route of ASSISTANT_ROUTES and sends only what the contract has', async () => {
+    const f = fakeFetch((r) => json(200, r.url.includes('/requests/') ? (r.method === 'GET' ? request : { redirect: 'https://claude.ai/' }) : list));
+    const api = createCloudApi({ fetch: f.fn });
+    expect(await api.assistants()).toEqual(list);
+    expect(await api.assistantRequest('r/1')).toEqual(request);
+    expect(await api.approveAssistant('r', { scopes: ['projects:read'], current: undefined })).toEqual({ redirect: 'https://claude.ai/' });
+    await api.approveAssistant('r', { scopes: ['projects:read'], current: 'pw' });
+    await api.refuseAssistant('r');
+    expect(await api.disconnectAssistant('c')).toEqual(list);
+    expect(f.calls.map((c) => `${c.method} ${c.url} ${c.body ?? ''}`)).toEqual([
+      'GET /_/api/assistants ',
+      'GET /_/api/assistants/requests/r%2F1 ',
+      'POST /_/api/assistants/requests/r/approve {"scopes":["projects:read"]}',
+      'POST /_/api/assistants/requests/r/approve {"scopes":["projects:read"],"current":"pw"}',
+      'POST /_/api/assistants/requests/r/refuse {}',
+      'DELETE /_/api/assistants/c {}',
+    ]);
+    expect(new Set(f.calls.map((c) => `${c.method} ${c.url.replace(/requests\/[^/]+/, 'requests/<id>').replace(/assistants\/c$/, 'assistants/<id>')}`))).toEqual(new Set(Object.values(ASSISTANT_ROUTES)));
+  });
+
+  it('refuses half an answer, and keeps the words of a 429 at Connect', async () => {
+    for (const body of [{}, { address: 'x' }, { ...request, scopes: 'x' }]) {
+      const api = createCloudApi({ fetch: fakeFetch(() => json(200, body)).fn });
+      await expect(api.assistants()).rejects.toThrow(/unexpected answer/);
+      await expect(api.assistantRequest('r')).rejects.toThrow(/unexpected answer/);
+      await expect(api.approveAssistant('r', { scopes: [] })).rejects.toThrow(/unexpected answer/);
+    }
+    const api = createCloudApi({ fetch: fakeFetch(() => json(429, { error: 'Too many attempts. Try again in 5 minutes.' }, { 'retry-after': '300' })).fn });
+    await expect(api.approveAssistant('r', { scopes: ['projects:read'] })).rejects.toThrow('Too many attempts. Try again in 5 minutes.');
   });
 });
