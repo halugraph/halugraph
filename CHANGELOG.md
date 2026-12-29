@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Firewall retry
+
+- **One unlucky moment no longer stops every workspace.** Spec §13.1, §13.4, Appendix A.5, `src/cloud/wsd/README.md`, the
+  runbook. Docker rewrites its `FORWARD` jump whenever it makes a network. When that happened between wsd's own insert and
+  its look at the result, wsd took the firewall for broken and stopped every workspace at once. A jump that the install's
+  final check finds in place now counts as in place, and an incomplete firewall is installed again up to 3 times, a second
+  apart and at most 5 seconds in all, with starts and jobs refused meanwhile. Then every workspace stops, as before.
+- **A start under way when the firewall is found incomplete** no longer runs its container afterwards: until now a start
+  whose volume was not mounted yet was missed by the stop, and could run until the next check a minute later.
+
 ### Sign-up with a CD-Key
 
 - **New deployments give each user 5 GB** (asked for on 2026-12-29: "make new deploys have 5GB storage"). Spec §13.9, docs/user

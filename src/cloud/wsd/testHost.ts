@@ -148,6 +148,38 @@ export function fakeNetfilter(opts: { noDockerUser?: boolean; ip6DockerUser?: bo
   return { runner, tables };
 }
 
+/** The jump `racingDocker` puts above Docker's own (Docker's other FORWARD rules go in at rule 1 as well). */
+export const RACING_RULE = '-A FORWARD -j DOCKER-FORWARD';
+
+/**
+ * Docker creating a network at the worst moment, `times` times: right after wsd's `-I FORWARD 1 -j DOCKER-USER`
+ * (iptables) another rule lands at FORWARD 1, so wsd's listing finds its jump second. With `settles` Docker re-inserts
+ * its `-j DOCKER-USER` at rule 1 right after that listing (wsd's next look finds everything in place); without, the
+ * other rule stays on top until wsd inserts its jump again. → how often it happened.
+ */
+export function racingDocker(nf: ReturnType<typeof fakeNetfilter>, o: { times: number; settles: boolean }): { hits: number } {
+  const seen = { hits: 0 };
+  const jump = '-A FORWARD -j DOCKER-USER';
+  let settle = false;
+  const run = nf.runner.run.bind(nf.runner);
+  nf.runner.run = async (f, a, opts) => {
+    const r = await run(f, a, opts);
+    const fwd = nf.tables.iptables.get('FORWARD')!;
+    const line = f === 'iptables' ? a.slice(2).join(' ') : '';
+    if (line === '-I FORWARD 1 -j DOCKER-USER' && seen.hits < o.times) {
+      seen.hits++;
+      fwd.unshift(RACING_RULE);
+      settle = o.settles;
+    } else if (line === '-S FORWARD' && settle) {
+      settle = false;
+      fwd.splice(fwd.indexOf(jump), 1);
+      fwd.unshift(jump);
+    }
+    return r;
+  };
+  return seen;
+}
+
 
 /** tc's rate as iproute2 prints it (`sprint_rate`, SI units): 100000000 → "100Mbit", 1500000000 → "1500Mbit". */
 export function tcRateText(bits: number): string {

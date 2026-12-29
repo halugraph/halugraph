@@ -38,7 +38,9 @@
  * the rebuild stops there); a delete or append that fails keeps the guard in place and is reported, so a rebuild
  * is closed at every step. A jump is inserted at position 1 before older copies are removed; after the insert it
  * must stand where `check()` accepts it (`jumpPlace`: first, or right below a `mayFollow` partner — Docker may
- * re-insert its FORWARD jump in between), else the repair counts as failed.
+ * re-insert its FORWARD jump in between), else the repair counts as failed — unless `install()`'s final check finds that
+ * very jump in place (another rule stood above it for a moment while Docker made a network): then the failure is only
+ * logged. A chain's failure always counts. What still fails is tried again by core.ts before it stops any workspace.
  */
 import os from 'node:os';
 import type { CommandResult, CommandRunner } from './runner';
@@ -325,7 +327,8 @@ export interface Firewall {
   check(): Promise<string[]>;
   /**
    * Take a new snapshot of the host addresses and install what is missing (idempotent); returns what is still
-   * missing afterwards, with the reason of every command that failed.
+   * missing afterwards, with the reason of every command that failed. A jump that failed but that the final check finds
+   * in place is not missing (logged only).
    */
   install(): Promise<string[]>;
 }
@@ -389,16 +392,23 @@ export function createFirewall(o: {
     return null;
   }
 
-  async function check(): Promise<string[]> {
+  const jumpKey = (j: JumpPlan) => `${j.tool} ${j.chain} ${j.rule.join(' ')}`;
+
+  /** What is missing, and the jumps (`jumpKey`) this look found in place. */
+  async function look(): Promise<{ missing: string[]; jumpsInPlace: Set<string> }> {
     const p = planFor(await ip6ForwardChain());
     const missing: string[] = [];
+    const jumpsInPlace = new Set<string>();
     for (const c of p.chains) missing.push(...(await chainProblems(c)));
     for (const j of p.jumps) {
       const m = await jumpProblem(j);
       if (m) missing.push(m);
+      else jumpsInPlace.add(jumpKey(j));
     }
-    return missing;
+    return { missing, jumpsInPlace };
   }
+
+  const check = async (): Promise<string[]> => (await look()).missing;
 
   /** → why the chain could not be put in order (empty = in order). */
   async function installChain(c: ChainPlan): Promise<string[]> {
@@ -520,8 +530,15 @@ export function createFirewall(o: {
       const p = planFor(await ip6ForwardChain());
       const failed: string[] = [];
       for (const c of p.chains) failed.push(...(await (c.name === HOSTS_CHAIN ? installHostsChain(c) : installChain(c))));
-      for (const j of p.jumps) failed.push(...(await installJump(j)));
-      const still = await check();
+      const failedJumps: { key: string; reasons: string[] }[] = [];
+      for (const j of p.jumps) failedJumps.push({ key: jumpKey(j), reasons: await installJump(j) });
+      const { missing: still, jumpsInPlace } = await look();
+      for (const { key, reasons } of failedJumps) {
+        // seen in place now: a rule stood above it only for a moment (Docker making a network). A jump this look did not
+        // cover (the plan changed meanwhile) stays a failure
+        if (!jumpsInPlace.has(key)) failed.push(...reasons);
+        else for (const r of reasons) log(`wsd: the firewall's final check finds a jump in place that had failed a moment before: ${r}`);
+      }
       // a failure already names the rule check() reports: keep the one with the reason
       return [...failed, ...still.filter((m) => !failed.some((f) => f === m || f.startsWith(`${m}:`) || f.startsWith(`${m} (`)))];
     },

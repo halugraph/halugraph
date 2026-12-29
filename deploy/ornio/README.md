@@ -836,8 +836,13 @@ ip6tables `DOCKER-USER` when that exists (there the drop and Docker's jump may l
 fail2ban and ufw insert their own jumps at `INPUT` 1, and Docker re-inserts its `FORWARD` jump at every network
 creation: wsd puts the jumps back first within 60 s **without**
 stopping workspaces (the journal says `firewall drift repaired`), rebuilding a chain behind a temporary DROP-all
-guard when a rule went missing. Only when it cannot (re)install a rule (someone holds the xtables lock, a flush
-keeps happening) does it stop every workspace and refuse starts (`cloud-firewall-missing`) until it can. So
+guard when a rule went missing. When it cannot (re)install a rule it refuses starts and tries again up to 3 times
+within 5 s; the journal says `the firewall is incomplete: … — workspace starts are refused while it is tried again`,
+then `the firewall is complete again; workspace starts are allowed`. That now and then is an unlucky moment while Docker
+made a network (so is `the firewall's final check finds a jump in place that had failed a moment before`): nothing to do.
+Often means another tool keeps writing to these chains: find it. Only when the tries fail too (someone holds the
+xtables lock, a flush keeps happening) does it stop every workspace and refuse starts (`cloud-firewall-missing: … —
+stopping every workspace`) until it can install them. So
 `ufw reload` or a fail2ban restart is harmless; `iptables -F` or `ufw reset` on this host is not — run `doctor`
 afterwards.
 
