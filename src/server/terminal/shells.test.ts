@@ -131,7 +131,7 @@ describe('Windows', () => {
 describe('terminalEnv', () => {
   const sh = { kind: 'sh' as const, file: '/bin/sh', args: ['-l'], title: 'sh' };
   it('adds the halugraph variables and TERM; keeps the rest', () => {
-    const env = terminalEnv({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'dumb', HALUGRAPH_E2E_ORPHAN_RM: '/tmp/x' }, sh, { url: 'http://127.0.0.1:1/', root: '/p' }, 'linux');
+    const env = terminalEnv({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'dumb', HALUGRAPH_E2E_ORPHAN_RM: '/tmp/x', HALUGRAPH_TERMINAL: 't9-outer' }, sh, { url: 'http://127.0.0.1:1/', root: '/p' }, 'linux');
     expect(env).toEqual({ PATH: '/bin', LANG: 'de_DE.UTF-8', TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'halugraph', HALUGRAPH_URL: 'http://127.0.0.1:1/', HALUGRAPH_ROOT: '/p', CLAUDE_CODE_SYNC_PLUGIN_INSTALL: '1' });
   });
   it('POSIX without a locale → LANG=C.UTF-8; LC_ALL / LC_CTYPE count as a locale; never on Windows', () => {

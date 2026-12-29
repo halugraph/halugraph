@@ -693,8 +693,15 @@ export interface ProjectInfo {
 export interface ConversationState {
   /** The user's choice, in the git config of this clone. `unset`: not asked yet. Only `on` stores. */
   choice: 'on' | 'off' | 'unset';
-  /** Conversation files in `agents/conversation/`, whatever the choice is. */
+  /** Conversation files in `agents/conversation/` that git tracks or the next save commits, whatever the choice is. */
   files: number;
+  /** Further ones git ignores (a `.gitignore` line): no save, push or .zip takes them. Absent: none. */
+  ignored?: number;
+  /**
+   * A commit of this copy holds the folder: any branch, undone and amended commits too, also when `files` is 0. Found in
+   * the background, so it can come later than the rest. Absent: none known.
+   */
+  committed?: true;
   /**
    * Only with `on`; entries are not reaching the disk. `disk-full` and `failed` are tried again; `full`: 32 MiB are
    * stored; `link`: the folder is not a normal folder.

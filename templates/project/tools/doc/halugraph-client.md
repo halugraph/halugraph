@@ -83,7 +83,8 @@ If neither works, the client exits **3** with the hint
 `halugraph is not running for <root>. Ask the user to start it: halugraph <root>`.
 
 **Requests.** Every request carries the header `x-halugraph-client: agent`. The server uses it to show
-you as *connected* in the UI. POST/PUT/DELETE requests send `Content-Type: application/json` and a JSON
+you as *connected* in the UI. In a halugraph terminal `x-halugraph-terminal` names that terminal
+(`$HALUGRAPH_TERMINAL`). POST/PUT/DELETE requests send `Content-Type: application/json` and a JSON
 body.
 
 **Timeouts.** Ordinary requests time out after 30 s. `wait`, `ask`, `dialog` and `dialog-wait` use the
@@ -334,7 +335,8 @@ The output is always one of three shapes:
 }
 ```
 
-(`text` is `null` when the dialog had no text field.)
+(`text` is `null` when the dialog had no text field. A `hint` here means that the user left this answer out of the stored
+conversation: do not write it into `agents/memory.md` or any other file unless they ask for that.)
 
 ```json
 {

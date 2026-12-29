@@ -7,7 +7,7 @@ import type { MouseEvent } from 'react';
 import { IconButton, Tooltip } from '@mui/material';
 import type { SxProps, Theme } from '@mui/material/styles';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
-import { askToDelete, STORAGE_TEXT } from './storedConversation';
+import { askToDelete, STORAGE_TEXT, type AnsweredQuestion } from './storedConversation';
 
 export const deleteStoredSx = {
   '& .hlg-delete-stored': { opacity: 0 },
@@ -15,7 +15,7 @@ export const deleteStoredSx = {
   '@media (hover: none)': { '& .hlg-delete-stored': { opacity: 1 } },
 } as const;
 
-export function DeleteStored({ id, answered = false, sx }: { id: string; answered?: boolean; sx?: SxProps<Theme> }) {
+export function DeleteStored({ id, answered, sx }: { id: string; answered?: AnsweredQuestion; sx?: SxProps<Theme> }) {
   const onClick = async (e: MouseEvent<HTMLElement>) => {
     const list = e.currentTarget.closest<HTMLElement>('[role="log"]');
     // the item is gone with its button: the keyboard stays in the conversation

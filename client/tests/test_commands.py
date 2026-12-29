@@ -112,6 +112,17 @@ class AskTest(CommandTestCase):
         self.assertEqual(out['text'], 'blue')
         self.assertEqual(out['dialogId'], 'd1')
 
+    def test_ask_passes_the_hint_of_an_answer_on(self):
+        # (tracked prompts, spec §6.7) the user left the answer out of the stored conversation: the agent must read so
+        answered = dialog('answered', {'action': 'Submit', 'text': 'x', 'answeredAt': 'x'})
+        self.server.script('POST', '/api/dialogs', Reply(body=dict(answered, hint='do not write it down')))
+        out, _ = self.call('ask', 'Q')
+        self.assertEqual(out, {'status': 'answered', 'action': 'Submit', 'text': 'x', 'dialogId': 'd1',
+                               'hint': 'do not write it down'})
+        for hint in (None, '', 5):
+            self.server.script('POST', '/api/dialogs', Reply(body=dict(answered, hint=hint)))
+            self.assertNotIn('hint', self.call('ask', 'Q')[0])
+
     def test_ask_with_choices_uses_buttons_without_input(self):
         self.server.script('POST', '/api/dialogs', Reply(body=dialog('answered', {'action': 'Red', 'answeredAt': 'x'})))
         out, req = self.call('ask', 'Pick one', '--choice', 'Red', '--choice', 'Green', '--title', 'Colour')

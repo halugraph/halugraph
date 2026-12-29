@@ -74,7 +74,7 @@ describe('the lines of the dialog', () => {
     expect(ZIP_TEXT.command).toBe('Download project as .zip…');
     expect(zipDownloadingText('my-synth-20261002-1200.zip')).toBe('Downloading my-synth-20261002-1200.zip — your browser saves it.');
     expect(ZIP_TEXT.intro).toBe("The .zip holds your project's files except what git ignores (node_modules, builds, runtime files).");
-    expect(ZIP_TEXT.conversation).toBe('If the conversation with the agent is stored in the project, the .zip holds it too.');
+    expect(ZIP_TEXT.conversation).toBe('If the conversation with the agent is stored in the project, the .zip holds it too, except files git ignores. The history can also hold messages you deleted.');
     expect(ZIP_TEXT.historyHelp).toContain('without hooks and with only its remotes and branch settings (passwords and tokens in remote addresses are removed)');
     expect(ZIP_TEXT.windowsUnpack).toBe('To unpack it on Windows, extract it into a short folder such as C:\\p — Windows refuses paths over 260 characters.');
     // no blanket "Unblock" advice anywhere (spec §13.15 Unpacking on Windows)

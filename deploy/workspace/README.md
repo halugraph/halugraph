@@ -115,6 +115,8 @@ npm run dev:cloud -- --og-dir /tmp/og                             # the landing 
   the process tree (POSIX: its process group; Windows: `taskkill /T` only while it still runs, since a dead server's
   pid may be reused) — with its Chromium, and removes its temp world, also on a failure, its `--timeout-ms` (180 s)
   and Ctrl-C. Exit 0 written, 1 failed (`og-shot: <reason>`, no picture), 2 usage.
+- The Agent panel's conversation is an example (`SCENE_TALK` in the script), put into the page only: no agent runs, and the
+  project gets no message. When the example graph changes, check that the words still fit it.
 - The pixels differ between runs and machines (the commit in the status bar, the History date, the fonts installed):
   tests check the structure, never the bytes.
 

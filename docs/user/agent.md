@@ -310,8 +310,8 @@ counts for this copy of the project on this computer. It is not in the project's
 so does the cloud. The agent cannot choose for you.
 
 **Anyone who gets the repository can read the stored conversation.** So do not store passwords, keys or private things.
-**Push** in halugraph asks once per destination before it sends a conversation; a `git push` in a terminal does not ask. A
-published app never contains it.
+**Push** in halugraph asks once per destination before it sends a conversation, also when you deleted the messages and only
+earlier commits of the branch hold them; a `git push` in a terminal does not ask. A published app never contains it.
 
 | what | stored? |
 |---|---|
@@ -320,25 +320,28 @@ published app never contains it.
 | the agent's questions and longer answers (dialogs), and your answers | yes |
 | the result of background work that is not a compile | yes |
 | drafts, status lines, log lines and compile updates | no |
-| the result of a compile | in its own `compile.json`, as always. When the agent requested it, that file also has the first line of your message — not if you chose **Don't store** |
+| the result of a compile | in its own `compile.json`, as always. When the agent requested it, that file also has the first line of your message — not if you had chosen **Don't store** when you sent it, and once you store, not for messages from before that. (A compile requested before you chose keeps its line) |
 
 **Leaving something out.** Choose *Leave out the next message* before you send it, or tick **Don't store my answer** in a
 question. The agent's reply to it is not stored either. But the agent still reads it. It is told not to write it down
-anywhere, and it may still mention it later. What the agent must not know, do not send.
+anywhere, and it may still mention it later. (An agent on the command-line tool of an older project is not told this about
+an answer.) What the agent must not know, do not send. After a restart a question whose answer you left out says *No stored
+answer*.
 
 **Deleting.** Point at a stored message in the timeline and choose *Delete from the project…*, or delete all of them from
-the menu above the message box. Save afterwards to commit that. **Earlier commits still contain the text**, and so does
+the menu above the message box. Save afterwards to commit that. halugraph then says whether a commit in this copy of the
+project still holds the text, as far as git knows. **Earlier commits still contain the text**, and so does
 every copy that was pushed, shared or downloaded: halugraph never rewrites history. If it was a password or a key, change
 it. To remove text from the history itself you need another tool, such as `git filter-repo`, and everyone needs a fresh
 copy afterwards.
 
 **Only on this computer.** Add the line `agents/conversation/` to the project's `.gitignore` before the first save that
-would commit the files. They then stay out of git, and the panel still shows them after a restart.
+would commit the files. They then stay out of git, a push and the `.zip`, and the panel still shows them after a restart.
 
 **Making a public template or example?** Delete the stored conversation before you share it, or start from a fresh copy.
 
 The newest 200 messages (at most 1 MB) come back in the panel; older ones are in the files. Storing stops at 32
-MB. When the files cannot be written, for example because the disk is full, the line above the message box says so; your
+MB, until you delete stored messages from the menu. When the files cannot be written, for example because the disk is full, the line above the message box says so; your
 messages still reach the agent.
 
 ## Custom ports

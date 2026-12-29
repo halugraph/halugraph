@@ -439,8 +439,8 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       async run(args) {
         const name = optString(typeof args.name === 'string' ? args.name.trim() : undefined) ?? agentNameFor(session.clientInfo());
         const hello = ops.hello(name, 'mcp', consumer);
-        session.greeted();
-        return { ...hello };
+        session.greeted(); // before the answer: the call may wait a moment for the stored conversation
+        return { ...(await hello) };
       },
     }),
     tool({

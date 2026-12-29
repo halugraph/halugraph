@@ -34,7 +34,7 @@ On Windows, type `powershell` or `cmd` inside Git Bash to use those shells inste
 WSL's Linux `bash` for a terminal.
 
 Every terminal starts in the project folder and knows where halugraph is: `HALUGRAPH_URL` holds its
-address and `HALUGRAPH_ROOT` the project folder. So `tools/cmd/halugraph-client ping` works there at
+address and `HALUGRAPH_ROOT` the project folder (`HALUGRAPH_TERMINAL` names the terminal itself). So `tools/cmd/halugraph-client ping` works there at
 once.
 
 ### Keys

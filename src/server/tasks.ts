@@ -41,6 +41,8 @@ export interface TaskRecord {
   ended?: number;
   /** *(tracked prompts)* It follows from something the user left out of the stored conversation. */
   leftOut?: boolean;
+  /** … which its agent read in this halugraph terminal. */
+  leftOutIn?: string;
   /** *(tracked prompts)* The user deleted its stored result. */
   forgotten?: boolean;
 }
@@ -138,18 +140,19 @@ export class TaskBoard {
   }
 
   /** *(tracked prompts)* Leave open tasks out of the stored conversation: this one, or every one of a turn. */
-  leaveOut(which: { id: string } | { turnId: string }): void {
+  leaveOut(which: { id: string; terminal?: string } | { turnId: string }): void {
     for (const record of this.records.values()) {
       const match = 'id' in which ? record.task.id === which.id : record.turnId === which.turnId;
       if (!match || !isOpenTask(record.task)) continue;
       record.leftOut = true;
+      if ('id' in which && which.terminal !== undefined) record.leftOutIn = which.terminal;
       if (record.task.compileId === undefined) record.task.stored = false; // a compile task is never stored
     }
   }
 
-  /** *(tracked prompts)* Is a left-out task open? */
-  hasOpenLeftOut(): boolean {
-    return [...this.records.values()].some((r) => r.leftOut === true && isOpenTask(r.task));
+  /** *(tracked prompts)* Is a left-out task open? One whose agent's terminal is `gone` does not count. */
+  hasOpenLeftOut(gone: (terminal: string) => boolean): boolean {
+    return [...this.records.values()].some((r) => r.leftOut === true && isOpenTask(r.task) && !(r.leftOutIn !== undefined && gone(r.leftOutIn)));
   }
 
   /** The open task that builds a compile (there is at most one), or undefined (a copy). */

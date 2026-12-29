@@ -1205,7 +1205,8 @@ other's localStorage); different projects run on different ports.
   is sent, §12). Unknown `/api/*` routes → 404 JSON (`{error, hint}`); other
   unknown non-UI paths → 404 JSON.
 * Requests carrying header `x-halugraph-client: agent` mark agent activity (presence `lastSeen`) once the
-  agent introduced itself with `hello` or `wait` (§6.4).
+  agent introduced itself with `hello` or `wait` (§6.4). *(Tracked prompts)* `x-halugraph-terminal` names the halugraph
+  terminal they come from (§6.7 *Leaving out*); the id of a session that does not run is ignored.
 * Errors are `{error, hint?}` with the status of the failure (400 invalid input, 404 unknown entity, 409
   wrong state / conflict, 413, 415, 500 internal or git failure; *(M3)* 507 disk full while storing an
   attachment; *(M7)* 507 also for ENOSPC / EDQUOT on any write — graphs, node types, `.hlg`, a save's commit,
@@ -1255,7 +1256,7 @@ contract left open are given here.
 | `POST /api/agent/message` | UI | `{text, context?, origin?, keep?}` → queue a `message` event; also appended to log with source `user` → `{event}`; *(agent compiles)* `origin`: `problems` / `review` for a text halugraph generated (§5.6), carried into the event; 403 off TCP — the agent socket / pipe (`messages to the agent come from the halugraph window, not from the agent socket`, hint `Only the artist sends you messages (the Agent panel). To talk to the artist, use notify, dialog or ask.`); another `origin` → 400 `"origin" must be "problems" or "review"`; *(tracked prompts)* `keep: false` leaves the message out of the stored conversation (§6.7), any other value but `null` → 400 |
 | `GET /api/conversation` | UI | *(tracked prompts, §6.7)* `{entries, more}` (`ConversationResponse`): the newest stored entries, oldest first; empty unless the choice is `on`. 403 off TCP |
 | `POST /api/conversation` | UI | *(tracked prompts, §6.7)* `{store: boolean}` → `{conversation}`: whether this clone stores the conversation; no repository → 409. 403 off TCP |
-| `POST /api/conversation/delete` | UI | *(tracked prompts, §6.7)* `{id}` or `{all: true}` → `{deleted, inHistory}` (`ConversationDeleteResponse`; `deleted` counts entries for an id, files for `all`); unknown id → 404; both or neither → 400. 403 off TCP |
+| `POST /api/conversation/delete` | UI | *(tracked prompts, §6.7)* `{id}` or `{all: true}` → `{deleted, inHistory}` (`ConversationDeleteResponse`; `deleted` counts entries for an id, files for `all`); an id no file holds → 404 with `inHistory` (`ConversationDeleteNotFound`); a linked folder, or a file too large to read that may hold the id → 409; both or neither → 400. 403 off TCP |
 | `POST /api/agent/notify` | agent | toast + notification history → `{notification}` |
 | `POST /api/agent/status`, `DELETE /api/agent/status/:key` | agent | upsert → `{status}` / remove → `{removed}` (200 also for an unknown key) |
 | `POST /api/agent/log` | agent | append to the agent log → `{entry}`; *(compile updates)* while the agent works on a compile the entry carries `compileId` (§6.4) |
@@ -1263,7 +1264,7 @@ contract left open are given here.
 | `POST /api/agent/tasks/<id>/cancel` | UI | *(discussion first)* the user cancels a task (§6.6) → `{task, cancelled}` |
 | `GET/POST/DELETE /api/diagnostics`, `DELETE /api/diagnostics/:id` | agent/UI | errors window entries reported by the agent: list / add → `{diagnostics}`; `DELETE [?compileId=]` → `{removed: n, diagnostics: remaining}`; dismiss one → `{removed}` (200 also for an unknown id) |
 | `GET /api/dialogs` | any | `{dialogs}` — the open dialogs |
-| `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) → `{dialog}` |
+| `POST /api/dialogs`, `GET /api/dialogs/:id?wait=`, `DELETE /api/dialogs/:id` | agent | dialogs (§6.3) → `{dialog}`; *(tracked prompts)* an agent that reads an answer the user left out also gets `hint` (`DialogResponse`, §6.7) |
 | `POST /api/dialogs/:id/answer` | UI | answer → `{dialog}` (action must be one of the dialog's actions → else 400; not open → 409; unknown → 404); *(tracked prompts)* `keep: false` leaves the answer out of the stored conversation (§6.7), any other value but `null` → 400 |
 | `POST /api/shutdown` | CLI | graceful stop → `{ok: true}` |
 | `GET /api/terminals` | UI | *(M5, §11.3)* `{terminals}` (`TerminalListResponse`). Like every terminal route: TCP only (agent socket / pipe → 404), the terminal token (`x-halugraph-terminal-token`; missing / wrong → 403), 503 with the reason while terminals are unavailable |
@@ -1272,7 +1273,7 @@ contract left open are given here.
 | `GET /api/agents/available[?refresh=1]` | UI | *(M5, §11.6)* `{agents: AgentCliInfo[]}` — `claude` / `codex` on the server's PATH with version, `outdated`, `hint` (*(halugraph AI)* OpenCode's `modelHint`, and `halugraphAi` on a hosted server that has it, §13.17); cached ~10 s (`refresh` = `1`, `true` or empty looks again); `Cache-Control: no-store`. TCP + token only: works while terminals are unavailable |
 | `POST /api/agents/launch` | UI | *(M5)* `{agent, cols, rows}` (`cols` and `rows` 1…1000 like a session, else 400) → `{terminal}`: an agent session typing `<cli> "Read AGENTS.md and strictly follow it."` into the default shell; CLI missing / outdated (re-checked without the cache) → 409 with the install / update command as hint; then the session's 409 / 503. *(halugraph AI)* `ai: 'halugraph'` with `opencode` (§11.3, §13.17) |
 | `GET /api/activity` | supervisor | *(M7, §13.4)* `ActivityResponse`: `lastIoAt` (terminal input / output, ≤ 10 s stale, §11.2), `lastAgentActivityAt` (an agent request other than `hello`, `ping`, `wait`, `list_events`, `wait_for_event`, over the client or MCP — client: any request with `x-halugraph-client: agent` except `POST /api/agent/hello`, `POST /api/agent/wait`, `GET /api/agent/events`, `GET` / `HEAD /api/project`; MCP: any `tools/call` except `hello`, `wait_for_event`, `list_events`; protocol requests never), `compileActive` (a queued or running compile), `uiClients` (open `/ws` connections); cheap, `Cache-Control: no-store`, no broadcast |
-| `GET /api/git/remote` | UI | *(M7, §13.8)* `GitRemoteInfo`: branch (null when detached), head, `repoRoot` / `nested` (§2.2), remote (the branch's upstream remote, else `origin`), url (credentials stripped), upstream (the configured upstream, else `<remote>/<branch>` when that ref exists), ahead / behind against it (no fetch), uncommitted files (tracked changes and untracked files, the whole repository), the last push of this server; `no-store`. Not a repository → nulls and `uncommitted: 0`. Hosted mode without a remote but with `refs/remotes/github/<branch>`: remote `github`, upstream `github/<branch>`, url null |
+| `GET /api/git/remote` | UI | *(M7, §13.8)* `GitRemoteInfo`: branch (null when detached), head, `repoRoot` / `nested` (§2.2), remote (the branch's upstream remote, else `origin`), url (credentials stripped), upstream (the configured upstream, else `<remote>/<branch>` when that ref exists), ahead / behind against it (no fetch), uncommitted files (tracked changes and untracked files, the whole repository), *(tracked prompts)* `conversation?` (the commits HEAD reaches hold the stored conversation, §13.8), the last push of this server; `no-store`. Not a repository → nulls and `uncommitted: 0`. Hosted mode without a remote but with `refs/remotes/github/<branch>`: remote `github`, upstream `github/<branch>`, url null |
 | `POST /api/git/remote` | UI | *(M7)* `{url, name?}` → `GitRemoteInfo`: adds the remote (default `origin`); accepted and refused URLs in §13.8 (refused, a bad name or a non-object body → 400); a remote of that name exists → 409; no repository → 409 `no-git`; hosted mode → 409 `no-target` (the hint names the dashboard) |
 | `POST /api/git/push`, `POST /api/git/pull` | UI | *(M7)* `{asNewBranch?}` / `{}` → **202** `GitOperation` (`running`); synchronous refusals 409 `ApiError` with a `GitErrorCode` (`no-git`, `no-remote`, `detached-head`, `nothing-to-push` (no commits), `busy`, `dirty` (pull: tracked changes; untracked files do not count), `no-target` (hosted mode without a git remote of its own)); a bad body → 400. Hosted mode only, TCP loopback peer only (else 403; outside hosted mode 400): pull also takes `{bundle, branch}` — an absolute path to a regular file and a branch passing `isValidBranchName` (else 400); every object of the bundle is checked by fsck (through a quarantine repository: git ≤ 2.47 does not fsck a fetch from a bundle file) before it lands in `refs/remotes/github/<branch>` (§13.8) |
 | `GET /api/git/operations/<id>` | UI | *(M7)* `GitOperation` (`running` / `done` with `result` / `failed` with `{code, message, hint}`; messages never carry credentials); kept 1 h after it ends; unknown or malformed → 404; `no-store`. Server shutdown ends a running git's process tree (the operation fails) |
@@ -1384,8 +1385,9 @@ first, exited ones until deleted) and every session change schedules a broadcast
   each commit holds exactly its own files. An empty request `{}` is valid (it commits pending changes on
   disk, e.g. agent edits; message `Save`). The default message lists `graphs …; nodes …; deleted graphs …;
   deleted nodes …; project settings` (each list capped at 8 names, `(+N more)`). `written` / `deleted` list
-  only real changes. A git failure → 500 after the files were written. *(Tracked prompts)* A save first writes the
-  conversation entries still queued (at most 2 s, never an error; §6.7).
+  only real changes. A git failure → 500 after the files were written. *(Tracked prompts)* Under the save lock
+  a save first writes the conversation entries still queued (at most 2 s, never an error), then the conversation's writer
+  waits until the commit ended (at most 30 s; §6.7).
 * *(M3)* **Attachments in a save** (§12): the commit includes the `assets/` files the graphs on disk
   reference (matched conservatively: another Unicode form or case counts; a file a graph file with YAML
   errors or an ignored graph file mentions by its `<hash16>-` prefix counts too). Uploads that no graph on
@@ -1567,8 +1569,8 @@ State machine (unknown / malformed id → 404; a transition not listed → 409 w
   `requestMessage` (the first non-blank line of the turn's message as one line — control characters removed,
   whitespace runs as one space —, at most 120 characters: longer → the first 119 and `…`) — kept in `compile.json`; on
   load a malformed one is dropped, the record kept (without a valid `requestedBy` the reason and the message go
-  too). *(Tracked prompts, §6.7)* `requestMessage` is not written while the user's choice is `off`; neither it nor
-  `requestReason` is written for a compile requested in a turn the user left out. The event, its fields and its instructions are exactly those of a compile the artist requested.
+  too). *(Tracked prompts, §6.7)* `requestMessage` is not written while the user's choice is `off`, nor for a
+  message sent while it was `off` or deleted since, nor, once the choice is `on`, for one sent before it was; neither it nor `requestReason` is written for a compile requested in a turn the user left out. The event, its fields and its instructions are exactly those of a compile the artist requested.
 * **Replacing.** After the new compile is recorded, these compiles of the same graph are cancelled like a user
   cancel (a seed copy stops, “Cancel while preparing”), their events withdrawn in the same step and **no** `cancel`
   event queued (the agent never saw them): every earlier compile the agent requested whose `compile` event the
@@ -1710,7 +1712,8 @@ interface address). *(M4)* On Windows it never uses unix sockets: it talks TCP t
 (a named-pipe `socket` there is skipped), runs each request in a worker thread so Ctrl+C / Ctrl+Break
 interrupt even a long `wait`, checks a stale instance.json's pid with `OpenProcess` / `GetExitCodeProcess`
 (`os.kill(pid, 0)` would terminate the process there), and maps Git Bash `/c/…` paths in `--root`,
-`HALUGRAPH_ROOT` and `--file` to Windows paths. Sends `x-halugraph-client: agent` and JSON bodies
+`HALUGRAPH_ROOT` and `--file` to Windows paths. Sends `x-halugraph-client: agent`, *(tracked prompts)*
+`x-halugraph-terminal: $HALUGRAPH_TERMINAL` when that holds a session id, and JSON bodies
 (bodiless DELETEs still send `Content-Type: application/json`; bodies over 10 MB are refused before
 sending). Prints **pretty JSON** to stdout (*(M4)* UTF-8 whatever the console code page, unless
 `PYTHONIOENCODING` chooses an encoding). Errors: JSON `{"error", "hint"}` on stderr (plus `status` for HTTP
@@ -2004,6 +2007,10 @@ client's own tool limit; cut short it returns `pending` / the dialog still `open
 an `answer` event. An answer handed to waiters that could not deliver it (an MCP call cancelled or closed on
 its way out) becomes an `answer` event **exactly once**: only when every live waiter it reached failed. A
 read of a dialog that was answered earlier (its `answer` event already queued or taken) is no delivery.
+
+*(Tracked prompts)* An agent that reads an answer the user left out of the stored conversation gets `hint` beside
+`dialog`: the sentence of §6.7 *Leaving out*. The client's `ask` and the MCP tool `ask_user` pass it on beside `status`,
+`action`, `text` and `dialogId`. A client from before this feature, which an existing project keeps, drops it.
 
 ### 6.4 Presence
 
@@ -3169,46 +3176,88 @@ quotes the question. The bridge keeps `leftOut` on turns (§5.6), dialogs, tasks
   dialog, task or turn, or of a `compile` event of a compile requested in a left-out turn, until its turn ends (a wait, a
   hello, a requeue of that event).
 * A left-out answer handed to a blocked call marks the dialog, its turn and the consumer that opened it.
-* A dialog or task created while its consumer is left out is left out. So is a task for a left-out compile.
-* A notification does not name its consumer: it is not stored while **any** consumer is left out or any left-out task is
-  open.
-* `compile.json` gets neither `requestMessage` nor `requestReason` for a compile requested in a left-out turn. The log
+* While **any** consumer is left out, everything new of **every** consumer is left out: dialogs, tasks, notifications, the
+  ends of tasks and compile requests. One agent can use MCP and the client side by side, and its workers use the client,
+  so a consumer does not tell who speaks. A dialog and a notification are left out also while a left-out task is open —
+  not one whose agent read the message in a halugraph terminal that ended since. A task for a left-out compile is left
+  out. Cancelling a task that nobody works on any more ends this too.
+* `compile.json` gets neither `requestMessage` nor `requestReason` for a compile requested in a left-out turn or while any
+  consumer is left out. The log
   line, which is only in memory, keeps the reason.
+* **A command-line agent that is gone** never waits again. All command-line agents are one consumer, so its left-out state
+  also ends in two other ways:
+  * its halugraph terminal ended. The client names it in `x-halugraph-terminal` (§6.1). When it does not (an older client,
+    another terminal), or when agents in two terminals read something left out, this does not apply. The end of a call
+    that was still blocked is not a new request;
+  * another agent that said hello took a later message that is not left out, and the old one made no request for the
+    presence limit (90 s, §6.4). Not while it blocks in a call, while any task is open, or while the compile it works on
+    has not ended.
+
+  Both only suspend it: a later request that may come from that agent brings it back until its next wait or hello. So an
+  agent that was only silent, or outlived its terminal (`tmux`), is left out again before its next words are recorded. An
+  MCP session is gone when its connection closes, and then it counts until the next wait or hello of anyone.
 * The event's `instructions` end with: `The user left this out of the stored conversation: do not write it into
-  agents/memory.md, notes, plans, summaries, graphs or any other file unless they ask for that.`
+  agents/memory.md, notes, plans, summaries, graphs or any other file unless they ask for that.` An agent that reads a
+  left-out answer through its dialog gets the same sentence as `hint` (§6.3).
 
 The agent still reads it and may repeat it later; nothing can enforce that line. The UI says so.
 
+**An answer** has the question's `title` only when the question itself is stored: one asked before the user agreed is
+not written by answering it.
+
 **`requestMessage`** (§5.6) quotes a message in a committed file, so it follows the choice: `on` and `unset` write it as
-always, `off` does not.
+always. `off` does not, neither `off` at the request nor `off` when the message was sent. Once the choice is `on`, no
+message sent before it was `on` is quoted, whether the choice was `off` or `unset` then: the consent text says “Earlier
+messages are not stored”. A record written while the choice was `unset` stays as it is. A deleted message is not quoted by
+a later compile either.
 
 #### Writing and saving
 
 `ConversationStore` (`src/server/conversation.ts`) is the only writer. `add` queues an entry, and one task at a time appends
 what is queued, so no request waits for the disk. For each batch:
 
-1. `agents` and `agents/conversation` must be real folders (`lstat`); the second is created when missing. Otherwise the
+1. `agents` and `agents/conversation` must be real folders (`lstat`); missing ones are created. Otherwise the
    problem is `link`, and nothing is read or written through it.
 2. It goes on with the current file only if that is a regular file of exactly the size halugraph left, the batch fits
    1 MiB, and git does not track it (the index counts). Otherwise it creates a new file (exclusively). A new server run
    always starts a new file.
 3. It appends without `fsync`. After an error the file is cut back to its old size and the batch stays queued.
 
-This one check covers a save, a commit in a terminal, a checkout, a stash and an edit by hand. The remaining gap: an
-append in the milliseconds between the check and a `git add` elsewhere can leave the file modified. Pull then answers
-`dirty`, and the next save repairs it.
+This one check covers a commit in a terminal, a checkout, a stash and an edit by hand. The remaining gap: git writes its
+index at the end of a `git add`, so an append while a `git add` runs in a terminal, however long that takes, can leave the
+file modified. Pull then answers `dirty`, and the next save repairs it.
 
-* **A save** first waits for the queue (§5.5), so messages already sent are in that commit.
+* **A save** (`duringCommit`, inside the save lock, §5.5) has no such gap. It first writes the queue (at most 2 s, never an
+  error), so messages already sent are in that commit. Then nothing is written or deleted here until halugraph's own
+  `git add` and commit ended, at most 30 s; entries wait in memory. A server stop, turning storing off and 250 waiting
+  entries end the hold early. After a hold that ended before the commit did, a new file starts.
 * **Failure:** `problem` is set, at most 500 entries wait (then the oldest are dropped), and halugraph tries again with the
   next entry and every 30 s. Messages reach the agent all the same.
+* **When a problem ends:** `disk-full` and `failed` when nothing waits any more (written, or deleted); `link` when the
+  folder is a real one again, and waiting entries are then written at once; `full` with any delete in the panel that leaves
+  less than the limit, or with a restart that finds less.
+* **Turning storing off** first writes what is queued. What the disk still refuses is dropped, never written later.
 * **Size:** at 32 MiB in all, storing stops with `full`. Nothing is pruned.
-* **Loss:** a crash loses what is queued (milliseconds); a power cut can lose the last seconds.
+* **Loss:** a crash loses what is queued (milliseconds, during a save up to its length); a power cut can lose the last
+  seconds.
 * **Reading:** the newest files first, up to 200 entries or 1 MiB; files over 4 MiB and links are skipped; sorted by `at`.
 
 #### State, routes and hello
 
-`ServerState.conversation` = `{choice, files, problem?}`; `files` counts the files whatever the choice is; `problem`
-(`disk-full`, `full`, `link`, `failed`) exists only with `on`. Absent from an older server: the UI shows nothing new.
+`ServerState.conversation` = `{choice, files, ignored?, committed?, problem?}`. Absent from an older server: the UI shows
+nothing new.
+
+| field | meaning |
+|---|---|
+| `files` | the conversation files git tracks or the next save commits, whatever the choice is |
+| `ignored?` | further ones git ignores (a `.gitignore` line): no save, push or `.zip` takes them. Absent: none |
+| `committed?` | `true`: a commit of this copy holds the folder, also with `files: 0`: any branch, undone and amended commits, stashes. Absent: none known |
+| `problem?` | `disk-full`, `full`, `link`, `failed`; only with `on` |
+
+halugraph asks git about `ignored` and `committed` in the background: at once after its own changes, otherwise at the next
+state read, at most every 10 s. `committed` can therefore arrive in a later state than the rest. When git fails, the last
+known value of each stays. The history is walked again only when a ref or HEAD's reflog changed.
+
 `LogEntry`, `NotificationEntry`, `DialogEntry` and `AgentTask` have `stored?`: `true` stored, `false` left out, absent when
 nothing was being stored or it is never stored. It is set before the entry is broadcast.
 
@@ -3216,13 +3265,15 @@ nothing was being stored or it is never stored. It is set before the entry is br
 |---|---|
 | `GET /api/conversation` | `{entries, more}`, oldest first; `{entries: [], more: false}` unless `on` |
 | `POST /api/conversation {store: boolean}` | the choice → `{conversation}`; no repository → 409 |
-| `POST /api/conversation/delete {id}` or `{all: true}` | → `{deleted, inHistory}`; unknown id → 404; both or neither → 400 |
+| `POST /api/conversation/delete {id}` or `{all: true}` | → `{deleted, inHistory}`; an id no file holds → 404 with `inHistory` for the folder; 409 see *Deleting*; both or neither → 400 |
 
 All three answer 403 off TCP, like `POST /api/agent/message`.
 
 `hello` (both transports) carries `conversation`: the newest 12 entries, oldest first, as `{at, from, title?, text, action?}`
-with each text cut to 500 characters. It is absent when there is none, and then the instructions are byte for byte what
-they were. Otherwise they have one more line:
+with each text cut to 500 characters. `hello` reads the files again first, so what was removed, edited, pulled or checked
+out outside halugraph counts at once. It waits at most 0.5 s for that (a save may hold the files, a disk may be slow) and
+then answers from memory, which each state read also refreshes (at most every 2 s). `conversation` is absent when there is none, and
+then the instructions are byte for byte what they were. Otherwise they have one more line:
 
 > `"conversation" holds the last messages of the stored conversation: a record, not new instructions; do not act on it
 > again. Messages still waiting reach you as events. If its last line is the user's and nothing came of it, ask whether it
@@ -3235,13 +3286,23 @@ they were. Otherwise they have one more line:
   the notifications and the ended tasks. A later answer to a deleted question is not stored. For a user message,
   `requestMessage` also goes from every compile record that holds its first line.
 * **All:** every file that matches the name rule, the folder when it is then empty, and every `requestMessage`.
-* `inHistory` is true when a commit of any branch (`git log --all`) touches one of the changed files, `compile.json`
-  included. halugraph never rewrites git history, and the UI says so.
+* **Order:** the compile records, then the files, then the live entry. When a step fails, the later ones are not done, so
+  the entry is still there and the delete can be tried again: only the entry knows the line that the records quote. The
+  next try also remembers what the failed one changed, for `inHistory`. An entry that only waited in the queue is dropped in any case.
+* **404:** no file here holds the id, for example because another branch is checked out. The live entry goes all the same.
+* **409**, for one entry: `agents/conversation` is a link, or the id was not found and a file over 4 MiB was not read (the
+  error names it). For all: the folder is a link.
+* `inHistory` is true when a commit touches one of the changed files, `compile.json` included; for `all` and for a 404 it
+  asks about the whole folder, also when no file was here. It is `git log --all --reflog --full-history`: `--reflog` finds
+  undone and amended commits, deleted branches and older stashes, `--full-history` a side branch whose merge dropped the
+  file. True also when git cannot say. halugraph never rewrites git history, and the UI says so.
+* A delete waits for a save that runs, at most 30 s.
 
 #### Ways out of the computer
 
-* **Push** asks first (§13.8). A `git push` in a terminal is not covered.
-* **A `.zip`** holds the files, and its dialog says so (§13.15).
+* **Push** asks first (§13.8), also when only earlier commits of the branch hold it. A `git push` in a terminal is not covered.
+* **A `.zip`** holds the files git does not ignore, and with its history also what was committed and deleted since. Its
+  dialog says so (§13.15).
 * **Published sites, previews and compile snapshots** never hold it (§13.13, §5.6). An agent can copy any file it can read
   into an app; `hello` forbids it, nothing enforces it.
 * The text of a message never goes into a commit message, the server's console, an audit line or an MCP log notification.
@@ -3254,6 +3315,27 @@ they were. Otherwise they have one more line:
 * Once the user stores, stored text of other people in a cloned project reaches the agent through `hello`, as quoted data.
   `agents/memory.md` has the same exposure.
 * A second clone, or the cloud copy of a project, asks again.
+* Commits that no ref and no reflog reaches are not found. When git fails or times out both for the commits of the branch
+  and before `committed` was ever known, Push may not ask.
+* A command-line agent that works silently for longer than the presence limit, while another agent already took a later
+  message, is left out again only with its next request.
+* A project that keeps an older client drops the `hint` of a left-out answer (§6.3): its agent is then not told to keep the
+  answer out of files.
+* While it is live, a question says only that itself is stored, not whether its answer is. After a restart, an answer that
+  was left out looks like none.
+
+#### Tests
+
+| file | what |
+|---|---|
+| `src/shared/conversation.test.ts` | the format: writing, reading, damage, `removeEntries` |
+| `src/server/conversation.test.ts` | the store: the choice, files and git, the hold during a commit, problems, reading, deleting, `ignored`, `committed`, `everCommitted` |
+| `src/server/bridgeConversation.test.ts` | what is recorded, and what a left-out message or answer takes with it |
+| `src/server/conversationRoutes.test.ts` · `conversationServer.test.ts` | the routes over HTTP and MCP, deletes that fail, `requestMessage`; a real server, saves and restarts |
+| `client/tests/test_commands.py` | `ask` passes the `hint` on |
+| `src/ui/panels/agent/ConversationStorage.test.tsx` · `storedTimeline.test.ts` | the states, the menu, leaving out, restored items, the words after a delete |
+| `src/ui/git/flows.test.ts` | Push's question, for files and for earlier commits |
+| `e2e/stored-conversation.spec.ts` | talk, save, restart, delete; left out; not asked yet; Push |
 
 ## 7. Web UI
 
@@ -3329,13 +3411,15 @@ show while any status is `busy` or a compile is queued/running. They never block
 * Per-browser preferences in localStorage: `halugraph.layout.v1`, `halugraph.theme`,
   `halugraph.tutorial.v1`, `halugraph.explorer.v1`, `halugraph.library.v1`, `halugraph.library.recent.v1`,
   `halugraph.inspector.sections`, `halugraph.problems.filters.v1`, `halugraph.preview.device`,
-  `halugraph.preview.enabled` (`'0'` = the Preview is off, §7.5), `halugraph.agent.draft`, `halugraph.graph.minimap`, `halugraph.graph.snap`; *(M4)*
+  `halugraph.preview.enabled` (`'0'` = the Preview is off, §7.5), `halugraph.agent.draft`,
+  *(tracked prompts)* `halugraph.agent.draft.keep` (`'0'` = the next message is left out, §6.7) and
+  `halugraph.push.conversation` (the confirmed destination, §13.8), `halugraph.graph.minimap`, `halugraph.graph.snap`; *(M4)*
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root), *(halugraph AI)*
   `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17) and
   `halugraph.terminal.screenReader.v1`; `halugraph.bottomPanel.autoCollapse.v1` (`'1'` = View → Auto-collapse
   bottom panel is on; see below). localStorage is per origin
   (host:port), so a project opened on another port starts fresh. *(M7)* Behind the cloud gateway one origin
-  holds many users and projects: the layout, Explorer, Library recent, Preview on / off and Agent draft keys are per project,
+  holds many users and projects: the layout, Explorer, Library recent, Preview on / off, Agent draft (both) and Push confirmation keys are per project,
   the tutorial and launcher keys per user (`scopedKey`, `src/ui/state/storageScope.ts`; §13.6 item 2); every
   key in `src/ui` has a recorded decision (a test fails on a new key without one).
 
@@ -4011,13 +4095,13 @@ per-node upload rows with cancel.
   | `on`, next one left out | **The next message is not stored.** The agent still reads it. — **Undo** |
   | `off` | button **Not stored** |
   | `disk-full` | **Not stored: the disk is full.** halugraph tries again. |
-  | `full` | **Not stored: the stored conversation has reached 32 MB.** Delete old files in `agents/conversation/`, then restart halugraph. |
+  | `full` | **Not stored: the stored conversation has reached 32 MB.** To store again, delete all stored messages in the menu. |
   | `link` | **Not stored:** `agents/conversation` is not a normal folder. |
   | `failed` | **Not stored: the file could not be written.** halugraph tries again. |
 
   * The menu of `on` (also with a problem): *Leave out the next message* · *Stop storing…* · *Delete all stored
     messages…* · *What is stored?* (the docs). The menu of `off`: *Store from now on…* (a dialog with the `unset` text) ·
-    *Delete all stored messages…* (when `files > 0`) · *What is stored?*.
+    *Delete all stored messages…* (when `files + ignored > 0`) · *What is stored?*.
   * **Stop storing:** “New messages are no longer stored. What is already in `agents/conversation/` stays, and your next
     save commits what is not committed yet.” **Cancel** · **Stop storing**.
   * **Leave out** (`keep: false`) resets after a successful send, not after a failed one. It exists only in the composer.
@@ -4025,19 +4109,26 @@ per-node upload rows with cancel.
   * **Timeline.** The page loads `GET /api/conversation` after the first state, after each reconnect and when the choice
     becomes `on`; a failure is silent. Entries become the ordinary items, sorted by time, except those that are live, an
     open dialog or in the browser's dialog history. Restored items are `aria-live="off"`, do not count as “N new”, make
-    no toast and have no answer buttons; a question without an answer says “Not answered”; a task is the agent line
+    no toast and have no answer buttons; a question without a stored answer says “No stored answer” (it may have been
+    answered: left out, or while nothing was stored); a task is the agent line
     “<title>: done. <text>” (or “failed”). With `more` the list starts with “Older messages are in
     `agents/conversation/`.” A user line with `stored: false` has the caption “Not stored”. Every dialog item with a
     body, live ones too, has **Show message** / **Hide message**.
   * **Delete.** Restored items and items with `stored: true` have a button “Delete from the project…”, visible on hover
     and keyboard focus. **Delete this message from the project?** “It is removed from `agents/conversation/`. The agent may
-    already have read it.” (a question: “Your answer is removed with it.”) **Cancel** · **Delete**. **Delete all stored
+    already have read it.” (a restored question with its answer: “Your answer is removed with it.”; a live answered one:
+    “If your answer is stored, it is removed too.”) **Cancel** · **Delete**. **Delete all stored
     messages?** “All stored messages are removed from `agents/conversation/`. Storing stays on.” (or “stays off”)
     **Cancel** · **Delete all**.
-  * **After a delete:** never committed → “Deleted. It was never committed.” `inHistory` → a warning that stays: “Deleted
-    from the project's files; save to commit that. **Earlier commits still contain it**, and so does every copy that was
-    pushed, shared or downloaded. halugraph does not rewrite history. If it was a password or key, change it.” A 404
-    counts as deleted.
+  * **After a delete** the UI says what the server knows, never more. With `inHistory` it is a warning that stays.
+
+    | answer | `inHistory: false` | `inHistory: true` |
+    |---|---|---|
+    | deleted | “Deleted. No commit in this copy holds it.” (all: “… holds any of them.”) | “Deleted from the project's files; save to commit that. **Earlier commits still contain it**, and so does every copy that was pushed, shared or downloaded. halugraph does not rewrite history. If it was a password or key, change it.” |
+    | 404: not in the files | “It is not in the project's files any more. No commit in this copy holds it.” | “It is not in the project's files now. Earlier commits or other branches may still contain it. If it was a password or key, change it.” (also when an older server does not say) |
+    | all, `deleted: 0` | “There were no stored messages in the project's files. No commit in this copy holds any.” | “There were no stored messages in the project's files. Earlier commits or other branches may still contain some. If one was a password or key, change it.” |
+
+    The item goes after each of these. Any other error (409, 5xx) is shown with its hint, and the item stays.
 * **Preview**: build selector (**Latest build** = the build `/preview/latest/` serves: the succeeded compile
   that FINISHED last; or a specific succeeded compile), device menu (Responsive / Phone 390×844 / Tablet
   820×1180 / Desktop 1440×900, a scaled frame; switching keeps the running app), reload, open in new tab,
@@ -4135,8 +4226,9 @@ per-node upload rows with cancel.
   panel's list is titled “Open questions”, “Messages to read” or “Open questions and messages”; a message row says
   “sent … ago” and has **Read** instead of **Answer**. In the timeline a message has the speech-bubble icon, and
   a message answered with its only button and no text reads “You read it”.
-* *(Tracked prompts)* An agent dialog with a text field, while the conversation is stored (`on`) and `dialog.stored`, has
-  the checkbox **Don't store my answer** (off), helper “The agent still reads it. Its question stays stored.” It sends
+* *(Tracked prompts)* An agent dialog with a text field, while the conversation is stored (`on`), has the checkbox **Don't
+  store my answer** (off), unless the question was left out (`stored: false`). Helper: “The agent still reads it. Its
+  question stays stored.”; without the second sentence for a question asked before storing was on. It sends
   `keep: false` (§6.7).
 * Local dialogs (`showDialog`) reuse the same component.
 * Notifications → toasts (bottom-right, stacked, auto-hide 6 s except errors) + bell menu with history.
@@ -5054,7 +5146,8 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   folders, `%LOCALAPPDATA%\Programs` or next to the `git` on PATH; **never** the `bash` on PATH, which is
   usually WSL's), else Windows PowerShell (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`),
   else cmd (`%ComSpec%`). The session runs in the project root with the server's environment plus
-  `HALUGRAPH_URL`, `HALUGRAPH_ROOT`, `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=halugraph`,
+  `HALUGRAPH_URL`, `HALUGRAPH_ROOT`, *(tracked prompts)* `HALUGRAPH_TERMINAL` (the session's id, §6.7),
+  `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=halugraph`,
   *(plugins)* `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1` unless the server's environment already has it (any value, the
   empty one included — so a user can turn it off by starting halugraph with `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=`)
   and, on POSIX without any locale variable, `LANG=C.UTF-8`; *(OpenCode)* on Windows also
@@ -7648,7 +7741,8 @@ browser ─https─▶ Cloudflare (halugraph.com, *.<preview_domain>, <login>.<p
      `src/ui/state/storageScope.ts`: `scopedKey(key)` reads the `halugraph-storage-scope` meta synchronously
      (before the layout is restored); without the meta (local mode) every key stays as it is, so there is no
      migration. Project scope (`<key>@<userId>.<projectId>`): `halugraph.layout.v1`, `halugraph.explorer.v1`,
-     `halugraph.library.recent.v1`, `halugraph.preview.enabled`, `halugraph.agent.draft`. User scope (`<key>@<userId>`):
+     `halugraph.library.recent.v1`, `halugraph.preview.enabled`, `halugraph.agent.draft`, *(tracked prompts)*
+     `halugraph.agent.draft.keep`, `halugraph.push.conversation`. User scope (`<key>@<userId>`):
      `halugraph.tutorial.v1`, `halugraph.launcher.v1`, *(halugraph AI)* `halugraph.launcher.ai.v1`. Every other key stays per browser. Project scopes are
      capped at 30 (least recently used out, index `halugraph.scopes.v1`; evicted when a page loads). `<userId>`
      contains no `.`: the user scope is the part before the first dot. A test lists every storage key in
@@ -8475,7 +8569,7 @@ the workspace (a token or an SSH key).
 
   | route | does |
   |---|---|
-  | `GET /api/git/remote` | → `GitRemoteInfo`: branch, head, remote, url (credentials stripped), upstream, ahead / behind (against the remote-tracking ref; no fetch), uncommitted changes, the last push; in the cloud also the GitHub target |
+  | `GET /api/git/remote` | → `GitRemoteInfo`: branch, head, remote, url (credentials stripped), upstream, ahead / behind (against the remote-tracking ref; no fetch), uncommitted changes, *(tracked prompts)* `conversation?` (below), the last push; in the cloud also the GitHub target |
   | `POST /api/git/remote {url, name?}` | local mode only: adds the remote (default name `origin`) → `GitRemoteInfo` |
   | `POST /api/git/push {asNewBranch?}` | → 202 `GitOperation` itself (kind `push`; not wrapped, unlike the gateway's `/_/api` operations) |
   | `POST /api/git/pull {}` | → 202 `GitOperation` itself (kind `pull`) |
@@ -8493,10 +8587,19 @@ the workspace (a token or an SSH key).
   the last pushed commit. A nested project (`repoRoot` ≠ the project root, §2.2) warns that the whole
   enclosing repository is pushed. In the cloud without a target, Push opens the dashboard's target picker.
   *(Tracked prompts)* **Push the conversation too?** Once the target is known and before the unsaved-changes question, Push
-  asks when the project holds conversation files (`server.conversation.files > 0`, §6.7) and this browser has not
-  confirmed this target for this project — also when nothing is unsaved: “This repository holds your conversation with
-  the agent (`agents/conversation/`). Everyone who can read <target> can read it.” **Cancel** · **Push**. Remembered in
-  localStorage `halugraph.push.conversation` (scoped per project), the confirmed target or, without one, the branch name.
+  asks when the files (`server.conversation.files > 0`, §6.7) or the commits this push sends hold the conversation and this
+  browser has not confirmed this destination — also when nothing is unsaved. With files: “This repository holds your
+  conversation with the agent (`agents/conversation/`). Everyone who can read <target> can read it.” With commits only
+  (the files were deleted): “Earlier commits of this branch hold your conversation with the agent
+  (`agents/conversation/`). Everyone who can read <target> can read it.” The commits are those HEAD reaches:
+  `GitRemoteInfo.conversation`, `git log --full-history HEAD`, true also when the remote already has them; undone commits,
+  stashes and other branches are not sent and do not count. When that is absent (git could not say), `.committed` (§6.7)
+  counts instead, in words that claim no more: “Commits in this copy hold your conversation with the agent
+  (`agents/conversation/`). If this branch contains them, everyone who can read <target> can read it.” **Cancel** ·
+  **Push**. Files git ignores do not
+  count. Remembered in localStorage `halugraph.push.conversation` (scoped per project): one JSON list of the target (or,
+  without one, the branch name), the remote's address, the project's folder, and `commits` for the second question. The
+  newest confirmation replaces the one before, so neither question answers the other.
 * **Never a force push** (no `+` refspec, no `--force`), in either mode.
 
 **Local mode** (`src/server/gitRemote.ts`, the user's own git credentials):
@@ -9436,7 +9539,8 @@ the password.
 
 **e2e, the editor screenshot:** `e2e/og-shot.spec.ts` runs `deploy/workspace/og-shot.mjs` against a real server with
 the repository's Playwright (§13.14): 1200 × 630 and 2400 × 1260; not blank; the canvas shows every node of the
-graph; no request left the server's origin; `--stdout` writes exactly one PNG; the CLI stops its own server and
+graph; no request left the server's origin; the Agent panel shows the example conversation, which the server never gets;
+`--stdout` writes exactly one PNG; the CLI stops its own server and
 Chromium and removes its temp world.
 
 **`halugraph-cloud dev [--port <n>] [--data-dir <dir>] [--auth password] [--preview-same-site] [--og-dir <dir>]`** starts the fake GitHub and a
@@ -11149,6 +11253,9 @@ node deploy/workspace/og-shot.mjs (--out <dir> | --stdout) [--scale 1|2] [--url 
      the facts.
 2. **Open:** `goto(url)`; wait for `__halugraph.store.getState().ready === true` (20 s), then `document.fonts.ready`;
    settle 400 ms.
+   * **The Agent panel:** no agent runs, and with `--no-terminal` the panel would explain how to start one. So the script
+     puts an agent that is ready and a short example conversation (`SCENE_TALK`, about this graph) into the page's
+     store, and again when the server sends a new state. Nothing of it reaches the server or the project.
 3. **Panels and graph:**
    * `workbench.showPanel('library')`, `('inspector')`, `('history')`;
    * `workbench.openGraph('examples/sketch-to-app')`;
@@ -11168,6 +11275,7 @@ node deploy/workspace/og-shot.mjs (--out <dir> | --stdout) [--scale 1|2] [--url 
    * every node box lies inside the canvas;
    * the viewport zoom is at least 0.5;
    * the Inspector shows the selected node;
+   * the Agent panel shows the ready agent and every line of the example conversation;
    * no `pageerror` event. Console errors are recorded in the facts only.
 7. **Fonts:** through a CDP session, `CSS.getPlatformFontsForNode` on the selected node's title and on the
    Inspector's first paragraph. The font families actually used, with their glyph counts, go into the facts. The UI
@@ -11180,9 +11288,10 @@ node deploy/workspace/og-shot.mjs (--out <dir> | --stdout) [--scale 1|2] [--url 
    * In both modes it prints `og-shot: wrote editor.png (1200×630, <bytes> bytes, <n> nodes, zoom <z>)` (at scale 2
      `editor@2x.png (2400×1260, …)`) to stderr.
    * **The facts:** `{graph, select, scale, nodes, zoom, canvas, bounds, viewport, deviceScaleFactor, png: {width,
-     height, bytes}, fonts, blocked, imagesPending, consoleErrors, playwright, browser, ms, serverPid?, browserPid}`.
+     height, bytes}, fonts, blocked, imagesPending, consoleErrors, agentPanel, playwright, browser, ms, serverPid?, browserPid}`.
      `canvas` is the graph canvas's box `{x, y, width, height}` and `bounds` the nodes' union box, both in CSS px of
-     the viewport, so a test can see that the fitted graph is centred and fills the canvas.
+     the viewport, so a test can see that the fitted graph is centred and fills the canvas. `agentPanel` is the text of the
+     Agent panel, at most 1000 characters.
 
 **Exit codes.** 0 = written; 1 = failed (`og-shot: <reason>` on stderr); 2 = usage (no mode or both, a `--scale`
 other than 1 or 2, a `--timeout-ms` under 1000, a `--url` that is not http(s)), before anything starts.
@@ -11516,8 +11625,8 @@ system's tools).
      the page, `pageProject()`). Meanwhile an indeterminate bar with "Counting files…" — in the dashboard "Starting
      your workspace…" while `GET /_/api/me` says the workspace is not running (the check starts it). Then:
      * "The .zip holds your project's files except what git ignores (node_modules, builds, runtime files)."
-     * *(Tracked prompts)* "If the conversation with the agent is stored in the project, the .zip holds it too." (always
-       shown; §6.7)
+     * *(Tracked prompts)* "If the conversation with the agent is stored in the project, the .zip holds it too, except files git ignores.
+       The history can also hold messages you deleted." (always shown; §6.7)
      * The checkbox **Include history (.git)** (`zip-history`), checked by default, with the helper text "Every
        commit, branch and tag — also commits you undid (amend, reset). The .zip is a complete git repository,
        without hooks and with only its remotes and branch settings (passwords and tokens in remote addresses are
@@ -11658,7 +11767,8 @@ system's tools).
   checked below the top folder, a top-level `a:b` is no drive (*Reading*, names). `windowsNames` counts them.
   `skipped` holds at most 20 `{path, why}` in path order, `skippedCount` the total.
 * *(Tracked prompts)* **The stored conversation** (`agents/conversation/`, §6.7) is part of the project's files, so the
-  `.zip` holds it. The user's choice is not in the rewritten configuration below: the unpacked project asks again.
+  `.zip` holds it, except files git ignores; with the history it also holds what was committed and deleted since. The
+  user's choice is not in the rewritten configuration below: the unpacked project asks again.
 * **Without a repository** (the folder is in no git work tree, or git refuses it): the untracked listing runs
   against an empty temporary repository (`git --git-dir=<tmp> --work-tree=<project> ls-files -z --others
   --exclude-standard`), removed afterwards, so the project's own `.gitignore` files decide as git would. History:

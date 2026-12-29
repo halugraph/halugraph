@@ -10,7 +10,8 @@
  *   ({@link REMOTE_SIGN_IN_TEXT}); `no-target` / `auth-required` never open the picker or an authorization link;
  * - unsaved edits → "Save and push" / "Push saved commits"; uncommitted files on disk are named; a project nested
  *   in a bigger repository warns once that the whole repository is pushed;
- * - *(tracked prompts)* a project that holds conversation files asks once per destination (spec §13.8), first of all;
+ * - *(tracked prompts)* a project whose files, or the commits a push sends, hold the conversation asks once per destination (spec §13.8),
+ *   first of all;
  * - a progress toast follows the operation (`waitForOperation`), then becomes the result; a rejected push offers
  *   **Pull and merge** and **Push as a new branch**; never a force push.
  *
@@ -159,21 +160,28 @@ function openTargetPicker(): void {
 /**
  * *(tracked prompts, spec §13.8)* Ask before the stored conversation goes to a destination this browser has not confirmed;
  * false: do not push. The destination is remembered with the project's folder and the remote's address: local projects can
- * share one browser origin, and "origin/main" alone would pass for another project or another repository.
+ * share one browser origin, and "origin/main" alone would pass for another project or another repository. When only commits
+ * hold the conversation (the user deleted the files), that is another question with an answer of its own. `info` says it of
+ * the commits this push sends; without that, only what any commit of this copy holds is known, and the words say so.
  */
 async function confirmConversation(info: GitRemoteInfo | null): Promise<boolean> {
   const server = useStore.getState().server;
-  if (!((server?.conversation?.files ?? 0) > 0)) return true;
+  const files = server?.conversation?.files ?? 0;
+  const sent = info?.conversation;
+  if (files === 0 && !(sent ?? server?.conversation?.committed)) return true;
+  const onlyCommits = files === 0;
   const target = pushTarget(info);
-  const confirmed = JSON.stringify([target ?? info?.branch ?? '', info?.url ?? '', server?.project.root ?? '']);
+  const confirmed = JSON.stringify([target ?? info?.branch ?? '', info?.url ?? '', server?.project.root ?? '', ...(onlyCommits ? ['commits'] : [])]);
   try {
     if (localStorage.getItem(scopedKey(PUSH_CONVERSATION_KEY)) === confirmed) return true;
   } catch {
     // storage unavailable: ask every time
   }
+  const holder = !onlyCommits ? 'This repository holds' : sent ? 'Earlier commits of this branch hold' : 'Commits in this copy hold';
+  const readers = `veryone who can read ${target ? mdInlineCode(target) : 'the remote'} can read it.`;
   const res = await showDialog({
     title: 'Push the conversation too?',
-    markdown: `This repository holds your conversation with the agent (\`agents/conversation/\`). Everyone who can read ${target ? mdInlineCode(target) : 'the remote'} can read it.`,
+    markdown: `${holder} your conversation with the agent (\`agents/conversation/\`). ${onlyCommits && !sent ? 'If this branch contains them, e' : 'E'}${readers}`,
     actions: ['Cancel', 'Push'],
   });
   if (res.action !== 'Push') return false;

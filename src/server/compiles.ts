@@ -108,6 +108,8 @@ export interface CompileRequestOptions {
   reason?: string;
   /** The first line of the artist's message (at most `MAX_REQUEST_MESSAGE` characters). */
   message?: string;
+  /** *(tracked prompts)* Asked when the record is made: false → without the message. */
+  mayQuote?(): boolean;
   /** Refuse (400) a graph that parses and has no App node (the agent's requests). */
   requireApp?: boolean;
 }
@@ -1327,7 +1329,7 @@ export class CompileManager extends EventEmitter {
       record = { id, graph: name, state: 'queued', requestedAt: now.toISOString(), commit };
       if (opts.by === 'agent') record.requestedBy = 'agent';
       if (opts.by === 'agent' && opts.reason) record.requestReason = opts.reason;
-      if (opts.by === 'agent' && asked.message) record.requestMessage = asked.message;
+      if (opts.by === 'agent' && asked.message && (opts.mayQuote?.() ?? true)) record.requestMessage = asked.message;
       if (seed !== undefined) record.preparingFrom = seed;
       this.records.set(id, record);
       this.asking.delete(asked);
@@ -1453,24 +1455,27 @@ export class CompileManager extends EventEmitter {
 
   /**
    * *(tracked prompts, spec §6.7)* Take `requestMessage` out of every record whose message is `line` (a message's first
-   * line, `firstLineOf`; null: out of every record). Returns the changed `compile.json` paths. Rejects when one cannot be
-   * written; that record keeps its message, so the call can be repeated.
+   * line, `firstLineOf`; null: out of every record). Returns the changed `compile.json` paths and adds them to `changed`,
+   * also when it rejects because one cannot be written; that record keeps its message, so the call can be repeated.
    */
-  async forgetRequestMessage(line: string | null): Promise<string[]> {
+  async forgetRequestMessage(line: string | null, changed: Set<string> = new Set()): Promise<string[]> {
     const wanted = line === null ? null : comparableLine(line);
     const matches = (message: string | undefined): boolean => message !== undefined && (wanted === null || sameLine(comparableLine(message), wanted));
     for (const asked of this.asking) if (matches(asked.message)) delete asked.message;
     const hit = [...this.records.values()].filter((r) => matches(r.requestMessage)).sort((a, b) => compareCompileIds(a.id, b.id));
+    const fileOf = (r: CompileRecord): string => `${COMPILES_DIR}/${r.id}/${RECORD_FILE}`;
     const results = await Promise.allSettled(
       hit.map(async (r) => {
         const message = r.requestMessage;
         delete r.requestMessage;
         if (this.deleting.has(r.id)) {
           this.rewriteAfterDelete.add(r.id); // a write now would bring the folder back
+          changed.add(fileOf(r));
           return;
         }
         try {
           await this.commitChange(r.id);
+          changed.add(fileOf(r));
         } catch (err) {
           r.requestMessage = message;
           throw err;
@@ -1479,7 +1484,7 @@ export class CompileManager extends EventEmitter {
     );
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) throw failed.reason;
-    return hit.map((r) => `${COMPILES_DIR}/${r.id}/${RECORD_FILE}`);
+    return hit.map(fileOf);
   }
 
   /**

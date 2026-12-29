@@ -587,22 +587,64 @@ export class Git {
   }
 
   /**
-   * *(tracked prompts)* Has a commit any ref or HEAD reaches changed one of `paths` (relative to root, literal)?
-   * `--full-history`: also one on a side branch whose merge dropped the file. When git cannot say, true: "never
-   * committed" is only said when it is known.
+   * *(tracked prompts)* `committedIn`, and true when git cannot say: "no commit holds it" is only said when it is known.
    */
   async everCommitted(paths: readonly string[]): Promise<boolean> {
+    return (await this.committedIn(paths)) ?? true;
+  }
+
+  /**
+   * *(tracked prompts)* Has a commit of this repository changed one of `paths` (files or folders, relative to root,
+   * literal)? Every commit a ref, HEAD or a reflog reaches counts: `--reflog` finds undone and amended commits, those of a
+   * deleted branch and older stashes; `--full-history` one on a side branch whose merge dropped the file. `from`:
+   * only what this commit reaches, which a push of it sends. null: git cannot say.
+   */
+  async committedIn(paths: readonly string[], from?: string): Promise<boolean | null> {
     const wanted = uniquePaths(paths);
     if (!wanted.length || !this.rootExists()) return false;
     try {
       if ((await this.conversationKey()) === null && !(await this.isRepo())) return false;
       for (const chunk of chunks(wanted)) {
-        const r = await this.run(['--literal-pathspecs', '-c', 'log.showSignature=false', 'log', '--all', '--full-history', '-1', '--format=%H', '--', ...chunk], { readOnly: true });
+        const r = await this.run(['--literal-pathspecs', '-c', 'log.showSignature=false', 'log', ...(from === undefined ? ['--all', '--reflog'] : [from]), '--full-history', '-1', '--format=%H', '--', ...chunk], { readOnly: true });
         if (r.stdout.trim()) return true;
       }
       return false;
     } catch {
-      return true;
+      return null;
+    }
+  }
+
+  /**
+   * *(tracked prompts)* A text that changes whenever a commit appears or goes: every ref and HEAD's reflog (its size and
+   * time). Cheap beside a walk through the history. null: no repository, or git cannot say.
+   */
+  async historyMark(): Promise<string | null> {
+    if (!this.rootExists()) return null;
+    try {
+      const r = await this.run(['rev-parse', '--git-path', 'logs/HEAD', '--all'], { allow: [128], readOnly: true });
+      if (r.code !== 0) return null;
+      const nl = r.stdout.indexOf('\n');
+      const log = gitPathFile(this.root, r.stdout.slice(0, nl));
+      const st = log === null ? null : await fs.promises.stat(log).catch(() => null);
+      return `${st ? `${st.size} ${st.mtimeMs}` : '-'}\n${r.stdout.slice(nl + 1)}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * *(tracked prompts)* Which of `paths` (relative to root) the ignore rules keep out of a save: ignored and not tracked.
+   * Not a repository → an empty set; null: git cannot say.
+   */
+  async ignored(paths: readonly string[]): Promise<Set<string> | null> {
+    const wanted = uniquePaths(paths);
+    if (!wanted.length || !this.rootExists()) return new Set();
+    try {
+      const r = await this.run(['check-ignore', '-z', '--stdin'], { allow: [1, 128], readOnly: true, input: `${wanted.join('\0')}\0` });
+      if (r.code === 128 && !/not a git repository/i.test(r.stderr)) return null; // e.g. a broken config, an owner git distrusts
+      return new Set(r.code === 0 ? r.stdout.split('\0').filter(Boolean) : []);
+    } catch {
+      return null;
     }
   }
 

@@ -1,4 +1,5 @@
 import type { GitOperation, GitRemoteInfo } from '../../shared/api';
+import type { ConversationState } from '../../shared/types';
 import { ApiRequestError } from '../api/client';
 import { reportSessionEnd, resetCloudSessionForTests } from '../cloud/session';
 import { useCloudMe } from '../cloud/usage';
@@ -59,7 +60,7 @@ beforeEach(() => {
 });
 
 describe('Push — the stored conversation (tracked prompts, spec §13.8)', () => {
-  const holds = (files: number, root = '/p') => useStore.setState({ server: makeServerState({ project: makeProject({ root }), conversation: { choice: 'off', files } }) });
+  const holds = (files: number, root = '/p', patch: Partial<ConversationState> = {}) => useStore.setState({ server: makeServerState({ project: makeProject({ root }), conversation: { choice: 'off', files, ...patch } }) });
   const asks = () => useUi.getState().localDialogs.length > 0;
   beforeEach(() => localStorage.clear());
 
@@ -113,9 +114,58 @@ describe('Push — the stored conversation (tracked prompts, spec §13.8)', () =
     expect(api.gitPush).toHaveBeenCalledTimes(1);
   });
 
-  it('never without conversation files, or with an older server', async () => {
+  it('asks too when only earlier commits hold it, in words for that; confirmed apart from the files', async () => {
     const { api } = setup();
+    holds(2);
+    let flow = pushFlow();
+    await answer('Push');
+    await flow;
+    // deleted since: that answer was about the files, this question is about the history
+    holds(0, '/p', { committed: true });
+    api.gitRemote.mockResolvedValue(makeGitRemoteInfo({ conversation: true }));
+    flow = pushFlow();
+    expect(await answer('Cancel')).toMatchObject({
+      title: 'Push the conversation too?',
+      markdown: 'Earlier commits of this branch hold your conversation with the agent (`agents/conversation/`). Everyone who can read `origin/main` can read it.',
+      actions: ['Cancel', 'Push'],
+    });
+    await flow;
+    expect(api.gitPush).toHaveBeenCalledTimes(1);
+    flow = pushFlow();
+    await answer('Push');
+    await flow;
+    await pushFlow();
+    expect(api.gitPush).toHaveBeenCalledTimes(3);
+    holds(1, '/p', { committed: true });
+    flow = pushFlow();
+    expect((await answer('Cancel')).markdown).toContain('This repository holds');
+    await flow;
+  });
+
+  it('asks about the commits this push sends: not about undone ones; when git could not say, it says so', async () => {
+    const { api } = setup({ info: makeGitRemoteInfo({ conversation: false }) });
+    holds(0, '/p', { committed: true });
+    await pushFlow();
+    expect(asks()).toBe(false);
+    expect(api.gitPush).toHaveBeenCalledTimes(1);
+    api.gitRemote.mockResolvedValue(makeGitRemoteInfo());
+    const flow = pushFlow();
+    expect((await answer('Cancel')).markdown).toBe(
+      'Commits in this copy hold your conversation with the agent (`agents/conversation/`). If this branch contains them, everyone who can read `origin/main` can read it.',
+    );
+    await flow;
+    // the server's state is not there yet: the branch's commits are enough
     holds(0);
+    api.gitRemote.mockResolvedValue(makeGitRemoteInfo({ conversation: true }));
+    const again = pushFlow();
+    expect((await answer('Cancel')).markdown).toContain('Earlier commits of this branch hold');
+    await again;
+    expect(api.gitPush).toHaveBeenCalledTimes(1);
+  });
+
+  it('never when git has none of it (no files, only ignored ones), or with an older server', async () => {
+    const { api } = setup();
+    holds(0, '/p', { ignored: 3 });
     await pushFlow();
     useStore.setState({ server: makeServerState() });
     await pushFlow();

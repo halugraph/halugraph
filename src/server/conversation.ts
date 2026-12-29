@@ -14,6 +14,15 @@
  * `agents/` and `agents/conversation/` must be real folders: nothing is read or written through a link. Files whose name
  * does not match `CONVERSATION_FILE_RE` are never touched. While the disk refuses, entries wait in memory (`problem`)
  * and are tried again with the next entry and every `retryMs`. No message text reaches a log or an error.
+ *
+ * git writes its index only at the end of a `git add`, so the check above cannot see a commit that runs. halugraph's own
+ * commit therefore holds the writer (`duringCommit`): entries wait in memory, deletes wait too, at most `holdMs`; a stop,
+ * turning storing off and a long queue end the hold early, and then a new file starts.
+ *
+ * What git knows of the folder (`committed`, `ignored`) is asked in the background and kept (`look`): `load`, `state` and
+ * a request never wait for it.
+ *
+ * `state` counts the files in the background too; `fresh` (hello) reads them first, for a short time at most.
  */
 import { EventEmitter } from 'node:events';
 import { randomBytes } from 'node:crypto';
@@ -30,6 +39,12 @@ const RETRY_MS = 30_000;
 const FLUSH_MS = 2000;
 /** `state()` looks for files that came or went outside halugraph (a pull, a checkout) at most this often. */
 const RECOUNT_MS = 2000;
+/** `state()` asks git again about the folder at most this often (halugraph's own changes: at once). */
+const LOOK_MS = 10_000;
+/** The longest `fresh` waits for the files. */
+const FRESH_MS = 500;
+/** The longest a commit of halugraph's holds the writer. */
+const HOLD_MS = 30_000;
 const NAME_TRIES = 5;
 /** Never open a link; Windows has no such flag (there the check before the open decides). */
 const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
@@ -43,6 +58,8 @@ export interface ConversationStoreOptions {
   append?: AppendFn;
   /** Wait before halugraph tries a refused write again (default 30 s). */
   retryMs?: number;
+  /** The longest a commit holds the writer (default 30 s). */
+  holdMs?: number;
 }
 
 interface Pending {
@@ -64,6 +81,7 @@ export class ConversationStore extends EventEmitter {
   private readonly now: () => Date;
   private readonly append: AppendFn;
   private readonly retryMs: number;
+  private readonly holdMs: number;
 
   private readonly mutex = new Mutex();
   private readonly choosing = new Mutex();
@@ -80,10 +98,22 @@ export class ConversationStore extends EventEmitter {
   /** The file this run appends to; null: the next batch starts a new one. */
   private current: { name: string; size: number } | null = null;
 
-  private files = 0;
+  /** Ends the holds of the commits that run. */
+  private readonly holds = new Set<() => void>();
+
+  /** The conversation files and their sizes, as last counted or written. */
+  private sizes = new Map<string, number>();
   private totalBytes = 0;
   private countedAt = 0;
   private recounting = false;
+  /** Names git ignores and does not track; whether a commit holds the folder, as of `historyMark`. */
+  private ignored: ReadonlySet<string> = new Set();
+  private committed = false;
+  private historyMark: string | null = null;
+  private lookedAt = 0;
+  private looking: Promise<void> | null = null;
+  private lookAgain = false;
+  private lookTimer: NodeJS.Timeout | null = null;
   private latest: ConversationEntry[] = [];
   /** Ids deleted in this run: a late answer to a deleted question is not stored. */
   private readonly deleted = new Set<string>();
@@ -98,6 +128,7 @@ export class ConversationStore extends EventEmitter {
     this.now = opts.now ?? (() => new Date());
     this.append = opts.append ?? appendToFile;
     this.retryMs = opts.retryMs ?? RETRY_MS;
+    this.holdMs = opts.holdMs ?? HOLD_MS;
   }
 
   // ---- state ----------------------------------------------------------------
@@ -109,20 +140,34 @@ export class ConversationStore extends EventEmitter {
     } catch {
       this.choice = 'off';
     }
-    await this.count(true).catch(() => undefined);
+    await this.count().catch(() => undefined);
     await this.refreshLatest();
     this.lastState = JSON.stringify(this.snapshot());
     this.loaded = true;
+    this.look();
   }
 
   state(): ConversationState {
     this.recountSoon();
+    this.lookSoon();
     return this.snapshot();
   }
 
   /** The newest entries in memory, oldest first, as the files hold them; empty unless `on`. */
   recent(): ConversationEntry[] {
     return this.choice === 'on' ? structuredClone(this.latest) : [];
+  }
+
+  /** `recent`, after a look at the files; what is in memory when that takes longer than `timeoutMs` or fails. */
+  async fresh(timeoutMs = FRESH_MS): Promise<ConversationEntry[]> {
+    if (this.loaded && !this.closed && this.choice === 'on') {
+      const look = this.mutex.run(async () => {
+        await this.recount(true);
+        this.changed();
+      });
+      await within(look.catch(() => undefined), timeoutMs);
+    }
+    return this.recent();
   }
 
   /**
@@ -135,7 +180,7 @@ export class ConversationStore extends EventEmitter {
         await this.git.setConversationChoice('on');
         if (this.choice !== 'on') {
           this.problem = undefined;
-          await this.count(true).catch(() => undefined);
+          await this.count().catch(() => undefined);
           this.choice = 'on';
           this.generation++;
           await this.refreshLatest();
@@ -160,7 +205,14 @@ export class ConversationStore extends EventEmitter {
   }
 
   private snapshot(): ConversationState {
-    return { choice: this.choice, files: this.files, ...(this.choice === 'on' && this.problem ? { problem: this.problem } : {}) };
+    const ignored = [...this.sizes.keys()].filter((name) => this.ignored.has(name)).length;
+    return {
+      choice: this.choice,
+      files: this.sizes.size - ignored,
+      ...(ignored ? { ignored } : {}),
+      ...(this.committed ? { committed: true as const } : {}),
+      ...(this.choice === 'on' && this.problem ? { problem: this.problem } : {}),
+    };
   }
 
   private changed(): void {
@@ -175,12 +227,17 @@ export class ConversationStore extends EventEmitter {
     if (this.problem !== 'full') this.problem = problem;
   }
 
+  /** Nothing waits for the disk any more (written, or deleted): it refuses nothing. */
+  private settle(): void {
+    if (!this.queue.length && (this.problem === 'disk-full' || this.problem === 'failed')) this.problem = undefined;
+  }
+
   private recountSoon(): void {
     if (!this.loaded || this.closed || this.recounting) return;
     if (Math.abs(this.now().getTime() - this.countedAt) < RECOUNT_MS) return;
     this.recounting = true;
     void this.mutex
-      .run(() => this.count(false))
+      .run(() => this.recount())
       .catch(() => undefined)
       .finally(() => {
         this.recounting = false;
@@ -188,21 +245,80 @@ export class ConversationStore extends EventEmitter {
       });
   }
 
-  /** Counts the files, with `sizes` also their bytes. */
-  private async count(sizes: boolean): Promise<void> {
+  /** After a pull, a checkout, an edit by hand: hello must not serve what is gone. `read`: also with the same sizes. */
+  private async recount(read = false): Promise<void> {
+    const linked = this.problem === 'link';
+    const changed = await this.count();
+    if (changed || read) await this.refreshLatest();
+    if (changed) this.look();
+    if (linked && this.problem !== 'link') await this.drain(); // a real folder again
+  }
+
+  /** Counts the files and their bytes. true: they are not as the store left them. */
+  private async count(): Promise<boolean> {
     this.countedAt = this.now().getTime();
     let names: string[] = [];
     try {
       names = await this.names();
+      if (this.problem === 'link') this.problem = undefined;
     } catch (err) {
       if (!(err instanceof LinkError)) throw err;
       this.setProblem('link');
     }
-    this.files = names.length;
-    if (!sizes) return;
-    const all = await Promise.all(names.map((name) => this.sizeOf(name)));
-    this.totalBytes = all.reduce<number>((sum, size) => sum + (size ?? 0), 0);
+    const all = await Promise.all(names.map(async (name) => [name, (await this.sizeOf(name)) ?? 0] as const));
+    const before = this.sizes;
+    this.sizes = new Map(all);
+    this.totalBytes = all.reduce((sum, [, size]) => sum + size, 0);
     if (this.totalBytes >= CONVERSATION_LIMITS.totalBytes) this.setProblem('full');
+    return all.length !== before.size || all.some(([name, size]) => before.get(name) !== size);
+  }
+
+  // ---- what git knows ---------------------------------------------------------
+
+  /** `look`, but at most every `LOOK_MS`: a call in between is made up for later. */
+  private lookSoon(): void {
+    if (!this.loaded || this.closed || this.lookTimer) return;
+    const since = Math.abs(this.now().getTime() - this.lookedAt);
+    if (since >= LOOK_MS) {
+      this.look();
+      return;
+    }
+    this.lookTimer = setTimeout(() => this.look(), LOOK_MS - since);
+    this.lookTimer.unref();
+  }
+
+  /** Asks git in the background; one question at a time, a call during one asks once more. */
+  private look(): void {
+    if (this.lookTimer) clearTimeout(this.lookTimer);
+    this.lookTimer = null;
+    if (!this.loaded || this.closed) return;
+    if (this.looking) {
+      this.lookAgain = true;
+      return;
+    }
+    this.lookedAt = this.now().getTime();
+    this.looking = this.askGit()
+      .catch(() => undefined) // git cannot say: what was known stays
+      .finally(() => {
+        this.looking = null;
+        if (!this.lookAgain) return;
+        this.lookAgain = false;
+        this.look();
+      });
+  }
+
+  private async askGit(): Promise<void> {
+    const names = [...this.sizes.keys()];
+    const [ignored, mark] = await Promise.all([this.git.ignored(names.map(relOf)), this.git.historyMark()]);
+    if (ignored) this.ignored = new Set(names.filter((name) => ignored.has(relOf(name))));
+    this.changed();
+    // the mark is read first: a commit that lands meanwhile changes it, and the next look asks again
+    if (mark === null || mark === this.historyMark) return;
+    const committed = await this.git.committedIn([CONVERSATION_DIR]);
+    if (committed === null) return;
+    this.committed = committed;
+    this.historyMark = mark;
+    this.changed();
   }
 
   // ---- writing --------------------------------------------------------------
@@ -224,6 +340,7 @@ export class ConversationStore extends EventEmitter {
       this.queue.push({ entry, text, bytes });
       if (this.queue.length > CONVERSATION_LIMITS.queue) this.queue.shift();
       this.latest = newest([...this.latest, entry], CONVERSATION_LIMITS.helloEntries);
+      if (this.queue.length >= CONVERSATION_LIMITS.queue / 2) this.endHolds();
       this.schedule();
       return true;
     } catch {
@@ -231,19 +348,52 @@ export class ConversationStore extends EventEmitter {
     }
   }
 
-  /** Waits until what is queued is written or refused, at most `timeoutMs`. Never rejects. */
+  /** Waits until what is queued is written or refused, at most `timeoutMs`; ends a hold. Never rejects. */
   async flush(timeoutMs = FLUSH_MS): Promise<void> {
+    this.endHolds();
     if (!this.queue.length && !this.mutex.busy) return;
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, timeoutMs)));
-    await Promise.race([this.mutex.run(() => this.drain()), timeout]);
-    clearTimeout(timer);
+    await within(this.mutex.run(() => this.drain()), timeoutMs);
+  }
+
+  /**
+   * Runs halugraph's own `git add` and commit. First it writes what is queued (at most 2 s, never an error), so that goes
+   * into the commit; then nothing is written or deleted here until the commit ended, at most `holdMs`: git may have read a
+   * file already while its index does not say so. Entries wait in memory meanwhile. The result is the commit's.
+   */
+  async duringCommit<T>(commit: () => Promise<T>): Promise<T> {
+    const held = gate();
+    const over = gate();
+    let running = true;
+    void this.mutex.run(async () => {
+      await this.drain();
+      held.open();
+      if (!running) return; // the disk hung, and the commit went on without it
+      this.holds.add(over.open);
+      await within(over.opened, this.holdMs);
+      this.holds.delete(over.open);
+      if (running) this.current = null; // the commit may have read that file
+      await this.drain();
+    });
+    await within(held.opened, FLUSH_MS);
+    try {
+      return await commit();
+    } finally {
+      running = false;
+      over.open();
+      this.look();
+    }
+  }
+
+  private endHolds(): void {
+    for (const end of this.holds) end();
   }
 
   /** Server shutdown: takes nothing more, writes what is queued (as `flush`), stops trying again. */
   async close(): Promise<void> {
     this.closed = true;
     this.stopTimer();
+    if (this.lookTimer) clearTimeout(this.lookTimer);
+    this.lookTimer = null;
     await this.flush();
   }
 
@@ -283,6 +433,7 @@ export class ConversationStore extends EventEmitter {
       this.queue = this.queue.filter((p) => !written.has(p));
       this.setProblem(undefined);
     }
+    this.settle();
     this.changed();
   }
 
@@ -300,6 +451,7 @@ export class ConversationStore extends EventEmitter {
       }
       current.size += bytes;
       this.totalBytes += bytes;
+      this.sizes.set(current.name, current.size);
       return;
     }
     this.current = null;
@@ -315,9 +467,11 @@ export class ConversationStore extends EventEmitter {
         throw err;
       }
       this.current = { name, size: Buffer.byteLength(text) };
+      this.sizes.set(name, this.current.size);
       break;
     }
-    await this.count(true).catch(() => undefined);
+    if (await this.count().catch(() => false)) await this.refreshLatest();
+    this.look(); // does git ignore the new file?
   }
 
   private appendIfOn(name: string, data: string, create: boolean): Promise<void> {
@@ -387,7 +541,10 @@ export class ConversationStore extends EventEmitter {
   }
 
   private async refreshLatest(): Promise<void> {
-    this.latest = (await this.read(CONVERSATION_LIMITS.helloEntries).catch(() => ({ entries: [] }))).entries;
+    const before = new Set(this.latest);
+    const { entries } = await this.read(CONVERSATION_LIMITS.helloEntries).catch(() => ({ entries: [] as ConversationEntry[] }));
+    const added = this.latest.filter((e) => !before.has(e)); // while the files were read
+    this.latest = this.choice === 'on' ? newest([...entries, ...added], CONVERSATION_LIMITS.helloEntries) : [];
   }
 
   // ---- deleting -------------------------------------------------------------
@@ -395,9 +552,12 @@ export class ConversationStore extends EventEmitter {
   /**
    * Deletes every entry with this id (a question with its answers) from the queue and the files, whatever the choice is.
    * A file left without entries goes. `files`: the changed ones, project-relative. Nothing found: both are empty.
+   * StoreError 409 when it cannot tell: the folder is a link, or the id was not found and a file is too large to read.
+   * What still waited is gone from the queue also then: it is never written. `before` gets what was found, before a file
+   * changes; when it rejects, the files stay as they are and the delete can be tried again.
    */
-  remove(id: string): Promise<{ removed: ConversationEntry[]; files: string[] }> {
-    const before = this.deleted.has(id);
+  remove(id: string, before?: (found: ConversationEntry[]) => Promise<void>): Promise<{ removed: ConversationEntry[]; files: string[] }> {
+    const known = this.deleted.has(id);
     this.deleted.add(id); // from now on: an answer that arrives during the delete is not stored
     return this.mutex.run(async () => {
       const removed = new Map<string, ConversationEntry>();
@@ -406,37 +566,38 @@ export class ConversationStore extends EventEmitter {
       try {
         for (const p of this.queue) if (p.entry.id === id) removed.set(keyOf(p.entry), p.entry);
         this.queue = this.queue.filter((p) => p.entry.id !== id);
-        const names = await this.names().catch((err: unknown) => {
-          if (err instanceof LinkError) return [];
-          throw err;
-        });
+        const tooBig: string[] = [];
+        const names = await this.names().catch(refuseLink);
         for (const name of names) {
           const content = await this.readBytes(name);
-          if (!content || content === 'too-big') continue;
-          const entries = parseConversation(content.toString('utf8')).filter((e) => e.id === id);
-          if (!(await this.cut(name, content, id))) continue;
-          for (const e of entries) removed.set(keyOf(e), e);
-          files.push(relOf(name));
+          if (content === 'too-big') tooBig.push(relOf(name));
+          else if (content) for (const e of parseConversation(content.toString('utf8'))) if (e.id === id) removed.set(keyOf(e), e);
+        }
+        if (!removed.size && tooBig.length) {
+          throw new StoreError(409, `the message was not found, and halugraph does not read ${tooBig.join(', ')}: over ${CONVERSATION_LIMITS.readFileBytes / 1024 / 1024} MB`, 'It may hold the message. Look into the file yourself, or delete all stored messages.');
+        }
+        await before?.([...removed.values()]);
+        for (const name of names) {
+          const content = await this.readBytes(name);
+          if (content && content !== 'too-big' && (await this.cut(name, content, id))) files.push(relOf(name));
         }
         done = true;
       } finally {
-        if (!before && !(done && (removed.size || files.length))) this.deleted.delete(id);
+        if (!known && !(done && (removed.size || files.length))) this.deleted.delete(id);
         await this.afterDelete();
       }
       return { removed: [...removed.values()], files };
     });
   }
 
-  /** Deletes every conversation file and what is queued; the folder too when it is then empty. The choice stays. */
-  removeAll(): Promise<{ files: string[] }> {
+  /** Deletes every conversation file and what is queued; the folder too when it is then empty. The choice stays. `before` as in `remove`. */
+  removeAll(before?: () => Promise<void>): Promise<{ files: string[] }> {
     return this.mutex.run(async () => {
       const files: string[] = [];
       this.queue = [];
       try {
-        const names = await this.names(true).catch((err: unknown) => {
-          if (err instanceof LinkError) throw new StoreError(409, `${CONVERSATION_DIR} is not a normal folder`, 'halugraph does not delete through a link. Look at the folder yourself.');
-          throw err;
-        });
+        const names = await this.names(true).catch(refuseLink);
+        await before?.();
         for (const name of names) {
           await rmrf(this.abs(name)); // a link: only the link
           files.push(relOf(name));
@@ -465,9 +626,11 @@ export class ConversationStore extends EventEmitter {
   private async afterDelete(): Promise<void> {
     this.generation++;
     if (this.problem === 'full') this.problem = undefined;
-    await this.count(true).catch(() => undefined);
+    this.settle();
+    await this.count().catch(() => undefined);
     await this.refreshLatest();
     this.changed();
+    this.look();
   }
 
   // ---- the folder -----------------------------------------------------------
@@ -528,6 +691,24 @@ export class ConversationStore extends EventEmitter {
       throw err;
     }
   }
+}
+
+function refuseLink(err: unknown): never {
+  if (err instanceof LinkError) throw new StoreError(409, `${CONVERSATION_DIR} is not a normal folder`, 'halugraph does not delete through a link. Look at the folder yourself.');
+  throw err;
+}
+
+function gate(): { opened: Promise<void>; open: () => void } {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { opened, open };
+}
+
+/** Waits for `p`, at most `ms`. */
+async function within(p: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([p, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
 }
 
 async function lstat(p: string): Promise<fs.Stats | null> {

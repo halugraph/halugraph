@@ -414,6 +414,196 @@ describe('a disk that refuses', () => {
   });
 });
 
+describe('the problem ends when nothing waits any more', () => {
+  it.each([['one', 'disk-full'], ['all', 'failed']] as const)('delete %s: the refused entry is gone, so is "%s"', async (which, problem) => {
+    const root = await project();
+    const s = await open(root, {
+      append: async () => {
+        throw problem === 'failed' ? Object.assign(new Error('EIO'), { code: 'EIO' }) : enospc();
+      },
+    });
+    s.add(msg('waits', { id: 'log-waits' }));
+    await s.flush();
+    expect(s.state().problem).toBe(problem);
+    if (which === 'all') await s.removeAll();
+    else expect((await s.remove('log-waits')).removed).toHaveLength(1);
+    expect(s.state()).toEqual({ choice: 'on', files: 0 });
+  });
+
+  it('while another entry still waits, it stays', async () => {
+    const root = await project();
+    const s = await open(root, {
+      append: async () => {
+        throw enospc();
+      },
+    });
+    s.add(msg('a', { id: 'log-gone' }));
+    s.add(msg('b'));
+    await s.flush();
+    await s.remove('log-gone');
+    expect(s.state().problem).toBe('disk-full');
+  });
+});
+
+describe('halugraph’s own commit holds the writer', () => {
+  it('entries of the commit wait and stay complete; what was sent before is in the commit; nothing is left modified', async () => {
+    const root = await project();
+    const git = new Git(root, { env });
+    const s = await open(root);
+    s.add(msg('before'));
+    const result = await s.duringCommit(async () => {
+      expect(storedTexts(root)).toEqual(['before']);
+      s.add(msg('meanwhile')); // git may have read the file, and its index does not say so yet
+      await new Promise((r) => setTimeout(r, 150));
+      expect(storedTexts(root)).toEqual(['before']);
+      expect(texts((await s.page()).entries)).toEqual(['before', 'meanwhile']);
+      return git.commitAll('save');
+    });
+    expect(result).toMatch(/^[0-9a-f]{40}/);
+    await s.flush();
+    expect(storedTexts(root)).toEqual(['before', 'meanwhile']);
+    expect(files(root)).toHaveLength(2);
+    expect(g(root, 'status', '--porcelain')).toMatch(/^\?\? /); // untracked, never " M"
+  });
+
+  it('a commit that fails or finds nothing: the error comes through, the same file goes on', async () => {
+    const root = await project();
+    const s = await open(root);
+    s.add(msg('a'));
+    await expect(s.duringCommit(() => Promise.reject(new Error('no commit')))).rejects.toThrow('no commit');
+    s.add(msg('b'));
+    await s.flush();
+    expect(storedTexts(root)).toEqual(['a', 'b']);
+    expect(files(root)).toHaveLength(1);
+  });
+
+  it('a stuck commit: after the limit the entries go into a new file', async () => {
+    const root = await project();
+    const s = await open(root, { holdMs: 80 });
+    s.add(msg('a'));
+    let finish!: () => void;
+    const commit = s.duringCommit(() => new Promise<void>((r) => (finish = r)));
+    await until(() => files(root).length === 1 && finish !== undefined, 'the commit runs');
+    s.add(msg('b'));
+    await until(() => storedTexts(root).length === 2, 'the hold ends');
+    expect(files(root)).toHaveLength(2);
+    finish();
+    await commit;
+  });
+
+  it('a stop during a commit, storing turned off and a long queue do not wait for it', async () => {
+    for (const how of ['close', 'off', 'queue'] as const) {
+      const root = await project();
+      const s = await open(root);
+      let finish!: () => void;
+      const commit = s.duringCommit(() => new Promise<void>((r) => (finish = r)));
+      await until(() => finish !== undefined, 'the commit runs');
+      const n = how === 'queue' ? CONVERSATION_LIMITS.queue + 5 : 1;
+      for (let i = 0; i < n; i++) {
+        s.add(msg(`m${i}`));
+        if (i % 50 === 0) await new Promise((r) => setTimeout(r, 5));
+      }
+      if (how === 'close') await s.close();
+      if (how === 'off') await s.setStore(false);
+      await until(() => storedTexts(root).length === n, how);
+      finish();
+      await commit;
+    }
+  });
+
+  it('a delete waits for the commit, so its answer about the history is right', async () => {
+    const root = await project();
+    const git = new Git(root, { env });
+    const s = await open(root);
+    s.add(msg('secret', { id: 'log-s' }));
+    let removing!: ReturnType<ConversationStore['remove']>;
+    await s.duringCommit(async () => {
+      removing = s.remove('log-s');
+      await new Promise((r) => setTimeout(r, 50));
+      return git.commitAll('save');
+    });
+    expect(await git.everCommitted((await removing).files)).toBe(true);
+  });
+});
+
+describe('what git knows of the folder', () => {
+  it('committed: once a commit holds it, also when the files are gone, on another branch, or only the reflog has it', async () => {
+    const root = await project();
+    const git = new Git(root, { env });
+    const s = await open(root);
+    s.add(msg('a'));
+    await s.flush();
+    expect(s.state()).toEqual({ choice: 'on', files: 1 });
+    await s.duringCommit(() => git.commitAll('save'));
+    await until(() => s.state().committed === true, 'the save is seen');
+    await s.removeAll();
+    expect(s.state()).toEqual({ choice: 'on', files: 0, committed: true });
+    g(root, 'reset', '--quiet', '--hard', 'HEAD~1');
+    const next = await open(root);
+    await until(() => next.state().committed === true, 'the reflog is read');
+    expect(next.state()).toEqual({ choice: 'on', files: 0, committed: true });
+  });
+
+  it('a history without it does not say so; one that was rewritten no longer does', async () => {
+    const root = await project();
+    await put(root, `${CONVERSATION_DIR}/20260101-000000-00000000.md`, CONVERSATION_INTRO);
+    g(root, 'add', '-A');
+    g(root, 'commit', '--quiet', '-m', 'talk');
+    let now = Date.UTC(2026, 11, 29);
+    const s = await open(root, { on: false, now: () => new Date(now) });
+    await until(() => s.state().committed === true, 'read');
+    g(root, 'reset', '--quiet', '--hard', 'HEAD~1');
+    g(root, 'reflog', 'expire', '--expire=now', '--all');
+    now += 60_000;
+    await until(() => s.state().committed === undefined, 'read again');
+    expect(s.state()).toEqual({ choice: 'unset', files: 0 });
+  });
+
+  it('a slow git holds up neither load nor state', async () => {
+    const root = await project();
+    const git = new Git(root, { env });
+    vi.spyOn(git, 'committedIn').mockImplementation(() => new Promise(() => undefined));
+    const s = new ConversationStore(root, git);
+    await s.load();
+    expect(s.state()).toEqual({ choice: 'unset', files: 0 });
+    await s.close();
+  });
+
+  it('files counts what a save commits; ignored the others', async () => {
+    const root = await project();
+    await put(root, '.gitignore', 'agents/conversation/\n');
+    const s = await open(root);
+    s.add(msg('a'));
+    await s.flush();
+    await until(() => s.state().ignored === 1, 'git was asked');
+    expect(s.state()).toEqual({ choice: 'on', files: 0, ignored: 1 });
+    expect(texts((await s.page()).entries)).toEqual(['a']); // stored on this computer all the same
+    g(root, 'add', '-f', '--', CONVERSATION_DIR); // tracked: the ignore line no longer counts
+    s.add(msg('b'));
+    await s.flush();
+    await until(() => s.state().files === 1, 'git was asked again');
+    expect(s.state()).toEqual({ choice: 'on', files: 1, ignored: 1 });
+  });
+
+  it('git that fails changes nothing that was known', async () => {
+    const root = await project();
+    await put(root, '.gitignore', 'agents/conversation/\n');
+    await put(root, `${CONVERSATION_DIR}/20260101-000000-00000000.md`, CONVERSATION_INTRO);
+    let now = Date.UTC(2026, 11, 29);
+    const git = new Git(root, { env });
+    const s = new ConversationStore(root, git, { now: () => new Date(now) });
+    stores.push(s);
+    await s.load();
+    await until(() => s.state().ignored === 1, 'git was asked');
+    const failing = vi.spyOn(git, 'ignored').mockResolvedValue(null);
+    now += 60_000;
+    s.state();
+    await until(() => failing.mock.calls.length > 0, 'asked again');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(s.state()).toEqual({ choice: 'unset', files: 0, ignored: 1 });
+  });
+});
+
 describe('links', () => {
   const link = async (target: string, at: string, type: 'dir' | 'file'): Promise<void> => {
     // Windows: a junction needs no privilege; a file symlink may
@@ -436,10 +626,32 @@ describe('links', () => {
     await s.flush();
     expect(s.state().problem).toBe('link');
     expect(texts((await s.page()).entries)).toEqual(['mine']);
-    expect(await s.remove('log-foreign')).toEqual({ removed: [], files: [] });
+    await expect(s.remove('log-foreign')).rejects.toMatchObject({ status: 409 }); // never "gone"
     await expect(s.removeAll()).rejects.toMatchObject({ status: 409 });
     expect(fs.readdirSync(target)).toEqual([name]);
     expect(fs.readFileSync(path.join(target, name), 'utf8')).toContain('foreign');
+  });
+
+  it('the folder is a real one again: the problem ends, and what waited is written', async () => {
+    const root = await project();
+    await link(await tmp(), dirOf(root), 'dir');
+    let now = Date.UTC(2026, 11, 29);
+    const s = await open(root, { now: () => new Date(now) });
+    expect(s.state().problem).toBe('link');
+    s.add(msg('waits'));
+    await s.flush();
+    await fsp.unlink(dirOf(root));
+    now += 60_000;
+    await until(() => s.state().problem === undefined, 'looked again');
+    await until(() => storedTexts(root).length === 1, 'written');
+    // the same with nothing waiting
+    await rmrf(dirOf(root));
+    await link(await tmp(), dirOf(root), 'dir');
+    now += 60_000;
+    await until(() => s.state().problem === 'link', 'a link again');
+    await fsp.unlink(dirOf(root));
+    now += 60_000;
+    await until(() => s.state().problem === undefined, 'and gone');
   });
 
   // (Windows: a file symlink needs a privilege; the folder case above runs there with a junction)
@@ -532,7 +744,93 @@ describe('reading back', () => {
   });
 });
 
+describe('files that change outside halugraph', () => {
+  it('hello follows: removed, edited and new files', async () => {
+    const root = await project();
+    let now = Date.UTC(2026, 11, 29);
+    const s = await open(root, { now: () => new Date(now) });
+    s.add(msg('gone'));
+    await s.flush();
+    expect(texts(s.recent())).toEqual(['gone']);
+    const [mine] = files(root);
+    await fsp.rm(path.join(dirOf(root), mine));
+    const looked = async (want: string[]): Promise<void> => {
+      now += 60_000;
+      s.state();
+      await until(() => JSON.stringify(texts(s.recent())) === JSON.stringify(want), want.join());
+    };
+    await looked([]);
+    const pulled = `${CONVERSATION_DIR}/20260101-000000-00000000.md`;
+    await put(root, pulled, CONVERSATION_INTRO + formatEntry(msg('pulled')));
+    await looked(['pulled']);
+    await put(root, pulled, CONVERSATION_INTRO + formatEntry(msg('edited by hand')));
+    await looked(['edited by hand']);
+  });
+
+  it('fresh looks before it answers, without a state read; an edit of the same size counts', async () => {
+    const root = await project();
+    const s = await open(root);
+    s.add(msg('gone'));
+    await s.flush();
+    await fsp.rm(path.join(dirOf(root), files(root)[0]));
+    const changes = vi.fn();
+    s.on('change', changes);
+    expect(await s.fresh()).toEqual([]);
+    expect(changes).toHaveBeenCalled(); // the number of files, too
+    const e = msg('abc');
+    for (const text of ['abc', 'xyz']) {
+      await put(root, `${CONVERSATION_DIR}/20260101-000000-00000000.md`, CONVERSATION_INTRO + formatEntry({ ...e, text }));
+      expect(texts(await s.fresh())).toEqual([text]);
+    }
+    await s.setStore(false);
+    expect(await s.fresh()).toEqual([]);
+  });
+
+  it('fresh answers from memory while the writer is held or the disk fails', async () => {
+    const root = await project();
+    const s = await open(root);
+    s.add(msg('known'));
+    await s.flush();
+    let finish!: () => void;
+    const commit = s.duringCommit(() => new Promise<void>((r) => (finish = r)));
+    const t0 = performance.now();
+    expect(texts(await s.fresh(50))).toEqual(['known']);
+    expect(performance.now() - t0).toBeLessThan(5000);
+    finish();
+    await commit;
+    const readdir = vi.spyOn(fsp, 'readdir').mockRejectedValue(new Error('EIO'));
+    expect(texts(await s.fresh())).toEqual(['known']);
+    readdir.mockRestore();
+  });
+
+  it('an entry added while the files are read again is not lost', async () => {
+    const root = await project();
+    let now = Date.UTC(2026, 11, 29);
+    const s = await open(root, { now: () => new Date(now) });
+    await put(root, `${CONVERSATION_DIR}/20260101-000000-00000000.md`, CONVERSATION_INTRO + formatEntry(msg('pulled')));
+    now += 60_000;
+    s.state();
+    for (let i = 0; i < 5; i++) {
+      s.add(msg(`m${i}`));
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    await s.flush();
+    await until(() => s.recent().length === 6, 'all of them');
+  });
+});
+
 describe('deleting', () => {
+  it('a file too large to read may hold it: an error that names the file, unless it was found elsewhere', async () => {
+    const root = await project();
+    const name = '20260101-000000-00000000.md';
+    await put(root, `${CONVERSATION_DIR}/${name}`, Buffer.concat([Buffer.from(formatEntry(msg('huge', { id: 'log-huge' }))), Buffer.alloc(CONVERSATION_LIMITS.readFileBytes, 'y')]));
+    const s = await open(root);
+    s.add(msg('small', { id: 'log-small' }));
+    await s.flush();
+    await expect(s.remove('log-huge')).rejects.toMatchObject({ status: 409, message: expect.stringContaining(name) });
+    expect((await s.remove('log-small')).removed).toHaveLength(1);
+  });
+
   const question = (id: string): ConversationEntry => msg('The bass and the pad disagree.', { id, from: 'question', title: 'Which key?', kind: 'ask', choices: ['C', 'D'] });
   const answer = (id: string): ConversationEntry => msg('', { id, from: 'answer', title: 'Which key?', action: 'D' });
 
@@ -586,6 +884,23 @@ describe('deleting', () => {
     expect(texts(s.recent())).toEqual(['stays']);
   });
 
+  it('`before` runs with what was found, before anything is cut; when it fails the files stay and the next try works', async () => {
+    const root = await project();
+    const s = await open(root);
+    s.add(question('dlg-3'));
+    await s.flush();
+    const refuse = (): Promise<void> => Promise.reject(new Error('EACCES'));
+    const seen: string[][] = [];
+    await expect(s.remove('dlg-3', refuse)).rejects.toThrow('EACCES');
+    await expect(s.removeAll(refuse)).rejects.toThrow('EACCES');
+    expect(storedTexts(root)).toHaveLength(1);
+    const { removed } = await s.remove('dlg-3', async (found) => {
+      seen.push(found.map((e) => e.from), storedTexts(root));
+    });
+    expect(seen).toEqual([['question'], ['The bass and the pad disagree.']]);
+    expect([removed.length, storedTexts(root)]).toEqual([1, []]);
+  });
+
   it('a file with words of the user keeps them', async () => {
     const root = await project();
     const e = msg('x', { id: 'log-only' });
@@ -632,6 +947,36 @@ describe('deleting', () => {
     g(root, 'checkout', '--quiet', 'main');
     expect(files(root)).toEqual([]);
     expect(await git.everCommitted([`${CONVERSATION_DIR}/${name}`])).toBe(true);
+  });
+
+  it.each(['reset', 'amend', 'deleted branch', 'an older stash'] as const)('everCommitted knows a commit only the reflog holds: %s', async (how) => {
+    const root = await project();
+    const git = new Git(root, { env });
+    const s = await open(root);
+    if (how === 'deleted branch') g(root, 'checkout', '--quiet', '-b', 'side');
+    s.add(msg('secret', { id: 'log-s' }));
+    await s.flush();
+    const rel = `${CONVERSATION_DIR}/${files(root)[0]}`;
+    if (how === 'an older stash') {
+      g(root, 'add', '-A');
+      g(root, 'stash', '--quiet');
+      await put(root, 'other', 'x');
+      g(root, 'add', '-A');
+      g(root, 'stash', '--quiet'); // the conversation's stash is only in refs/stash's reflog now
+      expect(g(root, 'log', '--all', '--format=%H', '--', rel)).toBe('');
+    } else await git.commitAll('save');
+    if (how === 'reset') g(root, 'reset', '--quiet', '--mixed', 'HEAD~1');
+    if (how === 'amend') {
+      g(root, 'rm', '--quiet', '--cached', '--', rel);
+      g(root, 'commit', '--quiet', '--amend', '--allow-empty', '-m', 'without it');
+    }
+    if (how === 'deleted branch') {
+      g(root, 'checkout', '--quiet', 'main');
+      g(root, 'branch', '--quiet', '-D', 'side');
+    }
+    expect(await git.everCommitted([rel])).toBe(true);
+    expect(await git.everCommitted([CONVERSATION_DIR])).toBe(true);
+    expect(await git.everCommitted(['agents/nothing'])).toBe(false);
   });
 });
 

@@ -28,7 +28,7 @@ export const ZIP_TEXT = {
   starting: 'Starting your workspace…',
   intro: "The .zip holds your project's files except what git ignores (node_modules, builds, runtime files).",
   /** *(tracked prompts, spec §6.7)* The gateway does not know whether the project stores it. */
-  conversation: 'If the conversation with the agent is stored in the project, the .zip holds it too.',
+  conversation: 'If the conversation with the agent is stored in the project, the .zip holds it too, except files git ignores. The history can also hold messages you deleted.',
   history: 'Include history (.git)',
   historyHelp:
     'Every commit, branch and tag — also commits you undid (amend, reset). The .zip is a complete git repository, without hooks and with only its remotes and branch settings (passwords and tokens in remote addresses are removed).',

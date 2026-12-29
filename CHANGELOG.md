@@ -32,7 +32,8 @@
   stored before you agree:** only a new project that halugraph makes with its own git repository starts with storing on;
   existing, cloned and imported projects ask above the message box. The choice is in the git config of that copy and
   never travels. A message or an answer can be left out, together with the agent's reply; stored messages can be deleted
-  (earlier commits keep them, and halugraph says so); Push asks once per destination before it sends a conversation.
+  (earlier commits keep them, and halugraph says what git knows); Push asks once per destination before it sends a
+  conversation, also when only earlier commits of the branch hold it.
   halugraph never appends to a file git tracks, so talking does not block Pull or a branch switch. An agent's `hello`
   carries the last 12 entries as a record. New routes `GET` / `POST /api/conversation` and `POST
   /api/conversation/delete`, refused on the agent socket; every other contract change is an optional field.
@@ -40,6 +41,9 @@
   clearly visible. maybe have it collapse by default with an expand widget?"). Spec §7.5; docs/user *agent*. A bold
   title, the state and the duration, a thicker bar and the newest update on one line, on a stronger background; the
   title with its arrow expands the card to everything it had before and more.
+
+- **The release's editor screenshot shows a conversation**, not the text that this server cannot open a terminal. The
+  script puts a ready agent and a short example conversation into the page only. Spec §13.14.
 
 ### Follow-ups after the first deployment
 

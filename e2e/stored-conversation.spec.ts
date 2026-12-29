@@ -86,7 +86,7 @@ test('talk, save, restart, reload: the conversation is back; a deleted message l
   await expect(key).toContainText('You answered D');
   await key.getByRole('button', { name: 'Show message' }).click();
   await expect(key.locator('strong')).toHaveText('disagree');
-  await expect(tempo).toContainText('Not answered');
+  await expect(tempo).toContainText('No stored answer');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.locator('[aria-label="Notifications"] [role="status"]')).toHaveCount(0);
   const hello = await client(hlg, 'hello', '--name', 'Second ✨');
@@ -178,7 +178,7 @@ test('a project that was not asked stores nothing, asks above the message box, a
   const all = page.getByRole('dialog', { name: 'Delete all stored messages?' });
   await expect(all).toContainText('Storing stays off.');
   await all.getByRole('button', { name: 'Delete all' }).click();
-  await expect(page.locator('[aria-label="Notifications"]')).toContainText('Deleted. It was never committed.');
+  await expect(page.locator('[aria-label="Notifications"]')).toContainText('Deleted. No commit in this copy holds any of them.');
   expect(existsSync(join(hlg.root, 'agents', 'conversation'))).toBe(false);
 });
 
@@ -204,6 +204,17 @@ test('Push asks before the conversation leaves, once per destination; What is st
   await expect.poll(() => page.evaluate(() => window.__halugraph!.git.getState().running)).toBeNull();
   await push.click();
   await expect(page.locator('[aria-label="Notifications"]')).toContainText(/already/i);
+  await expect(ask).toHaveCount(0);
+
+  // deleted from the files, but not from the commits: Push says so and asks again
+  await ui.storage.getByRole('button').click();
+  await page.getByRole('menuitem', { name: 'Delete all stored messages…' }).click();
+  await page.getByRole('dialog', { name: 'Delete all stored messages?' }).getByRole('button', { name: 'Delete all' }).click();
+  await expect(page.locator('[aria-label="Notifications"]')).toContainText('Earlier commits still contain it');
+  await expect.poll(() => page.evaluate(() => window.__halugraph!.store.getState().server?.conversation)).toMatchObject({ files: 0, committed: true });
+  await push.click();
+  await expect(ask).toContainText('Earlier commits of this branch hold your conversation with the agent');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(ask).toHaveCount(0);
 
   await ui.storage.getByRole('button').click();

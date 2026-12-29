@@ -4,7 +4,7 @@
  * delete), the user's choice, and deleting. Reading is silent on failure: the live conversation works without it.
  */
 import { create } from 'zustand';
-import type { ConversationResponse } from '../../../shared/api';
+import type { ConversationDeleteNotFound, ConversationDeleteResponse, ConversationResponse } from '../../../shared/api';
 import type { ConversationEntry } from '../../../shared/conversation';
 import type { ConversationState } from '../../../shared/types';
 import { api, ApiRequestError } from '../../api/client';
@@ -30,11 +30,17 @@ export const STORAGE_TEXT = {
   deleteOneTitle: 'Delete this message from the project?',
   deleteOne: 'It is removed from `agents/conversation/`. The agent may already have read it.',
   deleteAnswer: 'Your answer is removed with it.',
+  deleteLiveAnswer: 'If your answer is stored, it is removed too.',
   deleteAllTitle: 'Delete all stored messages?',
   deleteAll: 'All stored messages are removed from `agents/conversation/`.',
-  neverCommitted: 'Deleted. It was never committed.',
+  notCommitted: 'Deleted. No commit in this copy holds it.',
+  allNotCommitted: 'Deleted. No commit in this copy holds any of them.',
   inHistory:
     "Deleted from the project's files; save to commit that. Earlier commits still contain it, and so does every copy that was pushed, shared or downloaded. halugraph does not rewrite history. If it was a password or key, change it.",
+  notInFiles: "It is not in the project's files any more. No commit in this copy holds it.",
+  notInFilesHistory: "It is not in the project's files now. Earlier commits or other branches may still contain it. If it was a password or key, change it.",
+  noneInFiles: "There were no stored messages in the project's files. No commit in this copy holds any.",
+  noneInFilesHistory: "There were no stored messages in the project's files. Earlier commits or other branches may still contain some. If one was a password or key, change it.",
 } as const;
 
 export const useStoredConversation = create<{ entries: ConversationEntry[]; more: boolean }>()(() => ({ entries: [], more: false }));
@@ -135,30 +141,42 @@ function dropLocal(id: string | null): void {
   else generation++;
 }
 
+/**
+ * Delete one entry (null: all of them), then say what the server knows, never more: a text that a commit may still hold
+ * is a warning that stays. False: nothing changed here, and a toast said why.
+ */
 async function remove(id: string | null): Promise<boolean> {
-  let inHistory: boolean;
+  let res: ConversationDeleteResponse;
   try {
-    inHistory = (await api.deleteConversation(id === null ? { all: true } : { id })).inHistory;
+    res = await api.deleteConversation(id === null ? { all: true } : { id });
   } catch (e) {
-    if (!(e instanceof ApiRequestError && e.status === 404)) {
+    if (id === null || !(e instanceof ApiRequestError && e.status === 404)) {
       errorToast('Could not delete', e);
       return false;
     }
-    dropLocal(id);
-    notify('Deleted.', 'info');
-    return true;
+    // no file here holds it, and the server dropped the live entry; an older server does not say what the history holds
+    res = { deleted: 0, inHistory: (e.body as Partial<ConversationDeleteNotFound>).inHistory !== false };
   }
   dropLocal(id);
-  if (inHistory) notify(STORAGE_TEXT.inHistory, 'warning', { persist: true });
-  else notify(STORAGE_TEXT.neverCommitted, 'info');
+  const [clean, history] =
+    res.deleted > 0
+      ? [id === null ? STORAGE_TEXT.allNotCommitted : STORAGE_TEXT.notCommitted, STORAGE_TEXT.inHistory]
+      : id === null
+        ? [STORAGE_TEXT.noneInFiles, STORAGE_TEXT.noneInFilesHistory]
+        : [STORAGE_TEXT.notInFiles, STORAGE_TEXT.notInFilesHistory];
+  if (res.inHistory) notify(history, 'warning', { persist: true });
+  else notify(clean, 'info');
   return true;
 }
 
-/** Ask, then delete one entry. `answered`: it is a question the user answered. True when it is gone. */
-export async function askToDelete(id: string, answered: boolean): Promise<boolean> {
+/** A question the user answered: its answer is `stored` with it, or only `maybe` (the live state does not tell). */
+export type AnsweredQuestion = 'stored' | 'maybe';
+
+/** Ask, then delete one entry. True when it is gone. */
+export async function askToDelete(id: string, answered?: AnsweredQuestion): Promise<boolean> {
   const res = await showDialog({
     title: STORAGE_TEXT.deleteOneTitle,
-    markdown: answered ? `${STORAGE_TEXT.deleteOne} ${STORAGE_TEXT.deleteAnswer}` : STORAGE_TEXT.deleteOne,
+    markdown: answered ? `${STORAGE_TEXT.deleteOne} ${answered === 'stored' ? STORAGE_TEXT.deleteAnswer : STORAGE_TEXT.deleteLiveAnswer}` : STORAGE_TEXT.deleteOne,
     actions: ['Cancel', 'Delete'],
   });
   return res.action === 'Delete' && remove(id);

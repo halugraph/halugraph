@@ -504,9 +504,11 @@ export class ProjectStore extends EventEmitter {
    * Deletes run before writes, so a case-only rename (write `Foo`, delete `foo`) cannot delete the file
    * it just wrote on a case-insensitive disk (both spellings are one file there); the deleted files are
    * also dropped from git's index first, so git records the new spelling (see Git.commitAll `removed`).
-   * A git failure → StoreError 500 (the files stay written). Emits `'saved'`.
+   * A git failure → StoreError 500 (the files stay written). Emits `'saved'`. *(tracked prompts, spec §6.7)*
+   * `duringCommit` runs around the `git add` and the commit (`ConversationStore.duringCommit`).
    */
-  save(req: SaveRequest, git: Git): Promise<SaveResponse> {
+  save(req: SaveRequest, git: Git, opts: { duringCommit?: <T>(commit: () => Promise<T>) => Promise<T> } = {}): Promise<SaveResponse> {
+    const { duringCommit = (commit) => commit() } = opts;
     return this.saveLock.run(async () => {
       const plan = this.planSave(req);
       await this.assertNoCaseCollisions('graph', plan.graphs.map(([n]) => n), plan.deleteGraphs);
@@ -545,7 +547,7 @@ export class ProjectStore extends EventEmitter {
         // committed although no graph references it): placements wait for the commit
         commit = await this.assets.pausePlacements(async () => {
           const leaveUntracked = (await this.assetReferences()).unreferenced;
-          return git.commitAll(message, { removed, leaveUntracked });
+          return duringCommit(() => git.commitAll(message, { removed, leaveUntracked }));
         });
         for (const file of removed) this.removedSinceCommit.delete(file);
       } catch (err) {

@@ -14,7 +14,7 @@
  *    from PATH (PowerShell 7).
  *  - A kind this system does not have → StoreError 400 naming the ones it has (`availableShells`).
  *
- * `terminalEnv` builds the environment: the server's own + HALUGRAPH_URL / HALUGRAPH_ROOT, TERM
+ * `terminalEnv` builds the environment: the server's own + HALUGRAPH_URL / HALUGRAPH_ROOT / HALUGRAPH_TERMINAL, TERM
  * xterm-256color, COLORTERM truecolor, TERM_PROGRAM halugraph, the shell's own variables, and on POSIX
  * LANG=C.UTF-8 when no locale is set (else unicode would not survive readline). *(OpenCode, spec §10)* On
  * Windows also `OPENCODE_GIT_BASH_PATH` = the Git Bash halugraph found (the session's own bash.exe in a Git
@@ -215,7 +215,7 @@ export const CLAUDE_SYNC_PLUGINS_VAR = 'CLAUDE_CODE_SYNC_PLUGIN_INSTALL';
 export function terminalEnv(
   base: NodeJS.ProcessEnv,
   shell: ResolvedShell,
-  vars: { url: string; root: string },
+  vars: { url: string; root: string; terminal?: string },
   platform: NodeJS.Platform = process.platform,
   exists: (file: string) => boolean = currentShellSystem().exists,
 ): NodeJS.ProcessEnv {
@@ -227,6 +227,8 @@ export function terminalEnv(
   env.TERM_PROGRAM = 'halugraph';
   env.HALUGRAPH_URL = vars.url;
   env.HALUGRAPH_ROOT = vars.root;
+  delete env.HALUGRAPH_TERMINAL; // the server's own terminal is another one
+  if (vars.terminal !== undefined) env.HALUGRAPH_TERMINAL = vars.terminal;
   if (platform !== 'win32' && !env.LC_ALL && !env.LC_CTYPE && !env.LANG) env.LANG = 'C.UTF-8';
   if (envGet(env, CLAUDE_SYNC_PLUGINS_VAR, platform) === undefined) env[CLAUDE_SYNC_PLUGINS_VAR] = '1';
   if (platform === 'win32' && envGet(env, OPENCODE_GIT_BASH_VAR, platform) === undefined) {

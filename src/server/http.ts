@@ -65,21 +65,25 @@
  * *(tracked prompts, spec §6.7)* `AppContext.conversation` is the stored conversation (conversation.ts; absent: its routes
  * are unknown). `GET` / `POST /api/conversation` and `POST /api/conversation/delete` answer only over TCP: the agent can
  * neither choose nor delete. `keep: false` of a message or an answer goes to the bridge, which decides what follows from
- * it; `requestAgentCompile` gives a left-out turn's message and reason to no record, and no message with the choice `off`.
+ * it; `requestAgentCompile` gives a left-out turn's message and reason to no record, no message with the choice `off`, and
+ * with `on` none that was sent before the choice.
  * `POST /api/save` waits for queued entries first. Over the agent socket or with the agent's header, reading the queue
- * or a dialog counts as the agent reading it.
+ * or a dialog counts as the agent reading it. `x-halugraph-terminal` names the terminal of a command-line agent, so the
+ * bridge knows when that agent is gone. A delete cleans the compile records before it cuts the files.
  */
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import express, { type ErrorRequestHandler, type Express, type Request, type RequestHandler, type Response } from 'express';
 import {
   AGENT_CLIENT_HEADER,
+  AGENT_TERMINAL_HEADER,
   AGENT_CLIENT_VALUE,
   MCP_PATH,
   MCP_UPGRADE_PROTOCOL,
   type ActivityResponse,
   type AgentMessageResponse,
   type ConversationChoiceResponse,
+  type ConversationDeleteNotFound,
   type ConversationDeleteResponse,
   type ConversationResponse,
   type CompileRequestResponse,
@@ -104,7 +108,7 @@ import {
   type TaskResponse,
   TERMINAL_TOKEN_META,
 } from '../shared/api';
-import { CONVERSATION_LIMITS, type ConversationEntry } from '../shared/conversation';
+import { CONVERSATION_DIR, CONVERSATION_LIMITS, type ConversationEntry } from '../shared/conversation';
 import { isValidEntityName } from '../shared/names';
 import { resolveProjectGraph } from '../shared/resolve';
 import type { AgentEvent, AgentTask, CompileRecord, Diagnostic, DiagnosticInput, DialogEntry, GraphDoc, InstallInfo, MessageEvent, MessageOrigin, ProjectContext, ProjectInfo, ResolvedGraph } from '../shared/types';
@@ -198,7 +202,7 @@ export interface AppContext {
 }
 
 /** *(tracked prompts)* What the routes and the agent operations use of the stored conversation. */
-export type ConversationAccess = Pick<ConversationStore, 'state' | 'flush' | 'setStore' | 'page' | 'recent' | 'remove' | 'removeAll'>;
+export type ConversationAccess = Pick<ConversationStore, 'state' | 'duringCommit' | 'setStore' | 'page' | 'fresh' | 'remove' | 'removeAll'>;
 
 /**
  * *(agent compiles, spec §5.6, §13.5)* Called once per agent compile request (after the turn checks, before anything is
@@ -245,7 +249,7 @@ export interface AgentOps {
    * `hello`: presence (name, transport), a log line, and the answer with the loop in the transport's dialect.
    * *(agent compiles)* `consumer` (an MCP session's key; default by transport) — its turn ends.
    */
-  hello(name: string | undefined, transport: AgentTransport, consumer?: string): HelloResponse;
+  hello(name: string | undefined, transport: AgentTransport, consumer?: string): Promise<HelloResponse>;
   /** Mirror the oldest active compile in the `compile` status (or remove it). */
   syncCompileStatus(): void;
   /** *(agent compiles)* `consumer` (default `cli`) works on that compile now (spec §5.6). */
@@ -494,10 +498,14 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
       }
       // *(tracked prompts, spec §5.6, §6.7)* compile.json is committed: it quotes nothing the user left out, deleted or
       // does not store
-      const leftOutNow = (): boolean => bridge.isLeftOut(consumer) || bridge.turnById(turn.messageId)?.leftOut === true;
+      const leftOutNow = (): boolean => bridge.anyLeftOut() || bridge.turnById(turn.messageId)?.leftOut === true;
       const leftOut = leftOutNow();
-      const message = leftOut || ctx.conversation?.state().choice === 'off' ? '' : (bridge.turnById(turn.messageId)?.firstLine ?? turn.firstLine);
-      const result = await compiles.request(graph, undefined, { by: 'agent', reason: leftOut ? undefined : reason, message: message || undefined, requireApp: true });
+      const mayQuote = (): boolean => {
+        const choice = ctx.conversation?.state().choice;
+        return choice !== 'off' && !(choice === 'on' && turn.unlessStored);
+      };
+      const message = leftOut ? '' : (bridge.turnById(turn.messageId)?.firstLine ?? turn.firstLine);
+      const result = await compiles.request(graph, undefined, { by: 'agent', reason: leftOut ? undefined : reason, message: message || undefined, mayQuote, requireApp: true });
       const { record } = result;
       created = record.id;
       if (leftOut || leftOutNow()) bridge.leaveOutCompile(record.id);
@@ -517,11 +525,11 @@ export function createAgentOps(ctx: Pick<AppContext, 'root' | 'store' | 'compile
   };
 
   return {
-    hello(name, transport, consumer) {
+    async hello(name, transport, consumer) {
       bridge.hello(name, transport, consumer);
       bridge.log({ source: 'server', text: `Agent connected${name?.trim() ? `: ${name.trim()}` : ''}${transport === 'mcp' ? ' (MCP)' : ''}` });
+      const conversation = ((await ctx.conversation?.fresh()) ?? []).map(helloEntry);
       const project = ctx.info();
-      const conversation = (ctx.conversation?.recent() ?? []).map(helloEntry);
       const instructions = helloInstructions({
         project,
         pendingEvents: bridge.pendingEvents,
@@ -691,9 +699,15 @@ function keepOf(body: Record<string, unknown>): false | undefined {
   return false;
 }
 
+/** *(tracked prompts)* The running halugraph terminal a command-line agent's request comes from, when known. */
+function agentTerminal(ctx: Pick<AppContext, 'terminals'>, req: Request): { terminal?: string } {
+  const id = req.get(AGENT_TERMINAL_HEADER);
+  return id && ctx.terminals?.access.manager.get(id)?.running ? { terminal: id } : {};
+}
+
 /** *(tracked prompts)* The agent reads over this request (its socket / pipe, or its client's header); absent: the UI. */
-function readingConsumer(req: Request): { consumer?: string } {
-  return !isTcpRequest(req) || req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE ? { consumer: CLI_CONSUMER } : {};
+function readingConsumer(ctx: Pick<AppContext, 'terminals'>, req: Request): { consumer?: string; terminal?: string } {
+  return !isTcpRequest(req) || req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE ? { consumer: CLI_CONSUMER, ...agentTerminal(ctx, req) } : {};
 }
 
 /** The JSON body as an object ({} when empty); a list / plain value → 400. */
@@ -776,7 +790,7 @@ export function createApp(ctx: AppContext): Express {
   const activity = ctx.activity ?? { agent: new AgentActivity(), uiClients: () => 0 };
   app.use((req, _res, next) => {
     if (req.get(AGENT_CLIENT_HEADER) === AGENT_CLIENT_VALUE) {
-      ctx.bridge.touch();
+      ctx.bridge.touch({ consumer: CLI_CONSUMER, ...agentTerminal(ctx, req) });
       // *(M7)* the cloud's idle rule: everything but hello / ping / wait / events (spec §13.4)
       if (isAgentActivityRequest(req.method, req.path)) activity.agent.note();
     }
@@ -905,8 +919,9 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.post('/save', async (req, res) => {
     const body: unknown = req.body ?? {};
     if (!isPlainObject(body)) throw new StoreError(400, 'save request must be a JSON object', 'Send {"graphs": {…}, "nodes": {…}, "deleted": {…}, "message": "…"}.');
-    await ctx.conversation?.flush(); // *(tracked prompts)* the messages sent so far go into this commit; at most 2 s
-    const result = await store.save(body as SaveRequest, git);
+    // *(tracked prompts, spec §6.7)* the messages sent so far go into this commit, the ones sent during it wait
+    const { conversation } = ctx;
+    const result = await store.save(body as SaveRequest, git, conversation ? { duringCommit: (commit) => conversation.duringCommit(commit) } : {});
     await head.refresh();
     res.json(result);
   });
@@ -1019,15 +1034,15 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
 
   // ---- agent bridge (§6) ------------------------------------------------------
 
-  api.post('/agent/hello', (req, res) => {
+  api.post('/agent/hello', async (req, res) => {
     const body = bodyOf(req);
-    res.json(ops.hello(optionalString(body, 'name'), 'cli'));
+    res.json(await ops.hello(optionalString(body, 'name'), 'cli'));
   });
 
   api.post('/agent/wait', async (req, res) => {
     const ms = waitMs(bodyOf(req).timeout, DEFAULT_WAIT_SECONDS, 'timeout');
     const alive = connectionAlive(res);
-    const waiter = bridge.wait(ms, { alive });
+    const waiter = bridge.wait(ms, { alive, ...agentTerminal(ctx, req) });
     cancelOnClose(res, waiter.cancel);
     const event = await waiter.promise;
     if (!alive()) {
@@ -1038,7 +1053,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   });
 
   api.get('/agent/events', (req, res) => {
-    res.json({ events: bridge.peek(readingConsumer(req)) });
+    res.json({ events: bridge.peek(readingConsumer(ctx, req)) });
   });
 
   api.post('/agent/message', (req, res) => {
@@ -1052,6 +1067,7 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
     const context = messageContext(body.context);
     const origin = messageOrigin(body.origin);
     const keep = keepOf(body);
+    const choice = ctx.conversation?.state().choice;
     const files: { graph?: string; nodeType?: string } = {};
     if (context?.graph && isValidEntityName(context.graph)) files.graph = entityFile(ctx.root, 'graph', context.graph).rel;
     if (context?.nodeType && isValidEntityName(context.nodeType)) files.nodeType = entityFile(ctx.root, 'node', context.nodeType).rel;
@@ -1068,7 +1084,11 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
         ...(keep === false ? { keep } : {}),
         instructions: messageInstructions(e, textCtx),
       },
-      { mcpInstructions: messageInstructions(e, { ...textCtx, dialect: 'mcp', tasks: true }) },
+      {
+        mcpInstructions: messageInstructions(e, { ...textCtx, dialect: 'mcp', tasks: true }),
+        // *(tracked prompts, spec §5.6)* also when storing is on by the time a compile is requested
+        ...(choice === 'off' ? { quote: false } : choice === 'unset' ? { quote: 'unless-stored' } : {}),
+      },
     ) as MessageEvent;
     bridge.log({ source: 'user', text, context, origin, keep, eventId: event.id });
     res.json({ event } satisfies AgentMessageResponse);
@@ -1146,13 +1166,13 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.post('/dialogs', async (req, res) => {
     const body = bodyOf(req);
     const ms = waitMs(body.wait, 0, 'wait');
-    const dialog = bridge.createDialog(body as unknown as DialogRequest);
+    const dialog = bridge.createDialog(body as unknown as DialogRequest, 'agent', agentTerminal(ctx, req));
     if (ms === 0) {
       res.json({ dialog });
       return;
     }
     const alive = connectionAlive(res);
-    const waiter = bridge.waitDialog(dialog.id, ms, { alive, consumer: CLI_CONSUMER });
+    const waiter = bridge.waitDialog(dialog.id, ms, { alive, consumer: CLI_CONSUMER, ...agentTerminal(ctx, req) });
     cancelOnClose(res, waiter.cancel);
     const result = await waiter.promise;
     if (alive()) res.json({ dialog: result, ...leftOutHint(result) });
@@ -1161,10 +1181,10 @@ function apiRouter(ctx: AppContext, head: HeadTracker): express.Router {
   api.get('/dialogs/:id', async (req, res) => {
     const ms = waitMs(queryParam(req, 'wait'), 0, 'wait');
     const alive = connectionAlive(res);
-    const waiter = bridge.waitDialog(String(req.params.id), ms, { alive, ...readingConsumer(req) });
+    const waiter = bridge.waitDialog(String(req.params.id), ms, { alive, ...readingConsumer(ctx, req) });
     cancelOnClose(res, waiter.cancel);
     const dialog = await waiter.promise;
-    if (alive()) res.json({ dialog, ...(readingConsumer(req).consumer === undefined ? {} : leftOutHint(dialog)) });
+    if (alive()) res.json({ dialog, ...(readingConsumer(ctx, req).consumer === undefined ? {} : leftOutHint(dialog)) });
   });
 
   api.delete('/dialogs/:id', (req, res) => {
@@ -1253,8 +1273,11 @@ function conversationRoutes(api: express.Router, ctx: Pick<AppContext, 'compiles
     res.json({ conversation: conversation.state() } satisfies ConversationChoiceResponse);
   });
 
-  /** Unknown (git failed) counts as committed: the UI must not say "never committed" then. */
-  const inHistory = async (files: string[]): Promise<boolean> => (files.length === 0 ? false : git.everCommitted(files).catch(() => true));
+  /** Unknown (git failed) counts as committed: the UI must not say that no commit holds it then. */
+  const inHistory = (files: string[]): Promise<boolean> => git.everCommitted(files).catch(() => true);
+
+  // deletes that failed, by entry id ('' = all): the records they changed, which the next try no longer finds
+  const unfinished = new Map<string, Set<string>>();
 
   api.post('/conversation/delete', async (req, res) => {
     const { id, all } = bodyOf(req);
@@ -1263,21 +1286,42 @@ function conversationRoutes(api: express.Router, ctx: Pick<AppContext, 'compiles
     if (one === (all !== undefined && all !== null)) throw new StoreError(400, 'expected either "id" or "all"', hint);
     if (one) {
       if (typeof id !== 'string' || !id) throw new StoreError(400, '"id" must be a non-empty string', hint);
-      const live = bridge.forget(id); // first: an answer given during the deletion is not stored
-      const { removed, files } = await conversation.remove(id);
-      const lines = new Set([live.firstLine, ...removed.filter((e) => e.from === 'user').map((e) => firstLineOf(e.text))]);
-      const records: string[] = [];
-      for (const line of lines) if (line) records.push(...(await compiles.forgetRequestMessage(line)));
-      if (removed.length === 0) throw new StoreError(404, `unknown entry ${JSON.stringify(id)}`, 'It may have been deleted already.');
-      res.json({ deleted: removed.length, inHistory: await inHistory([...files, ...records]) } satisfies ConversationDeleteResponse);
+      const again = unfinished.has(id);
+      const records = unfinished.get(id) ?? new Set<string>();
+      unfinished.set(id, records);
+      // the compile records first: only the entry knows the line they quote. The live entry goes last: when a step fails,
+      // the user still sees it and can try again. The store itself refuses an answer given during the deletion
+      const { removed, files } = await conversation.remove(id, async (found) => {
+        const lines = new Set([bridge.unquote(id), ...found.filter((e) => e.from === 'user').map((e) => firstLineOf(e.text))]);
+        for (const line of lines) if (line) await compiles.forgetRequestMessage(line, records);
+      });
+      unfinished.delete(id);
+      bridge.forget(id);
+      if (removed.length === 0) {
+        // no file here names it, so the question is about the folder: an earlier commit or another branch may hold it
+        res.status(404).json({
+          error: `unknown entry ${JSON.stringify(id)}`,
+          hint: 'It is not in the project\'s files: deleted already, or on another branch.',
+          inHistory: await inHistory([CONVERSATION_DIR, ...records]),
+        } satisfies ConversationDeleteNotFound);
+        return;
+      }
+      // a try that failed may have cut a file already: then the question is about the folder too
+      res.json({ deleted: removed.length, inHistory: await inHistory([...(again ? [CONVERSATION_DIR] : files), ...records]) } satisfies ConversationDeleteResponse);
       return;
     }
     if (all !== true) throw new StoreError(400, '"all" must be true', hint);
     const ids = bridge.storedIds();
-    const { files } = await conversation.removeAll();
+    const records = unfinished.get('') ?? new Set<string>();
+    unfinished.set('', records);
+    const { files } = await conversation.removeAll(async () => {
+      for (const stored of ids) bridge.unquote(stored);
+      await compiles.forgetRequestMessage(null, records);
+    });
+    unfinished.delete('');
     for (const stored of ids) bridge.forget(stored);
-    const records = await compiles.forgetRequestMessage(null);
-    res.json({ deleted: files.length, inHistory: await inHistory([...files, ...records]) } satisfies ConversationDeleteResponse);
+    // the whole folder, not only the files of this checkout
+    res.json({ deleted: files.length, inHistory: await inHistory([CONVERSATION_DIR, ...records]) } satisfies ConversationDeleteResponse);
   });
 }
 

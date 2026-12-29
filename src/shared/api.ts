@@ -68,6 +68,8 @@ export interface ApiError {
 
 /** Header the python agent client sends on every request; marks the request as agent activity. */
 export const AGENT_CLIENT_HEADER = 'x-halugraph-client';
+/** *(tracked prompts, spec §6.7)* The halugraph terminal an agent request comes from: the session id in `HALUGRAPH_TERMINAL`. */
+export const AGENT_TERMINAL_HEADER = 'x-halugraph-terminal';
 export const AGENT_CLIENT_VALUE = 'agent';
 
 // ---- project & files ------------------------------------------------------
@@ -427,6 +429,12 @@ export interface DialogRequest {
 }
 export interface DialogResponse {
   dialog: DialogEntry;
+  /**
+   * *(tracked prompts, spec §6.7)* Only for an agent that reads an answer the user left out of the stored conversation
+   * (`POST /api/dialogs` with `wait`, `GET /api/dialogs/:id`): do not write it into any file. The client's `ask` and the
+   * MCP tool `ask_user` pass it on.
+   */
+  hint?: string;
 }
 /** GET /api/dialogs — the open dialogs, oldest first. */
 export interface DialogListResponse {
@@ -461,12 +469,24 @@ export interface ConversationChoiceResponse {
   conversation: ConversationState;
 }
 
-/** POST /api/conversation/delete (UI). Exactly one of the two, else 400; an unknown id → 404. */
+/**
+ * POST /api/conversation/delete (UI). Exactly one of the two, else 400; an id no file here holds → 404
+ * (`ConversationDeleteNotFound`); the folder is a link, or a file too large to read may hold the id → 409. After any other
+ * answer than 200 and 404 the live entry is still there.
+ */
 export type ConversationDeleteRequest = { id: string } | { all: true };
 export interface ConversationDeleteResponse {
   /** Entries deleted by id, or files deleted by `all`. */
   deleted: number;
-  /** A commit holds one of the changed files: deleting them does not take the text out of the history. */
+  /**
+   * A commit of this copy holds one of the changed files (`all`: anything of the folder), undone and amended commits
+   * included: deleting does not take the text out of the history. Also true when git cannot say.
+   */
+  inHistory: boolean;
+}
+/** The 404 of a delete by id: nothing was deleted from the files. */
+export interface ConversationDeleteNotFound extends ApiError {
+  /** A commit of this copy holds the folder, so an earlier commit or another branch may still have the message. */
   inHistory: boolean;
 }
 
@@ -731,6 +751,11 @@ export interface GitRemoteInfo {
   behind: number | null;
   /** Files with uncommitted changes (they are not pushed). */
   uncommitted: number;
+  /**
+   * *(tracked prompts, spec §13.8)* A commit that HEAD reaches holds the stored conversation, so a push sends it. Absent:
+   * no commit yet, git could not say, or an older server.
+   */
+  conversation?: boolean;
   /** The last finished push of this server (or of the gateway, in the cloud). */
   lastPush?: GitPushResult & { at: string };
   /** *(cloud)* The project's GitHub target; absent locally. */

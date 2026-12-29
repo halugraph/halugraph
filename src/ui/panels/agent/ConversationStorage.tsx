@@ -19,7 +19,7 @@ import { askToDeleteAll, askToStop, askToStore, chooseStore, STORAGE_TEXT } from
 /** Bold words, then plain ones. */
 const PROBLEM_TEXT: Record<NonNullable<ConversationState['problem']>, [string, string]> = {
   'disk-full': ['Not stored: the disk is full.', 'halugraph tries again.'],
-  full: ['Not stored: the stored conversation has reached 32 MB.', 'Delete old files in `agents/conversation/`, then restart halugraph.'],
+  full: ['Not stored: the stored conversation has reached 32 MB.', 'To store again, delete all stored messages in the menu.'],
   link: ['Not stored:', '`agents/conversation` is not a normal folder.'],
   failed: ['Not stored: the file could not be written.', 'halugraph tries again.'],
 };
@@ -152,7 +152,7 @@ export function ConversationStorage({ leaveOut, onLeaveOut, disabled = false }: 
       <Menu id={menuId} anchorEl={anchor} open={anchor !== null} onClose={close} anchorOrigin={{ vertical: 'top', horizontal: 'left' }} transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
         {on && !leaveOut && item(STORAGE_TEXT.leaveOut, () => onLeaveOut(true))}
         {on ? item(`${STORAGE_TEXT.stop}…`, () => void askToStop()) : item(`${STORAGE_TEXT.store}…`, () => void askToStore())}
-        {(on || conversation.files > 0) && item(STORAGE_TEXT.deleteAllMenu, () => void askToDeleteAll(choice))}
+        {(on || conversation.files + (conversation.ignored ?? 0) > 0) && item(STORAGE_TEXT.deleteAllMenu, () => void askToDeleteAll(choice))}
         {item(STORAGE_TEXT.help, () => workbench.openDocs('agent', 'what-is-stored'))}
       </Menu>
     </Box>

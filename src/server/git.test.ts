@@ -1280,6 +1280,24 @@ describe('(tracked prompts, spec §6.7) the choice in the git config, and everCo
     expect(await new Git(p, { env }).everCommitted(['x'])).toBe(false);
   });
 
+  it('ignored: null when git cannot read its config', async () => {
+    const { dir, git } = await repo();
+    await fsp.writeFile(path.join(dir, '.gitignore'), 'x\n');
+    await fsp.writeFile(path.join(dir, '.git', 'config'), '[broken\n');
+    expect(await git.ignored(['x'])).toBeNull();
+  });
+
+  it('ignored: the ignored ones; none without a repository; null when git cannot say', async () => {
+    const { dir, git, env } = await repo();
+    await fsp.writeFile(path.join(dir, '.gitignore'), 'x\n');
+    expect(await git.ignored(['x', 'y'])).toEqual(new Set(['x']));
+    expect(await git.ignored(['y'])).toEqual(new Set());
+    expect(await new Git(await tmp(), { env }).ignored(['x'])).toEqual(new Set());
+    expect(await new Git(dir, { env, binary: '/nonexistent/git' }).ignored(['x'])).toBeNull();
+    await fsp.writeFile(path.join(dir, '.git', 'index'), 'broken');
+    expect(await git.ignored(['x'])).toBeNull();
+  });
+
   it('everCommitted: no commits, untracked, staged, committed, deleted since, a glob name, on another branch, dropped by a merge', async () => {
     const { dir, git, env } = await repo();
     const write = (name: string): Promise<void> => fsp.writeFile(path.join(dir, name), name);
@@ -1309,6 +1327,15 @@ describe('(tracked prompts, spec §6.7) the choice in the git config, and everCo
     rawGit(dir, env, ...id, 'merge', '--quiet', '-m', 'merge', 'side');
     rawGit(dir, env, 'branch', '--quiet', '-D', 'side');
     expect(await git.everCommitted(['s'])).toBe(true);
+    // only what HEAD reaches
+    rawGit(dir, env, 'checkout', '--quiet', '-b', 'undone');
+    await write('u');
+    await git.commitAll('undone');
+    expect(await git.committedIn(['u'], 'HEAD')).toBe(true);
+    rawGit(dir, env, 'checkout', '--quiet', 'main');
+    expect(await git.committedIn(['u'])).toBe(true);
+    expect(await git.committedIn(['u'], 'HEAD')).toBe(false);
+    expect(await git.committedIn(['s'], 'HEAD')).toBe(true); // deleted in it, and still in its history
     // git that cannot answer: never "never committed"
     await fsp.writeFile(path.join(dir, '.git', 'refs', 'heads', 'broken'), `${'1'.repeat(40)}\n`);
     expect(await git.everCommitted(['zz'])).toBe(true);

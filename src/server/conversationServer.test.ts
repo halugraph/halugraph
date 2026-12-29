@@ -89,6 +89,22 @@ it('talk, save, restart: the commit holds it, the new run has it as data only', 
   expect(await send(second, 'POST', '/api/conversation/delete', { id: page.entries[3].id })).toEqual({ deleted: 1, inHistory: false });
 });
 
+it('files removed while nobody looked: the next hello does not have them', async () => {
+  const root = path.join(await tmp('hlg conv srv ü-'), 'gone');
+  const s = await start(root);
+  await send(s, 'POST', '/api/agent/message', { text: 'hello gone' });
+  expect((await send(s, 'POST', '/api/agent/hello', { name: 'A' })).conversation).toHaveLength(1);
+  await fsp.rm(path.join(root, 'agents', 'conversation'), { recursive: true });
+  expect(await send(s, 'POST', '/api/agent/hello', { name: 'A' })).not.toHaveProperty('conversation');
+});
+
+it('the end of a terminal reaches the bridge', async () => {
+  const s = await start(path.join(await tmp('hlg conv srv ü-'), 'term'));
+  const ended = vi.spyOn(s.bridge, 'terminalEnded');
+  s.terminals.emit('exited', 't1-abcdef');
+  expect(ended.mock.calls).toEqual([['t1-abcdef']]);
+});
+
 it('an existing project: nothing stored until the user chooses; the choice reaches every window', async () => {
   const root = path.join(await tmp('hlg conv srv ü-'), 'old');
   await initProject(root, { name: 'Old', git: { env } });
@@ -113,4 +129,27 @@ it('an existing project: nothing stored until the user chooses; the choice reach
   ws.close();
   await send(s, 'POST', '/api/agent/message', { text: 'after' });
   expect((await send(s, 'GET', '/api/conversation')).entries.map((e: { text: string }) => e.text)).toEqual(['after']);
+});
+
+it('delete all asks the whole history: on another branch, and after committed deletions one by one', async () => {
+  const root = path.join(await tmp('hlg conv srv ü-'), 'hist');
+  const s = await start(root);
+  const g = (...args: string[]): string => execFileSync('git', args, { cwd: root, env, encoding: 'utf8' });
+  await send(s, 'POST', '/api/agent/message', { text: 'SECRET' });
+  await send(s, 'POST', '/api/save', { message: 'S' });
+  const [{ id }] = (await send(s, 'GET', '/api/conversation')).entries;
+  const branch = g('rev-parse', '--abbrev-ref', 'HEAD').trim();
+  g('checkout', '--quiet', '-b', 'other', 'HEAD~1');
+  // one entry whose file is not in this checkout: not found, and the answer says a commit has it
+  const res = await fetch(new URL('/api/conversation/delete', s.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) });
+  expect([res.status, await res.json()]).toMatchObject([404, { inHistory: true }]);
+  expect(await send(s, 'POST', '/api/conversation/delete', { all: true })).toEqual({ deleted: 0, inHistory: true });
+  await vi.waitFor(async () => expect((await send(s, 'GET', '/api/state')).conversation).toEqual({ choice: 'on', files: 0, committed: true }), 5000);
+
+  g('checkout', '--quiet', branch);
+  expect(await send(s, 'POST', '/api/conversation/delete', { id })).toEqual({ deleted: 1, inHistory: true });
+  await send(s, 'POST', '/api/save', { message: 'S2' });
+  await send(s, 'POST', '/api/agent/message', { text: 'new' });
+  await vi.waitFor(async () => expect(await names(root)).toHaveLength(1), 5000);
+  expect(await send(s, 'POST', '/api/conversation/delete', { all: true })).toEqual({ deleted: 1, inHistory: true });
 });

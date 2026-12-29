@@ -888,6 +888,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       hub.scheduleState(); // uploads, cleanups, external changes (watcher)
       mcp.assetsChanged(listing);
     });
+    terminals.on('exited', (id: string) => bridge.terminalEnded(id)); // *(tracked prompts, spec §6.7)* the agent in it is gone
     terminals.on('change', () => hub.scheduleState()); // sessions opened / exited / closed, titles, sizes
     store.on('files', onFiles);
     store.on('saved', (res: SaveResponse) => {

@@ -157,6 +157,8 @@ describe('untrusted answers are shape-checked', () => {
   it('asGitRemoteInfo / asGitPullResult / asGitOperation', () => {
     const info = { branch: 'main', head: 'a'.repeat(40), repoRoot: '/home/artist/projects/a', nested: false, remote: null, url: null, upstream: null, ahead: null, behind: null, uncommitted: 0 };
     expect(asGitRemoteInfo(info)).toMatchObject(info);
+    expect(asGitRemoteInfo({ ...info, conversation: false })).toMatchObject({ conversation: false });
+    expect(asGitRemoteInfo({ ...info, conversation: 1 })).not.toHaveProperty('conversation');
     expect(asGitRemoteInfo({ ...info, branch: 5 })).toBeNull();
     expect(asGitRemoteInfo({ ...info, uncommitted: -2 })).toBeNull();
     expect(asGitRemoteInfo({ ...info, head: 'zz' })).toBeNull();

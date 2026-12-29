@@ -114,7 +114,8 @@ is safe somewhere else and others can clone it. It is the button next to **Save*
   are named: *3 changed files are not committed and are not pushed.* — save to include them. After you talked to the
   agent it may say *1 changed file is not committed*: the newest stored messages. Your next save commits them.
 * **Push the conversation too?** When the project holds your [stored conversation](agent.md#what-is-stored), Push asks once
-  per destination, because everyone who can read the remote can read it. A `git push` in a terminal does not ask.
+  per destination, because everyone who can read the remote can read it. It asks also when you deleted the messages but
+  earlier commits of this branch still hold them. Messages in files git ignores are not pushed. A `git push` in a terminal does not ask.
 * While git works a note shows its progress, then the result, e.g. *Pushed main to origin (a1b2c3d →
   e4f5a6b).*
 * The status bar shows **↑2** while two saved commits are not pushed yet — click it to push. The

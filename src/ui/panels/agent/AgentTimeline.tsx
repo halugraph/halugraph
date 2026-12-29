@@ -25,6 +25,7 @@ import { LevelIcon } from '../../notifications/LevelIcon';
 import { dialogKind } from '../../state/selectors';
 import { CompileCard, levelColor, Time } from './CompileCard';
 import { DeleteStored, deleteStoredSx } from './DeleteStored';
+import type { AnsweredQuestion } from './storedConversation';
 import { TaskCard } from './TaskCard';
 import { countNewEntries, timelineEntryIds, type TimelineItem } from './timeline';
 
@@ -88,7 +89,7 @@ interface RowProps {
   /** *(tracked prompts)* In the stored conversation under this id: it can be deleted there. */
   storedId?: string;
   /** *(tracked prompts)* The stored item is a question the user answered. */
-  answered?: boolean;
+  answered?: AnsweredQuestion;
   children: ReactNode;
   at: number;
 }
@@ -195,7 +196,7 @@ function DialogItem({ dialog, at, restored }: { dialog: DialogEntry; at: number;
   const read = kind === 'say' && answered && dialog.actions.length <= 1 && !dialog.answer!.text;
   const Icon = kind === 'say' ? ChatOutlined : HelpOutlined;
   return (
-    <Row side="left" testId="timeline-dialog" kind={kind} at={at} restored={restored} storedId={storedIdOf(dialog, restored)} answered={!!answered}>
+    <Row side="left" testId="timeline-dialog" kind={kind} at={at} restored={restored} storedId={storedIdOf(dialog, restored)} answered={answered ? (restored ? 'stored' : 'maybe') : undefined}>
       <Box sx={(t) => ({ ...bubbleSx(t, false), border: `1px solid ${t.palette.hlg.border}`, bgcolor: 'transparent' })}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontWeight: 600 }}>
           <Icon sx={{ fontSize: 14, color: 'secondary.main' }} />
@@ -221,8 +222,8 @@ function DialogItem({ dialog, at, restored }: { dialog: DialogEntry; at: number;
         ) : dialog.state !== 'open' ? (
           <Box sx={{ mt: 0.5, color: 'text.secondary', fontStyle: 'italic' }}>Withdrawn by the agent (cancelled)</Box>
         ) : kind === 'ask' ? (
-          // halugraph stopped before an answer came
-          <Box sx={{ mt: 0.5, color: 'text.secondary', fontStyle: 'italic' }}>Not answered</Box>
+          // restored: never answered, or the answer was left out or given while nothing was stored
+          <Box sx={{ mt: 0.5, color: 'text.secondary', fontStyle: 'italic' }}>{restored ? 'No stored answer' : 'No answer known'}</Box>
         ) : null}
         {dialog.markdown.trim() !== '' && (
           <>

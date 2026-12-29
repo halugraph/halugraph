@@ -9,7 +9,8 @@
  *   scale 1 and 2400 × 1260 at scale 2, each a real PNG within its cap; not blank (decoded in a page: many colours, a
  *   luminance spread, a graph canvas that is not uniform); every node of `examples/sketch-to-app` (read from the
  *   project's file at run time) on a canvas of at least 850 × 550 at zoom ≥ 0.5; nothing left the server's origin
- *   (`facts.blocked`: nothing at scale 1, exactly the probe at scale 2); the fonts actually used are named.
+ *   (`facts.blocked`: nothing at scale 1, exactly the probe at scale 2); the fonts actually used are named; the Agent
+ *   panel shows the scene's conversation (`facts.agentPanel`), which never reaches the server.
  * - The CLI, as a developer runs it: `--out <dir>` writes editor.png, editor@2x.png and shot.json from one server it
  *   starts itself; `--stdout --scale 1` writes exactly one PNG to stdout (the release's mode) and the facts line to
  *   stderr; an unknown `--graph` fails with exit 1 and no picture. Afterwards its server and Chromium are gone (ESRCH)
@@ -53,6 +54,8 @@ interface Facts {
   blocked: string[];
   imagesPending: string[];
   consoleErrors: string[];
+  /** What the Agent panel says in the picture. */
+  agentPanel: string;
   browser: string;
   ms: number;
   serverPid?: number;
@@ -284,6 +287,14 @@ test.describe('og-shot.mjs: the editor screenshot (spec §13.14)', () => {
         // the origin is one og-shot blocked — the probe at scale 2
         expect([...new Set(facts.blocked)], `scale ${scale}`).toEqual(scale === 2 ? [PROBE] : []); // (once per frame)
         expect(offOrigin.splice(0), `scale ${scale}: requests off the origin`).toEqual(facts.blocked);
+        // the Agent panel shows a conversation, not how to start an agent or that this server has no terminal
+        expect(facts.agentPanel, `scale ${scale}`).toContain('Agent is ready');
+        expect(facts.agentPanel, `scale ${scale}`).toContain('look like my sketch');
+        expect(facts.agentPanel, `scale ${scale}`).not.toMatch(/cannot|No agent connected|Start one below|not stored/i);
+        // only in the page: the server's project has no agent and no message
+        const state = (await hlg.api.get('/api/state')) as { agent: { connected: boolean }; log: { source: string }[] };
+        expect(state.agent.connected).toBe(false);
+        expect(state.log.filter((l) => l.source !== 'server')).toEqual([]);
         expect(facts.fonts.length, `scale ${scale}`).toBeGreaterThan(0);
         expect(facts.fonts.every((f) => typeof f.family === 'string' && f.family !== '' && f.glyphs > 0)).toBe(true);
         // not blank: decoded, many colours, a real luminance spread, a canvas with something on it

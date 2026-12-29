@@ -43,9 +43,10 @@ class FakeStore extends EventEmitter implements ConversationAccess {
   state(): ConversationState {
     return { choice: this.choice, files: this.entries.length ? 1 : 0 };
   }
-  async flush(): Promise<void> {
+  async duringCommit<T>(commit: () => Promise<T>): Promise<T> {
     this.flushes++;
     await this.onFlush();
+    return commit();
   }
   async setStore(on: boolean): Promise<void> {
     if (this.noRepository) throw new StoreError(409, 'no git repository', 'Run git init.');
@@ -54,15 +55,17 @@ class FakeStore extends EventEmitter implements ConversationAccess {
   async page() {
     return { entries: this.choice === 'on' ? this.entries : [], more: false };
   }
-  recent(): ConversationEntry[] {
+  async fresh(): Promise<ConversationEntry[]> {
     return this.choice === 'on' ? this.entries.slice(-12) : [];
   }
-  async remove(id: string) {
+  async remove(id: string, before?: (found: ConversationEntry[]) => Promise<void>) {
     const removed = this.entries.filter((e) => e.id === id);
+    await before?.(removed);
     this.entries = this.entries.filter((e) => e.id !== id);
     return { removed, files: removed.length ? ['agents/conversation/x.md'] : [] };
   }
-  async removeAll() {
+  async removeAll(before?: () => Promise<void>) {
+    await before?.();
     const files = this.entries.length ? ['agents/conversation/x.md', 'agents/conversation/y.md'] : [];
     this.entries = [];
     return { files };
@@ -134,7 +137,8 @@ async function setup(opts: { conversation?: boolean; real?: (root: string, git: 
   });
   const conversation = opts.conversation === false ? {} : { conversation: (real ?? fake) as ConversationAccess };
   const ops = createAgentOps({ root, store, compiles, bridge, info, ...conversation });
-  const app = createApp({ root, store, git, compiles, bridge, info, ops, uiDir: null, onShutdown: () => undefined, security: { host: '127.0.0.1', port: () => port }, ...conversation });
+  const terminals: { id: string; running: boolean }[] = [];
+  const app = createApp({ terminals: { access: { token: 'x', manager: { list: () => terminals, get: (id: string) => terminals.find((t) => t.id === id) } } } as never, root, store, git, compiles, bridge, info, ops, uiDir: null, onShutdown: () => undefined, security: { host: '127.0.0.1', port: () => port }, ...conversation });
   const tcp = http.createServer(app);
   await new Promise<void>((r) => tcp.listen(0, '127.0.0.1', r));
   port = (tcp.address() as { port: number }).port;
@@ -150,8 +154,8 @@ async function setup(opts: { conversation?: boolean; real?: (root: string, git: 
     }
   });
   const ui = (method: string, url: string, body?: unknown) => call({ host: '127.0.0.1', port }, method, url, body, {});
-  const agent = (method: string, url: string, body?: unknown) => call({ socketPath: socket }, method, url, body, { 'x-halugraph-client': 'agent' });
-  return { root, git, compiles, bridge, ops, fake, ui, agent, store, info };
+  const agent = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => call({ socketPath: socket }, method, url, body, { 'x-halugraph-client': 'agent', ...headers });
+  return { terminals, root, git, compiles, bridge, ops, fake, ui, agent, store, info };
 }
 type Harness = Awaited<ReturnType<typeof setup>>;
 
@@ -328,6 +332,62 @@ describe('requestMessage and the choice', () => {
   });
 });
 
+describe('a message sent while storing was off', () => {
+  it('is in no compile.json, also when storing is on by then; the next one is', async () => {
+    const h = await setup();
+    const a = cliAgent(h);
+    await ok(h.ui('POST', '/api/conversation', { store: false }));
+    await message(h, `private ${MARK}`);
+    await a.wait();
+    await ok(h.ui('POST', '/api/conversation', { store: true }));
+    expect(await compileJson(h, await a.compile('r'))).not.toContain('requestMessage');
+    await message(h, 'an open one');
+    while ((await a.wait()).type !== 'message');
+    expect(JSON.parse(await compileJson(h, await a.compile('r'))).requestMessage).toBe('an open one');
+  });
+});
+
+describe('a message sent before the user chose', () => {
+  it('is quoted while nobody chose; once the user stores, never, also when that comes during the request', async () => {
+    const h = await setup();
+    const a = cliAgent(h);
+    h.fake.choice = 'unset';
+    await message(h, `early ${MARK}`);
+    await a.wait();
+    expect(JSON.parse(await compileJson(h, await a.compile('r'))).requestMessage).toBe(`early ${MARK}`);
+    const release: { now?: () => void } = {};
+    const saving = h.store.withSaveLock(() => new Promise<void>((r) => (release.now = r)));
+    const asking = a.compile('r');
+    await new Promise((r) => setTimeout(r, 100)); // the request waits for the save
+    await ok(h.ui('POST', '/api/conversation', { store: true }));
+    release.now!();
+    await saving;
+    expect(await compileJson(h, await asking)).not.toContain(MARK);
+    expect(await compileJson(h, await a.compile('r'))).not.toContain(MARK);
+    await message(h, 'a later one');
+    while ((await a.wait()).type !== 'message');
+    expect(JSON.parse(await compileJson(h, await a.compile('r'))).requestMessage).toBe('a later one');
+  });
+});
+
+describe('the terminal of a command-line agent', () => {
+  it('its header counts only for a terminal that runs', async () => {
+    const h = await setup();
+    const seen = vi.spyOn(h.bridge, 'touch');
+    h.terminals.push({ id: 't1-abcdef', running: true }, { id: 't2-abcdef', running: false });
+    await message(h, MARK, { keep: false });
+    const wait = (terminal: string) => ok(h.agent('POST', '/api/agent/wait', { timeout: 0 }, { 'x-halugraph-terminal': terminal }));
+    await wait('t2-abcdef');
+    h.bridge.terminalEnded('t2-abcdef');
+    expect(h.bridge.anyLeftOut()).toBe(true);
+    await message(h, MARK, { keep: false });
+    await wait('t1-abcdef');
+    expect(seen.mock.calls.map(([from]) => from)).toEqual([{ consumer: 'cli' }, { consumer: 'cli', terminal: 't1-abcdef' }]);
+    h.bridge.terminalEnded('t1-abcdef');
+    expect(h.bridge.anyLeftOut()).toBe(false);
+  });
+});
+
 describe('the routes', () => {
   it('all three refuse the agent socket; without a store they are unknown', async () => {
     const h = await setup();
@@ -376,17 +436,18 @@ describe('the routes', () => {
     await ok(h.ui('POST', `/api/dialogs/${d.id}/answer`, { action: 'OK', text: MARK, keep: false }));
     await ok(h.ui('GET', `/api/dialogs/${d.id}`));
     await ok(h.ui('GET', '/api/agent/events'));
-    expect(h.bridge.isLeftOut()).toBe(false);
+    expect(h.bridge.anyLeftOut()).toBe(false);
     await ok(h.agent('GET', `/api/dialogs/${d.id}`));
-    expect(h.bridge.isLeftOut()).toBe(true);
+    expect(h.bridge.anyLeftOut()).toBe(true);
   });
 
   it('delete one: the store, the live log, requestMessage; a commit that held it; unknown 404; both or neither 400', async () => {
     const h = await setup();
     const forgotten: (string | null)[] = [];
-    vi.spyOn(h.compiles, 'forgetRequestMessage').mockImplementation(async (line) => {
+    vi.spyOn(h.compiles, 'forgetRequestMessage').mockImplementation(async (line, changed) => {
       forgotten.push(line);
-      return line === 'secret' ? ['agents/compiles/c/compile.json'] : [];
+      if (line === 'secret') changed!.add('agents/compiles/c/compile.json');
+      return [];
     });
     const asked: string[][] = [];
     const committed = vi.spyOn(h.git, 'everCommitted').mockImplementation(async (files) => {
@@ -399,7 +460,8 @@ describe('the routes', () => {
     expect(forgotten).toEqual(['secret']);
     expect(asked).toEqual([['agents/conversation/x.md', 'agents/compiles/c/compile.json']]);
     expect(h.bridge.getState().log).toEqual([]);
-    expect((await h.ui('POST', '/api/conversation/delete', { id })).status).toBe(404);
+    expect(await h.ui('POST', '/api/conversation/delete', { id })).toMatchObject({ status: 404, body: { error: expect.any(String), hint: expect.any(String), inHistory: false } });
+    expect(asked.at(-1)).toEqual(['agents/conversation']); // the folder: no file names it any more
 
     committed.mockRejectedValue(new Error('git failed'));
     h.fake.entries.push({ id: 'n-old', from: 'agent', at: '2026-01-01T00:00:00.000Z', text: 'restored' });
@@ -416,7 +478,8 @@ describe('the routes', () => {
     const h = await setup();
     await message(h, 'x');
     const [{ id }] = h.fake.entries.splice(0);
-    expect((await h.ui('POST', '/api/conversation/delete', { id })).status).toBe(404);
+    vi.spyOn(h.git, 'everCommitted').mockResolvedValue(true);
+    expect(await h.ui('POST', '/api/conversation/delete', { id })).toMatchObject({ status: 404, body: { inHistory: true } });
     expect(h.bridge.getState().log).toEqual([]);
   });
 
@@ -428,10 +491,63 @@ describe('the routes', () => {
     await message(h, 'left', { keep: false });
     h.bridge.notify({ message: 'n' });
     expect(await ok(h.ui('POST', '/api/conversation/delete', { all: true }))).toEqual({ deleted: 2, inHistory: true });
-    expect(forget.mock.calls).toEqual([[null]]);
+    expect(forget.mock.calls.map(([line]) => line)).toEqual([null]);
     const s = h.bridge.getState();
     expect([s.log.map((l) => l.text), s.notifications]).toEqual([['left'], []]);
-    expect(await ok(h.ui('POST', '/api/conversation/delete', { all: true }))).toEqual({ deleted: 0, inHistory: false });
+    expect(await ok(h.ui('POST', '/api/conversation/delete', { all: true }))).toEqual({ deleted: 0, inHistory: true });
+  });
+
+  it('a delete that fails takes nothing out of the live conversation; the next try finds it', async () => {
+    const h = await setup();
+    await message(h, 'x');
+    const [{ id }] = h.fake.entries;
+    vi.spyOn(h.git, 'everCommitted').mockResolvedValue(false);
+    const live = () => h.bridge.getState().log.map((l) => [l.text, l.stored]);
+    for (const [method, body] of [['remove', { id }], ['removeAll', { all: true }]] as const) {
+      const failing = vi.spyOn(h.fake, method).mockRejectedValue(new StoreError(409, 'not a normal folder'));
+      expect((await h.ui('POST', '/api/conversation/delete', body)).status).toBe(409);
+      expect(live()).toEqual([['x', true]]);
+      failing.mockRestore();
+    }
+    // a compile record cannot be written: nothing is cut out of the files
+    const records = vi.spyOn(h.compiles, 'forgetRequestMessage').mockRejectedValueOnce(new Error('EACCES'));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => undefined);
+    expect((await h.ui('POST', '/api/conversation/delete', { id })).status).toBe(500);
+    expect(live()).toEqual([['x', true]]);
+    expect(h.fake.entries).toHaveLength(1);
+    records.mockResolvedValue([]);
+    const asked = vi.spyOn(h.git, 'everCommitted');
+    expect(await ok(h.ui('POST', '/api/conversation/delete', { id }))).toMatchObject({ deleted: 1 });
+    expect(records.mock.calls.map(([line]) => line)).toEqual(['x', 'x']);
+    expect(asked.mock.calls.at(-1)![0]).toContain('agents/conversation'); // the first try may have cut a file already
+    expect(live()).toEqual([]);
+  });
+
+  it('a restored message: a compile record that cannot be written keeps the entry, and the next try finishes', async () => {
+    const h = await setup();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const a = cliAgent(h);
+    await message(h, MARK);
+    await a.wait();
+    const ids = [await a.compile('one'), await a.compile('two')];
+    const [entry] = h.fake.entries;
+    h.bridge.forget(entry.id); // as after a restart: the bridge does not know the message
+    const commit = vi.spyOn(h.compiles as unknown as { commitChange(id: string): Promise<void> }, 'commitChange');
+    commit.mockImplementation(async (id) => {
+      if (id === ids[1]) throw new Error('EACCES');
+      await fsp.writeFile(path.join(h.root, compilePaths(id).root, 'compile.json'), JSON.stringify(h.compiles.get(id)));
+    });
+    expect((await h.ui('POST', '/api/conversation/delete', { id: entry.id })).status).toBe(500);
+    expect(h.fake.entries).toEqual([entry]);
+    commit.mockRestore();
+    const asked = vi.spyOn(h.git, 'everCommitted');
+    expect(await ok(h.ui('POST', '/api/conversation/delete', { id: entry.id }))).toMatchObject({ deleted: 1 });
+    for (const id of ids) {
+      expect(await compileJson(h, id)).not.toContain(MARK);
+      // also the record the first try cleaned: a commit may hold it
+      expect(asked.mock.calls.at(-1)![0]).toContain(`${compilePaths(id).root}/compile.json`);
+    }
+    vi.mocked(console.error).mockRestore();
   });
 
   it('a message deleted while its turn is open is in no later compile.json', async () => {
@@ -478,18 +594,18 @@ describe('hello', () => {
     const h = await setup();
     for (const transport of ['cli', 'mcp'] as const) {
       h.fake.entries = [];
-      const before = h.ops.hello('A', transport);
+      const before = await h.ops.hello('A', transport);
       expect(before).not.toHaveProperty('conversation');
       h.fake.entries = Array.from({ length: 13 }, (_, i) => ({ id: `n-${i}`, from: 'agent' as const, at: `2026-01-01T00:00:${10 + i}.000Z`, text: i === 12 ? `${'x'.repeat(499)}😀` : `t${i}`, level: 'error' as const }));
       h.fake.entries[1] = { id: 'dlg-1', from: 'answer', at: '2026-01-01T00:00:11.000Z', text: '', title: 'Q', action: 'D' };
-      const after = h.ops.hello('A', transport);
+      const after = await h.ops.hello('A', transport);
       expect(after.conversation).toHaveLength(12);
       expect(after.conversation![0]).toEqual({ at: '2026-01-01T00:00:11.000Z', from: 'answer', title: 'Q', text: '', action: 'D' });
       expect(after.conversation![11]).toEqual({ at: '2026-01-01T00:00:22.000Z', from: 'agent', text: 'x'.repeat(499) });
       expect(after.instructions).toContain(`\n${HELLO_CONVERSATION_LINE}`);
       expect(after.instructions.replace(`\n${HELLO_CONVERSATION_LINE}`, '')).toBe(before.instructions);
       h.fake.choice = 'off';
-      expect(h.ops.hello('A', transport)).toEqual(before);
+      expect(await h.ops.hello('A', transport)).toEqual(before);
       h.fake.choice = 'on';
     }
   });

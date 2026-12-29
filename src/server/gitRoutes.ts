@@ -64,6 +64,7 @@ import path from 'node:path';
 import express, { type Request } from 'express';
 import type { GitErrorCode, GitOperation, GitPullResult, GitPushResult, GitRemoteInfo } from '../shared/api';
 import { isValidBranchName, newBranchName } from '../shared/cloudNames';
+import { CONVERSATION_DIR } from '../shared/conversation';
 import { BlobBatchReader, bytesToText } from '../shared/treeLinks';
 import type { HostedInfo } from '../shared/types';
 import { Git, PORTABLE_CONFIG, REDIRECTING_ENV, type GitOptions } from './git';
@@ -280,6 +281,8 @@ export class GitRemoteService {
   private running: GitRun | null = null;
   private lastPush: (GitPushResult & { at: string }) | undefined;
   private closed = false;
+  /** *(tracked prompts)* Whether the commits of `head` hold the conversation; the walk through the history is done once. */
+  private talk: { head: string; held: boolean } | null = null;
   /** Every claimed operation until its work ended (`close()` waits for all of them). */
   private readonly lifetimes = new Map<string, { done: Promise<void>; release: () => void }>();
 
@@ -384,8 +387,20 @@ export class GitRemoteService {
         info.behind = counts.behind;
       }
     }
+    if (s.head) {
+      const held = await this.conversationIn(s.head);
+      if (held !== null) info.conversation = held;
+    }
     if (this.lastPush) info.lastPush = { ...this.lastPush };
     return info;
+  }
+
+  /** *(tracked prompts, spec §13.8)* Do the commits a push of `head` sends hold the stored conversation? null: git cannot say. */
+  private async conversationIn(head: string): Promise<boolean | null> {
+    if (this.talk?.head === head) return this.talk.held;
+    const held = await this.git.committedIn([CONVERSATION_DIR], head);
+    if (held !== null) this.talk = { head, held };
+    return held;
   }
 
   // ---- POST /api/git/remote ---------------------------------------------------------

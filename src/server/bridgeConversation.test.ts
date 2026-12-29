@@ -152,12 +152,12 @@ describe('leaving out', () => {
     expect(bridge.notify({ message: 'x' }).stored).toBe(true);
   });
 
-  it('a notification names no consumer: any left-out one holds it back; a dialog follows its own', async () => {
+  it('any left-out consumer holds back notifications and dialogs, also those of another one', async () => {
     const { bridge } = setup();
     say(bridge, MARK, false);
     await take(bridge, 'mcp:1');
     expect(bridge.notify({ message: 'x' }).stored).toBe(false);
-    expect(bridge.createDialog({ title: 't', markdown: '' }, 'agent', { consumer: 'mcp:2' }).stored).toBe(true);
+    expect(bridge.createDialog({ title: 't', markdown: '' }, 'agent', { consumer: 'mcp:2' }).stored).toBe(false);
     expect(bridge.createDialog({ title: 't', markdown: MARK }, 'agent', { consumer: 'mcp:1' }).stored).toBe(false);
   });
 
@@ -295,7 +295,216 @@ describe('leaving out', () => {
   });
 });
 
+describe('an agent that uses both transports', () => {
+  it('a left-out message of one holds back the dialogs and tasks of the other', async () => {
+    const { bridge, kept } = setup();
+    say(bridge, MARK, false);
+    await take(bridge, 'mcp:77');
+    const d = bridge.createDialog({ title: MARK, markdown: MARK });
+    expect(d.stored).toBe(false);
+    const t = bridge.startTask({ title: MARK });
+    await take(bridge, 'mcp:77'); // its turn ends, the task goes on
+    expect(bridge.createDialog({ title: MARK, markdown: 'a worker asks' }).stored).toBe(false);
+    bridge.answerDialog(d.id, 'OK', MARK);
+    bridge.updateTask(t.id, { text: MARK, state: 'done' });
+    expect(kept).toEqual([]);
+    await take(bridge); // the answer
+    await take(bridge); // the task
+    await take(bridge);
+    expect(bridge.createDialog({ title: 'free', markdown: 'again' }).stored).toBe(true);
+  });
+});
+
+describe('a command-line agent that is gone', () => {
+  const LIMIT = 90_000;
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }));
+  afterEach(() => void vi.useRealTimers());
+  const later = (ms: number): void => void vi.setSystemTime(Date.now() + ms);
+  const stored = (b: AgentBridge): boolean | undefined => b.notify({ message: 'x' }).stored;
+  /** The command-line agent took a left-out message. */
+  const leftOut = async (terminal?: string) => {
+    const s = setup();
+    say(s.bridge, MARK, false);
+    await s.bridge.wait(0, { terminal }).promise;
+    expect(s.bridge.anyLeftOut()).toBe(true);
+    return s;
+  };
+  /** Another agent, over MCP, says hello and takes an ordinary message. */
+  const successor = async (b: AgentBridge, hello = true): Promise<AgentEvent> => {
+    if (hello) b.hello('New', 'mcp', 'mcp:1');
+    say(b, 'go on');
+    return take(b, 'mcp:1');
+  };
+
+  it('silent for the presence limit, and another agent took a later message: over', async () => {
+    const { bridge } = await leftOut();
+    await successor(bridge);
+    expect(stored(bridge)).toBe(false); // not silent long enough
+    later(LIMIT - 1);
+    expect(stored(bridge)).toBe(false);
+    later(2);
+    expect(stored(bridge)).toBe(true);
+    expect(bridge.createDialog({ title: 't', markdown: '' }, 'agent', { consumer: 'mcp:1' }).stored).toBe(true);
+  });
+
+  it('silence alone, a hello alone, a taker without a hello, another left-out message or one it never got: not over', async () => {
+    const { bridge } = await leftOut();
+    later(LIMIT * 2);
+    expect(stored(bridge)).toBe(false);
+    await successor(bridge, false);
+    expect(stored(bridge)).toBe(false);
+    bridge.hello('New', 'mcp', 'mcp:1');
+    expect(stored(bridge)).toBe(false);
+    say(bridge, MARK, false);
+    const event = await take(bridge, 'mcp:1');
+    bridge.requeue(event, { drop: true });
+    expect(stored(bridge)).toBe(false);
+    const undelivered = await successor(bridge);
+    expect(bridge.anyLeftOut()).toBe(false);
+    bridge.requeue(undelivered);
+    expect(bridge.anyLeftOut()).toBe(true);
+  });
+
+  it('each request starts the limit again, also one after the end; another terminal is another agent', async () => {
+    const { bridge } = await leftOut('t1-aaaaaa');
+    await successor(bridge);
+    later(LIMIT - 1);
+    bridge.touch({ consumer: 'cli', terminal: 't1-aaaaaa' });
+    later(2);
+    expect(bridge.anyLeftOut()).toBe(true);
+    bridge.touch({ consumer: 'cli', terminal: 't2-bbbbbb' });
+    later(LIMIT);
+    expect(bridge.anyLeftOut()).toBe(false);
+    bridge.touch({ consumer: 'cli', terminal: 't2-bbbbbb' });
+    expect(bridge.anyLeftOut()).toBe(false);
+    bridge.touch({ consumer: 'cli' }); // it was only silent
+    expect(bridge.anyLeftOut()).toBe(true);
+  });
+
+  it('a call it still blocks in, an open task and a compile it works on keep it', async () => {
+    const { bridge } = await leftOut();
+    await successor(bridge);
+    const { id } = bridge.createDialog({ title: 't', markdown: '' });
+    const call = bridge.waitDialog(id, 1_000_000, { consumer: 'cli' });
+    later(LIMIT * 5);
+    expect(bridge.anyLeftOut()).toBe(true);
+    call.cancel();
+    later(LIMIT - 1);
+    expect(bridge.anyLeftOut()).toBe(true);
+    const task = bridge.startTask({ title: 'T' });
+    later(2);
+    expect(bridge.anyLeftOut()).toBe(true);
+    bridge.updateTask(task.id, { text: 'x', state: 'cancelled' });
+    expect(bridge.anyLeftOut()).toBe(false);
+    bridge.setAgentCompile('20260101-000000');
+    expect(bridge.anyLeftOut()).toBe(true);
+    bridge.compileEnded('20260101-000000');
+    expect(bridge.anyLeftOut()).toBe(false);
+  });
+
+  it('its terminal ended: over at once; another terminal, or an unknown one, says nothing', async () => {
+    const { bridge } = await leftOut('t1-aaaaaa');
+    bridge.terminalEnded('t2-bbbbbb');
+    expect(bridge.anyLeftOut()).toBe(true);
+    bridge.terminalEnded('t1-aaaaaa');
+    expect(bridge.anyLeftOut()).toBe(false);
+    bridge.touch({ consumer: 'cli' }); // it outlived its terminal (tmux)
+    expect(bridge.anyLeftOut()).toBe(true);
+    const other = (await leftOut()).bridge;
+    other.terminalEnded('t1-aaaaaa');
+    expect(other.anyLeftOut()).toBe(true);
+  });
+
+  it('its terminal ended while it blocked in a question: the end of that call does not bring it back', async () => {
+    const { bridge } = await leftOut('t1-aaaaaa');
+    const { id } = bridge.createDialog({ title: 't', markdown: '' }, 'agent', { consumer: 'cli' });
+    const call = bridge.waitDialog(id, 1_000_000, { consumer: 'cli', terminal: 't1-aaaaaa' });
+    bridge.terminalEnded('t1-aaaaaa');
+    call.cancel();
+    expect(bridge.anyLeftOut()).toBe(false);
+  });
+
+  it('its terminal ended with a task open: what others say is stored again; a request from that terminal brings it back', async () => {
+    const { bridge } = await leftOut('t1-aaaaaa');
+    bridge.startTask({ title: 'do it' }, { consumer: 'cli' });
+    bridge.terminalEnded('t1-aaaaaa');
+    bridge.hello('B', 'mcp', 'mcp:1');
+    expect(bridge.createDialog({ title: 'free', markdown: '' }, 'agent', { consumer: 'mcp:1' }).stored).not.toBe(false);
+    bridge.touch({ consumer: 'cli', terminal: 't1-aaaaaa' });
+    expect(bridge.createDialog({ title: 'held', markdown: '' }, 'agent', { consumer: 'mcp:1' }).stored).toBe(false);
+  });
+
+  it('two agents in two terminals read it: the end of one is not the end of both', async () => {
+    const { bridge } = await leftOut('t1-aaaaaa');
+    say(bridge, MARK, false);
+    bridge.peek({ consumer: 'cli', terminal: 't2-bbbbbb' });
+    bridge.terminalEnded('t1-aaaaaa');
+    bridge.terminalEnded('t2-bbbbbb');
+    expect(bridge.anyLeftOut()).toBe(true);
+  });
+
+  it('an MCP session is over with its connection only', async () => {
+    const { bridge } = setup();
+    bridge.hello('A', 'mcp', 'mcp:1');
+    bridge.hello('B', 'mcp', 'mcp:2');
+    say(bridge, MARK, false);
+    await take(bridge, 'mcp:1');
+    say(bridge, 'go on');
+    await take(bridge, 'mcp:2');
+    later(LIMIT * 2);
+    expect(bridge.anyLeftOut()).toBe(true);
+  });
+});
+
+describe('a question from before the user stored', () => {
+  it('its later answer does not write its title', () => {
+    let on = false;
+    const { bridge, kept } = setup(() => on);
+    const d = bridge.createDialog({ title: `Is ${MARK} it?`, markdown: '' });
+    on = true;
+    bridge.answerDialog(d.id, 'OK', 'yes');
+    expect(from(kept)).toEqual(['answer:yes']);
+    expect(JSON.stringify(kept)).not.toContain(MARK);
+  });
+});
+
 describe('forget', () => {
+  it('a message whose line left the log: no later compile quotes it', async () => {
+    const { bridge } = setup();
+    const { line, event } = say(bridge, MARK);
+    await take(bridge);
+    for (let i = 0; i < 500; i++) bridge.log({ text: `l${i}` });
+    expect(bridge.getState().log.some((l) => l.id === line.id)).toBe(false);
+    expect(bridge.unquote(line.id)).toBe(MARK);
+    expect(bridge.turnById(event.id)?.firstLine).toBe('');
+    expect(bridge.unquote(line.id)).toBe(MARK); // a delete that is tried again
+    expect(bridge.forget(line.id)).toEqual({ found: true, firstLine: MARK });
+    expect(bridge.unquote(line.id)).toBeUndefined();
+  });
+
+  it('`quote: false`: a message no compile may quote, delivered at once or later', async () => {
+    const { bridge } = setup();
+    const e = { type: 'message', text: MARK, instructions: 'x' } as NewAgentEvent;
+    bridge.enqueue(e, { quote: false });
+    await take(bridge);
+    expect(bridge.turn()?.firstLine).toBe('');
+    const waiting = bridge.wait(1000).promise;
+    bridge.enqueue(e, { quote: false });
+    await waiting;
+    expect(bridge.turn()?.firstLine).toBe('');
+  });
+
+  it('`quote: unless-stored`: the turn says so, delivered at once or later', async () => {
+    const { bridge } = setup();
+    const e = { type: 'message', text: MARK, instructions: 'x' } as NewAgentEvent;
+    bridge.enqueue(e, { quote: 'unless-stored' });
+    await take(bridge);
+    expect(bridge.turn()).toMatchObject({ firstLine: MARK, unlessStored: true });
+    bridge.enqueue(e);
+    await take(bridge);
+    expect(bridge.turn()).not.toHaveProperty('unlessStored');
+  });
+
   it('a line, a notification, an ended task: gone from the state; unknown and never stored ones stay', async () => {
     const { bridge } = setup();
     const { line, event } = say(bridge, `${MARK}\nmore`);

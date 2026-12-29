@@ -240,7 +240,31 @@ describe('GET /api/git/remote', () => {
   it('a fresh project: branch, head, its own repository, no remote', async () => {
     const h = await harness();
     const info = await h.info();
-    expect(info).toEqual({ branch: 'main', head: h.head(), repoRoot: posix(h.root), nested: false, remote: null, url: null, upstream: null, ahead: null, behind: null, uncommitted: 0 });
+    expect(info).toEqual({ branch: 'main', head: h.head(), repoRoot: posix(h.root), nested: false, remote: null, url: null, upstream: null, ahead: null, behind: null, uncommitted: 0, conversation: false });
+  });
+
+  it('(tracked prompts, spec §13.8) conversation: the commits of this branch hold it — not an undone commit, not another branch', async () => {
+    const h = await harness();
+    const file = path.join(h.root, 'agents', 'conversation', '20260101-000000-00000000.md');
+    const commit = (m: string): string => {
+      g(h.root, 'add', '-A');
+      g(h.root, 'commit', '--quiet', '-m', m);
+      return h.head();
+    };
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, 'x');
+    expect((await h.info()).conversation).toBe(false);
+    const talk = commit('talk');
+    expect((await h.info()).conversation).toBe(true);
+    await fsp.rm(file);
+    commit('deleted');
+    expect((await h.info()).conversation).toBe(true);
+    g(h.root, 'reset', '--quiet', '--hard', `${talk}~1`);
+    expect((await h.info()).conversation).toBe(false);
+    vi.spyOn(Git.prototype, 'committedIn').mockResolvedValueOnce(null);
+    g(h.root, 'commit', '--quiet', '--allow-empty', '-m', 'e');
+    expect(await h.info()).not.toHaveProperty('conversation'); // git cannot say
+    expect((await h.info()).conversation).toBe(false);
   });
 
   it('counts uncommitted files (tracked changes and untracked files)', async () => {

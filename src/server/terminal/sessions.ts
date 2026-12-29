@@ -4,7 +4,7 @@
  * sessions through `createSession` too.
  *
  *  - A session runs a shell (shells.ts `resolveShell`: the login shell / Git Bash / PowerShell, or the kind
- *    asked for) in the project root, with HALUGRAPH_URL / HALUGRAPH_ROOT in its environment.
+ *    asked for) in the project root, with HALUGRAPH_URL / HALUGRAPH_ROOT / HALUGRAPH_TERMINAL in its environment.
  *    `initialCommand` is TYPED into that shell once its prompt appeared (the first output, then 200 ms of
  *    quiet; at most 4 s after the start) — so the shell stays usable after e.g. the agent CLI exits.
  *  - Output is framed in whole UTF-8 characters (stream.ts), kept in a replay ring buffer (~1 MiB) and
@@ -40,6 +40,9 @@
  *  - *(halugraph AI, spec §11.6, §13.17)* `CreateSessionOptions.ai` → `TerminalInfo.ai` (kept for the session's whole
  *    life, also after its exit: the tab's Restart starts it the same way); `defaultShellKind()` — the shell a session
  *    without one runs (the launcher refuses a halugraph AI launch from a shell that is not POSIX).
+ *
+ * *(tracked prompts, spec §6.7)* The environment names the session (`HALUGRAPH_TERMINAL`), and `'exited'` (its id) says
+ * that its shell ended: the bridge then knows that the command-line agent in it is gone.
  *
  * Emits `'change'` whenever the list or a TerminalInfo changed (server.ts → a state broadcast).
  */
@@ -620,9 +623,9 @@ export class TerminalManager extends EventEmitter {
     }
     const platform = this.opts.platform ?? process.platform;
     // (OpenCode) the Git Bash for OPENCODE_GIT_BASH_PATH is looked up with the same file check as the shell
-    const env = terminalEnv(this.opts.env?.() ?? process.env, shell, { url: this.opts.url(), root: this.opts.root }, platform, this.opts.shellSystem?.exists);
-    const pty = backend.spawn(shell.file, shell.args, { cols, rows, cwd: this.opts.root, env });
     const id = `t${++this.counter}-${crypto.randomBytes(3).toString('hex')}`;
+    const env = terminalEnv(this.opts.env?.() ?? process.env, shell, { url: this.opts.url(), root: this.opts.root, terminal: id }, platform, this.opts.shellSystem?.exists);
+    const pty = backend.spawn(shell.file, shell.args, { cols, rows, cwd: this.opts.root, env });
     const kind = opts.kind ?? 'shell';
     const info: TerminalInfo = {
       id,
@@ -649,7 +652,10 @@ export class TerminalManager extends EventEmitter {
       },
     });
     this.sessions.set(id, session);
-    void session.whenExited().then(() => this.pruneExited());
+    void session.whenExited().then(() => {
+      this.emit('exited', id);
+      this.pruneExited();
+    });
     this.registerWithReaper(session);
     this.emit('change');
     return session.info();

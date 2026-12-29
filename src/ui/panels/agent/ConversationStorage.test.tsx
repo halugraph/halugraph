@@ -99,7 +99,7 @@ describe('ConversationStorage — the states (tracked prompts, spec §7.5)', () 
 
   it.each([
     ['disk-full', 'Not stored: the disk is full. halugraph tries again.'],
-    ['full', 'Not stored: the stored conversation has reached 32 MB. Delete old files in agents/conversation/, then restart halugraph.'],
+    ['full', 'Not stored: the stored conversation has reached 32 MB. To store again, delete all stored messages in the menu.'],
     ['link', 'Not stored: agents/conversation is not a normal folder.'],
     ['failed', 'Not stored: the file could not be written. halugraph tries again.'],
   ] as const)('problem %s: says it and keeps the menu of on', async (problem, text) => {
@@ -129,6 +129,15 @@ describe('ConversationStorage — the states (tracked prompts, spec §7.5)', () 
     openDocs.mockRestore();
     act(() => setServer({ conversation: { choice: 'off', files: 1 } }));
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(await menu('Delete all stored messages…')).not.toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    // files git ignores can be deleted here too; what only commits hold cannot
+    act(() => setServer({ conversation: { choice: 'off', files: 0, committed: true } }));
+    expect(await menu('Delete all stored messages…')).toBeNull();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    act(() => setServer({ conversation: { choice: 'off', files: 0, ignored: 2 } }));
     expect(await menu('Delete all stored messages…')).not.toBeNull();
     await userEvent.click(screen.getByRole('menuitem', { name: 'Store from now on…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Store this conversation with the project?' });
@@ -212,7 +221,7 @@ describe('the answer dialog', () => {
 });
 
 describe('restored items', () => {
-  it('silent, without answer buttons, no toast, no "N new"; Not answered; Show message', async () => {
+  it('silent, without answer buttons, no toast, no "N new"; No stored answer; Show message', async () => {
     page = {
       more: true,
       entries: [
@@ -226,8 +235,8 @@ describe('restored items', () => {
     expect(list).toHaveTextContent('Older messages are in agents/conversation/.');
     expect(within(list).getByTestId('timeline-user')).toHaveAttribute('aria-live', 'off');
     const [ask, say] = within(list).getAllByTestId('timeline-dialog');
-    expect(ask).toHaveTextContent('Not answered');
-    expect(say).not.toHaveTextContent('Not answered');
+    expect(ask).toHaveTextContent('No stored answer');
+    expect(say).not.toHaveTextContent('No stored answer');
     expect(ask).toHaveAttribute('aria-live', 'off');
     expect(within(ask).queryByRole('button', { name: 'D' })).toBeNull();
     expect(ask).not.toHaveTextContent('They disagree');
@@ -261,7 +270,7 @@ describe('restored items', () => {
     expect(within(timeline()).getByRole('button', { name: 'Show message' })).toBeInTheDocument();
   });
 
-  it('a question that closes never flashes as "Not answered" while its answer is fetched', async () => {
+  it('a question that closes never flashes as unanswered while its answer is fetched', async () => {
     page = { more: false, entries: [entry('d1', 1, { from: 'question', title: 'Which key?' })] };
     let done!: () => void;
     const answered = makeDialog('d1', { title: 'Which key?', state: 'answered', answer: { action: 'D', answeredAt: at(2) } });
@@ -298,7 +307,7 @@ describe('deleting', () => {
     expect(deleteConversation).toHaveBeenCalledWith({ id: 'dlg-1' });
     await waitFor(() => expect(within(timeline()).queryByTestId('timeline-dialog')).toBeNull());
     expect(within(timeline()).getByTestId('timeline-user')).toBeInTheDocument();
-    expect(useUi.getState().toasts.at(-1)).toMatchObject({ message: 'Deleted. It was never committed.' });
+    expect(useUi.getState().toasts.at(-1)).toMatchObject({ message: 'Deleted. No commit in this copy holds it.' });
     await waitFor(() => expect(timeline()).toHaveFocus());
   });
 
@@ -320,23 +329,57 @@ describe('deleting', () => {
     expect(useUi.getState().notifications.some((n) => n.id === 'n-1')).toBe(false);
   });
 
-  it('a 404 counts as deleted; another error keeps the item', async () => {
+  const run = async () => {
+    await userEvent.click(del(within(timeline()).getByTestId('timeline-user')));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  };
+
+  it.each([409, 500])('a delete that failed (%i) says why with its hint and keeps the item', async (status) => {
     page = { more: false, entries: [entry('log-1', 1)] };
     await renderPanel({ conversation: on() });
-    const run = async () => {
-      await userEvent.click(del(within(timeline()).getByTestId('timeline-user')));
-      await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    };
-    deleteConversation.mockRejectedValue(new ApiRequestError(500, { error: 'disk' }));
+    deleteConversation.mockRejectedValue(new ApiRequestError(status, { error: 'not a normal folder', hint: 'Put it back' }));
     await run();
     expect(within(timeline()).getByTestId('timeline-user')).toBeInTheDocument();
-    expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'error', message: 'disk' });
-    deleteConversation.mockRejectedValue(new ApiRequestError(404, { error: 'unknown' }));
+    expect(useUi.getState().toasts.at(-1)).toMatchObject({ level: 'error', message: 'not a normal folder\nPut it back' });
+  });
+
+  const MAYBE = "It is not in the project's files now. Earlier commits or other branches may still contain it. If it was a password or key, change it.";
+  it.each([
+    ['the history holds the folder', { inHistory: true }, 'warning', MAYBE],
+    ['an older server that does not say', {}, 'warning', MAYBE],
+    ['no commit holds it', { inHistory: false }, 'info', "It is not in the project's files any more. No commit in this copy holds it."],
+  ])('a 404 never says "Deleted": %s', async (_n, body, level, message) => {
+    page = { more: false, entries: [entry('log-1', 1)] };
+    await renderPanel({ conversation: on() });
+    deleteConversation.mockRejectedValue(new ApiRequestError(404, { error: 'unknown', ...body }));
     page = { more: false, entries: [] };
     await run();
     expect(within(timeline()).queryByTestId('timeline-user')).toBeNull();
-    expect(useUi.getState().toasts.at(-1)).toMatchObject({ message: 'Deleted.' });
+    const toast = useUi.getState().toasts.at(-1)!;
+    expect(toast).toMatchObject({ level, message });
+    expect(toast.persist === true).toBe(level === 'warning');
+  });
+
+  it('a live question: its answer may not be stored, so the words do not promise it', async () => {
+    useDialogHistory.setState({ closed: [{ dialog: makeDialog('d', { state: 'answered', stored: true, answer: { action: 'Yes', answeredAt: at(1) } }), closedAt: at(1) }] });
+    await renderPanel({ conversation: on() });
+    await userEvent.click(del(within(timeline()).getByTestId('timeline-dialog')));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('If your answer is stored, it is removed too.');
+    expect(dialog).not.toHaveTextContent('Your answer is removed with it.');
+  });
+
+  it.each([
+    [{ deleted: 0, inHistory: true }, 'warning', "There were no stored messages in the project's files. Earlier commits or other branches may still contain some. If one was a password or key, change it."],
+    [{ deleted: 0, inHistory: false }, 'info', "There were no stored messages in the project's files. No commit in this copy holds any."],
+    [{ deleted: 2, inHistory: false }, 'info', 'Deleted. No commit in this copy holds any of them.'],
+  ])('Delete all says what it found: %o', async (answer, level, message) => {
+    deleteConversation.mockResolvedValue(answer);
+    await renderPanel({ conversation: on() });
+    await userEvent.click((await menu('Delete all stored messages…'))!);
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete all' }));
+    await waitFor(() => expect(useUi.getState().toasts.at(-1)).toMatchObject({ level, message }));
   });
 
   it('an ended stored task can be deleted; an open or unstored one cannot', async () => {
