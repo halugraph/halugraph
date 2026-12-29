@@ -7,8 +7,8 @@ function: |
   layout, colours, typography and anything global (full-screen canvas, dark theme, "works on phones").
   Everything wired into `content` becomes the page, in wire order. It also decides how the app presents
   itself when someone shares its link: the page's description, the link preview (Open Graph and Twitter
-  card: title, text and a picture) and the icons. A graph needs exactly one output node to be compiled as an
-  app; graphs used as subgraphs have none.
+  card: title, text and a picture) and the icons, and how it is installed on a phone or a computer. A graph
+  needs exactly one output node to be compiled as an app; graphs used as subgraphs have none.
 approach: |
   Module `src/nodes/<graph>/<nodeId>.ts` creates a root element (`<main class="hlg-output">`), keeps
   incoming `content` values in an array indexed by `info.slot` (the wire order) and re-renders with
@@ -32,7 +32,8 @@ approach: |
   Sharing — written into the `<head>` of `index.html` at build time, because link previews (chat apps,
   social networks, search engines) read the static HTML and do not run JavaScript:
   - `<title>`, `<meta name="description">` (the `description` input, else one sentence written from the
-    action), `<meta name="theme-color">` (the app's background or accent colour).
+    action), two `<meta name="theme-color">` (`media`: dark, light), each the page's background in that look;
+    an app with one look only has one, without `media`.
   - Open Graph as `<meta property="og:…">`: `og:type` = `website`, `og:site_name` and `og:title` = the app's
     name, `og:description`, `og:url`; Twitter as `<meta name="twitter:…">`: `twitter:card`, `twitter:title`,
     `twitter:description`.
@@ -40,14 +41,15 @@ approach: |
     `<link rel="icon" type="image/svg+xml" href="./icon.svg">`.
   - The pictures, taken after a good build (process/compile.md Step 11) by
     `node tools/cmd/halugraph-picture.mjs app <id>` (the page → `public/og-image.png`, 1200 × 630) and
-    `… icon <id>` (icon.svg → `public/apple-touch-icon.png`, 180 × 180) — each only when its source changed
-    (the page: this node or a node wired into `content` was regenerated; icon.svg) or the app has none; else
-    keep the seeded files. An embedded picture of this node (role embed) replaces the screenshot as it is:
-    `og:image` = `assets/<nodeId>/<file name>` (Step 7 copies it), with the attachment's `width`, `height` and
-    `mime`; no conversion. After `app`, open the PNG (Read): the start overlay ("click to start"), an error
-    banner or a blank page → `node tools/cmd/halugraph-picture.mjs remove <id>` (no picture). Exit code not 0
-    (no playwright or browser, a timeout…): no new picture, a seeded one stays. Never install tools and never
-    ask for permission for this: skip it instead.
+    `… icon <id>` (icon.svg → `public/apple-touch-icon.png`, 180 × 180, and the icons below) — each only when
+    its source changed (the page: this node or a node wired into `content` was regenerated; icon.svg) or one of
+    its files is missing (`icon`: the touch icon and, with a manifest, the three PNGs below); else keep the
+    seeded files. An embedded picture of this node (role embed) replaces the screenshot as it is: `og:image` =
+    `assets/<nodeId>/<file name>` (Step 7 copies it), with the attachment's `width`, `height` and `mime`; no
+    conversion. After `app`, open the PNG (Read): the start overlay ("click to start"), an error banner or a
+    blank page → `node tools/cmd/halugraph-picture.mjs remove <id>` (no picture). Exit code not 0 (no playwright
+    or browser, a timeout…): no new picture, a seeded `og-image.png` stays (icons: see Installable). Never
+    install tools and never ask for permission for this: skip it instead.
   - With a picture: `og:image` (+ `og:image:width`, `og:image:height`, `og:image:type`, `og:image:alt`),
     `twitter:card` = `summary_large_image`, `twitter:image`, `twitter:image:alt`; the touch icon only when its
     file is there (`<link rel="apple-touch-icon" href="./apple-touch-icon.png">`). Without one: none of these,
@@ -63,6 +65,30 @@ approach: |
     — when the project info has `hosted`, end the message with ", or publish the project on halugraph.com".
   - The `title` input also sets `document.title` at run time; the static tags use its value when it is a
     constant, else the action's name for the app.
+
+  Installable — people can install a new app from its published address, on phones and computers. The template
+  has the parts, `public/manifest.webmanifest` and its link and tags in `index.html`; fill them in:
+  - Manifest: `name` = the app's name (also in `apple-mobile-web-app-title`), `short_name` (at most 12
+    characters), `description`, `background_color` and `theme_color` = the page's background (it holds one look
+    only: the dark one, or the one the app is made for). Keep `start_url` and `scope` as `./` and add no `id`
+    (it would be shared by every app published at one address).
+  - `display`: `standalone`. A game or a full-screen artwork fills the screen: `fullscreen`, `hlg-output--full`
+    with `hlg-canvas--full`, and `apple-mobile-web-app-status-bar-style` = `black-translucent`. Set
+    `orientation` only when the app works one way round only.
+  - Icons: draw icon.svg with a viewBox, its background (flat or a gradient) to the edges and the motif in the
+    middle 60 %. The helper's `icon` also writes `public/icon-192.png`, `icon-512.png` and
+    `icon-maskable-512.png` and lists them in the manifest. When icon.svg changed and the helper cannot run:
+    delete those three and `apple-touch-icon.png` with its link, and list `icon.svg` alone.
+  - Controls and text at the screen's edges keep clear of the notch: `var(--hlg-safe-top)` … `-left` (style.css).
+  - There is no service worker, never add one (halugraph.com refuses it): promise no offline use.
+  - Page zoom is off on phones, so the app feels like one. Take `, maximum-scale=1, user-scalable=no` out of the
+    viewport tag (the one switch) when the action allows zoom or the app is mainly for reading (articles,
+    documentation, long texts). Never set a text field below 16 px (iPhones zoom into it). An app's own pinch
+    (drawing, a map) works: `touch-action: none` on that element and pointer events. Never block the zoom of
+    desktop browsers (Ctrl + wheel, Ctrl + plus).
+  - The action's words win: another name, colour or icon; "not installable" → delete the manifest, its link and
+    the three `apple-mobile-web-app-…` tags and `mobile-web-app-capable`. A seeded app without a manifest stays
+    as it is until the user asks; then add the parts `process/templates/vite-app/README.md` lists.
 
   Search engines — the same static `index.html`, written so that the first paint already looks final (no
   flicker of search-engine text before the app appears):
@@ -100,6 +126,8 @@ deliverables: |
     `public/og-image.png` (1200 × 630) and `apple-touch-icon.png` where the helper could take them (or the
     embedded picture); plan.md names the address used and where it came from (`url` input, the action, the
     publish URL, or none).
+  - Installable, unless the action says otherwise: the manifest and tags filled in with the app's name, colours and
+    icons; the page does not zoom on phones, unless zoom is allowed.
 preconditions: |
   - Exactly one output node per compiled graph (none in graphs used as subgraphs).
   - `content` should receive DOM elements (the `element` outputs of ui/*, media/*, graphics/* nodes).

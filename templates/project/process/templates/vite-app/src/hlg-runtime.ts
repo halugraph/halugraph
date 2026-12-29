@@ -27,7 +27,7 @@
  */
 
 /** Runtime version. The API only grows (additive changes), so node modules from older compiles keep working. */
-export const HLG_RUNTIME_VERSION = '2.1.0';
+export const HLG_RUNTIME_VERSION = '2.2.0';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -541,13 +541,44 @@ function errorMessage(error: unknown): string {
 }
 
 /**
+ * No page zoom on phones and tablets, by pinch or double tap, while the page's viewport tag says `user-scalable=no`
+ * (index.html, the one switch). Android obeys the tag itself; Safari on an iPhone ignores it in a tab, so the page only
+ * allows panning there (`touch-action`; scrolling keeps working) and cancels Safari's gesture events. An app's own
+ * pinch still gets its pointer, touch and gesture events. Desktops, where a trackpad sends gesture events too, are
+ * never touched. Returns the undo.
+ */
+function lockPageZoom(): () => void {
+  if (typeof document === 'undefined' || typeof globalThis.matchMedia !== 'function') return () => {};
+  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (!viewport || !/user-scalable\s*=\s*(no|0)\b/i.test(viewport.content)) return () => {};
+  const page = document.documentElement;
+  const touch = globalThis.matchMedia('(pointer: coarse)');
+  const apply = (): void => {
+    if (touch.matches) page.style.setProperty('touch-action', 'pan-x pan-y');
+    else page.style.removeProperty('touch-action');
+  };
+  const cancel = (event: Event): void => {
+    if (touch.matches) event.preventDefault();
+  };
+  const gestures = ['gesturestart', 'gesturechange'];
+  apply();
+  touch.addEventListener?.('change', apply); // Safari 13 has none
+  for (const type of gestures) document.addEventListener(type, cancel, { passive: false });
+  return () => {
+    touch.removeEventListener?.('change', apply);
+    for (const type of gestures) document.removeEventListener(type, cancel);
+    page.style.removeProperty('touch-action');
+  };
+}
+
+/**
  * Create the shared app services every node reaches through `ctx.app`:
  * DOM root/mount/containers, a shared animation-frame loop, a key/value state store, namespaced
  * persistent storage, the shared AudioContext with user-gesture unlocking, and error reporting.
  */
 export function createApp(options: AppOptions = {}): AppServices {
   const name = options.name || 'halugraph-app';
-  const disposers: Array<() => void> = [];
+  const disposers: Array<() => void> = [lockPageZoom()];
   const errorListeners = new Set<ErrorListener>();
   let disposed = false;
 

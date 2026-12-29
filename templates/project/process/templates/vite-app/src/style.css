@@ -25,6 +25,11 @@
   --hlg-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --hlg-shadow: 0 8px 30px rgb(0 0 0 / 35%);
   --hlg-focus: 0 0 0 3px color-mix(in srgb, var(--hlg-accent) 55%, transparent);
+  /* the notch, rounded corners and home bar of a phone (0 elsewhere): keep controls at the edges clear of them */
+  --hlg-safe-top: env(safe-area-inset-top, 0px);
+  --hlg-safe-right: env(safe-area-inset-right, 0px);
+  --hlg-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --hlg-safe-left: env(safe-area-inset-left, 0px);
 }
 
 @media (prefers-color-scheme: light) {
@@ -113,7 +118,8 @@ body {
   width: 100%;
   max-width: 1100px;
   margin: 0 auto;
-  padding: clamp(16px, 4vw, 40px);
+  --hlg-pad: clamp(16px, 4vw, 40px);
+  padding: max(var(--hlg-pad), var(--hlg-safe-top)) max(var(--hlg-pad), var(--hlg-safe-right)) max(var(--hlg-pad), var(--hlg-safe-bottom)) max(var(--hlg-pad), var(--hlg-safe-left));
 }
 
 .hlg-output--centered {
@@ -272,6 +278,17 @@ body {
   background: var(--hlg-bg-elevated);
   border: 1px solid var(--hlg-border);
   border-radius: var(--hlg-radius-small);
+}
+
+/* iOS zooms into a text field smaller than 16px: keep that in rules of your own */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea,
+  .hlg-input,
+  .hlg-select {
+    font-size: max(16px, 1em);
+  }
 }
 
 .hlg-number {
@@ -478,7 +495,7 @@ body {
   z-index: 1000;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: calc(24px + var(--hlg-safe-top)) calc(24px + var(--hlg-safe-right)) calc(24px + var(--hlg-safe-bottom)) calc(24px + var(--hlg-safe-left));
   background: color-mix(in srgb, var(--hlg-bg) 82%, transparent);
   backdrop-filter: blur(6px);
 }
@@ -528,9 +545,9 @@ body {
 
 .hlg-error {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
-  left: 16px;
+  right: calc(16px + var(--hlg-safe-right));
+  bottom: calc(16px + var(--hlg-safe-bottom));
+  left: calc(16px + var(--hlg-safe-left));
   z-index: 1001;
   max-width: 640px;
   max-height: 40vh;

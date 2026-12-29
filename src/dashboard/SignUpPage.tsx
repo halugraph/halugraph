@@ -142,7 +142,7 @@ export function SignUpPage() {
   const help = (field: SignUpField, text: ReactNode): ReactNode => (problems[field] ? problemText(problems[field]) : text);
 
   const card = (children: ReactNode) => (
-    <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.hlg.editor }}>
+    <Box sx={{ minHeight: '100vh', '@supports (height: 100dvh)': { minHeight: '100dvh' }, bgcolor: (t) => t.palette.hlg.editor }}>
       <Header />
       <Box component="main" sx={{ maxWidth: 460, mx: 'auto', px: { xs: 1.5, sm: 2 }, pt: { xs: 2, sm: 5 }, pb: 6 }}>
         <Paper variant="outlined" sx={{ bgcolor: (t) => t.palette.hlg.sidebar, borderColor: 'divider', px: { xs: 2.25, sm: 3.5 }, py: { xs: 2.5, sm: 3 }, overflowWrap: 'anywhere' }}>

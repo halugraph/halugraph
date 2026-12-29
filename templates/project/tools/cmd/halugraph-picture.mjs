@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// halugraph-picture — the pictures of a compiled app's link preview (the App node, nodes/output.yaml).
+// halugraph-picture — the pictures of a compiled app: its link preview and its icons (the App node, nodes/output.yaml).
 // Shipped by halugraph; do not modify. Reference: tools/doc/halugraph-picture.md.
 //
 //   node tools/cmd/halugraph-picture.mjs app <id>     agents/compiles/build/<id>/ → agents/compiles/<id>/app/public/og-image.png (1200 × 630)
 //   node tools/cmd/halugraph-picture.mjs icon <id>    agents/compiles/<id>/app/public/icon.svg → …/public/apple-touch-icon.png (180 × 180)
+//                                                     and, with a manifest.webmanifest there: icon-192.png, icon-512.png, icon-maskable-512.png, listed in it
 //   node tools/cmd/halugraph-picture.mjs remove <id>  removes agents/compiles/<id>/app/public/og-image.png
 //
 // It serves the folder on 127.0.0.1, port 0 (a free port the system picks; static files with their MIME types, no
@@ -22,19 +23,25 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 export const EXIT = Object.freeze({ ok: 0, usage: 2, noPlaywright: 3, missing: 4, failed: 5, timeout: 6 });
-/** The picture sizes (CSS pixels = PNG pixels: the screenshot runs at device scale 1). */
-export const SIZES = Object.freeze({ app: [1200, 630], icon: [180, 180] });
+/** The icons made from icon.svg: iOS's touch icon, and the three of the web app manifest. */
+export const ICON_FILES = Object.freeze({ touch: 'apple-touch-icon.png', small: 'icon-192.png', large: 'icon-512.png', maskable: 'icon-maskable-512.png' });
+/** The sizes icon.svg is drawn at, side by side in one screenshot: 410 (80 % of 512) is the maskable icon's picture when the icon has no background. */
+const ICON_TILES = Object.freeze([512, 410, 192, 180]);
+/** The picture sizes (CSS pixels = PNG pixels: the screenshot runs at device scale 1). `icon`: the tiles on white, below them on black. */
+export const SIZES = Object.freeze({ app: [1200, 630], icon: [ICON_TILES.reduce((a, b) => a + b, 0), 2 * ICON_TILES[0]] });
 /** How long the page runs before the screenshot (ms): an app starts and draws; an icon only loads. */
 export const DEFAULT_WAIT_MS = Object.freeze({ app: 3000, icon: 300 });
 /** The whole run, server and browser included (s). */
 export const DEFAULT_TIMEOUT_S = 120;
 /** After SIGTERM, how long Playwright may close its browser before everything left is killed (POSIX). */
 const KILL_GRACE_MS = 2000;
-/** The page that shows icon.svg at 180 × 180 (served by this helper only; a file of that name is never read). */
+/** The page that shows icon.svg at every size, on white and on black (served by this helper only; a file of that name is never read). */
 export const ICON_PAGE = '/.halugraph-picture-icon.html';
+const ICON_ROW = ICON_TILES.map((size) => `<img src="icon.svg" alt="" style="width:${size}px;height:${size}px">`).join('');
 const ICON_HTML =
-  '<!doctype html><html><head><meta charset="utf-8"><title>icon</title><style>html,body{margin:0;width:180px;height:180px;overflow:hidden;background:#fff}' +
-  'img{display:block;width:180px;height:180px}</style></head><body><img src="icon.svg" alt=""></body></html>';
+  `<!doctype html><html><head><meta charset="utf-8"><title>icon</title><style>html,body{margin:0;overflow:hidden}` +
+  `div{display:flex;align-items:flex-start;width:${SIZES.icon[0]}px;height:${ICON_TILES[0]}px;background:#fff}div+div{background:#000}img{display:block;flex:none}</style></head>` +
+  `<body><div>${ICON_ROW}</div><div>${ICON_ROW}</div></body></html>`;
 const COMPILE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export const MIME = Object.freeze({
@@ -374,6 +381,102 @@ export function isOneColour(buf) {
   return true;
 }
 
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+
+/** An 8-bit RGBA PNG of `data` (width × height × 4 bytes). Pure. */
+export function encodePng(width, height, data) {
+  const chunk = (type, body) => {
+    const buf = Buffer.alloc(body.length + 12);
+    buf.writeUInt32BE(body.length, 0);
+    buf.write(type, 4, 'latin1');
+    body.copy(buf, 8);
+    let crc = 0xffffffff;
+    for (let i = 4; i < body.length + 8; i++) crc = CRC_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+    buf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, body.length + 8);
+    return buf;
+  };
+  const ihdr = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 0, 0]);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  const raw = Buffer.alloc(height * (width * 4 + 1)); // filter 0 on every row
+  for (let y = 0; y < height; y++) data.copy(raw, y * (width * 4 + 1) + 1, y * width * 4, (y + 1) * width * 4);
+  return Buffer.concat([PNG_SIGNATURE, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** `#rgb` / `#rrggbb` → [r, g, b], anything else → null. */
+export function hexColour(value) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(typeof value === 'string' ? value.trim() : '');
+  if (!m) return null;
+  const hex = m[1].length === 3 ? m[1].replace(/./g, '$&$&') : m[1];
+  return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+}
+
+/**
+ * The icons, by file name, from the screenshot of ICON_PAGE; null when it is no such picture or the icon is blank.
+ * Each size was drawn on white and on black, which gives back its transparency. The two plain icons keep it; the touch
+ * icon and the maskable one, which the system cuts to its own shape, are opaque to the edges. An icon with its own
+ * background (opaque at the middle of its four edges; a gradient too) fills both, rounded corners in the mean colour of
+ * those edges; one without is drawn on `fallback`, in the maskable icon at 80 %. Pure.
+ */
+export function iconPictures(sheet, fallback = [255, 255, 255]) {
+  const img = decodePng(sheet);
+  if (!img || img.width !== SIZES.icon[0] || img.height !== SIZES.icon[1] || img.channels < 3) return null;
+  const tile = (size) => {
+    const left = ICON_TILES.slice(0, ICON_TILES.indexOf(size)).reduce((a, b) => a + b, 0);
+    const out = Buffer.alloc(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const white = (y * img.width + left + x) * img.channels;
+        const black = white + ICON_TILES[0] * img.width * img.channels;
+        const at = (y * size + x) * 4;
+        const alpha = 255 - Math.max(0, img.data[white + 1] - img.data[black + 1]);
+        for (let k = 0; k < 3 && alpha > 0; k++) out[at + k] = Math.min(255, Math.round((img.data[black + k] * 255) / alpha));
+        out[at + 3] = alpha;
+      }
+    }
+    return out;
+  };
+  const large = tile(512);
+  if (large.every((v, i) => v === large[i % 4])) return null;
+  const edges = [[256, 6], [505, 256], [256, 505], [6, 256]].map(([x, y]) => large.subarray((y * 512 + x) * 4, (y * 512 + x + 1) * 4));
+  const filled = edges.every((c) => c[3] > 250);
+  const ground = filled ? [0, 1, 2].map((k) => Math.round(edges.reduce((sum, c) => sum + c[k], 0) / 4)) : fallback;
+  const opaque = (size, inner) => {
+    const picture = tile(inner);
+    const margin = (size - inner) / 2;
+    const out = Buffer.alloc(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const at = (y * size + x) * 4;
+        const [px, py] = [x - margin, y - margin];
+        const from = px >= 0 && py >= 0 && px < inner && py < inner ? (py * inner + px) * 4 : -1;
+        const alpha = from < 0 ? 0 : picture[from + 3];
+        for (let k = 0; k < 3; k++) out[at + k] = Math.round(((from < 0 ? 0 : picture[from + k]) * alpha + ground[k] * (255 - alpha)) / 255);
+        out[at + 3] = 255;
+      }
+    }
+    return encodePng(size, size, out);
+  };
+  return {
+    [ICON_FILES.touch]: opaque(180, 180),
+    [ICON_FILES.small]: encodePng(192, 192, tile(192)),
+    [ICON_FILES.large]: encodePng(512, 512, large),
+    [ICON_FILES.maskable]: opaque(512, filled ? 512 : 410),
+  };
+}
+
+/** The manifest's icon list with the PNGs in place of icon.svg; entries the app added itself stay. Pure. */
+export function manifestIcons(icons) {
+  const { small, large, maskable } = ICON_FILES;
+  const ours = ['icon.svg', small, large, maskable];
+  const own = (Array.isArray(icons) ? icons : []).filter((i) => !ours.includes(String(i?.src).replace(/^\.\//, '')));
+  const png = (src, size, more = {}) => ({ src, sizes: `${size}x${size}`, type: 'image/png', ...more });
+  return [png(small, 192), png(large, 512), png(maskable, 512, { purpose: 'maskable' }), ...own];
+}
+
 /** The exit code for a failed `playwright screenshot`: no browser installed → noPlaywright, else failed. Pure. */
 export function failureCode(stderr) {
   return /Executable doesn't exist|playwright install/i.test(stderr) ? EXIT.noPlaywright : EXIT.failed;
@@ -542,7 +645,21 @@ export function reasonOf(stderr) {
   return (telling.length ? telling : lines).slice(-1)[0] ?? '';
 }
 
-/** One picture: serve, screenshot, check, move into place. Throws a Failure. */
+const MANIFEST = 'manifest.webmanifest';
+
+/** The app's web app manifest, or null when it has none. Throws a Failure when it is not a JSON object. */
+function readManifest(file) {
+  if (!fs.existsSync(file)) return null;
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {
+    // refused below
+  }
+  throw new Failure(EXIT.failed, `public/${MANIFEST} is not a JSON object`, 'fix the manifest, then run this again');
+}
+
+/** One picture (or the icons): serve, screenshot, check, move into place. Throws a Failure. */
 async function takePicture(root, opts, state) {
   const plan = planFor(root, opts.mode, opts.id);
   const rel = (p) => path.relative(root, p).split(path.sep).join('/');
@@ -550,6 +667,7 @@ async function takePicture(root, opts, state) {
     throw new Failure(EXIT.missing, `nothing to take a picture of: ${rel(plan.need)} is missing`, opts.mode === 'app' ? 'build the app first (process/compile.md Step 9)' : 'write public/icon.svg first');
   }
   if (!fs.existsSync(plan.app)) throw new Failure(EXIT.missing, `no app folder: ${rel(plan.app)} is missing`, 'check the compile id');
+  const manifest = opts.mode === 'icon' ? readManifest(path.join(plan.serve, MANIFEST)) : null;
   const playwright = findOnPath('playwright');
   if (!playwright) throw new Failure(EXIT.noPlaywright, 'playwright is not on the PATH', 'no picture this time: leave it out (never install tools for it)');
   let served;
@@ -585,12 +703,25 @@ async function takePicture(root, opts, state) {
   if (size.width !== width || size.height !== height) throw new Failure(EXIT.failed, `the screenshot is ${size.width} × ${size.height}, not ${width} × ${height}`, 'no picture this time');
   if (isOneColour(png) === true) throw new Failure(EXIT.failed, 'the screenshot is blank (one colour)', 'the page showed nothing: no picture this time');
   if (state.cancelled) throw new Failure(EXIT.timeout, 'stopped', 'no picture this time');
-  fs.mkdirSync(path.dirname(plan.out), { recursive: true });
-  try {
-    fs.renameSync(shot, plan.out);
-  } catch {
-    fs.copyFileSync(shot, plan.out);
+  const pub = path.dirname(plan.out);
+  const place = (from, to) => {
+    try {
+      fs.renameSync(from, to);
+    } catch {
+      fs.copyFileSync(from, to);
+    }
+  };
+  if (opts.mode === 'icon') {
+    const pictures = iconPictures(png, hexColour(manifest?.background_color) ?? undefined);
+    if (!pictures) throw new Failure(EXIT.failed, 'icon.svg is blank (nothing drawn, or one colour)', 'fix icon.svg (it needs a viewBox), then run this again');
+    const names = manifest ? Object.values(ICON_FILES) : [ICON_FILES.touch];
+    for (const name of names) fs.writeFileSync(path.join(tmp, name), pictures[name]);
+    if (manifest) fs.writeFileSync(path.join(tmp, MANIFEST), `${JSON.stringify({ ...manifest, icons: manifestIcons(manifest.icons) }, null, 2)}\n`);
+    for (const name of manifest ? [...names, MANIFEST] : names) place(path.join(tmp, name), path.join(pub, name));
+    return { file: rel(plan.out), files: names.map((name) => rel(path.join(pub, name))), width: 180, height: 180, url };
   }
+  fs.mkdirSync(pub, { recursive: true });
+  place(shot, plan.out);
   return { file: rel(plan.out), width, height, url };
 }
 

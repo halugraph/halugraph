@@ -185,7 +185,7 @@ export function App() {
       <GlobalStyles styles={dockStyles} />
       <Box
         data-theme={mode}
-        sx={{ height: '100vh', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.editor', color: 'text.primary', overflow: 'hidden' }}
+        sx={{ height: '100vh', '@supports (height: 100dvh)': { height: '100dvh' }, overscrollBehavior: 'none', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.editor', color: 'text.primary', overflow: 'hidden' }}
       >
         {simple ? <SimpleBar /> : <MenuBar />}
         <ConnectionBanner />

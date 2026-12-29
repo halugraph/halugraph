@@ -18,6 +18,23 @@
   `brand-agents` row, which fails when a brand offers only its own AI and that is off, or when the AI broker still runs with an older list. A workspace started
   before the list changed gets a line in the launcher with **Restart workspace**. Without the list nothing changes.
 
+### Installable apps
+
+- **Apps built in a new project can be installed on phones and computers** (asked for on 2026-12-29: "default app node
+  should build PWAs as well"). Spec §3.4, §8, docs/user *compiling-and-preview*. The starter has a web app manifest, an icon, the
+  iOS tags and room for the notch. `halugraph-picture.mjs icon` also makes the 192, 512 and maskable icons from the app's own
+  `icon.svg`. The App node changes the name, colours and icon, or turns it off, in plain words. Games fill the screen. Offline use is not
+  promised, and there is no service worker: published addresses and previews keep refusing them.
+- **The page of a new app does not zoom on phones** (the same day: "by default the view on mobile should be non-zoomable"),
+  also in Safari on an iPhone, which ignores the viewport tag. Scrolling, text fields, an app's own gestures and desktop zoom keep
+  working. The App node can allow it, and the agent does for apps that are mainly for reading. The app runtime is 2.2.0.
+- Checked in Chromium, not on real phones. **Existing projects keep their files**; docs/user says how to ask the agent for it.
+
+### Phones
+
+- **The page no longer scrolls behind the browser's address bar on a phone.** The editor, the dashboard and the sign-in pages took the
+  height of the screen without that bar (`100vh`); they now follow what is visible (`100dvh`).
+
 ### Firewall retry
 
 - **One unlucky moment no longer stops every workspace.** Spec §13.1, §13.4, Appendix A.5, `src/cloud/wsd/README.md`, the
