@@ -64,6 +64,17 @@ describe('SignUpPage', () => {
     for (const m of Object.values(fake.api)) expect(m).not.toHaveBeenCalled();
   });
 
+  it('shows the address with the login being typed, and the example while there is none that could be one', async () => {
+    const { user } = open();
+    const address = (login: string) => `3 to 30 lower-case letters, digits and hyphens. It is part of your web address: halugraph.com/${login}/`;
+    await user.type(loginBox(), 'Cora');
+    expect(loginBox()).toHaveAccessibleDescription(address('cora'));
+    await user.type(loginBox(), ' x');
+    expect(loginBox()).toHaveAccessibleDescription(address('bob'));
+    await user.clear(loginBox());
+    expect(loginBox()).toHaveAccessibleDescription(address('bob'));
+  });
+
   it('signs up: the key with its dashes, a lower-case login, the password as typed, the return; then goes where the gateway says', async () => {
     const { env, fake, user } = open(undefined, '?return=%2Fbob%2Fx%2F');
     await fill(user, KEY.replace(/-/g, '').toLowerCase(), 'Cora');

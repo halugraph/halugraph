@@ -202,7 +202,7 @@ export function SignUpPage() {
             'login',
             <>
               {SIGN_UP_TEXT.loginHelp(host)}
-              <b>{SIGN_UP_TEXT.loginExample}</b>/
+              <b>{/^[a-z0-9-]{1,30}$/.test(login.trim()) ? login.trim() : SIGN_UP_TEXT.loginExample}</b>/
             </>,
           )}
           autoComplete="username"
