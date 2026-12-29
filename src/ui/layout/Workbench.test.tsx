@@ -40,8 +40,10 @@ describe('Workbench default layout', () => {
     expect(dock().panels.map((p) => p.id).sort()).toEqual(
       ['agent', 'compiles', 'explorer', 'history', 'inspector', 'library', 'preview', 'problems', 'welcome'].sort(),
     );
-    expect(idsInGroupOf('explorer')).toEqual(['explorer', 'library']);
-    expect(idsInGroupOf('problems')).toEqual(['problems', 'agent', 'compiles', 'history']);
+    expect(idsInGroupOf('agent')).toEqual(['agent']); // the conversation: a column of its own, always on screen
+    expect(idsInGroupOf('preview')).toEqual(['preview', 'explorer', 'library']);
+    expect(idsInGroupOf('problems')).toEqual(['problems', 'compiles', 'history']);
+    for (const id of ['agent', 'inspector', 'preview', 'problems', 'welcome']) expect(dock().getPanel(id)!.api.isVisible, id).toBe(true);
     expect(idsInGroupOf('welcome')).toEqual(['welcome']);
     expect(groupOf('inspector')).not.toBe(groupOf('preview'));
     expect(dock().groups).toHaveLength(5);
@@ -51,7 +53,7 @@ describe('Workbench default layout', () => {
   it('renders the active panels with their data-tour roots', async () => {
     renderWorkbench();
     await waitFor(() => expect(document.querySelector('[data-tour="welcome"]')).not.toBeNull());
-    expect(document.querySelector('[data-tour="explorer"]')).not.toBeNull();
+    expect(document.querySelector('[data-tour="agent"]')).not.toBeNull();
     expect(document.querySelector('[data-tour="inspector"]')).not.toBeNull();
     expect(document.querySelector('[data-tour="problems"]')).not.toBeNull();
     expect(screen.getAllByText('Explorer').length).toBeGreaterThan(0);
@@ -190,7 +192,7 @@ describe('the bottom group starts taller (defaultBottomHeight)', () => {
     await waitFor(() => expect(getDockApi()).not.toBeNull());
     act(() => dock().layout(1280, 740));
     act(() => {
-      for (const id of ['problems', 'agent', 'compiles', 'history']) dock().getPanel(id)!.api.close();
+      for (const id of ['problems', 'compiles', 'history']) dock().getPanel(id)!.api.close();
     });
     act(() => workbench.showPanel('compiles'));
     expect(dock().getPanel('compiles')!.group.api.height).toBe(320);
@@ -267,6 +269,70 @@ describe('workbench API', () => {
     expect(groupOf('preview')).not.toBe(groupOf('inspector'));
     act(() => workbench.showPanel('problems'));
     expect(dock().getPanel('problems')!.api.isActive).toBe(true);
+  });
+
+  it('a layout saved with Explorer|Library on the left: a re-opened Preview goes under the Inspector, not into that column', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => {
+      dock().getPanel('explorer')!.api.moveTo({ group: dock().getPanel('welcome')!.group, position: 'left' });
+      dock().getPanel('library')!.api.close();
+      dock().getPanel('preview')!.api.close();
+    });
+    // jsdom has no layout: place the two groups where the grid shows them
+    const at = (id: string, left: number) => vi.spyOn(dock().getPanel(id)!.group.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 0, 200, 700));
+    at('explorer', 0);
+    at('welcome', 260);
+    at('inspector', 900);
+    act(() => workbench.showPanel('preview'));
+    expect(idsInGroupOf('preview')).toEqual(['preview']);
+    expect(idsInGroupOf('explorer')).toEqual(['explorer']);
+    vi.restoreAllMocks();
+  });
+
+  it('that layout: a closed Explorer goes back beside the Library, wherever that is', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => {
+      dock().getPanel('library')!.api.moveTo({ group: dock().getPanel('welcome')!.group, position: 'left' });
+      dock().getPanel('explorer')!.api.close();
+    });
+    act(() => workbench.showPanel('explorer'));
+    expect(idsInGroupOf('explorer')).toEqual(['library', 'explorer']);
+    expect(idsInGroupOf('preview')).toEqual(['preview']);
+  });
+
+  it('a floating Explorer does not capture a re-opened Inspector or Preview', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().addFloatingGroup(dock().getPanel('explorer')!));
+    for (const id of ['inspector', 'preview'] as const) {
+      act(() => dock().getPanel(id)!.api.close());
+      act(() => workbench.showPanel(id));
+      expect(dock().getPanel(id)!.group.api.location.type, id).toBe('grid');
+    }
+    expect(idsInGroupOf('explorer')).toEqual(['explorer']);
+  });
+
+  it('the Agent panel alone below the editors (an older layout): Problems joins it instead of adding a row', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => {
+      dock().getPanel('agent')!.api.moveTo({ group: dock().getPanel('problems')!.group });
+      for (const id of ['problems', 'compiles', 'history']) dock().getPanel(id)!.api.close();
+    });
+    act(() => workbench.showPanel('problems'));
+    expect(idsInGroupOf('problems')).toEqual(['agent', 'problems']);
+  });
+
+  it('the closed conversation comes back as its own column, not into another panel group', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    act(() => dock().getPanel('agent')!.api.close());
+    act(() => workbench.showPanel('agent'));
+    expect(idsInGroupOf('agent')).toEqual(['agent']);
+    const [first] = (dock().toJSON().grid.root as unknown as { data: Array<{ data: { views?: string[] } }> }).data;
+    expect(first.data.views).toEqual(['agent']); // leftmost
   });
 
   it('revealNode opens the graph, selects the node and emits revealNode', async () => {

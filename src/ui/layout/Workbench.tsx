@@ -21,6 +21,7 @@ import { restoreLayout, writeLayout } from './persistence';
 import { parseTerminalPanelId } from './panelIds';
 import { ensurePanelRenderer } from './placement';
 import { COLLAPSED_CLASS, installBottomPanel } from './bottomPanel';
+import { installBuildReveal } from './revealBuild';
 import { BottomPanelPin } from './BottomPanelPin';
 
 /** Debounce for writing the layout to localStorage. */
@@ -100,6 +101,7 @@ export const Workbench = memo(function Workbench() {
     ];
     const offDocSync = installDocSync();
     const offTerminals = installTerminals(api);
+    const offBuildReveal = installBuildReveal(api);
     window.addEventListener('pagehide', flush);
     cleanup.current.push(() => {
       window.removeEventListener('pagehide', flush);
@@ -109,6 +111,7 @@ export const Workbench = memo(function Workbench() {
       for (const s of subs) s.dispose();
       offDocSync();
       offTerminals();
+      offBuildReveal();
       attachDockApi(null);
     });
     noteActivePanel(api.activePanel);

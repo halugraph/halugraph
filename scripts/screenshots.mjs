@@ -385,7 +385,7 @@ const SCENES = [
       await menu.waitFor({ state: 'hidden' });
       // Start without a model: plain `opencode`; the progress says what to type
       await launcher.getByRole('button', { name: 'Start OpenCode' }).click();
-      // the launch opens and focuses its terminal tab, in the Agent panel's group: show the panel again
+      // the launch opens and focuses its terminal tab in the bottom group: focus the Agent panel again
       await s.page.getByRole('tab', { name: /OpenCode/ }).first().waitFor({ timeout: 20_000 }).catch(() => {});
       await s.settle(400);
       await s.showPanel('agent');

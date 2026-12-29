@@ -168,7 +168,7 @@ Everything between you and the agent in one place:
 * the **timeline** — its log entries, its notifications, your messages and the questions you answered;
 * a **compile card** in the timeline for each compile — see below;
 * the **message box** at the bottom, with **quick prompts** — chips that fill in the box:
-  *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
+  *Plan it with me* (it asks what you want, then suggests graphs and subgraphs), *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
   and *Suggest improvements* — and the **context chip**.
 
 With no agent connected, the panel shows the **Start the compiler agent** card: Claude Code, Codex, or

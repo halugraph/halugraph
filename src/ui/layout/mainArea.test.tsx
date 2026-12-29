@@ -312,7 +312,7 @@ describe('moving the last main-area tab elsewhere keeps the area', () => {
     await act(async () => main.api.moveTo({ group: groupOf('explorer'), position: 'center' }));
     expect(dock().groups).toContain(main);
     expect(dock().groups).toHaveLength(groups);
-    expect(groupOf('explorer').panels.map((p) => p.id)).toEqual(['explorer', 'library']);
+    expect(groupOf('explorer').panels.map((p) => p.id)).toEqual(['preview', 'explorer', 'library']);
   });
 
   it('the whole main group dropped onto an edge moves there (the user moved the area) and stays the main area', async () => {

@@ -7,16 +7,20 @@ page is a tour of the window. For every key and mouse gesture see
 ```
 ┌ halugraph  my-first-app  File Edit View Run Help ··· [Save ●] [▶ Compile] [● Agent] [☀] [🔔] ┐
 ├──────────────┬──────────────────────────────────────────────────┬────────────────────────────┤
-│ EXPLORER     │  Welcome │ main ● │ ui/slider │ Documentation    │ INSPECTOR                  │
-│ LIBRARY      │                                                  │  the selected node         │
-│              │           the canvas / editors                   │                            │
+│ AGENT        │  Welcome │ main ● │ ui/slider │ Documentation    │ INSPECTOR                  │
+│  your        │                                                  │  the selected node         │
+│  conversation│           the canvas / editors                   │                            │
 │              │                                                  ├────────────────────────────┤
-│              ├──────────────────────────────────────────────────┤ PREVIEW                    │
-│              │ PROBLEMS │ AGENT │ COMPILES │ HISTORY            │  your app                  │
+│              ├──────────────────────────────────────────────────┤ PREVIEW, EXPLORER, LIBRARY │
+│              │ PROBLEMS │ COMPILES │ HISTORY                    │  your app                  │
 ├──────────────┴──────────────────────────────────────────────────┴────────────────────────────┤
 │ ● agent waiting · ⟳ Compiling main… 40% · 1 question · ⛔ 1 ⚠ 2 · a1b2c3d · …preview/latest/ │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+The conversation with the agent has the left column to itself, so you can always write to it: say what you
+want to make, and watch your graphs change in the middle. (Used halugraph before? Your browser keeps the
+arrangement you had, with the Agent panel at the bottom — **View → Reset layout** switches to this one.)
 
 Every panel can be moved: drag its tab to another place, drop it next to or into another group,
 or float it. Close tool panels with a middle-click (or right-click the tab) and bring them back from
@@ -34,11 +38,10 @@ Explorer onto it, or a tab back into it. It keeps its size, except that the colu
 width anew whenever a column is added at the window's outer edge or one disappears there (a tab dropped onto
 the edge of the window, a side column closed) — as they always do. It is still there after a reload.
 
-The bottom area (Problems, Agent, Compiles, History and your terminals) starts tall enough for about
+The bottom area (Problems, Compiles, History and your terminals) starts tall enough for about
 15 lines of terminal. Want more room for the canvas? Turn on **View → Auto-collapse bottom panel**: the
 bottom area then shrinks to its row of tabs while you work in the graph, an editor or the side panels.
-Click one of its tabs — or press `` Ctrl+` `` (terminal), `Ctrl+Shift+M` (Problems) or `Ctrl+Shift+Y`
-(Agent), or reach its tabs with `Tab` — and it opens again at the height it had. It stays open while you
+Click one of its tabs — or press `` Ctrl+` `` (terminal) or `Ctrl+Shift+M` (Problems), or reach its tabs with `Tab` — and it opens again at the height it had. It stays open while you
 type in it. The setting is off at first and remembered in this browser.
 
 The pin at the far right of the bottom area's row of tabs is the same setting, like the pins in Visual
@@ -241,7 +244,7 @@ The agent's side of the conversation:
   put aside are listed too, with **Read**);
 * the **timeline** — its log, its notifications, your messages and the questions you answered;
 * the **message box** (**Enter** sends, **Shift+Enter** starts a new line) with **quick prompts**
-  (*Check before I compile*, *Explain this graph*, *Suggest improvements*) that fill it in, and a
+  (*Plan it with me*, *Check before I compile*, *Explain this graph*, *Suggest improvements*) that fill it in, and a
   **context chip** naming the graph and the selected nodes the message is about (click it to leave
   them out).
 

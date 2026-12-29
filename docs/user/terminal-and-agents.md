@@ -19,8 +19,7 @@ project folder. They work like any other terminal: run `git log`, `npm install`,
   new one.
 * **View → New terminal**, or `` Ctrl+Shift+` ``: always opens another one.
 
-Terminals open as tabs in the bottom area, next to **Problems**, **Agent**, **Compiles** and
-**History**. Move them like any panel: drag a tab next to your graph, or float it. The tab's name follows
+Terminals open as tabs in the bottom area, next to **Problems**, **Compiles** and **History**. Move them like any panel: drag a tab next to your graph, or float it. The tab's name follows
 the program (*bash*, *Git Bash*, *Claude Code* …); hover it for the full title. The strip at the bottom
 of a terminal says what runs in it and whether it is *Running*, *Reconnecting…* or *Exited with code 0*.
 

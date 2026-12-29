@@ -9,6 +9,7 @@ import { expect, test, type HlgProject } from './fixtures';
 
 async function openApp(page: Page, hlg: HlgProject) {
   await page.goto(hlg.url);
+  await page.getByRole('tab', { name: 'Explorer', exact: true }).click(); // beside the Preview (spec §7.1)
   await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
   await expect(page.locator('[data-tour="explorer"]').getByRole('tree', { name: 'Graphs' })).toBeVisible();
 }

@@ -185,7 +185,7 @@ describe('with auto-collapse on', () => {
     expect(height()).toBe(320);
     await click(welcome());
     expect(height()).toBe(STRIP_FALLBACK_PX);
-    act(() => api().getPanel('agent')!.api.setActive());
+    act(() => api().getPanel('history')!.api.setActive());
     expect(height()).toBe(320);
     // showing a panel elsewhere does not
     await click(welcome());
@@ -293,7 +293,7 @@ describe('with auto-collapse on', () => {
     await click(welcome());
     expect(root()).toHaveAttribute(BOTTOM_STATE_ATTR, 'collapsed');
     await act(async () => {
-      for (const id of ['problems', 'agent', 'compiles', 'history']) api().getPanel(id)!.api.close();
+      for (const id of ['problems', 'compiles', 'history']) api().getPanel(id)!.api.close();
     });
     expect(useBottomPanel.getState().collapsed).toBe(false);
     expect(root()).toHaveAttribute(BOTTOM_STATE_ATTR, 'expanded');
@@ -342,21 +342,21 @@ describe('with auto-collapse on', () => {
     await click(welcome());
     await act(async () => api().getPanel('history')!.api.close());
     expect(height()).toBe(STRIP_FALLBACK_PX);
-    expect(tabs()).toHaveLength(3);
+    expect(tabs()).toHaveLength(2);
     for (const t of tabs()) expect(t).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('an empty main area (its last tab closed) keeps the bottom area under it; nothing collapses without a bottom area or while a group is maximized', async () => {
     await ready();
     act(() => api().getPanel('welcome')!.api.close());
-    await click(document.querySelector('[data-tour="explorer"]')!);
+    await click(document.querySelector('[data-tour="agent"]')!);
     expect(useBottomPanel.getState().collapsed).toBe(true); // the placeholder is the main area above it
     act(() => workbench.resetLayout());
     // the bottom panels moved into the right column: no bottom area
     act(() => {
-      for (const id of ['problems', 'agent', 'compiles', 'history']) api().getPanel(id)!.api.moveTo({ group: api().getPanel('inspector')!.group });
+      for (const id of ['problems', 'compiles', 'history']) api().getPanel(id)!.api.moveTo({ group: api().getPanel('inspector')!.group });
     });
-    await click(document.querySelector('[data-tour="explorer"]')!);
+    await click(document.querySelector('[data-tour="agent"]')!);
     expect(useBottomPanel.getState().collapsed).toBe(false);
     act(() => workbench.resetLayout());
     act(() => api().getPanel('welcome')!.group.api.maximize());
@@ -476,7 +476,7 @@ describe('the pin at the far right of the bottom strip (Visual Studio: pinned = 
     await act(async () => api().getPanel('welcome')!.api.close());
     expect(bottom().element).toContainElement(pin()); // an empty main area still has the bottom area under it
     await act(async () => {
-      for (const id of ['problems', 'agent', 'compiles', 'history']) api().getPanel(id)!.api.moveTo({ group: api().getPanel('inspector')!.group });
+      for (const id of ['problems', 'compiles', 'history']) api().getPanel(id)!.api.moveTo({ group: api().getPanel('inspector')!.group });
     });
     expect(pins()).toHaveLength(0);
     expect(useBottomPanel.getState().pinGroup).toBeNull();

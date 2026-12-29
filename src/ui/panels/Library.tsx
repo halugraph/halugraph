@@ -65,6 +65,8 @@ export function Library() {
   const [menu, setMenu] = useState<{ anchor: { top: number; left: number }; name: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  /** A press is what focuses the list: the row under the pointer must stay there (no jump to the first row). */
+  const pressing = useRef(false);
   const baseId = useId();
   const listId = `${baseId}-list`;
   const domId = useCallback((key: string) => safeDomId(baseId, key), [baseId]);
@@ -366,10 +368,17 @@ export function Library() {
         onFocus={(e) => {
           if (e.target !== e.currentTarget) return;
           setListFocused(true);
-          if (!active && items.length) setActiveKey(items[0].key);
+          if (!active && items.length && !pressing.current) setActiveKey(items[0].key);
         }}
         onBlur={(e) => {
           if (e.target === e.currentTarget) setListFocused(false);
+        }}
+        // focusing is mousedown's default action, for a tap too (its pointerup comes before): this press is over by the timeout
+        onMouseDown={() => {
+          pressing.current = true;
+          setTimeout(() => {
+            pressing.current = false;
+          }, 0);
         }}
         onClick={onClick}
         onDoubleClick={onDoubleClick}

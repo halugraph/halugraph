@@ -121,6 +121,10 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
         bgcolor: t.palette.hlg.editor,
         minWidth: 0,
         overflow: 'hidden',
+        // a narrow editor area first shortens the Compile button, then drops the view toggles: Compile is never cut off
+        containerType: 'inline-size',
+        '@container (max-width: 559.98px)': { '& .graph-toolbar-extra': { display: 'none' } },
+        '@container (max-width: 439.98px)': { '& > .MuiDivider-root, & > .MuiSvgIcon-root': { display: 'none' } },
       })}
     >
       <AccountTreeOutlined sx={{ fontSize: 16, color: 'text.secondary', mr: 0.5, flex: 'none' }} />
@@ -134,7 +138,7 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
       </Typography>
       {isMain && (
         <Tooltip title="Main graph (compiled by F5)">
-          <Box component="span" sx={{ ml: 0.5, fontSize: 10, fontWeight: 700, letterSpacing: '.06em', color: 'text.secondary', border: 1, borderColor: 'divider', px: 0.5, borderRadius: 0.5, flex: 'none' }}>
+          <Box component="span" className="graph-toolbar-extra" sx={{ ml: 0.5, fontSize: 10, fontWeight: 700, letterSpacing: '.06em', color: 'text.secondary', border: 1, borderColor: 'divider', px: 0.5, borderRadius: 0.5, flex: 'none' }}>
             MAIN
           </Box>
         </Tooltip>
@@ -167,20 +171,22 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
         <ViewQuiltOutlined />
       </Tool>
       <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.5 }} />
-      <Tool title="Snap to grid" onClick={() => useGraphPrefs.getState().setSnap(!snap)} active={snap} refocus={sourceOpen ? undefined : onFocusCanvas}>
-        <GridOnOutlined />
-      </Tool>
-      <Tool title="MiniMap" onClick={() => useGraphPrefs.getState().setMinimap(!minimap)} active={minimap} refocus={sourceOpen ? undefined : onFocusCanvas}>
-        <MapOutlined />
-      </Tool>
-      <Tool
-        title="Show attachment thumbnails"
-        onClick={() => useGraphPrefs.getState().setThumbnails(!thumbnails)}
-        active={thumbnails}
-        refocus={sourceOpen ? undefined : onFocusCanvas}
-      >
-        <PhotoLibraryOutlined />
-      </Tool>
+      <Box component="span" className="graph-toolbar-extra" sx={{ display: 'inline-flex', gap: 0.25 }}>
+        <Tool title="Snap to grid" onClick={() => useGraphPrefs.getState().setSnap(!snap)} active={snap} refocus={sourceOpen ? undefined : onFocusCanvas}>
+          <GridOnOutlined />
+        </Tool>
+        <Tool title="MiniMap" onClick={() => useGraphPrefs.getState().setMinimap(!minimap)} active={minimap} refocus={sourceOpen ? undefined : onFocusCanvas}>
+          <MapOutlined />
+        </Tool>
+        <Tool
+          title="Show attachment thumbnails"
+          onClick={() => useGraphPrefs.getState().setThumbnails(!thumbnails)}
+          active={thumbnails}
+          refocus={sourceOpen ? undefined : onFocusCanvas}
+        >
+          <PhotoLibraryOutlined />
+        </Tool>
+      </Box>
       <Tool title="Source (YAML)" onClick={onToggleSource} active={sourceOpen}>
         <CodeOutlined />
       </Tool>
@@ -217,9 +223,13 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
             disabled={!hasOutput}
             onClick={onCompile}
             data-testid="compile-graph"
+            aria-label="Compile this graph"
             sx={{ ml: 0.5, height: 24, flex: 'none', whiteSpace: 'nowrap' }}
           >
-            Compile this graph
+            Compile
+            <Box component="span" sx={{ whiteSpace: 'pre', '@container (max-width: 639.98px)': { display: 'none' } }}>
+              {' this graph'}
+            </Box>
           </Button>
         </span>
       </Tooltip>

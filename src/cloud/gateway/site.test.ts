@@ -41,7 +41,7 @@ const TITLE = 'halugraph — patch nodes, let an AI agent be the compiler';
 const DESCRIPTION =
   'A node editor for apps: wire nodes, describe each in plain words, and an AI coding agent turns the graph into a working web app.';
 const ALT =
-  "The halugraph editor: nodes wired together on a dark canvas, the node Library on the left, and the Inspector on the right with the selected node's action in plain words.";
+  "The halugraph editor: the conversation with the agent on the left, nodes wired together on a dark canvas, and the Inspector on the right with the selected node's action in plain words.";
 /** The same texts as they appear inside an HTML attribute (escapeHtml). */
 const ALT_ATTR = ALT.replace("'", '&#39;');
 

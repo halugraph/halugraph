@@ -106,6 +106,8 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
         '& > *': { flexShrink: 0 },
         // a chip cut by the edge fades out instead of ending in a hard line (the row scrolls sideways)
         maskImage: 'linear-gradient(to right, #000 calc(100% - 20px), transparent)',
+        // in its own column there is height for all of them (a mouse cannot scroll the row)
+        '@container (min-height: 480px)': { flexWrap: 'wrap', overflowX: 'visible', maskImage: 'none' },
       }}
       role="group"
       aria-label="Quick prompts"
@@ -133,6 +135,8 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
           gap: 0.5,
           p: 0.375,
           pl: 1,
+          // in its own column the conversation has the height for a roomier box (the panel is the size container)
+          '@container (min-height: 480px)': { minHeight: 60 },
           borderRadius: 1.5,
           bgcolor: t.palette.hlg.input,
           border: `1px solid ${t.palette.hlg.inputBorder}`,
@@ -148,11 +152,11 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
           value={text}
           disabled={sending}
           // short, so the box stays one line in a narrow dock (Shift+Enter is in the Send tooltip)
-          placeholder={agentConnected ? 'Message the agent — Enter to send' : 'Message — sent once an agent connects'}
+          placeholder={agentConnected ? 'What do you want to make? — Enter to send' : 'Message — sent once an agent connects'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           inputProps={{ 'aria-label': 'Message to the agent', spellCheck: true }}
-          sx={{ flex: 1, fontSize: 13, lineHeight: 1.45, py: 0.25 }}
+          sx={{ flex: 1, alignSelf: 'stretch', alignItems: 'flex-start', fontSize: 13, lineHeight: 1.45, py: 0.25 }}
         />
         <Tooltip title="Send (Enter) · new line: Shift+Enter">
           <span>
@@ -174,7 +178,7 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
           </span>
         </Tooltip>
       </Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, '@container (min-height: 480px)': { flexWrap: 'wrap', rowGap: 0.5 } }}>
         {promptChips}
         {activeGraph && (
           <Tooltip describeChild title={includeContext ? 'The agent is told which graph (and selected nodes) you mean — click to leave it out' : 'Click to tell the agent which graph you mean'}>
@@ -192,6 +196,7 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
                 flexShrink: 0,
                 ml: 'auto',
                 maxWidth: 'min(260px, 45%)',
+                '@container (min-height: 480px)': { maxWidth: '100%' },
                 textDecoration: includeContext ? 'none' : 'line-through',
                 opacity: includeContext ? 1 : 0.7,
                 '& .MuiChip-icon': { fontSize: 12 },

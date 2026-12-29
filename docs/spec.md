@@ -2850,9 +2850,9 @@ implementation refines this section it is marked *(M1)* or *(M2)*; the folder ma
 ```
 ┌ MenuBar: logo · project name · File Edit View Run Help ·······  [Save●] [▶ Compile ⟳] [agent chip] [☀] [🔔] ┐
 ├ dockview workbench ────────────────────────────────────────────────────────────────────────────────────────┤
-│ left: Explorer | Library │ center: editor tabs (graphs, node types, docs, welcome)  │ right: Inspector       │
-│                          │──────────────────────────────────────────────────────────│────────────────────────│
-│                          │ bottom: Problems | Agent | Compiles | History | Terminal │ Preview                │
+│ left: Agent              │ center: editor tabs (graphs, node types, docs, welcome)  │ right: Inspector       │
+│ (the conversation, full  │──────────────────────────────────────────────────────────│────────────────────────│
+│ height, always on screen)│ bottom: Problems | Compiles | History | Terminal         │ Preview|Explorer|Library│
 ├ StatusBar: ● agent waiting · ⟳ Compiling main… ▓▓▓░ · 1 question · ⚠ 2 ⛔ 1 · git a1b2c3d · http://…/preview/latest/ ┤
 ```
 
@@ -2868,9 +2868,17 @@ show while any status is `busy` or a compile is queued/running. They never block
 
 *(M1)* Layout details as implemented:
 
-* The bottom group (Problems | Agent | Compiles | History) sits **under the editor area only**, between
-  the side columns (the VS Code convention); the left column and the right column (Inspector over Preview)
-  are full height.
+* The bottom group (Problems | Compiles | History) sits **under the editor area only**, between
+  the side columns (the VS Code convention); the left column and the right column (Inspector over
+  Preview | Explorer | Library) are full height.
+* *(Discussion first)* The conversation with the agent is the main way to work, so the **Agent** panel has the left
+  column to itself: it stays on screen whatever else is open. A fresh or reset layout gives it 25 % of the workbench
+  width, clamped to 320–480 px (`defaultDiscussWidth`); closed and shown again it comes back at the window's left
+  edge. Preview is the shown tab of the right column's lower group; Explorer and Library share it, so a node type is
+  dragged from the Library with the Inspector on screen; when a compile succeeds while Preview is hidden behind one of
+  them, its tab is shown, unless the keyboard focus is in that group (`layout/revealBuild.ts`; the focus never moves). Saved layouts keep their own arrangement (no version bump:
+  Agent stays in the bottom group, Explorer | Library on the left there; **View → Reset layout** gives the new
+  default); in such a layout a re-opened Preview goes under the Inspector, never into a column left of the editors.
 * The layout is saved debounced and flushed on `pagehide` / unmount; an invalid or unknown saved layout
   falls back to the default. Reset layout keeps the open editors.
 * Editor tabs: opening an open editor focuses it; a dirty dot (orange when the file changed on disk) turns
@@ -2954,14 +2962,14 @@ show while any status is `busy` or a compile is queued/running. They never block
 * **View → Auto-collapse bottom panel** (`view.autoCollapseBottom`, no key; a checkable menu item —
   `role="menuitemcheckbox"`, `MENU_CHECKS` in `commands/menus.ts` — and in the palette, whose detail says *On* /
   *Off*), off by default, remembered per browser (`halugraph.bottomPanel.autoCollapse.v1`). While it is on, the
-  **bottom area** — the group, or row of groups side by side, under the editor area that holds Problems, Agent,
+  **bottom area** — the group, or row of groups side by side, under the editor area that holds Problems,
   Compiles, History or a terminal and no editor (`findBottomArea`) — collapses to its tab strip when the user works
   elsewhere: a click in the editor area, the canvas or the side bars (decided when the press ended and its click
   ran: never in the middle of a drag, a splitter resize or a box selection, and not when that click showed a bottom
   panel), or the keyboard focus moving there. It never collapses while the focus is inside it (typing in a
   terminal), nor for focus that a click inside it sent elsewhere (a Problems row revealing its node). It expands on
   a click on its tab strip (when the press ends; dragging a tab out of the strip keeps it collapsed), on anything
-  that shows one of its panels (`workbench.showPanel`, `` Ctrl+` ``, Ctrl+Shift+M, Ctrl+Shift+Y, a panel of it
+  that shows one of its panels (`workbench.showPanel`, `` Ctrl+` ``, Ctrl+Shift+M, a panel of it
   becoming active) and on focus moving into it (Tab) — always to its last expanded height, never the strip's. A
   page starts collapsed while the setting is on; turning it off expands at once; Reset layout gives the default
   height, expanded. Nothing collapses without a bottom area (its panels moved elsewhere) or while a group is maximized;
@@ -3497,7 +3505,8 @@ per-node upload rows with cancel.
   dialogs (tracked in the browser from startup, answers fetched from `GET /api/dialogs/:id`; not persisted);
   a server log line repeating a notification within 5 s is dropped; it follows new entries unless scrolled
   up (“N new”). Composer: Enter sends, Shift+Enter newline, draft kept, optional graph / selection context
-  chip, quick prompts **Check before I compile** (a review of the main graph without file changes — never a
+  chip, quick prompts *(Discussion first)* **Plan it with me** (questions first, then a proposal of graphs and
+  subgraphs, no file changes), **Check before I compile** (a review of the main graph without file changes — never a
   compile), **Explain this graph**, **Suggest improvements**.
   *(M5)* While no agent is connected (and during a launch, and on *How to connect*) the info column shows
   the **agent launcher** instead of the bare connect card (§11.6: Claude Code / Codex / *(OpenCode)* OpenCode
@@ -10229,7 +10238,7 @@ the texts, `robotsTxt`, `PREVIEW_ROBOTS_TXT`, `robotsVerdict`, `sitemapXml`, `js
 | *(installers)* the downloads section and the "or" line | `DOWNLOADS_TEXT` (Downloads, below) | same |
 | sign-in link | `Sign in with GitHub` | `Sign in` |
 | next to it (muted) | `For invited users only.` | same |
-| `<ALT>` (the `img` alt, `og:image:alt`, `twitter:image:alt`) | `The halugraph editor: nodes wired together on a dark canvas, the node Library on the left, and the Inspector on the right with the selected node's action in plain words.` | same |
+| `<ALT>` (the `img` alt, `og:image:alt`, `twitter:image:alt`) | `The halugraph editor: the conversation with the agent on the left, nodes wired together on a dark canvas, and the Inspector on the right with the selected node's action in plain words.` | same |
 | how h2 | `How it works` | same |
 | how 1 | `<strong>Patch.</strong> Drop nodes from the Library — buttons, sliders, sound, canvases, shaders — and wire them together.` | same |
 | how 2 | `<strong>Describe.</strong> Say in plain words what each node does, and attach a sketch, a screenshot or a sound where a picture says more.` | same |
@@ -10654,7 +10663,7 @@ node deploy/workspace/og-shot.mjs (--out <dir> | --stdout) [--scale 1|2] [--url 
    * images still loading after 5 s are listed in the facts (`imagesPending`), and the shot goes on;
    * then two animation frames.
 6. **Checks (any failure → exit 1, no picture written):**
-   * the graph canvas is at least 900 × 550 CSS px;
+   * the graph canvas is at least 850 × 550 CSS px;
    * its `.react-flow__node` count equals the graph's node count in the UI store;
    * every node box lies inside the canvas;
    * the viewport zoom is at least 0.5;
@@ -10683,22 +10692,20 @@ which are whatever the machine has (the image's fonts on ornio, the developer's 
 never bytes.
 
 **Why this graph and this scale.**
-* **The scale.** At 1200 × 630 and DSF 1, the fixed side panels (260 + 330 px) leave a 610 × 285 canvas.
+* **The scale.** At 1200 × 630 and DSF 1, the side columns (320 + 330 px) leave a canvas 550 px wide.
   At 1600 × 840 and DSF 0.75:
   * the output is still exactly 1200 × 630;
-  * the canvas is 1010 × 616 after step 4;
+  * the canvas is 870 × 616 after step 4 (the columns take 400 + 330 px);
   * the 13 px UI text lands at about 10 px: legible on the landing page. Preview cards show the picture about 500 px
     wide, where shapes and colours carry it.
   * DSF 1.5 renders the same layout at twice the pixels for the landing page's `srcset`.
-* **The graph.** The examples with the most nodes fit only small:
-  * `examples/synth` (10 nodes, 1900 px wide) fits at zoom 0.40;
-  * `examples/audio-visualizer` (8 nodes) at 0.48.
-
-  `examples/sketch-to-app` fits at **0.60**. One picture shows the whole idea:
+* **The graph.** The examples with the most nodes (`examples/synth`, `examples/audio-visualizer`) fit only below the
+  0.5 the check asks for. `examples/sketch-to-app` fits at **0.52**: little room is left, so a wider graph or a wider
+  conversation column needs a new look at this scene. One picture shows the whole idea:
   * nodes and coloured wires;
   * plain-words actions;
   * the App node holding a hand-drawn sketch, visible on the node and in the Inspector's Attachments;
-  * the Library and the Inspector.
+  * the conversation with the agent and the Inspector.
 * **The bottom panel.** History stands in for Problems, which shows the starter `main.yml`'s "Output node app has no
   incoming wires" warning.
 * **If the release renames this graph,** the e2e test fails first; the release then falls back (below).

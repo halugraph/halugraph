@@ -8,7 +8,7 @@
  *   for itself (its request recorder and off-origin probe never touch the worker's shared browser): 1200 × 630 at
  *   scale 1 and 2400 × 1260 at scale 2, each a real PNG within its cap; not blank (decoded in a page: many colours, a
  *   luminance spread, a graph canvas that is not uniform); every node of `examples/sketch-to-app` (read from the
- *   project's file at run time) on a canvas of at least 900 × 550 at zoom ≥ 0.5; nothing left the server's origin
+ *   project's file at run time) on a canvas of at least 850 × 550 at zoom ≥ 0.5; nothing left the server's origin
  *   (`facts.blocked`: nothing at scale 1, exactly the probe at scale 2); the fonts actually used are named.
  * - The CLI, as a developer runs it: `--out <dir>` writes editor.png, editor@2x.png and shot.json from one server it
  *   starts itself; `--stdout --scale 1` writes exactly one PNG to stdout (the release's mode) and the facts line to
@@ -271,7 +271,7 @@ test.describe('og-shot.mjs: the editor screenshot (spec §13.14)', () => {
         // the canvas shows every node of the graph, large enough to read
         expect(facts.nodes, `scale ${scale}`).toBe(expected);
         expect(facts.zoom, `scale ${scale}`).toBeGreaterThanOrEqual(0.5);
-        expect(facts.canvas.width, `scale ${scale}`).toBeGreaterThanOrEqual(900);
+        expect(facts.canvas.width, `scale ${scale}`).toBeGreaterThanOrEqual(850);
         expect(facts.canvas.height, `scale ${scale}`).toBeGreaterThanOrEqual(550);
         // fitted: the graph is centred on the canvas and fills it in one direction
         const centre = (b: Facts['canvas']) => [b.x + b.width / 2, b.y + b.height / 2];
