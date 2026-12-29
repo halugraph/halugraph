@@ -13,8 +13,8 @@
  * true`: what release.sh, doctor and the operator ask while wsd waits); any other request line is refused (`busy`,
  * "wsd is stopping"). A running volume repair / shrink / grow / retire is waited for (logged: what it waits for;
  * resize2fs must never be cut short; its CLI still gets its answer), and so are the workspace starts in flight and the
- * caps round (at most 300 s: a start cut short could leave a workspace without its uplink limit), with the firewall
- * loop still guarding; then running jobs are killed (their tokens revoked), both sockets close, and the commands of
+ * caps round and a firewall round or repair (at most 300 s: a start cut short could leave a workspace without its
+ * uplink limit), with the firewall loop still guarding; then running jobs are killed (their tokens revoked), both sockets close, and the commands of
  * requests still in flight get SIGTERM.
  *
  * *(halugraph AI, spec §13.17 Host layout)* The folder is 0751 (was 0750) and its `ws/` 0711 — set when the gateway
@@ -329,7 +329,7 @@ export interface ServeWsdOptions {
 
 /**
  * The daemon's sequence: the blocked names (read back; looked up, waited for at most `startupLookupMs`), the firewall
- * (missing, or an install that throws → one tick: stop every workspace, refuse starts), the image and mount folders (root 0700), the job containers an earlier wsd left (killed and removed),
+ * (missing, or an install that throws → one tick: tried again for at most 5 s, else stop every workspace, refuse starts), the image and mount folders (root 0700), the job containers an earlier wsd left (killed and removed),
  * the first network limits round (begun, not awaited: `status` joins it), the gateway socket and the admin socket, the
  * 60 s firewall loop; then, once `until` resolves: the gateway socket stops listening and admin.sock answers ping only
  * (`stopping: true`; any other line is refused), running maintenance, the starts in flight and the caps round are

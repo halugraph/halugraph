@@ -3,7 +3,7 @@
  * and the job runner. `createWsdCore` returns a `WsdApi` (plus the host-only verbs), so the socket server exposes
  * exactly this object and tests drive it directly against the fake Docker Engine and a recording command runner.
  *
- *   ensure_workspace  firewall (install + check, else stop everything and refuse) → per-user lock → reuse a
+ *   ensure_workspace  firewall (install + check, tried again for a moment, else stop everything and refuse) → per-user lock → reuse a
  *                     running container of the same version (its caps checked first: drift reinstalled, else it is
  *                     started again), else: clean leftovers, start the volume (create / grow, e2fsck -p, losetup,
  *                     mount), the network (own /28), the run folder (passwd, group, a new key), the container (an
@@ -24,7 +24,14 @@
  *   shutdown          (SIGTERM) new maintenance and new starts are refused (`busy`), one still queued behind the lock
  *                     is called off, and the promise ends only when the running maintenance has — resize2fs must never
  *                     be cut short — and the starts in flight and the caps round have (at most `drainMs`, 300 s: a
- *                     start cut short could leave a workspace without its uplink limit); then no caps round begins
+ *                     start cut short could leave a workspace without its uplink limit), and the firewall round or
+ *                     repair under way (a stop it decided on is carried out); then no round of either begins
+ *
+ * An incomplete firewall (`repairFirewall`, spec §13.4): `install()` is tried again up to `FIREWALL_TRIES` times,
+ * `FIREWALL_TRY_GAP_MS` apart (the first at once), and all of it within `FIREWALL_REPAIR_MS` — a try that hangs is not
+ * waited for longer. One repair at a time: whoever found the firewall incomplete meanwhile (a start, a job, the 60 s
+ * round) joins it. From its first moment `refusing` is set: a new start or job is refused at once, and a start already
+ * past its own check waits right before its container would run. Only when the tries are used up does every workspace stop.
  *
  * The run folder (`<runDir>/ws/<n>`, root 0755, mounted read-only at `/run/halugraph`): `passwd`, `group` (0644), a new
  * `workspace.key` (0640 root:<workspace gid>) at every start, and *(halugraph AI, spec §13.17 Host layout)* `ai/`, where
@@ -91,6 +98,13 @@ import { keyedMutex } from './runner';
 import { shapingTargetOf, uplinkNetnsOf, type Shaper, type ShapingTarget } from './shaping';
 import { GIB, isValidSeq, VolumeError, workspaceUid, type MaintenanceOptions, type VolumeManager } from './volumes';
 
+/** How often an incomplete firewall is installed again before every workspace is stopped (spec §13.4). */
+export const FIREWALL_TRIES = 3;
+/** The pause between two of these tries (the first comes at once). */
+export const FIREWALL_TRY_GAP_MS = 1_000;
+/** The bound of all tries together: then every workspace is stopped, also while a try still hangs (the xtables lock). */
+export const FIREWALL_REPAIR_MS = 5_000;
+
 export interface WsdCore extends WsdApi {
   /** The endpoint, plus what happened to the volume on this start (`{}` when nothing did). */
   ensureWorkspace(r: EnsureWorkspaceRequest, signal?: AbortSignal): Promise<WsdEndpoint>;
@@ -107,15 +121,15 @@ export interface WsdCore extends WsdApi {
   volumeShrink(user: number, gb: number, stop?: boolean, hours?: number): Promise<{ seq: number }>;
   /**
    * wsd stops (SIGTERM): refuse new maintenance and new starts (`busy`), call off what still waits for its lock, and
-   * resolve once no maintenance runs, and no start nor caps round is under way (those waited for at most `drainMs`;
-   * logged: what it waits for); from then on no caps round begins. Everything else keeps working meanwhile.
+   * resolve once no maintenance runs, and no start, caps round nor firewall round or repair is under way (those waited
+   * for at most `drainMs`; logged: what it waits for); from then on no round begins. Everything else keeps working meanwhile.
    */
   shutdown(): Promise<void>;
   /** At wsd's start: kill and remove job containers an earlier wsd left (they cannot be resumed) → how many. */
   sweepJobs(): Promise<number>;
   /**
-   * One firewall round: check; repair what drifted (reinstall); only when that fails, stop every workspace and
-   * refuse starts. → what the check found.
+   * One firewall round: check; repair what drifted (reinstall, tried again for at most `FIREWALL_REPAIR_MS` with starts
+   * refused); only when that fails, stop every workspace and keep refusing starts. → what the check found.
    */
   firewallTick(): Promise<string[]>;
   /**
@@ -151,6 +165,9 @@ export interface WsdCoreOptions {
   firstRoundWaitMs?: number;
   /** How long `shutdown` waits for the starts in flight and the caps round (default 300 s); running maintenance has no bound. */
   drainMs?: number;
+  /** The pause between two tries at an incomplete firewall, and the bound of all (defaults `FIREWALL_TRY_GAP_MS`, `FIREWALL_REPAIR_MS`). */
+  firewallTryGapMs?: number;
+  firewallRepairMs?: number;
   /** `firewall.extra_blocked_hosts` (blockedHosts.ts): looked up at the start of every firewall round, reported by firewall_check. */
   blockedHosts?: Pick<BlockedHosts, 'refresh' | 'report'>;
   /** `/run/halugraph-wsd`: run folders are `<runDir>/ws/<n>`. */
@@ -231,6 +248,13 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
   const fwLock = keyedMutex<'fw'>();
   const stateLock = keyedMutex<'state'>();
   let refusing = false;
+  /**
+   * The firewall repair under way: `tries` ends with the tries (what is still missing; never rejects), `done` when the
+   * stop of every workspace that follows a failure has ended too. Null again as soon as the tries have ended.
+   */
+  let repair: { tries: Promise<string[]>; done: Promise<string[]> } | null = null;
+  /** Firewall rounds and the checks of starts and jobs under way (the shutdown waits for them). */
+  let firewallWork = 0;
   let state: WsdState | null = null;
   /** Why wsd-state.json cannot be trusted (damaged, unreadable): no new binding until an operator fixes it. */
   let stateDamage: string | null = null;
@@ -524,17 +548,98 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
   /** install() as a list of what is still missing: a throw (the host's addresses unlisted …) is "could not reinstall". */
   const installFirewall = (): Promise<string[]> => fwLock('fw', () => firewall.install()).catch((e: unknown) => [`the firewall could not be installed: ${(e as Error).message}`]);
 
-  async function ensureFirewall(): Promise<void> {
-    const missing = await installFirewall();
-    if (missing.length === 0) {
-      if (refusing) log('wsd: the firewall is complete again; workspace starts are allowed');
-      refusing = false;
-      return;
+  function firewallComplete(): void {
+    if (refusing) log('wsd: the firewall is complete again; workspace starts are allowed');
+    refusing = false;
+  }
+
+  /** The tries of `repairFirewall` → what the last one still missed (empty = complete). Never rejects. */
+  async function tryFirewall(found: string[]): Promise<string[]> {
+    const boundMs = o.firewallRepairMs ?? FIREWALL_REPAIR_MS;
+    let missing = found;
+    let over = false;
+    let boundTimer: NodeJS.Timeout | undefined;
+    const bound = new Promise<null>((resolve) => {
+      boundTimer = setTimeout(() => {
+        over = true;
+        resolve(null);
+      }, boundMs);
+    });
+    try {
+      for (let n = 1; n <= FIREWALL_TRIES; n++) {
+        if (n > 1) {
+          let gap: NodeJS.Timeout | undefined;
+          await Promise.race([new Promise<void>((resolve) => (gap = setTimeout(resolve, o.firewallTryGapMs ?? FIREWALL_TRY_GAP_MS))), bound]);
+          clearTimeout(gap);
+        }
+        // a try that hangs is left to end by itself (under the firewall's lock); its result counts no more
+        const still = over ? null : await Promise.race([installFirewall(), bound]);
+        if (still === null) return [...missing, `not repaired within ${boundMs / 1000} s`];
+        if (still.length === 0) return [];
+        missing = still;
+        log(`wsd: the firewall is still incomplete after try ${n} of ${FIREWALL_TRIES}: ${missing.join('; ')}`);
+      }
+      return missing;
+    } finally {
+      clearTimeout(boundTimer);
     }
+  }
+
+  /**
+   * An install left the firewall incomplete: refuse starts from now on, try again for a moment (Docker may just have
+   * made a network), and only then stop every workspace. Joins the repair under way. → what is still missing, once
+   * every workspace is stopped (empty = complete, nothing was stopped).
+   */
+  function repairFirewall(missing: string[]): Promise<string[]> {
+    if (repair) return repair.done;
     refusing = true;
-    log(`wsd: cloud-firewall-missing: ${missing.join('; ')} — stopping every workspace`);
-    await stopEverything('firewall');
-    throw new WsdError('cloud-firewall-missing', `the workspace firewall is incomplete (${missing.length} rule(s) missing); every workspace was stopped`);
+    log(`wsd: the firewall is incomplete: ${missing.join('; ')} — workspace starts are refused while it is tried again`);
+    const tries = tryFirewall(missing).then((still) => {
+      // in one step: whoever waits for the tries sees the outcome, never a repair that is over
+      repair = null;
+      if (still.length === 0) firewallComplete();
+      return still;
+    });
+    const done = tries.then(async (still) => {
+      if (still.length > 0) {
+        log(`wsd: cloud-firewall-missing: ${still.join('; ')} — stopping every workspace`);
+        await stopEverything('firewall');
+      }
+      return still;
+    });
+    repair = { tries, done };
+    return done;
+  }
+
+  /** Counted for the shutdown: a wsd that goes must not leave a repair, or the stop after it, half done. */
+  async function firewallBusy<T>(fn: () => Promise<T>): Promise<T> {
+    firewallWork++;
+    try {
+      return await fn();
+    } finally {
+      firewallWork--;
+      changed();
+    }
+  }
+
+  const ensureFirewall = (): Promise<void> =>
+    firewallBusy(async () => {
+      if (repair) throw new WsdError('cloud-firewall-missing', 'the workspace firewall is being repaired; try again in a moment');
+      const found = await installFirewall();
+      // a repair that began meanwhile decides, whatever this install saw
+      if (found.length === 0 && !repair) return firewallComplete();
+      const still = await repairFirewall(found);
+      if (still.length > 0) throw new WsdError('cloud-firewall-missing', `the workspace firewall is incomplete (${still.length} rule(s) missing); every workspace was stopped`);
+    });
+
+  /**
+   * Right before a created container would run: the firewall may have been found incomplete since this start's own check.
+   * Waits for the tries (not for the stop, which needs this start's lock). Called once the container exists: a firewall
+   * found incomplete after this look stops it too, because `stopEverything` lists it and waits for this start's lock.
+   */
+  async function firewallAllowsStart(): Promise<void> {
+    while (repair) await repair.tries;
+    if (refusing) throw new WsdError('cloud-firewall-missing', 'the workspace firewall became incomplete during the start; the workspace was not started');
   }
 
   /** Stop + remove container and network, measure, unmount, drop the key. Idempotent. Caller holds the lock. */
@@ -774,6 +879,7 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
         extraLabels: o.extraLabels,
       });
       const id = await docker.createContainer(name, spec);
+      await firewallAllowsStart();
       await docker.startContainer(id);
       const info = await docker.inspectContainer(id);
       if (!info?.State?.Running) throw new WsdError('failed', `workspace ${seq} stopped right after it started`);
@@ -976,17 +1082,17 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
       try {
         for (;;) {
           const running = [...maintenance.values()].filter((r) => r.running);
-          const draining = [...(startsInFlight > 0 ? [`${startsInFlight} workspace start(s)`] : []), ...(round ? ['the network limits round'] : [])].join(' and ');
+          const draining = [...(startsInFlight > 0 ? [`${startsInFlight} workspace start(s)`] : []), ...(round ? ['the network limits round'] : []), ...(firewallWork > 0 ? ['the firewall check'] : [])].join(' and ');
           if (boundHit && !boundPassed && draining) {
             log(`wsd: stopping: ${draining} still under way after ${drainMs / 1000} s — going on; the next wsd's first network limits round checks those workspaces before it lists them`);
             boundPassed = true;
           }
           const drain = !boundPassed && draining !== '';
           if (running.length === 0 && !drain) {
-            // no round begins from now on (none runs between this and the loop's stop)
+            // no round (caps, firewall) begins from now on (none runs between this and the loop's stop)
             roundsClosed = true;
             if (saidMaintenance) log('wsd: stopping: the maintenance is done');
-            if (saidDrain && !boundPassed) log('wsd: stopping: the workspace starts and the network limits round are done');
+            if (saidDrain && !boundPassed) log('wsd: stopping: the workspace starts, the firewall check and the network limits round are done');
             return;
           }
           const now = running.map(describeMaintenance).join(', ');
@@ -1180,24 +1286,23 @@ export function createWsdCore(o: WsdCoreOptions): WsdCore {
     },
 
     async firewallTick() {
-      // Drift (a jump pushed down by Docker, fail2ban or ufw; a chain with a missing or extra rule) is repaired
-      // behind the guard without stopping anything; only a rule that cannot be (re)installed stops every workspace.
-      // a check or an install that throws fails closed: counted as missing, never just a line in the loop's log
-      // the blocked names first (never throws): a moved address is then drift in HLG-HOSTS, repaired below
-      await o.blockedHosts?.refresh().catch((e: unknown) => log(`wsd: the blocked hosts could not be looked up: ${(e as Error).message}`));
-      const missing = await fwLock('fw', () => firewall.check()).catch((e: unknown) => [`the firewall could not be checked: ${(e as Error).message}`]);
-      if (missing.length === 0) return [];
-      const still = await installFirewall();
-      if (still.length === 0) {
+      if (roundsClosed) return [];
+      return firewallBusy(async () => {
+        // Drift (a jump pushed down by Docker, fail2ban or ufw; a chain with a missing or extra rule) is repaired
+        // behind the guard without stopping anything; only a rule that cannot be (re)installed, tried again for a
+        // moment (repairFirewall), stops every workspace.
+        // a check or an install that throws fails closed: counted as missing, never just a line in the loop's log
+        // the blocked names first (never throws): a moved address is then drift in HLG-HOSTS, repaired below
+        await o.blockedHosts?.refresh().catch((e: unknown) => log(`wsd: the blocked hosts could not be looked up: ${(e as Error).message}`));
+        const missing = await fwLock('fw', () => firewall.check()).catch((e: unknown) => [`the firewall could not be checked: ${(e as Error).message}`]);
+        if (missing.length === 0) return [];
+        // a repair under way (a start found it first) is joined, never doubled
+        const found = repair ? missing : await installFirewall();
+        if (found.length === 0 && !repair) firewallComplete();
+        else if ((await repairFirewall(found)).length > 0) return missing;
         log(`wsd: firewall drift repaired: ${missing.join('; ')}`);
-        if (refusing) log('wsd: the firewall is complete again; workspace starts are allowed');
-        refusing = false;
         return missing;
-      }
-      refusing = true;
-      log(`wsd: cloud-firewall-missing: ${still.join('; ')} — stopping every workspace`);
-      await stopEverything('firewall');
-      return missing;
+      });
     },
 
     shapingTick() {

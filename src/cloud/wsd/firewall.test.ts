@@ -1,5 +1,5 @@
 import { recordingRunner } from './runner';
-import { fakeNetfilter } from './testHost';
+import { fakeNetfilter, RACING_RULE, racingDocker } from './testHost';
 import { canonicalIpv4, createFirewall, everyHostIpv4, firewallPlan, hostAddresses, hostsChainProblems, isCoveredByBlockedRanges, planCommands, SKIPPED_INTERFACE_RE } from './firewall';
 
 // a public address and a LAN one (the LAN one is covered by 192.168.0.0/16, so it needs no rule of its own)
@@ -358,6 +358,61 @@ describe('firewall manager', () => {
     expect(await fw.check()).toEqual(['iptables -I INPUT 1 -i hlg+ -j HLG-IN (not the first rule of INPUT)']);
     expect(await fw.install()).toEqual([]);
     expect(nf.tables.iptables.get('INPUT')).toEqual(['-A INPUT -i hlg+ -j HLG-IN', '-A INPUT -j f2b-sshd', '-A INPUT -i lo -j ACCEPT']);
+  });
+
+  /** An installed firewall whose FORWARD jump then drifted to rule 2. */
+  const drifted = async (opts: Parameters<typeof fakeNetfilter>[0] = {}) => {
+    const nf = fakeNetfilter(opts);
+    const logs: string[] = [];
+    const fw = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => HOST, log: (l) => logs.push(l) });
+    expect(await fw.install()).toEqual([]);
+    nf.tables.iptables.get('FORWARD')!.unshift('-A FORWARD -j OTHER');
+    return { nf, fw, logs };
+  };
+  const NOT_FIRST = 'iptables -I FORWARD 1 -j DOCKER-USER (not the first rule of FORWARD after its insert)';
+
+  it("a rule between a jump's insert and its listing, gone again at the final check: no failure (logged)", async () => {
+    const { nf, fw, logs } = await drifted();
+    const race = racingDocker(nf, { times: 1, settles: true });
+    expect(await fw.install()).toEqual([]);
+    expect(race.hits).toBe(1);
+    expect(await fw.check()).toEqual([]);
+    expect(logs.filter((l) => l.includes(NOT_FIRST))).toHaveLength(1);
+  });
+
+  it("a rule that stays above the jump is a failure, also at the final check; the next install repairs it", async () => {
+    const { nf, fw } = await drifted();
+    racingDocker(nf, { times: 1, settles: false });
+    expect((await fw.install())[0]).toBe(NOT_FIRST);
+    expect(nf.tables.iptables.get('FORWARD')![0]).toBe(RACING_RULE);
+    expect(await fw.install()).toEqual([]);
+  });
+
+  it('only the jump the final check finds in place is dropped: another failed jump and a failed chain stay reported', async () => {
+    let denied = false;
+    const { nf, fw } = await drifted({ fail: (_t, argv) => (denied && (argv[2] === '-A' || argv.slice(2, 4).join(' ') === '-I INPUT') ? { code: 4, stdout: '', stderr: 'xtables lock' } : undefined) });
+    racingDocker(nf, { times: 1, settles: true });
+    nf.tables.iptables.get('INPUT')!.shift();
+    nf.tables.iptables.get('HLG-FWD')!.splice(1, 1);
+    denied = true;
+    const still = await fw.install();
+    expect(still.some((m) => m.includes('FORWARD 1 -j DOCKER-USER'))).toBe(false);
+    expect(still).toContain('iptables -I INPUT 1 -i hlg+ -j HLG-IN: xtables lock');
+    expect(still.some((m) => m.startsWith('iptables -A HLG-FWD') && m.includes('the guard stays in place'))).toBe(true);
+  });
+
+  it('a failed jump the final check no longer looks at (the ip6tables DOCKER-USER chain went meanwhile) stays a failure', async () => {
+    const nf = fakeNetfilter({
+      ip6DockerUser: true,
+      fail: (t, argv) => {
+        if (t !== 'ip6tables' || argv.slice(2, 4).join(' ') !== '-I DOCKER-USER') return undefined;
+        nf.tables.ip6tables.delete('DOCKER-USER');
+        nf.tables.ip6tables.set('FORWARD', []);
+        return { code: 1, stdout: '', stderr: 'No chain' };
+      },
+    });
+    const fw = createFirewall({ runner: nf.runner, extraBlocked: [], hostAddresses: () => HOST });
+    expect(await fw.install()).toContain('ip6tables -I DOCKER-USER 1 -i hlg+ -j DROP: No chain');
   });
 
   it('a jump that cannot be inserted is reported', async () => {
