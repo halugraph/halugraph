@@ -1,7 +1,7 @@
 /**
  * The compile card's view model (pure; spec §7.5 "compile updates"): what a card of the Agent timeline shows
  * for one compile — its header (graph, id, state, start time, duration), while it is live the progress and the
- * latest three agent updates (the newest marked) — while halugraph still prepares a queued compile (copies the
+ * latest agent updates (the newest marked; the collapsed card shows only that one) — while halugraph still prepares a queued compile (copies the
  * previous app into it, spec §5.6) the Compiles panel's *Preparing — copying the app of <prev>…* instead of
  * *Waiting for the agent…* —, once it ended its outcome (*Built in …*, *Failed after …* with
  * the last update and the problems still listed, *Cancelled after …*, *Deleted*), and the rows of
@@ -15,7 +15,7 @@ import type { CompileItem } from './timeline';
 
 /** What a queued card without updates says. */
 export const WAITING_TEXT = 'Waiting for the agent…';
-/** How many agent updates a live card shows while collapsed. */
+/** How many agent updates a live task card shows while collapsed (a compile card: the newest one). */
 export const LATEST_UPDATES = 3;
 
 export interface CompileRow {
@@ -68,8 +68,6 @@ export interface CompileGroupView {
   rows: CompileRow[];
   /** The number shown in "Show details (N)". */
   detailsCount: number;
-  /** Expanding shows a row the collapsed card does not. */
-  showToggle: boolean;
 }
 
 function time(iso: string | undefined): number {
@@ -118,10 +116,8 @@ export function compileGroupView(item: CompileItem, { now, problems }: { now: nu
     problems: 0,
     rows,
     detailsCount: rows.length,
-    showToggle: false,
   };
 
-  let collapsed: CompileRow[] = [];
   if (live && rec) {
     view.latest = updates.slice(-LATEST_UPDATES);
     view.latestId = updates.at(-1)?.id;
@@ -132,7 +128,6 @@ export function compileGroupView(item: CompileItem, { now, problems }: { now: nu
       const said = item.task !== undefined && view.latest.some((r) => r.text.trim() === text.trim());
       view.progress = { ...(said ? {} : { text }), value: progressPercent(rec) };
     }
-    collapsed = view.latest;
   } else {
     const took = durationMs === null ? '' : formatDuration(durationMs);
     if (!rec) view.outcome = { kind: 'deleted', head: 'Deleted' };
@@ -145,10 +140,7 @@ export function compileGroupView(item: CompileItem, { now, problems }: { now: nu
       const last = before.at(-1);
       if (last) view.lastUpdate = row(last);
       view.problems = problems > 0 ? problems : 0;
-      collapsed = view.lastUpdate ? [view.lastUpdate] : [];
     } else if (rec.state === 'cancelled') view.outcome = { kind: 'cancelled', head: took ? `Cancelled after ${took}` : 'Cancelled' };
   }
-  const shown = new Set(collapsed.map((r) => r.id));
-  view.showToggle = rows.some((r) => !shown.has(r.id));
   return view;
 }

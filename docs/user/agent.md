@@ -195,22 +195,22 @@ the manual instructions with copy buttons ([more](terminal-and-agents.md#start-t
 agent runs in a terminal tab, **Open its terminal** shows that tab — look there when it asks for a
 permission.
 
-**Compile cards.** Everything about one compile is grouped in one card: the graph, the compile's id,
-its state, when it started and how long it has been running. While the compile is queued or running,
-its card stays at the bottom of the timeline — below the messages you send meanwhile — with the progress
-bar and the agent's **latest three updates**, the newest one highlighted. Before the agent's first update a
+**Compile cards.** Everything about one compile is grouped in one card. It starts small: the graph, its
+state, how long it has been running, the progress bar and the agent's **newest update** on one line. Click its title to
+expand it. While the compile is queued or running,
+its card stays at the bottom of the timeline — below the messages you send meanwhile. Before the agent's first update a
 queued card says *Waiting for the agent…* — or *Preparing — copying the app of …* while halugraph still
 copies the previous compile's app into it. (The panel's status list leaves out the compile's progress then:
 the card shows it. The status bar still does.) When the compile ends, the card stays where it is and folds
 up to its result:
 
 * *Built in 4 min 12 s* — with the agent's summary;
-* *Failed after 3 min* — with the summary, the agent's last update before it and, while there are any,
+* *Failed after 3 min* — with the summary and, while there are any,
   **N problems in the Problems panel** (click it to open them);
 * *Cancelled after 1 min*; *Deleted* once you deleted the compile.
 
-**Show details** lists every line of the compile — the agent's updates and halugraph's own lines (requested,
-prepared, cancelled) — with their times; **Show in Compiles** jumps to the compile in the Compiles panel. The
+An expanded card shows the compile's id, when it started and every line of the compile — the agent's updates and
+halugraph's own lines (requested, prepared, cancelled) — with their times; **Show in Compiles** jumps to the compile in the Compiles panel. The
 "Build … ready" notification still pops up as a toast and stays in the bell, but the timeline shows it only
 once, in the card. What the agent writes after the compile ended (or after you cancelled it) is an ordinary
 line below the card.
@@ -218,9 +218,10 @@ line below the card.
 **Task cards.** [Background work](#background-work) that is not a compile has its own card: the title, *Worker* or
 *Workflow*, its state (*Running*, *Needs an answer*, *Done*, *Failed*, *Cancelled*), when it started and its latest three
 updates. **Cancel** asks first, then stops it. When it ends, the card folds up to its result; **Show details** lists
-every update. A compile that runs in the background has no second card: its compile card shows *Background*, or *Needs an
-answer* while the work waits for a decision. The status bar counts the other tasks (*2 tasks*). Tasks are gone after
-halugraph restarts; the result of one that ended stays as a line when the conversation is [stored](#what-is-stored).
+every update. A compile that runs in the background has no second card: its compile card shows *Needs an answer*
+while the work waits for a decision, and *Background* when you expand it. The status bar counts the other tasks
+(*2 tasks*). Tasks are gone after halugraph restarts; the result of one that ended stays as a line when the conversation
+is [stored](#what-is-stored).
 
 The updates live in halugraph's memory: they are still there when you
 reload the page, but not after halugraph restarts — and a hosted workspace that stopped restarts it too. (Your messages

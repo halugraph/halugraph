@@ -311,12 +311,12 @@ test('typed "…and compile": edit → validate → compile request → one info
   await expect(page.getByRole('tooltip')).toContainText(`For: ${ASK}`);
   await showPanel(page, 'agent');
   const card = page.locator('[data-tour="agent"]').locator(`[data-testid="timeline-compile"][data-compile-id="${id}"]`);
+  await card.getByRole('button', { name: /^Show details \(\d+\)/ }).click();
   await expect(card.getByTestId('compile-by-agent')).toBeVisible();
 
   // it builds; the Preview shows it
   await build(hlg, event, 'Pink title ✨');
   await expect(card).toHaveAttribute('data-state', 'succeeded', SLOW);
-  await card.getByRole('button', { name: /^Show details \(\d+\)$/ }).click();
   await expect(card.getByTestId('compile-system').filter({ hasText: `Compile ${id} of main requested by the agent: ${REASON}` })).toBeVisible();
   await showPanel(page, 'preview');
   await expect(page.frameLocator('[data-tour="preview"] iframe[title="App preview"]').locator('h1')).toHaveText('Pink title ✨', SLOW);

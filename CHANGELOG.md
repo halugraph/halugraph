@@ -36,6 +36,10 @@
   halugraph never appends to a file git tracks, so talking does not block Pull or a branch switch. An agent's `hello`
   carries the last 12 entries as a record. New routes `GET` / `POST /api/conversation` and `POST
   /api/conversation/delete`, refused on the agent socket; every other contract change is an optional field.
+- **Compile cards start small** (asked for on 2026-12-29: "the compile main badge takes too much space and it is not
+  clearly visible. maybe have it collapse by default with an expand widget?"). Spec §7.5; docs/user *agent*. A bold
+  title, the state and the duration, a thicker bar and the newest update on one line, on a stronger background; the
+  title with its arrow expands the card to everything it had before and more.
 
 ### Follow-ups after the first deployment
 

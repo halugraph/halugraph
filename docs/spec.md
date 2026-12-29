@@ -3954,21 +3954,22 @@ per-node upload rows with cancel.
   `timeline-compile` with `data-compile-id` and `data-state`; `role="group"` named “Compile of <graph>
   (<id>), <state>”). While the compile is queued or running its card is **live**: it stays below every
   other item — queued cards first, the running one last, above messages still sending — so its newest
-  update is where the timeline follows new entries. A live card shows the record's progress text and bar
-  and the latest three agent updates with their times, the newest highlighted (`data-latest`,
+  update is where the timeline follows new entries. Every card starts **collapsed** and compact: a bold title,
+  the Compiles panel's state chip and the duration (live while it runs, hidden from screen readers) on one line, then,
+  live, the progress bar and the newest agent update cut to one line, highlighted (`data-latest`,
   `aria-current="step"`; an accent bar that pulses only without reduced motion) — a queued card without
   updates says *Waiting for the agent…*, or, while halugraph still prepares it (§5.6), the Compiles panel's
   *Preparing — copying the app of <prev>…* with a bar —, and the panel's status list leaves out the
   `compile` status meanwhile (the status bar keeps it). When the compile ends the card
   stays where it is — anchored at the record's `finishedAt`; a deleted compile's card at its newest line —
   and collapses to its outcome (test id `compile-outcome`): *Built in …* with the summary; *Failed after
-  …* with the summary in the error colour, the last update before it and, while there are any, “N problems
+  …* with the summary in the error colour (without one, the last update before it) and, while there are any, “N problems
   in the Problems panel” (opens Problems); *Cancelled after …* (*(agent compiles)* with the record's summary: a
-  replaced compile says by which one); *Deleted*. Header: the graph, the id,
-  *(agent compiles)* the **Agent** chip of a compile the agent requested, the Compiles panel's state chip, the
-  start time, the duration (live while it runs, hidden from screen readers) and **Show in Compiles**. **Show
-  details (N)** (`aria-expanded`; only when it would show more) lists every line of the compile — the server's
-  too, except the done line the outcome shows — in both states; until then a long update is cut after four lines.
+  replaced compile says by which one); *Deleted*; collapsed, at most two lines of it. The title
+  with its arrow is the button that expands the card (`aria-expanded`, named “Show details (N) — <title>” / “Show fewer
+  — <title>”). Expanded, in every state: the id, *(agent compiles)* the **Agent** chip of a compile the agent
+  requested, the start time, **Show in Compiles**, the progress text, and every line of the compile in full — the
+  server's too, except the done line the outcome shows.
   `warning` / `error` updates keep their colour. The compile's done notification and its log line are folded into
   the card: here the notification item is dropped, the reverse of the 5 s rule above (toast and bell unchanged).
   “N new” counts ordinary items and the lines of live cards — not a line added to an ended card. Screen readers:
@@ -3978,8 +3979,8 @@ per-node upload rows with cancel.
   held for the end of the window is dropped when its card ends. The status bar, the Compiles panel and the
   Preview's building banner are unchanged.
   *(Discussion first)* **Background tasks** (§6.6) in this panel:
-  * **A task with a compile:** no second card. The compile card shows a chip after its id: `Background`, or `Needs an answer`
-    (warning colour) while blocked; test id `compile-task`, tooltip `<title> · worker` / `· workflow`. The updates arrive by
+  * **A task with a compile:** no second card. The expanded compile card shows the chip `Background`; while blocked, `Needs an answer`
+    (warning colour) stands in the header instead of the state chip, collapsed too, with the question uncut to 12 lines; test id `compile-task`, tooltip `<title> · worker` / `· workflow`. The updates arrive by
     `compileId` as today. The progress text is left out when it equals the newest update shown (the bar stays). Cancel
     stays where it is: the Compiles panel, `Run → Cancel compile`.
   * **Other tasks:** `TaskCard`, made from `server.tasks`: `data-testid="timeline-task"`, `data-task-id`, `data-state`,
