@@ -88,6 +88,7 @@
 import type { AgentTask, CompileEvent, Diagnostic, MessageEvent, MessageOrigin, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
 import type { UndoneChange } from './graphChanges';
 import { compilePaths } from './compiles';
+import { agentNames } from './siteWords';
 
 /** How the agent invokes the client (relative to the project root). */
 export const CLIENT = 'tools/cmd/halugraph-client';
@@ -885,6 +886,7 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
       : []),
     // *(M7)* hosted: the image's Playwright and its browsers (spec §13.7 Agent texts) — the same line in both dialects
     ...(isPlaywrightVersion(playwright) ? [playwrightHelloLine(playwright)] : []),
+    ...agentNames(),
     mcp
       ? `You are this project's compiler. Run the loop from AGENTS.md §2 with the halugraph tools and never leave it unless a shutdown event arrives:`
       : `You are this project's compiler. Run the loop from AGENTS.md §2 and never leave it unless a shutdown event arrives:`,
@@ -928,6 +930,7 @@ export function mcpServerInstructions(p: { projectName: string }): string {
     `halugraph connects you to the artist's node-graph project "${p.projectName}": you are its compiler, the artist works in the halugraph UI.`,
     `Call hello first, then loop: wait_for_event → do what the event's "instructions" say → wait_for_event again. Never run two wait_for_event calls at once; a "timeout" event means: call it again right away; stop only on a "shutdown" event.`,
     `Talk to the artist in the halugraph UI, not in the terminal: notify for news (a toast), show_dialog for what they must read now (shown as "Agent says"), ask_user for a question ("Agent asks"); during a compile, post a short log update after each step.`,
+    ...agentNames(),
     MCP_PROCESS_NOTE,
   ].join('\n');
 }

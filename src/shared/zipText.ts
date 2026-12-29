@@ -55,6 +55,11 @@ export interface ZipSentence {
   hint?: string;
 }
 
+/** *(brands, spec §13.18)* A sentence of this file in a site's words (`say`), what stands between the isolates left alone. */
+export function sayZip(say: (text: string) => string, sentence: string): string {
+  return sentence.replace(/\u2068[^\u2069]*\u2069|[^\u2068]+/g, (part) => (part.startsWith(ZIP_SPAN_OPEN) ? part : say(part)));
+}
+
 /** What every refusal without a sentence of its own reads. */
 export const ZIP_GENERIC_REFUSAL = "the .zip did not pass halugraph's checks";
 

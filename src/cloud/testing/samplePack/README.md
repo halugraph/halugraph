@@ -5,4 +5,6 @@ real pack. `halugraph-cloud brand check --strict` passes with two warnings: it h
 name's first letter) and no editor picture. Keep it complete: a new text or colour key belongs here in the same change
 (`src/cloud/brandPack.test.ts` checks it).
 
+To see it: `npm run build`, then `npm run dev:cloud -- --auth password --signup --brand src/cloud/testing/samplePack`.
+
 It has no `agents` list, so it offers every AI; the tests that need one add a line (`packCopy`).

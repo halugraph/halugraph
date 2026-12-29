@@ -68,6 +68,7 @@ import type {
 import { CLOUD_ROUTES } from '../shared/cloudApi';
 import { isAiModel, isAiText, isCloudAiInfo, isIsoInstant, isUtcDay } from '../shared/halugraphAi';
 import { xhrUploadZip } from './uploadZip';
+import { say } from '../ui/brand';
 
 export type CloudRouteKey = keyof typeof CLOUD_ROUTES;
 
@@ -208,19 +209,19 @@ function projectOf(body: unknown): CloudProject | null {
 /** `CloudSitesResponse.publish`, or an "unexpected answer" error. */
 function publishOf(body: unknown, status = 200): CloudPublishInfo {
   const p = (body as { publish?: unknown } | null)?.publish;
-  if (!p || typeof p !== 'object' || !Array.isArray((p as { sites?: unknown }).sites)) throw new CloudApiError(status, 'halugraph sent an unexpected answer (no publishing info)');
+  if (!p || typeof p !== 'object' || !Array.isArray((p as { sites?: unknown }).sites)) throw new CloudApiError(status, say('halugraph sent an unexpected answer (no publishing info)'));
   return p as CloudPublishInfo;
 }
 
 function adminSitesOf(body: unknown): AdminSitesResponse {
   const b = body as Partial<AdminSitesResponse> | null | undefined;
-  if (!b || !Array.isArray(b.sites) || !Array.isArray(b.blocks)) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no sites)');
+  if (!b || !Array.isArray(b.sites) || !Array.isArray(b.blocks)) throw new CloudApiError(200, say('halugraph sent an unexpected answer (no sites)'));
   return b as AdminSitesResponse;
 }
 
 function adminCdKeysOf(body: unknown): AdminCdKeysResponse {
   const b = body as Partial<AdminCdKeysResponse> | null | undefined;
-  if (!b || !Array.isArray(b.batches) || !b.batches.every((x) => Array.isArray(x?.keys))) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no CD-Keys)');
+  if (!b || !Array.isArray(b.batches) || !b.batches.every((x) => Array.isArray(x?.keys))) throw new CloudApiError(200, say('halugraph sent an unexpected answer (no CD-Keys)'));
   return b as AdminCdKeysResponse;
 }
 
@@ -326,11 +327,11 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     try {
       res = await doFetch(url, init);
     } catch {
-      throw new CloudApiError(0, 'Could not reach halugraph — check your connection and try again.');
+      throw new CloudApiError(0, say('Could not reach halugraph — check your connection and try again.'));
     }
     const parsed: unknown = isJson(res) ? await res.json().catch(() => undefined) : undefined;
     if (res.ok) {
-      if (parsed === undefined && res.status !== 204) throw new CloudApiError(res.status, `halugraph sent an unexpected answer (${res.status})`);
+      if (parsed === undefined && res.status !== 204) throw new CloudApiError(res.status, say`halugraph sent an unexpected answer (${res.status})`);
       return parsed;
     }
     const err = (parsed ?? {}) as Partial<ApiError>;
@@ -342,7 +343,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
         throw new CloudApiError(429, `Too many sign-in attempts — try again in ${waitText(wait)}.`, typeof err.hint === 'string' ? err.hint : undefined, err.code ?? 'cloud-rate-limited', wait);
       }
       if (res.status === 503 && after !== undefined && err.code !== 'cloud-acl-invalid') {
-        const what = typeof err.error === 'string' && err.error !== '' ? err.error : 'halugraph is busy';
+        const what = typeof err.error === 'string' && err.error !== '' ? err.error : say('halugraph is busy');
         throw new CloudApiError(503, `${what} — try again in ${waitText(after)}.`, typeof err.hint === 'string' ? err.hint : undefined, typeof err.code === 'string' ? err.code : undefined, after);
       }
     }
@@ -355,7 +356,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
       if (OWN_429.has(key) && typeof err.error === 'string' && err.error !== '') throw new CloudApiError(429, err.error, err.hint, err.code ?? 'cloud-rate-limited', wait);
       throw new CloudApiError(429, `Too many requests — try again in ${wait} s.`, err.hint, err.code ?? 'cloud-rate-limited', wait);
     }
-    const message = typeof err.error === 'string' && err.error !== '' ? err.error : `halugraph answered ${res.status}`;
+    const message = typeof err.error === 'string' && err.error !== '' ? err.error : say`halugraph answered ${res.status}`;
     throw new CloudApiError(res.status, message, typeof err.hint === 'string' ? err.hint : undefined, typeof err.code === 'string' ? err.code : undefined, after, false, typeof err.field === 'string' ? err.field : undefined);
   }
 
@@ -367,19 +368,19 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     async passwordSignIn(r) {
       const body: PasswordSignInRequest = { login: r.login, password: r.password, ...(r.return !== undefined ? { return: r.return } : {}) };
       const answer = (await call('passwordSignIn', {}, body, undefined, true)) as Partial<PasswordSignInResponse> | undefined;
-      if (!answer || typeof answer.redirect !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no redirect)');
+      if (!answer || typeof answer.redirect !== 'string') throw new CloudApiError(200, say('halugraph sent an unexpected answer (no redirect)'));
       return { redirect: answer.redirect };
     },
     async signUp(r) {
       const body: SignUpRequest = { key: r.key, login: r.login, password: r.password, ...(r.return !== undefined ? { return: r.return } : {}) };
       const answer = (await call('signUp', {}, body)) as Partial<SignUpResponse> | undefined;
-      if (!answer || typeof answer.redirect !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no redirect)');
+      if (!answer || typeof answer.redirect !== 'string') throw new CloudApiError(200, say('halugraph sent an unexpected answer (no redirect)'));
       return { redirect: answer.redirect };
     },
     async me() {
       const body = (await call('me')) as Partial<CloudMeResponse> | undefined;
       if (!body || typeof body.user !== 'object' || body.user === null || !Array.isArray(body.projects)) {
-        throw new CloudApiError(200, 'halugraph sent an unexpected answer (no user or projects)');
+        throw new CloudApiError(200, say('halugraph sent an unexpected answer (no user or projects)'));
       }
       // (halugraph AI) a malformed ai is dropped, the rest kept
       if ('ai' in body && !isCloudAiInfo(body.ai)) {
@@ -394,7 +395,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     endAllSessions: () => done(call('endAllSessions')),
     async createProject(r) {
       const op = operationOf(await call('createProject', {}, r));
-      if (!op) throw new CloudApiError(202, 'halugraph sent an unexpected answer (no operation)');
+      if (!op) throw new CloudApiError(202, say('halugraph sent an unexpected answer (no operation)'));
       return op;
     },
     renameProject: async (slug, to) => projectOf(await call('renameProject', { slug }, { to })),
@@ -407,7 +408,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     restartWorkspace: async () => operationOf(await call('restartWorkspace')),
     async operation(id) {
       const op = operationOf(await call('operation', { id }));
-      if (!op) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no operation)');
+      if (!op) throw new CloudApiError(200, say('halugraph sent an unexpected answer (no operation)'));
       return op;
     },
     githubRepos: async () => ((await call('githubRepos')) as GithubReposResponse).repos ?? [],
@@ -418,7 +419,7 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     async publishSite(slug, r) {
       const body: CloudPublishRequest = { compile: r.compile, ...(r.makeDefault !== undefined ? { makeDefault: r.makeDefault } : {}) };
       const op = operationOf(await call('publishSite', { slug }, body));
-      if (!op) throw new CloudApiError(202, 'halugraph sent an unexpected answer (no operation)');
+      if (!op) throw new CloudApiError(202, say('halugraph sent an unexpected answer (no operation)'));
       return op;
     },
     unpublishSite: async (projectId) => publishOf(await call('unpublishSite', { id: projectId })),
@@ -428,12 +429,12 @@ export function createCloudApi(o: CloudApiOptions = {}): CloudApi {
     adminPublishing: async (id, blocked, reason) => adminSitesOf(await call('adminPublishing', { id }, { blocked, ...reasonOf(reason) } satisfies AdminPublishingRequest)),
     async downloadCheck(slug) {
       const body = (await call('downloadCheck', { slug }, {})) as Partial<CloudZipCheckResponse> | undefined;
-      if (!body || typeof body.file !== 'string' || typeof body.tree !== 'object' || body.tree === null) throw new CloudApiError(200, 'halugraph sent an unexpected answer (no download check)');
+      if (!body || typeof body.file !== 'string' || typeof body.tree !== 'object' || body.tree === null) throw new CloudApiError(200, say('halugraph sent an unexpected answer (no download check)'));
       return body as CloudZipCheckResponse;
     },
     async download(slug, history) {
       const body = (await call('download', { slug }, { history } satisfies CloudDownloadRequest)) as Partial<CloudDownloadResponse> | undefined;
-      if (!body || typeof body.url !== 'string' || typeof body.file !== 'string') throw new CloudApiError(200, 'halugraph sent an unexpected answer (no download link)');
+      if (!body || typeof body.url !== 'string' || typeof body.file !== 'string') throw new CloudApiError(200, say('halugraph sent an unexpected answer (no download link)'));
       return { url: body.url, file: body.file };
     },
     uploadZip: (path, file, opts = {}) => xhrUploadZip(path, file, { ...opts, onSignedOut: o.onSignedOut }),

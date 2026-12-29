@@ -64,7 +64,7 @@ export function AgentAvatar() {
         fontSize: 9,
         fontWeight: 800,
         letterSpacing: '0.02em',
-        color: '#fff',
+        color: t.palette.hlg.onArt,
         background: `linear-gradient(135deg, ${t.palette.info.main}, ${t.palette.secondary.main})`,
       })}
     >

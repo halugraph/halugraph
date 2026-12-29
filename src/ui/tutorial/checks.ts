@@ -6,11 +6,13 @@
 import { addNode, connect, createNode, getEdges, suggestNodeId, updateNode } from '../../shared';
 import type { GraphDoc, GraphNode, NodeTypeDef, Position } from '../../shared/types';
 import { OUTPUT_TYPE } from '../../shared/types';
+import { say } from '../brand';
 
 /** Name of the scratch graph the tutorial patches in (the user's graphs stay untouched). */
 export const TUTORIAL_GRAPH = 'tutorial';
 /** Description of a fresh scratch graph — how the tutorial recognizes its own graph. */
-export const SCRATCH_DESCRIPTION = 'Scratch graph of the halugraph tutorial — safe to delete.';
+const OWN_DESCRIPTION = 'Scratch graph of the halugraph tutorial — safe to delete.';
+export const SCRATCH_DESCRIPTION = say(OWN_DESCRIPTION);
 /** Id of the output node in a fresh tutorial graph. */
 export const APP_NODE_ID = 'app';
 export const BUTTON_TYPE = 'ui/button';
@@ -78,7 +80,8 @@ export function tutorialGraphDoc(outputDef: NodeTypeDef | undefined): GraphDoc {
 
 /** True for the tutorial's own scratch graph (recognized by its description). */
 export function isScratchGraph(doc: GraphDoc | undefined): boolean {
-  return !!doc && doc.description === SCRATCH_DESCRIPTION;
+  // *(brands)* also one made before the site had its brand, or on another site
+  return !!doc && (doc.description === SCRATCH_DESCRIPTION || doc.description === OWN_DESCRIPTION);
 }
 
 /**

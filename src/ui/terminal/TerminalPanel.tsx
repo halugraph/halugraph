@@ -9,6 +9,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
 import type { IDockviewPanelHeaderProps } from 'dockview-react';
+import { BY_HAND } from '../brand';
 import { AgentConnectCard } from '../components/AgentConnectCard';
 import { useCloudSession } from '../cloud/session';
 import { formatKeybinding } from '../commands/registry';
@@ -59,9 +60,11 @@ export function TerminalPlaceholder() {
           <Typography variant="body2" data-testid="terminal-unavailable-reason" sx={{ color: 'text.secondary' }}>
             {reason}
           </Typography>
-          <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-            Start the agent in a terminal of your own instead:
-          </Typography>
+          {BY_HAND.length > 0 && (
+            <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+              Start the agent in a terminal of your own instead:
+            </Typography>
+          )}
           <AgentConnectCard variant="compact" />
         </>
       )}

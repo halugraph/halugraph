@@ -388,7 +388,7 @@ export function zipRoutesWith(opts: ZipRouteOptions = {}): GatewayModule {
       if (code === 'history-unavailable') {
         const r = e instanceof ZipWorkspaceError ? e.refusal : undefined;
         const text = r && r.rule in ZIP_HISTORY_PROBLEM_TEXT ? ZIP_HISTORY_PROBLEM_TEXT[r.rule as ZipHistoryProblem] : 'This project has no history that can go into a .zip.';
-        return new HttpError(409, text, 'Download it without history.', 'history-unavailable');
+        return new HttpError(409, say(text), 'Download it without history.', 'history-unavailable');
       }
       if (code === 'timeout' || f.status === 504) return new HttpError(504, 'Counting the files took too long — try again.', undefined, 'timeout');
       if (code === 'full' || f.status === 507) return new HttpError(507, 'your workspace is full', undefined, 'full');
@@ -460,7 +460,7 @@ export function zipRoutesWith(opts: ZipRouteOptions = {}): GatewayModule {
           const t = zipRefusalText({ code: 'zip-too-large', rule: 'git-metadata' }, {});
           throw new HttpError(409, t.message, t.hint, 'zip-too-large');
         }
-        throw new HttpError(409, ZIP_HISTORY_PROBLEM_TEXT[problem], 'Download it without history.', 'history-unavailable');
+        throw new HttpError(409, say(ZIP_HISTORY_PROBLEM_TEXT[problem]), 'Download it without history.', 'history-unavailable');
       }
       const entries = result.tree.entries + (history && result.history ? result.history.entries : 0);
       const bytes = result.tree.bytes + (history && result.history ? result.history.bytes : 0);

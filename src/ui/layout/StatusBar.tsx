@@ -82,6 +82,7 @@ import { safeHttpUrl } from '../state/safeUrl';
 import { useStore } from '../state/store';
 import { notify, useUi } from '../state/ui';
 import { workbench } from '../state/workbench';
+import { say } from '../brand';
 
 /** *(installers)* The update-ready toast was shown on this page (spec §14.7: once per page load). */
 let updateNoticeShown = false;
@@ -450,7 +451,7 @@ export function ConnectionStatus({ busy = false, stoppedLine }: { busy?: boolean
       {loadError && !ended && (
         <Item color={busy ? undefined : 'error.main'} tooltip={loadError}>
           <CloudOff />
-          {hosted ? 'Cannot reach your workspace' : 'Cannot reach the halugraph server'}
+          {hosted ? 'Cannot reach your workspace' : say('Cannot reach the halugraph server')}
         </Item>
       )}
       {stoppedLine && !ended && (

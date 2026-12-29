@@ -93,6 +93,7 @@ import { rmrf } from './fsutil';
 import { StoreError, sameFolder } from './paths';
 import { isLoopbackHost, isTcpRequest } from './security';
 import type { ProjectStore } from './store';
+import { say } from './siteWords';
 
 /** How long a finished operation stays readable (spec §13.8). */
 export const OPERATION_KEEP_MS = 60 * 60 * 1000;
@@ -451,7 +452,7 @@ export class GitRemoteService {
 
   /** Take the one slot (busy → 409) and create the operation. */
   private claim(kind: GitOperation['kind']): GitOperation {
-    if (this.closed) throw new StoreError(503, 'the server is shutting down', 'Start halugraph again, then try once more.');
+    if (this.closed) throw new StoreError(503, 'the server is shutting down', say('Start halugraph again, then try once more.'));
     if (this.active !== null) {
       const running = this.ops.get(this.active);
       throw refusal(409, 'busy', `a ${running?.kind ?? 'git operation'} is already running`, 'Wait until it has finished, then try again.');
@@ -497,9 +498,9 @@ export class GitRemoteService {
     void (async () => {
       try {
         await task();
-        if (op.state === 'running') this.finish(op, { error: { code: 'failed', message: `the ${op.kind} ended without a result`, hint: 'This is a halugraph bug — the server log has details.' } });
+        if (op.state === 'running') this.finish(op, { error: { code: 'failed', message: `the ${op.kind} ended without a result`, hint: say('This is a halugraph bug — the server log has details.') } });
       } catch (err) {
-        if (op.state === 'running') this.finish(op, { error: { code: 'failed', message: (err as Error).message ?? String(err), hint: 'This may be a halugraph bug — the server log has details.' } });
+        if (op.state === 'running') this.finish(op, { error: { code: 'failed', message: (err as Error).message ?? String(err), hint: say('This may be a halugraph bug — the server log has details.') } });
       } finally {
         if (this.active === op.id) this.active = null;
         this.ended(op);
@@ -540,12 +541,12 @@ export class GitRemoteService {
 
   /** The operation's error for a run that did not end by itself, or null. */
   private abnormal(r: GitRunResult, what: string): NonNullable<GitOperation['error']> | null {
-    if (r.killed) return { code: 'failed', message: `the ${what} was stopped: halugraph is shutting down`, hint: 'Start halugraph again and repeat it.' };
+    if (r.killed) return { code: 'failed', message: say`the ${what} was stopped: halugraph is shutting down`, hint: say('Start halugraph again and repeat it.') };
     if (r.timedOut) {
       const minutes = Math.round((this.opts.timeoutMs ?? GIT_REMOTE_TIMEOUT_MS) / 60_000);
       return { code: 'timeout', message: `the ${what} took longer than ${minutes > 0 ? `${minutes} minutes` : 'allowed'} and was stopped`, hint: 'Check the network connection (a very large first push can take long), then try again.' };
     }
-    if (r.error) return { code: 'failed', message: `git could not be started: ${r.error}`, hint: 'Check that git is installed and on the PATH of halugraph.' };
+    if (r.error) return { code: 'failed', message: `git could not be started: ${r.error}`, hint: say('Check that git is installed and on the PATH of halugraph.') };
     return null;
   }
 
@@ -556,7 +557,7 @@ export class GitRemoteService {
   }
 
   private noGit(): StoreError {
-    return refusal(409, 'no-git', 'this project is not in a git repository', 'halugraph commits every save with git: run "git init" in the project folder (or start halugraph again, which sets it up).');
+    return refusal(409, 'no-git', 'this project is not in a git repository', say('halugraph commits every save with git: run "git init" in the project folder (or start halugraph again, which sets it up).'));
   }
 
   private detached(): StoreError {
@@ -568,7 +569,7 @@ export class GitRemoteService {
   }
 
   private noTarget(): StoreError {
-    return refusal(409, 'no-target', 'push and pull go through the halugraph page in the cloud', `Use Push in the project's page (it pushes to the GitHub repository bound on your dashboard: ${this.opts.hosted?.dashboardUrl ?? 'the dashboard'}).`);
+    return refusal(409, 'no-target', say('push and pull go through the halugraph page in the cloud'), `Use Push in the project's page (it pushes to the GitHub repository bound on your dashboard: ${this.opts.hosted?.dashboardUrl ?? 'the dashboard'}).`);
   }
 
   // ---- push --------------------------------------------------------------------------
@@ -643,7 +644,7 @@ export class GitRemoteService {
     let bundle: { file: string; branch: string } | null = null;
     if ((b.bundle !== undefined && b.bundle !== null) || (b.branch !== undefined && b.branch !== null)) {
       if (!this.opts.hosted) throw new StoreError(400, '"bundle" is accepted only by a project server in the cloud', 'Send {} — the pull goes to the project\'s git remote.');
-      if (!peer.loopback) throw new StoreError(403, 'a bundle pull is accepted from this machine only', 'Pull from the halugraph page instead.');
+      if (!peer.loopback) throw new StoreError(403, 'a bundle pull is accepted from this machine only', say('Pull from the halugraph page instead.'));
       bundle = this.bundleArgs(b);
     }
     const op = this.claim('pull');
@@ -696,7 +697,7 @@ export class GitRemoteService {
       // 3. the merge — under the save lock, with a clean tree; a merge that dies is undone
       op.progress = `Merging the changes from ${remote}…`;
       await this.opts.store.withSaveLock(async () => {
-        if (this.closed) return this.finish(op, { error: { code: 'failed', message: 'the pull was stopped: halugraph is shutting down', hint: 'Start halugraph again and repeat it.' } });
+        if (this.closed) return this.finish(op, { error: { code: 'failed', message: say('the pull was stopped: halugraph is shutting down'), hint: say('Start halugraph again and repeat it.') } });
         if ((await this.uncommitted(false)) > 0) {
           const e = this.dirty();
           return this.finish(op, { error: { code: 'dirty', message: e.message, hint: e.hint! } });
@@ -705,7 +706,7 @@ export class GitRemoteService {
         const plan = before && top ? await this.restorePlan(top, before, theirs) : null;
         const identity = await this.git.identityArgs();
         // (close() may have come while this waited: no merge starts then — remote() checks synchronously too)
-        if (this.closed) return this.finish(op, { error: { code: 'failed', message: 'the pull was stopped: halugraph is shutting down', hint: 'Start halugraph again and repeat it.' } });
+        if (this.closed) return this.finish(op, { error: { code: 'failed', message: say('the pull was stopped: halugraph is shutting down'), hint: say('Start halugraph again and repeat it.') } });
         const r = await this.remote(op, [...identity, ...NO_ASKPASS_CONFIG, 'merge', '--no-edit', '-m', message, theirs], env);
         const merging = (await this.query(['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0;
         // (round 5) git's refusal is read from its own words only (never from a fetched file's name), and a run that
@@ -761,7 +762,7 @@ export class GitRemoteService {
   private async linkProblem(sha: string, remote: string): Promise<NonNullable<GitOperation['error']> | null> {
     const listed = await listTreeSymlinks(sha, { cwd: this.opts.root, env: this.baseEnv, binary: this.binary, timeoutMs: QUERY_TIMEOUT_MS });
     if ('error' in listed) return { code: 'failed', message: `the changes from ${remote} could not be checked: ${redactCredentials(listed.error)}`, hint: 'Try the pull again.' };
-    const hint = 'halugraph does not check out a link whose target is an absolute path or outside the project folder. Remove the link (or make it point inside the project), push that, then pull again.';
+    const hint = say('halugraph does not check out a link whose target is an absolute path or outside the project folder. Remove the link (or make it point inside the project), push that, then pull again.');
     const tooBig = (why: string): NonNullable<GitOperation['error']> => ({ code: 'failed', message: `the changes from ${remote} cannot be checked: ${why}; nothing was merged`, hint: `${hint} A project needs only a few links.` });
     if (listed.refused) return tooBig(listed.refused);
     if (!listed.links.length) return null;
@@ -980,7 +981,7 @@ export class GitRemoteService {
   private bundleArgs(b: Record<string, unknown>): { file: string; branch: string } {
     const hint = 'Send {"bundle": "/tmp/<file>.bundle", "branch": "main"}.';
     if (typeof b.bundle !== 'string' || typeof b.branch !== 'string') throw new StoreError(400, '"bundle" and "branch" must both be strings', hint);
-    if (!isValidBranchName(b.branch)) throw new StoreError(400, `"${b.branch.slice(0, 200)}" is not a branch name halugraph pulls`, hint);
+    if (!isValidBranchName(b.branch)) throw new StoreError(400, say`"${b.branch.slice(0, 200)}" is not a branch name halugraph pulls`, hint);
     const file = b.bundle;
     // eslint-disable-next-line no-control-regex
     if (!path.isAbsolute(file) || /[\u0000-\u001f]/.test(file) || file.startsWith('-')) throw new StoreError(400, '"bundle" must be an absolute path', hint);

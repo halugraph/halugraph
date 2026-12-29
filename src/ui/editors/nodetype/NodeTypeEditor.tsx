@@ -83,16 +83,17 @@ import { PortsEditor } from './PortsEditor';
 import { Usages, useUsageCount } from './Usages';
 import { useFocusOnActivate } from './useFocusOnActivate';
 import { YamlTab } from './YamlTab';
+import { say } from '../../brand';
 
 const NAME_HELP = 'Letters, digits, `_`, `-` and `.`; use `/` for folders (e.g. `effects/wobble`).';
 
 /** What halugraph does specially with the six built-in types (spec §3.4). */
 const SPECIAL_NOTES: Record<string, string> = {
-  output: 'This is the app itself: everything wired into its `content` becomes the page. halugraph treats this type specially — keep its name `output`.',
+  output: say('This is the app itself: everything wired into its `content` becomes the page. halugraph treats this type specially — keep its name `output`.'),
   freeform:
     'Freeform nodes carry their own function, approach, deliverables and preconditions on each instance (written in the Inspector). This file only describes the type in general.',
-  'graph-input': 'Each graph-input node becomes an input port of its graph when the graph is used as a subgraph. halugraph handles its port specially.',
-  'graph-output': 'Each graph-output node becomes an output port of its graph when the graph is used as a subgraph. halugraph handles its port specially.',
+  'graph-input': say('Each graph-input node becomes an input port of its graph when the graph is used as a subgraph. halugraph handles its port specially.'),
+  'graph-output': say('Each graph-output node becomes an output port of its graph when the graph is used as a subgraph. halugraph handles its port specially.'),
   subgraph: 'Subgraph nodes call another graph; their ports mirror that graph’s inputs and outputs, so default ports here are ignored.',
   comment: 'Comments are sticky notes on the canvas. The compiler reads them for intent but never builds them.',
 };

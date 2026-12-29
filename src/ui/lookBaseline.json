@@ -1,0 +1,21 @@
+{
+ "fonts": "253537cd7fdb6630584acc1b5201d23ba24edc2619892a4f6550642074e8101a",
+ "editor page scripts": [
+  "f43ecb96ce8e429f4b618b6e7ed41e1c8295e4f2798001d94464317a71c5499f"
+ ],
+ "dashboard page scripts": [
+  "2b79bb061ea1465eecf3d9990bb70bf9ff336f4dfdfd076fa004a5735994e496"
+ ],
+ "dark theme": "a97efb33660b2d0e1ca28a15a482b8bc537623cb33c80e5af194e32ba4937fdf",
+ "dark dashboard on a phone": "ed3ea5662e6526cf2d3f67ec75632724b0ed600ac1875252cd4d5649b6f20aeb",
+ "dark dock": "78bcaf650572103e47606c204a4a0ed4b3072331286885d0e6f0cef199cd9213",
+ "dark graph": "7ad77690d9443fcebaf76b74fbfb4893a86d97342ba353ba7e363e2613610c98",
+ "dark terminal": "413f671fa894861511bc50e09dd968a06a6feac1acdd51b173ee670b9eac150b",
+ "dark editor on a phone": "900c72174e8a5737bc76afd8c70817716ff5ebdf24edea2c7561cbb40c40fd2e",
+ "light theme": "7b434a27d5912a4ff603678f0422965854f4affdc85b3ecf379e61eca3bef4f3",
+ "light dashboard on a phone": "509be0816aeae2e26f701f6f39be75917e98bb5adee4610189c45fa90abd585e",
+ "light dock": "38b943055ba56a089e04876b3fd919410bfacf5f784450090aa042b832cb3a0d",
+ "light graph": "52f5189e1875db335474940730cebe7cb49ad61de22330d3ae8fc0f1b361aedd",
+ "light terminal": "a769f5c535ca8bd9176d5b0d8deba50fbc1e3c359bebec50268d6749dc1bd965",
+ "light editor on a phone": "78c271bb014401743cfe07584e6c45ea9e31d14623bc7507a35cd25c62562107"
+}

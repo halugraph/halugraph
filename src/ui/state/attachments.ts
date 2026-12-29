@@ -42,6 +42,7 @@ import { COMMENT_MIN_SIZE } from '../editors/graph/convert';
 import { beginUpload, endUpload, progressUpload } from '../attachments/uploads';
 import { useStore } from './store';
 import { notify } from './ui';
+import { say } from '../brand';
 
 export interface AttachOptions {
   role?: AttachmentRole;
@@ -77,7 +78,7 @@ function uploadLimit(): number | undefined {
 function tooBig(size: number, max: number): ApiRequestError {
   return new ApiRequestError(413, {
     error: `the file (${formatBytes(size)}) is larger than the attachment limit of ${formatBytes(max)}`,
-    hint: 'Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB).',
+    hint: say('Attach a smaller file (compress the audio / video, scale the image down), or start halugraph with a higher limit: --max-attachment-mb <n> (or HALUGRAPH_MAX_ATTACHMENT_MB).'),
   });
 }
 

@@ -20,6 +20,7 @@ import { notify } from '../../state/ui';
 import { copySelection, deleteSelection } from './actions';
 import { clipboardImageFiles } from './attachmentActions';
 import { clipboardToText, getInternalClipboard, parseClipboardText, setInternalClipboard } from './clipboard';
+import { say } from '../../brand';
 
 /** How long a Ctrl+X / Ctrl+V keydown waits for its ClipboardEvent before using the fallback. */
 export const CLIPBOARD_FALLBACK_MS = 120;
@@ -96,7 +97,7 @@ export function useCanvasClipboard(graph: string, rootRef: RefObject<HTMLElement
       }
       const data = text.trim() === '' ? getInternalClipboard() : null;
       if (!data) {
-        notify('The clipboard does not contain halugraph nodes.', 'info', { title: 'Paste' });
+        notify(say('The clipboard does not contain halugraph nodes.'), 'info', { title: 'Paste' });
         return;
       }
       pasteRef.current(data);

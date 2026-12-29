@@ -83,6 +83,7 @@ import {
   type EntityFile,
   type EntityKind,
 } from './paths';
+import { say } from './siteWords';
 
 export { StoreError, isStoreError } from './paths';
 
@@ -219,7 +220,7 @@ export function fileAccessProblem(
     };
   }
   if (code === 'EACCES' || code === 'EPERM') {
-    return { status: 500, message: `${what}: permission denied (${code})`, hint: 'halugraph needs write permission for the project folder and its files — check their owner and permissions.' };
+    return { status: 500, message: `${what}: permission denied (${code})`, hint: say('halugraph needs write permission for the project folder and its files — check their owner and permissions.') };
   }
   if (code === 'EROFS') return { status: 500, message: `${what}: the project is on a read-only file system`, hint: 'Copy the project to a writable folder, or mount this one writable.' };
   // *(M7)* a full disk / quota (spec §5.3, §13.5)

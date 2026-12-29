@@ -33,6 +33,7 @@ import type { IncomingMessage } from 'node:http';
 import net from 'node:net';
 import express, { type RequestHandler } from 'express';
 import { AGENT_CLIENT_HEADER, AGENT_CLIENT_VALUE } from '../shared/api';
+import { say } from './siteWords';
 
 export const BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -171,7 +172,7 @@ function hostRejection(): SecurityRejection {
   return {
     status: 403,
     error: 'forbidden: unexpected Host header',
-    hint: 'Open halugraph via http://localhost:<port>/ or http://127.0.0.1:<port>/ (or the --host it was started with).',
+    hint: say('Open halugraph via http://localhost:<port>/ or http://127.0.0.1:<port>/ (or the --host it was started with).'),
   };
 }
 
@@ -179,7 +180,7 @@ function originRejection(origin: string): SecurityRejection {
   return {
     status: 403,
     error: `forbidden: requests from origin ${JSON.stringify(origin)} are not allowed`,
-    hint: 'Only the halugraph UI itself may call this API. Open the UI from the URL halugraph printed.',
+    hint: say('Only the halugraph UI itself may call this API. Open the UI from the URL halugraph printed.'),
   };
 }
 
@@ -257,7 +258,7 @@ export function checkFetchMetadata(req: Pick<IncomingMessage, 'headers'>): Secur
   return {
     status: 403,
     error: 'forbidden: request from another origin (a cross-origin subresource request)',
-    hint: 'Only the halugraph UI itself may call this server. Pages of other origins — including generated apps on the preview origin — cannot use it.',
+    hint: say('Only the halugraph UI itself may call this server. Pages of other origins — including generated apps on the preview origin — cannot use it.'),
   };
 }
 

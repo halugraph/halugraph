@@ -19,6 +19,8 @@ import { useStore } from '../state/store';
 import { notify } from '../state/ui';
 import { monoFont } from '../theme';
 import { copyToClipboard } from './explorer/clipboard';
+import { commitSubject } from '../../shared/siteNames';
+import { BRAND } from '../brand';
 import { authorHue, commitKind, dayLabel, groupByDay, initials, splitMessage } from './history/format';
 import { useGit } from '../git/state';
 import { pushTarget } from '../git/model';
@@ -42,7 +44,10 @@ function pushedLabel(where: string, at: string, now: number): string {
 }
 
 function CommitRow({ commit, head, now, last, pushed }: { commit: CommitInfo; head: boolean; now: number; last: boolean; pushed: string | null }) {
-  const [subject, body] = splitMessage(commit.message);
+  const [written, body] = splitMessage(commit.message);
+  // *(brands)* a commit of ours, and the author it has when the user gave none, under the site's name
+  const subject = commitSubject(BRAND.names, written);
+  const author = commit.author === 'halugraph' ? BRAND.name : commit.author;
   const Icon = KIND_ICON[commitKind(commit.message)];
   const date = Date.parse(commit.date);
   const copy = async () => {
@@ -53,7 +58,7 @@ function CommitRow({ commit, head, now, last, pushed }: { commit: CommitInfo; he
     <Box
       role="listitem"
       data-sha={commit.sha}
-      aria-label={`${subject}, ${commit.short}, ${commit.author}, ${timeAgo(commit.date, now)}`}
+      aria-label={`${subject}, ${commit.short}, ${author}, ${timeAgo(commit.date, now)}`}
       sx={{ display: 'flex', gap: 1, px: 1.25, '&:hover': { bgcolor: 'hlg.hover' } }}
     >
       {/* timeline */}
@@ -143,13 +148,13 @@ function CommitRow({ commit, head, now, last, pushed }: { commit: CommitInfo; he
               fontSize: 8.5,
               fontWeight: 700,
               color: '#fff',
-              bgcolor: `hsl(${authorHue(commit.author)} 45% 45%)`,
+              bgcolor: `hsl(${authorHue(author)} 45% 45%)`,
             }}
           >
-            {initials(commit.author)}
+            {initials(author)}
           </Box>
           <Box component="span" sx={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
-            {commit.author}
+            {author}
           </Box>
           <Box component="span" sx={{ flexShrink: 0 }}>
             ·

@@ -23,6 +23,7 @@ import { create } from 'zustand';
 import { WS_CLOSE_ACCESS_REMOVED, WS_CLOSE_SIGNED_OUT, WS_CLOSE_WORKSPACE_STOPPING } from '../../shared/api';
 import { CLOUD_API_PREFIX } from '../../shared/cloudApi';
 import { readStorageScope } from '../state/storageScope';
+import { say } from '../brand';
 
 export type SessionEnd = 'signed-out' | 'access-removed' | 'workspace-stopped';
 
@@ -188,7 +189,7 @@ export const SESSION_END_TEXT: Record<SessionEnd, { title: string; body: string;
   },
   'access-removed': {
     title: 'Your access was removed',
-    body: 'This account can no longer use halugraph.com. Your projects are kept. If you think this is a mistake, ask the administrator.',
+    body: say('This account can no longer use halugraph.com. Your projects are kept. If you think this is a mistake, ask the administrator.'),
     short: 'Access removed',
   },
   'workspace-stopped': {

@@ -92,6 +92,7 @@ import { readTerminalToken, setTerminalToken, tokenFromHtml } from '../terminal/
 import { confirmSessionEnd } from '../cloud/session';
 import { readStorageScope } from '../state/storageScope';
 import { API_PREFIX, appBase } from './base';
+import { say } from '../brand';
 
 /** Minimal fetch signature (lets tests inject a mock). */
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -227,7 +228,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
     if (isAbortError(e)) return new ApiRequestError(0, { error: 'request aborted' }, true);
     const msg = e instanceof Error ? e.message : String(e);
     return new ApiRequestError(0, {
-      error: `cannot reach the halugraph server: ${msg}`,
+      error: say`cannot reach the halugraph server: ${msg}`,
       hint: options.hosted?.() ? HOSTED_NETWORK_HINT : LOCAL_NETWORK_HINT,
     });
   };

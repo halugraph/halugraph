@@ -33,6 +33,8 @@ import type { SupervisorDiskState } from '../contracts';
 import { readAgentFilesRecord, removeAgentFilesRecord } from './agentFiles';
 import { asDiskState, asStartOptions, MAX_DISK_STATE_BYTES, TERMINAL_TOKEN_RE } from './protocol';
 import type { ProjectServerAi, ProjectServerSpec } from './runner';
+import { asSiteNames } from '../../shared/siteNames';
+import { say, setSiteNames } from '../../server/siteWords';
 
 /** *(agent compiles)* The gate's refusal: `HostedStartOptions.agentCompileGate`'s answer (spec §5.6, §13.5). */
 export type AgentCompileRefusal = { status: 507; error: string; hint: string };
@@ -112,15 +114,15 @@ export function createAgentCompileGate(o: AgentCompileGateOptions): () => Promis
   const statfs = o.statfs ?? ((p: string) => fsp.statfs(p));
   return async () => {
     const state = o.stateFile !== undefined ? await readDiskState(o.stateFile) : null;
-    if (state?.hostLow) return diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true });
+    if (state?.hostLow) return diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true }, say);
     if (state && state.level !== null && state.usedBytes !== null && state.quotaBytes !== null && state.measuredAt !== null) {
       const age = now() - Date.parse(state.measuredAt);
-      if (Math.abs(age) <= DISK_STATE_MAX_AGE_MS) return diskRefusal({ level: state.level, usedBytes: state.usedBytes, quotaBytes: state.quotaBytes, hostLow: false });
+      if (Math.abs(age) <= DISK_STATE_MAX_AGE_MS) return diskRefusal({ level: state.level, usedBytes: state.usedBytes, quotaBytes: state.quotaBytes, hostLow: false }, say);
     }
     // no valid file, no fresh measurement in it: the project's volume as statfs sees it
     try {
       const v = volumeOf(await statfs(o.root));
-      return usageLevel(v.ratio) === 'full' ? diskRefusal({ level: 'full', usedBytes: v.usedBytes, quotaBytes: v.quotaBytes, hostLow: false }) : null;
+      return usageLevel(v.ratio) === 'full' ? diskRefusal({ level: 'full', usedBytes: v.usedBytes, quotaBytes: v.quotaBytes, hostLow: false }, say) : null;
     } catch {
       return null;
     }
@@ -147,14 +149,20 @@ export function parseProjectServerSpec(v: unknown): ProjectServerSpec | string {
   const hosted = s.hosted as { project?: unknown } | undefined;
   const slug = typeof hosted?.project === 'string' ? hosted.project : '';
   // (halugraph AI) the spec's `ai` is the files of this start, not the start options' `ai`: checked below
-  const { ai: _ai, ...options } = s;
+  const { ai: _ai, names: _names, ...options } = s;
   void _ai;
+  void _names;
   const checked = asStartOptions(options, slug);
   if (!checked.ok) return checked.error;
   const { hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox, push, agents } = checked.value;
   const out: ProjectServerSpec = { root: s.root, hosted: info, previewBaseUrl, publicOrigin, maxAttachmentMb, codexSandbox };
   if (push !== undefined) out.push = push;
   if (agents !== undefined) out.agents = agents;
+  if (s.names !== undefined) {
+    const names = asSiteNames(s.names);
+    if (names === null) return 'names must be the site names';
+    out.names = names;
+  }
   if (s.diskStateFile !== undefined) {
     const f = s.diskStateFile;
     if (!isSpecPath(f)) return 'diskStateFile must be an absolute path';
@@ -232,6 +240,7 @@ export async function runProjectServer(argv: readonly string[], deps: ProjectSer
     return fail(`cannot read the spec ${file}: ${(e as Error).message}`);
   }
 
+  setSiteNames(spec.names ?? null); // this process serves one site
   let server: RunningServer;
   try {
     server = await (deps.start ?? startServer)(hostedStartOptions(spec, (line) => err(line)));

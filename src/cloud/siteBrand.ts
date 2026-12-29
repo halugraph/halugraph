@@ -5,9 +5,10 @@
  */
 import { brandRich, brandText, sayAs, type Brand, type BrandVars, type PlainTextKey, type RichText, type RichTextKey } from '../shared/brand';
 import { HALUGRAPH } from '../shared/brands/halugraph';
-import { offerText, ownAiOffered } from '../shared/offeredAgents';
+import { offerText, ownAiOffered, type AgentOffer } from '../shared/offeredAgents';
 import { siteAi, siteOffer } from './brandAgents';
 import type { CloudConfig } from './contracts';
+import { modeColors, type SiteNames } from '../shared/siteNames';
 
 export interface SiteBrand {
   brand: Brand;
@@ -22,6 +23,10 @@ export interface SiteBrand {
   rich(key: RichTextKey): RichText;
   /** One of our own fixed sentences in this site's words. Never give it a text with user data in it. */
   say(text: string): string;
+  /** What the workspaces and the broker need to speak as this site; null: halugraph. */
+  names: SiteNames | null;
+  /** The brand's list of AIs (`siteOffer`). */
+  offer: AgentOffer;
 }
 
 export type SiteBrandConfig = Pick<CloudConfig, 'publicUrl'> & Partial<Pick<CloudConfig, 'brand' | 'ai' | 'version'>>;
@@ -42,5 +47,7 @@ export function siteBrand(config: SiteBrandConfig): SiteBrand {
     text: (key) => brandText(brand, key, vars),
     rich: (key) => brandRich(brand, key, vars),
     say: (text) => sayAs(brand, site, text),
+    offer,
+    names: brand.look === null ? null : { name: brand.name, site, aiName: brand.aiName, ownAi: ownAiOffered(offer), ...modeColors(brand.look.colors) },
   };
 }

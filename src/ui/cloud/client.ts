@@ -25,6 +25,7 @@ import {
 } from '../../shared/cloudApi';
 import { ApiRequestError, type FetchLike } from '../api/client';
 import { reportSessionEnd } from './session';
+import { say } from '../brand';
 
 export interface CloudClientOptions {
   fetch?: FetchLike;
@@ -105,7 +106,7 @@ export function createCloudClient(options: CloudClientOptions = {}) {
       });
       text = await res.text();
     } catch (e) {
-      throw new ApiRequestError(0, { error: `cannot reach halugraph: ${e instanceof Error ? e.message : String(e)}`, hint: 'Check your connection and reload the page' });
+      throw new ApiRequestError(0, { error: say`cannot reach halugraph: ${e instanceof Error ? e.message : String(e)}`, hint: 'Check your connection and reload the page' });
     }
     let parsed: unknown;
     let parseFailed = false;

@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { Box, Button, ButtonBase, Chip, Typography } from '@mui/material';
-import { alpha } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import { useShallow } from 'zustand/react/shallow';
 import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
 import AddCircleOutlineOutlined from '@mui/icons-material/AddCircleOutlineOutlined';
@@ -21,6 +21,7 @@ import KeyboardOutlined from '@mui/icons-material/KeyboardOutlined';
 import MenuBookOutlined from '@mui/icons-material/MenuBookOutlined';
 import SchoolOutlined from '@mui/icons-material/SchoolOutlined';
 import type { SvgIconComponent } from '@mui/icons-material';
+import { BRAND, say } from '../brand';
 import type { GraphDoc, NodeTypeDef } from '../../shared';
 import type { CompileRecord } from '../../shared/types';
 import { newAppGraph } from '../commands/builtin';
@@ -145,7 +146,7 @@ function ExampleCard({ name, title, description, nodeCount, isApp, graph, nodeTy
         '&.Mui-focusVisible': { outline: `2px solid ${t.palette.primary.main}`, outlineOffset: 1 },
       })}
     >
-      <Box sx={(t) => ({ px: 1, pt: 1, pb: 0.5, bgcolor: t.palette.mode === 'dark' ? '#171717' : '#f3f3f3', borderBottom: `1px solid ${t.palette.hlg.border}`, backgroundImage: `radial-gradient(${alpha(t.palette.text.primary, 0.08)} 1px, transparent 1px)`, backgroundSize: '10px 10px' })}>
+      <Box sx={(t) => ({ px: 1, pt: 1, pb: 0.5, bgcolor: t.palette.hlg.thumbnail, borderBottom: `1px solid ${t.palette.hlg.border}`, backgroundImage: `radial-gradient(${alpha(t.palette.text.primary, 0.08)} 1px, transparent 1px)`, backgroundSize: '10px 10px' })}>
         <GraphThumbnail graph={graph} nodeTypes={nodeTypes} />
       </Box>
       <Box sx={{ p: 1.25, pt: 1, display: 'flex', flexDirection: 'column', gap: 0.5, flex: 1 }}>
@@ -272,6 +273,7 @@ function RecentCompiles() {
 }
 
 export function WelcomePanel() {
+  const { art } = useTheme().palette.hlg;
   const hlg = useStore((s) => s.hlg);
   const hlgDirty = useStore((s) => s.hlgDirty);
   const root = useStore((s) => s.server?.project.root);
@@ -337,7 +339,7 @@ export function WelcomePanel() {
               required
               disabled={!hlg}
               onCommit={(name) => setHlg({ name })}
-              placeholder="halugraph"
+              placeholder={BRAND.name}
               textSx={{ fontSize: 24, fontWeight: 650, lineHeight: 1.25, letterSpacing: '-0.01em' }}
               renderValue={(v) => (
                 <Box component="h1" sx={{ m: 0, font: 'inherit' }}>
@@ -347,7 +349,7 @@ export function WelcomePanel() {
             />
             {!hlg && (
               <Typography component="h1" sx={{ fontSize: 24, fontWeight: 650, m: 0, position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>
-                halugraph
+                {BRAND.name}
               </Typography>
             )}
             <InlineEdit
@@ -375,7 +377,7 @@ export function WelcomePanel() {
                   main graph <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>{main}</Box>
                 </Box>
               )}
-              {version && <span>halugraph {version}</span>}
+              {version && BRAND.version(version) !== null && <span>{BRAND.version(version)}</span>}
               {hlgDirty && (
                 <Box data-testid="welcome-unsaved" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, color: 'warning.main' }}>
                   <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'warning.main' }} />
@@ -390,15 +392,15 @@ export function WelcomePanel() {
           <Box className="welcome-col">
             <Section title="Start" className="w-start">
               <Box className="actions-grid">
-                <ActionTile icon={AccountTreeOutlined} accent="#3794ff" title="Open main graph" subtitle={hasMain ? `Keep patching ${main}` : 'No main graph yet'} disabled={!hasMain} onClick={() => main && workbench.openGraph(main)} />
-                <ActionTile icon={AddCircleOutlineOutlined} accent="#2ea043" title="New app graph" subtitle="Start from an empty App node" onClick={() => void newAppGraph()} />
-                <ActionTile icon={SchoolOutlined} accent="#c586c0" title="Start tutorial" subtitle="Say what you want to make" onClick={startChatTutorial} />
-                <ActionTile icon={MenuBookOutlined} accent="#e2b93d" title="Documentation" subtitle="Patching, nodes and the agent" onClick={() => workbench.openDocs()} />
-                <ActionTile icon={KeyboardOutlined} accent="#8a7cf0" title="Keyboard shortcuts" subtitle="Work faster" keys="Ctrl+/" onClick={openShortcuts} />
+                <ActionTile icon={AccountTreeOutlined} accent={art.a} title="Open main graph" subtitle={hasMain ? `Keep patching ${main}` : 'No main graph yet'} disabled={!hasMain} onClick={() => main && workbench.openGraph(main)} />
+                <ActionTile icon={AddCircleOutlineOutlined} accent={art.good} title="New app graph" subtitle="Start from an empty App node" onClick={() => void newAppGraph()} />
+                <ActionTile icon={SchoolOutlined} accent={art.c} title="Start tutorial" subtitle="Say what you want to make" onClick={startChatTutorial} />
+                <ActionTile icon={MenuBookOutlined} accent={art.note} title="Documentation" subtitle="Patching, nodes and the agent" onClick={() => workbench.openDocs()} />
+                <ActionTile icon={KeyboardOutlined} accent={art.b} title="Keyboard shortcuts" subtitle="Work faster" keys="Ctrl+/" onClick={openShortcuts} />
               </Box>
             </Section>
 
-            <Section title="How halugraph works" className="w-how">
+            <Section title={say('How halugraph works')} className="w-how">
               <HowItWorks />
             </Section>
 

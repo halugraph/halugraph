@@ -11,10 +11,11 @@
  * *(spec §13.3 Sign-up with a CD-Key)* The **Password** card (`PasswordCard`, while `me.passwordChange` is sent): the current
  * and a new password; this browser stays signed in, the others end.
  */
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Alert, Box, Button, Chip, CircularProgress, InputAdornment, LinearProgress, Link, Stack, TextField, Tooltip, Typography } from '@mui/material';
+import { BRAND, mayName, say } from '../ui/brand';
 import { SIGNUP_PASSWORD_MIN, type CloudAiInfo, type CloudPublishInfo, type CloudSessionInfo, type CloudSite, type CloudWorkspace, type PasswordChangeRequest } from '../shared/cloudApi';
-import { formatUsd, geminiDisplayName, HALUGRAPH_AI } from '../shared/halugraphAi';
+import { formatUsd, geminiDisplayName } from '../shared/halugraphAi';
 import type { CloudUsage } from '../shared/types';
 import { signupPasswordProblem } from '../shared/signupPassword';
 import { CloudApiError } from './api';
@@ -24,6 +25,13 @@ import { formatBytes, formatDateTime, formatRelative, safeSiteUrl, workspaceStat
 import { DASH_LABELS } from './labels';
 import { usePhone } from './phone/context';
 import { errorText } from './toast';
+
+/** *(brands, spec §13.18)* The agents that go on after a stop, and how; with a list of AIs only those of it. */
+const CONTINUE = ([['claude', 'Claude Code', 'claude --continue'], ['opencode', 'OpenCode', 'opencode --continue']] as const).flatMap(([id, name, command]) =>
+  mayName(id) ? [[name, command] as const] : [],
+);
+/** Whose sign-ins the workspace may hold: a user can start any agent by hand. */
+const ANY_AGENT = BRAND.agents === null ? 'Claude Code, Codex and OpenCode' : 'any AI agent you use';
 
 const STATUS_COLOR: Record<CloudWorkspace['status'], 'success' | 'info' | 'default' | 'error'> = {
   running: 'success',
@@ -50,9 +58,9 @@ export function WorkspaceCard({ workspace, now, busy, running, onStop, onRestart
             </Typography>
           </Tooltip>
         ) : null}
-        {workspace.version ? (
+        {workspace.version && BRAND.version(workspace.version) !== null ? (
           <Typography color="text.secondary" sx={{ fontSize: 12 }}>
-            · halugraph {workspace.version}
+            {`· ${BRAND.version(workspace.version)}`}
           </Typography>
         ) : null}
       </Stack>
@@ -82,15 +90,16 @@ export function WorkspaceCard({ workspace, now, busy, running, onStop, onRestart
       </Stack>
       <ConfirmDialog open={confirm} title="Stop your workspace?" confirmLabel="Stop" danger onClose={() => setConfirm(false)} onConfirm={onStop}>
         <Typography sx={{ fontSize: 13 }}>
-          Its terminals and agents end, and open project pages say the workspace stopped. Your files stay. Claude Code continues later with{' '}
-          <Box component="code" sx={{ whiteSpace: 'nowrap' }}>
-            claude --continue
-          </Box>
-          , OpenCode with{' '}
-          <Box component="code" sx={{ whiteSpace: 'nowrap' }}>
-            opencode --continue
-          </Box>
-          .
+          Its terminals and agents end, and open project pages say the workspace stopped. Your files stay.{' '}
+          {CONTINUE.map(([name, command], i) => (
+            <Fragment key={command}>
+              {i === 0 ? `${name} continues later with ` : `, ${name} with `}
+              <Box component="code" sx={{ whiteSpace: 'nowrap' }}>
+                {command}
+              </Box>
+            </Fragment>
+          ))}
+          {CONTINUE.length > 0 ? '.' : ''}
         </Typography>
       </ConfirmDialog>
     </Section>
@@ -345,14 +354,13 @@ export function AboutCard({ host, github = true }: { host: string; github?: bool
         </Typography>
         {github ? (
           <Typography sx={{ fontSize: 12.5 }} color="text.secondary">
-            Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of
-            Claude Code, Codex and OpenCode (<code>~/.claude</code>, <code>~/.codex</code>, <code>~/.local/share/opencode</code>). halugraph never gives
-            your workspace a GitHub token.
+            Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of{' '}
+            {ANY_AGENT} (<code>~/.claude</code>, <code>~/.codex</code>, <code>~/.local/share/opencode</code>{say('). halugraph never gives your workspace a GitHub token.')}
           </Typography>
         ) : (
           <Typography sx={{ fontSize: 12.5 }} color="text.secondary">
-            Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of
-            Claude Code, Codex and OpenCode (<code>~/.claude</code>, <code>~/.codex</code>, <code>~/.local/share/opencode</code>) and the git sign-in you
+            Your workspace is isolated from other people's, but the operator of {host} can technically read everything in it — including the sign-ins of{' '}
+            {ANY_AGENT} (<code>~/.claude</code>, <code>~/.codex</code>, <code>~/.local/share/opencode</code>) and the git sign-in you
             set up for Push (<code>~/.git-credentials</code>,{' '}
             <code>~/.ssh</code>). Use a token that can reach only the repositories you push to.
           </Typography>
@@ -437,11 +445,13 @@ export function PublishedSitesCard({ publish, onUnpublish }: { publish: CloudPub
 
 /** *(halugraph AI, spec §13.17 Dashboard and admin)* The halugraph AI card's sentences. */
 export const AI_CARD_TEXT = {
-  barLabel: 'halugraph AI used today',
+  barLabel: say('halugraph AI used today'),
   /** "$0.42 of $5.00" (the bar's value text). */
   ofBudget: (usedMicroUsd: number, budgetMicroUsd: number) => `${formatUsd(usedMicroUsd)} of ${formatUsd(budgetMicroUsd)}`,
   about: (model: string, host: string) =>
-    `${geminiDisplayName(model)} for OpenCode, paid for by ${host}. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace). Everything OpenCode works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`,
+    !mayName('opencode')
+      ? `${geminiDisplayName(model)}, paid for by ${host}. Start it from a project's Agent panel (not there? restart your workspace). Everything it works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`
+      : say`${geminiDisplayName(model)} for OpenCode, paid for by ${host}. Start it from a project's Agent panel: OpenCode → halugraph AI (not there? restart your workspace). Everything OpenCode works with goes through ${host} to Google's Gemini API — see Privacy in the docs.`,
 } as const;
 
 /** The day's use in percent of the budget (0 … 100; the use, never the remainder). */
@@ -460,7 +470,7 @@ export function HalugraphAiCard({ ai, host, now }: { ai: CloudAiInfo; host: stri
   const resetsIn = formatRelative(ai.resetsAt, now);
   const level = ai.problem ? 'error' : value >= 80 ? 'warning' : 'primary';
   return (
-    <Section title={HALUGRAPH_AI} testId="halugraph-ai" data-problem={ai.problem?.code}>
+    <Section title={BRAND.aiName} testId="halugraph-ai" data-problem={ai.problem?.code}>
       <Stack spacing={1}>
         {ai.budgetMicroUsd > 0 ? (
           <Box>

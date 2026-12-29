@@ -14,6 +14,7 @@ import type { CloudOperation } from '../shared/cloudApi';
 import { ZIP_CONTENT_TYPE } from '../shared/cloudApi';
 import { CloudApiError, routeRequest } from './api';
 import { pollOperation, sleepMs } from './operations';
+import { say } from '../ui/brand';
 
 /** What the dialog says when the browser's upload breaks off (a network failure: no answer at all). */
 export const UPLOAD_BROKE_OFF_TEXT = 'The upload broke off — check your connection and try again.';
@@ -67,7 +68,7 @@ export function xhrUploadZip(path: string, file: Blob, o: UploadZipOptions = {})
         return;
       }
       const err = (body ?? {}) as { error?: unknown; hint?: unknown; code?: unknown };
-      const message = typeof err.error === 'string' && err.error !== '' ? err.error : `halugraph answered ${xhr.status}`;
+      const message = typeof err.error === 'string' && err.error !== '' ? err.error : say`halugraph answered ${xhr.status}`;
       const hint = typeof err.hint === 'string' ? err.hint : undefined;
       const code = typeof err.code === 'string' ? err.code : undefined;
       if (xhr.status === 401) {
@@ -155,7 +156,7 @@ export async function followZipUpload(api: ZipUploadApi, first: CloudOperation, 
   const waiting = await untilWaiting(api, first, o);
   if (waiting.state !== 'running') return waiting;
   const path = routeRequest('uploadZip', { id: waiting.id }).path;
-  if (waiting.uploadUrl !== path) throw new CloudApiError(200, 'halugraph sent an unexpected upload address');
+  if (waiting.uploadUrl !== path) throw new CloudApiError(200, say('halugraph sent an unexpected upload address'));
   o.onPhase?.({ phase: 'starting', progress: waiting.progress });
   o.onPhase?.({ phase: 'uploading', percent: 0 });
   let last = 0;

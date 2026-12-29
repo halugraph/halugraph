@@ -65,6 +65,7 @@ import { COMPILE_FOCUS_MS, consumeCompileFocus, useCompileFocus } from './compil
 import { showBuildInPreview, usePreviewUi } from './preview/previewState';
 import { toastAvoidProps } from '../notifications/toastAvoidDom';
 import { mdInlineCode } from '../state/mdText';
+import { say } from '../brand';
 
 const EMPTY: CompileRecord[] = [];
 
@@ -96,7 +97,7 @@ function ProgressCell({ rec }: { rec: CompileRecord }) {
     return (
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
         <LinearProgress aria-label={`Preparing ${rec.id}`} color="warning" sx={{ width: 64, flexShrink: 0, height: 4, borderRadius: 2 }} />
-        <Tooltip title="halugraph copies the previous compile's app (with its node_modules) so the agent only changes what changed. The agent gets this compile right after.">
+        <Tooltip title={say('halugraph copies the previous compile\'s app (with its node_modules) so the agent only changes what changed. The agent gets this compile right after.')}>
           <Typography variant="body2" noWrap sx={{ minWidth: 0, color: 'text.secondary', fontStyle: 'italic' }}>
             {text}
           </Typography>

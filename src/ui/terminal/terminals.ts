@@ -39,9 +39,10 @@ import { notify, showDialog } from '../state/ui';
 import { arrangementOf, useView } from '../state/view';
 import { getDockApi, workbench } from '../state/workbench';
 import { readTerminalToken } from './token';
+import { AGENT_LABEL, say } from '../brand';
 
 /** Agent CLI display names. */
-export const AGENT_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+export const AGENT_NAMES: Record<AgentCli, string> = AGENT_LABEL;
 
 /**
  * The display name of an agent CLI, or null for an id this UI does not know (*(OpenCode)* the contract may
@@ -54,7 +55,7 @@ export function agentName(agent: string | undefined): string | null {
 
 /** Why a terminal request was refused when the page carries no terminal token. */
 export const NO_TOKEN_HINT =
-  'This page has no terminal token: open halugraph from the address the halugraph server printed (not a saved copy of the page; with npm run dev, reload once the halugraph server runs), then try again.';
+  say('This page has no terminal token: open halugraph from the address the halugraph server printed (not a saved copy of the page; with npm run dev, reload once the halugraph server runs), then try again.');
 
 /** Default terminal size before the first fit. */
 export const DEFAULT_SIZE = { cols: 80, rows: 24 } as const;
@@ -164,8 +165,8 @@ export function terminalInfo(id: string): TerminalInfo | undefined {
 /** Whether this server can open terminals, and why not. */
 export function terminalAvailability(server: ServerState | null = useStore.getState().server): { available: boolean; reason?: string } {
   const t = server?.project.terminal;
-  if (!server) return { available: false, reason: 'Not connected to the halugraph server yet.' };
-  if (!t) return { available: false, reason: 'This halugraph server has no terminal support.' };
+  if (!server) return { available: false, reason: say('Not connected to the halugraph server yet.') };
+  if (!t) return { available: false, reason: say('This halugraph server has no terminal support.') };
   return t.available ? { available: true } : { available: false, reason: t.reason || 'Terminals are turned off on this server.' };
 }
 

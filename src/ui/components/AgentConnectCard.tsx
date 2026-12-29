@@ -26,6 +26,8 @@ import { useTerminalShell } from '../state/terminalShell';
 import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
 import { monoFont } from '../theme';
+import { BRAND, BY_HAND, agentsText } from '../brand';
+import type { AgentCli } from '../../shared/types';
 import { CopyButton, copyText } from './CopyButton';
 import { SHELL_INFO, andThen, cdCommand, startAgentCommand, type TerminalShell } from '../../shared/shellCommands';
 
@@ -51,6 +53,14 @@ function placeholderCd(shell: TerminalShell): string {
 function shellLabel(shell: TerminalShell): string {
   const { name, short } = SHELL_INFO[shell];
   return name.includes(short) ? name : `${name} (${short})`;
+}
+
+function Code({ children }: { children: ReactNode }) {
+  return (
+    <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
+      {children}
+    </Box>
+  );
 }
 
 /** One copyable line: a monospace command (with the shell's prompt, e.g. `$`) or a sentence. */
@@ -133,8 +143,15 @@ export interface AgentConnectCardProps {
   sx?: SxProps<Theme>;
 }
 
-/** How to start Claude Code as this project's compiler. */
-export function AgentConnectCard({ root, variant = 'full', embedded = false, sx }: AgentConnectCardProps) {
+/** What starts each agent in a workspace by hand. */
+const HOSTED_LINE: Record<AgentCli, string> = { claude: 'claude', codex: HOSTED_CODEX_LINE, opencode: 'opencode' };
+
+/** How to start Claude Code as this project's compiler. *(brands)* Nothing to do by hand where the site offers only its own AI. */
+export function AgentConnectCard(props: AgentConnectCardProps) {
+  return BY_HAND.length === 0 ? null : <ConnectCard {...props} />;
+}
+
+function ConnectCard({ root, variant = 'full', embedded = false, sx }: AgentConnectCardProps) {
   const storeRoot = useStore((s) => s.server?.project.root);
   const titleId = useId();
   const folder = root ?? storeRoot;
@@ -145,7 +162,9 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
   const cd = folder ? cdCommand(shell, folder) : placeholderCd(shell);
   const prompt = SHELL_INFO[shell].prompt;
   const full = variant === 'full';
-  const hostedLine = startAgentCommand('posix', folder ?? null);
+  // *(brands, spec §13.18)* the first AI of the site's list that runs with the user's own account, then the others
+  const [first, ...others] = BY_HAND;
+  const hostedLine = startAgentCommand('posix', folder ?? null, first && HOSTED_LINE[first]);
   const copyBoth = async () => {
     const ok = await copyText(hosted ? hostedLine : andThen(shell, cd, 'claude'));
     if (ok) notify('Commands copied — paste them into a terminal', 'success');
@@ -187,7 +206,7 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
             display: 'grid',
             placeItems: 'center',
             flexShrink: 0,
-            color: '#fff',
+            color: t.palette.hlg.onArt,
             background: `linear-gradient(135deg, ${t.palette.info.main}, ${t.palette.secondary.main})`,
           })}
         >
@@ -199,7 +218,7 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
           </Typography>
           {full && (
             <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-              An AI coding agent (Claude Code) turns your graph into a real app.
+              An AI coding agent ({BRAND.agents === null ? 'Claude Code' : agentsText()}) turns your graph into a real app.
             </Typography>
           )}
         </Box>
@@ -241,33 +260,29 @@ export function AgentConnectCard({ root, variant = 'full', embedded = false, sx 
               <Button size="small" variant="outlined" startIcon={<TerminalOutlined sx={{ fontSize: '15px !important' }} />} onClick={() => emitUiEvent('openTerminal', {})} sx={{ minHeight: 24, py: 0 }}>
                 Open a terminal tab
               </Button>
-              <Typography data-testid="agent-connect-codex" variant="caption" component="span" sx={{ color: 'text.secondary', lineHeight: 1.4 }}>
-                Using Codex? Run{' '}
-                <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
-                  {HOSTED_CODEX_LINE}
-                </Box>{' '}
-                instead of{' '}
-                <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
-                  claude
-                </Box>
-                .
-              </Typography>
+              {others.includes('codex') && (
+                <Typography data-testid="agent-connect-codex" variant="caption" component="span" sx={{ color: 'text.secondary', lineHeight: 1.4 }}>
+                  Using Codex? Run <Code>{HOSTED_CODEX_LINE}</Code> instead of <Code>{first}</Code>.
+                </Typography>
+              )}
             </Box>
-            <Typography data-testid="agent-connect-opencode" variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>
-              Using OpenCode? Run{' '}
-              <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
-                opencode
-              </Box>{' '}
-              instead of{' '}
-              <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
-                claude
-              </Box>
-              . It needs a model first: run{' '}
-              <Box component="code" sx={{ fontFamily: monoFont, fontSize: 11.5 }}>
-                opencode auth login
-              </Box>{' '}
-              in a terminal tab before you tell it the sentence.
-            </Typography>
+            {others.includes('claude') && (
+              <Typography data-testid="agent-connect-claude" variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>
+                Using Claude Code? Run <Code>claude</Code> instead of <Code>{first}</Code>.
+              </Typography>
+            )}
+            {BY_HAND.includes('opencode') && (
+              <Typography data-testid="agent-connect-opencode" variant="caption" component="p" sx={{ color: 'text.secondary', mt: 0.5, lineHeight: 1.4 }}>
+                {first === 'opencode' ? (
+                  'OpenCode'
+                ) : (
+                  <>
+                    Using OpenCode? Run <Code>opencode</Code> instead of <Code>{first}</Code>. It
+                  </>
+                )}{' '}
+                needs a model first: run <Code>opencode auth login</Code> in a terminal tab before you tell it the sentence.
+              </Typography>
+            )}
           </Step>
           <Step n={2} title="Tell it">
             <CopyLine text={AGENT_INSTRUCTION} label="the instruction" />

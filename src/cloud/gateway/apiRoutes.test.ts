@@ -14,7 +14,7 @@ import {
   type FakeSupervisor,
 } from '../testing/serviceFakes';
 import { INERT_GITHUB } from '../config';
-import { apiRoutes, apiRoutesWith, NO_BACKUPS_NOTICE, splitFullName } from './apiRoutes';
+import { apiRoutes, apiRoutesWith, NO_BACKUPS_NOTICE, splitFullName, zipFailure } from './apiRoutes';
 import { zipRoutesWith } from './zipRoutes';
 import { fakeSites } from './fakeSites';
 import { createFeaturedView } from './featuredView';
@@ -1376,4 +1376,10 @@ describe('(spec §13.3 Sign-up with a CD-Key) GET /_/api/me passwordChange', () 
     expect(await me(1)).not.toHaveProperty('passwordChange');
     expect(await me(2)).toMatchObject({ passwordChange: true });
   });
+});
+
+it('(brands, spec §13.18) a failed .zip upload names the user\'s own project as it is called, and us in the site\'s words', () => {
+  const say = (t: string) => t.replace(/halugraph/g, 'Sample Studio');
+  expect(zipFailure(new ZipWorkspaceError('exists', 409), 'a.zip', 'halugraph', say).message).toBe('a project named halugraph already exists');
+  expect(zipFailure(new ZipWorkspaceError('outdated', 501), 'a.zip', 'halugraph', say).message).toBe('your workspace runs an older Sample Studio that cannot unpack a .zip');
 });

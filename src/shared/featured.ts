@@ -204,7 +204,7 @@ export function artistNameProblem(name: string, reserved: readonly string[] = []
   if (MARK_RUN_TEST_RE.test(s)) return T.marks;
   if (!LETTER_OR_DIGIT_RE.test(s)) return T.noLetter;
   if (mixesAlphabets(s)) return T.mixed;
-  if (isReserved(s)) return T.reserved;
+  if (isReserved(s)) return reserved.length > 0 ? T.brand : T.reserved;
   if (reserved.some((w) => holdsWords(s, w))) return T.brand;
   return null;
 }

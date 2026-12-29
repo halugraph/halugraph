@@ -3,7 +3,7 @@
  * sections at headings, a section matches when it contains every query term (case-insensitive,
  * literal), ranked by where the terms occur (title > heading > body).
  */
-import { extractHeadings, plainText, type DocPage } from './pages';
+import { plainText, type DocPage } from './pages';
 
 export interface SearchSection {
   heading: string;
@@ -47,9 +47,9 @@ export function markdownToText(md: string): string {
 }
 
 /** Split a page into searchable sections. */
-export function indexPage(page: Pick<DocPage, 'id' | 'title' | 'markdown'>): SearchDoc {
+export function indexPage(page: Pick<DocPage, 'id' | 'title' | 'markdown' | 'headings'>): SearchDoc {
   const lines = page.markdown.split(/\r?\n/);
-  const headings = extractHeadings(page.markdown);
+  const { headings } = page;
   const sections: SearchSection[] = [];
   const firstLine = headings.length ? headings[0].line : lines.length + 1;
   const intro = markdownToText(lines.slice(0, firstLine - 1).join('\n'));

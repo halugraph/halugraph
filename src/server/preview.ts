@@ -25,11 +25,12 @@ import path from 'node:path';
 import express, { type Express, type Request, type RequestHandler, type Response } from 'express';
 import type { CompileRecord } from '../shared/types';
 import type { CompileManager } from './compiles';
-import { escapeHtml, htmlPage } from './html';
+import { escapeHtml, htmlPage, sayHtml } from './html';
 import { BUILDS_DIR, LATEST_BUILD } from './paths';
 import { checkRequest, type SecurityOptions } from './security';
 import { isCanonicalRequest, isLinkFreeFolder } from './staticGuard';
 import { compareCompileIds, isCompileId } from './timestamp';
+import { say } from './siteWords';
 
 /** Response header naming the build that was served (`<compile id>` or `latest`). */
 export const PREVIEW_BUILD_HEADER = 'x-halugraph-build';
@@ -71,7 +72,7 @@ function pageLinks(ctx: PreviewContext, build: string | null): string {
   else links.push('<a href="/preview/latest/">The latest build</a>');
   links.push('<a href="/">All builds</a>');
   const ui = ctx.uiUrl?.();
-  if (ui) links.push(`<a href="${escapeHtml(ui)}">Open halugraph</a>`);
+  if (ui) links.push(sayHtml`<a href="${escapeHtml(ui)}">Open halugraph</a>`);
   return `<p>${links.join(' · ')}</p>`;
 }
 
@@ -85,7 +86,7 @@ function notFound(ctx: PreviewContext, res: Response, id: string, what: string):
   } else if (id === LATEST_BUILD) {
     title = 'Nothing built yet';
     const ui = ctx.uiUrl?.();
-    body = `<p>Press <b>Compile</b> (F5) in ${ui ? `<a href="${escapeHtml(ui)}">halugraph</a>` : 'halugraph'}; once your agent finishes the build it appears here.</p>`;
+    body = `<p>Press <b>Compile</b> (F5) in ${ui ? sayHtml`<a href="${escapeHtml(ui)}">halugraph</a>` : sayHtml('halugraph')}; once your agent finishes the build it appears here.</p>`;
   } else {
     title = 'Preview not found';
     body = `<p>There is no build <code>${escapeHtml(id)}</code>. Compile again, or open another build.</p>${pageLinks(ctx, null)}`;
@@ -130,8 +131,8 @@ function formatTime(iso: string | undefined): string {
 function indexPage(ctx: PreviewContext): string {
   const name = ctx.projectName?.() ?? path.basename(ctx.root);
   const ui = ctx.uiUrl?.();
-  const intro = `<p class="muted">Builds of <b>${escapeHtml(name)}</b>, compiled by your agent. This origin only serves previews — it cannot reach the halugraph API.${
-    ui ? ` <a href="${escapeHtml(ui)}">Open halugraph</a>` : ''
+  const intro = sayHtml`<p class="muted">Builds of <b>${escapeHtml(name)}</b>, compiled by your agent. This origin only serves previews — it cannot reach the halugraph API.${
+    ui ? sayHtml` <a href="${escapeHtml(ui)}">Open halugraph</a>` : ''
   }</p>`;
   const builds = path.join(ctx.root, ...BUILDS_DIR.split('/'));
   const built: CompileRecord[] = ctx.compiles
@@ -140,7 +141,7 @@ function indexPage(ctx: PreviewContext): string {
     .sort((a, b) => compareCompileIds(b.id, a.id));
   const latest = resolveBuild(ctx, LATEST_BUILD);
   if (!latest && !built.length) {
-    return htmlPage(`Previews — ${name}`, `${intro}<p>Nothing has been built yet. Press <b>Compile</b> (F5) in halugraph; once your agent finishes the build it appears here.</p>`, { wide: true });
+    return htmlPage(`Previews — ${name}`, sayHtml`${intro}<p>Nothing has been built yet. Press <b>Compile</b> (F5) in halugraph; once your agent finishes the build it appears here.</p>`, { wide: true });
   }
   const latestRecord = latest && latest.build !== LATEST_BUILD ? built.find((r) => r.id === latest.build) : undefined;
   const latestLine = latest
@@ -175,7 +176,7 @@ export function createPreviewApp(ctx: PreviewContext): Express {
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.status(405).setHeader('Allow', 'GET, HEAD');
-      res.json({ error: `${req.method} is not supported here`, hint: 'This origin only serves previews (GET). The halugraph API is on the main port.' });
+      res.json({ error: `${req.method} is not supported here`, hint: say('This origin only serves previews (GET). The halugraph API is on the main port.') });
       return;
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');

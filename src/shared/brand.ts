@@ -11,6 +11,7 @@
  */
 import type { BrandColors, BrandMode } from './brandColors';
 import type { AgentOffer } from './offeredAgents';
+import { sayNames } from './siteNames';
 
 /** One text with an accented middle; each part may be empty, not all. */
 export interface RichText {
@@ -123,22 +124,7 @@ export function brandRich(brand: Pick<Brand, 'texts'>, key: RichTextKey, vars: B
   return { lead: fillBrandText(t.lead, vars), accent: fillBrandText(t.accent, vars), tail: fillBrandText(t.tail, vars) };
 }
 
-/** halugraph as a word of its own: not in `halugraph-cloud`, `/opt/halugraph` or `X-Halugraph-…`. */
-const NAMES_RE = /(\b(?:[Tt]his|[Aa]n older|[Aa]n?) )?(?<![\w/.-])halugraph(\.com| AI\b)?(?![\w/-])/g;
-
-/**
- * One of our own sentences as this site says it: `halugraph.com` → `site`, `halugraph AI` → the brand's `aiName`,
- * `halugraph` → its name; "a halugraph page" → "an Acme page", "on this halugraph" → "on Acme", "an older halugraph" → "an
- * older version". Commands and paths stay as they are.
- */
+/** One of our own sentences as this site says it (`siteNames.ts` `sayNames`); halugraph's own brand says it unchanged. */
 export function sayAs(brand: Pick<Brand, 'name' | 'aiName' | 'look'>, site: string, text: string): string {
-  if (brand.look === null) return text;
-  return text.replace(NAMES_RE, (_all, before: string | undefined, what: string | undefined) => {
-    const word = what === undefined ? brand.name : what === '.com' ? site : brand.aiName;
-    if (before === undefined) return word;
-    if (before.endsWith('older ')) return `${before}version`;
-    if (before === 'This ') return 'This site';
-    if (before === 'this ') return word;
-    return `${before[0]}${/^[aeiou]/i.test(word) ? 'n' : ''} ${word}`;
-  });
+  return brand.look === null ? text : sayNames({ name: brand.name, aiName: brand.aiName, site }, text);
 }

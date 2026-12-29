@@ -716,7 +716,7 @@ describe("(brands, spec §13.18) artistNameProblem with a brand's reserved names
   it.each(['Sampler', 'Studio Ghost', 'Exsample'])('%s is not', (name) => {
     expect(artistNameProblem(name, reserved)).toBeNull();
   });
-  it('halugraph stays reserved on every site', () => {
-    expect(artistNameProblem('halugraph', reserved)).toBe(T.reserved);
+  it('halugraph stays reserved on every site; with a brand the reason does not name it', () => {
+    expect(artistNameProblem('halugraph', reserved)).toBe(T.brand);
   });
 });

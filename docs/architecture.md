@@ -462,7 +462,7 @@ refusals and warnings into its own sentences (`src/shared/zipText.ts`). The host
 **Development and tests.** `halugraph-cloud dev` (`src/cloud/dev.ts`, `npm run dev:cloud`) starts the fake
 GitHub (`src/cloud/testing/fakeGithub.ts`, with smart HTTP) and a gateway with the process backend on
 `http://hlg.localhost:<port>/`, previews on `http://<id>.hlgpv.localhost:<port>` (another site, like production; with
-`--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio), users alice (admin) and bob. The gateway, supervisor and wsd tests run against fakes of each other's side
+`--preview-same-site` on `<id>.hlg.localhost`, the same site, like ornio), users alice (admin) and bob; `--brand <dir>` shows it in a brand pack's name and look. The gateway, supervisor and wsd tests run against fakes of each other's side
 (`src/cloud/contracts.ts`); a fake Docker Engine records wsd's requests; e2e specs in `e2e/cloud/` drive real
 browsers through the harness. What needs Docker, loop devices or the real network runs only on ornio, opt-in
 (spec §13.11).

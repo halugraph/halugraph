@@ -139,7 +139,7 @@ export const docSx: SxProps<Theme> = (t) => ({
   '& ul, & ol': { pl: 3 },
   '& li + li': { mt: 0.5 },
   '& li > p': { my: 0.5 },
-  '& a': { color: t.palette.mode === 'dark' ? '#4daafc' : '#005fb8', textDecoration: 'none', '&:hover': { textDecoration: 'underline' } },
+  '& a': { color: t.palette.hlg.docLink, textDecoration: 'none', '&:hover': { textDecoration: 'underline' } },
   '& .hlg-broken-link': { textDecoration: `underline dotted ${t.palette.error.main}`, cursor: 'help' },
   '& code': {
     fontFamily: monoFont,
@@ -153,7 +153,7 @@ export const docSx: SxProps<Theme> = (t) => ({
     p: 1.75,
     borderRadius: 1.5,
     overflowX: 'auto',
-    bgcolor: t.palette.mode === 'dark' ? '#181818' : '#f6f8fa',
+    bgcolor: t.palette.hlg.docCode,
     border: `1px solid ${t.palette.hlg.border}`,
     lineHeight: 1.45,
   },

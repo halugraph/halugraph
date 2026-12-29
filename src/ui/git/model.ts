@@ -6,6 +6,7 @@
  */
 import type { GitOperation, GitPullResult, GitPushResult, GitRemoteInfo } from '../../shared/api';
 import { mdInlineCode } from '../state/mdText';
+import { say } from '../brand';
 
 const OP_STATES = new Set(['running', 'done', 'failed']);
 const OP_KINDS = new Set(['push', 'pull', 'import']);
@@ -55,7 +56,7 @@ export interface GitInfoError {
  */
 export function pushBlocker(info: GitRemoteInfo | null, error: GitInfoError | null): string | null {
   if (error?.code === 'no-git') return error.message || 'git is not installed.';
-  if (error?.status === 404) return 'This halugraph server cannot push.';
+  if (error?.status === 404) return say('This halugraph server cannot push.');
   if (!info) return null;
   if (info.repoRoot === null) return 'This project is not a git repository.';
   if (info.head === null) return 'Nothing to push yet — save first.';

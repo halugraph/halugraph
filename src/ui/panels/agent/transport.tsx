@@ -13,6 +13,7 @@ import HubOutlined from '@mui/icons-material/HubOutlined';
 import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import type { AgentPresence } from '../../../shared/types';
 import { presenceOf } from '../../state/selectors';
+import { BRAND, say } from '../../brand';
 
 export type AgentTransport = NonNullable<AgentPresence['transport']>;
 
@@ -42,8 +43,8 @@ export function transportSentence(transport: AgentTransport, name: string | unde
 export function transportExplanation(transport: AgentTransport, name: string | undefined): string {
   const who = nameOf(name);
   return transport === 'mcp'
-    ? `${who} is connected via MCP, the tool connection built into Claude Code, Codex and OpenCode: it uses halugraph's tools directly — waiting for your compiles, asking you questions, looking at your reference pictures.`
-    : `${who} is connected via the command-line client: it runs tools/cmd/halugraph-client in its terminal to talk to halugraph. That works just the same — MCP is only a more direct way to the same tools.`;
+    ? say`${who} is connected via MCP, the tool connection built into ${BRAND.agents === null ? 'Claude Code, Codex and OpenCode' : 'the agent'}: it uses halugraph's tools directly — waiting for your compiles, asking you questions, looking at your reference pictures.`
+    : say`${who} is connected via the command-line client: it runs tools/cmd/halugraph-client in its terminal to talk to halugraph. That works just the same — MCP is only a more direct way to the same tools.`;
 }
 
 const ICON = { mcp: HubOutlined, cli: TerminalOutlined } as const;

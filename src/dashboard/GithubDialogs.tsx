@@ -34,6 +34,7 @@ import { newSlugProblem } from './ProjectDialogs';
 import { authorizeUrl, newRepoUrl } from './route';
 import { errorText, useToast } from './toast';
 import { Dialog } from './phone/Dialog';
+import { say } from '../ui/brand';
 
 type Repo = GithubReposResponse['repos'][number];
 
@@ -47,7 +48,7 @@ function AuthorizeGithub({ href, what }: { href: string; what: string }) {
         </Button>
       }
     >
-      To {what}, halugraph needs a fresh permission from GitHub (it keeps it only while you are signed in). One click — no new consent.
+      To {what}{say(', halugraph needs a fresh permission from GitHub (it keeps it only while you are signed in). One click — no new consent.')}
     </Alert>
   );
 }
@@ -82,7 +83,7 @@ function RepoList({ repos, loading, value, onChange, onReload }: { repos: Repo[]
     <Box>
       <Stack direction="row" sx={{ alignItems: 'center', mb: 0.5 }}>
         <Typography sx={{ fontSize: 12 }} color="text.secondary">
-          Repositories where the halugraph app is installed and you can push
+          {say('Repositories where the halugraph app is installed and you can push')}
         </Typography>
         <Box sx={{ flex: 1 }} />
         <Button size="small" startIcon={<Refresh fontSize="small" />} onClick={onReload} disabled={loading} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
@@ -210,7 +211,7 @@ function TargetDialogOpen({
               .
             </Typography>
             <DialogContentText sx={{ fontSize: 12 }}>
-              halugraph holds a token for this one repository only while it pushes or pulls; it never creates, deletes or administers repositories.
+              {say('halugraph holds a token for this one repository only while it pushes or pulls; it never creates, deletes or administers repositories.')}
             </DialogContentText>
             <Stack direction="row" spacing={1}>
               <Button variant="outlined" onClick={() => setPicking(true)} disabled={busy}>
@@ -329,8 +330,7 @@ function ImportDialogOpen({
       <DialogContent>
         <Stack spacing={2}>
           <DialogContentText sx={{ fontSize: 13 }}>
-            Bring a halugraph project you pushed before (a repository with a <code>.hlg</code> file at its root). Its default branch is copied into your workspace,
-            and the repository becomes the project's push target. Repositories without the halugraph app installed are not listed:{' '}
+            {say('Bring a halugraph project you pushed before (a repository with a ')}<code>.hlg</code>{say(' file at its root). Its default branch is copied into your workspace, and the repository becomes the project\'s push target. Repositories without the halugraph app installed are not listed:')}{' '}
             <Link href={installUrl} target="_blank" rel="noopener noreferrer">
               install the app
             </Link>

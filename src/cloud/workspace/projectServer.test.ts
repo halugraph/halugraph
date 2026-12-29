@@ -142,6 +142,12 @@ describe('the project-server spec (spec §13.1)', () => {
     expect(parseProjectServerSpec(spec({ hosted: { ...base.hosted, push: 'x' } }))).toMatch(/hosted\.push/);
     expect(parseProjectServerSpec(spec({ push: 'gateway', hosted: { ...base.hosted, push: 'workspace' } }))).toMatch(/push/);
   });
+  it('(brands, spec §13.18) takes the names of the site, and refuses what are none', () => {
+    const names = { name: 'Sample Studio', site: 'studio.example.org', aiName: 'Sample AI', ownAi: false };
+    expect(parseProjectServerSpec(spec({ names }))).toMatchObject({ names });
+    expect('names' in (parseProjectServerSpec(spec()) as object)).toBe(false);
+    for (const bad of [null, 'x', { ...names, name: '<b>' }]) expect(parseProjectServerSpec(spec({ names: bad }))).toMatch(/names/);
+  });
   it('(brands, spec §13.18) hands the offered AIs to startServer as hosted.agents; absent stays absent', () => {
     for (const agents of [['site', 'codex'], []]) {
       const parsed = parseProjectServerSpec(spec({ agents }));

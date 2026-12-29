@@ -133,6 +133,7 @@ import type { ZipImportCodec, ZipImportLimits } from './zipImport';
 import { ProjectRunner, type CommandFor, type ProjectServerAi, type ProjectServerSpec, type RunningProject } from './runner';
 import { CachedMeasure, walkUsage } from './usage';
 import { isInside } from '../../server/paths';
+import { SITE_NAMES_HEADER, parseSiteNames, type SiteNames } from '../../shared/siteNames';
 
 export interface SupervisorOptions {
   home: string;
@@ -759,6 +760,8 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
    * their paths for the project server; without, the two files go. A folder removed meanwhile is made again; any
    * failure (a link put in the folder's place) leaves halugraph AI out of this start, logged, never the start itself.
    */
+  /** *(brands, spec §13.18)* The site's names, as the gateway's last request gave them; null: halugraph. */
+  let names: SiteNames | null = null;
   const aiFilesFor = (opts: AiStartOptions | undefined): Promise<ProjectServerAi | undefined> => {
     const job = aiWrites.then(async (): Promise<ProjectServerAi | undefined> => {
       if (!ai) return undefined;
@@ -780,6 +783,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
           contextTokens: opts.contextTokens,
           maxOutputTokens: opts.maxOutputTokens,
           ...(opts.price !== undefined ? { price: opts.price } : {}),
+          ...(names ? { aiName: names.aiName } : {}),
         });
         const script = aiOpencodeLauncher({ configPath: opencodeConfig, model: opts.model, baseUrl, keyFile: path.join(dir, AI_KEY_FILE) });
         if (!there) await fsp.mkdir(dir, { mode: 0o700 });
@@ -939,6 +943,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
       const spec: ProjectServerSpec = { root, publicOrigin: opts.publicOrigin, maxAttachmentMb: opts.maxAttachmentMb, hosted: opts.hosted, previewBaseUrl: opts.previewBaseUrl, codexSandbox: opts.codexSandbox, diskStateFile };
       if (opts.push !== undefined) spec.push = opts.push; // auth: password — Push in the workspace (spec §13.8)
       if (opts.agents !== undefined) spec.agents = opts.agents; // (brands, spec §13.18) what the launcher offers
+      if (names) spec.names = names;
       // (halugraph AI, spec §13.17) the OpenCode files of this start, when the options carry `ai` and the forwarder runs
       const files = await aiFilesFor(opts.ai);
       if (files) spec.ai = files;
@@ -1282,6 +1287,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
     }
     const ct = controlTarget(rawUrl);
     if (!ct) return sendError(res, 400, 'bad request: the path is not in its plain form');
+    names = parseSiteNames(req.headers[SITE_NAMES_HEADER]);
     const url = new URL('http://supervisor.invalid/');
     url.search = ct.query;
     const method = req.method ?? 'GET';
@@ -1330,7 +1336,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
   await fsp.chmod(diskDir, 0o700);
   const diskStateFile = path.join(diskDir, DISK_STATE_FILE);
   // (halugraph AI) the folder, the key and the forwarder before the ready line (the caller prints it)
-  ai = await startAi(o, aiKeyText, log);
+  ai = await startAi(o, aiKeyText, log, () => names);
   server.listen(o.port, o.host);
   try {
     await once(server, 'listening');
@@ -1394,7 +1400,7 @@ export async function startSupervisor(o: SupervisorOptions): Promise<RunningSupe
  * an older wsd) → none; the files' folder (`prepareAiDir`), `ai.key`, the forwarder — the first that fails leaves
  * halugraph AI out of this workspace (logged). → the running forwarder and the files' folder, or null.
  */
-async function startAi(o: SupervisorOptions, keyText: string, log: (line: string) => void): Promise<{ dir: string; forwarder: AiForwarder; baseUrl: string } | null> {
+async function startAi(o: SupervisorOptions, keyText: string, log: (line: string) => void, names: () => SiteNames | null): Promise<{ dir: string; forwarder: AiForwarder; baseUrl: string } | null> {
   const a = o.ai;
   if (!a) return null;
   const folder = await fsp.lstat(path.dirname(a.socketPath)).catch(() => null);
@@ -1414,7 +1420,7 @@ async function startAi(o: SupervisorOptions, keyText: string, log: (line: string
   }
   let forwarder: AiForwarder;
   try {
-    forwarder = await startAiForwarder({ host: a.listen.host, port: a.listen.port, socketPath: a.socketPath, log });
+    forwarder = await startAiForwarder({ host: a.listen.host, port: a.listen.port, socketPath: a.socketPath, log, names });
   } catch (err) {
     return unavailable(`the forwarder cannot listen on ${a.listen.host}:${a.listen.port} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`);
   }
