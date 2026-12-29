@@ -60,6 +60,7 @@ import { HttpError, sendJson } from './respond';
 import { receiveSite, type SiteReceiveTiming } from './siteReceive';
 import { cloudSiteOf, currentFeatured, featuredTargetOf, publishInfoOf, publishingOn, siteSlug, userSitesOf, type PublishingConfig } from './siteViews';
 import { failureOf, operationScopeOf, recordBySlug, workspacesExt } from './workspaces';
+import { siteBrand } from '../siteBrand';
 
 const GIB = 1024 ** 3;
 const MIB = 1024 * 1024;
@@ -140,6 +141,8 @@ const isDiskFull = (e: unknown): boolean => {
 
 export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule {
   return (deps) => {
+    const { say } = siteBrand(deps.config);
+    const sitesFull = say(SITES_FULL);
     if (!publishingOn(deps.config)) return [];
     const config: PublishingConfig = deps.config;
     const pub = config.publish;
@@ -213,17 +216,17 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
         const minutes = Math.ceil(wait / 60_000);
         throw new HttpError(409, `your last publish failed — try again in ${minutes} minute${minutes === 1 ? '' : 's'}`, undefined, 'busy');
       }
-      if (state.publishing.count() >= MAX_CONCURRENT_PUBLISHES) throw new HttpError(409, 'halugraph is busy publishing other sites — try again in a minute', undefined, 'busy');
+      if (state.publishing.count() >= MAX_CONCURRENT_PUBLISHES) throw new HttpError(409, say('halugraph is busy publishing other sites — try again in a minute'), undefined, 'busy');
       if (!(await diskGate(store))) {
         auditLater(deps, user, c, { event: 'publish', target, result: 'refused', reason: 'cloud-sites-full' });
-        throw new HttpError(507, SITES_FULL, undefined, 'sites-full');
+        throw new HttpError(507, sitesFull, undefined, 'sites-full');
       }
       const rate = deps.rate.take('publish', String(user.id));
       if (!rate.ok) throw new HttpError(429, 'you published several times in a row — wait a few minutes', undefined, 'cloud-rate-limited', { 'retry-after': String(rate.retryAfterSec) });
       const abort = new AbortController();
       const run = { projectId: project.id, opId: '', abort };
       const slot = state.publishing.acquire(user.id, run);
-      if (!slot.ok) throw new HttpError(409, slot.reason === 'user' ? 'a publish of yours is running' : 'halugraph is busy publishing other sites — try again in a minute', undefined, 'busy');
+      if (!slot.ok) throw new HttpError(409, slot.reason === 'user' ? 'a publish of yours is running' : say('halugraph is busy publishing other sites — try again in a minute'), undefined, 'busy');
       try {
         await auditOrRefuse(deps, c, { event: 'publish', target, reason: 'started' });
       } catch (e) {
@@ -274,7 +277,7 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
           if (abort.signal.aborted) return fail({ code: 'cancelled', message: CANCELLED, result: 'failed', reason: 'cancelled' });
           deps.operations.update(op.id, { progress: 'Finding the build…' });
           if (typeof sup.siteArchive !== 'function') {
-            return fail({ code: 'outdated', message: 'your workspace runs an older halugraph', hint: 'Restart the workspace to publish.', result: 'failed', reason: 'outdated' });
+            return fail({ code: 'outdated', message: say('your workspace runs an older halugraph'), hint: 'Restart the workspace to publish.', result: 'failed', reason: 'outdated' });
           }
           staging = await store.stage(user.id, project.id);
           archiveAt = deps.clock.now();
@@ -370,7 +373,7 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
                     : code === 'publish-blocked'
                       ? { code: 'publish-blocked', message: PUBLISH_PROBLEM_TEXT.blocked, result: 'failed', reason: 'publish-blocked' }
                       : isDiskFull(e)
-                        ? { code: 'sites-full', message: SITES_FULL, result: 'failed', reason: 'sites-full' }
+                        ? { code: 'sites-full', message: sitesFull, result: 'failed', reason: 'sites-full' }
                         : { code: 'failed', message: 'the publish failed', result: 'failed', reason: 'failed' };
             if (f.code === 'failed') deps.log(`gateway: the switch of ${target} failed: ${failureOf(e).message}`);
             auditLater(deps, user, c, { event: 'publish', target, result: 'failed', reason: `${f.reason} after the ok line` });
@@ -397,7 +400,7 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
               const message = compile === 'latest' ? 'the latest build could not be found — compile again' : `build ${compile} is not a successful build of this project`;
               return fail({ code: 'no-such-build', message, result: 'failed', reason: 'no-such-build' });
             }
-            if (e.code === 'outdated') return fail({ code: 'outdated', message: 'your workspace runs an older halugraph', hint: 'Restart the workspace to publish.', result: 'failed', reason: 'outdated' });
+            if (e.code === 'outdated') return fail({ code: 'outdated', message: say('your workspace runs an older halugraph'), hint: 'Restart the workspace to publish.', result: 'failed', reason: 'outdated' });
             if (e.refusal) return fail(refusalFailure(e.refusal));
           }
           // the store's own refusal of a file (its checks repeat the receiver's) and its damaged state
@@ -405,7 +408,7 @@ export function publishRoutesWith(opts: PublishRouteOptions = {}): GatewayModule
           if (stored) return fail(refusalFailure(stored));
           const f = failureOf(e);
           if (f.code === 'sites-unavailable') return fail({ code: 'sites-unavailable', message: 'published sites are unavailable right now — try again later', result: 'failed', reason: 'sites-unavailable' });
-          if (isDiskFull(e)) return fail({ code: 'sites-full', message: SITES_FULL, result: 'failed', reason: 'sites-full' });
+          if (isDiskFull(e)) return fail({ code: 'sites-full', message: sitesFull, result: 'failed', reason: 'sites-full' });
           if (f.code === 'timeout' || f.status === 504) return fail({ code: 'timeout', message: 'the copy was too slow and was stopped', result: 'failed', reason: 'timeout', cooldown: true });
           if (f.status === 404 && f.code === 'not-found') return fail({ code: 'failed', message: `the project ${project.slug} was not found in your workspace`, result: 'failed', reason: 'project-missing' });
           deps.log(`gateway: the publish of ${target} failed: ${f.message.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 300)}`); // eslint-disable-line no-control-regex

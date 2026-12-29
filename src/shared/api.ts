@@ -61,6 +61,7 @@ import type {
   HlgFile,
 } from './types';
 import type { DependencyStatus, DesktopOs } from './desktop';
+import type { OfferedAi } from './offeredAgents';
 
 export interface ApiError {
   error: string;
@@ -635,6 +636,11 @@ export interface AgentsAvailableResponse {
    * own. A local server never sends it. Untrusted on the page: shape-check it (`asAgentFilesInfo`, zipRules.ts).
    */
   agentFiles?: AgentFilesInfo;
+  /**
+   * *(brands, spec §13.18)* Only on a site whose brand lists its AIs: that list. `agents` then has only the programs it needs
+   * (OpenCode for `opencode` or `site`), and `POST /api/agents/launch` refuses the others.
+   */
+  offered?: OfferedAi[];
 }
 /**
  * *(M7, zip; spec §13.15 Agent files)* Agent files (settings, MCP configuration, rules, instructions, the procedures and
@@ -962,6 +968,11 @@ export interface StartOpenAsk {
 
 /** Meta tag the gateway injects into the project page: the browser storage scope "<userId>.<projectId>". */
 export const STORAGE_SCOPE_META = 'halugraph-storage-scope';
+/**
+ * *(brands, spec §13.18)* The gateway's meta on a project page of a brand with an `agents` list: the ids of the offered AIs,
+ * separated by spaces, in the brand's order (empty: none). Absent = no list, everything is offered.
+ */
+export const OFFERED_META = 'halugraph-offered-ais';
 /** WebSocket close codes the gateway uses on proxied sockets. */
 export const WS_CLOSE_SIGNED_OUT = 4401;
 export const WS_CLOSE_ACCESS_REMOVED = 4403;

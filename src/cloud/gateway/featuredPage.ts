@@ -41,7 +41,9 @@ import { artistByline, homepageLabel, normalizeHomepage } from '../../shared/fea
 import type { FeaturedItem, FeaturedView } from '../contracts';
 import { featuredPageCsp, featuredPageHeaders } from './csp';
 import { LANDING_TOKENS, MARK_SVG, type Page } from './pages';
-import { escapeXml, scriptSafeJson, THEME_COLORS } from './site';
+import { escapeXml, scriptSafeJson, themeTags } from './site';
+import type { SiteBrand } from '../siteBrand';
+import { tokensCss } from './brandLook';
 
 /** The page's words (spec §13.16 `FEATURED_PAGE_TEXT`); placeholders are parameters, in the spec's order. */
 export const FEATURED_PAGE_TEXT = {
@@ -71,7 +73,12 @@ export interface FeaturedPageContext {
   domain: string;
   /** `featuredApexOrigin(…)`. */
   apex: string;
+  /** *(brands, spec §13.18)* The site's brand. Absent: halugraph. */
+  brand?: SiteBrand;
 }
+
+const say = (ctx: FeaturedPageContext, text: string) => (ctx.brand ? ctx.brand.say(text) : text);
+const lookOf = (ctx: FeaturedPageContext) => ctx.brand?.brand.look ?? null;
 
 /** `<A>`: the scheme of `public_url`, the publish domain (lower case, no trailing dot) and the preview port rule. */
 export function featuredApexOrigin(publicUrl: string, domain: string, port: number | null): string {
@@ -630,7 +637,7 @@ function heroRules(it: FeaturedItem | undefined): string {
 function featuredShareTags(items: readonly FeaturedItem[], ctx: FeaturedPageContext): string {
   const a = base(ctx.apex);
   const title = FEATURED_PAGE_TEXT.title(ctx.domain);
-  const description = FEATURED_PAGE_TEXT.description;
+  const description = say(ctx, FEATURED_PAGE_TEXT.description);
   const meta = (attr: 'name' | 'property', key: string, content: string, extra = '') => `<meta ${attr}="${key}" content="${h(content)}"${extra}>`;
   const link = (rel: string, href: string, extra = '') => `<link rel="${rel}" href="${h(href)}"${extra}>`;
   const pic = items.find((it) => it.card.image && typeof it.picture === 'string');
@@ -641,9 +648,7 @@ function featuredShareTags(items: readonly FeaturedItem[], ctx: FeaturedPageCont
     meta('name', 'description', description),
     meta('name', 'robots', 'index, follow, max-image-preview:large'),
     link('canonical', `${a}/`),
-    meta('name', 'color-scheme', 'dark light'),
-    meta('name', 'theme-color', THEME_COLORS.dark, ' media="(prefers-color-scheme: dark)"'),
-    meta('name', 'theme-color', THEME_COLORS.light, ' media="(prefers-color-scheme: light)"'),
+    ...themeTags(lookOf(ctx)),
     link('icon', '/favicon.ico', ' sizes="48x48"'),
     link('icon', '/favicon.svg', ' type="image/svg+xml"'),
     link('apple-touch-icon', '/apple-touch-icon.png'),
@@ -674,7 +679,7 @@ function featuredJsonLd(items: readonly FeaturedItem[], ctx: FeaturedPageContext
         '@id': `${a}/#featured`,
         url: `${a}/`,
         name: FEATURED_PAGE_TEXT.title(ctx.domain),
-        description: FEATURED_PAGE_TEXT.description,
+        description: say(ctx, FEATURED_PAGE_TEXT.description),
         inLanguage: 'en',
         mainEntity: {
           '@type': 'ItemList',
@@ -721,6 +726,9 @@ export function featuredPage(view: Pick<FeaturedView, 'items'>, ctx: FeaturedPag
     ? `<div id="works" class="works" tabindex="-1">${two.length ? `<div class="g2">\n${two.map(card).join('\n')}\n</div>` : ''}${three.length ? `<div class="g3">\n${three.map(card).join('\n')}\n</div>` : ''}</div>\n`
     : '';
   const lead = FEATURED_PAGE_TEXT.make('');
+  // the brand's words first: the domain is not one of them
+  const footer = say(ctx, FEATURED_PAGE_TEXT.footer('\n')).replace('\n', () => ctx.domain);
+  const look = lookOf(ctx);
   const body = `<!doctype html>
 <html lang="en">
 <head>
@@ -729,14 +737,14 @@ export function featuredPage(view: Pick<FeaturedView, 'items'>, ctx: FeaturedPag
 <title>${h(FEATURED_PAGE_TEXT.title(ctx.domain))}</title>
 ${featuredShareTags(items, ctx)}
 <script type="application/ld+json">${featuredJsonLd(items, ctx)}</script>
-<style>${FEATURED_STYLE}${heroRules(hero)}</style>
+<style>${look === null ? FEATURED_STYLE : FEATURED_STYLE.replace(LANDING_TOKENS, () => tokensCss(look))}${heroRules(hero)}</style>
 </head>
 <body>
-${several ? `<a class="skip" href="#works">${h(FEATURED_PAGE_TEXT.skip)}</a>\n` : ''}<header class="bar">${MARK_SVG}<h1>${h(FEATURED_PAGE_TEXT.heading)}</h1><p class="tagline">${h(FEATURED_PAGE_TEXT.tagline)}</p><a class="make" href="${h(`${p}/`)}"><span class="make-lead">${h(lead)}</span>${h(publicHost)}</a></header>
+${several ? `<a class="skip" href="#works">${h(FEATURED_PAGE_TEXT.skip)}</a>\n` : ''}<header class="bar">${look === null ? MARK_SVG : '<img src="/favicon.svg" width="24" height="24" alt="">'}<h1>${h(FEATURED_PAGE_TEXT.heading)}</h1><p class="tagline">${h(say(ctx, FEATURED_PAGE_TEXT.tagline))}</p><a class="make" href="${h(`${p}/`)}"><span class="make-lead">${h(lead)}</span>${h(publicHost)}</a></header>
 <main id="featured" data-starting="${h(FEATURED_PAGE_TEXT.starting)}">
 ${hero ? `${itemHtml(hero, ctx, { hero: true, more: several })}\n` : ''}${works}<p id="status" class="sr" role="status" aria-live="polite"></p>
 </main>
-<footer class="foot"><p>${h(FEATURED_PAGE_TEXT.footer(ctx.domain))} <a href="${h(`${p}/`)}">${h(publicHost)}</a></p></footer>
+<footer class="foot"><p>${h(footer)} <a href="${h(`${p}/`)}">${h(publicHost)}</a></p></footer>
 <script>${FEATURED_SCRIPT}</script>
 </body>
 </html>

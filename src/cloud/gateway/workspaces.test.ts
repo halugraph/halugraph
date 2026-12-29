@@ -1,3 +1,5 @@
+import type { Brand } from '../../shared/brand';
+import { HALUGRAPH } from '../../shared/brands/halugraph';
 import { WorkspaceUnavailable, type ProjectRecord, type UserProfile, type WorkspaceEndpoint } from '../contracts';
 import {
   FakeHttpFailure,
@@ -152,6 +154,14 @@ describe('(halugraph AI, spec §13.17 Start options) the start options carry ai:
     const ai = { model: 'gemini-3.8-flash', thinking: 'medium' as const, contextTokens: 1_048_576, maxOutputTokens: 32_000, price: { input: 0.75, output: 3.75, cachedInput: 0.075 } };
     expect(startOptionsFor(config, user, project, '0.7.1', { ...(limits as object), maxAttachmentBytes: 50 * 1024 * 1024 } as never, false, ai).ai).toEqual(ai);
     expect(startOptionsFor(config, user, project, '0.7.1', { ...(limits as object), maxAttachmentBytes: 50 * 1024 * 1024 } as never)).not.toHaveProperty('ai');
+    // (brands, spec §13.18) the offered AIs, only with a list: the site's own only where the site pays
+    const agents = (over: Partial<typeof config>) => startOptionsFor({ ...config, ...over }, user, project, '0.7.1', { ...(limits as object), maxAttachmentBytes: 50 * 1024 * 1024 } as never).agents;
+    const brand = { ...HALUGRAPH, agents: ['codex', 'site'] } as Brand;
+    expect(agents({})).toBeUndefined();
+    expect(agents({ brand: HALUGRAPH })).toBeUndefined();
+    expect(agents({ brand })).toEqual(['codex', 'site']);
+    expect(agents({ brand, ai: null })).toEqual(['codex']);
+    expect(agents({ brand: { ...brand, agents: ['site'] }, ai: null })).toEqual([]);
   });
 
   it.skipIf(skipWin)("the manager's project starts carry ai whenever cloud.yaml has ai: — with today's price on its clock — for every user alike", async () => {

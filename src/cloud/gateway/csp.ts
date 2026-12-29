@@ -128,11 +128,11 @@ export function plainPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<strin
 
 /**
  * *(spec §13.14)* The landing page's headers: `plainPageHeaders` with `PUBLIC_PAGE_CSP` and without `x-robots-tag`
- * (the one indexable page). §13.13's published-site pages never build on `plainPageHeaders` (they would inherit the
+ * (the one indexable page). *(brands)* `font`: the page loads its brand's font from the site. §13.13's published-site pages never build on `plainPageHeaders` (they would inherit the
  * noindex).
  */
-export function publicPageHeaders(o: Pick<CspOrigins, 'publicUrl'>): Record<string, string> {
-  const headers: Record<string, string> = { ...plainPageHeaders(o), 'content-security-policy': PUBLIC_PAGE_CSP };
+export function publicPageHeaders(o: Pick<CspOrigins, 'publicUrl'>, more: { font?: boolean } = {}): Record<string, string> {
+  const headers: Record<string, string> = { ...plainPageHeaders(o), 'content-security-policy': more.font ? `${PUBLIC_PAGE_CSP}; font-src 'self'` : PUBLIC_PAGE_CSP };
   delete headers['x-robots-tag'];
   return headers;
 }

@@ -14,6 +14,8 @@
  *   remembers `own`); the notice then says "Compile again once your own AI is connected" until hidden. Either of them
  *   in the panel takes the toast away too (its bell entry keeps no actions: they would act on a closed terminal).
  *
+ * *(brands, spec §13.18)* **Use your own AI** is only there when the site's list of AIs has `opencode`.
+ *
  * Hosted pages only: a local page has no `me`, and no terminal runs with halugraph AI there.
  */
 import { useEffect } from 'react';
@@ -23,6 +25,7 @@ import TerminalOutlined from '@mui/icons-material/TerminalOutlined';
 import { alpha } from '@mui/material/styles';
 import { create } from 'zustand';
 import type { CloudAiInfo } from '../../shared/cloudApi';
+import type { AgentOffer } from '../../shared/offeredAgents';
 import { useCloudMe } from '../cloud/usage';
 import { runCommand } from '../commands/registry';
 import { activeCompiles } from '../state/selectors';
@@ -30,7 +33,7 @@ import { useStore } from '../state/store';
 import { notify, updateToast, useUi, type ToastAction } from '../state/ui';
 import { closeTerminal } from '../terminal/terminals';
 import { AI_STOPPED_TITLE, AI_SWITCHED_TEXT, aiStoppedOf, saveAiChoice, type AiStopped, type AiStoppedDismissed } from './model';
-import { openAgentTerminal, startAgent } from './state';
+import { offerNow, openAgentTerminal, startAgent, useOffer } from './state';
 
 interface AiStoppedState {
   dismissed: AiStoppedDismissed;
@@ -49,6 +52,8 @@ export function resetAiStoppedForTests(): void {
 const OPEN_TERMINAL = 'Open terminal';
 const CANCEL_COMPILE = 'Cancel compile';
 const USE_OWN_AI = 'Use your own AI';
+/** *(brands)* **Use your own AI** starts OpenCode with the user's own model: only where the site offers that. */
+const ownListed = (shown: AgentOffer) => shown === null || shown.includes('opencode');
 
 /** The notice to show now (null: none), from the gateway's `me.ai`, the server's terminals and what was dismissed. */
 export function useAiStoppedNotice(): AiStopped | null {
@@ -102,7 +107,7 @@ function toastActions(stopped: AiStopped): ToastAction[] {
   return [
     { label: OPEN_TERMINAL, run: () => openAgentTerminal(stopped.terminalId) },
     ...(compiling ? [{ label: CANCEL_COMPILE, run: cancelCompile }] : []),
-    { label: USE_OWN_AI, run: () => void switchToOwnAi(stopped) },
+    ...(ownListed(offerNow().shown) ? [{ label: USE_OWN_AI, run: () => void switchToOwnAi(stopped) }] : []),
   ];
 }
 
@@ -132,6 +137,7 @@ export function AiStoppedNotice() {
   const switched = useAiStopped((s) => s.switched);
   const ai = useCloudMe((s) => s.me?.ai);
   const compiling = useStore((s) => activeCompiles(s.server ?? null).length > 0);
+  const own = ownListed(useOffer().shown);
   const shown = stopped ?? switched;
   if (!shown) return null;
   const after = !stopped && switched !== null;
@@ -174,7 +180,7 @@ export function AiStoppedNotice() {
               {CANCEL_COMPILE}
             </Button>
           )}
-          {!after && (
+          {!after && own && (
             <Button size="small" variant="contained" onClick={() => void switchToOwnAi(shown)}>
               {USE_OWN_AI}
             </Button>

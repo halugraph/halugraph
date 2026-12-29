@@ -142,6 +142,17 @@ describe('the project-server spec (spec §13.1)', () => {
     expect(parseProjectServerSpec(spec({ hosted: { ...base.hosted, push: 'x' } }))).toMatch(/hosted\.push/);
     expect(parseProjectServerSpec(spec({ push: 'gateway', hosted: { ...base.hosted, push: 'workspace' } }))).toMatch(/push/);
   });
+  it('(brands, spec §13.18) hands the offered AIs to startServer as hosted.agents; absent stays absent', () => {
+    for (const agents of [['site', 'codex'], []]) {
+      const parsed = parseProjectServerSpec(spec({ agents }));
+      if (typeof parsed === 'string') throw new Error(parsed);
+      expect(hostedStartOptions(parsed, () => undefined).hosted!.agents).toEqual(agents);
+    }
+    const plain = parseProjectServerSpec(spec());
+    if (typeof plain === 'string') throw new Error(plain);
+    expect('agents' in plain || 'agents' in hostedStartOptions(plain, () => undefined).hosted!).toBe(false);
+    expect(parseProjectServerSpec(spec({ agents: 'site' }))).toMatch(/agents/);
+  });
   it('(halugraph AI, spec §13.17 Start options) takes the workspace\'s OpenCode files and hands them to startServer as hosted.ai', () => {
     const ai = { model: 'gemini-3.8-flash', opencodeConfig: '/tmp/halugraph-ai/opencode.json', launcher: '/tmp/halugraph-ai/opencode' };
     const parsed = parseProjectServerSpec(spec({ ai: { ...ai, extra: 'dropped' } }));

@@ -41,6 +41,7 @@ import type { AdminAiOverview, AdminAiRow, AuditEntry, CloudAiInfo } from '../..
 import { AI_OFF_TEXT, nextUtcMidnight, priceFor, utcDay } from '../../shared/halugraphAi';
 import { aiBudgetFor } from '../aiAccess';
 import { aiKeyOf } from '../aiKey';
+import { siteAi } from '../brandAgents';
 import {
   AI_CONTROL_MAX_ANSWER_BYTES,
   AI_MAX_EVENTS,
@@ -183,7 +184,7 @@ function short(s: string): string {
 
 export function createAiClient(o: AiClientOptions): AiClient {
   const { config, users, acl, workspaces, audit, clock, log } = o;
-  const ai = config.ai ?? null;
+  const ai = siteAi(config);
   const t: AiClientTiming = { ...AI_CLIENT_TIMING, ...o.timing };
   let closed = false;
 

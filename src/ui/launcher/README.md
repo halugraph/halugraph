@@ -172,3 +172,12 @@ outdated Codex, none installed, `--no-terminal`.
 pointing at the notification: `launchAgentTerminal(agent, nextTo?, opts?: { onError?(e: unknown): void })`
 (createSession calls it next to `reportError`), and `api.agentsAvailable({ refresh })` (then the
 `withRefresh` fetch wrapper in `state.ts` goes).
+
+## A site that lists its AIs *(brands, spec §13.18)*
+
+A brand can say which AIs its site offers. The list comes twice: in a meta of the project page (`pageOffer`) and in the project server's `offered`;
+`joinOffers` keeps what is in both. `useOffer()` / `offerNow()` give `offer`, `shown` (the part of it for this account), `restart` (what the page lists beyond an older project server's list, as a line) and `nothing` (why there is nothing
+to start); `null` means "no list", and then every
+function here takes its older path. The options (`useOfferedChoices`), the selected one (`listedChoice`), the models of OpenCode (`listedAiChoices`) and the
+one-click starts (`listedQuickChoice`) ask it. A new button that starts an agent must ask it too: the server refuses with a 409 otherwise.
+`offer.test.tsx` has the cases.

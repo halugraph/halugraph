@@ -16,7 +16,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { utcDay } from '../../shared/halugraphAi';
 import { aiKeyOf } from '../aiKey';
+import { brandedConfig } from '../brandPack';
 import { FAKE_GEMINI_KEY, startFakeGemini, type FakeGemini } from '../testing/fakeGemini';
+import { packCopy } from '../testing/samplePack';
 import { encodeControlAnswer, encodeControlRefusal } from './protocol';
 import { AI_DRAIN_MS, runAiBroker, type AiBrokerFactoryOptions, type RunAiBrokerIo } from './server';
 import { GOOGLE_GEMINI_ORIGIN } from './upstream';
@@ -183,6 +185,31 @@ describe.skipIf(linuxOnly)('halugraph-cloud ai-broker (spec §13.17 The broker) 
     logs = [];
     expect(await runAiBroker([], io({ env: { STATE_DIRECTORY: state } }))).toBe(1);
     expect(logs.join('\n')).toMatch(/CREDENTIALS_DIRECTORY|--config/);
+  });
+
+  it('(brands, spec §13.18) the pack cloud.yaml names is read as the gateway reads it: its brand goes to the broker; one that cannot be used → exit 1', async () => {
+    const pack = await packCopy((y) => `${y}\nagents: [claude]\n`);
+    const empty = await packCopy((y) => `${y}\nagents: []\n`);
+    try {
+      // a docker backend takes only root's packs (as the gateway): this test's user is not root
+      await fsp.writeFile(path.join(creds, 'cloud.yaml'), yaml(`brand: ${JSON.stringify(pack.dir)}`));
+      expect(await runAiBroker([], io())).toBe(1);
+      expect(logs.join('\n')).toMatch(/the brand .* cannot be used/);
+      expect(given).toEqual([]);
+      const readPack: RunAiBrokerIo['brandedConfig'] = (c) => brandedConfig({ ...c, backend: 'process' }).then((r) => ({ ...r, config: { ...r.config, backend: c.backend } }));
+      const run = runAiBroker([], io({ brandedConfig: readPack }));
+      await eventually(() => given.length === 1);
+      expect(given[0].config.brand?.agents).toEqual(['claude']);
+      stop();
+      expect(await run).toBe(0);
+      await fsp.writeFile(path.join(creds, 'cloud.yaml'), yaml(`brand: ${JSON.stringify(empty.dir)}`));
+      logs = [];
+      expect(await runAiBroker([], io({ brandedConfig: readPack }))).toBe(1);
+      expect(logs.join('\n')).toMatch(/"agents" is empty/);
+    } finally {
+      await pack.close();
+      await empty.close();
+    }
   });
 
   it('the key: read from the credential and trimmed; never in any log line', async () => {

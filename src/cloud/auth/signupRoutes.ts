@@ -36,6 +36,7 @@ import { signedInLocation } from './loginRecords';
 import { PASSWORD_MAX_BYTES } from './passwords';
 import { refundLevels } from './rateLimit';
 import { commitSignup, createAccountsReader, findKey, hashCdKey, keyName, keyState, SignupStoreError, viewOf, type SignupData } from './signupStore';
+import { siteBrand } from '../siteBrand';
 
 /** The longest login the route reads (as the sign-in's). */
 const LOGIN_MAX_CHARS = 100;
@@ -99,6 +100,7 @@ export function signupRoutes(ctx: AuthContext): GatewayRoute[] {
   const signup = config.signup;
   if (!signup) return [];
   const host = new URL(config.publicUrl).host;
+  const { brand, say } = siteBrand(config);
   const accounts = createAccountsReader(config.dataDir);
   const wantBytes = effectiveLimits(config, signup.limits).quotaBytes;
 
@@ -199,7 +201,7 @@ export function signupRoutes(ctx: AuthContext): GatewayRoute[] {
       refundLevels(deps.rate, 'login', c.clientIp, 'all');
 
       // 5. what was chosen
-      const problem = signupLoginProblem(login, { reservedLogins: signup.reservedLogins });
+      const problem = signupLoginProblem(login, { reservedLogins: signup.reservedLogins, reserved: brand.reserved });
       if (problem) return refuse(c, problem.code, name, problem.code === 'cloud-login-form' ? {} : { login });
       const weak = signupPasswordProblem(password, login);
       if (weak !== null) return refuse(c, 'cloud-password-weak', name, { login, error: weak });
@@ -252,7 +254,7 @@ export function signupRoutes(ctx: AuthContext): GatewayRoute[] {
           return refuse(c, e.code, `${name}: ${e.message}`, { login });
         }
         if (e instanceof AuditFailed)
-          return sendError(c.res, 503, PAUSED, 'halugraph cannot write its audit log right now.', undefined, ctx.noStore);
+          return sendError(c.res, 503, PAUSED, say('halugraph cannot write its audit log right now.'), undefined, ctx.noStore);
         if (e instanceof SignupStoreError && e.code === 'busy') return refuse(c, 'busy', `${name}: the accounts file is locked`, { login, retryAfterSec: BUSY_RETRY_SEC });
         // the accounts file could not be written: nothing changed, the key is unused
         deps.log(`auth: the sign-up of ${login} failed: ${(e as Error).message}`);

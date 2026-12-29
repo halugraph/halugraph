@@ -29,6 +29,10 @@
  * user index says "Published projects by <shown name>" with the artist's homepage under it. Headings and footers are
  * put in place, never by a string replacement (a `$` sequence in a name stays as it is). `MARK_SVG` and
  * `LANDING_TOKENS` are the Featured page's too.
+ *
+ * *(brands, spec §13.18)* With `PageContext.brand` every page speaks in that brand's name (`say`) and, when the brand has a look
+ * of its own, wears its colours (`brandLook.ts`); its landing page is `brandLanding.ts`. Without one not a byte differs
+ * (`brandBaseline.test.ts`).
  */
 import type { ServerResponse } from 'node:http';
 import { escapeHtml } from '../../server/html';
@@ -36,6 +40,9 @@ import { DESKTOP_DEPENDENCIES, dependencyLabel, DOWNLOAD_PAGE_PATH, DOWNLOADS_TE
 import { SIGNUP_LINK } from '../../shared/cloudApi';
 import { homepageLabel, normalizeHomepage } from '../../shared/featured';
 import type { WorkspaceUnavailable } from '../contracts';
+import type { SiteBrand } from '../siteBrand';
+import { brandedFooter, brandedLandingPage, brandedStyle, brandedTop } from './brandLanding';
+import { colorScheme, tokensCss, type BrandAssets } from './brandLook';
 import { CLEAR_SITE_DATA, handoffPageHeaders, plainPageHeaders, previewPageHeaders, PUBLIC_PAGE_CSP, publicPageHeaders, sitePageHeaders } from './csp';
 import { jsonLd, LANDING_TEXT, landingHowText, OG_IMAGE_ALT, OG_SIZES, shareTags, SITE_TITLE } from './site';
 
@@ -59,25 +66,35 @@ export interface PageContext {
    * Featured page there (`frame-ancestors <A>`). Absent: never framed.
    */
   apex?: string;
+  /** *(brands, spec §13.18)* The site's brand: its words, and with a look of its own its colours. Absent: halugraph. */
+  brand?: SiteBrand;
 }
+
+/** One of our own sentences in the words of the site (`sayAs`). */
+const say = (ctx: PageContext, text: string): string => (ctx.brand ? ctx.brand.say(text) : text);
+/** Whether the page has a brand pack's look (halugraph's own is the code's). */
+const branded = <C extends PageContext>(ctx: C): ctx is C & { brand: SiteBrand } => (ctx.brand?.brand.look ?? null) !== null;
+
+/** The plain pages' colours, dark and light (by `prefers-color-scheme`). */
+const PLAIN_TOKENS = `  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #ddd; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; } }`;
 
 /**
  * A plain page. `heading`: the h1's HTML when it differs from the escaped title; `footer`: HTML after `</main>`. Both are
  * put in place, never by a string replacement (a `$` sequence in a text must stay as it is).
  */
-function template(title: string, body: string, refreshSec?: number, o: { indexable?: boolean; heading?: string; footer?: string } = {}): string {
+function template(ctx: PageContext, title: string, body: string, refreshSec?: number, o: { indexable?: boolean; heading?: string; footer?: string } = {}): string {
   const refresh = refreshSec === undefined ? '' : `<meta http-equiv="refresh" content="${Math.max(1, Math.round(refreshSec))}">`;
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${refresh}
 ${o.indexable ? '' : '<meta name="robots" content="noindex">\n'}<title>${escapeHtml(title)}</title>
 <style>
-  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #ddd; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; }
-  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; } }
+${branded(ctx) ? tokensCss(ctx.brand.brand.look!) : PLAIN_TOKENS}
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
   main { max-width: 34rem; width: 100%; box-sizing: border-box; padding: 2rem 1rem; overflow-wrap: anywhere; }
   h1 { font-size: 1.3rem; margin: 0 0 .5rem; color: var(--strong); }
   a { color: var(--link); }
-  a.button { display: inline-block; margin: .75rem 0; padding: .5rem 1rem; border-radius: 6px; background: var(--btn); color: var(--btnfg); text-decoration: none; font-weight: 600; }
+  a.button { display: inline-block; margin: .75rem 0; padding: .5rem 1rem; border-radius: ${ctx.brand?.brand.look?.shape.button ?? 6}px; background: var(--btn); color: var(--btnfg); text-decoration: none; font-weight: 600; }
   .muted { color: var(--muted); font-size: .9rem; }
   ul { padding-left: 1.2rem; }
   footer { position: fixed; bottom: .75rem; left: 0; right: 0; text-align: center; font-size: .8rem; }
@@ -91,7 +108,7 @@ function page(ctx: PageContext, status: number, title: string, body: string, ext
   return {
     status,
     headers: { ...plainPageHeaders(ctx), 'content-type': 'text/html; charset=utf-8', ...(extra.headers ?? {}) },
-    body: template(title, body, extra.refreshSec),
+    body: template(ctx, title, body, extra.refreshSec),
   };
 }
 
@@ -117,6 +134,8 @@ export interface LandingContext extends PageContext {
   downloads?: DownloadsView | null;
   /** *(spec §13.3 Sign-up with a CD-Key)* The sign-up is open: a link to it under the sign-in button, instead of "For invited users only.". */
   signupOpen?: boolean;
+  /** *(brands)* Where the site serves the pack's font and logo, and its style sheet. */
+  brandAssets?: BrandAssets;
 }
 
 /** *(installers)* What the pages show of the release's downloads (`downloads.ts` `downloadsView`). */
@@ -141,13 +160,8 @@ export const MARK_SVG =
 export const LANDING_TOKENS = `  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #d4d4d4; --strong: #fff; --muted: #999; --link: #4daafc; --btn: #3794ff; --btnfg: #fff; --line: #3c3c3c; --accent: #8a7cf0; --card: #252526; --code: #181818; }
   @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --muted: #666; --link: #0066b8; --btn: #0066b8; --line: #dcdcdc; --accent: #6b5bd6; --card: #fff; --code: #f0f0f0; } }`;
 
-/**
- * The landing page's style: the plain pages' tokens, colours by `prefers-color-scheme` (right from the first frame),
- * no web font; the picture's box is reserved (attributes, `aspect-ratio`, the editor's background), so nothing moves
- * when it loads. Two columns for How it works / Your own workspace, one below 40rem.
- */
-const LANDING_STYLE = `
-${LANDING_TOKENS}
+/** The landing page's rules after its colours; *(brands)* also the page of a brand, with that brand's colours. */
+export const LANDING_RULES = `
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); overflow-wrap: break-word; }
@@ -196,11 +210,25 @@ ${LANDING_TOKENS}
   }
 `;
 
+/**
+ * The landing page's style: the plain pages' tokens, colours by `prefers-color-scheme` (right from the first frame),
+ * no web font; the picture's box is reserved (attributes, `aspect-ratio`, the editor's background), so nothing moves
+ * when it loads. Two columns for How it works / Your own workspace, one below 40rem.
+ */
+const LANDING_STYLE = `
+${LANDING_TOKENS}${LANDING_RULES}`;
+
 /** *(sign-up)* Added to the style only with the link: a line of its own under the button, tall enough for a thumb. */
 const SIGNUP_LINK_STYLE = `
   .cta .signup { flex-basis: 100%; }
   .cta .signup a { display: inline-block; padding: .6rem .25rem; font-weight: 600; }
 `;
+
+/** The editor's picture on the landing page, with the big one for dense screens. */
+export function screenshot(og: { url: string; url2x?: string }, alt: string): string {
+  const srcset = og.url2x ? ` srcset="${escapeHtml(og.url)} ${OG_SIZES.x1[0]}w, ${escapeHtml(og.url2x)} ${OG_SIZES.x2[0]}w" sizes="(min-width: 70rem) 68rem, calc(100vw - 2rem)"` : '';
+  return `<img class="shot" src="${escapeHtml(og.url)}"${srcset} width="${OG_SIZES.x1[0]}" height="${OG_SIZES.x1[1]}" alt="${escapeHtml(alt)}" fetchpriority="high">\n`;
+}
 
 /**
  * `/` for every visitor, signed in or not (spec §13.14 The landing page; the same bytes for all — it never depends on
@@ -210,14 +238,10 @@ const SIGNUP_LINK_STYLE = `
  * share tags of site.ts. The h1 is the only heading that names halugraph (the e2e tests find the page by it).
  */
 export function landingPage(ctx: LandingContext): Page {
+  if (branded(ctx)) return brandedLandingPage(ctx);
   const t = LANDING_TEXT[ctx.auth === 'password' ? 'password' : 'github'];
-  const og = ctx.og;
-  const ogImageUrl = og === null ? null : og.url;
-  const srcset = og?.url2x ? ` srcset="${escapeHtml(og.url)} ${OG_SIZES.x1[0]}w, ${escapeHtml(og.url2x)} ${OG_SIZES.x2[0]}w" sizes="(min-width: 70rem) 68rem, calc(100vw - 2rem)"` : '';
-  const img =
-    og === null
-      ? ''
-      : `<img class="shot" src="${escapeHtml(og.url)}"${srcset} width="${OG_SIZES.x1[0]}" height="${OG_SIZES.x1[1]}" alt="${escapeHtml(OG_IMAGE_ALT)}" fetchpriority="high">\n`;
+  const ogImageUrl = ctx.og === null ? null : ctx.og.url;
+  const img = ctx.og === null ? '' : screenshot(ctx.og, OG_IMAGE_ALT);
   const signup = ctx.auth === 'password' && ctx.signupOpen === true;
   const note = signup
     ? `<span class="signup">${escapeHtml(SIGNUP_LINK.question)} <a href="${SIGNUP_LINK.path}" rel="nofollow">${escapeHtml(SIGNUP_LINK.link)}</a></span>`
@@ -265,7 +289,7 @@ function needsHtml(): string {
  * `<h2 id="dl">` without "halugraph", the link to `/_/download`); without it `/_/download`'s own (no h2, no link to
  * itself). The three platforms always in the order Windows, macOS, Linux, none highlighted.
  */
-function downloadsSection(d: DownloadsView, o: { heading: boolean }): string {
+export function downloadsSection(d: DownloadsView, o: { heading: boolean }): string {
   // the line may break only between oneLinerPieces (after the scheme, before the script's name): never inside install.sh
   const cmd = `<code class="cmd">${oneLinerPieces(d.installSh).map(escapeHtml).join('<wbr>')}</code>`;
   const tag = d.macosPreview ? ` <span class="tag">${escapeHtml(DOWNLOADS_TEXT.macosPreview)}</span>` : '';
@@ -340,13 +364,13 @@ export function downloadsPage(ctx: LandingContext & { downloads: DownloadsView }
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${escapeHtml(title)}</title>
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="${branded(ctx) ? colorScheme(ctx.brand.brand.look!) : 'dark light'}">
 <link rel="icon" href="/favicon.ico" sizes="48x48">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<style>${LANDING_STYLE}${DOWNLOAD_PAGE_STYLE}</style>
+<style>${branded(ctx) ? brandedStyle(ctx, DOWNLOAD_PAGE_STYLE) : `${LANDING_STYLE}${DOWNLOAD_PAGE_STYLE}`}</style>
 </head>
 <body>
-<header class="top"><a class="brand" href="/">${MARK_SVG}<span>halugraph</span></a></header>
+${branded(ctx) ? brandedTop(ctx) : `<header class="top"><a class="brand" href="/">${MARK_SVG}<span>halugraph</span></a></header>`}
 <main class="page">
 <h1>${escapeHtml(title)}</h1>
 ${downloadsSection(d, { heading: false })}
@@ -371,7 +395,7 @@ ${files.join('\n')}
 <section><h2>${escapeHtml(DOWNLOADS_TEXT.checksHeading)}</h2>
 <p>${escapeHtml(DOWNLOADS_TEXT.checksText)}</p></section>
 </main>
-<footer><p class="muted">${escapeHtml(t.notice)}</p><p class="muted">halugraph ${escapeHtml(ctx.version)}</p></footer>
+${branded(ctx) ? brandedFooter(ctx) : `<footer><p class="muted">${escapeHtml(t.notice)}</p><p class="muted">halugraph ${escapeHtml(ctx.version)}</p></footer>`}
 </body>
 </html>
 `;
@@ -392,12 +416,12 @@ export function workspaceUnavailablePage(ctx: PageContext, err: WorkspaceUnavail
       return startingPage(ctx);
     case 'busy': {
       const retry = err.retryAfterSec ?? 15;
-      return page(ctx, 503, 'halugraph is busy', `${message}<p>The page tries again every ${retry} seconds.</p>`, { refreshSec: retry, headers: { 'retry-after': String(retry) } });
+      return page(ctx, 503, say(ctx, 'halugraph is busy'), `${message}<p>The page tries again every ${retry} seconds.</p>`, { refreshSec: retry, headers: { 'retry-after': String(retry) } });
     }
     case 'full':
       return page(ctx, 507, 'Your workspace is full', `${message}${dash}`);
     case 'store-full':
-      return page(ctx, 507, 'halugraph is full', `${message}<p>The administrator has been told.</p>`);
+      return page(ctx, 507, say(ctx, 'halugraph is full'), `${message}<p>The administrator has been told.</p>`);
     case 'volume-check-failed':
       return page(ctx, 503, 'Your workspace needs a check by the administrator', `${message}<p>Your data is kept; the administrator has been told.</p>`);
     case 'too-many-projects':
@@ -425,7 +449,7 @@ export function tooManyProjectsPage(ctx: PageContext, running: readonly string[]
 
 /** The same 404 page for every path (names do not leak, spec §13.2). */
 export function notFoundPage(ctx: PageContext): Page {
-  return page(ctx, 404, 'Not found', '<p>There is nothing here.</p><p><a href="/">halugraph</a></p>');
+  return page(ctx, 404, 'Not found', `<p>There is nothing here.</p><p><a href="/">${escapeHtml(say(ctx, 'halugraph'))}</a></p>`);
 }
 
 /**
@@ -453,7 +477,7 @@ export function previewNotFoundPage(ctx: PageContext): Page {
 
 /** Spec §13.7: a preview never starts anything. */
 export function asleepPage(ctx: PageContext): Page {
-  return page(ctx, 503, PREVIEW_PAGE_TEXT.asleep, '<p>Open the project in halugraph to wake it.</p>', { headers: { 'retry-after': '60' } });
+  return page(ctx, 503, PREVIEW_PAGE_TEXT.asleep, `<p>${escapeHtml(say(ctx, 'Open the project in halugraph to wake it.'))}</p>`, { headers: { 'retry-after': '60' } });
 }
 
 export function errorPage(ctx: PageContext, status: number, title: string, message: string, headers: Record<string, string> = {}): Page {
@@ -463,7 +487,7 @@ export function errorPage(ctx: PageContext, status: number, title: string, messa
 /** The ACL no longer lets this account in (an invalid ACL never reaches here: existing sessions keep the last valid one). */
 export function accessRemovedPage(ctx: PageContext): Page {
   const who = ctx.auth === 'password' ? 'This account' : 'This GitHub account';
-  return page(ctx, 403, 'Your access was removed', `<p>${who} is no longer invited to this halugraph. Ask the administrator.</p>`);
+  return page(ctx, 403, 'Your access was removed', `<p>${who} ${escapeHtml(say(ctx, 'is no longer invited to this halugraph.'))} Ask the administrator.</p>`);
 }
 
 /** A page as a preview host answers it (spec §13.7): framed by the public origin only, the preview response policy. */
@@ -488,10 +512,10 @@ export function previewSignInPage(ctx: PageContext, link: string): Page {
     page(
       ctx,
       401,
-      PREVIEW_PAGE_TEXT.signInTitle,
-      `<p>This preview opens only in a browser where its owner is signed in to halugraph.</p>
+      say(ctx, PREVIEW_PAGE_TEXT.signInTitle),
+      `<p>${escapeHtml(say(ctx, 'This preview opens only in a browser where its owner is signed in to halugraph.'))}</p>
 <p><a class="button" href="${escapeHtml(link)}">${escapeHtml(PREVIEW_PAGE_TEXT.signInLink)}</a></p>
-<p class="muted">${escapeHtml(PREVIEW_PAGE_TEXT.agentLocal)} (<code>hosted.localPreviewBaseUrl</code>). ${escapeHtml(PREVIEW_PAGE_TEXT.agentRestart)}.</p>`,
+<p class="muted">${escapeHtml(say(ctx, PREVIEW_PAGE_TEXT.agentLocal))} (<code>hosted.localPreviewBaseUrl</code>). ${escapeHtml(say(ctx, PREVIEW_PAGE_TEXT.agentRestart))}.</p>`,
     ),
   );
 }
@@ -505,7 +529,7 @@ export function previewDeniedPage(ctx: PageContext, r: string): Page {
       ctx,
       403,
       PREVIEW_PAGE_TEXT.deniedTitle,
-      `<p>halugraph could not open this preview here — this browser did not keep its sign-in for it (in a frame, some browsers keep no cookies of another site).</p>
+      `<p>${escapeHtml(say(ctx, 'halugraph could not open this preview here — this browser did not keep its sign-in for it (in a frame, some browsers keep no cookies of another site).'))}</p>
 <p><a class="button" href="${href}">${escapeHtml(PREVIEW_PAGE_TEXT.tryAgain)}</a></p>
 <p><a href="${href}" target="_blank" rel="noopener">${escapeHtml(PREVIEW_PAGE_TEXT.newTab)}</a></p>`,
     ),
@@ -549,11 +573,11 @@ export const SITE_PAGE_TEXT = {
  * link to `public_url`. `heading`: the h1's HTML (built by the caller, escaped).
  */
 function sitePage(ctx: PageContext, status: number, title: string, body: string, o: { headers?: Record<string, string>; heading?: string; cache?: 'no-store' | 'no-cache'; indexable?: boolean } = {}): Page {
-  const footer = `<footer><a href="${escapeHtml(`${ctx.publicUrl.replace(/\/+$/, '')}/`)}">${escapeHtml(SITE_PAGE_TEXT.footer)}</a></footer>`;
+  const footer = `<footer><a href="${escapeHtml(`${ctx.publicUrl.replace(/\/+$/, '')}/`)}">${escapeHtml(say(ctx, SITE_PAGE_TEXT.footer))}</a></footer>`;
   return {
     status,
     headers: { ...sitePageHeaders(ctx.publicUrl, { cache: o.cache, frameAncestors: ctx.apex }), 'content-type': 'text/html; charset=utf-8', ...(o.headers ?? {}) },
-    body: template(title, body, undefined, { indexable: o.indexable, heading: o.heading, footer }),
+    body: template(ctx, title, body, undefined, { indexable: o.indexable, heading: o.heading, footer }),
   };
 }
 

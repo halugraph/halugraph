@@ -16,6 +16,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { HALUGRAPH } from '../../shared/brands/halugraph';
+import type { AgentOffer } from '../../shared/offeredAgents';
 import { makeRng } from '../../shared/testHelpers';
 import {
   AI_BUDGET_TOTAL_TEXT,
@@ -157,6 +159,8 @@ interface WorldOptions {
   /** The clock (when a test made one for its limiter). */
   clockOf: ManualClock;
   ai: Partial<AiConfig> | null;
+  /** *(brands)* The running brand's list of AIs. */
+  agents?: AgentOffer;
   key: string | null | 'malformed';
   timeouts: Partial<AiBrokerTimeouts>;
   limits: Partial<AiBrokerLimits>;
@@ -181,7 +185,7 @@ async function world(o: Partial<WorldOptions> = {}): Promise<World> {
   let opts = o;
   const ai = (): AiConfig | null => (opts.ai === null ? null : { ...AI, ...(opts.ai ?? {}) });
   const make = async () => {
-    const base = testConfig({ backend: 'process', dataDir, ai: ai() });
+    const base = testConfig({ backend: 'process', dataDir, ai: ai(), ...(opts.agents ? { brand: { ...HALUGRAPH, agents: opts.agents } } : {}) });
     const config = opts.docker ? { ...base, backend: 'docker' as const, docker: { ...base.docker, wsdSocket: path.join(dir, 'wsd', 'wsd.sock') } } : base;
     const usage = await openAiUsage({ dir: stateDir, clock, log, totalBudget: () => ai()?.totalBudgetMicroUsd ?? 0 });
     const broker = await createAiBroker({
@@ -661,7 +665,7 @@ d(`identity: the listener is the user (spec §13.17 One request, step 6) ${OS_RE
 
 d(`before the body: answered without reading it ${OS_REASON}`, () => {
   const TEN = 10 * MIB;
-  const cases: { name: string; o: { method?: string; path?: string; headers: Record<string, string> }; status: number; reason: string; ai?: Partial<AiConfig>; key?: string | null | 'malformed'; budget?: number; check?: (a: Answer, w: World) => void }[] = [
+  const cases: { name: string; o: { method?: string; path?: string; headers: Record<string, string> }; status: number; reason: string; agents?: AgentOffer; ai?: Partial<AiConfig>; key?: string | null | 'malformed'; budget?: number; check?: (a: Answer, w: World) => void }[] = [
     { name: 'GET', o: { method: 'GET', headers: headersFor(ALICE) }, status: 405, reason: 'route', check: (a) => expect(a.headers.allow).toBe('POST') },
     { name: 'OPTIONS (a preflight)', o: { method: 'OPTIONS', headers: headersFor(ALICE, { origin: 'http://evil.example', 'access-control-request-method': 'POST' }) }, status: 405, reason: 'route' },
     { name: 'Host evil.example:7078', o: { headers: headersFor(ALICE, { host: 'evil.example:7078' }) }, status: 400, reason: 'request', check: (a) => expect(a.json.error?.message).toBe(AI_BROKER_TEXTS.host) },
@@ -693,6 +697,7 @@ d(`before the body: answered without reading it ${OS_REASON}`, () => {
     { name: 'a Google key not trimmed (off)', o: { headers: headersFor(ALICE) }, status: 403, reason: 'off', key: ' AIza-not-a-real-key' },
     { name: 'no Google key (off)', o: { headers: headersFor(ALICE) }, status: 403, reason: 'off', key: null },
     // the key (step 6) before the state (step 9): a wrong key is answered key, and queues its ai-refused event, also while off
+    { name: 'the brand does not list the site\'s AI (off)', o: { headers: headersFor(ALICE) }, status: 403, reason: 'off', agents: ['claude', 'opencode'], check: (a) => expect(a.json.error?.message).toBe(AI_OFF_TEXT) },
     { name: 'a wrong key while off (no Google key): the key first', o: { headers: headersFor({ ...ALICE, aiKey: aiKeyOf('another') }) }, status: 403, reason: 'key', key: null },
     { name: 'a wrong key while off (no price today): the key first', o: { headers: headersFor({ ...ALICE, aiKey: aiKeyOf('another') }) }, status: 403, reason: 'key', ai: { prices: [PRICE_2027] } },
     { name: 'daily_usd_per_user: 0 (off)', o: { headers: headersFor(ALICE) }, status: 403, reason: 'off', ai: { dailyBudgetMicroUsd: 0 } },
@@ -700,7 +705,7 @@ d(`before the body: answered without reading it ${OS_REASON}`, () => {
   ];
   for (const c of cases) {
     it(`${c.name} → ${c.status} ${c.reason}, no access-control-*, the 10 MiB body not waited for`, async () => {
-      const w = await world({ ...(c.ai ? { ai: c.ai } : {}), ...(c.key !== undefined ? { key: c.key } : {}) });
+      const w = await world({ ...(c.agents ? { agents: c.agents } : {}), ...(c.ai ? { ai: c.ai } : {}), ...(c.key !== undefined ? { key: c.key } : {}) });
       await w.aiDir(ALICE);
       await w.sync([entry(ALICE, c.budget ?? 5_000_000)]);
       const a = await promise(w.sock(ALICE), { ...c.o, bytes: TEN });
@@ -1611,6 +1616,10 @@ d(`control verbs (spec §13.1) ${OS_REASON}`, () => {
     const nokey = await world({ key: null });
     expect((await nokey.ctl('hello')).state).toEqual({ on: false, reason: 'no gemini-api-key credential' });
     const noai = await world({ ai: null });
+    // (brands, spec §13.18) a list without `site`: off for everybody, whatever ai: says; with it, as before
+    const unlisted = await world({ agents: ['claude'] });
+    expect((await unlisted.ctl('hello')).state).toEqual({ on: false, reason: 'the brand does not list site' });
+    expect((await (await world({ agents: ['claude', 'site'] })).ctl('hello')).state).toEqual({ on: true });
     expect(await noai.ctl('hello')).toMatchObject({ state: { on: false, reason: 'no ai: in cloud.yaml' }, model: MODEL });
   });
 

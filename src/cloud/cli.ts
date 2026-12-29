@@ -6,6 +6,9 @@
  * *(installers)* `downloads --check <dir> [--release <R>]` (`gateway/downloads.ts` `runDownloads`): reads a
  * `dist/downloads/` folder exactly as the gateway would; it takes no `--config`.
  *
+ * *(brands, spec §13.18)* `brand check <dir>` (`brandCli.ts` `runBrandCli`): a brand pack, read as the gateway would; no
+ * `--config` either.
+ *
  * *(halugraph AI, spec §13.17)* `ai-broker` (`ai/server.ts` `runAiBroker`): the broker service
  * (`halugraph-ai.service`, user `halugraph-ai`; its cloud.yaml is the unit's credential copy, `--config` overrides);
  * `ai usage [--day D] [--json]` (`ai/usageCli.ts` `runAiUsage`): one day of its usage, read-only, as root.
@@ -18,7 +21,7 @@ import { cloudPlatformProblem } from '../shared/cloudNames';
 type Runner = (argv: string[]) => Promise<number>;
 type Loader = () => Promise<Runner>;
 
-export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'cdkeys', 'audit', 'workspaces', 'sites', 'volume', 'downloads', 'ai-broker', 'ai', 'dev'] as const;
+export const CLOUD_SUBCOMMANDS = ['gateway', 'wsd', 'workspace', 'project-server', 'job', 'doctor', 'acl', 'users', 'cdkeys', 'audit', 'workspaces', 'sites', 'volume', 'downloads', 'brand', 'ai-broker', 'ai', 'dev'] as const;
 export type CloudSubcommand = (typeof CLOUD_SUBCOMMANDS)[number];
 
 /** Literal dynamic imports (the bundler follows them). */
@@ -37,6 +40,7 @@ export const DEFAULT_LOADERS: Record<CloudSubcommand, Loader> = {
   sites: async () => (await import('./gateway/sitesCli')).runSitesCli,
   volume: async () => (await import('./wsd/volumeCli')).runVolumeCli,
   downloads: async () => (await import('./gateway/downloads')).runDownloads,
+  brand: async () => (await import('./brandCli')).runBrandCli,
   'ai-broker': async () => (await import('./ai/server')).runAiBroker,
   ai: async () => (await import('./ai/usageCli')).runAiUsage,
   dev: async () => (await import('./dev')).runDev,
@@ -57,6 +61,7 @@ const DESCRIPTIONS: Record<CloudSubcommand, string> = {
   sites: "sites {list,unpublish,block,unblock,featured,pin,unpin,rebuild-index}: published sites, their takedowns and the Featured page's pins (spec §13.13, §13.16)",
   volume: 'volume {check,shrink}',
   downloads: 'downloads --check <dir> [--release <R>]: check the desktop packages as the gateway reads them (spec §13.14); release.sh runs it',
+  brand: "brand check <dir> [--strict] [--json]: check a brand pack, cloud.yaml's brand: (spec §13.18)",
   'ai-broker': "halugraph AI's broker: Gemini for OpenCode in workspaces, Google's key, the budgets (halugraph-ai.service, spec §13.17)",
   ai: 'ai usage [--day YYYY-MM-DD] [--json]: one UTC day of halugraph AI usage, read-only (root)',
   dev: 'a development gateway on hlg.localhost with two fake users: a fake GitHub, or passwords with --auth password',
@@ -68,7 +73,7 @@ export function cloudUsage(): string {
     'usage: halugraph-cloud <subcommand> [options]',
     '',
     'Cloud mode (spec §13). Every subcommand takes --config <cloud.yaml> (default /etc/halugraph/cloud.yaml)',
-    'except workspace, project-server and downloads (ai-broker: the unit\'s copy, $CREDENTIALS_DIRECTORY/cloud.yaml). Subcommands:',
+    'except workspace, project-server, downloads and brand (ai-broker: the unit\'s copy, $CREDENTIALS_DIRECTORY/cloud.yaml). Subcommands:',
     ...CLOUD_SUBCOMMANDS.map((s) => `  ${s.padEnd(width)}  ${DESCRIPTIONS[s]}`),
   ].join('\n');
 }

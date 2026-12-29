@@ -116,6 +116,15 @@ import { refundLevels, type FailureReservation } from './rateLimit';
 import { revocationBlocksLogin } from './revoke';
 import { signupRoutes } from './signupRoutes';
 import { USER_TOKEN_MAX_MS } from './tokens';
+import { siteBrand } from '../siteBrand';
+import { tokensCss } from '../gateway/brandLook';
+
+type Say = (text: string) => string;
+const asIs: Say = (text) => text;
+
+/** The colours of this module's pages; *(brands)* a brand has its own (`tokensCss`). */
+const OWN_TOKENS = `  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #ddd; --strong: #fff; --link: #4daafc; --btn: #3794ff; }
+  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --link: #0066b8; --btn: #0066b8; } }`;
 
 export type LoginRefusal =
   | AclRefusal
@@ -153,17 +162,17 @@ const WRONG_PASSWORD = 'Wrong login or password';
 const CLEAR_SITE_DATA = '"cache", "storage"';
 
 function page(deps: GatewayDeps, res: ServerResponse, status: number, title: string, bodyHtml: string, headers: Record<string, string | string[]> = {}): void {
+  const look = siteBrand(deps.config).brand.look;
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
 <title>${escapeHtml(title)}</title>
 <style>
-  :root { color-scheme: dark light; --bg: #1e1e1e; --fg: #ddd; --strong: #fff; --link: #4daafc; --btn: #3794ff; }
-  @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --fg: #333; --strong: #111; --link: #0066b8; --btn: #0066b8; } }
+${look === null ? OWN_TOKENS : tokensCss(look)}
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
   main { max-width: 34rem; width: 100%; box-sizing: border-box; padding: 2rem 1rem; overflow-wrap: anywhere; }
   h1 { font-size: 1.3rem; margin: 0 0 .5rem; color: var(--strong); }
   a { color: var(--link); }
-  a.button { display: inline-block; margin: .75rem 0; padding: .5rem 1rem; border-radius: 6px; background: var(--btn); color: #fff; text-decoration: none; font-weight: 600; }
+  a.button { display: inline-block; margin: .75rem 0; padding: .5rem 1rem; border-radius: ${look?.shape.button ?? 6}px; background: var(--btn); color: ${look === null ? '#fff' : 'var(--btnfg)'}; text-decoration: none; font-weight: 600; }
 </style></head>
 <body><main><h1>${escapeHtml(title)}</h1>${bodyHtml}</main></body></html>
 `;
@@ -185,11 +194,11 @@ function page(deps: GatewayDeps, res: ServerResponse, status: number, title: str
 const signInAgain = '<p><a class="button" href="/_/auth/login">Sign in again</a></p>';
 
 /** The page a refused login sees (no ACL contents, no other user's data). */
-function refusalHtml(code: LoginRefusal, login: string | null, retryAfterSec?: number, host = 'halugraph'): { status: number; title: string; body: string } {
+function refusalHtml(code: LoginRefusal, login: string | null, retryAfterSec?: number, host = 'halugraph', say: Say = asIs): { status: number; title: string; body: string } {
   const who = login ? `<b>${escapeHtml(login)}</b>` : 'This GitHub account';
   switch (code) {
     case 'cloud-acl-denied':
-      return { status: 403, title: 'Not invited yet', body: `<p>${who} is not on the invitation list of this halugraph. Ask the administrator to add it.</p>` };
+      return { status: 403, title: 'Not invited yet', body: `<p>${who} ${escapeHtml(say('is not on the invitation list of this halugraph.'))} Ask the administrator to add it.</p>` };
     case 'cloud-acl-id-mismatch':
       return {
         status: 403,
@@ -199,7 +208,7 @@ function refusalHtml(code: LoginRefusal, login: string | null, retryAfterSec?: n
     case 'cloud-acl-invalid':
       return { status: 503, title: 'Sign-in is paused', body: '<p>The administrator’s invitation list has an error, so nobody can sign in right now. Try again later.</p>' };
     case 'cloud-accounts-unavailable':
-      return { status: 503, title: 'Sign-in is paused', body: '<p>The list of accounts on this halugraph needs a repair by the administrator. Try again later.</p>' };
+      return { status: 503, title: 'Sign-in is paused', body: `<p>${escapeHtml(say('The list of accounts on this halugraph needs a repair by the administrator.'))} Try again later.</p>` };
     case 'cloud-login-rebound':
       return {
         status: 403,
@@ -210,7 +219,7 @@ function refusalHtml(code: LoginRefusal, login: string | null, retryAfterSec?: n
       return {
         status: 503,
         title: 'Sign-in is paused',
-        body: '<p>A user profile on this halugraph needs a repair by the administrator, so this sign-in cannot go ahead right now. Try again later.</p>',
+        body: `<p>${escapeHtml(say('A user profile on this halugraph needs a repair by the administrator, so this sign-in cannot go ahead right now.'))} Try again later.</p>`,
       };
     case 'cloud-login-state':
       return { status: 400, title: 'This sign-in link expired', body: `<p>The sign-in took too long, was already used, or was started in another browser.</p>${signInAgain}` };
@@ -228,7 +237,7 @@ function refusalHtml(code: LoginRefusal, login: string | null, retryAfterSec?: n
 }
 
 /** The JSON refusals of the password sign-in (the dashboard's sign-in screen shows `error` and `hint`). */
-function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec?: number, host = 'halugraph'): { status: number; error: string; hint?: string } {
+function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec?: number, host = 'halugraph', say: Say = asIs): { status: number; error: string; hint?: string } {
   const who = login ?? 'This login';
   switch (code) {
     case 'cloud-password-wrong':
@@ -241,7 +250,7 @@ function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec
     case 'cloud-acl-id-mismatch':
       return { status: 403, error: 'Sign-in refused', hint: `${who} may not sign in here right now. Ask the administrator.` };
     case 'cloud-accounts-unavailable':
-      return { status: 503, error: 'Sign-in is paused', hint: 'The list of accounts on this halugraph needs a repair by the administrator. Try again later.' };
+      return { status: 503, error: 'Sign-in is paused', hint: say('The list of accounts on this halugraph needs a repair by the administrator. Try again later.') };
     case 'cloud-login-rebound':
       return {
         status: 403,
@@ -249,7 +258,7 @@ function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec
         hint: `The name ${who} belongs to a GitHub account here. Ask the administrator to run halugraph-cloud users rebind ${login ?? '<login>'}.`,
       };
     case 'cloud-profile-damaged':
-      return { status: 503, error: 'Sign-in is paused', hint: 'A user profile on this halugraph needs a repair by the administrator. Try again later.' };
+      return { status: 503, error: 'Sign-in is paused', hint: say('A user profile on this halugraph needs a repair by the administrator. Try again later.') };
     case 'cloud-store-full':
       return { status: 503, error: `${host} is full`, hint: `${host} has no room for a new workspace right now — the administrator has been told.` };
     case 'cloud-login-state':
@@ -259,6 +268,7 @@ function passwordRefusal(code: LoginRefusal, login: string | null, retryAfterSec
 
 /** The identity routes, with what tests inject (`authRoutes` is the default). */
 export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (deps) => {
+  const { say } = siteBrand(deps.config);
   const passwordMode = deps.config.auth === 'password';
   const logins = createLoginRecordStore({ dataDir: deps.config.dataDir, clock: deps.clock });
   const loginCookie = loginCookieName(deps.config);
@@ -274,7 +284,7 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
   });
 
   function refuse(c: RouteContext, code: LoginRefusal, identity: GithubIdentity | null, retryAfterSec?: number, extra: Record<string, string | string[]> = {}): void {
-    const r = refusalHtml(code, identity?.login ?? null, retryAfterSec, new URL(deps.config.publicUrl).hostname);
+    const r = refusalHtml(code, identity?.login ?? null, retryAfterSec, new URL(deps.config.publicUrl).hostname, say);
     page(deps, c.res, r.status, r.title, r.body, { ...(retryAfterSec !== undefined ? { 'retry-after': String(retryAfterSec) } : {}), ...extra });
   }
 
@@ -319,7 +329,7 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
       if (wait !== null) return refuse(c, 'cloud-rate-limited', null, wait);
       const rec = await logins.create(raw ?? '/', c.clientIp);
       if (!(await audit(c, { event: 'login-started', actor: null, result: 'ok' }))) {
-        return page(deps, c.res, 503, 'Sign-in is unavailable', '<p>halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.</p>');
+        return page(deps, c.res, 503, 'Sign-in is unavailable', `<p>${escapeHtml(say('halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.'))}</p>`);
       }
       const location = deps.github.authorizeUrl({ state: rec.state, codeChallenge: rec.codeChallenge, redirectUri });
       c.res.writeHead(302, {
@@ -413,7 +423,7 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
 
       const started = await startSession(c, profile, `${decision.role}${bound.created ? ', first login' : ''}`);
       if (!started || started === 'stale') {
-        return page(deps, c.res, 503, 'Sign-in is unavailable', '<p>halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.</p>', {
+        return page(deps, c.res, 503, 'Sign-in is unavailable', `<p>${escapeHtml(say('halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.'))}</p>`, {
           'set-cookie': clearLogin,
         });
       }
@@ -447,7 +457,7 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
   function passwordAnswer(c: RouteContext, code: LoginRefusal | 'busy', login: string | null, retryAfterSec?: number): void {
     const retry: Record<string, string> = retryAfterSec !== undefined ? { 'retry-after': String(retryAfterSec) } : {};
     if (code === 'busy') return sendError(c.res, 503, 'Sign-in is busy', 'Too many sign-ins right now; try again in a moment.', 'busy', { ...noStore, ...retry });
-    const r = passwordRefusal(code, login, retryAfterSec, new URL(deps.config.publicUrl).hostname);
+    const r = passwordRefusal(code, login, retryAfterSec, new URL(deps.config.publicUrl).hostname, say);
     sendError(c.res, r.status, r.error, r.hint, code, { ...noStore, ...retry });
   }
 
@@ -637,7 +647,7 @@ export const createAuthRoutes = (o: AuthContextOptions = {}): GatewayModule => (
       };
       const started = await startSession(c, profile, `${decision.role}${bound.created ? ', first login' : ''}, password`, stale);
       if (started === 'stale') return refusePasswordUser(c, profile, 'cloud-password-wrong', 'the password changed while it was being checked');
-      if (!started) return sendError(c.res, 503, 'Sign-in is unavailable', 'halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.', undefined, noStore);
+      if (!started) return sendError(c.res, 503, 'Sign-in is unavailable', say('halugraph cannot write its audit log right now, so it cannot sign anyone in. Try again later.'), undefined, noStore);
       // a sign-in, not a guess: its address and network tokens go back (a workshop behind one NAT)
       refundLevels(deps.rate, 'login', c.clientIp, 'all');
       const answer: PasswordSignInResponse = { redirect: signedInLocation(ret, profile.login) };

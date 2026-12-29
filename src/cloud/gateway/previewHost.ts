@@ -83,6 +83,7 @@ import { decodeUnreserved, forwardRequestHeaders, isOwnPreviewOrigin, previewRes
 import { proxyHttp, type ProxyLimits, type UpstreamPool } from './proxy';
 import { createRefusalAudit, type RefusalAudit } from './refusalAudit';
 import { PREVIEW_ROBOTS_TXT } from './site';
+import { siteBrand } from '../siteBrand';
 
 /** The `request-refused` reason of a signed-in hand-off or completion for an id the user does not own (spec §13.10). */
 export const PREVIEW_NOT_OWNER = 'preview-not-owner';
@@ -331,7 +332,7 @@ export async function handlePreviewRequest(req: IncomingMessage, res: ServerResp
   const svc = o.service;
   const config = svc.config;
   const access = svc.access;
-  const ctx = { publicUrl: config.publicUrl };
+  const ctx = { publicUrl: config.publicUrl, brand: siteBrand(config) };
   const a: PreviewAnswer = { req, res, svc, previewId, ip, head: req.method === 'HEAD', setCookies: [] };
 
   // 1. rate limit
@@ -482,7 +483,7 @@ export interface HandoffWho {
 export async function handlePreviewHandoff(req: IncomingMessage, res: ServerResponse, who: HandoffWho | null, o: { service: PreviewService; ip: string; requestId: string }): Promise<void> {
   const svc = o.service;
   const config = svc.config;
-  const ctx = { publicUrl: config.publicUrl, auth: config.auth };
+  const ctx = { publicUrl: config.publicUrl, auth: config.auth, brand: siteBrand(config) };
   const head = req.method === 'HEAD';
   const page = (p: Page) => sendPage(res, asHandoffPage(ctx, p), head);
   const redirect = (location: string) => {
@@ -501,7 +502,7 @@ export async function handlePreviewHandoff(req: IncomingMessage, res: ServerResp
   const raw = req.url ?? '';
   const q = raw.indexOf('?');
   const params = singleParams(new URLSearchParams(q < 0 ? '' : raw.slice(q + 1)), ['id', 'h', 'r'] as const);
-  if (!params || !svc.validParams(params.id, params.h)) return page(errorPage(ctx, 400, 'Bad request', 'This preview link is damaged. Open the preview from halugraph.'));
+  if (!params || !svc.validParams(params.id, params.h)) return page(errorPage(ctx, 400, 'Bad request', ctx.brand.say('This preview link is damaged. Open the preview from halugraph.')));
   const r = safePreviewPath(params.r);
   const self = `${PREVIEW_HANDOFF_PATH}?${new URLSearchParams({ id: params.id, h: params.h, r }).toString()}`;
   // 4. signed out: sign in top-level (never inside a frame), then come back here

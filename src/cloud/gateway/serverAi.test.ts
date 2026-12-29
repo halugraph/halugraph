@@ -24,6 +24,7 @@ import { apiRoutes } from './apiRoutes';
 import { createOperationStore } from './operations';
 import { startGateway, type GatewayHandle } from './server';
 import { cloudConfig, cookieSessions, request, type Kit } from './serverTestKit';
+import { SAMPLE_PACK } from '../testing/samplePack';
 import { createWorkspaceManager, type WorkspaceManagerExt } from './workspaces';
 
 const MIB = 1024 * 1024;
@@ -139,13 +140,19 @@ interface World {
   close(): Promise<void>;
 }
 
-async function startWorld(o: { ai?: AiConfig | null; transport?: AiTransport | null; backend?: 'process' | 'docker'; dir?: string } = {}): Promise<World> {
+async function startWorld(o: { ai?: AiConfig | null; transport?: AiTransport | null; backend?: 'process' | 'docker'; dir?: string; agents?: string } = {}): Promise<World> {
   const dir = o.dir ?? (await fsp.mkdtemp(path.join(os.tmpdir(), 'hlg gw ai ü-')));
   const dataDir = path.join(dir, 'data');
   await fsp.mkdir(dataDir, { recursive: true });
   const docker = o.backend === 'docker';
+  if (o.agents) {
+    const yaml = await fsp.readFile(path.join(SAMPLE_PACK, 'brand.yaml'), 'utf8');
+    await fsp.mkdir(path.join(dir, 'brand'), { recursive: true });
+    await fsp.writeFile(path.join(dir, 'brand', 'brand.yaml'), `${yaml}\nagents: ${o.agents}\n`);
+  }
   const config = cloudConfig(dataDir, {
     ...(o.ai === null ? {} : { ai: o.ai ?? AI }),
+    ...(o.agents ? { brandDir: path.join(dir, 'brand') } : {}),
     ...(docker ? { backend: 'docker' as const, listen: { kind: 'unix' as const, path: path.join(dir, 'gw.sock') } } : {}),
   });
   const users = memoryUserStore([profile(1, 'alice', 7, [{ id: 'aaaaaaaaaaaa', slug: 'synth', previewId: 'a'.repeat(16), createdAt: 'x' }]), profile(2, 'bob', 9, [{ id: 'bbbbbbbbbbbb', slug: 'synth', previewId: 'b'.repeat(16), createdAt: 'x' }])]);
@@ -408,6 +415,30 @@ describe.skipIf(linuxOnly)("halugraph AI in the gateway, with a fake broker (spe
     expect('ai' in (admin.json() as object)).toBe(false);
     await new Promise((r2) => setTimeout(r2, 300));
     expect(b.requests).toEqual([]);
+  });
+
+  describe('a brand with a list of AIs (spec §13.18)', () => {
+    it('without site the paid AI is off for everybody: no client, no me.ai, no ai in the start options; one log line says so', async () => {
+      const b = fakeBroker();
+      const w = await track(startWorld({ agents: '[claude, codex]', transport: (l) => b.transport(l) }));
+      expect(w.gw.deps.ai).toBeUndefined();
+      expect((await me(w)).json()).not.toHaveProperty('ai');
+      expect((await request(w.kit, { path: '/_/api/admin/overview', cookie: 'alice-cookie' })).json()).not.toHaveProperty('ai');
+      expect(w.logs.filter((l) => l.includes('ai: in cloud.yaml is not used'))).toHaveLength(1);
+      // a broker that still runs with the older list is told that nobody may use it: its listeners close
+      await eventually(() => b.syncs().length > 0);
+      expect(b.requests.every((r) => r.verb === 'sync' && r.workspaces.length === 0)).toBe(true);
+    });
+
+    it('with site it works as before; site in the list turns nothing on without ai:', async () => {
+      const b = fakeBroker();
+      const paid = await track(startWorld({ agents: '[site, claude]', transport: (l) => b.transport(l) }));
+      expect(paid.gw.deps.ai).toBeDefined();
+      expect((await me(paid)).json()).toHaveProperty('ai');
+      expect(paid.logs.filter((l) => l.includes('is not used'))).toEqual([]);
+      const free = await track(startWorld({ agents: '[site, claude]', ai: null, transport: (l) => b.transport(l) }));
+      expect((await me(free)).json()).not.toHaveProperty('ai');
+    });
   });
 
   it('the process backend without an in-process broker: off, with the reason (spec §13.17 Secrets and environment)', async () => {

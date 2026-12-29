@@ -27,6 +27,7 @@ import { servicesState } from './operations';
 import { HttpError, sendJson } from './respond';
 import { usageGate } from './usage';
 import { failureOf, operationScopeOf, signInPath, type OperationScope } from './workspaces';
+import { siteBrand } from '../siteBrand';
 
 /** Bundles are at most 2 GiB (spec §13.8). */
 export const MAX_BUNDLE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -142,6 +143,7 @@ export function targetPickerUrl(publicUrl: string, login: string, slug: string):
 }
 
 export const gitRoutes: GatewayModule = (deps) => {
+  const { say } = siteBrand(deps.config);
   const state = servicesState(deps);
   const webUrl = deps.config.github.webUrl.replace(/\/+$/, '');
   const pickerUrl = (user: UserProfile, project: ProjectRecord) => targetPickerUrl(deps.config.publicUrl, user.login, project.slug);
@@ -155,7 +157,7 @@ export const gitRoutes: GatewayModule = (deps) => {
   }
 
   async function supervisorFor(user: UserProfile, project: ProjectRecord): Promise<SupervisorClient> {
-    await orUnavailable(() => deps.workspaces.ensureProject(user, project));
+    await orUnavailable(() => deps.workspaces.ensureProject(user, project), say);
     const sup = deps.workspaces.supervisor(user.id);
     if (!sup) throw new HttpError(503, 'your workspace is starting', undefined, 'starting', { 'retry-after': '2' });
     return sup;
@@ -196,10 +198,10 @@ export const gitRoutes: GatewayModule = (deps) => {
     const code = asGitErrorCode(o.code) ?? 'failed';
     switch (code) {
       case 'repo-missing':
-        return { code, message: 'the repository is no longer available — reconnect it', hint: 'Install the halugraph app on it again and pick it in the dashboard.' };
+        return { code, message: 'the repository is no longer available — reconnect it', hint: say('Install the halugraph app on it again and pick it in the dashboard.') };
       case 'auth-required':
       case 'auth-failed':
-        return { code: 'auth-required', message: 'halugraph needs your GitHub authorization again', hint: `Authorize: ${signInPath(returnPath)}` };
+        return { code: 'auth-required', message: say('halugraph needs your GitHub authorization again'), hint: `Authorize: ${signInPath(returnPath)}` };
       case 'timeout':
         return { code, message: `the ${kind} took longer than 10 minutes` };
       case 'no-remote':
@@ -221,7 +223,7 @@ export const gitRoutes: GatewayModule = (deps) => {
     const sup = await supervisorFor(user, project);
     const info = await remoteInfo(sup, project.slug);
     if (info.branch === null) throw refuse('detached-head', `there is no current branch to ${kind} (detached HEAD)`, 'Check out a branch in a terminal.');
-    if (!isValidBranchName(info.branch)) throw refuse('failed', 'the current branch has a name halugraph does not push or pull', 'Rename the branch in a terminal (git branch -m <name>).');
+    if (!isValidBranchName(info.branch)) throw refuse('failed', say('the current branch has a name halugraph does not push or pull'), 'Rename the branch in a terminal (git branch -m <name>).');
     return { user, project, returnPath, token, target, sup, info };
   }
 
@@ -229,7 +231,7 @@ export const gitRoutes: GatewayModule = (deps) => {
     if (state.gitBusy.has(project.id)) throw refuse('busy', 'another push or pull of this project is running');
     const slot = state.jobs.acquire(user.id);
     if (!slot.ok) {
-      throw refuse('busy', slot.reason === 'user' ? 'another push, pull or import of yours is running' : 'halugraph is busy with other transfers — try again in a minute');
+      throw refuse('busy', slot.reason === 'user' ? 'another push, pull or import of yours is running' : say('halugraph is busy with other transfers — try again in a minute'));
     }
     state.gitBusy.add(project.id);
     return () => {
@@ -369,7 +371,7 @@ export const gitRoutes: GatewayModule = (deps) => {
 
   async function pull(c: RouteContext) {
     objectBody(c); // the browser never chooses a bundle or a branch (spec §13.8)
-    const gate = usageGate(deps.workspaces.usage(c.user?.id ?? -1), deps.workspaces.hostLowOnDisk());
+    const gate = usageGate(deps.workspaces.usage(c.user?.id ?? -1), deps.workspaces.hostLowOnDisk(), say);
     if (gate) throw gate;
     const p = await prepare(c, 'pull');
     const { user, project, token, target, sup, info } = p;

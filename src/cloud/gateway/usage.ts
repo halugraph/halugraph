@@ -62,13 +62,13 @@ export function fullError(usage: CloudUsage): HttpError {
   return refusalError(diskRefusal({ level: 'full', usedBytes: usage.usedBytes, quotaBytes: usage.quotaBytes, hostLow: false })!);
 }
 
-export function hostLowError(): HttpError {
-  return refusalError(diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true })!);
+export function hostLowError(say?: (text: string) => string): HttpError {
+  return refusalError(diskRefusal({ level: 'ok', usedBytes: 0, quotaBytes: 0, hostLow: true }, say)!);
 }
 
-/** The 507 for uploads, compiles, project creation and pull / import, or null when allowed (`diskRefusal`'s words). */
-export function usageGate(usage: CloudUsage | null, hostLowOnDisk: boolean): HttpError | null {
-  const r = diskRefusal({ level: usage?.level ?? 'ok', usedBytes: usage?.usedBytes ?? 0, quotaBytes: usage?.quotaBytes ?? 0, hostLow: hostLowOnDisk });
+/** The 507 for uploads, compiles, project creation and pull / import, or null when allowed (`diskRefusal`'s words; *(brands)* `say`: `SiteBrand.say`). */
+export function usageGate(usage: CloudUsage | null, hostLowOnDisk: boolean, say?: (text: string) => string): HttpError | null {
+  const r = diskRefusal({ level: usage?.level ?? 'ok', usedBytes: usage?.usedBytes ?? 0, quotaBytes: usage?.quotaBytes ?? 0, hostLow: hostLowOnDisk }, say);
   return r ? refusalError(r) : null;
 }
 

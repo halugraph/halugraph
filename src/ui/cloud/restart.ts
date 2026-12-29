@@ -7,7 +7,8 @@
  * restart that never ends (a gateway that keeps answering "running", or keeps failing slowly) ends in a warning with
  * **Reload**, never in a spinner forever.
  * *(halugraph AI, spec §13.17)* Opened from the launcher's "restart your workspace to get it" line (`reason:
- * 'halugraph-ai'`), the dialog says what the restart gives instead of "halugraph was updated".
+ * 'halugraph-ai'`), the dialog says what the restart gives instead of "halugraph was updated"; *(brands)* `offer`: the same
+ * for AIs the site's brand lists since the project started.
  */
 import { ApiRequestError } from '../api/client';
 import { confirmOverwrite } from '../commands/overwrite';
@@ -35,13 +36,14 @@ export interface RestartDeps {
   /** The clock of the overall limit (ms). */
   now?: () => number;
   /** Why the page offers it: a release (default), or *(halugraph AI)* a project started before halugraph AI. */
-  reason?: 'update' | 'halugraph-ai';
+  reason?: 'update' | 'halugraph-ai' | 'offer';
 }
 
 /** The dialog's first line per reason. */
 const RESTART_LEAD: Record<NonNullable<RestartDeps['reason']>, string> = {
   update: 'halugraph was updated. Restarting your workspace starts it again with the new version.',
   'halugraph-ai': 'Restarting your workspace gives this project halugraph AI.',
+  offer: 'Restarting your workspace gives this project the AI agents this site offers now.',
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
