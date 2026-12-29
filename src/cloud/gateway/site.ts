@@ -32,7 +32,7 @@ export const SITE_DESCRIPTION =
   'A node editor for apps: wire nodes, describe each in plain words, and an AI coding agent turns the graph into a working web app.';
 /** The picture's alt text: the landing page's `<img>`, `og:image:alt` and `twitter:image:alt`. */
 export const OG_IMAGE_ALT =
-  "The halugraph editor: nodes wired together on a dark canvas, the node Library on the left, and the Inspector on the right with the selected node's action in plain words.";
+  "The halugraph editor: the conversation with the agent on the left, nodes wired together on a dark canvas, and the Inspector on the right with the selected node's action in plain words.";
 
 const LANDING_SHARED = {
   lede: 'halugraph is a node editor for apps. Wire nodes on a canvas and say in plain words what each one does; an AI coding agent — Claude Code, Codex or OpenCode — writes the code, builds the app and shows it in the Preview.',

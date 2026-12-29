@@ -282,7 +282,7 @@ describe('quickPrompts', () => {
       // "compile" only ever as the user's own action ("before I compile")
       expect(`${p.label} ${p.text}`.replace(/\bI compile\b/g, ''), p.label).not.toMatch(/compil/i);
     }
-    const check = quickPrompts({ activeGraph: 'synth', main: 'app' })[0];
+    const check = quickPrompts({ activeGraph: 'synth', main: 'app' })[1];
     expect(check.text).toMatch(/before I compile/);
     expect(check.text).toContain('`app`');
     expect(check.text).toMatch(/don't change any files/i);
@@ -290,11 +290,11 @@ describe('quickPrompts', () => {
 
   it('names the active graph, else the main graph', () => {
     const p = quickPrompts({ activeGraph: 'synth', main: 'main' });
-    expect(p.map((x) => x.label)).toEqual(['Check before I compile', 'Explain this graph', 'Suggest improvements']);
-    expect(p[0].text).toContain('`main`');
-    expect(p[1].text).toContain('`synth`');
+    expect(p.map((x) => x.label)).toEqual(['Plan it with me', 'Check before I compile', 'Explain this graph', 'Suggest improvements']);
+    expect(p[1].text).toContain('`main`');
     expect(p[2].text).toContain('`synth`');
-    expect(quickPrompts({ activeGraph: null, main: 'app' })[1].text).toContain('`app`');
-    expect(quickPrompts({ activeGraph: null, main: undefined })[1].text).toContain('`main`');
+    expect(p[3].text).toContain('`synth`');
+    expect(quickPrompts({ activeGraph: null, main: 'app' })[2].text).toContain('`app`');
+    expect(quickPrompts({ activeGraph: null, main: undefined })[2].text).toContain('`main`');
   });
 });

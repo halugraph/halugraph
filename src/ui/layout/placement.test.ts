@@ -1,4 +1,21 @@
-import { BOTTOM_HEIGHT, defaultBottomHeight } from './placement';
+import { BOTTOM_HEIGHT, DISCUSS_WIDTH, ZONE_SIZES, defaultBottomHeight, defaultDiscussWidth } from './placement';
+
+describe('defaultDiscussWidth (the conversation column of a fresh or reset layout)', () => {
+  it('is ~25 % of the workbench, clamped to a readable px range', () => {
+    expect(defaultDiscussWidth(1280)).toBe(320);
+    expect(defaultDiscussWidth(1600)).toBe(400);
+    expect(defaultDiscussWidth(1000)).toBe(DISCUSS_WIDTH.min);
+    expect(defaultDiscussWidth(3840)).toBe(DISCUSS_WIDTH.max);
+  });
+
+  it('leaves the graph more room than the conversation from 1280 px on', () => {
+    for (let w = 1280; w <= 3840; w += 40) expect(w - defaultDiscussWidth(w) - ZONE_SIZES.right).toBeGreaterThan(defaultDiscussWidth(w));
+  });
+
+  it('falls back for an unknown size (not laid out yet: 0, NaN, negative, Infinity)', () => {
+    for (const w of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) expect(defaultDiscussWidth(w)).toBe(DISCUSS_WIDTH.fallback);
+  });
+});
 
 describe('defaultBottomHeight (the bottom group of a fresh or reset layout)', () => {
   it('gives the terminal about 15–18 rows at 1280×800 and 1600×1000 (workbench 740 / 940 px)', () => {

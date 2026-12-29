@@ -38,7 +38,10 @@ export function UploadProgress() {
       data-testid="upload-progress"
       sx={(t) => ({
         position: 'fixed',
-        left: 16,
+        // centred: the conversation's message box is at the bottom left
+        left: 0,
+        right: 0,
+        mx: 'auto',
         bottom: 36,
         zIndex: t.zIndex.snackbar,
         width: 300,

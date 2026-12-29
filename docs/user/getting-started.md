@@ -183,12 +183,12 @@ claude
 ## Your first patch
 
 halugraph opens with the **Welcome** page. Click **Open main graph** (or double-click `main` in the
-Explorer). The main graph starts with two nodes: a comment with hints and the **App** node — the
+**Explorer**, a tab next to the Preview at the lower right). The main graph starts with two nodes: a comment with hints and the **App** node — the
 `output` node that *is* your app.
 
 Let's build a button that counts its clicks:
 
-1. **Add a button.** Drag `ui/button` from the **Library** onto the canvas (or double-click the
+1. **Add a button.** Drag `ui/button` from the **Library** (the tab beside the Explorer) onto the canvas (or double-click the
    empty canvas and type `button`, then Enter).
 2. **Add a label.** Same for `ui/label`.
 3. **Wire them.** Drag from the button's `clicked` output (right side) to the label's `text` input

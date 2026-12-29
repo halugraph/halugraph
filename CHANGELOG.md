@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Discussion first
+
+- **The conversation has its own column** (asked for on 2026-12-29: "ai-prompting the halugraph should be the default
+  UX, where to user discusses with a discussion agent (main)"; the first of several steps, `docs/discussion-first.md`).
+  Spec §7.1, §7.5; docs/user *editor*, *agent*. A fresh or reset layout puts the Agent panel in a full-height column on
+  the left (25 % of the width, 320–480 px), always on screen; Explorer and Library join the Preview under the
+  Inspector (a finished build brings the Preview back to the front); Problems, Compiles, History and the terminals stay at the bottom. The message box is roomier there and has
+  a new quick prompt, *Plan it with me*. A press on a row of a scrolled Library no longer jumps to the top of the list
+  (the press landed on another node type), and a narrow graph toolbar shortens *Compile this graph* to *Compile*. Layouts saved in a browser are kept as they are: **View → Reset layout** gives
+  the new one.
+
 ### Follow-ups after the first deployment
 
 - **halugraph AI on halugraph.com: Gemini for OpenCode, paid for by the site, with daily budgets** (asked for on

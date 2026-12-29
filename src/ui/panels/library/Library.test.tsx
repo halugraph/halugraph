@@ -432,3 +432,26 @@ describe('Library — context menu', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 });
+
+describe('Library — focus', () => {
+  // the order of a mouse press and of a tap (whose pointerup comes before the mousedown that focuses)
+  it.each([['mouse', ['pointerDown', 'mouseDown']], ['touch', ['pointerDown', 'pointerUp', 'mouseDown']]] as const)(
+    'a %s press on a row of a scrolled list does not jump to the first row (it would land on another one); keyboard focus selects it',
+    async (_kind, events) => {
+      const scrolledTo: string[] = [];
+      vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+        scrolledTo.push(this.getAttribute('data-item') ?? '');
+      });
+      renderLibrary();
+      for (const e of events) fireEvent[e](entry('ui/slider'));
+      act(() => tree().focus());
+      expect(scrolledTo).toEqual([]);
+      expect(activeOf(tree())).toBeNull();
+      await new Promise((r) => setTimeout(r, 5));
+      act(() => tree().blur());
+      act(() => tree().focus());
+      expect(activeOf(tree())).not.toBeNull();
+      expect(scrolledTo).toHaveLength(1);
+    },
+  );
+});

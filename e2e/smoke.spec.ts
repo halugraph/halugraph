@@ -18,7 +18,9 @@ test('the python client can notify and the toast appears', async ({ page, hlg })
   const res = await hlg.client(['notify', 'Hello from the agent ✨', '--level', 'success', '--title', 'Agent']);
   expect(res.code, res.stderr).toBe(0);
   expect(res.json.notification.message).toBe('Hello from the agent ✨');
-  await expect(page.getByText('Hello from the agent ✨')).toBeVisible();
+  await expect(page.getByLabel('Notifications', { exact: true }).getByText('Hello from the agent ✨')).toBeVisible();
+  // and in the conversation, which is always on screen (spec §7.1)
+  await expect(page.getByTestId('timeline-notification').getByText('Hello from the agent ✨')).toBeVisible();
 });
 
 test('the server answers the fixture helpers (API + preview placeholder)', async ({ hlg, request }) => {

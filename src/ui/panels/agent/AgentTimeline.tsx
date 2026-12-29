@@ -69,9 +69,10 @@ function bubbleSx(t: Theme, mine: boolean) {
   };
 }
 
-function Row({ side, testId, level, kind, children, at }: { side: 'left' | 'right'; testId: string; level?: string; kind?: string; children: ReactNode; at: number }) {
+function Row({ side, testId, level, kind, quiet, children, at }: { side: 'left' | 'right'; testId: string; level?: string; kind?: string; quiet?: boolean; children: ReactNode; at: number }) {
   return (
     <Box
+      {...(quiet ? { 'aria-live': 'off' as const } : {})}
       data-testid={testId}
       data-level={level}
       data-kind={kind}
@@ -124,7 +125,8 @@ function LogItem({ entry, at }: { entry: LogEntry; at: number }) {
 
 function NotificationItem({ entry, at }: { entry: NotificationEntry; at: number }) {
   return (
-    <Row side="left" testId="timeline-notification" level={entry.level} at={at}>
+    // its toast already spoke it, and the conversation is always on screen
+    <Row side="left" testId="timeline-notification" level={entry.level} quiet at={at}>
       <Box
         sx={(t) => ({
           ...bubbleSx(t, false),

@@ -2,7 +2,7 @@
  * The tutorial overlay (spec §7.8): a NON-blocking spotlight — a dimming SVG mask with rounded
  * cutouts around the step's targets that never intercepts the pointer — plus a popover card next to
  * the target (title, markdown body, "3 / 13", progress dots, Back / Next, "Do it to continue" +
- * "Skip this step", ✕), and the first-visit invitation card (bottom-left).
+ * "Skip this step", ✕), and the first-visit invitation card (bottom centre).
  *
  * Mounted once by App. All state lives in controller.ts (`useTutorial`); this file only renders it.
  */
@@ -699,7 +699,10 @@ function Invitation() {
         data-testid="tutorial-invitation"
         sx={(t) => ({
           position: 'fixed',
-          left: 16,
+          // centred: the conversation's message box is at the bottom left
+          left: 0,
+          right: 0,
+          mx: 'auto',
           bottom: 36,
           zIndex: cardZ(t),
           width: 330,

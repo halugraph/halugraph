@@ -53,7 +53,7 @@ four buttons, and the dashed box below the list takes drops, pastes and clicks:
 | **Sketch…** (pen) | the Inspector header, the node's right-click menu, the palette — see [The sketch pad](#the-sketch-pad) |
 
 Adding files is **one undo step**, however many you add at once. Uploads show their progress in the
-Inspector (✕ cancels one) and, for longer ones, on a card at the bottom left (**Cancel**). A cancelled
+Inspector (✕ cancels one) and, for longer ones, on a card at the bottom centre (**Cancel**). A cancelled
 upload attaches nothing. The palette commands act on the one selected node.
 
 ### Dropping files on the canvas

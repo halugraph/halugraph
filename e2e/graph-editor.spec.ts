@@ -483,7 +483,8 @@ test('first open of a wide graph: fitted but never below a readable zoom, showin
   const leftmost = Math.min(...lefts);
   expect(leftmost).toBeGreaterThanOrEqual(box.x);
   expect(leftmost).toBeLessThan(box.x + box.width / 3);
-  // a small graph is still fitted at up to 1:1
+  // a small graph is still fitted at up to 1:1 (where the canvas between the side columns has the room)
+  await page.setViewportSize({ width: 1920, height: 1000 });
   const main = await openGraph(page, hlg, 'main');
   expect(await main.locator('.react-flow__viewport').evaluate((el) => (el as HTMLElement).style.transform)).toMatch(/scale\(1\)/);
 });

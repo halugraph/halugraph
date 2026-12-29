@@ -69,7 +69,7 @@ async function expectEmptyArea(page: Page, group: Box) {
 
 /** The side columns and the bottom panel (their groups, whichever tab shows): they must not move when the main area empties. */
 async function sideBoxes(page: Page): Promise<Box[]> {
-  return Promise.all(['Explorer', 'Inspector', 'Problems'].map((tab) => boxOf(groupWith(page, tab))));
+  return Promise.all(['Agent', 'Inspector', 'Problems'].map((tab) => boxOf(groupWith(page, tab))));
 }
 
 test('closing every main-area tab keeps the area in place with the placeholder; it opens things there again and survives a reload', async ({ page, hlg }) => {
@@ -126,6 +126,7 @@ test('closing every main-area tab keeps the area in place with the placeholder; 
   for (let i = 0; i < sides.length; i++) expectSameBox(reloaded[i], sides[i]);
 
   // a graph dragged from the Explorer onto it opens there
+  await page.getByRole('tab', { name: 'Explorer', exact: true }).click();
   const graphs = page.locator('[data-tour="explorer"] [data-section="graph"]');
   await graphs.locator('[data-path="main"][data-kind="leaf"]').dragTo(placeholder(page));
   await expect(page.locator('[data-tour="graph:main"]')).toBeVisible();
@@ -159,10 +160,10 @@ test('dragging the last tab out keeps the area with the placeholder; a tab dragg
   const back = await sideBoxes(page);
   for (let i = 0; i < sides.length; i++) expectSameBox(back[i], sides[i]);
 
-  // onto the right edge of the Explorer (a new group beside it): the area stays where it was
-  const explorer = await boxOf(panel(page, 'explorer'));
-  await page.getByRole('tab', { name: 'Welcome' }).dragTo(panel(page, 'explorer'), { targetPosition: { x: explorer.width - 8, y: Math.round(explorer.height / 2) } });
-  // the new group takes half of the Explorer column (dockview's split of the drop target), nothing of the main area
+  // onto the right edge of the conversation (a new group beside it): the area stays where it was
+  const agent = await boxOf(panel(page, 'agent'));
+  await page.getByRole('tab', { name: 'Welcome' }).dragTo(panel(page, 'agent'), { targetPosition: { x: agent.width - 8, y: Math.round(agent.height / 2) } });
+  // the new group takes half of the conversation's column (dockview's split of the drop target), nothing of the main area
   await expectEmptyArea(page, group);
   const beside = await boxOf(panel(page, 'welcome'));
   expect(beside.x + beside.width).toBeLessThanOrEqual(area.x + 1);
@@ -174,7 +175,7 @@ test('dragging the last tab out keeps the area with the placeholder; a tab dragg
     await expect(page.locator('[data-tour="graph:main"]')).toBeVisible();
   };
   // the Welcome page beside it focused: Quick Open opens next to it (the last focused editor) …
-  await page.getByRole('tab', { name: 'Explorer', exact: true }).click();
+  await page.getByRole('tab', { name: 'Agent', exact: true }).click();
   await panel(page, 'welcome').click({ position: { x: 5, y: 5 } });
   await quickOpenMain();
   await expect(groupWith(page, 'main').getByRole('tab', { name: 'Welcome', exact: true })).toBeVisible();
@@ -184,7 +185,7 @@ test('dragging the last tab out keeps the area with the placeholder; a tab dragg
   await placeholder(page).click({ position: { x: 5, y: 5 } });
   await quickOpenMain();
   expectSameBox(await boxOf(panel(page, 'graph:main')), area);
-  await expect(panel(page, 'welcome')).toBeVisible(); // still beside the Explorer
+  await expect(panel(page, 'welcome')).toBeVisible(); // still beside the conversation
 });
 
 test('Shift+press never floats the main area away: its tabs float without it; an empty one stays, also after a reload', async ({ page, hlg }) => {

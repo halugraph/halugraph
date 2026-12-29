@@ -103,7 +103,7 @@ test('a file dropped outside every drop target is kept from the browser, with a 
   const hintCount = () => page.evaluate(() => window.__halugraph!.ui.getState().notifications.filter((t) => t.message === 'Drop files on a node or on the canvas').length);
   // a dock panel (dockview cancels the drag for its own overlays, without taking the files) and the status bar
   let n = 0;
-  for (const where of [page.locator('[data-tour="explorer"]'), page.locator('[data-tour="problems"]'), page.locator('[data-tour="statusbar"]')]) {
+  for (const where of [page.locator('[data-tour="agent"]'), page.locator('[data-tour="problems"]'), page.locator('[data-tour="statusbar"]')]) {
     expect(await dropPngAt(page, await centerOf(where))).toEqual([true, true, true]);
     await expect.poll(hintCount).toBe(++n);
   }
@@ -250,6 +250,7 @@ test('opening the graph that is already open (Explorer Enter, quick open) keeps 
   await hlg.api.put('/api/graph?name=board', { text: BOARD });
   await page.goto(hlg.url);
   await page.waitForFunction(() => window.__halugraph?.store.getState().ready === true);
+  await page.getByRole('tab', { name: 'Explorer', exact: true }).click();
   const tree = page.locator('[data-tour="explorer"]').getByRole('tree', { name: 'Graphs' });
   const boardRow = tree.locator('[data-path="board"][data-kind="leaf"]');
   await boardRow.click();

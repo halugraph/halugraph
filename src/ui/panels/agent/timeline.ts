@@ -166,6 +166,10 @@ export function quickPrompts(ctx: { activeGraph: string | null; main: string | u
   const main = ctx.main || 'main';
   const graph = ctx.activeGraph ?? main;
   return [
+    {
+      label: 'Plan it with me',
+      text: 'Help me plan this app. Ask me one question at a time, then suggest the graphs and subgraphs it needs. Don\'t change any files yet.',
+    },
     // Never "compile …": the agent compiles only when the artist's message asks for a compile (spec §5.6), and a
     // chip's text never does, so a quick prompt never leads to an agent compile ("before I compile": the artist's F5).
     {

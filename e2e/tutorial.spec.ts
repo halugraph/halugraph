@@ -119,6 +119,9 @@ function port(g: GraphDoc, node: string, side: 'inputs' | 'outputs', name: strin
 test('first visit: a non-modal invitation; "Not now" dismisses it for good', async ({ page, hlg }) => {
   await page.goto(hlg.url);
   await expect(invitation(page)).toBeVisible();
+  // the card leaves the conversation usable
+  const box = page.locator('[data-tour="agent"] textarea').first();
+  expect(overlaps((await invitation(page).boundingBox())!, (await box.boundingBox())!)).toBe(false);
   await expect(invitation(page)).toContainText('Take the 3-minute tour');
   // non-modal: the app stays usable and nothing was focused
   await expect(invitation(page).getByRole('button', { name: 'Start the tour' })).not.toBeFocused();

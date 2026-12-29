@@ -3,7 +3,7 @@
  * for re-adding a closed panel to its zone or opening an editor in the editor area.
  */
 import type { AddPanelOptions, DockviewApi, DockviewGroupPanel, IDockviewPanel } from 'dockview-react';
-import { bottomPanelKind } from './bottomArea';
+import { bottomPanelKind, findBottomArea } from './bottomArea';
 import { findMainAreaGroup } from './mainArea';
 import {
   PANEL_IDS,
@@ -22,15 +22,28 @@ import {
   type Zone,
 } from './panelIds';
 
-/** Initial widths (px) of the side columns (the bottom row's height: {@link defaultBottomHeight}). */
-export const ZONE_SIZES = { left: 260, right: 330 } as const;
+/** Initial width (px) of the right column (the conversation's: {@link defaultDiscussWidth}; the bottom row's height: {@link defaultBottomHeight}). */
+export const ZONE_SIZES = { right: 330 } as const;
 
 /**
- * How tall the bottom group (Problems, Agent, Compiles, History, terminals) starts in a fresh or reset layout:
+ * How wide the conversation (the Agent panel, the left column) starts in a fresh or reset layout: `share` of the
+ * workbench width, clamped to `min`–`max` px. `fallback` when the workbench has no size yet.
+ */
+export const DISCUSS_WIDTH = { share: 0.25, min: 320, max: 480, fallback: 340 } as const;
+
+/** The conversation column's starting width (px) for a workbench `workbenchWidth` px wide (see {@link DISCUSS_WIDTH}). */
+export function defaultDiscussWidth(workbenchWidth: number): number {
+  const w = workbenchWidth;
+  if (!Number.isFinite(w) || w <= 0) return DISCUSS_WIDTH.fallback;
+  return Math.min(DISCUSS_WIDTH.max, Math.max(DISCUSS_WIDTH.min, Math.round(w * DISCUSS_WIDTH.share)));
+}
+
+/**
+ * How tall the bottom group (Problems, Compiles, History, terminals) starts in a fresh or reset layout:
  * `share` of the workbench height, clamped to `min`–`max` px, but never more than `maxShare` of it (a small
  * window keeps its editor) nor less than a dockview group can be (`floor`). `fallback` when the workbench has
  * no size yet. Was a fixed 220 px (a terminal showed 9 rows); now 320 px at 1280×800 (15 rows) and 329 px at
- * 1600×1000 (16 rows; the template's main graph still opens at 1:1 there). Saved layouts keep their own size.
+ * 1600×1000 (16 rows). Saved layouts keep their own size.
  */
 export const BOTTOM_HEIGHT = { share: 0.35, min: 320, max: 420, maxShare: 0.45, floor: 100, fallback: 320 } as const;
 
@@ -105,7 +118,7 @@ export function terminalPlaceholderOptions(): PanelBaseOptions {
 
 /**
  * *(M5)* Where a new terminal tab goes: next to the most recently added terminal tab (any group it was
- * dragged to), else into the bottom zone (with Problems, Agent …; a new bottom row when none is open).
+ * dragged to), else into the bottom zone (with Problems, Compiles …; a new bottom row when none is open).
  */
 export function terminalPosition(api: DockviewApi): { position?: Position; size?: { initialWidth?: number; initialHeight?: number } } {
   const terminals = api.panels.filter((p) => isTerminalPanelId(p.id));
@@ -165,6 +178,26 @@ function panelInZone(api: DockviewApi, zone: Zone): IDockviewPanel | undefined {
   return undefined;
 }
 
+/**
+ * The docked panel to re-add a right-column panel next to (`id`: the one being added). Explorer and Library first go
+ * back to each other, wherever that is. Else it is one of Preview, Explorer, Library that does not stand left of the
+ * editors: layouts saved before the conversation got the left column keep Explorer|Library there, and a re-opened
+ * Preview belongs under the Inspector, not into that column. Floating windows never count.
+ */
+function rightBottomPanel(api: DockviewApi, id?: PanelId): IDockviewPanel | undefined {
+  const docked = (x: PanelId) => {
+    const p = api.getPanel(x);
+    return p?.group.api.location.type === 'grid' ? p : undefined;
+  };
+  const sibling = id === 'explorer' ? docked('library') : id === 'library' ? docked('explorer') : undefined;
+  if (sibling) return sibling;
+  const main = findMainAreaGroup(api);
+  const edge = main ? main.element.getBoundingClientRect().left : Number.NEGATIVE_INFINITY;
+  return PANEL_IDS.filter((x) => PANEL_META[x].zone === 'rightBottom')
+    .map(docked)
+    .find((p) => p !== undefined && p.group.element.getBoundingClientRect().left >= edge);
+}
+
 /** An empty group in the grid: the main area showing its placeholder (`mainArea.ts`; dockview keeps no other group empty). */
 const isEmptyGridGroup = (g: DockviewGroupPanel) => g.panels.length === 0 && g.api.location.type === 'grid';
 
@@ -207,7 +240,9 @@ export function ensureMainArea(api: DockviewApi): DockviewGroupPanel | undefined
   }
   const left = panelInZone(api, 'left');
   if (left?.group && left.group.api.location.type === 'grid') return api.addGroup({ referenceGroup: left.group, direction: 'right', skipSetActive: true });
-  const right = grid.find((g) => g.panels.some((p) => isPanelId(p.id) && (PANEL_META[p.id].zone === 'right' || PANEL_META[p.id].zone === 'rightBottom')));
+  // the Inspector or the Preview first: an older layout has Explorer|Library left of where the editors were
+  const holds = (ids: readonly string[]) => grid.find((g) => g.panels.some((p) => ids.includes(p.id)));
+  const right = holds(['inspector', 'preview']) ?? holds(['explorer', 'library']);
   if (right) return api.addGroup({ referenceGroup: right, direction: 'left', skipSetActive: true });
   return grid[0] ? api.addGroup({ referenceGroup: grid[0], direction: 'right', skipSetActive: true }) : undefined;
 }
@@ -224,14 +259,14 @@ function editorFallbackPosition(api: DockviewApi): Position | undefined {
 }
 
 /** Position for (re-)adding a panel of `zone`. */
-export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: string | null): { position?: Position; size?: { initialWidth?: number; initialHeight?: number } } {
+export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: string | null, id?: PanelId): { position?: Position; size?: { initialWidth?: number; initialHeight?: number } } {
   if (zone === 'center') {
     // the group editors open in (the last focused one, the empty main area its placeholder made preferred …) comes
     // before wherever the Welcome page sits
     const editors = findEditorGroup(api, preferredGroupId);
     if (editors) return { position: { referenceGroup: editors, direction: 'within' } };
   }
-  const same = panelInZone(api, zone);
+  const same = zone === 'rightBottom' ? rightBottomPanel(api, id) : panelInZone(api, zone);
   if (same) return { position: { referencePanel: same.id, direction: 'within' } };
   const editors = findEditorGroup(api, preferredGroupId);
   switch (zone) {
@@ -239,11 +274,11 @@ export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: st
       return editors ? { position: { referenceGroup: editors, direction: 'within' } } : { position: editorFallbackPosition(api) };
     case 'left':
       return {
-        position: editors ? { referenceGroup: editors, direction: 'left' } : { direction: 'left' },
-        size: { initialWidth: ZONE_SIZES.left },
+        position: { direction: 'left' }, // the window's edge: a full-height column, not a split of the editors' row
+        size: { initialWidth: defaultDiscussWidth(api.width) },
       };
     case 'right': {
-      const below = panelInZone(api, 'rightBottom');
+      const below = rightBottomPanel(api);
       if (below) return { position: { referencePanel: below.id, direction: 'above' } };
       return {
         position: editors ? { referenceGroup: editors, direction: 'right' } : { direction: 'right' },
@@ -258,11 +293,16 @@ export function zonePosition(api: DockviewApi, zone: Zone, preferredGroupId?: st
         size: { initialWidth: ZONE_SIZES.right },
       };
     }
-    case 'bottom':
+    case 'bottom': {
+      // an older layout can have the Agent panel alone below the editors: join it, no second row
+      const area = findBottomArea(api.toJSON().grid);
+      const below = area && api.groups.find((g) => g.id === area.groupIds[0]);
+      if (below) return { position: { referenceGroup: below, direction: 'within' } };
       return {
         position: editors ? { referenceGroup: editors, direction: 'below' } : { direction: 'below' },
         size: { initialHeight: defaultBottomHeight(api.height) },
       };
+    }
   }
 }
 
@@ -273,7 +313,7 @@ export function showPanelIn(api: DockviewApi, id: PanelId, preferredGroupId?: st
     existing.api.setActive();
     return existing;
   }
-  const { position, size } = zonePosition(api, PANEL_META[id].zone, preferredGroupId);
+  const { position, size } = zonePosition(api, PANEL_META[id].zone, preferredGroupId, id);
   return api.addPanel({ ...panelOptions(id), ...(position ? { position } : {}), ...size });
 }
 
@@ -289,21 +329,23 @@ export function openEditorIn(api: DockviewApi, kind: EditorKind, name: string, p
 }
 
 /**
- * Build the default layout (spec §7.1): Explorer|Library on the left, editors (Welcome) in the
- * center with Problems|Agent|Compiles|History below, Inspector over Preview on the right.
+ * Build the default layout (spec §7.1), discussion first: the conversation (Agent) in a column of its own on the
+ * left, editors (Welcome) in the center with Problems|Compiles|History below, on the right the Inspector over
+ * Preview|Explorer|Library — so a node type can be dragged from the Library while the Inspector stays on screen.
  */
 export function buildDefaultLayout(api: DockviewApi): void {
   runHooks(defaultLayoutStartHooks, api);
   api.addPanel(panelOptions('welcome'));
-  api.addPanel({ ...panelOptions('explorer'), position: { referencePanel: 'welcome', direction: 'left' }, initialWidth: ZONE_SIZES.left });
-  api.addPanel({ ...panelOptions('library'), position: { referencePanel: 'explorer', direction: 'within' }, inactive: true });
+  api.addPanel({ ...panelOptions('agent'), position: { referencePanel: 'welcome', direction: 'left' }, initialWidth: defaultDiscussWidth(api.width) });
   api.addPanel({ ...panelOptions('inspector'), position: { referencePanel: 'welcome', direction: 'right' }, initialWidth: ZONE_SIZES.right });
   api.addPanel({ ...panelOptions('preview'), position: { referencePanel: 'inspector', direction: 'below' } });
+  for (const id of ['explorer', 'library'] as const) {
+    api.addPanel({ ...panelOptions(id), position: { referencePanel: 'preview', direction: 'within' }, inactive: true });
+  }
   api.addPanel({ ...panelOptions('problems'), position: { referencePanel: 'welcome', direction: 'below' }, initialHeight: defaultBottomHeight(api.height) });
-  for (const id of ['agent', 'compiles', 'history'] as const) {
+  for (const id of ['compiles', 'history'] as const) {
     api.addPanel({ ...panelOptions(id), position: { referencePanel: 'problems', direction: 'within' }, inactive: true });
   }
-  api.getPanel('explorer')?.api.setActive();
   api.getPanel('welcome')?.api.setActive();
   runHooks(defaultLayoutHooks, api);
 }

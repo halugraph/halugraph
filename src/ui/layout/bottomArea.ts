@@ -1,7 +1,7 @@
 /**
  * The bottom area of the workbench as a pure function of dockview's serialized grid (`api.toJSON().grid`): the
- * group (or row of groups side by side) under the editor area that holds Problems, Agent, Compiles, History or
- * terminals. Auto-collapse (`bottomPanel.ts`) collapses exactly this area to its tab strip, and a collapsed
+ * group (or row of groups side by side) under the editor area that holds Problems, Compiles, History or
+ * terminals (older layouts keep the Agent panel there, maybe alone). Auto-collapse (`bottomPanel.ts`) collapses exactly this area to its tab strip, and a collapsed
  * area is saved at its expanded height ({@link withAreaHeight}), so a reload never restores the strip.
  *
  * Grid format (dockview 8): a branch's children are laid out along the branch's orientation (the root's is
@@ -105,7 +105,8 @@ function areaGroups(node: GridNode, orientation: Orientation): string[] | null {
   if (groups.some((g) => g.views.length === 0)) return null; // the empty main area is never part of it
   const views = groups.flatMap((g) => g.views);
   if (views.some((v) => bottomPanelKind(v) === 'editor')) return null;
-  if (!views.some((v) => bottomPanelKind(v) === 'bottom')) return null;
+  // the Agent panel lived here before the conversation got its own column; saved layouts keep it, maybe alone
+  if (!views.some((v) => v === 'agent' || bottomPanelKind(v) === 'bottom')) return null;
   return groups.map((g) => g.id);
 }
 
@@ -132,7 +133,7 @@ function search(node: GridNode, orientation: Orientation, path: number[]): Botto
 /**
  * The bottom area of a serialized grid: the first node (depth first, outermost split first) that sits below an
  * editor (or the empty main area) in a vertical split and is a group or a row of groups side by side with at least
- * one bottom panel and no editor. Null when there is none (no editor area above, the bottom panels moved elsewhere)
+ * one bottom panel (or the Agent panel) and no editor. Null when there is none (no editor area above, the bottom panels moved elsewhere)
  * or the grid is malformed.
  */
 export function findBottomArea(grid: unknown): BottomArea | null {

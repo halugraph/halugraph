@@ -78,7 +78,7 @@ async function portHandle(page: Page, graph: string, node: string, side: 'inputs
  * `w`×`h` footprint (a node dropped there) is empty too — not over a node, a wire, the minimap or the
  * zoom controls.
  */
-async function emptySpot(page: Page, canvas: Locator, where: { fx: number; fy: number }, w = 300, h = 220): Promise<Pt> {
+async function emptySpot(page: Page, canvas: Locator, where: { fx: number; fy: number }, w = 300, h = 180): Promise<Pt> {
   // The taller default bottom panel (spec §7 "The bottom panel") leaves less canvas: like an artist, zoom out a
   // step when there is no room, and look again (the viewport transform changes; no fixed wait).
   for (let zoomOuts = 0; ; zoomOuts++) {

@@ -209,7 +209,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     id: 'explorer',
     title: 'Your project',
     target: 'explorer',
-    placement: 'right',
+    placement: 'left',
     body:
       'The **Explorer** lists your **graphs** (patches) and **node types** (the building blocks). ' +
       'The ★ marks the main graph — the app your project compiles. The **tutorial** graph is in here too.',
@@ -221,7 +221,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     target: libraryAndCanvas(BUTTON_TYPE),
     reveal: (ctx) => libraryItem(ctx.doc, BUTTON_TYPE),
     keepClear: nodesOnCanvas,
-    placement: 'right',
+    placement: 'left',
     body:
       'The **Library** holds every node type. Find **button** under *UI* (or type to search) and **drag it onto ' +
       'the canvas** — or double-click it to drop it into the open graph.',
@@ -240,7 +240,7 @@ export const TUTORIAL_STEPS: TutorialStep[] = [
     target: libraryAndCanvas(LABEL_TYPE),
     reveal: (ctx) => libraryItem(ctx.doc, LABEL_TYPE),
     keepClear: nodesOnCanvas,
-    placement: 'right',
+    placement: 'left',
     body: 'Now add a **label** (also under *UI*) the same way. It will show the number of clicks.',
     onEnter: (env) => {
       openTutorialGraph(env);

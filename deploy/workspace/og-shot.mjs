@@ -210,7 +210,7 @@ export async function shootEditor({ browser, url, graph = DEFAULTS.graph, select
     const top = Math.min(...m.nodes.map((b) => b.y));
     const bounds = { x: Math.round(left), y: Math.round(top), width: Math.round(Math.max(...m.nodes.map((b) => b.x + b.width)) - left), height: Math.round(Math.max(...m.nodes.map((b) => b.y + b.height)) - top) };
     const zoom = Math.round(m.zoom * 1000) / 1000;
-    if (canvas.width < 900 || canvas.height < 550) throw new Error(`the graph canvas is ${canvas.width} × ${canvas.height} CSS px (needs at least 900 × 550)`);
+    if (canvas.width < 850 || canvas.height < 550) throw new Error(`the graph canvas is ${canvas.width} × ${canvas.height} CSS px (needs at least 850 × 550)`);
     if (m.nodes.length !== m.storeNodes) throw new Error(`the canvas shows ${m.nodes.length} of the graph's ${m.storeNodes} nodes`);
     const out = m.nodes.find((b) => b.x < m.canvas.x - 1 || b.y < m.canvas.y - 1 || b.x + b.width > m.canvas.x + m.canvas.width + 1 || b.y + b.height > m.canvas.y + m.canvas.height + 1);
     if (out) throw new Error(`node ${out.id} lies outside the graph canvas`);

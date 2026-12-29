@@ -12,9 +12,9 @@ addons, lazy-loaded on the first terminal).
 ```
 ┌ MenuBar: logo · project · File Edit View Run Help ·· [Save●] [Push] [▶ Compile] [● Agent] [☀] [🔔] ┐
 ├ Workbench (dockview) ─────────────────────────────────────────────────────────────────────────────┤
-│ Explorer | Library │ editors: Welcome, graph:<name>, node:<name>, docs:<page> │ Inspector          │
-│                    │──────────────────────────────────────────────────────────│────────────────────│
-│                    │ Problems | Agent | Compiles | History | terminal:<id>    │ Preview            │
+│ Agent (the         │ editors: Welcome, graph:<name>, node:<name>, docs:<page> │ Inspector          │
+│ conversation)      │──────────────────────────────────────────────────────────│────────────────────│
+│                    │ Problems | Compiles | History | terminal:<id>            │ Preview|Explorer|Library │
 ├ StatusBar: ● agent · ⟳ status 42% ··················· 2 questions · ⛔ 1 ⚠ 2 · a1b2c3d ↑2 · preview ┤
 ```
 
@@ -135,8 +135,8 @@ known disk version), `dirty`, `conflict`, `onDisk`, `diagnostics`, `file?`, `rew
 
 ## Workbench
 
-Default layout (spec §7.1): Explorer|Library left, editor area (Welcome) in the center with
-Problems|Agent|Compiles|History below it, Inspector over Preview on the right. *(M5)* Terminal tabs
+Default layout (spec §7.1): Agent (the conversation) in its own column on the left, editor area (Welcome) in the
+center with Problems|Compiles|History below it, Inspector over Preview|Explorer|Library on the right. *(M5)* Terminal tabs
 (`terminal:<id>`) join the bottom group (next to the last terminal tab, wherever it was dragged); they
 are rendered `always` (xterm keeps its screen while hidden) and come back after **Reset layout**. The layout is saved to
 `localStorage["halugraph.layout.v1"]` (debounced) and restored on load; an invalid/unknown layout falls

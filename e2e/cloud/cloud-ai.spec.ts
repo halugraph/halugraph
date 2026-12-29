@@ -352,7 +352,7 @@ test('(case 4) halugraph AI stops OpenCode mid-compile: the toast and the notice
   expect(ownLaunch.args).not.toContain(`halugraph/${MODEL}`);
   // the toast went with the notice's action (its buttons would act on the closed terminal)
   await expect(page.locator(TOASTS).filter({ hasText: STOPPED })).toHaveCount(0, SLOW);
-  // the new terminal's tab shows in the Agent panel's group: back to the Agent panel, the notice says what is next
+  // the new terminal's tab took the focus in the bottom group: back to the Agent panel, the notice says what is next
   await showPanel(page, 'agent');
   await expect(notice).toContainText(COMPILE_AGAIN, SLOW);
   // nothing more reached halugraph AI

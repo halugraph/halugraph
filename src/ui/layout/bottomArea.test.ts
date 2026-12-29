@@ -4,7 +4,7 @@ const leaf = (id: string, views: string[], size: number, extra: Partial<GridNode
 const branch = (size: number, ...data: GridNode[]): GridNode => ({ type: 'branch', data, size });
 const grid = (orientation: 'HORIZONTAL' | 'VERTICAL', root: GridNode): SerializedGrid => ({ root, orientation, width: 1280, height: 740 });
 
-/** The default layout as dockview serializes it (spec §7.1): explorer | (editors over bottom) | (inspector over preview). */
+/** The default layout before the conversation got its own column, still saved in browsers: explorer | (editors over bottom) | (inspector over preview). */
 const defaultGrid = (bottom = 220) =>
   grid(
     'HORIZONTAL',
@@ -19,14 +19,27 @@ const defaultGrid = (bottom = 220) =>
 describe('bottomPanelKind', () => {
   it('editors and the welcome page are the editor area; bottom-zone panels and terminals are bottom panels', () => {
     for (const id of ['welcome', 'graph:main', 'node:synth/voice', 'docs:index']) expect(bottomPanelKind(id)).toBe('editor');
-    for (const id of ['problems', 'agent', 'compiles', 'history', 'terminal', 'terminal:t1-ab']) expect(bottomPanelKind(id)).toBe('bottom');
-    for (const id of ['explorer', 'library', 'inspector', 'preview', 'mystery', '']) expect(bottomPanelKind(id)).toBe('other');
+    for (const id of ['problems', 'compiles', 'history', 'terminal', 'terminal:t1-ab']) expect(bottomPanelKind(id)).toBe('bottom');
+    for (const id of ['agent', 'explorer', 'library', 'inspector', 'preview', 'mystery', '']) expect(bottomPanelKind(id)).toBe('other');
   });
 });
 
 describe('findBottomArea', () => {
   it('finds the bottom group of the default layout (under the editors, between the side columns)', () => {
     expect(findBottomArea(defaultGrid())).toEqual({ path: [1, 1], groupIds: ['10'], height: 220 });
+  });
+
+  it('finds it in the discussion-first layout: the conversation column is not part of it', () => {
+    const g = grid(
+      'HORIZONTAL',
+      branch(740, leaf('a', ['agent'], 358), branch(592, leaf('e', ['welcome'], 420), leaf('b', ['problems', 'compiles', 'history'], 320)), branch(330, leaf('i', ['inspector'], 370), leaf('p', ['preview', 'explorer', 'library'], 370))),
+    );
+    expect(findBottomArea(g)).toEqual({ path: [1, 1], groupIds: ['b'], height: 320 });
+  });
+
+  it('an Agent panel alone below the editors (an older layout) is the bottom area', () => {
+    const g = grid('VERTICAL', branch(1000, leaf('e', ['welcome'], 500), leaf('a', ['agent'], 240)));
+    expect(findBottomArea(g)?.groupIds).toEqual(['a']);
   });
 
   it('finds a bottom row that spans the whole width', () => {

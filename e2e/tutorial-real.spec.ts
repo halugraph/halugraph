@@ -99,7 +99,7 @@ async function dropSpot(page: Page): Promise<Pt> {
         const x = b.x + (b.width * xi) / 18;
         const y = b.y + (b.height * yi) / 18;
         let clear = true;
-        for (let dy = -10; dy <= 130 && clear; dy += 20) for (let dx = -10; dx <= 230 && clear; dx += 20) clear = isPane(x + dx, y + dy);
+        for (let dy = -10; dy <= 130 && clear; dy += 20) for (let dx = -10; dx <= 190 && clear; dx += 20) clear = isPane(x + dx, y + dy);
         if (clear) return { x, y };
       }
     return null;

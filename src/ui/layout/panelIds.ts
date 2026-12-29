@@ -17,12 +17,12 @@ export interface PanelMeta {
 }
 
 export const PANEL_META: Record<PanelId, PanelMeta> = {
-  explorer: { title: 'Explorer', zone: 'left' },
-  library: { title: 'Library', zone: 'left' },
+  explorer: { title: 'Explorer', zone: 'rightBottom' },
+  library: { title: 'Library', zone: 'rightBottom' },
   inspector: { title: 'Inspector', zone: 'right' },
   preview: { title: 'Preview', zone: 'rightBottom' },
   problems: { title: 'Problems', zone: 'bottom', keys: 'Ctrl+Shift+M' },
-  agent: { title: 'Agent', zone: 'bottom', keys: 'Ctrl+Shift+Y' },
+  agent: { title: 'Agent', zone: 'left', keys: 'Ctrl+Shift+Y' },
   compiles: { title: 'Compiles', zone: 'bottom' },
   history: { title: 'History', zone: 'bottom' },
   welcome: { title: 'Welcome', zone: 'center' },
