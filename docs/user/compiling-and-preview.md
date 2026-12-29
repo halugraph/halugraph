@@ -84,6 +84,7 @@ agents/compiles/
       public/icon.svg               the app's icon
       public/og-image.png           the link-preview picture (where it can be taken; see below)
       public/apple-touch-icon.png   the icon for phones' home screens (with the picture)
+      public/manifest.webmanifest   the installable app's name, colours and icons (icon-192.png …, see below)
     build.log                 what the build printed
   build/
     <id>/                     the built app of that compile (index.html + assets)
@@ -287,3 +288,36 @@ Projects made before this keep their files: copy `nodes/output.yaml`, `process/c
 `tools/doc/halugraph-picture.md`) from a new project to get it (the agent then adds the no-flicker parts to
 your app). Your existing App nodes keep their three inputs: add `url` and `description` with the
 **+** on the node (or name the address in the App's action).
+
+## Installing your app on a phone or computer
+
+People can install an app made in a new project: it gets its own icon, opens in its own window without the
+browser's bars, and leaves room for a phone's notch. A game or a full-screen artwork fills the screen. The name,
+colours and icon come from the **App node**.
+
+| where the app is opened | what works |
+|---|---|
+| its **published** address ([Publishing](cloud.md#publishing)), or your own web host with `https://` | the right place to install it. Chrome or Edge on a computer or Android: **Install** in the address bar or the browser's menu. iPhone and iPad: Safari's **Share → Add to Home Screen**. Safari on a Mac: **File → Add to Dock**. Firefox: on Android **Install** or **Add to Home screen** in its menu; on Windows the web apps button in the address bar (recent versions); on a Mac or Linux it cannot install web apps |
+| the **preview** | good for a look, in its own tab (not in the Preview panel). Do not keep an app installed from there: on halugraph.com it opens only for you, while you are signed in; on your computer only while halugraph runs. At your computer's network address (`http://192.168…`) browsers do not offer to install |
+| a project downloaded as **.zip** | the `.zip` holds the source, not the built app. Compile the project where you unpack it, and put the build ([Trying the build elsewhere](#trying-the-build-elsewhere)) on a web host with `https://`. Opening `index.html` as a file does not work |
+
+* **It needs the internet.** An installed app loads from its address each time; halugraph makes no promise that it
+  works offline. After you unpublish it, the installed app shows *Not found*.
+* **Change it in plain words** in the App node's action: *"call it Bells on phones"*, *"a green icon with a white
+  bell"*, *"landscape only"*, *"not installable"*.
+* **Icons** in the sizes phones want are made from the app's `icon.svg` where Playwright is installed (on halugraph.com
+  it is). Without it the app has only `icon.svg`: Chrome and Edge install it, an iPhone shows a picture of the page or
+  a letter instead.
+
+**The page does not zoom on phones**, neither by pinching nor by a double tap, so it feels like an app. Scrolling,
+text fields and an app's own pinch (a map, a drawing) work, and zooming on a computer always does. To allow it, write
+*"allow zoom"* in the App node's action. The agent allows it by itself for apps that are mainly for reading.
+
+**What is tested:** halugraph's tests install-check a new app in Chromium, as a preview and published, and pinch it at
+a phone's size. Installing it, the notch and the zoom have not been checked on real phones, nor in
+Safari or Firefox.
+
+**Projects made before this** keep their files, and their apps stay as they are. To get it, copy
+`nodes/output.yaml`, `process/compile.md`, the `process/templates/vite-app/` folder, `tools/cmd/halugraph-picture.mjs`
+and `tools/doc/halugraph-picture.md` from a new project, then tell the agent: *"Make my app installable and stop the
+page from zooming on phones, as `process/templates/vite-app/README.md` describes."*

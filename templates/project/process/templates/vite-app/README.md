@@ -5,6 +5,7 @@
 
 ```
 index.html            the hlg-js script first (no flicker), the static hlg-seo header (one <h1>), <div id="app">, loads src/main.ts
+public/               manifest.webmanifest (installable app) and icon.svg; copied into the build as they are
 vite.config.ts        base './' (the app works under /preview/<id>/); no imports needed
 tsconfig.json         strict type check of src/ (noEmit, verbatimModuleSyntax, .ts import extensions)
 package.json          private ESM package; scripts dev / typecheck / build; list extra libraries under "dependencies"
@@ -60,6 +61,38 @@ The rule in `src/style.css` (visually hidden, never `display: none`: crawlers an
   border: 0;
 }
 ```
+
+## Installable, and no page zoom on phones
+
+What to fill in and when to leave it out: the App node (`nodes/output.yaml`). An app seeded from before this lacks
+these parts; when the user asks for them, add:
+
+- `public/manifest.webmanifest` and `public/icon.svg` (keep the app's own icon, its motif in the middle 60 %), copied
+  from this folder;
+- in `index.html` the `theme-color`, `manifest` and `…web-app…` tags as they are here. The manifest's
+  `crossorigin="use-credentials"` stays: a preview on halugraph.com answers its owner only;
+- for the zoom, the viewport tag as it is here. `maximum-scale=1, user-scalable=no` is the one switch: the runtime
+  (2.2.0) reads it and holds the page still on iPhones too, where Safari ignores the tag. Scrolling, an app's own
+  gestures and the zoom of desktop browsers keep working;
+- in `src/style.css` the four `--hlg-safe-…` variables (`--hlg-safe-top: env(safe-area-inset-top, 0px)` …), the
+  paddings that use them, and the text fields' size, after the `.hlg-select` rule (iOS zooms into a field smaller
+  than 16 px):
+
+```css
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea,
+  .hlg-input,
+  .hlg-select {
+    font-size: max(16px, 1em);
+  }
+}
+```
+
+- last, after a good build, the icons, also when `icon.svg` did not change: run
+  `node tools/cmd/halugraph-picture.mjs icon <id>` (it lists them in the manifest), link `apple-touch-icon.png`, then
+  build again.
 
 ---
 
@@ -239,7 +272,8 @@ immediately.
 `BANG`, `isBang(v)` (a type guard), `toNumber(v, fallback)`, `clamp(v, min, max)`, `lerp(a, b, t)`,
 `mapRange(v, inMin, inMax, outMin, outMax, clamp?)`, `mtof(note)`, `h`, `svg`. `HLG_RUNTIME_VERSION`
 is the runtime's version (the API only grows, so node modules reused from older TypeScript compiles
-keep working; 2.0.0 is the first TypeScript version, 2.1.0 added `ctx.attachment` / `ctx.attachments`).
+keep working; 2.0.0 is the first TypeScript version, 2.1.0 added `ctx.attachment` / `ctx.attachments`,
+2.2.0 the page zoom lock).
 
 Naming in generated code (`process/compile.md` §4.3): node factories are `node_<id>`, graph factories
 `graph_<name>`, with every character outside `A–Z a–z 0–9 _` replaced by `_`. TypeScript conventions
@@ -250,7 +284,8 @@ Naming in generated code (`process/compile.md` §4.3): node factories are `node_
 ## Styles (`src/style.css`)
 
 Theme variables on `:root` (`--hlg-bg`, `--hlg-surface`, `--hlg-text`, `--hlg-accent`, `--hlg-radius`, …) with a
-light variant under `prefers-color-scheme: light`. The output node's `style` input may override them:
+light variant under `prefers-color-scheme: light`; `--hlg-safe-top` / `-right` / `-bottom` / `-left` are the
+notch and rounded corners of a phone. The output node's `style` input may override them:
 an object `{ accent: '#ff3d7f', bg: '#000' }` sets `--hlg-accent`/`--hlg-bg` on `<html>` (keys starting
 with `--` are used as they are). Classes the node modules use:
 

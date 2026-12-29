@@ -238,6 +238,7 @@
     "3f0c971dc98a6123c2cff16190e2ae9a7a47fd01",
     "67f90340a1c4d51987ca34f882e1fac0ae7ecba2",
     "7b529421cac7906a803c0fd54f18d226146f4b70",
+    "839a9a1aeadfad5b54812a84b9e76ffc8ec9085d",
     "adca569f474b5b16ef5e8047cf27d49d846d5bcc",
     "b77dbc183226aa6eb032bc446319e9bac141c30b",
     "cb2f9f40ad86ea706c8f76ef573fa11e0e3d6004"
@@ -263,6 +264,7 @@
   },
   "process/templates/vite-app/README.md": {
    "ids": [
+    "21383adef471c9e32392a54356825996c7deb9e7",
     "3d8a8c7954058669717bd51fdb20d292ffde9a08",
     "af27ca2dbe571f04530cffacba553a4adf4228c4",
     "ea58b6dc7b0071008318db39548633c27e5cf39d",
@@ -271,6 +273,7 @@
   },
   "process/templates/vite-app/index.html": {
    "ids": [
+    "16d8ae86343dbd34f2663eb9c85bc1a3c64304bc",
     "98d203bbbccce046d03ea94088113d8ad18eb626",
     "bdfe33f74088ecb8e35e248d956e09d3778fd714"
    ]
@@ -280,6 +283,16 @@
     "f312459d8af3afbe239af9751c68eb8f1c72e566"
    ]
   },
+  "process/templates/vite-app/public/icon.svg": {
+   "ids": [
+    "eb0a9637807f2dd561ff9cbbbbb106f0ae5ede44"
+   ]
+  },
+  "process/templates/vite-app/public/manifest.webmanifest": {
+   "ids": [
+    "3b142f171aa57d3c6d8030a58aa7aecabb6fd2b3"
+   ]
+  },
   "process/templates/vite-app/src/graphs/examples/hello-button.ts": {
    "ids": [
     "48e8a43ee8aadc208ba8704a8471716882a7d021"
@@ -287,6 +300,7 @@
   },
   "process/templates/vite-app/src/hlg-runtime.ts": {
    "ids": [
+    "8e4a2f2a4b7dae393b9cb03e65f13519fc84abb0",
     "a6be3b3f706b81901dc072e81ca5fe9dd008c533"
    ]
   },
@@ -314,6 +328,7 @@
   },
   "process/templates/vite-app/src/style.css": {
    "ids": [
+    "3c28462baca287c027009facb95bd04bfecdd3ee",
     "de6f98e8f3c27cf4f5947f1c86d6610e3faaa69b",
     "edd8c2849707f193806563b0e77a0bf5bbce215a",
     "f59c21bc61b33ecbfd751e134591f5f9fbfaca8d"
@@ -360,7 +375,8 @@
   },
   "tools/cmd/halugraph-picture.mjs": {
    "ids": [
-    "28c65a8f11519d303f2775b57838251e7522929b"
+    "28c65a8f11519d303f2775b57838251e7522929b",
+    "55410b0499c1cc49eba3b07c55f220f1f586dc50"
    ]
   },
   "tools/doc/halugraph-client.md": {
@@ -395,7 +411,8 @@
   },
   "tools/doc/halugraph-picture.md": {
    "ids": [
-    "e1167ef03b8c7fafa2b4839e4a91b5b92fc75165"
+    "e1167ef03b8c7fafa2b4839e4a91b5b92fc75165",
+    "e176f317b39a8d719a4d0f558c47956935f8493b"
    ]
   }
  }

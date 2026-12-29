@@ -717,7 +717,7 @@ others are split on `-` / `_` and capitalized (`my-stuff` → `My Stuff`); a roo
 
 | type | behaviour |
 |---|---|
-| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`, `url` (the public address for link previews; else one the action names, else the project's publish URL `HostedInfo.publishUrl` where the user may publish, §13.13), `description` (for link previews and search). Its action describes the whole app; the compiled `index.html` carries the sharing metadata (description, canonical, Open Graph, Twitter card, `icon.svg`) with absolute URLs when an address is known; the pictures — an embedded picture of the App node as it is, else a 1200 × 630 `og-image.png` screenshot and a 180 × 180 `apple-touch-icon.png` — come from the shipped helper `tools/cmd/halugraph-picture.mjs` (Playwright on 127.0.0.1, port 0) after a good build, and are left out where it cannot run. Search-engine content cannot flicker: `lang`, JSON-LD (`WebApplication`), the page's one `<h1>` and description in a static `<header class="hlg-seo">` outside `#app`, visually hidden from the first paint by the `hlg-js` class that index.html's first script sets. The compiled app is named `<project>/<graph>` in `src/main.ts` (its storage namespace, §13.13 App storage). Compiling a graph requires one. |
+| `output` | The application. Inputs `content` (UI elements/visuals, fan-in, in order), `title`, `style`, `url` (the public address for link previews; else one the action names, else the project's publish URL `HostedInfo.publishUrl` where the user may publish, §13.13), `description` (for link previews and search). Its action describes the whole app; the compiled `index.html` carries the sharing metadata (description, canonical, Open Graph, Twitter card, `icon.svg`) with absolute URLs when an address is known; the pictures — an embedded picture of the App node as it is, else a 1200 × 630 `og-image.png` screenshot and a 180 × 180 `apple-touch-icon.png` — come from the shipped helper `tools/cmd/halugraph-picture.mjs` (Playwright on 127.0.0.1, port 0) after a good build, and are left out where it cannot run. Search-engine content cannot flicker: `lang`, JSON-LD (`WebApplication`), the page's one `<h1>` and description in a static `<header class="hlg-seo">` outside `#app`, visually hidden from the first paint by the `hlg-js` class that index.html's first script sets. The app is installable: `public/manifest.webmanifest` with a relative `start_url` and `scope` and no `id`, icons made from `icon.svg` by the same helper, iOS tags, safe areas; no service worker. Its page does not zoom on phones while the viewport tag says `user-scalable=no` (§8 Installable apps). The compiled app is named `<project>/<graph>` in `src/main.ts` (its storage namespace, §13.13 App storage). Compiling a graph requires one. |
 | `freeform` | User writes `function/approach/deliverables/preconditions` inline on the node instance. No default ports (user adds). |
 | `graph-input` | One output port whose name becomes an input of the graph when used as a subgraph. Default port name `in`. |
 | `graph-output` | One input port whose name becomes an output of the graph. Default port name `out`. |
@@ -4900,6 +4900,9 @@ agents/compiles/<id>/app/          agent: the Vite + TypeScript project (from pr
     src/nodes/<graph>/<nodeId>.ts  ONE MODULE PER GRAPH NODE — the "node source code"
     src/lib/…  src/assets/…        optional shared helpers (incl. *.d.ts for Web APIs TS lacks) / assets
     public/assets/<nodeId>/<file>  (M3) the nodes' EMBED attachments, shipped as they are (Vite public/)
+    public/manifest.webmanifest    the installable app: name, colours, icons (Installable apps, below)
+    public/icon.svg                the app's icon; icon-192.png, icon-512.png, icon-maskable-512.png and
+                                   apple-touch-icon.png are made from it where Playwright is there
 agents/compiles/<id>/build.log     build output
 agents/compiles/build/<id>/        vite build output (index.html + assets) — `--base ./`
 agents/compiles/build/latest/      copied by the server on `compile done`
@@ -4959,6 +4962,27 @@ JavaScript left):
   `MIDIInput` `'midimessage'` → `MIDIMessageEvent`). *(M3)* **2.1.0** (additive) adds `NodeAttachment`
   `{name, url, mime, role: 'embed'}`, `NodeMeta.attachments`, `ctx.attachments` and `ctx.attachment(name)`
   (a URL relative to the app base; throws for an unknown name; malformed meta is reported, never thrown).
+  **2.2.0** (additive) adds the page zoom lock (below).
+* **Installable apps.** The starter ships `public/manifest.webmanifest` and `public/icon.svg`; `index.html` links the
+  manifest with `crossorigin="use-credentials"` (a hosted preview answers only with its access cookie, §13.7).
+  * `start_url` and `scope` are `./`, so an app works under `/preview/<id>/` and `/<project>/`. There is no `id`: a
+    relative one resolves against the origin, so all projects a user publishes would be one app. Without it the
+    identity is the `start_url`.
+  * Two `theme-color` tags hold the page's background in the dark and the light look; the manifest holds the dark one.
+  * `display` is `standalone`; games and full-screen artworks use `fullscreen`. `orientation` only when needed.
+  * `halugraph-picture.mjs icon <id>` draws `icon.svg` once in Playwright, on white and on black, and cuts out
+    `apple-touch-icon.png` (180), `icon-192.png`, `icon-512.png` and `icon-maskable-512.png` (the whole picture; an
+    icon without a background of its own at 80 % on the manifest's `background_color`), then lists the last three in the manifest. Without a manifest it writes the touch icon only. Where it
+    cannot run, the manifest lists `icon.svg` (`sizes: any`), which Chromium accepts.
+  * No service worker: site hosts refuse them and preview hosts answer with a retiring one (§13.7, §13.13). Offline use
+    is not promised.
+  * **Page zoom.** `maximum-scale=1, user-scalable=no` in the viewport tag is the one switch. While it is there and the
+    primary pointer is coarse, the runtime sets `touch-action: pan-x pan-y` on `<html>` and cancels `gesturestart` /
+    `gesturechange` (Safari on iOS ignores the tag in a tab); events still reach the app's elements. Desktops are never
+    touched. On coarse pointers text fields have at least 16 px. The App node's text allows zoom when the user asks and for
+    apps mainly for reading.
+  * `--hlg-safe-top` / `-right` / `-bottom` / `-left` in `style.css` are the safe-area insets.
+  * Existing projects keep their files; a seeded app without a manifest stays as it is until the user asks.
 * *(M3)* **Attachments** (compile.md Steps 2, 6, 7, 11; details §12 “Agent”): the agent opens every
   reference picture, sketch and PDF with its Read tool at `agents/compiles/<id>/input/<file>` and records
   how it read each attachment in plan.md's *Attachments* table; sounds and videos go by description and

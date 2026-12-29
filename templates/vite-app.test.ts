@@ -113,7 +113,7 @@ describe('vite-app template: type-check and build (TypeScript)', () => {
     const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
     expect(refs.length).toBeGreaterThanOrEqual(2);
     for (const ref of refs) {
-      expect(ref, ref).toMatch(/^\.\/assets\//);
+      expect(ref, ref).toMatch(/^\.\/(assets\/.+|icon\.svg|manifest\.webmanifest)$/);
     }
     const assets = fs.readdirSync(path.join(c.out, 'assets'));
     expect(assets.some((f) => f.endsWith('.js'))).toBe(true);
