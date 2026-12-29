@@ -12,7 +12,11 @@ import type { ClosedDialog } from './timeline';
 
 export const MAX_CLOSED_DIALOGS = 100;
 
-export const useDialogHistory = create<{ closed: ClosedDialog[] }>()(() => ({ closed: [] }));
+export const useDialogHistory = create<{
+  closed: ClosedDialog[];
+  /** Dialogs that just closed; their final state is being fetched. */
+  closing: readonly string[];
+}>()(() => ({ closed: [], closing: [] }));
 
 function add(entry: ClosedDialog) {
   useDialogHistory.setState((s) => {
@@ -39,6 +43,7 @@ export function trackDialogs(store: AppStore, fetchDialog: (id: string) => Promi
   const onGone = async (last: DialogEntry) => {
     if (recorded.has(last.id)) return;
     recorded.add(last.id);
+    useDialogHistory.setState((s) => ({ closing: [...s.closing, last.id] }));
     let final: DialogEntry | null = null;
     try {
       final = await fetchDialog(last.id);
@@ -46,12 +51,12 @@ export function trackDialogs(store: AppStore, fetchDialog: (id: string) => Promi
       final = null;
     }
     if (!active) return;
-    if (final && final.state === 'open') {
-      recorded.delete(last.id); // still open (e.g. a stale state push): not closed after all
-      return;
+    if (final && final.state === 'open') recorded.delete(last.id); // still open (e.g. a stale state push): not closed after all
+    else {
+      const dialog = final ?? last;
+      add({ dialog, closedAt: dialog.answer?.answeredAt ?? new Date().toISOString() });
     }
-    const dialog = final ?? last;
-    add({ dialog, closedAt: dialog.answer?.answeredAt ?? new Date().toISOString() });
+    useDialogHistory.setState((s) => ({ closing: s.closing.filter((id) => id !== last.id) }));
   };
 
   const unsub = store.subscribe((s, prev) => {
@@ -83,5 +88,5 @@ export function ensureDialogTracking(): void {
 export function resetDialogHistoryForTests(): void {
   installed?.();
   installed = null;
-  useDialogHistory.setState({ closed: [] });
+  useDialogHistory.setState({ closed: [], closing: [] });
 }

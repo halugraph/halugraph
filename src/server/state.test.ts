@@ -84,3 +84,16 @@ describe('buildServerState: assets (M3)', () => {
     }
   });
 });
+
+describe('buildServerState: the stored conversation (tracked prompts)', () => {
+  it('includes it when given, and omits the key otherwise', () => {
+    const bridge = new AgentBridge();
+    try {
+      const parts = { info: { root: '/p', pid: 1 } as ProjectInfo, bridge, compiles: { list: () => [] }, head: null };
+      expect(buildServerState({ ...parts, conversation: { choice: 'on', files: 2, problem: 'full' } }).conversation).toEqual({ choice: 'on', files: 2, problem: 'full' });
+      expect('conversation' in buildServerState(parts)).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+});

@@ -70,7 +70,7 @@ function isCount(v: unknown): v is number {
  * The supervisor's `GitRemoteInfo` (untrusted) → the fields the gateway passes on, or null when malformed.
  * remote / url / lastPush / github are the gateway's own and are not taken from the answer.
  */
-export function checkRemoteInfo(v: unknown): Pick<GitRemoteInfo, 'branch' | 'head' | 'repoRoot' | 'nested' | 'upstream' | 'ahead' | 'behind' | 'uncommitted'> | null {
+export function checkRemoteInfo(v: unknown): Pick<GitRemoteInfo, 'branch' | 'head' | 'repoRoot' | 'nested' | 'upstream' | 'ahead' | 'behind' | 'uncommitted' | 'conversation'> | null {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
   if (o.branch !== null && typeof o.branch !== 'string') return null;
@@ -94,6 +94,7 @@ export function checkRemoteInfo(v: unknown): Pick<GitRemoteInfo, 'branch' | 'hea
     ahead: upstream ? (o.ahead as number | null) : null,
     behind: upstream ? (o.behind as number | null) : null,
     uncommitted: o.uncommitted,
+    ...(typeof o.conversation === 'boolean' ? { conversation: o.conversation } : {}),
   };
 }
 

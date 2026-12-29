@@ -290,6 +290,7 @@ export function asGitRemoteInfo(v: unknown): GitRemoteInfo | null {
     ahead: v.ahead,
     behind: v.behind,
     uncommitted: v.uncommitted,
+    ...(typeof v.conversation === 'boolean' ? { conversation: v.conversation } : {}),
   };
   const lp = v.lastPush;
   if (isObj(lp) && typeof lp.pushed === 'boolean' && isStr(lp.remote) && isStr(lp.branch) && isNullable(lp.from, isSha) && isSha(lp.to) && isIso(lp.at)) {

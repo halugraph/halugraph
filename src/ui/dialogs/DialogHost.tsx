@@ -12,14 +12,16 @@ import { MarkdownDialog } from './MarkdownDialog';
 function ServerDialog({ dialog, position }: { dialog: DialogEntry; position?: string }) {
   const answerDialog = useStore((s) => s.answerDialog);
   const hideDialog = useUi((s) => s.hideDialog);
+  const storing = useStore((s) => s.server?.conversation?.choice === 'on');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onAnswer = async (action: string, text?: string) => {
+  const onAnswer = async (action: string, text?: string, keep?: false) => {
     setBusy(true);
     setError(null);
     try {
-      await answerDialog(dialog.id, action, text);
+      if (keep === false) await answerDialog(dialog.id, action, text, keep);
+      else await answerDialog(dialog.id, action, text);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
@@ -35,6 +37,7 @@ function ServerDialog({ dialog, position }: { dialog: DialogEntry; position?: st
       source={dialog.source}
       kind={dialogKind(dialog)}
       position={position}
+      leaveOut={storing && dialog.source === 'agent' && dialog.input && dialog.stored !== false ? (dialog.stored ? 'question-stored' : 'answer-only') : undefined}
       busy={busy}
       error={error}
       onAnswer={onAnswer}

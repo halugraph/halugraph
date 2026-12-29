@@ -24,10 +24,26 @@
   explain it (an existing project keeps its files). Tasks live in memory: a restart of halugraph forgets them, and a
   compile can still be finished.
 
+- **Tracked prompts: the conversation can be stored with the project** (the same request: "tracked will be the ai prompts,
+  the halugraphs and the attocode"; step 3 of `docs/discussion-first.md`). Spec §6.7 (new), §2, §2.2, §5.4, §5.5, §5.6,
+  §6.2, §6.4, §6.5, §6.6, §7.5, §7.6, §13.8, §13.13, §13.15; docs/user *agent* ("What is stored"), *git-and-history*,
+  *cloud*. Your messages, the agent's notifications, its questions and your answers go into Markdown files in
+  `agents/conversation/`; your next save commits them, and the Agent panel shows them again after a restart. **Nothing is
+  stored before you agree:** only a new project that halugraph makes with its own git repository starts with storing on;
+  existing, cloned and imported projects ask above the message box. The choice is in the git config of that copy and
+  never travels. A message or an answer can be left out, together with the agent's reply; stored messages can be deleted
+  (earlier commits keep them, and halugraph says what git knows); Push asks once per destination before it sends a
+  conversation, also when only earlier commits of the branch hold it.
+  halugraph never appends to a file git tracks, so talking does not block Pull or a branch switch. An agent's `hello`
+  carries the last 12 entries as a record. New routes `GET` / `POST /api/conversation` and `POST
+  /api/conversation/delete`, refused on the agent socket; every other contract change is an optional field.
 - **Compile cards start small** (asked for on 2026-12-29: "the compile main badge takes too much space and it is not
   clearly visible. maybe have it collapse by default with an expand widget?"). Spec §7.5; docs/user *agent*. A bold
   title, the state and the duration, a thicker bar and the newest update on one line, on a stronger background; the
   title with its arrow expands the card to everything it had before and more.
+
+- **The release's editor screenshot shows a conversation**, not the text that this server cannot open a terminal. The
+  script puts a ready agent and a short example conversation into the page only. Spec §13.14.
 
 ### Follow-ups after the first deployment
 

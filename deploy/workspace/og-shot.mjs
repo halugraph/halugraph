@@ -15,7 +15,8 @@
 // through), opens examples/sketch-to-app in the dark editor at 1600 × 840 CSS px with the Library, the Inspector and
 // History, selects the App node, makes room, fits the view and shoots it at device scale 0.75 (→ 1200 × 630) or 1.5
 // (→ 2400 × 1260). Offline everywhere: every request that is not for the server's origin is aborted (and listed in the
-// facts), as the release's --network none would. It checks what it shot (canvas size, every node on it, the zoom, the
+// facts), as the release's --network none would. No agent runs: the Agent panel shows a short example conversation
+// (SCENE_TALK), put into the page's state only, never sent to the server. It checks what it shot (canvas size, every node on it, the zoom, the
 // Inspector, no page error, the PNG's signature and size) and writes nothing when a check fails; the facts also say
 // where the fitted graph sits (`bounds`) and which fonts the page actually used. It stops its server
 // (POST /api/shutdown, then the process tree), its Chromium and removes its temp world on success, failure, its time
@@ -73,6 +74,14 @@ const firstLine = (e) => String((e && e.message) || e).split('\n')[0].slice(0, 5
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------------------------------------------- the scene
+
+/** The example conversation of the Agent panel, oldest first; it matches what the graph `sketch-to-app` says. */
+const SCENE_TALK = Object.freeze([
+  { source: 'user', text: 'The bell should feel softer, with a small glow when I tap it.' },
+  { source: 'agent', text: 'Done. The bell now glows softly for a moment on every tap, and the chime still plays from the start.' },
+  { source: 'user', text: 'And the page should look like my sketch.' },
+  { source: 'agent', text: 'Your sketch is attached to the App, so the next build follows it: the title on top, the bell in the middle, the status line under it.' },
+]);
 
 /**
  * Shoot the editor of the halugraph at `url` with `browser` (a Playwright Chromium): `{ png, facts }`, or throws with
@@ -147,6 +156,19 @@ export async function shootEditor({ browser, url, graph = DEFAULTS.graph, select
     if (!known.graph) throw new Error(`no graph ${graph}`);
     if (!known.node) throw new Error(`no node ${select} in ${graph}`);
 
+    // the Agent panel: an agent that is ready and the example conversation, in this page only; a state the server sends
+    // later is staged again
+    await page.evaluate((talk) => {
+      const store = window.__halugraph.store;
+      const t0 = Date.now() - talk.length * 60_000;
+      const log = talk.map((m, i) => ({ id: `og-${i}`, level: 'info', ...m, createdAt: new Date(t0 + i * 60_000).toISOString() }));
+      const stage = (s) => {
+        if (s.server && s.server.log !== log) store.setState({ server: { ...s.server, agent: { connected: true, waiting: true, name: 'Agent' }, log } });
+      };
+      stage(store.getState());
+      store.subscribe(stage);
+    }, SCENE_TALK);
+
     // panels and graph (showPanel, openGraph, select)
     for (const id of ['library', 'inspector', 'history']) {
       await page.evaluate((p) => window.__halugraph.workbench.showPanel(p), id);
@@ -201,7 +223,11 @@ export async function shootEditor({ browser, url, graph = DEFAULTS.graph, select
       const vp = root.querySelector('.react-flow__viewport');
       const zoom = vp ? new DOMMatrixReadOnly(getComputedStyle(vp).transform).a : 0;
       const inspector = [...document.querySelectorAll('[data-tour="inspector"] [data-testid="node-inspector"]')].some((el) => el.getAttribute('data-node') === n);
-      return { canvas: box(root), nodes, zoom, storeNodes: window.__halugraph.store.getState().graphs[g].doc.nodes.length, inspector };
+      const agent = document.querySelector('[data-tour="agent"]');
+      const agentReady = agent?.querySelector('[data-testid="agent-presence"]')?.getAttribute('data-presence') === 'waiting';
+      const said = agent ? agent.querySelectorAll('[data-testid="timeline-user"], [data-testid="timeline-agent"]').length : 0;
+      const agentPanel = (agent?.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 1000);
+      return { agentReady, said, agentPanel, canvas: box(root), nodes, zoom, storeNodes: window.__halugraph.store.getState().graphs[g].doc.nodes.length, inspector };
     }, [graph, select]);
     if (!m) throw new Error(`the graph canvas of ${graph} is not on the page`);
     const canvas = { x: Math.round(m.canvas.x), y: Math.round(m.canvas.y), width: Math.round(m.canvas.width), height: Math.round(m.canvas.height) };
@@ -216,6 +242,7 @@ export async function shootEditor({ browser, url, graph = DEFAULTS.graph, select
     if (out) throw new Error(`node ${out.id} lies outside the graph canvas`);
     if (!(m.zoom >= 0.5)) throw new Error(`the graph fits only at zoom ${zoom} (needs at least 0.5)`);
     if (!m.inspector) throw new Error(`the Inspector does not show ${select}`);
+    if (!m.agentReady || m.said < SCENE_TALK.length) throw new Error('the Agent panel does not show the example conversation');
     if (pageErrors.length) throw new Error(`the page threw: ${pageErrors.join(' | ')}`);
 
     // the fonts actually used: the selected node's title and the Inspector's first paragraph
@@ -241,6 +268,7 @@ export async function shootEditor({ browser, url, graph = DEFAULTS.graph, select
       blocked,
       imagesPending,
       consoleErrors,
+      agentPanel: m.agentPanel,
       browser: browser.version(),
       ms: Math.round(performance.now() - started),
       ...((await browserPid(browser)) ? { browserPid: await browserPid(browser) } : {}),

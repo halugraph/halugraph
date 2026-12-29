@@ -605,8 +605,20 @@ describe('fake backend — rules', () => {
     expect(info).toMatchObject({ shell: 'zsh', title: 'zsh', kind: 'shell', running: true, cols: 80, rows: 24 });
     expect(info.id).toMatch(/^t1-[0-9a-f]{6}$/);
     expect(f.spawns[0]).toMatchObject({ file: '/bin/zsh', args: ['-l'], cwd: root });
-    expect(f.spawns[0].env).toMatchObject({ HALUGRAPH_URL: 'http://127.0.0.1:4747/', HALUGRAPH_ROOT: root, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'halugraph', HOME: home });
+    expect(f.spawns[0].env).toMatchObject({ HALUGRAPH_URL: 'http://127.0.0.1:4747/', HALUGRAPH_ROOT: root, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'halugraph', HOME: home, HALUGRAPH_TERMINAL: info.id });
     expect(m.createSession({ cols: 80, rows: 24 }).id).toMatch(/^t2-/);
+  });
+
+  it("(tracked prompts) 'exited' names the session whose shell ended", async () => {
+    const f = fakeBackend();
+    const m = manager(f.backend);
+    const exited: string[] = [];
+    m.on('exited', (id: string) => exited.push(id));
+    const a = m.createSession({ cols: 80, rows: 24 });
+    m.createSession({ cols: 80, rows: 24 });
+    f.ptys[0].end({ exitCode: 0, signal: null });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(exited).toEqual([a.id]);
   });
 
   it('(halugraph AI) CreateSessionOptions.ai → TerminalInfo.ai, kept after the exit and in the list; absent → no field', async () => {

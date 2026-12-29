@@ -106,6 +106,7 @@ INTERRUPT_SLICE = 0.1     # the main thread's wait slice while a request runs in
 
 AGENT_HEADER = 'x-halugraph-client'
 AGENT_VALUE = 'agent'
+TERMINAL_HEADER = 'x-halugraph-terminal'  # the halugraph terminal this runs in ($HALUGRAPH_TERMINAL): when it ends, so did you
 MARKER = '.hlg'
 DEFAULT_ASK_TITLE = 'Question from the agent'
 DEFAULT_SAY_TITLE = 'Message from the agent'
@@ -575,6 +576,9 @@ class Client(object):
         url = path + ('?' + _encode_query(query) if query else '')
         headers = {AGENT_HEADER: AGENT_VALUE, 'Accept': 'application/json',
                    'User-Agent': 'halugraph-client/' + CLIENT_VERSION}
+        terminal = self.env.get('HALUGRAPH_TERMINAL') or ''
+        if re.match(r't[0-9]+-[0-9a-f]+\Z', terminal):
+            headers[TERMINAL_HEADER] = terminal
         data = None
         if method in ('POST', 'PUT', 'PATCH', 'DELETE'):
             data = b'' if body is None else _json_bytes(body)
@@ -829,7 +833,11 @@ def ask_result(data, client=None):
     state, dialog_id = dialog.get('state'), dialog.get('id')
     if state == 'answered':
         answer = dialog.get('answer') if isinstance(dialog.get('answer'), dict) else {}
-        return {'status': 'answered', 'action': answer.get('action'), 'text': answer.get('text'), 'dialogId': dialog_id}
+        result = {'status': 'answered', 'action': answer.get('action'), 'text': answer.get('text'), 'dialogId': dialog_id}
+        hint = data.get('hint')
+        if isinstance(hint, str) and hint:  # the user left this answer out of the stored conversation
+            result['hint'] = hint
+        return result
     if state == 'cancelled':
         return {'status': 'cancelled', 'dialogId': dialog_id}
     return {'status': 'pending', 'dialogId': dialog_id, 'hint': PENDING_HINT}

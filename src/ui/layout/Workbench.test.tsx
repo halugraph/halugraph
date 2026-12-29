@@ -6,7 +6,7 @@ import { createAppTheme } from '../theme';
 import { emitUiEvent, onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { useUi } from '../state/ui';
-import { REVEAL_TTL_MS, attachDockApi, getDockApi, resetWorkbenchForTests, takePendingReveal, workbench } from '../state/workbench';
+import { REVEAL_TTL_MS, attachDockApi, getDockApi, resetWorkbenchForTests, takePendingReveal, takePendingDocsAnchor, workbench } from '../state/workbench';
 import { LAYOUT_STORAGE_KEY, isValidLayout, readLayout } from './persistence';
 import { LAYOUT_SAVE_DELAY_MS, Workbench, getTabContextMenuItems } from './Workbench';
 
@@ -533,6 +533,23 @@ describe('workbench.openDocs', () => {
     act(() => workbench.openDocs());
     expect(dock().getPanel('docs:index')).toBeDefined();
     off();
+  });
+
+  it('(tracked prompts) a new tab starts at the heading asked for, once', async () => {
+    renderWorkbench();
+    await waitFor(() => expect(getDockApi()).not.toBeNull());
+    const scrolled: string[] = [];
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this.id);
+    };
+    try {
+      act(() => workbench.openDocs('agent', 'what-is-stored'));
+      await waitFor(() => expect(scrolled).toContain('what-is-stored'));
+      expect(takePendingDocsAnchor('agent')).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
   });
 });
 

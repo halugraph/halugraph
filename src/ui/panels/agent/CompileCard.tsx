@@ -43,10 +43,12 @@ function clock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-/** HH:MM as a `<time>` with the full date and time as its tooltip (nothing for an unknown time). */
-export function Time({ at, testId }: { at: number; testId?: string }) {
+/** HH:MM as a `<time>` with the full date and time as its tooltip (nothing for an unknown time). `day`: the day above it, unless today. */
+export function Time({ at, testId, day }: { at: number; testId?: string; day?: boolean }) {
   const text = clock(at);
   if (!text) return null;
+  const date = new Date(at);
+  const shownDay = day && date.toDateString() !== new Date().toDateString() ? date.toLocaleDateString([], { day: 'numeric', month: 'short' }) : null;
   return (
     <Box
       component="time"
@@ -55,6 +57,11 @@ export function Time({ at, testId }: { at: number; testId?: string }) {
       title={new Date(at).toLocaleString()}
       sx={{ fontSize: 10.5, color: 'text.disabled', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
     >
+      {shownDay && (
+        <Box component="span" sx={{ display: 'block' }}>
+          {shownDay}{' '}
+        </Box>
+      )}
       {text}
     </Box>
   );

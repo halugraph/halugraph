@@ -26,7 +26,8 @@
  *      state), store → files /
  *      saved (+ HEAD refresh), watcher → files (+ `.hlg` refresh), HEAD → state, the asset listing
  *      (uploads, cleanups; the watcher's `assets/` events → a re-read) → state (`ServerState.assets`),
- *      terminal sessions → state (`ServerState.terminals`); *(M6)* the same file / compile / asset / `.hlg`
+ *      terminal sessions → state (`ServerState.terminals`), *(tracked prompts, spec §6.7)* the stored conversation → state
+ *      (`ServerState.conversation`; loaded before the bridge, which only gives it entries; `close()` writes its queue); *(M6)* the same file / compile / asset / `.hlg`
  *      changes → MCP resource notifications, server log lines → MCP `notifications/message`
  *   6. start the watcher, then write `util/instance.json` + the registry entry (after listening — the
  *      liveness probe of a second start needs a server that answers)
@@ -80,6 +81,7 @@ import { DEFAULT_MAX_ATTACHMENT_BYTES } from './assets';
 import { AgentActivity } from './activity';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
+import { ConversationStore } from './conversation';
 import { activityReading, startIdleStop, type IdleStop } from './desktop/idle';
 import { appDir, initRefusal } from './desktop/install';
 import { sha1 } from './fsutil';
@@ -696,7 +698,10 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let hlg: HlgFile = await store.readHlg();
   await store.assets.sweepStaleUploads(); // half-written uploads of a server that crashed
   await store.assets.list(); // the asset listing is part of the state from the first broadcast on
-  const bridge = new AgentBridge({ root });
+  // *(tracked prompts, spec §6.7)* nothing old enters the bridge: it only gives new entries to the store
+  const conversation = new ConversationStore(root, git);
+  await conversation.load();
+  const bridge = new AgentBridge({ root, record: (e) => conversation.add(e) });
   const pollingFs = opts.poll === undefined ? pollingFilesystem(root) : null;
   const polling: string | null = opts.poll === true ? 'forced by --poll / HALUGRAPH_POLL' : pollingFs ? `the project is on a ${pollingFs} file system` : null;
 
@@ -741,7 +746,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   let requestShutdown: () => void = () => undefined;
   const uiDir = opts.uiDir === null ? null : findUiDir(opts.uiDir ?? undefined);
   // one implementation of the agent operations for the HTTP routes and the MCP tools
-  const ops = createAgentOps({ root, store, compiles, bridge, info, agentCompileGate: hosted?.agentCompileGate });
+  const ops = createAgentOps({ root, store, compiles, bridge, info, agentCompileGate: hosted?.agentCompileGate, conversation });
   // *(M7)* push / pull (spec §13.8) and the activity the cloud supervisor reads (§13.4)
   const gitRemote = new GitRemoteService({
     root,
@@ -786,6 +791,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     maxAttachmentBytes,
     terminals: { access: terminalAccess, plugins: opts.terminalPlugins ?? [launcher] },
     gitRemote,
+    conversation,
     activity: { agent: agentActivity, uiClients: () => hubRef?.clientCount ?? 0 },
     ...(install ? { install } : {}),
   });
@@ -805,7 +811,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     }),
   );
   for (const s of [tcp, unix, preview]) s.on('clientError', (_err, sock) => sock.destroy());
-  const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ ...buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current() }), terminals: terminals.list() }), security });
+  const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ ...buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current(), conversation: conversation.state() }), terminals: terminals.list() }), security });
   hubRef = hub;
   // terminal sessions: only on the main TCP server — never the agent socket, never the preview origin
   const terminalWs: TerminalWs = attachTerminalWebSocket(tcp, { access: terminalAccess, security });
@@ -835,6 +841,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       compiles.close().catch(() => undefined),
       mcp.close().catch(() => undefined),
       gitRemote.close().catch(() => undefined), // *(M7)* a running push / pull: its git process tree ends
+      conversation.close().catch(() => undefined), // *(tracked prompts)* queued entries reach the disk (≤ 2 s)
     ]);
     await Promise.all([closeHttpServer(tcp), closeHttpServer(unix), closeHttpServer(preview)]);
     clearTimeout(force);
@@ -876,10 +883,12 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       mcp.compileRemoved(id);
     });
     head.on('change', () => hub.scheduleState());
+    conversation.on('change', () => hub.scheduleState()); // the choice, the number of files, a problem
     store.assets.on('change', (listing: AssetInfo[]) => {
       hub.scheduleState(); // uploads, cleanups, external changes (watcher)
       mcp.assetsChanged(listing);
     });
+    terminals.on('exited', (id: string) => bridge.terminalEnded(id)); // *(tracked prompts, spec §6.7)* the agent in it is gone
     terminals.on('change', () => hub.scheduleState()); // sessions opened / exited / closed, titles, sizes
     store.on('files', onFiles);
     store.on('saved', (res: SaveResponse) => {

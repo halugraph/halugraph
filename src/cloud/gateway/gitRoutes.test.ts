@@ -65,6 +65,8 @@ describe('untrusted git answers', () => {
   const good = { branch: 'main', head: SHA_A, repoRoot: '/home/artist/projects/synth', nested: false, remote: 'evil', url: 'https://x@evil', upstream: 'github/main', ahead: 2, behind: 1, uncommitted: 0 };
   it('keeps only the checked fields and the gateway’s own tracking ref', () => {
     expect(checkRemoteInfo(good)).toEqual({ branch: 'main', head: SHA_A, repoRoot: '/home/artist/projects/synth', nested: false, upstream: 'github/main', ahead: 2, behind: 1, uncommitted: 0 });
+    for (const conversation of [true, false]) expect(checkRemoteInfo({ ...good, conversation })).toMatchObject({ conversation });
+    expect(checkRemoteInfo({ ...good, conversation: 'yes' })).not.toHaveProperty('conversation');
     expect(checkRemoteInfo({ ...good, upstream: 'origin/main' })).toMatchObject({ upstream: null, ahead: null, behind: null });
   });
   it.each([

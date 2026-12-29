@@ -26,6 +26,8 @@ describe('public API (src/shared/index.ts)', () => {
       'addAttachments', 'updateAttachment', 'removeAttachment', 'moveAttachment', 'nodeTypeForMime', 'referencedAssets', 'unusedAssets',
       // validate / resolve
       'validateGraph', 'validateNodeType', 'validateProject', 'graphUsers', 'findSubgraphCycles', 'typesUsedBy', 'resolveGraph', 'resolveProjectGraph',
+      // stored conversation (spec §6.7)
+      'formatEntry', 'parseConversation', 'removeEntries',
     ];
     const api = shared as unknown as Record<string, unknown>;
     for (const name of expected) expect(typeof api[name], name).toBe('function');
@@ -34,6 +36,7 @@ describe('public API (src/shared/index.ts)', () => {
     expect(shared.AGENT_CLIENT_HEADER).toBe('x-halugraph-client');
     expect(shared.MAX_EXTRA_DEPTH).toBeGreaterThan(0);
     expect(shared.ASSETS_DIR).toBe('assets');
+    expect(shared.CONVERSATION_DIR).toBe('agents/conversation');
   });
 
   it('does not leak internal helpers', () => {

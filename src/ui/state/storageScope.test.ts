@@ -65,7 +65,7 @@ describe('scopedKey (spec §13.6 item 2)', () => {
   });
   it('the spec table: exactly these project and user keys', () => {
     const of = (kind: string) => Object.entries(STORAGE_KEY_SCOPES).filter(([, k]) => k === kind).map(([key]) => key).sort();
-    expect(of('project')).toEqual(['halugraph.agent.draft', 'halugraph.explorer.v1', 'halugraph.layout.v1', 'halugraph.library.recent.v1', 'halugraph.preview.enabled']);
+    expect(of('project')).toEqual(['halugraph.agent.draft', 'halugraph.agent.draft.keep', 'halugraph.explorer.v1', 'halugraph.layout.v1', 'halugraph.library.recent.v1', 'halugraph.preview.enabled', 'halugraph.push.conversation']);
     expect(of('user')).toEqual(['halugraph.launcher.ai.v1', 'halugraph.launcher.v1', 'halugraph.tutorial.v1']);
   });
   it('a scope without a project part keeps users apart anyway', () => {

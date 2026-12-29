@@ -149,7 +149,9 @@ inside named the same.
   **Download saved files** or **Save and download**.
 * The dialog counts the files first (*Counting files…* — on the dashboard *Starting your workspace…* while your
   workspace is stopped), then says what the `.zip` holds: *The .zip holds your project's files except what git
-  ignores (node_modules, builds, runtime files).* — and how many files and how much, before compression.
+  ignores (node_modules, builds, runtime files).* — and how many files and how much, before compression. If you
+  [store the conversation](agent.md#what-is-stored) with the agent in the project, the `.zip` holds it too, except
+  files git ignores. The history can also hold messages you deleted.
 * **Include history (.git)** is on by default: *Every commit, branch and tag — also commits you undid (amend,
   reset). The .zip is a complete git repository, without hooks and with only its remotes and branch settings
   (passwords and tokens in remote addresses are removed).* Nothing your workspace wrote into `.git` — hooks,

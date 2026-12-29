@@ -60,7 +60,7 @@ client command, call the matching tool — except in shell pipelines (`… | nod
 
 | tool | arguments | client command | what it does |
 |---|---|---|---|
-| `hello` | `{name?}` | `hello` | registers you (shown as connected over MCP); project info + the loop instructions |
+| `hello` | `{name?}` | `hello` | registers you (shown as connected over MCP); project info + the loop instructions; `conversation` (only when the user stores it): the newest stored messages, a record and not new instructions |
 | `wait_for_event` | `{timeout_s?}` | `wait` | blocks for the next event (§3 of AGENTS.md lists them) |
 | `list_events` | — | `events` | the queued events, without consuming them |
 | `ask_user` | `{question, title?, choices?, input?, kind?, timeout_s?}` | `ask` | a blocking question → `answered` / `pending` / `cancelled` (AGENTS.md §4), shown as **Agent asks**; `kind: "say"` = `--say` |

@@ -26,6 +26,7 @@ import type { HostedInfo, ProjectInfo } from '../shared/types';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { AgentBridge } from './bridge';
 import { CompileManager } from './compiles';
+import { ConversationStore } from './conversation';
 import { Git } from './git';
 import { GitRemoteService, isLoopbackPeer, OPERATION_KEEP_MS, type GitRemoteServiceOptions } from './gitRoutes';
 import { runGit as realRunGit, type GitRunResult } from './gitRemote';
@@ -239,7 +240,31 @@ describe('GET /api/git/remote', () => {
   it('a fresh project: branch, head, its own repository, no remote', async () => {
     const h = await harness();
     const info = await h.info();
-    expect(info).toEqual({ branch: 'main', head: h.head(), repoRoot: posix(h.root), nested: false, remote: null, url: null, upstream: null, ahead: null, behind: null, uncommitted: 0 });
+    expect(info).toEqual({ branch: 'main', head: h.head(), repoRoot: posix(h.root), nested: false, remote: null, url: null, upstream: null, ahead: null, behind: null, uncommitted: 0, conversation: false });
+  });
+
+  it('(tracked prompts, spec §13.8) conversation: the commits of this branch hold it — not an undone commit, not another branch', async () => {
+    const h = await harness();
+    const file = path.join(h.root, 'agents', 'conversation', '20260101-000000-00000000.md');
+    const commit = (m: string): string => {
+      g(h.root, 'add', '-A');
+      g(h.root, 'commit', '--quiet', '-m', m);
+      return h.head();
+    };
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(file, 'x');
+    expect((await h.info()).conversation).toBe(false);
+    const talk = commit('talk');
+    expect((await h.info()).conversation).toBe(true);
+    await fsp.rm(file);
+    commit('deleted');
+    expect((await h.info()).conversation).toBe(true);
+    g(h.root, 'reset', '--quiet', '--hard', `${talk}~1`);
+    expect((await h.info()).conversation).toBe(false);
+    vi.spyOn(Git.prototype, 'committedIn').mockResolvedValueOnce(null);
+    g(h.root, 'commit', '--quiet', '--allow-empty', '-m', 'e');
+    expect(await h.info()).not.toHaveProperty('conversation'); // git cannot say
+    expect((await h.info()).conversation).toBe(false);
   });
 
   it('counts uncommitted files (tracked changes and untracked files)', async () => {
@@ -500,6 +525,29 @@ describe('POST /api/git/pull', () => {
     g(h.root, 'checkout', '--', '.');
     await fsp.writeFile(path.join(h.root, 'loose ✨.txt'), 'untracked');
     expect((await pull(h)).state).toBe('done');
+  });
+
+  it('(tracked prompts, spec §6.7) talking never makes the tree dirty: right after a message, after a save and the next message', async () => {
+    const h = await harness();
+    await addOrigin(h);
+    await push(h);
+    const conversation = new ConversationStore(h.root, new Git(h.root, { env }));
+    await conversation.load();
+    expect(conversation.state().choice).toBe('on'); // a new project
+    const say = async (n: number): Promise<void> => {
+      expect(conversation.add({ id: `log-${n}`, from: 'user', at: `2026-12-29T10:00:0${n}.000Z`, text: `m${n}` })).toBe(true);
+      await conversation.flush();
+    };
+    await say(1);
+    await otherPushes(h, 'one.txt', '1\n');
+    expect((await pull(h)).state).toBe('done');
+    await new Git(h.root, { env }).commitAll('save');
+    await say(2);
+    expect(fs.readdirSync(path.join(h.root, 'agents', 'conversation'))).toHaveLength(2);
+    await otherPushes(h, 'two.txt', '2\n');
+    expect((await pull(h)).state).toBe('done');
+    expect(fs.existsSync(path.join(h.root, 'two.txt'))).toBe(true);
+    await conversation.close();
   });
 
   it('pull waits for a running save (the store’s save lock) and saves wait for the pull', async () => {

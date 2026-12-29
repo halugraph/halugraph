@@ -31,9 +31,12 @@ and the same task goes on, with the same agent or a new one.
    lead. While a task builds a compile, later compiles wait and everything else passes them. The Agent panel shows a card per task. A task tied to a compile carries its id, so a worker's updates land on
    the right compile card although the lead is waiting again. The project manual changes to "discuss and delegate".
    An agent CLI without background agents keeps today's behaviour.
-3. **Tracked prompts.** The conversation is stored in the project and committed on save, and restored after a restart
-   (today it lives in the server's memory). Open point: a project repository can be public and messages can hold
-   private text, so what is stored must be visible to the user and easy to leave out.
+3. **Tracked prompts** (spec §6.7, done). The conversation is stored in the project (`agents/conversation/`, Markdown) and
+   committed on save, and the panel shows it again after a restart. A project repository can be public and messages can
+   hold private text, so the user chooses per clone: only a project that halugraph makes with its own repository starts
+   with storing on, every other one asks and stores nothing before the answer. The state is always visible above the
+   message box, a message or an answer can be left out with what follows from it, stored messages can be deleted, and
+   Push asks before it sends them.
 4. **Maps.** A graph kind for concepts and plans, nested through subgraphs, maintained by the lead and linked to the
    graphs that implement each concept. Maps are never compiled.
 5. **attolang as the target.** halugraph → attolang → C++ → WebAssembly + WebGPU, beside the current Vite + TypeScript
@@ -43,7 +46,7 @@ and the same task goes on, with the same agent or a new one.
 
 | artefact | tracked |
 |---|---|
-| prompts and answers | yes (step 3) |
+| prompts and answers | yes, once the user stores them (step 3) |
 | halugraphs: graphs, maps, node types | yes |
 | attolang sources, also when generated | yes |
 | generated C++, wasm and other build output | no |

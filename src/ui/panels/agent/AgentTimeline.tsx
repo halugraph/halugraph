@@ -7,9 +7,11 @@
  * last item (above messages still sending), so its newest update is where the timeline follows new entries.
  * *(background tasks, spec §6.6)* A task without a compile is one task card (`TaskCard`); open ones stand above the live
  * compile cards.
+ * *(tracked prompts, spec §7.5)* Restored items of the stored conversation look the same, silent and with their day; what is
+ * stored has a delete button. A dialog's text opens with **Show message**.
  * "N new" counts the items and the lines of live cards (`timelineEntryIds`).
  */
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Box, Button, Typography } from '@mui/material';
 import { alpha, type Theme } from '@mui/material/styles';
 import ArrowDownward from '@mui/icons-material/ArrowDownward';
@@ -17,9 +19,13 @@ import ChatOutlined from '@mui/icons-material/ChatOutlined';
 import DnsOutlined from '@mui/icons-material/DnsOutlined';
 import HelpOutlined from '@mui/icons-material/HelpOutlined';
 import type { DialogEntry, LogEntry, NotificationEntry } from '../../../shared/types';
+import { InlineCodeText } from '../../components/InlineCodeText';
+import { Markdown } from '../../components/Markdown';
 import { LevelIcon } from '../../notifications/LevelIcon';
 import { dialogKind } from '../../state/selectors';
 import { CompileCard, levelColor, Time } from './CompileCard';
+import { DeleteStored, deleteStoredSx } from './DeleteStored';
+import type { AnsweredQuestion } from './storedConversation';
 import { TaskCard } from './TaskCard';
 import { countNewEntries, timelineEntryIds, type TimelineItem } from './timeline';
 
@@ -72,10 +78,27 @@ function bubbleSx(t: Theme, mine: boolean) {
   };
 }
 
-function Row({ side, testId, level, kind, quiet, children, at }: { side: 'left' | 'right'; testId: string; level?: string; kind?: string; quiet?: boolean; children: ReactNode; at: number }) {
+interface RowProps {
+  side: 'left' | 'right';
+  testId: string;
+  level?: string;
+  kind?: string;
+  quiet?: boolean;
+  /** *(tracked prompts)* An older item, read from the stored conversation. */
+  restored?: boolean;
+  /** *(tracked prompts)* In the stored conversation under this id: it can be deleted there. */
+  storedId?: string;
+  /** *(tracked prompts)* The stored item is a question the user answered. */
+  answered?: AnsweredQuestion;
+  children: ReactNode;
+  at: number;
+}
+
+function Row({ side, testId, level, kind, quiet, restored, storedId, answered, children, at }: RowProps) {
   return (
     <Box
-      {...(quiet ? { 'aria-live': 'off' as const } : {})}
+      {...(quiet || restored ? { 'aria-live': 'off' as const } : {})}
+      data-restored={restored || undefined}
       data-testid={testId}
       data-level={level}
       data-kind={kind}
@@ -88,16 +111,23 @@ function Row({ side, testId, level, kind, quiet, children, at }: { side: 'left' 
         pl: side === 'right' ? 4 : 0,
         pr: side === 'left' ? 4 : 0,
         '& > time': { mb: 0.25, opacity: 0.8 },
+        position: 'relative',
+        ...deleteStoredSx,
       }}
     >
       {side === 'left' && <AgentAvatar />}
       <Box sx={{ minWidth: 0, display: 'flex' }}>{children}</Box>
-      <Time at={at} />
+      <Time at={at} day={restored} />
+      {/* in the free space on the other side, so it takes none from the message */}
+      {storedId !== undefined && <DeleteStored id={storedId} answered={answered} sx={{ position: 'absolute', bottom: 0, [side === 'left' ? 'right' : 'left']: 4 }} />}
     </Box>
   );
 }
 
-function LogItem({ entry, at }: { entry: LogEntry; at: number }) {
+/** The id under which an item is stored: every restored one, and a live one the server stored. */
+const storedIdOf = (x: { id: string; stored?: boolean }, restored: boolean | undefined) => (restored || x.stored === true ? x.id : undefined);
+
+function LogItem({ entry, at, restored }: { entry: LogEntry; at: number; restored?: boolean }) {
   if (entry.source === 'server') {
     return (
       <Box data-testid="timeline-server" data-level={entry.level} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.75, px: 2, color: entry.level === 'error' ? 'error.main' : 'text.secondary' }}>
@@ -111,25 +141,32 @@ function LogItem({ entry, at }: { entry: LogEntry; at: number }) {
   }
   const mine = entry.source === 'user';
   return (
-    <Row side={mine ? 'right' : 'left'} testId={mine ? 'timeline-user' : 'timeline-agent'} level={entry.level} at={at}>
-      <Box
-        sx={(t) => ({
-          ...bubbleSx(t, mine),
-          color: levelColor(entry.level) ?? 'text.primary',
-          fontSize: entry.level === 'debug' ? 11.5 : 12.5,
-          ...(entry.level === 'error' || entry.level === 'warning' ? { boxShadow: `inset 2px 0 0 ${entry.level === 'error' ? t.palette.error.main : t.palette.warning.main}` } : {}),
-        })}
-      >
-        {entry.text}
+    <Row side={mine ? 'right' : 'left'} testId={mine ? 'timeline-user' : 'timeline-agent'} level={entry.level} at={at} restored={restored} storedId={storedIdOf(entry, restored)}>
+      <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: mine ? 'flex-end' : 'flex-start' }}>
+        <Box
+          sx={(t) => ({
+            ...bubbleSx(t, mine),
+            color: levelColor(entry.level) ?? 'text.primary',
+            fontSize: entry.level === 'debug' ? 11.5 : 12.5,
+            ...(entry.level === 'error' || entry.level === 'warning' ? { boxShadow: `inset 2px 0 0 ${entry.level === 'error' ? t.palette.error.main : t.palette.warning.main}` } : {}),
+          })}
+        >
+          {entry.text}
+        </Box>
+        {mine && entry.stored === false && (
+          <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: 10.5 }}>
+            Not stored
+          </Typography>
+        )}
       </Box>
     </Row>
   );
 }
 
-function NotificationItem({ entry, at }: { entry: NotificationEntry; at: number }) {
+function NotificationItem({ entry, at, restored }: { entry: NotificationEntry; at: number; restored?: boolean }) {
   return (
     // its toast already spoke it, and the conversation is always on screen
-    <Row side="left" testId="timeline-notification" level={entry.level} quiet at={at}>
+    <Row side="left" testId="timeline-notification" level={entry.level} quiet at={at} restored={restored} storedId={storedIdOf(entry, restored)}>
       <Box
         sx={(t) => ({
           ...bubbleSx(t, false),
@@ -150,14 +187,16 @@ function NotificationItem({ entry, at }: { entry: NotificationEntry; at: number 
   );
 }
 
-function DialogItem({ dialog, at }: { dialog: DialogEntry; at: number }) {
+function DialogItem({ dialog, at, restored }: { dialog: DialogEntry; at: number; restored?: boolean }) {
+  const [shown, setShown] = useState(false);
+  const bodyId = useId();
   const answered = dialog.state === 'answered' && dialog.answer;
   // *(Agent says)* a message acknowledged with its only button (and no text) was read, not answered
   const kind = dialogKind(dialog);
   const read = kind === 'say' && answered && dialog.actions.length <= 1 && !dialog.answer!.text;
   const Icon = kind === 'say' ? ChatOutlined : HelpOutlined;
   return (
-    <Row side="left" testId="timeline-dialog" kind={kind} at={at}>
+    <Row side="left" testId="timeline-dialog" kind={kind} at={at} restored={restored} storedId={storedIdOf(dialog, restored)} answered={answered ? (restored ? 'stored' : 'maybe') : undefined}>
       <Box sx={(t) => ({ ...bubbleSx(t, false), border: `1px solid ${t.palette.hlg.border}`, bgcolor: 'transparent' })}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontWeight: 600 }}>
           <Icon sx={{ fontSize: 14, color: 'secondary.main' }} />
@@ -180,8 +219,21 @@ function DialogItem({ dialog, at }: { dialog: DialogEntry; at: number }) {
               </>
             ) : null}
           </Box>
-        ) : (
+        ) : dialog.state !== 'open' ? (
           <Box sx={{ mt: 0.5, color: 'text.secondary', fontStyle: 'italic' }}>Withdrawn by the agent (cancelled)</Box>
+        ) : kind === 'ask' ? (
+          // restored: never answered, or the answer was left out or given while nothing was stored
+          <Box sx={{ mt: 0.5, color: 'text.secondary', fontStyle: 'italic' }}>{restored ? 'No stored answer' : 'No answer known'}</Box>
+        ) : null}
+        {dialog.markdown.trim() !== '' && (
+          <>
+            <Button size="small" aria-expanded={shown} aria-controls={bodyId} onClick={() => setShown(!shown)} sx={{ mt: 0.25, ml: -0.5, px: 0.5, minWidth: 0, minHeight: 22, py: 0, fontSize: 12, color: 'text.secondary' }}>
+              {shown ? 'Hide message' : 'Show message'}
+            </Button>
+            <Box id={bodyId} hidden={!shown} aria-live="off" sx={{ whiteSpace: 'normal', overflowX: 'auto' }}>
+              {shown && <Markdown>{dialog.markdown}</Markdown>}
+            </Box>
+          </>
         )}
       </Box>
     </Row>
@@ -205,8 +257,9 @@ const NO_PROBLEMS: ReadonlyMap<string, number> = new Map();
 
 /**
  * `problems`: the current diagnostics per `compileId` (a failed compile card says how many are still listed).
+ * `more`: the stored conversation is longer than what was read.
  */
-export function AgentTimeline({ items, pending, problems = NO_PROBLEMS }: { items: TimelineItem[]; pending: PendingMessage[]; problems?: ReadonlyMap<string, number> }) {
+export function AgentTimeline({ items, pending, problems = NO_PROBLEMS, more = false }: { items: TimelineItem[]; pending: PendingMessage[]; problems?: ReadonlyMap<string, number>; more?: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
   const [unseen, setUnseen] = useState(0);
@@ -224,6 +277,13 @@ export function AgentTimeline({ items, pending, problems = NO_PROBLEMS }: { item
     if (stick.current) el.scrollTop = el.scrollHeight;
     else setUnseen((n) => n + added);
   }, [ids]);
+
+  // restored items are not new, but the newest entry stays in view when they arrive above it
+  const restored = items.filter((i) => 'restored' in i && i.restored).length;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && restored > 0 && stick.current) el.scrollTop = el.scrollHeight;
+  }, [restored]);
 
   // re-stick after size changes (panel shown again after being hidden, resized, composer grew)
   useLayoutEffect(() => {
@@ -278,17 +338,22 @@ export function AgentTimeline({ items, pending, problems = NO_PROBLEMS }: { item
             <Typography variant="body2">Messages, progress and questions between you and the agent appear here.</Typography>
           </Box>
         )}
+        {more && (
+          <Typography data-testid="timeline-older" aria-live="off" variant="caption" sx={{ color: 'text.secondary', textAlign: 'center' }}>
+            <InlineCodeText text="Older messages are in `agents/conversation/`." />
+          </Typography>
+        )}
         {items.map((item) =>
           item.kind === 'log' ? (
-            <LogItem key={item.id} entry={item.entry} at={item.at} />
+            <LogItem key={item.id} entry={item.entry} at={item.at} restored={item.restored} />
           ) : item.kind === 'notification' ? (
-            <NotificationItem key={item.id} entry={item.entry} at={item.at} />
+            <NotificationItem key={item.id} entry={item.entry} at={item.at} restored={item.restored} />
           ) : item.kind === 'compile' ? (
             <CompileCard key={item.id} item={item} problems={problems.get(item.compileId) ?? 0} />
           ) : item.kind === 'task' ? (
             <TaskCard key={item.id} item={item} />
           ) : (
-            <DialogItem key={item.id} dialog={item.dialog} at={item.at} />
+            <DialogItem key={item.id} dialog={item.dialog} at={item.at} restored={item.restored} />
           ),
         )}
         {pending.map((p) => (

@@ -4,7 +4,8 @@
  * start time, the bar when there is a progress, the latest three updates and **Cancel** (asks first); blocked: the
  * question in the warning colour. Ended: its result only. **Show details (N)** lists every update. Like the compile
  * card, the root is a named `role="group"` with `aria-live="off"`; which cards are expanded is kept in
- * `compileGroupState.ts`, under the item's id (`task:<id>`).
+ * `compileGroupState.ts`, under the item's id (`task:<id>`). *(Tracked prompts)* An ended task whose result is stored can be
+ * deleted from the project.
  */
 import { useId, useState } from 'react';
 import { Box, Button, CircularProgress, LinearProgress, Typography } from '@mui/material';
@@ -20,6 +21,7 @@ import { notify, showDialog } from '../../state/ui';
 import { Time, UpdateRow } from './CompileCard';
 import { LATEST_UPDATES, type CompileRow } from './compileGroup';
 import { setCompileGroupExpanded, useCompileGroups } from './compileGroupState';
+import { DeleteStored, deleteStoredSx } from './DeleteStored';
 import type { TaskItem } from './timeline';
 
 const STATE_META: Record<TaskState, { label: string; color: 'info' | 'warning' | 'success' | 'error' | null; Icon?: typeof BlockOutlined }> = {
@@ -96,6 +98,7 @@ export function TaskCard({ item }: { item: TaskItem }) {
           flexDirection: 'column',
           gap: 0.625,
           minWidth: 0,
+          ...deleteStoredSx,
         };
       }}
     >
@@ -139,6 +142,7 @@ export function TaskCard({ item }: { item: TaskItem }) {
             {label}
           </Box>
           <Time at={Date.parse(task.startedAt)} testId="task-started" />
+          {!live && task.stored === true && <DeleteStored id={task.id} />}
         </Box>
       </Box>
 

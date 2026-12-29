@@ -20,6 +20,9 @@
  * *(background tasks, spec §6.6)* The server's tasks: a card in the timeline each (a compile's task is a chip on the
  * compile card), and the presence line counts the open ones.
  *
+ * *(tracked prompts, spec §7.5)* Entries of the stored conversation that are no longer live stand in the timeline as
+ * restored items (`agent/storedConversation.ts`).
+ *
  * Wide: conversation on the left, info column on the right. Narrow: info on top, conversation below.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -38,6 +41,7 @@ import { AgentTimeline, type PendingMessage } from './agent/AgentTimeline';
 import { CompileUpdatesAnnouncer } from './agent/CompileUpdatesAnnouncer';
 import { Composer } from './agent/Composer';
 import { ensureDialogTracking, useDialogHistory } from './agent/dialogHistory';
+import { ensureStoredConversation, useStoredConversation } from './agent/storedConversation';
 import { buildTimeline } from './agent/timeline';
 import { useNow } from './compiles/CompileStateChip';
 
@@ -76,6 +80,9 @@ export function AgentPanel() {
   const diagnostics = useStore((s) => s.server?.diagnostics ?? NO_DIAGNOSTICS);
   const hiddenIds = useUi((s) => s.hiddenDialogs);
   const closed = useDialogHistory((s) => s.closed);
+  const closing = useDialogHistory((s) => s.closing);
+  const stored = useStoredConversation((s) => s.entries);
+  const more = useStoredConversation((s) => s.more);
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [helpOpen, setHelpOpen] = useState(false);
   const now = useNow(true, 30_000);
@@ -83,8 +90,12 @@ export function AgentPanel() {
   const launching = useLauncher((s) => s.pending !== null);
 
   useEffect(() => ensureDialogTracking(), []);
+  useEffect(() => ensureStoredConversation(), []);
 
-  const items = useMemo(() => buildTimeline(log, notifications, closed, compiles, tasks), [log, notifications, closed, compiles, tasks]);
+  const items = useMemo(
+    () => buildTimeline(log, notifications, closed, compiles, tasks, { entries: stored, dialogs: [...closing, ...dialogs.filter((d) => d.state === 'open').map((d) => d.id)] }),
+    [log, notifications, closed, compiles, tasks, stored, closing, dialogs],
+  );
   // problems still listed per compile (a failed compile card says how many)
   const problems = useMemo(() => {
     const m = new Map<string, number>();
@@ -121,11 +132,12 @@ export function AgentPanel() {
     return () => clearTimeout(t);
   }, [pending, visiblePending]);
 
-  const send = useCallback(async (text: string, context: AgentMessageRequest['context']) => {
+  const send = useCallback(async (text: string, context: AgentMessageRequest['context'], keep?: false) => {
     const startedAt = Date.now();
     let sent: boolean;
     try {
-      sent = await sendToAgent(text, context); // saves unsaved edits first: the agent reads the files
+      // saves unsaved edits first: the agent reads the files
+      sent = keep === false ? await sendToAgent(text, context, undefined, keep) : await sendToAgent(text, context);
     } catch (e) {
       notify(errorText(e), 'error', { title: 'Could not send the message' });
       throw e;
@@ -172,7 +184,7 @@ export function AgentPanel() {
           <StatusList statuses={shownStatuses} now={now} />
         </Box>
         <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <AgentTimeline items={items} pending={visiblePending} problems={problems} />
+          <AgentTimeline items={items} pending={visiblePending} problems={problems} more={more && stored.length > 0} />
           <CompileUpdatesAnnouncer items={items} loaded={loaded} />
           <Composer onSend={send} agentConnected={connected} />
         </Box>

@@ -408,3 +408,45 @@ describe('initProject', () => {
     expect(created).toBeLessThanOrEqual(Date.now() + 1000);
   });
 });
+
+describe('(tracked prompts, spec §2.2, §6.7) the stored conversation', () => {
+  const choice = (root: string): Promise<'on' | 'off' | null> => new Git(root, { env }).conversationChoice();
+
+  it('on when one call creates the project and its repository; the user\'s later choice survives another init', async () => {
+    const root = path.join(await tmp(), 'new ü');
+    const templateDir = await miniTemplate();
+    await initProject(root, { now: NOW, git: { env }, templateDir });
+    expect(await choice(root)).toBe('on');
+    expect(fs.existsSync(path.join(root, 'agents', 'conversation'))).toBe(false);
+    await new Git(root, { env }).setConversationChoice('off');
+    await initProject(root, { now: NOW, git: { env }, templateDir });
+    expect(await choice(root)).toBe('off');
+  });
+
+  it('nothing is set in a repository that was there, for a nested project, a clone, or when .hlg was there already', async () => {
+    const templateDir = await miniTemplate();
+    const own = await tmp();
+    git(own, 'init', '--quiet');
+    await initProject(own, { now: NOW, git: { env }, templateDir });
+    expect(await choice(own)).toBeNull();
+    const nested = path.join(own, 'sub');
+    await initProject(nested, { now: NOW, git: { env }, templateDir });
+    expect(await choice(nested)).toBeNull();
+    expect(git(own, 'config', '--local', '--list')).not.toMatch(/halugraph/);
+
+    const fresh = path.join(await tmp(), 'fresh');
+    await initProject(fresh, { now: NOW, git: { env }, templateDir });
+    const clone = path.join(await tmp(), 'clone');
+    git(own, 'clone', '--quiet', fresh, clone);
+    await fsp.rm(path.join(clone, 'README.md'));
+    await initProject(clone, { now: NOW, git: { env }, templateDir });
+    expect(await choice(clone)).toBeNull();
+
+    // a project whose .git is gone (unpacked without history): a new repository, not a new project
+    const unpacked = await tmp();
+    await fsp.writeFile(path.join(unpacked, '.hlg'), 'halugraph: 0.1.0\nname: x\ndescription: ""\nmain: main\n');
+    const res = await initProject(unpacked, { now: NOW, git: { env }, templateDir });
+    expect(res.gitInitialized).toBe(true);
+    expect(await choice(unpacked)).toBeNull();
+  });
+});

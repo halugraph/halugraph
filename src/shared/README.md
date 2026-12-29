@@ -37,6 +37,7 @@ property testing, review checklist) next.
 | `subgraphs.ts` | internal: project call graph (reachability, users, cycles, dependencies) |
 | `validate.ts` | validator → `Diagnostic[]` |
 | `resolve.ts` | resolved graphs for the agent |
+| `conversation.ts` | *(tracked prompts, spec §6.7)* the stored conversation: `ConversationEntry`, the Markdown format of `agents/conversation/*.md` (see below), `CONVERSATION_DIR` / `CONVERSATION_FILE_RE` / `CONVERSATION_INTRO` / `CONVERSATION_LIMITS` |
 | `util.ts` | `deepEqual`, own-property lookup, deterministic string compare |
 | `shellCommands.ts` | *(M4)* terminal commands for the user's shell, spec §10: `osFamilyOf`, `shellsFor` / `WINDOWS_SHELLS` / `SHELL_INFO`, quoting per shell (`quotePosix`, `quoteCmd`, `quotePowerShell`, `toGitBashPath`), `cdCommand` / `andThen` / `startAgentCommand`, `joinNativePath` — one source for the UI's connect card and the server's "Start your agent" line (see below) |
 | `treeLinks.ts` | *(M7, spec §13.8, D7)* the one symlink-escape rule of a fetched / imported git tree (`checkTreeLinks`; the project server's pull through `gitRemote.ts` `escapingLinks`, the cloud's import through `gitOps.ts` `cloneBundle`): names and targets as byte strings; a link is refused when it is absolute, leaves the project folder however a platform resolves it (through the tree's own links, case / Unicode-form collisions, Windows aliases), or *(round 5)* has a name or target part over 255 bytes (`MAX_NAME_BYTES`, refused before any normalization); the work is bounded (`MAX_TREE_LINKS`, `MAX_LINK_STEPS` — a fold that needs Unicode normalization costs its length in bytes, an ASCII one a step per 8 bytes); the linear, bounded readers of `git ls-tree -r -z` / `git cat-file --batch` (`LsTreeLinkReader`, `BlobBatchReader`); `bytesToText`. Not exported from `index.ts` |
@@ -314,6 +315,20 @@ path — the agent never receives a path like `../../.ssh/id_rsa`, the diagnosti
 when none are left), edges, the
 interface, transitive subgraph `dependencies` (depth-first, unique) and each dependency resolved in
 `subgraphs`. Cycles are cut; unknown graphs throw `unknown graph: <name>`.
+
+## Stored conversation (`conversation.ts`, spec §6.7)
+
+* `formatEntry(e)` → one entry as Markdown: a heading line that ends with `<!-- hlg-msg {json} -->`, a blank line, the
+  text, a blank line. A file is `CONVERSATION_INTRO` and its entries. Writing cleans the text (line ends, control
+  characters, bidirectional overrides), cuts it at 64 KiB (`cut: true`) and keeps only the fields that belong to the kind
+  of entry.
+* `parseConversation(text)` → the entries, oldest first in file order. It never throws and is linear in the size of the
+  text: the files are merged, cloned and edited by hand. Damaged headings and unknown kinds are skipped with their text;
+  the last one wins for the same `from` and `id`.
+* `removeEntries(text, id)` → the text without these entries, every other byte unchanged. `left` counts everything that
+  stays, unreadable entries too: remove the file only when it is 0.
+* **What makes a line a heading lives once** (`isHeaderLine`). Writing escapes every text line it matches with a
+  backslash, so a message can never forge an entry. The JSON holds no `<` or `>`.
 
 ## Tests
 

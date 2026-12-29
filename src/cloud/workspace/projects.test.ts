@@ -7,6 +7,7 @@ import { removeTree } from '../../server/testSpawn';
 import type { Clock } from '../contracts';
 import { startAnonymousGitServer, type AnonymousGitServer } from '../testing/fakeGitHttp';
 import { agentFilesCheck, readAgentFilesRecord } from './agentFiles';
+import { Git } from '../../server/git';
 import { ProjectDirs, ProjectError, STAGING_RE } from './projects';
 import { cloneTemplate } from './templates';
 
@@ -90,6 +91,18 @@ describe('create', () => {
     // no leftovers of the staging folder
     expect(fs.readdirSync(path.join(home, 'projects'))).toEqual(['my-synth']);
     expect((await d.list()).map((p) => p.slug)).toEqual(['my-synth']);
+  });
+  it('(tracked prompts, spec §6.7) a new project stores its conversation, a template project asks', async () => {
+    const choice = (root: string) => new Git(root, { env: gitEnv() }).conversationChoice();
+    const d = dirs();
+    const own = await d.create('mine', {});
+    expect(await choice(own)).toBe('on');
+    const clone = (async ({ dest }: { dest: string }) => {
+      execFileSync('git', ['clone', '--quiet', own, dest], { env: gitEnv() });
+      return { sha: '', branch: 'main' };
+    }) as typeof cloneTemplate;
+    const copy = await d.createFromTemplate('copy', { template: { id: 't', url: 'https://example.invalid/t.git' } }, { clone });
+    expect(await choice(copy)).toBeNull();
   });
   it('defaults the name to the slug', async () => {
     const d = dirs();
