@@ -288,9 +288,9 @@ describe('when the compile ends (the toast changes in place)', () => {
     update(agentRec('c1', { state: 'failed', finishedAt: T1 }));
     click(toastFor('c1'), 'Save and compile');
     await answerNextDialog('Cancel');
-    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
-    expect(toasts()[0]).toMatchObject({ level: 'warning', persist: true, title: 'Compile c1 failed; it did not include your unsaved changes' });
-    expect(labels(toasts()[0])).toEqual(['Save and compile', 'Keep it']);
+    await vi.waitFor(() => expect(toasts()).toHaveLength(2));
+    expect(toasts()[1]).toMatchObject({ level: 'warning', persist: true, title: 'Compile c1 failed; it did not include your unsaved changes' });
+    expect(labels(toasts()[1])).toEqual(['Save and compile', 'Keep it']);
   });
 
   it.each([
@@ -411,12 +411,12 @@ describe('Save and compile again (F5\'s path for that graph)', () => {
     const before = toasts()[0];
     click(before, 'Save and compile again');
     await answerNextDialog('Cancel');
-    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    await vi.waitFor(() => expect(toasts().map((t) => t.title)).toEqual(['External change', before.title])); // no editor shows the graph
     expect(order).toEqual(['flush']);
     expect(s.save).not.toHaveBeenCalled();
     expect(s.cancelCompile).not.toHaveBeenCalled();
     expect(s.compile).not.toHaveBeenCalled();
-    expect(toasts()[0]).toMatchObject({ level: 'warning', persist: true, title: before.title, message: before.message });
+    expect(toasts()[1]).toMatchObject({ level: 'warning', persist: true, title: before.title, message: before.message });
     s.off();
   });
 

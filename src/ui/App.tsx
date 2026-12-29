@@ -3,8 +3,10 @@
  * (dialogs, toasts, command palette, quick open, shortcuts, tutorial; *(M7)* the cloud session dialog,
  * *(Publishing, spec §13.13)* the Publish dialog and *(M7, zip; spec §13.15)* the Download .zip dialog — a lazy chunk
  * mounted only on a hosted page once its command ran, `cloud/zipLoader.ts`).
+ * *(chat first, spec §7.1)* In the simple view a small top bar replaces the menu bar and the status bar goes; the toasts
+ * that once lived in the status bar are watched here. The workbench appears once the project's view is decided.
  */
-import { lazy, Suspense, useEffect, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, CssBaseline, GlobalStyles, LinearProgress } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { AttachmentsHost } from './attachments/AttachmentsHost';
@@ -18,15 +20,18 @@ import { CommandPalette } from './commands/CommandPalette';
 import { QuickOpen } from './commands/QuickOpen';
 import { DialogHost } from './dialogs/DialogHost';
 import { ShortcutsDialog } from './help/ShortcutsDialog';
+import { useAiStoppedWatch } from './launcher/AiStoppedNotice';
 import { MenuBar } from './layout/MenuBar';
-import { StatusBar } from './layout/StatusBar';
+import { SimpleBar } from './layout/SimpleBar';
+import { StatusBar, useUpdateNotice } from './layout/StatusBar';
 import { Workbench } from './layout/Workbench';
 import { Toasts } from './notifications/Toasts';
 import { useStore } from './state/store';
 import { isHostedPage } from './api/client';
 import { useUi } from './state/ui';
+import { arrangementOf, installView, startView, useView } from './state/view';
 import { createAppTheme, dockviewGlobalStyles } from './theme';
-import { TutorialOverlay } from './tutorial';
+import { TutorialOverlay, stopTutorial, useTutorial } from './tutorial';
 
 /** *(M7, zip)* The Download .zip dialog's host: its own chunk, never fetched in local mode (spec §13.15). */
 const ZipDownloadHost = lazy(() => import('./cloud/zip/ZipDownloadHost'));
@@ -70,7 +75,8 @@ function ConnectionBanner() {
   // *(M7)* a cloud page carries the storage-scope meta before the project loads (spec §13.6)
   const hostedPage = hosted || isHostedPage();
   const ended = useCloudSession((s) => s.ended);
-  if (ready || ended) return null;
+  const decided = useView((s) => s.view !== null);
+  if ((ready && decided) || ended) return null;
   if (!loadError) return <LinearProgress aria-label="Loading project" sx={{ flexShrink: 0 }} />;
   return (
     <Alert
@@ -88,11 +94,83 @@ function ConnectionBanner() {
   );
 }
 
+/** How long a loaded project may take to say its state before the full editor opens without it (ms). */
+export const VIEW_WAIT_MS = 3000;
+
+/** Decides the project's view, and follows it. Returns whether the workbench can be shown. */
+function useViewStart(): boolean {
+  const ready = useStore((s) => s.ready);
+  const known = useStore((s) => s.server !== null);
+  const loadError = useStore((s) => s.loadError !== null);
+  const decided = useView((s) => s.view !== null);
+  const touring = useTutorial((s) => s.status === 'running');
+  useEffect(() => installView(), []);
+  useEffect(() => {
+    if (!ready || decided) return;
+    if (known) {
+      startView();
+      return;
+    }
+    const timer = setTimeout(startView, VIEW_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [ready, known, decided]);
+  useEffect(() => {
+    if (!touring || !decided) return;
+    // the tour points at the full editor: there without remembering it, and back when the tour ends
+    const from = useView.getState().view;
+    if (from === 'simple') useView.setState({ view: 'full' });
+    const off = useView.subscribe((s) => {
+      if (s.view === 'simple') stopTutorial();
+    });
+    return () => {
+      off();
+      if (from === 'simple') useView.setState({ view: from });
+    };
+  }, [touring, decided]);
+  // a project that could not be loaded shows the full editor under its banner, also while it is tried again
+  const [open, setOpen] = useState(false);
+  if (!open && (decided || loadError)) setOpen(true);
+  return open || decided || loadError;
+}
+
+/**
+ * After a switch the user made: the control that had the keyboard is gone with its bar, so the one that leads back gets it
+ * (unless something else has it by then), and screen readers hear the new view. Returns the announcement.
+ */
+function useViewSwitch(simple: boolean): string {
+  const [said, setSaid] = useState('');
+  const decided = useView((s) => s.view !== null);
+  const last = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!decided) return;
+    const before = last.current;
+    last.current = simple;
+    if (before === null || before === simple) return;
+    setSaid(simple ? 'Simple view' : 'Full editor');
+    if (useTutorial.getState().status === 'running') return;
+    // a menu or a dialog that was used for it gives the keyboard back first
+    const timer = setTimeout(() => {
+      if (document.activeElement !== document.body && document.activeElement !== null) return;
+      document.querySelector<HTMLElement>(simple ? '[data-testid="view-full"]' : '[data-tour="menubar"] [data-menu="view"]')?.focus();
+    });
+    return () => clearTimeout(timer);
+  }, [simple, decided]);
+  return said;
+}
+
+const VISUALLY_HIDDEN = { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' } as const;
+
 export function App() {
   const mode = useUi((s) => s.themeMode);
   const theme = useMemo(() => createAppTheme(mode), [mode]);
   const dockStyles = useMemo(() => dockviewGlobalStyles(theme), [theme]);
   useDocumentTitle();
+  useUpdateNotice();
+  // *(halugraph AI)* the toast when halugraph AI stopped OpenCode, in every arrangement
+  useAiStoppedWatch();
+  const open = useViewStart();
+  const simple = useView((s) => arrangementOf(s) === 'simple');
+  const said = useViewSwitch(simple);
   useEffect(() => {
     // index.html paints the initial background before React mounts; keep it in sync with the theme.
     document.documentElement.style.background = theme.palette.hlg.editor;
@@ -106,13 +184,16 @@ export function App() {
         data-theme={mode}
         sx={{ height: '100vh', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.editor', color: 'text.primary', overflow: 'hidden' }}
       >
-        <MenuBar />
+        {simple ? <SimpleBar /> : <MenuBar />}
         <ConnectionBanner />
         <CloudBanner />
         <Box component="main" sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
-          <Workbench />
+          {open && <Workbench />}
         </Box>
-        <StatusBar />
+        {!simple && <StatusBar />}
+        <Box aria-live="polite" data-testid="view-announcer" sx={VISUALLY_HIDDEN}>
+          {said}
+        </Box>
       </Box>
       <DialogHost />
       <SessionDialog />

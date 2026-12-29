@@ -12,7 +12,8 @@
  * - an outside revert to the version the UI just saved (UI save A, agent B, `git checkout` A) is reloaded;
  * - messaging the agent saves unsaved edits first, so the agent's edit then reloads instead of becoming a
  *   "changed on disk" conflict;
- * - real unsaved edits made while the agent works still get the conflict (Keep mine / Reload).
+ * - the agent's change is merged into unsaved edits made while it works; the same thing changed on both sides is a
+ *   conflict (Keep mine / Reload); a save sent before the page heard of the change never overwrites it.
  *
  * The agent's file writes are done here with `fs` (the agent edits YAML files itself; the client has no
  * write command); the agent's message is read with the project's client (`wait`).
@@ -21,6 +22,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
+import { parseGraphYaml, serializeGraphYaml } from '../src/shared/yaml';
 import { expect, test, type HlgProject } from './fixtures';
 
 const file = (hlg: HlgProject, rel: string) => path.join(hlg.root, rel);
@@ -77,6 +79,23 @@ async function dragNode(page: Page, canvas: Locator, id: string, dx: number, dy:
   await page.mouse.move(from.x + dx / 2, from.y + dy / 2, { steps: 4 });
   await page.mouse.move(from.x + dx, from.y + dy, { steps: 4 });
   await page.mouse.up();
+}
+
+const CHANGED_BANNER = 'This graph changed on disk while you have unsaved edits.';
+
+const position = (page: Page, id: string) => page.evaluate((n) => window.__halugraph!.store.getState().graphs.main.doc.nodes.find((x) => x.id === n)!.position, id);
+
+/** An unsaved edit of the App node's action in `main`. */
+async function editAppAction(page: Page, action: string): Promise<void> {
+  await page.evaluate((text) => {
+    window.__halugraph!.store.getState().updateGraph('main', (g) => ({ ...g, nodes: g.nodes.map((n) => (n.id === 'app' ? { ...n, action: text } : n)) }));
+  }, action);
+}
+
+/** The graph file with another action of the App node (as the agent writes it). */
+function withAppAction(text: string, action: string): string {
+  const graph = parseGraphYaml(text, 'main').value;
+  return serializeGraphYaml({ ...graph, nodes: graph.nodes.map((n) => (n.id === 'app' ? { ...n, action } : n)) });
 }
 
 for (const mode of ['native', 'poll'] as const) {
@@ -248,23 +267,59 @@ for (const mode of ['native', 'poll'] as const) {
       expect(await graphState(page, 'main')).toMatchObject({ dirty: false, conflict: false, ids: ['start', 'app', 'agentnote'] });
     });
 
-    test('unsaved edits made while the agent works still get the conflict: Keep mine keeps them, Reload takes the agent’s version', async ({ page, hlg }) => {
+    test('unsaved edits made while the agent works: its change is merged into them as one undo step, and a save writes both', async ({ page, hlg }) => {
       const canvas = await openGraph(page, hlg, 'main');
-      const tab = page.locator('[data-tour="graph:main"]');
-      const banner = tab.getByText('This graph changed on disk while you have unsaved edits.');
       await dragNode(page, canvas, 'app', 90, 40);
       await expect.poll(async () => (await graphState(page, 'main'))?.dirty).toBe(true);
-      const mine = await page.evaluate(() => window.__halugraph!.store.getState().graphs.main.doc.nodes.find((n) => n.id === 'app')!.position);
+      const mine = await position(page, 'app');
+      const { undo } = (await graphState(page, 'main'))!;
 
       fs.writeFileSync(file(hlg, 'graphs/main.yml'), withProbe(read(hlg, 'graphs/main.yml'), 'theirs1'));
+      await expect(nodeOn(canvas, 'theirs1')).toBeVisible();
+      await expect(page.getByText("Merged the agent's change into your edits")).toBeVisible();
+      await expect(page.getByText(CHANGED_BANNER)).toHaveCount(0);
+      expect(await graphState(page, 'main')).toEqual({ dirty: true, conflict: false, ids: ['start', 'app', 'theirs1'], undo: undo + 1 });
+      expect(await position(page, 'app')).toEqual(mine);
+
+      await page.keyboard.press('Control+s');
+      await expect.poll(async () => (await graphState(page, 'main'))?.dirty).toBe(false);
+      const saved = read(hlg, 'graphs/main.yml');
+      expect(saved).toContain('theirs1');
+      expect(saved).toContain(`x: ${Math.round(mine!.x)}`);
+      expect(git(hlg, ['status', '--porcelain', '--', 'graphs/main.yml'])).toBe('');
+    });
+
+    test('text typed in the Source view and not applied yet does not undo the agent’s change', async ({ page, hlg }) => {
+      const canvas = await openGraph(page, hlg, 'main');
+      await page.locator('[data-tour="graph:main"]').getByRole('button', { name: /source/i }).click();
+      const source = page.getByTestId('graph-source').locator('.cm-content');
+      await source.click();
+      await page.keyboard.press('Control+Home');
+      await page.keyboard.press('End');
+      await page.keyboard.type(' typed');
+      fs.writeFileSync(file(hlg, 'graphs/main.yml'), withProbe(read(hlg, 'graphs/main.yml'), 'agent-node'));
+      await expect(page.getByText('The graph changed meanwhile.')).toBeVisible();
+      await page.keyboard.press('Control+s');
+      await expect.poll(() => parseGraphYaml(read(hlg, 'graphs/main.yml')).value.description).toContain('typed');
+      expect(read(hlg, 'graphs/main.yml')).toContain('agent-node');
+      await expect(nodeOn(canvas, 'agent-node')).toHaveCount(1);
+    });
+
+    test('the same thing changed on both sides is a conflict: Keep mine keeps the edits, Reload takes the agent’s version', async ({ page, hlg }) => {
+      const canvas = await openGraph(page, hlg, 'main');
+      const tab = page.locator('[data-tour="graph:main"]');
+      const banner = tab.getByText(CHANGED_BANNER);
+      const theirs = (id: string) => withProbe(withAppAction(read(hlg, 'graphs/main.yml'), id), id);
+      await editAppAction(page, 'mine');
+
+      fs.writeFileSync(file(hlg, 'graphs/main.yml'), theirs('theirs1'));
       await expect(banner).toBeVisible();
       await expect(nodeOn(canvas, 'theirs1')).toHaveCount(0);
       await tab.getByRole('button', { name: 'Keep mine' }).click();
       await expect(banner).toHaveCount(0);
       expect(await graphState(page, 'main')).toMatchObject({ dirty: true, conflict: false, ids: ['start', 'app'] });
-      expect(await page.evaluate(() => window.__halugraph!.store.getState().graphs.main.doc.nodes.find((n) => n.id === 'app')!.position)).toEqual(mine);
 
-      fs.writeFileSync(file(hlg, 'graphs/main.yml'), withProbe(read(hlg, 'graphs/main.yml'), 'theirs2'));
+      fs.writeFileSync(file(hlg, 'graphs/main.yml'), theirs('theirs2'));
       await expect(banner).toBeVisible();
       await tab.getByRole('button', { name: 'Reload' }).click();
       await expect(nodeOn(canvas, 'theirs2')).toBeVisible();
@@ -273,3 +328,44 @@ for (const mode of ['native', 'poll'] as const) {
     });
   });
 }
+
+test.describe('a save before the page heard of the change (its `files` messages are held back)', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((message) => {
+        if (!String(message).startsWith('{"type":"files"')) ws.send(message);
+      });
+    });
+  });
+
+  test('both changes are on disk afterwards, in one commit', async ({ page, hlg }) => {
+    const canvas = await openGraph(page, hlg, 'main');
+    await editAppAction(page, 'mine');
+    fs.writeFileSync(file(hlg, 'graphs/main.yml'), withProbe(read(hlg, 'graphs/main.yml'), 'theirs'));
+    const refused = page.waitForResponse((r) => r.url().endsWith('/api/save') && r.status() === 409);
+    await page.keyboard.press('Control+s');
+    expect(await (await refused).json()).toMatchObject({ code: 'stale', stale: { graphs: ['main'] } });
+    await expect.poll(async () => (await graphState(page, 'main'))?.dirty).toBe(false);
+    await expect(nodeOn(canvas, 'theirs')).toBeVisible();
+    const saved = read(hlg, 'graphs/main.yml');
+    expect(saved).toContain('theirs');
+    expect(saved).toContain('action: mine');
+    expect(git(hlg, ['status', '--porcelain', '--', 'graphs/main.yml'])).toBe('');
+  });
+
+  test('the same thing changed: nothing is written until the user chose', async ({ page, hlg }) => {
+    await openGraph(page, hlg, 'main');
+    await editAppAction(page, 'mine');
+    const theirs = withAppAction(read(hlg, 'graphs/main.yml'), 'theirs');
+    fs.writeFileSync(file(hlg, 'graphs/main.yml'), theirs);
+    const head = git(hlg, ['rev-parse', 'HEAD']);
+    await page.keyboard.press('Control+s');
+    await expect(page.getByText(CHANGED_BANNER)).toBeVisible();
+    expect(read(hlg, 'graphs/main.yml')).toBe(theirs);
+    expect(git(hlg, ['rev-parse', 'HEAD'])).toBe(head);
+    await page.keyboard.press('Control+s');
+    await page.getByRole('dialog').getByRole('button', { name: 'Overwrite' }).click();
+    await expect.poll(() => read(hlg, 'graphs/main.yml')).toContain('action: mine');
+  });
+});

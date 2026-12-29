@@ -583,6 +583,16 @@ describe('Explorer — context menu', () => {
     ]);
   });
 
+  it('(maps) a map has its own icon and name, and cannot be the main graph', async () => {
+    seedStore({ graphs: { main: makeGraph(), m: { ...makeGraph([makeNode('app', 'output')]), kind: 'map' } } });
+    renderExplorer();
+    expect(item(graphsTree(), 'm')).toHaveAccessibleName(/^m, map/);
+    expect(within(item(graphsTree(), 'm')).getByTestId('map-graph-icon')).toBeInTheDocument();
+    expect(within(item(graphsTree(), 'main')).queryByTestId('map-graph-icon')).toBeNull();
+    const menu = await openMenu(item(graphsTree(), 'm'));
+    expect(within(menu).getByRole('menuitem', { name: 'Set as main graph' })).toHaveAttribute('aria-disabled', 'true');
+  });
+
   it('Set as main graph moves the star', async () => {
     renderExplorer();
     await openMenu(item(graphsTree(), 'zeta'));

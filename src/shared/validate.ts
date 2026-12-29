@@ -20,6 +20,12 @@
  *  - output-in-subgraph (warning: an `output` node inside a graph that is used as a subgraph)
  *  - unconnected-output-node (warning: output node with no incoming wires)
  *  - invalid-name (error: the graph name itself is not a valid entity name)
+ *  - *(maps, spec §3.2)* map-mix (error: a node in a map that is not an idea, a subgraph, a comment, a graph input or a
+ *    graph output — reported instead of unknown-type —; a call from a map to a graph that is not one, or the other way
+ *    round; a map as the main graph),
+ *    map-link-missing (info: a `became` entry names a graph or node that does not exist),
+ *    map-invalid-field (warning: a `status` or `became` in a map that cannot be read; the file keeps it).
+ *    In a map `idea` is always known. In any other graph it is an ordinary type name, with or without nodes/idea.yaml
  *  - attachments (M3, spec §12), located with `node`, `attachment` (the attachment's name), `file` (its file) and the
  *    id suffix `attachment<index>`; names and files are JSON-quoted in messages (hand-editable text):
  *    invalid-attachment-path (error: `file` is not a content-addressed path directly in assets/ — see isAssetPath;
@@ -27,7 +33,7 @@
  *    duplicate-attachment-name (error: two attachments of a node share a name — by nameKey: trimmed, NFC, ignoring
  *      case, like the runtime's ctx.attachment; on each repeat),
  *    missing-attachment (error: ctx.assets is given and does not contain the file),
- *    attachment-role-mismatch (warning: an EMBED on a comment / graph-input / graph-output / subgraph node, which is never
+ *    attachment-role-mismatch (warning: an EMBED on a comment / graph-input / graph-output / subgraph node or an idea of a map, which is never
  *      compiled into the app; or an embed whose MIME type — the attachment's, else the asset's — the node type's
  *      non-empty `attachments.accepts` does not match. References never warn; neither do embeds on node types without
  *      an accepts list, on freeform or unknown types, or with an unknown MIME type — none, application/octet-stream,
@@ -41,7 +47,8 @@ import { nameKey, oneLine } from './attachmentRules';
 import { acceptsMime, isAssetPath, unusedAssets } from './attachments';
 import { parseLink, resolvePortIndex, type PortSelector } from './links';
 import { isValidEntityName, isValidNodeId } from './names';
-import { graphInterface } from './graphQuery';
+import { graphInterface, nodeInterface } from './graphQuery';
+import { IDEA_DEF, IDEA_TYPE, MAP_NODE_KEYS, callFits, extraEntry, isBuiltInType, isMap, isMapNode, nodeTypeIn, parseMapLink, typeFits } from './maps';
 import { CallGraph } from './subgraphs';
 import {
   COMMENT_TYPE,
@@ -49,7 +56,6 @@ import {
   GRAPH_INPUT_TYPE,
   GRAPH_OUTPUT_TYPE,
   OUTPUT_TYPE,
-  SPECIAL_TYPES,
   SUBGRAPH_TYPE,
   type Diagnostic,
   type GraphDoc,
@@ -285,7 +291,7 @@ function sameNames(ports: Port[], specs: PortSpec[]): boolean {
   return ports.length === specs.length && ports.every((p, i) => p.name === specs[i].name);
 }
 
-function checkSubgraphNode(c: Collector, node: GraphNode, name: string, a: Analysis): void {
+function checkSubgraphNode(c: Collector, node: GraphNode, graph: GraphDoc, name: string, a: Analysis): void {
   const loc: Location = { graph: name, node: node.id };
   const target = typeof node.graph === 'string' ? node.graph.trim() : '';
   if (target === '') {
@@ -301,6 +307,11 @@ function checkSubgraphNode(c: Collector, node: GraphNode, name: string, a: Analy
     const how = target === name ? 'calls its own graph' : `calls "${target}", which calls "${name}" again`;
     c.add('subgraph-recursion', 'error', `Subgraph node "${node.id}" ${how} — recursive subgraphs are not allowed`, loc);
   }
+  if (!callFits(graph, a.graph(target))) {
+    const [here, there] = isMap(graph) ? ['a map', 'is not a map'] : ['not a map', 'is a map'];
+    c.add('map-mix', 'error', `Subgraph node "${node.id}" calls "${target}", which ${there}, but "${name}" is ${here} — maps call maps only`, loc);
+    return;
+  }
   if (!sameNames(node.inputs, iface.inputs) || !sameNames(node.outputs, iface.outputs)) {
     const list = (xs: { name: string }[]) => xs.map((x) => x.name || '·').join(', ') || '—';
     c.add(
@@ -313,8 +324,10 @@ function checkSubgraphNode(c: Collector, node: GraphNode, name: string, a: Analy
 }
 
 function checkInterfaceNodes(c: Collector, graph: GraphDoc, name: string): void {
+  const fixed = (ports: PortSpec[] | undefined) => new Set(isMap(graph) ? ports!.map((p) => p.name) : []);
+  const reserved: Record<string, Set<string>> = { [GRAPH_INPUT_TYPE]: fixed(IDEA_DEF.inputs), [GRAPH_OUTPUT_TYPE]: fixed(IDEA_DEF.outputs) };
   const seen: Record<string, Set<string>> = { [GRAPH_INPUT_TYPE]: new Set(), [GRAPH_OUTPUT_TYPE]: new Set() };
-  const iface = graphInterface(graph);
+  const iface = nodeInterface(graph);
   let inputIndex = 0;
   let outputIndex = 0;
   for (const node of graph.nodes) {
@@ -326,7 +339,9 @@ function checkInterfaceNodes(c: Collector, graph: GraphDoc, name: string): void 
     if (!port || port.name.trim() === '') {
       c.add('graph-port-unnamed', 'warning', `${node.type} "${node.id}" has no port name; the graph ${isInput ? 'input' : 'output'} is called "${ifaceName}"`, loc);
     }
-    if (seen[node.type].has(ifaceName)) {
+    if (reserved[node.type].has(ifaceName)) {
+      c.add('graph-port-duplicate', 'error', `Every map has the ${isInput ? 'input' : 'output'} "${ifaceName}" already — give ${node.type} "${node.id}" another port name`, loc);
+    } else if (seen[node.type].has(ifaceName)) {
       c.add('graph-port-duplicate', 'error', `Two graph ${isInput ? 'inputs' : 'outputs'} are named "${ifaceName}"`, loc);
     }
     seen[node.type].add(ifaceName);
@@ -343,11 +358,32 @@ function knownMime(mime: unknown): string {
   return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+*-]+$/.test(m) && m !== 'application/octet-stream' ? m : '';
 }
 
-function checkAttachments(c: Collector, node: GraphNode, name: string, ctx: ProjectContext): void {
+/** *(maps)* The fields of a node in a map: what could not be read, and links that lead nowhere. */
+function checkMapNode(c: Collector, node: GraphNode, name: string, a: Analysis): void {
+  const loc: Location = { graph: name, node: node.id };
+  for (const key of MAP_NODE_KEYS) {
+    if (node[key] !== undefined) continue;
+    const value = extraEntry(node.extra, key)?.value ?? '';
+    if (value === '' || (Array.isArray(value) && value.length === 0)) continue;
+    const wanted = key === 'status' ? '"idea", "question" or "decision"' : 'a list of links like "main#echo" or "echo"';
+    c.add('map-invalid-field', 'warning', `"${key}" of node "${node.id}" must be ${wanted} — it is ignored`, loc);
+  }
+  for (const link of node.became ?? []) {
+    const target = parseMapLink(link);
+    const graph = target ? a.graph(target.graph) : undefined;
+    let problem: string | null = null;
+    if (!target) problem = 'which is not a link like "main#echo" or "echo"';
+    else if (!graph) problem = `but there is no graph "${target.graph}"`;
+    else if (target.node !== undefined && !graph.nodes.some((n) => n.id === target.node)) problem = `but graph "${target.graph}" has no node "${target.node}"`;
+    if (problem) c.add('map-link-missing', 'info', `Node "${node.id}" became ${JSON.stringify(link)}, ${problem}`, loc);
+  }
+}
+
+function checkAttachments(c: Collector, node: GraphNode, graph: GraphDoc, name: string, ctx: ProjectContext): void {
   const list = node.attachments;
   if (!Array.isArray(list) || list.length === 0) return;
   const seen = new Set<string>();
-  const hint = node.type === FREEFORM_TYPE ? undefined : getOwn(ctx.nodeTypes, node.type)?.attachments;
+  const hint = node.type === FREEFORM_TYPE ? undefined : nodeTypeIn(graph, node.type, ctx.nodeTypes)?.attachments;
   const accepts = Array.isArray(hint?.accepts) ? hint.accepts.filter((p): p is string => typeof p === 'string') : [];
   list.forEach((att, index) => {
     if (!att || typeof att !== 'object') return;
@@ -369,7 +405,7 @@ function checkAttachments(c: Collector, node: GraphNode, name: string, ctx: Proj
       c.add('missing-attachment', 'error', `${label}: the file ${file} is missing from assets/`, loc);
     }
     if (att.role !== 'embed') return;
-    if (NOT_COMPILED.includes(node.type)) {
+    if (NOT_COMPILED.includes(node.type) || isMapNode(graph, node)) {
       c.add(
         'attachment-role-mismatch',
         'warning',
@@ -407,26 +443,34 @@ function validateGraphWith(graph: GraphDoc, name: string, a: Analysis): Diagnost
     }
     const type = typeof node.type === 'string' ? node.type.trim() : '';
     if (type === '') c.add('missing-type', 'error', `Node "${node.id}" has no type`, loc);
-    else if (!getOwn(types, node.type) && !(SPECIAL_TYPES as readonly string[]).includes(node.type)) {
-      c.add('unknown-type', 'error', `Node "${node.id}" has unknown type "${node.type}" (no nodes/${node.type}.yaml)`, loc);
+    else if (!typeFits(graph, node.type)) {
+      c.add('map-mix', 'error', `Node "${node.id}" is a "${node.type}" node, but "${name}" is a map — a map holds ideas and is never compiled; put the node into another graph`, loc);
+    } else if (!getOwn(types, node.type) && !isBuiltInType(graph, node.type)) {
+      const hint = node.type === IDEA_TYPE ? ' — ideas belong in a map, a graph with "kind: map"' : '';
+      c.add('unknown-type', 'error', `Node "${node.id}" has unknown type "${node.type}" (no nodes/${node.type}.yaml)${hint}`, loc);
     }
     checkDuplicatePorts(c, node.inputs, 'input', loc, 'duplicate-port-name', `Node "${node.id}"`);
     checkDuplicatePorts(c, node.outputs, 'output', loc, 'duplicate-port-name', `Node "${node.id}"`);
-    if (node.type === SUBGRAPH_TYPE) checkSubgraphNode(c, node, name, a);
+    if (node.type === SUBGRAPH_TYPE) checkSubgraphNode(c, node, graph, name, a);
     if (node.type === FREEFORM_TYPE && !(node.function ?? '').trim()) {
       c.add('freeform-empty', 'warning', `Freeform node "${node.id}" has no function — describe what it is for`, loc);
     }
-    if (!(SPECIAL_TYPES as readonly string[]).includes(node.type) && !(node.action ?? '').trim()) {
+    if (isMapNode(graph, node)) {
+      if (!(node.action ?? '').trim()) c.add('empty-action', 'info', `Idea "${node.id}" is empty — write the thought into its action`, loc);
+    } else if (!isBuiltInType(graph, node.type) && !(node.action ?? '').trim()) {
       c.add('empty-action', 'info', `Node "${node.id}" has no action — describe what it should do`, loc);
     }
+    if (isMap(graph)) checkMapNode(c, node, name, a);
     if (node.type === OUTPUT_TYPE) outputs.push(node);
-    checkAttachments(c, node, name, a.ctx);
+    checkAttachments(c, node, graph, name, a.ctx);
   }
   const links = new LinkIndex(graph);
   checkLinks(c, graph, name, links);
   checkInterfaceNodes(c, graph, name);
 
-  if (outputs.length === 0 && a.ctx.main !== undefined && name === a.ctx.main) {
+  if (isMap(graph) && a.ctx.main === name) {
+    c.add('map-mix', 'error', `The main graph "${name}" is a map, and maps are never compiled — choose another main graph`, { graph: name });
+  } else if (outputs.length === 0 && a.ctx.main !== undefined && name === a.ctx.main) {
     c.add('no-output', 'warning', `The main graph "${name}" has no output node, so there is no app to compile`, { graph: name });
   }
   outputs.slice(1).forEach((n) => {

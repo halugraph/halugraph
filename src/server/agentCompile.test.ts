@@ -862,6 +862,28 @@ describe('POST /api/agent/message: origin, the project facts, the 403 on the age
     for (const origin of ['typed', 1, '']) expect((await h.ui('POST', '/api/agent/message', { text: 'x', origin })).status, String(origin)).toBe(400);
   });
 
+  it("(chat first) view: 'chat' is carried into the event and its text, in both dialects; null and absent → none; anything else → 400 and nothing queued", async () => {
+    const h = await setup();
+    const ev = await say(h, 'a metronome', { view: 'chat' });
+    expect(ev.view).toBe('chat');
+    expect(ev.instructions).toContain("The user wrote this in halugraph's simple view");
+    expect(h.bridge.inDialect(ev, 'mcp').instructions).toContain('asks for a build: request one when the graph is ready');
+    for (const extra of [{}, { view: null }]) {
+      const typed = await say(h, 'a metronome', extra);
+      expect(typed).not.toHaveProperty('view');
+      expect(typed.instructions).not.toContain('simple view');
+    }
+    const queued = h.bridge.peek().length;
+    for (const view of ['full', 'Chat', '', 1, true, ['chat'], {}]) {
+      const res = await h.ui('POST', '/api/agent/message', { text: 'x', view });
+      expect([res.status, res.body.error], JSON.stringify(view)).toEqual([400, '"view" must be "chat"']);
+    }
+    expect(h.bridge.peek()).toHaveLength(queued);
+    // the agent gets it from wait, and may request the compile the text asks for
+    expect(await take(h)).toMatchObject({ type: 'message', view: 'chat' });
+    expect((await requested(h, { reason: 'A metronome' })).compile).toMatchObject({ graph: 'main', requestedBy: 'agent' });
+  });
+
   it('the message text follows the project: an old client (0.1.0) → press F5; an AGENTS.md without compile request → the factual sentence; MCP text always offers the tool', async () => {
     const h = await setup();
     const clientFile = path.join(h.root, 'tools', 'cmd', 'halugraph-client');

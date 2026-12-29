@@ -9,6 +9,7 @@ import {
   GRAPH_INPUT_TYPE,
   GRAPH_OUTPUT_TYPE,
   OUTPUT_TYPE,
+  MAP_KIND,
   SUBGRAPH_TYPE,
   createNode,
   getEdges,
@@ -206,7 +207,7 @@ const structureCache = new WeakMap<GraphDoc, string>();
 export function structureKey(graph: GraphDoc): string {
   let key = structureCache.get(graph);
   if (key === undefined) {
-    key = JSON.stringify(graph.nodes.map((n) => [n.id, n.type, n.label ?? null, n.inputs.map((p) => p.name), n.outputs.map((p) => p.name)]));
+    key = `${graph.kind ?? ''}${JSON.stringify(graph.nodes.map((n) => [n.id, n.type, n.label ?? null, n.inputs.map((p) => p.name), n.outputs.map((p) => p.name)]))}`;
     structureCache.set(graph, key);
   }
   return key;
@@ -343,8 +344,9 @@ export function graphOptions(names: string[], current: string): Array<{ folder: 
     .map(([folder, graphs]) => ({ folder, graphs: graphs.sort(byName) }));
 }
 
-/** A fresh graph for "New graph…" of a subgraph node: one graph-input and one graph-output. */
-export function newSubgraphDoc(): GraphDoc {
+/** A fresh graph for "New graph…" of a subgraph node: one graph-input and one graph-output; *(maps)* in a map an empty map. */
+export function newSubgraphDoc(inMap = false): GraphDoc {
+  if (inMap) return { kind: MAP_KIND, description: '', nodes: [] };
   const input = createNode(GRAPH_INPUT_TYPE, undefined, { existingIds: [], position: { x: 80, y: 120 } });
   const output = createNode(GRAPH_OUTPUT_TYPE, undefined, { existingIds: [input.id], position: { x: 480, y: 120 } });
   return { description: '', nodes: [input, output] };

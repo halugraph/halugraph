@@ -60,6 +60,37 @@
   halugraph never appends to a file git tracks, so talking does not block Pull or a branch switch. An agent's `hello`
   carries the last 12 entries as a record. New routes `GET` / `POST /api/conversation` and `POST
   /api/conversation/delete`, refused on the agent socket; every other contract change is an optional field.
+- **Groundwork for a chat-first start and for graphs by default.** By itself this changes nothing in the editor: new projects open in
+  the full editor and agents draw when asked. Spec §2.3, §5.3, §5.4, §6.2, §6.5, §7.1, §7.2, §13.6.
+  - `POST /api/agent/message` takes `view: "chat"`: the user sees the conversation, not the graph. The agent's
+    instructions then ask for plain words and few questions, and count a message that says what to make as asking for a
+    build. halugraph's window does not send it yet; without it every text is what it was. The `AGENTS.md` and `tools/doc/`
+    of new projects and the MCP tool `compile_request` leave it to the event's steps what counts as asking.
+  - Shared types for graph operations and the agent's graph changes; the functions that decide which view a
+    project opens in (`state/view.ts`); `isUserRequest` in `security.ts`.
+  - The size budgets of the agent manual: `AGENTS.md` 17,000 bytes, `process/client.md` 4,600.
+- **Maps: graphs for ideas, questions and decisions.** Spec §3.2, §3.4, §3.5, §5.6, §7.3, §7.4, §7.5, Appendix A.1; docs/user
+  *concepts*, *subgraphs*, *file-formats*. A graph with `kind: map` holds `idea` nodes with a status and links to what
+  they became. It is never compiled: maps are left out of the compile snapshot, and compiling one is refused. New
+  problems: `map-mix`, `map-link-missing`, `map-invalid-field`. Every other graph is read, written and checked as
+  before, also in a project with a node type of its own called `idea`. Nothing makes a map by itself yet.
+- **A save never replaces a newer file silently.** Spec §5.4, §5.5, §7.2, §7.7; docs/user *agent*, *file-formats*,
+  *troubleshooting*. Until now a save sent before the page heard that the agent had changed a file overwrote the agent's
+  change without a word.
+  - A save now says which file versions it is based on (`SaveRequest.base`). If one changed since, the server writes nothing
+    and answers 409 `stale`. A request without `base` saves as before.
+  - The agent's change is merged into your unsaved edits of the same graph when both fit, as one undo step with a
+    notification. When both changed the same thing you choose, as before; node types are not merged.
+  - Deleting or renaming a graph whose file changed asks **Delete anyway** or **Keep it**, and a project setting changed on
+    both sides asks as well. **Stop halugraph** and **Restart workspace** ask before they save over a change.
+  - The agent's change also gets the new names of graphs and node types you renamed and have not saved yet.
+  - YAML typed in the Source view is merged with what changed in the graph meanwhile instead of replacing it, and you are
+    asked when both do not fit. Text that is not applied yet is still there after the graph was hidden or closed.
+  - The question about a change on disk comes back after **Cancel**, and stays, when no editor on screen shows it.
+- **View → Simple view: only the conversation, and beside it what you ask for.** Spec §7.1, §7.2, §7.7, §11.1; docs/user
+  *editor*. A small top bar shows and hides the graph and the Preview; the first build shows the Preview by itself. **Full
+  editor** brings the panels back as they were. The choice is remembered per project and browser; projects still open in the
+  full editor until you choose otherwise. Terminals keep running while they are out of sight.
 - **Compile cards start small** (asked for on 2026-12-29: "the compile main badge takes too much space and it is not
   clearly visible. maybe have it collapse by default with an expand widget?"). Spec §7.5; docs/user *agent*. A bold
   title, the state and the duration, a thicker bar and the newest update on one line, on a stronger background; the

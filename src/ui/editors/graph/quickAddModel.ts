@@ -1,6 +1,6 @@
 /**
  * Quick-add model (spec §7.3): the node types offered by the popup, fuzzy search over name,
- * description and category, category filter, and what fits a dangling wire.
+ * description and category, category filter, and what fits a dangling wire. *(maps)* In a map only what a map holds.
  */
 import { fuzzyMatch } from '../../commands/fuzzy';
 import {
@@ -8,6 +8,9 @@ import {
   FREEFORM_TYPE,
   GRAPH_INPUT_TYPE,
   GRAPH_OUTPUT_TYPE,
+  IDEA_DEF,
+  IDEA_TYPE,
+  MAP_TYPES,
   OUTPUT_TYPE,
   SPECIAL_TYPES,
   SUBGRAPH_TYPE,
@@ -56,13 +59,15 @@ function portCounts(type: string, def: NodeTypeDef | undefined): { inputs: numbe
 
 /**
  * Items for every node type in the project, plus the special types even when their file is missing
- * (the canvas can always create them). Sorted by category, then type name.
+ * (the canvas can always create them). Sorted by category, then type name. `inMap`: what a map holds instead, the
+ * idea with halugraph's own definition.
  */
-export function buildQuickAddItems(nodeTypes: Record<string, { doc: NodeTypeDef }>): QuickAddItem[] {
-  const names = new Set([...Object.keys(nodeTypes), ...SPECIAL_TYPES]);
+export function buildQuickAddItems(nodeTypes: Record<string, { doc: NodeTypeDef }>, inMap = false): QuickAddItem[] {
+  const names = new Set<string>(inMap ? MAP_TYPES : [...Object.keys(nodeTypes), ...SPECIAL_TYPES]);
   const items: QuickAddItem[] = [];
   for (const type of names) {
-    const def = Object.prototype.hasOwnProperty.call(nodeTypes, type) ? nodeTypes[type].doc : undefined;
+    const own = Object.prototype.hasOwnProperty.call(nodeTypes, type) ? nodeTypes[type].doc : undefined;
+    const def = inMap && type === IDEA_TYPE ? IDEA_DEF : own;
     const category = def?.category?.trim() || defaultCategory(type);
     const description = def?.description?.trim() || SPECIAL_DESCRIPTIONS[type] || firstLine(def?.function ?? '');
     items.push({

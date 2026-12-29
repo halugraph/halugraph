@@ -22,6 +22,11 @@ import { seedStore } from './testing';
 
 const initial = useStore.getState();
 
+function seedMaps() {
+  seedStore({ graphs: { main: makeGraph([makeNode('x', 'idea')]), m: { ...makeGraph([makeNode('a', 'idea')]), kind: 'map' } } });
+  return useStore.getState().graphs;
+}
+
 beforeEach(() => {
   resetUiForTests();
   resetWorkbenchForTests();
@@ -200,6 +205,11 @@ describe('usages', () => {
       { graph: 'main', nodes: ['osc1'] },
     ]);
     expect(usagesOfType(S().graphs, 'ui/button')).toEqual([]);
+  });
+
+  it('(maps) the ideas of a map are no usages of the project\'s own type of that name', () => {
+    const graphs = seedMaps();
+    expect(usagesOfType(graphs, 'idea')).toEqual([{ graph: 'main', nodes: ['x'] }]);
   });
 
   it('usagesOfGraph lists subgraph callers', () => {

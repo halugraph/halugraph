@@ -3,12 +3,12 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { FileChange, GraphDoc, NodeTypeDef, SaveResponse, HlgFile } from '../shared';
+import type { FileChange, GraphDoc, NodeTypeDef, SaveRequest, SaveResponse, HlgFile } from '../shared';
 import { parseGraphYaml, parseNodeTypeYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml } from '../shared/yaml';
 import { Git, GitError } from './git';
 import { DISK_FULL_HINT, isDiskFullError } from './paths';
 import { initProject } from './init';
-import { ProjectStore, StoreError, caseCollision, diagnosticsForGraph, fileAccessProblem, isStoreError, saveMessage } from './store';
+import { ProjectStore, StaleSaveError, StoreError, caseCollision, diagnosticsForGraph, fileAccessProblem, isStoreError, saveMessage } from './store';
 
 const tmpDirs: string[] = [];
 async function tmp(prefix = 'hlg-store-'): Promise<string> {
@@ -1126,6 +1126,119 @@ describe('save', () => {
     expect(await fsp.readFile(path.join(root, 'graphs', 'main.yml'), 'utf8')).toBe(before);
     expect(fs.existsSync(path.join(path.dirname(root), 'evil.yml')) || fs.existsSync(path.join(root, 'evil.yml'))).toBe(false);
     expect(rawGit(root, 'rev-list', '--count', 'HEAD').trim()).toBe('1');
+  });
+
+  describe('with a base: what the sender last saw on disk (spec §5.5)', () => {
+    /** The project's state a refused save must leave alone: every file's text, git's status and the commit. */
+    const snapshot = (root: string) => ({
+      files: Object.fromEntries(['.hlg', 'graphs/main.yml', 'graphs/legacy.yaml', 'nodes/audio/osc.yaml'].map((f) => [f, fs.existsSync(path.join(root, f)) ? fs.readFileSync(path.join(root, f), 'utf8') : null])),
+      status: rawGit(root, 'status', '--porcelain'),
+      head: rawGit(root, 'rev-parse', 'HEAD'),
+    });
+    const stale = async (p: Promise<unknown>) => {
+      const err = await expectStoreError(p, 409);
+      expect(err).toBeInstanceOf(StaleSaveError);
+      expect(err.code).toBe('stale');
+      expect(err.hint).toBeTruthy();
+      return err as StaleSaveError;
+    };
+
+    it('a file that changed since: 409 with the names, and nothing is written, deleted or committed', async () => {
+      const { store, git, root } = await repoProject();
+      const all = await store.loadAll();
+      const base = { graphs: { main: all.graphs.main.text, legacy: all.graphs.legacy.text, fresh: null }, nodes: { 'audio/osc': all.nodes['audio/osc'].text } };
+      await put(root, 'graphs/main.yml', serializeGraphYaml(graph('the agent')));
+      await put(root, 'graphs/legacy.yaml', serializeGraphYaml(graph('the agent too')));
+      await put(root, 'graphs/fresh.yml', serializeGraphYaml(graph('made by the agent')));
+      await put(root, 'nodes/audio/osc.yaml', serializeNodeTypeYaml({ ...NODE_TYPE, function: 'the agent' }));
+      const before = snapshot(root);
+      const events = collect(store);
+      const err = await stale(
+        store.save({ graphs: { main: graph('mine'), fresh: graph('mine'), other: graph('untouched') }, nodes: { 'audio/osc': NODE_TYPE }, deleted: { graphs: ['legacy'] }, base: { ...base, graphs: { ...base.graphs, other: null } } }, git),
+      );
+      // (the node type's save equals the base, not the disk: it would undo the agent's change)
+      expect(err.stale).toEqual({ graphs: ['fresh', 'legacy', 'main'], nodes: ['audio/osc'] });
+      expect(err.message).toBe('changed on disk since you loaded it: graph fresh, graph legacy, graph main, node type audio/osc');
+      expect(snapshot(root)).toEqual(before);
+      expect(fs.existsSync(path.join(root, 'graphs/other.yml'))).toBe(false);
+      expect(events).toEqual([]);
+    });
+
+    it('the base on disk, or already what this save writes: saved', async () => {
+      const { store, git, root } = await repoProject();
+      const all = await store.loadAll();
+      const base = { graphs: { main: all.graphs.main.text, legacy: all.graphs.legacy.text, fresh: null } };
+      await put(root, 'graphs/fresh.yml', serializeGraphYaml(graph('same')));
+      await fsp.rm(path.join(root, 'graphs/legacy.yaml'));
+      const res = await store.save({ graphs: { main: graph('mine'), fresh: graph('same') }, deleted: { graphs: ['legacy'] }, base }, git);
+      expect(res.written).toEqual(['graphs/main.yml']);
+      expect(rawGit(root, 'status', '--porcelain')).toBe('');
+    });
+
+    it('a file deleted since is stale for a write; one with YAML errors compares by its text', async () => {
+      const { store, git, root } = await repoProject();
+      await put(root, 'graphs/main.yml', 'nodes: [\n');
+      const text = (await store.readGraph('main'))!.text;
+      expect((await store.save({ graphs: { main: graph('repaired') }, base: { graphs: { main: text } } }, git)).written).toEqual(['graphs/main.yml']);
+      const saved = (await store.readGraph('main'))!.text;
+      await fsp.rm(path.join(root, 'graphs/main.yml'));
+      expect((await stale(store.save({ graphs: { main: graph('mine') }, base: { graphs: { main: saved } } }, git))).stale).toEqual({ graphs: ['main'] });
+      expect(fs.existsSync(path.join(root, 'graphs/main.yml'))).toBe(false);
+    });
+
+    it('a rename: a change of the old file stops both halves', async () => {
+      const { store, git, root } = await repoProject();
+      const text = (await store.readGraph('legacy'))!.text;
+      await put(root, 'graphs/legacy.yaml', serializeGraphYaml(graph('the agent')));
+      await stale(store.save({ graphs: { renamed: graph('legacy') }, deleted: { graphs: ['legacy'] }, base: { graphs: { renamed: null, legacy: text } } }, git));
+      expect(fs.existsSync(path.join(root, 'graphs/renamed.yml'))).toBe(false);
+      expect((await store.readGraph('legacy'))?.graph.description).toBe('the agent');
+    });
+
+    it('.hlg goes by field: another field changed is fine, the same one is stale', async () => {
+      const { store, git, root } = await repoProject();
+      await put(root, '.hlg', serializeHlgYaml({ ...HLG, description: 'the agent' }));
+      await store.save({ hlg: { name: 'mine' }, base: { hlg: { name: HLG.name } } }, git);
+      expect(await store.readHlg()).toMatchObject({ name: 'mine', description: 'the agent' });
+      const before = snapshot(root);
+      const err = await stale(store.save({ hlg: { name: 'again', description: 'mine' }, base: { hlg: { name: 'mine', description: HLG.description } } }, git));
+      expect(err.stale).toEqual({ hlg: ['description'] });
+      expect(err.message).toBe('changed on disk since you loaded it: project settings (description)');
+      expect(snapshot(root)).toEqual(before);
+      // already that value on disk
+      expect((await store.save({ hlg: { description: 'the agent' }, base: { hlg: { description: 'old' } } }, git)).written).toEqual([]);
+      // sent without a former value: it had none
+      await store.save({ hlg: { extra: { a: 1 } }, base: { hlg: {} } }, git);
+      expect((await stale(store.save({ hlg: { extra: { a: 2 } }, base: { hlg: {} } }, git))).stale).toEqual({ hlg: ['extra'] });
+    });
+
+    it('names without an entry in the base, and a save without a base, are written as they come', async () => {
+      const { store, git, root } = await repoProject();
+      for (const base of [undefined, null as never, {}, { graphs: {} }, { graphs: { legacy: 'something else' } }, { graphs: null as never }] as (SaveRequest['base'] | undefined)[]) {
+        await put(root, 'graphs/main.yml', serializeGraphYaml(graph('the agent')));
+        const res = await store.save({ graphs: { main: graph('mine') }, ...(base === undefined ? {} : { base }) }, git);
+        expect(res.written).toEqual(['graphs/main.yml']);
+      }
+    });
+
+    it('a malformed base → 400, nothing written', async () => {
+      const { store, git, root } = await repoProject();
+      const before = snapshot(root);
+      for (const base of ['x', [], { graphs: [] }, { nodes: 'x' }, { graphs: { main: 42 } }, { hlg: 'x' }]) {
+        const err = await expectStoreError(store.save({ graphs: { main: graph('mine') }, base: base as never }, git), 400);
+        expect(err.message).toContain('base');
+      }
+      expect(snapshot(root)).toEqual(before);
+    });
+
+    it('compares under the save lock: a write that was already waiting counts', async () => {
+      const { store, git } = await repoProject();
+      const text = (await store.readGraph('main'))!.text;
+      const write = store.writeGraph('main', graph('the agent'));
+      await stale(store.save({ graphs: { main: graph('mine') }, base: { graphs: { main: text } } }, git));
+      await write;
+      expect((await store.readGraph('main'))?.graph.description).toBe('the agent');
+    });
   });
 
   it('a folder in the way of a written file → 409 before anything is written or deleted', async () => {

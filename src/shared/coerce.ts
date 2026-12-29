@@ -14,6 +14,8 @@
  *    missing name is derived from the file (unique on the node, against every explicit name); an unknown / missing role → `reference`; other items dropped.
  *  - `attachments` (node type hint): a mapping; `accepts` a string (comma-separated) or a list of strings;
  *    an unknown role is omitted.
+ *  - *(maps)* `kind` is `map` or omitted. `status` and `became` are read in a map only (coerceGraphNode's `inMap`), also
+ *    from `extra`, where a client that does not know maps keeps them; what cannot be read stays in `extra`.
  * The rules match the YAML reader (attachmentRules.ts is shared by both).
  * Other unknown properties are ignored (they may be UI state that must not reach the files).
  *
@@ -34,6 +36,7 @@ import {
   PORT_SPEC_KEYS,
   HLG_KEYS,
 } from './fields';
+import { MAP_KIND, isIdeaStatus, isMap, readBecame, settleMapKind, settleMapNode } from './maps';
 import type { Attachment, AttachmentHint, GraphDoc, GraphNode, NodeTypeDef, Port, PortSpec, HlgFile } from './types';
 import { defineKey } from './util';
 
@@ -194,8 +197,8 @@ function attachmentHint(v: unknown): AttachmentHint | undefined {
   return hint;
 }
 
-/** Coerce one graph node; null when `value` is not a mapping. */
-export function coerceGraphNode(value: unknown): GraphNode | null {
+/** Coerce one graph node; null when `value` is not a mapping. `inMap`: it belongs to a map, so `status` and `became` are fields. */
+export function coerceGraphNode(value: unknown, inMap = false): GraphNode | null {
   if (!isRecord(value)) return null;
   const node: GraphNode = {
     id: text(own(value, 'id')) ?? '',
@@ -216,23 +219,32 @@ export function coerceGraphNode(value: unknown): GraphNode | null {
   if (list) node.attachments = list;
   const extra = extraOf(value, NODE_KEYS);
   if (extra) node.extra = extra;
+  if (inMap) {
+    const status = own(value, 'status');
+    if (isIdeaStatus(status)) node.status = status;
+    const became = readBecame(own(value, 'became'));
+    if (became?.length) node.became = became;
+    settleMapNode(node);
+  }
   return node;
 }
 
 /** Coerce a graph document; anything that is not a mapping becomes an empty graph. Non-mapping nodes are dropped. */
 export function coerceGraphDoc(value: unknown): GraphDoc {
   const r = isRecord(value) ? value : {};
-  const rawNodes = own(r, 'nodes');
   const nodes: GraphNode[] = [];
+  const graph: GraphDoc = { description: text(own(r, 'description')) ?? '', nodes };
+  if (own(r, 'kind') === MAP_KIND) graph.kind = MAP_KIND;
+  const extra = extraOf(r, GRAPH_KEYS);
+  if (extra) graph.extra = extra;
+  settleMapKind(graph);
+  const rawNodes = own(r, 'nodes');
   if (Array.isArray(rawNodes)) {
     for (const item of rawNodes) {
-      const node = coerceGraphNode(item);
+      const node = coerceGraphNode(item, isMap(graph));
       if (node) nodes.push(node);
     }
   }
-  const graph: GraphDoc = { description: text(own(r, 'description')) ?? '', nodes };
-  const extra = extraOf(r, GRAPH_KEYS);
-  if (extra) graph.extra = extra;
   return graph;
 }
 

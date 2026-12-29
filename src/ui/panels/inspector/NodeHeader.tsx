@@ -7,12 +7,14 @@ import { Box, IconButton, Link, Tooltip, Typography } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import CenterFocusStrongOutlined from '@mui/icons-material/CenterFocusStrongOutlined';
 import DeleteOutlined from '@mui/icons-material/DeleteOutlined';
-import type { Diagnostic, GraphNode, NodeTypeDef } from '../../../shared';
+import { isMapNode, type Diagnostic, type GraphNode, type NodeTypeDef } from '../../../shared';
 import { LevelIcon } from '../../notifications/LevelIcon';
+import { graphIsMap } from '../../state/mapRules';
+import { useStore } from '../../state/store';
 import { workbench } from '../../state/workbench';
 import { monoFont } from '../../theme';
 import { nodeTypeIcon } from '../../components/NodeTypeIcon';
-import { nodeTypeColor, withAlpha } from '../../editors/graph/colors';
+import { nodeColor, withAlpha } from '../../editors/graph/colors';
 import { inkOf } from './ink';
 import { specialKind } from './model';
 
@@ -27,14 +29,19 @@ export interface NodeHeaderProps {
 /** The header stays compact: the first problems (errors first), the rest are in the Problems panel. */
 const MAX_PROBLEMS = 3;
 
+const MAP_DOC = { kind: 'map' } as const;
+
 /** Header card of a node. */
 export function NodeHeader({ graph, node, def, problems, onDelete }: NodeHeaderProps) {
   const theme = useTheme();
   // The app-wide type look (same color and icon as the canvas, Library and Explorer).
-  const color = nodeTypeColor(node.type, def);
+  // (maps) an idea is built in and has no definition file to open
+  const doc = useStore((s) => (graphIsMap(s, graph) ? MAP_DOC : undefined));
+  const idea = isMapNode(doc, node);
+  const color = nodeColor(doc, node, def);
   const ink = inkOf(color, theme.palette.mode, theme.palette.hlg.sidebar);
   const Icon = nodeTypeIcon(node.type, def);
-  const kind = specialKind(node.type);
+  const kind = idea ? 'Idea' : specialKind(node.type);
   const title = node.label?.trim() ? node.label : node.id;
   // Special types are built in: known even when their YAML file is missing.
   const unknown = def === undefined && kind === null;
@@ -90,7 +97,7 @@ export function NodeHeader({ graph, node, def, problems, onDelete }: NodeHeaderP
             )}
           </Box>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
-            {def !== undefined ? (
+            {def !== undefined && !idea ? (
               <Tooltip title="Open the node type definition">
                 <Link
                   component="button"

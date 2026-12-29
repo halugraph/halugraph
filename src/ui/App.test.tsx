@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { App, documentTitle, loadErrorAdvice } from './App';
+import { App, VIEW_WAIT_MS, documentTitle, loadErrorAdvice } from './App';
 import { bootstrap } from './bootstrap';
 import { __resetCommandsForTests } from './commands/registry';
 import { useStore } from './state/store';
@@ -11,6 +11,11 @@ import { resetPublishForTests, usePublish } from './cloud/publish';
 import { resetCloudMeForTests, useCloudMe } from './cloud/usage';
 import { emitUiEvent } from './state/events';
 import { api } from './api/client';
+import { AI_STOPPED_TITLE } from './launcher/model';
+import { resetAiStoppedForTests } from './launcher/AiStoppedNotice';
+import { resetUpdateNoticeForTests } from './layout/StatusBar';
+import { VIEW_KEY, resetViewForTests, saveView, useView } from './state/view';
+import { useTutorial } from './tutorial';
 import { resetDialogHistoryForTests, useDialogHistory } from './panels/agent/dialogHistory';
 
 const initial = useStore.getState();
@@ -21,6 +26,7 @@ beforeEach(() => {
   resetUiForTests();
   resetWorkbenchForTests();
   useStore.setState(initial, true);
+  resetViewForTests();
 });
 
 describe('App shell', () => {
@@ -103,6 +109,120 @@ describe('App shell', () => {
     expect(documentTitle('', false)).toBe('halugraph');
     expect(documentTitle('  ', true)).toBe('● halugraph');
     expect(documentTitle('Grüße', false)).toBe('Grüße — halugraph');
+  });
+});
+
+describe('the project’s view (chat first)', () => {
+  const ROOT = '/home/ada/metronome';
+  const load = () => useStore.setState({ ready: true, wsConnected: true, hlg: makeHlg({ name: 'Metronome' }), server: makeServerState({ project: makeProject({ root: ROOT }) }) });
+  const simple = () => screen.queryByTestId('simple-bar') !== null;
+
+  it('shows no workbench before the view is decided, then the full editor for a project without a choice', async () => {
+    useStore.setState({ ready: true, hlg: makeHlg() });
+    render(<App />);
+    expect(screen.getByLabelText('Loading project')).toBeInTheDocument();
+    expect(screen.queryByTestId('workbench')).toBeNull();
+    act(load);
+    expect(await screen.findByTestId('workbench')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Loading project')).toBeNull();
+    expect(simple()).toBe(false);
+  });
+
+  it('opens in the remembered simple view: its bar, no menu bar, no status bar; and back', async () => {
+    saveView(ROOT, { view: 'simple', shown: [] }, 1);
+    load();
+    render(<App />);
+    await waitFor(() => expect(getDockApi()?.panels.map((p) => p.id)).toEqual(['agent']));
+    expect(simple()).toBe(true);
+    for (const t of ['menubar', 'statusbar']) expect(document.querySelector(`[data-tour="${t}"]`), t).toBeNull();
+    await userEvent.setup().click(screen.getByTestId('view-full'));
+    expect(document.querySelector('[data-tour="menubar"]')).not.toBeNull();
+    expect(getDockApi()!.getPanel('inspector')).toBeDefined();
+  });
+
+  it('opens the full editor when the server state does not come', () => {
+    vi.useFakeTimers();
+    try {
+      useStore.setState({ ready: true, hlg: makeHlg() });
+      render(<App />);
+      act(() => void vi.advanceTimersByTime(VIEW_WAIT_MS));
+      expect(screen.getByTestId('workbench')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a project that could not be loaded keeps the editor on screen while it is tried again', () => {
+    useStore.setState({ ready: false, loadError: 'cannot reach the halugraph server' });
+    render(<App />);
+    expect(screen.getByTestId('workbench')).toBeInTheDocument();
+    act(() => useStore.setState({ loadError: null }));
+    expect(screen.getByTestId('workbench')).toBeInTheDocument();
+  });
+
+  it('the tour takes the user to the full editor it points at', async () => {
+    saveView(ROOT, { view: 'simple', shown: [] }, 1);
+    load();
+    render(<App />);
+    await waitFor(() => expect(simple()).toBe(true));
+    const before = useTutorial.getState();
+    const stored = localStorage.getItem(VIEW_KEY);
+    act(() => useTutorial.setState({ status: 'running' }));
+    expect(simple()).toBe(false);
+    expect(localStorage.getItem(VIEW_KEY)).toBe(stored); // the user did not choose it
+    act(() => useTutorial.setState(before, true));
+    expect(simple()).toBe(true);
+    expect(localStorage.getItem(VIEW_KEY)).toBe(stored);
+  });
+
+  it('choosing the simple view during the tour ends the tour', async () => {
+    load();
+    render(<App />);
+    await screen.findByTestId('workbench');
+    const before = useTutorial.getState();
+    act(() => useTutorial.setState({ status: 'running' }));
+    act(() => useView.getState().setView('simple'));
+    expect(useTutorial.getState().status).toBe('idle');
+    expect(simple()).toBe(true);
+    act(() => useTutorial.setState(before, true));
+  });
+
+  it('after a switch the keyboard is on the control that leads back, and the new view is announced; not at the start', async () => {
+    saveView(ROOT, { view: 'simple', shown: [] }, 1);
+    load();
+    render(<App />);
+    await waitFor(() => expect(simple()).toBe(true));
+    expect(screen.getByTestId('view-announcer')).toBeEmptyDOMElement();
+    expect(document.body).toHaveFocus();
+    screen.getByTestId('view-full').focus();
+    act(() => useView.getState().setView('full'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'View' })).toHaveFocus());
+    expect(screen.getByTestId('view-announcer')).toHaveTextContent('Full editor');
+    act(() => useView.getState().setView('simple'));
+    await waitFor(() => expect(screen.getByTestId('view-full')).toHaveFocus());
+    expect(screen.getByTestId('view-announcer')).toHaveTextContent('Simple view');
+  });
+
+  it('the toasts that need no status bar: an update that is ready, OpenCode stopped by halugraph AI', async () => {
+    resetUpdateNoticeForTests();
+    resetAiStoppedForTests();
+    saveView(ROOT, { view: 'simple', shown: [] }, 1);
+    useStore.setState({
+      ready: true,
+      wsConnected: true,
+      hlg: makeHlg(),
+      server: makeServerState({
+        project: makeProject({ root: ROOT, hosted: makeHosted(), terminal: { available: true }, install: { release: '0.1.0-aaaaaaa', current: '0.2.0-bbbbbbb', autoUpdate: true } }),
+        terminals: [{ id: 't9', title: 'OpenCode · halugraph AI', kind: 'agent', agent: 'opencode', ai: 'halugraph', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: '2026-10-11T10:00:00.000Z' }],
+      }),
+    });
+    render(<App />);
+    expect(simple()).toBe(true);
+    expect(useUi.getState().toasts.some((t) => t.message.startsWith('halugraph 0.2.0-bbbbbbb is ready'))).toBe(true);
+    const ai = { model: 'gemini-3.8-flash', usedMicroUsd: 0, budgetMicroUsd: 5_000_000, resetsAt: '2026-10-12T00:00:00.000Z' };
+    act(() => useCloudMe.setState({ me: makeCloudMe({ ai: { ...ai, lastError: { code: 'budget-request', text: 'This step needs more.', at: '2026-10-11T10:05:00.000Z' } } }) }));
+    await waitFor(() => expect(useUi.getState().toasts.find((t) => t.title === AI_STOPPED_TITLE)?.message).toBe('This step needs more.'));
+    resetCloudMeForTests();
   });
 });
 

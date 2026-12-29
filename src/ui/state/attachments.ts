@@ -24,6 +24,7 @@ import {
   addAttachments,
   addNode,
   createNode,
+  isMap,
   defaultAttachmentRole,
   nodeTypeForMime,
   updateAttachment,
@@ -36,6 +37,7 @@ import {
 } from '../../shared';
 import { api, ApiRequestError } from '../api/client';
 import { BIG_ATTACHMENT_BYTES, formatBytes } from '../attachments/model';
+import { typeDefIn } from './mapRules';
 import { COMMENT_MIN_SIZE } from '../editors/graph/convert';
 import { beginUpload, endUpload, progressUpload } from '../attachments/uploads';
 import { useStore } from './store';
@@ -158,7 +160,7 @@ function findNode(graph: string, nodeId: string): { doc: GraphDoc; node: GraphNo
   const doc = s.graphs[graph].doc;
   const node = doc.nodes.find((n) => n.id === nodeId);
   if (!node) return null;
-  const def = Object.hasOwn(s.nodeTypes, node.type) ? s.nodeTypes[node.type].doc : undefined;
+  const def = typeDefIn(s, doc, node.type);
   return { doc, node, def };
 }
 
@@ -247,7 +249,7 @@ async function replaceUploaded(graph: string, nodeId: string, name: string, blob
  * Files dropped on empty canvas: upload, then create one node per file at `position` (offset for several)
  * with the type from nodeTypeForMime and the file attached (embed where accepted, else reference on a
  * comment); one undo step; resolves with the new node ids (selected by the caller).
- * `asReference: true` (an image pasted with nothing selected): always a `comment` node holding the file as
+ * *(maps)* On a map every file becomes a comment. `asReference: true` (an image pasted with nothing selected): always a `comment` node holding the file as
  * a reference — "a sticky with a screenshot".
  */
 export async function createNodesForFiles(graph: string, files: readonly File[], position: Position, opts: { asReference?: boolean } = {}): Promise<string[]> {
@@ -261,16 +263,17 @@ async function createNodesUploaded(graph: string, files: readonly File[], positi
   const s = useStore.getState();
   if (done.length === 0 || !Object.hasOwn(s.graphs, graph)) return [];
   const defs = Object.fromEntries(Object.entries(s.nodeTypes).map(([n, d]) => [n, d.doc]));
+  const sticky = opts.asReference || isMap(s.graphs[graph].doc);
   const taken = new Set(s.graphs[graph].doc.nodes.map((n) => n.id));
   const nodes: GraphNode[] = done.map((d, i) => {
-    const type = opts.asReference ? COMMENT_TYPE : nodeTypeForMime(d.res.mime, defs);
+    const type = sticky ? COMMENT_TYPE : nodeTypeForMime(d.res.mime, defs);
     const def = Object.hasOwn(defs, type) ? defs[type] : undefined;
     const at = { x: position.x + (i % DROP_COLUMNS) * DROP_DX, y: position.y + Math.floor(i / DROP_COLUMNS) * DROP_DY };
     const node = createNode(type, def, { existingIds: taken, position: at });
     taken.add(node.id);
     const role: AttachmentRole = type === COMMENT_TYPE ? 'reference' : defaultAttachmentRole(def, d.res.mime);
     node.attachments = [{ file: d.res.file, name: d.name.trim() || 'file', role, mime: d.res.mime }];
-    const size = opts.asReference ? stickySize(d.res.width, d.res.height) : undefined;
+    const size = sticky ? stickySize(d.res.width, d.res.height) : undefined;
     if (size) node.size = size;
     return node;
   });

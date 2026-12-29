@@ -63,7 +63,7 @@ new code for the same classes of problem before calling it done:
 | malformed server data | a 200 `/api/all` with the wrong shape crashed `init()` and left the loading bar forever (no Retry) | `state/store.test.ts` › init, `state/guards.test.ts` |
 | races | overlapping `refreshHistory()` calls let an older answer overwrite a newer one; file events between loading and the first WebSocket open were lost | store › websocket messages, `api/ws.test.ts` |
 | fire-and-forget promises | toast buttons (`Reload`) swallowed failures as unhandled rejections | store › conflict toast actions |
-| silent data loss | Save / Compile overwrote a doc that the agent had changed on disk without asking | `commands/builtin.test.ts` › conflict |
+| silent data loss | Save / Compile overwrote a doc that the agent had changed on disk without asking; later: a save sent before the page heard of the change | `commands/builtin.test.ts` › conflict, `state/safeSaves.test.ts` |
 | keyboard layouts | the `event.code` fallback made Ctrl+Z on QWERTZ also match Ctrl+Y | `commands/registry.test.ts` |
 | focus | quick open restored focus to the old element after opening an editor | `commands/CommandPalette.test.tsx` |
 | a11y | duplicate dialog ids, no `aria-activedescendant`, every toast an assertive alert | `dialogs/MarkdownDialog.test.tsx`, palette, toasts |

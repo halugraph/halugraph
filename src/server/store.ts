@@ -26,6 +26,9 @@
  *
  * `.hlg` in a save is merged into the existing file: only the fields given change.
  *
+ * A save with a `base` (what the sender last saw on disk) is refused as a whole when a file it would write, or delete,
+ * changed since (`StaleSaveError`: 409, code `stale`, the names in `stale`); without one it is written as it comes.
+ *
  * Attachments (M3, spec §12): `assets` (AssetIndex) owns `assets/`. The context (`loadContext`) and
  * `loadAll` carry the asset listing, so the validator checks attachments (missing-attachment,
  * unused-asset). A save commits the assets the saved graphs reference together with them; uploads no
@@ -43,11 +46,12 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { AllResponse, AssetCleanupResponse, AssetListResponse, EntryInfo, GraphResponse, NodeResponse, SaveRequest, SaveResponse } from '../shared/api';
+import type { AllResponse, ApiError, AssetCleanupResponse, AssetListResponse, EntryInfo, GraphResponse, NodeResponse, SaveBase, SaveRequest, SaveResponse } from '../shared/api';
 import { isAssetPath, looseAssetKey, referencedAssets, unusedAssets } from '../shared/attachments';
 import { defaultCategory, entityNameFromRelPath, isValidEntityName } from '../shared/names';
 import { SUBGRAPH_TYPE, type Diagnostic, type FileChange, type GraphDoc, type NodeTypeDef, type ProjectContext, type HlgFile } from '../shared/types';
-import { compareStrings, getOwn } from '../shared/util';
+import { coerceHlgFile } from '../shared/coerce';
+import { compareStrings, deepEqual, getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
 import { HALUGRAPH_VERSION } from '../shared/version';
 import { parseGraphYaml, parseNodeTypeYaml, parseHlgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml, type ParseResult } from '../shared/yaml';
@@ -89,6 +93,27 @@ export interface StoreOptions {
   echoWindowMs?: number;
 }
 
+/** `ApiError.code` of a save refused because a file changed since its `base`. */
+export const STALE_CODE = 'stale';
+
+/** What of a refused save changed on disk since its `base` (`hlg`: field names). */
+export type StaleFiles = NonNullable<ApiError['stale']>;
+
+/** A save whose `base` is not what is on disk any more (spec §5.5). Nothing was written, nothing committed. */
+export class StaleSaveError extends StoreError {
+  readonly stale: StaleFiles;
+
+  constructor(stale: StaleFiles) {
+    const names = [
+      ...(stale.graphs ?? []).map((n) => `graph ${n}`),
+      ...(stale.nodes ?? []).map((n) => `node type ${n}`),
+      ...(stale.hlg?.length ? [`project settings (${stale.hlg.join(', ')})`] : []),
+    ];
+    super(409, `changed on disk since you loaded it: ${names.join(', ')}`, 'Nothing was saved. Load the new version, bring your changes into it, and save again with it as the base.', STALE_CODE);
+    this.stale = stale;
+  }
+}
+
 /** Result of writing one graph / node type. */
 export interface WriteResult {
   name: string;
@@ -112,6 +137,16 @@ interface ScanResult {
   /** name → project-relative file, sorted by name. */
   entries: EntryInfo[];
   diagnostics: Diagnostic[];
+}
+
+/** A checked save: the file texts to write, the names to delete. */
+interface SavePlan {
+  graphs: [string, string][];
+  nodes: [string, string][];
+  deleteGraphs: string[];
+  deleteNodes: string[];
+  hlg: Partial<HlgFile> | null;
+  base: SaveBase;
 }
 
 interface LoadedEntity<T> {
@@ -506,6 +541,8 @@ export class ProjectStore extends EventEmitter {
    * also dropped from git's index first, so git records the new spelling (see Git.commitAll `removed`).
    * A git failure → StoreError 500 (the files stay written). Emits `'saved'`. *(tracked prompts, spec §6.7)*
    * `duringCommit` runs around the `git add` and the commit (`ConversationStore.duringCommit`).
+   * With `req.base`, a file that is neither the base nor what this save makes of it → StaleSaveError (409) before the
+   * first write or delete.
    */
   save(req: SaveRequest, git: Git, opts: { duringCommit?: <T>(commit: () => Promise<T>) => Promise<T> } = {}): Promise<SaveResponse> {
     const { duringCommit = (commit) => commit() } = opts;
@@ -513,6 +550,7 @@ export class ProjectStore extends EventEmitter {
       const plan = this.planSave(req);
       await this.assertNoCaseCollisions('graph', plan.graphs.map(([n]) => n), plan.deleteGraphs);
       await this.assertNoCaseCollisions('node', plan.nodes.map(([n]) => n), plan.deleteNodes);
+      await this.assertNotStale(plan);
       const changes: FileChange[] = [];
       const deleted: string[] = [];
       for (const [kind, names] of [['graph', plan.deleteGraphs], ['node', plan.deleteNodes]] as const) {
@@ -717,7 +755,7 @@ export class ProjectStore extends EventEmitter {
   // internals
   // -------------------------------------------------------------------------
 
-  private planSave(req: SaveRequest): { graphs: [string, string][]; nodes: [string, string][]; deleteGraphs: string[]; deleteNodes: string[]; hlg: Partial<HlgFile> | null } {
+  private planSave(req: SaveRequest): SavePlan {
     if (!isPlainObject(req)) throw new StoreError(400, 'save request must be a JSON object');
     const docs = (kind: EntityKind, value: unknown): [string, string][] => {
       if (value === undefined) return [];
@@ -747,7 +785,56 @@ export class ProjectStore extends EventEmitter {
     const deleteGraphs = deletions('graph', req.deleted?.graphs, graphs);
     const deleteNodes = deletions('node', req.deleted?.nodes, nodes);
     if (req.hlg !== undefined && req.hlg !== null && !isPlainObject(req.hlg)) throw new StoreError(400, '"hlg" must be an object');
-    return { graphs, nodes, deleteGraphs, deleteNodes, hlg: (req.hlg ?? null) as Partial<HlgFile> | null };
+    return { graphs, nodes, deleteGraphs, deleteNodes, hlg: (req.hlg ?? null) as Partial<HlgFile> | null, base: this.saveBase(req.base) };
+  }
+
+  /** The checked `base` of a save (null counts as absent). */
+  private saveBase(base: unknown): SaveBase {
+    if (base === undefined || base === null) return {};
+    const hint = 'Send "base": {"graphs": {"<name>": "<the file text you loaded>" or null when there was no file}, "nodes": {…}, "hlg": {"<field>": <former value>}}, or leave it out.';
+    if (!isPlainObject(base)) throw new StoreError(400, '"base" must be an object { graphs?, nodes?, hlg? }', hint);
+    for (const field of ['graphs', 'nodes', 'hlg'] as const) {
+      const value = base[field];
+      if (value === undefined || value === null) continue;
+      if (!isPlainObject(value)) throw new StoreError(400, `"base.${field}" must be an object`, hint);
+      if (field === 'hlg') continue;
+      for (const [name, text] of Object.entries(value)) {
+        if (text !== null && typeof text !== 'string') throw new StoreError(400, `base.${field}[${JSON.stringify(name)}] must be the file's text or null`, hint);
+      }
+    }
+    return { graphs: base.graphs ?? undefined, nodes: base.nodes ?? undefined, hlg: base.hlg ?? undefined } as SaveBase;
+  }
+
+  /** StaleSaveError when a file named in the plan's base changed since. Runs under the save lock. */
+  private async assertNotStale(plan: SavePlan): Promise<void> {
+    const changed = async (kind: EntityKind, base: Record<string, string | null> | undefined, writes: [string, string][], deletes: string[]): Promise<string[]> => {
+      const out: string[] = [];
+      for (const [name, next] of [...writes, ...deletes.map((n): [string, null] => [n, null])]) {
+        const was = getOwn<string | null>(base, name);
+        if (was === undefined) continue;
+        const file = entityFile(this.root, kind, name);
+        const now = file.exists ? await readTextIfExists(file.abs) : null;
+        if (now !== was && now !== next) out.push(name);
+      }
+      return out.sort(compareStrings);
+    };
+    const stale: StaleFiles = {};
+    const graphs = await changed('graph', plan.base.graphs, plan.graphs, plan.deleteGraphs);
+    const nodes = await changed('node', plan.base.nodes, plan.nodes, plan.deleteNodes);
+    if (graphs.length) stale.graphs = graphs;
+    if (nodes.length) stale.nodes = nodes;
+    if (plan.hlg && plan.base.hlg) {
+      const now = (await this.loadHlgTolerant()).hlg as unknown as Record<string, unknown>;
+      const next = coerceHlgFile(await this.mergeHlg(plan.hlg)) as unknown as Record<string, unknown>;
+      const base = plan.base.hlg as Record<string, unknown>;
+      // a field sent without a former value had none
+      const fields = Object.entries(plan.hlg).flatMap(([key, value]) => {
+        const was = (Object.hasOwn(base, key) ? base[key] : undefined) ?? undefined;
+        return value === undefined || deepEqual(now[key], was) || deepEqual(now[key], next[key]) ? [] : [key];
+      });
+      if (fields.length) stale.hlg = fields.sort(compareStrings);
+    }
+    if (Object.keys(stale).length) throw new StaleSaveError(stale);
   }
 
   /** `.hlg` fields given in a save (undefined = not given) over the current file (or its defaults). */

@@ -2,7 +2,8 @@
  * Quick-add popup (spec §7.3): opens at the pointer (double-click, Space/Tab, a wire dropped on empty
  * canvas, the context menu or the toolbar). Fuzzy search over type name, description and category,
  * category chips, keyboard navigation (↑ ↓ PgUp PgDn Home End, Enter, Esc). Picking `subgraph` asks
- * for the graph to call first (Backspace on an empty search goes back).
+ * for the graph to call first (Backspace on an empty search goes back). *(maps)* Only what fits is offered: a map
+ * holds ideas and calls maps, any other graph calls graphs that are not maps.
  */
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Box, Chip, InputBase, Popover, Typography } from '@mui/material';
@@ -13,7 +14,8 @@ import SearchIcon from '@mui/icons-material/Search';
 import { fuzzyFilter } from '../../commands/fuzzy';
 import { nodeTypeIcon } from '../../components/NodeTypeIcon';
 import { HighlightedText } from '../../components/Picker';
-import { SUBGRAPH_TYPE, type PortRef } from '../../../shared';
+import { SUBGRAPH_TYPE, isMap, type PortRef } from '../../../shared';
+import { graphIsMap } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { monoFont } from '../../theme';
 import { readableTextColor } from './colors';
@@ -54,8 +56,13 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
   const open = request !== null;
   const nodeTypes = useStore((s) => s.nodeTypes);
   // the names only (a primitive): a doc edit — every drag frame — must not re-render the closed popup
-  const graphKey = useStore((s) => Object.keys(s.graphs).join('\n'));
-  const items = useMemo(() => buildQuickAddItems(nodeTypes), [nodeTypes]);
+  const inMap = useStore((s) => graphIsMap(s, graph));
+  const graphKey = useStore((s) =>
+    Object.keys(s.graphs)
+      .filter((g) => isMap(s.graphs[g].doc) === inMap)
+      .join('\n'),
+  );
+  const items = useMemo(() => buildQuickAddItems(nodeTypes, inMap), [nodeTypes, inMap]);
   const categories = useMemo(() => quickAddCategories(items), [items]);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<string | null>(null);
@@ -218,7 +225,7 @@ export function QuickAdd({ graph, request, onPick, onClose }: QuickAddProps) {
       <Box ref={listRef} id={listId} role="listbox" aria-label={label} sx={{ maxHeight: 300, overflowY: 'auto', pb: 0.5, borderTop: (t) => `1px solid ${t.palette.hlg.border}`, pt: 0.5 }}>
         {count === 0 && (
           <Typography variant="body2" sx={{ px: 1.5, py: 1, color: 'text.secondary' }}>
-            {step === 'type' ? 'No node types match.' : graphNames.length === 0 ? 'There is no other graph yet — create one first (File → New graph).' : 'No graphs match.'}
+            {step === 'type' ? 'No node types match.' : graphNames.length === 0 ? (inMap ? 'There is no other map yet: select ideas and extract them (Ctrl+G) to make one.' : 'There is no other graph yet — create one first (File → New graph).') : 'No graphs match.'}
           </Typography>
         )}
         {step === 'type' &&

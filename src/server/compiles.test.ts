@@ -163,6 +163,60 @@ describe('request', () => {
     expect(res.diagnostics.some((d) => d.graph === 'other')).toBe(false);
   });
 
+  it('(maps) maps are not in the snapshot: it equals the one of a project without them, and no diagnostic names one', async () => {
+    const list = async (root: string) => {
+      const input = path.join(root, 'agents', 'compiles', ID0, 'input');
+      const names = (await fsp.readdir(input, { recursive: true })).map((p) => String(p).split(path.sep).join('/')).sort();
+      return Promise.all(names.map(async (n) => [n, (await fsp.stat(path.join(input, n))).isFile() ? await fsp.readFile(path.join(input, n), 'utf8') : null]));
+    };
+    const plain = await setup();
+    await plain.mgr.request('main', T0);
+    const { root, mgr } = await setup();
+    const map = 'kind: map\ndescription: ""\nnodes:\n  - {id: a, type: idea, action: Tape echo, became: [gone]}\n  - {id: s, type: ui/slider}\n';
+    await put(root, 'graphs/maps/main.yml', map);
+    await put(root, 'graphs/maps/deep/sound.yaml', map.replace('kind: map', '"Kind": "map"'));
+    await put(root, 'graphs/lib/notes.yml', map);
+    const res = await mgr.request('main', T0);
+    expect(await list(root)).toEqual(await list(plain.root));
+    expect(res.diagnostics.some((d) => d.code.startsWith('map-') || d.graph?.includes('maps/'))).toBe(false);
+    // the project keeps them
+    expect(await fsp.readFile(path.join(root, 'graphs/maps/main.yml'), 'utf8')).toBe(map);
+  });
+
+  it('(maps) a graph that only says "kind" somewhere, and folders without maps, stay in the snapshot', async () => {
+    const { root, mgr } = await setup();
+    await put(root, 'graphs/x/kinds.yml', 'description: "kind: map"\nkind: patch\nnodes: []\n');
+    await put(root, 'graphs/x/map.yml', 'kind: map\nnodes: []\n');
+    await fsp.mkdir(path.join(root, 'graphs/empty'));
+    await mgr.request('main', T0);
+    const graphs = path.join(root, 'agents', 'compiles', ID0, 'input', 'graphs');
+    expect((await fsp.readdir(graphs)).sort()).toEqual(['empty', 'lib', 'main.yml', 'other.yml', 'x']);
+    expect(await fsp.readdir(path.join(graphs, 'x'))).toEqual(['kinds.yml']);
+  });
+
+  it('(maps) a damaged file that says it is a map stays out; the compiled graph and what it calls never do', async () => {
+    const { root, mgr } = await setup();
+    const marked = '<<<<<<< HEAD\nkind: map\ndescription: mine\n=======\nkind: map\ndescription: theirs\n>>>>>>> agent\nnodes: []\n';
+    await put(root, 'graphs/maps/marker.yml', marked);
+    await put(root, 'graphs/maps/indent.yml', 'kind: map\n description: x\nnodes: []\n');
+    await put(root, 'graphs/maps/quoted.yml', '\uFEFF"Kind" : "map"\n description: x\n');
+    await put(root, 'graphs/notes.yml', 'description: |\n  kind: map\nnodes: [\n');
+    await put(root, 'graphs/lib/voice.yml', marked);
+    await mgr.request('main', T0);
+    const graphs = path.join(root, 'agents', 'compiles', ID0, 'input', 'graphs');
+    expect((await fsp.readdir(graphs)).sort()).toEqual(['lib', 'main.yml', 'notes.yml', 'other.yml']);
+    expect(await fsp.readdir(path.join(graphs, 'lib'))).toEqual(['voice.yml']);
+  });
+
+  it.each([{}, { requireApp: true, by: 'agent' as const }])('(maps) compiling a map is a 400 and leaves nothing behind (%j)', async (opts) => {
+    const { root, mgr, events } = await setup();
+    await put(root, 'graphs/maps/main.yml', 'kind: map\nnodes:\n  - {id: app, type: output}\n');
+    const err = await expectStoreError(mgr.request('maps/main', T0, opts), 400);
+    expect(err.message).toBe('"maps/main" is a map; maps are never compiled');
+    expect(events).toEqual([]);
+    expect(fs.existsSync(path.join(root, 'agents', 'compiles', ID0))).toBe(false);
+  });
+
   it('defaults to the main graph from .hlg and to the manager clock', async () => {
     const { mgr } = await setup();
     const { record } = await mgr.request();

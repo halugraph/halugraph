@@ -4,7 +4,8 @@
  * `ProjectInfo.hosted` or on the gateway's page (`stopVisible`).
  *
  * The flow (`stopHalugraph`): the confirmation (`stopConfirmTitle`, `stopConfirm` naming the project,
- * `stopConfirmButton`), unsaved changes saved first (the question then says so; a failed save stops nothing), `POST
+ * `stopConfirmButton`), unsaved changes saved first (the question then says so; Overwrite / Cancel for docs that changed
+ * on disk; Cancel there or a failed save stops nothing), `POST
  * /api/shutdown`, then the stopped state (`useStopped`), which the status bar shows as `stoppedStatus` with the root
  * quoted for the user's shell (`stoppedText`, `rootArg`) in place of `Reconnecting…`. When the connection comes back
  * after it dropped (the project was started again) the state clears (`nextStopped`, driven by the status bar).
@@ -15,6 +16,7 @@ import { quoteCmd, quotePosix, quotePowerShell, type TerminalShell } from '../..
 import { api, isHostedPage } from '../api/client';
 import { useStore } from '../state/store';
 import { showDialog } from '../state/ui';
+import { confirmOverwrite } from './overwrite';
 import { reportError } from './registry';
 
 /** The title of its error toasts: the menu entry without its ellipsis. */
@@ -66,6 +68,7 @@ export async function stopHalugraph(deps: StopDeps = {}): Promise<void> {
   });
   if (res.action !== DESKTOP_TEXT.stopConfirmButton) return;
   try {
+    if (!(await confirmOverwrite())) return;
     if (useStore.getState().isDirty()) await useStore.getState().save();
     await (deps.shutdown ?? (() => api.shutdown()))();
   } catch (e) {

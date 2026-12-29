@@ -10,6 +10,7 @@ import { buildDefaultLayout, openEditorIn, showPanelIn } from '../layout/placeme
 import { revealBottomPanel } from '../layout/bottomPanel';
 import { emitUiEvent, onUiEvent } from './events';
 import { useStore } from './store';
+import { arrangementOf, availableParts, useView } from './view';
 
 export interface Workbench {
   openGraph(name: string): void;
@@ -17,7 +18,7 @@ export interface Workbench {
   /** Open a documentation page (default: the index page), at the heading `anchor` of it when given. */
   openDocs(page?: string, anchor?: string): void;
   showPanel(id: PanelId): void;
-  /** Open the graph, select the node and ask the editor to center it. */
+  /** Open the graph (the simple view turns its Graph part on), select the node and ask the editor to center it. */
   revealNode(graph: string, nodeId: string): void;
   resetLayout(): void;
   closeEditor(kind: EditorKind, name: string): void;
@@ -77,9 +78,13 @@ function notifyOpened(panelId: string): void {
   }
 }
 
+/** Builds the dock again in the arrangement of now (the Workbench gives it): Reset layout outside the full editor. */
+let rebuildDock: (() => void) | null = null;
+
 /** Called by the Workbench component when dockview is ready (api) and on unmount (null). */
-export function attachDockApi(api: DockviewApi | null): void {
+export function attachDockApi(api: DockviewApi | null, rebuild: (() => void) | null = null): void {
   dock = api;
+  rebuildDock = rebuild;
   if (!api) return;
   const pending = queue;
   queue = [];
@@ -144,10 +149,13 @@ function reopenEditors(api: DockviewApi, editors: Array<{ kind: EditorKind; name
   if (activeId) api.getPanel(activeId)?.api.setActive();
 }
 
+const isSimple = () => arrangementOf(useView.getState()) === 'simple';
+
 export const workbench: Workbench = {
   openGraph(name) {
     run((api) => {
       openEditorIn(api, 'graph', name, lastEditorGroupId);
+      if (isSimple() && !useView.getState().shown.includes('graph')) useView.getState().setPart('graph', true);
       noteActivePanel(api.getPanel(editorId('graph', name)));
       notifyOpened(editorId('graph', name));
     });
@@ -170,7 +178,15 @@ export const workbench: Workbench = {
     });
   },
   showPanel(id) {
-    run((api) => revealBottomPanel(showPanelIn(api, id, lastEditorGroupId).id));
+    run((api) => {
+      const { form, shown, setPart, openSheet } = useView.getState();
+      if (form === 'phone' && (id === 'inspector' || id === 'library')) {
+        openSheet(id);
+        return;
+      }
+      if (id === 'preview' && isSimple() && !shown.includes('preview') && availableParts(useStore.getState()).includes('preview')) setPart('preview', true);
+      revealBottomPanel(showPanelIn(api, id, lastEditorGroupId).id);
+    });
   },
   revealNode(graph, nodeId) {
     pendingReveal = { graph, nodeId, at: Date.now() };
@@ -180,6 +196,10 @@ export const workbench: Workbench = {
   },
   resetLayout() {
     run((api) => {
+      if (rebuildDock && arrangementOf(useView.getState()) !== 'full') {
+        rebuildDock(); // the saved layout is the full editor's: it stays
+        return;
+      }
       const editors = api.panels.map((p) => parseEditorId(p.id)).filter((e): e is { kind: EditorKind; name: string } => e !== null);
       const activeId = api.activePanel && parseEditorId(api.activePanel.id) ? api.activePanel.id : null;
       clearLayout();
@@ -226,6 +246,7 @@ export function installDocSync(): () => void {
 /** Test helper: forget the dockview api and any queued calls. */
 export function resetWorkbenchForTests(): void {
   dock = null;
+  rebuildDock = null;
   queue = [];
   lastEditorGroupId = null;
   pendingReveal = null;

@@ -1,7 +1,7 @@
 /**
  * *(M7, spec §13.6 item 3, §13.9 Releases)* "halugraph was updated — Restart workspace": after a release, a running
  * workspace keeps its old version until it restarts. The flow asks first (terminals and agents stop; unsaved
- * changes are saved first), calls `POST /_/api/workspace/restart`, polls the operation and reloads the page when
+ * changes are saved first, after Overwrite / Cancel for docs that changed on disk), calls `POST /_/api/workspace/restart`, polls the operation and reloads the page when
  * the workspace is back. The stop it causes closes the sockets with 4503 — expected here, so the session module
  * does not report it (`setWorkspaceRestarting`). The wait has an overall limit (`RESTART_TIMEOUT_MS`, 10 min): a
  * restart that never ends (a gateway that keeps answering "running", or keeps failing slowly) ends in a warning with
@@ -10,6 +10,7 @@
  * 'halugraph-ai'`), the dialog says what the restart gives instead of "halugraph was updated".
  */
 import { ApiRequestError } from '../api/client';
+import { confirmOverwrite } from '../commands/overwrite';
 import { reportError } from '../commands/registry';
 import { useStore } from '../state/store';
 import { notify, showDialog, updateToast } from '../state/ui';
@@ -71,13 +72,12 @@ export async function restartWorkspace(deps: RestartDeps = {}): Promise<void> {
     actions: ['Cancel', go],
   });
   if (res.action !== go) return;
-  if (dirty) {
-    try {
-      await useStore.getState().save();
-    } catch (e) {
-      reportError(e, RESTART_TITLE);
-      return;
-    }
+  try {
+    if (!(await confirmOverwrite())) return;
+    if (dirty || useStore.getState().isDirty()) await useStore.getState().save();
+  } catch (e) {
+    reportError(e, RESTART_TITLE);
+    return;
   }
   setWorkspaceRestarting(true);
   const toast = notify('Restarting your workspace… The page reloads when it is back.', 'info', { title: RESTART_TITLE, progress: true });

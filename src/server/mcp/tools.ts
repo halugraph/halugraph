@@ -733,7 +733,7 @@ export function halugraphTools(services: McpServices, session: ToolSession): Mcp
       name: 'compile_request',
       title: 'Request a compile',
       description:
-        'Queues a compile — only while you handle a message the user typed that asks for a compile or a build of the app ("…and compile", "build it", "F5"; not "build me a node", which means make one), after validate; when in doubt, do not. Leave out graph for the main graph (what F5 compiles). Returns at once: finish the message (reply, set_status Ready), then the compile event comes from a later wait_for_event. A newer request of the same graph replaces one whose event you have not received. Refused while you work on a compile.',
+        'Queues a compile — only while you handle a message the user typed that asks for a compile or a build of the app ("…and compile", "build it", "F5"; not "build me a node", which means make one), or whose steps say that it asks for a build, after validate; when in doubt, do not. Leave out graph for the main graph (what F5 compiles). Returns at once: finish the message (reply, set_status Ready), then the compile event comes from a later wait_for_event. A newer request of the same graph replaces one whose event you have not received. Refused while you work on a compile.',
       inputSchema: input({
         graph: str('Another graph with an App node, only when the user named it; default: the main graph.'),
         reason: str('One short line the user sees, e.g. "Added a reverb after the filter".'),

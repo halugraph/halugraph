@@ -479,7 +479,8 @@ describe('save', () => {
       graphs: { main: store.getState().graphs.main.doc },
       nodes: { 'ui/label': store.getState().nodeTypes['ui/label'].doc },
       deleted: { nodes: ['ui/button'] },
-      hlg: store.getState().hlg,
+      hlg: { description: 'v' }, // only what changed
+      base: { graphs: { main: '' }, nodes: { 'ui/label': '', 'ui/button': '' }, hlg: { description: 'A demo project' } }, // (the fixtures' files have no text)
     });
     const s = store.getState();
     expect(s.graphs.main.dirty).toBe(false);
@@ -996,9 +997,10 @@ describe('websocket messages', () => {
   });
 
   it('files: new docs on disk are loaded; pending deletes are left alone', async () => {
-    const { store, ws, api } = await ready({
+    const { store, ws } = await ready({
       api: {
         getNode: async () => ({ name: 'fx/new', file: 'nodes/fx/new.yaml', text: '', nodeType: makeNodeType({ description: 'new' }), diagnostics: [] }),
+        getGraph: async () => ({ name: 'main', file: 'graphs/main.yml', text: '', graph: makeGraph(), diagnostics: [] }),
       },
     });
     store.getState().deleteGraph('main');
@@ -1013,7 +1015,7 @@ describe('websocket messages', () => {
     expect(store.getState().nodeTypes['fx/new'].doc.description).toBe('new');
     expect(store.getState().nodeTypes['fx/new'].dirty).toBe(false);
     expect(store.getState().graphs.main).toBeUndefined();
-    expect(api.getGraph).not.toHaveBeenCalled();
+    expect(store.getState().pendingDeletes.graphs).toEqual(['main']); // (a real change of it: safeSaves.test.ts)
     ws.emit({ type: 'files', changes: [{ kind: 'graph', name: 'main', event: 'unlink' }] });
     await flushPromises(20);
     expect(store.getState().pendingDeletes.graphs).toEqual([]);

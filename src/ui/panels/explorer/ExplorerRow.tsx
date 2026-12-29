@@ -10,6 +10,7 @@ import ChevronRight from '@mui/icons-material/ChevronRight';
 import FolderOutlined from '@mui/icons-material/FolderOutlined';
 import FolderOpenOutlined from '@mui/icons-material/FolderOpenOutlined';
 import HubOutlined from '@mui/icons-material/HubOutlined';
+import MapOutlined from '@mui/icons-material/MapOutlined';
 import WebOutlined from '@mui/icons-material/WebOutlined';
 import StarRounded from '@mui/icons-material/StarRounded';
 import SyncProblemOutlined from '@mui/icons-material/SyncProblemOutlined';
@@ -37,6 +38,8 @@ export interface ExplorerRowProps {
   def?: NodeTypeDef;
   /** Graph leaves: the graph has an App (`output`) node, i.e. it compiles to an app. */
   isApp?: boolean;
+  /** *(maps)* Graph leaves: the graph is a map. */
+  isMap?: boolean;
   dropTarget: boolean;
   /** Inline rename field replacing the name. */
   editor?: ReactNode;
@@ -47,9 +50,10 @@ function plural(n: number, word: string) {
 }
 
 /** Accessible name of a row: its name plus the state the decorations show. */
-export function rowLabel(p: Pick<ExplorerRowProps, 'kind' | 'row' | 'dirty' | 'conflict' | 'isMain' | 'errors' | 'warnings'>): string {
+export function rowLabel(p: Pick<ExplorerRowProps, 'kind' | 'row' | 'dirty' | 'conflict' | 'isMain' | 'isMap' | 'errors' | 'warnings'>): string {
   const parts = [p.row.name];
   if (p.row.kind === 'folder') parts.push(`folder, ${plural(p.row.leafCount, p.kind === 'graph' ? 'graph' : 'node type')}`);
+  if (p.isMap) parts.push('map');
   if (p.isMain) parts.push('main graph');
   if (p.dirty) parts.push('unsaved changes');
   if (p.conflict) parts.push('changed on disk');
@@ -81,7 +85,7 @@ function IndentGuides({ depth }: { depth: number }) {
 }
 
 function ExplorerRowImpl(props: ExplorerRowProps) {
-  const { kind, row, domId, active, treeFocused, dirty, conflict, isMain, errors, warnings, def, isApp, dropTarget, editor } = props;
+  const { kind, row, domId, active, treeFocused, dirty, conflict, isMain, errors, warnings, def, isApp, isMap, dropTarget, editor } = props;
   const folder = row.kind === 'folder';
   const FolderIcon = row.expanded ? FolderOpenOutlined : FolderOutlined;
   const nameColor = errors ? 'error.main' : warnings ? 'warning.main' : conflict ? 'warning.main' : 'text.primary';
@@ -100,7 +104,7 @@ function ExplorerRowImpl(props: ExplorerRowProps) {
       data-dirty={dirty || undefined}
       data-drop-target={dropTarget || undefined}
       draggable={!editor}
-      title={folder ? undefined : isApp ? `${row.path} — app (has an App node)` : row.path}
+      title={folder ? undefined : isMap ? `${row.path} — map (ideas and decisions, never compiled)` : isApp ? `${row.path} — app (has an App node)` : row.path}
       sx={(t) => {
         const dark = t.palette.mode === 'dark';
         return {
@@ -140,7 +144,9 @@ function ExplorerRowImpl(props: ExplorerRowProps) {
       {folder ? (
         <FolderIcon aria-hidden sx={{ fontSize: 16, flexShrink: 0, color: (t) => (t.palette.mode === 'dark' ? '#c5a15a' : '#b0852f') }} />
       ) : kind === 'graph' ? (
-        isApp ? (
+        isMap ? (
+          <MapOutlined aria-hidden data-testid="map-graph-icon" sx={{ fontSize: 16, flexShrink: 0, color: 'text.secondary' }} />
+        ) : isApp ? (
           <WebOutlined aria-hidden data-testid="app-graph-icon" sx={{ fontSize: 16, flexShrink: 0, color: 'primary.main' }} />
         ) : (
           <HubOutlined aria-hidden sx={{ fontSize: 16, flexShrink: 0, color: 'primary.main' }} />

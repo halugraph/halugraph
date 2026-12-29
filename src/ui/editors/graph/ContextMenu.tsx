@@ -28,7 +28,7 @@ import RemoveCircleOutline from '@mui/icons-material/RemoveCircleOutlineOutlined
 import SelectAllOutlined from '@mui/icons-material/SelectAllOutlined';
 import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
 import ViewQuiltOutlined from '@mui/icons-material/ViewQuiltOutlined';
-import { COMMENT_TYPE, SPECIAL_TYPES, SUBGRAPH_TYPE, acceptsCustomPorts, attachmentKind, type PortRef, type Side } from '../../../shared';
+import { COMMENT_TYPE, isBuiltInType, isMapNode, SUBGRAPH_TYPE, acceptsCustomPorts, attachmentKind, type PortRef, type Side } from '../../../shared';
 import { customFlagsKey } from '../../state/customPorts';
 import { formatKeybinding } from '../../commands/registry';
 import { useStore } from '../../state/store';
@@ -132,12 +132,12 @@ function useMenuItems(graph: string, request: MenuRequest | null, actions: MenuA
       const wired = edgesOf(doc).some((e) => e.source.node === node.id || e.target.node === node.id);
       const items: Array<Item | typeof DIVIDER> = [];
       if (node.type === SUBGRAPH_TYPE) items.push({ id: 'open', label: 'Open subgraph', icon: <AccountTreeOutlined />, disabled: !node.graph, run: () => actions.openTarget(node.id) });
-      else items.push({ id: 'open', label: 'Open definition', icon: <OpenInNew />, disabled: !hasType, run: () => actions.openTarget(node.id) });
+      else if (!isMapNode(doc, node)) items.push({ id: 'open', label: 'Open definition', icon: <OpenInNew />, disabled: !hasType, run: () => actions.openTarget(node.id) });
       items.push(
         { id: 'edit', label: node.type === COMMENT_TYPE ? 'Edit note' : 'Edit action', icon: <EditNoteOutlined />, keys: 'Enter', run: () => actions.editAction(node.id) },
         { id: 'rename', label: 'Rename…', icon: <DriveFileRenameOutline />, keys: 'F2', run: () => actions.renameNode(node.id) },
       );
-      if (acceptsCustomPorts(node.type)) {
+      if (acceptsCustomPorts(node.type, doc)) {
         items.push(
           DIVIDER,
           { id: 'addInput', label: 'Add input', icon: <AddOutlined />, run: () => actions.addPort(node.id, 'input') },
@@ -214,12 +214,14 @@ function useMenuItems(graph: string, request: MenuRequest | null, actions: MenuA
       const items: Array<Item | typeof DIVIDER> = [
         { id: 'disconnectPort', label: wires > 1 ? `Disconnect ${wires} wires` : 'Disconnect', icon: <LinkOffOutlined />, disabled: wires === 0 && port.connection.length === 0, run: () => actions.disconnectPort(t.port) },
       ];
+      // (maps) every idea has the same two ports
+      if (node && isMapNode(doc, node) && !custom) return items;
       // the port a drop on `+` just made is edited like a custom one (a subgraph's mirror follows the edit)
       const fresh = freshPort !== null && freshPort.node === t.port.node && freshPort.side === t.port.side && freshPort.index === t.port.index;
       if (custom || fresh) items.push({ id: 'editPort', label: 'Edit name & description…', icon: <EditNoteOutlined />, run: () => actions.editPort(t.port) });
       else items.push({ id: 'renamePort', label: 'Rename…', icon: <DriveFileRenameOutline />, run: () => actions.renamePort(t.port) });
-      if (node && acceptsCustomPorts(node.type)) items.push({ id: 'addPort', label: side === 'input' ? 'Add input' : 'Add output', icon: <AddOutlined />, run: () => actions.addPort(t.port.node, side) });
-      if (custom && node && typeKnown && !(SPECIAL_TYPES as readonly string[]).includes(node.type)) {
+      if (node && acceptsCustomPorts(node.type, doc)) items.push({ id: 'addPort', label: side === 'input' ? 'Add input' : 'Add output', icon: <AddOutlined />, run: () => actions.addPort(t.port.node, side) });
+      if (custom && node && typeKnown && !isBuiltInType(doc, node.type)) {
         items.push({ id: 'promotePort', label: 'Add to node type defaults', icon: <BookmarkAddOutlined />, disabled: port.name.trim() === '', run: () => actions.promotePort(t.port) });
       }
       items.push(DIVIDER, { id: 'removePort', label: 'Remove port', icon: <RemoveCircleOutline />, danger: true, run: () => actions.removePort(t.port) });

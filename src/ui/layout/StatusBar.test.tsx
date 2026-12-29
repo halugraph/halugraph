@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import type { AgentCli, AgentTask, Diagnostic } from '../../shared/types';
@@ -11,7 +11,7 @@ import { AI_STOPPED_TITLE, HALUGRAPH_AI_CHOOSE_FIRST, HALUGRAPH_AI_NOT_OFFERED, 
 import { resetLauncherForTests, setLauncherFetchForTests, startAgent } from '../launcher/state';
 import { resetTerminalsForTests, setTerminalDepsForTests } from '../terminal/terminals';
 import { createAppTheme } from '../theme';
-import { StatusBar, resetUpdateNoticeForTests, statusHoverColor } from './StatusBar';
+import { StatusBar, resetUpdateNoticeForTests, statusHoverColor, useUpdateNotice } from './StatusBar';
 import { resetStoppedForTests, useStopped } from '../commands/stop';
 import type { CloudPublishInfo, CloudSite } from '../../shared/cloudApi';
 import { resetCloudMeForTests, useCloudMe } from '../cloud/usage';
@@ -549,20 +549,6 @@ describe('StatusBar — OpenCode with halugraph AI', () => {
     await user.click(item);
     expect(launch.mock.calls[0][0]).not.toHaveProperty('ai');
   });
-
-  it('mounts the "OpenCode stopped" watch: a refusal after a halugraph AI terminal started shows its toast', async () => {
-    hosted();
-    useStore.setState({
-      server: makeServerState({
-        project: makeProject({ root: ROOT, terminal: { available: true }, hosted: makeHosted() }),
-        terminals: [{ id: 't9', title: 'OpenCode · halugraph AI', kind: 'agent', agent: 'opencode', ai: 'halugraph', shell: 'bash', cols: 80, rows: 24, running: true, createdAt: '2026-10-11T10:00:00.000Z' }],
-      }),
-    });
-    renderBar();
-    expect(useUi.getState().toasts.some((t) => t.title === AI_STOPPED_TITLE)).toBe(false);
-    act(() => useCloudMe.setState({ me: makeCloudMe({ ai: { ...AI_INFO, lastError: { code: 'budget-request', text: 'This step needs more.', at: '2026-10-11T10:05:00.000Z' } } }) }));
-    await waitFor(() => expect(useUi.getState().toasts.find((t) => t.title === AI_STOPPED_TITLE)?.message).toBe('This step needs more.'));
-  });
 });
 
 describe('StatusBar — push and the cloud (M7, spec §13.6, §13.8)', () => {
@@ -741,23 +727,23 @@ describe('StatusBar — (installers) stopped from the editor, an update ready (s
   it('an installed copy with an update ready: one info toast per page load naming the new release', () => {
     const install = { release: '0.1.0-aaaaaaa', current: '0.2.0-bbbbbbb', autoUpdate: true };
     useStore.setState({ server: makeServerState({ project: makeProject({ install }) }) });
-    const r = renderBar();
+    const r = renderHook(() => useUpdateNotice());
     const toasts = () => useUi.getState().toasts.filter((t) => t.message.startsWith('halugraph 0.2.0'));
     expect(toasts()).toHaveLength(1);
     expect(toasts()[0]).toMatchObject({ level: 'info', message: 'halugraph 0.2.0-bbbbbbb is ready. It starts when this project starts again (File → Stop halugraph, then open it again).' });
     // a new state (the WebSocket), a remount: still one
     act(() => useStore.setState({ server: makeServerState({ project: makeProject({ install: { ...install } }) }) }));
     r.unmount();
-    renderBar();
+    renderHook(() => useUpdateNotice());
     expect(toasts()).toHaveLength(1);
   });
 
   it('no toast without an update (current = release), without an install, or in a checkout', () => {
     useStore.setState({ server: makeServerState({ project: makeProject({ install: { release: 'R-1', current: 'R-1', autoUpdate: true } }) }) });
-    const r = renderBar();
+    const r = renderHook(() => useUpdateNotice());
     r.unmount();
     useStore.setState({ server: makeServerState() });
-    renderBar();
+    renderHook(() => useUpdateNotice());
     expect(useUi.getState().toasts.filter((t) => t.message.includes('is ready'))).toEqual([]);
   });
 });

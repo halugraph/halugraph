@@ -32,6 +32,9 @@ manager; a terminal tab's right-click *Close terminal*), `commands/builtin.ts` (
 
 ## Contracts for other areas
 
+* *(chat first)* Put a running terminal away without ending it: `detachTerminal(id)`; `showTerminal(id)` brings it back. Outside
+  the full editor (`arrangementOf` of `state/view.ts`) the sync adds no tab by itself. `detachTerminals(api)` /
+  `attachTerminals(api)` belong to `layout/arrange.ts`, which rebuilds the dock.
 * Open a terminal from anywhere: `emitUiEvent('openTerminal', {})` (a shell), `{ agent: AgentCli }` (`claude` / `codex` / *(OpenCode)* `opencode`)
   (launch the agent — errors become a toast titled *Start Claude Code* / *Start Codex* / *Start OpenCode* — an id
   this UI does not know: *Start the agent* — with the server's install hint), `{ id }` (show that session;

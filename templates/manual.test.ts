@@ -428,6 +428,11 @@ describe('8. the budgets (agentsMdBudget.ts; spec §2.3)', () => {
     expect(rules).toContain(`\`process/client.md\` < ${CLIENT_MD_BUDGET}.`);
     expect(rules).toContain(`< ${SESSION_MANUAL_BUDGET}, and \`AGENTS.md\` + OpenCode's notes < ${SESSION_MANUAL_BUDGET}.`);
   });
+
+  it('templates/AGENTS.md names the same numbers', () => {
+    const guide = flat(fs.readFileSync(path.join(HERE, 'AGENTS.md'), 'utf8'));
+    expect(guide).toContain(`\`AGENTS.md\` < ${AGENTS_MD_BUDGET}, \`process/client.md\` < ${CLIENT_MD_BUDGET}, \`AGENTS.md\` with an agent's loader and notes < ${SESSION_MANUAL_BUDGET}`);
+  });
 });
 
 describe('9. the index is complete', () => {

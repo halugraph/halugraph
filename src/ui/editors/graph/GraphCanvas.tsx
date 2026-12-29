@@ -31,10 +31,11 @@ import {
 } from '@xyflow/react';
 import { useStore as useZustand } from 'zustand';
 import type { StoreApi } from 'zustand/vanilla';
-import { SPECIAL_TYPES, SUBGRAPH_TYPE, acceptsCustomPorts, canConnect, type ClipboardData, type Edge, type Position, type PortRef, type Side } from '../../../shared';
+import { SUBGRAPH_TYPE, acceptsCustomPorts, canConnect, isBuiltInType, type ClipboardData, type Edge, type Position, type PortRef, type Side } from '../../../shared';
 import { isTextInputTarget } from '../../commands/keybindings';
 import { IS_MAC, runCommand } from '../../commands/registry';
 import { emitUiEvent, onUiEvent, takePendingAddNode, type UiEvents } from '../../state/events';
+import { typeDefIn } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
 import { takePendingReveal, workbench } from '../../state/workbench';
@@ -73,7 +74,7 @@ import {
 } from './actions';
 import { DRAG_THRESHOLD_PX, startsBulkGesture, type Point } from './bulkRewire';
 import { CanvasContextMenu, type MenuActions, type MenuRequest, type MenuTarget } from './ContextMenu';
-import { UNKNOWN_TYPE_COLOR, nodeTypeColor } from './colors';
+import { UNKNOWN_TYPE_COLOR, nodeColor } from './colors';
 import { createEdgeConverter, createNodeConverter, nodeIndex, type Size, type HlgFlowEdge, type HlgFlowNode } from './convert';
 import { EDGE_TYPES } from './edges/HlgEdge';
 import { GraphEditorContext, type EditorUiState, type GraphEditorContextValue } from './editorContext';
@@ -215,8 +216,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     return (id: string) => {
       const n = idx.get(id);
       if (!n) return UNKNOWN_TYPE_COLOR;
-      const def = Object.prototype.hasOwnProperty.call(nodeTypes, n.type) ? nodeTypes[n.type].doc : undefined;
-      return nodeTypeColor(n.type, def, def !== undefined || (SPECIAL_TYPES as readonly string[]).includes(n.type));
+      const def = typeDefIn({ nodeTypes }, doc, n.type);
+      return nodeColor(doc, n, def, def !== undefined || isBuiltInType(doc, n.type));
     };
   }, [doc, nodeTypes]);
   const edges = useMemo(() => (doc ? edgeConv(doc, { selected: selEdges, colorOf, pickedUp }) : []), [doc, selEdges, colorOf, pickedUp, edgeConv]);
@@ -388,7 +389,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       if (parsePlusHandleId(c.targetHandle) || parsePlusHandleId(c.sourceHandle)) {
         const drop = plusDrop(c);
         const plusNode = drop ? nodeIndex(current).get(drop.node) : undefined;
-        return !!plusNode && acceptsCustomPorts(plusNode.type);
+        return !!plusNode && acceptsCustomPorts(plusNode.type, current);
       }
       const s = parseHandleId(c.sourceHandle);
       const t = parseHandleId(c.targetHandle);

@@ -1,5 +1,5 @@
 /**
- * Subgraph node settings: the target graph (all graphs except the current one, grouped by folder,
+ * Subgraph node settings: the target graph (all graphs of the same kind, map or not, except the current one, grouped by folder,
  * plus "New graph…"), a port mismatch warning with "Sync ports", and "Open graph".
  */
 import { useId } from 'react';
@@ -8,9 +8,10 @@ import AddIcon from '@mui/icons-material/Add';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import SyncIcon from '@mui/icons-material/Sync';
 import { useShallow } from 'zustand/react/shallow';
-import { graphInterface, isValidEntityName, sanitizeNodeIdBase, syncSubgraphPorts, updateNode, type GraphDoc, type GraphNode } from '../../../shared';
+import { graphInterface, isMap, isValidEntityName, sanitizeNodeIdBase, syncSubgraphPorts, updateNode, type GraphDoc, type GraphNode } from '../../../shared';
 import { normalizeEntityInput, suggestName } from '../../commands/builtin';
 import { newNameProblem } from '../../state/newName';
+import { graphIsMap } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { notify, showDialog } from '../../state/ui';
 import { workbench } from '../../state/workbench';
@@ -50,6 +51,7 @@ function newGraphProblem(name: string): string | null {
  * new graph's name (null when cancelled / failed).
  */
 export async function createGraphForSubgraph(graph: string, node: GraphNode): Promise<string | null> {
+  const inMap = graphIsMap(useStore.getState(), graph);
   const folder = graphFolder(graph);
   const base = `${folder ? `${folder}/` : ''}${sanitizeNodeIdBase(node.label?.trim() || node.id)}`;
   let suggestion = suggestName(base, Object.keys(useStore.getState().graphs));
@@ -58,8 +60,10 @@ export async function createGraphForSubgraph(graph: string, node: GraphNode): Pr
     const res = await showDialog({
       title: 'New graph',
       markdown:
-        `Create a graph for subgraph node \`${node.id}\`. It starts with one **graph input** and one **graph output** — ` +
-        'add more to give it more ports. Letters, digits, `_`, `-` and `.`; use `/` for folders.' +
+        (inMap
+          ? `Create a map for subgraph node \`${node.id}\`. It starts empty. `
+          : `Create a graph for subgraph node \`${node.id}\`. It starts with one **graph input** and one **graph output** — add more to give it more ports. `) +
+        'Letters, digits, `_`, `-` and `.`; use `/` for folders.' +
         (problem ? `\n\n**${problem}**` : ''),
       actions: ['Cancel', 'Create'],
       input: { default: suggestion, placeholder: suggestion },
@@ -72,7 +76,7 @@ export async function createGraphForSubgraph(graph: string, node: GraphNode): Pr
     if (problem === null) break;
   }
   const name = suggestion;
-  if (!useStore.getState().createGraph(name, newSubgraphDoc())) {
+  if (!useStore.getState().createGraph(name, newSubgraphDoc(inMap))) {
     notify(`Could not create the graph “${name}”.`, 'error', { title: 'New graph' });
     return null;
   }
@@ -96,12 +100,15 @@ function FolderHeader({ folder }: { folder: string }) {
 
 /** Subgraph section of the Inspector. */
 export function SubgraphFields({ graph, node }: { graph: string; node: GraphNode }) {
-  const names = useStore(useShallow((s) => Object.keys(s.graphs)));
+  const inMap = useStore((s) => graphIsMap(s, graph));
+  // (maps) a map contains maps, any other graph contains graphs that are not maps
+  const names = useStore(useShallow((s) => Object.keys(s.graphs).filter((g) => isMap(s.graphs[g].doc) === inMap)));
   const target = node.graph;
   const targetDoc = useStore((s) => docOf(s.graphs, target));
   const selectId = useId();
   const groups = graphOptions(names, graph);
-  const known = target !== undefined && target !== '' && targetDoc !== undefined && target !== graph;
+  const otherKind = targetDoc !== undefined && target !== graph && isMap(targetDoc) !== inMap;
+  const known = !otherKind && target !== undefined && target !== '' && targetDoc !== undefined && target !== graph;
   const mismatch = known && targetDoc ? subgraphMismatch(node, graphInterface(targetDoc)) : null;
   const iface = targetDoc ? graphInterface(targetDoc) : null;
 
@@ -151,7 +158,7 @@ export function SubgraphFields({ graph, node }: { graph: string; node: GraphNode
         >
           {target !== undefined && target !== '' && !groups.some((g) => g.graphs.includes(target)) && (
             <MenuItem value={target} sx={{ fontFamily: monoFont, fontSize: 12.5, color: 'error.main' }}>
-              {target} {target === graph ? '(this graph)' : '(missing)'}
+              {target} {target === graph ? '(this graph)' : otherKind ? (inMap ? '(not a map)' : '(a map)') : '(missing)'}
             </MenuItem>
           )}
           {items}
@@ -170,6 +177,11 @@ export function SubgraphFields({ graph, node }: { graph: string; node: GraphNode
       {target === graph && (
         <Alert severity="error" sx={{ mt: 0.5, py: 0 }}>
           A graph can’t contain itself — pick another graph.
+        </Alert>
+      )}
+      {otherKind && (
+        <Alert severity="error" sx={{ mt: 0.5, py: 0 }}>
+          {inMap ? 'A map can only contain other maps.' : 'A map is never compiled, so it cannot be part of this graph.'}
         </Alert>
       )}
       {target !== undefined && target !== '' && target !== graph && !targetDoc && (

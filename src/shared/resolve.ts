@@ -5,10 +5,12 @@
 import { isAssetPath } from './attachments';
 import { customPortFlags, declaredPorts } from './customPorts';
 import { getEdges, graphInterface } from './graphQuery';
+import { nodeTypeIn } from './maps';
 import { CallGraph } from './subgraphs';
 import {
   FREEFORM_TYPE,
   type Attachment,
+  type GraphDoc,
   type GraphNode,
   type NodeTypeDef,
   type ProjectContext,
@@ -25,7 +27,7 @@ function copy<T>(value: T): T {
   return typeof structuredClone === 'function' ? structuredClone(value) : (JSON.parse(JSON.stringify(value)) as T);
 }
 
-function definitionFor(node: GraphNode, ctx: ProjectContext): NodeTypeDef | null {
+function definitionFor(node: GraphNode, graph: GraphDoc, ctx: ProjectContext): NodeTypeDef | null {
   if (node.type === FREEFORM_TYPE) {
     return {
       function: node.function ?? '',
@@ -34,7 +36,7 @@ function definitionFor(node: GraphNode, ctx: ProjectContext): NodeTypeDef | null
       preconditions: node.preconditions ?? '',
     };
   }
-  const def = getOwn(ctx.nodeTypes, node.type);
+  const def = nodeTypeIn(graph, node.type, ctx.nodeTypes);
   return def ? copy(def) : null;
 }
 
@@ -60,14 +62,14 @@ function resolvedAttachment(a: Attachment, ctx: ProjectContext): ResolvedAttachm
 }
 
 /** A fresh copy of the node whose custom ports carry `custom: true` (spec §7.3) and whose attachments carry file facts (§12). */
-function resolvedNode(node: GraphNode, ctx: ProjectContext): ResolvedNode {
-  const declared = declaredPorts(node, ctx);
+function resolvedNode(node: GraphNode, graph: GraphDoc, ctx: ProjectContext): ResolvedNode {
+  const declared = declaredPorts(node, ctx, graph);
   const ports = (side: Side): ResolvedPort[] => {
     const flags = customPortFlags(node, side, declared);
     return copy(side === 'input' ? node.inputs : node.outputs).map((p, i) => (flags[i] ? { ...p, custom: true } : p));
   };
   const { attachments, ...rest } = node;
-  const resolved: ResolvedNode = { ...copy(rest), inputs: ports('input'), outputs: ports('output'), definition: definitionFor(node, ctx) };
+  const resolved: ResolvedNode = { ...copy(rest), inputs: ports('input'), outputs: ports('output'), definition: definitionFor(node, graph, ctx) };
   // only real asset paths reach the agent: anything else (`../../.ssh/id_rsa`) is left out, and the graph's
   // diagnostics carry `invalid-attachment-path` for it (with the attachment's name)
   const safe = (attachments ?? []).filter((a) => a && isAssetPath(a.file));
@@ -78,9 +80,10 @@ function resolvedNode(node: GraphNode, ctx: ProjectContext): ResolvedNode {
 function resolveWith(name: string, ctx: ProjectContext, calls: CallGraph): ResolvedGraph {
   const graph = getOwn(ctx.graphs, name);
   if (!graph) throw new Error(`unknown graph: ${name}`);
-  const nodes: ResolvedNode[] = graph.nodes.map((n) => resolvedNode(n, ctx));
+  const nodes: ResolvedNode[] = graph.nodes.map((n) => resolvedNode(n, graph, ctx));
   return {
     name,
+    ...(graph.kind ? { kind: graph.kind } : {}),
     description: graph.description ?? '',
     nodes,
     edges: getEdges(graph),

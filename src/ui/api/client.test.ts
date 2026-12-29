@@ -385,6 +385,14 @@ describe('api client — terminal token (M5, spec §11)', () => {
 });
 
 describe('api client — encoding & base url', () => {
+  it('a refused save keeps what changed on disk (ApiError.stale), and drops a malformed one', async () => {
+    const stale = { graphs: ['main'], hlg: ['name'] };
+    const refuse = (body: unknown) => createApiClient({ fetch: async () => new Response(JSON.stringify(body), { status: 409 }) }).save({});
+    await expect(refuse({ error: 'changed on disk', code: 'stale', stale })).rejects.toMatchObject({ status: 409, code: 'stale', body: { stale } });
+    const err = (await refuse({ error: 'changed on disk', code: 'stale', stale: 'main' }).catch((e: unknown) => e)) as ApiRequestError;
+    expect(err.body).toEqual({ error: 'changed on disk', code: 'stale' });
+  });
+
   it('encodes unicode and spaces in names', async () => {
     const { calls, fetchImpl } = mockFetch();
     const api = createApiClient({ fetch: fetchImpl });

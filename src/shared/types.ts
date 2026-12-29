@@ -76,6 +76,10 @@ export interface GraphNode {
    * Written after `outputs`; omitted when empty.
    */
   attachments?: Attachment[];
+  /** *(maps)* What an idea is; absent = `idea`. Only in a map: elsewhere a `status` key is an unknown key (`extra`). */
+  status?: IdeaStatus;
+  /** *(maps)* What an idea turned into: `graph#node` or `graph`. Only in a map, like `status`. */
+  became?: string[];
   /** Unknown keys, preserved on round-trip. */
   extra?: Record<string, unknown>;
 }
@@ -153,6 +157,8 @@ export interface AssetInfo {
 
 /** A graph file graphs/<name>.yml. */
 export interface GraphDoc {
+  /** *(maps)* `map`: ideas, questions and decisions, never compiled (maps.ts). Any other value stays in `extra`. */
+  kind?: 'map';
   description: string;
   nodes: GraphNode[];
   /** Unknown top-level keys, preserved on round-trip. */
@@ -259,6 +265,81 @@ export interface ProjectContext {
 }
 
 // ---------------------------------------------------------------------------
+// Graph edits (operations on graphs, applied all or nothing). Shared types only: no route takes them yet.
+// ---------------------------------------------------------------------------
+
+/** What an idea in a map is. */
+export type IdeaStatus = 'idea' | 'question' | 'decision';
+
+/** A node to add: `GraphNode`'s own field names. Ports are extra ones, never with a connection. */
+export interface NewNode {
+  id?: string;
+  type: string;
+  action?: string;
+  label?: string;
+  /** What a `subgraph` node calls. */
+  graph?: string;
+  position?: Position;
+  function?: string;
+  approach?: string;
+  deliverables?: string;
+  preconditions?: string;
+  inputs?: PortSpec[];
+  outputs?: PortSpec[];
+  /** Maps: absent = `idea`. */
+  status?: IdeaStatus;
+  /** Maps: what it became, `graph#node` or `graph`. */
+  became?: string[];
+}
+
+/** New values for a node's fields; null removes one. */
+export type NodePatch = { [K in Exclude<keyof NewNode, 'id' | 'type' | 'inputs' | 'outputs'>]?: NewNode[K] | null };
+
+/** One operation. Ports in `connect`, `disconnect` and `order` are written `node.port`. */
+export type GraphEditOp =
+  | { op: 'create_graph'; graph: string; description?: string; kind?: 'map' }
+  | { op: 'set_graph'; graph: string; description: string }
+  | { op: 'rename_graph'; graph: string; to: string }
+  | { op: 'delete_graph'; graph: string }
+  | { op: 'add_node'; graph: string; node: NewNode }
+  | { op: 'set_node'; graph: string; id: string; set: NodePatch }
+  | { op: 'set_type'; graph: string; id: string; type: string }
+  | { op: 'rename_node'; graph: string; id: string; to: string }
+  | { op: 'remove_node'; graph: string; id: string }
+  | { op: 'set_port'; graph: string; id: string; side: Side; port: string; name?: string; description?: string }
+  | { op: 'remove_port'; graph: string; id: string; side: Side; port: string }
+  | { op: 'connect' | 'disconnect'; graph: string; from: string; to: string }
+  /** `from`: the wires of the input `to` in their new order. */
+  | { op: 'order'; graph: string; to: string; from: string[] }
+  | { op: 'extract'; graph: string; nodes: string[]; to: string }
+  | { op: 'tidy'; graph: string };
+
+/** What a batch of operations did to one graph: node ids. */
+export interface GraphEditChange {
+  graph: string;
+  event: FileChange['event'];
+  added: string[];
+  changed: string[];
+  removed: string[];
+}
+
+/** One batch of the agent as the user sees it, can undo it and finds it in the log (`LogEntry.changeId`). */
+export interface GraphChange {
+  id: string;
+  /** ISO time. */
+  at: string;
+  /** One line for the user. */
+  summary: string;
+  changes: GraphEditChange[];
+  /** The last message handed to an agent before it. */
+  messageId?: string;
+  /** The commit that holds it, once saved. */
+  commit?: string;
+  /** The change that undid it. */
+  undoneBy?: string;
+}
+
+// ---------------------------------------------------------------------------
 // Diagnostics (errors window)
 // ---------------------------------------------------------------------------
 
@@ -335,6 +416,8 @@ export interface ResolvedNode extends GraphNode {
 
 export interface ResolvedGraph {
   name: string;
+  /** *(maps)* Present on a map. */
+  kind?: 'map';
   description: string;
   nodes: ResolvedNode[];
   edges: Edge[];
@@ -412,12 +495,17 @@ export interface CompileEvent extends AgentEventBase {
  */
 export type MessageOrigin = 'problems' | 'review';
 
+/** *(chat first)* Where the user wrote: 'chat' = they see the conversation (and the app), not the graph. */
+export type MessageView = 'chat';
+
 export interface MessageEvent extends AgentEventBase {
   type: 'message';
   text: string;
   context?: { graph?: string; nodes?: string[]; nodeType?: string };
   /** *(agent compiles)* Set when halugraph generated the text; absent = typed by the artist (only then may the agent request a compile). */
   origin?: MessageOrigin;
+  /** *(chat first)* As the message was sent; absent: the user sees the graph, or halugraph does not know. */
+  view?: MessageView;
   /** *(tracked prompts, spec §6.7)* The user left it out of the stored conversation; so is what follows from it. */
   keep?: false;
 }
@@ -590,6 +678,8 @@ export interface LogEntry {
   compileId?: string;
   /** *(background tasks, spec §6.6)* The task whose `task update` wrote this line. The server sets it. */
   taskId?: string;
+  /** The graph change (`GraphChange.id`) this line reports. Not sent yet. */
+  changeId?: string;
   /**
    * *(tracked prompts, spec §6.7)* true: in the stored conversation; false: left out of it; absent: nothing was being
    * stored, or this is never stored. The server sets it.
@@ -736,6 +826,10 @@ export interface ServerState {
   tasks?: AgentTask[];
   /** *(tracked prompts, spec §6.7)* Absent from an older server: the UI then shows nothing about storing. */
   conversation?: ConversationState;
+  /** The agent's newest graph changes, oldest first. Not sent yet; absent from an older server. */
+  graphChanges?: GraphChange[];
+  /** git sees changes in `graphs/`, `nodes/` or `.hlg` that no commit has. Not sent yet; absent from an older server. */
+  uncommitted?: boolean;
 }
 
 export type FileKind = 'graph' | 'node' | 'project';

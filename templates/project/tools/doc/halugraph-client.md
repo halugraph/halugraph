@@ -734,8 +734,8 @@ tools/cmd/halugraph-client compile request --graph examples/synth --reason "Adde
 ```
 
 Only while you handle a `message` the user typed that asks for a compile or a build of the app ("…and compile",
-"build it", "F5", "run it so I can try it"; not "build me a node", which means make one) — never on your own, and
-when in doubt, not. Run `validate` first and fix the errors your change caused (leave warnings you were not asked
+"build it", "F5", "run it so I can try it"; not "build me a node", which means make one), or whose steps say that it
+asks for a build — never on your own, and when in doubt, not. Run `validate` first and fix the errors your change caused (leave warnings you were not asked
 about; the compile reports them). Leave out `--graph` for the main graph; name another graph only when the user
 named one with an App node.
 `--reason` is one short line the user sees.
@@ -1146,6 +1146,9 @@ read now, then `wait` again.
 `origin` is set when halugraph wrote the text, not the user: `"problems"` (Problems › Ask agent to fix) or
 `"review"` (the Inspector's review — Ask the agent with an empty box). Do what it asks, but never
 `compile request` for it; a message the user typed has no `origin`.
+
+`"view": "chat"` means that the user wrote it where they see the conversation and the app, not the graph. The
+`instructions` then say how to answer, and when the message counts as asking for a build.
 
 ```json
 {

@@ -261,8 +261,9 @@ Sending a message first saves your unsaved edits (a commit, as Compile does), be
 the files: it sees what you see. When the agent changes a file, the editor reloads it by itself — the
 canvas keeps its view and selection — and the agent tells you what it changed. Nothing the agent changes
 is committed until **you** save — look at the change, keep it with `Ctrl+S`, or undo it with `Ctrl+Z`.
-If you edit the same graph while the agent is working on it, halugraph asks whether to **Reload** (take
-the agent's version) or **Keep mine**.
+If you edit the same graph while the agent is working on it, halugraph merges the agent's change into your
+edits and says so; `Ctrl+Z` takes the agent's part out again. When both of you changed the same thing, it
+asks whether to **Reload** (take the agent's version) or **Keep mine**.
 
 ### Asking the agent to compile
 
@@ -375,7 +376,8 @@ When something is genuinely unclear ("Should the synth be polyphonic?"), the age
 marked **Agent asks** appears with its question, maybe some choices and a text field.
 
 * Answer it, and the agent continues immediately.
-* Or click **Later** (or press `Esc`): the dialog moves to the status bar as "1 question". Keep
+* Or click **Later** (or press `Esc`): the dialog moves to the status bar as "1 question" (in the
+  [simple view](editor.md#simple-view), which has no status bar, it is under **Open questions** in the conversation). Keep
   working; answer when you are ready. If the agent stopped waiting in the meantime it continued with a
   sensible assumption (it tells you which), and it picks up your answer as soon as you give it.
 
