@@ -2,7 +2,7 @@
  * The interactive tutorial (spec §7.8) in the real app: first-visit invitation, the whole 13-step walk
  * in the scratch graph `tutorial` (graph edits go through the UI store with the shared graph ops — the
  * canvas has its own tests — while Save / Compile use the real keyboard), resume after a reload, Esc,
- * Help → Tutorial, "Do it for me" and "Delete it". The user's main graph must stay untouched.
+ * Help → Hands-on tour, "Do it for me" and "Delete it". The user's main graph must stay untouched.
  */
 import type { Page } from '@playwright/test';
 import { addNode, connect, createNode } from '../src/shared';
@@ -18,6 +18,12 @@ const LABEL_ACTION = 'Show how many times the button was clicked';
 
 const card = (page: Page) => page.getByTestId('tutorial-card');
 const invitation = (page: Page) => page.getByRole('region', { name: 'New to halugraph?' });
+/** The tour, by its command: Help → Hands-on tour. */
+async function startTour(page: Page) {
+  await waitForProject(page);
+  await expect(page.locator('[data-tour="statusbar"]')).toBeVisible();
+  await page.evaluate(() => void window.__halugraph!.runCommand('help.tour'));
+}
 /** A node on the tutorial canvas (xyflow's test id). */
 const canvasNode = (page: Page, id: string) => page.locator(`[data-tour="graph:tutorial"] [data-testid="rf__node-${id}"]`);
 
@@ -122,9 +128,9 @@ test('first visit: a non-modal invitation; "Not now" dismisses it for good', asy
   // the card leaves the conversation usable
   const box = page.locator('[data-tour="agent"] textarea').first();
   expect(overlaps((await invitation(page).boundingBox())!, (await box.boundingBox())!)).toBe(false);
-  await expect(invitation(page)).toContainText('Take the 3-minute tour');
+  await expect(invitation(page)).toContainText('Start by telling the AI what to make');
   // non-modal: the app stays usable and nothing was focused
-  await expect(invitation(page).getByRole('button', { name: 'Start the tour' })).not.toBeFocused();
+  await expect(invitation(page).getByRole('button', { name: 'Show me' })).not.toBeFocused();
   await expect(page.getByTestId('tutorial-card')).toHaveCount(0);
   await invitation(page).getByRole('button', { name: 'Not now' }).click();
   await expect(invitation(page)).toBeHidden();
@@ -139,7 +145,7 @@ test('first visit: a non-modal invitation; "Not now" dismisses it for good', asy
 test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main graph stays untouched', async ({ page, hlg }) => {
   const mainBefore = await hlg.api.get('/api/graph?name=main');
   await page.goto(hlg.url);
-  await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
+  await startTour(page);
 
   // 1 — welcome; the scratch graph exists with an App node and is open
   await expectStep(page, 'welcome', 1);
@@ -263,7 +269,7 @@ test('the whole tutorial in a scratch graph, with real Ctrl+S and F5; the main g
 test('a reload resumes the tutorial (rewinding when the unsaved scratch graph was lost)', async ({ page, hlg }) => {
   page.on('dialog', (d) => void d.accept()); // "leave with unsaved changes?"
   await page.goto(hlg.url);
-  await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
+  await startTour(page);
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await expectStep(page, 'explorer', 2);
   expect(await progress(page)).toBe('explorer');
@@ -284,9 +290,9 @@ test('a reload resumes the tutorial (rewinding when the unsaved scratch graph wa
   expect((await tutorialDoc(page))?.nodes.map((n) => n.id)).toEqual(['app']);
 });
 
-test('Esc dismisses without asking; Help → Tutorial starts it again', async ({ page, hlg }) => {
+test('Esc dismisses without asking; Help → Hands-on tour starts it again', async ({ page, hlg }) => {
   await page.goto(hlg.url);
-  await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
+  await startTour(page);
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await expectStep(page, 'explorer', 2);
   await page.keyboard.press('Escape');
@@ -301,7 +307,7 @@ test('Esc dismisses without asking; Help → Tutorial starts it again', async ({
   await expect(invitation(page)).toBeHidden();
 
   await page.locator('[data-tour="menubar"]').getByRole('button', { name: 'Help' }).click();
-  await page.getByRole('menuitem', { name: 'Tutorial' }).click();
+  await page.getByRole('menuitem', { name: 'Hands-on tour' }).click();
   await expectStep(page, 'welcome', 1);
   expect(await progress(page)).toBe('welcome');
 });
@@ -309,7 +315,7 @@ test('Esc dismisses without asking; Help → Tutorial starts it again', async ({
 test('"Do it for me" builds the patch; "Delete it" removes the saved scratch graph with a commit', async ({ page, hlg }) => {
   const mainBefore = await hlg.api.get('/api/graph?name=main');
   await page.goto(hlg.url);
-  await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
+  await startTour(page);
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await card(page).getByRole('button', { name: 'Next' }).click();
   const steps: Array<[string, number]> = [
@@ -358,7 +364,7 @@ test('on a laptop screen with the real Library: the card never hides the nodes t
 }) => {
   await page.setViewportSize({ width: 1280, height: 760 });
   await page.goto(hlg.url);
-  await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
+  await startTour(page);
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await expectStep(page, 'explorer', 2);
   await card(page).getByRole('button', { name: 'Next' }).click();
@@ -370,7 +376,7 @@ test('on a laptop screen with the real Library: the card never hides the nodes t
   await expect(card(page)).toHaveCount(0);
 
   await page.locator('[data-tour="menubar"]').getByRole('button', { name: 'Help' }).click();
-  await page.getByRole('menuitem', { name: 'Tutorial' }).click();
+  await page.getByRole('menuitem', { name: 'Hands-on tour' }).click();
   await card(page).getByRole('button', { name: "Let's go" }).click();
   await card(page).getByRole('button', { name: 'Next' }).click();
   await expectStep(page, 'add-button', 3);
@@ -421,7 +427,7 @@ test('a graph of the user called "tutorial" is left alone: the tour patches in "
   await hlg.api.put('/api/graph?name=tutorial', { graph: mine });
   const before = (await hlg.api.get('/api/graph?name=tutorial')).text;
   await page.goto(hlg.url);
-  await invitation(page).getByRole('button', { name: 'Start the tour' }).click();
+  await startTour(page);
   await expectStep(page, 'welcome', 1);
   await expect(page.locator('[data-tour="graph:tutorial-2"]')).toBeVisible();
   await card(page).getByRole('button', { name: "Let's go" }).click();

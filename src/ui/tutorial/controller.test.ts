@@ -5,8 +5,10 @@ import { findCommandForEvent } from '../commands/keybindings';
 import { emitUiEvent } from '../state/events';
 import { useStore } from '../state/store';
 import { resetUiForTests, useUi } from '../state/ui';
+import { VIEW_KEY, loadViews, resetViewForTests, saveView, useView } from '../state/view';
 import { resetWorkbenchForTests, workbench } from '../state/workbench';
-import { makeServerState } from '../test/fixtures';
+import { makeCompile, makeNode, makeServerState } from '../test/fixtures';
+import { CHAT_STEPS } from './chatSteps';
 import { LABEL_ACTION, SCRATCH_DESCRIPTION, TUTORIAL_GRAPH, hasNodeOfType, hasWire, labelHasAction, outputNodeId, tutorialGraphDoc } from './checks';
 import {
   ADVANCE_DELAY_MS,
@@ -22,6 +24,7 @@ import {
   runStepAction,
   showStepTarget,
   skipStep,
+  startChatTutorial,
   startTutorial,
   stopTutorial,
   useTutorial,
@@ -37,6 +40,7 @@ beforeEach(() => {
   useStore.setState(initial, true);
   resetUiForTests();
   resetWorkbenchForTests();
+  resetViewForTests();
   __resetCommandsForTests();
   __resetTutorialForTests();
 });
@@ -728,5 +732,143 @@ describe('Esc', () => {
     expect(escapeDismisses(el('check'))).toBe(true);
     for (const id of ['canvas', 'nodeeditor', 'dlg', 'menuitem', 'option', 'text', 'area']) expect(escapeDismisses(el(id)), id).toBe(false);
     document.body.innerHTML = '';
+  });
+});
+
+describe('(chat first) the guide in the chat', () => {
+  const said = { id: 'u', level: 'info' as const, text: 'a metronome', source: 'user' as const, createdAt: '2026-12-29T12:00:00.000Z' };
+  const success = makeCompile('1', { state: 'succeeded' });
+  const root = () => useStore.getState().server!.project.root;
+  const boot = (server: Parameters<typeof makeServerState>[0] = {}, view: 'simple' | 'full' = 'simple') => {
+    useView.setState({ view });
+    loadProject({ server: makeServerState(server) });
+    return bootTutorial();
+  };
+  const running = () => (useTutorial.getState().status === 'running' ? `${useTutorial.getState().chapter}:${stepId()}` : null);
+
+  it('starts by itself in a new project that opens in the chat; it makes no graph and leaves nothing to save', () => {
+    const before = useStore.getState().graphs;
+    const off = boot();
+    expect(running()).toBe('chat:chat-say');
+    expect(stored()).toBe('chat-say');
+    expect(useTutorial.getState()).toMatchObject({ focusRequest: 0, invite: false, graph: 'main' });
+    expect(Object.keys(useStore.getState().graphs)).toEqual(['main']);
+    expect(useStore.getState().isDirty()).toBe(false);
+    stopTutorial();
+    expect(Object.keys(useStore.getState().graphs)).toEqual(['main']);
+    expect(stored()).toBe('dismissed');
+    expect(before).toEqual({});
+    off();
+  });
+
+  it('waits until the view is decided', () => {
+    useStore.setState({ ready: true });
+    const off = bootTutorial();
+    expect(useTutorial.getState().invite).toBe(false);
+    loadProject();
+    expect(useTutorial.getState().invite).toBe(true);
+    off();
+  });
+
+  it('not for a user who had a tutorial before, nor in a project that has something', () => {
+    for (const progress of ['done', 'dismissed']) {
+      localStorage.setItem(PROGRESS_KEY, progress);
+      boot()();
+      expect(running(), progress).toBeNull();
+      __resetTutorialForTests();
+    }
+    localStorage.clear();
+    boot({ compiles: [success] })();
+    expect(running()).toBeNull();
+    expect(useTutorial.getState().invite).toBe(false);
+  });
+
+  it('follows what happens: message, agent, build', () => {
+    const off = boot();
+    const set = (patch: Parameters<typeof makeServerState>[0]) => useStore.setState({ server: makeServerState(patch) });
+    set({ log: [said] });
+    expect(stepId()).toBe('chat-connect');
+    set({ log: [said], agent: { connected: true, waiting: false } });
+    expect(stepId()).toBe('chat-talk');
+    set({ log: [said], agent: { connected: true, waiting: false }, compiles: [success] });
+    expect(stepId()).toBe('chat-result');
+    expect(useView.getState().shown).toEqual(['preview']);
+    off();
+  });
+
+  it('a reload resumes at the stored step and does not show again what the user hid', () => {
+    localStorage.setItem(PROGRESS_KEY, 'chat-result');
+    const off = boot({ compiles: [success] });
+    expect(running()).toBe('chat:chat-result');
+    expect(useView.getState().shown).toEqual([]);
+    nextStep();
+    expect(useView.getState().shown).toEqual([]); // openGraph waits for a workbench
+    previousStep();
+    expect(useView.getState().shown).toEqual(['preview']);
+    off();
+  });
+
+  it('does not follow the user into another project that has its editor; in one with a remembered view it does', () => {
+    localStorage.setItem(PROGRESS_KEY, 'chat-nodes');
+    boot({ compiles: [success] }, 'full')();
+    expect(running()).toBeNull();
+    expect(useTutorial.getState().invite).toBe(false);
+    expect(stored()).toBe('chat-nodes');
+    __resetTutorialForTests();
+    saveView(root(), { view: 'full', shown: [] }, 1);
+    boot({ compiles: [success] }, 'full')();
+    expect(running()).toBe('chat:chat-nodes');
+  });
+
+  it('started from the Help menu: the simple view, the keyboard on the card, and what happened is skipped', () => {
+    useView.setState({ view: 'full' });
+    loadProject({ server: makeServerState({ compiles: [success] }) });
+    startChatTutorial();
+    expect(useView.getState().view).toBe('simple');
+    expect(localStorage.getItem(VIEW_KEY)).not.toContain('"simple"');
+    expect(running()).toBe('chat:chat-result');
+    expect(useTutorial.getState().focusRequest).toBe(1);
+  });
+
+  it.each([
+    ['skipped', () => stopTutorial(), 'full'],
+    ['enough after the first build', () => void runStepAction(CHAT_STEPS.find((s) => s.id === 'chat-result')!.actions![0]), 'full'],
+    ['stay', () => void runStepAction(CHAT_STEPS.at(-1)!.actions!.find((a) => a.id === 'stay')!), 'simple'],
+    ['the user chose the simple view meanwhile', () => (useView.getState().setView('simple'), stopTutorial()), 'simple'],
+  ])('started in the full editor, %s: the view after it, also after a reload', (_n, end, view) => {
+    useView.setState({ view: 'full' });
+    loadProject({ server: makeServerState({ compiles: [success] }) });
+    startChatTutorial();
+    startChatTutorial(); // again: it still knows where it began
+    end();
+    expect(running()).toBeNull();
+    expect(useView.getState().view).toBe(view);
+    expect(loadViews().projects[root()].view).toBe(view);
+  });
+
+  it('one chapter at a time', () => {
+    const off = boot();
+    startTutorial();
+    expect(running()).toBe('tour:welcome');
+    expect(useStore.getState().graphs[TUTORIAL_GRAPH]).toBeDefined();
+    startChatTutorial();
+    expect(running()).toBe('chat:chat-say');
+    expect(useStore.getState().graphs[TUTORIAL_GRAPH]).toBeUndefined(); // the tour took its untouched graph away
+    expect(stored()).toBe('chat-say');
+    off();
+  });
+
+  it('a step of the tour still resumes the tour, in a new project too', () => {
+    localStorage.setItem(PROGRESS_KEY, 'explorer');
+    boot()();
+    expect(running()).toBe('tour:explorer');
+  });
+
+  it('without a main graph it explains another one', () => {
+    const doc: GraphDoc = { description: '', nodes: [makeNode('b', 'ui/button')] };
+    useView.setState({ view: 'simple' });
+    loadProject({ graphs: { app: graphState('app', doc) }, server: makeServerState({ compiles: [success] }) });
+    startChatTutorial();
+    expect(useTutorial.getState().graph).toBe('app');
   });
 });

@@ -73,6 +73,12 @@
  * Its text says so before the steps; steps 2 and 3 end with one more sentence, and step 4 takes a message that says what
  * to make as asking for a build. Without a view, and for a message halugraph generated, no text changes.
  *
+ * *(graphs by default, spec §6.2)* A typed message is drawn without being asked for: step 2 is short in a project whose own
+ * files hold the rules (`hasGraphGuide`) and carries them itself in any other, so older projects draw too, unless the user
+ * wrote a rule against it; an old client gets the YAML form. The map is named only with `maps` (the conversation is stored). The background line, the reply step, the
+ * answer, the worker's brief and, for an old manual, hello follow. A generated message keeps its former text, and a left-out one
+ * too, unless the project's manual says to draw by default (`leftOutStep`).
+ *
  * *(background tasks, spec §6.6)* The lead hands long work to an agent in the background. With `tasks: true` (an agent
  * that has the `task` commands) the compile and message texts gain one conditional line that says how; without it, without
  * open tasks (hello) and without a task (cancel) every text is byte for byte what it was. `taskStartedInstructions` is the
@@ -80,6 +86,7 @@
  * loop, no status, no questions, `task update` for every report — and `taskInstructions` the text of a `task` event.
  */
 import type { AgentTask, CompileEvent, Diagnostic, MessageEvent, MessageOrigin, AnswerEvent, ProjectInfo, Severity } from '../shared/types';
+import type { UndoneChange } from './graphChanges';
 import { compilePaths } from './compiles';
 
 /** How the agent invokes the client (relative to the project root). */
@@ -192,6 +199,9 @@ interface Vocabulary {
   /** *(agent compiles)* The reply commands without arguments (the answer to a request). */
   notifyName: string;
   dialogName: string;
+  /** *(graphs by default)* Read a graph, and change graphs (message step 2). */
+  readGraph: string;
+  editGraphs: string;
   /** *(background tasks)* Open a task, for a compile with its id. */
   taskStart(title: string, compileId?: string): string;
   taskShow(id: string): string;
@@ -246,6 +256,8 @@ const CLI_WORDS: Vocabulary = {
   requestFailure: `exit 2 with "status" 400 → fix the call as the hint says and request again; exit 2 without "status" (timed out) → request once more (a second request replaces the first), then check with ${CLIENT} compile list; 409, 429 or 507 → tell the user what the hint says`,
   notifyName: `${CLIENT} notify`,
   dialogName: `${CLIENT} dialog`,
+  readGraph: `${CLIENT} graph <name>`,
+  editGraphs: `${CLIENT} edit --file agents/tmp/edit.json`,
   taskStart: (title, compileId) => `${CLIENT} task start "${title}"${compileId === undefined ? '' : ` --compile ${compileId}`}`,
   taskShow: (id) => `${CLIENT} task show ${id}`,
   taskUpdate: (id) => `${CLIENT} task update ${id} "${TASK_REPORT}" --progress <0..1>`,
@@ -283,6 +295,8 @@ const MCP_WORDS: Vocabulary = {
     'status 400 → fix the call as the hint says and request again; error -32000 (the connection to halugraph dropped) → do not request again (the new connection has no turn): check with list_compiles, and if no compile the agent requested is queued or running, tell the user to press Compile (F5); status 409, 429 or 507 → tell the user what the hint says',
   notifyName: 'notify',
   dialogName: 'show_dialog',
+  readGraph: mcpCall('get_graph', { name: '<name>' }),
+  editGraphs: 'edit_graphs {"summary":"<what changed>","ops":[…]}',
   taskStart: (title, compileId) => mcpCall('task_start', { title, ...(compileId === undefined ? {} : { compile_id: compileId }) }),
   taskShow: (id) => mcpCall('task_show', { id }),
   taskUpdate: (id) => mcpCall('task_update', { id, text: TASK_REPORT, progress: 0.5 }),
@@ -528,12 +542,53 @@ const ORIGIN_LABEL: Readonly<Record<MessageOrigin, string>> = {
   review: 'Inspector › Ask the agent (a review)',
 };
 
-/** *(agent compiles)* What the message text's step 4 needs to know about the project (projectManual.ts). */
+/** What the message text's steps 2 and 4 need to know about the project (projectManual.ts; `maps`: the route). */
 export interface MessageProjectFacts {
   /** The project's client has `compile request` (CLI dialect only; default true). */
   clientCanRequest?: boolean;
   /** The project's AGENTS.md names `compile request` (default true; absent — no AGENTS.md — adds no sentence). */
   manualKnowsRequests?: boolean;
+  /** *(graphs by default)* The project's client has `edit` (CLI dialect only; default true). */
+  clientCanEdit?: boolean;
+  /** *(graphs by default)* The project's own files hold the rules for drawing (default true). */
+  hasGraphGuide?: boolean;
+  /** *(graphs by default)* The project's AGENTS.md names them; only `false` adds a sentence. */
+  manualKnowsGraphs?: boolean;
+  /** *(graphs by default)* The agent may draw maps by itself: the conversation is stored (default false). */
+  maps?: boolean;
+}
+
+/** *(graphs by default)* For a project without `process/graphs.md`, which says where such a preference goes. */
+const OWN_RULE = 'If the user wrote in AGENTS.md or agents/memory.md that graphs change only when they ask, that holds; if they say so now, note it in agents/memory.md.';
+
+/**
+ * Step 2 of a message that draws nothing by itself. *(graphs by default)* A manual that says to draw by default would put a
+ * left-out message into files that are committed: there this step says that it does not hold.
+ */
+function leftOutStep(w: Vocabulary, typed: boolean, ctx: InstructionContext & MessageProjectFacts): string {
+  if (!typed || ctx.manualKnowsGraphs !== true) {
+    return `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.`;
+  }
+  const how = ctx.dialect === 'mcp' || ctx.clientCanEdit !== false ? `with ${w.editGraphs}` : 'in graphs/<name>.yml, every wire on both ends';
+  return `2. The user left this message out of the stored conversation. This replaces "work in graphs by default" (AGENTS.md §5): change graphs only if it asks for that, ${how}, and do not quote it in node texts, names or the summary. Node types: edit nodes/<name>.yaml only when asked. Then check with ${w.validate}.`;
+}
+
+/** *(graphs by default)* Step 2 of a typed message (see the module header). */
+function drawStep(w: Vocabulary, ctx: InstructionContext & MessageProjectFacts): string {
+  const canEdit = ctx.dialect === 'mcp' || ctx.clientCanEdit !== false;
+  const map = ctx.maps
+    ? 'An idea, a decision or an open question → the map graph "maps/main" (create it with "kind":"map"; "idea" nodes; never compiled).'
+    : 'An idea or an open question → keep it in your reply; draw a map only when the user asks for one.';
+  const nothing = 'Only a question or small talk, or the user wants the graphs left alone → change nothing.';
+  const last = `Ask before you remove, rebuild, split or tidy anything you did not add in this conversation (not for a new project's seeded comment). Node types: edit nodes/<name>.yaml only when asked, then check with ${w.validate}.`;
+  if (canEdit && ctx.hasGraphGuide !== false) {
+    return `2. Work in graphs by default (AGENTS.md §5, process/graphs.md): put what the user wants into the graphs with ${w.editGraphs}, without being told to and without asking first. ${map} ${nothing} ${last}`;
+  }
+  const how = canEdit
+    ? `Read the graph first (${w.readGraph}), then change it with ${w.editGraphs}: halugraph writes both ends of every wire, places new nodes and checks the result; if one operation fails, nothing is written.`
+    : `Read the graph first, then edit graphs/<name>.yml directly: every wire is listed on both ends, and a new subgraph is its own file plus a "subgraph" node whose ports have the names of its graph-input and graph-output nodes. A map has "kind: map" as its first line; an "idea" node and a "subgraph" node in it have the input "from" and the output "to". Check with ${w.validate}.`;
+  const oldManual = ctx.manualKnowsGraphs === false ? " This project's AGENTS.md was written before this: this step replaces halugraph's own sentences in its §5 and §7 that graphs change only when a message asks." : '';
+  return `2. Work in graphs by default: put what the user wants into the graphs without being told to and without asking first. What the app should be or do → the program graphs: the main graph, and a subgraph for each part that has a name of its own and about 4 nodes or more. ${map} ${nothing} ${OWN_RULE} ${how} Draw only what the user said or clearly meant, and keep their ids, words and layout. ${last}${oldManual}`;
 }
 
 /** *(chat first)* What a typed message's text gains with `view: 'chat'` (see the module header). */
@@ -580,9 +635,36 @@ export function compileRequestedInstructions(p: { compileId: string; graph: stri
   return `Compile ${id} of "${p.graph}" is queued.${replaced} Do not work on it yet: finish the user's message first — reply with ${w.notifyName} or ${w.dialogName} (what you changed, and that compile ${id} builds it), run ${w.status('Ready', 'idle')}, then call ${w.wait}. The compile event of ${id} comes after any event queued before it; handle it with process/compile.md like every compile.`;
 }
 
+/** Undone changes named in one message. */
+const MAX_UNDONE = 5;
+
+/** *(graphs by default, spec §6.2)* What the next message, and the answer to the next edit, say once about the agent's changes the user undid since. */
+export function undoneNote(undone: readonly UndoneChange[]): string {
+  const named = undone.slice(-MAX_UNDONE).map(({ change, leftOut }) => {
+    const graphs = change.changes.map((c) => c.graph);
+    const where = graphs.length > MAX_UNDONE ? `${graphs.slice(0, MAX_UNDONE).join(', ')}, …` : graphs.join(', ');
+    return leftOut ? `the one to ${where}` : `"${change.summary}" (${where})`;
+  });
+  const more = undone.length - named.length;
+  const list = [...named, ...(more ? [`${more} more`] : [])];
+  if (list.length === 1) return `The user undid your change ${list[0].replace(/^the one /, '')} since their last message: do not make it again unless they ask.`;
+  return `The user undid these changes of yours since their last message: ${list.join('; ')}. Do not make them again unless they ask.`;
+}
+
+/** The line before the steps of a message. */
+const DO_IT = 'Do what it asks (AGENTS.md §5):';
+
+/** A message's text with {@link undoneNote} before its steps. */
+export function withUndone(instructions: string, undone: readonly UndoneChange[]): string {
+  if (undone.length === 0) return instructions;
+  const lines = instructions.split('\n');
+  lines.splice(lines.indexOf(DO_IT), 0, undoneNote(undone)); // the user's own lines begin with "> "
+  return lines.join('\n');
+}
+
 /** Instructions of a `message` event (the user's text is quoted). */
 export function messageInstructions(
-  e: Pick<MessageEvent, 'text' | 'context' | 'origin' | 'view'>,
+  e: Pick<MessageEvent, 'text' | 'context' | 'origin' | 'view' | 'keep'>,
   ctx: InstructionContext & MessageProjectFacts & TaskOption & { files?: { graph?: string; nodeType?: string } } = {},
 ): string {
   const w = words(ctx.dialect);
@@ -591,6 +673,7 @@ export function messageInstructions(
   if (e.context?.nodes?.length) context.push(`nodes ${e.context.nodes.join(', ')}`);
   if (e.context?.nodeType) context.push(`node type "${e.context.nodeType}"${ctx.files?.nodeType ? ` (${ctx.files.nodeType})` : ''}`);
   const chat = e.view === 'chat' && e.origin === undefined;
+  const draws = e.origin === undefined && e.keep !== false;
   const step4 = compileRequestStep(e.origin, chat, w, ctx);
   const lines = [
     `The user sent you a message in the Agent panel${context.length ? ` about ${context.join('; ')}` : ''}:`,
@@ -598,17 +681,17 @@ export function messageInstructions(
     ...e.text.split(/\r?\n/).map((l) => `> ${l}`),
     '',
     ...(chat ? [CHAT_VIEW_NOTE] : []),
-    `Do what it asks (AGENTS.md §5):`,
+    DO_IT,
     `1. ${w.status('<what you are doing>', 'busy')}`,
-    `2. If it asks you to change graphs or node types, edit their YAML files (graphs/<name>.yml, nodes/<name>.yaml) directly — the UI reloads them. Keep connections symmetric on both ends, then check with ${w.validate}.${chat ? CHAT_GRAPH_CHANGES : ''}`,
+    draws ? drawStep(w, ctx) : `${leftOutStep(w, e.origin === undefined, ctx)}${chat ? CHAT_GRAPH_CHANGES : ''}`,
     ...(ctx.tasks
       ? [
-          `   Work of more than about two minutes, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): ${w.taskStart('<what it does>')}, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`,
+          `   Work of more than about two minutes${draws ? ' other than drawing the graphs, which you do yourself' : ''}, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): ${w.taskStart('<what it does>')}, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`,
         ]
       : []),
     `3. If something is unclear, ask: ${w.ask('<question>')} ${w.askChoices}.${chat ? CHAT_FEW_QUESTIONS : ''}`,
     step4.line,
-    `5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.${step4.capability ? ' If you requested a compile, say so with its id — halugraph has already shown the user the request.' : ''}`,
+    `5. Reply briefly with ${w.notify} (a toast), or with ${w.dialog} (shown as "Agent says") for a longer answer or anything they must read now.${step4.capability ? ' If you requested a compile, say so with its id — halugraph has already shown the user the request.' : ''}${draws && !chat ? ' If you changed graphs, say in a sentence or two what you drew.' : ''}`,
     `6. ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ];
   return lines.join('\n');
@@ -616,10 +699,10 @@ export function messageInstructions(
 
 /**
  * Instructions of an `answer` event (a dialog answered after the agent's blocking call returned). *(Agent says)* For a
- * `say` dialog the user read a message: nothing to continue unless a task waited for that; a question (`ask`, or no
- * kind) keeps its text byte for byte.
+ * `say` dialog the user read a message: nothing to continue unless a task waited for that. *(graphs by default)* `keep:
+ * false`: the question or the answer is left out of the stored conversation, so nothing is drawn from it.
  */
-export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text' | 'kind'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
+export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | 'action' | 'text' | 'kind' | 'keep'>, ctx: Pick<InstructionContext, 'dialect'> = {}): string {
   const w = words(ctx.dialect);
   const text = e.text !== undefined && e.text !== '' ? ` and wrote: "${e.text}"` : '';
   const call = ctx.dialect === 'mcp' ? 'ask_user / show_dialog' : 'ask / dialog';
@@ -632,7 +715,7 @@ export function answerInstructions(e: Pick<AnswerEvent, 'dialogId' | 'title' | '
   }
   return [
     `The user answered your dialog "${e.title}" (id ${e.dialogId}) after your ${call} call had stopped waiting: they chose "${e.action}"${text}.`,
-    `Continue the task that needed this answer (look up what the question was for in your notes / agents/memory.md).`,
+    `Continue the task that needed this answer (look up what the question was for in your notes / agents/memory.md).${e.keep === false ? '' : ' If the answer says what the app should be or do, put it into the graphs as for a message.'}`,
     `When that task is done: ${w.status('Ready', 'idle')}, then call ${w.wait} again.`,
   ].join('\n');
 }
@@ -684,7 +767,7 @@ export function taskShowInstructions(t: TaskFacts, ctx: Pick<InstructionContext,
     'A call refused because the task or the compile was cancelled: stop at once and end your turn.',
   ];
   if (t.compileId === undefined) {
-    lines.push(`Write only the files you were given. When you are finished: ${w.taskEnd(t.id, 'done')} (or "failed", with the reason), then end your turn.`);
+    lines.push(`Write only the files you were given. Do not change graphs unless your prompt names them. When you are finished: ${w.taskEnd(t.id, 'done')} (or "failed", with the reason), then end your turn.`);
     return lines.join('\n');
   }
   const paths = compilePaths(t.compileId);
@@ -783,9 +866,10 @@ function helloWaitLines(family: AgentFamily, dialect: Dialect | undefined): stri
 /**
  * The `instructions` of the hello response: the loop (waiting the way `agentName`'s agent waits — see the
  * module header), plus anything already pending. *(background tasks)* `openTasks`: the tasks still open.
- * *(tracked prompts)* `conversation`: the answer carries entries of the stored conversation.
+ * *(tracked prompts)* `conversation`: the answer carries entries of the stored conversation. *(graphs by default)*
+ * `manualKnowsGraphs: false`: the project's AGENTS.md still says to change graphs only when asked.
  */
-export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; openTasks?: readonly TaskFacts[]; agentName?: string; dialect?: Dialect; conversation?: boolean }): string {
+export function helloInstructions(p: { project: ProjectInfo; pendingEvents: number; openDialogs?: number; openTasks?: readonly TaskFacts[]; agentName?: string; dialect?: Dialect; conversation?: boolean; manualKnowsGraphs?: boolean }): string {
   const { project } = p;
   const w = words(p.dialect);
   const mcp = p.dialect === 'mcp';
@@ -826,6 +910,9 @@ export function helloInstructions(p: { project: ProjectInfo; pendingEvents: numb
     );
   }
   if (p.conversation) lines.push(HELLO_CONVERSATION_LINE);
+  if (p.manualKnowsGraphs === false) {
+    lines.push('What the user wants goes into the graphs by default, also when they tell you in this terminal: draw it without being told to. This replaces halugraph\'s own sentences in AGENTS.md §5 and §7 that graphs change only when a message asks. If the user wrote there or in agents/memory.md that graphs change only when they ask, that holds.');
+  }
   if (mcp) lines.push(MCP_PROCESS_NOTE);
   return lines.join('\n');
 }

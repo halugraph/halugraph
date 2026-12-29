@@ -891,9 +891,12 @@ describe('POST /api/agent/message: origin, the project facts, the 403 on the age
     await fsp.writeFile(clientFile, text.replace(/^CLIENT_VERSION = '[^']+'/m, "CLIENT_VERSION = '0.1.0'"));
     await fsp.writeFile(path.join(h.root, 'AGENTS.md'), '# old manual\n- **"compile"** → you cannot start one: ask the user to press **Compile (F5)**.\n');
     const ev = await say(h, 'make it pink and compile');
-    expect(ev.instructions).toBe(messageInstructions({ text: 'make it pink and compile' }, { root: h.root, url: `http://127.0.0.1:${h.port}/`, files: {}, clientCanRequest: false, manualKnowsRequests: false }));
+    expect(ev.instructions).toBe(messageInstructions({ text: 'make it pink and compile' }, { root: h.root, url: `http://127.0.0.1:${h.port}/`, files: {}, clientCanRequest: false, manualKnowsRequests: false, clientCanEdit: false, hasGraphGuide: false, manualKnowsGraphs: false }));
     expect(ev.instructions).toContain("this project's halugraph-client cannot request one");
+    expect(ev.instructions).toContain('then edit graphs/<name>.yml directly');
     const mcp = h.bridge.inDialect(ev, 'mcp').instructions;
+    expect(mcp).toContain('edit_graphs {"summary":');
+    expect(mcp).toContain("this step replaces halugraph's own sentences in its §5 and §7 that graphs change only when a message asks.");
     expect(mcp).toContain('compile_request {"reason":');
     expect(mcp).toContain("This project's AGENTS.md was written before halugraph accepted compile requests");
   });
@@ -907,7 +910,7 @@ describe('POST /api/agent/message: origin, the project facts, the 403 on the age
     ] as const) {
       await make();
       const ev = await say(h, 'make it pink and compile');
-      const ctx = { root: h.root, url: `http://127.0.0.1:${h.port}/`, files: {}, tasks: true }; // *(background tasks)* the template's client has `task`
+      const ctx = { root: h.root, url: `http://127.0.0.1:${h.port}/`, files: {}, tasks: true, hasGraphGuide: false }; // the template's client has `task` and `edit`
       expect(ev.instructions, label).toBe(messageInstructions({ text: 'make it pink and compile' }, ctx));
       expect(h.bridge.inDialect(ev, 'mcp').instructions, label).toBe(messageInstructions({ text: 'make it pink and compile' }, { ...ctx, dialect: 'mcp' }));
       for (const text of [ev.instructions, h.bridge.inDialect(ev, 'mcp').instructions]) {

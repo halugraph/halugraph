@@ -55,7 +55,7 @@ export function SimpleBar() {
   const available = useStore((s) => availableParts(s).join());
   const shown = useView((s) => s.shown);
   const compile = useStore(compileOffered);
-  const dirty = useStore((s) => s.isDirty());
+  const toSave = useStore((s) => s.isDirty() || (s.server?.uncommitted ?? false));
   const stoppedLine = useStoppedLine(useStore((s) => s.wsConnected));
   const trouble = useConnectionTrouble(stoppedLine);
   const tight = useMediaQuery('(max-width: 1023.98px)', { noSsr: true });
@@ -108,7 +108,7 @@ export function SimpleBar() {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
           {offered('graph') && <PartButton part="graph" />}
           {offered('preview') && <PartButton part="preview" />}
-          {(available.includes('graph') || dirty) && <SaveButton />}
+          {(available.includes('graph') || toSave) && <SaveButton />}
           {compile && <CompileButton />}
           <Tooltip title="All panels and menus" describeChild>
             <Button data-testid="view-full" color="inherit" variant="outlined" aria-label="Full editor" onClick={() => useView.getState().setView('full')} sx={{ minWidth: 0, px: 1, gap: 0.5, color: 'text.primary', borderColor: 'divider' }}>

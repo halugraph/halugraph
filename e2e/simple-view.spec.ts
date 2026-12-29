@@ -10,6 +10,8 @@ import { expect, test, type HlgProject } from './fixtures';
 const VIEW_KEY = 'halugraph.view.v1';
 const APP = '<!doctype html><title>app</title><h1>START</h1><script>window.loadedAt = Math.random()</script>';
 
+test.use({ startView: null });
+
 /** The project opens in the simple view, as if it had been chosen before. */
 const startSimple = (page: Page, hlg: HlgProject, shown: string[] = []) =>
   page.addInitScript(
@@ -67,44 +69,63 @@ test('the first build appears beside the conversation while the user types; the 
   await expect(input).toHaveValue('make it blue');
 });
 
-test('the full editor comes back as it was left, and the view is remembered over a reload', async ({ page, hlg }) => {
-  await page.goto(hlg.url);
-  await page.getByRole('tab', { name: 'History' }).click();
-  await page.getByRole('button', { name: 'View', exact: true }).click();
-  await page.getByRole('menuitemcheckbox', { name: 'Simple view' }).click();
-  await expect(page.getByTestId('simple-bar')).toBeVisible();
-  const saved = await page.evaluate(() => localStorage.getItem('halugraph.layout.v1'));
-  await page.reload();
-  await expect(page.getByTestId('simple-bar')).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('halugraph.layout.v1'))).toBe(saved);
-  await page.getByTestId('view-full').click();
-  await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
-});
+test.describe('from the full editor', () => {
+  test.use({ startView: 'full' });
 
-test.describe('terminals', () => {
-  test('a terminal keeps running without its tab and is back in the full editor', async ({ page, hlg }) => {
+  test('the full editor comes back as it was left, and the view is remembered over a reload', async ({ page, hlg }) => {
     await page.goto(hlg.url);
-    await expect(page.locator('[data-tour="welcome"]')).toBeVisible();
-    await page.keyboard.press('Control+Shift+`');
-    const host = page.locator('[data-terminal-id]');
-    await expect(host).toBeVisible();
-    await expect.poll(async () => (await hlg.api.get('/api/state')).terminals.length).toBe(1);
-    const id = (await hlg.api.get('/api/state')).terminals[0].id;
+    await page.getByRole('tab', { name: 'History' }).click();
     await page.getByRole('button', { name: 'View', exact: true }).click();
     await page.getByRole('menuitemcheckbox', { name: 'Simple view' }).click();
     await expect(page.getByTestId('simple-bar')).toBeVisible();
-    await expect(host).toHaveCount(0);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await page.keyboard.press('Control+`');
-    await expect(host).toBeVisible();
-    const chat = await box(page, 'agent');
-    const terminal = (await host.boundingBox())!;
-    expect(terminal.y).toBeGreaterThan(chat.y + chat.height - 1);
+    const saved = await page.evaluate(() => localStorage.getItem('halugraph.layout.v1'));
+    await page.reload();
+    await expect(page.getByTestId('simple-bar')).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem('halugraph.layout.v1'))).toBe(saved);
     await page.getByTestId('view-full').click();
-    await expect(host).toHaveAttribute('data-terminal-id', id);
-    expect((await hlg.api.get('/api/state')).terminals).toHaveLength(1);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.locator('[data-tour="menubar"]')).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'History' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test.describe('terminals', () => {
+    test('a terminal keeps running without its tab and is back in the full editor', async ({ page, hlg }) => {
+      await page.goto(hlg.url);
+      await expect(page.locator('[data-tour="welcome"]')).toBeVisible();
+      await page.keyboard.press('Control+Shift+`');
+      const host = page.locator('[data-terminal-id]');
+      await expect(host).toBeVisible();
+      await expect.poll(async () => (await hlg.api.get('/api/state')).terminals.length).toBe(1);
+      const id = (await hlg.api.get('/api/state')).terminals[0].id;
+      await page.getByRole('button', { name: 'View', exact: true }).click();
+      await page.getByRole('menuitemcheckbox', { name: 'Simple view' }).click();
+      await expect(page.getByTestId('simple-bar')).toBeVisible();
+      await expect(host).toHaveCount(0);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await page.keyboard.press('Control+`');
+      await expect(host).toBeVisible();
+      const chat = await box(page, 'agent');
+      const terminal = (await host.boundingBox())!;
+      expect(terminal.y).toBeGreaterThan(chat.y + chat.height - 1);
+      await page.getByTestId('view-full').click();
+      await expect(host).toHaveAttribute('data-terminal-id', id);
+      expect((await hlg.api.get('/api/state')).terminals).toHaveLength(1);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    });
+  });
+
+  test('switching the view by keyboard: the way back has the focus, both ways', async ({ page, hlg }) => {
+    await page.goto(hlg.url);
+    await page.getByRole('button', { name: 'View', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('Simple');
+    const item = page.getByRole('menuitemcheckbox', { name: 'Simple view' });
+    await item.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('view-full')).toBeFocused();
+    await expect(page.getByTestId('view-announcer')).toHaveText('Simple view');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: 'View', exact: true })).toBeFocused();
+    await expect(page.getByTestId('view-announcer')).toHaveText('Full editor');
   });
 });
 
@@ -215,21 +236,6 @@ test('text of the Source view that is not YAML yet is still there after its grap
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(source).toContainText('bad: *yaml');
   await expect(page.getByRole('alert', { name: 'YAML problems' })).toBeVisible();
-});
-
-test('switching the view by keyboard: the way back has the focus, both ways', async ({ page, hlg }) => {
-  await page.goto(hlg.url);
-  await page.getByRole('button', { name: 'View', exact: true }).focus();
-  await page.keyboard.press('Enter');
-  await page.keyboard.type('Simple');
-  const item = page.getByRole('menuitemcheckbox', { name: 'Simple view' });
-  await item.focus();
-  await page.keyboard.press('Enter');
-  await expect(page.getByTestId('view-full')).toBeFocused();
-  await expect(page.getByTestId('view-announcer')).toHaveText('Simple view');
-  await page.keyboard.press('Enter');
-  await expect(page.getByRole('button', { name: 'View', exact: true })).toBeFocused();
-  await expect(page.getByTestId('view-announcer')).toHaveText('Full editor');
 });
 
 test('a conflict without the graph on screen: after Cancel the notification stays, and Reload takes the other version', async ({ page, hlg }) => {

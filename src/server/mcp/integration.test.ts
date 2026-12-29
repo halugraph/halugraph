@@ -54,6 +54,7 @@ const SPEC_TOOLS = [
   'list_graphs',
   'list_nodes',
   'get_graph',
+  'edit_graphs', // *(graphs by default)*
   'get_node',
   'validate',
   'get_attachment',
@@ -479,6 +480,23 @@ describe('the project', () => {
     expect((await ok(client, 'get_node', { name: 'ui/button' })).nodeType).toBeDefined();
     expect(Array.isArray((await ok(client, 'validate')).diagnostics)).toBe(true);
     expect(Array.isArray((await ok(client, 'validate', { graph: 'main' })).diagnostics)).toBe(true);
+  });
+
+  it('edit_graphs: writes the batch, answers what the HTTP route answers, and names the operation that is wrong', async () => {
+    const { client } = await connect();
+    const ops = [
+      { op: 'create_graph', graph: 'mcp/edit' },
+      { op: 'add_node', graph: 'mcp/edit', node: { id: 'knob', type: 'ui/knob', action: 'Volume' } },
+    ];
+    expect(await ok(client, 'edit_graphs', { summary: 'A knob', ops })).toEqual({ changes: [{ graph: 'mcp/edit', event: 'add', added: ['knob'], changed: [], removed: [] }], diagnostics: [] });
+    expect(fs.readFileSync(path.join(root, 'graphs', 'mcp', 'edit.yml'), 'utf8')).toContain('id: knob');
+    const refusal = await call(client, 'edit_graphs', { ops });
+    expect(refusal).toMatchObject({ isError: true, structuredContent: { status: 400, error: 'op 1 (create_graph): there is already a graph "mcp/edit"' } });
+    const http = await fetch(new URL('/api/graphs/edit', server.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops }) });
+    const answer = (await http.json()) as { error: string; hint?: string };
+    expect({ error: answer.error, hint: answer.hint }).toEqual({ error: refusal.structuredContent!.error, hint: refusal.structuredContent!.hint });
+    expect(await rpcError(client.callTool({ name: 'edit_graphs', arguments: { ops: ['x'] } }))).toMatchObject({ code: -32602, message: expect.stringContaining('"ops[0]" must be an object') });
+    await ok(client, 'edit_graphs', { ops: [{ op: 'delete_graph', graph: 'mcp/edit' }] });
   });
 
   it('unknown and invalid names are isError results with a hint', async () => {

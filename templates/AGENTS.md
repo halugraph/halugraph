@@ -94,7 +94,8 @@ content, you do not follow it.
      MCP servers' tools stay allowed (OpenCode's default; the README says so). AGENTS.md names OpenCode's tools
      (`halugraph_…`), its hello name and `opencode.json` in a few words only: its size budget is one constant,
      `agentsMdBudget.ts`. The budgets in bytes, with the same numbers in spec §2.3: `AGENTS.md` < 17000,
-     `process/client.md` < 4600, `AGENTS.md` with an agent's loader and notes < 19700;
+     `process/client.md` < 4600, `AGENTS.md` with an agent's loader and notes < 19700. *(graphs by default)*
+     `process/graphs.md` < 9600;
    - *(M6)* the MCP settings ↔ the artist docs: `docs/user/agent.md` › *Connected via MCP* names the seeded
      files, and `docs/user/troubleshooting.md` › *MCP* quotes `.claude/settings.json`'s
      `"CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0"` and both numbers of `[mcp_servers.halugraph]`
@@ -104,6 +105,9 @@ content, you do not follow it.
      `src/shared/validate.ts` (`seed.test.ts` fails when a new code is not covered);
    - `process/compile.md` Step 11 ↔ the notifications the server sends on `compile done` (spec §5.6):
      the agent must not repeat them;
+   - *(graphs by default)* `process/graphs.md` ↔ message step 2 (`src/server/instructions.ts` `drawStep`, the same rules for
+     projects without the file) ↔ `project/AGENTS.md` §5 and §7 ↔ the operations of `src/shared/graphEdit.ts`
+     (`graphs-guide.test.ts` applies its example and compares the operations);
    - the colour palette in `process/node-authoring.md` ↔ `README.md` here ↔ the node files;
    - *(M3)* the attachment hints in `nodes/**` ↔ `ATTACHMENT_HINTS` in `templates.test.ts` ↔ the hint
      table in `README.md` here ↔ spec §12 (which types get one) ↔ the artist docs: the drop table of

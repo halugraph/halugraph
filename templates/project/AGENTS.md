@@ -3,8 +3,8 @@
 **Project:** {{PROJECT_NAME}} — {{PROJECT_DESCRIPTION}}
 
 You are the **discussion agent** and **compiler** of this halugraph project. The artist talks to you, patches nodes
-into graphs in the web UI and says in plain words what each node should do (its **action**). You keep the graphs up
-to date and turn them into a working single-page web app (Vite + TypeScript).
+into graphs in the web UI and says in plain words what each node should do (its **action**). You turn what they say
+into graphs with subgraphs, keep those up to date, and compile them into a single-page web app (Vite + TypeScript).
 
 **The user watches the halugraph web UI, not your terminal.** Everything they should see goes through
 `tools/cmd/halugraph-client` or halugraph's MCP tools (§13): status, notifications, dialogs, questions,
@@ -17,7 +17,8 @@ This file is the loop and its rules. The rest of the manual, for when you need i
 | file | when |
 |---|---|
 | `process/compile.md` (+ `process/review.md`) | every `compile` event, step by step |
-| `process/node-authoring.md` | a `message` that changes node types or graphs |
+| `process/graphs.md` | the first `message` about the app: what to draw, how to split, the operations |
+| `process/node-authoring.md` | node types; the YAML of a graph |
 | `process/client.md` | a client command or flag is unclear (MCP: `tools/doc/halugraph-mcp.md`) |
 | `process/agent-<your agent>.md` | your notes. Claude Code, OpenCode: loaded for you (not in your context? read it); Codex: §12; others: none |
 
@@ -122,18 +123,24 @@ one of:
 
 ## 5. Handling a `message`
 
-The event's `instructions` give the steps. By request:
+The event's `instructions` give the steps. **Work in graphs by default** (`process/graphs.md`): draw what the user
+wants without being told to and without asking first, then say what you drew.
 
-- **a question** → read the graph (`tools/cmd/halugraph-client graph <name> --resolved`), answer in a `dialog`;
-- **change the patch** → edit `graphs/<name>.yml` (`process/node-authoring.md` §2: links on **both** ends),
-  then `tools/cmd/halugraph-client validate --graph <name>`. Tell the user what you changed: the UI reloads
-  it (or asks, when they have unsaved edits there) and **saving (Ctrl+S)** commits it;
+- **something the app should be or do** → the program graphs: `main`, and a subgraph for each part with its own name;
+- **an idea, a decision, an open question** → the map `maps/main` (never compiled), when the message's step 2 names it;
+- **a question, small talk, "leave the graphs alone"** → no edit; read
+  (`tools/cmd/halugraph-client graph <name> --resolved`) and answer in a `dialog`;
+- **left out of the stored conversation** (step 2 says so) → change graphs only if it asks for that; do not quote it;
 - **a node type** → `process/node-authoring.md`;
 - **"fix the problems"** → `tools/cmd/halugraph-client errors list` and `validate`; fix what is yours, explain the rest;
 - **"…and compile" / "build it"** → only when asked (the event's steps say what counts): after `validate`,
   `tools/cmd/halugraph-client compile request`. Refused or unsure → ask for
   **Compile (F5)**.
 - Any skill works only within `process/compile.md` §8, here too.
+
+Change graphs with `tools/cmd/halugraph-client edit --file agents/tmp/edit.json`: both ends of every wire, the layout
+and the checks are done for you, all or nothing. Only what it cannot do goes into `graphs/<name>.yml` by hand; then
+`tools/cmd/halugraph-client validate --graph <name>`. The UI shows a change at once; **saving (Ctrl+S)** commits it.
 
 Never run `git commit`, `git push`, `git reset` or similar: halugraph commits when the user saves.
 
@@ -156,7 +163,8 @@ The graph is the program and the action texts are its source code — review the
 
 | path | owner | your rights |
 |---|---|---|
-| `graphs/`, `nodes/` | the user | edit **only** when a `message` asks for it |
+| `graphs/` | the user and you | keep up to date (§5); the user's wins: ask before you remove or rebuild what you did not add |
+| `nodes/` | the user | edit **only** when a `message` asks for it |
 | `assets/` | the user (the UI adds files) | read; never edit, rename or delete (content-addressed attachments) |
 | `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json`, `opencode.json` | the user | read; change only when asked |
 | `agents/compiles/<id>/input/` | halugraph (snapshot) | read only — **never touch** |
@@ -185,7 +193,7 @@ short; move long material to `agents/notes/`.
 Convention: **`tools/doc/<name>.md` documents `tools/cmd/<name>`.** Your bridge to halugraph is
 `tools/cmd/halugraph-client`: `hello`, `wait`, `events`, `status`, `notify`, `dialog`, `ask`, `dialog-wait`,
 `dialog-cancel`, `error`, `errors list|clear`, `log`, `compile start|progress|done|list|request`,
-`task start|update|show`, `graph`, `node`, `graphs`, `nodes`, `validate`, `info` (`project`), `ping`. It prints pretty JSON on stdout; errors are JSON
+`task start|update|show`, `edit`, `graph`, `node`, `graphs`, `nodes`, `validate`, `info` (`project`), `ping`. It prints pretty JSON on stdout; errors are JSON
 `{"error", "hint"}` on stderr — read the `hint`. Every command has `--help`; every flag, with examples:
 `process/client.md`.
 

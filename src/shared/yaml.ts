@@ -52,7 +52,7 @@
  * attachments (accepts, role, hint, ...extra), ...extra
  * (the four core fields are always written, even when empty).
  */
-import { Scalar, type Node as YNode, type YAMLMap } from 'yaml';
+import { Scalar, parseDocument, visit, type Node as YNode, type YAMLMap } from 'yaml';
 import { parseRole, settleReadNames, splitAccepts } from './attachmentRules';
 import { coerceGraphDoc, coerceNodeTypeDef, coerceHlgFile } from './coerce';
 import {
@@ -557,4 +557,18 @@ export function emptyGraph(description = ''): GraphDoc {
 /** Convenience: an empty node type. */
 export function emptyNodeType(): NodeTypeDef {
   return { function: '', approach: '', deliverables: '', preconditions: '' };
+}
+
+/** Does the text have YAML comments? They are not in what a file is read into, so writing it again drops them. */
+export function hasYamlComments(text: string): boolean {
+  const doc = parseDocument(text);
+  let found = Boolean(doc.commentBefore || doc.comment);
+  visit(doc, {
+    Node(_key, node) {
+      if (!node.commentBefore && !node.comment) return undefined;
+      found = true;
+      return visit.BREAK;
+    },
+  });
+  return found;
 }

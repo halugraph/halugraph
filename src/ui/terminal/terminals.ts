@@ -414,7 +414,8 @@ function openCreated(info: TerminalInfo, nextTo?: string): void {
   requestFocus(info.id);
 }
 
-async function createSession(run: (size: { cols: number; rows: number }) => Promise<TerminalInfo>, errorTitle: string, nextTo?: string): Promise<TerminalInfo | null> {
+/** `hidden` (asked once the session exists): leave it without a tab. */
+async function createSession(run: (size: { cols: number; rows: number }) => Promise<TerminalInfo>, errorTitle: string, nextTo?: string, hidden?: () => boolean): Promise<TerminalInfo | null> {
   // (M7) the cloud session ended: the request would only fail — the session dialog says what to do instead
   if (refuseAfterSessionEnd()) return null;
   const api = dock();
@@ -426,7 +427,10 @@ async function createSession(run: (size: { cols: number; rows: number }) => Prom
   useTerminalUi.setState({ creating: true });
   try {
     const info = await run(newSessionSize(api));
-    openCreated(info, nextTo);
+    if (hidden?.()) {
+      known.set(info.id, info);
+      detached.add(info.id);
+    } else openCreated(info, nextTo);
     return info;
   } catch (e) {
     if (e instanceof ApiRequestError && e.status === 403 && readTerminalToken() === null) {
@@ -451,22 +455,33 @@ export function newTerminal(opts: { shell?: TerminalShellKind; nextTo?: string }
 /**
  * Start an agent CLI in a new terminal (the launcher's `openTerminal {agent}`). `onAnswer` gets the server's answer
  * (*(OpenCode)* its `firstPrompt: false` says the line had no first prompt). *(halugraph AI, spec §13.17)* `ai`:
- * OpenCode with halugraph AI (`AgentLaunchRequest.ai`; without it the request is unchanged).
+ * OpenCode with halugraph AI (`AgentLaunchRequest.ai`; without it the request is unchanged). *(chat first)* OpenCode asks
+ * nothing in its terminal, so outside the full editor it gets no tab, unless its first prompt has to be typed there.
  */
 export function launchAgentTerminal(agent: AgentCli, nextTo?: string, onAnswer?: (answer: AgentLaunchResponse) => void, ai?: 'halugraph'): Promise<TerminalInfo | null> {
   const name = agentName(agent);
+  let typed = false;
   return createSession(
     async (size) => {
       const answer = await deps.api.launchAgent({ agent, ...size, ...(ai ? { ai } : {}) });
+      typed = answer.firstPrompt === false;
       onAnswer?.(answer);
       return answer.terminal;
     },
     name ? `Start ${name}` : 'Start the agent',
     nextTo,
+    () => agent === 'opencode' && !typed && arrangementOf(useView.getState()) !== 'full',
   );
 }
 
 /** Show (activate + focus) a session's tab; false when the session does not exist. */
+/** *(chat first)* The tab of a running session, in sight, without giving it the keyboard. */
+export function openTerminalTab(id: string): void {
+  const api = dock();
+  const info = sessions()?.find((t) => t.id === id);
+  if (api && info) addTab(api, info);
+}
+
 export function showTerminal(id: string): boolean {
   const api = dock();
   if (!api) return false;

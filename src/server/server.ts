@@ -98,7 +98,7 @@ import { deniedPortProblem, isPipePath, reservedPort, rootKey } from './platform
 import { createPreviewApp } from './preview';
 import type { SecurityOptions } from './security';
 import type { SeedCopyOptions } from './seedCopy';
-import { HeadTracker, buildServerState } from './state';
+import { HeadTracker, UncommittedTracker, buildServerState } from './state';
 import { ProjectStore } from './store';
 import { pollingFilesystem, watchProject, type ProjectWatcher } from './watcher';
 import { CODEX_HOSTED_SANDBOX_ARGS, agentLauncher, type HalugraphAiDeps } from './terminal/agents';
@@ -694,14 +694,16 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
   const compiles = new CompileManager(root, store, git, { seedCopy: opts.seedCopy });
   await compiles.load();
   const head = new HeadTracker(git);
-  await head.refresh();
+  const uncommitted = new UncommittedTracker(git);
+  const refreshGit = (): void => void Promise.all([head.refresh(), uncommitted.refresh()]);
+  await Promise.all([head.refresh(), uncommitted.refresh()]);
   let hlg: HlgFile = await store.readHlg();
   await store.assets.sweepStaleUploads(); // half-written uploads of a server that crashed
   await store.assets.list(); // the asset listing is part of the state from the first broadcast on
   // *(tracked prompts, spec §6.7)* nothing old enters the bridge: it only gives new entries to the store
   const conversation = new ConversationStore(root, git);
   await conversation.load();
-  const bridge = new AgentBridge({ root, record: (e) => conversation.add(e) });
+  const bridge = new AgentBridge({ root, record: (e) => conversation.add(e), undone: () => store.graphChanges.takeUndone('message') });
   const pollingFs = opts.poll === undefined ? pollingFilesystem(root) : null;
   const polling: string | null = opts.poll === true ? 'forced by --poll / HALUGRAPH_POLL' : pollingFs ? `the project is on a ${pollingFs} file system` : null;
 
@@ -753,7 +755,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     store,
     git: opts.git,
     hosted: hostedInfo,
-    onChange: () => void head.refresh(),
+    onChange: refreshGit,
     log: (text, level) => bridge.log({ source: 'server', level, text }),
   });
   // *(installers)* a desktop server's idle stop reads this activity with its own (injected) clock
@@ -787,6 +789,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     uiDir,
     onShutdown: () => requestShutdown(),
     head,
+    uncommitted,
     security,
     maxAttachmentBytes,
     terminals: { access: terminalAccess, plugins: opts.terminalPlugins ?? [launcher] },
@@ -811,7 +814,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     }),
   );
   for (const s of [tcp, unix, preview]) s.on('clientError', (_err, sock) => sock.destroy());
-  const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ ...buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current(), conversation: conversation.state() }), terminals: terminals.list() }), security });
+  const hub: WsHub = attachWebSocket(tcp, { getState: () => ({ ...buildServerState({ info: info(), bridge, compiles, head: head.get(), assets: store.assets.current(), conversation: conversation.state(), graphChanges: store.graphChanges.list(), uncommitted: uncommitted.get() }), terminals: terminals.list() }), security });
   hubRef = hub;
   // terminal sessions: only on the main TCP server — never the agent socket, never the preview origin
   const terminalWs: TerminalWs = attachTerminalWebSocket(tcp, { access: terminalAccess, security });
@@ -869,6 +872,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       hub.broadcast({ type: 'files', changes });
       mcp.filesChanged(changes);
       if (changes.some((c) => c.kind === 'project')) refreshHlg();
+      void uncommitted.refresh();
     };
     bridge.on('change', () => hub.scheduleState());
     bridge.on('notification', (notification: NotificationEntry) => hub.broadcast({ type: 'notification', notification }));
@@ -883,6 +887,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
       mcp.compileRemoved(id);
     });
     head.on('change', () => hub.scheduleState());
+    uncommitted.on('change', () => hub.scheduleState());
     conversation.on('change', () => hub.scheduleState()); // the choice, the number of files, a problem
     store.assets.on('change', (listing: AssetInfo[]) => {
       hub.scheduleState(); // uploads, cleanups, external changes (watcher)
@@ -894,7 +899,7 @@ async function launch(opts: StartOptions & { root: string; host: string; log: (l
     store.on('saved', (res: SaveResponse) => {
       hub.broadcast({ type: 'saved', commit: res.commit, message: res.message });
       refreshHlg();
-      void head.refresh();
+      refreshGit();
     });
 
     watcher = watchProject(

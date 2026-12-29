@@ -29,6 +29,11 @@
  * A save with a `base` (what the sender last saw on disk) is refused as a whole when a file it would write, or delete,
  * changed since (`StaleSaveError`: 409, code `stale`, the names in `stale`); without one it is written as it comes.
  *
+ * *(graphs by default, spec §5.5)* `editGraphs(ops)`: the agent's graph operations (`applyGraphEdit`), read, applied, checked
+ * and written under the save lock. All of the batch is on disk afterwards or, whatever goes wrong, nothing of it.
+ * `graphChanges` (graphChanges.ts) remembers each batch with the files as they were; `undoGraphChanges(ids)` takes batches
+ * back the same way: under the lock, all or none, and refused (409) where it would cost work done since.
+ *
  * Attachments (M3, spec §12): `assets` (AssetIndex) owns `assets/`. The context (`loadContext`) and
  * `loadAll` carry the asset listing, so the validator checks attachments (missing-attachment,
  * unused-asset). A save commits the assets the saved graphs reference together with them; uploads no
@@ -46,18 +51,20 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { AllResponse, ApiError, AssetCleanupResponse, AssetListResponse, EntryInfo, GraphResponse, NodeResponse, SaveBase, SaveRequest, SaveResponse } from '../shared/api';
+import type { AllResponse, ApiError, AssetCleanupResponse, AssetListResponse, EntryInfo, GraphEditResponse, GraphResponse, NodeResponse, SaveBase, SaveRequest, SaveResponse } from '../shared/api';
 import { isAssetPath, looseAssetKey, referencedAssets, unusedAssets } from '../shared/attachments';
 import { defaultCategory, entityNameFromRelPath, isValidEntityName } from '../shared/names';
-import { SUBGRAPH_TYPE, type Diagnostic, type FileChange, type GraphDoc, type NodeTypeDef, type ProjectContext, type HlgFile } from '../shared/types';
+import { SUBGRAPH_TYPE, type Diagnostic, type FileChange, type GraphChange, type GraphDoc, type NodeTypeDef, type ProjectContext, type HlgFile } from '../shared/types';
 import { coerceHlgFile } from '../shared/coerce';
-import { compareStrings, deepEqual, getOwn } from '../shared/util';
+import { GraphEditError, applyGraphEdit, callsGraph, errorKeys, followPorts, graphChangeOf, samePortNames, type GraphEditResult } from '../shared/graphEdit';
+import { compareStrings, deepEqual, defineKey, getOwn } from '../shared/util';
 import { validateProject } from '../shared/validate';
 import { HALUGRAPH_VERSION } from '../shared/version';
-import { parseGraphYaml, parseNodeTypeYaml, parseHlgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml, type ParseResult } from '../shared/yaml';
+import { hasYamlComments, parseGraphYaml, parseNodeTypeYaml, parseHlgYaml, serializeGraphYaml, serializeNodeTypeYaml, serializeHlgYaml, type ParseResult } from '../shared/yaml';
 import { AssetIndex } from './assets';
 import { Mutex, atomicWrite, readTextIfExists, retryTransient, sha1, walkFiles } from './fsutil';
 import type { Git } from './git';
+import { GraphChanges, UNDO_CONFLICT_CODE, UNDO_NOTHING_CODE, commitSummary, undoFiles, type ChangeRecord, type FormerFiles, type GraphFiles, type MainFile } from './graphChanges';
 import {
   DISK_FULL_HINT,
   GRAPHS_DIR,
@@ -83,6 +90,8 @@ export { StoreError, isStoreError } from './paths';
 export const ECHO_WINDOW_MS = 2000;
 /** Own writes remembered per path within the echo window (older ones are dropped first). */
 const OWN_WRITES_PER_PATH = 16;
+/** Characters of a commit named to the user. */
+const SHORT_SHA = 7;
 /** Names listed per kind in a default save message before "(+N more)". */
 const MESSAGE_LIST_LIMIT = 8;
 
@@ -237,9 +246,10 @@ export function caseCollision(name: string, existing: Iterable<string>): { kind:
 /**
  * Commit message for a save: the trimmed `message`, else `Save: <summary>` listing the graphs, node
  * types, deletions and project settings in the request (spec §5.4), or just `Save` for an empty request.
- * A name that is both written and deleted is only listed as written (that is what save does).
+ * A name that is both written and deleted is only listed as written (that is what save does). `also`: what else is in the
+ * commit (the agent's graph changes, `commitSummary`).
  */
-export function saveMessage(req: SaveRequest): string {
+export function saveMessage(req: SaveRequest, also = ''): string {
   if (typeof req.message === 'string' && req.message.trim()) return req.message.trim();
   const parts: string[] = [];
   const graphs = isPlainObject(req.graphs) ? Object.keys(req.graphs) : [];
@@ -251,6 +261,7 @@ export function saveMessage(req: SaveRequest): string {
   if (delGraphs.length) parts.push(`deleted graphs ${listNames(delGraphs)}`);
   if (delNodes.length) parts.push(`deleted nodes ${listNames(delNodes)}`);
   if (req.hlg) parts.push('project settings');
+  if (also) parts.push(also);
   return parts.length ? `Save: ${parts.join('; ')}` : 'Save';
 }
 
@@ -284,6 +295,30 @@ export function diagnosticsForGraph(diagnostics: Diagnostic[], ctx: ProjectConte
   });
 }
 
+/** `.hlg` after an undo of a change that renamed the main graph from `before` to `after`; null: it names another by now. */
+function undoMain(now: MainFile, renamed: FormerFiles['hlg']): MainFile | null {
+  if (!renamed || now.main === renamed.before.main) return now;
+  if (now.text === renamed.after.text) return renamed.before;
+  if (now.main !== renamed.after.main) return null;
+  const { value, diagnostics } = parseHlgYaml(now.text);
+  // written again, it would lose what halugraph does not write itself: comments, a layout of its own
+  if (diagnostics.some((d) => d.severity === 'error') || serializeHlgYaml(value) !== now.text) return null;
+  const { main } = renamed.before;
+  return { main, text: serializeHlgYaml({ ...value, main }) };
+}
+
+/** An edit writes a graph from what was read of it, and that is without comments: say so when there were some. */
+function commentsRemoved(graph: string, [was]: GraphFiles): Diagnostic[] {
+  if (!was || !hasYamlComments(was.text)) return [];
+  return [serverDiagnostic('comments-removed', 'info', was.file, `the YAML comments in ${was.file} were removed: graphs are written without them`, { kind: 'graph', name: graph })];
+}
+
+const undoConflict = (message: string, why = '') =>
+  new StoreError(409, message, `${why}Undoing it could cost what was done since, so nothing was changed. Undo the later changes first, or change it by hand.`, UNDO_CONFLICT_CODE);
+
+const changedSince = (names: readonly string[]) =>
+  undoConflict(`${listNames([...new Set(names)].sort(compareStrings))} ${new Set(names).size === 1 ? 'was' : 'were'} changed after this`);
+
 export class ProjectStore extends EventEmitter {
   readonly root: string;
   private readonly clock: () => number;
@@ -303,6 +338,8 @@ export class ProjectStore extends EventEmitter {
   private readonly removedSinceCommit = new Set<string>();
   /** The project's `assets/` folder (attached files, spec §12). */
   readonly assets: AssetIndex;
+  /** *(graphs by default, spec §5.5)* The agent's batches of this run, and the undos of them. */
+  readonly graphChanges = new GraphChanges();
   /** *(agent compiles)* Held asset files by `looseAssetKey` → the compiles copying them (one entry per hold). */
   private readonly heldAssets = new Map<string, string[]>();
 
@@ -486,6 +523,231 @@ export class ProjectStore extends EventEmitter {
   }
 
   // -------------------------------------------------------------------------
+  // graph edits
+  // -------------------------------------------------------------------------
+
+  /**
+   * *(graphs by default, spec §3.5, §5.5)* Apply a batch of graph operations to the files as they are now. An operation that
+   * cannot be applied, or a batch that would break the project → StoreError 400 with nothing written. Emits one `'files'`
+   * with every change, and records the batch (`change`; absent when nothing changed). `about` is asked when it is written.
+   */
+  editGraphs(ops: unknown, { summary = '', about = () => ({}) }: { summary?: string; about?: () => { messageId?: string; leftOut?: boolean } } = {}): Promise<GraphEditResponse & { change?: GraphChange }> {
+    return this.saveLock.run(async () => {
+      const { ctx, hlg, unreadable } = await this.loadForEdit();
+      let result: GraphEditResult;
+      try {
+        result = applyGraphEdit(ctx, ops, unreadable);
+      } catch (err) {
+        if (err instanceof GraphEditError) throw new StoreError(400, err.message, err.hint);
+        throw err;
+      }
+      const main = result.main !== ctx.main ? result.main : undefined;
+      if (main !== undefined && hlg.diagnostics.some((d) => d.severity === 'error')) {
+        throw new StoreError(400, `fix ${HLG_FILE} first: it cannot be read without errors, and it names the main graph`, 'See its problems with validate.');
+      }
+      const deletes = result.changes.filter((c) => c.event === 'unlink').map((c) => c.graph);
+      const writes = result.changes.filter((c) => c.event !== 'unlink').map((c): [string, string] => [c.graph, serializeGraphYaml(result.graphs[c.graph])]);
+      await this.assertNoCaseCollisions('graph', writes.map(([name]) => name), deletes);
+
+      const graphs = new Map<string, { before: GraphFiles; after: GraphFiles }>();
+      for (const name of deletes) graphs.set(name, { before: await this.graphFiles(name), after: [] });
+      for (const [name, text] of writes) {
+        const before = await this.graphFiles(name);
+        graphs.set(name, { before, after: [{ file: this.writableFile('graph', name).rel, text }, ...before.slice(1)] });
+      }
+      const former: FormerFiles = { graphs, errors: result.formerErrors };
+      if (main !== undefined) former.hlg = { before: { text: hlg.text, main: hlg.hlg.main }, after: { text: serializeHlgYaml({ ...hlg.hlg, main }), main } };
+      await this.writeGraphFiles([...graphs].map(([name, { before, after }]) => [name, before, after]), former.hlg?.after);
+      if (result.changes.length === 0) return { changes: [], diagnostics: result.diagnostics };
+      const diagnostics = [...result.diagnostics, ...writes.flatMap(([name]) => commentsRemoved(name, graphs.get(name)!.before))];
+      const change = this.graphChanges.add({ summary, changes: result.changes, former, ...about() });
+      this.emitGraphs(change, main !== undefined);
+      return { changes: result.changes, diagnostics, change };
+    });
+  }
+
+  /**
+   * *(graphs by default, spec §5.5)* Take back graph changes, the newest first: every graph becomes what it was before them,
+   * with what was done since still in it (`undoFiles`), and who calls a graph follows its ports (`callersAfterUndo`). StoreError with nothing written: 400 / 404 / 409 (`GraphChanges
+   * .toUndo`), 409 `undo-conflict` when that is not possible for all of them, or would bring an error the project had
+   * neither before those changes nor now, 409 `undo-nothing`. The undo is a change itself and is returned.
+   */
+  undoGraphChanges(ids: unknown): Promise<GraphChange> {
+    return this.saveLock.run(async () => {
+      const records = this.graphChanges.toUndo(ids);
+      const { ctx, hlg, unreadable } = await this.loadForEdit();
+      const names = [...new Set(records.flatMap((r) => [...r.former.graphs.keys()]))];
+      const start = new Map<string, GraphFiles>();
+      for (const name of names) start.set(name, await this.graphFiles(name));
+
+      const end = new Map(start);
+      const conflicts = new Set<string>();
+      for (const { former } of records) {
+        for (const [name, files] of former.graphs) {
+          const next = undoFiles(name, end.get(name)!, files);
+          if (next) end.set(name, next);
+          else conflicts.add(name);
+        }
+      }
+      const nowMain: MainFile = { text: hlg.text, main: hlg.hlg.main };
+      const main = records.reduce<MainFile | null>((file, { former }) => file && undoMain(file, former.hlg), nowMain);
+      if (!main) conflicts.add(HLG_FILE);
+      if (!main || conflicts.size) throw changedSince([...conflicts]);
+
+      const after: ProjectContext = { ...ctx, graphs: { ...ctx.graphs }, ...(hlg.exists ? { main: main.main } : {}) };
+      for (const name of names) {
+        const [file] = end.get(name)!;
+        if (file) defineKey(after.graphs, name, parseGraphYaml(file.text, name, file.file).value);
+        else delete after.graphs[name];
+      }
+      const { written, blocked } = this.callersAfterUndo(ctx, after, unreadable);
+      for (const name of written) {
+        const now = end.get(name) ?? (await this.graphFiles(name));
+        if (!start.has(name)) {
+          names.push(name);
+          start.set(name, now);
+        }
+        // written again, it would lose them
+        if (hasYamlComments(now[0].text)) blocked.push(name);
+        end.set(name, [{ file: now[0].file, text: serializeGraphYaml(after.graphs[name]) }, ...now.slice(1)]);
+      }
+      if (blocked.length) throw changedSince(blocked);
+
+      const changes = names.flatMap((name) => {
+        const same = JSON.stringify(start.get(name)) === JSON.stringify(end.get(name));
+        // the text can differ where the graph does not: by its layout
+        return same ? [] : (graphChangeOf(name, getOwn(ctx.graphs, name), getOwn(after.graphs, name)) ?? { graph: name, event: 'change' as const, added: [], changed: [], removed: [] });
+      });
+      const files = names.map((name): [string, GraphFiles, GraphFiles] => [name, start.get(name)!, end.get(name)!]);
+      if (main.text === hlg.text && files.every(([, was, is]) => JSON.stringify(was) === JSON.stringify(is))) {
+        throw new StoreError(409, `${listNames(names)} ${names.length === 1 ? 'is' : 'are'} already as before this change`, 'There is nothing to undo.', UNDO_NOTHING_CODE);
+      }
+      const errors = errorKeys(validateProject(ctx));
+      this.assertUndoKeepsProject(after, [errors, ...records.map((r) => r.former.errors)]);
+      const gone = names.filter((name) => !end.get(name)!.length);
+      await this.assertNoCaseCollisions('graph', names.filter((name) => end.get(name)!.length && !start.get(name)!.length), gone);
+
+      const renamed = main.text !== hlg.text;
+      await this.writeGraphFiles(files, renamed ? main : undefined);
+      const change = this.graphChanges.add({
+        summary: this.graphChanges.undoSummary(records),
+        changes,
+        former: { graphs: new Map(files.map(([name, before, now]) => [name, { before, after: now }])), errors, ...(renamed ? { hlg: { before: nowMain, after: main } } : {}) },
+        leftOut: records.some((r) => r.leftOut),
+        undoes: records.map((r) => r.change.id).reverse(),
+      });
+      this.emitGraphs(change, renamed);
+      return change;
+    });
+  }
+
+  /**
+   * Bring the callers of graphs whose ports an undo changes in step, in `after.graphs`: a renamed port keeps its wires.
+   * `written`: the graphs that differ by it. `blocked`: those that would lose a wire made since, or cannot be read.
+   */
+  private callersAfterUndo(ctx: ProjectContext, after: ProjectContext, unreadable: Readonly<Record<string, string>>): { written: string[]; blocked: string[] } {
+    const written = new Set<string>();
+    const blocked: string[] = [];
+    for (const called of Object.keys(after.graphs)) {
+      const [was, is] = [getOwn(ctx.graphs, called), after.graphs[called]];
+      if (!was || was === is || samePortNames(was, is)) continue;
+      for (const [name, doc] of Object.entries(after.graphs)) {
+        if (!doc.nodes.some((n) => callsGraph(n, called))) continue;
+        const { doc: next, lost } = followPorts(doc, called, was, is);
+        if (next === doc) continue;
+        if (getOwn(unreadable, name) !== undefined || lost.some((p) => p.port.connection.length > 0)) blocked.push(name);
+        defineKey(after.graphs, name, next);
+        written.add(name);
+      }
+    }
+    return { written: [...written], blocked };
+  }
+
+  /** An undo may bring back an error only when the project has it now, or had it before one of the undone changes (`known`). */
+  private assertUndoKeepsProject(after: ProjectContext, known: readonly (readonly string[])[]): void {
+    const count = (keys: readonly string[], key: string) => keys.filter((k) => k === key).length;
+    const errors = validateProject(after).filter((d) => d.severity === 'error');
+    const keys = errorKeys(errors);
+    const broken = errors.find((_, i) => count(keys, keys[i]) > Math.max(...known.map((k) => count(k, keys[i]))));
+    if (!broken) return;
+    const message = broken.graph === undefined ? 'other graphs were changed after this' : `${broken.graph} was changed after this`;
+    throw undoConflict(message, `Undoing it would break the project: ${broken.message}. `);
+  }
+
+  /** What a batch and its undo work on. `unreadable`: the graphs that are not read without errors → their file. */
+  private async loadForEdit(): Promise<{ ctx: ProjectContext; hlg: Awaited<ReturnType<ProjectStore['loadHlgTolerant']>>; unreadable: Record<string, string> }> {
+    const [graphs, nodes, assets, hlg] = await Promise.all([this.loadKind('graph'), this.loadKind('node'), this.assets.record(), this.loadHlgTolerant()]);
+    const ctx: ProjectContext = { graphs: {}, nodeTypes: {}, assets };
+    const unreadable: Record<string, string> = {};
+    for (const g of graphs.loaded) {
+      ctx.graphs[g.name] = g.value as GraphDoc;
+      if (g.diagnostics.some((d) => d.severity === 'error')) unreadable[g.name] = g.file;
+    }
+    for (const d of graphs.diagnostics) if (d.severity === 'error' && d.graph !== undefined && d.file !== undefined) unreadable[d.graph] = d.file;
+    for (const n of nodes.loaded) ctx.nodeTypes[n.name] = n.value as NodeTypeDef;
+    if (hlg.exists) ctx.main = hlg.hlg.main;
+    return { ctx, hlg, unreadable };
+  }
+
+  /** The files of a graph as they are, the one that counts first. */
+  private async graphFiles(name: string): Promise<GraphFiles> {
+    return Promise.all(existingEntityFiles(this.root, 'graph', name).map(async (abs) => ({ file: relPath(this.root, abs), text: await fsp.readFile(abs, 'utf8') })));
+  }
+
+  /** Turn the files of each graph (`[name, now, next]`) into its next ones, and write `.hlg`: all of it, or nothing. */
+  private async writeGraphFiles(graphs: readonly [string, GraphFiles, GraphFiles][], hlg?: MainFile): Promise<void> {
+    const abs = (rel: string) => safeJoin(this.root, rel);
+    const files = [...new Set(graphs.flatMap(([, now, next]) => [...now, ...next].map((f) => abs(f.file))))];
+    const hlgFile = path.join(this.root, HLG_FILE);
+    if (hlg) files.push(hlgFile);
+    await this.allOrNothing(files, async () => {
+      // deletes first, as in a save: a case-only rename
+      for (const [, now, next] of graphs) for (const { file } of now) if (!next.some((f) => f.file === file)) await this.deleteFiles('graph', [abs(file)]);
+      for (const [name, now, next] of graphs) {
+        this.writableFile('graph', name);
+        for (const { file, text } of next) if (now.find((f) => f.file === file)?.text !== text) await this.ownWrite(abs(file), text, () => atomicWrite(abs(file), text));
+      }
+      if (hlg) await this.ownWrite(hlgFile, hlg.text, () => atomicWrite(hlgFile, hlg.text));
+    });
+  }
+
+  private emitGraphs(change: GraphChange, main: boolean): void {
+    const changes: FileChange[] = change.changes.map((c) => ({ kind: 'graph', name: c.graph, event: c.event }));
+    if (main) changes.push({ kind: 'project', name: '', event: 'change' });
+    this.emit('files', changes);
+  }
+
+  /**
+   * Run `write`, which writes and deletes `files` (absolute) and no others. When it fails they get back the bytes they
+   * had, and its error is thrown; it names a file that could not be put back. Under the save lock.
+   */
+  private async allOrNothing(files: readonly string[], write: () => Promise<void>): Promise<void> {
+    const former = new Map<string, Uint8Array | null>();
+    for (const file of files) former.set(file, fs.existsSync(file) ? await fsp.readFile(file) : null);
+    const removed = new Set(this.removedSinceCommit);
+    try {
+      await write();
+    } catch (err) {
+      const lost: string[] = [];
+      const undo = async (file: string, bytes: Uint8Array | null): Promise<void> => {
+        const now = fs.existsSync(file) ? await fsp.readFile(file) : null;
+        if (bytes === null ? now === null : now !== null && Buffer.compare(now, bytes) === 0) return;
+        if (bytes !== null) return this.ownWrite(file, bytes, () => atomicWrite(file, bytes));
+        await this.ownWrite(file, null, () => retryTransient(() => fsp.rm(file)));
+        await this.pruneEmptyDirs(path.dirname(file), safeJoin(this.root, GRAPHS_DIR));
+      };
+      // new files go first: on a disk that ignores letter case one of them may be a former file
+      for (const [file, bytes] of [...former].sort(([, a], [, b]) => Number(a !== null) - Number(b !== null))) {
+        await undo(file, bytes).catch(() => lost.push(relPath(this.root, file)));
+      }
+      this.removedSinceCommit.clear();
+      for (const file of removed) this.removedSinceCommit.add(file);
+      if (lost.length) throw new StoreError(500, `${(err as Error).message}; ${lost.join(', ')} could not be put back`, 'Part of the edit is on disk. Look at it with "git status" and "git diff".');
+      throw err;
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // bulk
   // -------------------------------------------------------------------------
 
@@ -577,7 +839,8 @@ export class ProjectStore extends EventEmitter {
           changes.push({ kind: 'project', name: '', event: 'change' });
         }
       }
-      const message = saveMessage(req);
+      const unsaved = await this.uncommittedChanges(git);
+      const message = saveMessage(req, commitSummary(unsaved));
       let commit: string | null;
       try {
         const removed = [...this.removedSinceCommit];
@@ -596,10 +859,20 @@ export class ProjectStore extends EventEmitter {
           : 'Check the project with "git status" in a terminal (is it a git repository? is git configured?).';
         throw new StoreError(500, `files were saved, but the git commit failed: ${(err as Error).message}`, hint);
       }
+      this.graphChanges.saved(commit?.slice(0, SHORT_SHA) ?? null, unsaved);
       const response: SaveResponse = { commit, message, written, deleted };
       this.emit('saved', response, changes);
       return response;
     });
+  }
+
+  /** *(graphs by default)* The unsaved graph changes of which git still sees something: not what was committed in a terminal. */
+  private async uncommittedChanges(git: Git): Promise<ChangeRecord[]> {
+    const unsaved = this.graphChanges.unsaved();
+    if (!unsaved.length) return [];
+    const files = await git.uncommitted([GRAPHS_DIR]);
+    const graphs = new Set([...files].map((f) => entityNameFromRelPath(f.slice(GRAPHS_DIR.length + 1))));
+    return unsaved.filter(({ change }) => change.changes.some((c) => graphs.has(c.graph)));
   }
 
   /**
@@ -953,8 +1226,11 @@ export class ProjectStore extends EventEmitter {
     });
   }
 
-  private async deleteEntity(kind: EntityKind, name: string): Promise<string[]> {
-    const files = existingEntityFiles(this.root, kind, name);
+  private deleteEntity(kind: EntityKind, name: string): Promise<string[]> {
+    return this.deleteFiles(kind, existingEntityFiles(this.root, kind, name));
+  }
+
+  private async deleteFiles(kind: EntityKind, files: readonly string[]): Promise<string[]> {
     const deleted: string[] = [];
     for (const abs of files) {
       try {
@@ -1049,13 +1325,14 @@ export class ProjectStore extends EventEmitter {
     return { loaded, diagnostics };
   }
 
-  private async loadHlgTolerant(): Promise<{ hlg: HlgFile; exists: boolean; diagnostics: Diagnostic[] }> {
+  private async loadHlgTolerant(): Promise<{ hlg: HlgFile; text: string; exists: boolean; diagnostics: Diagnostic[] }> {
     try {
       const res = await this.readHlgFile();
-      return { hlg: res.hlg, exists: true, diagnostics: res.diagnostics };
+      return { hlg: res.hlg, text: res.text, exists: true, diagnostics: res.diagnostics };
     } catch {
       return {
         hlg: { halugraph: HALUGRAPH_VERSION, name: path.basename(this.root), description: '', main: 'main' },
+        text: '',
         exists: false,
         diagnostics: [serverDiagnostic('missing-hlg', 'error', HLG_FILE, 'The project has no .hlg file — run "halugraph init" in the project folder')],
       };

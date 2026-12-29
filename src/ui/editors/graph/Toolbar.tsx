@@ -1,10 +1,10 @@
 /**
- * Graph editor toolbar (spec §7.3): graph name + dirty dot, Undo / Redo, Fit, Add node, Tidy up,
+ * Graph editor toolbar (spec §7.3): the graph's name after the graphs that call it (Breadcrumb) + dirty dot, Undo / Redo, Fit, Add node, Tidy up,
  * Snap / MiniMap / attachment thumbnails *(M3)* / Source toggles, problem counts and "Compile this graph" (enabled when the graph
  * has an `output` node; not on a map, which is never compiled; runs through the command so unsaved-conflict prompts apply).
  */
 import type { MouseEvent, ReactNode } from 'react';
-import { Box, Button, Divider, IconButton, Tooltip, Typography } from '@mui/material';
+import { Box, Button, Divider, IconButton, Tooltip } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import AddCircleOutline from '@mui/icons-material/AddCircleOutlineOutlined';
 import CodeOutlined from '@mui/icons-material/CodeOutlined';
@@ -24,7 +24,7 @@ import { formatKeybinding } from '../../commands/registry';
 import { graphIsMap } from '../../state/mapRules';
 import { useStore } from '../../state/store';
 import { workbench } from '../../state/workbench';
-import { monoFont } from '../../theme';
+import { Breadcrumb } from './Breadcrumb';
 import { graphProblems } from './problems';
 import { useGraphPrefs } from './prefs';
 
@@ -104,9 +104,6 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
   const thumbnails = useGraphPrefs((s) => s.thumbnails);
   const errors = problems.filter((p) => p.severity === 'error').length;
   const warnings = problems.filter((p) => p.severity === 'warning').length;
-  const slash = graph.lastIndexOf('/');
-  const folder = slash >= 0 ? graph.slice(0, slash + 1) : '';
-  const base = graph.slice(slash + 1);
 
   return (
     <Box
@@ -134,14 +131,7 @@ export function GraphToolbar({ graph, sourceOpen, onToggleSource, onFit, onAddNo
       ) : (
         <AccountTreeOutlined sx={{ fontSize: 16, color: 'text.secondary', mr: 0.5, flex: 'none' }} />
       )}
-      <Typography variant="body2" noWrap sx={{ fontFamily: monoFont, fontSize: 12.5, minWidth: 0 }} title={graph}>
-        <Box component="span" sx={{ color: 'text.secondary' }}>
-          {folder}
-        </Box>
-        <Box component="span" sx={{ fontWeight: 600, color: 'text.primary' }}>
-          {base}
-        </Box>
-      </Typography>
+      <Breadcrumb graph={graph} />
       {map && (
         <Tooltip title="Ideas, questions and decisions. A map is never compiled.">
           <Box component="span" className="graph-toolbar-extra" sx={{ ml: 0.5, fontSize: 10, fontWeight: 700, letterSpacing: '.06em', color: 'text.secondary', border: 1, borderColor: 'divider', px: 0.5, borderRadius: 0.5, flex: 'none' }}>

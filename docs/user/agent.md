@@ -1,8 +1,8 @@
 # The AI agent
 
 The agent is **Claude Code**, **Codex** or **OpenCode**, running in your project folder next to halugraph —
-usually in a terminal tab that halugraph opens for it. It is your compiler: it turns graphs into apps. It is also a collaborator: it answers questions about your patch, edits
-graphs and node types when you ask, and tells you when something does not add up.
+usually in a terminal tab that halugraph opens for it. It is your compiler: it turns graphs into apps. It is also a collaborator: it draws what you
+tell it as graphs, answers questions about your patch, makes node types when you ask, and tells you when something does not add up.
 
 ## How it connects
 
@@ -76,6 +76,50 @@ down (or you tell it to stop in its terminal).
 
 Events queue up while the agent is busy — you can press Compile twice or send three messages; they
 are handled one after the other. The Agent panel shows how many are waiting.
+
+### It draws while you talk
+
+Say what you want, and the agent puts it into the graphs. You do not have to ask for a graph, and it does not ask whether it
+should draw. Then it says in a sentence or two what it drew, and you correct it.
+
+* **What the app should be or do** goes into the main graph. A part with its own name and about four nodes or more, such as "the
+  echo" or "the scoreboard", becomes a [subgraph](subgraphs.md).
+* **Ideas, decisions and open questions** go into a [map](concepts.md#maps), `maps/main`, which is never compiled. The agent makes it
+  by itself only when your conversation is [stored with the project](#what-is-stored), because a map repeats what you said in a file
+  that is committed. Otherwise it draws a map when you ask for one.
+* **Questions and small talk** change nothing. Neither does "just talking" or "leave the graphs alone".
+
+What you made wins. The agent asks before it removes, rebuilds, splits or tidies anything it did not add in this conversation, and it
+changes node types only when you ask.
+
+**To turn it off,** tell it: *"Only change graphs when I ask."* It writes that into `agents/memory.md` and follows it from then on; delete
+the line, or tell it, to turn it on again. For a single message, start with "just talking". A message you leave out of the stored
+conversation, **Ask agent to fix** and a review change graphs only when they ask for it.
+
+A project made with an older halugraph works the same way, without any change to its files.
+
+### How it changes your graphs
+
+The agent can change graphs in one go with a list of operations: add and wire nodes, move a part into a subgraph, rename a
+graph. halugraph applies the whole list or, when one of them does not fit, nothing. It wires both ends, updates the nodes that
+use a changed graph and places new nodes beside what they are wired to. Your nodes stay where they are. The editor shows all
+of the change at once, and the changed nodes glow for a moment.
+
+Each change is a card in the conversation: what it is, and which graphs it touched.
+
+* **Show** opens the graph with the changed nodes selected.
+* **Undo** takes the change back. What you did since stays. If the two do not fit together, for example because you
+  edited a node the agent added, nothing is changed and the card says so: undo the later changes first, or change it by hand.
+  When the agent made several changes for one message, the last card also has **Undo all**. An undo has a card too, and its
+  **Undo** brings the change back. A wire that the change cut in a graph that uses the changed one comes back too. The agent is
+  told what you undid with your next message, and when it changes a graph again before that.
+* **Save** commits it. Until then the card says *Not saved yet*, afterwards in which commit it is.
+
+The last 50 changes can be undone, until halugraph restarts. After that, and for YAML files the agent wrote by hand, use
+`Ctrl+Z` in the graph or [git](git-and-history.md).
+
+While an agent works, the editor follows it: it brings the changed graph to the front and moves the canvas to the changed
+nodes, but not while you work on a canvas or type somewhere else. **View → Follow the agent** turns this off.
 
 ### Background work
 
@@ -187,7 +231,7 @@ Everything between you and the agent in one place:
 * a **compile card** in the timeline for each compile, and a **task card** for other background work — see below;
 * whether the conversation is **stored with the project** — a line above the message box ([What is stored](#what-is-stored));
 * the **message box** at the bottom, with **quick prompts** — chips that fill in the box:
-  *Plan it with me* (it asks what you want, then suggests graphs and subgraphs), *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
+  *Plan it with me* (it asks what you want and draws what you decide), *Check before I compile* (a review of the main graph, without changing files), *Explain this graph*
   and *Suggest improvements* — and the **context chip**.
 
 With no agent connected, the panel shows the **Start the compiler agent** card: Claude Code, Codex, or
@@ -202,7 +246,7 @@ its card stays at the bottom of the timeline — below the messages you send mea
 queued card says *Waiting for the agent…* — or *Preparing — copying the app of …* while halugraph still
 copies the previous compile's app into it. (The panel's status list leaves out the compile's progress then:
 the card shows it. The status bar still does.) When the compile ends, the card stays where it is and folds
-up to its result:
+up to its result. **Cancel compile** on the card stops it, and **Open the app** shows the finished app:
 
 * *Built in 4 min 12 s* — with the agent's summary;
 * *Failed after 3 min* — with the summary and, while there are any,
@@ -249,6 +293,7 @@ continue.)
 
 Things you can ask:
 
+* **what you want** — "a metronome with a big start button": the agent draws it;
 * **questions** — "why is my synth silent?", "what does the envelope's gate do?"
 * **changes to a patch** — "add a reverb after the filter", "rename slider1 to cutoff", "lay out this
   graph more tidily";
@@ -274,7 +319,8 @@ on it is an ordinary compile: in the Compiles panel and on its card in the Agent
 (point at it for the reason and your message), in the status bar and, once built, in the Preview. The agent starts
 on it as soon as it has answered you (and handled anything you sent before).
 
-* The agent compiles only when you ask for it in a message you typed — never on its own, never from inside another
+* The agent compiles only when you ask for it in a message you typed (in the [simple view](editor.md#simple-view), while no graph is
+  shown, saying what to make or change in the app asks for it) — never on its own, never from inside another
   compile, and not for **Ask agent to fix** in the Problems panel or an empty **Ask the agent** box (a review):
   press `F5` afterwards. Asking for a change is not asking for a compile ("build me a delay node" asks for a node) —
   when in doubt, the agent does not compile and tells you that `F5` will.
@@ -376,10 +422,11 @@ When something is genuinely unclear ("Should the synth be polyphonic?"), the age
 marked **Agent asks** appears with its question, maybe some choices and a text field.
 
 * Answer it, and the agent continues immediately.
-* Or click **Later** (or press `Esc`): the dialog moves to the status bar as "1 question" (in the
-  [simple view](editor.md#simple-view), which has no status bar, it is under **Open questions** in the conversation). Keep
+* Or click **Later** (or press `Esc`): the dialog moves to the status bar as "1 question". Keep
   working; answer when you are ready. If the agent stopped waiting in the meantime it continued with a
   sensible assumption (it tells you which), and it picks up your answer as soon as you give it.
+* In the [simple view](editor.md#simple-view) the question is not a dialog but a card at the end of the conversation. It waits
+  there until you answer.
 
 When the agent has something you should read now — a longer answer to your message, what it changed,
 a list of assumptions, a step only you can take ("allow the webcam") — it shows a dialog marked
@@ -418,7 +465,8 @@ You can dismiss problems yourself, or clear all of the agent's problems at once.
 
 | path | owner | the agent… |
 |---|---|---|
-| `graphs/`, `nodes/` | you | edits them **only when you ask** in a message |
+| `graphs/` | you and the agent | draws what you say ([above](#it-draws-while-you-talk)); asks before it removes or rebuilds what it did not add |
+| `nodes/` | you | edits them **only when you ask** in a message |
 | `assets/` | you (halugraph adds the files you attach) | reads them; never changes, renames or deletes them |
 | `.hlg`, `AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codex/`, `.mcp.json`, `opencode.json` | you | reads them; changes them only when asked |
 | `agents/compiles/<id>/input/` | halugraph | never touches it (the compile's snapshot) |
@@ -460,8 +508,8 @@ Code does here:
   `uvx …`, `pipx …`) and another agent's run (`claude -p …`, `codex exec …`, `opencode run …`) — the same as
   Claude Code. OpenCode refuses them at once, without asking you; the agent goes on without them
   ([A command was denied](troubleshooting.md#a-command-was-denied)).
-* **Files it edits without asking:** `agents/…` (its memory, notes and compiles), `graphs/…` and
-  `nodes/…` (when you ask it to).
+* **Files it edits without asking:** `agents/…` (its memory, notes and compiles), `graphs/…`, and
+  `nodes/…` when you ask it to.
 * **Files it never edits:** a compile's snapshot `agents/compiles/<id>/input/…` and its
   `agents/compiles/<id>/compile.json`, and your attachments in `assets/…`.
 * **Files it asks before editing:** any other, such as `AGENTS.md`, `opencode.json` or `process/compile.md`.
@@ -730,7 +778,8 @@ Everything the agent does is written down in your project, in plain markdown:
 * `AGENTS.md` — the manual (startup, the loop, how to talk to you, who owns what) and an index of the files below;
 * `process/compile.md` — the compile procedure, step by step;
 * `process/review.md` — how to review a graph and which problems to report;
-* `process/node-authoring.md` — how to write node types and edit graphs on request;
+* `process/graphs.md` — what the agent draws, when it makes a subgraph, and what goes into the map;
+* `process/node-authoring.md` — how to write node types, and the YAML of a graph;
 * `process/client.md` — every command of halugraph's client, with examples;
 * `process/agent-<agent>.md` — your agent's notes (Claude Code and OpenCode load them by themselves);
 * `.claude/skills/` and `.codex/skills/` — halugraph's skills ([above](#skills-and-plugins)); change both copies.

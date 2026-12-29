@@ -16,6 +16,9 @@
  *   — from a `compile` message that brought a queued record new to this tab (`resync: false`), or from a later
  *   `state` that brought one this tab had not seen, queued or running, while it has unsaved edits (`resync: true`).
  *   Emitted once per compile, after the record is in `server.compiles`; `commands/agentCompiles.ts` shows the toasts.
+ * - *(graphs by default)* `graphReloaded`: a graph changed on disk and is shown as it is there now (`added`, `changed`: node
+ *   ids; one event per graph, after all graphs that changed together are in the store). `showNodes`: workbench.revealNodes /
+ *   followGraph opened `graph`; its editor takes the nodes with `takePendingNodes`.
  */
 import type { Position } from '../../shared';
 import type { AgentCli, CompileRecord } from '../../shared/types';
@@ -37,6 +40,8 @@ export interface UiEvents {
   openTerminal: { id?: string; agent?: AgentCli };
   /** *(agent compiles)* A compile the agent requested, new to this tab (see the module header). */
   agentCompileRequested: { record: CompileRecord; resync: boolean };
+  graphReloaded: { graph: string; added: string[]; changed: string[] };
+  showNodes: { graph: string };
 }
 
 type Handler<K extends keyof UiEvents> = (payload: UiEvents[K]) => void;

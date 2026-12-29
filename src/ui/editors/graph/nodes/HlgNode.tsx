@@ -14,7 +14,7 @@ import { openMapLink } from '../../../state/mapRules';
 import { openNodeTarget, syncSubgraph, type SubgraphStatus } from '../actions';
 import { nodeColor } from '../colors';
 import type { HlgFlowNode } from '../convert';
-import { useEditorUi, useGraphEditor } from '../editorContext';
+import { useEditorUi, useGraphEditor, useNodeMark } from '../editorContext';
 import { useConnectedHandles, useCustomPorts, useGraphNode, useIsMap, useMissingLinks, useNodeProblems, useNodeTypeDef, useSubgraphStatus, useTypeKnown } from './hooks';
 import { AttachmentBadge, NodeAttachments } from './Attachments';
 import { ActionPreview, InlineActionEditor, NodeHeader, PortRows, colorVars } from './parts';
@@ -122,7 +122,7 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
   const connected = useConnectedHandles(graph, id);
   const custom = useCustomPorts(graph, id);
   const editing = useEditorUi((s) => s.editing === id);
-  const pulse = useEditorUi((s) => s.pulse === id);
+  const mark = useNodeMark(id);
   const fileDrop = useEditorUi((s) => s.fileDrop === id);
   const { ui } = useGraphEditor();
   usePortLayoutSync(id, node);
@@ -143,7 +143,7 @@ export function NodeBody({ graph, id, selected, variant }: { graph: string; id: 
     else startEdit();
   };
 
-  const classes = ['hlg-node', `hlg-node--${variant}`, known ? '' : 'hlg-node--unknown', selected ? 'hlg-node--selected' : '', pulse ? 'hlg-pulse' : '', fileDrop ? 'hlg-file-drop' : ''].filter(Boolean).join(' ');
+  const classes = ['hlg-node', `hlg-node--${variant}`, known ? '' : 'hlg-node--unknown', selected ? 'hlg-node--selected' : '', mark, fileDrop ? 'hlg-file-drop' : ''].filter(Boolean).join(' ');
   const chip = variant === 'output' ? <span className="hlg-chip hlg-chip--app">APP</span> : variant === 'freeform' ? <span className="hlg-chip">freeform</span> : variant === 'idea' ? <span className="hlg-chip hlg-chip--app">{ideaStatus(node)}</span> : null;
 
   return (

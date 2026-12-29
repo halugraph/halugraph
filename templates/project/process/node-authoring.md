@@ -1,9 +1,9 @@
 # Authoring node types (and editing graphs) on request
 
-`nodes/` and `graphs/` belong to the user. Edit them **only when a `message` event asks you to**
-("make me a node that…", "add a delay after the filter", "fix the problems in synth"). halugraph
-watches both folders: the UI reloads changed files by itself, and the user's next save (Ctrl+S)
-commits them to git. Never commit yourself.
+`nodes/` belongs to the user: edit it **only when a `message` event asks you to** ("make me a node that…",
+"give every slider a unit"). Graphs are yours to keep up to date (`process/graphs.md`); §2 is their file
+format, for what `edit` cannot do. halugraph watches both folders: the UI reloads changed files by itself,
+and the user's next save (Ctrl+S) commits them to git. Never commit yourself.
 
 ---
 

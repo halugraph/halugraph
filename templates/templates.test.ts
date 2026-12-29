@@ -186,6 +186,7 @@ const CLIENT_COMMANDS: Record<string, string[]> = {
   log: ['--level'],
   compile: ['--progress', '--failed', '--summary', '--graph', '--reason'], // (agent compiles) `compile request [--graph G] [--reason R]`
   task: ['--compile', '--kind', '--progress', '--state'], // (discussion first) `task start|update|show`
+  edit: ['--file', '--ops'], // (graphs by default)
   info: [],
   project: [],
   graphs: [],
@@ -414,6 +415,7 @@ describe('template file tree (spec §2)', () => {
     'agents/compiles/package.json',
     'process/compile.md',
     'process/review.md',
+    'process/graphs.md',
     'process/node-authoring.md',
     // (manual split, spec §2.3) the client's commands and each agent's notes
     'process/client.md',
@@ -1150,6 +1152,7 @@ describe('graphs (spec §3.2, §4.3)', () => {
     expect(portNames(app!.inputs)).toEqual(['content', 'title', 'style', 'url', 'description']);
     const comment = main.nodes!.find((n) => n.type === 'comment');
     expect(String(comment?.action)).toMatch(/Start here/);
+    expect(String(comment?.action)).toContain('Help → Hands-on tour walks you through it'); // Help → Tutorial is the guide in the chat
     expect(main.nodes!.filter((n) => n.type === 'output')).toHaveLength(1);
   });
 
@@ -1363,7 +1366,7 @@ describe('agent documentation', () => {
   });
 
   it('no procedure changes the working directory (the shell keeps it; every command is root-relative)', () => {
-    for (const f of ['AGENTS.md', 'process/compile.md', 'process/review.md', 'process/node-authoring.md', 'process/client.md', 'process/agent-claude-code.md', 'process/agent-codex.md', 'process/agent-opencode.md']) {
+    for (const f of ['AGENTS.md', 'process/compile.md', 'process/review.md', 'process/graphs.md', 'process/node-authoring.md', 'process/client.md', 'process/agent-claude-code.md', 'process/agent-codex.md', 'process/agent-opencode.md']) {
       for (const block of read(f).matchAll(/```bash\n([\s\S]*?)```/g)) {
         for (const line of block[1].split('\n')) expect(line, `${f}: ${line}`).not.toMatch(/(^|[;&(|]\s*)cd\s/);
       }

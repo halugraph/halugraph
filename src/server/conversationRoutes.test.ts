@@ -618,3 +618,53 @@ describe('hello', () => {
     }
   });
 });
+
+describe('(graphs by default) what the agent draws follows the conversation and the project (spec §6.2)', () => {
+  const MAP = 'the map graph "maps/main"';
+  const step2 = (text: string) => text.split('\n').find((l) => l.startsWith('2. '))!;
+
+  it('a typed message names the map only while the conversation is stored; a left-out one asks for no drawing', async () => {
+    const h = await setup();
+    for (const [choice, maps] of [['on', true], ['off', false], ['unset', false]] as const) {
+      h.fake.choice = choice;
+      const ev = await message(h, 'an echo');
+      for (const e of [ev, h.bridge.inDialect(ev, 'mcp')]) {
+        expect(step2(e.instructions), choice).toContain('2. Work in graphs by default (AGENTS.md §5, process/graphs.md)');
+        expect(step2(e.instructions).includes(MAP), choice).toBe(maps);
+      }
+    }
+    h.fake.choice = 'on';
+    const left = await message(h, 'an echo', { keep: false });
+    for (const e of [left, h.bridge.inDialect(left, 'mcp')]) expect(step2(e.instructions)).toMatch(/^2\. The user left this message out of the stored conversation\..*change graphs only if it asks for that/);
+  });
+
+  it('an older project draws too: the rules are in the message, and hello says that they replace its AGENTS.md; no file changes', async () => {
+    const h = await setup();
+    const manual = path.join(h.root, 'AGENTS.md');
+    const old = '# old manual\n';
+    await fsp.writeFile(manual, old);
+    for (const transport of ['cli', 'mcp'] as const) expect((await h.ops.hello('A', transport)).instructions).toContain('What the user wants goes into the graphs by default');
+    const ev = await message(h, 'an echo');
+    for (const e of [ev, h.bridge.inDialect(ev, 'mcp')]) expect(step2(e.instructions)).toMatch(/about 4 nodes or more.*this step replaces halugraph's own sentences in its §5 and §7 that graphs change only when a message asks\.$/);
+    expect(await fsp.readFile(manual, 'utf8')).toBe(old);
+  });
+
+  it('a late answer is drawn, unless it, its question or its message is left out', async () => {
+    const h = await setup();
+    const a = cliAgent(h);
+    const answered = async (body: object = {}) => {
+      await a.askLater('Which echo?');
+      await answerOpen(h, body);
+      const ev = await a.wait();
+      expect(ev.type).toBe('answer');
+      return [ev.instructions, h.bridge.inDialect(ev, 'mcp').instructions].map((t) => t.includes('put it into the graphs as for a message'));
+    };
+    await message(h, 'an echo');
+    await a.wait();
+    expect(await answered()).toEqual([true, true]);
+    expect(await answered({ keep: false })).toEqual([false, false]);
+    await message(h, 'a secret', { keep: false });
+    await a.wait();
+    expect(await answered()).toEqual([false, false]);
+  });
+});

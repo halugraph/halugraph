@@ -92,7 +92,8 @@ type inside a graph), *port* (named input/output on a node), *wire/link* (connec
   process/
     compile.md                # THE compile procedure the agent follows
     review.md                 # how to sanity-check a graph (contradictions, nonsense)
-    node-authoring.md         # how to create/modify node types when the user asks
+    graphs.md                 # (graphs by default) what the agent draws, how it splits, the operations of `edit`
+    node-authoring.md         # how to create/modify node types when the user asks; the YAML of a graph
     client.md                 # (manual split) every client command with its flags + examples (§2.3)
     agent-claude-code.md      # (manual split) Claude Code's notes — CLAUDE.md imports it
     agent-codex.md            # (manual split) Codex's notes — AGENTS.md §12 names it
@@ -433,11 +434,12 @@ re-read line says "Re-read `AGENTS.md` (and your notes)".
   show the raw text. Loaders live in each agent's own file (`CLAUDE.md`, `opencode.json`, a rule file).
 * **Budgets**, in UTF-8 bytes, all in `templates/agentsMdBudget.ts`:
   * `AGENTS.md` < 17000. It is 15015 at the split, 15488 with background tasks (§6.6), both against 15500; *(graphs by
-    default)* raised for working in graphs and for the project's knowledge. Before the split, 19569 against a budget of
+    default)* 16338 with working in graphs, raised for that and for the project's knowledge. Before the split, 19569 against a budget of
     19700. All are under
     Codex's 32 KiB and the 24,000-byte cut of the planned Antigravity support.
   * Each `process/agent-*.md` < 1600.
   * `process/client.md` < 4600. It was 4000 until graphs by default.
+  * `process/graphs.md` < 9600. It is read on demand, before the first drawing.
   * `templates/AGENTS.md` names the same numbers (`manual.test.ts`).
   * `AGENTS.md` + `CLAUDE.md` + Claude Code's notes < 19700, and `AGENTS.md` + OpenCode's notes < 19700. So no agent
     starts a session with more manual than before the split.
@@ -769,6 +771,58 @@ Specific rules:
   is omitted when empty. Every other op keeps a node's attachments (copy / paste / duplicate by reference,
   extract moves them with the moved nodes). Property-tested with the other ops (31 op kinds).
 
+**Graph edits** *(graphs by default; `src/shared/graphEdit.ts`, `applyGraphEdit(ctx, ops)`)*. The agent changes graphs with a
+batch of operations: `POST /api/graphs/edit` (§5.4), `edit` of the client (§6.1), `edit_graphs` over MCP (§6.5). Writing the YAML
+by hand stays allowed. Every operation has `op` and `graph`:
+
+| `op` | fields | what it does |
+|---|---|---|
+| `create_graph` | `description?`, `kind?` (`map`) | a new, empty graph |
+| `set_graph` | `description` | its description |
+| `rename_graph` | `to` | `subgraph` nodes, links in maps and `.hlg` `main` follow |
+| `delete_graph` | | not the main graph |
+| `add_node` | `node` | `{id?, type, action?, label?, graph?, inputs?, outputs?, function?, approach?, deliverables?, preconditions?, status?, became?, position?}`; without `id` a free one is made from the type |
+| `set_node` | `id`, `set` | the same fields without `id`, `type` and the ports; `null` removes one; `position: null` places the node again |
+| `set_type` | `id`, `type` | wires of ports with the same name stay; a wired port the new type lacks stays as a custom port, an unwired one goes |
+| `rename_node` | `id`, `to` | wires and links in maps follow |
+| `remove_node` | `id` | the node and its wires |
+| `set_port` | `id`, `side` (`input`, `output`), `port`, `name?`, `description?` | adds a custom port, or renames / describes one that is there |
+| `remove_port` | `id`, `side`, `port` | the port and its wires |
+| `connect`, `disconnect` | `from` (`"node.output"`), `to` (`"node.input"`) | both ends of one wire; `connect` twice is one wire |
+| `order` | `to`, `from` (a list) | the wires of one input in a new order; every one must be listed once |
+| `extract` | `nodes`, `to` | moves the nodes into a new graph (`extractSubgraph`); a `subgraph` node takes their place |
+| `tidy` | | lays the whole graph out again |
+
+* *All or nothing, in order.* An operation that cannot be applied refuses the batch. The message names it, counted from 1, and
+  the hint lists what there is: `op 3 (connect): node "filter" in "main" has no output "sound"`, `Its outputs: signal.` An
+  unknown operation or field, more than 200 operations, and `disconnect` of a wire that is not there are refused as well.
+* *No new errors.* The project is validated before and after. When the number of errors of any code went up, the batch is
+  refused: `the edit would break the project`, with the new errors in the hint. Errors that were there block nothing. This
+  covers recursion, a deleted graph that is still called and two graph inputs of one name.
+* *Ports.* `add_node` starts from the ports of the type; listed ports (`{name, description?}`, never with a connection) are added
+  as custom ones, and one with the name of a port of the type describes it. On `graph-input` and `graph-output` the one listed
+  port names the node's port. The ports of `subgraph`, `idea` and `comment` nodes are not set by hand. `set_type` from or to a
+  special type other than `freeform` is refused.
+* *Callers.* After a change of a graph's inputs or outputs every `subgraph` node that calls it is synced, also in graphs the
+  batch does not name. A renamed graph port keeps the callers' wires. A port that goes and comes back within the batch, under its name
+  and side, gets the wires it had, in their order, except those the batch took away itself. The wires of a port that stays away go,
+  and `diagnostics` says so (`wires-removed`). These graphs are in `changes`.
+* *Names* follow §3.4. A graph whose file has YAML errors is never written over: `fix graphs/x.yml first`.
+* *The answer:* `changes` (`{graph, event: add | change | unlink, added, changed, removed}`, node ids; empty when nothing
+  changed) and `diagnostics`, the problems the batch brought. `diagnostics` also names what it cost, with two codes that exist only
+  here: `wires-removed` (warning; the calling node and its port, the wires in the text) and `comments-removed` (info; a file had YAML
+  comments: a graph is written from what was read of it, which is without them). `note` (absent otherwise): what the user undid
+  since, once (§6.2 *After an undo*).
+* *Not covered:* attachments, `size`, unknown keys, `nodes/*.yaml`.
+* *Afterwards.* The batch is a graph change: the user sees it as a card, with Show, Undo and Save (§5.5, §7.5).
+
+*Placing* (`src/shared/graphLayout.ts`). A new node without a `position` gets one, nodes wired to a placed node first; no other
+node moves. *Column:* 60 px right of its rightmost placed source, else 60 px left of its leftmost placed target, else the left
+edge of the graph. *Row:* the average height of its neighbours, then down to the first free spot, 36 px apart; a node without
+wires goes below everything. Without a browser the size is the node's own, else 320 × (120 + 24 per row of ports). A graph
+without any placed node is laid out as *Tidy up* does. A node put between two close neighbours therefore lands below them;
+`tidy` or *Tidy up* fixes that on request.
+
 ## 4. Standard node library (seeded into `nodes/`)
 
 Every node type below ships as a YAML file with thoughtful `function/approach/deliverables/preconditions`
@@ -874,7 +928,8 @@ The six the user named explicitly map to: DAC → `audio/dac`, Shader → `graph
 ### 4.3 Seeded graphs
 
 * `graphs/main.yml` — an `output` node (id `app`, action describing a placeholder app) + a `comment` with
-  “Start here…”. Valid, compilable.
+  “Start here: tell the AI in the chat what to make, or patch it yourself.”. Valid, compilable. `src/ui/state/seeds.ts` knows both texts
+  and those of earlier versions (§7.2 `isNewProject`).
 * `graphs/examples/hello-button.yml` — button + counter label → output (the tutorial's end state).
 * `graphs/examples/synth.yml` — keyboard → oscillator → envelope/filter → gain → dac, slider for cutoff, UI → output.
 * `graphs/examples/shader-art.yml` — clock + mouse → shader → output.
@@ -1284,6 +1339,8 @@ contract left open are given here.
 | `GET /api/all` | UI | `hlg` + every graph + node type (parsed + text + diagnostics); `.hlg` defaults when missing; *(M3)* `assets` |
 | `GET /api/graphs`, `GET /api/nodes` | any | `{graphs: EntryInfo[]}` / `{nodes: (EntryInfo & {category})[]}` (sorted by name) |
 | `GET/PUT/DELETE /api/graph?name=` | any | read → GraphResponse / write (no commit) → the fresh GraphResponse + `created`, `changed` (`PutGraphResponse`) / delete → `{deleted: files}` (404 when nothing was deleted). Writes and deletes broadcast `files` (§5.5) |
+| `POST /api/graphs/edit` | agent | *(graphs by default)* `{ops, summary?}` (`GraphEditRequest`) → `{changes, diagnostics, note?}` (`GraphEditResponse`; `note`: what the user undid, §6.2): graph operations, all or nothing (§3.5 “Graph edits”, §5.5). An operation that cannot be applied, a batch that would add an error, or an unknown field → 400 with nothing written; names differing only in case → 409. One `files` message and one log line `<summary>: main (+echo), echo (new)` (`summary` on one line, cut at 200; without it `Graphs changed`); neither when nothing changed |
+| `POST /api/graph-changes/undo` | UI | *(graphs by default)* `{ids}` (`GraphChangeUndoRequest`, ids of `ServerState.graphChanges`) → `{change}` (`GraphChangeUndoResponse`), the undo, a graph change itself (§5.5 “Graph changes”). Only for the user: 403 from the agent (the socket or its header). An id that is not listed → 404; already undone, too old to undo, `undo-conflict` or `undo-nothing` → 409; nothing is written then. One `files` message and one log line, as for an edit |
 | `GET/PUT/DELETE /api/node?name=` | any | same for node types (NodeResponse) |
 | `POST /api/save` | UI | delete listed, write graphs/nodes given, merge a (partial) `hlg` into `.hlg`, commit (§5.5) → SaveResponse; *(safe saves)* `base` = what the sender last saw on disk: changed since → 409, code `stale`, with `stale: {graphs?, nodes?, hlg?}` and nothing written (§5.5). Default message `Save: <summary>` (e.g. `Save: graphs main, synth/voice; nodes ui/slider`). Nothing changed → `commit: null`. Broadcasts `saved`. |
 | `GET /api/history?limit=` | UI | `{commits}` — git log (default 50, at most 1000) |
@@ -1421,6 +1478,31 @@ first, exited ones until deleted) and every session change schedules a broadcast
   is never reported as a change. Writes through the API (`PUT`/`DELETE` `/api/graph|node`, e.g. by the
   agent, over TCP or the socket) broadcast exactly one `files` message each themselves; a save broadcasts
   `saved` instead.
+* *(graphs by default)* **Graph edits** (`POST /api/graphs/edit`, `ProjectStore.editGraphs`) read, apply, check and write under
+  the save lock, so a save or a compile snapshot sees the whole batch or none of it. Only changed graphs are written, each
+  atomically; deletes come first, `.hlg` last (when the main graph was renamed; refused when `.hlg` has errors). When a file cannot
+  be written, those before it get their bytes back and the error is answered; a file that cannot be put back is named (500).
+  A crash between two files can leave a part of a batch; git shows it. One `files` message holds all changes.
+* *(graphs by default)* **Graph changes** (`src/server/graphChanges.ts`). Every batch that changed something is a `GraphChange`
+  `{id, at, summary, changes, messageId?, commit?, undoneBy?, undoes?, final?}` in `ServerState.graphChanges`, the newest 100,
+  oldest first; its log line has `changeId`. `messageId` is the message the agent was working on. In memory only: a restart
+  forgets them. YAML written by hand makes none.
+  * *Undo.* The server keeps the files of a change as they were before and after, for the newest 50 changes and at most 20 MB;
+    `final` marks a change that cannot be undone any more. `ProjectStore.undoGraphChanges(ids)` works under the save lock, the
+    newest change first. A graph whose file is as the change left it gets its former text back, byte for byte. Any other is
+    merged like an unsaved edit (§7.2 *Safe saves*), so what was done since stays. Wires count: a node of the change that
+    was wired, moved or edited since is not taken away. When a graph gets other ports by it, the nodes that call it follow, also in
+    graphs the change did not touch, as after an edit (§3.5 *Callers*); those graphs are in the undo's `changes`.
+  * *Refused*, for all graphs of the request and with nothing written: 409 `undo-conflict` (`main was changed after this`) when a
+    graph cannot be merged, was deleted since, has YAML errors, or has YAML comments and would have to be merged; when a caller would lose a wire that was made
+    since, or would have to be written and has YAML errors or comments; and when the
+    result has an error that the project has neither now nor had before the undone change. 409 `undo-nothing` when every file is
+    already as before.
+  * *The undo* is a change too, with `undoes`; its summary is `Undid: <summary>`, `Undid 3 changes`, or `Brought back: <summary>`
+    when it undoes an undo. The undone ones get `undoneBy`; when their undo is undone they lose it again.
+  * *Saves.* A save sets `commit` on the changes whose files it committed; `null` when git had nothing of the change left to
+    commit. Without a message of the user, the commit message names the first of the changes it has, and how many more.
+  * `ServerState.uncommitted`: `.hlg`, `graphs/` or `nodes/` on disk differ from HEAD, whoever wrote them. Absent without git.
 * Listing: files are found recursively; a path that is not a valid name → `invalid-file-name` (ignored);
   `x.yml` + `x.yaml` → `duplicate-file` (the non-preferred one ignored); a missing `.hlg` → `missing-hlg`;
   unreadable files → `read-error` (codes in Appendix A.3).
@@ -1804,6 +1886,7 @@ dropped connection exits 3. *(M4)* `HALUGRAPH_PYTHON` names the interpreter the 
 | `log TEXT [--level debug\|info\|warning\|error]` | POST /api/agent/log | during a compile: a compile update (§6.4) |
 | `compile start ID` · `compile progress ID TEXT [--progress P]` · `compile done ID [--failed] [--summary S]` · `compile list` · `compile request [--graph G] [--reason R]` | /api/compile/* | *(agent compiles)* `request` (POST /api/compile/request): only while you handle the artist's `message` that asks for a compile (§5.6); prints `{compile, instructions, replaced?}`; socket timeout 100 s; a refusal exits 2 |
 | `task start TITLE [--compile ID] [--kind worker\|workflow]` · `task update ID TEXT [--progress P] [--state running\|blocked\|done\|failed\|cancelled]` · `task show [ID]` | /api/agent/tasks | *(discussion first)* background tasks (§6.6); prints `{task, instructions?}`, `task show` without ID `{tasks}` |
+| `edit --file F` · `edit --ops JSON` | POST /api/graphs/edit | *(graphs by default)* graph operations, all or nothing (§3.5 “Graph edits”): `{ops, summary?}` or the list alone, from a UTF-8 file (`-` = stdin) or the argument; prints `{changes, diagnostics, note?}`; socket timeout 100 s; a refusal exits 2 |
 | `info` / `project` | GET /api/project | |
 | `graphs` · `nodes` | GET /api/graphs, /api/nodes | |
 | `graph NAME [--resolved] [--compile ID]` | GET /api/graph or /api/resolved | `--compile` implies `--resolved` |
@@ -1818,7 +1901,7 @@ must not be blank; `--timeout` must be finite and ≥ 0 and is capped at 3600 (t
 must be in 0..1, `--line` ≥ 1, ids / keys / names / choices / titles / reasons non-empty (an empty
 `--compile ""` is a usage error, never “all compiles” or “no compile”); command-line bytes that are not UTF-8 are sent with
 U+FFFD; `--version` prints the client version. *(agent compiles)* The version names what a project's copy can
-do: `0.2.0` adds `compile request`, *(discussion first)* `0.3.0` adds `task`; halugraph reads it from the
+do: `0.2.0` adds `compile request`, *(discussion first)* `0.3.0` adds `task`, *(graphs by default)* `0.4.0` adds `edit`; halugraph reads it from the
 project's copy (§6.2). The agent-facing reference is `templates/project/tools/doc/halugraph-client.md` (seeded
 as `tools/doc/halugraph-client.md`).
 
@@ -1884,7 +1967,7 @@ is clamped to [0, 3600]; `timeout: 0` answers `timeout` at once when nothing is 
 | type | produced by | instructions (gist) |
 |---|---|---|
 | `compile` | UI Compile; *(agent compiles)* the agent's `compile request` while it handles the artist's `message` (§5.6) | follow `process/compile.md` (which starts with `compile start`) with the given paths, report problems with `error --compile`, post a short `log` update after every step (§6.4), finish with `compile done`, then `wait` again. The text lists the snapshot's validator problems (at most 30 lines; the full list is the event's `diagnostics`), the reuse hint (`previous`) — or, with `seededFrom`, that `app/` is pre-seeded and is updated in place — and the absolute preview URL |
-| `message` | UI Agent panel; *(agent compiles)* with `origin` `problems` / `review` when halugraph generated the text (Problems › Ask agent to fix, the Inspector's review) | the user's instruction (with optional graph/node context): do it (editing graphs/nodes YAML is allowed when asked — the UI reloads); *(agent compiles)* when the artist typed it and it asks for a compile or a build, request one with `compile request` after `validate` (the `compile` event follows at a later `wait`); *(chat first)* with `view: "chat"` the steps say when a message asks for a build; reply with `notify`/`dialog`, then `wait` again |
+| `message` | UI Agent panel; *(agent compiles)* with `origin` `problems` / `review` when halugraph generated the text (Problems › Ask agent to fix, the Inspector's review) | the user's instruction (with optional graph/node context): do it; *(graphs by default)* what the user wants goes into the graphs without being asked for, node types change only when asked — the UI reloads; *(agent compiles)* when the artist typed it and it asks for a compile or a build, request one with `compile request` after `validate` (the `compile` event follows at a later `wait`); *(chat first)* with `view: "chat"` the steps say when a message asks for a build; reply with `notify`/`dialog`, then `wait` again |
 | `answer` | user answered a dialog after the agent's blocking call timed out | continue the task that needed the answer, then `wait` again; *(Agent says)* `kind: "say"` (the user read a message): continue only a task that waited for that, else just `wait` again |
 | `cancel` | UI cancel | stop working on that compile immediately (already marked cancelled; a still-queued `compile` event was withdrawn), then `wait` again |
 | `task` | *(discussion first)* a background task (§6.6) is blocked, done or failed, or the user cancelled it | the text says what to do with the result, the question or the running worker, then `wait` again |
@@ -2027,12 +2110,13 @@ reads the project's client version and whether its `AGENTS.md` names `compile re
   done, they can press Compile (F5).`
 
 *(Chat first)* **With `view: 'chat'`** the user wrote where they see the conversation, not the graph. A typed message's text
-then differs in these places, in both dialects; without the field every text is byte for byte what it was:
+then differs in these places, in both dialects:
 
 * after the quoted message, before `Do what it asks`: `The user wrote this in halugraph's simple view: they see the
   conversation and, once there is one, the app. They do not see the graph. Say what you did in plain words, without node
   ids or file names, and do not send them to panels.`
-* step 2 ends with: `Saying what to make, or what to change in the app, asks for the graph changes that needs.`
+* step 2 of a left-out message (`keep: false`) ends with: `Saying what to make, or what to change in the app, asks for the
+  graph changes that needs.` Step 2 of any other typed message is the one of *Graphs by default*, whatever the view.
 * step 3 ends with: `Before the first build ask at most three questions, one at a time, unless they want to plan with
   you; decide the rest yourself and say what you chose.`
 * step 4, a client that can request: the sentences from `Request one only if` to `they can press Compile (F5).` become
@@ -2043,7 +2127,69 @@ then differs in these places, in both dialects; without the field every text is 
 * step 4, a CLI client without `request`: `press Compile (F5)` becomes `press Compile at the top of the window`.
 
 A generated message (`origin`) keeps its text whatever `view` says. The rules for a request (§5.6: the turn, the limit,
-the disk) do not depend on `view`. halugraph's window does not send it yet.
+the disk) do not depend on `view`. The window sends it for a message written where no graph is in view and without a context
+(§7.2 `graphInView`).
+
+*(Graphs by default)* **After an undo** (§5.5) the text of the next message the agent gets, also of one that was already waiting, has one more line, before `Do what it asks`: `The user
+undid your change "Added an echo" (main, fx/echo) since their last message: do not make it again unless they ask.` Several are
+listed, the newest 5 by name. A change that was brought back meanwhile is not named, and each undo is told once, also when the
+event is delivered again. A change made for a message the user left out of the stored conversation is named by its graphs only.
+An agent that goes on editing gets the same sentence from its next `edit`, also once: as `note` of the answer, or at the start of the
+error's `hint`. The next message says it all the same, for the one who edits may be a background worker.
+
+*(Graphs by default)* **The agent draws without being asked.** Step 2 of a typed message says so. A message halugraph generated
+(`origin`), and one the user left out of the stored conversation (`keep: false`), keeps its former text byte for byte: there a graph
+changes only when the text asks for it. A manual that names `process/graphs.md` says otherwise, so in such a project step 2 of a
+left-out message is: `2. The user left this message out of the stored conversation. This replaces "work in graphs by default" (AGENTS.md
+§5): change graphs only if it asks for that, with <edit>, and do not quote it in node texts, names or the summary. Node types: edit
+nodes/<name>.yaml only when asked. Then check with <validate>.` (a CLI client without `edit`: `in graphs/<name>.yml, every wire on both
+ends` for `with <edit>`). Projects keep their own manual and client (§2.1), so step 2 has three forms (`projectManual.ts`):
+
+* **The project has the rules** (`AGENTS.md` names `process/graphs.md`, and that file is there) and the agent has `edit` (CLI:
+  `CLIENT_VERSION` ≥ 0.4.0; MCP: always): `2. Work in graphs by default (AGENTS.md §5, process/graphs.md): put what the user wants into
+  the graphs with <edit>, without being told to and without asking first. <map> Only a question or small talk, or the user wants the
+  graphs left alone → change nothing. Ask before you remove, rebuild, split or tidy anything you did not add in this conversation
+  (not for a new project's seeded comment). Node types: edit nodes/<name>.yaml only when asked, then check with <validate>.`
+* **Any other project, with `edit`:** `2. Work in graphs by default: put what the user wants into the graphs without being told to and
+  without asking first. What the app should be or do → the program graphs: the main graph, and a subgraph for each part that has a
+  name of its own and about 4 nodes or more. <map> Only a question or small talk, or the user wants the graphs left alone → change
+  nothing. If the user wrote in AGENTS.md or agents/memory.md that graphs change only when they ask, that holds; if they say so now,
+  note it in agents/memory.md. Read the graph first (<read>), then change it with <edit>: halugraph writes both ends of every wire, places new nodes and
+  checks the result; if one operation fails, nothing is written. Draw only what the user said or clearly meant, and keep their ids,
+  words and layout. Ask before you remove, rebuild, split or tidy anything you did not add in this conversation (not for a new
+  project's seeded comment). Node types: edit
+  nodes/<name>.yaml only when asked, then check with <validate>.`
+* **A CLI client without `edit`:** the second form, with these sentences from `Read the graph first` to `nothing is written.`: `Read the
+  graph first, then edit graphs/<name>.yml directly: every wire is listed on both ends, and a new subgraph is its own file plus a
+  "subgraph" node whose ports have the names of its graph-input and graph-output nodes. A map has "kind: map" as its first line; an
+  "idea" node and a "subgraph" node in it have the input "from" and the output "to". Check with <validate>.`
+
+The second and third form end, when halugraph can read `AGENTS.md` and it does not name `process/graphs.md`, with: `This project's
+AGENTS.md was written before this: this step replaces halugraph's own sentences in its §5 and §7 that graphs change only when a message
+asks.`
+
+The words, CLI / MCP:
+
+* `<read>`: `tools/cmd/halugraph-client graph <name>` / `get_graph {"name":"<name>"}`;
+* `<edit>`: `tools/cmd/halugraph-client edit --file agents/tmp/edit.json` / `edit_graphs {"summary":"<what changed>","ops":[…]}`;
+* `<validate>`: `tools/cmd/halugraph-client validate` / `validate`.
+
+`<map>` depends on the conversation (§6.7), because a map repeats what was said in a file the next save commits. While it is stored: `An idea,
+a decision or an open question → the map graph "maps/main" (create it with "kind":"map"; "idea" nodes; never compiled).` Else: `An idea
+or an open question → keep it in your reply; draw a map only when the user asks for one.` A new project gets no empty map; the agent
+makes `maps/main` when there is something to put in it.
+
+More texts follow from it:
+
+* step 5 of a typed message without `view: 'chat'` ends with: `If you changed graphs, say in a sentence or two what you drew.`
+* the hand-over line after step 2 of a typed message leaves drawing to the lead (§6.6);
+* `answer` to a question (not `kind: "say"`), unless the question or the answer is left out of the stored conversation; its second
+  line ends with: `If the answer says what the app should be or do, put it into the graphs as for a message.`
+* `hello`, only when halugraph can read `AGENTS.md` and it does not name `process/graphs.md`, after the line about the
+  conversation: `What the user wants goes into the graphs by default, also when they tell you in this terminal: draw it without being
+  told to. This replaces halugraph's own sentences in AGENTS.md §5 and §7 that graphs change only when a message asks. If the user wrote
+  there or in agents/memory.md that graphs change only when they ask, that holds.`
+* the brief of a background worker without a compile (§6.6). Only the lead draws, unless the worker's prompt names the graphs.
 
 Step 5 (the reply) gains, after a step 4 of the first kind: `If you requested a compile, say so with its id —
 halugraph has already shown the user the request.` **The answer to a request** (`compileRequestedInstructions`):
@@ -2056,8 +2202,8 @@ halugraph has already shown the user the request.` **The answer to a request** (
 * `mcp`: the same with `notify`, `show_dialog`, `set_status {"key":"agent","text":"Ready","state":"idle"}` and
   `wait_for_event`.
 
-The `compile`, `hello`, `answer`, `cancel`, `timeout` and `shutdown` texts and the MCP server `instructions` are
-byte for byte what they were (`instructions.test.ts` keeps the pinned digests).
+The `compile`, `cancel`, `timeout` and `shutdown` texts and the MCP server `instructions` are
+byte for byte what they were, `hello` and `answer` but for the sentences of *Graphs by default* (`instructions.test.ts` keeps the pinned digests).
 
 *(Discussion first)* **Background tasks** (§6.6 *Texts* has every word). The `compile` and `message` texts each gain one
 line that offers to hand the work to a background task, only for an agent that has the commands (CLI: `CLIENT_VERSION` ≥
@@ -2107,6 +2253,8 @@ re-evaluated every 10 s and on every agent request; changes broadcast (a request
 their position; `state` defaults to `busy`, `progress` clamped to 0..1); the newest 50 notifications and
 500 log entries are kept. Nothing of the bridge (queue, dialogs, statuses, log) survives a server restart;
 *(tracked prompts)* the conversation does when the user stores it, as a record outside the bridge (§6.7).
+
+*(Graphs by default)* `LogEntry.changeId` ties the server's line about a graph change to its record (§5.5).
 
 *(Compile updates)* `LogEntry.compileId` ties a log line to a compile. The bridge keeps the compile the agent
 is working on: a `wait` / `wait_for_event` that begins, and `hello`, clear it; a `wait` that hands over a
@@ -2366,6 +2514,7 @@ waiting for a stopped halugraph stays with the client's `ping --wait`, AGENTS.md
 | `compile_start {id}` · `compile_progress {id, text, progress?}` · `compile_done {id, failed?, summary?}` · `list_compiles` · `compile_request {graph?, reason?}` | `compile …` (the `compile` status and the done notification as for HTTP); *(agent compiles)* `compile_request` = `compile request`: `AgentOps.requestCompile` with this session as the consumer (§5.6) (`mcp:<n>`, forgotten when the session ends), the same refusals (`isError`, with `status`, `error`, `hint`) and answer — it does not block; the `compile` event comes from a later `wait_for_event`. *(Chat first)* Its description also allows a message whose steps say that it asks for a build (§6.2) |
 | `task_start {title, compile_id?, kind?}` · `task_update {id, text, progress?, state?}` · `task_show {id?}` | `task …` (§6.6) |
 | `project_info` · `list_graphs` · `list_nodes` | `info`, `graphs`, `nodes` |
+| `edit_graphs {ops, summary?}` | `edit` *(graphs by default, §3.5)*: the schema only checks that each operation is an object, so the answer can name the operation and its fields |
 | `get_graph {name, resolved?, compile_id?}` · `get_node {name}` · `validate {graph?}` | `graph` (`compile_id` implies resolved), `node`, `validate` |
 | `get_attachment {file, compile_id?}` | *(MCP only)* an attachment (§12) as MCP **image content** when it is a PNG / JPEG / GIF / WebP image (by its sniffed type) up to 4 MB, so the agent sees it directly; otherwise its facts and its project-relative path (`shown:false` with the reason). `file` is `assets/<hash16>-<name>` or the bare name; anything that is not an asset path is refused (400) without touching the disk. Only regular files the asset index lists are opened (a link or a folder posing as an asset → 404), without following a link, and the open handle decides: a listed file that has since been swapped for a folder, grown past 4 MB or vanished is described (`shown:false`, “the file changed while it was read”). With `compile_id`: the copy in that compile's snapshot (`agents/compiles/<id>/input/assets/`) |
 
@@ -3091,8 +3240,8 @@ wait loop. First run <taskShow(id)> and do what its "instructions" say.` (MCP: `
 `compile`, one line after the header (after `MCP_PROCESS_NOTE` over MCP):
 > `Can you start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot)? Then do not do the steps below yourself: <taskStart("Compile <graph>", id)>, do what it answers, and you are free for the artist again. Otherwise do them yourself:`
 
-`message`, one line after step 2:
-> `   Work of more than about two minutes, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): <taskStart("<what it does>")>, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`
+`message`, one line after step 2 (a generated or left-out message without `other than drawing the graphs, which you do yourself`):
+> `   Work of more than about two minutes other than drawing the graphs, which you do yourself, when you can start an agent that runs in the background (Claude Code can; Codex and OpenCode cannot): <taskStart("<what it does>")>, do what it answers (the reply of step 5 included). A compile the message asks for: request it when the task event says the work is done.`
 
 **Answer of `task start` (to the lead)**
 
@@ -3113,7 +3262,7 @@ An ended task: `Task <id> has ended (<state>). Nothing more to do: a background 
 > `A call refused because the task or the compile was cancelled: stop at once and end your turn.`
 
 without a compile:
-> `Write only the files you were given. When you are finished: <taskEnd(id, "done")> (or "failed", with the reason), then end your turn.`
+> `Write only the files you were given. Do not change graphs unless your prompt names them. When you are finished: <taskEnd(id, "done")> (or "failed", with the reason), then end your turn.`
 
 with a compile: `If <paths.plan> or <paths.app>/ already hold an earlier worker's work on this compile, go on from it.`, then
 `compileInstructions(fields, { ...textCtx, dialect, worker: id })`. When the server no longer has the fields (after a
@@ -3466,6 +3615,9 @@ show while any status is `busy` or a compile is queued/running. They never block
   default); in such a layout a re-opened Preview goes under the Inspector, never into a column left of the editors.
 * The layout is saved debounced and flushed on `pagehide` / unmount; an invalid or unknown saved layout
   falls back to the default. Reset layout keeps the open editors.
+* *(graphs by default)* The dot on **Save** (`save-dot`): filled, *unsaved changes*, while the window has edits that are not on
+  disk; a ring, *changes not committed yet*, while only the disk is ahead of git (`ServerState.uncommitted`). The simple view has
+  **Save** in both cases. The page's title and the question on leaving know only unsaved edits.
 * Editor tabs: opening an open editor focuses it; a dirty dot (orange when the file changed on disk) turns
   into a close button on hover; middle-click closes; tabs follow renames and close for docs deleted while
   the UI runs. Panel (tool-window) tabs have no close button — they close via middle-click or the tab
@@ -3494,7 +3646,8 @@ show while any status is `busy` or a compile is queued/running. They never block
   `halugraph.inspector.sections`, `halugraph.problems.filters.v1`, `halugraph.preview.device`,
   `halugraph.preview.enabled` (`'0'` = the Preview is off, §7.5), `halugraph.agent.draft`,
   *(tracked prompts)* `halugraph.agent.draft.keep` (`'0'` = the next message is left out, §6.7) and
-  `halugraph.push.conversation` (the confirmed destination, §13.8), `halugraph.graph.minimap`, `halugraph.graph.snap`; *(M4)*
+  `halugraph.push.conversation` (the confirmed destination, §13.8), `halugraph.graph.minimap`, `halugraph.graph.snap`,
+  *(graphs by default)* `halugraph.graph.follow` (`'0'` = View → Follow the agent is off, §7.3); *(M4)*
   `halugraph.terminalShell.v1`; *(M5)* `halugraph.launcher.v1` (the launcher's choice per project root), *(halugraph AI)*
   `halugraph.launcher.ai.v1` (OpenCode's model sub-choice per project root, §13.17), *(chat first)*
   `halugraph.view.v1` (the view per project root, §7.2) and
@@ -3508,8 +3661,8 @@ show while any status is `busy` or a compile is queued/running. They never block
 *(Chat first)* **Three arrangements of the one dock** (`src/ui/state/view.ts`, `src/ui/layout/arrange.ts`,
 `src/ui/layout/SimpleBar.tsx`). Opening editors, showing panels, revealing nodes, terminals and docs work in all of them.
 
-* **`full`** is everything else this section describes, and where every project opens unless this browser remembers the
-  simple view for it. Only `full` reads and writes `halugraph.layout.v1`, so going back to it brings the user's own
+* **`full`** is everything else this section describes. A project opens where this browser had it last; without that a new
+  project opens in the simple view and any other in the full editor (§7.2 `startView`). Only `full` reads and writes `halugraph.layout.v1`, so going back to it brings the user's own
   layout back; an editor opened in the simple view is opened there too.
 * **`simple`** (**View → Simple view**, `view.simple`, a checkable item without a key, also in the palette) holds the
   conversation, without a tab strip, and the parts shown beside it. Alone it is a column of at most 720 px in the middle.
@@ -3532,7 +3685,7 @@ show while any status is `busy` or a compile is queued/running. They never block
   * Other panels and editors go where `zonePosition` puts them and are gone after a reload. An emptied main area stays only
     while the graph is shown. Reset layout rebuilds the simple layout.
   * Crossing 640 px builds the dock again: terminals keep their tabs and the keyboard, the app in the Preview loads again.
-  * The tour runs in the full editor: starting or resuming it goes there without remembering it, and its end goes back.
+  * The hands-on tour (§7.8) runs in the full editor: starting or resuming it goes there without remembering it, and its end goes back.
     Choosing the simple view during the tour ends the tour.
 * **`phone`**: one group without tab strips; the Inspector and the Library are asked for as sheets. Built and tested, but
   the window never enters it: `form` stays `desk` until the phone has its bottom bar. A phone can use the simple view.
@@ -3709,10 +3862,13 @@ interface Store {
 
 Plus `src/ui/state/workbench.ts` exporting `workbench` with `openGraph(name)`, `openNodeType(name)`,
 `openDocs(page?)`, `showPanel(id)`, `revealNode(graph, nodeId)` (opens graph, selects + centers node),
+*(graphs by default)* `revealNodes(graph, ids)` (the same for several), `followGraph(name)` (opens it without taking the keyboard),
 `resetLayout()`; and `src/ui/state/ui.ts` for local UI dialogs: `showDialog({title, markdown, actions,
 input}) → Promise<{action, text?}>`, `notify(message, level)`.
 
-External file changes (`files` WS message): docs that are not dirty are reloaded silently. *(Safe saves)* A change is
+External file changes (`files` WS message): docs that are not dirty are reloaded silently. *(graphs by default)* All files of one
+message are read first and then applied together, so a node never shows a call to a graph the page has not read yet.
+Then `graphReloaded {graph, added, changed}` (node ids) goes out for each graph whose nodes changed; never after an own save. *(Safe saves)* A change is
 merged into a dirty graph when both fit together; otherwise the doc gets `conflict: true` and a warning toast (“graph X
 changed on disk — Reload / Keep mine”); see *Safe saves* below.
 A clean doc whose file was **deleted** stays for `UNLINK_GRACE_MS` (1.5 s, `store.ts`), then the store
@@ -3810,7 +3966,8 @@ runs **Save and compile again** (`recompileAfterAgent(id, graph)`).
   stacks (`editors/nodetype/history.ts`, same 500 ms coalescing).
 * Events: `openDocs {panelId, page}` re-targets an open Docs tab. `requestAddNode` falls back to adding
   the node itself when no graph editor takes the request within 1.5 s (the Library's `addNodeToGraph`).
-* `useUi` gains `unhideDialog(id)` / `unhideDialogs()` and `toastAvoid` / `setToastAvoid(rects)` (§7.6).
+* `useUi` gains `unhideDialog(id)` / `unhideDialogs()` and `toastAvoid` / `setToastAvoid(rects)` (§7.6); *(chat first)*
+  `chatOnScreen` and `dialogDrafts` / `setDialogDraft(id, draft | null)` (§7.6).
 * Drag-and-drop types are defined once in `state/dnd.ts`: `application/x-halugraph-node-type` (a node
   type name), `application/x-halugraph-graph` (a graph name) and
   `application/x-halugraph-explorer-<graph|node>` (moves inside the Explorer).
@@ -3838,17 +3995,24 @@ runs **Save and compile again** (`recompileAfterAgent(id, graph)`).
   dialog, menu or picker, or in a text field elsewhere.
 
 *(Chat first)* **The view state**, `state/view.ts` (`useView`): `form`, `view` (null until decided), `chosen` (the parts turned
-on, the newest last), `shown` (those on screen), `setView`, `setPart`. `startView` decides once per page; it does not pass
-`isNewProject` on yet, so a project without a remembered view opens in the full editor. A choice is remembered when it is made.
+on, the newest last), `shown` (those on screen), `setView`, `setPart`. `startView` decides once per page. A choice is remembered when it is made, and so is the simple view
+of a new project at once: a project with nothing in it yet, which must not turn into the full editor by the next reload because the agent drew.
+A project that `isNewProject` calls new, but that this browser already had open in the full editor (a saved layout: in the cloud the
+one of this project; locally, where layouts are kept per address, only for a project whose conversation choice is `unset`, §6.7),
+opens in the full editor as before.
 
 * `arrangementOf`: `phone` on a phone, else `simple` or `full`. `chatOnly`: any but `full`. `graphInView`: `full`, or
   `simple` with the part `graph` shown.
 * `isPhone(window)`: narrower than 768 px, or a coarse pointer and a screen whose shorter side is at most 480 px. Never
   the window's height, which an on-screen keyboard changes. Without `matchMedia`: no.
-* `availableParts`: `graph` when a graph outside `examples/` has a node that is neither a `comment` nor an `output`, or
-  when a compile exists; `preview` when a compile has succeeded. The main graph counts wherever it is.
+* `availableParts`: `graph` when a graph outside `examples/` has a node that is neither a `comment` nor an `output`, when
+  the main graph has an App text or a comment that is not empty and not one halugraph seeds (`seeds.ts`), or when a compile exists; `preview` when a compile has succeeded. The main graph counts wherever it is.
 * `isNewProject`: no compile, no graph outside `examples/` except the main one, and `graph` not available. False while the
   project is not loaded and when the main graph has YAML errors.
+* `compileOffered` (the simple view's **Compile**): the main graph has an App node, and such a node, an App text of the user or a
+  compile exists.
+* `visitSimple` / `endVisit`: the guide (§7.8) shows the simple view without choosing it. What is remembered meanwhile is the view
+  before; `setView` ends the visit.
 * `graphToOpen`: the active graph while it exists, else the main graph, else another graph outside `examples/`, with such a
   node; else the main graph.
 * `partsOnScreen`: the chosen parts, `preview` only while available, and only the newest in a window below 1100 px. A chosen
@@ -3913,6 +4077,20 @@ CodeMirror, applied on blur/Ctrl+Enter with parse diagnostics), “Compile this 
 contains an `output` node). *(M2)* Also Tidy up, Snap to grid, MiniMap (both remembered per browser), a
 ★ on the main graph and the graph's problem counts. *(M3)* Also **Show attachment thumbnails**
 (remembered per browser, default on; palette `graph.toggleThumbnails`).
+
+*(Graphs by default)* **Graphs that call each other.**
+
+* *The path* (`graph-path`, in the toolbar in place of the name): `main › echo`, each graph by the last part of its name, with the
+  full name as tooltip. It is the way the user came in, on this page, else the shortest one from the main graph (for a map: from
+  `maps/main`); a graph nothing calls shows its name. A press on a graph of the path opens it with the calling node selected.
+  **used in N places** (short `×N` in a narrow toolbar), when more than one node of other graphs calls the graph, lists them.
+* *Keys on the canvas:* Ctrl+Down (`graph.openSubgraph`) opens the graph of the one selected `subgraph` node; Ctrl+Up (`graph.up`)
+  opens the calling graph with the calling node selected and in view.
+* *Changed on disk* (`graphReloaded`): the changed nodes have a glowing border for 2 s, without movement under reduced motion.
+* *Follow the agent* (View menu, `view.followAgent`, on by default, per browser): when none of the changed nodes is visible the
+  canvas pans to them at the same zoom, and in the full editor the first changed graph comes to the front when the front tab is
+  another graph or Welcome. It applies to every change on disk while an agent is connected. The view stays where it is for 5 s
+  after a touch of a canvas and while the user types anywhere but to the agent or in a terminal; the keyboard focus never moves.
 
 **Custom ports** *(M2)*. Artists can invent inputs and outputs on any node instance, beyond the ports its
 node type defines.
@@ -4176,8 +4354,8 @@ per-node upload rows with cancel.
   *(tracked prompts)* a stored conversation comes back after a restart, below);
   a server log line repeating a notification within 5 s is dropped; it follows new entries unless scrolled
   up (“N new”). Composer: Enter sends, Shift+Enter newline, draft kept, optional graph / selection context
-  chip, quick prompts *(Discussion first)* **Plan it with me** (questions first, then a proposal of graphs and
-  subgraphs, no file changes), **Check before I compile** (a review of the main graph without file changes — never a
+  chip, quick prompts *(Discussion first)* **Plan it with me** (one question at a time; the agent draws what
+  you decide as graphs and subgraphs), **Check before I compile** (a review of the main graph without file changes — never a
   compile), **Explain this graph**, **Suggest improvements**.
   *(M5)* While no agent is connected (and during a launch, and on *How to connect*) the info column shows
   the **agent launcher** instead of the bare connect card (§11.6: Claude Code / Codex / *(OpenCode)* OpenCode
@@ -4225,7 +4403,7 @@ per-node upload rows with cancel.
   * **A task with a compile:** no second card. The expanded compile card shows the chip `Background`; while blocked, `Needs an answer`
     (warning colour) stands in the header instead of the state chip, collapsed too, with the question uncut to 12 lines; test id `compile-task`, tooltip `<title> · worker` / `· workflow`. The updates arrive by
     `compileId` as today. The progress text is left out when it equals the newest update shown (the bar stays). Cancel
-    stays where it is: the Compiles panel, `Run → Cancel compile`.
+    is the compile's: on its card, in the Compiles panel, `Run → Cancel compile`.
   * **Other tasks:** `TaskCard`, made from `server.tasks`: `data-testid="timeline-task"`, `data-task-id`, `data-state`,
     `role="group"`, `aria-label="<title>, <state label>"`, `aria-live="off"`. State labels: `Running`, `Needs an answer`,
     `Done`, `Failed`, `Cancelled`.
@@ -4288,6 +4466,52 @@ per-node upload rows with cancel.
     | all, `deleted: 0` | “There were no stored messages in the project's files. No commit in this copy holds any.” | “There were no stored messages in the project's files. Earlier commits or other branches may still contain some. If one was a password or key, change it.” |
 
     The item goes after each of these. Any other error (409, 5xx) is shown with its hint, and the item stays.
+
+  *(Graphs by default)* **Change cards** (`timeline-change`, a group named by the summary) stand in the timeline in place of the log
+  line with the same `changeId`, in every view:
+  * the summary and the time, and per graph what happened: `main +2 −1 · 1 changed`, `fx/echo new, 5 nodes`, `deleted`. A press on
+    a graph shows it.
+  * **Show** opens the first changed graph with the added and changed nodes selected and in view.
+  * **Undo** (§5.5). The newest of several changes for one message also has **Undo all N**, and so has an older one whose undo was
+    refused. Edits that are not saved are merged with the undo in the window, like any change on disk. A refusal is said on the
+    card: *Not undone: main was changed after this*. The card of an undo has **Undo** as well: it brings the change back.
+  * the state (`change-state`): *Not saved yet* with **Save**, *Saved in a1b2c3d*, or *Undone*. A `final` change has no **Undo**.
+  * In the plain chat it names no graph and no number, and a refusal says *Not undone: something was changed after this*.
+
+  *(Chat first)* **The plain chat** (`ChatLayout`, `data-testid="chat"`): this panel while the window is not in the full
+  editor. The full editor keeps the panel described above.
+  * **Empty** (`data-empty`): the heading *What do you want to make?*, the message box and one line below it, in the middle
+    of the panel; in a panel narrower than 600 px the box stays at the bottom. With the first item the conversation fills
+    the panel and the box is at the bottom. The box says *What do you want to make?* until the user has written, then
+    *Write a message*. The quick prompts and the context of a message exist only while the graph is shown.
+  * **Order:** items by time, open task cards, live compile cards, messages being sent, open questions, the agent launcher.
+  * **Left out:** log lines of the server with level `info` or `debug`, unless they have a `changeId` (a change to the graphs
+    is never hidden). Warnings and errors always show. A status with state `error` stands above the box, in the list
+    *Errors*.
+  * **The line below the box** (`agent-line`, `data-state`): `lost` *Not connected to halugraph* · `launching` *Starting
+    <agent>…* · `failed` · `quiet` · `none` *No AI connected yet*, with **Choose one** · `waiting` *<agent> is ready*, or the
+    sentence about background tasks · `working` *<agent> is working: <newest busy status>*. Then *N requests waiting*, and a
+    menu with **Open its terminal** and **How to connect**. `quiet`: an agent with a running terminal that neither waits for
+    events nor sent anything for 60 s, also once it counts as not connected, and has no question open here: *<agent> has been
+    quiet for a while. It may be asking something in its terminal.*, with **Open its terminal**. The same state for an agent
+    that runs in no terminal of halugraph, once it counts as not connected and 60 s passed: *Nothing heard from <agent> for a
+    while. If it still runs in your own terminal, look there; otherwise start it again.*, with **Start it again** (the launcher).
+    `launching` also without a launch of this page, for a running terminal whose agent has not been heard since it was opened:
+    *<agent> is starting. It may be asking something in its terminal.*, with **Open its terminal**.
+  * **Starting an agent:** **Choose one** puts the launcher (§11.6) at the end of the conversation, with **Hide**. It also
+    comes by itself after a message sent, or a compile requested, while no agent is connected and none runs in a terminal, and
+    goes when one connects. **How to connect** (toasts, the Inspector; `launcher/connect.ts` `showConnect`) shows the Agent panel,
+    and in the plain chat opens the launcher with the keyboard in it.
+  * **A compile without an agent** makes one toast here: *Waiting for an AI*, *The build starts once an AI is connected.* The
+    server's warning *No agent connected*, which has the shell command, is only in the bell.
+  * **A message halugraph lost** (`lost-message`). Requests live in memory. When the stored conversation (§6.7) ends with a message
+    the user typed that is not in the log of this run, and since the start no AI was here, no message was sent and no later
+    compile exists: *halugraph was restarted. No AI has answered your last message.*, with **Send again**. A text that was cut goes into
+    the message box instead. The full editor shows it too; while the guide is at `chat-say`, its card says it.
+  * **Questions** are cards in the conversation (§7.6).
+
+  **Compile cards** have **Cancel compile** while queued or running (at once, like Run › Cancel compile) and **Open the app**
+  once succeeded, collapsed too, in every view.
 * **Preview**: build selector (**Latest build** = the build `/preview/latest/` serves: the succeeded compile
   that FINISHED last; or a specific succeeded compile), device menu (Responsive / Phone 390×844 / Tablet
   820×1180 / Desktop 1440×900, a scaled frame; switching keeps the running app), reload, open in new tab,
@@ -4343,7 +4567,7 @@ per-node upload rows with cancel.
   server's HEAD moves to a commit it does not list, and on Refresh. *(M7)* The commit of the last push
   (`GitRemoteInfo.lastPush.to`) carries a **PUSHED** mark (test id `history-pushed`) naming where and when.
 * **Welcome**: project name and description editable inline (saved into `.hlg` by the next save), quick
-  actions (Open main graph, New app graph, Start tutorial, Documentation, Keyboard shortcuts), a
+  actions (Open main graph, New app graph, Start tutorial (the guide in the chat, §7.8), Documentation, Keyboard shortcuts), a
   three-step “How halugraph works”, an examples gallery with SVG thumbnails, the agent status or connect
   card (*(M5)* the agent launcher; a connected agent's box has **Open its terminal**; *(M6)* and the
   **Connected via …** line of the Agent panel) and the five most recent compiles.
@@ -4389,8 +4613,20 @@ per-node upload rows with cancel.
   store my answer** (off), unless the question was left out (`stored: false`). Helper: “The agent still reads it. Its
   question stays stored.”; without the second sentence for a question asked before storing was on. It sends
   `keep: false` (§6.7).
+* *(Chat first)* **In the plain chat** (§7.5) an open agent dialog, postponed or not, is a card at the end of the conversation
+  (`dialog-card`, `data-dialog-id`, `data-kind`), oldest first, and never also a dialog. It takes no focus and has no *Later*.
+  Enter in its field (Ctrl+Enter in one of several lines) answers with the last action; an error stays in the card. A title
+  the client made up (*Question from the agent*) is left out. The dialogs of the server and of the page itself stay dialogs.
+  While the chat is not on screen the question is a dialog, after 500 ms.
+  * A typed answer is kept when the view changes (`useUi.dialogDrafts`, by dialog id). When the question closes before it was
+    sent, the text goes into the message box if that is empty; otherwise its item says *Not sent: …*.
+  * A closed dialog's text shows in full up to six lines, then **Show all**.
 * Local dialogs (`showDialog`) reuse the same component.
 * Notifications → toasts (bottom-right, stacked, auto-hide 6 s except errors) + bell menu with history.
+* *(Chat first)* While the plain chat is on screen (`useUi.chatOnScreen`) and the page is visible, the agent's notifications and
+  the info toast of a compile it requested (`NotifyOptions.inChat`) make no toast: the conversation shows them and reads them
+  out. The bell's history has them, without counting them as unread. The warning about unsaved changes, and every toast of the
+  server or the editor, still shows. The message box of the plain chat is a control that toasts keep clear of.
 
 *(M1)* As implemented: server dialogs are shown oldest first, local `showDialog` prompts before them.
 **Esc on a server dialog means “Later”** (postpone), never an answer. At most 5 toasts are visible (*(agent
@@ -4398,7 +4634,7 @@ compiles)* a sixth above five lasting warnings, see the end of this section); ho
 keyboard focus inside a toast, until it leaves, also when the focused action is removed) pauses auto-hide; errors
 are announced as `role="alert"`, everything else as `role="status"`. A failing command shows an error toast with
 the server's `hint` on a second line. Save shows a success toast with the short commit id; Compile without a
-connected agent warns with a “How to connect” action. The toast stack keeps clear of what must stay usable: the
+connected agent warns with a “How to connect” action (in the plain chat with its own text, §7.5). The toast stack keeps clear of what must stay usable: the
 tutorial card and spotlight first, then controls marked `data-toast-avoid` (the Compiles panel's row actions,
 re-measured while toasts are up); it moves to the first free corner (bottom-right, bottom-left, top-right, top-left).
 
@@ -4517,7 +4753,7 @@ Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Sh
   Open main graph · Save (Ctrl+S) · Save with message… (Ctrl+Shift+S). **Edit** Undo · Redo · Command
   palette… **View** one entry per panel (Problems Ctrl+Shift+M, Agent Ctrl+Shift+Y, Terminal Ctrl+` *(M5)*) · *(chat first)* Simple view (checkable, `view.simple`; §7.1) · Reset layout ·
   Auto-collapse bottom panel (checkable; §7.1, a follow-up after M7) · Toggle theme. **Run** Compile (F5 / Ctrl+Enter) · Compile active graph · Cancel compile · Open preview in new
-  tab · Message the agent… · Clear agent problems. **Help** Tutorial · Documentation · Keyboard shortcuts
+  tab · Message the agent… · Clear agent problems. **Help** Tutorial (`help.tutorial`) · *(chat first)* Hands-on tour (`help.tour`; §7.8) · Documentation · Keyboard shortcuts
   (Ctrl+/) · About halugraph.
 * **F5 / Ctrl+Enter (`run.compile`) always compile the MAIN graph** (flush pending edits, ask Overwrite /
   Cancel for docs in conflict, save, compile, warn with “How to connect” when no agent is connected).
@@ -4553,6 +4789,8 @@ Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Sh
   (`cloud.restartWorkspace`), visible only in the cloud; `cloud.downloadZip` has no default key and is refused
   after the session ended (§13.6 item 3). `Command.visible` (new) hides a command of the other
   mode from menus, the palette and its keys.
+* *(graphs by default)* **View → Follow the agent** (`view.followAgent`, a check item), and in the palette *Open
+  subgraph* and *Up to the calling graph* while a graph is open (§7.3).
 * **Keyboard shortcuts** (Ctrl+/ or Help): a searchable dialog of every registry command with keys
   (canvas-scoped ones merged with the static canvas keys) plus groups for the mouse gestures, lists,
   dialogs and chat; keys render as `<kbd>` (⌘ on macOS); multi-word search by title, group or key
@@ -4560,10 +4798,13 @@ Ctrl+Shift+Y agent panel *(M5; was Ctrl+`)* · Ctrl+` toggle terminal · Ctrl+Sh
 
 ### 7.8 Tutorial (interactive, dismissible)
 
-`src/ui/tutorial/index.tsx` exports `startTutorial()`, `stopTutorial()`, `TutorialOverlay` (a `.tsx`
-module because it exports a component). Auto-offers
-itself on first visit (localStorage `halugraph.tutorial.v1` = `done|dismissed|<step>`); Help → Tutorial
-restarts. Spotlight + popover anchored to `data-tour` targets; Back / Next / Skip; Esc dismisses.
+*(Chat first)* The tutorial has two chapters on one engine and one progress key: **the guide in the chat** (`chat`, Help →
+Tutorial, below) and **the hands-on tour** (`tour`, Help → Hands-on tour), which the rest of this section describes.
+
+`src/ui/tutorial/index.tsx` exports `startChatTutorial()`, `startTutorial()` (the tour), `stopTutorial()`, `TutorialOverlay` (a `.tsx`
+module because it exports a component). Offers
+itself on first visit (localStorage `halugraph.tutorial.v1` = `done|dismissed|<step>`); Help → Hands-on tour
+restarts the tour. Spotlight + popover anchored to `data-tour` targets; Back / Next / Skip; Esc dismisses.
 Steps advance on predicates over the store:
 1. Welcome (what halugraph is). 2. Explorer. 3. Library → add a `ui/button` to the open graph (advances
 when present). 4. Add a `ui/label`. 5. Wire button `clicked` → label `text`. 6. Select the label and write
@@ -4596,18 +4837,48 @@ shortcuts).
   spot is still good. A missing target opens the right panel and offers “Show me”. The add steps ring the
   type's Library row (scrolled into view once); the canvas steps fit the view when a scratch node is cut
   off. Starting moves focus into the card. `prefers-reduced-motion` turns off transitions.
-* **Invitation**: a first visit shows a small non-modal card at the bottom centre (“New to halugraph? Take the
-  3-minute tour” — **Start the tour** / **Not now**).
+* **Invitation**: a first visit shows a small non-modal card at the bottom centre, only in the full editor (“New to halugraph? Start by telling the AI what to make, then see
+  how it works.” — **Show me**, which starts the guide in the chat / **Not now**).
 * **Progress** in `halugraph.tutorial.v1` (`done`, `dismissed` or the current step id): a reload resumes,
   rewinding to the first graph step whose result is gone (the unsaved scratch graph is lost with the page).
 * **Esc** / ✕ / “No thanks” dismiss without asking (Esc = the hidden command `help.stopTutorial`, §7.7);
-  Help → Tutorial restarts from step 1.
+  Help → Hands-on tour restarts from step 1.
 * *(M4)* The **agent** step shows the connect commands for the server's shell (§7.5); for a Windows server
   it names the chosen shell and offers quiet links to switch to the other two. *(M5)* With terminals
   available the step points at the Agent panel's launcher instead, explains the one-time trust question,
   and its **Do it for me** starts the remembered agent in a terminal tab (`quickStartAgent({explain:
   true})`; when it cannot, a notification says why); without terminals it keeps the manual commands. The scratch graph names
   (`tutorial`, `tutorial-2` …) are always portable (§3.2).
+
+*(Chat first)* **The guide in the chat** (`chatSteps.ts`, `src/ui/panels/agent/GuideCard.tsx`): one card (`data-testid="guide-card"`,
+`data-step`, a region named *Guide*) as the last item of the conversation, in every view.
+
+* **It is honest.** The card says *GUIDE · fixed text by halugraph, not the AI*, and does not look like a message of the agent. It sends
+  nothing, stores nothing in the conversation or the log, makes no graph and starts no agent by itself. Its suggestions (chips) only
+  write into the message box, after what stands there; the user sends them.
+* **When.** By itself for a new project in the simple view while `halugraph.tutorial.v1` is empty; **Help → Tutorial**, **Start
+  tutorial** (Welcome) and the invitation start it anywhere, in the simple view. From the full editor that is a visit
+  (`visitSimple`, §7.2): when the guide ends, is skipped or left with Esc, the full editor is back, and it stays the remembered
+  view, unless the user presses **Stay in the simple view**, chooses a view
+  meanwhile, or presses **Done** in a window of phone size. A returning user (`done`, `dismissed`) gets the chat
+  without it.
+* **Steps** (ids): `chat-say` (three ideas; on: a message of the user) · `chat-connect` (the agent launcher in the card, the only one on
+  the page; on: connected) · `chat-talk` (on: a successful compile) · `chat-result` (the Preview; **Show me how it works**, **That is
+  enough for now**) · then numbered 1 to 5: `chat-graph` (shows the graph) · `chat-nodes` (on: an action edited, not while the user
+  writes) · `chat-compile` (on: a compile requested) · `chat-preview` · `chat-panels` (**Open the full editor**, **Stay in the simple
+  view**). A step of the first three that is already met is skipped, also by Back.
+* **What the first cards say depends on the agent.** Its terminal runs and it has not said hello: *<agent> is starting*, with the
+  launcher behind **Choose another AI**. Started by hand and not heard any more: *Nothing heard from <agent> for a while*, never that
+  it is gone, with the launcher behind **Start it again**. The card names the line below the box only while an agent's terminal
+  runs. After a failed build, a message newer than its end is with the AI again. `chat-compile` with no agent connected and none in a
+  terminal: *No AI is connected, so a build would wait. Choose one first.*, with the launcher; a compile request does not go on
+  then.
+* **Open the full editor** ends the guide and offers the hands-on tour in a notification (**Start the tour**). In a window of phone size
+  the last card has only **Done**.
+* **Progress and keyboard.** A reload goes on at the step, as far as the project supports it: with nothing said and nothing built
+  it is `chat-say`, and `chat-talk` returns when no build is there. The progress is the user's, not the project's, so the guide goes on by itself only
+  in a project that is in the simple view or whose view this browser remembers. The card takes the keyboard only when the user started
+  it or pressed one of its buttons. It never takes it from the message box. **Skip the guide** and Esc dismiss it.
 
 ## 8. Compile process (agent side, `process/compile.md`)
 
@@ -4941,7 +5212,8 @@ change to these tables needs the matching code / template change **in the same c
   `npx playwright test --output <dir>` or `PW_OUTPUT_DIR=<dir>` (`playwright.config.ts` `outputDir`) —
   otherwise runs delete each other's `test-results/`. The `hlg` fixture dismisses the first-visit tutorial
   invitation on the UI origin (only when nothing is stored yet); a spec about it opts out with
-  `test.use({ tutorialInvitation: true })`. `e2e/harness.spec.ts` tests the harness itself. *(M4)* Browsers
+  `test.use({ tutorialInvitation: true })`. *(Chat first)* It also remembers the full editor for the test's project; a spec about the
+  start in the chat declares `test.use({ startView: null })`. `e2e/harness.spec.ts` tests the harness itself. *(M4)* Browsers
   play media into Chromium's fake sound output (`--disable-audio-output`, `BROWSER_ARGS` in
   `e2e/project.ts`, spread into every spec's own `launchOptions`), never the machine's: a sound server that
   does not answer (WSLg's PulseAudio under load) delayed `playing` by Chromium's 5 s connect timeout per
@@ -5238,6 +5510,12 @@ launcher UI in `src/ui/launcher/`; fake agent CLIs for tests in `e2e/fake-agents
   somebody shows it (`showTerminal(id)`, a new terminal, `` Ctrl+` ``: the detached one used last before a new one) — in the
   simple view below the conversation, 40 % of its height. The full editor gives every session its tab again. The simple view
   built again (Reset layout, the window's width) keeps the tabs it has.
+  **An agent started outside the full editor** (`src/ui/terminal/launchTerminal.ts`): the terminal of Claude Code or Codex shows,
+  because they may ask something first, with the note *Answer <agent>'s questions here. It closes by itself once <agent> is
+  connected.* It is detached once the agent is connected and nobody has typed in it for 5 s; the keyboard then goes to the
+  message box. After a launch that ended it stays. When the page is loaded again in the simple view while
+  such an agent has not said hello, its terminal shows again in the same way, without taking the keyboard. OpenCode gets no tab,
+  unless its first prompt has to be typed there.
 * **Placeholder.** When no session can be shown — terminals unavailable, or the creation failed — Ctrl+` /
   View → Terminal show the bare `terminal` tab: *The terminal is not available*, the server's reason
   (`ProjectInfo.terminal.reason`) and the manual connect card, or a *New terminal* button.
@@ -9942,7 +10220,7 @@ Cloudflare settings, *(plugins)* Claude Code's plugins in a new workspace (`/plu
 **Errors** shows no plugin error; another official plugin's install stops with "Source path does not exist").
 
 **e2e details.** The cloud fixtures dismiss the first-visit tutorial invitation per user on project pages
-(opt-out `tutorialInvitation: true`); workspaces always get the fake claude / codex / opencode (an e2e workspace
+(opt-out `tutorialInvitation: true`) and remember the full editor for each project page (opt-out `startView: null`); workspaces always get the fake claude / codex / opencode (an e2e workspace
 never detects or starts the machine's real agent CLIs; a real `opencode` without a sign-in would talk to OpenCode
 Zen), and the harness runs with the OpenCode guard variables of §11.9; `cloud-idle` uses `idle.stop_after_min`
 0.25 and a 1 s loop and asserts the stop comes no earlier than the idle time after the last user activity and
@@ -11592,6 +11870,7 @@ node deploy/workspace/og-shot.mjs (--out <dir> | --stdout) [--scale 1|2] [--url 
    * Init script, on the server's origin only:
      * `halugraph.theme` = `dark`
      * `halugraph.tutorial.v1` = `dismissed`
+     * `halugraph.view.v1` with the project's root in the full editor (a new project opens in the chat, §7.1)
      * `halugraph.graph.minimap` = `0`
      * `halugraph.graph.thumbnails` = `1`
    * **Offline everywhere.** `context.route('**/*')` aborts every request whose origin is not the server's, in every

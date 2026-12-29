@@ -628,6 +628,28 @@ describe('leaveUntracked (uploaded attachments that no saved graph references, s
     expect(rawGit(parent, env, 'ls-files').trim().split('\n').sort()).toEqual(['my project/assets/used.png', 'my project/g.yml']);
   });
 
+  it('uncommitted() lists what no commit has below the given paths, in a project inside a larger repository too', async () => {
+    const env = await gitEnv();
+    const parent = await tmp();
+    rawGit(parent, env, 'init', '-q');
+    const root = path.join(parent, 'my prójekt');
+    for (const [file, text] of [['graphs/a.yml', 'a'], ['graphs/old.yml', 'o'], ['.hlg', 'h'], ['app.txt', 'x']]) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    const git = new Git(root, { env });
+    const paths = ['graphs', 'nodes', '.hlg'];
+    expect([...(await git.uncommitted(paths))].sort()).toEqual(['.hlg', 'graphs/a.yml', 'graphs/old.yml']);
+    await git.commitAll('save');
+    expect(await git.uncommitted(paths)).toEqual(new Set());
+    fs.writeFileSync(path.join(root, 'app.txt'), 'y');
+    fs.writeFileSync(path.join(parent, 'other.txt'), 'y');
+    fs.renameSync(path.join(root, 'graphs/old.yml'), path.join(root, 'graphs/new ü.yml'));
+    fs.writeFileSync(path.join(root, 'graphs/a.yml'), 'b');
+    expect([...(await git.uncommitted(paths))].sort()).toEqual(['graphs/a.yml', 'graphs/new ü.yml', 'graphs/old.yml']);
+    expect(await new Git(await tmp(), { env }).uncommitted(paths)).toEqual(new Set());
+  });
+
   it('tracked() lists which of the given paths git tracks (literal pathspecs)', async () => {
     const { dir, git } = await repo();
     fs.mkdirSync(path.join(dir, 'assets'));

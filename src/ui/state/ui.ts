@@ -5,7 +5,7 @@
  * anywhere (store actions, commands, components).
  */
 import { create } from 'zustand';
-import type { DialogInputSpec, NotificationLevel } from '../../shared/types';
+import { NO_AGENT_TITLE, type DialogInputSpec, type NotificationLevel } from '../../shared/types';
 
 export type ThemeMode = 'dark' | 'light';
 export const THEME_STORAGE_KEY = 'halugraph.theme';
@@ -31,6 +31,15 @@ export interface ToastEntry {
   progress?: boolean;
   /** *(agent compiles)* Never auto-hides, like an error (spec §7.6): it stays until closed or one of its actions is used. */
   persist?: boolean;
+  /** *(chat first)* It made no toast: the conversation on screen showed it (spec §7.6). */
+  quiet?: true;
+}
+
+/** *(chat first)* What the user typed into an open question and has not sent. */
+export interface DialogDraft {
+  text: string;
+  /** The answer is on its way. */
+  sending?: true;
 }
 
 export interface DialogOptions {
@@ -78,6 +87,10 @@ export interface UiState {
   localDialogs: LocalDialog[];
   /** Server dialog ids the user postponed with "Later". */
   hiddenDialogs: string[];
+  /** *(chat first)* Unsent answers by server dialog id: the dialog and the card in the conversation share them. */
+  dialogDrafts: Record<string, DialogDraft>;
+  /** *(chat first)* The conversation is on screen as the plain chat: it shows the agent's questions and notifications itself. */
+  chatOnScreen: boolean;
   /**
    * Screen areas the toast stack must not cover (the running tutorial's card and spotlight); the
    * stack moves to a free corner (notifications/toastPlacement.ts).
@@ -97,6 +110,8 @@ export interface UiState {
   /** Show one postponed ("Later") dialog again. */
   unhideDialog(id: string): void;
   unhideDialogs(): void;
+  /** Keep (or, with null, forget) the unsent answer to a server dialog. */
+  setDialogDraft(id: string, draft: DialogDraft | null): void;
   /** Set `toastAvoid` (equal lists are ignored, so calling it on every render is fine). */
   setToastAvoid(rects: ScreenRect[]): void;
   openOverlay(overlay: Overlay, query?: string): void;
@@ -135,6 +150,8 @@ const initialState = () => ({
   notificationsClearedAt: null as string | null,
   localDialogs: [] as LocalDialog[],
   hiddenDialogs: [] as string[],
+  dialogDrafts: {} as Record<string, DialogDraft>,
+  chatOnScreen: false,
   toastAvoid: [] as ScreenRect[],
   overlay: null as Overlay | null,
   overlayQuery: '',
@@ -174,6 +191,12 @@ export const useUi = create<UiState>()((set, get) => ({
   unhideDialogs() {
     set({ hiddenDialogs: [] });
   },
+  setDialogDraft(id, draft) {
+    set((s) => {
+      const { [id]: _old, ...rest } = s.dialogDrafts;
+      return { dialogDrafts: draft ? { ...rest, [id]: draft } : rest };
+    });
+  },
   setToastAvoid(rects) {
     const cur = get().toastAvoid;
     const same = cur.length === rects.length && cur.every((r, i) => r.x === rects[i].x && r.y === rects[i].y && r.width === rects[i].width && r.height === rects[i].height);
@@ -197,7 +220,15 @@ export interface NotifyOptions {
   progress?: boolean;
   /** *(agent compiles)* A toast that never auto-hides (see ToastEntry.persist). */
   persist?: boolean;
+  /**
+   * *(chat first)* The conversation shows this too: only the bell gets it while the plain chat is on screen and the page
+   * is visible. Always so for `source: 'agent'`, and for the server's warning {@link isNoAgentWarning}.
+   */
+  inChat?: boolean;
 }
+
+/** *(chat first)* The server's warning about a compile without an agent: the plain chat says it in its own words, with the launcher. */
+export const isNoAgentWarning = (n: { source?: string; title?: string }): boolean => n.source === 'server' && n.title === NO_AGENT_TITLE;
 
 /**
  * Trim the visible stack (oldest first, ending with the toast just shown) to MAX_VISIBLE_TOASTS. A newer toast pushes
@@ -223,6 +254,7 @@ export function notify(message: string, level: NotificationLevel = 'info', opts:
   const id = opts.id ?? nextId('toast');
   const s = useUi.getState();
   if (opts.id && s.notifications.some((n) => n.id === opts.id)) return id;
+  const quiet = (opts.inChat || opts.source === 'agent' || isNoAgentWarning(opts)) && s.chatOnScreen && (typeof document === 'undefined' || document.visibilityState === 'visible');
   const entry: ToastEntry = {
     id,
     message,
@@ -233,11 +265,11 @@ export function notify(message: string, level: NotificationLevel = 'info', opts:
     ...(opts.actions?.length ? { actions: opts.actions } : {}),
     ...(opts.progress ? { progress: true } : {}),
     ...(opts.persist ? { persist: true } : {}),
+    ...(quiet ? { quiet: true as const } : {}),
   };
   useUi.setState((st) => ({
-    toasts: trimToasts([...st.toasts, entry]),
+    ...(quiet ? {} : { toasts: trimToasts([...st.toasts, entry]), unread: st.unread + 1 }),
     notifications: [entry, ...st.notifications].slice(0, MAX_NOTIFICATION_HISTORY),
-    unread: st.unread + 1,
   }));
   return id;
 }

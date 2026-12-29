@@ -96,7 +96,8 @@ The **Start the compiler agent** card is wherever halugraph needs an agent and n
 * the **Agent** panel and the **Welcome** page;
 * the **Preview**, while there is no build yet;
 * **Start agent** at the left of the status bar — a menu with the same choices;
-* the tutorial's step *Connect the agent*, where **Do it for me** starts the agent you chose.
+* the conversation of the [simple view](editor.md#simple-view), and the guide of a new project;
+* the hands-on tour's step *Connect the agent*, where **Do it for me** starts the agent you chose.
 
 It offers four choices:
 

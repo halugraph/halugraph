@@ -649,6 +649,24 @@ export class Git {
   }
 
   /**
+   * *(graphs by default, spec §5.5)* The files below `paths` (relative to root) that no commit has as they are: changed,
+   * new, deleted. No repository, or git cannot say → an empty set.
+   */
+  async uncommitted(paths: readonly string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!this.rootExists()) return out;
+    try {
+      const prefix = (await this.run(['rev-parse', '--show-prefix'], { readOnly: true })).stdout.replace(/[\r\n]+$/, '');
+      const r = await this.run(['--literal-pathspecs', 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', ...paths], { readOnly: true });
+      for (const entry of r.stdout.split('\0')) if (entry.slice(3).startsWith(prefix)) out.add(entry.slice(3 + prefix.length));
+      out.delete('');
+    } catch {
+      out.clear();
+    }
+    return out;
+  }
+
+  /**
    * Which of `paths` (relative to root, literal) git tracks — in the index, i.e. committed or staged.
    * Not a repository / missing folder → an empty set.
    */

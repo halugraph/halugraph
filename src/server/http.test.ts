@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
-import type { ActivityResponse, DependencyReport } from '../shared/api';
+import { AGENT_CLIENT_HEADER, AGENT_CLIENT_VALUE, type ActivityResponse, type DependencyReport } from '../shared/api';
 import { dependencyRow } from '../shared/desktop';
 import type { AgentEvent, CompileEvent, HostedInfo, MessageEvent, ProjectInfo } from '../shared/types';
 import { AgentActivity } from './activity';
@@ -85,7 +85,7 @@ async function setup(opts: { uiDir?: string | null; samePreviewOrigin?: boolean;
   const store = new ProjectStore(root);
   const compiles = new CompileManager(root, store, git, { seedCopy: opts.seedCopy });
   await compiles.load();
-  const bridge = new AgentBridge({ root });
+  const bridge = new AgentBridge({ root, undone: () => store.graphChanges.takeUndone('message') });
   const head = new HeadTracker(git);
   await head.refresh();
   let port = 0;
@@ -205,7 +205,7 @@ describe('project, state, bulk reads', () => {
   it('GET /api/state → full ServerState with the short HEAD sha', async () => {
     const res = await h.api.get('/api/state');
     expect(res.status).toBe(200);
-    expect(Object.keys(res.body).sort()).toEqual(['agent', 'assets', 'compiles', 'diagnostics', 'dialogs', 'head', 'log', 'notifications', 'pendingEvents', 'project', 'statuses', 'tasks']);
+    expect(Object.keys(res.body).sort()).toEqual(['agent', 'assets', 'compiles', 'diagnostics', 'dialogs', 'graphChanges', 'head', 'log', 'notifications', 'pendingEvents', 'project', 'statuses', 'tasks', 'uncommitted']);
     expect(res.body.head).toBe((await h.git.head())!.slice(0, 7));
     // (M3) the asset listing: the seeded example assets, sorted, with facts
     expect(res.body.assets).toEqual(await h.store.assets.list());
@@ -312,6 +312,124 @@ describe('graph and node type CRUD', () => {
     expect((await h.api.get('/api/node?name=..')).status).toBe(400);
     expect((await del(h, '/api/node?name=my/thing')).status).toBe(200);
     expect((await del(h, '/api/node?name=my/thing')).status).toBe(404);
+  });
+});
+
+describe('POST /api/graphs/edit (spec §3.5)', () => {
+  it('applies the batch, answers the changes and new problems; a refusal is a 400 with a hint', async () => {
+    const h = await setup();
+    const files = vi.fn();
+    h.store.on('files', files);
+    const res = await h.api.post('/api/graphs/edit').send({ summary: 'Added a button', ops: [{ op: 'add_node', graph: 'main', node: { id: 'more', type: 'ui/button' } }] });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ changes: [{ graph: 'main', event: 'change', added: ['more'], changed: [], removed: [] }], diagnostics: [expect.objectContaining({ code: 'empty-action', graph: 'main', node: 'more' })] });
+    expect(files).toHaveBeenCalledTimes(1);
+    const bad = await h.api.post('/api/graphs/edit').send({ ops: [{ op: 'remove_node', graph: 'main', id: 'nope' }] });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toMatchObject({ error: 'op 1 (remove_node): "main" has no node "nope"', hint: expect.stringContaining('Its nodes: ') });
+    expect((await h.api.post('/api/graphs/edit').send()).body.error).toBeTruthy();
+  });
+
+  it('beside a save and a compile request: the snapshot holds the project before the batch or after it, never half of it', async () => {
+    const h = await setup();
+    const graph = (await h.store.readGraph('main'))!.graph;
+    const ops = [
+      { op: 'create_graph', graph: 'part' },
+      { op: 'add_node', graph: 'main', node: { id: 'part', type: 'subgraph', graph: 'part' } },
+    ];
+    const [saved, compiled, edited] = await Promise.all([
+      h.api.post('/api/save').send({ graphs: { main: { ...graph, description: 'saved' } } }),
+      h.api.post('/api/compile').send({}),
+      h.api.post('/api/graphs/edit').send({ ops }),
+    ]);
+    expect([saved.status, compiled.status, edited.status]).toEqual([200, 200, 200]);
+    const main = (await h.store.readGraph('main'))!.graph;
+    // whichever came first: the save replaces main as a whole, an edit after it keeps what it wrote
+    expect(main.description).toBe('saved');
+    const { graphs } = await h.compiles.snapshotContext(compiled.body.compile.id);
+    expect(graphs.main.nodes.some((n) => n.id === 'part')).toBe('part' in graphs);
+  });
+});
+
+describe('graph changes (spec §5.5)', () => {
+  const edit = (h: Harness, id: string, summary: string) => post(h, '/api/graphs/edit', { summary, ops: [{ op: 'add_node', graph: 'main', node: { id, type: 'comment', action: id } }] });
+
+  it('the state lists the change and its log line names it; undo puts the file back and is a change too', async () => {
+    const h = await setup();
+    const file = path.join(h.root, 'graphs/main.yml');
+    const before = fs.readFileSync(file, 'utf8');
+    await post(h, '/api/save');
+    expect((await h.api.get('/api/state')).body).toMatchObject({ graphChanges: [], uncommitted: false });
+    expect((await edit(h, 'a', 'Added a note')).body).not.toHaveProperty('change');
+    const { body: state } = await h.api.get('/api/state');
+    expect(state).toMatchObject({ uncommitted: true, graphChanges: [{ summary: 'Added a note', changes: [{ graph: 'main', added: ['a'] }] }] });
+    const [{ id }] = state.graphChanges;
+    expect(state.log.at(-1)).toMatchObject({ source: 'server', changeId: id });
+
+    const res = await post(h, '/api/graph-changes/undo', { ids: [id] });
+    expect(res.status).toBe(200);
+    expect(res.body.change).toMatchObject({ summary: 'Undid: Added a note', undoes: [id] });
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    const { body: after } = await h.api.get('/api/state');
+    expect(after).toMatchObject({ uncommitted: false, graphChanges: [{ id, undoneBy: res.body.change.id }, { id: res.body.change.id }] });
+    expect(after.log.at(-1)).toMatchObject({ changeId: res.body.change.id, text: 'Undid: Added a note: main (-a)' });
+    const again = await post(h, '/api/graph-changes/undo', { ids: [id] });
+    expect(again.status).toBe(409);
+    expect((await post(h, '/api/graph-changes/undo')).status).toBe(400);
+  });
+
+  it('the agent cannot undo', async () => {
+    const h = await setup();
+    await edit(h, 'a', 'x');
+    const ids = h.store.graphChanges.list().map((c) => c.id);
+    const res = await h.api.post('/api/graph-changes/undo').set(AGENT_CLIENT_HEADER, AGENT_CLIENT_VALUE).send({ ids });
+    expect(res.status).toBe(403);
+    expect(h.store.graphChanges.list()).toHaveLength(1);
+  });
+
+  it('exactly one message tells the agent of an undo, in both vocabularies: the next one it gets, also when that was sent before', async () => {
+    const h = await setup();
+    const send = (text: string) => post(h, '/api/agent/message', { text, view: 'chat' });
+    const next = async () => (await h.bridge.wait(60_000).promise) as MessageEvent;
+    await edit(h, 'a', 'Added a note');
+    await send('one');
+    expect((await next()).instructions).not.toContain('undid');
+    await send('two');
+    await send('three');
+    await post(h, '/api/graph-changes/undo', { ids: [h.store.graphChanges.list()[0].id] });
+    const note = 'The user undid your change "Added a note" (main) since their last message: do not make it again unless they ask.';
+    const two = await next();
+    expect(two.instructions).toContain(`${note}\nDo what it asks`);
+    expect((h.bridge.inDialect(two, 'mcp') as MessageEvent).instructions).toContain(`${note}\nDo what it asks`);
+    // never reached the agent: it still says so
+    h.bridge.requeue(two);
+    expect((await next()).instructions).toBe(two.instructions);
+    expect((await next()).instructions).not.toContain('undid');
+  });
+
+  it('an agent that goes on editing is told in the answer, or in the hint of the refusal, once', async () => {
+    const h = await setup();
+    const note = 'The user undid your change "Added a note" (main) since their last message: do not make it again unless they ask.';
+    const undoLast = () => post(h, '/api/graph-changes/undo', { ids: [h.store.graphChanges.list().at(-1)!.id] });
+    await edit(h, 'a', 'Added a note');
+    await undoLast();
+    const refused = await post(h, '/api/graphs/edit', { ops: [{ op: 'set_node', graph: 'main', id: 'a', set: { action: 'x' } }] });
+    expect(refused.status).toBe(400);
+    expect(refused.body.hint).toMatch(/^The user undid your change "Added a note" \(main\).* Its nodes: /);
+    expect((await edit(h, 'b', 'Another')).body).not.toHaveProperty('note');
+    await undoLast();
+    expect((await edit(h, 'c', 'A third')).body).toMatchObject({ note: note.replace('Added a note', 'Another'), changes: [{ graph: 'main' }] });
+    expect((await edit(h, 'd', 'A fourth')).body).not.toHaveProperty('note');
+  });
+
+  it('a change belongs to the message the agent last got, not to one that only waits', async () => {
+    const h = await setup();
+    await edit(h, 'a', 'before any message');
+    const sent = (await post(h, '/api/agent/message', { text: 'hi' })).body.event;
+    await edit(h, 'b', 'not read yet');
+    await h.bridge.wait(60_000).promise;
+    await edit(h, 'c', 'for it');
+    expect(h.store.graphChanges.list().map((c) => c.messageId)).toEqual([undefined, undefined, sent.id]);
   });
 });
 

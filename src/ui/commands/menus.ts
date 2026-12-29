@@ -1,6 +1,7 @@
 /** Menu bar structure: command ids per menu ('-' = divider). Titles/keys come from the registry. */
 import { useBottomPanel } from '../layout/autoCollapse';
 import { PANEL_IDS } from '../layout/panelIds';
+import { useFollow } from '../state/follow';
 import { useView } from '../state/view';
 import { isCommandVisible, type Command } from './registry';
 
@@ -44,14 +45,14 @@ export const MENUS: MenuDef[] = [
   {
     id: 'view',
     label: 'View',
-    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.simple', 'view.resetLayout', 'view.autoCollapseBottom', 'view.toggleTheme'],
+    items: [...PANEL_IDS.map((id) => `view.${id}`), 'view.terminal', 'terminal.new', DIVIDER, 'view.simple', 'view.resetLayout', 'view.autoCollapseBottom', 'view.followAgent', 'view.toggleTheme'],
   },
   {
     id: 'run',
     label: 'Run',
     items: ['run.compile', 'run.compileActive', 'run.cancelCompile', DIVIDER, 'run.openPreview', 'run.togglePreview', DIVIDER, 'agent.message', 'agent.clearProblems'],
   },
-  { id: 'help', label: 'Help', items: ['help.tutorial', 'help.docs', 'help.shortcuts', DIVIDER, 'help.about'] },
+  { id: 'help', label: 'Help', items: ['help.tutorial', 'help.tour', 'help.docs', 'help.shortcuts', DIVIDER, 'help.about'] },
 ];
 
 /** A menu item with a check mark (`role="menuitemcheckbox"`): whether it is on, and how to hear when that changes. */
@@ -65,6 +66,10 @@ export const MENU_CHECKS: Readonly<Record<string, MenuCheck>> = {
   'view.simple': {
     checked: () => useView.getState().view === 'simple',
     subscribe: (listener) => useView.subscribe(listener),
+  },
+  'view.followAgent': {
+    checked: () => useFollow.getState().on,
+    subscribe: (listener) => useFollow.subscribe(listener),
   },
   'view.autoCollapseBottom': {
     checked: () => useBottomPanel.getState().autoCollapse,

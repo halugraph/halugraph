@@ -40,6 +40,7 @@ import type {
   DialogKind,
   FileChange,
   GraphDoc,
+  GraphChange,
   GraphEditChange,
   GraphEditOp,
   LogEntry,
@@ -196,7 +197,7 @@ export interface SaveResponse {
   deleted: string[];
 }
 
-/** A batch of graph operations, applied in order, all or nothing. No route takes it yet. */
+/** POST /api/graphs/edit: a batch of graph operations, applied in order, all or nothing. */
 export interface GraphEditRequest {
   ops: GraphEditOp[];
   /** One line for the user, cut at 200 characters. */
@@ -205,8 +206,22 @@ export interface GraphEditRequest {
 export interface GraphEditResponse {
   /** Empty when nothing changed on disk. */
   changes: GraphEditChange[];
-  /** New warnings and infos in the touched graphs and in the graphs that call them. */
+  /**
+   * The problems this batch brought: in the changed graphs, the graphs that call them and the maps that link to them. Also
+   * what it cost without being asked: `wires-removed` (of callers) and `comments-removed` (YAML comments of a file).
+   */
   diagnostics: Diagnostic[];
+  /** The user undid a change of the agent since: said once. */
+  note?: string;
+}
+
+/** POST /api/graph-changes/undo (UI only): all of these changes, or none. */
+export interface GraphChangeUndoRequest {
+  ids: string[];
+}
+export interface GraphChangeUndoResponse {
+  /** The undo, a change itself. */
+  change: GraphChange;
 }
 
 /** GET /api/history?limit=50 */

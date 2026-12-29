@@ -920,7 +920,8 @@ describe('deleting', () => {
     const res = await s.removeAll();
     expect(res.files.length).toBeGreaterThanOrEqual(1);
     expect(fs.existsSync(dirOf(root))).toBe(false);
-    expect(s.state()).toEqual({ choice: 'on', files: 0 });
+    // `committed` is asked of git in the background and may or may not be known here: the save above did commit a file
+    expect(s.state()).toMatchObject({ choice: 'on', files: 0 });
     expect(await s.page()).toEqual({ entries: [], more: false });
     s.add(msg('c'));
     await s.flush();

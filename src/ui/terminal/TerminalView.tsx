@@ -42,10 +42,12 @@ import { monoFont } from '../theme';
 import { connectTerminal, type TerminalLinkState, type TerminalSocket } from './connection';
 import { terminalKeyAction } from './keys';
 import { columnMapper, findProjectLinks, type CellLike } from './links';
+import { useLaunchTerminal } from './launchTerminal';
 import { loadXterm } from './loadXterm';
 import { parseOsc52 } from './osc52';
 import { ReplayGate } from './replayGate';
 import {
+  AGENT_NAMES,
   STATUS_STRIP_HEIGHT,
   agentName,
   closeTerminal,
@@ -471,6 +473,7 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
       onKeyDown={onRootKeyDown}
       sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'hlg.sidebar', minHeight: 0 }}
     >
+      {!exited && !ended && <LaunchNote id={id} />}
       <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
         <Box
           ref={hostRef}
@@ -572,6 +575,18 @@ export function TerminalView({ id, connect = connectTerminal }: TerminalViewProp
         {canRestart && <MenuItem onClick={() => closeMenu(() => void restartTerminal(id))}>Restart</MenuItem>}
         <MenuItem onClick={() => closeMenu(() => void closeTerminal(id))}>Close terminal</MenuItem>
       </Menu>
+    </Box>
+  );
+}
+
+/** *(chat first)* Above the terminal of an agent started from the conversation: what it is for, and that it goes by itself. */
+function LaunchNote({ id }: { id: string }) {
+  const agent = useLaunchTerminal((s) => (s.id === id ? s.agent : null));
+  if (!agent) return null;
+  const name = AGENT_NAMES[agent];
+  return (
+    <Box role="note" data-testid="terminal-launch-note" sx={(t) => ({ flexShrink: 0, px: 1.25, py: 0.5, fontSize: 12.5, lineHeight: 1.45, borderBottom: `1px solid ${t.palette.hlg.border}` })}>
+      Answer {name}&rsquo;s questions here. It closes by itself once {name} is connected.
     </Box>
   );
 }

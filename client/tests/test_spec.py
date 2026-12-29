@@ -116,12 +116,20 @@ class SpecTableTest(unittest.TestCase):
         self.assertIn('2-minute', flat)
         self.assertIn('`0.2.0` adds `compile request`', section)
         self.assertIn('`0.3.0` adds `task`', ' '.join(section.split()))
-        self.assertEqual(hlg.CLIENT_VERSION, '0.3.0')
+        self.assertIn('`0.4.0` adds `edit`', ' '.join(section.split()))
+        self.assertEqual(hlg.CLIENT_VERSION, '0.4.0')
         out = io.StringIO()
         self.assertEqual(hlg.run(['--version'], env={}, stdout=out, stderr=io.StringIO()), 0)
-        self.assertEqual(out.getvalue(), 'halugraph-client 0.3.0\n')
+        self.assertEqual(out.getvalue(), 'halugraph-client 0.4.0\n')
         self.assertIn('titles / reasons non-empty', section)
         self.assertIn('a dropped connection exits 3', section)
+
+    def test_spec_edit(self):
+        row = [line for line in spec_section().splitlines() if line.startswith('| `edit')]
+        self.assertEqual(len(row), 1, row)
+        self.assertIn('/api/graphs/edit', row[0])
+        self.assertIn('socket timeout 100 s', row[0])
+        self.assertEqual(hlg.EDIT_TIMEOUT, 100)
 
     def test_spec_exit_codes(self):
         section = spec_section()

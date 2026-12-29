@@ -276,7 +276,16 @@ The status bar says *Waiting for agent…* or the progress does not move.
 * **Waiting for agent…** — no agent picked it up. Is one connected (see above)? Is it busy with an
   earlier event? The Agent panel shows its status and how many events are queued.
 * **A question is waiting** — the status bar shows "1 question"? The agent may be waiting for your
-  answer. Click it. In the [simple view](editor.md#simple-view) look for **Open questions** in the conversation.
+  answer. Click it. In the [simple view](editor.md#simple-view) the question is at the end of the conversation.
+* **Where are the panels and the menus?** — a new project opens as one chat. Click **Full editor** at the top right; halugraph
+  remembers it for the project.
+* **The agent compiled without being asked** — in the [simple view](editor.md#simple-view), while no graph is shown, saying what to make
+  or change asks for a build too. Say "do not build yet", or show the **Graph**: then it builds only when you ask.
+* **The agent "has been quiet for a while"** (simple view) — it may be asking for a permission in its terminal. Click
+  **Open its terminal** and look.
+* **"Nothing heard from … for a while"** (simple view) — the agent does not run in a terminal of halugraph. If you started it in
+  your own, look there: it may be asking for a permission. Otherwise press **Start it again**.
+* **"No AI has answered your last message"** — halugraph was stopped before an AI took it. Press **Send again**.
 * **The first compile** installs the build tools with npm and takes longer (and needs the internet).
 * **Really stuck** — **Run → Cancel compile**, then compile again. If the agent's session died,
   restart it; the compile stays queued until an agent takes it.

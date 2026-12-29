@@ -181,22 +181,27 @@ function Menus() {
 
 export function SaveButton() {
   const dirty = useStore((s) => s.isDirty());
+  const uncommitted = useStore((s) => s.server?.uncommitted ?? false);
   const saving = useStore((s) => s.saving);
+  // what is only here is lost with the page; what is on disk only has no commit yet
+  const mark = dirty ? 'unsaved changes' : uncommitted ? 'changes not committed yet' : null;
   return (
-    <Tooltip title={`Save — commits to git (${formatKeybinding('Ctrl+S')})${dirty ? ' · unsaved changes' : ''}`}>
+    <Tooltip title={`Save — commits to git (${formatKeybinding('Ctrl+S')})${mark ? ` · ${mark}` : ''}`}>
       <Button
         data-tour="save-button"
         color="inherit"
         onClick={() => void runCommand('file.save')}
         startIcon={saving ? <CircularProgress size={12} color="inherit" /> : <SaveOutlined sx={{ fontSize: '16px !important' }} />}
-        sx={{ color: 'text.primary', position: 'relative', pr: dirty ? 2.25 : 1.25 }}
+        sx={{ color: 'text.primary', position: 'relative', pr: mark ? 2.25 : 1.25 }}
       >
         Save
-        {dirty && (
+        {mark && (
           <Box
             component="span"
-            aria-label="unsaved changes"
-            sx={{ position: 'absolute', right: 7, top: '50%', mt: '-3.5px', width: 7, height: 7, borderRadius: '50%', bgcolor: 'warning.main' }}
+            data-testid="save-dot"
+            role="img"
+            aria-label={mark}
+            sx={{ position: 'absolute', right: 7, top: '50%', mt: '-3.5px', width: 7, height: 7, borderRadius: '50%', border: '1.5px solid', borderColor: 'warning.main', bgcolor: dirty ? 'warning.main' : 'transparent' }}
           />
         )}
       </Button>

@@ -89,7 +89,7 @@ body.
 
 **Timeouts.** Ordinary requests time out after 30 s. `wait`, `ask`, `dialog` and `dialog-wait` use the
 requested wait time plus 30 s, so the server always answers first. Waits are capped at 3600 s (the
-server's limit); a larger `--timeout` is sent as 3600. `ping --wait S` retries every 0.2–1 s until
+server's limit); a larger `--timeout` is sent as 3600. `edit` waits up to 100 s, for the same reason as `compile request`. `ping --wait S` retries every 0.2–1 s until
 halugraph answers or `S` seconds pass (also capped at 3600). `compile request` waits up to 100 s (halugraph
 may first wait for a running save or pull): that ends before the 2-minute default limit of Claude Code's and
 OpenCode's shell tools, so it needs no longer timeout, and a timeout exits 2 like any request.
@@ -185,6 +185,7 @@ exit code. An empty response body prints `{"ok": true}`.
 | [`compile start/progress/done/list`](#compile-start--compile-progress--compile-done--compile-list--compile-lifecycle) | /api/compile/* | compile lifecycle |
 | [`compile request`](#compile-request--ask-halugraph-for-a-compile) | POST /api/compile/request | ask halugraph for a compile — only while the user's typed message asks for one |
 | [`task start` / `task update` / `task show`](#task-start--task-update--task-show--background-tasks) | /api/agent/tasks | background tasks: hand long work to a background agent, report on it, show it |
+| [`edit`](#edit--change-graphs) | POST /api/graphs/edit | change graphs: a batch of operations, all or nothing |
 | [`info` / `project`](#info--project--project-info) | GET /api/project | project info |
 | [`ping`](#ping--is-halugraph-reachable) | GET /api/project | reachability check; `--wait S` blocks until halugraph answers (exit 3 when `S` seconds pass) |
 | [`graphs` / `nodes`](#graphs--nodes--list-graphs-and-node-types) | GET /api/graphs, /api/nodes | lists |
@@ -822,6 +823,79 @@ tools/cmd/halugraph-client task show
 When it fails (exit 2, read the JSON on stderr): `404` → halugraph restarted and forgot its tasks (the `hint` says how
 to finish); `409` `task … was cancelled` → stop working (a background worker ends its turn, the lead goes on with its loop); any other `409` → do what the `hint` says.
 
+### `edit` — change graphs
+
+`edit --file F | --ops JSON`
+
+What to draw, and how to split it into subgraphs: `process/graphs.md`.
+
+Applies a batch of operations to the graphs, in order, **all or nothing**. halugraph adds the ports of a node's type, writes both
+ends of every wire, updates the `subgraph` nodes that call a changed graph, places new nodes and checks the result. When an
+operation cannot be applied, or the project would get a new error, nothing is written, the command exits 2 and the error
+names the operation: read the `hint`, fix the batch and send all of it again.
+
+| option | meaning |
+|---|---|
+| `--file F` | read the JSON from a UTF-8 file, e.g. in `agents/tmp/`; `-` = stdin. Safer than `--ops`: an apostrophe in a text ends a quoted shell argument |
+| `--ops JSON` | the JSON as an argument, for short batches |
+
+The JSON is `{"summary": "…", "ops": […]}`, or the list of operations alone. `summary` is one line the user reads in the log.
+
+```bash
+tools/cmd/halugraph-client graph main
+tools/cmd/halugraph-client edit --file agents/tmp/volume.json
+tools/cmd/halugraph-client edit --ops '[{"op": "set_node", "graph": "main", "id": "osc", "set": {"action": "A soft sine"}}]'
+```
+
+`agents/tmp/volume.json`:
+
+```json
+{
+  "summary": "Added a volume knob",
+  "ops": [
+    {"op": "add_node", "graph": "main", "node": {"id": "volume", "type": "ui/knob", "action": "Volume, 0 to 100 %"}},
+    {"op": "connect", "graph": "main", "from": "volume.value", "to": "vca.gain"}
+  ]
+}
+```
+
+Output (`event`: `add`, `change` or `unlink`; the lists hold node ids; `diagnostics`: the problems this batch brought, and what it cost:
+`wires-removed`, wires a calling node lost with a port, and `comments-removed`, the YAML comments of a file):
+
+```json
+{
+  "changes": [
+    {"graph": "main", "event": "change", "added": ["volume"], "changed": ["vca"], "removed": []}
+  ],
+  "diagnostics": []
+}
+```
+
+Every operation has `op` and `graph`:
+
+| `op` | other fields |
+|---|---|
+| `create_graph` | `description?`, `kind?` (`"map"`: a graph of ideas) |
+| `set_graph` | `description` |
+| `rename_graph` | `to`; the nodes that call it follow, and the main graph stays the main graph |
+| `delete_graph` | — (not the main graph, not one that is still called) |
+| `add_node` | `node`: `{id?, type, action?, label?, graph?, inputs?, outputs?, function?, approach?, deliverables?, preconditions?, status?, became?, position?}`. The ports of the type are there already; `inputs` / `outputs` list extra ones as `{name, description?}`. `graph`: the graph a `subgraph` node calls. On `graph-input` / `graph-output` the one listed port names the port |
+| `set_node` | `id`, `set`: the same fields without `id`, `type` and the ports; `null` removes one (`position: null` places the node again) |
+| `set_type` | `id`, `type`; wires of ports with the same name stay |
+| `rename_node` | `id`, `to`; its wires follow |
+| `remove_node` | `id` |
+| `set_port` | `id`, `side` (`"input"` / `"output"`), `port`, `name?` (a new name), `description?`; adds the port when there is none |
+| `remove_port` | `id`, `side`, `port` |
+| `connect`, `disconnect` | `from` `"node.output"`, `to` `"node.input"` |
+| `order` | `to` (an input), `from`: all its wires in the new order |
+| `extract` | `nodes` (ids), `to`: a new graph with these nodes; a `subgraph` node takes their place |
+| `tidy` | — (moves every node: only when asked) |
+
+At most 200 operations. Attachments, node sizes and `nodes/*.yaml` are not covered: edit those files by hand, then run `validate`. A
+graph whose YAML has errors is not written over (`fix graphs/x.yml first`). Every graph the batch changes, also one that only calls a
+changed graph, is written without its YAML comments. When the user undid a change of yours meanwhile, the answer has a `note`, or the
+`hint` of the error begins with it: do not make that change again unless they ask.
+
 ### `info` / `project` — project info
 
 ```
@@ -1137,8 +1211,9 @@ warning when that copy failed — then `app/` does not exist and you start from 
 #### `message`
 
 The user wrote to you in the Agent panel. `context` says what they had selected: a graph, nodes or a
-node type. Do what they ask. You may edit `graphs/*.yml` and `nodes/*.yaml` when asked; the UI reloads
-them. When a message the user typed asks for a compile or a build of the app, request one with
+node type. Do what they ask. What they want goes into the graphs without being asked for
+(`process/graphs.md`, [`edit`](#edit--change-graphs)); edit `nodes/*.yaml` only when asked. The UI reloads
+both. When a message the user typed asks for a compile or a build of the app, request one with
 [`compile request`](#compile-request--ask-halugraph-for-a-compile) once the change is done. Reply with
 `notify` (a toast), or with `dialog` (shown as **Agent says**) for a longer answer or anything they must
 read now, then `wait` again.

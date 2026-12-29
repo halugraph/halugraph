@@ -302,3 +302,45 @@ describe('resumeIndex', () => {
     expect(resumeIndex(STEPS, 'renamed-in-a-later-version', empty, ctx)).toBeNull();
   });
 });
+
+describe('(chat first) steps that only wait for something: skipIfMet', () => {
+  const connected = (s: StoreView) => !!s.server?.agent.connected;
+  const CHAT: TutorialStep[] = [
+    { id: 'say', title: 'Say', body: '', advanceWhen: hasButton, skipIfMet: true },
+    { id: 'connect', title: 'Connect', body: '', advanceWhen: connected, skipIfMet: true },
+    { id: 'result', title: 'Result', body: '' },
+    { id: 'graph', title: 'Graph', body: '' },
+    { id: 'talk', title: 'Talk', body: '', advanceWhen: connected, skipIfMet: true },
+    { id: 'end', title: 'End', body: '' },
+  ];
+  const both = view({ tutorial: withButton.graphs.tutorial.doc }, { server: makeServerState({ agent: { connected: true, waiting: true } }) });
+  const go = (state: EngineState, action: EngineAction, v: StoreView) => transition(state, action, CHAT, { view: v, ctx });
+  const at = (index: number, v: StoreView = empty) => go(IDLE_ENGINE, { type: 'start', index }, v).state;
+
+  it('what is met already is not entered, one after the other', () => {
+    expect(at(0).index).toBe(0);
+    expect(at(0, withButton).index).toBe(1);
+    const all = go(IDLE_ENGINE, { type: 'start', index: 0 }, both);
+    expect(all.state.index).toBe(2);
+    expect(all.effects.filter((e) => e.type === 'persist')).toEqual([{ type: 'persist', progress: 'result' }]);
+  });
+
+  it('met while it waits: on at once, without the pause of the other steps', () => {
+    const next = go(at(0), { type: 'check' }, withButton);
+    expect(next.state).toMatchObject({ index: 1, pendingAdvance: false });
+    expect(next.effects).not.toContainEqual({ type: 'scheduleAdvance' });
+    expect(go(at(0), { type: 'check' }, both).state.index).toBe(2);
+  });
+
+  it('back never lands on one, and does nothing when there is no other', () => {
+    const last = at(5, both);
+    expect(go(last, { type: 'back' }, both).state.index).toBe(3);
+    const first = at(2, both);
+    expect(go(first, { type: 'back' }, both).state).toBe(first);
+  });
+
+  it('the last step is entered even when its requirement is met', () => {
+    const only: TutorialStep[] = [CHAT[1]];
+    expect(transition(IDLE_ENGINE, { type: 'start' }, only, { view: both, ctx }).state).toMatchObject({ status: 'running', index: 0 });
+  });
+});

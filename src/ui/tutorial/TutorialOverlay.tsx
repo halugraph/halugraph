@@ -2,7 +2,8 @@
  * The tutorial overlay (spec §7.8): a NON-blocking spotlight — a dimming SVG mask with rounded
  * cutouts around the step's targets that never intercepts the pointer — plus a popover card next to
  * the target (title, markdown body, "3 / 13", progress dots, Back / Next, "Do it to continue" +
- * "Skip this step", ✕), and the first-visit invitation card (bottom centre).
+ * "Skip this step", ✕), and the first-visit invitation card (bottom centre). *(chat first)* The guide in the conversation
+ * is drawn there (`panels/agent/GuideCard.tsx`).
  *
  * Mounted once by App. All state lives in controller.ts (`useTutorial`); this file only renders it.
  */
@@ -14,6 +15,7 @@ import Close from '@mui/icons-material/Close';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import UnfoldLess from '@mui/icons-material/UnfoldLess';
 import UnfoldMore from '@mui/icons-material/UnfoldMore';
+import { BRAND } from '../brand';
 import { Logo } from '../components/Logo';
 import { Markdown } from '../components/Markdown';
 import { useUi } from '../state/ui';
@@ -30,13 +32,14 @@ import {
   runStepAction,
   showStepTarget,
   skipStep,
-  startTutorial,
+  startChatTutorial,
   stopTutorial,
   tutorialSteps,
   useTutorial,
 } from './controller';
 import { canGoNext, requiresAction, type StepAction, type StoreView, type TutorialStep } from './engine';
 import { padRect, placeCard, unionRect, type CardPlacement, type Rect, type Size } from './geometry';
+import { holdFocus } from './holdFocus';
 import { useTargetRects } from './useTargetRects';
 
 /** Card width (px); centered cards (welcome / done) are a bit wider. */
@@ -193,30 +196,6 @@ function StatusRow({ icon, children }: { icon: ReactNode; children: ReactNode })
       {children}
     </Box>
   );
-}
-
-/** When to check that keyboard focus is still in the card after navigating (an opening editor may grab it). */
-const REFOCUS_DELAYS_MS = [0, 150, 400];
-
-/**
- * Keep keyboard focus in the card for a moment: entering a step may open an editor that focuses its
- * canvas. Focus is only taken back from nowhere (body) or an editor — never from something else the
- * user clicked meanwhile.
- */
-function holdFocus(getCard: () => HTMLElement | null, getPreferred: () => HTMLElement | null): void {
-  const refocus = () => {
-    const card = getCard();
-    if (!card) return;
-    const a = document.activeElement;
-    // focus sitting on a button that just got disabled (Next on a step that needs an action) is lost
-    const stuck = a instanceof HTMLButtonElement && a.disabled;
-    if (!stuck) {
-      if (card.contains(a)) return;
-      if (a && a !== document.body && !a.closest('[data-tour^="graph:"], [data-tour^="node:"]')) return;
-    }
-    (getPreferred() ?? card).focus();
-  };
-  for (const ms of REFOCUS_DELAYS_MS) window.setTimeout(refocus, ms);
 }
 
 const linkSx = {
@@ -722,10 +701,10 @@ function Invitation() {
           </Box>
           <Box sx={{ minWidth: 0 }}>
             <Typography id={titleId} component="h2" sx={{ fontSize: 14, fontWeight: 650, color: 'text.primary' }}>
-              New to halugraph?
+              New to {BRAND.name}?
             </Typography>
             <Typography variant="body2" sx={{ color: 'text.secondary', mt: 0.25, lineHeight: 1.5 }}>
-              Take the 3-minute tour: patch a tiny click counter and let the AI compile it.
+              Start by telling the AI what to make, then see how it works.
             </Typography>
           </Box>
         </Box>
@@ -733,8 +712,8 @@ function Invitation() {
           <Button color="inherit" onClick={dismissInvitation} sx={{ color: 'text.secondary' }}>
             Not now
           </Button>
-          <Button variant="contained" onClick={() => startTutorial()}>
-            Start the tour
+          <Button variant="contained" onClick={startChatTutorial}>
+            Show me
           </Button>
         </Box>
       </Paper>
@@ -744,7 +723,7 @@ function Invitation() {
 
 /** Spotlight + popover overlay and first-visit invitation; renders nothing while idle. */
 export function TutorialOverlay() {
-  const running = useTutorial((s) => s.status === 'running');
+  const running = useTutorial((s) => s.status === 'running' && s.chapter === 'tour');
   const invite = useTutorial((s) => s.invite);
   useEffect(() => bootTutorial(), []);
   if (running) return <RunningTutorial />;

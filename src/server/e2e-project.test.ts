@@ -17,6 +17,8 @@ import {
   TUTORIAL_STORAGE_KEY,
   assertNoLeftovers,
   dismissTutorialInvitation,
+  rememberFullEditor,
+  VIEW_STORAGE_KEY,
   findLeftovers,
   launchServer,
   opencodeAuthPath,
@@ -753,6 +755,31 @@ describe('dismissTutorialInvitation (the fixture\'s browser init script)', () =>
     const { env, store } = fakeEnv('http://127.0.0.1:41234');
     fn(arg, env);
     expect(store.get(TUTORIAL_STORAGE_KEY)).toBe('dismissed');
+  });
+});
+
+describe('rememberFullEditor (the fixture\'s browser init script for the view)', () => {
+  const arg = { origin: 'http://127.0.0.1:41234', key: VIEW_STORAGE_KEY, root: '/tmp/my project ✨' };
+  function env(origin: string, stored: string | null = null) {
+    let value = stored;
+    return { env: { location: { origin }, localStorage: { getItem: () => value, setItem: (_k: string, v: string) => void (value = v) } }, value: () => value };
+  }
+
+  it('remembers the full editor for the project, as the UI reads it', () => {
+    const e = env(arg.origin);
+    // serialized, as Playwright does it: self-contained
+    (new Function(`return (${rememberFullEditor.toString()})`)() as typeof rememberFullEditor)(arg, e.env);
+    expect(VIEW_STORAGE_KEY).toBe('halugraph.view.v1');
+    expect(JSON.parse(e.value()!)).toEqual({ v: 1, projects: { [arg.root]: { view: 'full', shown: [], at: 1 } } });
+  });
+
+  it('leaves a stored view and other origins alone', () => {
+    const stored = env(arg.origin, '{"v":1}');
+    rememberFullEditor(arg, stored.env);
+    expect(stored.value()).toBe('{"v":1}');
+    const preview = env('http://127.0.0.1:41235');
+    rememberFullEditor(arg, preview.env);
+    expect(preview.value()).toBeNull();
   });
 });
 

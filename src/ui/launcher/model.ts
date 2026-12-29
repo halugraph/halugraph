@@ -467,6 +467,23 @@ export function agentTerminals(terminals: readonly TerminalInfo[] | undefined, a
   return [...list.filter((t) => t.running), ...list.filter((t) => !t.running)];
 }
 
+/**
+ * *(chat first)* Where the agent halugraph heard last is: `starting` = an agent's terminal runs and nothing was heard since
+ * it opened, `terminal` = it was, `ended` = that terminal has ended, `own` = heard, but in no terminal of halugraph (started
+ * by hand), `none` = never heard. Says nothing about whether it is connected.
+ */
+export type AgentPlace = 'none' | 'starting' | 'terminal' | 'ended' | 'own';
+
+export function agentPlace(agent: AgentPresence | null | undefined, terminals: readonly TerminalInfo[] | undefined): AgentPlace {
+  const seen = Date.parse(agent?.lastSeen ?? '');
+  const heardIn = (t: TerminalInfo) => seen >= Date.parse(t.createdAt);
+  const list = agentTerminals(terminals);
+  const running = list.find((t) => t.running);
+  if (running) return heardIn(running) ? 'terminal' : 'starting';
+  if (Number.isNaN(seen)) return 'none';
+  return list.some(heardIn) ? 'ended' : 'own';
+}
+
 /** A launch the user started from this browser tab. */
 export interface LaunchPending {
   agent: AgentCli;

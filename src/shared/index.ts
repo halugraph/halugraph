@@ -7,6 +7,7 @@ export * from './coerce';
 export * from './yaml';
 export * from './graph';
 export * from './graphMerge';
+export { GRAPH_EDIT_OPS, GraphEditError, MAX_GRAPH_EDIT_OPS, applyGraphEdit, type GraphEditResult } from './graphEdit';
 export * from './validate';
 export * from './resolve';
 export * from './customPorts';

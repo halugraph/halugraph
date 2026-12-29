@@ -10,7 +10,7 @@ import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
 import { sendToAgent } from '../../commands/builtin';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
-import { workbench } from '../../state/workbench';
+import { showConnect } from '../../launcher/connect';
 import { Section } from './Section';
 
 /** The prompt sent when the box is empty. */
@@ -82,7 +82,7 @@ export function AskAgent({ graph, nodeId }: { graph: string; nodeId: string }) {
       {!connected && (
         <Typography variant="caption" component="div" sx={{ color: 'text.secondary', mt: 0.75, lineHeight: 1.4 }}>
           No agent is connected — it gets the message when it connects.{' '}
-          <Link component="button" type="button" underline="hover" onClick={() => workbench.showPanel('agent')} sx={{ fontSize: 'inherit', verticalAlign: 'baseline' }}>
+          <Link component="button" type="button" underline="hover" onClick={showConnect} sx={{ fontSize: 'inherit', verticalAlign: 'baseline' }}>
             How to connect
           </Link>
         </Typography>

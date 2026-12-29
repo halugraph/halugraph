@@ -10,8 +10,9 @@
 import { create } from 'zustand';
 import { hasAppNode } from '../../shared/graphQuery';
 import { COMMENT_TYPE, OUTPUT_TYPE } from '../../shared/types';
-import type { GraphDoc } from '../../shared/types';
-import { scopedKey } from './storageScope';
+import type { GraphDoc, GraphNode } from '../../shared/types';
+import { SEEDED_TEXTS } from './seeds';
+import { readStorageScope, scopedKey } from './storageScope';
 import { useStore, type Store } from './store';
 
 export type Form = 'desk' | 'phone';
@@ -37,6 +38,15 @@ export interface ViewState {
   newBuild: boolean;
   /** Remembers it. */
   setView(view: View): void;
+  /**
+   * The view to go back to while the guide shows the simple one ({@link visitSimple}): that one is remembered, not the
+   * visited one. `setView` ends the visit: the user chose.
+   */
+  back: View | null;
+  /** Show the simple view for the guide. Nothing when it is shown already. */
+  visitSimple(): void;
+  /** Go back to where the visit began; nothing without one. */
+  endVisit(): void;
   /** Remembers it. */
   setPart(part: Part, on: boolean): void;
   openSheet(sheet: Sheet | null): void;
@@ -91,24 +101,31 @@ const mainOf = (s: Pick<Store, 'hlg'>): string => s.hlg?.main ?? 'main';
 const ownGraphs = (s: ProjectFacts): string[] => Object.keys(s.graphs).filter((name) => name === mainOf(s) || !name.startsWith(EXAMPLES));
 
 /** A node the user or the agent added: neither a comment nor the App node, which every new project has. */
-const hasRealNode = (doc: GraphDoc | undefined): boolean => doc !== undefined && doc.nodes.some((n) => n.type !== COMMENT_TYPE && n.type !== OUTPUT_TYPE);
+export const hasRealNode = (doc: GraphDoc | undefined): boolean => doc !== undefined && doc.nodes.some((n) => n.type !== COMMENT_TYPE && n.type !== OUTPUT_TYPE);
+
+/** Whether somebody wrote the text of this comment or App node: it is not empty and not one that halugraph seeds. */
+const isWritten = (n: GraphNode): boolean => (n.type === COMMENT_TYPE || n.type === OUTPUT_TYPE) && n.action.trim() !== '' && !SEEDED_TEXTS[n.type].includes(n.action.trim());
+
+/** Whether the main graph holds the user's work without a real node: an App text or a comment of their own. */
+const mainWritten = (s: ProjectFacts): boolean => Object.hasOwn(s.graphs, mainOf(s)) && s.graphs[mainOf(s)].doc.nodes.some(isWritten);
 
 /**
- * What the simple view can show: `graph` when an own graph (a map too) has a real node or a compile exists, `preview`
+ * What the simple view can show: `graph` when an own graph (a map too) has a real node, the main graph has an App text or a
+ * comment that halugraph did not seed, or a compile exists; `preview`
  * when a compile has succeeded.
  */
 export function availableParts(s: ProjectFacts): Part[] {
   const compiles = s.server?.compiles ?? [];
-  const graph = compiles.length > 0 || ownGraphs(s).some((name) => hasRealNode(s.graphs[name].doc));
+  const graph = compiles.length > 0 || mainWritten(s) || ownGraphs(s).some((name) => hasRealNode(s.graphs[name].doc));
   const preview = compiles.some((c) => c.state === 'succeeded');
   return PARTS.filter((part) => (part === 'graph' ? graph : preview));
 }
 
-/** Whether the simple view offers **Compile**: the main graph has an App node, and a real node or a compile exists. */
+/** Whether the simple view offers **Compile**: the main graph has an App node, and a real node, an App text of the user or a compile exists. */
 export function compileOffered(s: ProjectFacts): boolean {
   const main = mainOf(s);
   const doc = Object.hasOwn(s.graphs, main) ? s.graphs[main].doc : undefined;
-  return doc !== undefined && hasAppNode(doc) && (hasRealNode(doc) || (s.server?.compiles.length ?? 0) > 0);
+  return doc !== undefined && hasAppNode(doc) && (hasRealNode(doc) || doc.nodes.some((n) => n.type === OUTPUT_TYPE && isWritten(n)) || (s.server?.compiles.length ?? 0) > 0);
 }
 
 /**
@@ -122,7 +139,7 @@ export function partsOnScreen(chosen: readonly Part[], narrow: boolean, previewR
 }
 
 /**
- * Nothing made yet: no compile, no own graph except the main one, and no real node in it. A project that is not loaded,
+ * Nothing made yet: no compile, no own graph except the main one, and in that no real node and no text but the seeded ones. A project that is not loaded,
  * or whose main graph has YAML errors (its nodes may be missing here), is not called new.
  */
 export function isNewProject(s: ProjectFacts): boolean {
@@ -221,15 +238,17 @@ function shownFor(chosen: readonly Part[], narrow: boolean, old: readonly Part[]
 }
 
 /** Remember the view of this project (nothing while its root is not known). */
-function remember({ view, chosen }: Pick<ViewState, 'view' | 'chosen'>): void {
+function remember({ view: now, back, chosen }: Pick<ViewState, 'view' | 'back' | 'chosen'>): void {
+  const view = back ?? now;
   const root = useStore.getState().server?.project.root;
   if (root && view) saveView(root, { view, shown: chosen }, Date.now());
 }
 
-const initialView = (): Omit<ViewState, 'setView' | 'setPart' | 'openSheet'> => ({
+const initialView = (): Omit<ViewState, 'setView' | 'visitSimple' | 'endVisit' | 'setPart' | 'openSheet'> => ({
   // *(until the phone shell exists)* always the desk: the phone form has no way out without its bottom bar
   form: 'desk',
   view: null,
+  back: null,
   shown: [],
   chosen: [],
   narrow: isNarrow(),
@@ -240,8 +259,16 @@ const initialView = (): Omit<ViewState, 'setView' | 'setPart' | 'openSheet'> => 
 export const useView = create<ViewState>()((set, get) => ({
   ...initialView(),
   setView(view) {
-    set((s) => ({ view, shown: shownFor(s.chosen, s.narrow, s.shown) }));
+    set((s) => ({ view, back: null, shown: shownFor(s.chosen, s.narrow, s.shown) }));
     remember(get());
+  },
+  visitSimple() {
+    if (get().view === 'simple') return;
+    set((s) => ({ view: 'simple', back: s.view, shown: shownFor(s.chosen, s.narrow, s.shown) }));
+    remember(get());
+  },
+  endVisit() {
+    set((s) => (s.back === null ? s : { view: s.back, back: null }));
   },
   setPart(part, on) {
     set((s) => {
@@ -257,14 +284,27 @@ export const useView = create<ViewState>()((set, get) => ({
 }));
 
 /**
- * Decide the view of the loaded project, once per page. New projects open in the full editor like all others until the
- * chat guide exists: it passes `isNewProject` to {@link decideView} and remembers the answer at once.
+ * Whether this browser has had the project in the full editor before projects could open in the chat: an empty project
+ * keeps the view it had. In the cloud the saved layout belongs to the project. On this computer it belongs to the port, so
+ * it counts only for a project older than the stored conversation, which every project made since is asked about or keeps.
  */
+function knownInFull(facts: Pick<Store, 'server'>): boolean {
+  try {
+    if (defaultStorage()?.getItem(scopedKey('halugraph.layout.v1')) == null) return false;
+  } catch {
+    return false;
+  }
+  return readStorageScope() !== null || facts.server?.conversation?.choice === 'unset';
+}
+
+/** Decide the view of the loaded project, once per page: a new one opens in the chat, and that is remembered at once. */
 export function startView(): void {
   if (useView.getState().view !== null) return;
   const facts = useStore.getState();
   const root = facts.server?.project.root;
-  const { view, shown } = root ? decideView(root, loadViews(), false) : { view: 'full' as const, shown: [] };
+  const stored = loadViews();
+  const { view, shown } = root ? decideView(root, stored, isNewProject(facts) && !knownInFull(facts)) : { view: 'full' as const, shown: [] };
+  if (root && view === 'simple' && !Object.hasOwn(stored.projects, root)) saveView(root, { view, shown }, Date.now());
   const available = availableParts(facts);
   // a graph that is not there yet must not open by itself later; a missing build only hides the Preview
   const chosen = shown.filter((p) => p !== 'graph' || available.includes('graph'));

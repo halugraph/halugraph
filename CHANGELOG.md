@@ -70,11 +70,10 @@
   halugraph never appends to a file git tracks, so talking does not block Pull or a branch switch. An agent's `hello`
   carries the last 12 entries as a record. New routes `GET` / `POST /api/conversation` and `POST
   /api/conversation/delete`, refused on the agent socket; every other contract change is an optional field.
-- **Groundwork for a chat-first start and for graphs by default.** By itself this changes nothing in the editor: new projects open in
-  the full editor and agents draw when asked. Spec §2.3, §5.3, §5.4, §6.2, §6.5, §7.1, §7.2, §13.6.
+- **Groundwork for a chat-first start and for graphs by default.** The entries below use it. Spec §2.3, §5.3, §5.4, §6.2, §6.5, §7.1, §7.2, §13.6.
   - `POST /api/agent/message` takes `view: "chat"`: the user sees the conversation, not the graph. The agent's
     instructions then ask for plain words and few questions, and count a message that says what to make as asking for a
-    build. halugraph's window does not send it yet; without it every text is what it was. The `AGENTS.md` and `tools/doc/`
+    build. The window sends it when no graph is in view; without it every text is what it was. The `AGENTS.md` and `tools/doc/`
     of new projects and the MCP tool `compile_request` leave it to the event's steps what counts as asking.
   - Shared types for graph operations and the agent's graph changes; the functions that decide which view a
     project opens in (`state/view.ts`); `isUserRequest` in `security.ts`.
@@ -83,7 +82,44 @@
   *concepts*, *subgraphs*, *file-formats*. A graph with `kind: map` holds `idea` nodes with a status and links to what
   they became. It is never compiled: maps are left out of the compile snapshot, and compiling one is refused. New
   problems: `map-mix`, `map-link-missing`, `map-invalid-field`. Every other graph is read, written and checked as
-  before, also in a project with a node type of its own called `idea`. Nothing makes a map by itself yet.
+  before, also in a project with a node type of its own called `idea`.
+- **The agent can change graphs with operations** instead of rewriting YAML (the same request: "also workihg with graphs and
+  subgraphs should be the default modus operanti"). Spec §3.5 *Graph edits* (new), §5.4, §5.5, §6.1, §6.5, §7.2; docs/user *agent*.
+  - `edit --file F` / `edit --ops JSON` of the python client (now 0.4.0), the MCP tool `edit_graphs` and `POST /api/graphs/edit` take a
+    batch: add, change, rename, remove and wire nodes, make, rename and delete graphs, move nodes into a subgraph. The batch is
+    applied as a whole or not at all, never while a save or a compile snapshot runs, and never when it would add an error.
+  - halugraph adds the ports, writes both ends of every wire, updates the nodes that call a changed graph and finds a place for new
+    nodes; nodes that are there do not move. The log says in one line what changed.
+  - The editor shows a change of several files at once, when all of them are read.
+  - An existing project gets the MCP tool with this version and keeps its client.
+- **The agent draws what you say as graphs with subgraphs, without being asked** (the same request). Spec §2.3, §6.2, §6.6, §7.5;
+  docs/user *agent*, *concepts*, *subgraphs*, *file-formats*, *git-and-history*.
+  - What the app should be or do goes into the main graph, with a subgraph for each part that has its own name. A question or
+    small talk changes nothing. The agent asks before it removes, rebuilds, splits or tidies what it did not add.
+  - Ideas, decisions and open questions go into the map `maps/main`, by itself only where the conversation is stored: a map
+    repeats what you said in a file that is committed.
+  - "Only change graphs when I ask" turns it off. **Ask agent to fix**, a review, and a message you leave out of the stored
+    conversation change graphs only when they ask for it, as before.
+  - New projects get `process/graphs.md` with the rules and the operations, and an `AGENTS.md` that points to it. **Existing
+    projects draw by default too**, and none of their files changes: the agent gets the rules with each message, also with an
+    older command-line client, which edits the YAML.
+  - The quick prompt *Plan it with me* now draws while you talk instead of only suggesting graphs.
+  - The comment in the main graph of new projects starts with telling the AI what to make.
+  - A graph whose ports change, change back, or are undone keeps the wires of the graphs that use it. Wires that go for good are
+    reported to the agent (`wires-removed`), and so are YAML comments that an edit removes (`comments-removed`).
+- **Every change the agent makes to your graphs is a card in the conversation, with Show, Undo and Save** (the same request).
+  Spec §3.5, §5.4, §5.5 *Graph changes* (new), §6.2, §6.4, §7.1, §7.2, §7.3, §7.5, §7.7; docs/user *agent*, *editor*,
+  *git-and-history*, *subgraphs*, *keyboard-and-mouse*.
+  - **Undo** takes back that change and keeps what was done since. Where both do not fit, nothing is written and the card says
+    so. An undo can be undone, several changes for one message can be undone together, and the agent's next message, and the
+    answer to its next edit, say what was undone. The last 50 changes can be undone until halugraph restarts. New route `POST /api/graph-changes/undo`, for the
+    user only.
+  - **On the canvas** the changed nodes glow for a moment. The editor follows the agent to the graph it changes, but not while
+    you work; **View → Follow the agent** turns that off.
+  - **Subgraphs:** the toolbar shows the path to a graph and the places that use it. `Ctrl+↓` opens the selected subgraph,
+    `Ctrl+↑` goes back up.
+  - **The Save button has a ring** while changes are in the files but not committed. A save says what the agent changed
+    in its commit message when you give none.
 - **A save never replaces a newer file silently.** Spec §5.4, §5.5, §7.2, §7.7; docs/user *agent*, *file-formats*,
   *troubleshooting*. Until now a save sent before the page heard that the agent had changed a file overwrote the agent's
   change without a word.
@@ -99,8 +135,27 @@
   - The question about a change on disk comes back after **Cancel**, and stays, when no editor on screen shows it.
 - **View → Simple view: only the conversation, and beside it what you ask for.** Spec §7.1, §7.2, §7.7, §11.1; docs/user
   *editor*. A small top bar shows and hides the graph and the Preview; the first build shows the Preview by itself. **Full
-  editor** brings the panels back as they were. The choice is remembered per project and browser; projects still open in the
-  full editor until you choose otherwise. Terminals keep running while they are out of sight.
+  editor** brings the panels back as they were. The choice is remembered per project and browser. Terminals keep running while they are out of sight.
+- **A new project opens in the chat, with a guide** (asked for on 2026-12-29: "extend the tutorial to be ai-first, chat frirst, then
+  showing the complexity"). Spec §6.2, §7.1, §7.2, §7.7, §7.8; docs/user *index*, *getting-started*, *editor*, *troubleshooting*.
+  - A new project shows one message box and a card that leads from your first message over choosing an AI, its questions and the
+    first build to the graph, Compile, the Preview's builds and the full editor. The card is fixed text, says that it is not the AI,
+    and sends nothing for you.
+  - **Help → Tutorial** starts this guide in any project. The 13-step tour is now **Help → Hands-on tour**.
+  - Projects that have something in them, and those this browser had open in the full editor, open as before. Whoever finished or
+    declined the tutorial gets no guide. The same on halugraph.com.
+  - The guide started from the full editor goes back there when it ends, unless you press **Stay in the simple view**.
+  - A main graph whose App text or comment you changed is not a new project any more.
+  - While no graph is shown, the agent answers in plain words and builds when you say what to make or change.
+- **The simple view is one chat** (asked for on 2026-12-29: "initially we should have an input box and a signal chat"). Spec
+  §7.5, §7.6, §11.1; docs/user *editor*, *agent*, *troubleshooting*. An empty conversation is a question and a message box in the
+  middle. Starting an agent happens in the conversation, and its terminal goes away once it is connected. The agent's questions
+  are cards in the conversation instead of dialogs, and its notifications make no second message in the corner. halugraph's own
+  lines are left out, except problems and changes to the graphs. One line says what the agent is doing, also when it has been
+  quiet for a while. An agent you started in a terminal of your own is never called gone. After a reload, an agent that still waits
+  for its first answer shows its terminal again. **How to connect** opens the choice of agents, and a compile without an agent does
+  too, with one message and no shell command. A message that no AI had answered when halugraph was stopped comes with
+  **Send again**, when the conversation is stored. In every view a compile card has **Cancel compile** and **Open the app**.
 - **Compile cards start small** (asked for on 2026-12-29: "the compile main badge takes too much space and it is not
   clearly visible. maybe have it collapse by default with an expand widget?"). Spec §7.5; docs/user *agent*. A bold
   title, the state and the duration, a thicker bar and the newest update on one line, on a stronger background; the

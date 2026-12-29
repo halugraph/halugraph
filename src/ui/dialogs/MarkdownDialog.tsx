@@ -12,6 +12,31 @@ import SmartToyOutlined from '@mui/icons-material/SmartToyOutlined';
 import type { DialogInputSpec, DialogKind } from '../../shared/types';
 import { Markdown } from '../components/Markdown';
 
+/** What **Don't store my answer** says: the question stays stored, or it never was. */
+export type LeaveOut = 'question-stored' | 'answer-only';
+
+/** *(tracked prompts, spec §7.6)* The checkbox **Don't store my answer** with its explanation. */
+export function LeaveOutBox({ kind, checked, disabled, onChange }: { kind: LeaveOut; checked: boolean; disabled: boolean; onChange(checked: boolean): void }) {
+  const helpId = useId();
+  return (
+    <Box sx={{ mt: 1 }}>
+      <FormControlLabel
+        control={<Checkbox size="small" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} slotProps={{ input: { 'aria-describedby': helpId } }} />}
+        label="Don't store my answer"
+        slotProps={{ typography: { sx: { fontSize: 13 } } }}
+      />
+      <FormHelperText id={helpId} sx={{ mt: 0, ml: 3.5 }}>
+        The agent still reads it.{kind === 'question-stored' && ' Its question stays stored.'}
+      </FormHelperText>
+    </Box>
+  );
+}
+
+/** Enter answers with the primary action; in a multi-line field Ctrl+Enter does. */
+export function submitsAnswer(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'nativeEvent'>, multiline: boolean | undefined): boolean {
+  return e.key === 'Enter' && !e.nativeEvent.isComposing && (!multiline || e.ctrlKey || e.metaKey);
+}
+
 export interface MarkdownDialogProps {
   title: string;
   markdown: string;
@@ -30,7 +55,10 @@ export interface MarkdownDialogProps {
    * *(tracked prompts, spec §7.6)* Show **Don't store my answer**; ticked, the answer comes with `keep: false`.
    * `answer-only`: the question was asked before storing was turned on, its answer would still be stored.
    */
-  leaveOut?: 'question-stored' | 'answer-only';
+  leaveOut?: LeaveOut;
+  /** *(chat first)* The typed answer, when its owner keeps it (with `onText`). */
+  text?: string;
+  onText?(text: string): void;
   onAnswer(action: string, text?: string, keep?: false): void;
   /** Postpone (server dialogs). Also used for Escape when present. */
   onLater?(): void;
@@ -39,9 +67,11 @@ export interface MarkdownDialogProps {
 }
 
 export function MarkdownDialog(props: MarkdownDialogProps) {
-  const { title, markdown, actions, input, source = 'local', kind = 'ask', position, busy = false, error, leaveOut, onAnswer, onLater, onDismiss } = props;
+  const { title, markdown, actions, input, source = 'local', kind = 'ask', position, busy = false, error, leaveOut, text: kept, onText, onAnswer, onLater, onDismiss } = props;
   const says = source === 'agent' && kind === 'say';
-  const [text, setText] = useState(input?.default ?? '');
+  const [typed, setTyped] = useState(input?.default ?? '');
+  const text = kept ?? typed;
+  const setText = onText ?? setTyped;
   const primary = actions[actions.length - 1] ?? 'OK';
   const [leftOut, setLeftOut] = useState(false);
   const answer = (action: string) => {
@@ -51,11 +81,9 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'Enter' || busy) return;
-    if (!input?.multiline || e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      answer(primary);
-    }
+    if (busy || !submitsAnswer(e, input?.multiline)) return;
+    e.preventDefault();
+    answer(primary);
   };
 
   const close = () => (onLater ?? onDismiss)?.();
@@ -63,7 +91,6 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
   const baseId = useId();
   const titleId = `${baseId}-title`;
   const bodyId = `${baseId}-body`;
-  const leaveOutId = `${baseId}-leave-out`;
   const hasBody = markdown.trim() !== '';
 
   return (
@@ -125,20 +152,7 @@ export function MarkdownDialog(props: MarkdownDialogProps) {
             helperText={input.multiline ? 'Ctrl+Enter to submit' : undefined}
           />
         )}
-        {leaveOut && (
-          <Box sx={{ mt: 1 }}>
-            <FormControlLabel
-              control={
-                <Checkbox size="small" checked={leftOut} disabled={busy} onChange={(e) => setLeftOut(e.target.checked)} slotProps={{ input: { 'aria-describedby': leaveOutId } }} />
-              }
-              label="Don't store my answer"
-              slotProps={{ typography: { sx: { fontSize: 13 } } }}
-            />
-            <FormHelperText id={leaveOutId} sx={{ mt: 0, ml: 3.5 }}>
-              The agent still reads it.{leaveOut === 'question-stored' && ' Its question stays stored.'}
-            </FormHelperText>
-          </Box>
-        )}
+        {leaveOut && <LeaveOutBox kind={leaveOut} checked={leftOut} disabled={busy} onChange={setLeftOut} />}
         {error && (
           <Alert severity="error" sx={{ mt: 1.5 }}>
             {error}

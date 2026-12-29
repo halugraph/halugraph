@@ -85,6 +85,7 @@ client command, call the matching tool — except in shell pipelines (`… | nod
 | `project_info` | — | `info` | project info, URLs |
 | `list_graphs` | — | `graphs` | the graphs |
 | `list_nodes` | — | `nodes` | the node types |
+| `edit_graphs` | `{ops, summary?}` | `edit` | changes graphs: a batch of operations, all or nothing; the tool's own description and `process/graphs.md` §4 list them. An error names the operation that is wrong; `note` in the answer: what the user undid |
 | `get_graph` | `{name, resolved?, compile_id?}` | `graph` | a graph (`resolved: true` = definitions inlined, subgraphs included) |
 | `get_node` | `{name}` | `node` | a node type definition |
 | `validate` | `{graph?}` | `validate` | validator diagnostics from disk |
@@ -99,6 +100,7 @@ Examples (the client command → the tool call):
 | `error "Envelope has no gate" --severity error --graph synth --node env --compile <id>` | `report_error {"message": "Envelope has no gate", "severity": "error", "graph": "synth", "node": "env", "compile_id": "<id>"}` |
 | `ask "Mono or poly?" --choice Mono --choice Poly` | `ask_user {"question": "Mono or poly?", "choices": ["Mono", "Poly"]}` |
 | `graph synth --resolved --compile <id>` | `get_graph {"name": "synth", "resolved": true, "compile_id": "<id>"}` |
+| `edit --ops '[{"op": "connect", "graph": "synth", "from": "lfo.signal", "to": "vca.gain"}]'` | `edit_graphs {"ops": [{"op": "connect", "graph": "synth", "from": "lfo.signal", "to": "vca.gain"}]}` |
 | `log "Checked the types: 2 errors in the sequencer; fixing them next"` | `log {"text": "Checked the types: 2 errors in the sequencer; fixing them next"}` |
 
 **A toast, a message or a question** — pick by what the artist must do with it: `notify` for news that needs

@@ -41,9 +41,9 @@ right on your nodes.
 | use halugraph in the browser on halugraph.com | [halugraph.com](cloud.md) |
 | fix something that does not work | [Troubleshooting](troubleshooting.md) · [FAQ](faq.md) |
 
-> **New here?** Choose **Help → Tutorial** in the menu bar. It walks you through your first patch —
-> a button and a click counter — in about three minutes. It works in a scratch graph called
-> `tutorial` (your own graphs stay untouched), and at the end you keep or delete it.
+> **New here?** A new project opens as one chat with a short guide: say what you want to make, choose an AI, and see how the
+> result becomes a graph. **Help → Tutorial** starts the guide again at any time. **Help → Hands-on tour** shows how to build a
+> graph yourself, in about three minutes and in a scratch graph of its own.
 
 ## The words we use
 

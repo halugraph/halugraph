@@ -19,7 +19,7 @@ SUBCOMMANDS = [
     ['hello'], ['wait'], ['ask'], ['dialog'], ['dialog-wait'], ['dialog-cancel'], ['notify'], ['status'],
     ['error'], ['errors'], ['errors', 'list'], ['errors', 'clear'], ['log'], ['compile'], ['compile', 'start'],
     ['compile', 'progress'], ['compile', 'done'], ['compile', 'list'], ['compile', 'request'], ['task'],
-    ['task', 'start'], ['task', 'update'], ['task', 'show'], ['info'], ['project'],
+    ['task', 'start'], ['task', 'update'], ['task', 'show'], ['edit'], ['info'], ['project'],
     ['graphs'], ['nodes'], ['graph'], ['node'], ['validate'], ['events'], ['ping'],
 ]
 
@@ -30,7 +30,7 @@ class HelpTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         text = decode(res.stdout)
         for cmd in ('hello', 'wait', 'ask', 'dialog', 'dialog-wait', 'dialog-cancel', 'notify', 'status', 'error',
-                    'errors', 'log', 'compile', 'task', 'info', 'graphs', 'nodes', 'graph', 'node', 'validate',
+                    'errors', 'log', 'compile', 'task', 'edit', 'info', 'graphs', 'nodes', 'graph', 'node', 'validate',
                     'events', 'ping'):
             self.assertIn(cmd, text)
         self.assertIn('exit codes', text.lower())

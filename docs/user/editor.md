@@ -52,8 +52,18 @@ takes the keyboard from your terminal.
 
 ## Simple view
 
-Do you want only the conversation? **View → Simple view** puts everything else away: you see the chat, and beside it only what
-you ask for. halugraph remembers this for each project in this browser.
+A new project opens as one chat, and beside it only what you ask for. **Full editor**, at the top right, opens everything else;
+**View → Simple view** brings you back. halugraph remembers this for each project in this browser. A project that already
+has something in it opens in the full editor until you choose otherwise.
+
+A new conversation is one box: write what you want to make and press **Enter**. The line below it says whether an AI is
+connected. **Choose one** offers the agents on your computer; the offer also comes when you send a message while none is
+connected, and your message waits. The agent's terminal shows while it starts, because it may ask you something first, and goes
+away by itself once the agent is connected.
+
+halugraph cannot see an agent that you started in a terminal of your own. When it has heard nothing from it for a while, the line
+says so: look there, or press **Start it again**. A message that no AI had answered when halugraph was stopped comes with **Send
+again** the next time, if the [conversation is stored](agent.md#what-is-stored) with the project.
 
 * **Graph** and **Preview** in the top bar show or hide the graph (with the Inspector) and your app. The buttons appear once
   there is something to show. The first build shows the Preview by itself.
@@ -65,8 +75,8 @@ In a narrow window one of the two is shown at a time. If your first build is rea
 `` Ctrl+` `` shows the last one, and the full editor has them all. Switching between the simple view and the full editor
 starts the app in the Preview again; so does a window that gets narrower than 640 pixels, or wider again.
 
-This view has no status bar and no bell. A question you postponed waits under **Open questions** in the conversation, and
-past notifications are in the full editor. The tutorial needs the full editor: it opens it, and brings you back at the end.
+This view has no status bar and no bell. The agent's questions are part of the conversation: answer them there. Its
+notifications are there too, and halugraph's own small messages are left out unless something is wrong. Past notifications are in the full editor. The [hands-on tour](#the-tutorial) needs the full editor: it opens it, and brings you back at the end.
 
 ## Menu bar
 
@@ -79,9 +89,10 @@ past notifications are in the full editor. The tutorial needs the full editor: i
   panel (a check mark shows when it is on), switch between the dark and the light theme.
 * **Run** — compile, compile the active graph, cancel the compile, open the preview in a new tab,
   turn the preview off / on, message the agent, clear the agent's problems.
-* **Help** — the tutorial, this documentation, keyboard shortcuts, about.
+* **Help** — the tutorial, the hands-on tour, this documentation, keyboard shortcuts, about.
 
-On the right: **Save** (with a dot when something is unsaved), **Compile** (spins while a compile
+On the right: **Save** (with a dot when something is unsaved, and a ring when
+changes are in your files but not committed yet, such as the agent's), **Compile** (spins while a compile
 runs), the **agent chip** (green when the agent is connected — click it for the Agent panel; hover it
 to see how it is connected: *Claude Code is connected via MCP. It is waiting for work.* —
 [more](agent.md#connected-via-mcp)), the **theme** toggle and the **bell** with every notification you
@@ -146,7 +157,8 @@ Each graph opens in its own tab. The canvas is where you patch:
   picture shows the picture. Drop files from your desktop on a node to attach them, or on empty canvas
   to get a new node per file; paste a screenshot with `Ctrl+V`.
 
-The toolbar above the canvas has the graph name (★ when it is the main graph, a dot when unsaved),
+The toolbar above the canvas has the graph name (★ when it is the main graph, a dot when unsaved; for a graph that
+others use, the [path](subgraphs.md#going-in-and-out) to it),
 undo / redo, add node, fit view, **Tidy up** (arranges the selection or the whole graph), **Snap to
 grid**, the **MiniMap**, **Show attachment thumbnails**, **Source** (the graph's YAML — editable; changes apply when you leave the
 editor or press `Ctrl+Enter`, and `Ctrl+S` or `F5` while you type there saves what you typed; its
@@ -260,7 +272,8 @@ The agent's side of the conversation:
 * its **status lines** with progress bars;
 * **Open questions** — the ones you postponed with *Later*; **Answer** brings one back (messages you
   put aside are listed too, with **Read**);
-* the **timeline** — its log, its notifications, your messages and the questions you answered;
+* the **timeline** — its log, its notifications, your messages, the questions you answered and a card for
+  each [change to your graphs](agent.md#how-it-changes-your-graphs), with **Show**, **Undo** and **Save**;
 * the **message box** (**Enter** sends, **Shift+Enter** starts a new line) with **quick prompts**
   (*Plan it with me*, *Check before I compile*, *Explain this graph*, *Suggest improvements*) that fill it in, and a
   **context chip** naming the graph and the selected nodes the message is about (click it to leave
@@ -338,18 +351,27 @@ close them; hovering one keeps it). They move to another corner when they would 
 card or the buttons of the Compiles panel. The bell of the full editor keeps them all.
 
 When the agent asks you something, a dialog appears — answer it, or click **Later** (or press Esc):
-the question moves to the status bar ("1 question"), in the simple view to **Open questions** in the conversation, and
-you answer it whenever you like. Dialogs never block your work.
+the question moves to the status bar ("1 question"), and
+you answer it whenever you like. In the [simple view](#simple-view) there is no dialog: the question stands in the conversation. Dialogs never block your work.
 
 ## The tutorial
 
-**Help → Tutorial** (or *Start tutorial* on the Welcome page) is a 13-step tour that builds the
+The first time you open a new project, a card in the chat guides you: say what to make, choose the AI, answer its questions, look at
+your app. Then it shows you the graph behind the app, how to change it and build again, and the rest of the editor. The card is
+fixed text by halugraph, marked **GUIDE**; it is not the AI and it sends nothing for you. Its suggestions only write into the message
+box. **Skip the guide** closes it, reloading the page goes on where you were, and **Help → Tutorial** (or *Start tutorial* on the
+Welcome page) starts it again in any project. If you were in the full editor, you are back there when the guide ends, unless you press
+**Stay in the simple view**.
+
+### The hands-on tour
+
+**Help → Hands-on tour** is a 13-step tour that builds the
 click counter of [Getting started](getting-started.md) with you. A card tells you what to do next and
 a soft spotlight shows where — everything stays clickable, and **Do it for me** does a step for you.
 It works in its own scratch graph called `tutorial` (`tutorial-2` if you already have a graph with that
 name), so your graphs are never touched. At the end choose **Keep the tutorial graph** or **Delete
-it**. `Esc` or ✕ leaves the tour at any time; reloading the page resumes it. First-time visitors get a
-small invitation at the bottom centre (*Start the tour* / *Not now*).
+it**. `Esc` or ✕ leaves the tour at any time; reloading the page resumes it. In a project that already has something, first-time
+visitors get a small invitation to the tutorial at the bottom centre (*Show me* / *Not now*).
 
 ## Themes
 

@@ -7,7 +7,8 @@ import { registerCommand, type Command } from '../../commands/registry';
 import { emitUiEvent } from '../../state/events';
 import { useStore } from '../../state/store';
 import { workbench } from '../../state/workbench';
-import { deleteSelection, duplicateSelection, extractSelectionToSubgraph, selectAll, selectionOf } from './actions';
+import { deleteSelection, duplicateSelection, extractSelectionToSubgraph, openSelectedSubgraph, selectAll, selectedSubgraph, selectionOf } from './actions';
+import { canGoUp, goUp } from './graphPath';
 import { useGraphPrefs } from './prefs';
 
 /** What a mounted graph editor offers to commands. */
@@ -54,6 +55,8 @@ const oneNode = () => {
   return !!h && selectionOf(h.graph).nodes.length === 1;
 };
 
+const subgraphSelected = (graph: string | undefined) => graph !== undefined && selectedSubgraph(graph) !== null;
+
 function focusInspector(field: 'id' | 'action') {
   workbench.showPanel('inspector');
   requestAnimationFrame(() => emitUiEvent('focusInspector', { field }));
@@ -85,6 +88,24 @@ export function graphCommands(): Command[] {
     c({ id: 'graph.extract', title: 'Extract selection to subgraph…', keys: 'Ctrl+G', keyScope: 'canvas', when: hasNodes, run: withEditor((h) => extractSelectionToSubgraph(h.graph)) }),
     c({ id: 'graph.renameNode', title: 'Rename node', keys: 'F2', keyScope: 'canvas', when: oneNode, run: () => focusInspector('id') }),
     c({ id: 'graph.editAction', title: 'Edit action in the Inspector', keys: 'Enter', keyScope: 'canvas', when: oneNode, run: () => focusInspector('action') }),
+    c({
+      id: 'graph.openSubgraph',
+      title: 'Open subgraph',
+      description: 'Open the graph the selected subgraph node calls',
+      keys: 'Ctrl+Down',
+      keyScope: 'canvas',
+      when: () => subgraphSelected(activeGraphEditor()?.graph),
+      run: withEditor((h) => openSelectedSubgraph(h.graph)),
+    }),
+    c({
+      id: 'graph.up',
+      title: 'Up to the calling graph',
+      description: 'Open the graph that calls this one, at the calling node',
+      keys: 'Ctrl+Up',
+      keyScope: 'canvas',
+      when: () => canGoUp(activeGraphEditor()?.graph ?? ''),
+      run: withEditor((h) => goUp(h.graph)),
+    }),
     c({ id: 'graph.toggleSource', title: 'Toggle YAML source', when: hasEditor, run: withEditor((h) => h.toggleSource()) }),
     c({ id: 'graph.toggleMinimap', title: 'Toggle MiniMap', run: () => useGraphPrefs.getState().setMinimap(!useGraphPrefs.getState().minimap) }),
     c({ id: 'graph.toggleSnap', title: 'Toggle snap to grid', run: () => useGraphPrefs.getState().setSnap(!useGraphPrefs.getState().snap) }),

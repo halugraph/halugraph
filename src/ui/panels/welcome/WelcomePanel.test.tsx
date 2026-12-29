@@ -17,8 +17,8 @@ import { resetTerminalsForTests, setTerminalDepsForTests } from '../../terminal/
 import { DESKTOP_TEXT, dependencyRow } from '../../../shared/desktop';
 import { resetDependenciesForTests, setDependenciesFetchForTests } from './DependenciesCard';
 
-const tutorial = vi.hoisted(() => ({ startTutorial: vi.fn() }));
-vi.mock('../../tutorial', () => ({ startTutorial: tutorial.startTutorial, stopTutorial: vi.fn(), TutorialOverlay: () => null }));
+const tutorial = vi.hoisted(() => ({ startChatTutorial: vi.fn() }));
+vi.mock('../../tutorial', () => ({ startChatTutorial: tutorial.startChatTutorial, startTutorial: vi.fn(), stopTutorial: vi.fn(), TutorialOverlay: () => null }));
 
 /** The terminal feature's `POST /api/agents/launch`, faked: records the request, answers `terminal`. */
 function fakeLaunch(terminalId = 't-new') {
@@ -68,7 +68,7 @@ beforeEach(() => {
   seed();
   vi.runOnlyPendingTimers(); // let the store's debounced validation run now
   vi.useRealTimers();
-  tutorial.startTutorial.mockReset();
+  tutorial.startChatTutorial.mockReset();
   // *(installers)* the Missing on this computer card asks the server; no answer unless a test gives one
   resetDependenciesForTests();
   setDependenciesFetchForTests(async () => Promise.reject(new Error('no dependency report in this test')));
@@ -191,11 +191,9 @@ describe('WelcomePanel — quick actions', () => {
     const openDocs = vi.spyOn(workbench, 'openDocs').mockImplementation(() => {});
     const user = userEvent.setup();
     renderPanel();
-    // same promise as the tutorial invitation ("Take the 3-minute tour")
-    expect(screen.getByRole('button', { name: /Start tutorial/ })).toHaveTextContent(/3-minute tour/);
-    expect(screen.getByRole('button', { name: /Start tutorial/ })).not.toHaveTextContent(/5 minutes/);
+    expect(screen.getByRole('button', { name: /Start tutorial/ })).toHaveTextContent('Say what you want to make');
     await user.click(screen.getByRole('button', { name: /Start tutorial/ }));
-    expect(tutorial.startTutorial).toHaveBeenCalled();
+    expect(tutorial.startChatTutorial).toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: /Documentation/ }));
     expect(openDocs).toHaveBeenCalledWith();
     await user.click(screen.getByRole('button', { name: /Keyboard shortcuts/ }));

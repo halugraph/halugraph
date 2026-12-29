@@ -1,6 +1,14 @@
-# Interactive tutorial (`src/ui/tutorial`)
+# Tutorial (`src/ui/tutorial`)
 
-The 13-step, dismissible tour of spec §7.8. It never touches the user's graphs: it patches a scratch
+Two chapters of spec §7.8 on one engine, one controller and one progress key: **`chat`**, the guide in the conversation (Help → Tutorial;
+`chatSteps.ts`, shown by `panels/agent/GuideCard.tsx`), and **`tour`**, the hands-on tour (Help → Hands-on tour).
+
+**The guide** is fixed text and says so. It never sends a message, makes a graph or starts an agent; a chip only writes into the
+message box (`composer.suggest`). It starts by itself for a new project in the simple view when no progress is stored, and moves on with
+what the project shows (`GuideFacts`): a message, a connected agent, a build. Steps with `skipIfMet` are not shown when met already.
+`chatResumeStart` decides where a reload or a start goes on.
+
+**The tour** is the 13-step, dismissible one. It never touches the user's graphs: it patches a scratch
 graph **`tutorial`** (created with an App node `app` when missing, opened on start) and at the end
 offers **Keep the tutorial graph** / **Delete it**. The scratch graph is recognized by its description
 (`SCRATCH_DESCRIPTION`); when the user has a graph of their own called `tutorial` (any letter case)
@@ -9,23 +17,25 @@ the tour patches in `tutorial-2` (`-3`, …) instead (`scratchGraphName`).
 The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around the step's targets
 (`pointer-events: none` — everything stays clickable) and a popover card next to the first target
 (title, markdown body, `3 / 13`, progress dots, Back / Next, "Do it to continue" + **Do it for me** +
-**Skip this step**, collapse, ✕). A first visit shows a small invitation card bottom-left
-(**Start the tour** / **Not now**).
+**Skip this step**, collapse, ✕). A first visit in the full editor shows a small invitation card at the bottom centre
+(**Show me** starts the guide / **Not now**).
 
 ## Files
 
 | file | what |
 |---|---|
 | `engine.ts` | **pure**: step model (`TutorialStep`), progress persistence (`readProgress` / `writeProgress`), the reducer `transition(state, action, steps, env) → { state, effects }`, `resumeIndex` |
-| `steps.ts` | the 13 steps: text, targets, `onEnter`, requirements, "Do it for me", card actions |
+| `chatSteps.ts` | the guide: `CHAT_STEPS`, `guideCard(step, facts)` (what the card shows now, from the project, the agent and its terminal: `GuideFacts`), `stepNumber`, `chatResumeStart` |
+| `steps.ts` | the 13 steps of the tour: text, targets, `onEnter`, requirements, "Do it for me", card actions |
 | `checks.ts` | **pure** graph predicates and edits for the scratch graph (`hasWire`, `labelHasAction`, `addTutorialNode`, `wirePorts`, …) |
 | `scratch.ts` | the scratch graph in the store: `ensureTutorialGraph`, `deleteTutorialGraph`, `discardUntouchedTutorialGraph` |
-| `controller.ts` | runs the engine against the app: `useTutorial` (zustand), `startTutorial`, `stopTutorial`, `bootTutorial` (resume / invitation / Esc command), step navigation |
+| `controller.ts` | runs the engine against the app: `useTutorial` (zustand; `chapter`), `startChatTutorial`, `startTutorial`, `stopTutorial` (after a guide started in the full editor: back there), `bootTutorial` (resume / invitation / Esc command), step navigation |
 | `geometry.ts` | **pure** layout: cutouts (`padRect`) and card placement (`placeCard`: beside the target without covering any target or keep-clear node, else the corner — of the screen or inside the largest target — covering the least; `keep` holds the current spot while it is still as good, so the card does not jump; centered without a target) |
 | `targets.ts` | DOM lookups: `data-tour` hooks, a node inside a graph editor (`[data-id]`), a Library row (`libraryItem`: `[data-item="e:<section>:<type>"]`, first visible), the Inspector's action field, visible (clipped) rects, `revealInScroller` |
 | `useTargetRects.ts` | tracks target rects (ResizeObserver, MutationObserver, scroll/resize/wheel, dockview layout, store changes; rAF-throttled) |
-| `TutorialOverlay.tsx` | spotlight + card + invitation (mounted once by `App`) |
-| `index.tsx` | public exports: `startTutorial`, `stopTutorial`, `TutorialOverlay`, `useTutorial` |
+| `holdFocus.ts` | keep the keyboard on a card while the change it caused moves the focus |
+| `TutorialOverlay.tsx` | the tour's spotlight + card, and the invitation (mounted once by `App`) |
+| `index.tsx` | public exports: `startChatTutorial`, `startTutorial`, `stopTutorial`, `TutorialOverlay`, `useTutorial` |
 | `testing.ts` | test helpers (a loaded project in the store) — not used by app code |
 
 ## Behaviour
@@ -45,7 +55,8 @@ The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around 
   the palette). It is enabled only while the tutorial runs and focus is not in a text field, a
   dialog / menu / list, or an editor (the canvas uses Esc itself). ✕ and "No thanks" do the same.
   Dismissing before anything was patched removes the untouched scratch graph again.
-* **Help → Tutorial** (`help.tutorial`) restarts from step 1 at any time.
+* **Help → Tutorial** (`help.tutorial`) starts the guide at the step the project is at, **Help → Hands-on tour** (`help.tour`) the tour
+  from step 1, at any time.
 * **Focus**: starting moves focus into the card; navigating with the card's buttons keeps it there
   even when entering a step opens an editor that focuses its canvas. A silent resume never steals focus.
 * `prefers-reduced-motion` turns off the transitions and pulses.
@@ -65,14 +76,14 @@ The overlay is **non-blocking**: a dimming SVG mask with rounded cutouts around 
 `data-tour` hooks: `explorer`, `library`, `graph:<name>`, `inspector`, `inspector-action`, `agent`,
 `problems`, `preview`, `statusbar`, `save-button`, `compile-button`; xyflow's `.react-flow` pane and
 `.react-flow__node[data-id]` on canvas nodes; the Library rows' `data-item="e:<section>:<type>"`;
-`workbench.openGraph / showPanel / openDocs`; the commands `run.compileActive`, `graph.fitView` and
-`help.tutorial`; store `createGraph / updateGraph / deleteGraph / save / setSelection / setActiveGraph`.
+`workbench.openGraph / showPanel / openDocs`; the commands `run.compileActive`, `graph.fitView`,
+`help.tutorial` and `help.tour`; store `createGraph / updateGraph / deleteGraph / save / setSelection / setActiveGraph`.
 While a card is shown, the overlay publishes the card and spotlight rects as `useUi.toastAvoid`; the toast
 stack moves to a free corner so it never hides what the step points at (notifications/toastPlacement.ts).
 
 ## Adding or changing a step
 
-Edit `steps.ts`. A step needs a unique `id` (persisted — renaming one sends users in the middle of it
+Edit `steps.ts` (the tour) or `chatSteps.ts` (the guide). A step needs a unique `id` (persisted — renaming one sends users in the middle of it
 back to the invitation; never `done` / `dismissed`, the reserved progress values), a `title` and a
 markdown `body`. Optional: `target` (a `data-tour` id, several, or a function), `keepClear`,
 `reveal` / `revealTarget`, `holdWhileTyping`, `placement`, `onEnter` (show what the step talks about), `advanceWhen` / `checklist`
@@ -87,7 +98,7 @@ npx vitest run src/ui/tutorial                       # engine, checks, geometry,
 npx playwright test e2e/tutorial.spec.ts e2e/tutorial-real.spec.ts --workers=3 --output <private dir>
 ```
 
-`tutorial.spec.ts` drives the graph steps through the store (invitation, resume, Esc, Do it for me,
+`e2e/chat-first.spec.ts` walks through the guide. `tutorial.spec.ts` drives the graph steps through the store (invitation, resume, Esc, Do it for me,
 Delete it, laptop placement); `tutorial-real.spec.ts` does the whole walk with the real Library,
 canvas, Inspector and keyboard and a scripted agent, at 1600×1000 and 1280×760. The e2e fixture
 dismisses the first-visit invitation by default; specs about it declare

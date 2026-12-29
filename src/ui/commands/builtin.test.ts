@@ -4,6 +4,7 @@ import { resetViewForTests, useView } from '../state/view';
 import { workbench } from '../state/workbench';
 import { makeCompile, makeGraph, makeServerState, makeHlg } from '../test/fixtures';
 import { compileGraph, confirmOverwrite, normalizeEntityInput, registerBuiltinCommands, sendToAgent, suggestName } from './builtin';
+import { resetConnectForTests, useConnect } from '../launcher/connect';
 import { DIVIDER, MENUS, MENU_CHECKS } from './menus';
 import { AUTO_COLLAPSE_STORAGE_KEY, resetBottomPanelForTests, useBottomPanel } from '../layout/autoCollapse';
 import { resetTerminalsForTests, useTerminalUi } from '../terminal/terminals';
@@ -399,6 +400,32 @@ describe('builtin commands', () => {
     expect(openNodeType).toHaveBeenCalledWith('fx/glitch');
   });
 
+  it('compile without an agent: How to connect asks for the launcher; in the chat it comes by itself, unless an agent runs', async () => {
+    vi.spyOn(workbench, 'showPanel').mockImplementation(() => {});
+    const terminal = { id: 't', title: '', kind: 'agent' as const, agent: 'claude' as const, shell: 'default' as const, cols: 80, rows: 24, running: true, createdAt: '2026-12-29T12:00:00.000Z' };
+    const compile = async (patch: Parameters<typeof makeServerState>[0] = {}) => {
+      resetUiForTests();
+      resetConnectForTests();
+      useStore.setState({ hlg: makeHlg(), server: makeServerState(patch), compile: vi.fn(async () => makeCompile('c1')) });
+      await compileGraph();
+      return useUi.getState().toasts;
+    };
+    resetViewForTests();
+    useView.setState({ view: 'full' });
+    const [full] = await compile();
+    expect(useConnect.getState().request).toBeNull();
+    full.actions![0].run();
+    expect(workbench.showPanel).toHaveBeenCalledWith('agent');
+    expect(useConnect.getState().request).toMatchObject({ focus: true });
+    useView.setState({ view: 'simple' });
+    const toasts = await compile();
+    expect(toasts).toMatchObject([{ title: 'Waiting for an AI', message: 'The build starts once an AI is connected.' }]);
+    expect(useConnect.getState().request).toMatchObject({ focus: false });
+    await compile({ terminals: [terminal] });
+    expect(useConnect.getState().request).toBeNull();
+    resetViewForTests();
+  });
+
   it('compile uses store.compile and warns when no agent is connected', async () => {
     const compile = vi.fn(async () => makeCompile('c1'));
     useStore.setState({ compile, server: makeServerState() });
@@ -729,6 +756,11 @@ describe('builtin commands', () => {
     await answerNextDialog('Send', 'rename it back');
     await p;
     expect(sendAgentMessage).toHaveBeenCalledWith('rename it back', undefined);
+  });
+
+  it('(chat first) Help has the Tutorial (the guide in the chat) and, after it, the Hands-on tour', () => {
+    const help = MENUS.find((m) => m.id === 'help')!.items;
+    expect(help.slice(0, 2)).toEqual(['help.tutorial', 'help.tour']);
   });
 
   it('(tracked prompts) sendToAgent passes keep: false on', async () => {

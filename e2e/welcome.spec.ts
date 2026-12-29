@@ -23,7 +23,9 @@ test('quick actions open the main graph, docs and the shortcuts overlay', async 
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
   await welcome.getByRole('button', { name: /^Start tutorial/ }).click();
-  await expect(page.getByTestId('tutorial-card')).toBeVisible();
+  await expect(page.getByTestId('guide-card')).toHaveAttribute('data-step', 'chat-say');
+  await expect(page.getByTestId('simple-bar')).toBeVisible();
+  await expect(page.getByTestId('guide-card')).toBeFocused();
 });
 
 test('keyboard: renaming inline gives the focus back to the edit button', async ({ page, hlg }) => {

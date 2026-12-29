@@ -7,8 +7,12 @@
  * last item (above messages still sending), so its newest update is where the timeline follows new entries.
  * *(background tasks, spec §6.6)* A task without a compile is one task card (`TaskCard`); open ones stand above the live
  * compile cards.
+ * *(graphs by default, spec §7.5)* A change of the agent to the graphs is one card (`ChangeCard`), and so is an undo of it.
  * *(tracked prompts, spec §7.5)* Restored items of the stored conversation look the same, silent and with their day; what is
  * stored has a delete button. A dialog's text opens with **Show message**.
+ * *(chat first, spec §7.5)* `chat`: the plain chat of the simple view. After everything else come the agent's open questions
+ * (`DialogCard`) and `last` (the start of an agent, the guide's card); closed dialogs show the start of their text; what made no toast is
+ * read out here.
  * "N new" counts the items and the lines of live cards (`timelineEntryIds`).
  */
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -23,7 +27,11 @@ import { InlineCodeText } from '../../components/InlineCodeText';
 import { Markdown } from '../../components/Markdown';
 import { LevelIcon } from '../../notifications/LevelIcon';
 import { dialogKind } from '../../state/selectors';
+import { useUi } from '../../state/ui';
+import { ClampedMarkdown } from './ClampedMarkdown';
+import { ChangeCard } from './ChangeCard';
 import { CompileCard, levelColor, Time } from './CompileCard';
+import { DialogCard, hasOwnTitle } from './DialogCard';
 import { DeleteStored, deleteStoredSx } from './DeleteStored';
 import type { AnsweredQuestion } from './storedConversation';
 import { TaskCard } from './TaskCard';
@@ -38,7 +46,10 @@ export interface PendingMessage {
 /** Scrolled closer than this to the bottom counts as "at the bottom". */
 const STICK_PX = 24;
 
-function AgentAvatar() {
+/** The size of the conversation's text: larger in the plain chat, which sets the variable. */
+const TEXT_SIZE = 'var(--hlg-chat-text, 12.5px)';
+
+export function AgentAvatar() {
   return (
     <Box
       aria-hidden="true"
@@ -62,12 +73,12 @@ function AgentAvatar() {
   );
 }
 
-function bubbleSx(t: Theme, mine: boolean) {
+export function bubbleSx(t: Theme, mine: boolean) {
   return {
     px: 1.25,
     py: 0.75,
     borderRadius: 1.5,
-    fontSize: 12.5,
+    fontSize: TEXT_SIZE,
     lineHeight: 1.5,
     whiteSpace: 'pre-wrap' as const,
     overflowWrap: 'anywhere' as const,
@@ -106,7 +117,6 @@ function Row({ side, testId, level, kind, quiet, restored, storedId, answered, c
         display: 'flex',
         gap: 0.75,
         alignItems: 'flex-end',
-        justifyContent: side === 'right' ? 'flex-end' : 'flex-start',
         flexDirection: side === 'right' ? 'row-reverse' : 'row',
         pl: side === 'right' ? 4 : 0,
         pr: side === 'left' ? 4 : 0,
@@ -147,7 +157,7 @@ function LogItem({ entry, at, restored }: { entry: LogEntry; at: number; restore
           sx={(t) => ({
             ...bubbleSx(t, mine),
             color: levelColor(entry.level) ?? 'text.primary',
-            fontSize: entry.level === 'debug' ? 11.5 : 12.5,
+            fontSize: entry.level === 'debug' ? 11.5 : TEXT_SIZE,
             ...(entry.level === 'error' || entry.level === 'warning' ? { boxShadow: `inset 2px 0 0 ${entry.level === 'error' ? t.palette.error.main : t.palette.warning.main}` } : {}),
           })}
         >
@@ -164,9 +174,10 @@ function LogItem({ entry, at, restored }: { entry: LogEntry; at: number; restore
 }
 
 function NotificationItem({ entry, at, restored }: { entry: NotificationEntry; at: number; restored?: boolean }) {
+  // its toast spoke it, unless the chat on screen took the toast's place
+  const toasted = useUi((s) => !s.notifications.some((n) => n.id === entry.id && n.quiet));
   return (
-    // its toast already spoke it, and the conversation is always on screen
-    <Row side="left" testId="timeline-notification" level={entry.level} quiet at={at} restored={restored} storedId={storedIdOf(entry, restored)}>
+    <Row side="left" testId="timeline-notification" level={entry.level} quiet={toasted} at={at} restored={restored} storedId={storedIdOf(entry, restored)}>
       <Box
         sx={(t) => ({
           ...bubbleSx(t, false),
@@ -187,7 +198,8 @@ function NotificationItem({ entry, at, restored }: { entry: NotificationEntry; a
   );
 }
 
-function DialogItem({ dialog, at, restored }: { dialog: DialogEntry; at: number; restored?: boolean }) {
+function DialogItem({ dialog, at, restored, chat }: { dialog: DialogEntry; at: number; restored?: boolean; chat: boolean }) {
+  const unsent = useUi((s) => (chat ? s.dialogDrafts[dialog.id]?.text : undefined));
   const [shown, setShown] = useState(false);
   const bodyId = useId();
   const answered = dialog.state === 'answered' && dialog.answer;
@@ -200,8 +212,9 @@ function DialogItem({ dialog, at, restored }: { dialog: DialogEntry; at: number;
       <Box sx={(t) => ({ ...bubbleSx(t, false), border: `1px solid ${t.palette.hlg.border}`, bgcolor: 'transparent' })}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, fontWeight: 600 }}>
           <Icon sx={{ fontSize: 14, color: 'secondary.main' }} />
-          {dialog.title}
+          {chat && !hasOwnTitle(dialog) ? (kind === 'say' ? 'Agent said' : 'Agent asked') : dialog.title}
         </Box>
+        {chat && dialog.markdown.trim() !== '' && <ClampedMarkdown>{dialog.markdown}</ClampedMarkdown>}
         {read ? (
           <Box sx={{ mt: 0.5, color: 'text.secondary' }}>You read it</Box>
         ) : answered ? (
@@ -225,7 +238,15 @@ function DialogItem({ dialog, at, restored }: { dialog: DialogEntry; at: number;
           // restored: never answered, or the answer was left out or given while nothing was stored
           <Box sx={{ mt: 0.5, color: 'text.secondary', fontStyle: 'italic' }}>{restored ? 'No stored answer' : 'No answer known'}</Box>
         ) : null}
-        {dialog.markdown.trim() !== '' && (
+        {unsent && (
+          <Box sx={{ mt: 0.5, color: 'text.secondary' }}>
+            Not sent:{' '}
+            <Box component="span" sx={{ color: 'text.primary', userSelect: 'text' }}>
+              {unsent}
+            </Box>
+          </Box>
+        )}
+        {!chat && dialog.markdown.trim() !== '' && (
           <>
             <Button size="small" aria-expanded={shown} aria-controls={bodyId} onClick={() => setShown(!shown)} sx={{ mt: 0.25, ml: -0.5, px: 0.5, minWidth: 0, minHeight: 22, py: 0, fontSize: 12, color: 'text.secondary' }}>
               {shown ? 'Hide message' : 'Show message'}
@@ -255,18 +276,41 @@ function PendingItem({ msg }: { msg: PendingMessage }) {
 
 const NO_PROBLEMS: ReadonlyMap<string, number> = new Map();
 
+const NO_DIALOGS: readonly DialogEntry[] = [];
+
+export interface AgentTimelineProps {
+  items: TimelineItem[];
+  pending: PendingMessage[];
+  problems?: ReadonlyMap<string, number>;
+  more?: boolean;
+  /** *(chat first)* The plain chat. */
+  chat?: boolean;
+  /** *(chat first)* The agent's open dialogs, oldest first. */
+  questions?: readonly DialogEntry[];
+  /** A question was answered with the keyboard in its card, which is gone now. */
+  onAnswered?(): void;
+  /** *(chat first)* Shown while there is nothing else. */
+  title?: ReactNode;
+  /** *(chat first)* Always the last item. */
+  last?: ReactNode;
+  /** `last` holds something the user asked for or that belongs to what was just sent: it comes into view. */
+  pull?: boolean;
+}
+
 /**
  * `problems`: the current diagnostics per `compileId` (a failed compile card says how many are still listed).
  * `more`: the stored conversation is longer than what was read.
  */
-export function AgentTimeline({ items, pending, problems = NO_PROBLEMS, more = false }: { items: TimelineItem[]; pending: PendingMessage[]; problems?: ReadonlyMap<string, number>; more?: boolean }) {
+export function AgentTimeline({ items, pending, problems = NO_PROBLEMS, more = false, chat = false, questions = NO_DIALOGS, onAnswered, title, last, pull = false }: AgentTimelineProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const stick = useRef(true);
+  const lastRef = useRef<HTMLDivElement | null>(null);
+  const hasLast = Boolean(last);
   const [unseen, setUnseen] = useState(0);
-  const count = items.length + pending.length;
+  const count = items.length + pending.length + questions.length;
   // identity of the list's content: changes whenever an entry arrives, even when the length stays the same
   // (and when a live compile card gets a new line)
-  const ids = useMemo(() => [...timelineEntryIds(items), ...pending.map((p) => p.id)], [items, pending]);
+  const ids = useMemo(() => [...timelineEntryIds(items), ...pending.map((p) => p.id), ...questions.map((q) => `question:${q.id}`)], [items, pending, questions]);
   const lastIds = useRef<string[]>(ids);
 
   useLayoutEffect(() => {
@@ -284,6 +328,25 @@ export function AgentTimeline({ items, pending, problems = NO_PROBLEMS, more = f
     const el = ref.current;
     if (el && restored > 0 && stick.current) el.scrollTop = el.scrollHeight;
   }, [restored]);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !pull) return;
+    stick.current = true;
+    el.scrollTop = el.scrollHeight;
+  }, [pull]);
+  // who reads the end of the conversation keeps seeing it while the last item appears and changes its size
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !hasLast) return;
+    if (stick.current) el.scrollTop = el.scrollHeight;
+    if (!lastRef.current || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(lastRef.current);
+    return () => ro.disconnect();
+  }, [hasLast]);
 
   // re-stick after size changes (panel shown again after being hidden, resized, composer grew)
   useLayoutEffect(() => {
@@ -312,7 +375,7 @@ export function AgentTimeline({ items, pending, problems = NO_PROBLEMS, more = f
   };
 
   return (
-    <Box sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
+    <Box className="agent-timeline" sx={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
       <Box
         ref={ref}
         role="log"
@@ -328,12 +391,13 @@ export function AgentTimeline({ items, pending, problems = NO_PROBLEMS, more = f
           py: 1,
           display: 'flex',
           flexDirection: 'column',
-          gap: 1,
+          gap: chat ? 1.5 : 1,
           outline: 'none',
           '&:focus-visible': { boxShadow: `inset 0 0 0 1px ${t.palette.primary.main}` },
         })}
       >
-        {count === 0 && (
+        {count === 0 && title}
+        {count === 0 && !chat && !last && (
           <Box sx={{ m: 'auto', textAlign: 'center', color: 'text.secondary', maxWidth: 320, py: 2 }}>
             <Typography variant="body2">Messages, progress and questions between you and the agent appear here.</Typography>
           </Box>
@@ -350,15 +414,25 @@ export function AgentTimeline({ items, pending, problems = NO_PROBLEMS, more = f
             <NotificationItem key={item.id} entry={item.entry} at={item.at} restored={item.restored} />
           ) : item.kind === 'compile' ? (
             <CompileCard key={item.id} item={item} problems={problems.get(item.compileId) ?? 0} />
+          ) : item.kind === 'change' ? (
+            <ChangeCard key={item.id} change={item.change} at={item.at} chat={chat} />
           ) : item.kind === 'task' ? (
             <TaskCard key={item.id} item={item} />
           ) : (
-            <DialogItem key={item.id} dialog={item.dialog} at={item.at} restored={item.restored} />
+            <DialogItem key={item.id} dialog={item.dialog} at={item.at} restored={item.restored} chat={chat} />
           ),
         )}
         {pending.map((p) => (
           <PendingItem key={p.id} msg={p} />
         ))}
+        {questions.map((q) => (
+          <DialogCard key={q.id} dialog={q} onAnswered={onAnswered} />
+        ))}
+        {last && (
+          <Box ref={lastRef} data-testid="timeline-last" aria-live="off" sx={{ flexShrink: 0 }}>
+            {last}
+          </Box>
+        )}
       </Box>
       {unseen > 0 && (
         <Button

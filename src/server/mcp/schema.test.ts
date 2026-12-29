@@ -67,6 +67,16 @@ describe('checkArguments', () => {
     expect(checkArguments(schema, { name: 'x', constructor: 1 })).toMatch(/^unknown argument "constructor"/);
   });
 
+  it('a list of objects: each item is an object, whatever is in it', () => {
+    const ops: ObjectSchema = { type: 'object', properties: { ops: { type: 'array', items: { type: 'object' } } }, required: ['ops'] };
+    expect(checkArguments(ops, { ops: [] })).toBeNull();
+    expect(checkArguments(ops, { ops: [{}, { op: 'connect', deep: [1] }] })).toBeNull();
+    expect(checkArguments(ops, { ops: [{}, 'x'] })).toBe('"ops[1]" must be an object (got a string)');
+    expect(checkArguments(ops, { ops: [[]] })).toBe('"ops[0]" must be an object (got a list)');
+    expect(checkArguments(ops, { ops: [null] })).toBe('"ops[0]" must be an object (got null)');
+    expect(checkArguments(ops, { ops: {} })).toBe('"ops" must be a list (got an object)');
+  });
+
   it('without additionalProperties:false extra keys pass', () => {
     expect(checkArguments({ type: 'object', properties: {} }, { anything: 1 })).toBeNull();
   });

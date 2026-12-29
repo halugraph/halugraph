@@ -4,7 +4,8 @@
  *
  * Supported: an object of named properties (`required`, `additionalProperties: false`); property types
  * string (`minLength` — a blank string counts as empty —, `enum`), number / integer (`minimum`,
- * `maximum`), boolean, array of strings (`minItems`, items with `minLength`). `null` for an optional
+ * `maximum`), boolean, array of strings (`minItems`, items with `minLength`), array of objects (each item is only checked
+ * to be an object: what is in it is the tool's business, whose errors say more). `null` for an optional
  * argument means "not given". Only own properties are looked at (`__proto__` is an unknown argument).
  */
 import { getOwn } from '../../shared/util';
@@ -25,10 +26,14 @@ export interface BooleanSchema {
   type: 'boolean';
   description?: string;
 }
+/** An item of a list whose fields the tool checks itself. */
+export interface AnyObjectSchema {
+  type: 'object';
+}
 export interface ArraySchema {
   type: 'array';
   description?: string;
-  items: StringSchema;
+  items: StringSchema | AnyObjectSchema;
   minItems?: number;
 }
 export type PropertySchema = StringSchema | NumberSchema | BooleanSchema | ArraySchema;
@@ -55,6 +60,11 @@ function checkString(s: StringSchema, value: unknown, field: string): string | n
   return null;
 }
 
+function checkItem(s: ArraySchema['items'], value: unknown, field: string): string | null {
+  if (s.type === 'string') return checkString(s, value, field);
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? null : `"${field}" must be an object (got ${describe(value)})`;
+}
+
 function checkValue(s: PropertySchema, value: unknown, field: string): string | null {
   switch (s.type) {
     case 'string':
@@ -73,7 +83,7 @@ function checkValue(s: PropertySchema, value: unknown, field: string): string | 
       if (!Array.isArray(value)) return `"${field}" must be a list (got ${describe(value)})`;
       if (s.minItems !== undefined && value.length < s.minItems) return `"${field}" must have at least ${s.minItems} item${s.minItems === 1 ? '' : 's'}`;
       for (let i = 0; i < value.length; i++) {
-        const problem = checkString(s.items, value[i], `${field}[${i}]`);
+        const problem = checkItem(s.items, value[i], `${field}[${i}]`);
         if (problem) return problem;
       }
       return null;

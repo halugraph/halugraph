@@ -18,6 +18,9 @@ export type CanvasAction =
   | { kind: 'rename' }
   | { kind: 'editAction' }
   | { kind: 'extract' }
+  /** *(graphs by default)* Open the graph the selected subgraph node calls; go to the graph that calls this one. */
+  | { kind: 'openSubgraph' }
+  | { kind: 'up' }
   | { kind: 'fitView' }
   | { kind: 'escape' }
   | { kind: 'nudge'; dx: number; dy: number }
@@ -44,6 +47,8 @@ export const CANVAS_BINDINGS: ReadonlyArray<{ keys: string[]; action: CanvasActi
   { keys: ['F2'], action: { kind: 'rename' } },
   { keys: ['Enter'], action: { kind: 'editAction' } },
   { keys: ['Ctrl+G'], action: { kind: 'extract' } },
+  { keys: ['Ctrl+Down'], action: { kind: 'openSubgraph' } },
+  { keys: ['Ctrl+Up'], action: { kind: 'up' } },
   { keys: ['F', 'Ctrl+0'], action: { kind: 'fitView' } },
   { keys: ['Escape'], action: { kind: 'escape' } },
   { keys: ['Left'], action: { kind: 'nudge', dx: -NUDGE, dy: 0 } },

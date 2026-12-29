@@ -151,7 +151,7 @@ describe.skipIf(!hasRelay)('the seeded relay ↔ the real server (skipped only w
     await client.connect(new RelayStdio(root));
     expect(client.getNegotiatedProtocolVersion()).toBe('2025-11-25');
     const { tools } = await client.listTools();
-    expect(tools.length).toBe(29); // *(agent compiles)* + compile_request, *(background tasks)* + task_start / _update / _show
+    expect(tools.length).toBe(30); // *(agent compiles)* + compile_request, *(background tasks)* + task_start / _update / _show, *(graphs by default)* + edit_graphs
     const info = (await client.callTool({ name: 'project_info', arguments: {} })) as { structuredContent: { root: string } };
     expect(info.structuredContent.root).toBe(root);
     const image = (await client.callTool({ name: 'get_attachment', arguments: { file: SKETCH } })) as { content: { type: string; data?: string }[] };
@@ -211,7 +211,7 @@ describe.skipIf(!hasRelay)('the seeded relay ↔ the real server (skipped only w
     expect((await client.listTools()).tools).toEqual([]);
     const s = await startOn(root);
     await waitFor(() => toolsChanged > 0, 20_000, 'tools/list_changed after halugraph started');
-    expect((await client.listTools()).tools.length).toBe(29);
+    expect((await client.listTools()).tools.length).toBe(30);
     const r = (await client.callTool({ name: 'wait_for_event', arguments: { timeout_s: 0 } })) as { structuredContent: { type: string } };
     expect(r.structuredContent.type).toBe('timeout');
     expect(s.bridge.presence()).toMatchObject({ connected: true, transport: 'mcp' });

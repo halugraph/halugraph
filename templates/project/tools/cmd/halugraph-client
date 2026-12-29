@@ -79,8 +79,8 @@ import threading
 import time
 from urllib.parse import quote, urlencode, urlsplit
 
-CLIENT_VERSION = '0.3.0'  # halugraph reads it from a project's copy (spec §6.1): 0.2.0 adds `compile request`,
-                          # 0.3.0 adds `task`
+CLIENT_VERSION = '0.4.0'  # halugraph reads it from a project's copy (spec §6.1): 0.2.0 adds `compile request`,
+                          # 0.3.0 adds `task`, 0.4.0 adds `edit`
 PROG = 'tools/cmd/halugraph-client'
 DOC_PATH = 'tools/doc/halugraph-client.md'
 
@@ -93,6 +93,7 @@ EXIT_INTERRUPTED = 130
 DEFAULT_TIMEOUT = 30      # socket timeout (s) for ordinary requests
 COMPILE_REQUEST_TIMEOUT = 100  # compile request: halugraph may first wait for a running save or pull; ends before a
                                # shell tool's 2-minute default kills the client (exit 2 without "status", not silence)
+EDIT_TIMEOUT = 100        # edit: may wait for a running save or pull too
 DEFAULT_WAIT = 540        # default long-poll (s) for wait / ask / dialog / dialog-wait
 MAX_WAIT = 3600           # the server clamps long-polls to this; so does the client (keeps timeouts sane)
 MAX_BODY = 10 * 1024 * 1024  # the server rejects larger request bodies (413)
@@ -738,7 +739,7 @@ def line_number(text):
 #
 # One ``plan_<command>(args) -> Plan`` per (sub)command, wired up in build_parser() with
 # ``set_defaults(plan=…)``. Plans validate their arguments (usage errors, exit 1) and never do I/O except
-# reading ``dialog --file``; run() sends the Plan and prints the (optionally transformed) result.
+# reading ``dialog --file`` and ``edit --file``; run() sends the Plan and prints the (optionally transformed) result.
 # ---------------------------------------------------------------------------
 
 
@@ -789,7 +790,8 @@ def _optional(body, key, value):
     return body
 
 
-def _read_markdown(path, cwd):
+def _read_text(path, cwd, what, instead):
+    """The UTF-8 text of ``--file path`` ('-' = stdin); ``what`` and ``instead`` name the content and the other flag."""
     if path != '-':
         path = native_path(path)
     if path == '-':
@@ -798,7 +800,7 @@ def _read_markdown(path, cwd):
             raw = stream.read()
         except (AttributeError, OSError, ValueError):  # stdin closed (`<&-`) or unreadable
             raise usage_error('cannot read --file - : stdin is closed or unreadable',
-                              'Pipe the markdown into the client, or pass --file <path> / --markdown <text>.')
+                              'Pipe the %s into the client, or pass --file <path> / %s.' % (what, instead))
     else:
         full = os.path.join(cwd, os.path.expanduser(path))
         try:
@@ -806,13 +808,13 @@ def _read_markdown(path, cwd):
                 raw = f.read()
         except OSError as exc:
             raise usage_error('cannot read --file %s: %s' % (path, exc.strerror or exc),
-                              'Pass an existing markdown file (paths are relative to the current folder).')
+                              'Pass an existing %s file (paths are relative to the current folder).' % what)
     if isinstance(raw, str):
         return raw
     try:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError:
-        raise usage_error('--file %s is not UTF-8 text' % path, 'Save the markdown file as UTF-8.')
+        raise usage_error('--file %s is not UTF-8 text' % path, 'Save the %s file as UTF-8.' % what)
 
 
 def plan_hello(args):
@@ -863,7 +865,7 @@ def plan_ask(args):
 
 def plan_dialog(args):
     title = _required(args.title, '--title')
-    markdown = args.markdown if args.markdown is not None else _read_markdown(args.file, args.cwd)
+    markdown = args.markdown if args.markdown is not None else _read_text(args.file, args.cwd, 'markdown', '--markdown <text>')
     actions = _labels(args.action, '--action') if args.action else ['OK']
     wait = 0 if args.no_wait else args.timeout
     body = {'title': title, 'markdown': markdown, 'actions': actions, 'input': {} if args.input else None}
@@ -1014,6 +1016,27 @@ def plan_graphs(args):
 
 def plan_nodes(args):
     return Plan('GET', '/api/nodes')
+
+
+def plan_edit(args):
+    """POST /api/graphs/edit {ops, summary?}: halugraph checks the operations and names the one that is wrong."""
+    if args.ops is not None:
+        source, text = '--ops', args.ops
+    else:
+        source, text = '--file ' + args.file, _read_text(args.file, args.cwd, 'JSON', '--ops <json>')
+    hint = ('Pass {"summary": "one line for the user", "ops": [{"op": "add_node", "graph": "main", ...}]}, or the list '
+            'alone. tools/doc/halugraph-client.md lists the operations.')
+    try:
+        body = json.loads(text)
+    except ValueError as exc:
+        raise usage_error('%s is not JSON: %s' % (source, exc), hint)
+    except RecursionError:
+        raise usage_error('%s is nested too deeply' % source, hint)
+    if isinstance(body, list):
+        body = {'ops': body}
+    if not isinstance(body, dict):
+        raise usage_error('%s must hold a JSON object or a list of operations' % source, hint)
+    return Plan('POST', '/api/graphs/edit', body=body, timeout=EDIT_TIMEOUT)
 
 
 def plan_graph(args):
@@ -1424,6 +1447,20 @@ def build_parser(out=None):
             'every open task and the ones that ended last.', ['task show task-3f9a1b2c', 'task show'])
     q.add_argument('id', nargs='?', metavar='ID', help='task id (without it: the list)')
     q.set_defaults(plan=plan_task_show)
+
+    # -- changing graphs --
+    p = add(sub, 'edit', 'change graphs: a batch of operations, all or nothing',
+            'POST /api/graphs/edit {ops, summary?}. Applies the operations in order and writes the graphs only when all '
+            'of them work and the result has no new error; else exit 2, nothing written, and the error names the '
+            'operation. halugraph adds the ports of a node\'s type, writes both ends of every wire, updates the graphs '
+            'that call a changed one and places new nodes. Prints {"changes", "diagnostics"}. The operations: '
+            'tools/doc/halugraph-client.md.',
+            ['edit --file agents/tmp/echo.json',
+             'edit --ops \'[{"op": "set_node", "graph": "main", "id": "osc", "set": {"action": "A soft sine"}}]\''])
+    body = p.add_mutually_exclusive_group(required=True)
+    body.add_argument('--file', metavar='F', help='read the JSON from a UTF-8 file ("-" = stdin)')
+    body.add_argument('--ops', metavar='JSON', help='{"ops": [...], "summary": "..."}, or the list of operations alone')
+    p.set_defaults(plan=plan_edit)
 
     # -- reading the project --
     p = add(sub, 'info', 'project info (root, name, UI url, preview url, socket)', 'GET /api/project.',

@@ -142,9 +142,12 @@ Good to know:
 
 ## Connect the agent
 
+A new project opens as one chat with a short [guide](editor.md#the-tutorial). Write what you want to make and press **Enter**: your message waits
+until an agent is connected.
+
 The agent is Claude Code, Codex or OpenCode, running **in your project folder**. halugraph starts it for
-you: the Welcome page shows the **Start the compiler agent** card (so do the Agent panel and **Start agent**
-in the status bar).
+you: the chat shows the **Start the compiler agent** card (in the full editor the Welcome page, the Agent panel and **Start agent**
+in the status bar have it).
 
 1. Pick **Claude Code**, **Codex** or **OpenCode**. Not installed yet? The card shows the command that installs
    it, and **Open a terminal** opens a terminal for it ([more](terminal-and-agents.md#install-claude-code-codex-or-opencode)).
@@ -182,7 +185,7 @@ claude
 
 ## Your first patch
 
-halugraph opens with the **Welcome** page. Click **Open main graph** (or double-click `main` in the
+The agent draws a graph from what you say. You can also build one yourself. Click **Full editor** at the top right; it opens with the **Welcome** page. Click **Open main graph** (or double-click `main` in the
 **Explorer**, a tab next to the Preview at the lower right). The main graph starts with two nodes: a comment with hints and the **App** node — the
 `output` node that *is* your app.
 
@@ -342,7 +345,7 @@ The manual instructions — choose **Manual instructions** on the **Start the co
 shows only those when terminals are off) — show three buttons above the commands when halugraph runs on
 Windows: **PowerShell** (the default),
 **cmd** (Command Prompt) and **Git Bash**. Pick the shell you opened; halugraph remembers the choice in
-this browser, and the tutorial's connect step follows it. The card shows the folder command and `claude`
+this browser, and the hands-on tour's connect step follows it. The card shows the folder command and `claude`
 as two steps; its *Copy both terminal commands* button copies them as one line — for
 `C:\Users\you\art\my first app`:
 
@@ -366,7 +369,7 @@ halugraph through the project folder, which has a different name on each side.
 
 ## Where to go next
 
-* **Help → Tutorial** walks through the same steps interactively.
+* **Help → Hands-on tour** walks through *Your first patch* interactively; **Help → Tutorial** starts the guide in the chat.
 * Open the examples in `graphs/examples/`: a synth, shader art, an image filter, a music visualizer
   and a two-voice synth built from a [subgraph](subgraphs.md).
 * Open [examples/sketch-to-app](graph:examples/sketch-to-app): its App carries a hand-drawn layout

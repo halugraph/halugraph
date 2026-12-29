@@ -111,7 +111,8 @@ import type {
   StatusState,
   TaskEvent,
 } from '../shared/types';
-import { LEFT_OUT_NOTE, answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, type Dialect } from './instructions';
+import type { UndoneChange } from './graphChanges';
+import { LEFT_OUT_NOTE, answerInstructions, shutdownInstructions, taskInstructions, timeoutInstructions, withUndone, type Dialect } from './instructions';
 import { StoreError } from './paths';
 import { TaskBoard, isOpenTask, type EndState, type TaskChange } from './tasks';
 
@@ -243,6 +244,8 @@ export interface BridgeOptions {
   presenceIntervalMs?: number;
   /** *(tracked prompts, spec §6.7)* Takes an entry of the conversation; true: it is stored. Synchronous, never throws. */
   record?: (e: ConversationEntry) => boolean;
+  /** *(graphs by default, spec §6.2)* The agent's changes the user undid and no message named yet: asked when it gets one. */
+  undone?: () => readonly UndoneChange[];
 }
 
 /**
@@ -395,8 +398,11 @@ export class AgentBridge extends EventEmitter {
   /** *(background tasks)* see the module header. */
   private readonly board = new TaskBoard();
   private readonly record?: (e: ConversationEntry) => boolean;
+  private readonly undone?: () => readonly UndoneChange[];
   /** *(tracked prompts)* Compiles requested in a left-out turn (insertion order = age). */
   private readonly leftOutCompiles = new Set<string>();
+  /** *(graphs by default)* The last message the agent got, and the one it had before (`requeue`: it never got this one). */
+  private lastMessage: { id: string; before: { id: string; before: null } | null } | null = null;
   /** *(tracked prompts)* A session closed while it was left out. */
   private leftOutGone = false;
   /** Halugraph terminals that ended with an agent in them, and have made no request since (the newest). */
@@ -416,6 +422,7 @@ export class AgentBridge extends EventEmitter {
     super();
     this.root = opts.root;
     this.record = opts.record;
+    this.undone = opts.undone;
     this.presenceWindowMs = opts.presenceWindowMs ?? PRESENCE_WINDOW_MS;
     this.lastBroadcastPresence = this.presenceKey();
     this.presenceTimer = setInterval(() => this.reevaluatePresence(), opts.presenceIntervalMs ?? PRESENCE_INTERVAL_MS);
@@ -462,6 +469,7 @@ export class AgentBridge extends EventEmitter {
       if (c.leftOut?.successor === event.id) delete c.leftOut.successor;
     }
     if (event.type === 'compile') this.deliveredCompiles.delete(event.compileId);
+    if (this.lastMessage?.id === event.id) this.lastMessage = this.lastMessage.before;
     if (opts.drop) {
       this.mcpTexts.delete(event.id);
       this.changed();
@@ -702,8 +710,9 @@ export class AgentBridge extends EventEmitter {
    * compile the agent is working on (`compileId`; an id in the input is ignored), a server line the `compileId`
    * its caller passes, a user line none. *(background tasks)* `task`: the ids of a worker's update, from its task.
    * *(tracked prompts)* A user line's `context`, `origin` and `keep` go into the stored entry only; `eventId` is its event.
+   * *(graphs by default)* A server line may carry the graph change it reports (`changeId`).
    */
-  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string; context?: MessageEvent['context']; origin?: MessageOrigin; keep?: false; eventId?: string }, task?: Pick<AgentTask, 'id' | 'compileId'>): LogEntry {
+  log(input: LogRequest & { source?: LogEntry['source']; compileId?: string; context?: MessageEvent['context']; origin?: MessageOrigin; keep?: false; eventId?: string; changeId?: string }, task?: Pick<AgentTask, 'id' | 'compileId'>): LogEntry {
     if (!isPlainObject(input)) throw bad('log entry must be an object { text, level? }', 'Send {"text": "…"}.');
     const text = nonEmptyString(input.text, 'text', 'Send the log line as "text".');
     const source: LogEntry['source'] = input.source === 'server' || input.source === 'user' ? input.source : 'agent';
@@ -711,6 +720,7 @@ export class AgentBridge extends EventEmitter {
     const compileId = task ? task.compileId : source === 'agent' ? this.agentCompile?.id : source === 'server' && typeof input.compileId === 'string' && input.compileId ? input.compileId : undefined;
     if (compileId !== undefined) entry.compileId = compileId;
     if (task) entry.taskId = task.id;
+    if (source === 'server' && input.changeId !== undefined) entry.changeId = input.changeId;
     if (source === 'user') {
       const { context, origin } = input;
       this.keep(entry, input.keep === false, { id: entry.id, from: 'user', at: entry.createdAt, text, ...(context ? { context } : {}), ...(origin ? { origin } : {}) });
@@ -802,6 +812,11 @@ export class AgentBridge extends EventEmitter {
   /** Does any consumer know something the user left out? (One agent can use the client and MCP side by side.) */
   anyLeftOut(): boolean {
     return this.leftOutGone || [...this.consumers].some(([id, c]) => this.counts(id, c));
+  }
+
+  /** *(graphs by default, spec §5.5)* What a graph change made now belongs to: the user's last message the agent has. */
+  changeContext(): { messageId?: string; leftOut: boolean } {
+    return { ...(this.lastMessage ? { messageId: this.lastMessage.id } : {}), leftOut: this.anyLeftOut() || this.openLeftOutTask() };
   }
 
   /** The halugraph terminal session `id` ended, and what ran in it. */
@@ -948,6 +963,15 @@ export class AgentBridge extends EventEmitter {
       return task?.leftOut === true || this.turnLeftOut(task?.turnId);
     }
     return false;
+  }
+
+  /** Both texts of a message say what the user undid since the last one, also what they undid after they wrote it. */
+  private noteUndone(event: AgentEvent): void {
+    const undone = this.undone?.() ?? [];
+    if (undone.length === 0) return;
+    event.instructions = withUndone(event.instructions, undone);
+    const mcp = this.mcpTexts.get(event.id);
+    if (mcp !== undefined) this.mcpTexts.set(event.id, withUndone(mcp, undone));
   }
 
   /** Both texts of a left-out event end with the note, once. */
@@ -1350,6 +1374,8 @@ export class AgentBridge extends EventEmitter {
       this.deliveredCompiles.add(event.compileId);
       while (this.deliveredCompiles.size > MAX_DELIVERED_COMPILES) this.deliveredCompiles.delete(this.deliveredCompiles.values().next().value as string);
     } else if (event.type === 'message') {
+      this.noteUndone(event);
+      this.lastMessage = { id: event.id, before: this.lastMessage && { id: this.lastMessage.id, before: null } };
       if (!this.turns.has(event.id)) {
         const firstLine = this.unquoted.delete(event.id) ? '' : firstLineOf(event.text);
         const record: TurnRecord = { messageId: event.id, firstLine, requested: [], userCompiles: [], inFlight: 0 };
@@ -1414,7 +1440,9 @@ export class AgentBridge extends EventEmitter {
 
   /** Queue the `answer` event of an answered dialog (both dialects). */
   private queueAnswer(entry: DialogEntry, action: string, text: string | undefined, leftOut = false): void {
-    const fields = { dialogId: entry.id, title: entry.title, action, text, kind: entry.kind };
+    // *(graphs by default)* a question of a left-out turn counts as left out too, although its event does not say so
+    const keep = leftOut || this.turnLeftOut(this.dialogs.get(entry.id)?.turnId) ? (false as const) : undefined;
+    const fields = { dialogId: entry.id, title: entry.title, action, text, kind: entry.kind, keep };
     const event: Omit<AnswerEvent, 'id' | 'createdAt'> = { type: 'answer', dialogId: entry.id, title: entry.title, action, instructions: answerInstructions(fields) };
     if (text !== undefined) event.text = text;
     if (entry.kind) event.kind = entry.kind;

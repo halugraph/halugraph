@@ -34,6 +34,7 @@ import { allProblems, problemCounts } from '../state/selectors';
 import { sendToAgent } from '../commands/builtin';
 import { useStore } from '../state/store';
 import { notify } from '../state/ui';
+import { showConnect } from '../launcher/connect';
 import { workbench } from '../state/workbench';
 import {
   DEFAULT_FILTERS,
@@ -278,7 +279,7 @@ export function Problems() {
       else
         notify(`The request (${n}) waits in the queue until you start the agent.`, 'warning', {
           title: 'No agent connected',
-          actions: [{ label: 'How to connect', run: () => workbench.showPanel('agent') }],
+          actions: [{ label: 'How to connect', run: showConnect }],
         });
     } catch (e) {
       notify(errorText(e), 'error', { title: 'Could not send to the agent' });

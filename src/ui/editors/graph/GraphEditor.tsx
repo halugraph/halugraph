@@ -10,7 +10,7 @@ import { compileGraph } from '../../commands/builtin';
 import { editorId } from '../../layout/panelIds';
 import { useStore } from '../../state/store';
 import { notify } from '../../state/ui';
-import { getDockApi, onEditorOpened, workbench } from '../../state/workbench';
+import { getDockApi, onEditorOpened, opensQuietly, workbench } from '../../state/workbench';
 import { mayTakeFocus } from '../nodetype/useFocusOnActivate';
 import { monoFont } from '../../theme';
 import { registerGraphEditor } from './commands';
@@ -118,6 +118,7 @@ function Editor({ name }: { name: string }) {
   useEffect(() => {
     let frame = 0;
     const focus = () => {
+      if (opensQuietly(name)) return;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (mayTakeFocus(body.current, { keepTextFields: true })) canvas.current?.focus();

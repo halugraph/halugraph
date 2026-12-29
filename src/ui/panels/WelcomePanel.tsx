@@ -35,7 +35,7 @@ import { presenceOf } from '../state/selectors';
 import { useStore } from '../state/store';
 import { workbench } from '../state/workbench';
 import { monoFont } from '../theme';
-import { startTutorial } from '../tutorial';
+import { startChatTutorial } from '../tutorial';
 import { ensureDialogTracking } from './agent/dialogHistory';
 import { TransportNote } from './agent/transport';
 import { CompileStateChip, useNow } from './compiles/CompileStateChip';
@@ -392,7 +392,7 @@ export function WelcomePanel() {
               <Box className="actions-grid">
                 <ActionTile icon={AccountTreeOutlined} accent="#3794ff" title="Open main graph" subtitle={hasMain ? `Keep patching ${main}` : 'No main graph yet'} disabled={!hasMain} onClick={() => main && workbench.openGraph(main)} />
                 <ActionTile icon={AddCircleOutlineOutlined} accent="#2ea043" title="New app graph" subtitle="Start from an empty App node" onClick={() => void newAppGraph()} />
-                <ActionTile icon={SchoolOutlined} accent="#c586c0" title="Start tutorial" subtitle="Take the 3-minute tour" onClick={() => startTutorial()} />
+                <ActionTile icon={SchoolOutlined} accent="#c586c0" title="Start tutorial" subtitle="Say what you want to make" onClick={startChatTutorial} />
                 <ActionTile icon={MenuBookOutlined} accent="#e2b93d" title="Documentation" subtitle="Patching, nodes and the agent" onClick={() => workbench.openDocs()} />
                 <ActionTile icon={KeyboardOutlined} accent="#8a7cf0" title="Keyboard shortcuts" subtitle="Work faster" keys="Ctrl+/" onClick={openShortcuts} />
               </Box>

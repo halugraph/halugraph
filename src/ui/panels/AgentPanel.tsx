@@ -24,11 +24,15 @@
  * restored items (`agent/storedConversation.ts`).
  *
  * Wide: conversation on the left, info column on the right. Narrow: info on top, conversation below.
+ *
+ * *(chat first, spec §7.5)* In the simple view (`chatOnly`) the panel is one plain chat (`agent/ChatLayout.tsx`): no info
+ * column, the agent on one line below the message box, its questions and its start as items of the conversation. The guide's
+ * card (`agent/GuideCard.tsx`, spec §7.8) is the last item of the conversation in both.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box } from '@mui/material';
 import type { AgentMessageRequest } from '../../shared/api';
-import type { AgentTask, CompileRecord, Diagnostic, DialogEntry, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
+import type { AgentTask, CompileRecord, Diagnostic, DialogEntry, GraphChange, LogEntry, NotificationEntry, StatusEntry } from '../../shared/types';
 import { AgentLauncher } from '../launcher/AgentLauncher';
 import { AiStoppedNotice } from '../launcher/AiStoppedNotice';
 import { useLauncher } from '../launcher/state';
@@ -36,13 +40,19 @@ import { sendToAgent } from '../commands/builtin';
 import { openTasks } from '../state/selectors';
 import { useStore } from '../state/store';
 import { notify, useUi } from '../state/ui';
+import { chatOnly, graphInView, useView } from '../state/view';
+import { ensureLaunchTerminal } from '../terminal/launchTerminal';
 import { OpenQuestions, PresenceCard, StatusList } from './agent/AgentInfo';
 import { AgentTimeline, type PendingMessage } from './agent/AgentTimeline';
 import { CompileUpdatesAnnouncer } from './agent/CompileUpdatesAnnouncer';
-import { Composer } from './agent/Composer';
+import { ChatLayout, useChatOnScreen, useUnsentAnswers } from './agent/ChatLayout';
+import { Composer, type ComposerHandle } from './agent/Composer';
 import { ensureDialogTracking, useDialogHistory } from './agent/dialogHistory';
 import { ensureStoredConversation, useStoredConversation } from './agent/storedConversation';
-import { buildTimeline } from './agent/timeline';
+import { GuideCard, useGuide } from './agent/GuideCard';
+import { LostNotice } from './agent/LostNotice';
+import { useLostMessage } from './agent/lostMessage';
+import { buildTimeline, chatItems } from './agent/timeline';
 import { useNow } from './compiles/CompileStateChip';
 
 const NO_LOG: LogEntry[] = [];
@@ -51,6 +61,7 @@ const NO_STATUSES: StatusEntry[] = [];
 const NO_DIALOGS: DialogEntry[] = [];
 const NO_COMPILES: CompileRecord[] = [];
 const NO_TASKS: AgentTask[] = [];
+const NO_CHANGES: GraphChange[] = [];
 const NO_DIAGNOSTICS: Diagnostic[] = [];
 /** The server's status for the compile in progress (`COMPILE_STATUS_KEY` of src/server/http.ts). */
 const COMPILE_STATUS = 'compile';
@@ -77,6 +88,7 @@ export function AgentPanel() {
   const dialogs = useStore((s) => s.server?.dialogs ?? NO_DIALOGS);
   const compiles = useStore((s) => s.server?.compiles ?? NO_COMPILES);
   const tasks = useStore((s) => s.server?.tasks ?? NO_TASKS);
+  const changes = useStore((s) => s.server?.graphChanges ?? NO_CHANGES);
   const diagnostics = useStore((s) => s.server?.diagnostics ?? NO_DIAGNOSTICS);
   const hiddenIds = useUi((s) => s.hiddenDialogs);
   const closed = useDialogHistory((s) => s.closed);
@@ -88,14 +100,23 @@ export function AgentPanel() {
   const now = useNow(true, 30_000);
   const connected = !!agent?.connected;
   const launching = useLauncher((s) => s.pending !== null);
+  const chat = useView(chatOnly);
+  const composer = useRef<ComposerHandle | null>(null);
+  const guide = useGuide();
+  // counts the messages sent while no agent was there: the chat then offers to start one
+  const [sentAlone, setSentAlone] = useState(0);
 
   useEffect(() => ensureDialogTracking(), []);
   useEffect(() => ensureStoredConversation(), []);
+  useEffect(() => ensureLaunchTerminal(), []);
+  const root = useChatOnScreen(chat);
+  useUnsentAnswers(chat, composer);
 
-  const items = useMemo(
-    () => buildTimeline(log, notifications, closed, compiles, tasks, { entries: stored, dialogs: [...closing, ...dialogs.filter((d) => d.state === 'open').map((d) => d.id)] }),
-    [log, notifications, closed, compiles, tasks, stored, closing, dialogs],
+  const allItems = useMemo(
+    () => buildTimeline(log, notifications, closed, compiles, tasks, { entries: stored, dialogs: [...closing, ...dialogs.filter((d) => d.state === 'open').map((d) => d.id)] }, changes),
+    [log, notifications, closed, compiles, tasks, stored, closing, dialogs, changes],
   );
+  const items = useMemo(() => (chat ? chatItems(allItems) : allItems), [chat, allItems]);
   // problems still listed per compile (a failed compile card says how many)
   const problems = useMemo(() => {
     const m = new Map<string, number>();
@@ -135,9 +156,11 @@ export function AgentPanel() {
   const send = useCallback(async (text: string, context: AgentMessageRequest['context'], keep?: false) => {
     const startedAt = Date.now();
     let sent: boolean;
+    // the agent then speaks in plain words and builds what is asked for
+    const view = context === undefined && !graphInView(useView.getState()) ? ('chat' as const) : undefined;
     try {
       // saves unsaved edits first: the agent reads the files
-      sent = keep === false ? await sendToAgent(text, context, undefined, keep) : await sendToAgent(text, context);
+      sent = keep === false ? await sendToAgent(text, context, undefined, keep, view) : view ? await sendToAgent(text, context, undefined, undefined, view) : await sendToAgent(text, context);
     } catch (e) {
       notify(errorText(e), 'error', { title: 'Could not send the message' });
       throw e;
@@ -145,7 +168,33 @@ export function AgentPanel() {
     // the user cancelled overwriting changes on disk: nothing was sent — the composer keeps the text
     if (!sent) throw new Error('not sent');
     setPending((ps) => [...ps, { id: `pending-${++pendingSeq}`, text, startedAt }]);
+    if (!useStore.getState().server?.agent.connected) setSentAlone((n) => n + 1);
   }, []);
+
+  const lost = useLostMessage();
+  // a text that was cut is for the user to complete; a failed send says why itself
+  const resend = !lost || pending.length > 0 ? null : () => (lost.cut ? composer.current?.suggest(lost.text) : void send(lost.text, lost.context).catch(() => {}));
+
+  if (chat) {
+    return (
+      <ChatLayout
+        rootRef={root}
+        composer={composer}
+        items={items}
+        pending={visiblePending}
+        problems={problems}
+        more={more && stored.length > 0}
+        statuses={statuses}
+        dialogs={dialogs}
+        hidden={hidden}
+        now={now}
+        loaded={loaded}
+        sentAlone={sentAlone}
+        onResend={resend}
+        onSend={send}
+      />
+    );
+  }
 
   const showCard = !connected || helpOpen || launching;
 
@@ -184,9 +233,16 @@ export function AgentPanel() {
           <StatusList statuses={shownStatuses} now={now} />
         </Box>
         <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <AgentTimeline items={items} pending={visiblePending} problems={problems} more={more && stored.length > 0} />
+          <AgentTimeline items={items} pending={visiblePending} problems={problems} more={more && stored.length > 0} last={
+              (guide || resend) && (
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                  {resend && !guide?.card.resend && <LostNotice onResend={resend} />}
+                  {guide && <GuideCard guide={guide} composer={composer} onResend={resend} />}
+                </Box>
+              )
+            } />
           <CompileUpdatesAnnouncer items={items} loaded={loaded} />
-          <Composer onSend={send} agentConnected={connected} />
+          <Composer ref={composer} onSend={send} agentConnected={connected} />
         </Box>
       </Box>
     </Box>

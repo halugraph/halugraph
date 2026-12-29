@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CLIENT_FILE, CLIENT_HEAD_BYTES, MANUAL_FILE, clientVersionOf, projectAgentFacts } from './projectManual';
+import { CLIENT_FILE, CLIENT_HEAD_BYTES, GRAPH_GUIDE_FILE, MANUAL_FILE, clientVersionOf, projectAgentFacts } from './projectManual';
 import { removeTree } from './testSpawn';
 
 const WIN = process.platform === 'win32';
@@ -43,9 +43,12 @@ describe('clientVersionOf', () => {
 });
 
 describe('projectAgentFacts', () => {
+  /** A project with neither file. */
+  const NONE = { clientCanRequest: false, clientHasTasks: false, clientCanEdit: false, hasGraphGuide: false };
+
   it('the template project: its client can request, its AGENTS.md names compile request', async () => {
     const tpl = path.resolve(__dirname, '..', '..', 'templates', 'project');
-    expect(projectAgentFacts(tpl)).toEqual({ clientCanRequest: true, clientHasTasks: true, manualKnowsRequests: true });
+    expect(projectAgentFacts(tpl)).toEqual({ clientCanRequest: true, clientHasTasks: true, clientCanEdit: true, manualKnowsRequests: true, manualKnowsGraphs: true, hasGraphGuide: true });
   });
 
   it('client version: 0.2.0 / 0.10.0 / 1.0.0 → true; 0.1.0 / 0.1.9 → false', async () => {
@@ -65,17 +68,28 @@ describe('projectAgentFacts', () => {
     }
   });
 
+  it('(graphs by default) 0.3.0 has no `edit`, 0.4.0 has; the guide counts when AGENTS.md names it and the file is there', async () => {
+    for (const [v, edit] of [['0.3.9', false], ['0.4.0', true], ['1.0.0', true]] as const) expect(projectAgentFacts(await project({ [CLIENT_FILE]: client(v) })).clientCanEdit, v).toBe(edit);
+    const names = 'read `process/graphs.md` first';
+    expect(projectAgentFacts(await project({ [MANUAL_FILE]: names, [GRAPH_GUIDE_FILE]: '# Working in graphs' }))).toMatchObject({ manualKnowsGraphs: true, hasGraphGuide: true });
+    expect(projectAgentFacts(await project({ [MANUAL_FILE]: names }))).toMatchObject({ manualKnowsGraphs: true, hasGraphGuide: false });
+    // halugraph init put the guide next to an older manual: that manual still says to change graphs only when asked
+    expect(projectAgentFacts(await project({ [MANUAL_FILE]: 'old', [GRAPH_GUIDE_FILE]: '# Working in graphs' }))).toMatchObject({ manualKnowsGraphs: false, hasGraphGuide: false });
+    const alone = projectAgentFacts(await project({ [GRAPH_GUIDE_FILE]: '# Working in graphs' }));
+    expect(alone).toStrictEqual(NONE);
+  });
+
   it('CRLF and a BOM are handled; the version is read from the first 16 KiB only', async () => {
     expect(projectAgentFacts(await project({ [CLIENT_FILE]: client('0.2.0', { crlf: true, bom: true }) })).clientCanRequest).toBe(true);
     expect(projectAgentFacts(await project({ [CLIENT_FILE]: client('0.2.0', { pad: CLIENT_HEAD_BYTES }) })).clientCanRequest).toBe(false);
   });
 
   it('missing, a folder, or a symlink to a file outside the project → the client cannot request; no AGENTS.md to speak of (the fact is absent: no claim about an old one)', async () => {
-    expect(projectAgentFacts(await project())).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
+    expect(projectAgentFacts(await project())).toStrictEqual(NONE);
     const folder = await project();
     await fsp.mkdir(path.join(folder, CLIENT_FILE), { recursive: true });
     await fsp.mkdir(path.join(folder, MANUAL_FILE));
-    expect(projectAgentFacts(folder)).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
+    expect(projectAgentFacts(folder)).toStrictEqual(NONE);
     const outside = await project({ 'client': client('0.2.0'), 'AGENTS.md': 'run compile request' });
     const linked = await project();
     await fsp.mkdir(path.join(linked, 'tools', 'cmd'), { recursive: true });
@@ -87,7 +101,7 @@ describe('projectAgentFacts', () => {
       if (WIN && (err as NodeJS.ErrnoException).code === 'EPERM') return;
       throw err;
     }
-    expect(projectAgentFacts(linked)).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
+    expect(projectAgentFacts(linked)).toStrictEqual(NONE);
     // a link inside the project is followed
     const inside = await project({ 'real/client': client('0.2.0') });
     await fsp.mkdir(path.join(inside, 'tools', 'cmd'), { recursive: true });
@@ -100,7 +114,7 @@ describe('projectAgentFacts', () => {
    * `POST /api/agent/message`. The guard must decide on the `stat` alone: `openSync` is spied (and throws instead of
    * blocking) so a missing guard fails the test rather than hanging it; then the real call answers at once.
    */
-  const neverOpened = async (root: string, expected: { clientCanRequest: boolean; clientHasTasks: boolean; manualKnowsRequests?: boolean }, label: string) => {
+  const neverOpened = async (root: string, expected: Partial<ReturnType<typeof projectAgentFacts>>, label: string) => {
     const opened: string[] = [];
     const spy = vi.spyOn(fs, 'openSync').mockImplementation((p: fs.PathLike) => {
       opened.push(String(p));
@@ -119,7 +133,7 @@ describe('projectAgentFacts', () => {
     const both = await project();
     await fsp.mkdir(path.join(both, 'tools', 'cmd'), { recursive: true });
     execFileSync('mkfifo', [path.join(both, MANUAL_FILE), path.join(both, CLIENT_FILE)]);
-    await neverOpened(both, { clientCanRequest: false, clientHasTasks: false }, 'FIFOs');
+    await neverOpened(both, NONE, 'FIFOs');
     // a link inside the project to a FIFO inside the project (followed, then refused by its type); the other file is fine
     const linked = await project({ [MANUAL_FILE]: 'compile request' });
     await fsp.mkdir(path.join(linked, 'tools', 'cmd'), { recursive: true });
@@ -133,19 +147,19 @@ describe('projectAgentFacts', () => {
       return (real as (...a: unknown[]) => number)(p, ...rest);
     });
     try {
-      expect(projectAgentFacts(linked)).toEqual({ clientCanRequest: false, clientHasTasks: false, manualKnowsRequests: true });
+      expect(projectAgentFacts(linked)).toEqual({ ...NONE, manualKnowsRequests: true, manualKnowsGraphs: false });
     } finally {
       spy.mockRestore();
     }
     expect(opened).toEqual([path.join(linked, MANUAL_FILE)]);
-    expect(projectAgentFacts(linked)).toEqual({ clientCanRequest: false, clientHasTasks: false, manualKnowsRequests: true });
+    expect(projectAgentFacts(linked)).toEqual({ ...NONE, manualKnowsRequests: true, manualKnowsGraphs: false });
   });
 
   it('a folder named AGENTS.md or tools/cmd/halugraph-client → false, decided by its type: never opened (every OS; the FIFO case’s counterpart on Windows)', async () => {
     const folder = await project();
     await fsp.mkdir(path.join(folder, CLIENT_FILE), { recursive: true });
     await fsp.mkdir(path.join(folder, MANUAL_FILE));
-    await neverOpened(folder, { clientCanRequest: false, clientHasTasks: false }, 'folders');
+    await neverOpened(folder, NONE, 'folders');
   });
 
   /**
@@ -184,7 +198,7 @@ describe('projectAgentFacts', () => {
       open.mockRestore();
     }
     expect(flags).toEqual([fs.constants.O_RDONLY | fs.constants.O_NONBLOCK]);
-    expect(facts).toStrictEqual({ clientCanRequest: true, clientHasTasks: false }); // not read as an empty AGENTS.md
+    expect(facts).toStrictEqual({ ...NONE, clientCanRequest: true }); // not read as an empty AGENTS.md
   });
 
   it('a file swapped for a folder after its stat (every OS; the FIFO case’s counterpart on Windows): refused by fstat — never read', async () => {
@@ -201,7 +215,7 @@ describe('projectAgentFacts', () => {
       stat.mockRestore();
       read.mockRestore();
     }
-    expect(facts).toStrictEqual({ clientCanRequest: true, clientHasTasks: false });
+    expect(facts).toStrictEqual({ ...NONE, clientCanRequest: true });
   });
 
   it.runIf(!WIN)('an unreadable AGENTS.md (POSIX permissions; Windows has no such mode — the missing file above is its counterpart) → absent, like a missing one', async () => {
@@ -209,7 +223,7 @@ describe('projectAgentFacts', () => {
     await fsp.chmod(path.join(root, MANUAL_FILE), 0o000);
     try {
       if (process.getuid?.() === 0) return; // root reads anything
-      expect(projectAgentFacts(root)).toStrictEqual({ clientCanRequest: false, clientHasTasks: false });
+      expect(projectAgentFacts(root)).toStrictEqual(NONE);
     } finally {
       await fsp.chmod(path.join(root, MANUAL_FILE), 0o644);
     }
@@ -234,18 +248,18 @@ describe('projectAgentFacts', () => {
 
   it('the cache follows the files: a change of size or mtime is read again; an unchanged file is not', async () => {
     const root = await project({ [CLIENT_FILE]: client('0.1.0'), [MANUAL_FILE]: 'old manual' });
-    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: false, clientHasTasks: false, manualKnowsRequests: false });
+    expect(projectAgentFacts(root)).toEqual({ ...NONE, manualKnowsRequests: false, manualKnowsGraphs: false });
     // the same size, a new mtime
     await fsp.writeFile(path.join(root, CLIENT_FILE), client('0.2.0'));
     const later = new Date(Date.now() + 5000);
     await fsp.utimes(path.join(root, CLIENT_FILE), later, later);
     // another size
     await fsp.writeFile(path.join(root, MANUAL_FILE), 'new manual: compile request');
-    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: true, clientHasTasks: false, manualKnowsRequests: true });
+    expect(projectAgentFacts(root)).toEqual({ ...NONE, clientCanRequest: true, manualKnowsRequests: true, manualKnowsGraphs: false });
     // unchanged stat → the cached answer (the file is not read: replaced behind the cache's back with the same size and mtime)
     const st = fs.statSync(path.join(root, CLIENT_FILE));
     const readSpy = vi.spyOn(fs, 'readSync');
-    expect(projectAgentFacts(root)).toEqual({ clientCanRequest: true, clientHasTasks: false, manualKnowsRequests: true });
+    expect(projectAgentFacts(root)).toEqual({ ...NONE, clientCanRequest: true, manualKnowsRequests: true, manualKnowsGraphs: false });
     expect(readSpy).not.toHaveBeenCalled();
     readSpy.mockRestore();
     await fsp.writeFile(path.join(root, CLIENT_FILE), client('0.1.0'));

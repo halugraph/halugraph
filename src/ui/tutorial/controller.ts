@@ -6,14 +6,20 @@
  * `startTutorial()` works whether or not the overlay is mounted and waits for the project to load.
  * `bootTutorial()` (called once by the overlay) resumes a tutorial in progress after a reload, shows
  * the first-visit invitation and registers the Esc command.
+ *
+ * *(chat first)* One engine, two chapters, one progress: `tour`, the 13 steps in a scratch graph (steps.ts), and `chat`,
+ * the guide in the conversation (chatSteps.ts, `startChatTutorial`), which makes no graph. The guide starts by itself in a
+ * new project that opens in the simple view, for a user who has no progress yet.
  */
 import { create } from 'zustand';
 import { isTextInputTarget } from '../commands/keybindings';
 import { registerCommand } from '../commands/registry';
 import { onUiEvent } from '../state/events';
 import { useStore } from '../state/store';
+import { graphToOpen, isNewProject, isPhone, loadViews, startView, useView } from '../state/view';
 import { notify } from '../state/ui';
 import { workbench } from '../state/workbench';
+import { CHAT_STEPS, chatResumeStart } from './chatSteps';
 import { TUTORIAL_GRAPH, scratchGraphName } from './checks';
 import {
   IDLE_ENGINE,
@@ -37,8 +43,12 @@ import { TUTORIAL_STEPS } from './steps';
 export const ADVANCE_DELAY_MS = 900;
 export const STOP_COMMAND_ID = 'help.stopTutorial';
 
+/** *(chat first)* The guide in the conversation, or the tour with the spotlight. */
+export type Chapter = 'chat' | 'tour';
+
 export interface TutorialState extends EngineState {
-  /** Name of the scratch graph (follows renames). */
+  chapter: Chapter;
+  /** Name of the graph the steps are about (follows renames): the scratch graph; in the chat the main graph. */
   graph: string;
   /** Show the first-visit invitation card. */
   invite: boolean;
@@ -46,12 +56,15 @@ export interface TutorialState extends EngineState {
   focusRequest: number;
 }
 
-const initialTutorialState = (): TutorialState => ({ ...IDLE_ENGINE, graph: TUTORIAL_GRAPH, invite: false, focusRequest: 0 });
+const initialTutorialState = (): TutorialState => ({ ...IDLE_ENGINE, chapter: 'tour', graph: TUTORIAL_GRAPH, invite: false, focusRequest: 0 });
 
 /** Tutorial state for the overlay. */
 export const useTutorial = create<TutorialState>()(() => initialTutorialState());
 
-let steps: readonly TutorialStep[] = TUTORIAL_STEPS;
+let tourSteps: readonly TutorialStep[] = TUTORIAL_STEPS;
+let steps: readonly TutorialStep[] = tourSteps;
+/** The step a reload comes back to: what it shows is on screen already, or the user hid it. */
+let resumedStep: number | null = null;
 let watchers: Array<() => void> = [];
 let advanceTimer: ReturnType<typeof setTimeout> | null = null;
 /** Unsubscribe of a start waiting for the project to load. */
@@ -130,11 +143,17 @@ function restoreScratchGraph() {
   ensureTutorialGraph(useStore, useTutorial.getState().graph);
 }
 
+const inTour = () => useTutorial.getState().chapter === 'tour';
+
 function runEffect(effect: Effect) {
   switch (effect.type) {
     case 'enter': {
       const step = steps[effect.index];
-      if (effect.index > 0) restoreScratchGraph();
+      const resumed = resumedStep === effect.index;
+      resumedStep = null;
+      if (inTour()) {
+        if (effect.index > 0) restoreScratchGraph();
+      } else if (resumed) break;
       try {
         step?.onEnter?.(stepEnv());
       } catch (e) {
@@ -153,7 +172,9 @@ function runEffect(effect: Effect) {
       break;
     case 'finished':
       uninstallWatchers();
-      if (effect.reason === 'dismissed') discardUntouchedTutorialGraph(useStore, useTutorial.getState().graph);
+      if (effect.reason === 'dismissed' && inTour()) discardUntouchedTutorialGraph(useStore, useTutorial.getState().graph);
+      // a window of phone size has no room for the full editor: there only skipping goes back
+      if (!inTour() && (effect.reason === 'dismissed' || !isPhone(window))) useView.getState().endVisit();
       break;
   }
 }
@@ -184,16 +205,55 @@ function whenReady(fn: () => void) {
   waitingForReady = off;
 }
 
+/** Ends a running chapter before the other one starts. */
+function enterChapter(chapter: Chapter): void {
+  const s = useTutorial.getState();
+  if (s.status === 'running' && s.chapter !== chapter) stopTutorial();
+  steps = chapter === 'chat' ? CHAT_STEPS : tourSteps;
+  resumedStep = null;
+}
+
 function begin(index: number, focus: boolean) {
+  enterChapter('tour');
   const graph = scratchGraphName(useStore.getState().graphs);
-  useTutorial.setState((s) => ({ graph, invite: false, focusRequest: focus ? s.focusRequest + 1 : s.focusRequest }));
+  useTutorial.setState((s) => ({ chapter: 'tour', graph, invite: false, focusRequest: focus ? s.focusRequest + 1 : s.focusRequest }));
   if (!ensureTutorialGraph(useStore, graph)) notify(`Could not create the "${graph}" graph for the tutorial.`, 'warning');
   installWatchers();
   dispatch({ type: 'start', index });
 }
 
+/** `stored`: the step a reload comes back to. */
+function beginChat(index: number, focus: boolean, stored: number | null = null) {
+  enterChapter('chat');
+  resumedStep = stored;
+  useTutorial.setState((s) => ({ chapter: 'chat', graph: chatGraph(), invite: false, focusRequest: focus ? s.focusRequest + 1 : s.focusRequest }));
+  installWatchers();
+  dispatch({ type: 'start', index });
+}
+
+/** The graph the guide explains: the main one. */
+function chatGraph(): string {
+  const s = useStore.getState();
+  const main = s.hlg?.main ?? 'main';
+  return Object.hasOwn(s.graphs, main) ? main : graphToOpen(s);
+}
+
 /**
- * Start (or restart) the tutorial from the first step: creates the scratch graph `tutorial` (with an
+ * *(chat first)* Start the guide in the conversation, in the simple view. It begins with what has not happened yet: in a
+ * project with a build that is the app. From the full editor it is a visit: when the guide ends, the editor is back, unless
+ * the user chose to stay.
+ */
+export function startChatTutorial(): void {
+  useTutorial.setState({ invite: false });
+  whenReady(() => {
+    startView();
+    useView.getState().visitSimple();
+    beginChat(0, true);
+  });
+}
+
+/**
+ * Start (or restart) the tour from the first step: creates the scratch graph `tutorial` (with an
  * App node) when missing and opens it. Waits for the project to load when called earlier.
  */
 export function startTutorial(index = 0): void {
@@ -251,6 +311,7 @@ export function doStepForMe(): void {
 /** Run a step action (card button / link). Finishing actions close the card first. */
 export async function runStepAction(action: StepAction): Promise<void> {
   const env = stepEnv();
+  if (action.keepView) useView.getState().setView('simple');
   if (action.finish) stopTutorial('done');
   try {
     await action.run(env);
@@ -265,18 +326,32 @@ export function dismissInvitation(): void {
   useTutorial.setState({ invite: false });
 }
 
-/** After the project loaded: resume a tutorial in progress, or invite first-time visitors. */
+/**
+ * After the project loaded and its view is decided: resume a tutorial in progress, else start the guide in a new project
+ * or invite first-time visitors. The progress is one for all projects, so the guide resumes only where this browser
+ * remembers a view: a project that was never in the simple view keeps its editor as it was.
+ */
 function checkProgressOnLoad() {
   if (bootChecked) return;
   bootChecked = true;
   const s = useTutorial.getState();
   if (s.status === 'running' || waitingForReady) return;
   const progress = readProgress();
+  const project = useStore.getState();
+  const simple = useView.getState().view === 'simple';
   if (progress.kind === 'none') {
-    useTutorial.setState({ invite: true });
+    if (!simple) useTutorial.setState({ invite: true });
+    else if (isNewProject(project)) beginChat(0, false);
     return;
   }
   if (progress.kind !== 'step') return;
+  const chat = chatResumeStart(progress.id, project, isNewProject(project));
+  if (chat) {
+    if (!simple && !Object.hasOwn(loadViews().projects, project.server?.project.root ?? '')) return;
+    const index = resumeIndex(CHAT_STEPS, CHAT_STEPS[chat.index].id, project, { graph: chatGraph() }) ?? chat.index;
+    beginChat(index, false, chat.stored);
+    return;
+  }
   const index = resumeIndex(steps, progress.id, useStore.getState(), { graph: scratchGraphName(useStore.getState().graphs) });
   if (index === null) {
     useTutorial.setState({ invite: true });
@@ -311,19 +386,17 @@ export function bootTutorial(): () => void {
     when: () => useTutorial.getState().status === 'running' && escapeDismisses(document.activeElement),
     run: () => stopTutorial('dismissed'),
   });
-  let offReady: (() => void) | null = null;
-  if (useStore.getState().ready) checkProgressOnLoad();
-  else {
-    offReady = useStore.subscribe((s) => {
-      if (!s.ready) return;
-      offReady?.();
-      offReady = null;
-      checkProgressOnLoad();
-    });
-  }
+  const waits: Array<() => void> = [];
+  const check = () => {
+    if (!useStore.getState().ready || useView.getState().view === null) return;
+    for (const off of waits.splice(0)) off();
+    checkProgressOnLoad();
+  };
+  waits.push(useStore.subscribe(check), useView.subscribe(check));
+  check();
   return () => {
     offCommand();
-    offReady?.();
+    for (const off of waits.splice(0)) off();
   };
 }
 
@@ -334,6 +407,8 @@ export function __resetTutorialForTests(customSteps: readonly TutorialStep[] = T
   waitingForReady?.();
   waitingForReady = null;
   bootChecked = false;
-  steps = customSteps;
+  tourSteps = customSteps;
+  steps = tourSteps;
+  resumedStep = null;
   useTutorial.setState(initialTutorialState(), true);
 }

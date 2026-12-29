@@ -5,7 +5,7 @@ the toolbar, quick-add, context menus, bulk rewire, clipboard, YAML source view 
 
 ```
 GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on tab activation and on re-open from code
- ├ GraphToolbar        name + dirty dot, Undo/Redo, Add node, Fit, Tidy up, Snap, MiniMap, thumbnails, Source, problems, Compile this graph
+ ├ GraphToolbar        Breadcrumb (path of the graph, used in N places) + dirty dot, Undo/Redo, Add node, Fit, Tidy up, Snap, MiniMap, thumbnails, Source, problems, Compile this graph
  ├ GraphCanvas         ReactFlow + everything xyflow does not do (see the mouse map in its header)
  │  ├ nodes/*          HlgNode (+ output / subgraph / freeform looks), CommentNode, IoNode (graph-input/-output pills)
  │  ├ nodes/Attachments  paperclip badge, thumbnail + hover preview, inline audio, sticky image (M3)
@@ -29,19 +29,20 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
 | `clipboard.ts` / `useCanvasClipboard.ts` | ClipboardData ↔ YAML text; copy/cut/paste ClipboardEvents + in-memory fallback |
 | `keymap.ts` | canvas keys → actions (registry `parseKeybinding` / `matchKeybinding`, layout-safe) |
 | `nodes/PortEditor.tsx` | inline name + description card of a port (custom ports, spec §7.3) |
-| `layout.ts` | `firstViewport` (first open: fit, never below `READABLE_ZOOM`, else the graph's beginning), Tidy up (layered by depth, sinks last), free spot finders (`findFreePositionInView`: nearest free spot fully in view), `shiftIntoView`, `fitViewPadding` (fit view keeps clear of the minimap), neighbor finder (Alt+arrows) |
+| `layout.ts` | `firstViewport` (first open: fit, never below `READABLE_ZOOM`, else the graph's beginning), Tidy up (layered by depth, sinks last: `tidyLayout` of `src/shared/graphLayout.ts`, re-exported), free spot finders (`findFreePositionInView`: nearest free spot fully in view), `shiftIntoView`, `fitViewPadding` (fit view keeps clear of the minimap), neighbor finder (Alt+arrows) |
 | `quickAddModel.ts` | items (in a map: what a map holds, spec §3.2), fuzzy ranking (name › category › description words), wire compatibility |
 | `problems.ts` | per-node / per-graph diagnostics with stable arrays (badges re-render only on change) |
 | `colors.ts` | node color = the shared `nodeTypeColor` (components/NodeTypeIcon.tsx, same as Library / Inspector) + canvas fallbacks (special types without a file, grey for unknown types), `nodeColor` (an idea of a map by its status, `IDEA_COLORS`), text color on it, `withAlpha` |
 | `selectionRemap.ts` | keeps `store.selection` on existing ids when the doc changes under it (undo / redo of a rename, agent edits, undoing an add) |
 | `commands.ts` | the "Graph" commands for the palette (canvas-scoped keys), registered while an editor is mounted |
+| `graphPath.ts` / `Breadcrumb.tsx` | *(graphs by default, spec §7.3)* where a graph is among the graphs that call each other: `pathTo` (the way the user came in, `useEntered`, else the shortest from the main graph), `callersOf`, `goUp`; the path and the places menu in the toolbar |
 | `prefs.ts` | MiniMap / snap / attachment thumbnail preferences (`halugraph.graph.minimap`, `halugraph.graph.snap`, `halugraph.graph.thumbnails` — default on) |
 | `nodes/Attachments.tsx` | *(M3)* `AttachmentBadge` (paperclip + count in the header; tooltip = names + roles; click opens the only one, or a menu), `AttachmentImage` (`thumb` under the action / `sticky` in a comment: lazy, async, size attributes from `store.assets`, hover → larger preview, double-click → viewer, a missing file → a calm placeholder), `AudioRow` (inline play / pause), `NodeAttachments` (the strip under the action) |
 | `attachmentsView.ts` | *(M3)* pure: `canvasAttachmentView` (count, first image / sketch, ≤ 2 inline audio rows; memoized per attachments array), `attachmentSummary`, `roleLabel`, `formatDuration`, `assetInfoOf` (`store.assets`), `audioKey`, `fileDropTargetAt` (node / canvas / nothing under a file drag) |
 | `attachmentActions.ts` | *(M3)* where files go: `dropFilesOnNode` (attachFiles + select), `dropFilesOnCanvas` (createNodesForFiles + select the new nodes), `filePasteTarget` (1 selected → attach, 0 → sticky, more → node paste), `clipboardImageFiles` (Clipboard API images for the menu Paste), `attachmentCommand` (the `attachments.*` commands of the node menu) |
 | `audioPlayback.ts` | *(M3)* the app-wide inline audio player: ONE audio at a time (`toggleAudio(key, url, label)`, `stopAudio`, `stopAudioWhere`, `useAudioPlayback((s) => s.playing === key)`); a file the browser cannot play → a warning toast |
 | `test-attachments.ts` | *(M3)* test doubles: `fakeUiAttachments()` for `vi.mock('…/state/attachments')`, `fileTransfer` (a DataTransfer with files), `testFile`, `att` |
-| `editorContext.ts` | per-editor UI store (inline editing, reveal pulse, picked-up port) + context for nodes |
+| `editorContext.ts` | per-editor UI store (inline editing, reveal pulse, the glow of nodes changed on disk, picked-up port) + context for nodes |
 | `nodes/hooks.ts` | store selectors of node components; `useGraphNode` ignores position-only changes, so dragging (even 200 selected nodes) never re-renders node bodies |
 | `graphStyles.ts` | one stylesheet (`.hlg-*` classes, xyflow overrides, CSS variables) applied on the canvas root; `graphStyles.test.ts` guards it (idle `+` handles are dimmed through colours, never `opacity` — two per node, a layer each) |
 
@@ -52,6 +53,9 @@ GraphEditor ─ loading / not-found (Close) states, conflict banner, focus on ta
   spot nearest the viewport center that is fully in view and clear of the minimap / zoom controls — when none
   is, the view pans just enough to show the node; the new node is selected) and `revealNode` (`takePendingReveal`; centers,
   selects, pulses). Emits `focusInspector` (`id` on F2, `action` on Enter) after `workbench.showPanel('inspector')`.
+* *(graphs by default)* **`graphReloaded`** makes the changed nodes glow for 2 s and, with *Follow the agent*, pans to them when
+  none is visible (`viewportShowing` of `layout.ts`); **`showNodes`** (`takePendingNodes`) selects several nodes and brings them
+  into view as a whole.
 * **Drops**: `application/x-halugraph-node-type` (a node type, created at the drop point; `subgraph` asks for
   the graph) and `application/x-halugraph-graph` (a graph name → a `subgraph` node calling it) — both defined
   once in `state/dnd.ts` (the Library and Explorer set them). While such a

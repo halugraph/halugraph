@@ -33,7 +33,7 @@ describe('browser storage keys (spec §13.6 item 2)', () => {
   const found = keysInSource();
 
   it('finds the keys at all (the scan works)', () => {
-    expect(found.get('halugraph.layout.v1')).toEqual(['layout/persistence.ts']);
+    expect(found.get('halugraph.layout.v1')).toEqual(['layout/persistence.ts', 'state/view.ts']);
     expect(found.get('halugraph.theme')).toEqual(expect.arrayContaining(['state/ui.ts', 'index.html']));
   });
 

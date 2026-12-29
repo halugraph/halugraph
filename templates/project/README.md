@@ -34,7 +34,7 @@ in the Preview.
    can go back to), press **F5** to compile. The result appears in the **Preview** panel and at
    `http://127.0.0.1:4748/preview/latest/` (previews run on their own port, next to the editor's).
 
-New to halugraph? Help → Tutorial in the editor walks you through your first patch, and the graphs in
+New to halugraph? Help → Hands-on tour in the editor walks you through your first patch, and the graphs in
 `graphs/examples/` show finished patches (a synth, shader art, an image filter, a music visualizer, a
 two-voice synth built from a reusable subgraph, and an app designed from a hand-drawn sketch with a
 built-in sound).
@@ -43,7 +43,7 @@ built-in sound).
 
 | path | what it is | who edits it |
 |---|---|---|
-| `graphs/` | your graphs (YAML) — `main.yml` is the one compiled by default | you (in the editor) |
+| `graphs/` | your graphs (YAML) — `main.yml` is the one compiled by default | you (in the editor) and the agent, while you talk |
 | `nodes/` | node types: the Library. Each file describes what a node does, for the compiler | you — or the agent when you ask it |
 | `assets/` | files attached to nodes (sketches, screenshots, sounds, pictures, data) — named by their content | you (in the editor: Inspector → Attachments) |
 | `agents/` | the agent's workspace: memory, notes, every compile and its build | the agent |

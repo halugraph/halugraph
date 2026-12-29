@@ -3,8 +3,11 @@
  * selection context, quick prompt chips that fill the box, and a draft kept in localStorage (*(M7)* per
  * project in the cloud: `scopedKey`, spec §13.6). *(Tracked prompts)* `ConversationStorage` stands above the box; the choice
  * to leave out the next message is kept with the draft, so a closed panel or a reload never stores what was left out.
+ *
+ * *(chat first, spec §7.5)* The quick prompts and the graph context are there only while the user sees a graph
+ * (`graphInView`); without one nothing refers to a graph. `chat`: the plain chat's box.
  */
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react';
 import { Box, Chip, CircularProgress, IconButton, InputBase, Tooltip } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import AccountTreeOutlined from '@mui/icons-material/AccountTreeOutlined';
@@ -13,6 +16,8 @@ import type { AgentMessageRequest } from '../../../shared/api';
 import { liveActiveGraph } from '../../state/selectors';
 import { useStore } from '../../state/store';
 import { scopedKey } from '../../state/storageScope';
+import { graphInView, useView } from '../../state/view';
+import { toastAvoidProps } from '../../notifications/toastAvoidDom';
 import { ConversationStorage } from './ConversationStorage';
 import { quickPrompts } from './timeline';
 
@@ -58,9 +63,20 @@ export interface ComposerProps {
   /** Sends the message; resolves when the server accepted it (rejects on failure). */
   onSend(text: string, context: AgentMessageRequest['context'], keep?: false): Promise<void>;
   agentConnected: boolean;
+  /** *(chat first)* The plain chat; `first`: nothing was asked for yet. */
+  chat?: { first: boolean };
+  ref?: Ref<ComposerHandle>;
 }
 
-export function Composer({ onSend, agentConnected }: ComposerProps) {
+export interface ComposerHandle {
+  focus(): void;
+  /** Take a text that has lost its own field; false when something is typed here already. */
+  offer(text: string): boolean;
+  /** Put a suggested text into the box and the cursor behind it. It replaces the last suggestion, never what was typed. */
+  suggest(text: string): void;
+}
+
+export function Composer({ onSend, agentConnected, chat, ref }: ComposerProps) {
   const [text, setText] = useState(loadDraft);
   const [sending, setSending] = useState(false);
   const [includeContext, setIncludeContext] = useState(true);
@@ -73,6 +89,28 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
   const main = useStore((s) => s.hlg?.main);
   const nodes = activeGraph && selGraph === activeGraph ? selNodes : [];
   const prompts = quickPrompts({ activeGraph, main });
+  const graphShown = useView(graphInView);
+  const typed = useRef(text);
+  typed.current = text;
+  const suggested = useRef('');
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => inputRef.current?.focus(),
+      offer(value) {
+        if (typed.current.trim() !== '') return false;
+        typed.current = value;
+        setText(value);
+        return true;
+      },
+      suggest(value) {
+        const kept = typed.current.trim() === suggested.current ? '' : typed.current.trim();
+        suggested.current = value;
+        fill(kept ? `${kept}\n${value}` : value);
+      },
+    }),
+    [],
+  );
 
   useEffect(() => saveDraft(text), [text]);
   useEffect(() => saveLeaveOut(leaveOut), [leaveOut]);
@@ -84,7 +122,7 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
 
   const contextLabel = `Context: ${activeGraph}${nodes.length ? ` · ${nodes.length} node${nodes.length === 1 ? '' : 's'}` : ''}`;
   const context: AgentMessageRequest['context'] =
-    includeContext && activeGraph ? { graph: activeGraph, ...(nodes.length ? { nodes: [...nodes] } : {}) } : undefined;
+    includeContext && graphShown && activeGraph ? { graph: activeGraph, ...(nodes.length ? { nodes: [...nodes] } : {}) } : undefined;
 
   const send = async () => {
     const msg = text.trim();
@@ -157,7 +195,7 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
   );
 
   return (
-    <Box sx={(t) => ({ flexShrink: 0, borderTop: `1px solid ${t.palette.hlg.border}`, px: 1, pt: 0.75, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.625 })}>
+    <Box {...(chat ? toastAvoidProps : {})} sx={(t) => ({ flexShrink: 0, ...(chat ? {} : { borderTop: `1px solid ${t.palette.hlg.border}` }), px: 1, pt: 0.75, pb: 0.75, display: 'flex', flexDirection: 'column', gap: 0.625 })}>
       <ConversationStorage leaveOut={leaveOut} onLeaveOut={changeLeaveOut} disabled={sending} />
       <Box
         sx={(t) => ({
@@ -183,11 +221,11 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
           value={text}
           disabled={sending}
           // short, so the box stays one line in a narrow dock (Shift+Enter is in the Send tooltip)
-          placeholder={agentConnected ? 'What do you want to make? — Enter to send' : 'Message — sent once an agent connects'}
+          placeholder={chat ? (chat.first ? 'What do you want to make?' : 'Write a message') : agentConnected ? 'What do you want to make? — Enter to send' : 'Message — sent once an agent connects'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
           inputProps={{ 'aria-label': 'Message to the agent', spellCheck: true }}
-          sx={{ flex: 1, alignSelf: 'stretch', alignItems: 'flex-start', fontSize: 13, lineHeight: 1.45, py: 0.25 }}
+          sx={{ flex: 1, alignSelf: 'stretch', alignItems: 'flex-start', fontSize: chat ? 14 : 13, lineHeight: 1.45, py: 0.25 }}
         />
         <Tooltip title="Send (Enter) · new line: Shift+Enter">
           <span>
@@ -209,33 +247,35 @@ export function Composer({ onSend, agentConnected }: ComposerProps) {
           </span>
         </Tooltip>
       </Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, '@container (min-height: 480px)': { flexWrap: 'wrap', rowGap: 0.5 } }}>
-        {promptChips}
-        {activeGraph && (
-          <Tooltip describeChild title={includeContext ? 'The agent is told which graph (and selected nodes) you mean — click to leave it out' : 'Click to tell the agent which graph you mean'}>
-            <Chip
-              icon={<AccountTreeOutlined />}
-              size="small"
-              label={contextLabel}
-              aria-label={contextLabel}
-              aria-pressed={includeContext}
-              onClick={() => setIncludeContext((v) => !v)}
-              variant={includeContext ? 'filled' : 'outlined'}
-              sx={{
-                height: 20,
-                fontSize: 11,
-                flexShrink: 0,
-                ml: 'auto',
-                maxWidth: 'min(260px, 45%)',
-                '@container (min-height: 480px)': { maxWidth: '100%' },
-                textDecoration: includeContext ? 'none' : 'line-through',
-                opacity: includeContext ? 1 : 0.7,
-                '& .MuiChip-icon': { fontSize: 12 },
-              }}
-            />
-          </Tooltip>
-        )}
-      </Box>
+      {graphShown && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, '@container (min-height: 480px)': { flexWrap: 'wrap', rowGap: 0.5 } }}>
+          {promptChips}
+          {activeGraph && (
+            <Tooltip describeChild title={includeContext ? 'The agent is told which graph (and selected nodes) you mean — click to leave it out' : 'Click to tell the agent which graph you mean'}>
+              <Chip
+                icon={<AccountTreeOutlined />}
+                size="small"
+                label={contextLabel}
+                aria-label={contextLabel}
+                aria-pressed={includeContext}
+                onClick={() => setIncludeContext((v) => !v)}
+                variant={includeContext ? 'filled' : 'outlined'}
+                sx={{
+                  height: 20,
+                  fontSize: 11,
+                  flexShrink: 0,
+                  ml: 'auto',
+                  maxWidth: 'min(260px, 45%)',
+                  '@container (min-height: 480px)': { maxWidth: '100%' },
+                  textDecoration: includeContext ? 'none' : 'line-through',
+                  opacity: includeContext ? 1 : 0.7,
+                  '& .MuiChip-icon': { fontSize: 12 },
+                }}
+              />
+            </Tooltip>
+          )}
+        </Box>
+      )}
     </Box>
   );
 }
